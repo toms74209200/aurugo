@@ -9,11 +9,16 @@ fn traced<T: Display>(call: u16, value: T) -> T {
     value
 }
 
-fn show<T: Display>(functions: &[(u32, fn(u8, i8, bool) -> T)]) {
+fn show<T: Display>(functions: &[(u32, fn(u8, i8, bool, &'static str) -> T)]) {
     for (number, function) in functions {
-        for (a, b, c) in [(0, 1, false), (7, -2, true), (2, 0, true), (200, 100, false)] {
-            println!("f{number} {a} {b} {c}");
-            match catch_unwind(|| function(a, b, c)) {
+        for (a, b, c, d) in [
+            (0, 1, false, ""),
+            (7, -2, true, "ab"),
+            (2, 0, true, "é"),
+            (200, 100, false, "a"),
+        ] {
+            println!("f{number} {a} {b} {c} {d}");
+            match catch_unwind(|| function(a, b, c, d)) {
                 Ok(value) => println!("= {value}"),
                 Err(payload) => println!("stops: {}", go_message(payload.downcast_ref::<&str>())),
             }
