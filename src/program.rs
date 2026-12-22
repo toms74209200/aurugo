@@ -1,4 +1,4 @@
-use std::collections::{BTreeSet, HashSet};
+use std::collections::HashSet;
 use std::rc::Rc;
 
 use crate::at_least_one::AtLeastOne;
@@ -10,7 +10,19 @@ use crate::primitive::{Arithmetic, Integer, Operator, Sign};
 pub(crate) struct Program {
     pub(crate) definitions: Vec<Definition>,
     pub(crate) functions: Vec<Function>,
-    pub(crate) library: BTreeSet<LibraryType>,
+}
+
+impl Program {
+    pub(crate) fn library(&self) -> Vec<LibraryType> {
+        let used = LibraryType::ALL.into_iter().filter(|library| {
+            let has = |ty: &Type| ty.has(*library);
+            self.definitions
+                .iter()
+                .any(|definition| definition.content.any(&has))
+                || self.functions.iter().any(|function| function.any(&has))
+        });
+        used.collect()
+    }
 }
 
 #[derive(Debug, PartialEq)]
@@ -26,6 +38,17 @@ pub(crate) enum Content {
     Variants(Vec<(ExportedName, Vec<(ExportedName, Type)>)>),
 }
 
+impl Content {
+    fn any(&self, holds: &impl Fn(&Type) -> bool) -> bool {
+        let any = |fields: &[(ExportedName, Type)]| fields.iter().any(|(_, ty)| holds(ty));
+        match self {
+            Content::Struct(fields) => any(fields),
+            Content::Units(_) => false,
+            Content::Variants(variants) => variants.iter().any(|(_, fields)| any(fields)),
+        }
+    }
+}
+
 #[derive(Debug, PartialEq)]
 pub(crate) struct Function {
     pub(crate) name: ExportedName,
@@ -33,6 +56,13 @@ pub(crate) struct Function {
     pub(crate) locals: Vec<Local<Type>>,
     pub(crate) result: Type,
     pub(crate) body: Block<Type>,
+}
+
+impl Function {
+    fn any(&self, holds: &impl Fn(&Type) -> bool) -> bool {
+        let parameter = |id: &LocalId| holds(&self.locals[id.0].ty);
+        holds(&self.result) || self.parameters.iter().any(parameter) || self.body.any(holds)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -57,6 +87,17 @@ impl Type {
         match self.parts() <= Type::MOST_PARTS {
             true => Ok(Rc::new(self)),
             false => Err(TooManyParts),
+        }
+    }
+
+    fn has(&self, library: LibraryType) -> bool {
+        match self {
+            Type::Bool | Type::Integer(_) | Type::Str | Type::String | Type::Defined(_) => false,
+            Type::Reference(to) => to.has(library),
+            Type::Option(inside) => library == LibraryType::Option || inside.has(library),
+            Type::Result(value, error) => {
+                library == LibraryType::Result || value.has(library) || error.has(library)
+            }
         }
     }
 
@@ -236,6 +277,10 @@ impl<T> Case<T> {
 }
 
 impl<T, I> Block<T, I> {
+    fn any(&self, holds: &impl Fn(&T) -> bool) -> bool {
+        self.lets.iter().any(|Let { init, .. }| init.any(holds)) || self.value.any(holds)
+    }
+
     pub(crate) fn map<U, J>(
         self,
         ty: &impl Fn(T) -> U,
@@ -256,6 +301,48 @@ impl<T, I> Block<T, I> {
 }
 
 impl<T, I> Expr<T, I> {
+    fn any(&self, holds: &impl Fn(&T) -> bool) -> bool {
+        let inside = match &self.kind {
+            Kind::Bool(_)
+            | Kind::Integer { .. }
+            | Kind::Text(_)
+            | Kind::Local(_)
+            | Kind::Unit(_) => false,
+            Kind::Borrow(operand)
+            | Kind::Dereference(operand)
+            | Kind::Not(operand)
+            | Kind::Negative(operand)
+            | Kind::StrMethod {
+                receiver: operand, ..
+            }
+            | Kind::Field {
+                receiver: operand, ..
+            }
+            | Kind::Try { operand, .. } => operand.any(holds),
+            Kind::Arithmetic { left, right, .. } | Kind::Binary { left, right, .. } => {
+                left.any(holds) || right.any(holds)
+            }
+            Kind::Call { arguments, .. } => arguments.iter().any(|value| value.any(holds)),
+            Kind::Struct { fields, .. } => fields.iter().any(|(_, value)| value.any(holds)),
+            Kind::If {
+                condition,
+                then,
+                otherwise,
+            } => condition.any(holds) || then.any(holds) || otherwise.any(holds),
+            Kind::Match {
+                subject,
+                arms,
+                otherwise,
+            } => {
+                let otherwise = otherwise.iter().map(|otherwise| &*otherwise.value);
+                let mut values = arms.iter().map(|arm| &arm.value).chain(otherwise);
+                subject.any(holds) || values.any(|value| value.any(holds))
+            }
+            Kind::Block(block) => block.any(holds),
+        };
+        inside || holds(&self.ty)
+    }
+
     fn map<U, J>(
         self,
         ty: &impl Fn(T) -> U,

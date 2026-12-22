@@ -1,9 +1,9 @@
 mod matching;
 
-use std::collections::{BTreeSet, HashSet};
+use std::collections::HashSet;
 
 use crate::error::{Error, Reason};
-use crate::library::{Constructor, LibraryType, Payload};
+use crate::library::{Constructor, Payload};
 use crate::names::ExportedName;
 use crate::primitive::{Arithmetic, Integer, Operator, Sign};
 use crate::program::{
@@ -85,7 +85,7 @@ pub(crate) fn function(
     items: &Items<'_>,
     signature: &Signature,
     source: &syntax::Function,
-) -> Result<(Function, BTreeSet<LibraryType>), Error> {
+) -> Result<Function, Error> {
     let mut unknowns = Unknowns::default();
     let parameters = source.parameters.iter().zip(&signature.parameters);
     let locals = parameters.map(|(syntax::Parameter { name, .. }, ty)| {
@@ -141,7 +141,7 @@ pub(crate) fn function(
             false => Usage::NeverRead,
         },
     });
-    let function = Function {
+    Ok(Function {
         name: signature.name.clone(),
         parameters,
         locals: locals.collect(),
@@ -151,8 +151,7 @@ pub(crate) fn function(
             &|integer| solution.integer(integer),
             &read,
         ),
-    };
-    Ok((function, inference.unknowns.library))
+    })
 }
 
 impl<'a> Inference<'a> {

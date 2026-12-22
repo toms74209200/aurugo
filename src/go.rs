@@ -11,7 +11,7 @@ pub(crate) struct File {
     pub(crate) package: PackageName,
     pub(crate) definitions: Vec<Definition>,
     pub(crate) functions: Vec<Function>,
-    pub(crate) library: BTreeSet<LibraryType>,
+    pub(crate) library: Vec<LibraryType>,
     pub(crate) helpers: BTreeSet<HelperName>,
 }
 
@@ -786,7 +786,7 @@ mod tests {
                 },
             ],
             functions: vec![],
-            library: BTreeSet::new(),
+            library: vec![],
             helpers: BTreeSet::new(),
         };
         let expected = [
@@ -870,7 +870,7 @@ func (ResultErr[T, E]) isResult(T, E) {}
                 package: package.parse().unwrap(),
                 definitions: vec![],
                 functions: vec![],
-                library: BTreeSet::from_iter(library),
+                library,
                 helpers: BTreeSet::new(),
             };
             assert_eq!(file.to_string(), format!("package {package}\n{expected}"));
@@ -892,7 +892,7 @@ func (ResultErr[T, E]) isResult(T, E) {}
             package: package.parse().unwrap(),
             definitions: definitions.into(),
             functions: vec![],
-            library: BTreeSet::new(),
+            library: vec![],
             helpers: BTreeSet::new(),
         };
         let expected = [
@@ -923,7 +923,7 @@ func (ResultErr[T, E]) isResult(T, E) {}
                 content: Content::Interface(vec![(dot, vec![]), (square, vec![side])]),
             }],
             functions: vec![],
-            library: BTreeSet::new(),
+            library: vec![],
             helpers: BTreeSet::new(),
         };
         let expected = [
@@ -1206,7 +1206,7 @@ func (ResultErr[T, E]) isResult(T, E) {}
                     result: Type::Bool,
                     body: vec![statement],
                 }],
-                library: BTreeSet::new(),
+                library: vec![],
                 helpers: BTreeSet::new(),
             };
             let body: String = expected.iter().map(|line| format!("\t{line}\n")).collect();
@@ -1306,7 +1306,7 @@ func (ResultErr[T, E]) isResult(T, E) {}
                     body: vec![Statement::Return(Expr::Bool(true))],
                 },
             ],
-            library: BTreeSet::new(),
+            library: vec![],
             helpers: BTreeSet::new(),
         };
         let expected = [
@@ -1414,7 +1414,7 @@ func (ResultErr[T, E]) isResult(T, E) {}
                         otherwise: vec![],
                     }],
                 }],
-                library: BTreeSet::new(),
+                library: vec![],
                 helpers: BTreeSet::new(),
             };
             let text = file.to_string();
@@ -1498,7 +1498,7 @@ func (ResultErr[T, E]) isResult(T, E) {}
                 package: package.parse().unwrap(),
                 definitions: vec![],
                 functions: vec![],
-                library: BTreeSet::new(),
+                library: vec![],
                 helpers: BTreeSet::from([helper]),
             };
             let text = file.to_string();
@@ -1517,7 +1517,7 @@ func (ResultErr[T, E]) isResult(T, E) {}
             package: package.parse().unwrap(),
             definitions: vec![],
             functions: vec![],
-            library: BTreeSet::new(),
+            library: vec![],
             helpers: BTreeSet::from([HelperName::Add, HelperName::Neg]),
         };
         let text = file.to_string();

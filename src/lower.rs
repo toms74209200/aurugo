@@ -39,7 +39,7 @@ pub(crate) fn lower(package: &PackageName, program: &Program) -> go::File {
         package: package.clone(),
         definitions: definitions.collect(),
         functions,
-        library: program.library.clone(),
+        library: program.library(),
         helpers: helpers.into_iter().flatten().collect(),
     }
 }
@@ -566,7 +566,6 @@ mod tests {
         let package = format!("p{}", RandomState::new().hash_one("package"));
         let package: PackageName = package.parse().unwrap();
         let program = Program {
-            library: BTreeSet::new(),
             definitions: vec![],
             functions: vec![Function {
                 name: ExportedName::from("f"),
@@ -608,7 +607,7 @@ mod tests {
                 result: go::Type::Bool,
                 body: vec![go::Statement::Return(go::Expr::Bool(true))],
             }],
-            library: BTreeSet::new(),
+            library: vec![],
             helpers: BTreeSet::new(),
         };
         assert_eq!(lower(&package, &program), expected);
@@ -621,7 +620,6 @@ mod tests {
         let [first, second, a, b] = ["first", "second", "a", "b"].map(ExportedName::from);
         let id = TypeId(1);
         let program = Program {
-            library: BTreeSet::new(),
             definitions: vec![
                 Definition {
                     name: first.clone(),
@@ -659,7 +657,6 @@ mod tests {
         let package: PackageName = package.parse().unwrap();
         let [first, second, a, b] = ["first", "second", "a", "b"].map(ExportedName::from);
         let program = Program {
-            library: BTreeSet::new(),
             definitions: vec![
                 Definition {
                     name: first.clone(),

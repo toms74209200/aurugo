@@ -1,15 +1,14 @@
 mod inference;
 mod unknowns;
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::HashMap;
 use std::rc::Rc;
 
 use crate::error::{Error, Reason};
-use crate::library::{Constructor, LibraryType};
+use crate::library::Constructor;
 use crate::names::ExportedName;
 use crate::primitive::Integer;
 use crate::program::{Content, Definition, Function, Program, TooManyParts, Type, TypeId};
-use crate::resolve::unknowns::Unknowns;
 use crate::syntax;
 
 struct Items<'a> {
@@ -69,7 +68,7 @@ pub(crate) fn resolve(source: &syntax::File) -> Result<Program, Error> {
             (name, variant.line)
         })
     });
-    let names = written.chain(variants);
+    let names: Vec<(ExportedName, usize)> = written.chain(variants).collect();
 
     let declarations = source.definitions.iter();
     let declarations = declarations
@@ -169,34 +168,7 @@ pub(crate) fn resolve(source: &syntax::File) -> Result<Program, Error> {
     let functions = source.functions.iter().zip(&signatures);
     let functions =
         functions.map(|(function, signature)| inference::function(&items, signature, function));
-    let functions: Vec<(Function, BTreeSet<LibraryType>)> = functions.collect::<Result<_, _>>()?;
-    let (functions, used): (_, Vec<_>) = functions.into_iter().unzip();
-    let fields = declarations.iter().flat_map(|declaration| {
-        let fields: Vec<&Field> = match &declaration.inside {
-            Inside::Struct(fields) => fields.iter().collect(),
-            Inside::Units(_) => Vec::new(),
-            Inside::Variants(variants) => {
-                variants.iter().flat_map(|(_, _, fields)| fields).collect()
-            }
-        };
-        let line = declaration.rust_name.line;
-        fields.into_iter().map(move |field| (line, &field.ty))
-    });
-    let in_fields = fields.fold(Unknowns::default(), |mut unknowns, (line, ty)| {
-        unknowns.declared(line, ty);
-        unknowns
-    });
-    let library: BTreeSet<LibraryType> = used
-        .into_iter()
-        .flatten()
-        .chain(in_fields.library)
-        .collect();
-    let reserved = library.iter().flat_map(|library| {
-        let constructors = library.constructors().map(Constructor::go_name);
-        [library.go_name()].into_iter().chain(constructors)
-    });
-    let reserved = reserved.map(|name| (name, 0));
-    distinct(reserved.chain(names), "second item named in Go")?;
+    let functions: Vec<Function> = functions.collect::<Result<_, _>>()?;
     let definitions = declarations.into_iter().map(|declaration| {
         let fields = |fields: Vec<Field>| {
             let fields = fields.into_iter();
@@ -216,11 +188,23 @@ pub(crate) fn resolve(source: &syntax::File) -> Result<Program, Error> {
         let name = declaration.name;
         Definition { name, content }
     });
-    Ok(Program {
+    let program = Program {
         definitions: definitions.collect(),
         functions,
-        library,
-    })
+    };
+    let reserved = program.library().into_iter().flat_map(|library| {
+        let constructors = library.constructors().map(Constructor::go_name);
+        [library.go_name()].into_iter().chain(constructors)
+    });
+    let reserved: Vec<ExportedName> = reserved.collect();
+    let construct = "second item named in Go";
+    let is_free = |(name, line): &(ExportedName, usize)| match reserved.contains(name) {
+        true => Err(repeated(construct, name, *line)),
+        false => Ok(()),
+    };
+    names.iter().try_for_each(is_free)?;
+    distinct(names.into_iter(), construct)?;
+    Ok(program)
 }
 
 fn variants_of(definition: &syntax::Definition) -> &[syntax::Variant] {
@@ -258,6 +242,12 @@ fn positional(
     fields.collect()
 }
 
+fn repeated(construct: &'static str, name: &ExportedName, line: usize) -> Error {
+    let name = name.to_string();
+    let reason = Reason::Meaning { construct, name };
+    Error { line, reason }
+}
+
 fn distinct(
     mut names: impl Iterator<Item = (ExportedName, usize)>,
     construct: &'static str,
@@ -268,13 +258,7 @@ fn distinct(
                 taken.insert(name, line);
                 Ok(taken)
             }
-            Some(other) => Err(Error {
-                line: line.max(other),
-                reason: Reason::Meaning {
-                    construct,
-                    name: name.to_string(),
-                },
-            }),
+            Some(other) => Err(repeated(construct, &name, line.max(other))),
         }
     });
     taken.map(|_: HashMap<ExportedName, usize>| ())
@@ -421,6 +405,7 @@ fn integer(name: &str) -> Option<Integer> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::library::LibraryType;
     use crate::parse::parse;
     use crate::primitive::{Arithmetic, Equality, Logical, Operator, Ordering, Sign};
     use crate::program::{Block, Expr, Kind, Let, Local, LocalId, Outcome, StrMethod, Usage};
@@ -469,7 +454,6 @@ mod tests {
                 Ok(Program {
                     definitions: vec![],
                     functions,
-                    library: BTreeSet::new(),
                 }),
                 "{written}"
             );
@@ -507,10 +491,32 @@ mod tests {
             ("fn f(a: bool) -> Option<u8> { f(a) }", option),
             ("fn f() -> bool { None == Some(1u8) }", option),
             ("fn f() -> bool { Ok(1u8) == Err(true) }", result),
+            ("fn f() -> bool { !({ None == Some(1u8) }) }", option),
+            ("fn f(a: bool) -> bool { let b = Some(a); a }", option),
+            ("fn f(a: bool) -> bool { f(Some(a) == None) }", option),
+            (
+                "fn f(a: bool) -> bool { if a { a } else { None == Some(a) } }",
+                option,
+            ),
+            (
+                "fn f(a: bool) -> bool { match a { true => a, _ => None == Some(a) } }",
+                option,
+            ),
+            (
+                "struct S { a: bool } fn f(a: bool) -> S { S { a: None == Some(a) } }",
+                option,
+            ),
+            ("fn f(a: &Option<u8>) -> bool { true }", option),
+            ("fn f(a: Option<Result<u8, u8>>) -> bool { true }", both),
+            ("fn f(a: Result<u8, Option<u8>>) -> bool { true }", both),
+            (
+                "enum E { A, B } struct S {} fn f(a: E) -> u8 { 1 + 2 }",
+                &[],
+            ),
         ];
         for (source, expected) in cases {
             let program = resolve(&parse(source).unwrap()).unwrap();
-            assert_eq!(Vec::from_iter(program.library), expected, "{source}");
+            assert_eq!(program.library(), expected, "{source}");
         }
     }
 
