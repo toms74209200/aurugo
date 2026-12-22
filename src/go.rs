@@ -279,12 +279,11 @@ struct Struct<'a> {
 impl Display for Struct<'_> {
     fn fmt(&self, f: &mut Formatter<'_>) -> Result {
         let Struct { name, fields } = self;
-        if fields.is_empty() {
-            return writeln!(f, "type {name} struct{{}}");
-        }
-        writeln!(f, "type {name} struct {{")?;
         let names: Vec<String> = fields.iter().map(|(name, _)| name.to_string()).collect();
-        let width = names.iter().map(String::len).max().unwrap_or_default();
+        let Some(width) = names.iter().map(String::len).max() else {
+            return writeln!(f, "type {name} struct{{}}");
+        };
+        writeln!(f, "type {name} struct {{")?;
         for (name, (_, ty)) in names.iter().zip(*fields) {
             writeln!(f, "\t{name:width$} {ty}")?;
         }
