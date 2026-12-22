@@ -62,15 +62,15 @@ impl std::fmt::Display for PackageName {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub(crate) struct ItemName(String);
+pub(crate) struct ExportedName(String);
 
-impl std::fmt::Display for ItemName {
+impl std::fmt::Display for ExportedName {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(&self.0)
     }
 }
 
-impl From<&str> for ItemName {
+impl From<&str> for ExportedName {
     fn from(rust_name: &str) -> Self {
         let pascal: String = rust_name
             .split('_')
@@ -81,9 +81,9 @@ impl From<&str> for ItemName {
             })
             .collect();
         if pascal.starts_with(char::is_uppercase) {
-            ItemName(pascal)
+            ExportedName(pascal)
         } else {
-            ItemName(format!("X{pascal}"))
+            ExportedName(format!("X{pascal}"))
         }
     }
 }
@@ -161,14 +161,14 @@ mod tests {
     }
 
     #[test]
-    fn when_item_name_with_rust_names_then_returns_pascal_case() {
+    fn when_exported_name_with_rust_names_then_returns_pascal_case() {
         let cases = [
             ("larger_of", "LargerOf"),
             ("_hidden", "Hidden"),
             ("_1", "X1"),
         ];
         for (rust, go) in cases {
-            assert_eq!(ItemName::from(rust).to_string(), go);
+            assert_eq!(ExportedName::from(rust).to_string(), go);
         }
     }
 

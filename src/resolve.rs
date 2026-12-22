@@ -5,13 +5,13 @@ mod unknowns;
 use std::collections::HashSet;
 
 use crate::error::{Error, Reason};
-use crate::names::ItemName;
+use crate::names::ExportedName;
 use crate::primitive::Integer;
 use crate::program::{Program, Referent, Type};
 use crate::syntax;
 
 struct Signature {
-    name: ItemName,
+    name: ExportedName,
     parameters: Vec<Type>,
     result: Type,
 }
@@ -20,7 +20,7 @@ pub(crate) fn resolve(source: &[syntax::Function]) -> Result<Program, Error> {
     let (_, signatures) = source.iter().try_fold(
         (HashSet::new(), Vec::new()),
         |(mut names, mut signatures), function| {
-            let name = ItemName::from(function.name.text.as_str());
+            let name = ExportedName::from(function.name.text.as_str());
             if !names.insert(name.clone()) {
                 return Err(Error {
                     line: function.name.line,
@@ -125,7 +125,7 @@ mod tests {
         for (written, ty) in cases {
             let source = format!("fn f(a: {written}) -> {written} {{ a }}");
             let expected = Function {
-                name: ItemName::from("f"),
+                name: ExportedName::from("f"),
                 parameters: vec![LocalId(0)],
                 locals: vec![Local {
                     name: "a".to_string(),
@@ -237,7 +237,7 @@ mod tests {
         let source = "fn is_low(a: u8, b: bool) -> bool { !is_low(1, b) }";
         let functions = resolve(&parse(source).unwrap()).unwrap().functions;
         let call = Kind::Call {
-            function: ItemName::from("is_low"),
+            function: ExportedName::from("is_low"),
             arguments: vec![
                 Expr {
                     ty: Type::Integer(Integer::U8),

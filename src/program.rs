@@ -1,4 +1,4 @@
-use crate::names::ItemName;
+use crate::names::ExportedName;
 use crate::primitive::{Arithmetic, Integer, Operator, Sign};
 
 #[derive(Debug, PartialEq, Eq)]
@@ -8,7 +8,7 @@ pub(crate) struct Program {
 
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct Function {
-    pub(crate) name: ItemName,
+    pub(crate) name: ExportedName,
     pub(crate) parameters: Vec<LocalId>,
     pub(crate) locals: Vec<Local<Type>>,
     pub(crate) result: Type,
@@ -93,7 +93,7 @@ pub(crate) enum Kind<T> {
         right: Box<Expr<T>>,
     },
     Call {
-        function: ItemName,
+        function: ExportedName,
         arguments: Vec<Expr<T>>,
     },
     StrMethod {
