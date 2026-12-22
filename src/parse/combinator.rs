@@ -498,23 +498,47 @@ mod tests {
             unread: 1,
             expected: "less nesting",
         });
-        let cases = [
-            (0, 0, Ok((0, 1))),
-            (0, 1, Ok((0, 1))),
-            (0, 2, Ok((0, 2))),
-            (TALLEST_TREE - 1, 0, Ok((TALLEST_TREE - 1, 1))),
-            (TALLEST_TREE, 0, Err(refused)),
-        ];
-        for (nesting, height, expected) in cases {
+        for (nesting, expected) in [
+            (0, Ok(())),
+            (TALLEST_TREE - 1, Ok(())),
+            (TALLEST_TREE, Err(refused)),
+        ] {
             let tokens = lex("=");
             let input = Input {
                 tokens: &tokens,
                 nesting,
-                height,
+                height: 0,
             };
-            let after = nested(symbol("="))(input);
-            let after = after.map(|((), rest)| (rest.nesting, rest.height));
-            assert_eq!(after, expected, "{nesting} {height}");
+            let value = nested(symbol("="))(input).map(|(value, _)| value);
+            assert_eq!(value, expected, "{nesting}");
+        }
+    }
+
+    #[test]
+    fn when_nested_with_nesting_around_it_then_returns_the_same_nesting_after_it() {
+        for nesting in [0, 1, TALLEST_TREE - 1] {
+            let tokens = lex("=");
+            let input = Input {
+                tokens: &tokens,
+                nesting,
+                height: 0,
+            };
+            let after = nested(symbol("="))(input).map(|((), rest)| rest.nesting);
+            assert_eq!(after, Ok(nesting));
+        }
+    }
+
+    #[test]
+    fn when_nested_with_taller_tree_before_it_then_returns_the_greater_height() {
+        for (before, expected) in [(0, 1), (1, 1), (2, 2)] {
+            let tokens = lex("=");
+            let input = Input {
+                tokens: &tokens,
+                nesting: 0,
+                height: before,
+            };
+            let after = nested(symbol("="))(input).map(|((), rest)| rest.height);
+            assert_eq!(after, Ok(expected), "{before}");
         }
     }
 }
