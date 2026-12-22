@@ -1,21 +1,28 @@
 use std::ffi::OsString;
 use std::path::PathBuf;
 
+use crate::file_name::{GoFileName, NotAlwaysBuilt};
 use crate::names::PackageName;
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq)]
 pub struct Args {
     pub input: PathBuf,
     pub outdir: PathBuf,
-    pub file: PathBuf,
+    pub file: GoFileName,
     pub package: PackageName,
 }
 
-#[derive(Debug, PartialEq, Eq)]
-pub struct Usage;
+#[derive(Debug, PartialEq)]
+pub enum Usage {
+    Arguments,
+    FileName(NotAlwaysBuilt),
+}
 
 impl std::fmt::Display for Usage {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if let Usage::FileName(name) = self {
+            writeln!(f, "{name}")?;
+        }
         f.write_str(
             "usage: aurugo <file.rs> <outdir>\nthe last part of <outdir> names the Go package: lowercase letters and digits, not a Go keyword",
         )
@@ -25,14 +32,17 @@ impl std::fmt::Display for Usage {
 impl Args {
     pub fn parse(args: &[OsString]) -> Result<Self, Usage> {
         let [input, outdir] = args else {
-            return Err(Usage);
+            return Err(Usage::Arguments);
         };
         let input = PathBuf::from(input);
-        let stem = input.file_stem().ok_or(Usage)?;
+        let stem = input.file_stem().ok_or(Usage::Arguments)?;
         let outdir = PathBuf::from(outdir);
-        let name = outdir.file_name().ok_or(Usage)?;
-        let package = name.to_string_lossy().parse().map_err(|_| Usage)?;
-        let file = PathBuf::from(stem).with_extension("go");
+        let name = outdir.file_name().ok_or(Usage::Arguments)?;
+        let package = name
+            .to_string_lossy()
+            .parse()
+            .map_err(|_| Usage::Arguments)?;
+        let file = GoFileName::try_from(stem).map_err(Usage::FileName)?;
         Ok(Args {
             input,
             outdir,
@@ -57,7 +67,7 @@ mod tests {
         let expected = Args {
             input: PathBuf::from(format!("src/{stem}.rs")),
             outdir: PathBuf::from(format!("out/{package}")),
-            file: PathBuf::from(format!("{stem}.go")),
+            file: GoFileName::try_from(stem.as_ref()).unwrap(),
             package: package.parse().unwrap(),
         };
         assert_eq!(Args::parse(&args), Ok(expected));
@@ -74,14 +84,21 @@ mod tests {
         ];
         for case in cases {
             let args: Vec<OsString> = case.iter().map(OsString::from).collect();
-            assert_eq!(Args::parse(&args), Err(Usage), "{case:?}");
+            assert_eq!(Args::parse(&args), Err(Usage::Arguments), "{case:?}");
         }
+    }
+
+    #[test]
+    fn when_parse_with_file_that_go_leaves_out_then_returns_the_reason_before_the_usage() {
+        let usage = Args::parse(&["a_test.rs", "out"].map(OsString::from)).unwrap_err();
+        let reason = GoFileName::try_from("a_test".as_ref()).unwrap_err();
+        assert_eq!(usage.to_string(), format!("{reason}\n{}", Usage::Arguments));
     }
 
     #[test]
     fn when_display_with_usage_then_returns_command_line() {
         assert!(
-            Usage
+            Usage::Arguments
                 .to_string()
                 .starts_with("usage: aurugo <file.rs> <outdir>\n")
         );

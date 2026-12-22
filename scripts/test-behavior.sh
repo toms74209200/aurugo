@@ -46,4 +46,10 @@ for source in tests/refusals/*.rs; do
 	[ "$message" = "$source: $expected" ] || { echo "FAIL $name: \"$message\", expected \"$source: $expected\""; result=1; }
 	[ ! -e "$work/refused" ] || { echo "FAIL $name: aurugo writes output for a refused source"; exit 1; }
 done
+platforms=$(sed -n 's/^\t"\(.*\)": *true,$/\1/p' "$(go env GOROOT)/src/internal/syslist/syslist.go") || exit 2
+[ -n "$platforms" ] || { echo "test-behavior: Go lists no system or architecture" >&2; exit 2; }
+for platform in $platforms; do
+	target/debug/aurugo "$work/a_$platform.rs" "$work/refused" 2>/dev/null
+	[ $? -eq 2 ] || { echo "FAIL a_$platform.rs: aurugo accepts a file that Go builds only for $platform"; result=1; }
+done
 exit $result
