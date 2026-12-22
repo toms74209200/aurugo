@@ -43,7 +43,7 @@ impl Unknowns {
         Inferred::Integer(unknown)
     }
 
-    pub(crate) fn found(&self, ty: Inferred) -> Inferred {
+    fn found(&self, ty: Inferred) -> Inferred {
         match ty {
             Inferred::Known(_) => ty,
             Inferred::Integer(unknown) => match self.findings[unknown.0] {
