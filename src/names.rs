@@ -31,7 +31,7 @@ const PREDECLARED: [&str; 13] = [
     "uint64", "uint8",
 ];
 
-const HELPERS: [&str; 5] = ["add", "div", "mul", "rem", "sub"];
+const HELPERS: [&str; 6] = ["add", "div", "mul", "neg", "rem", "sub"];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PackageName(String);

@@ -173,6 +173,7 @@ impl Inference<'_> {
                 })
             }
             syntax::Kind::Negative(operand) => match self.expr(operand)? {
+                Expr { ty, .. } if ty == bool => mistyped(),
                 Expr {
                     ty,
                     kind:
@@ -185,7 +186,10 @@ impl Inference<'_> {
                     let kind = Kind::Integer { sign, magnitude };
                     Ok(Expr { ty, kind })
                 }
-                _ => unsupported("operator on a value", "-"),
+                operand => Ok(Expr {
+                    ty: operand.ty,
+                    kind: Kind::Negative(Box::new(operand)),
+                }),
             },
             syntax::Kind::Arithmetic {
                 operator,

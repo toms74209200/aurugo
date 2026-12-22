@@ -25,7 +25,7 @@ macro_rules! show_binary {
 }
 
 macro_rules! show_signed {
-    ($ty:ident, $sum:ident, $difference:ident, $product:ident, $quotient:ident, $remainder:ident) => {
+    ($ty:ident, $sum:ident, $difference:ident, $product:ident, $quotient:ident, $remainder:ident, $opposite:ident) => {
         let (min, max) = ($ty::MIN, $ty::MAX);
         let values = [
             min,
@@ -53,6 +53,11 @@ macro_rules! show_signed {
             $quotient,
             $remainder
         );
+        for a in values {
+            show(&format!("{} -({a})", stringify!($ty)), || {
+                sample::$opposite(a)
+            });
+        }
     };
 }
 
@@ -94,7 +99,8 @@ fn main() {
         difference_i8,
         product_i8,
         quotient_i8,
-        remainder_i8
+        remainder_i8,
+        opposite_i8
     );
     show_signed!(
         i16,
@@ -102,7 +108,8 @@ fn main() {
         difference_i16,
         product_i16,
         quotient_i16,
-        remainder_i16
+        remainder_i16,
+        opposite_i16
     );
     show_signed!(
         i32,
@@ -110,7 +117,8 @@ fn main() {
         difference_i32,
         product_i32,
         quotient_i32,
-        remainder_i32
+        remainder_i32,
+        opposite_i32
     );
     show_signed!(
         i64,
@@ -118,7 +126,8 @@ fn main() {
         difference_i64,
         product_i64,
         quotient_i64,
-        remainder_i64
+        remainder_i64,
+        opposite_i64
     );
     show_signed!(
         isize,
@@ -126,7 +135,8 @@ fn main() {
         difference_isize,
         product_isize,
         quotient_isize,
-        remainder_isize
+        remainder_isize,
+        opposite_isize
     );
     show_unsigned!(
         u8,

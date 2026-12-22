@@ -16,6 +16,7 @@ pub(crate) struct File {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum Helper {
     Calculate(Arithmetic),
+    Negate,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -185,6 +186,17 @@ func rem[T integer](a, b T) T {
 }
 "#
             }
+            Helper::Negate => {
+                r#"
+// neg returns -a, or panics if T cannot hold it.
+func neg[T integer](a T) T {
+	if a < 0 && -a < 0 {
+		panic("attempt to negate with overflow")
+	}
+	return -a
+}
+"#
+            }
         })
     }
 }
@@ -204,6 +216,7 @@ impl Display for Callee {
             Helper::Calculate(Arithmetic::Multiply) => "mul",
             Helper::Calculate(Arithmetic::Divide(Division::Quotient)) => "div",
             Helper::Calculate(Arithmetic::Divide(Division::Remainder)) => "rem",
+            Helper::Negate => "neg",
         };
         match type_argument {
             Some(ty) => write!(f, "{name}[{ty}]"),
@@ -651,6 +664,7 @@ mod tests {
                 Helper::Calculate(Arithmetic::Divide(Division::Remainder)),
                 "rem",
             ),
+            (Helper::Negate, "neg"),
         ];
         for (helper, name) in cases {
             let package = format!("p{}", RandomState::new().hash_one("package"));

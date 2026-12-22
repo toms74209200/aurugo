@@ -68,6 +68,7 @@ pub(crate) enum Kind<T> {
     },
     Local(LocalId),
     Not(Box<Expr<T>>),
+    Negative(Box<Expr<T>>),
     Arithmetic {
         operator: Arithmetic,
         left: Box<Expr<T>>,
@@ -117,6 +118,7 @@ impl<T> Expr<T> {
             Kind::Integer { sign, magnitude } => Kind::Integer { sign, magnitude },
             Kind::Local(local) => Kind::Local(local),
             Kind::Not(operand) => Kind::Not(Box::new(operand.map(convert))),
+            Kind::Negative(operand) => Kind::Negative(Box::new(operand.map(convert))),
             Kind::Arithmetic {
                 operator,
                 left,
