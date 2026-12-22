@@ -9,7 +9,8 @@ use crate::parse::token::{
 };
 use crate::primitive::{Arithmetic, Division, Equality, Logical, Operator, Ordering};
 use crate::syntax::{
-    Block, Content, Definition, Expr, Field, File, Function, Kind, Let, Name, Parameter, Type,
+    Block, Content, Definition, Expr, Field, Fields, File, Function, Kind, Let, Name, Parameter,
+    Path, Type, Variant,
 };
 
 enum Item {
@@ -22,10 +23,15 @@ pub(crate) fn file(input: Input<'_>) -> Parsed<'_, File> {
         map(definition, Item::Definition),
         map(function, Item::Function),
     ));
-    let kind = expecting("a function or a struct", kind);
+    let kind = expecting("a function, a struct or an enum", kind);
     let plain = sequence((optional(visibility), kind), |(_, item)| item);
     let derived = sequence(
-        (derive, many(derive), optional(visibility), definition),
+        (
+            derive,
+            many(derive),
+            optional(visibility),
+            expecting("a struct or an enum", definition),
+        ),
         |(first, more, _, definition)| {
             let derives = std::iter::once(first).chain(more).flatten().collect();
             Item::Definition(Definition {
@@ -35,7 +41,7 @@ pub(crate) fn file(input: Input<'_>) -> Parsed<'_, File> {
         },
     );
     let item = either((derived, plain));
-    let end = expecting("a function or a struct", end);
+    let end = expecting("a function, a struct or an enum", end);
     sequence((many(item), end), |(items, _)| {
         let file = File {
             definitions: Vec::new(),
@@ -71,20 +77,37 @@ fn visibility(input: Input<'_>) -> Parsed<'_, ()> {
 }
 
 fn definition(input: Input<'_>) -> Parsed<'_, Definition> {
+    let build = |(_, name, content)| Definition {
+        derives: Vec::new(),
+        name,
+        content,
+    };
+    let fields = map(expecting("named fields", named_fields), Content::Struct);
+    let variants = enclosed("{", separated(variant, symbol(",")), "}");
+    let variants = map(variants, Content::Enum);
+    let definition = either((
+        sequence((keyword("struct"), name, fields), build),
+        sequence((keyword("enum"), name, variants), build),
+    ));
+    definition(input)
+}
+
+fn variant(input: Input<'_>) -> Parsed<'_, Variant> {
+    let types = enclosed("(", separated(ty, symbol(",")), ")");
+    let fields = either((map(types, Fields::Tuple), map(named_fields, Fields::Named)));
+    let variant = sequence((name, optional(fields)), |(name, fields)| {
+        let fields = fields.unwrap_or(Fields::Unit);
+        Variant { name, fields }
+    });
+    variant(input)
+}
+
+fn named_fields(input: Input<'_>) -> Parsed<'_, Vec<Field>> {
     let field = sequence(
         (optional(visibility), name, symbol(":"), ty),
         |(_, name, _, ty)| Field { name, ty },
     );
-    let fields = enclosed("{", separated(field, symbol(",")), "}");
-    let fields = expecting("named fields", fields);
-    let structure = sequence((keyword("struct"), name, fields), |(_, name, fields)| {
-        Definition {
-            derives: Vec::new(),
-            name,
-            content: Content::Struct(fields),
-        }
-    });
-    structure(input)
+    enclosed("{", separated(field, symbol(",")), "}")(input)
 }
 
 fn function(input: Input<'_>) -> Parsed<'_, Function> {
@@ -171,30 +194,35 @@ fn expr_before_block(input: Input<'_>) -> Parsed<'_, Expr> {
 type Rule<T> = for<'a> fn(Input<'a>) -> Parsed<'a, T>;
 
 fn named(input: Input<'_>) -> Parsed<'_, Kind> {
-    let fields = map(fields, After::Fields);
-    let arguments = map(arguments, After::Arguments);
-    with_name(either((fields, arguments)))(input)
+    let values = either((map(values, Fields::Named), map(arguments, Fields::Tuple)));
+    with_name(values)(input)
 }
 
 fn named_before_block(input: Input<'_>) -> Parsed<'_, Kind> {
-    with_name(map(arguments, After::Arguments))(input)
+    with_name(map(arguments, Fields::Tuple))(input)
 }
 
-enum After {
-    Fields(Vec<(Name, Expr)>),
-    Arguments(Vec<Expr>),
-}
-
-fn with_name<'a>(after: impl Parser<'a, After>) -> impl Parser<'a, Kind> {
-    sequence((name, optional(after)), |(name, after)| {
+fn with_name<'a>(values: impl Parser<'a, Fields<Expr, (Name, Expr)>>) -> impl Parser<'a, Kind> {
+    let variant = sequence((symbol("::"), name), |(_, variant)| variant);
+    let parts = (name, optional(variant), optional(values));
+    sequence(parts, |(name, variant, values)| {
+        let fields = values.unwrap_or(Fields::Unit);
+        if let Some(variant) = variant {
+            let definition = name;
+            let path = Path {
+                definition,
+                variant,
+            };
+            return Kind::Variant { path, fields };
+        }
         let name = name.text;
-        match after {
-            Some(After::Fields(fields)) => Kind::Struct { name, fields },
-            Some(After::Arguments(arguments)) => Kind::Call {
+        match fields {
+            Fields::Unit => Kind::Local(name),
+            Fields::Tuple(arguments) => Kind::Call {
                 function: name,
                 arguments,
             },
-            None => Kind::Local(name),
+            Fields::Named(fields) => Kind::Struct { name, fields },
         }
     })
 }
@@ -316,7 +344,7 @@ fn members<'a>(receiver: impl Parser<'a, Expr>) -> impl Parser<'a, Expr> {
     })
 }
 
-fn fields(input: Input<'_>) -> Parsed<'_, Vec<(Name, Expr)>> {
+fn values(input: Input<'_>) -> Parsed<'_, Vec<(Name, Expr)>> {
     let value = sequence((symbol(":"), expr), |(_, value)| value);
     let field = sequence((name, optional(value)), |(name, value)| {
         let variable = || Expr {

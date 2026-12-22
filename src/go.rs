@@ -21,6 +21,8 @@ pub(crate) struct Definition {
 #[derive(Debug, PartialEq)]
 pub(crate) enum Content {
     Struct(Vec<(ExportedName, Type)>),
+    Constants(Vec<ExportedName>),
+    Interface(Vec<(ExportedName, Vec<(ExportedName, Type)>)>),
 }
 
 #[derive(Debug, PartialEq)]
@@ -73,6 +75,7 @@ pub(crate) enum Expr {
     },
     Text(String),
     Local(LocalName),
+    Constant(ExportedName),
     Not(Box<Expr>),
     Binary {
         operator: Operator,
@@ -106,7 +109,7 @@ pub(crate) enum Callee {
         type_argument: Option<Integer>,
     },
     Len,
-    Conversion(Integer),
+    Conversion(Type),
 }
 
 #[derive(Debug, PartialEq)]
@@ -128,18 +131,29 @@ impl Display for File {
     fn fmt(&self, f: &mut Formatter<'_>) -> Result {
         writeln!(f, "package {}", self.package)?;
         for Definition { name, content } in &self.definitions {
-            let Content::Struct(fields) = content;
-            if fields.is_empty() {
-                writeln!(f, "\ntype {name} struct{{}}")?;
-                continue;
+            match content {
+                Content::Struct(fields) => write!(f, "\n{}", Struct { name, fields })?,
+                Content::Constants(constants) => {
+                    writeln!(f, "\ntype {name} int")?;
+                    if let [first, rest @ ..] = constants.as_slice() {
+                        writeln!(f, "\nconst (\n\t{first} {name} = iota + 1")?;
+                        for constant in rest {
+                            writeln!(f, "\t{constant}")?;
+                        }
+                        f.write_str(")\n")?;
+                    }
+                }
+                Content::Interface(variants) => {
+                    writeln!(f, "\ntype {name} interface {{\n\tis{name}()\n}}")?;
+                    for (variant, fields) in variants {
+                        let structure = Struct {
+                            name: variant,
+                            fields,
+                        };
+                        write!(f, "\n{structure}\nfunc ({variant}) is{name}() {{}}\n")?;
+                    }
+                }
             }
-            writeln!(f, "\ntype {name} struct {{")?;
-            let names: Vec<String> = fields.iter().map(|(name, _)| name.to_string()).collect();
-            let width = names.iter().map(String::len).max().unwrap_or_default();
-            for (name, (_, ty)) in names.iter().zip(fields) {
-                writeln!(f, "\t{name:width$} {ty}")?;
-            }
-            f.write_str("}\n")?;
         }
         for function in &self.functions {
             let parameters: Vec<String> = function
@@ -231,6 +245,27 @@ type integer interface {
 }
 ";
 
+struct Struct<'a> {
+    name: &'a ExportedName,
+    fields: &'a [(ExportedName, Type)],
+}
+
+impl Display for Struct<'_> {
+    fn fmt(&self, f: &mut Formatter<'_>) -> Result {
+        let Struct { name, fields } = self;
+        if fields.is_empty() {
+            return writeln!(f, "type {name} struct{{}}");
+        }
+        writeln!(f, "type {name} struct {{")?;
+        let names: Vec<String> = fields.iter().map(|(name, _)| name.to_string()).collect();
+        let width = names.iter().map(String::len).max().unwrap_or_default();
+        for (name, (_, ty)) in names.iter().zip(*fields) {
+            writeln!(f, "\t{name:width$} {ty}")?;
+        }
+        f.write_str("}\n")
+    }
+}
+
 impl Display for Callee {
     fn fmt(&self, f: &mut Formatter<'_>) -> Result {
         match self {
@@ -244,7 +279,7 @@ impl Display for Callee {
                 type_argument: None,
             } => write!(f, "{helper}"),
             Callee::Len => f.write_str("len"),
-            Callee::Conversion(integer) => write!(f, "{}", Type::Integer(*integer)),
+            Callee::Conversion(ty) => write!(f, "{ty}"),
         }
     }
 }
@@ -336,7 +371,11 @@ impl Display for Expr {
 impl Expr {
     pub(crate) fn has_effect(&self) -> bool {
         match self {
-            Expr::Bool(_) | Expr::Integer { .. } | Expr::Text(_) | Expr::Local(_) => false,
+            Expr::Bool(_)
+            | Expr::Integer { .. }
+            | Expr::Text(_)
+            | Expr::Local(_)
+            | Expr::Constant(_) => false,
             Expr::Not(operand) => operand.has_effect(),
             Expr::Binary { left, right, .. } => left.has_effect() || right.has_effect(),
             Expr::Division { dividend, .. } => dividend.has_effect(),
@@ -397,6 +436,7 @@ impl Expr {
                 f.write_str("\"")
             }
             Expr::Local(name) => write!(f, "{name}"),
+            Expr::Constant(name) => write!(f, "{name}"),
             Expr::Not(operand) => {
                 f.write_str("!")?;
                 operand.write(f, Precedence::Unary, spacing, place)
@@ -554,8 +594,77 @@ mod tests {
     }
 
     #[test]
+    fn when_display_with_constants_then_returns_none_that_is_the_zero_value() {
+        let package = format!("p{}", RandomState::new().hash_one("package"));
+        let definitions = [("Never", &[][..]), ("Color", &["ColorRed", "ColorBlue"])];
+        let definitions = definitions.map(|(name, constants)| {
+            let constants = constants.iter().map(|name| ExportedName::from(*name));
+            Definition {
+                name: ExportedName::from(name),
+                content: Content::Constants(constants.collect()),
+            }
+        });
+        let file = File {
+            package: package.parse().unwrap(),
+            definitions: definitions.into(),
+            functions: vec![],
+            helpers: BTreeSet::new(),
+        };
+        let expected = [
+            &format!("package {package}"),
+            "",
+            "type Never int",
+            "",
+            "type Color int",
+            "",
+            "const (",
+            "\tColorRed Color = iota + 1",
+            "\tColorBlue",
+            ")",
+            "",
+        ];
+        assert_eq!(file.to_string(), expected.join("\n"));
+    }
+
+    #[test]
+    fn when_display_with_interface_then_returns_a_struct_for_each_variant() {
+        let package = format!("p{}", RandomState::new().hash_one("package"));
+        let [name, dot, square] = ["Shape", "ShapeDot", "ShapeSquare"].map(ExportedName::from);
+        let side = (ExportedName::from("Side"), Type::Bool);
+        let file = File {
+            package: package.parse().unwrap(),
+            definitions: vec![Definition {
+                name,
+                content: Content::Interface(vec![(dot, vec![]), (square, vec![side])]),
+            }],
+            functions: vec![],
+            helpers: BTreeSet::new(),
+        };
+        let expected = [
+            &format!("package {package}"),
+            "",
+            "type Shape interface {",
+            "\tisShape()",
+            "}",
+            "",
+            "type ShapeDot struct{}",
+            "",
+            "func (ShapeDot) isShape() {}",
+            "",
+            "type ShapeSquare struct {",
+            "\tSide bool",
+            "}",
+            "",
+            "func (ShapeSquare) isShape() {}",
+            "",
+        ];
+        assert_eq!(file.to_string(), expected.join("\n"));
+    }
+
+    #[test]
     fn when_display_with_each_literal_then_returns_go_literal() {
         let cases = [
+            (Expr::Constant(ExportedName::from("red")), "Red"),
             (Expr::Bool(true), "true"),
             (Expr::Bool(false), "false"),
             (
@@ -606,7 +715,7 @@ mod tests {
             arguments: vec![local],
         };
         let converted = Expr::Call {
-            callee: Callee::Conversion(Integer::Usize),
+            callee: Callee::Conversion(Type::Integer(Integer::Usize)),
             arguments: vec![length],
         };
         assert_eq!(converted.to_string(), "uint(len(a))");
@@ -1037,7 +1146,7 @@ mod tests {
             arguments: vec![argument],
         };
         let converted = |argument| Expr::Call {
-            callee: Callee::Conversion(Integer::Usize),
+            callee: Callee::Conversion(Type::Integer(Integer::Usize)),
             arguments: vec![argument],
         };
         let field = |receiver| Expr::Field {
@@ -1053,6 +1162,7 @@ mod tests {
         };
         let cases = [
             (Expr::Bool(true), false),
+            (Expr::Constant(ExportedName::from("a")), false),
             (one, false),
             (plain(), false),
             (Expr::Not(Box::new(plain())), false),

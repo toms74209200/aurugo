@@ -3,10 +3,14 @@ use std::collections::HashSet;
 use crate::error::{Error, Reason};
 use crate::names::ExportedName;
 use crate::primitive::{Arithmetic, Operator, Sign};
-use crate::program::{Block, Expr, Function, Kind, Let, Local, LocalId, Referent, Type, Usage};
+use crate::program::{
+    Block, Expr, Function, Kind, Let, Local, LocalId, Referent, Type, TypeId, Usage,
+};
 use crate::resolve::library::str_method;
 use crate::resolve::unknowns::{Inferred, Literal, Mismatch, Unknown, Unknowns, Unsolved};
-use crate::resolve::{Declaration, DerivedEquality, Items, Signature, integer, ty};
+use crate::resolve::{
+    Declaration, DerivedEquality, Field, Inside, Items, Signature, Variant, integer, ty,
+};
 use crate::syntax;
 
 const REFERENCE_TO_STR: Inferred = Inferred::Known(Type::Reference(Referent::Str));
@@ -73,7 +77,23 @@ pub(crate) fn function(
     })
 }
 
-impl Inference<'_> {
+impl<'a> Inference<'a> {
+    fn variant(&self, path: &syntax::Path) -> Result<(TypeId, Variant<'a>), Error> {
+        let syntax::Path {
+            definition,
+            variant,
+        } = path;
+        let found = (definition.text.as_str(), variant.text.as_str());
+        let found = self.items.variants.get(&found).copied();
+        found.ok_or_else(|| Error {
+            line: definition.line,
+            reason: Reason::Meaning {
+                construct: "path",
+                name: format!("{}::{}", definition.text, variant.text),
+            },
+        })
+    }
+
     fn block(&mut self, source: &syntax::Block) -> Result<Block<Inferred, Unknown>, Error> {
         let outside = self.visible.len();
         let lets = source
@@ -122,7 +142,7 @@ impl Inference<'_> {
     fn fields(
         &mut self,
         line: usize,
-        declaration: &Declaration<'_>,
+        declared: &[Field],
         source: &[(syntax::Name, syntax::Expr)],
     ) -> Result<Vec<(ExportedName, OpenExpr)>, Error> {
         let unsupported = |line, construct, name: &str| {
@@ -135,7 +155,8 @@ impl Inference<'_> {
         };
         let values = source.iter().enumerate().map(|(index, (name, value))| {
             let unsupported = |construct| unsupported(name.line, construct, &name.text);
-            let field = declaration.field(&name.text);
+            let mut declared = declared.iter();
+            let field = declared.find(|field| field.rust_name == name.text);
             let field = field.ok_or_else(|| unsupported("field"))?;
             if given(&source[..index], &name.text) {
                 return Err(unsupported("second value for field"));
@@ -144,9 +165,9 @@ impl Inference<'_> {
             Ok((field.name.clone(), value))
         });
         let values = values.collect::<Result<_, _>>()?;
-        let mut declared = declaration.fields.iter();
-        match declared.find(|field| !given(source, field.rust_name)) {
-            Some(missing) => Err(unsupported(line, "missing field", missing.rust_name)),
+        let mut declared = declared.iter();
+        match declared.find(|field| !given(source, &field.rust_name)) {
+            Some(missing) => Err(unsupported(line, "missing field", &missing.rust_name)),
             None => Ok(values),
         }
     }
@@ -376,15 +397,53 @@ impl Inference<'_> {
                 })
             }
             syntax::Kind::Struct { name, fields } => {
-                let Some(id) = self.items.types.get(name.as_str()) else {
+                let id = self.items.types.get(name.as_str());
+                let found = id.map(|id| (*id, &self.items.declarations[id.0]));
+                let Some((
+                    id,
+                    Declaration {
+                        name,
+                        inside: Inside::Struct(declared),
+                        ..
+                    },
+                )) = found
+                else {
                     return unsupported("struct", name);
                 };
-                let id = *id;
                 let ty = Inferred::Known(Type::Defined(id));
-                let declaration = &self.items.declarations[id.0];
-                let fields = self.fields(line, declaration, fields)?;
-                let name = declaration.name.clone();
+                let fields = self.fields(line, declared, fields)?;
+                let name = name.clone();
                 let kind = Kind::Struct { name, fields };
+                Ok(Expr { ty, kind })
+            }
+            syntax::Kind::Variant { path, fields } => {
+                let (id, variant) = self.variant(path)?;
+                let declared = match variant {
+                    Variant::Unit(_) => &[],
+                    Variant::WithFields(_, declared) => declared,
+                };
+                let fields = match fields {
+                    syntax::Fields::Named(values) => self.fields(line, declared, values)?,
+                    syntax::Fields::Tuple(values) if values.len() == declared.len() => {
+                        let values = declared.iter().zip(values).map(|(field, value)| {
+                            let value = self.typed(value, Inferred::Known(field.ty))?;
+                            Ok((field.name.clone(), value))
+                        });
+                        values.collect::<Result<_, _>>()?
+                    }
+                    syntax::Fields::Unit if declared.is_empty() => Vec::new(),
+                    syntax::Fields::Unit | syntax::Fields::Tuple(_) => {
+                        return unsupported("number of fields for", &path.variant.text);
+                    }
+                };
+                let kind = match variant {
+                    Variant::Unit(name) => Kind::Unit(name.clone()),
+                    Variant::WithFields(name, _) => {
+                        let name = name.clone();
+                        Kind::Struct { name, fields }
+                    }
+                };
+                let ty = Inferred::Known(Type::Defined(id));
                 Ok(Expr { ty, kind })
             }
             syntax::Kind::Method {
@@ -403,8 +462,11 @@ impl Inference<'_> {
                     Inferred::Known(
                         Type::String | Type::Reference(Referent::Str | Referent::String),
                     ) => str_method(&method.text),
-                    Inferred::Known(Type::Defined(_) | Type::Reference(Referent::Defined(_))) => {
-                        return unsupported("method of a struct");
+                    Inferred::Known(Type::Defined(id) | Type::Reference(Referent::Defined(id))) => {
+                        return unsupported(match self.items.declarations[id.0].inside {
+                            Inside::Struct(_) => "method of a struct",
+                            Inside::Units(_) | Inside::Variants(_) => "method of an enum",
+                        });
                     }
                     Inferred::Known(Type::Bool) => return unsupported("method of a bool"),
                     Inferred::Known(Type::Integer(_)) | Inferred::Integer(_) => {
@@ -427,14 +489,21 @@ impl Inference<'_> {
                 let receiver = self.expr(receiver)?;
                 let construct = match receiver.ty {
                     Inferred::Known(Type::Defined(id) | Type::Reference(Referent::Defined(id))) => {
-                        if let Some(field) = self.items.declarations[id.0].field(&field.text) {
-                            let ty = Inferred::Known(field.ty);
-                            let receiver = Box::new(receiver);
-                            let field = field.name.clone();
-                            let kind = Kind::Field { receiver, field };
-                            return Ok(Expr { ty, kind });
+                        match &self.items.declarations[id.0].inside {
+                            Inside::Struct(declared) => {
+                                let mut declared = declared.iter();
+                                let found = declared.find(|found| found.rust_name == field.text);
+                                if let Some(field) = found {
+                                    let ty = Inferred::Known(field.ty);
+                                    let receiver = Box::new(receiver);
+                                    let field = field.name.clone();
+                                    let kind = Kind::Field { receiver, field };
+                                    return Ok(Expr { ty, kind });
+                                }
+                                "field"
+                            }
+                            Inside::Units(_) | Inside::Variants(_) => "field of an enum",
                         }
-                        "field"
                     }
                     Inferred::Known(Type::Bool) => "field of a bool",
                     Inferred::Known(Type::Integer(_)) | Inferred::Integer(_) => {

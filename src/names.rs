@@ -88,6 +88,13 @@ impl From<&str> for ExportedName {
     }
 }
 
+impl ExportedName {
+    pub(crate) fn of_variant(definition: &str, variant: &str) -> Self {
+        let [definition, variant] = [definition, variant].map(ExportedName::from);
+        ExportedName(format!("{definition}{variant}"))
+    }
+}
+
 macro_rules! helper_names {
     ($($helper:ident $text:literal),+) => {
         #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -170,6 +177,12 @@ mod tests {
         for (rust, go) in cases {
             assert_eq!(ExportedName::from(rust).to_string(), go);
         }
+    }
+
+    #[test]
+    fn when_of_variant_with_rust_names_then_returns_the_enum_before_the_variant() {
+        let name = ExportedName::of_variant("line_kind", "Two_words");
+        assert_eq!(name.to_string(), "LineKindTwoWords");
     }
 
     #[test]

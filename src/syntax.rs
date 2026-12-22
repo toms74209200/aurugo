@@ -22,6 +22,20 @@ pub(crate) struct Definition {
 #[derive(Debug, PartialEq)]
 pub(crate) enum Content {
     Struct(Vec<Field>),
+    Enum(Vec<Variant>),
+}
+
+#[derive(Debug, PartialEq)]
+pub(crate) struct Variant {
+    pub(crate) name: Name,
+    pub(crate) fields: Fields<Type, Field>,
+}
+
+#[derive(Debug, PartialEq)]
+pub(crate) enum Fields<Positional, Named> {
+    Unit,
+    Tuple(Vec<Positional>),
+    Named(Vec<Named>),
 }
 
 #[derive(Debug, PartialEq)]
@@ -70,6 +84,12 @@ pub(crate) struct Expr {
 }
 
 #[derive(Debug, PartialEq)]
+pub(crate) struct Path {
+    pub(crate) definition: Name,
+    pub(crate) variant: Name,
+}
+
+#[derive(Debug, PartialEq)]
 pub(crate) enum Kind {
     Bool(bool),
     Integer {
@@ -98,6 +118,10 @@ pub(crate) enum Kind {
     Struct {
         name: String,
         fields: Vec<(Name, Expr)>,
+    },
+    Variant {
+        path: Path,
+        fields: Fields<Expr, (Name, Expr)>,
     },
     Method {
         receiver: Box<Expr>,
