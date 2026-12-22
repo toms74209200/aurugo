@@ -5,7 +5,7 @@ use crate::parse::combinator::{
 };
 use crate::parse::token::{enclosed, end, integer, keyword, line, name, symbol};
 use crate::primitive::{Arithmetic, Division, Equality, Logical, Operator, Ordering};
-use crate::syntax::{Block, Expr, Function, Kind, Let, Parameter, Tail};
+use crate::syntax::{Block, Expr, Function, Kind, Let, Parameter};
 
 pub(crate) fn file(input: Input<'_>) -> Parsed<'_, Vec<Function>> {
     let end = expecting("a function", end);
@@ -57,28 +57,36 @@ fn block(input: Input<'_>) -> Parsed<'_, Block> {
         ),
         |(_, name, ty, _, init, _)| Let { name, ty, init },
     );
-    let tail = either((condition, map(expr, Tail::Value)));
-    let inside = sequence((many(binding), tail), |(lets, tail)| Block { lets, tail });
+    let whole = sequence((line, with_block), |(line, kind)| Expr { line, kind });
+    let value = map(either((whole, expr)), Box::new);
+    let inside = sequence((many(binding), value), |(lets, value)| Block {
+        lets,
+        value,
+    });
     enclosed("{", inside, "}")(input)
 }
 
-fn condition(input: Input<'_>) -> Parsed<'_, Tail> {
-    let chained = map(condition, |tail| Block {
+fn with_block(input: Input<'_>) -> Parsed<'_, Kind> {
+    either((condition, map(block, Kind::Block)))(input)
+}
+
+fn condition(input: Input<'_>) -> Parsed<'_, Kind> {
+    let chained = sequence((line, condition), |(line, kind)| Block {
         lets: Vec::new(),
-        tail,
+        value: Box::new(Expr { line, kind }),
     });
     let condition = sequence(
         (
             keyword("if"),
-            expr,
+            nested(expr),
             block,
             keyword("else"),
             nested(either((chained, block))),
         ),
-        |(_, condition, then, _, otherwise)| Tail::If {
-            condition,
-            then: Box::new(then),
-            otherwise: Box::new(otherwise),
+        |(_, condition, then, _, otherwise)| Kind::If {
+            condition: Box::new(condition),
+            then,
+            otherwise,
         },
     );
     condition(input)
@@ -174,6 +182,7 @@ fn unary(input: Input<'_>) -> Parsed<'_, Expr> {
         map(keyword("true"), |()| Kind::Bool(true)),
         map(keyword("false"), |()| Kind::Bool(false)),
         integer,
+        with_block,
         named,
     ));
     let located = sequence((line, kind), |(line, kind)| Expr { line, kind });

@@ -26,6 +26,14 @@ pub(crate) enum Statement {
         ty: Type,
         init: Expr,
     },
+    Declare {
+        name: LocalName,
+        ty: Type,
+    },
+    Assign {
+        name: LocalName,
+        value: Expr,
+    },
     Discard(LocalName),
     Return(Expr),
     If {
@@ -33,6 +41,7 @@ pub(crate) enum Statement {
         then: Vec<Statement>,
         otherwise: Vec<Statement>,
     },
+    Block(Vec<Statement>),
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -216,6 +225,8 @@ impl Statement {
         let indent = "\t".repeat(depth);
         match self {
             Statement::Var { name, ty, init } => writeln!(f, "{indent}var {name} {ty} = {init}"),
+            Statement::Declare { name, ty } => writeln!(f, "{indent}var {name} {ty}"),
+            Statement::Assign { name, value } => writeln!(f, "{indent}{name} = {value}"),
             Statement::Discard(name) => writeln!(f, "{indent}_ = {name}"),
             Statement::Return(value) => writeln!(f, "{indent}return {value}"),
             Statement::If {
@@ -229,6 +240,13 @@ impl Statement {
                 }
                 writeln!(f, "{indent}}} else {{")?;
                 for statement in otherwise {
+                    statement.write(f, depth + 1)?;
+                }
+                writeln!(f, "{indent}}}")
+            }
+            Statement::Block(inside) => {
+                writeln!(f, "{indent}{{")?;
+                for statement in inside {
                     statement.write(f, depth + 1)?;
                 }
                 writeln!(f, "{indent}}}")
@@ -259,6 +277,16 @@ impl Display for Expr {
 }
 
 impl Expr {
+    pub(crate) fn has_call(&self) -> bool {
+        match self {
+            Expr::Bool(_) | Expr::Integer { .. } | Expr::Local(_) => false,
+            Expr::Not(operand) => operand.has_call(),
+            Expr::Binary { left, right, .. } => left.has_call() || right.has_call(),
+            Expr::Division { dividend, .. } => dividend.has_call(),
+            Expr::Call { .. } => true,
+        }
+    }
+
     fn write(&self, f: &mut Formatter<'_>, context: Precedence, spacing: Spacing) -> Result {
         match self {
             Expr::Bool(value) => write!(f, "{value}"),
@@ -519,6 +547,14 @@ mod tests {
                     init: Expr::Bool(true),
                 },
                 Statement::Discard(LocalName::new("c", &[])),
+                Statement::Declare {
+                    name: LocalName::new("d", &[]),
+                    ty: Type::Bool,
+                },
+                Statement::Block(vec![Statement::Assign {
+                    name: LocalName::new("d", &[]),
+                    value: Expr::Bool(false),
+                }]),
                 Statement::Return(Expr::Bool(true)),
             ],
         };
@@ -556,6 +592,10 @@ mod tests {
             "\t} else {",
             "\t\tvar c bool = true",
             "\t\t_ = c",
+            "\t\tvar d bool",
+            "\t\t{",
+            "\t\t\td = false",
+            "\t\t}",
             "\t\treturn true",
             "\t}",
             "}",
@@ -657,6 +697,48 @@ mod tests {
                 };
                 assert_eq!(call.to_string(), expected);
             }
+        }
+    }
+
+    #[test]
+    fn when_has_call_with_each_expression_then_returns_whether_a_call_is_inside() {
+        let plain = || Expr::Local(LocalName::new("a", &[]));
+        let call = || Expr::Call {
+            callee: Callee::Helper {
+                helper: HelperName::Neg,
+                type_argument: None,
+            },
+            arguments: vec![plain()],
+        };
+        let binary = |left, right| Expr::Binary {
+            operator: Operator::Equality(Equality::Equal),
+            left: Box::new(left),
+            right: Box::new(right),
+        };
+        let divided = |dividend| Expr::Division {
+            operator: Division::Quotient,
+            dividend: Box::new(dividend),
+            divisor: Divisor::new(Sign::Positive, 2).unwrap(),
+        };
+        let one = Expr::Integer {
+            sign: Sign::Positive,
+            magnitude: 1,
+        };
+        let cases = [
+            (Expr::Bool(true), false),
+            (one, false),
+            (plain(), false),
+            (Expr::Not(Box::new(plain())), false),
+            (Expr::Not(Box::new(call())), true),
+            (binary(plain(), plain()), false),
+            (binary(call(), plain()), true),
+            (binary(plain(), call()), true),
+            (divided(plain()), false),
+            (divided(call()), true),
+            (call(), true),
+        ];
+        for (expr, expected) in cases {
+            assert_eq!(expr.has_call(), expected, "{expr}");
         }
     }
 }

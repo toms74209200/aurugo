@@ -89,7 +89,7 @@ mod tests {
     use super::*;
     use crate::parse::parse;
     use crate::primitive::{Arithmetic, Equality, Logical, Operator, Ordering, Sign};
-    use crate::program::{Block, Expr, Function, Kind, Let, Local, LocalId, Tail, Usage};
+    use crate::program::{Block, Expr, Function, Kind, Let, Local, LocalId, Usage};
 
     #[test]
     fn when_resolve_with_each_type_then_returns_its_type() {
@@ -119,7 +119,7 @@ mod tests {
                 result: ty,
                 body: Block {
                     lets: vec![],
-                    tail: Tail::Value(Expr {
+                    value: Box::new(Expr {
                         ty,
                         kind: Kind::Local(LocalId(0)),
                     }),
@@ -181,7 +181,7 @@ mod tests {
         for (body, operator, ty, (left, right)) in cases {
             let source = format!("fn f() -> bool {{ {body} }}");
             let program = resolve(&parse(&source).unwrap()).unwrap();
-            let expected = Tail::Value(Expr {
+            let expected = Box::new(Expr {
                 ty: Type::Bool,
                 kind: Kind::Binary {
                     operator,
@@ -189,7 +189,7 @@ mod tests {
                     right: Box::new(Expr { ty, kind: right }),
                 },
             });
-            assert_eq!(program.functions[0].body.tail, expected, "{body}");
+            assert_eq!(program.functions[0].body.value, expected, "{body}");
         }
     }
 
@@ -230,14 +230,14 @@ mod tests {
                 },
             ],
         };
-        let expected = Tail::Value(Expr {
+        let expected = Box::new(Expr {
             ty: Type::Bool,
             kind: Kind::Not(Box::new(Expr {
                 ty: Type::Bool,
                 kind: call,
             })),
         });
-        assert_eq!(functions[0].body.tail, expected);
+        assert_eq!(functions[0].body.value, expected);
     }
 
     #[test]
@@ -248,7 +248,7 @@ mod tests {
             ty: Type::Bool,
             kind: Kind::Local(LocalId(id)),
         };
-        let inner = Block {
+        let then = Block {
             lets: vec![Let {
                 local: LocalId(2),
                 init: Expr {
@@ -256,21 +256,24 @@ mod tests {
                     kind: Kind::Bool(false),
                 },
             }],
-            tail: Tail::Value(local(2)),
+            value: Box::new(local(2)),
         };
         let expected = Block {
             lets: vec![Let {
                 local: LocalId(1),
                 init: local(0),
             }],
-            tail: Tail::If {
-                condition: local(1),
-                then: Box::new(inner),
-                otherwise: Box::new(Block {
-                    lets: vec![],
-                    tail: Tail::Value(local(1)),
-                }),
-            },
+            value: Box::new(Expr {
+                ty: Type::Bool,
+                kind: Kind::If {
+                    condition: Box::new(local(1)),
+                    then,
+                    otherwise: Block {
+                        lets: vec![],
+                        value: Box::new(local(1)),
+                    },
+                },
+            }),
         };
         assert_eq!(functions[0].body, expected);
     }
@@ -312,6 +315,8 @@ mod tests {
             "let b = a == true; 1",
             "let b = 1 == true; 1",
             "let b = 1; let c = b == a; let d = b == 1i8; 1",
+            "let b = if true { a } else { 1i8 }; 1",
+            "let b = { let c = 1i8; c } + a; 1",
         ];
         for body in cases {
             let source = format!("fn f(a: u8) -> u8 {{ {body} }}");
@@ -363,6 +368,14 @@ mod tests {
                 "fn f() -> bool { if true { let a = true; a } else { a } }",
                 "name",
                 "a",
+            ),
+            ("fn f() -> bool { !{ let a = b; a } }", "name", "b"),
+            ("fn f() -> bool { !{ let a = true; b } }", "name", "b"),
+            ("fn f() -> bool { ({ let a = true; a }) == a }", "name", "a"),
+            (
+                "fn f() -> bool { ({ 1 } == if true { 2 } else { 3 }) }",
+                "type of the integer",
+                "1",
             ),
             ("fn f(a: u8) -> u8 { !a }", "operator on an integer", "!"),
             ("fn f() -> u8 { !1 }", "operator on an integer", "!"),
@@ -427,8 +440,67 @@ mod tests {
             let program = resolve(&parse(&source).unwrap()).unwrap();
             let operand = Box::new(Expr { ty, kind: operand });
             let kind = Kind::Negative(operand);
-            let expected = Tail::Value(Expr { ty, kind });
-            assert_eq!(program.functions[0].body.tail, expected, "{body}");
+            let expected = Box::new(Expr { ty, kind });
+            assert_eq!(program.functions[0].body.value, expected, "{body}");
+        }
+    }
+
+    #[test]
+    fn when_resolve_with_if_of_integers_then_returns_one_type_for_all_branches() {
+        let ty = Type::Integer(Integer::I64);
+        let integer = |magnitude| {
+            let sign = Sign::Positive;
+            let kind = Kind::Integer { sign, magnitude };
+            Box::new(Expr { ty, kind })
+        };
+        let block = |magnitude| Block {
+            lets: vec![],
+            value: integer(magnitude),
+        };
+        let bool = |value| Expr {
+            ty: Type::Bool,
+            kind: Kind::Bool(value),
+        };
+        let source = "fn f(a: i64) -> bool { let b = if true { 1 } else { 2 }; a == b }";
+        let program = resolve(&parse(source).unwrap()).unwrap();
+        let kind = Kind::If {
+            condition: Box::new(bool(true)),
+            then: block(1),
+            otherwise: block(2),
+        };
+        let expected = Expr { ty, kind };
+        assert_eq!(program.functions[0].body.lets[0].init, expected);
+    }
+
+    #[test]
+    fn when_resolve_with_block_then_returns_its_value_alone_without_lets() {
+        let ty = Type::Integer(Integer::U8);
+        let one = || Expr {
+            ty,
+            kind: Kind::Integer {
+                sign: Sign::Positive,
+                magnitude: 1,
+            },
+        };
+        let local = |id| Expr {
+            ty,
+            kind: Kind::Local(LocalId(id)),
+        };
+        let block = Expr {
+            ty,
+            kind: Kind::Block(Block {
+                lets: vec![Let {
+                    local: LocalId(0),
+                    init: one(),
+                }],
+                value: Box::new(local(0)),
+            }),
+        };
+        let cases = [("{ { 1 } }", one()), ("{ let a = 1; a }", block)];
+        for (body, expected) in cases {
+            let source = format!("fn f() -> u8 {{ {body} }}");
+            let program = resolve(&parse(&source).unwrap()).unwrap();
+            assert_eq!(*program.functions[0].body.value, expected, "{body}");
         }
     }
 }

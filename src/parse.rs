@@ -28,7 +28,7 @@ pub(crate) fn parse(source: &str) -> Result<Vec<Function>, Error> {
 mod tests {
     use super::*;
     use crate::primitive::{Arithmetic, Division, Equality, Logical, Operator, Ordering};
-    use crate::syntax::{Block, Expr, Kind, Let, Name, Parameter, Tail};
+    use crate::syntax::{Block, Expr, Kind, Let, Name, Parameter};
 
     #[test]
     fn when_parse_with_function_then_returns_its_tree() {
@@ -69,7 +69,7 @@ mod tests {
                     ty: Some(name(2, "u8")),
                     init: Expr { line: 2, kind: one },
                 }],
-                tail: Tail::Value(Expr { line: 3, kind: not }),
+                value: Box::new(Expr { line: 3, kind: not }),
             },
         };
         assert_eq!(parse(source), Ok(vec![expected]));
@@ -101,6 +101,9 @@ mod tests {
             ("fn f() -> bool { loop {} }", "loop", "an expression"),
             ("fn f() -> bool { if a { true } }", "}", "else"),
             ("fn f() -> bool { a", "end of file", "}"),
+            ("fn f() -> i8 { if a { 1 } else { 2 } - 1 }", "-", "}"),
+            ("fn f() -> i8 { { 1 } - 1 }", "-", "}"),
+            ("fn f() -> i8 { let a = 1; }", "}", "an expression"),
         ];
         for (source, found, expected) in cases {
             let found = found.to_string();
@@ -162,7 +165,7 @@ mod tests {
         ];
         for (text, expected) in cases {
             let functions = parse(&format!("fn f() -> bool {{ {text} }}")).unwrap();
-            assert_eq!(functions[0].body.tail, Tail::Value(*expected), "{text}");
+            assert_eq!(functions[0].body.value, expected, "{text}");
         }
     }
 
@@ -175,6 +178,10 @@ mod tests {
                 suffix: Some("i8".to_string()),
             },
         };
+        let block = || Block {
+            lets: vec![],
+            value: Box::new(nine()),
+        };
         let call = |arguments| Kind::Call {
             function: "g".to_string(),
             arguments,
@@ -186,38 +193,51 @@ mod tests {
             ("g()", call(vec![])),
             ("g(9i8, 9i8)", call(vec![nine(), nine()])),
             ("-9i8", Kind::Negative(Box::new(nine()))),
+            ("{ 9i8 }", Kind::Block(block())),
+            ("({ 9i8 })", Kind::Block(block())),
+            ("!{ 9i8 }", {
+                let kind = Kind::Block(block());
+                Kind::Not(Box::new(Expr { line: 1, kind }))
+            }),
+            (
+                "if 9i8 { 9i8 } else { 9i8 }",
+                Kind::If {
+                    condition: Box::new(nine()),
+                    then: block(),
+                    otherwise: block(),
+                },
+            ),
+            ("g({ 9i8 })", {
+                let kind = Kind::Block(block());
+                call(vec![Expr { line: 1, kind }])
+            }),
         ];
         for (text, kind) in cases {
             let functions = parse(&format!("fn f() -> bool {{ {text} }}")).unwrap();
-            let expected = Tail::Value(Expr { line: 1, kind });
-            assert_eq!(functions[0].body.tail, expected, "{text}");
+            let expected = Box::new(Expr { line: 1, kind });
+            assert_eq!(functions[0].body.value, expected, "{text}");
         }
     }
 
     #[test]
     fn when_parse_with_else_if_then_returns_the_second_condition_in_a_block() {
-        let bool = |value| Expr {
-            line: 1,
-            kind: Kind::Bool(value),
+        let value = |kind| Box::new(Expr { line: 1, kind });
+        let block = |kind| Block {
+            lets: Vec::new(),
+            value: value(kind),
         };
-        let block = |tail| {
-            Box::new(Block {
-                lets: Vec::new(),
-                tail,
-            })
+        let inner = Kind::If {
+            condition: value(Kind::Bool(false)),
+            then: block(Kind::Bool(true)),
+            otherwise: block(Kind::Bool(false)),
         };
-        let inner = Tail::If {
-            condition: bool(false),
-            then: block(Tail::Value(bool(true))),
-            otherwise: block(Tail::Value(bool(false))),
-        };
-        let outer = Tail::If {
-            condition: bool(true),
-            then: block(Tail::Value(bool(false))),
+        let outer = Kind::If {
+            condition: value(Kind::Bool(true)),
+            then: block(Kind::Bool(false)),
             otherwise: block(inner),
         };
         let source = "fn f() -> bool { if true { false } else if false { true } else { false } }";
-        assert_eq!(parse(source).unwrap()[0].body.tail, outer);
+        assert_eq!(parse(source).unwrap()[0].body.value, value(outer));
     }
 
     #[test]
@@ -306,7 +326,37 @@ mod tests {
         ];
         for (text, expected) in cases {
             let functions = parse(&format!("fn f() -> i8 {{ {text} }}")).unwrap();
-            assert_eq!(functions[0].body.tail, Tail::Value(*expected), "{text}");
+            assert_eq!(functions[0].body.value, expected, "{text}");
         }
+    }
+
+    #[test]
+    fn when_parse_with_block_before_an_operator_then_returns_operand_unless_it_ends_a_statement() {
+        let one = |line| {
+            let kind = Kind::Integer {
+                magnitude: 1,
+                suffix: None,
+            };
+            Box::new(Expr { line, kind })
+        };
+        let left = Kind::Block(Block {
+            lets: vec![],
+            value: one(1),
+        });
+        let difference = Expr {
+            line: 1,
+            kind: Kind::Arithmetic {
+                operator: Arithmetic::Subtract,
+                left: Box::new(Expr {
+                    line: 1,
+                    kind: left,
+                }),
+                right: one(1),
+            },
+        };
+        let functions = parse("fn f() -> i8 { let a = { 1 } - 1; a }").unwrap();
+        assert_eq!(functions[0].body.lets[0].init, difference);
+        let functions = parse("fn f() -> i8 { ({ 1 } - 1) }").unwrap();
+        assert_eq!(*functions[0].body.value, difference);
     }
 }

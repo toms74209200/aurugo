@@ -34,23 +34,13 @@ pub(crate) enum Usage {
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct Block<T> {
     pub(crate) lets: Vec<Let<T>>,
-    pub(crate) tail: Tail<T>,
+    pub(crate) value: Box<Expr<T>>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct Let<T> {
     pub(crate) local: LocalId,
     pub(crate) init: Expr<T>,
-}
-
-#[derive(Debug, PartialEq, Eq)]
-pub(crate) enum Tail<T> {
-    Value(Expr<T>),
-    If {
-        condition: Expr<T>,
-        then: Box<Block<T>>,
-        otherwise: Box<Block<T>>,
-    },
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -83,6 +73,12 @@ pub(crate) enum Kind<T> {
         function: ItemName,
         arguments: Vec<Expr<T>>,
     },
+    If {
+        condition: Box<Expr<T>>,
+        then: Block<T>,
+        otherwise: Block<T>,
+    },
+    Block(Block<T>),
 }
 
 impl<T> Block<T> {
@@ -95,19 +91,8 @@ impl<T> Block<T> {
                 init: init.map(convert),
             })
             .collect();
-        let tail = match self.tail {
-            Tail::Value(value) => Tail::Value(value.map(convert)),
-            Tail::If {
-                condition,
-                then,
-                otherwise,
-            } => Tail::If {
-                condition: condition.map(convert),
-                then: Box::new(then.map(convert)),
-                otherwise: Box::new(otherwise.map(convert)),
-            },
-        };
-        Block { lets, tail }
+        let value = Box::new(self.value.map(convert));
+        Block { lets, value }
     }
 }
 
@@ -147,6 +132,16 @@ impl<T> Expr<T> {
                     .map(|argument| argument.map(convert))
                     .collect(),
             },
+            Kind::If {
+                condition,
+                then,
+                otherwise,
+            } => Kind::If {
+                condition: Box::new(condition.map(convert)),
+                then: then.map(convert),
+                otherwise: otherwise.map(convert),
+            },
+            Kind::Block(block) => Kind::Block(block.map(convert)),
         };
         Expr {
             ty: convert(self.ty),
