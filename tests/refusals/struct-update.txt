@@ -1,1 +1,1 @@
-line 9: unsupported: `.`, expected }
+line 9: unsupported: `..`, expected }

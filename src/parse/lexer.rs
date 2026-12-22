@@ -21,16 +21,16 @@ pub(crate) enum Kind<'a> {
     Unknown,
 }
 
-const KEYWORDS: [&str; 38] = [
-    "Self", "as", "async", "await", "break", "const", "continue", "crate", "dyn", "else", "enum",
-    "extern", "false", "fn", "for", "if", "impl", "in", "let", "loop", "match", "mod", "move",
-    "mut", "pub", "ref", "return", "self", "static", "struct", "super", "trait", "true", "type",
-    "unsafe", "use", "where", "while",
+const KEYWORDS: [&str; 39] = [
+    "_", "Self", "as", "async", "await", "break", "const", "continue", "crate", "dyn", "else",
+    "enum", "extern", "false", "fn", "for", "if", "impl", "in", "let", "loop", "match", "mod",
+    "move", "mut", "pub", "ref", "return", "self", "static", "struct", "super", "trait", "true",
+    "type", "unsafe", "use", "where", "while",
 ];
 
-const SYMBOLS: [&str; 28] = [
-    "->", "==", "!=", "<=", ">=", "&&", "||", "(", ")", "{", "}", ",", ":", ";", "=", "<", ">",
-    "!", "+", "-", "*", "/", "%", "&", ".", "#", "[", "]",
+const SYMBOLS: [&str; 32] = [
+    "->", "=>", "::", "..", "==", "!=", "<=", ">=", "&&", "||", "(", ")", "{", "}", ",", ":", ";",
+    "=", "<", ">", "!", "+", "-", "*", "/", "%", "&", "|", ".", "#", "[", "]",
 ];
 
 const RADIXES: [(&str, u32); 3] = [("0x", 16), ("0o", 8), ("0b", 2)];
@@ -177,6 +177,7 @@ mod tests {
             ("r#type", Kind::Name("type")),
             ("type", Kind::Keyword),
             ("fn", Kind::Keyword),
+            ("_", Kind::Keyword),
         ];
         for (text, kind) in cases {
             assert_eq!(
@@ -193,16 +194,7 @@ mod tests {
 
     #[test]
     fn when_lex_with_words_that_are_not_names_then_returns_unknown() {
-        for text in [
-            "値",
-            "a値",
-            "r#値",
-            "\u{212b}",
-            "A\u{30a}b",
-            "r#_",
-            "r#",
-            "_",
-        ] {
+        for text in ["値", "a値", "r#値", "\u{212b}", "A\u{30a}b", "r#_", "r#"] {
             let kind = Kind::Unknown;
             assert_eq!(
                 lex(text),
@@ -259,8 +251,12 @@ mod tests {
 
     #[test]
     fn when_lex_with_symbols_then_returns_the_longest_first() {
-        let cases: [(&str, &[(&str, Kind)]); 5] = [
+        let cases: [(&str, &[(&str, Kind)]); 9] = [
             ("->", &[("->", Kind::Symbol)]),
+            ("=>=", &[("=>", Kind::Symbol), ("=", Kind::Symbol)]),
+            (":::", &[("::", Kind::Symbol), (":", Kind::Symbol)]),
+            ("...", &[("..", Kind::Symbol), (".", Kind::Symbol)]),
+            ("|||", &[("||", Kind::Symbol), ("|", Kind::Symbol)]),
             ("<=<", &[("<=", Kind::Symbol), ("<", Kind::Symbol)]),
             ("=!", &[("=", Kind::Symbol), ("!", Kind::Symbol)]),
             ("+-", &[("+", Kind::Symbol), ("-", Kind::Symbol)]),
@@ -294,9 +290,9 @@ mod tests {
 
     #[test]
     fn when_lex_with_integer_before_a_dot_then_returns_the_integer_alone() {
-        for source in ["1.max", "1..2", "1._a"] {
+        for (source, dots) in [("1.max", "."), ("1..2", ".."), ("1._a", ".")] {
             let tokens = lex(source);
-            assert_eq!((tokens[0].text, tokens[1].text), ("1", "."), "{source}");
+            assert_eq!((tokens[0].text, tokens[1].text), ("1", dots), "{source}");
         }
     }
 
