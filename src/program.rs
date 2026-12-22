@@ -1,5 +1,5 @@
 use crate::names::ItemName;
-use crate::primitive::{Arithmetic, Operator, Sign, Type};
+use crate::primitive::{Arithmetic, Integer, Operator, Sign};
 
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct Program {
@@ -13,6 +13,12 @@ pub(crate) struct Function {
     pub(crate) locals: Vec<Local<Type>>,
     pub(crate) result: Type,
     pub(crate) body: Block<Type>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Type {
+    Bool,
+    Integer(Integer),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

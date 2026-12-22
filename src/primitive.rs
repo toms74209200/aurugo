@@ -1,10 +1,4 @@
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Type {
-    Bool,
-    Integer(Integer),
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Integer {
     I8,
     I16,

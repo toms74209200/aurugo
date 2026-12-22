@@ -5,8 +5,8 @@ use std::collections::HashSet;
 
 use crate::error::{Error, Reason};
 use crate::names::ItemName;
-use crate::primitive::{Integer, Type};
-use crate::program::Program;
+use crate::primitive::Integer;
+use crate::program::{Program, Type};
 use crate::syntax;
 
 struct Signature {

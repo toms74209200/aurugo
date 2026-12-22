@@ -1,8 +1,8 @@
 use std::collections::HashMap;
 
 use crate::error::{Error, Reason};
-use crate::primitive::{Operator, Sign, Type};
-use crate::program::{Block, Expr, Function, Kind, Let, Local, LocalId, Usage};
+use crate::primitive::{Operator, Sign};
+use crate::program::{Block, Expr, Function, Kind, Let, Local, LocalId, Type, Usage};
 use crate::resolve::unknowns::{Inferred, Literal, Mismatch, Unknowns, Unsolved};
 use crate::resolve::{Signature, integer, ty};
 use crate::syntax;
