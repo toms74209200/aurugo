@@ -37,43 +37,58 @@ With aurugo, a program is written and checked in Rust, and built and shipped in 
 
 ## 4. Usage
 
-aurugo takes the Rust files of one crate and writes one Go package. Each Rust module `x.rs` becomes these files:
+```sh
+aurugo <file.rs> <outdir>
+```
 
-| File | Content |
+aurugo translates one Rust module into one Go file. `src/shape.rs` with the output directory `out/shapes` becomes `out/shapes/shape.go`, in the package `shapes`.
+
+The error message names the line, what was found there, and what aurugo expected or could not translate:
+
+```
+shape.rs: line 3: unsupported: `struct`, expected a function
+```
+
+On an error, nothing is written, because a missing function could go unnoticed.
+
+| Exit code | Meaning |
 |---|---|
-| `x.go` | The translated module |
-| `x_test.go` | The translated `#[cfg(test)]` module, if there is one |
-| `runtime.go` | The helper functions the package uses, defined once |
-| `valuesemantics_test.go` | Generated tests that shared arguments are not modified (§7.3) |
-
-Generated tests carry the build tag `small`, so they run with `go test -tags=small`.
-
-aurugo can also write a differential test harness for the same input (§7.2).
-
-An error stops the whole translation. A partial package is never written, because a missing function could go unnoticed.
+| 0 | The Go file is written |
+| 1 | The file cannot be read, translated or written |
+| 2 | The arguments are wrong |
 
 ## 5. Architecture
 
+The translation is a chain of pure functions. Each stage takes the value of the stage before it and returns a value of its own type.
+
 ```
-Rust source files
-  ▼
-[Parse]    syn: one syntax tree per module
-  ▼
-[Collect]  types, function signatures and constants of all modules
-  ▼
-[Translate] items → statements → expressions, with the Go type of each expression
-  ▼
-[Assemble] imports, helper functions, one file per module
-  ▼
-Go package
+Rust text
+  ▼  parse
+Syntax tree     what is written, with line numbers
+  ▼  resolve
+Program         names bound to what they mean, every value with its type
+  ▼  lower
+Go syntax tree  Go names, Go statements
+  ▼  print
+Go text
 ```
 
-- **Collect runs over the whole crate first**, so that a module can use what another module defines
-- **Translation follows the syntax.** Each Rust construct has one mapping rule, and the rule does not depend on what surrounds it. There is no optimization pass
-- **Every expression is translated together with its Go type.** The type decides the mapping: `len()` on a string and on a map are different Go code
-- **An unknown case is an error.** No rule falls back to a guess
+- **Parse** knows the grammar and nothing about meaning
+- **Resolve** is the only stage that decides whether the meaning of a construct is supported. A `Program` therefore holds nothing that cannot be translated, and the later stages cannot fail
+- **Lower** decides how Go expresses the program: names that do not clash with Go keywords, and variables that Go would reject as unused
+- **Print** is the only place that produces Go text. The output has the format of `gofmt`
 
-`syn`, `quote` and `proc-macro2` are the only dependencies of aurugo itself.
+Reading arguments and files, and writing the result, happens only in `main`.
+
+aurugo has no dependencies.
+
+### 5.1 Parser
+
+The parser is built from parser combinators. A parser is a function from an input position to a value and the next position, or to a failure. Combinators such as "both", "either" and "many" make larger parsers from smaller ones, so the code of a grammar rule reads like the rule.
+
+- **An alternative is chosen by its first token.** Once a parser has read something, its failure is final, and no other alternative is tried. The parser never reads the same text twice, so its time grows linearly with the input
+- **A failure keeps its position**, so the error names the construct that is not supported
+- **There is no separate lexer.** A parser reads the text it expects at that point. `>>` can then be an operator in one place and two closing brackets in another
 
 ## 6. Mapping Rules
 
@@ -157,27 +172,15 @@ A call into another crate is an error unless the source of that crate is part of
 
 ## 7. Correctness
 
-`rustc` guarantees the Rust code, and nothing guarantees the Go code by itself. aurugo is the only step between them, so its correctness is what the design has to protect. A Go build error is visible; a wrong result is not. The checks below look for wrong results.
+`rustc` guarantees the Rust code, and nothing guarantees the Go code by itself. aurugo is the only step between them, so its correctness is what the design has to protect. A Go build error is visible; a wrong result is not.
 
-### 7.1 Translated tests
-
-The tests of the Rust code are translated with it and run in Go. They show that the Go code meets the same expectations. Their expected values pass through aurugo too, so a mistake that changes both the code and the expectation stays hidden.
-
-### 7.2 Differential tests
-
-Differential tests close that gap. aurugo writes a Rust program that calls each public function on generated inputs and records the results. It prints them as a Go test, which calls the translated function on the same inputs and compares.
-
-- The expected values come from code compiled by `rustc`, not from the translation
-- Inputs are built from the string literals in the source, so that they reach the branches that compare against those literals
-- A function whose parameters or result cannot be generated or compared is listed as skipped, with the reason
-
-### 7.3 Value semantics tests
-
-For each function that takes a slice, a map or an optional value by shared reference, a generated Go test calls it and checks that the argument is unchanged.
+- **Unsupported code cannot pass.** Each stage handles every case of its input type, and `rustc` checks that it does. What a stage does not know is an error, not a default
+- **The Go output is compared with `rustc`.** Each supported construct has a fixture: a Rust module, and two small programs, one in Rust and one in Go, that call it with the same inputs. The Rust program is compiled by `rustc` and calls the original. The Go program calls the translation. Both must print the same. The expected results never pass through aurugo, so a mistranslation cannot hide itself
 
 ## 8. Risks and Open Questions
 
-- **Type information.** aurugo infers types from the syntax tree. General Rust needs more: method resolution through traits, inference across statements, and associated types. Either aurugo grows its own type inference, or it takes the types from the compiler
+- **Type information.** `resolve` finds a type from the expression itself and from what surrounds it. General Rust needs more: inference across statements, method resolution through traits, and associated types. This is the largest piece of work ahead
+- **The grammar.** aurugo has its own parser, so it has to follow the Rust grammar as the language changes
 - **Generics.** Go type parameters keep the output close to the source but cannot express every trait bound. Generating one function per concrete type always works but makes the output larger
 - **Macros.** `macro_rules!` and derive macros have to be expanded before translation. Expanded code is harder to read
 - **Integer overflow.** Rust panics or wraps depending on the build profile, while Go always wraps
@@ -186,21 +189,14 @@ For each function that takes a slice, a map or an optional value by shared refer
 
 ## 9. Coverage
 
-| Area | State |
-|---|---|
-| Structs, enums, tuples, constants, functions | Supported |
-| Methods with `self` | Enums only |
-| `Option`, `Result`, `?`, `let … else` | Supported for common forms |
-| `match`, `if let`, loops | Supported for common patterns |
-| Strings, `Vec`, `HashMap`, iterator combinators | Partly supported |
-| Closures | Local closures with typed parameters, and combinator arguments |
-| Integers | `u8` and `u64` keep their type; the others become `int` |
-| `f32` | Becomes `float64` |
-| `clone()` | One level deep: slices and maps inside the value are still shared |
-| `&mut HashMap` | Passed as the map itself, so assigning a new map through it is lost |
-| `impl` of traits | `Display` and `Error` only |
-| Trait definitions, `dyn`, generic functions | Rejected |
-| Macros, except common standard ones | Rejected |
-| `async`, `unsafe` | Rejected |
+aurugo is at its beginning. It translates:
 
-The rows for integers, `f32`, `clone()` and `&mut HashMap` are mistranslations that go unreported, against goal 3 (§3.1). They come before new coverage.
+- Functions with parameters and a result
+- `bool` and the integer types from 8 to 64 bits, `usize` and `isize`
+- `let` with a value, including shadowing
+- `if` and `else` as the value of a function
+- Calls between functions of the same module
+- Comparison, `&&`, `||`, `!`, and integer literals
+- An integer literal whose type is written, or follows from a parameter, a result or the other operand
+
+Everything else is reported as unsupported.

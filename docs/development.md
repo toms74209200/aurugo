@@ -43,8 +43,27 @@ Each file states its own rule, so this document does not repeat them.
 
 Every check reports its result by exit code: `0` for pass, `1` for a problem in the work, and anything else for a problem in the check itself. Keeping the last two apart stops an agent from rewriting correct code because a tool failed.
 
-## 5. Changing the Checks
+## 5. Tests
+
+- **Small tests** are the unit tests in `src/`. They run in one process and touch no files. They cover 100% of the code outside `src/main.rs`, which is possible because everything else is pure
+- **Behavior tests** compare the Go output with `rustc` ([design doc](design.md) §7). They start compilers, so they run when a task is finished, not after every edit
+
+## 6. Pull Request Checks
+
+Files named `on-*.yml` in `.github/workflows/` say when a workflow starts and in which order its jobs run. Files named `job-*.yml` hold the steps of one job, and are called by them.
+
+| Workflow | Starts when | Jobs |
+|---|---|---|
+| `on-pullrequest-rs.yml` | Code, tests, scripts or workflows change | `lint` and `small-test` start together; `coverage` and `behavior-test` follow `small-test` |
+| `on-pullrequest-commit.yml` | Always | `commit-message` |
+
+- **shampoo decides from the path filters which workflows a pull request needs**, and merges it when all of them pass. A path missing from a filter means that the pull request is merged without that check. When a check starts to read a new file, its path is added to the rule in `.shampoo/rules/` and to the filter
+- **Jobs run the same scripts as the hooks**, so a check gives the same answer locally and on GitHub
+- **`small-test` runs the tests and uploads the coverage; `coverage` judges it.** A failed test and missing coverage show as different jobs
+- **A job that needs no compiler runs on `ubuntu-slim`**, and the others on `ubuntu-latest`
+- **No job pushes a commit**, so every commit of a pull request has been checked, and all jobs have read-only access
+
+## 7. Changing the Checks
 
 - A check is added when a failure shows that it is needed, starting with the cheapest one that catches it
 - A check that reports correct code is fixed, not worked around with exceptions
-- Two baselines record what does not meet a rule yet: the coverage threshold in `scripts/judge-coverage.sh` and the functions in `scripts/mut-baseline.txt`. They only move toward the rule

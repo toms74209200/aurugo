@@ -3,7 +3,7 @@
 A transpiler from Rust to Go.
 
 ```sh
-cargo run -- <file.rs>... -o <outdir>
+cargo run -- <file.rs> <outdir>
 ```
 
 - [Design doc](docs/design.md)
