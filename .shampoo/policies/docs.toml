@@ -1,5 +1,7 @@
 review = true
 text = '''
-docs/ holds the vision: what aurugo and its development are meant to be.
+docs/ says what aurugo and its development are meant to be, and why: the
+reason for each choice, and why not the alternatives.
 What exists today, how it works in detail and what is left to do are in the
-code, the rules, the policies and the issues.'''
+code, the rules, the policies and the issues. The docs stand on their own:
+they tell no history and rely on no other project.'''
