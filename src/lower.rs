@@ -13,16 +13,26 @@ pub(crate) fn lower(package: &PackageName, program: &Program) -> go::File {
 }
 
 fn function(source: &Function) -> go::Function {
-    let mut lowering = Lowering {
-        locals: &source.locals,
-        names: HashMap::new(),
-        visible: Vec::new(),
-    };
-    let parameters = source
+    let visible = source
         .parameters
         .iter()
-        .map(|parameter| (lowering.declare(*parameter), source.locals[parameter.0].ty))
-        .collect();
+        .fold(Vec::new(), |mut visible, parameter| {
+            visible.push(LocalName::new(&source.locals[parameter.0].name, &visible));
+            visible
+        });
+    let types = source.parameters.iter().map(|id| source.locals[id.0].ty);
+    let parameters = visible.iter().cloned().zip(types).collect();
+
+    let mut lowering = Lowering {
+        locals: &source.locals,
+        names: source
+            .parameters
+            .iter()
+            .copied()
+            .zip(visible.clone())
+            .collect(),
+        visible,
+    };
     go::Function {
         name: source.name.clone(),
         parameters,
@@ -38,13 +48,6 @@ struct Lowering<'a> {
 }
 
 impl Lowering<'_> {
-    fn declare(&mut self, local: LocalId) -> LocalName {
-        let name = LocalName::new(&self.locals[local.0].name, &self.visible);
-        self.visible.push(name.clone());
-        self.names.insert(local, name.clone());
-        name
-    }
-
     fn block(&mut self, source: &Block<Type>) -> Vec<go::Statement> {
         let outside = self.visible.len();
         let lets: Vec<go::Statement> = source
@@ -52,8 +55,10 @@ impl Lowering<'_> {
             .iter()
             .flat_map(|Let { local, init }| {
                 let init = self.expr(init);
-                let name = self.declare(*local);
-                let Local { ty, usage, .. } = &self.locals[local.0];
+                let Local { name, ty, usage } = &self.locals[local.0];
+                let name = LocalName::new(name, &self.visible);
+                self.visible.push(name.clone());
+                self.names.insert(*local, name.clone());
                 let var = go::Statement::Var {
                     name: name.clone(),
                     ty: *ty,

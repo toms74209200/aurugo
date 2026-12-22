@@ -19,18 +19,24 @@ pub(crate) fn function(
     signature: &Signature,
     source: &syntax::Function,
 ) -> Result<Function, Error> {
-    let mut inference = Inference {
-        callable,
-        locals: Vec::new(),
-        visible: Vec::new(),
-        unknowns: Unknowns::default(),
-    };
-    let parameters = source
+    let locals: Vec<Local<Inferred>> = source
         .parameters
         .iter()
         .zip(&signature.parameters)
-        .map(|(parameter, ty)| inference.declare(&parameter.name, Inferred::Known(*ty)))
+        .map(|(parameter, ty)| Local {
+            name: parameter.name.text.clone(),
+            ty: Inferred::Known(*ty),
+            usage: Usage::NeverRead,
+        })
         .collect();
+    let parameters: Vec<LocalId> = (0..locals.len()).map(LocalId).collect();
+
+    let mut inference = Inference {
+        callable,
+        locals,
+        visible: parameters.clone(),
+        unknowns: Unknowns::default(),
+    };
     let body = inference.block(&source.body, Inferred::Known(signature.result))?;
 
     let solution = inference
@@ -62,17 +68,6 @@ pub(crate) fn function(
 }
 
 impl Inference<'_> {
-    fn declare(&mut self, name: &syntax::Name, ty: Inferred) -> LocalId {
-        let local = LocalId(self.locals.len());
-        self.locals.push(Local {
-            name: name.text.clone(),
-            ty,
-            usage: Usage::NeverRead,
-        });
-        self.visible.push(local);
-        local
-    }
-
     fn block(
         &mut self,
         source: &syntax::Block,
@@ -87,7 +82,13 @@ impl Inference<'_> {
                     Some(name) => self.typed(&binding.init, Inferred::Known(ty(name)?))?,
                     None => self.expr(&binding.init)?,
                 };
-                let local = self.declare(&binding.name, init.ty);
+                let local = LocalId(self.locals.len());
+                self.locals.push(Local {
+                    name: binding.name.text.clone(),
+                    ty: init.ty,
+                    usage: Usage::NeverRead,
+                });
+                self.visible.push(local);
                 Ok(Let { local, init })
             })
             .collect::<Result<_, Error>>()?;

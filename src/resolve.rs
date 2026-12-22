@@ -16,10 +16,9 @@ struct Signature {
 }
 
 pub(crate) fn resolve(source: &[syntax::Function]) -> Result<Program, Error> {
-    let mut names = HashSet::new();
-    let signatures = source
-        .iter()
-        .map(|function| {
+    let (_, signatures) = source.iter().try_fold(
+        (HashSet::new(), Vec::new()),
+        |(mut names, mut signatures), function| {
             let name = ItemName::from(function.name.text.as_str());
             if !names.insert(name.clone()) {
                 return Err(Error {
@@ -31,15 +30,16 @@ pub(crate) fn resolve(source: &[syntax::Function]) -> Result<Program, Error> {
                 });
             }
             let parameters = function.parameters.iter();
-            Ok(Signature {
+            signatures.push(Signature {
                 name,
                 parameters: parameters
                     .map(|parameter| ty(&parameter.ty))
                     .collect::<Result<_, _>>()?,
                 result: ty(&function.result)?,
-            })
-        })
-        .collect::<Result<Vec<Signature>, Error>>()?;
+            });
+            Ok((names, signatures))
+        },
+    )?;
 
     let rust_names = source.iter().map(|function| function.name.text.as_str());
     let callable = rust_names.zip(&signatures).collect();
