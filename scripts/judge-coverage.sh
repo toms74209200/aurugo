@@ -26,7 +26,7 @@ END {
 		all += total[file]; covered += hit[file]
 		if (hit[file] < total[file]) printf "%s: %d/%d lines\n", file, hit[file], total[file]
 	}
-	if (all == 0) { print "small-test coverage: no pure code yet"; exit 0 }
+	if (all == 0) { print "judge-coverage: the report holds no line of pure code" >"/dev/stderr"; exit 2 }
 	pct = 100 * covered / all
 	printf "small-test coverage of pure code: %.2f%% (%d/%d lines, threshold %d%%)\n", pct, covered, all, threshold
 	exit (pct + 1e-9 < threshold) ? 1 : 0
