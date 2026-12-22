@@ -2,13 +2,19 @@ mod inference;
 mod library;
 mod unknowns;
 
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashMap};
 
 use crate::error::{Error, Reason};
 use crate::names::ExportedName;
 use crate::primitive::Integer;
-use crate::program::{Program, Referent, Type};
+use crate::program::{Program, Referent, Struct, StructId, Type};
 use crate::syntax;
+
+struct Items<'a> {
+    types: HashMap<&'a str, StructId>,
+    structs: &'a [syntax::Struct],
+    functions: HashMap<&'a str, &'a Signature>,
+}
 
 struct Signature {
     name: ExportedName,
@@ -16,57 +22,128 @@ struct Signature {
     result: Type,
 }
 
-pub(crate) fn resolve(source: &[syntax::Function]) -> Result<Program, Error> {
-    let (_, signatures) = source.iter().try_fold(
-        (HashSet::new(), Vec::new()),
-        |(mut names, mut signatures), function| {
-            let name = ExportedName::from(function.name.text.as_str());
-            if !names.insert(name.clone()) {
-                return Err(Error {
-                    line: function.name.line,
-                    reason: Reason::Meaning {
-                        construct: "second function named in Go",
-                        name: name.to_string(),
-                    },
-                });
-            }
+pub(crate) fn resolve(source: &syntax::File) -> Result<Program, Error> {
+    let written = source.structs.iter().map(|structure| &structure.name);
+    let types = (0..).map(StructId);
+    let types = written.clone().map(|name| name.text.as_str()).zip(types);
+    let types: HashMap<&str, StructId> = types.collect();
+    let written = written.chain(source.functions.iter().map(|function| &function.name));
+    let mut names = distinct(written, "second item named in Go")?.into_iter();
+
+    let structs = source.structs.iter().zip(names.by_ref());
+    let structs = structs
+        .map(|(structure, name)| {
+            let fields = structure.fields.iter().map(|field| &field.name);
+            let fields = distinct(fields, "second field named in Go")?.into_iter();
+            let fields = fields.zip(&structure.fields);
+            let fields = fields
+                .map(|(name, field)| Ok((name, ty(&types, &field.ty)?)))
+                .collect::<Result<_, _>>()?;
+            Ok(Struct { name, fields })
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    if let Some(id) = containing_itself(&structs) {
+        let name = &source.structs[id.0].name;
+        return Err(Error {
+            line: name.line,
+            reason: Reason::Meaning {
+                construct: "struct that contains itself",
+                name: name.text.clone(),
+            },
+        });
+    }
+
+    let signatures = source.functions.iter().zip(names);
+    let signatures = signatures
+        .map(|(function, name)| {
             let parameters = function.parameters.iter();
-            signatures.push(Signature {
+            let parameters = parameters.map(|parameter| ty(&types, &parameter.ty));
+            Ok(Signature {
                 name,
-                parameters: parameters
-                    .map(|parameter| ty(&parameter.ty))
-                    .collect::<Result<_, _>>()?,
-                result: ty(&function.result)?,
-            });
-            Ok((names, signatures))
-        },
-    )?;
+                parameters: parameters.collect::<Result<_, _>>()?,
+                result: ty(&types, &function.result)?,
+            })
+        })
+        .collect::<Result<Vec<_>, _>>()?;
 
-    let rust_names = source.iter().map(|function| function.name.text.as_str());
-    let callable = rust_names.zip(&signatures).collect();
-
-    let functions = source
-        .iter()
-        .zip(&signatures)
-        .map(|(function, signature)| inference::function(&callable, signature, function))
+    let rust_names = source.functions.iter();
+    let rust_names = rust_names.map(|function| function.name.text.as_str());
+    let items = Items {
+        types,
+        structs: &source.structs,
+        functions: rust_names.zip(&signatures).collect(),
+    };
+    let functions = source.functions.iter().zip(&signatures);
+    let functions = functions
+        .map(|(function, signature)| inference::function(&items, signature, function))
         .collect::<Result<_, _>>()?;
-    Ok(Program { functions })
+    Ok(Program { structs, functions })
 }
 
-fn ty(written: &syntax::Type) -> Result<Type, Error> {
+fn distinct<'a>(
+    written: impl IntoIterator<Item = &'a syntax::Name>,
+    construct: &'static str,
+) -> Result<Vec<ExportedName>, Error> {
+    let start = (HashMap::new(), Vec::new());
+    let (_, names) = written
+        .into_iter()
+        .try_fold(start, |(mut lines, mut names), written| {
+            let name = ExportedName::from(written.text.as_str());
+            if let Some(line) = lines.insert(name.clone(), written.line) {
+                let name = name.to_string();
+                return Err(Error {
+                    line: written.line.max(line),
+                    reason: Reason::Meaning { construct, name },
+                });
+            }
+            names.push(name);
+            Ok((lines, names))
+        })?;
+    Ok(names)
+}
+
+fn containing_itself(structs: &[Struct]) -> Option<StructId> {
+    let contents = |id: StructId| {
+        let fields = structs[id.0].fields.iter();
+        fields.filter_map(|(_, ty)| match ty {
+            Type::Struct(id) | Type::Reference(Referent::Struct(id)) => Some(*id),
+            Type::Bool
+            | Type::Integer(_)
+            | Type::String
+            | Type::Reference(Referent::Str | Referent::String) => None,
+        })
+    };
+    let all: BTreeSet<StructId> = (0..structs.len()).map(StructId).collect();
+    let rounds = std::iter::successors(Some(all), |open| {
+        let still_open = |id: &StructId| contents(*id).any(|inside| open.contains(&inside));
+        let next: BTreeSet<StructId> = open.iter().copied().filter(still_open).collect();
+        (next.len() < open.len()).then_some(next)
+    });
+    let endless = rounds.last()?;
+    let mut inwards = std::iter::successors(endless.first().copied(), |id| {
+        contents(*id).find(|inside| endless.contains(inside))
+    });
+    inwards.nth(endless.len())
+}
+
+fn ty(types: &HashMap<&str, StructId>, written: &syntax::Type) -> Result<Type, Error> {
     let (found, construct, name) = match written {
         syntax::Type::Value(name) => {
-            let found = match name.text.as_str() {
-                "bool" => Some(Type::Bool),
-                "String" => Some(Type::String),
-                text => integer(text).map(Type::Integer),
+            let text = name.text.as_str();
+            let found = match (types.get(text), text) {
+                (Some(id), _) => Some(Type::Struct(*id)),
+                (None, "bool") => Some(Type::Bool),
+                (None, "String") => Some(Type::String),
+                (None, text) => integer(text).map(Type::Integer),
             };
             (found, "type", name)
         }
         syntax::Type::Reference(name) => {
-            let referent = match name.text.as_str() {
-                "str" => Some(Referent::Str),
-                "String" => Some(Referent::String),
+            let text = name.text.as_str();
+            let referent = match (types.get(text), text) {
+                (Some(id), _) => Some(Referent::Struct(*id)),
+                (None, "str") => Some(Referent::Str),
+                (None, "String") => Some(Referent::String),
                 _ => None,
             };
             (referent.map(Type::Reference), "reference to", name)
@@ -143,7 +220,102 @@ mod tests {
             };
             let functions = vec![expected];
             let program = resolve(&parse(&source).unwrap());
-            assert_eq!(program, Ok(Program { functions }), "{written}");
+            assert_eq!(
+                program,
+                Ok(Program {
+                    structs: vec![],
+                    functions
+                }),
+                "{written}"
+            );
+        }
+    }
+
+    #[test]
+    fn when_resolve_with_structs_then_returns_their_fields_with_types() {
+        let source = "struct S { b_c: Inner, a: &'static Inner, r#type: u8 } struct Inner {}";
+        let program = resolve(&parse(source).unwrap()).unwrap();
+        let inner = StructId(1);
+        let expected = [
+            Struct {
+                name: ExportedName::from("S"),
+                fields: vec![
+                    (ExportedName::from("b_c"), Type::Struct(inner)),
+                    (
+                        ExportedName::from("a"),
+                        Type::Reference(Referent::Struct(inner)),
+                    ),
+                    (ExportedName::from("type"), Type::Integer(Integer::U8)),
+                ],
+            },
+            Struct {
+                name: ExportedName::from("Inner"),
+                fields: vec![],
+            },
+        ];
+        assert_eq!(program.structs, expected);
+    }
+
+    #[test]
+    fn when_resolve_with_struct_named_as_a_type_of_rust_then_returns_the_struct() {
+        let of_struct = Type::Struct(StructId(0));
+        let reference = Type::Reference(Referent::Struct(StructId(0)));
+        let cases = [
+            ("u8", "u8", of_struct),
+            ("String", "String", of_struct),
+            ("String", "&String", reference),
+            ("str", "&str", reference),
+        ];
+        for (name, written, ty) in cases {
+            let source = format!("fn f(a: {written}) -> {written} {{ a }} struct {name} {{}}");
+            let program = resolve(&parse(&source).unwrap()).unwrap();
+            assert_eq!(program.functions[0].result, ty, "{source}");
+        }
+    }
+
+    #[test]
+    fn when_resolve_with_struct_that_contains_itself_then_returns_it_with_its_line() {
+        let cases = [
+            ("struct A { a: A }", "A", 1),
+            ("struct A { a: &'static A }", "A", 1),
+            ("struct A { b: B }\nstruct B { b: B }", "B", 2),
+            (
+                "struct A { b: B }\nstruct B { a: u8, c: C }\nstruct C { b: B }",
+                "B",
+                2,
+            ),
+            (
+                "struct A {}\nstruct B { a: A, c: C }\nstruct C { a: A, b: B }",
+                "B",
+                2,
+            ),
+        ];
+        for (source, name, line) in cases {
+            let expected = Error {
+                line,
+                reason: Reason::Meaning {
+                    construct: "struct that contains itself",
+                    name: name.to_string(),
+                },
+            };
+            assert_eq!(resolve(&parse(source).unwrap()), Err(expected), "{source}");
+        }
+    }
+
+    #[test]
+    fn when_resolve_with_struct_in_many_places_then_returns_program() {
+        let source = "struct A { b: B, c: C, d: B } struct B { c: C } struct C { a: String }";
+        assert!(resolve(&parse(source).unwrap()).is_ok());
+    }
+
+    #[test]
+    fn when_resolve_with_same_go_name_then_returns_the_line_of_the_second() {
+        for source in [
+            "\nstruct IsLow {}\nfn is_low() -> bool { true }",
+            "\nfn is_low() -> bool { true }\nstruct IsLow {}",
+        ] {
+            let error = resolve(&parse(source).unwrap()).unwrap_err();
+            assert_eq!(error.line, 3, "{source}");
         }
     }
 
@@ -485,6 +657,53 @@ mod tests {
     }
 
     #[test]
+    fn when_resolve_with_other_structs_then_returns_types() {
+        let cases = [
+            "let c: B = a; true",
+            "let c: A = r; true",
+            "let c: &A = a; true",
+            "let c: &A = &b; true",
+            "let c = if true { a } else { b }; true",
+            "a == b",
+            "a == r",
+            "a < b",
+            r#"r == "r""#,
+            r#""r" == r"#,
+            "a == 1",
+            "a && true",
+            "!a",
+            "!r",
+            "-a",
+            "a + a",
+            "1 + a",
+        ];
+        for body in cases {
+            let source =
+                format!("struct A {{}} struct B {{}} fn f(a: A, b: B, r: &A) -> bool {{ {body} }}");
+            let expected = Error {
+                line: 1,
+                reason: Reason::Types,
+            };
+            assert_eq!(resolve(&parse(&source).unwrap()), Err(expected), "{body}");
+        }
+    }
+
+    #[test]
+    fn when_resolve_with_borrow_of_struct_then_returns_reference_to_it() {
+        let source = "struct S {} fn f(a: S) -> bool { let b = &a; true }";
+        let program = resolve(&parse(source).unwrap()).unwrap();
+        let operand = Box::new(Expr {
+            ty: Type::Struct(StructId(0)),
+            kind: Kind::Local(LocalId(0)),
+        });
+        let expected = Expr {
+            ty: Type::Reference(Referent::Struct(StructId(0))),
+            kind: Kind::Borrow(operand),
+        };
+        assert_eq!(program.functions[0].body.lets[0].init, expected);
+    }
+
+    #[test]
     fn when_resolve_with_borrow_then_returns_reference_to_the_string() {
         let program = resolve(&parse("fn f(a: String) -> &String { &a }").unwrap()).unwrap();
         let operand = Box::new(Expr {
@@ -503,10 +722,54 @@ mod tests {
         let cases = [
             (
                 "fn a_b() -> bool { true } fn aB() -> bool { true }",
-                "second function named in Go",
+                "second item named in Go",
                 "AB",
             ),
             ("fn f(a: f64) -> bool { true }", "type", "f64"),
+            (
+                "struct S {} fn s() -> bool { true }",
+                "second item named in Go",
+                "S",
+            ),
+            ("struct S {} struct S {}", "second item named in Go", "S"),
+            (
+                "struct S { a_b: u8, aB: u8 }",
+                "second field named in Go",
+                "AB",
+            ),
+            ("struct S { a: u8, a: u8 }", "second field named in Go", "A"),
+            ("struct S { a: T }", "type", "T"),
+            ("struct S { a: &'static T }", "reference to", "T"),
+            (
+                "struct S {} fn f(a: S) -> bool { a == a }",
+                "equality of",
+                "S",
+            ),
+            (
+                "struct S {} fn f(a: &S) -> bool { a != a }",
+                "equality of",
+                "S",
+            ),
+            (
+                "struct S {} fn f(a: S) -> bool { a < a }",
+                "ordering of",
+                "S",
+            ),
+            (
+                "struct S {} fn f(a: &S) -> bool { a >= a }",
+                "ordering of",
+                "S",
+            ),
+            (
+                "struct S {} fn f(a: S) -> bool { a.b() }",
+                "method of a struct",
+                "b",
+            ),
+            (
+                "struct S {} fn f(a: &S) -> usize { a.len() }",
+                "method of a struct",
+                "len",
+            ),
             ("fn f() -> f64 { a }", "type", "f64"),
             ("fn f(a: str) -> bool { true }", "type", "str"),
             ("fn f(a: &u8) -> bool { true }", "reference to", "u8"),

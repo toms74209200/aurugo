@@ -1,0 +1,1 @@
+line 1: unsupported: `enum`, expected a function or a struct

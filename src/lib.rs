@@ -15,8 +15,8 @@ pub use error::{Error, Reason};
 pub use names::PackageName;
 
 pub fn transpile(package: &PackageName, source: &str) -> Result<String, Error> {
-    let functions = parse::parse(source)?;
-    let program = resolve::resolve(&functions)?;
+    let file = parse::parse(source)?;
+    let program = resolve::resolve(&file)?;
     Ok(lower::lower(package, &program).to_string())
 }
 

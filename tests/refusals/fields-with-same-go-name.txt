@@ -1,0 +1,1 @@
+line 3: unsupported: second field named in Go `InBytes`

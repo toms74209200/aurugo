@@ -7,8 +7,15 @@ use crate::primitive::{Division, Equality, Integer, Logical, Operator, Ordering,
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct File {
     pub(crate) package: PackageName,
+    pub(crate) structs: Vec<Struct>,
     pub(crate) functions: Vec<Function>,
     pub(crate) helpers: BTreeSet<HelperName>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct Struct {
+    pub(crate) name: ExportedName,
+    pub(crate) fields: Vec<(ExportedName, Type)>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -19,11 +26,12 @@ pub(crate) struct Function {
     pub(crate) body: Vec<Statement>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Type {
     Bool,
     Integer(Integer),
     String,
+    Struct(ExportedName),
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -106,6 +114,19 @@ impl Divisor {
 impl Display for File {
     fn fmt(&self, f: &mut Formatter<'_>) -> Result {
         writeln!(f, "package {}", self.package)?;
+        for Struct { name, fields } in &self.structs {
+            if fields.is_empty() {
+                writeln!(f, "\ntype {name} struct{{}}")?;
+                continue;
+            }
+            writeln!(f, "\ntype {name} struct {{")?;
+            let names: Vec<String> = fields.iter().map(|(name, _)| name.to_string()).collect();
+            let width = names.iter().map(String::len).max().unwrap_or_default();
+            for (name, (_, ty)) in names.iter().zip(fields) {
+                writeln!(f, "\t{name:width$} {ty}")?;
+            }
+            f.write_str("}\n")?;
+        }
         for function in &self.functions {
             let parameters: Vec<String> = function
                 .parameters
@@ -229,6 +250,7 @@ impl Display for Type {
             Type::Integer(Integer::U64) => "uint64",
             Type::Integer(Integer::Usize) => "uint",
             Type::String => "string",
+            Type::Struct(name) => return write!(f, "{name}"),
         })
     }
 }
@@ -447,6 +469,44 @@ mod tests {
     }
 
     #[test]
+    fn when_display_with_struct_then_returns_its_types_in_one_column() {
+        let package = format!("p{}", RandomState::new().hash_one("package"));
+        let file = File {
+            package: package.parse().unwrap(),
+            structs: vec![
+                Struct {
+                    name: ExportedName::from("Shape"),
+                    fields: vec![
+                        (ExportedName::from("a"), Type::Bool),
+                        (
+                            ExportedName::from("origin"),
+                            Type::Struct(ExportedName::from("Point")),
+                        ),
+                    ],
+                },
+                Struct {
+                    name: ExportedName::from("Point"),
+                    fields: vec![],
+                },
+            ],
+            functions: vec![],
+            helpers: BTreeSet::new(),
+        };
+        let expected = [
+            &format!("package {package}"),
+            "",
+            "type Shape struct {",
+            "\tA      bool",
+            "\tOrigin Point",
+            "}",
+            "",
+            "type Point struct{}",
+            "",
+        ];
+        assert_eq!(file.to_string(), expected.join("\n"));
+    }
+
+    #[test]
     fn when_display_with_each_literal_then_returns_go_literal() {
         let cases = [
             (Expr::Bool(true), "true"),
@@ -641,6 +701,7 @@ mod tests {
         };
         let file = File {
             package: package.parse().unwrap(),
+            structs: vec![],
             functions: vec![
                 Function {
                     name: ExportedName::from("First"),
@@ -753,6 +814,7 @@ mod tests {
             let package = format!("p{}", RandomState::new().hash_one("package"));
             let file = File {
                 package: package.parse().unwrap(),
+                structs: vec![],
                 functions: vec![],
                 helpers: BTreeSet::from([helper]),
             };
@@ -770,6 +832,7 @@ mod tests {
         let package = format!("p{}", RandomState::new().hash_one("package"));
         let file = File {
             package: package.parse().unwrap(),
+            structs: vec![],
             functions: vec![],
             helpers: BTreeSet::from([HelperName::Add, HelperName::Neg]),
         };
