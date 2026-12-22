@@ -166,11 +166,16 @@ impl Inference<'_> {
                 })
             }
             syntax::Kind::Not(operand) => {
-                let operand = self.typed(operand, bool)?;
-                Ok(Expr {
-                    ty: bool,
-                    kind: Kind::Not(Box::new(operand)),
-                })
+                let operand = self.expr(operand)?;
+                match operand.ty {
+                    Inferred::Known(Type::Bool) => Ok(Expr {
+                        ty: bool,
+                        kind: Kind::Not(Box::new(operand)),
+                    }),
+                    Inferred::Known(Type::Integer(_)) | Inferred::Integer(_) => {
+                        unsupported("operator on an integer", "!")
+                    }
+                }
             }
             syntax::Kind::Negative(operand) => match self.expr(operand)? {
                 Expr { ty, .. } if ty == bool => mistyped(),
