@@ -4,8 +4,7 @@ Creating a function is prohibited, except when it meets both of these:
 - It satisfies the Curry–Howard isomorphism ("parse, don't validate"): as an implication A -> B, its return type states the proposition it establishes
 - It is a deep module: it hides branches behind an interface much smaller than what it hides
 
-A new function whose body is a single expression is written inline where it
-is used, unless the expression is a `match` choosing between cases or a loop, or it is
-a combinator or a grammar rule of the parser.
 A function whose callers branch on its result to recover a fact it had
-already established returns that fact as a type instead.'''
+already established returns that fact as a type instead.
+Functions of the kinds in the structure policy leave no room for the
+functions prohibited by the rules.'''
