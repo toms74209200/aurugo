@@ -30,6 +30,7 @@ usage='usage: aurugo <file.rs> <outdir>
 the last part of <outdir> names the Go package: lowercase letters and digits, not a Go keyword'
 
 printf 'pub fn is_zero(a: u8) -> bool {\n    a == 0\n}\n' >supported.rs || exit 2
+cp supported.rs $'a\xff.rs' || exit 2
 chain=$(printf ' && a%.0s' {1..256})
 tallest=a
 for _ in {1..127}; do
@@ -53,6 +54,11 @@ expect "output file taken by a directory" 1 "supported.rs: Is a directory (os er
 
 expect "supported file" 0 "" supported.rs new/nested
 [ -s new/nested/supported.go ] || fail "supported file: no Go file is written"
+expect "file name outside Unicode" 0 "" $'a\xff.rs' new/nested
+[ -s new/nested/$'a\xff.go' ] || fail "file name outside Unicode: no Go file is written"
+expect "missing file with a name outside Unicode" 1 "missing"$'\xef\xbf\xbd'".rs: No such file or directory (os error 2)" $'missing\xff.rs' new/nested
+expect "package name outside Unicode" 2 "$usage" supported.rs $'out\xff'
+[ ! -e $'out\xff' ] || fail "package name outside Unicode: the output directory is created"
 expect "tallest expression within the limits" 0 "" tallest.rs new/nested
 
 exit $result
