@@ -1,0 +1,80 @@
+use std::path::PathBuf;
+
+use crate::names::PackageName;
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct Args {
+    pub input: PathBuf,
+    pub output: PathBuf,
+    pub package: PackageName,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct Usage;
+
+impl std::fmt::Display for Usage {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(
+            "usage: aurugo <file.rs> <outdir>\nthe last part of <outdir> names the Go package: lowercase letters and digits, not a Go keyword",
+        )
+    }
+}
+
+impl Args {
+    pub fn parse(args: &[String]) -> Result<Self, Usage> {
+        let [input, outdir] = args else {
+            return Err(Usage);
+        };
+        let input = PathBuf::from(input);
+        let stem = input.file_stem().ok_or(Usage)?;
+        let outdir = PathBuf::from(outdir);
+        let name = outdir.file_name().ok_or(Usage)?;
+        let package = name.to_string_lossy().parse().map_err(|_| Usage)?;
+        let output = outdir.join(stem).with_extension("go");
+        Ok(Args {
+            input,
+            output,
+            package,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn when_parse_with_file_and_outdir_then_returns_args() {
+        let args = ["src/shape.rs".to_string(), "out/shapes".to_string()];
+        let expected = Args {
+            input: PathBuf::from("src/shape.rs"),
+            output: PathBuf::from("out/shapes/shape.go"),
+            package: "shapes".parse().unwrap(),
+        };
+        assert_eq!(Args::parse(&args), Ok(expected));
+    }
+
+    #[test]
+    fn when_parse_with_invalid_arguments_then_returns_usage() {
+        let cases: [&[&str]; 5] = [
+            &[],
+            &["a.rs"],
+            &["..", "out"],
+            &["a.rs", "/"],
+            &["a.rs", "Out"],
+        ];
+        for case in cases {
+            let args: Vec<String> = case.iter().map(|arg| arg.to_string()).collect();
+            assert_eq!(Args::parse(&args), Err(Usage), "{case:?}");
+        }
+    }
+
+    #[test]
+    fn when_display_with_usage_then_returns_command_line() {
+        assert!(
+            Usage
+                .to_string()
+                .starts_with("usage: aurugo <file.rs> <outdir>\n")
+        );
+    }
+}

@@ -1,0 +1,369 @@
+use std::collections::HashMap;
+
+use crate::error::{Error, Reason};
+use crate::names;
+use crate::program::{
+    Block, Depth, Expr, Function, Integer, Let, Local, Operator, Program, Tail, Type,
+};
+use crate::syntax::{self, Kind, Name};
+
+struct Signature {
+    params: Vec<Local>,
+    result: Type,
+}
+
+struct Scope<'a> {
+    signatures: &'a HashMap<String, Signature>,
+    locals: Vec<Local>,
+}
+
+fn unsupported(construct: &'static str, line: usize, name: &str) -> Error {
+    let name = name.to_string();
+    Error {
+        line,
+        reason: Reason::Meaning { construct, name },
+    }
+}
+
+pub(crate) fn resolve(source: &[syntax::Function]) -> Result<Program, Error> {
+    let signatures = source.iter().try_fold(HashMap::new(), |known, function| {
+        let Name { line, text } = &function.name;
+        let exported = names::exported(text);
+        let taken = known
+            .keys()
+            .any(|other: &String| names::exported(other) == exported);
+        if taken {
+            return Err(unsupported("second function named in Go", *line, &exported));
+        }
+        let params = function
+            .params
+            .iter()
+            .map(|param| {
+                let name = param.name.text.clone();
+                let ty = written_type(&param.ty)?;
+                Ok(Local { name, ty })
+            })
+            .collect::<Result<_, Error>>()?;
+        let result = written_type(&function.result)?;
+        let signature = Signature { params, result };
+        Ok(known
+            .into_iter()
+            .chain([(text.clone(), signature)])
+            .collect())
+    })?;
+    let functions = source
+        .iter()
+        .map(|function| {
+            let name = function.name.text.clone();
+            let Signature { params, result } = &signatures[&name];
+            let scope = Scope {
+                signatures: &signatures,
+                locals: params.clone(),
+            };
+            let body = scope.block(&function.body, *result)?;
+            Ok(Function {
+                name,
+                params: params.clone(),
+                result: *result,
+                body,
+            })
+        })
+        .collect::<Result<_, Error>>()?;
+    Ok(Program { functions })
+}
+
+fn written_type(name: &Name) -> Result<Type, Error> {
+    match name.text.as_str() {
+        "bool" => Ok(Type::Bool),
+        other => integer(other)
+            .map(Type::Integer)
+            .ok_or_else(|| unsupported("type", name.line, other)),
+    }
+}
+
+fn integer(name: &str) -> Option<Integer> {
+    match name {
+        "i8" => Some(Integer::I8),
+        "i16" => Some(Integer::I16),
+        "i32" => Some(Integer::I32),
+        "i64" => Some(Integer::I64),
+        "isize" => Some(Integer::Isize),
+        "u8" => Some(Integer::U8),
+        "u16" => Some(Integer::U16),
+        "u32" => Some(Integer::U32),
+        "u64" => Some(Integer::U64),
+        "usize" => Some(Integer::Usize),
+        _ => None,
+    }
+}
+
+fn is_untyped_integer(source: &syntax::Expr) -> bool {
+    match &source.kind {
+        Kind::Integer(literal) => literal.suffix.is_none(),
+        Kind::Negative(operand) => is_untyped_integer(operand),
+        _ => false,
+    }
+}
+
+impl Scope<'_> {
+    fn block(&self, source: &syntax::Block, expected: Type) -> Result<Block, Error> {
+        let start = Scope {
+            signatures: self.signatures,
+            locals: self.locals.clone(),
+        };
+        let (scope, lets) = source.lets.iter().try_fold(
+            (start, Vec::new()),
+            |(scope, lets), binding| -> Result<_, Error> {
+                let written = binding.ty.as_ref().map(written_type).transpose()?;
+                let (init, ty) = scope.expr(&binding.init, written)?;
+                let name = binding.name.text.clone();
+                let local = Local { name, ty };
+                let inner = Scope {
+                    signatures: scope.signatures,
+                    locals: [scope.locals, vec![local.clone()]].concat(),
+                };
+                let lets = lets.into_iter().chain([Let { local, init }]).collect();
+                Ok((inner, lets))
+            },
+        )?;
+        let tail = match &source.tail {
+            syntax::Tail::Value(value) => Tail::Value(scope.expr(value, Some(expected))?.0),
+            syntax::Tail::If {
+                condition,
+                then,
+                otherwise,
+            } => {
+                let (condition, _) = scope.expr(condition, Some(Type::Bool))?;
+                let then = Box::new(scope.block(then, expected)?);
+                let otherwise = Box::new(scope.block(otherwise, expected)?);
+                Tail::If {
+                    condition,
+                    then,
+                    otherwise,
+                }
+            }
+        };
+        Ok(Block { lets, tail })
+    }
+
+    fn expr(&self, source: &syntax::Expr, expected: Option<Type>) -> Result<(Expr, Type), Error> {
+        let line = source.line;
+        match &source.kind {
+            Kind::Bool(value) => Ok((Expr::Bool(*value), Type::Bool)),
+            Kind::Integer(literal) => {
+                let digits = literal.value.to_string();
+                let ty = match literal.suffix {
+                    None => expected,
+                    Some(suffix) => integer(suffix).map(Type::Integer),
+                };
+                match ty {
+                    Some(ty) => Ok((Expr::Integer(digits), ty)),
+                    None => Err(unsupported("type of the integer", line, &digits)),
+                }
+            }
+            Kind::Local(name) => {
+                let mut locals = self.locals.iter().enumerate();
+                match locals.rfind(|(_, local)| &local.name == name) {
+                    Some((depth, local)) => Ok((Expr::Local(Depth(depth)), local.ty)),
+                    None => Err(unsupported("name", line, name)),
+                }
+            }
+            Kind::Not(operand) => match self.expr(operand, expected)? {
+                (operand, Type::Bool) => Ok((Expr::Not(Box::new(operand)), Type::Bool)),
+                (_, Type::Integer(_)) => Err(unsupported("operator on an integer", line, "!")),
+            },
+            Kind::Negative(operand) => match self.expr(operand, expected)? {
+                (Expr::Integer(digits), ty) if !digits.starts_with('-') => {
+                    Ok((Expr::Integer(format!("-{digits}")), ty))
+                }
+                _ => Err(unsupported("operator on a value", line, "-")),
+            },
+            Kind::Binary {
+                operator,
+                left,
+                right,
+            } => self.binary(*operator, left, right),
+            Kind::Call { function, args } => {
+                let Some(signature) = self.signatures.get(function) else {
+                    return Err(unsupported("function", line, function));
+                };
+                let args = args
+                    .iter()
+                    .zip(&signature.params)
+                    .map(|(arg, param)| Ok(self.expr(arg, Some(param.ty))?.0))
+                    .collect::<Result<_, Error>>()?;
+                let function = function.clone();
+                Ok((Expr::Call { function, args }, signature.result))
+            }
+        }
+    }
+
+    fn binary(
+        &self,
+        operator: Operator,
+        left: &syntax::Expr,
+        right: &syntax::Expr,
+    ) -> Result<(Expr, Type), Error> {
+        let line = left.line;
+        let (left, right, operands) = if is_untyped_integer(left) {
+            let (right, ty) = self.expr(right, None)?;
+            (self.expr(left, Some(ty))?.0, right, ty)
+        } else {
+            let (left, ty) = self.expr(left, None)?;
+            (left, self.expr(right, Some(ty))?.0, ty)
+        };
+        let ordering = match operator {
+            Operator::Less | Operator::LessEqual | Operator::Greater | Operator::GreaterEqual => {
+                true
+            }
+            Operator::And | Operator::Or | Operator::Equal | Operator::NotEqual => false,
+        };
+        if ordering && operands == Type::Bool {
+            return Err(unsupported("ordering of", line, "bool"));
+        }
+        let (left, right) = (Box::new(left), Box::new(right));
+        let binary = Expr::Binary {
+            operator,
+            left,
+            right,
+        };
+        Ok((binary, Type::Bool))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::parse::parse;
+
+    #[test]
+    fn when_resolve_with_each_type_then_returns_its_type() {
+        let cases = [
+            ("bool", Type::Bool),
+            ("i8", Type::Integer(Integer::I8)),
+            ("i16", Type::Integer(Integer::I16)),
+            ("i32", Type::Integer(Integer::I32)),
+            ("i64", Type::Integer(Integer::I64)),
+            ("isize", Type::Integer(Integer::Isize)),
+            ("u8", Type::Integer(Integer::U8)),
+            ("u16", Type::Integer(Integer::U16)),
+            ("u32", Type::Integer(Integer::U32)),
+            ("u64", Type::Integer(Integer::U64)),
+            ("usize", Type::Integer(Integer::Usize)),
+        ];
+        for (written, ty) in cases {
+            let source = format!("fn f(a: {written}) -> {written} {{ a }}");
+            let expected = Function {
+                name: "f".to_string(),
+                params: vec![Local {
+                    name: "a".to_string(),
+                    ty,
+                }],
+                result: ty,
+                body: Block {
+                    lets: Vec::new(),
+                    tail: Tail::Value(Expr::Local(Depth(0))),
+                },
+            };
+            let program = resolve(&parse(&source).unwrap());
+            assert_eq!(
+                program,
+                Ok(Program {
+                    functions: vec![expected]
+                })
+            );
+        }
+    }
+
+    #[test]
+    fn when_resolve_with_each_operator_then_returns_typed_operands() {
+        let cases = [
+            ("true && false", Operator::And, "true", "false"),
+            ("true || false", Operator::Or, "true", "false"),
+            ("true == false", Operator::Equal, "true", "false"),
+            ("true != false", Operator::NotEqual, "true", "false"),
+            ("1u8 < 2", Operator::Less, "1", "2"),
+            ("1 <= 2u8", Operator::LessEqual, "1", "2"),
+            ("(-1) > 2i8", Operator::Greater, "-1", "2"),
+            ("0x10u8 >= 1_0", Operator::GreaterEqual, "16", "10"),
+        ];
+        for (body, operator, left, right) in cases {
+            let source = format!("fn f() -> bool {{ {body} }}");
+            let program = resolve(&parse(&source).unwrap()).unwrap();
+            let [left, right] = [left, right].map(|text| match text.parse::<bool>() {
+                Ok(value) => Box::new(Expr::Bool(value)),
+                Err(_) => Box::new(Expr::Integer(text.to_string())),
+            });
+            let expected = Tail::Value(Expr::Binary {
+                operator,
+                left,
+                right,
+            });
+            assert_eq!(program.functions[0].body.tail, expected, "{body}");
+        }
+    }
+
+    #[test]
+    fn when_resolve_with_shadowed_local_then_returns_innermost() {
+        let source = parse("fn f(a: u8) -> u8 { let a: u8 = a; a }").unwrap();
+        let body = &resolve(&source).unwrap().functions[0].body;
+        assert_eq!(body.lets[0].init, Expr::Local(Depth(0)));
+        assert_eq!(body.tail, Tail::Value(Expr::Local(Depth(1))));
+    }
+
+    #[test]
+    fn when_resolve_with_unsupported_meaning_then_returns_construct() {
+        let cases = [
+            (
+                "fn a_b() -> bool { true } fn aB() -> bool { true }",
+                "second function named in Go",
+                "AB",
+            ),
+            ("fn f(a: f64) -> bool { true }", "type", "f64"),
+            ("fn f() -> f64 { a }", "type", "f64"),
+            ("fn f() -> bool { let a: char = b; true }", "type", "char"),
+            (
+                "fn f() -> bool { let a = 1; true }",
+                "type of the integer",
+                "1",
+            ),
+            ("fn f() -> bool { 1 < 2 }", "type of the integer", "2"),
+            ("fn f() -> bool { 1u128 == 2 }", "type of the integer", "1"),
+            ("fn f() -> bool { b }", "name", "b"),
+            ("fn f(a: u8) -> u8 { !a }", "operator on an integer", "!"),
+            ("fn f(a: i8) -> i8 { -a }", "operator on a value", "-"),
+            ("fn f() -> i8 { -(-1) }", "operator on a value", "-"),
+            ("fn f() -> bool { !b }", "name", "b"),
+            ("fn f() -> i8 { -b }", "name", "b"),
+            ("fn f() -> bool { true < false }", "ordering of", "bool"),
+            ("fn f() -> bool { b && true }", "name", "b"),
+            ("fn f() -> bool { true && b }", "name", "b"),
+            ("fn f() -> bool { 1 < b }", "name", "b"),
+            ("fn f() -> bool { g() }", "function", "g"),
+            ("fn f(a: u8) -> u8 { f(b) }", "name", "b"),
+            (
+                "fn f() -> bool { if b { true } else { false } }",
+                "name",
+                "b",
+            ),
+            (
+                "fn f() -> bool { if true { b } else { false } }",
+                "name",
+                "b",
+            ),
+            (
+                "fn f() -> bool { if true { true } else if b { true } else { true } }",
+                "name",
+                "b",
+            ),
+        ];
+        for (source, construct, name) in cases {
+            let name = name.to_string();
+            let expected = Error {
+                line: 1,
+                reason: Reason::Meaning { construct, name },
+            };
+            assert_eq!(resolve(&parse(source).unwrap()), Err(expected), "{source}");
+        }
+    }
+}

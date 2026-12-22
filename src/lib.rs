@@ -1,76 +1,43 @@
-mod contract;
-mod fidelity;
-mod functions;
-mod gopackage;
-mod gotype;
-mod observe;
-mod options;
-mod products;
-mod results;
-mod sequences;
-mod sums;
-mod tests;
-mod text;
-mod valuesemantics;
+mod args;
+mod error;
+mod go;
+mod lower;
+mod names;
+mod parse;
+mod program;
+mod resolve;
+mod syntax;
 
-pub use gopackage::{CrateOutput, GoOutput, Module};
-pub use tests::Substitution;
+pub use args::{Args, Usage};
+pub use error::{Error, Reason};
+pub use names::PackageName;
 
-#[derive(Debug)]
-pub enum TranspileError {
-    Parse(syn::Error),
-    Unsupported {
-        construct: String,
-        line: usize,
-    },
-    InModule {
-        module: String,
-        inner: Box<TranspileError>,
-    },
+pub fn transpile(package: &PackageName, source: &str) -> Result<String, Error> {
+    let functions = parse::parse(source)?;
+    let program = resolve::resolve(&functions)?;
+    Ok(lower::lower(package, &program).to_string())
 }
 
-impl TranspileError {
-    pub fn in_module(self, module: &str) -> Self {
-        match self {
-            TranspileError::InModule { .. } => self,
-            inner => TranspileError::InModule {
-                module: module.to_string(),
-                inner: Box::new(inner),
-            },
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn when_transpile_with_function_then_returns_go_package() {
+        let source =
+            "/// Largest\npub fn larger_of(a: u8, b: u8) -> u8 { if a < b { b } else { a } }";
+        let expected = "package sample\n\nfunc LargerOf(a uint8, b uint8) uint8 {\n\tif a < b {\n\t\treturn b\n\t} else {\n\t\treturn a\n\t}\n}\n";
+        let package = "sample".parse::<PackageName>().unwrap();
+        assert_eq!(transpile(&package, source), Ok(expected.to_string()));
+    }
+
+    #[test]
+    fn when_transpile_with_unsupported_source_then_returns_its_line() {
+        let package = "sample".parse::<PackageName>().unwrap();
+        let cases = [("\nstruct S;", 2), ("\n\nfn f() -> f64 { a }", 3)];
+        for (source, line) in cases {
+            let error = transpile(&package, source).unwrap_err();
+            assert_eq!(error.line, line, "{source}");
         }
     }
-}
-
-impl std::fmt::Display for TranspileError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            TranspileError::Parse(e) => write!(f, "parse error: {e}"),
-            TranspileError::Unsupported { construct, line } => write!(
-                f,
-                "line {line}: unsupported construct (outside subset): {construct}"
-            ),
-            TranspileError::InModule { module, inner } => write!(f, "{module}: {inner}"),
-        }
-    }
-}
-
-impl std::error::Error for TranspileError {}
-
-pub fn transpile(source: &str) -> Result<GoOutput, TranspileError> {
-    let file = syn::parse_file(source).map_err(TranspileError::Parse)?;
-    gopackage::emit(&file)
-}
-
-pub fn transpile_crate(modules: &[Module]) -> Result<CrateOutput, TranspileError> {
-    gopackage::emit_crate(modules)
-}
-
-pub struct FidelityPlan {
-    pub harness: String,
-    pub covered: Vec<String>,
-    pub skipped: Vec<(String, String)>,
-}
-
-pub fn fidelity_plan(modules: &[Module], cases: usize) -> Result<FidelityPlan, TranspileError> {
-    gopackage::fidelity_plan(modules, cases)
 }
