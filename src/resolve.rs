@@ -1,4 +1,5 @@
 mod inference;
+mod library;
 mod unknowns;
 
 use std::collections::HashSet;
@@ -101,7 +102,8 @@ mod tests {
     use super::*;
     use crate::parse::parse;
     use crate::primitive::{Arithmetic, Equality, Logical, Operator, Ordering, Sign};
-    use crate::program::{Block, Expr, Function, Kind, Let, Local, LocalId, Usage};
+    use crate::program::{Block, Expr, Function, Kind, Let, Local, LocalId, StrMethod, Usage};
+    use std::collections::BTreeSet;
 
     #[test]
     fn when_resolve_with_each_type_then_returns_its_type() {
@@ -132,6 +134,7 @@ mod tests {
                     usage: Usage::Read,
                 }],
                 result: ty,
+                str_methods: BTreeSet::new(),
                 body: Block {
                     lets: vec![],
                     value: Box::new(Expr {
@@ -460,6 +463,46 @@ mod tests {
     }
 
     #[test]
+    fn when_resolve_with_methods_of_strings_then_returns_the_type_of_their_result() {
+        let str = Type::Reference(Referent::Str);
+        let string = Type::Reference(Referent::String);
+        let methods = [
+            ("len", StrMethod::Len, Type::Integer(Integer::Usize)),
+            ("is_empty", StrMethod::IsEmpty, Type::Bool),
+            ("to_string", StrMethod::ToString, Type::String),
+        ];
+        for (written, of) in [("&str", str), ("String", Type::String), ("&String", string)] {
+            for (name, method, ty) in methods {
+                let source = format!("fn f(a: {written}) -> bool {{ let b = a.{name}(); true }}");
+                let program = resolve(&parse(&source).unwrap()).unwrap();
+                let receiver = Box::new(Expr {
+                    ty: of,
+                    kind: Kind::Local(LocalId(0)),
+                });
+                let kind = Kind::StrMethod { method, receiver };
+                let init = &program.functions[0].body.lets[0].init;
+                assert_eq!(*init, Expr { ty, kind }, "{source}");
+            }
+        }
+    }
+
+    #[test]
+    fn when_resolve_with_methods_of_strings_then_returns_each_method_the_function_calls() {
+        let source =
+            "fn f(a: &str) -> bool { a.len() == a.to_string().len() } fn g() -> bool { true }";
+        let program = resolve(&parse(source).unwrap()).unwrap();
+        let methods = program
+            .functions
+            .into_iter()
+            .map(|function| function.str_methods);
+        let expected = [
+            BTreeSet::from([StrMethod::Len, StrMethod::ToString]),
+            BTreeSet::new(),
+        ];
+        assert!(methods.eq(expected));
+    }
+
+    #[test]
     fn when_resolve_with_borrow_then_returns_reference_to_the_string() {
         let program = resolve(&parse("fn f(a: String) -> &String { &a }").unwrap()).unwrap();
         let operand = Box::new(Expr {
@@ -549,6 +592,42 @@ mod tests {
                 "fn f(a: String) -> String { a + b }",
                 "operator on a string",
                 "+",
+            ),
+            (
+                "fn f(a: u8) -> u8 { a.pow(b) }",
+                "method of an integer",
+                "pow",
+            ),
+            (
+                "fn f() -> String { 1.to_string() }",
+                "method of an integer",
+                "to_string",
+            ),
+            (
+                "fn f(a: bool) -> bool { a.not() }",
+                "method of a bool",
+                "not",
+            ),
+            (
+                "fn f(a: &str) -> bool { a.trim() }",
+                "method of a string",
+                "trim",
+            ),
+            (
+                "fn f(a: String) -> bool { a.trim() }",
+                "method of a string",
+                "trim",
+            ),
+            (
+                "fn f(a: &String) -> bool { a.trim() }",
+                "method of a string",
+                "trim",
+            ),
+            ("fn f(a: &str) -> bool { b.len() }", "name", "b"),
+            (
+                "fn f(a: &str) -> usize { a.len(1) }",
+                "number of arguments for",
+                "len",
             ),
             ("fn f() -> bool { g() }", "function", "g"),
             ("fn f(a: u8) -> u8 { f() }", "number of arguments for", "f"),

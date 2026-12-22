@@ -1,7 +1,8 @@
 use std::convert::identity;
 
 use crate::parse::combinator::{
-    Input, Parsed, chain, either, expecting, many, map, nested, optional, separated, sequence,
+    Input, Parsed, Parser, chain, either, expecting, many, map, nested, optional, separated,
+    sequence,
 };
 use crate::parse::token::{enclosed, end, integer, keyword, lifetime, line, name, string, symbol};
 use crate::primitive::{Arithmetic, Division, Equality, Logical, Operator, Ordering};
@@ -65,7 +66,7 @@ fn block(input: Input<'_>) -> Parsed<'_, Block> {
         |(_, name, ty, _, init, _)| Let { name, ty, init },
     );
     let whole = sequence((line, with_block), |(line, kind)| Expr { line, kind });
-    let value = map(either((whole, expr)), Box::new);
+    let value = map(either((methods(whole), expr)), Box::new);
     let inside = sequence((many(binding), value), |(lets, value)| Block {
         lets,
         value,
@@ -177,7 +178,6 @@ fn unary(input: Input<'_>) -> Parsed<'_, Expr> {
             Kind::Borrow(Box::new(operand))
         }),
     ));
-    let arguments = enclosed("(", separated(expr, symbol(",")), ")");
     let named = sequence(
         (name, optional(arguments)),
         |(name, arguments)| match arguments {
@@ -198,6 +198,26 @@ fn unary(input: Input<'_>) -> Parsed<'_, Expr> {
     ));
     let prefixed = sequence((line, prefixed), |(line, kind)| Expr { line, kind });
     let located = sequence((line, kind), |(line, kind)| Expr { line, kind });
-    let value = either((enclosed("(", expr, ")"), located));
+    let value = methods(either((enclosed("(", expr, ")"), located)));
     expecting("an expression", either((prefixed, value)))(input)
+}
+
+fn methods<'a>(receiver: impl Parser<'a, Expr>) -> impl Parser<'a, Expr> {
+    let method = sequence((symbol("."), name, arguments), |(_, method, arguments)| {
+        (method, arguments)
+    });
+    chain(receiver, many(method), |receiver, (method, arguments)| {
+        Expr {
+            line: receiver.line,
+            kind: Kind::Method {
+                receiver: Box::new(receiver),
+                method,
+                arguments,
+            },
+        }
+    })
+}
+
+fn arguments(input: Input<'_>) -> Parsed<'_, Vec<Expr>> {
+    enclosed("(", separated(expr, symbol(",")), ")")(input)
 }

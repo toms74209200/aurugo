@@ -71,6 +71,11 @@ pub(crate) enum Kind {
         function: String,
         arguments: Vec<Expr>,
     },
+    Method {
+        receiver: Box<Expr>,
+        method: Name,
+        arguments: Vec<Expr>,
+    },
     If {
         condition: Box<Expr>,
         then: Block,
