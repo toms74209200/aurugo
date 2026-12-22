@@ -6,7 +6,7 @@ pub(crate) struct Name {
     pub(crate) text: String,
 }
 
-#[derive(Debug, Default, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq)]
 pub(crate) struct File {
     pub(crate) structs: Vec<Struct>,
     pub(crate) functions: Vec<Function>,
