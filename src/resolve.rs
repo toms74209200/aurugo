@@ -794,6 +794,7 @@ mod tests {
             "c == a",
             "a < b",
             "b < a",
+            "*a == a",
             "c < b",
             "b == 1",
             "1 == b",
@@ -1128,6 +1129,25 @@ mod tests {
     }
 
     #[test]
+    fn when_resolve_with_dereference_then_returns_the_value_behind_the_reference() {
+        let cases = [
+            ("&String", Referent::String, Type::String),
+            ("&S", Referent::Defined(TypeId(0)), Type::Defined(TypeId(0))),
+        ];
+        for (written, referent, ty) in cases {
+            let source = format!("struct S {{}} fn f(a: {written}) -> bool {{ let b = *a; true }}");
+            let program = resolve(&parse(&source).unwrap()).unwrap();
+            let operand = Box::new(Expr {
+                ty: Type::Reference(referent),
+                kind: Kind::Local(LocalId(0)),
+            });
+            let kind = Kind::Dereference(operand);
+            let init = &program.functions[0].body.lets[0].init;
+            assert_eq!(*init, Expr { ty, kind }, "{written}");
+        }
+    }
+
+    #[test]
     fn when_resolve_with_borrow_then_returns_reference_to_the_string() {
         let program = resolve(&parse("fn f(a: String) -> &String { &a }").unwrap()).unwrap();
         let operand = Box::new(Expr {
@@ -1350,6 +1370,12 @@ mod tests {
                 "&",
             ),
             ("fn f() -> bool { &b == b }", "name", "b"),
+            ("fn f() -> bool { *b == b }", "name", "b"),
+            (
+                "fn f(a: &str) -> bool { *a == *a }",
+                "operator on a string",
+                "*",
+            ),
             (
                 "fn f(a: String) -> String { a + b }",
                 "operator on a string",

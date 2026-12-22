@@ -113,6 +113,7 @@ fn form(source: &Expr<Type>) -> Form {
             Form::Expression
         }
         Kind::Borrow(operand)
+        | Kind::Dereference(operand)
         | Kind::Not(operand)
         | Kind::Negative(operand)
         | Kind::StrMethod {
@@ -317,7 +318,7 @@ impl Lowering<'_> {
             Kind::Text(value) => plain(go::Expr::Text(value.clone())),
             Kind::Local(local) => plain(go::Expr::Local(self.names[local].clone())),
             Kind::Unit(name) => plain(go::Expr::Constant(name.clone())),
-            Kind::Borrow(operand) => self.value(operand),
+            Kind::Borrow(operand) | Kind::Dereference(operand) => self.value(operand),
             Kind::Not(operand) => {
                 let Lifted { before, value } = self.value(operand);
                 let value = go::Expr::Not(Box::new(value));
@@ -849,6 +850,14 @@ mod tests {
         };
         let cases = [
             (Kind::Bool(false), go::Expr::Bool(false)),
+            (
+                Kind::Borrow(Box::new(bool(Kind::Bool(true)))),
+                go::Expr::Bool(true),
+            ),
+            (
+                Kind::Dereference(Box::new(bool(Kind::Bool(true)))),
+                go::Expr::Bool(true),
+            ),
             (
                 Kind::Unit(ExportedName::from("u")),
                 go::Expr::Constant(ExportedName::from("u")),

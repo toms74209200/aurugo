@@ -45,6 +45,16 @@ pub(crate) enum Referent {
     Defined(TypeId),
 }
 
+impl Referent {
+    pub(crate) fn ty(self) -> Option<Type> {
+        match self {
+            Referent::Str => None,
+            Referent::String => Some(Type::String),
+            Referent::Defined(id) => Some(Type::Defined(id)),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) struct TypeId(pub(crate) usize);
 
@@ -100,6 +110,7 @@ pub(crate) enum Kind<T, I = Integer> {
     Text(String),
     Local(LocalId),
     Borrow(Box<Expr<T, I>>),
+    Dereference(Box<Expr<T, I>>),
     Not(Box<Expr<T, I>>),
     Negative(Box<Expr<T, I>>),
     Arithmetic {
@@ -168,6 +179,7 @@ impl<T, I> Expr<T, I> {
             Kind::Text(value) => Kind::Text(value),
             Kind::Local(local) => Kind::Local(local),
             Kind::Borrow(operand) => Kind::Borrow(Box::new(operand.map(ty, integer))),
+            Kind::Dereference(operand) => Kind::Dereference(Box::new(operand.map(ty, integer))),
             Kind::Not(operand) => Kind::Not(Box::new(operand.map(ty, integer))),
             Kind::Negative(operand) => Kind::Negative(Box::new(operand.map(ty, integer))),
             Kind::Arithmetic {
