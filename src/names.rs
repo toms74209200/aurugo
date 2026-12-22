@@ -28,9 +28,9 @@ const KEYWORDS: [&str; 25] = [
     "var",
 ];
 
-const PREDECLARED: [&str; 15] = [
-    "bool", "false", "int", "int16", "int32", "int64", "int8", "len", "string", "true", "uint",
-    "uint16", "uint32", "uint64", "uint8",
+const PREDECLARED: [&str; 16] = [
+    "bool", "false", "int", "int16", "int32", "int64", "int8", "len", "panic", "string", "true",
+    "uint", "uint16", "uint32", "uint64", "uint8",
 ];
 
 #[derive(Debug, Clone, PartialEq)]
@@ -232,7 +232,7 @@ mod tests {
 
     #[test]
     fn when_introduce_with_names_in_scope_then_returns_free_name() {
-        let cases: [(&str, &[&str], &str); 10] = [
+        let cases: [(&str, &[&str], &str); 11] = [
             ("x", &[], "x"),
             ("x", &["x"], "x2"),
             ("x", &["x", "x"], "x3"),
@@ -241,6 +241,7 @@ mod tests {
             ("uint8", &["uint8_"], "uint8_2"),
             ("string", &[], "string_"),
             ("len", &[], "len_"),
+            ("panic", &[], "panic_"),
             ("add", &[], "add_"),
             ("Max", &[], "Max_"),
         ];

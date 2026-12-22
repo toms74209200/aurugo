@@ -27,13 +27,6 @@ pub(crate) struct Function {
     pub(crate) locals: Vec<Local<Type>>,
     pub(crate) result: Type,
     pub(crate) body: Block<Type>,
-    pub(crate) impossible_case: ImpossibleCase,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub(crate) enum ImpossibleCase {
-    Absent,
-    Present,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]

@@ -6,7 +6,7 @@ use crate::error::{Error, Reason};
 use crate::names::ExportedName;
 use crate::primitive::{Arithmetic, Operator, Sign};
 use crate::program::{
-    Block, Expr, Function, ImpossibleCase, Kind, Let, Local, LocalId, Referent, Type, TypeId, Usage,
+    Block, Expr, Function, Kind, Let, Local, LocalId, Referent, Type, TypeId, Usage,
 };
 use crate::resolve::library::str_method;
 use crate::resolve::unknowns::{Inferred, Literal, Mismatch, Unknown, Unknowns, Unsolved};
@@ -41,7 +41,6 @@ struct Inference<'a> {
     reads: Vec<LocalId>,
     visible: Vec<LocalId>,
     unknowns: Unknowns,
-    impossible_case: ImpossibleCase,
 }
 
 pub(crate) fn function(
@@ -61,7 +60,6 @@ pub(crate) fn function(
         reads: Vec::new(),
         visible: parameters.clone(),
         unknowns: Unknowns::default(),
-        impossible_case: ImpossibleCase::Absent,
     };
     let body = inference.block(&source.body)?;
     let result = Inferred::Known(signature.result);
@@ -93,7 +91,6 @@ pub(crate) fn function(
         locals: locals.collect(),
         result: signature.result,
         body: body.map(&|ty| solution.ty(ty), &|integer| solution.integer(integer)),
-        impossible_case: inference.impossible_case,
     })
 }
 
