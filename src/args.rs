@@ -5,7 +5,8 @@ use crate::names::PackageName;
 #[derive(Debug, PartialEq, Eq)]
 pub struct Args {
     pub input: PathBuf,
-    pub output: PathBuf,
+    pub outdir: PathBuf,
+    pub file: PathBuf,
     pub package: PackageName,
 }
 
@@ -30,10 +31,11 @@ impl Args {
         let outdir = PathBuf::from(outdir);
         let name = outdir.file_name().ok_or(Usage)?;
         let package = name.to_string_lossy().parse().map_err(|_| Usage)?;
-        let output = outdir.join(stem).with_extension("go");
+        let file = PathBuf::from(stem).with_extension("go");
         Ok(Args {
             input,
-            output,
+            outdir,
+            file,
             package,
         })
     }
@@ -53,7 +55,8 @@ mod tests {
         let args = [format!("src/{stem}.rs"), format!("out/{package}")];
         let expected = Args {
             input: PathBuf::from(format!("src/{stem}.rs")),
-            output: PathBuf::from(format!("out/{package}/{stem}.go")),
+            outdir: PathBuf::from(format!("out/{package}")),
+            file: PathBuf::from(format!("{stem}.go")),
             package: package.parse().unwrap(),
         };
         assert_eq!(Args::parse(&args), Ok(expected));

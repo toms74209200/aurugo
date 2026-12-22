@@ -35,8 +35,6 @@ fn main() -> ExitCode {
 fn run(args: &Args) -> Result<(), Box<dyn Error + Send + Sync>> {
     let source = std::fs::read_to_string(&args.input)?;
     let go = aurugo::transpile(&args.package, &source)?;
-    if let Some(outdir) = args.output.parent() {
-        std::fs::create_dir_all(outdir)?;
-    }
-    Ok(std::fs::write(&args.output, go)?)
+    std::fs::create_dir_all(&args.outdir)?;
+    Ok(std::fs::write(args.outdir.join(&args.file), go)?)
 }
