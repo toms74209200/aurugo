@@ -2,13 +2,13 @@ use std::convert::identity;
 
 use crate::parse::lexer::Token;
 
-const DEEPEST_NESTING: usize = 128;
-const LONGEST_CHAIN: usize = 256;
+const TALLEST_TREE: usize = 1024;
 
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Input<'a> {
     pub(crate) tokens: &'a [Token<'a>],
     nesting: usize,
+    height: usize,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -31,7 +31,11 @@ impl<'a, T, P> Parser<'a, T> for P where P: Fn(Input<'a>) -> Parsed<'a, T> {}
 
 impl<'a> Input<'a> {
     pub(crate) fn new(tokens: &'a [Token<'a>]) -> Self {
-        Input { tokens, nesting: 0 }
+        Input {
+            tokens,
+            nesting: 0,
+            height: 0,
+        }
     }
 }
 
@@ -183,28 +187,33 @@ pub(crate) fn separated<'a, T>(
     })
 }
 
-pub(crate) fn chain<'a, T, S>(
+pub(crate) fn chain<'a, T, S, Steps: IntoIterator<Item = S>>(
     first: impl Parser<'a, T>,
-    step: impl Parser<'a, S>,
+    steps: impl Parser<'a, Steps>,
     join: impl Fn(T, S) -> T,
 ) -> impl Parser<'a, T> {
-    let steps = many(step);
-    move |input| {
-        let (first, rest) = first(input)?;
+    move |input: Input<'a>| {
+        let (first, rest) = first(Input { height: 0, ..input })?;
         let (steps, after) = steps(rest)?;
-        if steps.len() > LONGEST_CHAIN {
+        let steps: Vec<S> = steps.into_iter().collect();
+        let height = after.height + steps.len();
+        if input.nesting + height > TALLEST_TREE {
             return Err(Failure::Refused(Unexpected {
                 unread: rest.tokens.len(),
                 expected: "a shorter expression",
             }));
         }
+        let after = Input {
+            height: input.height.max(height),
+            ..after
+        };
         Ok((steps.into_iter().fold(first, &join), after))
     }
 }
 
 pub(crate) fn nested<'a, T>(parser: impl Parser<'a, T>) -> impl Parser<'a, T> {
     move |input: Input<'a>| {
-        if input.nesting == DEEPEST_NESTING {
+        if input.nesting == TALLEST_TREE {
             return Err(Failure::Refused(Unexpected {
                 unread: input.tokens.len(),
                 expected: "less nesting",
@@ -212,11 +221,13 @@ pub(crate) fn nested<'a, T>(parser: impl Parser<'a, T>) -> impl Parser<'a, T> {
         }
         let inside = Input {
             nesting: input.nesting + 1,
+            height: 0,
             ..input
         };
         let (value, rest) = parser(inside)?;
         let outside = Input {
             nesting: input.nesting,
+            height: input.height.max(rest.height + 1),
             ..rest
         };
         Ok((value, outside))
@@ -393,27 +404,61 @@ mod tests {
         let tokens = lex("= - = - = ;");
         let digit = || map(symbol("="), |()| "1".to_string());
         let step = sequence((symbol("-"), digit()), |(_, right)| right);
-        let parser = chain(digit(), step, |left, right| format!("({left}-{right})"));
+        let parser = chain(digit(), many(step), |left, right| {
+            format!("({left}-{right})")
+        });
         let parsed = parser(Input::new(&tokens)).map(|(value, rest)| (value, rest.tokens.len()));
         assert_eq!(parsed, Ok(("((1-1)-1)".to_string(), 1)));
     }
 
     #[test]
-    fn when_chain_with_steps_at_the_limit_then_returns_whether_there_are_more() {
-        let refused = Failure::Refused(Unexpected {
-            unread: LONGEST_CHAIN + 1,
-            expected: "a shorter expression",
-        });
+    fn when_chain_with_height_at_the_limit_then_returns_whether_it_is_taller() {
+        let refused = |steps| {
+            Err(Failure::Refused(Unexpected {
+                unread: steps,
+                expected: "a shorter expression",
+            }))
+        };
         let cases = [
-            (LONGEST_CHAIN, Ok(LONGEST_CHAIN)),
-            (LONGEST_CHAIN + 1, Err(refused)),
+            (0, "=", 0, Ok(0)),
+            (0, "=", TALLEST_TREE, Ok(TALLEST_TREE)),
+            (0, "=", TALLEST_TREE + 1, refused(TALLEST_TREE + 1)),
+            (0, "(=)", TALLEST_TREE - 1, Ok(TALLEST_TREE)),
+            (0, "(=)", TALLEST_TREE, refused(TALLEST_TREE)),
+            (TALLEST_TREE - 2, "=", 2, Ok(2)),
+            (TALLEST_TREE - 2, "=", 3, refused(3)),
+            (TALLEST_TREE - 2, "(=)", 1, Ok(2)),
+            (TALLEST_TREE - 2, "(=)", 2, refused(2)),
+            (TALLEST_TREE, "=", 0, Ok(0)),
         ];
-        for (steps, expected) in cases {
-            let source = format!("={}", "-".repeat(steps));
+        for (nesting, first, steps, expected) in cases {
+            let source = format!("{first}{}", "-".repeat(steps));
             let tokens = lex(&source);
-            let count = chain(map(symbol("="), |()| 0), symbol("-"), |count, ()| count + 1);
-            let value = count(Input::new(&tokens)).map(|(value, _)| value);
-            assert_eq!(value, expected, "{steps}");
+            let input = Input {
+                tokens: &tokens,
+                nesting,
+                height: 0,
+            };
+            let group = sequence((symbol("("), nested(symbol("=")), symbol(")")), |_| ());
+            let operand = either((group, symbol("=")));
+            let height = chain(operand, many(symbol("-")), |(), ()| ())(input);
+            let height = height.map(|((), rest)| rest.height);
+            assert_eq!(height, expected, "{nesting} {first} {steps}");
+        }
+    }
+
+    #[test]
+    fn when_chain_with_taller_tree_before_it_then_returns_the_greater_height() {
+        for (before, expected) in [(1, 2), (2, 2), (3, 3)] {
+            let tokens = lex("=--");
+            let input = Input {
+                tokens: &tokens,
+                nesting: 0,
+                height: before,
+            };
+            let parser = chain(symbol("="), many(symbol("-")), |(), ()| ());
+            let after = parser(input).map(|((), rest)| rest.height);
+            assert_eq!(after, Ok(expected), "{before}");
         }
     }
 
@@ -424,18 +469,22 @@ mod tests {
             expected: "less nesting",
         });
         let cases = [
-            (0, Ok(0)),
-            (DEEPEST_NESTING - 1, Ok(DEEPEST_NESTING - 1)),
-            (DEEPEST_NESTING, Err(refused)),
+            (0, 0, Ok((0, 1))),
+            (0, 1, Ok((0, 1))),
+            (0, 2, Ok((0, 2))),
+            (TALLEST_TREE - 1, 0, Ok((TALLEST_TREE - 1, 1))),
+            (TALLEST_TREE, 0, Err(refused)),
         ];
-        for (nesting, expected) in cases {
+        for (nesting, height, expected) in cases {
             let tokens = lex("=");
             let input = Input {
                 tokens: &tokens,
                 nesting,
+                height,
             };
-            let after = nested(symbol("="))(input).map(|((), rest)| rest.nesting);
-            assert_eq!(after, expected, "{nesting}");
+            let after = nested(symbol("="))(input);
+            let after = after.map(|((), rest)| (rest.nesting, rest.height));
+            assert_eq!(after, expected, "{nesting} {height}");
         }
     }
 }

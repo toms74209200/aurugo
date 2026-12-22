@@ -122,21 +122,31 @@ fn expr(input: Input<'_>) -> Parsed<'_, Expr> {
             right: Box::new(right),
         },
     };
-    let product = chain(unary, sequence((multiplying, unary), identity), calculation);
-    let sum = chain(
-        &product,
-        sequence((adding, &product), identity),
+    let product = chain(
+        unary,
+        many(sequence((multiplying, unary), identity)),
         calculation,
     );
-    let comparison = sequence(
-        (&sum, optional(sequence((comparing, &sum), identity))),
-        |(left, compared)| match compared {
-            Some(compared) => binary(left, compared),
-            None => left,
-        },
+    let sum = chain(
+        &product,
+        many(sequence((adding, &product), identity)),
+        calculation,
     );
-    let conjunction = chain(&comparison, sequence((and, &comparison), identity), binary);
-    let disjunction = chain(&conjunction, sequence((or, &conjunction), identity), binary);
+    let comparison = chain(
+        &sum,
+        optional(sequence((comparing, &sum), identity)),
+        binary,
+    );
+    let conjunction = chain(
+        &comparison,
+        many(sequence((and, &comparison), identity)),
+        binary,
+    );
+    let disjunction = chain(
+        &conjunction,
+        many(sequence((or, &conjunction), identity)),
+        binary,
+    );
     disjunction(input)
 }
 

@@ -31,13 +31,18 @@ the last part of <outdir> names the Go package: lowercase letters and digits, no
 
 printf 'pub fn is_zero(a: u8) -> bool {\n    a == 0\n}\n' >supported.rs || exit 2
 cp supported.rs $'a\xff.rs' || exit 2
-calculation=$(printf ' * a%.0s' {1..256})$(printf ' + a%.0s' {1..256})
-condition=$(printf ' && b%.0s' {1..256})$(printf ' || b%.0s' {1..256})
-tallest=a
-for _ in {1..127}; do
-	tallest="count($tallest$calculation == a$condition)"
-done
-printf 'fn count(b: bool) -> u8 {\n    1\n}\nfn tallest(a: u8, b: bool) -> u8 {\n    %s\n}\n' "$tallest" >tallest.rs || exit 2
+repeat() {
+	local copies
+	printf -v copies '%*s' "$2" ''
+	printf '%s' "${copies// /"$1"}"
+}
+
+calls="$(repeat 'larger(a, ' 1023)a$(repeat ')' 1023)"
+printf 'fn larger(a: u8, b: u8) -> u8 {\n    a\n}\nfn tallest(a: u8) -> u8 {\n    %s\n}\n' "$calls" >tallest.rs || exit 2
+sum=$(repeat ' + a' 340)
+printf 'fn sums(a: u8) -> u8 {\n    sums(sums(sums(a)%s)%s)%s\n}\n' "$sum" "$sum" "$sum" >sums.rs || exit 2
+operators="$(repeat 'b || b && a == a + a * count(' 1024)b$(repeat ')' 1024)"
+printf 'fn count(b: bool) -> u8 {\n    1\n}\nfn deeper(a: u8, b: bool) -> bool {\n    %s\n}\n' "$operators" >deeper.rs || exit 2
 printf 'not a directory\n' >occupied || exit 2
 mkdir -p blocked/supported.go || exit 2
 
@@ -60,6 +65,8 @@ expect "file name outside Unicode" 0 "" $'a\xff.rs' new/nested
 expect "missing file with a name outside Unicode" 1 "missing"$'\xef\xbf\xbd'".rs: No such file or directory (os error 2)" $'missing\xff.rs' new/nested
 expect "package name outside Unicode" 2 "$usage" supported.rs $'out\xff'
 [ ! -e $'out\xff' ] || fail "package name outside Unicode: the output directory is created"
-expect "tallest expression within the limits" 0 "" tallest.rs new/nested
+expect "tallest expression within the limit" 0 "" tallest.rs new/nested
+expect "long sums in calls within the limit" 0 "" sums.rs new/nested
+expect "expression above the limit" 1 "deeper.rs: line 5: unsupported: \`b\`, expected less nesting" deeper.rs new/nested
 
 exit $result
