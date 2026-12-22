@@ -33,6 +33,19 @@ func shapes() []sample.Shape {
 	)
 }
 
+func paths() []sample.Path {
+	return []sample.Path{
+		sample.PathClosed{},
+		sample.PathOpen{},
+		sample.PathUnknown{},
+		sample.PathCurve{Field0: 9, Field1: 5, Field2: 7},
+		sample.PathCurve{Field0: 1, Field1: 4, Field2: 1},
+		sample.PathCurve{Field0: 8, Field1: 1, Field2: 6},
+		sample.PathCurve{Field0: 2, Field1: 7, Field2: 0},
+		sample.PathCurve{Field0: 3, Field1: 6, Field2: 2},
+	}
+}
+
 func stops(call func()) (stopped bool) {
 	defer func() { stopped = recover() != nil }()
 	call()
@@ -57,6 +70,18 @@ func main() {
 		for _, shape := range shapes() {
 			fmt.Println("fields", sample.Fields(sample.Frame{Shape: shape, Margin: margin}))
 		}
+	}
+	for _, path := range paths() {
+		fmt.Println("start", sample.Start(path))
+	}
+	for _, path := range paths() {
+		fmt.Println("end", sample.End(path))
+	}
+	for _, path := range paths() {
+		fmt.Println("between", sample.Between(path))
+	}
+	for _, path := range paths() {
+		fmt.Println("ends", sample.Ends(path))
 	}
 	for value := -128; value < 128; value++ {
 		fmt.Println("of_integer", sample.OfInteger(int8(value)))

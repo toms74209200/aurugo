@@ -13,6 +13,13 @@ pub enum Shape {
     Named { name: String, is_round: bool },
 }
 
+pub enum Path {
+    Curve(u8, u8, u8),
+    Closed(),
+    Open {},
+    Unknown,
+}
+
 pub struct Frame {
     pub shape: Shape,
     pub margin: i8,
@@ -217,5 +224,39 @@ pub fn borrowed(shape: &Shape) -> i8 {
                 6
             }
         }
+    }
+}
+
+pub fn start(path: &Path) -> u8 {
+    match path {
+        | Path::Curve(first, ..) => *first,
+        Path::Closed {} | Path::Open { .. } => 100,
+        Path::Unknown {} => 101,
+    }
+}
+
+pub fn end(path: Path) -> u8 {
+    match path {
+        Path::Curve(.., last) => last,
+        Path::Closed() => 100,
+        | Path::Open {} | Path::Unknown => 101,
+    }
+}
+
+pub fn between(path: Path) -> u8 {
+    match path {
+        Path::Curve(1, .., 1) => 100,
+        Path::Curve(.., 1, _) => 101,
+        Path::Curve(| 2 | 3, .., last) => last,
+        Path::Curve(_, middle, ..) => middle,
+        Path::Closed(..) => 102,
+        _ => 103,
+    }
+}
+
+pub fn ends(path: Path) -> u8 {
+    match path {
+        Path::Curve(first, .., last) => first - last,
+        Path::Curve(.., _, _, _) | Path::Closed() | Path::Open {} | Path::Unknown => 100,
     }
 }

@@ -1,6 +1,6 @@
 mod sample;
 
-use sample::{Color, Frame, Shape};
+use sample::{Color, Frame, Path, Shape};
 
 const COLORS: [Color; 3] = [Color::Red, Color::Green, Color::Blue];
 
@@ -26,6 +26,14 @@ fn shapes() -> Vec<Shape> {
     shapes
 }
 
+fn paths() -> Vec<Path> {
+    let mut paths = vec![Path::Closed(), Path::Open {}, Path::Unknown];
+    for (first, middle, last) in [(9, 5, 7), (1, 4, 1), (8, 1, 6), (2, 7, 0), (3, 6, 2)] {
+        paths.push(Path::Curve(first, middle, last));
+    }
+    paths
+}
+
 fn main() {
     for color in COLORS {
         println!("number {}", sample::number(color));
@@ -44,6 +52,18 @@ fn main() {
         for shape in shapes() {
             println!("fields {}", sample::fields(&Frame { shape, margin }));
         }
+    }
+    for path in &paths() {
+        println!("start {}", sample::start(path));
+    }
+    for path in paths() {
+        println!("end {}", sample::end(path));
+    }
+    for path in paths() {
+        println!("between {}", sample::between(path));
+    }
+    for path in paths() {
+        println!("ends {}", sample::ends(path));
     }
     for value in i8::MIN..=i8::MAX {
         println!("of_integer {}", sample::of_integer(value));
