@@ -1,4 +1,6 @@
-use crate::parse::combinator::{Failure, Input, Parsed, Parser, Unexpected, sequence, token};
+use crate::parse::combinator::{
+    Failure, Input, Parsed, Parser, Unexpected, nested, sequence, token,
+};
 use crate::parse::lexer::Kind;
 use crate::syntax;
 
@@ -61,7 +63,10 @@ pub(crate) fn enclosed<'a, T>(
     inside: impl Parser<'a, T>,
     close: &'static str,
 ) -> impl Parser<'a, T> {
-    sequence((symbol(open), inside, symbol(close)), |(_, value, _)| value)
+    sequence(
+        (symbol(open), nested(inside), symbol(close)),
+        |(_, value, _)| value,
+    )
 }
 
 #[cfg(test)]

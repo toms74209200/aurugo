@@ -1,7 +1,7 @@
 use std::convert::identity;
 
 use crate::parse::combinator::{
-    Input, Parsed, chain, either, expecting, many, map, optional, separated, sequence,
+    Input, Parsed, chain, either, expecting, many, map, nested, optional, separated, sequence,
 };
 use crate::parse::token::{enclosed, end, integer, keyword, line, name, symbol};
 use crate::primitive::{Equality, Logical, Operator, Ordering};
@@ -72,7 +72,7 @@ fn condition(input: Input<'_>) -> Parsed<'_, Tail> {
             expr,
             block,
             keyword("else"),
-            either((chained, block)),
+            nested(either((chained, block))),
         ),
         |(_, condition, then, _, otherwise)| Tail::If {
             condition,
@@ -117,10 +117,10 @@ fn expr(input: Input<'_>) -> Parsed<'_, Expr> {
 }
 
 fn unary(input: Input<'_>) -> Parsed<'_, Expr> {
-    let not = sequence((symbol("!"), unary), |(_, operand)| {
+    let not = sequence((symbol("!"), nested(unary)), |(_, operand)| {
         Kind::Not(Box::new(operand))
     });
-    let negative = sequence((symbol("-"), unary), |(_, operand)| {
+    let negative = sequence((symbol("-"), nested(unary)), |(_, operand)| {
         Kind::Negative(Box::new(operand))
     });
     let arguments = enclosed("(", separated(expr, symbol(",")), ")");

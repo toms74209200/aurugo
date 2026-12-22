@@ -2,9 +2,13 @@ use std::convert::identity;
 
 use crate::parse::lexer::Token;
 
+const DEEPEST_NESTING: usize = 128;
+const LONGEST_CHAIN: usize = 256;
+
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Input<'a> {
     pub(crate) tokens: &'a [Token<'a>],
+    nesting: usize,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -27,7 +31,7 @@ impl<'a, T, P> Parser<'a, T> for P where P: Fn(Input<'a>) -> Parsed<'a, T> {}
 
 impl<'a> Input<'a> {
     pub(crate) fn new(tokens: &'a [Token<'a>]) -> Self {
-        Input { tokens }
+        Input { tokens, nesting: 0 }
     }
 }
 
@@ -38,7 +42,7 @@ pub(crate) fn token<'a, T>(
     move |input: Input<'a>| {
         let taken = input.tokens.split_first();
         match taken.and_then(|(first, tokens)| Some((read(first)?, tokens))) {
-            Some((value, tokens)) => Ok((value, Input { tokens })),
+            Some((value, tokens)) => Ok((value, Input { tokens, ..input })),
             None => Err(Failure::Declined(Unexpected {
                 unread: input.tokens.len(),
                 expected,
@@ -184,9 +188,39 @@ pub(crate) fn chain<'a, T, S>(
     step: impl Parser<'a, S>,
     join: impl Fn(T, S) -> T,
 ) -> impl Parser<'a, T> {
-    sequence((first, many(step)), move |(first, steps)| {
-        steps.into_iter().fold(first, &join)
-    })
+    let steps = many(step);
+    move |input| {
+        let (first, rest) = first(input)?;
+        let (steps, after) = steps(rest)?;
+        if steps.len() > LONGEST_CHAIN {
+            return Err(Failure::Refused(Unexpected {
+                unread: rest.tokens.len(),
+                expected: "a shorter expression",
+            }));
+        }
+        Ok((steps.into_iter().fold(first, &join), after))
+    }
+}
+
+pub(crate) fn nested<'a, T>(parser: impl Parser<'a, T>) -> impl Parser<'a, T> {
+    move |input: Input<'a>| {
+        if input.nesting == DEEPEST_NESTING {
+            return Err(Failure::Refused(Unexpected {
+                unread: input.tokens.len(),
+                expected: "less nesting",
+            }));
+        }
+        let inside = Input {
+            nesting: input.nesting + 1,
+            ..input
+        };
+        let (value, rest) = parser(inside)?;
+        let outside = Input {
+            nesting: input.nesting,
+            ..rest
+        };
+        Ok((value, outside))
+    }
 }
 
 #[cfg(test)]
@@ -362,5 +396,46 @@ mod tests {
         let parser = chain(digit(), step, |left, right| format!("({left}-{right})"));
         let parsed = parser(Input::new(&tokens)).map(|(value, rest)| (value, rest.tokens.len()));
         assert_eq!(parsed, Ok(("((1-1)-1)".to_string(), 1)));
+    }
+
+    #[test]
+    fn when_chain_with_steps_at_the_limit_then_returns_whether_there_are_more() {
+        let refused = Failure::Refused(Unexpected {
+            unread: LONGEST_CHAIN + 1,
+            expected: "a shorter expression",
+        });
+        let cases = [
+            (LONGEST_CHAIN, Ok(LONGEST_CHAIN)),
+            (LONGEST_CHAIN + 1, Err(refused)),
+        ];
+        for (steps, expected) in cases {
+            let source = format!("={}", "-".repeat(steps));
+            let tokens = lex(&source);
+            let count = chain(map(symbol("="), |()| 0), symbol("-"), |count, ()| count + 1);
+            let value = count(Input::new(&tokens)).map(|(value, _)| value);
+            assert_eq!(value, expected, "{steps}");
+        }
+    }
+
+    #[test]
+    fn when_nested_with_depth_at_the_limit_then_returns_whether_it_is_deeper() {
+        let refused = Failure::Refused(Unexpected {
+            unread: 1,
+            expected: "less nesting",
+        });
+        let cases = [
+            (0, Ok(0)),
+            (DEEPEST_NESTING - 1, Ok(DEEPEST_NESTING - 1)),
+            (DEEPEST_NESTING, Err(refused)),
+        ];
+        for (nesting, expected) in cases {
+            let tokens = lex("=");
+            let input = Input {
+                tokens: &tokens,
+                nesting,
+            };
+            let after = nested(symbol("="))(input).map(|((), rest)| rest.nesting);
+            assert_eq!(after, expected, "{nesting}");
+        }
     }
 }
