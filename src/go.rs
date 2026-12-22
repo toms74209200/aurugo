@@ -1,6 +1,7 @@
 use std::collections::BTreeSet;
 use std::fmt::{Display, Formatter, Result};
 
+use crate::at_least_one::AtLeastOne;
 use crate::names::{ExportedName, HelperName, LocalName, PackageName};
 use crate::primitive::{Division, Equality, Integer, Logical, Operator, Ordering, Sign};
 
@@ -65,17 +66,17 @@ pub(crate) enum Statement {
     },
     Switch {
         subject: Expr,
-        cases: Vec<(Vec<Expr>, Vec<Statement>)>,
+        cases: Vec<(AtLeastOne<Expr>, Vec<Statement>)>,
         otherwise: Vec<Statement>,
     },
     TypeSwitch {
         name: Option<LocalName>,
         subject: Expr,
-        cases: Vec<(Vec<ExportedName>, Vec<Statement>)>,
+        cases: Vec<(AtLeastOne<ExportedName>, Vec<Statement>)>,
         otherwise: Vec<Statement>,
     },
     ConditionSwitch {
-        cases: Vec<(Vec<Expr>, Vec<Statement>)>,
+        cases: Vec<(AtLeastOne<Expr>, Vec<Statement>)>,
         otherwise: Vec<Statement>,
     },
     Assert {
@@ -106,7 +107,8 @@ pub(crate) enum Expr {
     },
     Joined {
         operator: Logical,
-        operands: Vec<Expr>,
+        first: Box<Expr>,
+        more: Box<AtLeastOne<Expr>>,
     },
     Division {
         operator: Division,
@@ -408,7 +410,7 @@ impl Statement {
 fn write_cases<T: Display>(
     f: &mut Formatter<'_>,
     depth: usize,
-    cases: &[(Vec<T>, Vec<Statement>)],
+    cases: &[(AtLeastOne<T>, Vec<Statement>)],
     otherwise: &[Statement],
 ) -> Result {
     let indent = "\t".repeat(depth);
@@ -487,7 +489,9 @@ impl Expr {
             | Expr::Constant(_) => false,
             Expr::Not(operand) => operand.has_effect(),
             Expr::Binary { left, right, .. } => left.has_effect() || right.has_effect(),
-            Expr::Joined { operands, .. } => operands.iter().any(Expr::has_effect),
+            Expr::Joined { first, more, .. } => {
+                first.has_effect() || more.iter().any(Expr::has_effect)
+            }
             Expr::Division { dividend, .. } => dividend.has_effect(),
             Expr::Struct { fields, .. } => fields.iter().any(|(_, value)| value.has_effect()),
             Expr::Field { receiver, .. } => receiver.has_effect(),
@@ -564,16 +568,20 @@ impl Expr {
                 write!(f, " {symbol} ")?;
                 right.write(f, tighter, Spacing::Tight, place)
             }
-            Expr::Joined { operator, operands } => {
-                let (precedence, _, symbol) = notation(Operator::Logical(*operator));
+            Expr::Joined {
+                operator,
+                first,
+                more,
+            } => {
+                let operator = Operator::Logical(*operator);
+                let (precedence, _, symbol) = notation(operator);
                 if precedence < context {
                     return write!(f, "({self})");
                 }
-                for (index, operand) in operands.iter().enumerate() {
-                    if index > 0 {
-                        write!(f, " {symbol} ")?;
-                    }
-                    let (_, tighter, _) = notation(Operator::Logical(*operator));
+                first.write(f, precedence, Spacing::Tight, place)?;
+                for operand in more.iter() {
+                    let (_, tighter, _) = notation(operator);
+                    write!(f, " {symbol} ")?;
                     operand.write(f, tighter, Spacing::Tight, place)?;
                 }
                 Ok(())
@@ -893,15 +901,25 @@ mod tests {
         let joined = |operator, inner| {
             let inner = Expr::Joined {
                 operator: inner,
-                operands: vec![Expr::Bool(true), Expr::Bool(false)],
+                first: Box::new(Expr::Bool(true)),
+                more: Box::new(AtLeastOne {
+                    first: Expr::Bool(false),
+                    more: vec![],
+                }),
             };
             let equal = Expr::Binary {
                 operator: Operator::Equality(Equality::Equal),
                 left: Box::new(Expr::Bool(true)),
                 right: Box::new(Expr::Bool(true)),
             };
-            let operands = vec![inner, equal, Expr::Bool(true)];
-            Expr::Joined { operator, operands }
+            Expr::Joined {
+                operator,
+                first: Box::new(inner),
+                more: Box::new(AtLeastOne {
+                    first: equal,
+                    more: vec![Expr::Bool(true)],
+                }),
+            }
         };
         let (and, or) = (Logical::And, Logical::Or);
         let cases = [
@@ -926,22 +944,29 @@ mod tests {
             }),
             field: second.clone(),
         };
+        let either = |first, more| AtLeastOne { first, more };
         let on_values = Statement::Switch {
             subject: field(),
             cases: vec![
-                (vec![local(&a), local(&b)], returned(true)),
-                (vec![Expr::Bool(true)], returned(false)),
+                (either(local(&a), vec![local(&b)]), returned(true)),
+                (either(Expr::Bool(true), vec![]), returned(false)),
             ],
             otherwise: vec![Statement::Panic],
         };
         let on_types = |name| Statement::TypeSwitch {
             name,
             subject: field(),
-            cases: vec![(vec![first.clone(), second.clone()], returned(true))],
+            cases: vec![(
+                AtLeastOne {
+                    first: first.clone(),
+                    more: vec![second.clone()],
+                },
+                returned(true),
+            )],
             otherwise: returned(false),
         };
         let on_conditions = Statement::ConditionSwitch {
-            cases: vec![(vec![local(&a), local(&b)], returned(true))],
+            cases: vec![(either(local(&a), vec![local(&b)]), returned(true))],
             otherwise: vec![on_types(None)],
         };
         let assert = |value| Statement::Assert {
@@ -1361,9 +1386,13 @@ mod tests {
             left: Box::new(left),
             right: Box::new(right),
         };
-        let joined = |operands| Expr::Joined {
+        let joined = |first, second| Expr::Joined {
             operator: Logical::And,
-            operands,
+            first: Box::new(first),
+            more: Box::new(AtLeastOne {
+                first: second,
+                more: vec![],
+            }),
         };
         let divided = |dividend| Expr::Division {
             operator: Division::Quotient,
@@ -1399,8 +1428,9 @@ mod tests {
             (one, false),
             (plain(), false),
             (Expr::Not(Box::new(plain())), false),
-            (joined(vec![plain(), plain()]), false),
-            (joined(vec![plain(), call()]), true),
+            (joined(plain(), plain()), false),
+            (joined(plain(), call()), true),
+            (joined(call(), plain()), true),
             (Expr::Not(Box::new(call())), true),
             (binary(plain(), plain()), false),
             (binary(call(), plain()), true),

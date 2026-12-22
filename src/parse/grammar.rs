@@ -1,5 +1,6 @@
 use std::convert::identity;
 
+use crate::at_least_one::AtLeastOne;
 use crate::parse::combinator::{
     Input, Parsed, Parser, chain, either, expecting, many, map, nested, optional, separated,
     sequence,
@@ -166,27 +167,29 @@ fn with_block(input: Input<'_>) -> Parsed<'_, Kind> {
 
 fn matching(input: Input<'_>) -> Parsed<'_, Kind> {
     let arm = |input| {
-        let parts = (patterns, symbol("=>"), last, optional(symbol(",")));
-        sequence(parts, |(patterns, _, value, _)| Arm { patterns, value })(input)
+        let parts = (alternatives, symbol("=>"), last, optional(symbol(",")));
+        let arm = sequence(parts, |(alternatives, _, value, _)| Arm {
+            alternatives,
+            value,
+        });
+        arm(input)
     };
-    let arms = sequence((arm, many(arm)), |(first, more)| {
-        std::iter::once(first).chain(more).collect()
-    });
+    let arms = sequence((arm, many(arm)), |(first, more)| AtLeastOne { first, more });
     let subject = map(nested(expr_before_block), Box::new);
-    let matching = sequence(
-        (keyword("match"), subject, enclosed("{", arms, "}")),
-        |(_, subject, arms)| Kind::Match { subject, arms },
-    );
+    let arms = map(enclosed("{", arms, "}"), Box::new);
+    let matching = sequence((keyword("match"), subject, arms), |(_, subject, arms)| {
+        Kind::Match { subject, arms }
+    });
     matching(input)
 }
 
-fn patterns(input: Input<'_>) -> Parsed<'_, Vec<Pattern>> {
+fn alternatives(input: Input<'_>) -> Parsed<'_, AtLeastOne<Pattern>> {
     let another = sequence((symbol("|"), pattern), |(_, pattern)| pattern);
-    let patterns = sequence(
+    let alternatives = sequence(
         (optional(symbol("|")), pattern, many(another)),
-        |(_, first, more)| std::iter::once(first).chain(more).collect(),
+        |(_, first, more)| AtLeastOne { first, more },
     );
-    expecting("a pattern", patterns)(input)
+    expecting("a pattern", alternatives)(input)
 }
 
 fn pattern(input: Input<'_>) -> Parsed<'_, Pattern> {
@@ -199,19 +202,22 @@ fn pattern(input: Input<'_>) -> Parsed<'_, Pattern> {
         },
     );
     let rest = || symbol("..");
-    let position = either((map(rest(), |()| Listed::Rest), map(patterns, Listed::Field)));
+    let position = either((
+        map(rest(), |()| Listed::Rest),
+        map(alternatives, Listed::Field),
+    ));
     let tuple = separated(position, symbol(","));
-    let inside = sequence((symbol(":"), patterns), |(_, patterns)| patterns);
-    let field = sequence((name, optional(inside)), |(name, patterns)| {
-        let binding = || {
-            let form = PatternForm::Binding(name.text.clone());
-            vec![Pattern {
+    let inside = sequence((symbol(":"), alternatives), |(_, inside)| inside);
+    let field = sequence((name, optional(inside)), |(name, inside)| {
+        let binding = || AtLeastOne {
+            first: Pattern {
                 line: name.line,
-                form,
-            }]
+                form: PatternForm::Binding(name.text.clone()),
+            },
+            more: Vec::new(),
         };
-        let patterns = patterns.unwrap_or_else(binding);
-        Listed::Field((name, patterns))
+        let inside = inside.unwrap_or_else(binding);
+        Listed::Field((name, inside))
     });
     let with_name = either((map(rest(), |()| Listed::Rest), field));
     let with_names = separated(with_name, symbol(","));

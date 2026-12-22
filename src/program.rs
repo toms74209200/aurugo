@@ -1,3 +1,6 @@
+use std::collections::HashSet;
+
+use crate::at_least_one::AtLeastOne;
 use crate::names::ExportedName;
 use crate::primitive::{Arithmetic, Integer, Operator, Sign};
 
@@ -166,7 +169,7 @@ pub(crate) enum Kind<T, I = Integer> {
     },
     Match {
         subject: Box<Expr<T, I>>,
-        arms: Vec<Arm<T, I>>,
+        arms: Box<AtLeastOne<Arm<T, I>>>,
         otherwise: Option<Otherwise<T, I>>,
     },
     Block(Block<T, I>),
@@ -174,7 +177,7 @@ pub(crate) enum Kind<T, I = Integer> {
 
 #[derive(Debug, PartialEq)]
 pub(crate) struct Arm<T, I = Integer> {
-    pub(crate) cases: Vec<Case>,
+    pub(crate) cases: AtLeastOne<Case>,
     pub(crate) value: Expr<T, I>,
 }
 
@@ -185,12 +188,6 @@ pub(crate) struct Otherwise<T, I = Integer> {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub(crate) enum Pattern {
-    Anything(Option<LocalId>),
-    Cases(Vec<Case>),
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) enum Constant {
     Bool(bool),
     Integer { sign: Sign, magnitude: u128 },
@@ -198,41 +195,67 @@ pub(crate) enum Constant {
     Unit(ExportedName),
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, PartialEq)]
 pub(crate) enum Case {
     Constant(Constant),
     Variant {
         name: ExportedName,
-        fields: Vec<(ExportedName, Pattern)>,
+        bindings: Vec<(ExportedName, LocalId)>,
+        inside: Vec<(ExportedName, AtLeastOne<Case>)>,
     },
 }
 
 impl Case {
-    pub(crate) fn variant(&self) -> Option<(&ExportedName, &[(ExportedName, Pattern)])> {
+    fn with_only(self, read: &HashSet<LocalId>) -> Self {
         match self {
-            Case::Constant(_) => None,
-            Case::Variant { name, fields } => Some((name, fields)),
+            Case::Constant(value) => Case::Constant(value),
+            Case::Variant {
+                name,
+                bindings,
+                inside,
+            } => {
+                let bindings = bindings.into_iter();
+                let bindings = bindings.filter(|(_, local)| read.contains(local));
+                let inside = inside.into_iter();
+                let inside =
+                    inside.map(|(name, cases)| (name, cases.map(|case| case.with_only(read))));
+                Case::Variant {
+                    name,
+                    bindings: bindings.collect(),
+                    inside: inside.collect(),
+                }
+            }
         }
     }
 }
 
 impl<T, I> Block<T, I> {
-    pub(crate) fn map<U, J>(self, ty: &impl Fn(T) -> U, integer: &impl Fn(I) -> J) -> Block<U, J> {
+    pub(crate) fn map<U, J>(
+        self,
+        ty: &impl Fn(T) -> U,
+        integer: &impl Fn(I) -> J,
+        read: &HashSet<LocalId>,
+    ) -> Block<U, J> {
         let lets = self
             .lets
             .into_iter()
             .map(|Let { local, init }| Let {
                 local,
-                init: init.map(ty, integer),
+                init: init.map(ty, integer, read),
             })
             .collect();
-        let value = Box::new(self.value.map(ty, integer));
+        let value = Box::new(self.value.map(ty, integer, read));
         Block { lets, value }
     }
 }
 
 impl<T, I> Expr<T, I> {
-    fn map<U, J>(self, ty: &impl Fn(T) -> U, integer: &impl Fn(I) -> J) -> Expr<U, J> {
+    fn map<U, J>(
+        self,
+        ty: &impl Fn(T) -> U,
+        integer: &impl Fn(I) -> J,
+        read: &HashSet<LocalId>,
+    ) -> Expr<U, J> {
         let kind = match self.kind {
             Kind::Bool(value) => Kind::Bool(value),
             Kind::Integer {
@@ -246,18 +269,20 @@ impl<T, I> Expr<T, I> {
             },
             Kind::Text(value) => Kind::Text(value),
             Kind::Local(local) => Kind::Local(local),
-            Kind::Borrow(operand) => Kind::Borrow(Box::new(operand.map(ty, integer))),
-            Kind::Dereference(operand) => Kind::Dereference(Box::new(operand.map(ty, integer))),
-            Kind::Not(operand) => Kind::Not(Box::new(operand.map(ty, integer))),
-            Kind::Negative(operand) => Kind::Negative(Box::new(operand.map(ty, integer))),
+            Kind::Borrow(operand) => Kind::Borrow(Box::new(operand.map(ty, integer, read))),
+            Kind::Dereference(operand) => {
+                Kind::Dereference(Box::new(operand.map(ty, integer, read)))
+            }
+            Kind::Not(operand) => Kind::Not(Box::new(operand.map(ty, integer, read))),
+            Kind::Negative(operand) => Kind::Negative(Box::new(operand.map(ty, integer, read))),
             Kind::Arithmetic {
                 operator,
                 left,
                 right,
             } => Kind::Arithmetic {
                 operator,
-                left: Box::new(left.map(ty, integer)),
-                right: Box::new(right.map(ty, integer)),
+                left: Box::new(left.map(ty, integer, read)),
+                right: Box::new(right.map(ty, integer, read)),
             },
             Kind::Binary {
                 operator,
@@ -265,8 +290,8 @@ impl<T, I> Expr<T, I> {
                 right,
             } => Kind::Binary {
                 operator,
-                left: Box::new(left.map(ty, integer)),
-                right: Box::new(right.map(ty, integer)),
+                left: Box::new(left.map(ty, integer, read)),
+                right: Box::new(right.map(ty, integer, read)),
             },
             Kind::Call {
                 function,
@@ -275,7 +300,7 @@ impl<T, I> Expr<T, I> {
                 function,
                 arguments: arguments
                     .into_iter()
-                    .map(|argument| argument.map(ty, integer))
+                    .map(|argument| argument.map(ty, integer, read))
                     .collect(),
             },
             Kind::Unit(name) => Kind::Unit(name),
@@ -283,15 +308,15 @@ impl<T, I> Expr<T, I> {
                 name,
                 fields: fields
                     .into_iter()
-                    .map(|(name, value)| (name, value.map(ty, integer)))
+                    .map(|(name, value)| (name, value.map(ty, integer, read)))
                     .collect(),
             },
             Kind::StrMethod { method, receiver } => Kind::StrMethod {
                 method,
-                receiver: Box::new(receiver.map(ty, integer)),
+                receiver: Box::new(receiver.map(ty, integer, read)),
             },
             Kind::Field { receiver, field } => Kind::Field {
-                receiver: Box::new(receiver.map(ty, integer)),
+                receiver: Box::new(receiver.map(ty, integer, read)),
                 field,
             },
             Kind::If {
@@ -299,29 +324,29 @@ impl<T, I> Expr<T, I> {
                 then,
                 otherwise,
             } => Kind::If {
-                condition: Box::new(condition.map(ty, integer)),
-                then: then.map(ty, integer),
-                otherwise: otherwise.map(ty, integer),
+                condition: Box::new(condition.map(ty, integer, read)),
+                then: then.map(ty, integer, read),
+                otherwise: otherwise.map(ty, integer, read),
             },
             Kind::Match {
                 subject,
                 arms,
                 otherwise,
             } => {
-                let arms = arms.into_iter().map(|Arm { cases, value }| Arm {
-                    cases,
-                    value: value.map(ty, integer),
+                let arms = arms.map(|Arm { cases, value }| Arm {
+                    cases: cases.map(|case| case.with_only(read)),
+                    value: value.map(ty, integer, read),
                 });
                 Kind::Match {
-                    subject: Box::new(subject.map(ty, integer)),
-                    arms: arms.collect(),
+                    subject: Box::new(subject.map(ty, integer, read)),
+                    arms: Box::new(arms),
                     otherwise: otherwise.map(|Otherwise { binding, value }| Otherwise {
-                        binding,
-                        value: Box::new(value.map(ty, integer)),
+                        binding: binding.filter(|local| read.contains(local)),
+                        value: Box::new(value.map(ty, integer, read)),
                     }),
                 }
             }
-            Kind::Block(block) => Kind::Block(block.map(ty, integer)),
+            Kind::Block(block) => Kind::Block(block.map(ty, integer, read)),
         };
         Expr {
             ty: ty(self.ty),
