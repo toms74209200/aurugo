@@ -1,3 +1,5 @@
+use std::collections::HashSet;
+
 const KEYWORDS: [&str; 25] = [
     "break",
     "case",
@@ -130,7 +132,8 @@ impl LocalName {
         } else {
             rust_name.to_string()
         };
-        let free = |name: &String| visible.iter().all(|other| other.0 != *name);
+        let taken: HashSet<&str> = visible.iter().map(|name| name.0.as_str()).collect();
+        let free = |name: &String| !taken.contains(name.as_str());
         let numbered = (2..).map(|n| format!("{base}{n}"));
         let name = std::iter::once(base.clone()).chain(numbered).find(free);
         LocalName(name.unwrap_or(base))
