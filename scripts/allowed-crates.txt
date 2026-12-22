@@ -1,5 +1,2 @@
 # <kind> <crate> <reason>
 # kind is normal, dev or build. Changing this list goes through human review (shampoo ask).
-normal syn parses Rust; a Rust parser of our own would be unreasonable
-normal quote turns syntax trees back into Rust source text
-normal proc-macro2 the tokens and source positions syn works on

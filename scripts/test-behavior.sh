@@ -1,0 +1,37 @@
+#!/bin/bash
+set -u
+
+root=$(git rev-parse --show-toplevel) || exit 2
+cd "$root" || exit 2
+for tool in cargo rustc go gofmt; do
+	command -v "$tool" >/dev/null || { echo "test-behavior: $tool not found" >&2; exit 2; }
+done
+cargo build --quiet || exit 2
+work=$(mktemp -d) || exit 2
+trap 'rm -rf "$work"' EXIT
+result=0
+for fixture in tests/fixtures/*/; do
+	name=$(basename "$fixture")
+	dir="$work/$name"
+	mkdir -p "$dir/sample" || exit 2
+	cp "$fixture/main.go" "$dir/" || exit 2
+	printf 'module fixture\n\ngo 1.27\n' >"$dir/go.mod" || exit 2
+	rustc --edition 2024 -A warnings -o "$dir/expected" "$fixture/main.rs" || exit 2
+	"$dir/expected" >"$dir/expected.txt" || exit 2
+	[ -s "$dir/expected.txt" ] || { echo "test-behavior: $name prints nothing" >&2; exit 2; }
+	if ! target/debug/aurugo "$fixture/sample.rs" "$dir/sample"; then
+		echo "FAIL $name: aurugo rejects the fixture"
+		result=1
+		continue
+	fi
+	unformatted=$(gofmt -d "$dir/sample")
+	[ -z "$unformatted" ] || { echo "FAIL $name: gofmt changes the output"; echo "$unformatted"; result=1; }
+	if ! (cd "$dir" && go run . >actual.txt); then
+		echo "FAIL $name: the Go program does not build or run"
+		result=1
+	elif ! diff -u "$dir/expected.txt" "$dir/actual.txt"; then
+		echo "FAIL $name: Go gives other results than rustc"
+		result=1
+	fi
+done
+exit $result

@@ -1,7 +1,7 @@
 #!/bin/bash
 set -u
 
-threshold=43
+threshold=100
 [ $# -eq 1 ] || { echo "usage: judge-coverage.sh <lcov>" >&2; exit 2; }
 root=$(git rev-parse --show-toplevel) || exit 2
 [ -r "$1" ] || { echo "judge-coverage: cannot read $1" >&2; exit 2; }

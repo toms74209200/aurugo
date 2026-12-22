@@ -1,4 +1,4 @@
-rule = "Every crate the code depends on is in scripts/allowed-crates.txt, with its reason; changing the list goes through human review (shampoo ask)."
+rule = "aurugo depends on no crate. An exception is listed in scripts/allowed-crates.txt with its reason, and goes through human review (shampoo ask)."
 check = "dependencies"
 transitions = ["edit", "task", "pr"]
 paths = ["scripts/brief.sh", "Cargo.toml", "Cargo.lock", "scripts/check-dependencies.sh", "scripts/allowed-crates.txt"]

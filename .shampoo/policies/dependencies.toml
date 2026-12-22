@@ -1,7 +1,5 @@
 text = '''
-Dependencies are kept to the minimum: syn, quote and proc-macro2. Error
-types, argument parsing, small utilities and test helpers are written with
-std. An added crate is listed in scripts/allowed-crates.txt, which goes
-through a human (`shampoo ask`). The generated Go uses only the Go standard
-library. Tools such as ast-grep and cargo-llvm-cov are not dependencies:
-they are pinned in the scripts that run them.'''
+aurugo depends on no crate: parsing, errors, arguments and test support are
+written with std. The generated Go uses only the Go standard library. Tools
+such as ast-grep and cargo-llvm-cov are not dependencies: they are pinned in
+the scripts that run them.'''

@@ -1,0 +1,5 @@
+rule = "For every fixture in tests/fixtures/, the Go that aurugo writes is formatted as gofmt does, builds, and prints what the Rust source prints when rustc compiles it."
+check = "behavior"
+transitions = ["task", "pr"]
+paths = ["scripts/brief.sh", "**.rs", "Cargo.toml", "Cargo.lock", "rust-toolchain.toml", "tests/fixtures/**", "scripts/test-behavior.sh"]
+judge = { exit = { 1 = "task-failure", other = "workflow-failure" } }
