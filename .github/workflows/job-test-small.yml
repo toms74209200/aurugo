@@ -1,0 +1,22 @@
+name: Job - Test Small
+
+on:
+  workflow_call:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/cache@v5
+        with:
+          path: out/tools
+          key: ${{ runner.os }}-small-${{ hashFiles('rust-toolchain.toml', 'scripts/cargo-llvm-cov.sh') }}
+      - name: Run small tests with coverage
+        run: scripts/test-small.sh
+      - uses: actions/upload-artifact@v7
+        with:
+          name: small-cover
+          path: out/small.lcov
+          if-no-files-found: error

@@ -1,0 +1,29 @@
+name: Job - Lint
+
+on:
+  workflow_call:
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/cache@v5
+        with:
+          path: out/tools
+          key: ${{ runner.os }}-lint-${{ hashFiles('scripts/ast-grep.sh') }}
+      - name: Run formatter check with clippy
+        run: scripts/lint.sh
+      - name: Check dependencies
+        run: scripts/check-dependencies.sh
+      - name: Check comments
+        run: scripts/check-sg.sh comments
+      - name: Check exceptions
+        run: scripts/check-sg.sh exceptions
+      - name: Check test helpers
+        run: scripts/check-sg.sh test-helpers
+      - name: Check test names
+        run: scripts/check-sg.sh test-names
+      - name: Check mutable bindings
+        run: scripts/check-mut.sh
