@@ -161,6 +161,11 @@ struct Binding {
     bound: Bound,
 }
 
+enum FieldPattern {
+    Binding(String),
+    Other(String),
+}
+
 struct Generator {
     structs: Vec<Fields>,
     enums: Vec<Vec<Variant>>,
@@ -169,6 +174,8 @@ struct Generator {
 }
 
 impl Generator {
+    const WITHOUT_FIELDS: [Variant; 2] = [Variant::Tuple(vec![]), Variant::Named(vec![])];
+
     fn below(&mut self, limit: usize) -> usize {
         self.state = self.state.wrapping_add(0x9E37_79B9_7F4A_7C15);
         let mixed = (self.state ^ (self.state >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
@@ -206,7 +213,10 @@ impl Generator {
     fn enumeration(&mut self, id: usize) -> Vec<Variant> {
         let constant = Type::BASIC.into_iter().filter(|ty| *ty != Type::String);
         let types: Vec<Type> = match id {
-            UNITS => return vec![Variant::Unit; 4],
+            UNITS => {
+                let [tuple, named] = Self::WITHOUT_FIELDS;
+                return vec![Variant::Unit, tuple, named, Variant::Unit];
+            }
             DATA => Type::BASIC.into_iter().chain([Type::Enum(UNITS)]).collect(),
             WITH_STRUCTS => {
                 let inner = [Type::Enum(UNITS), Type::Enum(DATA), Type::Chain];
@@ -230,6 +240,12 @@ impl Generator {
             }
         });
         let filled: Vec<Variant> = filled.collect();
+        let [tuple, named] = Self::WITHOUT_FIELDS;
+        let without_fields = match id {
+            CHAIN => named,
+            _ => tuple,
+        };
+        let filled = filled.into_iter().chain([without_fields]);
         [Variant::Unit].into_iter().chain(filled).collect()
     }
 
@@ -305,7 +321,7 @@ impl Generator {
         let types = variant.types().into_iter();
         let values = types.map(|ty| match ty {
             Type::Chain => self.chain(depth - 1),
-            Type::Enum(id) => format!("E{id}::V{}", self.below(self.enums[id].len())),
+            Type::Enum(id) => self.variant(id, &vec![], 0),
             _ => self.leaf(ty, Literals::TypedByContext, &vec![]),
         });
         let values: Vec<String> = values.collect();
@@ -394,14 +410,15 @@ impl Generator {
             let names = self.shuffled(&NAMES).into_iter();
             let bindings = types.iter().zip(names);
             let bindings = bindings.map(|(ty, name)| match self.below(3) {
-                0 => ("_".to_string(), None),
+                0 => (FieldPattern::Other("_".to_string()), None),
                 _ => {
                     let ty = *ty;
-                    (name.to_string(), Some(Binding { name, ty, bound }))
+                    let binding = Binding { name, ty, bound };
+                    (FieldPattern::Binding(name.to_string()), Some(binding))
                 }
             });
-            let (patterns, bindings): (Vec<String>, Vec<Option<Binding>>) = bindings.unzip();
-            let pattern = format!("E{id}::V{index}{}", variant.with(&patterns));
+            let (patterns, bindings): (Vec<FieldPattern>, Vec<Option<Binding>>) = bindings.unzip();
+            let pattern = self.pattern_of_variant(id, index, &patterns);
             (pattern, bindings.into_iter().flatten().collect())
         });
         arms.collect()
@@ -410,6 +427,8 @@ impl Generator {
     fn patterns(&mut self, ty: Type, bound: Bound, depth: u32) -> (String, Vec<Binding>) {
         let names = self.shuffled(&NAMES);
         let (pattern, bindings, _) = self.pattern(ty, bound, names, depth);
+        let start = self.one_of(&["", "", "", "| "]);
+        let pattern = format!("{start}{pattern}");
         if self.below(3) > 0 || !bindings.is_empty() {
             return (pattern, bindings);
         }
@@ -461,20 +480,47 @@ impl Generator {
                     let (patterns, bindings, names) =
                         types.fold(start, |(mut patterns, mut bindings, names), ty| {
                             let (pattern, more, names) = self.pattern(ty, bound, names, depth);
-                            patterns.push(pattern);
+                            patterns.push(match more.is_empty() {
+                                true => FieldPattern::Other(pattern),
+                                false => FieldPattern::Binding(pattern),
+                            });
                             bindings.extend(more);
                             (patterns, bindings, names)
                         });
-                    let fields = match (&variant, self.below(4)) {
-                        (Variant::Tuple(_), 0) if bindings.is_empty() => "(..)".to_string(),
-                        (Variant::Named(_), 0) if bindings.is_empty() => " { .. }".to_string(),
-                        _ => variant.with(&patterns),
-                    };
-                    (format!("E{id}::V{index}{fields}"), bindings, names)
+                    let pattern = self.pattern_of_variant(id, index, &patterns);
+                    (pattern, bindings, names)
                 }
                 _ => any(names),
             },
         }
+    }
+
+    fn pattern_of_variant(&mut self, id: usize, index: usize, fields: &[FieldPattern]) -> String {
+        let texts = fields.iter().map(|field| match field {
+            FieldPattern::Binding(text) | FieldPattern::Other(text) => text.clone(),
+        });
+        let texts: Vec<String> = texts.collect();
+        let start = self.below(fields.len() + 1);
+        let others = fields[start..].iter();
+        let others = others.take_while(|field| matches!(field, FieldPattern::Other(_)));
+        let end = start + self.below(others.count() + 1);
+        let fields = match (&self.enums[id][index].clone(), self.below(3)) {
+            (Variant::Unit, 0) => " {}".to_string(),
+            (Variant::Tuple(types), 0) if types.is_empty() => " {}".to_string(),
+            (Variant::Tuple(_), 1) => {
+                let rest = "..".to_string();
+                let texts = texts[..start].iter().chain([&rest]).chain(&texts[end..]);
+                format!("({})", texts.cloned().collect::<Vec<_>>().join(", "))
+            }
+            (Variant::Named(fields), 1) => {
+                let written = fields.iter().zip(&texts).enumerate();
+                let written = written.filter(|(place, _)| !(start..end).contains(place));
+                let written = written.map(|(_, ((name, _), text))| format!("{name}: {text}, "));
+                format!(" {{ {}.. }}", written.collect::<String>())
+            }
+            (variant, _) => variant.with(&texts),
+        };
+        format!("E{id}::V{index}{fields}")
     }
 
     fn same_binding(&mut self, id: usize, name: &str) -> Option<(String, Type)> {
@@ -492,11 +538,11 @@ impl Generator {
         let patterns = places.map(|(index, position, _)| {
             let variant = &variants[*index];
             let fields = (0..variant.types().len()).map(|other| match other == *position {
-                true => name.to_string(),
-                false => "_".to_string(),
+                true => FieldPattern::Binding(name.to_string()),
+                false => FieldPattern::Other("_".to_string()),
             });
-            let fields: Vec<String> = fields.collect();
-            format!("E{id}::V{index}{}", variant.with(&fields))
+            let fields: Vec<FieldPattern> = fields.collect();
+            self.pattern_of_variant(id, *index, &fields)
         });
         let patterns: Vec<String> = patterns.collect();
         Some((self.shuffled_text(&patterns).join(" | "), ty))
