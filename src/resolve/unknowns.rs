@@ -261,18 +261,21 @@ impl Unknowns {
         slot: Slot,
         layers: usize,
     ) -> Result<Rc<Type>, Unsolved> {
-        let slot = self.last(slot);
         if let Some(ty) = known.get(&slot) {
             return Ok(Rc::clone(ty));
         }
         let Argument { origin, ty } = &self.slots[slot.0];
-        let ty = ty.ok_or(Unsolved::Argument(*origin))?;
-        let too_large = || Unsolved::Size(*origin);
-        let layers = layers.checked_sub(1).ok_or_else(too_large)?;
-        let ty = ty.closed(integers, &mut |slot| {
-            self.closed(integers, known, slot, layers)
-        })?;
-        let ty = ty.inside().map_err(|TooManyParts| too_large())?;
+        let ty = match ty.ok_or(Unsolved::Argument(*origin))? {
+            Inferred::Value(Value::Open(same)) => self.closed(integers, known, same, layers)?,
+            ty => {
+                let too_large = || Unsolved::Size(*origin);
+                let layers = layers.checked_sub(1).ok_or_else(too_large)?;
+                let ty = ty.closed(integers, &mut |slot| {
+                    self.closed(integers, known, slot, layers)
+                })?;
+                ty.inside().map_err(|TooManyParts| too_large())?
+            }
+        };
         known.insert(slot, Rc::clone(&ty));
         Ok(ty)
     }

@@ -36,6 +36,7 @@ fn main() {
         }
         attempt("of_match", || sample::of_match(a, None));
     }
+    attempt("nested", || sample::nested(3));
     attempt("first", || sample::first(None));
     attempt("first", || sample::first(Some(Pair { first: 0, second: 1 })));
     for a in [None, Some(None), Some(Some(0)), Some(Some(7))] {

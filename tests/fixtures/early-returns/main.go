@@ -84,6 +84,7 @@ func main() {
 		}
 		attempt("of_match", bytes, func() byteOption { return sample.OfMatch(a, none[uint8]()) })
 	}
+	attempt("nested", bytes, func() byteOption { return sample.Nested(3) })
 	attempt("first", bytes, func() byteOption { return sample.First(none[sample.Pair]()) })
 	attempt("first", bytes, func() byteOption { return sample.First(some(sample.Pair{First: 0, Second: 1})) })
 	for _, a := range []sample.Option[byteOption]{none[byteOption](), some(none[uint8]()), some(some[uint8](0)), some(some[uint8](7))} {

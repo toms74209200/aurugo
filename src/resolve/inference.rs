@@ -427,14 +427,14 @@ impl<'a> Inference<'a> {
                 kind: Kind::Text(value.clone()),
             }),
             syntax::Kind::Local(name) => {
+                if !self.items.functions.contains_key(name.as_str())
+                    && let Some(constructor) = Constructor::new(name)
+                {
+                    return self.constructor(line, constructor, &[], expected);
+                }
                 let mut visible = self.visible.iter().rev();
                 let Some(id) = visible.find(|id| &self.locals[id.0].0 == name) else {
-                    return match Constructor::new(name) {
-                        Some(constructor) if !self.items.functions.contains_key(name.as_str()) => {
-                            self.constructor(line, constructor, &[], expected)
-                        }
-                        _ => unsupported("name", name),
-                    };
+                    return unsupported("name", name);
                 };
                 self.reads.push(*id);
                 Ok(Expr {
