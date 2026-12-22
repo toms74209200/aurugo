@@ -582,55 +582,52 @@ mod tests {
         let local = || go::Expr::Local(LocalName::new("a", &[]));
         let quotient = Arithmetic::Divide(Division::Quotient);
         let remainder = Arithmetic::Divide(Division::Remainder);
-        let called = |helper, type_argument, arguments| {
+        let called = |helper, arguments| {
             let callee = go::Callee::Helper {
                 helper,
-                type_argument,
+                type_argument: None,
             };
-            (go::Expr::Call { callee, arguments }, vec![helper])
+            go::Expr::Call { callee, arguments }
         };
-        let divided = |sign, magnitude| {
-            let division = go::Expr::Division {
-                operator: Division::Quotient,
-                dividend: Box::new(local()),
-                divisor: go::Divisor::new(sign, magnitude).unwrap(),
-            };
-            (division, vec![])
+        let divided = |sign, magnitude| go::Expr::Division {
+            operator: Division::Quotient,
+            dividend: Box::new(local()),
+            divisor: go::Divisor::new(sign, magnitude).unwrap(),
         };
         let [positive, negative] = [Sign::Positive, Sign::Negative];
         let variable = || Kind::Local(LocalId(0));
         let cases = [
             (
                 (Arithmetic::Add, variable(), variable()),
-                called(HelperName::Add, None, vec![local(), local()]),
+                called(HelperName::Add, vec![local(), local()]),
             ),
             (
                 (Arithmetic::Add, variable(), integer(positive, 2)),
-                called(HelperName::Add, None, vec![local(), written(positive, 2)]),
+                called(HelperName::Add, vec![local(), written(positive, 2)]),
             ),
             (
                 (Arithmetic::Subtract, variable(), variable()),
-                called(HelperName::Sub, None, vec![local(), local()]),
+                called(HelperName::Sub, vec![local(), local()]),
             ),
             (
                 (Arithmetic::Multiply, variable(), variable()),
-                called(HelperName::Mul, None, vec![local(), local()]),
+                called(HelperName::Mul, vec![local(), local()]),
             ),
             (
                 (remainder, variable(), variable()),
-                called(HelperName::Rem, None, vec![local(), local()]),
+                called(HelperName::Rem, vec![local(), local()]),
             ),
             (
                 (quotient, variable(), variable()),
-                called(HelperName::Div, None, vec![local(), local()]),
+                called(HelperName::Div, vec![local(), local()]),
             ),
             (
                 (quotient, variable(), integer(positive, 0)),
-                called(HelperName::Div, None, vec![local(), written(positive, 0)]),
+                called(HelperName::Div, vec![local(), written(positive, 0)]),
             ),
             (
                 (quotient, variable(), integer(negative, 1)),
-                called(HelperName::Div, None, vec![local(), written(negative, 1)]),
+                called(HelperName::Div, vec![local(), written(negative, 1)]),
             ),
             (
                 (quotient, variable(), integer(positive, 1)),
@@ -640,16 +637,8 @@ mod tests {
                 (quotient, variable(), integer(negative, 2)),
                 divided(negative, 2),
             ),
-            (
-                (quotient, integer(positive, 7), integer(positive, 2)),
-                called(
-                    HelperName::Div,
-                    Some(ty),
-                    vec![written(positive, 7), written(positive, 2)],
-                ),
-            ),
         ];
-        for ((operator, left, right), (expected, helpers)) in cases {
+        for ((operator, left, right), expected) in cases {
             let calculation = Expr {
                 ty,
                 kind: Kind::Arithmetic {
@@ -658,7 +647,7 @@ mod tests {
                     right: Box::new(Expr { ty, kind: right }),
                 },
             };
-            let (lowered, used) = function(&Function {
+            let (lowered, _) = function(&Function {
                 name: ItemName::from("f"),
                 parameters: vec![LocalId(0)],
                 locals: vec![Local {
@@ -673,7 +662,96 @@ mod tests {
                 },
             });
             assert_eq!(lowered.body, [go::Statement::Return(expected)]);
-            assert_eq!(used, BTreeSet::from_iter(helpers));
+        }
+    }
+
+    #[test]
+    fn when_lower_with_arithmetic_on_literals_then_returns_type_argument() {
+        let ty = Type::Integer(Integer::I8);
+        let [seven, two] = [7, 2].map(|magnitude| {
+            let sign = Sign::Positive;
+            let kind = Kind::Integer { sign, magnitude };
+            Box::new(Expr { ty, kind })
+        });
+        let calculation = Kind::Arithmetic {
+            operator: Arithmetic::Divide(Division::Quotient),
+            left: seven,
+            right: two,
+        };
+        let (lowered, _) = function(&Function {
+            name: ItemName::from("f"),
+            parameters: vec![],
+            locals: vec![],
+            result: ty,
+            body: Block {
+                lets: vec![],
+                value: Box::new(Expr {
+                    ty,
+                    kind: calculation,
+                }),
+            },
+        });
+        let expected = go::Expr::Call {
+            callee: go::Callee::Helper {
+                helper: HelperName::Div,
+                type_argument: Some(ty),
+            },
+            arguments: vec![
+                go::Expr::Integer {
+                    sign: Sign::Positive,
+                    magnitude: 7,
+                },
+                go::Expr::Integer {
+                    sign: Sign::Positive,
+                    magnitude: 2,
+                },
+            ],
+        };
+        assert_eq!(lowered.body, [go::Statement::Return(expected)]);
+    }
+
+    #[test]
+    fn when_lower_with_calculations_then_returns_the_helpers_they_call() {
+        let ty = Type::Integer(Integer::I8);
+        let local = || {
+            let kind = Kind::Local(LocalId(0));
+            Box::new(Expr { ty, kind })
+        };
+        let arithmetic = |operator, right| Kind::Arithmetic {
+            operator,
+            left: local(),
+            right,
+        };
+        let two = Box::new(Expr {
+            ty,
+            kind: Kind::Integer {
+                sign: Sign::Positive,
+                magnitude: 2,
+            },
+        });
+        let quotient = Arithmetic::Divide(Division::Quotient);
+        let cases = [
+            (arithmetic(Arithmetic::Add, local()), vec![HelperName::Add]),
+            (arithmetic(quotient, local()), vec![HelperName::Div]),
+            (arithmetic(quotient, two), vec![]),
+            (Kind::Negative(local()), vec![HelperName::Neg]),
+        ];
+        for (kind, expected) in cases {
+            let (_, helpers) = function(&Function {
+                name: ItemName::from("f"),
+                parameters: vec![LocalId(0)],
+                locals: vec![Local {
+                    name: "a".to_string(),
+                    ty,
+                    usage: Usage::Read,
+                }],
+                result: ty,
+                body: Block {
+                    lets: vec![],
+                    value: Box::new(Expr { ty, kind }),
+                },
+            });
+            assert_eq!(helpers, BTreeSet::from_iter(expected));
         }
     }
 
@@ -695,7 +773,7 @@ mod tests {
         ];
         for (operand, type_argument, argument) in cases {
             let operand = Box::new(Expr { ty, kind: operand });
-            let (lowered, used) = function(&Function {
+            let (lowered, _) = function(&Function {
                 name: ItemName::from("f"),
                 parameters: vec![LocalId(0)],
                 locals: vec![Local {
@@ -721,7 +799,6 @@ mod tests {
                 arguments: vec![argument],
             };
             assert_eq!(lowered.body, [go::Statement::Return(expected)]);
-            assert_eq!(used, BTreeSet::from([helper]));
         }
     }
 
