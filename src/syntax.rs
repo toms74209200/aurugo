@@ -10,14 +10,20 @@ pub(crate) struct Name {
 pub(crate) struct Function {
     pub(crate) name: Name,
     pub(crate) parameters: Vec<Parameter>,
-    pub(crate) result: Name,
+    pub(crate) result: Type,
     pub(crate) body: Block,
 }
 
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct Parameter {
     pub(crate) name: Name,
-    pub(crate) ty: Name,
+    pub(crate) ty: Type,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Type {
+    Value(Name),
+    Reference(Name),
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -29,7 +35,7 @@ pub(crate) struct Block {
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct Let {
     pub(crate) name: Name,
-    pub(crate) ty: Option<Name>,
+    pub(crate) ty: Option<Type>,
     pub(crate) init: Expr,
 }
 
@@ -46,7 +52,9 @@ pub(crate) enum Kind {
         magnitude: u128,
         suffix: Option<String>,
     },
+    Text(String),
     Local(String),
+    Borrow(Box<Expr>),
     Not(Box<Expr>),
     Negative(Box<Expr>),
     Arithmetic {

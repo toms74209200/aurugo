@@ -3,7 +3,9 @@ use std::collections::{BTreeSet, HashMap};
 use crate::go;
 use crate::names::{HelperName, LocalName, PackageName};
 use crate::primitive::{Arithmetic, Division, Logical, Operator};
-use crate::program::{Block, Expr, Function, Kind, Let, Local, LocalId, Program, Type, Usage};
+use crate::program::{
+    Block, Expr, Function, Kind, Let, Local, LocalId, Program, Referent, Type, Usage,
+};
 
 pub(crate) fn lower(package: &PackageName, program: &Program) -> go::File {
     let lowered = program.functions.iter().map(function);
@@ -20,6 +22,7 @@ impl From<Type> for go::Type {
         match ty {
             Type::Bool => go::Type::Bool,
             Type::Integer(integer) => go::Type::Integer(integer),
+            Type::String | Type::Reference(Referent::Str | Referent::String) => go::Type::String,
         }
     }
 }
@@ -80,8 +83,8 @@ enum Form {
 
 fn form(source: &Expr<Type>) -> Form {
     let operands = match &source.kind {
-        Kind::Bool(_) | Kind::Integer { .. } | Kind::Local(_) => Form::Expression,
-        Kind::Not(operand) | Kind::Negative(operand) => form(operand),
+        Kind::Bool(_) | Kind::Integer { .. } | Kind::Text(_) | Kind::Local(_) => Form::Expression,
+        Kind::Borrow(operand) | Kind::Not(operand) | Kind::Negative(operand) => form(operand),
         Kind::Arithmetic { left, right, .. } => form(left).max(form(right)),
         Kind::Binary {
             operator,
@@ -269,7 +272,9 @@ impl Lowering<'_> {
                 sign: *sign,
                 magnitude: *magnitude,
             }),
+            Kind::Text(value) => plain(go::Expr::Text(value.clone())),
             Kind::Local(local) => plain(go::Expr::Local(self.names[local].clone())),
+            Kind::Borrow(operand) => self.value(operand),
             Kind::Not(operand) => {
                 let Lifted { before, value } = self.value(operand);
                 let value = go::Expr::Not(Box::new(value));
@@ -1339,5 +1344,59 @@ mod tests {
             go::Statement::Return(go::Expr::Local(a2)),
         ];
         assert_eq!(lowered.body, expected);
+    }
+
+    #[test]
+    fn when_lower_with_each_type_then_returns_one_go_type_for_all_strings() {
+        let cases = [
+            (Type::Bool, go::Type::Bool),
+            (
+                Type::Integer(Integer::Usize),
+                go::Type::Integer(Integer::Usize),
+            ),
+            (Type::String, go::Type::String),
+            (Type::Reference(Referent::Str), go::Type::String),
+            (Type::Reference(Referent::String), go::Type::String),
+        ];
+        for (ty, expected) in cases {
+            assert_eq!(go::Type::from(ty), expected);
+        }
+    }
+
+    #[test]
+    fn when_lower_with_strings_then_returns_the_operations_of_go() {
+        let expr = |ty, kind| Box::new(Expr { ty, kind });
+        let local = || expr(Type::String, Kind::Local(LocalId(0)));
+        let a = || go::Expr::Local(LocalName::new("a", &[]));
+        let text = |value: &str| go::Expr::Text(value.to_string());
+        let cases = [
+            (
+                Type::Reference(Referent::Str),
+                Kind::Text("a\n".to_string()),
+                text("a\n"),
+            ),
+            (
+                Type::Reference(Referent::String),
+                Kind::Borrow(local()),
+                a(),
+            ),
+        ];
+        for (ty, kind, expected) in cases {
+            let (lowered, _) = function(&Function {
+                name: ItemName::from("f"),
+                parameters: vec![LocalId(0)],
+                locals: vec![Local {
+                    name: "a".to_string(),
+                    ty: Type::String,
+                    usage: Usage::Read,
+                }],
+                result: ty,
+                body: Block {
+                    lets: vec![],
+                    value: expr(ty, kind),
+                },
+            });
+            assert_eq!(lowered.body, [go::Statement::Return(expected)]);
+        }
     }
 }

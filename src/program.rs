@@ -19,6 +19,14 @@ pub(crate) struct Function {
 pub(crate) enum Type {
     Bool,
     Integer(Integer),
+    String,
+    Reference(Referent),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Referent {
+    Str,
+    String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -62,7 +70,9 @@ pub(crate) enum Kind<T> {
         sign: Sign,
         magnitude: u128,
     },
+    Text(String),
     Local(LocalId),
+    Borrow(Box<Expr<T>>),
     Not(Box<Expr<T>>),
     Negative(Box<Expr<T>>),
     Arithmetic {
@@ -107,7 +117,9 @@ impl<T> Expr<T> {
         let kind = match self.kind {
             Kind::Bool(value) => Kind::Bool(value),
             Kind::Integer { sign, magnitude } => Kind::Integer { sign, magnitude },
+            Kind::Text(value) => Kind::Text(value),
             Kind::Local(local) => Kind::Local(local),
+            Kind::Borrow(operand) => Kind::Borrow(Box::new(operand.map(convert))),
             Kind::Not(operand) => Kind::Not(Box::new(operand.map(convert))),
             Kind::Negative(operand) => Kind::Negative(Box::new(operand.map(convert))),
             Kind::Arithmetic {
