@@ -149,7 +149,7 @@ impl Lowering<'_> {
         let Lifted { before, value } = match in_place {
             true => lifted,
             false => {
-                let (name, before) = self.stored("value", subject.ty, lifted);
+                let (name, before) = self.stored("value", &subject.ty, lifted);
                 let value = go::Expr::Local(name);
                 Lifted { before, value }
             }
@@ -367,7 +367,7 @@ impl Lowering<'_> {
         let source = &self.locals[local.0];
         let name = self.scope.introduce(&source.name);
         self.names.insert(local, name.clone());
-        (name, ty(self.definitions, source.ty))
+        (name, ty(self.definitions, &source.ty))
     }
 
     fn otherwise(

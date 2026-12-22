@@ -4,41 +4,33 @@ use crate::at_least_one::AtLeastOne;
 use crate::error::{Error, Reason};
 use crate::names::ExportedName;
 use crate::primitive::Sign;
-use crate::program::{Arm, Block, Case, Constant, Expr, Kind, Let, LocalId, Otherwise, Type};
-use crate::resolve::inference::{Inference, OpenExpr, REFERENCE_TO_STR, common};
-use crate::resolve::unknowns::{Inferred, Literal, Unknown};
+use crate::program::{Arm, Block, Case, Constant, Expr, Kind, Let, LocalId, Otherwise};
+use crate::resolve::inference::{Inference, OpenExpr, common};
+use crate::resolve::unknowns::{Inferred, Literal, Unknown, Unknowns, Value};
 use crate::resolve::{Field, Variant, integer};
 use crate::syntax;
 
 #[derive(Clone, Copy)]
 enum Matched {
     Owned(Inferred),
-    Borrowed(Type),
+    Borrowed(Inferred),
 }
 
 impl Matched {
-    fn ty(self) -> Inferred {
-        match self {
-            Matched::Owned(ty) => ty,
-            Matched::Borrowed(ty) => Inferred::Known(ty),
+    fn behind_references(self, unknowns: &Unknowns) -> Self {
+        let (Matched::Owned(ty) | Matched::Borrowed(ty)) = self;
+        match ty {
+            Inferred::Reference(_) => {
+                let (_, value) = unknowns.behind(ty);
+                Matched::Borrowed(Inferred::Value(value))
+            }
+            Inferred::Value(_) => self,
         }
     }
 
-    fn behind_reference(self) -> Self {
-        match self.ty() {
-            Inferred::Known(Type::Reference(referent)) => {
-                referent.ty().map_or(self, Matched::Borrowed)
-            }
-            Inferred::Known(Type::ReferenceToReference(referent)) => {
-                Matched::Borrowed(referent.ty().unwrap_or(Type::Reference(referent)))
-            }
-            Inferred::Known(_) | Inferred::Integer(_) => self,
-        }
-    }
-
-    fn field(self, ty: Type) -> Self {
+    fn field(self, ty: Inferred) -> Self {
         match self {
-            Matched::Owned(_) => Matched::Owned(Inferred::Known(ty)),
+            Matched::Owned(_) => Matched::Owned(ty),
             Matched::Borrowed(_) => Matched::Borrowed(ty),
         }
     }
@@ -147,7 +139,9 @@ impl Inference<'_> {
         let more = arms.more.iter().map(|arm| self.arm(arm, subject.ty));
         let more: Vec<WrittenArm> = more.collect::<Result<_, _>>()?;
         let types = more.iter().map(|arm| arm.value.ty);
-        let ty = types.fold(first.value.ty, common);
+        let ty = types.fold(first.value.ty, |first, second| {
+            common(&self.unknowns, first, second)
+        });
         for arm in std::iter::once(&first).chain(&more) {
             self.coerce(arm.line, arm.value.ty, ty)?;
         }
@@ -227,22 +221,21 @@ impl Inference<'_> {
             let reason = Reason::Meaning { construct, name };
             Err(Error { line, reason })
         };
-        let behind = matched.behind_reference();
-        let (ty, case) = match &source.form {
+        let behind = matched.behind_references(&self.unknowns);
+        let (value, case) = match &source.form {
             syntax::PatternForm::Wildcard => return Ok(Pattern::Anything(None)),
             syntax::PatternForm::Binding(name) => {
                 let ty = match matched {
                     Matched::Owned(ty) => ty,
-                    Matched::Borrowed(ty) => Inferred::Known(ty.borrowed()),
+                    Matched::Borrowed(ty) => self.unknowns.reference(ty),
                 };
                 return Ok(Pattern::Anything(Some(
                     self.bound(line, name, ty, outside)?,
                 )));
             }
-            syntax::PatternForm::Bool(value) => (
-                Inferred::Known(Type::Bool),
-                Case::Constant(Constant::Bool(*value)),
-            ),
+            syntax::PatternForm::Bool(value) => {
+                (Value::Bool, Case::Constant(Constant::Bool(*value)))
+            }
             syntax::PatternForm::Integer {
                 sign,
                 magnitude,
@@ -262,11 +255,11 @@ impl Inference<'_> {
                 };
                 let ty = self.unknowns.integer(Literal { line, magnitude }, suffix);
                 let value = Constant::Integer { sign, magnitude };
-                (Inferred::Integer(ty), Case::Constant(value))
+                (Value::OpenInteger(ty), Case::Constant(value))
             }
             syntax::PatternForm::Text(value) => {
                 let value = Constant::Text(value.clone());
-                (REFERENCE_TO_STR, Case::Constant(value))
+                (Value::Str, Case::Constant(value))
             }
             syntax::PatternForm::Variant { path, fields } => {
                 let (id, variant) = self.variant(path)?;
@@ -283,7 +276,8 @@ impl Inference<'_> {
                     return unsupported("number of fields for", &path.variant.text);
                 };
                 let patterns = written.into_iter().map(|(field, alternatives)| {
-                    let pattern = self.pattern(alternatives, behind.field(field.ty), outside)?;
+                    let field_type = self.unknowns.declared(&field.ty);
+                    let pattern = self.pattern(alternatives, behind.field(field_type), outside)?;
                     Ok((field.name.clone(), pattern))
                 });
                 let patterns: Vec<_> = patterns.collect::<Result<_, _>>()?;
@@ -307,10 +301,11 @@ impl Inference<'_> {
                         inside,
                     },
                 };
-                (Inferred::Known(Type::Defined(id)), case)
+                (Value::Defined(id), case)
             }
         };
-        self.coerce(line, ty, behind.ty())?;
+        let (Matched::Owned(expected) | Matched::Borrowed(expected)) = behind;
+        self.coerce(line, Inferred::Value(value), expected)?;
         let more = Vec::new();
         Ok(Pattern::Cases(AtLeastOne { first: case, more }))
     }
@@ -393,8 +388,9 @@ mod tests {
     use super::*;
     use crate::parse::parse;
     use crate::primitive::Integer;
-    use crate::program::{Function, TypeId, Usage};
+    use crate::program::{Function, Type, TypeId, Usage};
     use crate::resolve::resolve;
+    use std::rc::Rc;
 
     #[test]
     fn when_matching_with_each_pattern_then_returns_the_cases_it_covers() {
@@ -480,18 +476,19 @@ mod tests {
     fn when_matching_with_binding_then_returns_reference_for_what_is_behind_one() {
         let byte = Type::Integer(Integer::U8);
         let of_enum = Type::Defined(TypeId(0));
+        let borrowed = |ty: &Type| Type::Reference(Rc::new(ty.clone()));
         let cases = [
-            ("E", "b", of_enum),
-            ("&E", "b", of_enum.borrowed()),
-            ("E", "E::A(b, ..)", byte),
-            ("&E", "E::A(b, ..)", byte.borrowed()),
-            ("&E", "E::B { b }", Type::Bool.borrowed()),
-            ("&E", "E::C(b)", Type::String.borrowed()),
-            ("E", "E::A(_, b)", of_enum.borrowed()),
-            ("&E", "E::A(_, b)", of_enum.borrowed().borrowed()),
-            ("E", "E::A(_, E::A(b, _))", byte.borrowed()),
+            ("E", "b", of_enum.clone()),
+            ("&E", "b", borrowed(&of_enum)),
+            ("E", "E::A(b, ..)", byte.clone()),
+            ("&E", "E::A(b, ..)", borrowed(&byte)),
+            ("&E", "E::B { b }", borrowed(&Type::Bool)),
+            ("&E", "E::C(b)", borrowed(&Type::String)),
+            ("E", "E::A(_, b)", borrowed(&of_enum)),
+            ("&E", "E::A(_, b)", borrowed(&borrowed(&of_enum))),
+            ("E", "E::A(_, E::A(b, _))", borrowed(&byte)),
             ("&E", "E::A(_, E::A(_, b))", {
-                of_enum.borrowed().borrowed()
+                borrowed(&borrowed(&of_enum))
             }),
         ];
         for (ty, pattern, expected) in cases {
@@ -533,13 +530,14 @@ mod tests {
     #[test]
     fn when_matching_with_references_to_values_then_returns_the_result_of_operators_as_values() {
         let byte = Type::Integer(Integer::I8);
+        let borrowed = |ty: &Type| Type::Reference(Rc::new(ty.clone()));
         let cases = [
-            ("b + 1", byte),
-            ("1 + b", byte),
-            ("b * b", byte),
-            ("-b", byte),
-            ("*b", byte),
-            ("b", byte.borrowed()),
+            ("b + 1", byte.clone()),
+            ("1 + b", byte.clone()),
+            ("b * b", byte.clone()),
+            ("-b", byte.clone()),
+            ("*b", byte.clone()),
+            ("b", borrowed(&byte)),
             ("!c", Type::Bool),
             ("*c", Type::Bool),
             ("b < b", Type::Bool),
@@ -737,8 +735,9 @@ mod tests {
     fn when_matching_with_integers_as_values_then_returns_one_type_for_all_arms() {
         let source = "fn f(a: u8) -> u8 { let b = match a { 1 => 2, _ => match a { _ => 3 } }; b }";
         let program = resolve(&parse(source).unwrap()).unwrap();
-        let locals = program.functions[0].locals.iter().map(|local| local.ty);
-        assert_eq!(locals.collect::<Vec<_>>(), [Type::Integer(Integer::U8); 3]);
+        let locals = program.functions[0].locals.iter();
+        let types: Vec<&Type> = locals.map(|local| &local.ty).collect();
+        assert_eq!(types, [&Type::Integer(Integer::U8); 3]);
     }
 
     #[test]

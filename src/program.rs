@@ -1,4 +1,5 @@
 use std::collections::HashSet;
+use std::rc::Rc;
 
 use crate::at_least_one::AtLeastOne;
 use crate::names::ExportedName;
@@ -32,49 +33,14 @@ pub(crate) struct Function {
     pub(crate) body: Block<Type>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Type {
-    Bool,
-    Integer(Integer),
-    String,
-    Defined(TypeId),
-    Reference(Referent),
-    ReferenceToReference(Referent),
-}
-
-impl Type {
-    pub(crate) fn borrowed(self) -> Self {
-        match self {
-            Type::Bool => Type::Reference(Referent::Bool),
-            Type::Integer(integer) => Type::Reference(Referent::Integer(integer)),
-            Type::String => Type::Reference(Referent::String),
-            Type::Defined(id) => Type::Reference(Referent::Defined(id)),
-            Type::Reference(referent) | Type::ReferenceToReference(referent) => {
-                Type::ReferenceToReference(referent)
-            }
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub(crate) enum Referent {
     Bool,
     Integer(Integer),
     Str,
     String,
     Defined(TypeId),
-}
-
-impl Referent {
-    pub(crate) fn ty(self) -> Option<Type> {
-        match self {
-            Referent::Str => None,
-            Referent::Bool => Some(Type::Bool),
-            Referent::Integer(integer) => Some(Type::Integer(integer)),
-            Referent::String => Some(Type::String),
-            Referent::Defined(id) => Some(Type::Defined(id)),
-        }
-    }
+    Reference(Rc<Type>),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

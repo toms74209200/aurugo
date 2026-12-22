@@ -6,8 +6,8 @@ use crate::go;
 use crate::names::{ExportedName, HelperName, LocalName, PackageName, Scope};
 use crate::primitive::{Arithmetic, Division, Equality, Integer, Logical, Operator};
 use crate::program::{
-    Block, Content, Definition, Expr, Function, Kind, Let, Local, LocalId, Program, Referent,
-    StrMethod, Type, Usage,
+    Block, Content, Definition, Expr, Function, Kind, Let, Local, LocalId, Program, StrMethod,
+    Type, Usage,
 };
 
 pub(crate) fn lower(package: &PackageName, program: &Program) -> go::File {
@@ -16,7 +16,7 @@ pub(crate) fn lower(package: &PackageName, program: &Program) -> go::File {
             let fields = fields.iter();
             let lowered = |field| ty(&program.definitions, field);
             fields
-                .map(|(name, field)| (name.clone(), lowered(*field)))
+                .map(|(name, field)| (name.clone(), lowered(field)))
                 .collect()
         };
         let content = match &definition.content {
@@ -42,16 +42,20 @@ pub(crate) fn lower(package: &PackageName, program: &Program) -> go::File {
     }
 }
 
-fn ty(definitions: &[Definition], written: Type) -> go::Type {
+fn ty(definitions: &[Definition], written: &Type) -> go::Type {
     match written {
         Type::Bool => go::Type::Bool,
-        Type::Integer(integer) => go::Type::Integer(integer),
-        Type::String => go::Type::String,
+        Type::Integer(integer) => go::Type::Integer(*integer),
+        Type::Str | Type::String => go::Type::String,
         Type::Defined(id) => go::Type::Named(definitions[id.0].name.clone()),
-        Type::Reference(referent) | Type::ReferenceToReference(referent) => {
-            let behind = referent.ty().unwrap_or(Type::String);
-            ty(definitions, behind)
-        }
+        Type::Reference(to) => ty(definitions, to),
+    }
+}
+
+fn behind_references(ty: &Type) -> &Type {
+    match ty {
+        Type::Reference(to) => behind_references(to),
+        ty => ty,
     }
 }
 
@@ -59,9 +63,9 @@ fn function(definitions: &[Definition], source: &Function) -> (go::Function, BTr
     let mut scope = Scope::default();
     let parameters = source.parameters.iter().map(|id| {
         let Local { name, ty, .. } = &source.locals[id.0];
-        (*id, scope.introduce(name), *ty)
+        (*id, scope.introduce(name), ty)
     });
-    let parameters: Vec<(LocalId, LocalName, Type)> = parameters.collect();
+    let parameters: Vec<(LocalId, LocalName, &Type)> = parameters.collect();
     let names = parameters.iter().map(|(id, name, _)| (*id, name.clone()));
     let names = names.collect();
     let parameters = parameters.into_iter();
@@ -78,7 +82,7 @@ fn function(definitions: &[Definition], source: &Function) -> (go::Function, BTr
     let function = go::Function {
         name: source.name.clone(),
         parameters,
-        result: ty(definitions, source.result),
+        result: ty(definitions, &source.result),
         body: lowering.body(&source.body.lets, &source.body.value, &Destination::Return),
     };
     (function, lowering.helpers)
@@ -197,13 +201,13 @@ impl Lowering<'_> {
         match form(source) {
             Form::Expression | Form::ExpressionAfterStatements => {
                 let lifted = self.value(source);
-                self.stored(rust_name, source.ty, lifted)
+                self.stored(rust_name, &source.ty, lifted)
             }
             Form::Statements => {
                 let name = self.scope.introduce(rust_name);
                 let declare = go::Statement::Declare {
                     name: name.clone(),
-                    ty: ty(self.definitions, source.ty),
+                    ty: ty(self.definitions, &source.ty),
                 };
                 let destination = Destination::Variable(name.clone());
                 let delivered = self.deliver(source, &destination);
@@ -215,7 +219,7 @@ impl Lowering<'_> {
     fn stored(
         &mut self,
         rust_name: &str,
-        stored: Type,
+        stored: &Type,
         lifted: Lifted,
     ) -> (LocalName, Vec<go::Statement>) {
         let name = self.scope.introduce(rust_name);
@@ -282,7 +286,7 @@ impl Lowering<'_> {
         if !lifted.value.has_effect() {
             return lifted;
         }
-        let (name, before) = self.stored("value", source.ty, lifted);
+        let (name, before) = self.stored("value", &source.ty, lifted);
         let value = go::Expr::Local(name);
         Lifted { before, value }
     }
@@ -387,21 +391,21 @@ impl Lowering<'_> {
                 left,
                 right,
             } => {
-                let compared = left.ty;
+                let compared = &left.ty;
                 let left = match (operator, form(right)) {
                     (_, Form::Expression) => self.value(left),
                     (Operator::Logical(_), _) => return self.held(source),
                     (Operator::Equality(_) | Operator::Ordering(_), _) => self.fixed(left),
                 };
                 let right = self.value(right);
-                let left = match (left, &right.value, compared) {
+                let left = match (left, &right.value, behind_references(compared)) {
                     (
                         Lifted {
                             before,
                             value: value @ go::Expr::Struct { .. },
                         },
                         go::Expr::Struct { .. },
-                        Type::Defined(id) | Type::Reference(Referent::Defined(id)),
+                        Type::Defined(id),
                     ) if let Content::Variants(_) = self.definitions[id.0].content => {
                         let of_enum = ty(self.definitions, compared);
                         let value = go::Expr::Call {
@@ -485,6 +489,8 @@ impl Lowering<'_> {
 
 #[cfg(test)]
 mod tests {
+    use std::rc::Rc;
+
     use super::*;
     use crate::primitive::Sign;
     use crate::program::TypeId;
@@ -553,7 +559,7 @@ mod tests {
                     name: first.clone(),
                     content: Content::Struct(vec![
                         (a.clone(), Type::Defined(id)),
-                        (b.clone(), Type::Reference(Referent::Defined(id))),
+                        (b.clone(), Type::Reference(Rc::new(Type::Defined(id)))),
                     ]),
                 },
                 Definition {
@@ -637,14 +643,22 @@ mod tests {
             callee: go::Callee::Conversion(go::Type::Named(of_enum)),
             arguments: vec![literal()],
         };
-        for (id, left) in [(TypeId(0), literal()), (TypeId(1), converted)] {
-            let ty = Type::Defined(id);
+        let of_enum = Type::Defined(TypeId(1));
+        let cases = [
+            (Type::Defined(TypeId(0)), literal()),
+            (of_enum.clone(), converted.clone()),
+            (Type::Reference(Rc::new(of_enum)), converted),
+        ];
+        for (ty, left) in cases {
             let [first, second] = [(); 2].map(|()| {
                 let kind = Kind::Struct {
                     name: name.clone(),
                     fields: vec![],
                 };
-                Box::new(Expr { ty, kind })
+                Box::new(Expr {
+                    ty: ty.clone(),
+                    kind,
+                })
             });
             let equal = Operator::Equality(Equality::Equal);
             let (lowered, _) = function(
@@ -713,7 +727,7 @@ mod tests {
                 name: ExportedName::from("f"),
                 parameters: vec![],
                 locals: vec![],
-                result: of_struct,
+                result: of_struct.clone(),
                 body: Block {
                     lets: vec![],
                     value: Box::new(Expr {
@@ -825,7 +839,7 @@ mod tests {
                 name: ExportedName::from("f"),
                 parameters: vec![],
                 locals: vec![],
-                result: of_struct,
+                result: of_struct.clone(),
                 body: Block {
                     lets: vec![],
                     value: Box::new(Expr {
@@ -1112,11 +1126,17 @@ mod tests {
         ];
         for ((operator, left, right), expected) in cases {
             let calculation = Expr {
-                ty,
+                ty: ty.clone(),
                 kind: Kind::Arithmetic {
                     operator,
-                    left: Box::new(Expr { ty, kind: left }),
-                    right: Box::new(Expr { ty, kind: right }),
+                    left: Box::new(Expr {
+                        ty: ty.clone(),
+                        kind: left,
+                    }),
+                    right: Box::new(Expr {
+                        ty: ty.clone(),
+                        kind: right,
+                    }),
                 },
             };
             let (lowered, _) = function(
@@ -1126,10 +1146,10 @@ mod tests {
                     parameters: vec![LocalId(0)],
                     locals: vec![Local {
                         name: "a".to_string(),
-                        ty,
+                        ty: ty.clone(),
                         usage: Usage::Read,
                     }],
-                    result: ty,
+                    result: ty.clone(),
                     body: Block {
                         lets: vec![],
                         value: Box::new(calculation),
@@ -1150,7 +1170,10 @@ mod tests {
                 sign,
                 magnitude,
             };
-            Box::new(Expr { ty, kind })
+            Box::new(Expr {
+                ty: ty.clone(),
+                kind,
+            })
         });
         let calculation = Kind::Arithmetic {
             operator: Arithmetic::Divide(Division::Quotient),
@@ -1163,7 +1186,7 @@ mod tests {
                 name: ExportedName::from("f"),
                 parameters: vec![],
                 locals: vec![],
-                result: ty,
+                result: ty.clone(),
                 body: Block {
                     lets: vec![],
                     value: Box::new(Expr {
@@ -1197,7 +1220,10 @@ mod tests {
         let ty = Type::Integer(Integer::I8);
         let local = || {
             let kind = Kind::Local(LocalId(0));
-            Box::new(Expr { ty, kind })
+            Box::new(Expr {
+                ty: ty.clone(),
+                kind,
+            })
         };
         let arithmetic = |operator, right| Kind::Arithmetic {
             operator,
@@ -1205,7 +1231,7 @@ mod tests {
             right,
         };
         let two = Box::new(Expr {
-            ty,
+            ty: ty.clone(),
             kind: Kind::Integer {
                 ty: Integer::I8,
                 sign: Sign::Positive,
@@ -1227,13 +1253,16 @@ mod tests {
                     parameters: vec![LocalId(0)],
                     locals: vec![Local {
                         name: "a".to_string(),
-                        ty,
+                        ty: ty.clone(),
                         usage: Usage::Read,
                     }],
-                    result: ty,
+                    result: ty.clone(),
                     body: Block {
                         lets: vec![],
-                        value: Box::new(Expr { ty, kind }),
+                        value: Box::new(Expr {
+                            ty: ty.clone(),
+                            kind,
+                        }),
                     },
                 },
             );
@@ -1259,7 +1288,10 @@ mod tests {
             (Kind::Local(LocalId(0)), None, local),
         ];
         for (operand, type_argument, argument) in cases {
-            let operand = Box::new(Expr { ty, kind: operand });
+            let operand = Box::new(Expr {
+                ty: ty.clone(),
+                kind: operand,
+            });
             let (lowered, _) = function(
                 &[],
                 &Function {
@@ -1267,14 +1299,14 @@ mod tests {
                     parameters: vec![LocalId(0)],
                     locals: vec![Local {
                         name: "a".to_string(),
-                        ty,
+                        ty: ty.clone(),
                         usage: Usage::Read,
                     }],
-                    result: ty,
+                    result: ty.clone(),
                     body: Block {
                         lets: vec![],
                         value: Box::new(Expr {
-                            ty,
+                            ty: ty.clone(),
                             kind: Kind::Negative(operand),
                         }),
                     },
@@ -1354,7 +1386,7 @@ mod tests {
         let ty = Type::Integer(Integer::I8);
         let [positive, negative] = [Sign::Positive, Sign::Negative];
         let integer = |sign, magnitude| Expr {
-            ty,
+            ty: ty.clone(),
             kind: Kind::Integer {
                 ty: Integer::I8,
                 sign,
@@ -1367,7 +1399,7 @@ mod tests {
                 value: Box::new(integer(sign, 1)),
             };
             Box::new(Expr {
-                ty,
+                ty: ty.clone(),
                 kind: Kind::If {
                     condition: Box::new(Expr {
                         ty: Type::Bool,
@@ -1435,17 +1467,20 @@ mod tests {
                     parameters: vec![],
                     locals: vec![Local {
                         name: "a".to_string(),
-                        ty,
+                        ty: ty.clone(),
                         usage: Usage::Read,
                     }],
-                    result: ty,
+                    result: ty.clone(),
                     body: Block {
                         lets: vec![Let {
                             local: LocalId(0),
-                            init: Expr { ty, kind },
+                            init: Expr {
+                                ty: ty.clone(),
+                                kind,
+                            },
                         }],
                         value: Box::new(Expr {
-                            ty,
+                            ty: ty.clone(),
                             kind: Kind::Local(LocalId(0)),
                         }),
                     },
@@ -1852,11 +1887,11 @@ mod tests {
                 go::Type::Integer(Integer::Usize),
             ),
             (Type::String, go::Type::String),
-            (Type::Reference(Referent::Str), go::Type::String),
-            (Type::Reference(Referent::String), go::Type::String),
+            (Type::Str, go::Type::String),
+            (Type::Reference(Rc::new(Type::String)), go::Type::String),
         ];
         for (ty, expected) in cases {
-            assert_eq!(super::ty(&[], ty), expected);
+            assert_eq!(super::ty(&[], &ty), expected);
         }
     }
 
@@ -1876,13 +1911,9 @@ mod tests {
         };
         let usize = Integer::Usize;
         let cases = [
+            (Type::Str, Kind::Text("a\n".to_string()), text("a\n")),
             (
-                Type::Reference(Referent::Str),
-                Kind::Text("a\n".to_string()),
-                text("a\n"),
-            ),
-            (
-                Type::Reference(Referent::String),
+                Type::Reference(Rc::new(Type::String)),
                 Kind::Borrow(local()),
                 a(),
             ),
@@ -1916,7 +1947,7 @@ mod tests {
                         ty: Type::String,
                         usage: Usage::Read,
                     }],
-                    result: ty,
+                    result: ty.clone(),
                     body: Block {
                         lets: vec![],
                         value: expr(ty, kind),
@@ -1929,10 +1960,13 @@ mod tests {
 
     #[test]
     fn when_lower_with_method_of_an_if_then_returns_the_branches_before_it() {
-        let str = Type::Reference(Referent::Str);
+        let str = Type::Str;
         let text = |value: &str| {
             let kind = Kind::Text(value.to_string());
-            Box::new(Expr { ty: str, kind })
+            Box::new(Expr {
+                ty: str.clone(),
+                kind,
+            })
         };
         let branch = |value| Block {
             lets: vec![],
@@ -1943,7 +1977,7 @@ mod tests {
             kind: Kind::Bool(true),
         };
         let receiver = Box::new(Expr {
-            ty: str,
+            ty: str.clone(),
             kind: Kind::If {
                 condition: Box::new(condition),
                 then: branch("a"),

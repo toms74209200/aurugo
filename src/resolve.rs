@@ -3,11 +3,12 @@ mod library;
 mod unknowns;
 
 use std::collections::HashMap;
+use std::rc::Rc;
 
 use crate::error::{Error, Reason};
 use crate::names::ExportedName;
 use crate::primitive::Integer;
-use crate::program::{Content, Definition, Program, Referent, Type, TypeId};
+use crate::program::{Content, Definition, Program, Type, TypeId};
 use crate::syntax;
 
 struct Items<'a> {
@@ -291,21 +292,21 @@ fn ending<'a>(
         Some(Progress::Entered) => return Err(EndlessStruct(declaration.rust_name)),
         None => known.insert(id, Progress::Entered),
     };
-    let types = fields.iter().map(|field| field.ty);
+    let types = fields.iter().map(|field| contained(&field.ty));
     let mut known = types.into_iter().try_fold(known, |known, ty| match ty {
-        Type::Defined(inside) | Type::Reference(Referent::Defined(inside)) => {
-            ending(declarations, known, inside)
-        }
-        Type::Bool
-        | Type::Integer(_)
-        | Type::String
-        | Type::Reference(
-            Referent::Bool | Referent::Integer(_) | Referent::Str | Referent::String,
-        )
-        | Type::ReferenceToReference(_) => Ok(known),
+        Some(inside) => ending(declarations, known, inside),
+        None => Ok(known),
     })?;
     known.insert(id, Progress::Ends);
     Ok(known)
+}
+
+fn contained(ty: &Type) -> Option<TypeId> {
+    match ty {
+        Type::Defined(id) => Some(*id),
+        Type::Reference(to) => contained(to),
+        Type::Bool | Type::Integer(_) | Type::Str | Type::String => None,
+    }
 }
 
 fn ty(types: &HashMap<&str, TypeId>, written: &syntax::Type) -> Result<Type, Error> {
@@ -322,13 +323,13 @@ fn ty(types: &HashMap<&str, TypeId>, written: &syntax::Type) -> Result<Type, Err
         }
         syntax::Type::Reference(name) => {
             let text = name.text.as_str();
-            let referent = match (types.get(text), text) {
-                (Some(id), _) => Some(Referent::Defined(*id)),
-                (None, "str") => Some(Referent::Str),
-                (None, "String") => Some(Referent::String),
+            let found = match (types.get(text), text) {
+                (Some(id), _) => Some(Type::Reference(Rc::new(Type::Defined(*id)))),
+                (None, "str") => Some(Type::Str),
+                (None, "String") => Some(Type::Reference(Rc::new(Type::String))),
                 _ => None,
             };
-            (referent.map(Type::Reference), "reference to", name)
+            (found, "reference to", name)
         }
     };
     found.ok_or_else(|| Error {
@@ -378,8 +379,8 @@ mod tests {
             ("u64", Type::Integer(Integer::U64)),
             ("usize", Type::Integer(Integer::Usize)),
             ("String", Type::String),
-            ("&str", Type::Reference(Referent::Str)),
-            ("&String", Type::Reference(Referent::String)),
+            ("&str", Type::Str),
+            ("&String", Type::Reference(Rc::new(Type::String))),
         ];
         for (written, ty) in cases {
             let source = format!("fn f(a: {written}) -> {written} {{ a }}");
@@ -388,10 +389,10 @@ mod tests {
                 parameters: vec![LocalId(0)],
                 locals: vec![Local {
                     name: "a".to_string(),
-                    ty,
+                    ty: ty.clone(),
                     usage: Usage::Read,
                 }],
-                result: ty,
+                result: ty.clone(),
                 body: Block {
                     lets: vec![],
                     value: Box::new(Expr {
@@ -425,7 +426,7 @@ mod tests {
                     (ExportedName::from("b_c"), Type::Defined(inner)),
                     (
                         ExportedName::from("a"),
-                        Type::Reference(Referent::Defined(inner)),
+                        Type::Reference(Rc::new(Type::Defined(inner))),
                     ),
                     (ExportedName::from("type"), Type::Integer(Integer::U8)),
                 ]),
@@ -482,7 +483,7 @@ mod tests {
     fn when_resolve_with_variants_then_returns_typed_values_in_the_order_written() {
         let u8 = Type::Integer(Integer::U8);
         let integer = |magnitude| Expr {
-            ty: u8,
+            ty: u8.clone(),
             kind: Kind::Integer {
                 ty: Integer::U8,
                 sign: Sign::Positive,
@@ -526,11 +527,11 @@ mod tests {
     #[test]
     fn when_resolve_with_struct_named_as_a_type_of_rust_then_returns_the_struct() {
         let of_struct = Type::Defined(TypeId(0));
-        let reference = Type::Reference(Referent::Defined(TypeId(0)));
+        let reference = Type::Reference(Rc::new(Type::Defined(TypeId(0))));
         let cases = [
-            ("u8", "u8", of_struct),
+            ("u8", "u8", of_struct.clone()),
             ("String", "String", of_struct),
-            ("String", "&String", reference),
+            ("String", "&String", reference.clone()),
             ("str", "&str", reference),
         ];
         for (name, written, ty) in cases {
@@ -605,7 +606,7 @@ mod tests {
             (
                 "-1 < 2i8",
                 Operator::Ordering(Ordering::Less),
-                i8,
+                i8.clone(),
                 (
                     Kind::Integer {
                         ty: Integer::I8,
@@ -644,7 +645,10 @@ mod tests {
                 ty: Type::Bool,
                 kind: Kind::Binary {
                     operator,
-                    left: Box::new(Expr { ty, kind: left }),
+                    left: Box::new(Expr {
+                        ty: ty.clone(),
+                        kind: left,
+                    }),
                     right: Box::new(Expr { ty, kind: right }),
                 },
             });
@@ -657,8 +661,8 @@ mod tests {
         let source = "fn f(a: i64) -> bool { let b = 1; let c = b; a == c }";
         let program = resolve(&parse(source).unwrap()).unwrap();
         let locals = program.functions[0].locals.iter();
-        let types: Vec<Type> = locals.map(|local| local.ty).collect();
-        assert_eq!(types, [Type::Integer(Integer::I64); 3]);
+        let types: Vec<&Type> = locals.map(|local| &local.ty).collect();
+        assert_eq!(types, [&Type::Integer(Integer::I64); 3]);
     }
 
     #[test]
@@ -838,20 +842,20 @@ mod tests {
         let equal = ("==", Operator::Equality(Equality::Equal));
         let less = ("<", Operator::Ordering(Ordering::Less));
         let string = ("String", Type::String);
-        let str = ("&str", Type::Reference(Referent::Str));
-        let reference = ("&String", Type::Reference(Referent::String));
+        let str = ("&str", Type::Str);
+        let reference = ("&String", Type::Reference(Rc::new(Type::String)));
         let cases = [
-            (equal, string, string),
-            (equal, string, str),
-            (equal, str, string),
-            (equal, str, str),
-            (equal, str, reference),
-            (equal, reference, str),
-            (equal, reference, reference),
-            (less, string, string),
-            (less, str, str),
-            (less, str, reference),
-            (less, reference, reference),
+            (equal, string.clone(), string.clone()),
+            (equal, string.clone(), str.clone()),
+            (equal, str.clone(), string.clone()),
+            (equal, str.clone(), str.clone()),
+            (equal, str.clone(), reference.clone()),
+            (equal, reference.clone(), str.clone()),
+            (equal, reference.clone(), reference.clone()),
+            (less, string.clone(), string),
+            (less, str.clone(), str.clone()),
+            (less, str, reference.clone()),
+            (less, reference.clone(), reference),
         ];
         for ((symbol, operator), (left, left_type), (right, right_type)) in cases {
             let source = format!("fn f(a: {left}, b: {right}) -> bool {{ a {symbol} b }}");
@@ -888,14 +892,14 @@ mod tests {
 
     #[test]
     fn when_resolve_with_let_of_strings_then_returns_type_of_the_variable() {
-        let [str, string] = [Referent::Str, Referent::String].map(Type::Reference);
+        let (str, string) = (Type::Str, Type::Reference(Rc::new(Type::String)));
         let cases = [
-            (r#"let b = "b";"#, str),
-            ("let b = a;", string),
-            ("let b: &str = a;", str),
-            ("let b = &c;", string),
+            (r#"let b = "b";"#, str.clone()),
+            ("let b = a;", string.clone()),
+            ("let b: &str = a;", str.clone()),
+            ("let b = &c;", string.clone()),
             ("let b = c;", Type::String),
-            (r#"let b = if true { "b" } else { a };"#, str),
+            (r#"let b = if true { "b" } else { a };"#, str.clone()),
             (r#"let b = if true { a } else { "b" };"#, str),
             ("let b = if true { a } else { a };", string),
         ];
@@ -908,19 +912,19 @@ mod tests {
 
     #[test]
     fn when_resolve_with_methods_of_strings_then_returns_the_type_of_their_result() {
-        let str = Type::Reference(Referent::Str);
-        let string = Type::Reference(Referent::String);
+        let str = Type::Str;
+        let string = Type::Reference(Rc::new(Type::String));
         let methods = [
             ("len", StrMethod::Len, Type::Integer(Integer::Usize)),
             ("is_empty", StrMethod::IsEmpty, Type::Bool),
             ("to_string", StrMethod::ToString, Type::String),
         ];
         for (written, of) in [("&str", str), ("String", Type::String), ("&String", string)] {
-            for (name, method, ty) in methods {
+            for (name, method, ty) in methods.clone() {
                 let source = format!("fn f(a: {written}) -> bool {{ let b = a.{name}(); true }}");
                 let program = resolve(&parse(&source).unwrap()).unwrap();
                 let receiver = Box::new(Expr {
-                    ty: of,
+                    ty: of.clone(),
                     kind: Kind::Local(LocalId(0)),
                 });
                 let kind = Kind::StrMethod { method, receiver };
@@ -981,9 +985,9 @@ mod tests {
     #[test]
     fn when_resolve_with_derived_equality_then_returns_comparison_of_structs() {
         let of_struct = Type::Defined(TypeId(0));
-        let reference = Type::Reference(Referent::Defined(TypeId(0)));
+        let reference = Type::Reference(Rc::new(Type::Defined(TypeId(0))));
         let cases = [
-            ("S", "==", of_struct, Equality::Equal),
+            ("S", "==", of_struct.clone(), Equality::Equal),
             ("S", "!=", of_struct, Equality::NotEqual),
             ("&S", "==", reference, Equality::Equal),
         ];
@@ -994,7 +998,10 @@ mod tests {
             let program = resolve(&parse(&source).unwrap()).unwrap();
             let [left, right] = [(); 2].map(|()| {
                 let kind = Kind::Local(LocalId(0));
-                Box::new(Expr { ty, kind })
+                Box::new(Expr {
+                    ty: ty.clone(),
+                    kind,
+                })
             });
             let expected = Kind::Binary {
                 operator: Operator::Equality(equality),
@@ -1010,21 +1017,21 @@ mod tests {
         let [first, second] = [0, 1].map(TypeId);
         let receivers = [
             ("S", Type::Defined(first)),
-            ("&S", Type::Reference(Referent::Defined(first))),
+            ("&S", Type::Reference(Rc::new(Type::Defined(first)))),
         ];
         let fields = [
             ("r#type", "type", Type::Integer(Integer::U8)),
             ("a", "a", Type::Defined(second)),
         ];
         for (written, of) in receivers {
-            for (text, name, ty) in fields {
+            for (text, name, ty) in fields.clone() {
                 let source = format!(
                     "struct S {{ r#type: u8, a: T }} struct T {{}}
                     fn f(s: {written}) -> bool {{ let b = s.{text}; true }}"
                 );
                 let program = resolve(&parse(&source).unwrap()).unwrap();
                 let receiver = Box::new(Expr {
-                    ty: of,
+                    ty: of.clone(),
                     kind: Kind::Local(LocalId(0)),
                 });
                 let field = ExportedName::from(name);
@@ -1039,8 +1046,8 @@ mod tests {
     fn when_resolve_with_literal_next_to_field_then_returns_it_with_the_type_of_the_field() {
         let source = "struct S { a: i64 } fn f(s: S) -> bool { let b = 1; s.a == b }";
         let program = resolve(&parse(source).unwrap()).unwrap();
-        let ty = program.functions[0].locals[1].ty;
-        assert_eq!(ty, Type::Integer(Integer::I64));
+        let ty = &program.functions[0].locals[1].ty;
+        assert_eq!(*ty, Type::Integer(Integer::I64));
     }
 
     #[test]
@@ -1137,7 +1144,7 @@ mod tests {
             kind: Kind::Local(LocalId(0)),
         });
         let expected = Expr {
-            ty: Type::Reference(Referent::Defined(TypeId(0))),
+            ty: Type::Reference(Rc::new(Type::Defined(TypeId(0)))),
             kind: Kind::Borrow(operand),
         };
         assert_eq!(program.functions[0].body.lets[0].init, expected);
@@ -1145,15 +1152,12 @@ mod tests {
 
     #[test]
     fn when_resolve_with_dereference_then_returns_the_value_behind_the_reference() {
-        let cases = [
-            ("&String", Referent::String, Type::String),
-            ("&S", Referent::Defined(TypeId(0)), Type::Defined(TypeId(0))),
-        ];
-        for (written, referent, ty) in cases {
+        let cases = [("&String", Type::String), ("&S", Type::Defined(TypeId(0)))];
+        for (written, ty) in cases {
             let source = format!("struct S {{}} fn f(a: {written}) -> bool {{ let b = *a; true }}");
             let program = resolve(&parse(&source).unwrap()).unwrap();
             let operand = Box::new(Expr {
-                ty: Type::Reference(referent),
+                ty: Type::Reference(Rc::new(ty.clone())),
                 kind: Kind::Local(LocalId(0)),
             });
             let kind = Kind::Dereference(operand);
@@ -1170,7 +1174,7 @@ mod tests {
             kind: Kind::Local(LocalId(0)),
         });
         let expected = Box::new(Expr {
-            ty: Type::Reference(Referent::String),
+            ty: Type::Reference(Rc::new(Type::String)),
             kind: Kind::Borrow(operand),
         });
         assert_eq!(program.functions[0].body.value, expected);
@@ -1507,11 +1511,11 @@ mod tests {
     fn when_resolve_with_arithmetic_then_returns_literal_of_the_other_type() {
         let ty = Type::Integer(Integer::I64);
         let local = || Expr {
-            ty,
+            ty: ty.clone(),
             kind: Kind::Local(LocalId(0)),
         };
         let three = || Expr {
-            ty,
+            ty: ty.clone(),
             kind: Kind::Integer {
                 ty: Integer::I64,
                 sign: Sign::Positive,
@@ -1522,7 +1526,7 @@ mod tests {
             let source = format!("fn f(a: i64) -> bool {{ let b = {body}; b == a }}");
             let program = resolve(&parse(&source).unwrap()).unwrap();
             let expected = Expr {
-                ty,
+                ty: ty.clone(),
                 kind: Kind::Arithmetic {
                     operator: Arithmetic::Multiply,
                     left: Box::new(left),
@@ -1545,9 +1549,15 @@ mod tests {
         for (body, operand) in cases {
             let source = format!("fn f(a: i8) -> i8 {{ {body} }}");
             let program = resolve(&parse(&source).unwrap()).unwrap();
-            let operand = Box::new(Expr { ty, kind: operand });
+            let operand = Box::new(Expr {
+                ty: ty.clone(),
+                kind: operand,
+            });
             let kind = Kind::Negative(operand);
-            let expected = Box::new(Expr { ty, kind });
+            let expected = Box::new(Expr {
+                ty: ty.clone(),
+                kind,
+            });
             assert_eq!(program.functions[0].body.value, expected, "{body}");
         }
     }
@@ -1562,7 +1572,10 @@ mod tests {
                 sign,
                 magnitude,
             };
-            Box::new(Expr { ty, kind })
+            Box::new(Expr {
+                ty: ty.clone(),
+                kind,
+            })
         };
         let block = |magnitude| Block {
             lets: vec![],
@@ -1579,7 +1592,10 @@ mod tests {
             then: block(1),
             otherwise: block(2),
         };
-        let expected = Expr { ty, kind };
+        let expected = Expr {
+            ty: ty.clone(),
+            kind,
+        };
         assert_eq!(program.functions[0].body.lets[0].init, expected);
     }
 
@@ -1587,7 +1603,7 @@ mod tests {
     fn when_resolve_with_block_then_returns_its_value_alone_without_lets() {
         let ty = Type::Integer(Integer::U8);
         let one = || Expr {
-            ty,
+            ty: ty.clone(),
             kind: Kind::Integer {
                 ty: Integer::U8,
                 sign: Sign::Positive,
@@ -1595,11 +1611,11 @@ mod tests {
             },
         };
         let local = |id| Expr {
-            ty,
+            ty: ty.clone(),
             kind: Kind::Local(LocalId(id)),
         };
         let block = Expr {
-            ty,
+            ty: ty.clone(),
             kind: Kind::Block(Block {
                 lets: vec![Let {
                     local: LocalId(0),
