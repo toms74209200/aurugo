@@ -45,7 +45,8 @@ impl std::str::FromStr for PackageName {
         let plain = name
             .chars()
             .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit());
-        if starts_with_letter && plain && !KEYWORDS.contains(&name) {
+        let left_out = ["documentation", "main"].contains(&name);
+        if starts_with_letter && plain && !left_out && !KEYWORDS.contains(&name) {
             Ok(PackageName(name.to_string()))
         } else {
             Err(InvalidPackageName)
@@ -124,7 +125,16 @@ mod tests {
 
     #[test]
     fn when_package_name_with_invalid_text_then_returns_error() {
-        for text in ["", "2shapes", "Shapes", "my_shapes", "func"] {
+        let cases = [
+            "",
+            "2shapes",
+            "Shapes",
+            "my_shapes",
+            "func",
+            "main",
+            "documentation",
+        ];
+        for text in cases {
             assert_eq!(
                 text.parse::<PackageName>(),
                 Err(InvalidPackageName),

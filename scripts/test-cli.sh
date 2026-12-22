@@ -27,7 +27,7 @@ expect() {
 }
 
 usage='usage: aurugo <file.rs> <outdir>
-the last part of <outdir> names the Go package: lowercase letters and digits, not a Go keyword'
+the last part of <outdir> names the Go package: lowercase letters and digits, not a Go keyword, `main` or `documentation`'
 
 printf 'pub fn is_zero(a: u8) -> bool {\n    a == 0\n}\n' >supported.rs || exit 2
 cp supported.rs $'a\xff.rs' || exit 2
@@ -46,6 +46,7 @@ expect "one argument" 2 "$usage" supported.rs
 expect "three arguments" 2 "$usage" supported.rs out extra
 expect "invalid package name" 2 "$usage" supported.rs Out
 [ ! -e Out ] || fail "invalid package name: the output directory is created"
+expect "package name of a program" 2 "$usage" supported.rs out/main
 expect "file name that Go leaves out" 2 "Go does not always build \`supported_test.go\`: its name ends in \`_test\`
 $usage" supported_test.rs out
 

@@ -24,7 +24,7 @@ impl std::fmt::Display for Usage {
             writeln!(f, "{name}")?;
         }
         f.write_str(
-            "usage: aurugo <file.rs> <outdir>\nthe last part of <outdir> names the Go package: lowercase letters and digits, not a Go keyword",
+            "usage: aurugo <file.rs> <outdir>\nthe last part of <outdir> names the Go package: lowercase letters and digits, not a Go keyword, `main` or `documentation`",
         )
     }
 }
