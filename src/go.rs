@@ -2,7 +2,7 @@ use std::collections::BTreeSet;
 use std::fmt::{Display, Formatter, Result};
 
 use crate::at_least_one::AtLeastOne;
-use crate::names::{ExportedName, HelperName, LocalName, PackageName};
+use crate::names::{ExportedName, HelperName, LibraryName, LocalName, PackageName};
 use crate::primitive::{Division, Equality, Integer, Logical, Operator, Ordering, Sign};
 
 #[derive(Debug, PartialEq)]
@@ -10,6 +10,7 @@ pub(crate) struct File {
     pub(crate) package: PackageName,
     pub(crate) definitions: Vec<Definition>,
     pub(crate) functions: Vec<Function>,
+    pub(crate) library: BTreeSet<LibraryName>,
     pub(crate) helpers: BTreeSet<HelperName>,
 }
 
@@ -39,7 +40,13 @@ pub(crate) enum Type {
     Bool,
     Integer(Integer),
     String,
-    Named(ExportedName),
+    Named(Instance),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) struct Instance {
+    pub(crate) name: ExportedName,
+    pub(crate) arguments: Vec<Type>,
 }
 
 #[derive(Debug, PartialEq)]
@@ -72,7 +79,7 @@ pub(crate) enum Statement {
     TypeSwitch {
         name: Option<LocalName>,
         subject: Expr,
-        cases: Vec<(AtLeastOne<ExportedName>, Vec<Statement>)>,
+        cases: Vec<(AtLeastOne<Instance>, Vec<Statement>)>,
         otherwise: Vec<Statement>,
     },
     ConditionSwitch {
@@ -83,7 +90,7 @@ pub(crate) enum Statement {
         value: Option<LocalName>,
         holds: LocalName,
         subject: Expr,
-        variant: ExportedName,
+        variant: Instance,
     },
     Panic,
     Block(Vec<Statement>),
@@ -120,7 +127,7 @@ pub(crate) enum Expr {
         arguments: Vec<Expr>,
     },
     Struct {
-        name: ExportedName,
+        instance: Instance,
         fields: Vec<(ExportedName, Expr)>,
     },
     Field {
@@ -197,6 +204,13 @@ impl Display for File {
             }
             f.write_str("}\n")?;
         }
+        for library in &self.library {
+            let definition = match library {
+                LibraryName::Option => OPTION,
+                LibraryName::Result => RESULT,
+            };
+            f.write_str(definition)?;
+        }
         if !self.helpers.is_empty() {
             f.write_str(INTEGER_CONSTRAINT)?;
         }
@@ -267,6 +281,42 @@ impl Display for File {
     }
 }
 
+const OPTION: &str = "
+// Option is an OptionSome with a value or an OptionNone.
+type Option[T any] interface {
+	isOption(T)
+}
+
+type OptionSome[T any] struct {
+	Value T
+}
+
+func (OptionSome[T]) isOption(T) {}
+
+type OptionNone[T any] struct{}
+
+func (OptionNone[T]) isOption(T) {}
+";
+
+const RESULT: &str = "
+// Result is a ResultOk with a value or a ResultErr with an error.
+type Result[T, E any] interface {
+	isResult(T, E)
+}
+
+type ResultOk[T, E any] struct {
+	Value T
+}
+
+func (ResultOk[T, E]) isResult(T, E) {}
+
+type ResultErr[T, E any] struct {
+	Error E
+}
+
+func (ResultErr[T, E]) isResult(T, E) {}
+";
+
 const INTEGER_CONSTRAINT: &str = "
 type integer interface {
 	int | int8 | int16 | int32 | int64 | uint | uint8 | uint16 | uint32 | uint64
@@ -326,8 +376,32 @@ impl Display for Type {
             Type::Integer(Integer::U64) => "uint64",
             Type::Integer(Integer::Usize) => "uint",
             Type::String => "string",
-            Type::Named(name) => return write!(f, "{name}"),
+            Type::Named(instance) => return write!(f, "{instance}"),
         })
+    }
+}
+
+impl From<ExportedName> for Instance {
+    fn from(name: ExportedName) -> Self {
+        let arguments = Vec::new();
+        Instance { name, arguments }
+    }
+}
+
+impl Display for Instance {
+    fn fmt(&self, f: &mut Formatter<'_>) -> Result {
+        write!(f, "{}", self.name)?;
+        for (index, argument) in self.arguments.iter().enumerate() {
+            let before = match index {
+                0 => "[",
+                _ => ", ",
+            };
+            write!(f, "{before}{argument}")?;
+        }
+        match self.arguments.is_empty() {
+            true => Ok(()),
+            false => f.write_str("]"),
+        }
     }
 }
 
@@ -619,11 +693,11 @@ impl Expr {
                 }
                 f.write_str(")")
             }
-            Expr::Struct { name, fields } => {
+            Expr::Struct { instance, fields } => {
                 if place == Place::BeforeBlock {
                     return write!(f, "({self})");
                 }
-                write!(f, "{name}{{")?;
+                write!(f, "{instance}{{")?;
                 for (index, (name, value)) in fields.iter().enumerate() {
                     if index > 0 {
                         f.write_str(", ")?;
@@ -679,7 +753,7 @@ mod tests {
                         (ExportedName::from("a"), Type::Bool),
                         (
                             ExportedName::from("origin"),
-                            Type::Named(ExportedName::from("Point")),
+                            Type::Named(ExportedName::from("Point").into()),
                         ),
                     ]),
                 },
@@ -689,6 +763,7 @@ mod tests {
                 },
             ],
             functions: vec![],
+            library: BTreeSet::new(),
             helpers: BTreeSet::new(),
         };
         let expected = [
@@ -706,6 +781,49 @@ mod tests {
     }
 
     #[test]
+    fn when_display_with_instance_then_returns_its_arguments_in_brackets() {
+        let instance = |name: &str, arguments| Instance {
+            name: ExportedName::from(name),
+            arguments,
+        };
+        let option = Type::Named(instance("Option", vec![Type::Bool]));
+        let cases = [
+            (instance("S", vec![]), "S"),
+            (instance("Option", vec![Type::String]), "Option[string]"),
+            (instance("Result", vec![option, Type::Bool]), {
+                "Result[Option[bool], bool]"
+            }),
+        ];
+        for (instance, expected) in cases {
+            assert_eq!(instance.to_string(), expected);
+        }
+    }
+
+    #[test]
+    fn when_display_with_library_then_returns_only_the_types_used() {
+        let option = "\n// Option is an OptionSome with a value or an OptionNone.\ntype Option[T any] interface {\n\tisOption(T)\n}\n";
+        let result = "\n// Result is a ResultOk with a value or a ResultErr with an error.\ntype Result[T, E any] interface {\n\tisResult(T, E)\n}\n";
+        let cases = [
+            (vec![], [false, false]),
+            (vec![LibraryName::Option], [true, false]),
+            (vec![LibraryName::Result], [false, true]),
+            (vec![LibraryName::Option, LibraryName::Result], [true, true]),
+        ];
+        for (library, expected) in cases {
+            let package = format!("p{}", RandomState::new().hash_one("package"));
+            let file = File {
+                package: package.parse().unwrap(),
+                definitions: vec![],
+                functions: vec![],
+                library: BTreeSet::from_iter(library),
+                helpers: BTreeSet::new(),
+            };
+            let text = file.to_string();
+            assert_eq!([option, result].map(|ty| text.contains(ty)), expected);
+        }
+    }
+
+    #[test]
     fn when_display_with_constants_then_returns_none_that_is_the_zero_value() {
         let package = format!("p{}", RandomState::new().hash_one("package"));
         let definitions = [("Never", &[][..]), ("Color", &["ColorRed", "ColorBlue"])];
@@ -720,6 +838,7 @@ mod tests {
             package: package.parse().unwrap(),
             definitions: definitions.into(),
             functions: vec![],
+            library: BTreeSet::new(),
             helpers: BTreeSet::new(),
         };
         let expected = [
@@ -750,6 +869,7 @@ mod tests {
                 content: Content::Interface(vec![(dot, vec![]), (square, vec![side])]),
             }],
             functions: vec![],
+            library: BTreeSet::new(),
             helpers: BTreeSet::new(),
         };
         let expected = [
@@ -939,7 +1059,7 @@ mod tests {
         let returned = |value| vec![Statement::Return(Expr::Bool(value))];
         let field = || Expr::Field {
             receiver: Box::new(Expr::Struct {
-                name: first.clone(),
+                instance: first.clone().into(),
                 fields: vec![],
             }),
             field: second.clone(),
@@ -958,8 +1078,8 @@ mod tests {
             subject: field(),
             cases: vec![(
                 AtLeastOne {
-                    first: first.clone(),
-                    more: vec![second.clone()],
+                    first: first.clone().into(),
+                    more: vec![second.clone().into()],
                 },
                 returned(true),
             )],
@@ -973,7 +1093,7 @@ mod tests {
             value,
             holds: b.clone(),
             subject: local(&a),
-            variant: first.clone(),
+            variant: first.clone().into(),
         };
         let cases = [
             (
@@ -1030,6 +1150,7 @@ mod tests {
                     result: Type::Bool,
                     body: vec![statement],
                 }],
+                library: BTreeSet::new(),
                 helpers: BTreeSet::new(),
             };
             let body: String = expected.iter().map(|line| format!("\t{line}\n")).collect();
@@ -1129,6 +1250,7 @@ mod tests {
                     body: vec![Statement::Return(Expr::Bool(true))],
                 },
             ],
+            library: BTreeSet::new(),
             helpers: BTreeSet::new(),
         };
         let expected = [
@@ -1163,7 +1285,7 @@ mod tests {
     #[test]
     fn when_display_with_struct_literal_then_returns_names_with_values() {
         let literal = |fields| Expr::Struct {
-            name: ExportedName::from("s"),
+            instance: ExportedName::from("s").into(),
             fields,
         };
         let [a, b] = ["a", "b"].map(ExportedName::from);
@@ -1183,7 +1305,7 @@ mod tests {
     fn when_display_with_struct_literal_in_condition_then_returns_parentheses_where_go_needs_them()
     {
         let literal = |fields| Expr::Struct {
-            name: ExportedName::from("s"),
+            instance: ExportedName::from("s").into(),
             fields,
         };
         let empty = || Box::new(literal(vec![]));
@@ -1236,6 +1358,7 @@ mod tests {
                         otherwise: vec![],
                     }],
                 }],
+                library: BTreeSet::new(),
                 helpers: BTreeSet::new(),
             };
             let text = file.to_string();
@@ -1319,6 +1442,7 @@ mod tests {
                 package: package.parse().unwrap(),
                 definitions: vec![],
                 functions: vec![],
+                library: BTreeSet::new(),
                 helpers: BTreeSet::from([helper]),
             };
             let text = file.to_string();
@@ -1337,6 +1461,7 @@ mod tests {
             package: package.parse().unwrap(),
             definitions: vec![],
             functions: vec![],
+            library: BTreeSet::new(),
             helpers: BTreeSet::from([HelperName::Add, HelperName::Neg]),
         };
         let text = file.to_string();
@@ -1418,7 +1543,7 @@ mod tests {
         let literal = |values: Vec<Expr>| {
             let names = ["a", "b"].map(ExportedName::from);
             Expr::Struct {
-                name: ExportedName::from("s"),
+                instance: ExportedName::from("s").into(),
                 fields: names.into_iter().zip(values).collect(),
             }
         };

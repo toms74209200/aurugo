@@ -38,6 +38,7 @@ pub(crate) fn lower(package: &PackageName, program: &Program) -> go::File {
         package: package.clone(),
         definitions: definitions.collect(),
         functions,
+        library: program.library.clone(),
         helpers: helpers.into_iter().flatten().collect(),
     }
 }
@@ -47,16 +48,27 @@ fn ty(definitions: &[Definition], written: &Type) -> go::Type {
         Type::Bool => go::Type::Bool,
         Type::Integer(integer) => go::Type::Integer(*integer),
         Type::Str | Type::String => go::Type::String,
-        Type::Defined(id) => go::Type::Named(definitions[id.0].name.clone()),
+        Type::Defined(id) => go::Type::Named(definitions[id.0].name.clone().into()),
         Type::Reference(to) => ty(definitions, to),
+        Type::Option(_) => {
+            let name = ExportedName::from("Option");
+            go::Type::Named(instance(definitions, name, written))
+        }
+        Type::Result(..) => {
+            let name = ExportedName::from("Result");
+            go::Type::Named(instance(definitions, name, written))
+        }
     }
 }
 
-fn behind_references(ty: &Type) -> &Type {
-    match ty {
-        Type::Reference(to) => behind_references(to),
-        ty => ty,
-    }
+fn instance(definitions: &[Definition], name: ExportedName, of: &Type) -> go::Instance {
+    let arguments = match of {
+        Type::Option(inside) => vec![ty(definitions, inside)],
+        Type::Result(value, error) => vec![ty(definitions, value), ty(definitions, error)],
+        Type::Reference(to) => return instance(definitions, name, to),
+        Type::Bool | Type::Integer(_) | Type::Str | Type::String | Type::Defined(_) => Vec::new(),
+    };
+    go::Instance { name, arguments }
 }
 
 fn function(definitions: &[Definition], source: &Function) -> (go::Function, BTreeSet<HelperName>) {
@@ -391,30 +403,23 @@ impl Lowering<'_> {
                 left,
                 right,
             } => {
-                let compared = &left.ty;
+                let compared = ty(self.definitions, &left.ty);
                 let left = match (operator, form(right)) {
                     (_, Form::Expression) => self.value(left),
                     (Operator::Logical(_), _) => return self.held(source),
                     (Operator::Equality(_) | Operator::Ordering(_), _) => self.fixed(left),
                 };
                 let right = self.value(right);
-                let left = match (left, &right.value, behind_references(compared)) {
-                    (
-                        Lifted {
-                            before,
-                            value: value @ go::Expr::Struct { .. },
-                        },
-                        go::Expr::Struct { .. },
-                        Type::Defined(id),
-                    ) if let Content::Variants(_) = self.definitions[id.0].content => {
-                        let of_enum = ty(self.definitions, compared);
-                        let value = go::Expr::Call {
-                            callee: go::Callee::Conversion(of_enum),
-                            arguments: vec![value],
-                        };
-                        Lifted { before, value }
+                let left = match (&left.value, &right.value) {
+                    (go::Expr::Struct { instance, .. }, go::Expr::Struct { .. })
+                        if compared != go::Type::Named(instance.clone()) =>
+                    {
+                        let callee = go::Callee::Conversion(compared);
+                        let arguments = vec![left.value];
+                        let value = go::Expr::Call { callee, arguments };
+                        Lifted { value, ..left }
                     }
-                    (left, _, _) => left,
+                    _ => left,
                 };
                 let value = go::Expr::Binary {
                     operator: *operator,
@@ -441,7 +446,7 @@ impl Lowering<'_> {
                 let (before, values) = self.operands(&values);
                 let names = fields.iter().map(|(name, _)| name.clone());
                 let value = go::Expr::Struct {
-                    name: name.clone(),
+                    instance: instance(self.definitions, name.clone(), &source.ty),
                     fields: names.zip(values).collect(),
                 };
                 Lifted { before, value }
@@ -492,8 +497,10 @@ mod tests {
     use std::rc::Rc;
 
     use super::*;
+    use crate::parse::parse;
     use crate::primitive::Sign;
     use crate::program::TypeId;
+    use crate::resolve::resolve;
     use std::hash::{BuildHasher, RandomState};
 
     #[test]
@@ -501,6 +508,7 @@ mod tests {
         let package = format!("p{}", RandomState::new().hash_one("package"));
         let package: PackageName = package.parse().unwrap();
         let program = Program {
+            library: BTreeSet::new(),
             definitions: vec![],
             functions: vec![Function {
                 name: ExportedName::from("f"),
@@ -542,6 +550,7 @@ mod tests {
                 result: go::Type::Bool,
                 body: vec![go::Statement::Return(go::Expr::Bool(true))],
             }],
+            library: BTreeSet::new(),
             helpers: BTreeSet::new(),
         };
         assert_eq!(lower(&package, &program), expected);
@@ -554,6 +563,7 @@ mod tests {
         let [first, second, a, b] = ["first", "second", "a", "b"].map(ExportedName::from);
         let id = TypeId(1);
         let program = Program {
+            library: BTreeSet::new(),
             definitions: vec![
                 Definition {
                     name: first.clone(),
@@ -573,8 +583,8 @@ mod tests {
             go::Definition {
                 name: first,
                 content: go::Content::Struct(vec![
-                    (a.clone(), go::Type::Named(second.clone())),
-                    (b, go::Type::Named(second.clone())),
+                    (a.clone(), go::Type::Named(second.clone().into())),
+                    (b, go::Type::Named(second.clone().into())),
                 ]),
             },
             go::Definition {
@@ -591,6 +601,7 @@ mod tests {
         let package: PackageName = package.parse().unwrap();
         let [first, second, a, b] = ["first", "second", "a", "b"].map(ExportedName::from);
         let program = Program {
+            library: BTreeSet::new(),
             definitions: vec![
                 Definition {
                     name: first.clone(),
@@ -615,7 +626,7 @@ mod tests {
                 name: second,
                 content: go::Content::Interface(vec![
                     (a.clone(), vec![]),
-                    (b, vec![(a, go::Type::Named(first))]),
+                    (b, vec![(a, go::Type::Named(first.into()))]),
                 ]),
             },
         ];
@@ -636,11 +647,11 @@ mod tests {
             },
         ];
         let literal = || go::Expr::Struct {
-            name: name.clone(),
+            instance: name.clone().into(),
             fields: vec![],
         };
         let converted = go::Expr::Call {
-            callee: go::Callee::Conversion(go::Type::Named(of_enum)),
+            callee: go::Callee::Conversion(go::Type::Named(of_enum.into())),
             arguments: vec![literal()],
         };
         let of_enum = Type::Defined(TypeId(1));
@@ -687,6 +698,34 @@ mod tests {
                 right: Box::new(literal()),
             };
             assert_eq!(lowered.body, [go::Statement::Return(expected)]);
+        }
+    }
+
+    #[test]
+    fn when_lower_with_library_types_then_returns_values_with_type_arguments() {
+        let cases = [
+            ("a == Some(1)", "a == OptionSome[uint8]{Value: 1}"),
+            ("&a == &None", "a == OptionNone[uint8]{}"),
+            ("Some(1u8) == None", {
+                "Option[uint8](OptionSome[uint8]{Value: 1}) == OptionNone[uint8]{}"
+            }),
+            ("&Ok(\"\") == &Err(true)", {
+                "Result[string, bool](ResultOk[string, bool]{Value: \"\"}) == ResultErr[string, bool]{Error: true}"
+            }),
+            ("Some(a) != None", {
+                "Option[Option[uint8]](OptionSome[Option[uint8]]{Value: a}) != OptionNone[Option[uint8]]{}"
+            }),
+        ];
+        for (body, expected) in cases {
+            let package = format!("p{}", RandomState::new().hash_one("package"));
+            let package: PackageName = package.parse().unwrap();
+            let source = format!("fn f(a: Option<u8>) -> bool {{ {body} }}");
+            let program = resolve(&parse(&source).unwrap()).unwrap();
+            let file = lower(&package, &program).to_string();
+            let start = format!(
+                "package {package}\n\nfunc F(a Option[uint8]) bool {{\n\treturn {expected}\n}}\n"
+            );
+            assert!(file.starts_with(&start), "{body}: {file}");
         }
     }
 
@@ -762,7 +801,7 @@ mod tests {
                 value: called("g"),
             }]),
             go::Statement::Return(go::Expr::Struct {
-                name,
+                instance: name.into(),
                 fields: vec![
                     (first, go::Expr::Local(value)),
                     (second, go::Expr::Local(value2)),
@@ -853,7 +892,7 @@ mod tests {
             },
         );
         let literal = go::Expr::Struct {
-            name,
+            instance: name.into(),
             fields: vec![],
         };
         assert_eq!(lowered.body, [go::Statement::Return(literal)]);

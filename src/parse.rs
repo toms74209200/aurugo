@@ -180,7 +180,8 @@ mod tests {
             ("fn f() -> u8 { match a { [b] => 1 } }", "[", "a pattern"),
             ("fn f() -> u8 { match a { 'b' => 1 } }", "'b'", "a pattern"),
             ("fn f() -> u8 { match a { S { b } => 1 } }", "{", "=>"),
-            ("fn f() -> u8 { match a { S(b) => 1 } }", "(", "=>"),
+            ("fn f() -> u8 { match a { S(b => 1 } }", "=>", ")"),
+            ("fn f() -> u8 { a == None::<u8> }", "<", "a name"),
             ("fn f() -> u8 { match a { E::A::B => 1 } }", "::", "=>"),
             ("fn f() -> u8 { match a { b | => 1 } }", "=>", "a pattern"),
             ("fn f() -> u8 { match a { b 1 } }", "1", "=>"),
@@ -856,6 +857,13 @@ mod tests {
             ("1", integer(Sign::Positive, None)),
             ("-1i8", integer(Sign::Negative, Some("i8"))),
             ("\"a\"", PatternForm::Text("a".to_string())),
+            ("A(a, ..)", {
+                let first = Listed::Field(either(binding("a"), vec![]));
+                PatternForm::Tuple {
+                    name: "A".to_string(),
+                    fields: vec![first, Listed::Rest],
+                }
+            }),
             ("E::A", variant(Fields::Unit)),
             ("E::A()", variant(Fields::Tuple(vec![]))),
             ("E::A(a, .., _ | b,)", {

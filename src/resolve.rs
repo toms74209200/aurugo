@@ -2,13 +2,15 @@ mod inference;
 mod library;
 mod unknowns;
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::rc::Rc;
 
 use crate::error::{Error, Reason};
-use crate::names::ExportedName;
+use crate::names::{ExportedName, LibraryName};
 use crate::primitive::Integer;
-use crate::program::{Content, Definition, Program, Type, TypeId};
+use crate::program::{Content, Definition, Function, Program, TooManyParts, Type, TypeId};
+use crate::resolve::library::go_names;
+use crate::resolve::unknowns::Unknowns;
 use crate::syntax;
 
 struct Items<'a> {
@@ -68,7 +70,7 @@ pub(crate) fn resolve(source: &syntax::File) -> Result<Program, Error> {
             (name, variant.line)
         })
     });
-    distinct(written.chain(variants), "second item named in Go")?;
+    let names = written.chain(variants);
 
     let declarations = source.definitions.iter();
     let declarations = declarations
@@ -166,9 +168,33 @@ pub(crate) fn resolve(source: &syntax::File) -> Result<Program, Error> {
         functions: rust_names.zip(&signatures).collect(),
     };
     let functions = source.functions.iter().zip(&signatures);
-    let functions = functions
-        .map(|(function, signature)| inference::function(&items, signature, function))
-        .collect::<Result<_, _>>()?;
+    let functions =
+        functions.map(|(function, signature)| inference::function(&items, signature, function));
+    let functions: Vec<(Function, BTreeSet<LibraryName>)> = functions.collect::<Result<_, _>>()?;
+    let (functions, used): (_, Vec<_>) = functions.into_iter().unzip();
+    let fields = declarations.iter().flat_map(|declaration| {
+        let fields: Vec<&Field> = match &declaration.inside {
+            Inside::Struct(fields) => fields.iter().collect(),
+            Inside::Units(_) => Vec::new(),
+            Inside::Variants(variants) => {
+                variants.iter().flat_map(|(_, _, fields)| fields).collect()
+            }
+        };
+        let line = declaration.rust_name.line;
+        fields.into_iter().map(move |field| (line, &field.ty))
+    });
+    let in_fields = fields.fold(Unknowns::default(), |mut unknowns, (line, ty)| {
+        unknowns.declared(line, ty);
+        unknowns
+    });
+    let library: BTreeSet<LibraryName> = used
+        .into_iter()
+        .flatten()
+        .chain(in_fields.library)
+        .collect();
+    let reserved = library.iter().copied().flat_map(go_names);
+    let reserved = reserved.map(|name| (name, 0));
+    distinct(reserved.chain(names), "second item named in Go")?;
     let definitions = declarations.into_iter().map(|declaration| {
         let fields = |fields: Vec<Field>| {
             let fields = fields.into_iter();
@@ -191,6 +217,7 @@ pub(crate) fn resolve(source: &syntax::File) -> Result<Program, Error> {
     Ok(Program {
         definitions: definitions.collect(),
         functions,
+        library,
     })
 }
 
@@ -305,45 +332,72 @@ fn contained(ty: &Type) -> Option<TypeId> {
     match ty {
         Type::Defined(id) => Some(*id),
         Type::Reference(to) => contained(to),
-        Type::Bool | Type::Integer(_) | Type::Str | Type::String => None,
+        Type::Bool
+        | Type::Integer(_)
+        | Type::Str
+        | Type::String
+        | Type::Option(_)
+        | Type::Result(..) => None,
     }
 }
 
-fn ty(types: &HashMap<&str, TypeId>, written: &syntax::Type) -> Result<Type, Error> {
-    let (found, construct, name, arguments) = match written {
-        syntax::Type::Value(syntax::NamedType { name, arguments }) => {
-            let text = name.text.as_str();
-            let found = match (types.get(text), text) {
-                (Some(id), _) => Some(Type::Defined(*id)),
-                (None, "bool") => Some(Type::Bool),
-                (None, "String") => Some(Type::String),
-                (None, text) => integer(text).map(Type::Integer),
-            };
-            (found, "type", name, arguments)
-        }
-        syntax::Type::Reference(syntax::NamedType { name, arguments }) => {
-            let text = name.text.as_str();
-            let found = match (types.get(text), text) {
-                (Some(id), _) => Some(Type::Reference(Rc::new(Type::Defined(*id)))),
-                (None, "str") => Some(Type::Str),
-                (None, "String") => Some(Type::Reference(Rc::new(Type::String))),
-                _ => None,
-            };
-            (found, "reference to", name, arguments)
-        }
-    };
-    let construct = match (found, arguments.as_slice()) {
-        (Some(found), []) => return Ok(found),
-        (Some(_), _) => "number of type arguments for",
-        (None, _) => construct,
-    };
-    Err(Error {
+fn unsupported(construct: &'static str, name: &syntax::Name) -> Error {
+    Error {
         line: name.line,
         reason: Reason::Meaning {
             construct,
             name: name.text.clone(),
         },
-    })
+    }
+}
+
+fn ty(types: &HashMap<&str, TypeId>, written: &syntax::Type) -> Result<Type, Error> {
+    match written {
+        syntax::Type::Value(named) => {
+            let found = value_type(types, named)?;
+            found.ok_or_else(|| unsupported("type", &named.name))
+        }
+        syntax::Type::Reference(syntax::NamedType { name, arguments })
+            if name.text == "str" && arguments.is_empty() && !types.contains_key("str") =>
+        {
+            Ok(Type::Str)
+        }
+        syntax::Type::Reference(named) => match value_type(types, named)? {
+            None | Some(Type::Bool | Type::Integer(_)) => {
+                Err(unsupported("reference to", &named.name))
+            }
+            Some(to) => Ok(Type::Reference(inside(&named.name, to)?)),
+        },
+    }
+}
+
+fn inside(name: &syntax::Name, ty: Type) -> Result<Rc<Type>, Error> {
+    let inside = ty.inside();
+    inside.map_err(|TooManyParts| unsupported("size of the type inside", name))
+}
+
+fn value_type(
+    types: &HashMap<&str, TypeId>,
+    syntax::NamedType { name, arguments }: &syntax::NamedType,
+) -> Result<Option<Type>, Error> {
+    let argument = |written| inside(name, ty(types, written)?);
+    let text = name.text.as_str();
+    let found = match (types.get(text), text, arguments.as_slice()) {
+        (Some(id), _, []) => Type::Defined(*id),
+        (None, "bool", []) => Type::Bool,
+        (None, "String", []) => Type::String,
+        (None, "Option", [value]) => Type::Option(argument(value)?),
+        (None, "Result", [value, error]) => Type::Result(argument(value)?, argument(error)?),
+        (Some(_), _, _) | (None, "bool" | "String" | "Option" | "Result", _) => {
+            return Err(unsupported("number of type arguments for", name));
+        }
+        (None, text, arguments) => match (integer(text), arguments) {
+            (None, _) => return Ok(None),
+            (Some(integer), []) => Type::Integer(integer),
+            (Some(_), _) => return Err(unsupported("number of type arguments for", name)),
+        },
+    };
+    Ok(Some(found))
 }
 
 fn integer(name: &str) -> Option<Integer> {
@@ -367,7 +421,7 @@ mod tests {
     use super::*;
     use crate::parse::parse;
     use crate::primitive::{Arithmetic, Equality, Logical, Operator, Ordering, Sign};
-    use crate::program::{Block, Expr, Function, Kind, Let, Local, LocalId, StrMethod, Usage};
+    use crate::program::{Block, Expr, Kind, Let, Local, LocalId, StrMethod, Usage};
 
     #[test]
     fn when_resolve_with_each_type_then_returns_its_type() {
@@ -412,10 +466,189 @@ mod tests {
                 program,
                 Ok(Program {
                     definitions: vec![],
-                    functions
+                    functions,
+                    library: BTreeSet::new(),
                 }),
                 "{written}"
             );
+        }
+    }
+
+    #[test]
+    fn when_resolve_with_type_of_the_library_then_returns_it_with_its_arguments() {
+        let byte = Rc::new(Type::Integer(Integer::U8));
+        let option = Rc::new(Type::Option(byte.clone()));
+        let cases = [
+            ("Option<u8>", Type::Option(byte.clone())),
+            ("&Option<u8>", Type::Reference(option.clone())),
+            ("Option<Option<u8>>", Type::Option(option.clone())),
+            ("Option<&str>", Type::Option(Rc::new(Type::Str))),
+            ("Result<Option<u8>, u8>", Type::Result(option, byte)),
+        ];
+        for (written, ty) in cases {
+            let source = format!("fn f(a: {written}) -> bool {{ true }}");
+            let program = resolve(&parse(&source).unwrap()).unwrap();
+            assert_eq!(program.functions[0].locals[0].ty, ty, "{written}");
+        }
+    }
+
+    #[test]
+    fn when_resolve_with_types_of_the_library_then_returns_which_are_used() {
+        let option = &[LibraryName::Option][..];
+        let result = &[LibraryName::Result][..];
+        let both = &[LibraryName::Option, LibraryName::Result][..];
+        let cases = [
+            ("struct S { a: u8 }", &[][..]),
+            ("struct S { a: Option<u8> }", option),
+            ("enum E { A(Option<u8>, Result<u8, u8>) }", both),
+            ("fn f(a: Result<Option<u8>, u8>) -> bool { true }", both),
+            ("fn f(a: bool) -> Option<u8> { f(a) }", option),
+            ("fn f() -> bool { None == Some(1u8) }", option),
+            ("fn f() -> bool { Ok(1u8) == Err(true) }", result),
+        ];
+        for (source, expected) in cases {
+            let program = resolve(&parse(source).unwrap()).unwrap();
+            assert_eq!(Vec::from_iter(program.library), expected, "{source}");
+        }
+    }
+
+    #[test]
+    fn when_resolve_with_constructors_then_returns_values_of_the_type_expected() {
+        let byte = Rc::new(Type::Integer(Integer::U8));
+        let option = Type::Option(byte.clone());
+        let result = Type::Result(byte.clone(), Rc::new(Type::Bool));
+        let name = |text: &str| ExportedName::from(text);
+        let one = || {
+            let kind = Kind::Integer {
+                ty: Integer::U8,
+                sign: Sign::Positive,
+                magnitude: 1,
+            };
+            let ty = Type::Integer(Integer::U8);
+            vec![(name("value"), Expr { ty, kind })]
+        };
+        let error = || {
+            let ty = Type::Bool;
+            let kind = Kind::Bool(true);
+            vec![(name("error"), Expr { ty, kind })]
+        };
+        let cases = [
+            ("Option<u8>", "Some(1)", &option, "OptionSome", one()),
+            (
+                "Option<u8>",
+                "Option::Some(1)",
+                &option,
+                "OptionSome",
+                one(),
+            ),
+            ("Option<u8>", "None", &option, "OptionNone", vec![]),
+            ("Option<u8>", "Option::None", &option, "OptionNone", vec![]),
+            ("Result<u8, bool>", "Ok(1)", &result, "ResultOk", one()),
+            (
+                "Result<u8, bool>",
+                "Err(true)",
+                &result,
+                "ResultErr",
+                error(),
+            ),
+        ];
+        for (written, text, ty, variant, fields) in cases {
+            let source = format!("fn f() -> {written} {{ {text} }}");
+            let program = resolve(&parse(&source).unwrap()).unwrap();
+            let name = name(variant);
+            let expected = Expr {
+                ty: ty.clone(),
+                kind: Kind::Struct { name, fields },
+            };
+            assert_eq!(*program.functions[0].body.value, expected, "{text}");
+        }
+    }
+
+    #[test]
+    fn when_resolve_with_constructor_of_open_type_then_returns_the_type_of_its_later_use() {
+        let cases = [
+            ("let b = None; b == a", "Option<u8>"),
+            ("let b = Some(1); b == a", "Option<u8>"),
+            ("let b = None; let c = b; a == c", "Option<u8>"),
+            (
+                "let b = if true { None } else { Some(1) }; b == a",
+                "Option<u8>",
+            ),
+            ("let b = Ok(1); b == a", "Result<u8, bool>"),
+            ("let b = Err(true); b == a", "Result<u8, bool>"),
+            ("let b = Some(None); b == Some(a)", "Option<u8>"),
+        ];
+        for (body, written) in cases {
+            let source = format!("fn f(a: {written}) -> bool {{ {body} }}");
+            let program = resolve(&parse(&source).unwrap());
+            assert!(program.is_ok(), "{body}: {program:?}");
+        }
+    }
+
+    #[test]
+    fn when_resolve_with_reference_to_string_in_constructor_then_returns_str_where_expected() {
+        let accepted = [
+            "g(Some(a))",
+            "h(&Some(a))",
+            "b == Some(a)",
+            "let c: Option<&'static str> = Some(a); g(c)",
+            "g(if true { None } else { Some(a) })",
+            "g({ let c = 1u8; let d: u8 = c; Some(a) })",
+            "g(match b { None => Some(a), _ => b })",
+            "S { c: Some(a) } == S { c: b }",
+            "E::A(Some(a)) == E::A(b)",
+            "let c: Option<Option<&'static str>> = Some(Some(a)); true",
+            "let c: Result<&'static str, &'static str> = Err(a); true",
+        ];
+        let source = |body| {
+            format!(
+                "#[derive(PartialEq)] struct S {{ c: Option<&'static str> }}
+                #[derive(PartialEq)] enum E {{ A(Option<&'static str>) }}
+                fn g(a: Option<&'static str>) -> bool {{ true }}
+                fn h(a: &Option<&'static str>) -> bool {{ true }}
+                fn f(a: &'static String, b: Option<&'static str>) -> bool {{\n{body}\n}}"
+            )
+        };
+        for body in accepted {
+            let program = resolve(&parse(&source(body)).unwrap());
+            assert!(program.is_ok(), "{body}: {program:?}");
+        }
+        for body in ["Some(a) == b", "let c = Some(a); g(c)"] {
+            let reason = Reason::Types;
+            let expected = Error { line: 6, reason };
+            let program = resolve(&parse(&source(body)).unwrap());
+            assert_eq!(program, Err(expected), "{body}");
+        }
+    }
+
+    #[test]
+    fn when_resolve_with_items_named_as_in_the_library_then_returns_program_with_them() {
+        for source in [
+            "struct Option { a: u8 } fn f(a: Option) -> u8 { a.a }",
+            "enum Option { Some(u8), None } fn f() -> Option { Option::Some(1) }",
+            "enum Result { Ok, Err } fn f(a: Result) -> bool { match a { Result::Ok => true, _ => false } }",
+            "fn Some(a: u8) -> bool { true } fn f() -> bool { Some(1) }",
+            "enum Option { Some, None } fn f() -> Result<u8, u8> { Ok(1) }",
+        ] {
+            let program = resolve(&parse(source).unwrap());
+            assert!(program.is_ok(), "{source}: {program:?}");
+        }
+    }
+
+    #[test]
+    fn when_resolve_with_type_of_most_parts_then_returns_error_only_above_the_limit() {
+        for (layers, is_resolved) in [(128, true), (129, false)] {
+            let [open, close] = ["Option<", ">"].map(|text| text.repeat(layers));
+            let source = format!("fn f(a: {open}u8{close}) -> bool {{ true }}");
+            let expected = Error {
+                line: 1,
+                reason: Reason::Meaning {
+                    construct: "size of the type inside",
+                    name: "Option".to_string(),
+                },
+            };
+            let error = resolve(&parse(&source).unwrap()).err();
+            assert_eq!(error, (!is_resolved).then_some(expected), "{layers}");
         }
     }
 
@@ -788,6 +1021,10 @@ mod tests {
             "let b: u8 = 1i8; 1",
             "let b = a && true; 1",
             "let b = true || a; 1",
+            "Some(1)",
+            "let b = !Some(a); 1",
+            "let b = Some(true) == Some(a); 1",
+            "match None { Some(b) => { let c = b < b; 1 }, None => 1 }",
             "let b = a == true; 1",
             "let b = 1 == true; 1",
             "let b = 1; let c = b == a; let d = b == 1i8; 1",
@@ -1212,6 +1449,127 @@ mod tests {
             ),
             ("enum E { A(char) }", "type", "char"),
             ("fn f(a: Vec<u8>) -> bool { true }", "type", "Vec"),
+            (
+                "fn f(a: Option) -> bool { true }",
+                "number of type arguments for",
+                "Option",
+            ),
+            (
+                "fn f(a: Result<u8>) -> bool { true }",
+                "number of type arguments for",
+                "Result",
+            ),
+            ("fn f(a: Option<Vec<u8>>) -> bool { true }", "type", "Vec"),
+            (
+                "fn f(a: Option<u8>, b: Result<u8, u8>) -> bool { a.is_some() }",
+                "method of an Option",
+                "is_some",
+            ),
+            (
+                "fn f(a: Option<u8>, b: Result<u8, u8>) -> bool { b.unwrap() }",
+                "method of a Result",
+                "unwrap",
+            ),
+            (
+                "fn f(a: Option<u8>, b: Result<u8, u8>) -> bool { a.b }",
+                "field of an Option",
+                "b",
+            ),
+            (
+                "fn f(a: Option<u8>, b: Result<u8, u8>) -> bool { b.a }",
+                "field of a Result",
+                "a",
+            ),
+            (
+                "fn f(a: Option<u8>, b: Result<u8, u8>) -> bool { a < a }",
+                "ordering of",
+                "Option",
+            ),
+            (
+                "fn f(a: Option<u8>, b: Result<u8, u8>) -> bool { b >= b }",
+                "ordering of",
+                "Result",
+            ),
+            (
+                "fn f(a: Option<u8>, b: Result<u8, u8>) -> bool { a == Option::Ok(1) }",
+                "path",
+                "Option::Ok",
+            ),
+            (
+                "fn f(a: Option<u8>, b: Result<u8, u8>) -> bool { a == Some }",
+                "number of fields for",
+                "Some",
+            ),
+            (
+                "fn f(a: Option<u8>, b: Result<u8, u8>) -> bool { a == Some(1, 2) }",
+                "number of fields for",
+                "Some",
+            ),
+            (
+                "fn f(a: Option<u8>, b: Result<u8, u8>) -> bool { match a { Some => true, _ => false } }",
+                "number of fields for",
+                "Some",
+            ),
+            (
+                "fn f(a: Option<u8>, b: Result<u8, u8>) -> bool { match a { Some(c, d) => true, _ => false } }",
+                "number of fields for",
+                "Some",
+            ),
+            (
+                "fn f(a: Option<u8>, b: Result<u8, u8>) -> bool { match a { S(c) => true, _ => false } }",
+                "pattern",
+                "S",
+            ),
+            (
+                "fn f(a: Option<u8>, b: Result<u8, u8>) -> bool { None == None }",
+                "type argument of",
+                "None",
+            ),
+            (
+                "fn f(a: Option<u8>, b: Result<u8, u8>) -> bool { let c = None; c == Some(c) }",
+                "size of the type inside",
+                "None",
+            ),
+            (
+                "fn f(a: Option<u8>, b: Result<u8, u8>) -> bool { match None { Some(c) => (&c) == a, _ => true } }",
+                "operator on a value without a known type",
+                "&",
+            ),
+            (
+                "fn f(a: Option<u8>, b: Result<u8, u8>) -> bool { match None { Some(c) => c.d(), _ => true } }",
+                "method of a value without a known type",
+                "d",
+            ),
+            (
+                "fn f(a: Option<u8>, b: Result<u8, u8>) -> bool { match None { Some(c) => c.d, _ => true } }",
+                "field of a value without a known type",
+                "d",
+            ),
+            (
+                "struct S {} fn f(a: Option<S>) -> bool { a == None }",
+                "equality of",
+                "S",
+            ),
+            (
+                "struct S {} fn f(a: &Result<u8, S>) -> bool { a == a }",
+                "equality of",
+                "S",
+            ),
+            (
+                "struct Option {} fn f(a: Option) -> bool { Option::None == a }",
+                "path",
+                "Option::None",
+            ),
+            (
+                "struct Option {} fn f() -> bool { None == Some(1u8) }",
+                "second item named in Go",
+                "Option",
+            ),
+            (
+                "fn result_ok(a: Result<u8, u8>) -> bool { true }",
+                "second item named in Go",
+                "ResultOk",
+            ),
             (
                 "fn f(a: u8<u8>) -> bool { true }",
                 "number of type arguments for",

@@ -1,14 +1,15 @@
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 use std::rc::Rc;
 
 use crate::at_least_one::AtLeastOne;
-use crate::names::ExportedName;
+use crate::names::{ExportedName, LibraryName};
 use crate::primitive::{Arithmetic, Integer, Operator, Sign};
 
 #[derive(Debug, PartialEq)]
 pub(crate) struct Program {
     pub(crate) definitions: Vec<Definition>,
     pub(crate) functions: Vec<Function>,
+    pub(crate) library: BTreeSet<LibraryName>,
 }
 
 #[derive(Debug, PartialEq)]
@@ -41,6 +42,30 @@ pub(crate) enum Type {
     String,
     Defined(TypeId),
     Reference(Rc<Type>),
+    Option(Rc<Type>),
+    Result(Rc<Type>, Rc<Type>),
+}
+
+#[derive(Debug)]
+pub(crate) struct TooManyParts;
+
+impl Type {
+    pub(crate) const MOST_PARTS: usize = 128;
+
+    pub(crate) fn inside(self) -> Result<Rc<Type>, TooManyParts> {
+        match self.parts() <= Type::MOST_PARTS {
+            true => Ok(Rc::new(self)),
+            false => Err(TooManyParts),
+        }
+    }
+
+    fn parts(&self) -> usize {
+        match self {
+            Type::Bool | Type::Integer(_) | Type::Str | Type::String | Type::Defined(_) => 1,
+            Type::Reference(inside) | Type::Option(inside) => 1 + inside.parts(),
+            Type::Result(value, error) => 1 + value.parts() + error.parts(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -143,7 +168,7 @@ pub(crate) enum Kind<T, I = Integer> {
 
 #[derive(Debug, PartialEq)]
 pub(crate) struct Arm<T, I = Integer> {
-    pub(crate) cases: AtLeastOne<Case>,
+    pub(crate) cases: AtLeastOne<Case<T>>,
     pub(crate) value: Expr<T, I>,
 }
 
@@ -162,20 +187,22 @@ pub(crate) enum Constant {
 }
 
 #[derive(Debug, PartialEq)]
-pub(crate) enum Case {
+pub(crate) enum Case<T> {
     Constant(Constant),
     Variant {
+        ty: T,
         name: ExportedName,
         bindings: Vec<(ExportedName, LocalId)>,
-        inside: Vec<(ExportedName, AtLeastOne<Case>)>,
+        inside: Vec<(ExportedName, AtLeastOne<Case<T>>)>,
     },
 }
 
-impl Case {
-    fn with_only(self, read: &HashSet<LocalId>) -> Self {
+impl<T> Case<T> {
+    fn map<U>(self, change: &impl Fn(T) -> U, read: &HashSet<LocalId>) -> Case<U> {
         match self {
             Case::Constant(value) => Case::Constant(value),
             Case::Variant {
+                ty,
                 name,
                 bindings,
                 inside,
@@ -184,8 +211,9 @@ impl Case {
                 let bindings = bindings.filter(|(_, local)| read.contains(local));
                 let inside = inside.into_iter();
                 let inside =
-                    inside.map(|(name, cases)| (name, cases.map(|case| case.with_only(read))));
+                    inside.map(|(name, cases)| (name, cases.map(|case| case.map(change, read))));
                 Case::Variant {
+                    ty: change(ty),
                     name,
                     bindings: bindings.collect(),
                     inside: inside.collect(),
@@ -300,7 +328,7 @@ impl<T, I> Expr<T, I> {
                 otherwise,
             } => {
                 let arms = arms.map(|Arm { cases, value }| Arm {
-                    cases: cases.map(|case| case.with_only(read)),
+                    cases: cases.map(|case| case.map(ty, read)),
                     value: value.map(ty, integer, read),
                 });
                 Kind::Match {

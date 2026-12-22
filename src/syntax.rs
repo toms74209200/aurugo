@@ -175,6 +175,10 @@ pub(crate) enum PatternForm {
         suffix: Option<String>,
     },
     Text(String),
+    Tuple {
+        name: String,
+        fields: Vec<Listed<AtLeastOne<Pattern>>>,
+    },
     Variant {
         path: Path,
         fields: FieldPatterns,

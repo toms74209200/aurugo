@@ -1,0 +1,149 @@
+package main
+
+import (
+	"fmt"
+
+	"fixture/sample"
+)
+
+func plain[T any](value T) string {
+	return fmt.Sprintf("%#v", value)
+}
+
+func number(value uint8) string {
+	return fmt.Sprint(value)
+}
+
+func option[T any](inside func(T) string) func(sample.Option[T]) string {
+	return func(value sample.Option[T]) string {
+		switch value := value.(type) {
+		case sample.OptionSome[T]:
+			return "Some(" + inside(value.Value) + ")"
+		case sample.OptionNone[T]:
+			return "None"
+		}
+		return "no option"
+	}
+}
+
+func result[T, E any](inside func(T) string, failure func(E) string) func(sample.Result[T, E]) string {
+	return func(value sample.Result[T, E]) string {
+		switch value := value.(type) {
+		case sample.ResultOk[T, E]:
+			return "Ok(" + inside(value.Value) + ")"
+		case sample.ResultErr[T, E]:
+			return "Err(" + failure(value.Error) + ")"
+		}
+		return "no result"
+	}
+}
+
+func some[T any](value T) sample.Option[T] {
+	return sample.OptionSome[T]{Value: value}
+}
+
+func none[T any]() sample.Option[T] {
+	return sample.OptionNone[T]{}
+}
+
+func ok[T, E any](value T) sample.Result[T, E] {
+	return sample.ResultOk[T, E]{Value: value}
+}
+
+func err[T, E any](value E) sample.Result[T, E] {
+	return sample.ResultErr[T, E]{Error: value}
+}
+
+func main() {
+	fmt.Println("some", option(number)(sample.Some(0)))
+	fmt.Println("none", option(number)(sample.None()))
+	for _, a := range []uint8{0, 1, 2, 7} {
+		fmt.Println("half", option(number)(sample.Half(a)))
+		fmt.Println("with_paths", result(option(number), plain[bool])(sample.WithPaths(a)))
+		fmt.Println("wrap", option(option(number))(sample.Wrap(sample.Half(a))))
+		fmt.Println("literals", sample.Literals(a))
+		fmt.Println("later", sample.Later(a))
+		fmt.Println("later_error", result(number, plain[bool])(sample.LaterError(a)))
+		fmt.Println("unknown", sample.Unknown(a))
+	}
+	for _, a := range []sample.Option[uint8]{none[uint8](), some[uint8](0), some[uint8](9)} {
+		fmt.Println("or", sample.Or(a, 5))
+	}
+	inner := []sample.Option[sample.Option[uint8]]{none[sample.Option[uint8]](), some(none[uint8]()), some(some[uint8](3))}
+	fmt.Println("depth", sample.Depth(none[sample.Option[sample.Option[uint8]]]()))
+	for _, a := range inner {
+		fmt.Println("depth", sample.Depth(some(a)))
+	}
+	for _, a := range []sample.Option[string]{none[string](), some(""), some("one"), some("three")} {
+		fmt.Println("text", sample.Text(a))
+	}
+	for _, a := range []sample.Option[string]{none[string](), some(""), some("a")} {
+		fmt.Println("is_empty", sample.IsEmpty(a))
+	}
+	for _, a := range []sample.Result[sample.Option[uint8], string]{
+		ok[sample.Option[uint8], string](none[uint8]()),
+		ok[sample.Option[uint8], string](some[uint8](0)),
+		ok[sample.Option[uint8], string](some[uint8](2)),
+		ok[sample.Option[uint8], string](some[uint8](3)),
+		err[sample.Option[uint8]](""),
+		err[sample.Option[uint8]]("a"),
+	} {
+		fmt.Println("kind", sample.Kind(a))
+	}
+	fmt.Println("either", sample.Either(ok[uint8, uint8](0)), sample.Either(err[uint8, uint8](1)))
+
+	options := []sample.Option[sample.Option[uint8]]{none[sample.Option[uint8]](), some(none[uint8]()), some(some[uint8](0)), some(some[uint8](1))}
+	for _, a := range options {
+		fmt.Println("is_some_of_none", sample.IsSomeOfNone(a))
+		for _, b := range options {
+			fmt.Println("equal", sample.Equal(a, b))
+		}
+	}
+
+	first := sample.Node{Value: 1, Next: none[sample.Node]()}
+	second := sample.Chain(first)
+	nodes := []sample.Node{first, second, sample.Chain(second), sample.Chain(first)}
+	for _, a := range nodes {
+		fmt.Println("last", sample.Last(a))
+		for _, b := range nodes {
+			fmt.Println("same_node", sample.SameNode(a, b))
+		}
+	}
+
+	var people []sample.Person
+	for a := range uint8(4) {
+		people = append(people, sample.NewPerson("", a))
+	}
+	for _, a := range people {
+		age := result(number, option(plain[string]))(a.Age)
+		fmt.Println("new_person", plain(a.Name), option(plain[string])(a.Middle), age)
+		for _, b := range people {
+			fmt.Println("same_person", sample.SamePerson(a, b))
+		}
+	}
+	var entries []sample.Entry
+	for a := range uint8(6) {
+		entries = append(entries, sample.NewEntry(a))
+	}
+	for _, a := range entries {
+		fmt.Println("weight", sample.Weight(a))
+		for _, b := range entries {
+			fmt.Println("same_entry", sample.SameEntry(a, b))
+		}
+	}
+	fmt.Println("borrowed", option(option(plain[string]))(sample.Borrowed("a")))
+
+	type value = sample.Result[uint8, sample.Option[bool]]
+	type failure = sample.Result[bool, uint8]
+	for _, a := range []sample.Result[value, failure]{
+		ok[value, failure](ok[uint8, sample.Option[bool]](1)),
+		ok[value, failure](err[uint8](none[bool]())),
+		ok[value, failure](err[uint8](some(false))),
+		ok[value, failure](err[uint8](some(true))),
+		err[value](ok[bool, uint8](false)),
+		err[value](ok[bool, uint8](true)),
+		err[value](err[bool, uint8](2)),
+	} {
+		fmt.Println("deepest", sample.Deepest(a))
+	}
+}

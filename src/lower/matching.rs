@@ -2,10 +2,10 @@ use std::collections::HashMap;
 
 use crate::at_least_one::AtLeastOne;
 use crate::go;
-use crate::lower::{Destination, Lifted, Lowering, ty};
+use crate::lower::{Destination, Lifted, Lowering, instance, ty};
 use crate::names::{ExportedName, LocalName};
 use crate::primitive::{Equality, Logical, Operator};
-use crate::program::{Arm, Case, Constant, Expr, LocalId, Otherwise, Type, Usage};
+use crate::program::{Arm, Case, Constant, Definition, Expr, LocalId, Otherwise, Type, Usage};
 
 enum Selection<'a> {
     Constants(AtLeastOne<ArmOfConstants<'a>>),
@@ -19,13 +19,13 @@ struct ArmOfConstants<'a> {
 }
 
 struct ArmOfVariants<'a> {
-    names: AtLeastOne<ExportedName>,
+    variants: AtLeastOne<go::Instance>,
     bindings: &'a [(ExportedName, LocalId)],
     value: &'a Expr<Type>,
 }
 
 impl<'a> Selection<'a> {
-    fn new(arms: &'a AtLeastOne<Arm<Type>>) -> Self {
+    fn new(definitions: &[Definition], arms: &'a AtLeastOne<Arm<Type>>) -> Self {
         let constants = arms.borrowed().try_map(|arm| {
             let constants = arm.cases.borrowed().try_map(|case| match case {
                 Case::Constant(value) => Some(constant(value)),
@@ -40,10 +40,11 @@ impl<'a> Selection<'a> {
         let variants = arms.borrowed().try_map(|arm| {
             let whole = arm.cases.borrowed().try_map(|case| match case {
                 Case::Variant {
+                    ty,
                     name,
                     bindings,
                     inside,
-                } if inside.is_empty() => Some((name, bindings.as_slice())),
+                } if inside.is_empty() => Some(((ty, name), bindings.as_slice())),
                 _ => None,
             })?;
             let bindings = match (whole.first, whole.more.as_slice()) {
@@ -51,7 +52,7 @@ impl<'a> Selection<'a> {
                 _ => return None,
             };
             Some(ArmOfVariants {
-                names: whole.map(|(name, _)| name.clone()),
+                variants: whole.map(|((ty, name), _)| instance(definitions, name.clone(), ty)),
                 bindings,
                 value: &arm.value,
             })
@@ -62,7 +63,7 @@ impl<'a> Selection<'a> {
 
 struct Assertion {
     subject: go::Expr,
-    variant: ExportedName,
+    variant: go::Instance,
     value: LocalName,
     usage: Usage,
     holds: LocalName,
@@ -71,7 +72,7 @@ struct Assertion {
 #[derive(Default)]
 struct Assertions {
     made: Vec<Assertion>,
-    known: HashMap<(go::Expr, ExportedName), usize>,
+    known: HashMap<(go::Expr, go::Instance), usize>,
 }
 
 enum Test {
@@ -136,7 +137,7 @@ impl Lowering<'_> {
         otherwise: Option<&Otherwise<Type>>,
         destination: &Destination,
     ) -> Vec<go::Statement> {
-        let selection = Selection::new(arms);
+        let selection = Selection::new(self.definitions, arms);
         let binding = otherwise.and_then(|otherwise| otherwise.binding);
         let lifted = self.value(subject);
         let in_place = match (&lifted.value, &selection, binding) {
@@ -180,7 +181,7 @@ impl Lowering<'_> {
                     let bindings: Vec<_> = bindings.collect();
                     let body = self.body(&[], arm.value, destination);
                     self.scope.leave(outside);
-                    (arm.names, bindings.into_iter().chain(body).collect())
+                    (arm.variants, bindings.into_iter().chain(body).collect())
                 });
                 let cases = cases.collect();
                 let otherwise = self.otherwise(otherwise, &value, destination);
@@ -227,8 +228,8 @@ impl Lowering<'_> {
         before.into_iter().chain(switch).collect()
     }
 
-    fn test(&mut self, assertions: &mut Assertions, case: &Case, subject: &go::Expr) -> Test {
-        let (name, bindings, inside) = match case {
+    fn test(&mut self, assertions: &mut Assertions, case: &Case<Type>, subject: &go::Expr) -> Test {
+        let (variant, bindings, inside) = match case {
             Case::Constant(Constant::Bool(true)) => return Test::Constant(subject.clone()),
             Case::Constant(Constant::Bool(false)) => {
                 return Test::Constant(go::Expr::Not(Box::new(subject.clone())));
@@ -241,16 +242,20 @@ impl Lowering<'_> {
                 });
             }
             Case::Variant {
+                ty,
                 name,
                 bindings,
                 inside,
-            } => (name, bindings, inside),
+            } => {
+                let variant = instance(self.definitions, name.clone(), ty);
+                (variant, bindings, inside)
+            }
         };
         let usage = match bindings.is_empty() && inside.is_empty() {
             true => Usage::NeverRead,
             false => Usage::Read,
         };
-        let (value, holds) = self.asserted(assertions, name, subject, usage);
+        let (value, holds) = self.asserted(assertions, variant, subject, usage);
         let bindings = bindings.iter();
         let bindings = bindings.map(|(name, local)| (*local, field(&value, name)));
         let inside = inside.iter().map(|(name, cases)| {
@@ -268,7 +273,7 @@ impl Lowering<'_> {
     fn asserted(
         &mut self,
         assertions: &mut Assertions,
-        variant: &ExportedName,
+        variant: go::Instance,
         subject: &go::Expr,
         usage: Usage,
     ) -> (LocalName, LocalName) {
@@ -278,10 +283,10 @@ impl Lowering<'_> {
         if index == next {
             assertions.made.push(Assertion {
                 subject: subject.clone(),
-                variant: variant.clone(),
-                value: self.scope.introduce(&format!("as{variant}")),
+                value: self.scope.introduce(&format!("as{}", variant.name)),
                 usage: Usage::NeverRead,
-                holds: self.scope.introduce(&format!("is{variant}")),
+                holds: self.scope.introduce(&format!("is{}", variant.name)),
+                variant,
             });
         }
         let assertion = &mut assertions.made[index];
@@ -536,6 +541,56 @@ mod tests {
             let program = resolve(&parse(&source).unwrap()).unwrap();
             let package = format!("p{}", RandomState::new().hash_one("package"));
             let package: PackageName = package.parse().unwrap();
+            let file = lower(&package, &program).to_string();
+            let lines = file.lines().skip_while(|line| !line.starts_with("func F("));
+            let lines = lines.skip(1).take_while(|line| *line != "}");
+            let found: Vec<&str> = lines.map(str::trim).collect();
+            let expected: Vec<&str> = expected.lines().map(str::trim).collect();
+            assert_eq!(found, expected, "{body}");
+        }
+    }
+
+    #[test]
+    fn when_matching_with_library_types_then_returns_cases_with_type_arguments() {
+        let cases = [
+            (
+                "a: Option<u8>",
+                "match a { Some(b) => b, None => 1 }",
+                "switch variant := a.(type) {
+                case OptionSome[uint8]:
+                    var b uint8 = variant.Value
+                    return b
+                case OptionNone[uint8]:
+                    return 1
+                default:
+                    panic(\"unreachable\")
+                }",
+            ),
+            (
+                "a: &Result<Option<u8>, String>",
+                "match a { Ok(None) => 1, Ok(Some(b)) => *b, Err(_) => 2 }",
+                "asResultOk, isResultOk := a.(ResultOk[Option[uint8], string])
+                _, isOptionNone := asResultOk.Value.(OptionNone[uint8])
+                asOptionSome, isOptionSome := asResultOk.Value.(OptionSome[uint8])
+                _, isResultErr := a.(ResultErr[Option[uint8], string])
+                switch {
+                case isResultOk && isOptionNone:
+                    return 1
+                case isResultOk && isOptionSome:
+                    var b uint8 = asOptionSome.Value
+                    return b
+                case isResultErr:
+                    return 2
+                default:
+                    panic(\"unreachable\")
+                }",
+            ),
+        ];
+        for (parameter, body, expected) in cases {
+            let package = format!("p{}", RandomState::new().hash_one("package"));
+            let package: PackageName = package.parse().unwrap();
+            let source = format!("fn f({parameter}) -> u8 {{ {body} }}");
+            let program = resolve(&parse(&source).unwrap()).unwrap();
             let file = lower(&package, &program).to_string();
             let lines = file.lines().skip_while(|line| !line.starts_with("func F("));
             let lines = lines.skip(1).take_while(|line| *line != "}");

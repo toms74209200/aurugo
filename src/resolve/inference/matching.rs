@@ -5,9 +5,10 @@ use crate::error::{Error, Reason};
 use crate::names::ExportedName;
 use crate::primitive::Sign;
 use crate::program::{Arm, Block, Case, Constant, Expr, Kind, Let, LocalId, Otherwise};
-use crate::resolve::inference::{Inference, OpenExpr, common};
+use crate::resolve::inference::{Inference, OpenExpr, OpenField, OpenVariant, common};
+use crate::resolve::integer;
+use crate::resolve::library::Constructor;
 use crate::resolve::unknowns::{Inferred, Literal, Unknown, Unknowns, Value};
-use crate::resolve::{Field, Variant, integer};
 use crate::syntax;
 
 #[derive(Clone, Copy)]
@@ -19,7 +20,7 @@ enum Matched {
 impl Matched {
     fn behind_references(self, unknowns: &Unknowns) -> Self {
         let (Matched::Owned(ty) | Matched::Borrowed(ty)) = self;
-        match ty {
+        match unknowns.found(ty) {
             Inferred::Reference(_) => {
                 let (_, value) = unknowns.behind(ty);
                 Matched::Borrowed(Inferred::Value(value))
@@ -38,7 +39,7 @@ impl Matched {
 
 enum Pattern {
     Anything(Option<LocalId>),
-    Cases(AtLeastOne<Case>),
+    Cases(AtLeastOne<Case<Inferred>>),
 }
 
 struct WrittenArm {
@@ -55,14 +56,14 @@ struct Covered {
 }
 
 impl Covered {
-    fn has(&self, case: &Case) -> bool {
+    fn has(&self, case: &Case<Inferred>) -> bool {
         match case {
             Case::Constant(value) => self.constants.contains(value),
             Case::Variant { name, .. } => self.variants.contains(name),
         }
     }
 
-    fn add(&mut self, case: &Case) {
+    fn add(&mut self, case: &Case<Inferred>) {
         match case {
             Case::Constant(value) => {
                 self.constants.insert(value.clone());
@@ -74,7 +75,7 @@ impl Covered {
         }
     }
 
-    fn add_new(&mut self, cases: impl IntoIterator<Item = Case>) -> Vec<Case> {
+    fn add_new(&mut self, cases: impl IntoIterator<Item = Case<Inferred>>) -> Vec<Case<Inferred>> {
         let new = cases.into_iter().filter(|case| {
             let is_new = !self.has(case);
             self.add(case);
@@ -92,7 +93,7 @@ struct Reached {
 }
 
 impl Reached {
-    fn new(cases: AtLeastOne<Case>, value: OpenExpr, reads: Vec<LocalId>) -> Self {
+    fn new(cases: AtLeastOne<Case<Inferred>>, value: OpenExpr, reads: Vec<LocalId>) -> Self {
         let mut covered = Covered::default();
         covered.add(&cases.first);
         let first = cases.first;
@@ -133,10 +134,14 @@ impl Inference<'_> {
         &mut self,
         subject: &syntax::Expr,
         arms: &AtLeastOne<syntax::Arm>,
+        expected: Option<Inferred>,
     ) -> Result<OpenExpr, Error> {
-        let subject = Box::new(self.expr(subject)?);
-        let first = self.arm(&arms.first, subject.ty)?;
-        let more = arms.more.iter().map(|arm| self.arm(arm, subject.ty));
+        let subject = Box::new(self.expr(subject, None)?);
+        let first = self.arm(&arms.first, subject.ty, expected)?;
+        let more = arms
+            .more
+            .iter()
+            .map(|arm| self.arm(arm, subject.ty, expected));
         let more: Vec<WrittenArm> = more.collect::<Result<_, _>>()?;
         let types = more.iter().map(|arm| arm.value.ty);
         let ty = types.fold(first.value.ty, |first, second| {
@@ -173,11 +178,16 @@ impl Inference<'_> {
         Ok(Expr { ty, kind })
     }
 
-    fn arm(&mut self, source: &syntax::Arm, subject: Inferred) -> Result<WrittenArm, Error> {
+    fn arm(
+        &mut self,
+        source: &syntax::Arm,
+        subject: Inferred,
+        expected: Option<Inferred>,
+    ) -> Result<WrittenArm, Error> {
         let outside = self.visible.len();
         let pattern = self.pattern(&source.alternatives, Matched::Owned(subject), outside)?;
         let before = std::mem::take(&mut self.reads);
-        let value = self.expr(&source.value)?;
+        let value = self.expr(&source.value, expected)?;
         let reads = std::mem::replace(&mut self.reads, before);
         self.visible.truncate(outside);
         Ok(WrittenArm {
@@ -222,17 +232,28 @@ impl Inference<'_> {
             Err(Error { line, reason })
         };
         let behind = matched.behind_references(&self.unknowns);
+        let (Matched::Owned(expected) | Matched::Borrowed(expected)) = behind;
         let (value, case) = match &source.form {
             syntax::PatternForm::Wildcard => return Ok(Pattern::Anything(None)),
-            syntax::PatternForm::Binding(name) => {
-                let ty = match matched {
-                    Matched::Owned(ty) => ty,
-                    Matched::Borrowed(ty) => self.unknowns.reference(ty),
-                };
-                return Ok(Pattern::Anything(Some(
-                    self.bound(line, name, ty, outside)?,
-                )));
-            }
+            syntax::PatternForm::Binding(name) => match Constructor::new(name) {
+                Some(constructor) => {
+                    self.constructor_pattern(line, constructor, &[], behind, outside)?
+                }
+                None => {
+                    let ty = match matched {
+                        Matched::Owned(ty) => ty,
+                        Matched::Borrowed(ty) => self.unknowns.reference(line, ty),
+                    };
+                    let local = self.bound(line, name, ty, outside)?;
+                    return Ok(Pattern::Anything(Some(local)));
+                }
+            },
+            syntax::PatternForm::Tuple { name, fields } => match Constructor::new(name) {
+                Some(constructor) => {
+                    self.constructor_pattern(line, constructor, fields, behind, outside)?
+                }
+                None => return unsupported("pattern", name),
+            },
             syntax::PatternForm::Bool(value) => {
                 (Value::Bool, Case::Constant(Constant::Bool(*value)))
             }
@@ -262,52 +283,77 @@ impl Inference<'_> {
                 (Value::Str, Case::Constant(value))
             }
             syntax::PatternForm::Variant { path, fields } => {
-                let (id, variant) = self.variant(path)?;
-                let declared = match variant {
-                    Variant::Unit(_) => &[],
-                    Variant::WithFields(_, declared) => declared,
+                let (ty, variant) = self.variant(path, Some(expected))?;
+                let written = |declared| match fields {
+                    syntax::Fields::Named(written) => with_names(declared, written),
+                    syntax::Fields::Tuple(written) => {
+                        in_order(line, &path.variant.text, declared, written)
+                    }
+                    syntax::Fields::Unit => in_order(line, &path.variant.text, declared, &[]),
                 };
-                let written = match fields {
-                    syntax::Fields::Named(written) => Ok(with_names(declared, written)?),
-                    syntax::Fields::Tuple(written) => in_order(declared, written),
-                    syntax::Fields::Unit => in_order(declared, &[]),
-                };
-                let Ok(written) = written else {
-                    return unsupported("number of fields for", &path.variant.text);
-                };
-                let patterns = written.into_iter().map(|(field, alternatives)| {
-                    let field_type = self.unknowns.declared(&field.ty);
-                    let pattern = self.pattern(alternatives, behind.field(field_type), outside)?;
-                    Ok((field.name.clone(), pattern))
-                });
-                let patterns: Vec<_> = patterns.collect::<Result<_, _>>()?;
-                let start = (Vec::new(), Vec::new());
-                let (bindings, inside) = patterns.into_iter().fold(
-                    start,
-                    |(mut bindings, mut inside), (name, pattern)| {
-                        match pattern {
-                            Pattern::Anything(None) => {}
-                            Pattern::Anything(Some(local)) => bindings.push((name, local)),
-                            Pattern::Cases(cases) => inside.push((name, cases)),
-                        }
-                        (bindings, inside)
-                    },
-                );
                 let case = match variant {
-                    Variant::Unit(name) => Case::Constant(Constant::Unit(name.clone())),
-                    Variant::WithFields(name, _) => Case::Variant {
-                        name: name.clone(),
-                        bindings,
-                        inside,
-                    },
+                    OpenVariant::Unit(name) => {
+                        written(&[])?;
+                        Case::Constant(Constant::Unit(name))
+                    }
+                    OpenVariant::WithFields(name, declared) => {
+                        self.case(ty, name, written(&declared)?, behind, outside)?
+                    }
                 };
-                (Value::Defined(id), case)
+                (ty, case)
             }
         };
-        let (Matched::Owned(expected) | Matched::Borrowed(expected)) = behind;
         self.coerce(line, Inferred::Value(value), expected)?;
         let more = Vec::new();
         Ok(Pattern::Cases(AtLeastOne { first: case, more }))
+    }
+
+    fn constructor_pattern(
+        &mut self,
+        line: usize,
+        constructor: Constructor,
+        written: &[syntax::Listed<AtLeastOne<syntax::Pattern>>],
+        behind: Matched,
+        outside: usize,
+    ) -> Result<(Value, Case<Inferred>), Error> {
+        let (Matched::Owned(expected) | Matched::Borrowed(expected)) = behind;
+        let (_, rust_name) = constructor.rust_names();
+        let (ty, name, declared) = self.constructed(line, constructor, Some(expected));
+        let written = in_order(line, rust_name, &declared, written)?;
+        Ok((ty, self.case(ty, name, written, behind, outside)?))
+    }
+
+    fn case(
+        &mut self,
+        ty: Value,
+        name: ExportedName,
+        written: Written<'_>,
+        behind: Matched,
+        outside: usize,
+    ) -> Result<Case<Inferred>, Error> {
+        let patterns = written.into_iter().map(|(field, alternatives)| {
+            let pattern = self.pattern(alternatives, behind.field(field.ty), outside)?;
+            Ok((field.name.clone(), pattern))
+        });
+        let patterns: Vec<_> = patterns.collect::<Result<_, _>>()?;
+        let start = (Vec::new(), Vec::new());
+        let (bindings, inside) =
+            patterns
+                .into_iter()
+                .fold(start, |(mut bindings, mut inside), (name, pattern)| {
+                    match pattern {
+                        Pattern::Anything(None) => {}
+                        Pattern::Anything(Some(local)) => bindings.push((name, local)),
+                        Pattern::Cases(cases) => inside.push((name, cases)),
+                    }
+                    (bindings, inside)
+                });
+        Ok(Case::Variant {
+            ty: Inferred::Value(ty),
+            name,
+            bindings,
+            inside,
+        })
     }
 
     fn bound(
@@ -330,14 +376,14 @@ impl Inference<'_> {
     }
 }
 
-type Written<'a> = Vec<(&'a Field, &'a AtLeastOne<syntax::Pattern>)>;
-
-struct OtherNumber;
+type Written<'a> = Vec<(&'a OpenField, &'a AtLeastOne<syntax::Pattern>)>;
 
 fn in_order<'a>(
-    declared: &'a [Field],
+    line: usize,
+    variant: &str,
+    declared: &'a [OpenField],
     written: &'a [syntax::Listed<AtLeastOne<syntax::Pattern>>],
-) -> Result<Written<'a>, OtherNumber> {
+) -> Result<Written<'a>, Error> {
     let given = |listed: &'a [syntax::Listed<AtLeastOne<syntax::Pattern>>]| {
         let given = listed.iter().filter_map(|listed| match listed {
             syntax::Listed::Field(inside) => Some(inside),
@@ -356,12 +402,18 @@ fn in_order<'a>(
             let start = declared.iter().zip(start);
             Ok(start.chain(declared_at_end.zip(end)).collect())
         }
-        (None, Some(_)) | (_, None) => Err(OtherNumber),
+        (None, Some(_)) | (_, None) => Err(Error {
+            line,
+            reason: Reason::Meaning {
+                construct: "number of fields for",
+                name: variant.to_string(),
+            },
+        }),
     }
 }
 
 fn with_names<'a>(
-    declared: &'a [Field],
+    declared: &'a [OpenField],
     written: &'a [syntax::Listed<(syntax::Name, AtLeastOne<syntax::Pattern>)>],
 ) -> Result<Written<'a>, Error> {
     let given = written.iter().filter_map(|listed| match listed {
@@ -400,6 +452,7 @@ mod tests {
         let text = |value: &str| Case::Constant(Constant::Text(value.to_string()));
         let unit = |text| Case::Constant(Constant::Unit(name(text)));
         let variant = |text, inside| Case::Variant {
+            ty: Type::Defined(TypeId(1)),
             name: name(text),
             bindings: vec![],
             inside,
@@ -470,6 +523,95 @@ mod tests {
             );
             assert!(is_expected, "{pattern}: {found:?}");
         }
+    }
+
+    #[test]
+    fn when_matching_with_each_pattern_of_the_library_then_returns_the_cases_it_covers() {
+        let name = |text: &str| ExportedName::from(text);
+        let byte = Rc::new(Type::Integer(Integer::U8));
+        let option = Type::Option(byte.clone());
+        let result = Type::Result(Rc::new(option.clone()), byte);
+        let variant = |ty: &Type, text, inside| Case::Variant {
+            ty: ty.clone(),
+            name: name(text),
+            bindings: vec![],
+            inside,
+        };
+        let one = || {
+            let sign = Sign::Positive;
+            let magnitude = 1;
+            Case::Constant(Constant::Integer { sign, magnitude })
+        };
+        let field = |text, first| {
+            let more = vec![];
+            (name(text), AtLeastOne { first, more })
+        };
+        let cases = [
+            ("Option<u8>", "None", variant(&option, "OptionNone", vec![])),
+            ("&Option<u8>", "None", {
+                variant(&option, "OptionNone", vec![])
+            }),
+            ("Option<u8>", "Option::None", {
+                variant(&option, "OptionNone", vec![])
+            }),
+            ("Option<u8>", "Some(..)", {
+                variant(&option, "OptionSome", vec![])
+            }),
+            ("Option<u8>", "Some(1)", {
+                variant(&option, "OptionSome", vec![field("value", one())])
+            }),
+            ("Result<Option<u8>, u8>", "Result::Err(1)", {
+                variant(&result, "ResultErr", vec![field("error", one())])
+            }),
+            ("&Result<Option<u8>, u8>", "Ok(Some(_))", {
+                let some = variant(&option, "OptionSome", vec![]);
+                variant(&result, "ResultOk", vec![field("value", some)])
+            }),
+        ];
+        for (ty, pattern, expected) in cases {
+            let source =
+                format!("fn f(a: {ty}) -> bool {{ match a {{ {pattern} => true, _ => false }} }}");
+            let program = resolve(&parse(&source).unwrap()).unwrap();
+            let found = &program.functions[0].body.value.kind;
+            let is_expected = matches!(
+                found,
+                Kind::Match { arms, .. } if arms.first.cases.first == expected
+            );
+            assert!(is_expected, "{pattern}: {found:?}");
+        }
+    }
+
+    #[test]
+    fn when_matching_with_binding_in_library_pattern_then_returns_its_type() {
+        let byte = Type::Integer(Integer::U8);
+        let borrowed = |ty: &Type| Type::Reference(Rc::new(ty.clone()));
+        let cases = [
+            ("Option<u8>", "Some(b)", byte.clone()),
+            ("&Option<u8>", "Some(b)", borrowed(&byte)),
+            ("Option<Option<u8>>", "Some(Some(b))", byte.clone()),
+            ("Option<&Option<u8>>", "Some(Some(b))", borrowed(&byte)),
+            ("&Option<&str>", "Some(b)", borrowed(&Type::Str)),
+            ("Result<u8, bool>", "Err(b)", Type::Bool),
+            ("&Result<u8, String>", "Err(b)", borrowed(&Type::String)),
+            ("Option<u8>", "b", Type::Option(Rc::new(byte.clone()))),
+        ];
+        for (ty, pattern, expected) in cases {
+            let source =
+                format!("fn f(a: {ty}) -> bool {{ match a {{ {pattern} => true, _ => false }} }}");
+            let program = resolve(&parse(&source).unwrap()).unwrap();
+            assert_eq!(program.functions[0].locals[1].ty, expected, "{pattern}");
+        }
+    }
+
+    #[test]
+    fn when_matching_with_value_of_open_type_then_returns_the_type_of_its_later_use() {
+        let source =
+            "fn f(a: u8) -> bool { match None { Some(b) => Some(b) == Some(a), _ => true } }";
+        let program = resolve(&parse(source).unwrap()).unwrap();
+        assert_eq!(
+            program.functions[0].locals[1].ty,
+            Type::Integer(Integer::U8)
+        );
     }
 
     #[test]
@@ -567,6 +709,7 @@ mod tests {
         let names: Vec<&str> = locals.iter().map(|local| local.name.as_str()).collect();
         assert_eq!(names, ["a", "b", "c"]);
         let variant = |name, fields: [(&str, usize); 2]| Case::Variant {
+            ty: Type::Defined(TypeId(0)),
             name: ExportedName::from(name),
             bindings: fields
                 .map(|(name, local)| (ExportedName::from(name), LocalId(local)))
@@ -599,6 +742,7 @@ mod tests {
             }";
         let program = resolve(&parse(source).unwrap()).unwrap();
         let variant = |name, field, local, inside| Case::Variant {
+            ty: Type::Defined(TypeId(0)),
             name: ExportedName::from(name),
             bindings: vec![(ExportedName::from(field), LocalId(local))],
             inside,
@@ -606,6 +750,7 @@ mod tests {
         let expected = [
             variant("EA", "Field0", 1, vec![]),
             Case::Variant {
+                ty: Type::Defined(TypeId(0)),
                 name: ExportedName::from("EB"),
                 bindings: vec![],
                 inside: vec![(
@@ -750,6 +895,8 @@ mod tests {
             ("0 => 1,\n\"a\" => 2", 3),
             ("0 => 1,\nE::A(_) => 2", 3),
             ("0u8 => 1,\n1i8 => 2", 3),
+            ("0 => 1,\nNone => 2", 3),
+            ("0 => 1,\nOk(_) => 2", 3),
         ];
         for (arms, line) in cases {
             let source = format!(

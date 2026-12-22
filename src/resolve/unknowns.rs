@@ -1,7 +1,10 @@
+use std::collections::{BTreeSet, HashMap};
+use std::convert::Infallible;
 use std::rc::Rc;
 
+use crate::names::LibraryName;
 use crate::primitive::Integer;
-use crate::program::{Type, TypeId};
+use crate::program::{TooManyParts, Type, TypeId};
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) enum Inferred {
@@ -17,18 +20,22 @@ pub(crate) enum Value {
     Str,
     String,
     Defined(TypeId),
+    Option(Slot),
+    Result(Slot, Slot),
+    Open(Slot),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) struct Unknown(usize);
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub(crate) struct Slot(usize);
 
 #[derive(Default)]
 pub(crate) struct Unknowns {
     findings: Vec<Finding>,
-    slots: Vec<Inferred>,
+    slots: Vec<Argument>,
+    pub(crate) library: BTreeSet<LibraryName>,
 }
 
 #[derive(Clone, Copy)]
@@ -36,6 +43,17 @@ enum Finding {
     Nothing(Literal),
     SameAs(Unknown),
     Is(Integer),
+}
+
+struct Argument {
+    origin: Origin,
+    ty: Option<Inferred>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Origin {
+    pub(crate) line: usize,
+    pub(crate) of: &'static str,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -48,7 +66,11 @@ pub(crate) struct Literal {
 pub(crate) struct Mismatch;
 
 #[derive(Debug, PartialEq)]
-pub(crate) struct Unsolved(pub(crate) Literal);
+pub(crate) enum Unsolved {
+    Integer(Literal),
+    Argument(Origin),
+    Size(Origin),
+}
 
 #[derive(Debug, PartialEq)]
 pub(crate) struct Solution {
@@ -64,12 +86,33 @@ impl Unknowns {
         unknown
     }
 
-    pub(crate) fn reference(&mut self, to: Inferred) -> Inferred {
-        self.slots.push(to);
-        Inferred::Reference(Slot(self.slots.len() - 1))
+    fn slot(&mut self, origin: Origin, ty: Option<Inferred>) -> Slot {
+        self.slots.push(Argument { origin, ty });
+        Slot(self.slots.len() - 1)
     }
 
-    pub(crate) fn declared(&mut self, ty: &Type) -> Inferred {
+    pub(crate) fn reference(&mut self, line: usize, to: Inferred) -> Inferred {
+        let origin = Origin { line, of: "&" };
+        Inferred::Reference(self.slot(origin, Some(to)))
+    }
+
+    pub(crate) fn option(&mut self, origin: Origin, expected: Option<Inferred>) -> Slot {
+        self.library.insert(LibraryName::Option);
+        match expected.map(|ty| self.found(ty)) {
+            Some(Inferred::Value(Value::Option(inside))) => inside,
+            _ => self.slot(origin, None),
+        }
+    }
+
+    pub(crate) fn result(&mut self, origin: Origin, expected: Option<Inferred>) -> (Slot, Slot) {
+        self.library.insert(LibraryName::Result);
+        match expected.map(|ty| self.found(ty)) {
+            Some(Inferred::Value(Value::Result(value, error))) => (value, error),
+            _ => (self.slot(origin, None), self.slot(origin, None)),
+        }
+    }
+
+    pub(crate) fn declared(&mut self, line: usize, ty: &Type) -> Inferred {
         match ty {
             Type::Bool => Inferred::Value(Value::Bool),
             Type::Integer(integer) => Inferred::Value(Value::Integer(*integer)),
@@ -77,97 +120,200 @@ impl Unknowns {
             Type::String => Inferred::Value(Value::String),
             Type::Defined(id) => Inferred::Value(Value::Defined(*id)),
             Type::Reference(to) => {
-                let to = self.declared(to);
-                self.reference(to)
+                let to = self.declared(line, to);
+                self.reference(line, to)
+            }
+            Type::Option(inside) => {
+                self.library.insert(LibraryName::Option);
+                let origin = Origin { line, of: "Option" };
+                let inside = self.declared(line, inside);
+                Inferred::Value(Value::Option(self.slot(origin, Some(inside))))
+            }
+            Type::Result(value, error) => {
+                self.library.insert(LibraryName::Result);
+                let origin = Origin { line, of: "Result" };
+                let [value, error] = [value, error].map(|ty| {
+                    let ty = self.declared(line, ty);
+                    self.slot(origin, Some(ty))
+                });
+                Inferred::Value(Value::Result(value, error))
             }
         }
     }
 
-    pub(crate) fn inside(&self, slot: Slot) -> Inferred {
-        self.slots[slot.0]
+    pub(crate) fn found(&self, ty: Inferred) -> Inferred {
+        match ty {
+            Inferred::Value(Value::Open(slot)) => {
+                let argument = self.slots[slot.0].ty;
+                argument.map_or(ty, |found| self.found(found))
+            }
+            Inferred::Value(Value::OpenInteger(unknown)) => match self.findings[unknown.0] {
+                Finding::Nothing(_) => ty,
+                Finding::SameAs(other) => self.found(Inferred::Value(Value::OpenInteger(other))),
+                Finding::Is(integer) => Inferred::Value(Value::Integer(integer)),
+            },
+            ty => ty,
+        }
     }
 
     pub(crate) fn behind(&self, ty: Inferred) -> (usize, Value) {
-        match ty {
+        match self.found(ty) {
             Inferred::Reference(to) => {
-                let (references, value) = self.behind(self.inside(to));
+                let (references, value) = self.behind(Inferred::Value(Value::Open(to)));
                 (references + 1, value)
             }
             Inferred::Value(Value::Str) => (1, Value::Str),
-            Inferred::Value(value) => (0, self.found(value)),
-        }
-    }
-
-    fn found(&self, value: Value) -> Value {
-        match value {
-            Value::OpenInteger(unknown) => match self.findings[unknown.0] {
-                Finding::Nothing(_) => value,
-                Finding::SameAs(other) => self.found(Value::OpenInteger(other)),
-                Finding::Is(integer) => Value::Integer(integer),
-            },
-            value => value,
+            Inferred::Value(value) => (0, value),
         }
     }
 
     pub(crate) fn equate(&mut self, left: Inferred, right: Inferred) -> Result<(), Mismatch> {
-        let (left, right) = match (left, right) {
-            (Inferred::Reference(left), Inferred::Reference(right)) => {
-                return self.equate(self.inside(left), self.inside(right));
-            }
-            (Inferred::Value(left), Inferred::Value(right)) => {
-                (self.found(left), self.found(right))
-            }
-            (Inferred::Reference(_), Inferred::Value(_))
-            | (Inferred::Value(_), Inferred::Reference(_)) => return Err(Mismatch),
-        };
-        match (left, right) {
+        match (self.found(left), self.found(right)) {
             (left, right) if left == right => Ok(()),
-            (Value::OpenInteger(unknown), Value::OpenInteger(other)) => {
-                self.findings[unknown.max(other).0] = Finding::SameAs(unknown.min(other));
+            (
+                Inferred::Value(Value::OpenInteger(left)),
+                Inferred::Value(Value::OpenInteger(right)),
+            ) => {
+                self.findings[left.max(right).0] = Finding::SameAs(left.min(right));
                 Ok(())
             }
-            (Value::OpenInteger(unknown), Value::Integer(integer))
-            | (Value::Integer(integer), Value::OpenInteger(unknown)) => {
+            (
+                Inferred::Value(Value::OpenInteger(unknown)),
+                Inferred::Value(Value::Integer(integer)),
+            )
+            | (
+                Inferred::Value(Value::Integer(integer)),
+                Inferred::Value(Value::OpenInteger(unknown)),
+            ) => {
                 self.findings[unknown.0] = Finding::Is(integer);
                 Ok(())
+            }
+            (Inferred::Value(Value::Open(left)), Inferred::Value(Value::Open(right)))
+            | (Inferred::Reference(left), Inferred::Reference(right))
+            | (Inferred::Value(Value::Option(left)), Inferred::Value(Value::Option(right))) => {
+                self.link(left, right)
+            }
+            (Inferred::Value(Value::Open(open)), ty) | (ty, Inferred::Value(Value::Open(open))) => {
+                self.assign(open, ty)
+            }
+            (
+                Inferred::Value(Value::Result(value, error)),
+                Inferred::Value(Value::Result(other_value, other_error)),
+            ) => {
+                self.link(value, other_value)?;
+                self.link(error, other_error)
             }
             _ => Err(Mismatch),
         }
     }
 
+    fn link(&mut self, left: Slot, right: Slot) -> Result<(), Mismatch> {
+        let [left, right] = [left, right].map(|slot| self.last(slot));
+        if left == right {
+            return Ok(());
+        }
+        let [older, newer] = [left.min(right), left.max(right)];
+        let [older_type, newer_type] =
+            [older, newer].map(|slot| self.found(Inferred::Value(Value::Open(slot))));
+        self.assign(newer, Inferred::Value(Value::Open(older)))?;
+        self.equate(older_type, newer_type)
+    }
+
+    fn last(&self, slot: Slot) -> Slot {
+        match self.slots[slot.0].ty {
+            Some(Inferred::Value(Value::Open(next))) => self.last(next),
+            _ => slot,
+        }
+    }
+
+    fn assign(&mut self, slot: Slot, ty: Inferred) -> Result<(), Mismatch> {
+        if self.leads_to(ty, slot) {
+            return Err(Mismatch);
+        }
+        self.slots[slot.0].ty = Some(ty);
+        Ok(())
+    }
+
+    fn leads_to(&self, ty: Inferred, slot: Slot) -> bool {
+        match ty {
+            Inferred::Reference(next) | Inferred::Value(Value::Open(next)) => {
+                let ty = self.slots[next.0].ty;
+                next == slot || ty.is_some_and(|ty| self.leads_to(ty, slot))
+            }
+            Inferred::Value(_) => false,
+        }
+    }
+
     pub(crate) fn solve(&self) -> Result<Solution, Unsolved> {
         let integers = self.findings.iter().map(|finding| self.solved(*finding));
-        let start = Solution {
-            integers: integers.collect::<Result<_, _>>()?,
-            slots: Vec::new(),
-        };
-        Ok(self.slots.iter().fold(start, |mut solution, slot| {
-            let ty = solution.ty(*slot);
-            solution.slots.push(Rc::new(ty));
-            solution
-        }))
+        let integers: Vec<Integer> = integers.collect::<Result<_, _>>()?;
+        let mut known = HashMap::new();
+        let slots = (0..self.slots.len()).map(Slot);
+        let slots = slots.map(|slot| self.closed(&integers, &mut known, slot, Type::MOST_PARTS));
+        let slots = slots.collect::<Result<_, _>>()?;
+        Ok(Solution { integers, slots })
+    }
+
+    fn closed(
+        &self,
+        integers: &[Integer],
+        known: &mut HashMap<Slot, Rc<Type>>,
+        slot: Slot,
+        layers: usize,
+    ) -> Result<Rc<Type>, Unsolved> {
+        let slot = self.last(slot);
+        if let Some(ty) = known.get(&slot) {
+            return Ok(Rc::clone(ty));
+        }
+        let Argument { origin, ty } = &self.slots[slot.0];
+        let ty = ty.ok_or(Unsolved::Argument(*origin))?;
+        let too_large = || Unsolved::Size(*origin);
+        let layers = layers.checked_sub(1).ok_or_else(too_large)?;
+        let ty = ty.closed(integers, &mut |slot| {
+            self.closed(integers, known, slot, layers)
+        })?;
+        let ty = ty.inside().map_err(|TooManyParts| too_large())?;
+        known.insert(slot, Rc::clone(&ty));
+        Ok(ty)
     }
 
     fn solved(&self, finding: Finding) -> Result<Integer, Unsolved> {
         match finding {
-            Finding::Nothing(literal) => Err(Unsolved(literal)),
+            Finding::Nothing(literal) => Err(Unsolved::Integer(literal)),
             Finding::SameAs(other) => self.solved(self.findings[other.0]),
             Finding::Is(integer) => Ok(integer),
         }
     }
 }
 
-impl Solution {
-    pub(crate) fn ty(&self, inferred: Inferred) -> Type {
-        match inferred {
-            Inferred::Reference(to) => Type::Reference(Rc::clone(&self.slots[to.0])),
+impl Inferred {
+    fn closed<E>(
+        self,
+        integers: &[Integer],
+        slot: &mut impl FnMut(Slot) -> Result<Rc<Type>, E>,
+    ) -> Result<Type, E> {
+        Ok(match self {
+            Inferred::Reference(to) => Type::Reference(slot(to)?),
             Inferred::Value(Value::Bool) => Type::Bool,
             Inferred::Value(Value::Integer(integer)) => Type::Integer(integer),
-            Inferred::Value(Value::OpenInteger(unknown)) => Type::Integer(self.integer(unknown)),
+            Inferred::Value(Value::OpenInteger(unknown)) => Type::Integer(integers[unknown.0]),
             Inferred::Value(Value::Str) => Type::Str,
             Inferred::Value(Value::String) => Type::String,
             Inferred::Value(Value::Defined(id)) => Type::Defined(id),
-        }
+            Inferred::Value(Value::Option(inside)) => Type::Option(slot(inside)?),
+            Inferred::Value(Value::Result(value, error)) => {
+                Type::Result(slot(value)?, slot(error)?)
+            }
+            Inferred::Value(Value::Open(found)) => slot(found)?.as_ref().clone(),
+        })
+    }
+}
+
+impl Solution {
+    pub(crate) fn ty(&self, inferred: Inferred) -> Type {
+        let slot = &mut |slot: Slot| Ok::<_, Infallible>(Rc::clone(&self.slots[slot.0]));
+        let Ok(ty) = inferred.closed(&self.integers, slot);
+        ty
     }
 
     pub(crate) fn integer(&self, unknown: Unknown) -> Integer {
@@ -244,20 +390,150 @@ mod tests {
                 Err(Mismatch),
             ),
         ];
+        let line = RandomState::new().hash_one("line") as usize;
         for (left, right, expected) in cases {
             let mut unknowns = Unknowns::default();
-            let [left, right] = [left, right].map(|to| unknowns.reference(to));
+            let [left, right] = [left, right].map(|to| unknowns.reference(line, to));
             assert_eq!(unknowns.equate(left, right), expected);
         }
+    }
+
+    #[test]
+    fn when_equate_with_types_of_the_library_then_returns_whether_all_arguments_are_equal() {
+        let [byte, bool] = [Type::Integer(Integer::U8), Type::Bool].map(Rc::new);
+        let option = |inside: &Rc<Type>| Type::Option(Rc::clone(inside));
+        let result =
+            |value: &Rc<Type>, error: &Rc<Type>| Type::Result(Rc::clone(value), Rc::clone(error));
+        let cases = [
+            (option(&byte), option(&byte), Ok(())),
+            (option(&byte), option(&bool), Err(Mismatch)),
+            (option(&byte), result(&byte, &byte), Err(Mismatch)),
+            (result(&byte, &bool), result(&byte, &bool), Ok(())),
+            (result(&byte, &bool), result(&bool, &bool), Err(Mismatch)),
+            (result(&byte, &bool), result(&byte, &byte), Err(Mismatch)),
+        ];
+        let line = RandomState::new().hash_one("line") as usize;
+        for (left, right, expected) in cases {
+            let mut unknowns = Unknowns::default();
+            let types = [&left, &right].map(|ty| unknowns.declared(line, ty));
+            let equated = unknowns.equate(types[0], types[1]);
+            assert_eq!(equated, expected, "{left:?} {right:?}");
+        }
+    }
+
+    #[test]
+    fn when_equate_with_open_arguments_then_returns_one_type_for_all() {
+        let line = RandomState::new().hash_one("line") as usize;
+        let origin = Origin { line, of: "None" };
+        let expected = Type::Option(Rc::new(Type::Bool));
+        for order in [[0, 1, 2], [2, 1, 0], [1, 2, 0]] {
+            let mut unknowns = Unknowns::default();
+            let options =
+                [(); 3].map(|()| Inferred::Value(Value::Option(unknowns.option(origin, None))));
+            let [first, second, third] = order.map(|index| options[index]);
+            unknowns.equate(first, second).unwrap();
+            unknowns.equate(second, third).unwrap();
+            let known = unknowns.declared(line, &expected);
+            unknowns.equate(third, known).unwrap();
+            let solution = unknowns.solve().unwrap();
+            for option in options {
+                assert_eq!(solution.ty(option), expected, "{order:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn when_option_with_expected_type_then_returns_what_is_inside_it() {
+        let line = RandomState::new().hash_one("line") as usize;
+        let origin = Origin { line, of: "Some" };
+        let mut unknowns = Unknowns::default();
+        let expected = unknowns.declared(line, &Type::Option(Rc::new(Type::Bool)));
+        let inside = unknowns.option(origin, Some(expected));
+        assert_eq!(Inferred::Value(Value::Option(inside)), expected);
+    }
+
+    #[test]
+    fn when_equate_with_reference_to_itself_then_returns_mismatch() {
+        let line = RandomState::new().hash_one("line") as usize;
+        let mut unknowns = Unknowns::default();
+        let origin = Origin { line, of: "None" };
+        let open = Inferred::Value(Value::Open(unknowns.option(origin, None)));
+        let reference = unknowns.reference(line, open);
+        assert_eq!(unknowns.equate(open, reference), Err(Mismatch));
+    }
+
+    #[test]
+    fn when_solve_with_open_argument_then_returns_its_origin() {
+        let line = RandomState::new().hash_one("line") as usize;
+        let mut unknowns = Unknowns::default();
+        let origin = Origin { line, of: "Ok" };
+        unknowns.result(origin, None);
+        assert_eq!(unknowns.solve(), Err(Unsolved::Argument(origin)));
+    }
+
+    #[test]
+    fn when_solve_with_type_inside_itself_then_returns_its_origin() {
+        let line = RandomState::new().hash_one("line") as usize;
+        let mut unknowns = Unknowns::default();
+        let origin = Origin { line, of: "None" };
+        let inside = unknowns.option(origin, None);
+        let [inside, option] = [Value::Open(inside), Value::Option(inside)].map(Inferred::Value);
+        unknowns.equate(inside, option).unwrap();
+        assert_eq!(unknowns.solve(), Err(Unsolved::Size(origin)));
+    }
+
+    #[test]
+    fn when_solve_with_argument_of_many_parts_then_returns_error_only_above_the_limit() {
+        let line = RandomState::new().hash_one("line") as usize;
+        let origin = Origin { line, of: "Some" };
+        for (layers, is_solved) in [(128, true), (129, false)] {
+            let mut unknowns = Unknowns::default();
+            (0..layers).fold(Inferred::Value(Value::Bool), |inside, _| {
+                let slot = unknowns.option(origin, None);
+                let option = Value::Option(slot);
+                unknowns
+                    .equate(Inferred::Value(Value::Open(slot)), inside)
+                    .unwrap();
+                Inferred::Value(option)
+            });
+            let expected = (!is_solved).then_some(Unsolved::Size(origin));
+            assert_eq!(unknowns.solve().err(), expected, "{layers}");
+        }
+    }
+
+    #[test]
+    fn when_equate_with_types_that_double_in_size_then_returns_ok() {
+        let line = RandomState::new().hash_one("line") as usize;
+        let origin = Origin { line, of: "Ok" };
+        let mut unknowns = Unknowns::default();
+        let [left, right] = [(); 2].map(|()| {
+            (0..100).fold(Inferred::Value(Value::Bool), |inside, _| {
+                let (value, error) = unknowns.result(origin, None);
+                for slot in [value, error] {
+                    let open = Inferred::Value(Value::Open(slot));
+                    unknowns.equate(open, inside).unwrap();
+                }
+                Inferred::Value(Value::Result(value, error))
+            })
+        });
+        assert_eq!(unknowns.equate(left, right), Ok(()));
     }
 
     #[test]
     fn when_solve_with_declared_type_then_returns_the_same() {
         let byte = Type::Integer(Integer::U8);
         let reference = |to: &Type| Type::Reference(Rc::new(to.clone()));
-        for ty in [reference(&byte), reference(&reference(&byte))] {
+        let line = RandomState::new().hash_one("line") as usize;
+        let option = Type::Option(Rc::new(reference(&byte)));
+        let result = Type::Result(Rc::new(option.clone()), Rc::new(Type::Str));
+        for ty in [
+            reference(&byte),
+            reference(&reference(&byte)),
+            option,
+            result,
+        ] {
             let mut unknowns = Unknowns::default();
-            let declared = unknowns.declared(&ty);
+            let declared = unknowns.declared(line, &ty);
             assert_eq!(unknowns.solve().unwrap().ty(declared), ty);
         }
     }
@@ -309,6 +585,6 @@ mod tests {
         };
         let mut unknowns = Unknowns::default();
         unknowns.integer(literal, None);
-        assert_eq!(unknowns.solve(), Err(Unsolved(literal)));
+        assert_eq!(unknowns.solve(), Err(Unsolved::Integer(literal)));
     }
 }

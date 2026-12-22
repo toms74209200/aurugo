@@ -10,8 +10,8 @@ use crate::parse::token::{
 };
 use crate::primitive::{Arithmetic, Division, Equality, Logical, Operator, Ordering, Sign};
 use crate::syntax::{
-    Arm, Block, Content, Definition, Expr, Field, Fields, File, Function, Kind, Let, Listed, Name,
-    NamedType, Parameter, Path, Pattern, PatternForm, Type, Variant,
+    Arm, Block, Content, Definition, Expr, Field, FieldPatterns, Fields, File, Function, Kind, Let,
+    Listed, Name, NamedType, Parameter, Path, Pattern, PatternForm, Type, Variant,
 };
 
 enum Item {
@@ -198,6 +198,11 @@ fn alternatives(input: Input<'_>) -> Parsed<'_, AtLeastOne<Pattern>> {
     expecting("a pattern", alternatives)(input)
 }
 
+enum AfterName {
+    Variant(Name, FieldPatterns),
+    Fields(Vec<Listed<AtLeastOne<Pattern>>>),
+}
+
 fn pattern(input: Input<'_>) -> Parsed<'_, Pattern> {
     let integer = sequence(
         (optional(symbol("-")), integer),
@@ -212,7 +217,7 @@ fn pattern(input: Input<'_>) -> Parsed<'_, Pattern> {
         map(rest(), |()| Listed::Rest),
         map(alternatives, Listed::Field),
     ));
-    let tuple = separated(position, symbol(","));
+    let tuple = enclosed("(", separated(position, symbol(",")), ")");
     let inside = sequence((symbol(":"), alternatives), |(_, inside)| inside);
     let field = sequence((name, optional(inside)), |(name, inside)| {
         let binding = || AtLeastOne {
@@ -228,19 +233,24 @@ fn pattern(input: Input<'_>) -> Parsed<'_, Pattern> {
     let with_name = either((map(rest(), |()| Listed::Rest), field));
     let with_names = separated(with_name, symbol(","));
     let fields = either((
-        map(enclosed("(", tuple, ")"), Fields::Tuple),
+        map(&tuple, Fields::Tuple),
         map(enclosed("{", with_names, "}"), Fields::Named),
     ));
     let variant = sequence(
         (symbol("::"), name, optional(fields)),
-        |(_, variant, fields)| (variant, fields.unwrap_or(Fields::Unit)),
+        |(_, variant, fields)| AfterName::Variant(variant, fields.unwrap_or(Fields::Unit)),
     );
-    let named = sequence((name, optional(variant)), |(name, variant)| match variant {
-        Some((variant, fields)) => PatternForm::Variant {
+    let after = either((variant, map(&tuple, AfterName::Fields)));
+    let named = sequence((name, optional(after)), |(name, after)| match after {
+        Some(AfterName::Variant(variant, fields)) => PatternForm::Variant {
             path: Path {
                 definition: name,
                 variant,
             },
+            fields,
+        },
+        Some(AfterName::Fields(fields)) => PatternForm::Tuple {
+            name: name.text,
             fields,
         },
         None => PatternForm::Binding(name.text),
