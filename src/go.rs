@@ -2,7 +2,7 @@ use std::collections::BTreeSet;
 use std::fmt::{Display, Formatter, Result};
 
 use crate::names::{HelperName, ItemName, LocalName, PackageName};
-use crate::primitive::{Division, Equality, Integer, Logical, Operator, Ordering, Sign, Type};
+use crate::primitive::{Division, Equality, Integer, Logical, Operator, Ordering, Sign};
 
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct File {
@@ -17,6 +17,12 @@ pub(crate) struct Function {
     pub(crate) parameters: Vec<(LocalName, Type)>,
     pub(crate) result: Type,
     pub(crate) body: Vec<Statement>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Type {
+    Bool,
+    Integer(Integer),
 }
 
 #[derive(Debug, PartialEq, Eq)]

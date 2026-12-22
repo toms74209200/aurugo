@@ -1,4 +1,5 @@
-use crate::primitive::{Integer, Type};
+use crate::primitive::Integer;
+use crate::program::Type;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Inferred {

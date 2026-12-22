@@ -2,8 +2,8 @@ use std::collections::{BTreeSet, HashMap};
 
 use crate::go;
 use crate::names::{HelperName, LocalName, PackageName};
-use crate::primitive::{Arithmetic, Division, Logical, Operator, Type};
-use crate::program::{Block, Expr, Function, Kind, Let, Local, LocalId, Program, Usage};
+use crate::primitive::{Arithmetic, Division, Logical, Operator};
+use crate::program::{Block, Expr, Function, Kind, Let, Local, LocalId, Program, Type, Usage};
 
 pub(crate) fn lower(package: &PackageName, program: &Program) -> go::File {
     let lowered = program.functions.iter().map(function);
@@ -12,6 +12,15 @@ pub(crate) fn lower(package: &PackageName, program: &Program) -> go::File {
         package: package.clone(),
         functions,
         helpers: helpers.into_iter().flatten().collect(),
+    }
+}
+
+impl From<Type> for go::Type {
+    fn from(ty: Type) -> Self {
+        match ty {
+            Type::Bool => go::Type::Bool,
+            Type::Integer(integer) => go::Type::Integer(integer),
+        }
     }
 }
 
@@ -24,7 +33,11 @@ fn function(source: &Function) -> (go::Function, BTreeSet<HelperName>) {
             visible
         });
     let types = source.parameters.iter().map(|id| source.locals[id.0].ty);
-    let parameters = visible.iter().cloned().zip(types).collect();
+    let parameters = visible
+        .iter()
+        .cloned()
+        .zip(types.map(go::Type::from))
+        .collect();
 
     let mut lowering = Lowering {
         locals: &source.locals,
@@ -40,7 +53,7 @@ fn function(source: &Function) -> (go::Function, BTreeSet<HelperName>) {
     let function = go::Function {
         name: source.name.clone(),
         parameters,
-        result: source.result,
+        result: source.result.into(),
         body: lowering.scope(&source.body.lets, &source.body.value, &Destination::Return),
     };
     (function, lowering.helpers)
@@ -150,7 +163,7 @@ impl Lowering<'_> {
                 self.visible.push(name.clone());
                 let declare = go::Statement::Declare {
                     name: name.clone(),
-                    ty: source.ty,
+                    ty: source.ty.into(),
                 };
                 let destination = Destination::Variable(name.clone());
                 let delivered = self.deliver(source, &destination);
@@ -169,7 +182,7 @@ impl Lowering<'_> {
         self.visible.push(name.clone());
         let var = go::Statement::Var {
             name: name.clone(),
-            ty,
+            ty: ty.into(),
             init: lifted.value,
         };
         (name, lifted.before.into_iter().chain([var]).collect())
@@ -264,7 +277,7 @@ impl Lowering<'_> {
             }
             Kind::Negative(operand) => {
                 let type_argument = match operand.kind {
-                    Kind::Integer { .. } => Some(source.ty),
+                    Kind::Integer { .. } => Some(source.ty.into()),
                     _ => None,
                 };
                 let helper = HelperName::Neg;
@@ -283,7 +296,7 @@ impl Lowering<'_> {
                 right,
             } => {
                 let type_argument = match (operator, &left.kind, &right.kind) {
-                    (_, Kind::Integer { .. }, Kind::Integer { .. }) => Some(source.ty),
+                    (_, Kind::Integer { .. }, Kind::Integer { .. }) => Some(source.ty.into()),
                     (Arithmetic::Divide(operator), _, Kind::Integer { sign, magnitude }) => {
                         if let Some(divisor) = go::Divisor::new(*sign, *magnitude) {
                             let Lifted { before, value } = self.value(left);
@@ -398,10 +411,10 @@ mod tests {
             functions: vec![go::Function {
                 name: ItemName::from("f"),
                 parameters: vec![
-                    (LocalName::new("a", &[]), Type::Bool),
-                    (LocalName::new("func", &[]), Type::Integer(Integer::U8)),
+                    (LocalName::new("a", &[]), go::Type::Bool),
+                    (LocalName::new("func", &[]), go::Type::Integer(Integer::U8)),
                 ],
-                result: Type::Bool,
+                result: go::Type::Bool,
                 body: vec![go::Statement::Return(go::Expr::Bool(true))],
             }],
             helpers: BTreeSet::new(),
@@ -509,7 +522,7 @@ mod tests {
             });
             let var = go::Statement::Var {
                 name: LocalName::new("a", &[]),
-                ty: Type::Bool,
+                ty: go::Type::Bool,
                 init: go::Expr::Bool(false),
             };
             let expected: Vec<_> = std::iter::once(var)
@@ -560,7 +573,7 @@ mod tests {
             vec![
                 go::Statement::Var {
                     name: inner.clone(),
-                    ty: Type::Bool,
+                    ty: go::Type::Bool,
                     init: go::Expr::Local(outer.clone()),
                 },
                 go::Statement::Return(go::Expr::Local(inner.clone())),
@@ -694,7 +707,7 @@ mod tests {
         let expected = go::Expr::Call {
             callee: go::Callee::Helper {
                 helper: HelperName::Div,
-                type_argument: Some(ty),
+                type_argument: Some(go::Type::Integer(Integer::I8)),
             },
             arguments: vec![
                 go::Expr::Integer {
@@ -768,7 +781,7 @@ mod tests {
         };
         let local = go::Expr::Local(LocalName::new("a", &[]));
         let cases = [
-            (lowest, Some(ty), written),
+            (lowest, Some(go::Type::Integer(Integer::I8)), written),
             (Kind::Local(LocalId(0)), None, local),
         ];
         for (operand, type_argument, argument) in cases {
@@ -844,7 +857,7 @@ mod tests {
         let expected = [
             go::Statement::Declare {
                 name: b.clone(),
-                ty: Type::Bool,
+                ty: go::Type::Bool,
             },
             go::Statement::If {
                 condition: go::Expr::Local(a),
@@ -959,7 +972,7 @@ mod tests {
             let expected = [
                 go::Statement::Declare {
                     name: value.clone(),
-                    ty,
+                    ty: go::Type::Integer(Integer::I8),
                 },
                 go::Statement::If {
                     condition: go::Expr::Bool(true),
@@ -968,7 +981,7 @@ mod tests {
                 },
                 go::Statement::Var {
                     name: a.clone(),
-                    ty,
+                    ty: go::Type::Integer(Integer::I8),
                     init: expected,
                 },
                 go::Statement::Return(go::Expr::Local(a)),
@@ -1034,12 +1047,12 @@ mod tests {
         let expected = [
             go::Statement::Var {
                 name: value.clone(),
-                ty: Type::Bool,
+                ty: go::Type::Bool,
                 init: not(called("g", vec![])),
             },
             go::Statement::Declare {
                 name: value2.clone(),
-                ty: Type::Bool,
+                ty: go::Type::Bool,
             },
             go::Statement::If {
                 condition: go::Expr::Local(a.clone()),
@@ -1108,7 +1121,7 @@ mod tests {
         let expected = [
             go::Statement::Var {
                 name: value.clone(),
-                ty: Type::Bool,
+                ty: go::Type::Bool,
                 init: go::Expr::Call {
                     callee: go::Callee::Item(ItemName::from("g")),
                     arguments: vec![],
@@ -1116,7 +1129,7 @@ mod tests {
             },
             go::Statement::Declare {
                 name: value2.clone(),
-                ty: Type::Bool,
+                ty: go::Type::Bool,
             },
             go::Statement::If {
                 condition: go::Expr::Bool(true),
@@ -1159,7 +1172,7 @@ mod tests {
             let branches = |receive: &dyn Fn(go::Expr) -> go::Statement| {
                 let var = go::Statement::Var {
                     name: b.clone(),
-                    ty: Type::Bool,
+                    ty: go::Type::Bool,
                     init: go::Expr::Bool(true),
                 };
                 let right = vec![var, receive(go::Expr::Local(b.clone()))];
@@ -1179,7 +1192,7 @@ mod tests {
             });
             let declare = go::Statement::Declare {
                 name: value.clone(),
-                ty: Type::Bool,
+                ty: go::Type::Bool,
             };
             let negated = go::Expr::Not(Box::new(go::Expr::Local(value.clone())));
             let cases = [
@@ -1255,12 +1268,12 @@ mod tests {
         let expected = [
             go::Statement::Declare {
                 name: value.clone(),
-                ty: Type::Bool,
+                ty: go::Type::Bool,
             },
             go::Statement::Block(vec![
                 go::Statement::Var {
                     name: a2.clone(),
-                    ty: Type::Bool,
+                    ty: go::Type::Bool,
                     init: go::Expr::Local(a),
                 },
                 go::Statement::Assign {
@@ -1315,12 +1328,12 @@ mod tests {
         let expected = [
             go::Statement::Var {
                 name: a.clone(),
-                ty: Type::Bool,
+                ty: go::Type::Bool,
                 init: go::Expr::Bool(true),
             },
             go::Statement::Var {
                 name: a2.clone(),
-                ty: Type::Bool,
+                ty: go::Type::Bool,
                 init: go::Expr::Local(a),
             },
             go::Statement::Return(go::Expr::Local(a2)),
