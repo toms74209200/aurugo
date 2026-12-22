@@ -89,6 +89,10 @@ pub(crate) enum Kind {
         function: String,
         arguments: Vec<Expr>,
     },
+    Struct {
+        name: String,
+        fields: Vec<(Name, Expr)>,
+    },
     Method {
         receiver: Box<Expr>,
         method: Name,

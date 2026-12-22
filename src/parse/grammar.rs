@@ -6,7 +6,7 @@ use crate::parse::combinator::{
 };
 use crate::parse::token::{enclosed, end, integer, keyword, lifetime, line, name, string, symbol};
 use crate::primitive::{Arithmetic, Division, Equality, Logical, Operator, Ordering};
-use crate::syntax::{Block, Expr, Field, File, Function, Kind, Let, Parameter, Struct, Type};
+use crate::syntax::{Block, Expr, Field, File, Function, Kind, Let, Name, Parameter, Struct, Type};
 
 enum Item {
     Struct(Struct),
@@ -111,7 +111,7 @@ fn condition(input: Input<'_>) -> Parsed<'_, Kind> {
     let condition = sequence(
         (
             keyword("if"),
-            nested(expr),
+            nested(expr_before_block),
             block,
             keyword("else"),
             nested(either((chained, block))),
@@ -126,6 +126,46 @@ fn condition(input: Input<'_>) -> Parsed<'_, Kind> {
 }
 
 fn expr(input: Input<'_>) -> Parsed<'_, Expr> {
+    operators(named, input)
+}
+
+fn expr_before_block(input: Input<'_>) -> Parsed<'_, Expr> {
+    operators(named_before_block, input)
+}
+
+type Rule<T> = for<'a> fn(Input<'a>) -> Parsed<'a, T>;
+
+fn named(input: Input<'_>) -> Parsed<'_, Kind> {
+    let fields = map(fields, After::Fields);
+    let arguments = map(arguments, After::Arguments);
+    with_name(either((fields, arguments)))(input)
+}
+
+fn named_before_block(input: Input<'_>) -> Parsed<'_, Kind> {
+    with_name(map(arguments, After::Arguments))(input)
+}
+
+enum After {
+    Fields(Vec<(Name, Expr)>),
+    Arguments(Vec<Expr>),
+}
+
+fn with_name<'a>(after: impl Parser<'a, After>) -> impl Parser<'a, Kind> {
+    sequence((name, optional(after)), |(name, after)| {
+        let name = name.text;
+        match after {
+            Some(After::Fields(fields)) => Kind::Struct { name, fields },
+            Some(After::Arguments(arguments)) => Kind::Call {
+                function: name,
+                arguments,
+            },
+            None => Kind::Local(name),
+        }
+    })
+}
+
+fn operators(named: Rule<Kind>, input: Input<'_>) -> Parsed<'_, Expr> {
+    let unary = |input| unary(named, input);
     let and = map(symbol("&&"), |()| Operator::Logical(Logical::And));
     let or = map(symbol("||"), |()| Operator::Logical(Logical::Or));
     let equality = |equality| move |()| Operator::Equality(equality);
@@ -164,8 +204,8 @@ fn expr(input: Input<'_>) -> Parsed<'_, Expr> {
         },
     };
     let product = chain(
-        unary,
-        many(sequence((multiplying, unary), identity)),
+        &unary,
+        many(sequence((multiplying, &unary), identity)),
         calculation,
     );
     let sum = chain(
@@ -191,28 +231,19 @@ fn expr(input: Input<'_>) -> Parsed<'_, Expr> {
     disjunction(input)
 }
 
-fn unary(input: Input<'_>) -> Parsed<'_, Expr> {
+fn unary(named: Rule<Kind>, input: Input<'_>) -> Parsed<'_, Expr> {
+    let operand = || nested(|input| unary(named, input));
     let prefixed = either((
-        sequence((symbol("!"), nested(unary)), |(_, operand)| {
+        sequence((symbol("!"), operand()), |(_, operand)| {
             Kind::Not(Box::new(operand))
         }),
-        sequence((symbol("-"), nested(unary)), |(_, operand)| {
+        sequence((symbol("-"), operand()), |(_, operand)| {
             Kind::Negative(Box::new(operand))
         }),
-        sequence((symbol("&"), nested(unary)), |(_, operand)| {
+        sequence((symbol("&"), operand()), |(_, operand)| {
             Kind::Borrow(Box::new(operand))
         }),
     ));
-    let named = sequence(
-        (name, optional(arguments)),
-        |(name, arguments)| match arguments {
-            Some(arguments) => Kind::Call {
-                function: name.text,
-                arguments,
-            },
-            None => Kind::Local(name.text),
-        },
-    );
     let kind = either((
         map(keyword("true"), |()| Kind::Bool(true)),
         map(keyword("false"), |()| Kind::Bool(false)),
@@ -248,6 +279,19 @@ fn members<'a>(receiver: impl Parser<'a, Expr>) -> impl Parser<'a, Expr> {
         };
         Expr { line, kind }
     })
+}
+
+fn fields(input: Input<'_>) -> Parsed<'_, Vec<(Name, Expr)>> {
+    let value = sequence((symbol(":"), expr), |(_, value)| value);
+    let field = sequence((name, optional(value)), |(name, value)| {
+        let variable = || Expr {
+            line: name.line,
+            kind: Kind::Local(name.text.clone()),
+        };
+        let value = value.unwrap_or_else(variable);
+        (name, value)
+    });
+    enclosed("{", separated(field, symbol(",")), "}")(input)
 }
 
 fn arguments(input: Input<'_>) -> Parsed<'_, Vec<Expr>> {

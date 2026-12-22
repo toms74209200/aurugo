@@ -1,6 +1,11 @@
+use std::collections::HashSet;
+
 use crate::error::{Error, Reason};
+use crate::names::ExportedName;
 use crate::primitive::{Arithmetic, Operator, Sign};
-use crate::program::{Block, Expr, Function, Kind, Let, Local, LocalId, Referent, Type, Usage};
+use crate::program::{
+    Block, Expr, Function, Kind, Let, Local, LocalId, Referent, StructId, Type, Usage,
+};
 use crate::resolve::library::str_method;
 use crate::resolve::unknowns::{Inferred, Literal, Mismatch, Unknowns, Unsolved};
 use crate::resolve::{Items, Signature, integer, ty};
@@ -123,6 +128,37 @@ impl Inference<'_> {
         let expr = self.expr(source)?;
         self.coerce(source.line, expr.ty, expected)?;
         Ok(expr)
+    }
+
+    fn fields(
+        &mut self,
+        line: usize,
+        id: StructId,
+        source: &[(syntax::Name, syntax::Expr)],
+    ) -> Result<Vec<(ExportedName, Expr<Inferred>)>, Error> {
+        let items = self.items;
+        let unsupported = |line, construct, name: &syntax::Name| {
+            let name = name.text.clone();
+            let reason = Reason::Meaning { construct, name };
+            Error { line, reason }
+        };
+        let mut given = HashSet::new();
+        let values = source.iter().map(|(field, value)| {
+            let unsupported = |construct| unsupported(field.line, construct, field);
+            let found = items.field(id, &field.text);
+            let (name, ty) = found.ok_or_else(|| unsupported("field"))?;
+            if !given.insert(field.text.as_str()) {
+                return Err(unsupported("second value for field"));
+            }
+            let value = self.typed(value, Inferred::Known(*ty))?;
+            Ok((name.clone(), value))
+        });
+        let values = values.collect::<Result<_, _>>()?;
+        let mut declared = items.written[id.0].fields.iter().map(|field| &field.name);
+        match declared.find(|name| !given.contains(name.text.as_str())) {
+            Some(missing) => Err(unsupported(line, "missing field", missing)),
+            None => Ok(values),
+        }
     }
 
     fn expr(&mut self, source: &syntax::Expr) -> Result<Expr<Inferred>, Error> {
@@ -332,6 +368,15 @@ impl Inference<'_> {
                         arguments,
                     },
                 })
+            }
+            syntax::Kind::Struct { name, fields } => {
+                let Some(id) = self.items.types.get(name.as_str()) else {
+                    return unsupported("struct", name);
+                };
+                let ty = Inferred::Known(Type::Struct(*id));
+                let fields = self.fields(line, *id, fields)?;
+                let kind = Kind::Struct { fields };
+                Ok(Expr { ty, kind })
             }
             syntax::Kind::Method {
                 receiver,

@@ -125,6 +125,20 @@ mod tests {
             ("fn f() -> bool { a == b\"a\" }", "b\"a\"", "an expression"),
             ("fn f() -> bool { a.0 }", "0", "a name"),
             ("fn f() -> bool { a.b { c } }", "{", "}"),
+            ("fn f() -> S { S { a: 1, ..b } }", ".", "}"),
+            ("fn f() -> S { S { 0: 1 } }", "0", "}"),
+            ("fn f() -> S { S { a = 1 } }", "=", "}"),
+            ("fn f() -> S { S { a: } }", "}", "an expression"),
+            (
+                "fn f() -> u8 { if S { a: 1 }.b { 1 } else { 2 } }",
+                ":",
+                "}",
+            ),
+            (
+                "fn f() -> u8 { if a == S {} { 1 } else { 2 } }",
+                "}",
+                "an expression",
+            ),
         ];
         for (source, found, expected) in cases {
             let found = found.to_string();
@@ -272,6 +286,149 @@ mod tests {
         for (text, expected) in cases {
             let file = parse(&format!("fn f() -> bool {{ {text} }}")).unwrap();
             assert_eq!(file.functions[0].body.value, expected, "{text}");
+        }
+    }
+
+    #[test]
+    fn when_parse_with_struct_literal_then_returns_its_fields_in_the_order_written() {
+        let name = |text: &str| Name {
+            line: 1,
+            text: text.to_string(),
+        };
+        let expr = |kind| Expr { line: 1, kind };
+        let local = |name: &str| expr(Kind::Local(name.to_string()));
+        let literal = |fields| {
+            let name = "S".to_string();
+            expr(Kind::Struct { name, fields })
+        };
+        let field = Kind::Field {
+            receiver: Box::new(literal(vec![])),
+            field: name("a"),
+        };
+        let cases = [
+            ("S {}", literal(vec![])),
+            ("S { b: c, a: d }", {
+                literal(vec![(name("b"), local("c")), (name("a"), local("d"))])
+            }),
+            ("S { b, r#type, }", {
+                literal(vec![(name("b"), local("b")), (name("type"), local("type"))])
+            }),
+            ("S { a: S {} }", literal(vec![(name("a"), literal(vec![]))])),
+            ("&S {}", expr(Kind::Borrow(Box::new(literal(vec![]))))),
+            ("S {}.a", expr(field)),
+        ];
+        for (text, expected) in cases {
+            let file = parse(&format!("fn f() -> bool {{ {text} }}")).unwrap();
+            assert_eq!(*file.functions[0].body.value, expected, "{text}");
+        }
+    }
+
+    #[test]
+    fn when_parse_with_struct_literal_on_many_lines_then_returns_the_line_of_each_field() {
+        let file = parse("fn f() -> bool {\nS {\na: 1,\nb } }").unwrap();
+        let name = |line, text: &str| Name {
+            line,
+            text: text.to_string(),
+        };
+        let one = Kind::Integer {
+            magnitude: 1,
+            suffix: None,
+        };
+        let one = Expr { line: 3, kind: one };
+        let kind = Kind::Local("b".to_string());
+        let local = Expr { line: 4, kind };
+        let expected = Kind::Struct {
+            name: "S".to_string(),
+            fields: vec![(name(3, "a"), one), (name(4, "b"), local)],
+        };
+        assert_eq!(file.functions[0].body.value.kind, expected);
+    }
+
+    #[test]
+    fn when_parse_with_name_before_the_block_of_if_then_returns_it_as_local() {
+        let local = |name: &str| {
+            Box::new(Expr {
+                line: 1,
+                kind: Kind::Local(name.to_string()),
+            })
+        };
+        let equal = Kind::Binary {
+            operator: Operator::Equality(Equality::Equal),
+            left: local("a"),
+            right: local("b"),
+        };
+        let field = Kind::Field {
+            receiver: local("a"),
+            field: Name {
+                line: 1,
+                text: "b".to_string(),
+            },
+        };
+        let cases = [
+            ("a", Kind::Local("a".to_string())),
+            ("!a", Kind::Not(local("a"))),
+            ("a == b", equal),
+            ("a.b", field),
+        ];
+        for (text, kind) in cases {
+            let file = parse(&format!(
+                "fn f() -> u8 {{ if {text} {{ c }} else {{ d }} }}"
+            ));
+            let expected = Kind::If {
+                condition: Box::new(Expr { line: 1, kind }),
+                then: Block {
+                    lets: vec![],
+                    value: local("c"),
+                },
+                otherwise: Block {
+                    lets: vec![],
+                    value: local("d"),
+                },
+            };
+            let value = &file.unwrap().functions[0].body.value;
+            assert_eq!(value.kind, expected, "{text}");
+        }
+    }
+
+    #[test]
+    fn when_parse_with_struct_literal_in_brackets_before_a_block_then_returns_it_as_condition() {
+        let literal = || {
+            Box::new(Expr {
+                line: 1,
+                kind: Kind::Struct {
+                    name: "S".to_string(),
+                    fields: vec![],
+                },
+            })
+        };
+        let call = Kind::Call {
+            function: "g".to_string(),
+            arguments: vec![*literal()],
+        };
+        let block = Kind::Block(Block {
+            lets: vec![],
+            value: literal(),
+        });
+        let branch = |value| Block {
+            lets: vec![],
+            value: Box::new(Expr {
+                line: 1,
+                kind: Kind::Bool(value),
+            }),
+        };
+        for (text, kind) in [
+            ("(S {})", literal().kind),
+            ("g(S {})", call),
+            ("{ S {} }", block),
+        ] {
+            let source = format!("fn f() -> u8 {{ if {text} {{ true }} else {{ false }} }}");
+            let expected = Kind::If {
+                condition: Box::new(Expr { line: 1, kind }),
+                then: branch(true),
+                otherwise: branch(false),
+            };
+            let file = parse(&source).unwrap();
+            assert_eq!(file.functions[0].body.value.kind, expected, "{text}");
         }
     }
 

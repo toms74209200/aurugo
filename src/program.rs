@@ -108,6 +108,9 @@ pub(crate) enum Kind<T> {
         function: ExportedName,
         arguments: Vec<Expr<T>>,
     },
+    Struct {
+        fields: Vec<(ExportedName, Expr<T>)>,
+    },
     StrMethod {
         method: StrMethod,
         receiver: Box<Expr<T>>,
@@ -175,6 +178,12 @@ impl<T> Expr<T> {
                 arguments: arguments
                     .into_iter()
                     .map(|argument| argument.map(convert))
+                    .collect(),
+            },
+            Kind::Struct { fields } => Kind::Struct {
+                fields: fields
+                    .into_iter()
+                    .map(|(name, value)| (name, value.map(convert)))
                     .collect(),
             },
             Kind::StrMethod { method, receiver } => Kind::StrMethod {
