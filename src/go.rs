@@ -84,7 +84,7 @@ pub(crate) enum Expr {
         arguments: Vec<Expr>,
     },
     Struct {
-        ty: Type,
+        name: ExportedName,
         fields: Vec<(ExportedName, Expr)>,
     },
     Field {
@@ -98,10 +98,10 @@ pub(crate) enum Callee {
     Item(ExportedName),
     Helper {
         helper: HelperName,
-        type_argument: Option<Type>,
+        type_argument: Option<Integer>,
     },
     Len,
-    Conversion(Type),
+    Conversion(Integer),
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -231,14 +231,14 @@ impl Display for Callee {
             Callee::Item(name) => write!(f, "{name}"),
             Callee::Helper {
                 helper,
-                type_argument: Some(ty),
-            } => write!(f, "{helper}[{ty}]"),
+                type_argument: Some(integer),
+            } => write!(f, "{helper}[{}]", Type::Integer(*integer)),
             Callee::Helper {
                 helper,
                 type_argument: None,
             } => write!(f, "{helper}"),
             Callee::Len => f.write_str("len"),
-            Callee::Conversion(ty) => write!(f, "{ty}"),
+            Callee::Conversion(integer) => write!(f, "{}", Type::Integer(*integer)),
         }
     }
 }
@@ -462,11 +462,11 @@ impl Expr {
                 }
                 f.write_str(")")
             }
-            Expr::Struct { ty, fields } => {
+            Expr::Struct { name, fields } => {
                 if place == Place::BeforeBlock {
                     return write!(f, "({self})");
                 }
-                write!(f, "{ty}{{")?;
+                write!(f, "{name}{{")?;
                 for (index, (name, value)) in fields.iter().enumerate() {
                     if index > 0 {
                         f.write_str(", ")?;
@@ -600,7 +600,7 @@ mod tests {
             arguments: vec![local],
         };
         let converted = Expr::Call {
-            callee: Callee::Conversion(Type::Integer(Integer::Usize)),
+            callee: Callee::Conversion(Integer::Usize),
             arguments: vec![length],
         };
         assert_eq!(converted.to_string(), "uint(len(a))");
@@ -794,7 +794,7 @@ mod tests {
     #[test]
     fn when_display_with_struct_literal_then_returns_names_with_values() {
         let literal = |fields| Expr::Struct {
-            ty: Type::Struct(ExportedName::from("s")),
+            name: ExportedName::from("s"),
             fields,
         };
         let [a, b] = ["a", "b"].map(ExportedName::from);
@@ -814,7 +814,7 @@ mod tests {
     fn when_display_with_struct_literal_in_condition_then_returns_parentheses_where_go_needs_them()
     {
         let literal = |fields| Expr::Struct {
-            ty: Type::Struct(ExportedName::from("s")),
+            name: ExportedName::from("s"),
             fields,
         };
         let empty = || Box::new(literal(vec![]));
@@ -984,7 +984,7 @@ mod tests {
             (HelperName::Neg, "neg"),
         ];
         for (helper, name) in cases {
-            let byte = Type::Integer(Integer::U8);
+            let byte = Integer::U8;
             for (type_argument, expected) in [
                 (None, format!("{name}()")),
                 (Some(byte), format!("{name}[uint8]()")),
@@ -1030,7 +1030,7 @@ mod tests {
             arguments: vec![argument],
         };
         let converted = |argument| Expr::Call {
-            callee: Callee::Conversion(Type::Integer(Integer::Usize)),
+            callee: Callee::Conversion(Integer::Usize),
             arguments: vec![argument],
         };
         let field = |receiver| Expr::Field {
@@ -1040,7 +1040,7 @@ mod tests {
         let literal = |values: Vec<Expr>| {
             let names = ["a", "b"].map(ExportedName::from);
             Expr::Struct {
-                ty: Type::Struct(ExportedName::from("s")),
+                name: ExportedName::from("s"),
                 fields: names.into_iter().zip(values).collect(),
             }
         };
