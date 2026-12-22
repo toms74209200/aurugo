@@ -87,9 +87,9 @@ pub(crate) enum Statement {
         cases: Vec<(AtLeastOne<Expr>, Vec<Statement>)>,
         otherwise: Vec<Statement>,
     },
-    Assert(TypeAssertion<Expr>),
+    Assert(TypeAssertion),
     IfAsserted {
-        assertion: TypeAssertion<LocalName>,
+        assertion: TypeAssertion,
         then: Vec<Statement>,
     },
     Panic,
@@ -97,7 +97,7 @@ pub(crate) enum Statement {
 }
 
 #[derive(Debug, PartialEq)]
-pub(crate) struct TypeAssertion<Subject> {
+pub(crate) struct TypeAssertion {
     pub(crate) value: Option<LocalName>,
     pub(crate) holds: LocalName,
     pub(crate) subject: Subject,
@@ -105,6 +105,12 @@ pub(crate) struct TypeAssertion<Subject> {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) enum Subject {
+    Variable(LocalName),
+    Field(LocalName, ExportedName),
+}
+
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Expr {
     Bool(bool),
     Integer {
@@ -148,7 +154,7 @@ pub(crate) enum Expr {
     },
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Callee {
     Item(ExportedName),
     Helper {
@@ -159,7 +165,7 @@ pub(crate) enum Callee {
     Conversion(Type),
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Divisor {
     sign: Sign,
     magnitude: u128,
@@ -403,7 +409,28 @@ impl Display for Instance {
     }
 }
 
-impl<Subject: Display> Display for TypeAssertion<Subject> {
+impl Display for Subject {
+    fn fmt(&self, f: &mut Formatter<'_>) -> Result {
+        match self {
+            Subject::Variable(name) => write!(f, "{name}"),
+            Subject::Field(holder, name) => write!(f, "{holder}.{name}"),
+        }
+    }
+}
+
+impl From<Subject> for Expr {
+    fn from(subject: Subject) -> Self {
+        match subject {
+            Subject::Variable(name) => Expr::Local(name),
+            Subject::Field(holder, field) => Expr::Field {
+                receiver: Box::new(Expr::Local(holder)),
+                field,
+            },
+        }
+    }
+}
+
+impl Display for TypeAssertion {
     fn fmt(&self, f: &mut Formatter<'_>) -> Result {
         let TypeAssertion {
             value,
@@ -1146,11 +1173,11 @@ func (ResultErr[T, E]) isResult(T, E) {}
             cases: vec![(either(local(&a), vec![local(&b)]), returned(true))],
             otherwise: vec![on_types(None)],
         };
-        let assert = |value| {
+        let assert = |value, subject| {
             Statement::Assert(TypeAssertion {
                 value,
                 holds: b.clone(),
-                subject: local(&a),
+                subject,
                 variant: Instance {
                     name: first.clone(),
                     arguments: vec![],
@@ -1198,8 +1225,14 @@ func (ResultErr[T, E]) isResult(T, E) {}
                     "}",
                 ],
             ),
-            (assert(None), &["_, b := a.(First)"]),
-            (assert(Some(a.clone())), &["a, b := a.(First)"]),
+            (
+                assert(None, Subject::Variable(a.clone())),
+                &["_, b := a.(First)"],
+            ),
+            (
+                assert(Some(a.clone()), Subject::Field(a.clone(), second.clone())),
+                &["a, b := a.Second.(First)"],
+            ),
         ];
         for (statement, expected) in cases {
             let package = format!("p{}", RandomState::new().hash_one("package"));

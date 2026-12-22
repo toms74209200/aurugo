@@ -62,7 +62,7 @@ impl<'a> Selection<'a> {
 }
 
 struct Assertion {
-    subject: go::Expr,
+    subject: go::Subject,
     variant: go::Instance,
     value: LocalName,
     usage: Usage,
@@ -72,7 +72,7 @@ struct Assertion {
 #[derive(Default)]
 struct Assertions {
     made: Vec<Assertion>,
-    known: HashMap<(go::Expr, go::Instance), usize>,
+    known: HashMap<(go::Subject, go::Instance), usize>,
 }
 
 enum Test {
@@ -138,44 +138,35 @@ impl Lowering<'_> {
         destination: &Destination,
     ) -> Vec<go::Statement> {
         let selection = Selection::new(self.definitions, arms);
-        let binding = otherwise.and_then(|otherwise| otherwise.binding);
         let lifted = self.value(subject);
-        let in_place = match (&lifted.value, &selection, binding) {
-            (go::Expr::Integer { .. } | go::Expr::Struct { .. }, _, _)
-            | (_, Selection::Conditions(_), _)
-            | (_, _, Some(_)) => false,
-            (_, Selection::Constants(_) | Selection::Variants(_), None) => true,
-        };
-        let Lifted { before, value } = match in_place {
-            true => lifted,
-            false => {
-                let (name, before) = self.local(&subject.ty, lifted);
-                let value = go::Expr::Local(name);
-                Lifted { before, value }
-            }
-        };
-
-        let switch = match selection {
+        let (before, switch) = match selection {
             Selection::Constants(arms) => {
+                let Lifted { before, value } = self.switched(&subject.ty, lifted, otherwise);
                 let cases = arms.into_iter().map(|ArmOfConstants { constants, value }| {
                     (constants, self.body(&[], value, destination))
                 });
                 let cases = cases.collect();
                 let otherwise = self.otherwise(otherwise, &value, destination);
-                vec![go::Statement::Switch {
+                let switch = go::Statement::Switch {
                     subject: value,
                     cases,
                     otherwise,
-                }]
+                };
+                (before, vec![switch])
             }
             Selection::Variants(arms) => {
+                let Lifted { before, value } = self.switched(&subject.ty, lifted, otherwise);
                 let outside = self.scope.enter();
                 let variant = self.scope.introduce("variant");
                 let is_used = arms.iter().any(|arm| !arm.bindings.is_empty());
                 let cases = arms.into_iter().map(|arm| {
                     let outside = self.scope.enter();
                     let bindings = arm.bindings.iter().map(|(name, local)| {
-                        self.bind(*local, field(&variant, name), Introduction::New)
+                        self.bind(
+                            *local,
+                            go::Subject::Field(variant.clone(), name.clone()).into(),
+                            Introduction::New,
+                        )
                     });
                     let bindings: Vec<_> = bindings.collect();
                     let body = self.body(&[], arm.value, destination);
@@ -185,18 +176,21 @@ impl Lowering<'_> {
                 let cases = cases.collect();
                 let otherwise = self.otherwise(otherwise, &value, destination);
                 self.scope.leave(outside);
-                vec![go::Statement::TypeSwitch {
+                let switch = go::Statement::TypeSwitch {
                     name: is_used.then_some(variant),
                     subject: value,
                     cases,
                     otherwise,
-                }]
+                };
+                (before, vec![switch])
             }
             Selection::Conditions(arms) => {
+                let (name, before) = self.local(&subject.ty, lifted);
+                let subject = go::Subject::Variable(name);
                 let mut assertions = Assertions::default();
                 let tested = arms.iter().map(|arm| {
                     let cases = arm.cases.borrowed();
-                    let tests = cases.map(|case| self.test(&mut assertions, case, &value));
+                    let tests = cases.map(|case| self.test(&mut assertions, case, &subject));
                     (tests, &arm.value)
                 });
                 let tested: Vec<_> = tested.collect();
@@ -209,7 +203,7 @@ impl Lowering<'_> {
                     (conditions, bindings.into_iter().chain(body).collect())
                 });
                 let cases = cases.collect();
-                let otherwise = self.otherwise(otherwise, &value, destination);
+                let otherwise = self.otherwise(otherwise, &subject.into(), destination);
                 let made = assertions.made.into_iter();
                 let made = made.map(|assertion| {
                     go::Statement::Assert(go::TypeAssertion {
@@ -223,22 +217,44 @@ impl Lowering<'_> {
                     })
                 });
                 let switch = go::Statement::ConditionSwitch { cases, otherwise };
-                made.chain([switch]).collect()
+                (before, made.chain([switch]).collect())
             }
         };
         before.into_iter().chain(switch).collect()
     }
 
-    fn test(&mut self, assertions: &mut Assertions, case: &Case<Type>, subject: &go::Expr) -> Test {
+    fn switched(
+        &mut self,
+        ty: &Type,
+        lifted: Lifted,
+        otherwise: Option<&Otherwise<Type>>,
+    ) -> Lifted {
+        let binding = otherwise.and_then(|otherwise| otherwise.binding);
+        match (&lifted.value, binding) {
+            (go::Expr::Integer { .. } | go::Expr::Struct { .. }, _) | (_, Some(_)) => {
+                let (name, before) = self.local(ty, lifted);
+                let value = go::Expr::Local(name);
+                Lifted { before, value }
+            }
+            (_, None) => lifted,
+        }
+    }
+
+    fn test(
+        &mut self,
+        assertions: &mut Assertions,
+        case: &Case<Type>,
+        subject: &go::Subject,
+    ) -> Test {
         let (variant, bindings, inside) = match case {
-            Case::Constant(Constant::Bool(true)) => return Test::Constant(subject.clone()),
+            Case::Constant(Constant::Bool(true)) => return Test::Constant(subject.clone().into()),
             Case::Constant(Constant::Bool(false)) => {
-                return Test::Constant(go::Expr::Not(Box::new(subject.clone())));
+                return Test::Constant(go::Expr::Not(Box::new(subject.clone().into())));
             }
             Case::Constant(value) => {
                 return Test::Constant(go::Expr::Binary {
                     operator: Operator::Equality(Equality::Equal),
-                    left: Box::new(subject.clone()),
+                    left: Box::new(subject.clone().into()),
                     right: Box::new(constant(value)),
                 });
             }
@@ -258,9 +274,12 @@ impl Lowering<'_> {
         };
         let (value, holds) = self.asserted(assertions, variant, subject, usage);
         let bindings = bindings.iter();
-        let bindings = bindings.map(|(name, local)| (*local, field(&value, name)));
+        let bindings = bindings.map(|(name, local)| {
+            let value = go::Subject::Field(value.clone(), name.clone());
+            (*local, value.into())
+        });
         let inside = inside.iter().map(|(name, cases)| {
-            let subject = field(&value, name);
+            let subject = go::Subject::Field(value.clone(), name.clone());
             let cases = cases.borrowed();
             cases.map(|case| self.test(assertions, case, &subject))
         });
@@ -275,7 +294,7 @@ impl Lowering<'_> {
         &mut self,
         assertions: &mut Assertions,
         variant: go::Instance,
-        subject: &go::Expr,
+        subject: &go::Subject,
         usage: Usage,
     ) -> (LocalName, LocalName) {
         let next = assertions.made.len();
@@ -390,13 +409,6 @@ impl Lowering<'_> {
         let body = self.body(&[], value, destination);
         self.scope.leave(outside);
         binding.into_iter().chain(body).collect()
-    }
-}
-
-fn field(holder: &LocalName, name: &ExportedName) -> go::Expr {
-    go::Expr::Field {
-        receiver: Box::new(go::Expr::Local(holder.clone())),
-        field: name.clone(),
     }
 }
 

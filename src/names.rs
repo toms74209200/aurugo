@@ -98,7 +98,7 @@ impl ExportedName {
 
 macro_rules! helper_names {
     ($($helper:ident $text:literal),+) => {
-        #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
         pub(crate) enum HelperName {
             $($helper),+
         }

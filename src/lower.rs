@@ -525,7 +525,7 @@ impl Lowering<'_> {
                     assertion: go::TypeAssertion {
                         value: error.map(|(failure, _)| failure),
                         holds,
-                        subject: subject.clone(),
+                        subject: go::Subject::Variable(subject.clone()),
                         variant: variant(&failure.variant, &operand.ty),
                     },
                     then: vec![go::Statement::Return(returned)],

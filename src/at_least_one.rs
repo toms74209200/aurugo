@@ -1,7 +1,7 @@
 use std::iter::{Chain, Once};
 use std::vec::IntoIter;
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) struct AtLeastOne<T> {
     pub(crate) first: T,
     pub(crate) more: Vec<T>,
