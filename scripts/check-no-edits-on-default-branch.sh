@@ -4,7 +4,12 @@ set -u
 [ $# -eq 0 ] || { echo "usage: check-no-edits-on-default-branch.sh" >&2; exit 2; }
 root=$(git rev-parse --show-toplevel) || exit 2
 cd "$root" || exit 2
-branch=$(git symbolic-ref --quiet --short HEAD) || exit 0
+branch=$(git symbolic-ref --quiet --short HEAD)
+case $? in
+0) ;;
+1) exit 0 ;;
+*) exit 2 ;;
+esac
 [ "$branch" = master ] || exit 0
 changes=$(git -c core.quotePath=false status --porcelain) || exit 2
 [ -n "$changes" ] || exit 0

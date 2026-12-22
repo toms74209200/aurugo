@@ -33,9 +33,11 @@ jobs:
           BASE: ${{ inputs.base }}
           HEAD: ${{ inputs.head }}
         run: |
+          commits=$(git rev-list --reverse --no-merges "$BASE..$HEAD") || exit 2
           result=0
-          for c in $(git rev-list --reverse --no-merges "$BASE..$HEAD"); do
-            echo "::group::$(git log -1 --format='%h %s' "$c")"
+          for c in $commits; do
+            title=$(git log -1 --format='%h %s' "$c") || exit 2
+            echo "::group::$title"
             scripts/check-commit.sh --rev "$c" || { s=$?; [ $s -gt $result ] && result=$s; }
             echo "::endgroup::"
           done

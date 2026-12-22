@@ -24,8 +24,11 @@ for fixture in tests/fixtures/*/; do
 		result=1
 		continue
 	fi
-	unformatted=$(gofmt -d "$dir/sample")
-	[ -z "$unformatted" ] || { echo "FAIL $name: gofmt changes the output"; echo "$unformatted"; result=1; }
+	if ! unformatted=$(gofmt -d "$dir/sample" 2>&1) || [ -n "$unformatted" ]; then
+		echo "FAIL $name: gofmt rejects or changes the output"
+		echo "$unformatted"
+		result=1
+	fi
 	if ! (cd "$dir" && go run . >actual.txt); then
 		echo "FAIL $name: the Go program does not build or run"
 		result=1
