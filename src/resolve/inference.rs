@@ -286,7 +286,7 @@ impl Inference<'_> {
                 }
                 let compared = match left.ty {
                     Inferred::Known(Type::Struct(id) | Type::Reference(Referent::Struct(id))) => {
-                        Some(&self.items.structs[id.0])
+                        Some(&self.items.written[id.0])
                     }
                     _ => None,
                 };
@@ -367,6 +367,34 @@ impl Inference<'_> {
                 Ok(Expr {
                     ty: Inferred::Known(result),
                     kind: Kind::StrMethod { method, receiver },
+                })
+            }
+            syntax::Kind::Field { receiver, field } => {
+                let receiver = self.expr(receiver)?;
+                let construct = match receiver.ty {
+                    Inferred::Known(Type::Struct(id) | Type::Reference(Referent::Struct(id))) => {
+                        if let Some((name, ty)) = self.items.field(id, &field.text) {
+                            let ty = Inferred::Known(*ty);
+                            let receiver = Box::new(receiver);
+                            let field = name.clone();
+                            let kind = Kind::Field { receiver, field };
+                            return Ok(Expr { ty, kind });
+                        }
+                        "field"
+                    }
+                    Inferred::Known(Type::Bool) => "field of a bool",
+                    Inferred::Known(Type::Integer(_)) | Inferred::Integer(_) => {
+                        "field of an integer"
+                    }
+                    Inferred::Known(
+                        Type::String | Type::Reference(Referent::Str | Referent::String),
+                    ) => "field of a string",
+                };
+                let name = field.text.clone();
+                let reason = Reason::Meaning { construct, name };
+                Err(Error {
+                    line: field.line,
+                    reason,
                 })
             }
             syntax::Kind::If {

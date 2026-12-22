@@ -103,6 +103,9 @@ fn form(source: &Expr<Type>) -> Form {
         | Kind::Negative(operand)
         | Kind::StrMethod {
             receiver: operand, ..
+        }
+        | Kind::Field {
+            receiver: operand, ..
         } => form(operand),
         Kind::Arithmetic { left, right, .. } => form(left).max(form(right)),
         Kind::Binary {
@@ -406,6 +409,14 @@ impl Lowering<'_> {
                 };
                 Lifted { before, value }
             }
+            Kind::Field { receiver, field } => {
+                let Lifted { before, value } = self.value(receiver);
+                let value = go::Expr::Field {
+                    receiver: Box::new(value),
+                    field: field.clone(),
+                };
+                Lifted { before, value }
+            }
             Kind::If { .. } | Kind::Block(_) => self.held(source),
         }
     }
@@ -532,6 +543,16 @@ mod tests {
             (
                 Kind::Local(LocalId(0)),
                 go::Expr::Local(LocalName::new("a", &[])),
+            ),
+            (
+                Kind::Field {
+                    receiver: Box::new(bool(Kind::Local(LocalId(0)))),
+                    field: ExportedName::from("b"),
+                },
+                go::Expr::Field {
+                    receiver: Box::new(go::Expr::Local(LocalName::new("a", &[]))),
+                    field: ExportedName::from("b"),
+                },
             ),
             (
                 Kind::Not(Box::new(bool(Kind::Bool(true)))),

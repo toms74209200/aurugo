@@ -124,7 +124,7 @@ mod tests {
             ("fn f() -> usize { { a }.len() - 1 }", "-", "}"),
             ("fn f() -> bool { a == b\"a\" }", "b\"a\"", "an expression"),
             ("fn f() -> bool { a.0 }", "0", "a name"),
-            ("fn f() -> bool { a.b }", "}", "("),
+            ("fn f() -> bool { a.b { c } }", "{", "}"),
         ];
         for (source, found, expected) in cases {
             let found = found.to_string();
@@ -227,6 +227,51 @@ mod tests {
                 .unwrap()
                 .functions;
             assert_eq!(functions[0].body.value, expected, "{text}");
+        }
+    }
+
+    #[test]
+    fn when_parse_with_fields_then_returns_each_with_the_value_before_it() {
+        let expr = |kind| Box::new(Expr { line: 1, kind });
+        let name = |text: &str| Name {
+            line: 1,
+            text: text.to_string(),
+        };
+        let local = |name: &str| expr(Kind::Local(name.to_string()));
+        let field = |receiver, field: &str| {
+            let field = name(field);
+            expr(Kind::Field { receiver, field })
+        };
+        let method = |receiver, method: &str| {
+            expr(Kind::Method {
+                receiver,
+                method: name(method),
+                arguments: vec![],
+            })
+        };
+        let call = expr(Kind::Call {
+            function: "a".to_string(),
+            arguments: vec![],
+        });
+        let block = expr(Kind::Block(Block {
+            lets: vec![],
+            value: local("a"),
+        }));
+        let cases = [
+            ("a.b", field(local("a"), "b")),
+            ("a.b.c", field(field(local("a"), "b"), "c")),
+            ("a.b.c()", method(field(local("a"), "b"), "c")),
+            ("a.b().c", field(method(local("a"), "b"), "c")),
+            ("a().b", field(call, "b")),
+            ("{ a }.b", field(block, "b")),
+            ("&a.b", expr(Kind::Borrow(field(local("a"), "b")))),
+            ("(&a).b", field(expr(Kind::Borrow(local("a"))), "b")),
+            ("!a.b", expr(Kind::Not(field(local("a"), "b")))),
+            ("-a.b", expr(Kind::Negative(field(local("a"), "b")))),
+        ];
+        for (text, expected) in cases {
+            let file = parse(&format!("fn f() -> bool {{ {text} }}")).unwrap();
+            assert_eq!(file.functions[0].body.value, expected, "{text}");
         }
     }
 

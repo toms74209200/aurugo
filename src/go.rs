@@ -83,6 +83,10 @@ pub(crate) enum Expr {
         callee: Callee,
         arguments: Vec<Expr>,
     },
+    Field {
+        receiver: Box<Expr>,
+        field: ExportedName,
+    },
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -318,6 +322,7 @@ impl Expr {
             Expr::Not(operand) => operand.has_effect(),
             Expr::Binary { left, right, .. } => left.has_effect() || right.has_effect(),
             Expr::Division { dividend, .. } => dividend.has_effect(),
+            Expr::Field { receiver, .. } => receiver.has_effect(),
             Expr::Call { callee, arguments } => match callee {
                 Callee::Item(_) | Callee::Helper { .. } => true,
                 Callee::Len | Callee::Conversion(_) => arguments.iter().any(Expr::has_effect),
@@ -437,6 +442,10 @@ impl Expr {
                     argument.write(f, Precedence::Lowest, spacing)?;
                 }
                 f.write_str(")")
+            }
+            Expr::Field { receiver, field } => {
+                receiver.write(f, Precedence::Unary, spacing)?;
+                write!(f, ".{field}")
             }
         }
     }
@@ -783,6 +792,10 @@ mod tests {
             left: Box::new(half()),
             right: Box::new(halved(Division::Remainder, half())),
         };
+        let field = |receiver| Expr::Field {
+            receiver: Box::new(receiver),
+            field: ExportedName::from("a"),
+        };
         let cases = [
             (half(), "a / -2"),
             (halved(Division::Remainder, half()), "a / -2 % -2"),
@@ -794,6 +807,11 @@ mod tests {
                 "F(a/-2) % -2",
             ),
             (Expr::Not(Box::new(called(vec![half()]))), "!F(a / -2)"),
+            (field(called(vec![half()])), "F(a / -2).A"),
+            (
+                halved(Division::Remainder, field(called(vec![half()]))),
+                "F(a/-2).A % -2",
+            ),
         ];
         for (expr, expected) in cases {
             assert_eq!(expr.to_string(), expected);
@@ -900,6 +918,10 @@ mod tests {
             callee: Callee::Conversion(Type::Integer(Integer::Usize)),
             arguments: vec![argument],
         };
+        let field = |receiver| Expr::Field {
+            receiver: Box::new(receiver),
+            field: ExportedName::from("b"),
+        };
         let cases = [
             (Expr::Bool(true), false),
             (one, false),
@@ -917,6 +939,8 @@ mod tests {
             (length(call()), true),
             (converted(plain()), false),
             (converted(call()), true),
+            (field(plain()), false),
+            (field(call()), true),
         ];
         for (expr, expected) in cases {
             assert_eq!(expr.has_effect(), expected, "{expr}");
