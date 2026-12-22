@@ -1,0 +1,5 @@
+rule = "For random programs from a fixed seed, the Go that aurugo writes is formatted as gofmt does, builds, and gives the results, the order of calls and the panics that the Rust source gives when rustc compiles it."
+check = "random-programs"
+transitions = ["task", "pr"]
+paths = ["scripts/brief.sh", "**.rs", "Cargo.toml", "Cargo.lock", "rust-toolchain.toml", "tests/random/**", "scripts/test-random.sh"]
+judge = { exit = { 1 = "task-failure", other = "workflow-failure" } }

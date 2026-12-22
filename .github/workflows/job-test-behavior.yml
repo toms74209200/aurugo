@@ -15,5 +15,7 @@ jobs:
           cache: false
       - name: Compare the Go output with rustc
         run: scripts/test-behavior.sh
+      - name: Compare random programs with rustc
+        run: scripts/test-random.sh
       - name: Check the command line
         run: scripts/test-cli.sh
