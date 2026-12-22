@@ -14,6 +14,7 @@ pub(crate) fn file(input: Input<'_>) -> Parsed<'_, Vec<Function>> {
 
 fn function(input: Input<'_>) -> Parsed<'_, Function> {
     let scope = either((keyword("crate"), keyword("super"), keyword("self")));
+    let scope = expecting("crate, super or self", scope);
     let visibility = sequence(
         (keyword("pub"), optional(enclosed("(", scope, ")"))),
         |_| (),
