@@ -192,14 +192,15 @@ pub(crate) fn chain<'a, T, S, Steps: IntoIterator<Item = S>>(
     steps: impl Parser<'a, Steps>,
     join: impl Fn(T, S) -> T,
 ) -> impl Parser<'a, T> {
+    let unread = |input: Input<'a>| Ok((input.tokens.len(), input));
+    let parts = sequence((first, unread, steps), identity);
     move |input: Input<'a>| {
-        let (first, rest) = first(Input { height: 0, ..input })?;
-        let (steps, after) = steps(rest)?;
+        let ((first, unread, steps), after) = parts(Input { height: 0, ..input })?;
         let steps: Vec<S> = steps.into_iter().collect();
         let height = after.height + steps.len();
         if input.nesting + height > TALLEST_TREE {
             return Err(Failure::Refused(Unexpected {
-                unread: rest.tokens.len(),
+                unread,
                 expected: "a shorter expression",
             }));
         }
@@ -409,6 +410,34 @@ mod tests {
         });
         let parsed = parser(Input::new(&tokens)).map(|(value, rest)| (value, rest.tokens.len()));
         assert_eq!(parsed, Ok(("((1-1)-1)".to_string(), 1)));
+    }
+
+    #[test]
+    fn when_chain_with_failure_then_returns_refused_only_after_the_first_token() {
+        let cases = [
+            ("= - ;", Ok(1)),
+            (
+                "- ;",
+                Err(Failure::Declined(Unexpected {
+                    unread: 2,
+                    expected: "=",
+                })),
+            ),
+            (
+                "= ;",
+                Err(Failure::Refused(Unexpected {
+                    unread: 1,
+                    expected: "-",
+                })),
+            ),
+        ];
+        for (source, expected) in cases {
+            let tokens = lex(source);
+            let step = map(symbol("-"), Some);
+            let parsed = chain(symbol("="), step, |(), ()| ())(Input::new(&tokens));
+            let unread = parsed.map(|(_, rest)| rest.tokens.len());
+            assert_eq!(unread, expected, "{source}");
+        }
     }
 
     #[test]
