@@ -1,0 +1,149 @@
+use std::convert::identity;
+
+use crate::parse::combinator::{
+    Input, Parsed, chain, either, expecting, many, map, nested, optional, separated, sequence,
+};
+use crate::parse::token::{enclosed, end, integer, keyword, line, name, symbol};
+use crate::primitive::{Equality, Logical, Operator, Ordering};
+use crate::syntax::{Block, Expr, Function, Kind, Let, Parameter, Tail};
+
+pub(crate) fn file(input: Input<'_>) -> Parsed<'_, Vec<Function>> {
+    let end = expecting("a function", end);
+    sequence((many(function), end), |(functions, _)| functions)(input)
+}
+
+fn function(input: Input<'_>) -> Parsed<'_, Function> {
+    let scope = either((keyword("crate"), keyword("super"), keyword("self")));
+    let scope = expecting("crate, super or self", scope);
+    let visibility = sequence(
+        (keyword("pub"), optional(enclosed("(", scope, ")"))),
+        |_| (),
+    );
+    let parameter = sequence((name, symbol(":"), name), |(name, _, ty)| Parameter {
+        name,
+        ty,
+    });
+    let parameters = enclosed("(", separated(parameter, symbol(",")), ")");
+    let function = sequence(
+        (
+            optional(visibility),
+            keyword("fn"),
+            name,
+            parameters,
+            symbol("->"),
+            name,
+            block,
+        ),
+        |(_, _, name, parameters, _, result, body)| Function {
+            name,
+            parameters,
+            result,
+            body,
+        },
+    );
+    expecting("a function", function)(input)
+}
+
+fn block(input: Input<'_>) -> Parsed<'_, Block> {
+    let ty = sequence((symbol(":"), name), |(_, ty)| ty);
+    let binding = sequence(
+        (
+            keyword("let"),
+            name,
+            optional(ty),
+            symbol("="),
+            expr,
+            symbol(";"),
+        ),
+        |(_, name, ty, _, init, _)| Let { name, ty, init },
+    );
+    let tail = either((condition, map(expr, Tail::Value)));
+    let inside = sequence((many(binding), tail), |(lets, tail)| Block { lets, tail });
+    enclosed("{", inside, "}")(input)
+}
+
+fn condition(input: Input<'_>) -> Parsed<'_, Tail> {
+    let chained = map(condition, |tail| Block {
+        lets: Vec::new(),
+        tail,
+    });
+    let condition = sequence(
+        (
+            keyword("if"),
+            expr,
+            block,
+            keyword("else"),
+            nested(either((chained, block))),
+        ),
+        |(_, condition, then, _, otherwise)| Tail::If {
+            condition,
+            then: Box::new(then),
+            otherwise: Box::new(otherwise),
+        },
+    );
+    condition(input)
+}
+
+fn expr(input: Input<'_>) -> Parsed<'_, Expr> {
+    let and = map(symbol("&&"), |()| Operator::Logical(Logical::And));
+    let or = map(symbol("||"), |()| Operator::Logical(Logical::Or));
+    let equality = |equality| move |()| Operator::Equality(equality);
+    let ordering = |ordering| move |()| Operator::Ordering(ordering);
+    let comparing = either((
+        map(symbol("=="), equality(Equality::Equal)),
+        map(symbol("!="), equality(Equality::NotEqual)),
+        map(symbol("<"), ordering(Ordering::Less)),
+        map(symbol("<="), ordering(Ordering::LessEqual)),
+        map(symbol(">"), ordering(Ordering::Greater)),
+        map(symbol(">="), ordering(Ordering::GreaterEqual)),
+    ));
+    let binary = |left: Expr, (operator, right)| Expr {
+        line: left.line,
+        kind: Kind::Binary {
+            operator,
+            left: Box::new(left),
+            right: Box::new(right),
+        },
+    };
+    let comparison = sequence(
+        (unary, optional(sequence((comparing, unary), identity))),
+        |(left, compared)| match compared {
+            Some(compared) => binary(left, compared),
+            None => left,
+        },
+    );
+    let conjunction = chain(&comparison, sequence((and, &comparison), identity), binary);
+    let disjunction = chain(&conjunction, sequence((or, &conjunction), identity), binary);
+    disjunction(input)
+}
+
+fn unary(input: Input<'_>) -> Parsed<'_, Expr> {
+    let not = sequence((symbol("!"), nested(unary)), |(_, operand)| {
+        Kind::Not(Box::new(operand))
+    });
+    let negative = sequence((symbol("-"), nested(unary)), |(_, operand)| {
+        Kind::Negative(Box::new(operand))
+    });
+    let arguments = enclosed("(", separated(expr, symbol(",")), ")");
+    let named = sequence(
+        (name, optional(arguments)),
+        |(name, arguments)| match arguments {
+            Some(arguments) => Kind::Call {
+                function: name.text,
+                arguments,
+            },
+            None => Kind::Local(name.text),
+        },
+    );
+    let kind = either((
+        not,
+        negative,
+        map(keyword("true"), |()| Kind::Bool(true)),
+        map(keyword("false"), |()| Kind::Bool(false)),
+        integer,
+        named,
+    ));
+    let located = sequence((line, kind), |(line, kind)| Expr { line, kind });
+    let any = either((enclosed("(", expr, ")"), located));
+    expecting("an expression", any)(input)
+}

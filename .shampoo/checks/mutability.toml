@@ -1,0 +1,2 @@
+command = "scripts/brief.sh scripts/check-mut.sh"
+size = "small"

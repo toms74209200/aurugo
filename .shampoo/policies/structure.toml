@@ -1,0 +1,8 @@
+review = true
+text = '''
+Production code is made of:
+- Parse functions at the boundary (source text → tokens → syntax tree → program; arguments → options)
+- Structures that choose which function applies (enums matched exhaustively)
+- Statements with side effects, in src/main.rs only
+
+Small tests cover the first two.'''

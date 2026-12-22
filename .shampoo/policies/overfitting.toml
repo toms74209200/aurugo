@@ -1,0 +1,5 @@
+review = true
+text = '''
+Code solves the problem, not the test: no hard-coded value or branch for a
+test's case. aurugo translates general Rust, so no rule, name or path in it
+belongs to one particular project it translates.'''

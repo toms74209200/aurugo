@@ -1,0 +1,55 @@
+#!/bin/bash
+set -u
+
+root=$(git rev-parse --show-toplevel) || exit 2
+cd "$root" || exit 2
+for tool in cargo rustc go gofmt; do
+	command -v "$tool" >/dev/null || { echo "test-behavior: $tool not found" >&2; exit 2; }
+done
+cargo build --quiet || exit 2
+work=$(mktemp -d) || exit 2
+trap 'rm -rf "$work"' EXIT
+result=0
+for fixture in tests/fixtures/*/; do
+	name=$(basename "$fixture")
+	dir="$work/$name"
+	mkdir -p "$dir/sample" || exit 2
+	cp "$fixture/main.go" "$dir/" || exit 2
+	printf 'module fixture\n\ngo 1.27\n' >"$dir/go.mod" || exit 2
+	rustc --edition 2024 -A warnings -o "$dir/expected" "$fixture/main.rs" || exit 2
+	"$dir/expected" >"$dir/expected.txt" || exit 2
+	[ -s "$dir/expected.txt" ] || { echo "test-behavior: $name prints nothing" >&2; exit 2; }
+	if ! target/debug/aurugo "$fixture/sample.rs" "$dir/sample"; then
+		echo "FAIL $name: aurugo rejects the fixture"
+		result=1
+		continue
+	fi
+	if ! unformatted=$(gofmt -d "$dir/sample" 2>&1) || [ -n "$unformatted" ]; then
+		echo "FAIL $name: gofmt rejects or changes the output"
+		echo "$unformatted"
+		result=1
+	fi
+	if ! (cd "$dir" && go run . >actual.txt); then
+		echo "FAIL $name: the Go program does not build or run"
+		result=1
+	elif ! diff -u "$dir/expected.txt" "$dir/actual.txt"; then
+		echo "FAIL $name: Go gives other results than rustc"
+		result=1
+	fi
+done
+for source in tests/refusals/*.rs; do
+	name=$(basename "$source" .rs)
+	expected=$(<"${source%.rs}.txt") || exit 2
+	message=$(target/debug/aurugo "$source" "$work/refused" 2>&1)
+	status=$?
+	[ "$status" -eq 1 ] || { echo "FAIL $name: exit status $status, expected 1"; result=1; }
+	[ "$message" = "$source: $expected" ] || { echo "FAIL $name: \"$message\", expected \"$source: $expected\""; result=1; }
+	[ ! -e "$work/refused" ] || { echo "FAIL $name: aurugo writes output for a refused source"; exit 1; }
+done
+platforms=$(sed -n 's/^\t"\(.*\)": *true,$/\1/p' "$(go env GOROOT)/src/internal/syslist/syslist.go") || exit 2
+[ -n "$platforms" ] || { echo "test-behavior: Go lists no system or architecture" >&2; exit 2; }
+for platform in $platforms; do
+	target/debug/aurugo "$work/a_$platform.rs" "$work/refused" 2>/dev/null
+	[ $? -eq 2 ] || { echo "FAIL a_$platform.rs: aurugo accepts a file that Go builds only for $platform"; result=1; }
+done
+exit $result

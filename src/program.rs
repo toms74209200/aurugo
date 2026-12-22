@@ -1,0 +1,140 @@
+use crate::names::ItemName;
+use crate::primitive::{Operator, Sign, Type};
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct Program {
+    pub(crate) functions: Vec<Function>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct Function {
+    pub(crate) name: ItemName,
+    pub(crate) parameters: Vec<LocalId>,
+    pub(crate) locals: Vec<Local<Type>>,
+    pub(crate) result: Type,
+    pub(crate) body: Block<Type>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) struct LocalId(pub(crate) usize);
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct Local<T> {
+    pub(crate) name: String,
+    pub(crate) ty: T,
+    pub(crate) usage: Usage,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Usage {
+    Read,
+    NeverRead,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct Block<T> {
+    pub(crate) lets: Vec<Let<T>>,
+    pub(crate) tail: Tail<T>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct Let<T> {
+    pub(crate) local: LocalId,
+    pub(crate) init: Expr<T>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Tail<T> {
+    Value(Expr<T>),
+    If {
+        condition: Expr<T>,
+        then: Box<Block<T>>,
+        otherwise: Box<Block<T>>,
+    },
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct Expr<T> {
+    pub(crate) ty: T,
+    pub(crate) kind: Kind<T>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Kind<T> {
+    Bool(bool),
+    Integer {
+        sign: Sign,
+        magnitude: u128,
+    },
+    Local(LocalId),
+    Not(Box<Expr<T>>),
+    Binary {
+        operator: Operator,
+        left: Box<Expr<T>>,
+        right: Box<Expr<T>>,
+    },
+    Call {
+        function: ItemName,
+        arguments: Vec<Expr<T>>,
+    },
+}
+
+impl<T> Block<T> {
+    pub(crate) fn map<U>(self, convert: &impl Fn(T) -> U) -> Block<U> {
+        let lets = self
+            .lets
+            .into_iter()
+            .map(|Let { local, init }| Let {
+                local,
+                init: init.map(convert),
+            })
+            .collect();
+        let tail = match self.tail {
+            Tail::Value(value) => Tail::Value(value.map(convert)),
+            Tail::If {
+                condition,
+                then,
+                otherwise,
+            } => Tail::If {
+                condition: condition.map(convert),
+                then: Box::new(then.map(convert)),
+                otherwise: Box::new(otherwise.map(convert)),
+            },
+        };
+        Block { lets, tail }
+    }
+}
+
+impl<T> Expr<T> {
+    fn map<U>(self, convert: &impl Fn(T) -> U) -> Expr<U> {
+        let kind = match self.kind {
+            Kind::Bool(value) => Kind::Bool(value),
+            Kind::Integer { sign, magnitude } => Kind::Integer { sign, magnitude },
+            Kind::Local(local) => Kind::Local(local),
+            Kind::Not(operand) => Kind::Not(Box::new(operand.map(convert))),
+            Kind::Binary {
+                operator,
+                left,
+                right,
+            } => Kind::Binary {
+                operator,
+                left: Box::new(left.map(convert)),
+                right: Box::new(right.map(convert)),
+            },
+            Kind::Call {
+                function,
+                arguments,
+            } => Kind::Call {
+                function,
+                arguments: arguments
+                    .into_iter()
+                    .map(|argument| argument.map(convert))
+                    .collect(),
+            },
+        };
+        Expr {
+            ty: convert(self.ty),
+            kind,
+        }
+    }
+}

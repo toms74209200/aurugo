@@ -1,0 +1,2 @@
+fn open() -> bool {
+    true

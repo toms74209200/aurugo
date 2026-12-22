@@ -1,0 +1,70 @@
+#!/bin/bash
+set -u
+
+root=$(git rev-parse --show-toplevel) || exit 2
+cd "$root" || exit 2
+command -v cargo >/dev/null || { echo "test-cli: cargo not found" >&2; exit 2; }
+cargo build --quiet || exit 2
+aurugo="$root/target/debug/aurugo"
+work=$(mktemp -d) || exit 2
+trap 'rm -rf "$work"' EXIT
+cd "$work" || exit 2
+
+result=0
+fail() {
+	echo "FAIL $1"
+	result=1
+}
+
+expect() {
+	local name=$1 status=$2 stderr=$3
+	shift 3
+	"$aurugo" "$@" >stdout.txt 2>stderr.txt
+	local actual=$?
+	[ "$actual" -eq "$status" ] || fail "$name: exit status $actual, expected $status"
+	[ ! -s stdout.txt ] || fail "$name: standard output is not empty: $(<stdout.txt)"
+	[ "$(<stderr.txt)" = "$stderr" ] || fail "$name: standard error is \"$(<stderr.txt)\", expected \"$stderr\""
+}
+
+usage='usage: aurugo <file.rs> <outdir>
+the last part of <outdir> names the Go package: lowercase letters and digits, not a Go keyword, `main` or `documentation`'
+
+printf 'pub fn is_zero(a: u8) -> bool {\n    a == 0\n}\n' >supported.rs || exit 2
+cp supported.rs $'a\xff.rs' || exit 2
+cp supported.rs supported.v1.rs || exit 2
+chain=$(printf ' && a%.0s' {1..256})
+tallest=a
+for _ in {1..127}; do
+	tallest="($tallest)$chain"
+done
+printf 'fn tallest(a: bool) -> bool {\n    %s\n}\n' "$tallest" >tallest.rs || exit 2
+printf 'not a directory\n' >occupied || exit 2
+mkdir -p blocked/supported.go || exit 2
+
+expect "no argument" 2 "$usage"
+expect "one argument" 2 "$usage" supported.rs
+expect "three arguments" 2 "$usage" supported.rs out extra
+expect "invalid package name" 2 "$usage" supported.rs Out
+[ ! -e Out ] || fail "invalid package name: the output directory is created"
+expect "package name of a program" 2 "$usage" supported.rs out/main
+expect "file name that Go leaves out" 2 "Go does not always build \`supported_test.go\`: its name ends in \`_test\`
+$usage" supported_test.rs out
+
+expect "missing file" 1 "missing.rs: No such file or directory (os error 2)" missing.rs out
+[ ! -e out ] || fail "missing file: the output directory is created"
+
+expect "output directory below a file" 1 "supported.rs: Not a directory (os error 20)" supported.rs occupied/out
+expect "output file taken by a directory" 1 "supported.rs: Is a directory (os error 21)" supported.rs blocked
+
+expect "supported file" 0 "" supported.rs new/nested
+[ -s new/nested/supported.go ] || fail "supported file: no Go file is written"
+expect "file name with a dot" 0 "" supported.v1.rs new/nested
+[ -s new/nested/supported.v1.go ] || fail "file name with a dot: the Go file is not named after all of it"
+expect "file name outside Unicode" 0 "" $'a\xff.rs' new/nested
+[ -s new/nested/$'a\xff.go' ] || fail "file name outside Unicode: no Go file is written"
+expect "missing file with a name outside Unicode" 1 "missing"$'\xef\xbf\xbd'".rs: No such file or directory (os error 2)" $'missing\xff.rs' new/nested
+expect "package name outside Unicode" 2 "$usage" supported.rs $'out\xff'
+[ ! -e $'out\xff' ] || fail "package name outside Unicode: the output directory is created"
+expect "tallest expression within the limits" 0 "" tallest.rs new/nested
+
+exit $result

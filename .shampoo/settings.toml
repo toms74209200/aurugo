@@ -1,0 +1,7 @@
+[orchestrator]
+tasks = ".shampoo/tasks.md"
+merge = "merge"
+
+[state-machine.review.requirements]
+model = "claude-opus-5-6"
+reviewer = "a subagent that did not do the work, given the diff against master, its commit messages and the policies marked for review. It goes through the whole diff against every policy in one pass and returns every finding at once, each with the policy line it rests on and a proposal for the fix; a finding that is one case of a class lists every case of that class in the diff. It checks how the code is written, not what it does: it does not run the tests or judge whether the task is done, which the checks decide. A later round reviews the fixes and what they changed."

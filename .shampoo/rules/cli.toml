@@ -1,0 +1,5 @@
+rule = "The aurugo command exits with 2 and its usage for wrong arguments, with 1 and the reason for a file it cannot read or write, and with 0 and no message after it writes the Go file."
+check = "cli"
+transitions = ["task", "pr"]
+paths = ["scripts/brief.sh", "**.rs", "Cargo.toml", "Cargo.lock", "rust-toolchain.toml", "scripts/test-cli.sh"]
+judge = { exit = { 1 = "task-failure", other = "workflow-failure" } }

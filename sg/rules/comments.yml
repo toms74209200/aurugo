@@ -1,0 +1,11 @@
+id: comments
+language: Rust
+severity: error
+message: Comments are prohibited in all code, test code included; say it in names and types.
+files:
+  - src/**/*.rs
+  - tests/**/*.rs
+rule:
+  any:
+    - kind: line_comment
+    - kind: block_comment

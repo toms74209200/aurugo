@@ -1,0 +1,19 @@
+name: Job - Test Behavior
+
+on:
+  workflow_call:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-go@v6
+        with:
+          go-version: '1.27'
+          cache: false
+      - name: Compare the Go output with rustc
+        run: scripts/test-behavior.sh
+      - name: Check the command line
+        run: scripts/test-cli.sh

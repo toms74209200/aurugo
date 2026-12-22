@@ -1,0 +1,6 @@
+review = true
+text = '''
+The Go code behaves as the Rust code does.
+- A construct is mapped by a rule that holds for every use of it. A shape the rule does not hold for is rejected with an `Error` that names it and its line, never guessed or dropped
+- Where Go and Rust differ, such as shared slices and maps, integer width or a sentinel in place of an `Option`, the rule keeps Rust's behavior
+- Each construct has a fixture in tests/fixtures/ whose results in Go are compared with those from rustc'''

@@ -1,0 +1,1 @@
+line 5: unsupported: `struct`, expected a function
