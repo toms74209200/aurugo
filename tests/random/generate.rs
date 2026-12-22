@@ -360,8 +360,21 @@ impl Generator {
         };
         let never = (0..self.below(8) / 7).map(|_| self.patterns(matched, bound, 1));
         let never: Vec<(String, Vec<Binding>)> = never.collect();
-        let arms = first.into_iter().chain(last).chain(never).enumerate();
+        let arms: Vec<_> = first.into_iter().chain(last).chain(never).collect();
+        let count = arms.len();
+        let arms = arms.into_iter().enumerate();
         let arms = arms.map(|(index, (pattern, bindings))| {
+            let mut references = bindings.iter().filter(|binding| {
+                let is_static = matches!(ty, Type::Str | Type::Chain) && binding.ty == ty;
+                is_static && binding.bound == Bound::Reference
+            });
+            let is_last = index + 1 == count;
+            if let Some(Binding { name, .. }) = references.next()
+                && !is_last
+                && self.below(2) == 0
+            {
+                return format!("{pattern} => {name}, ");
+            }
             let literals = match index {
                 0 => literals,
                 _ => Literals::TypedByContext,
