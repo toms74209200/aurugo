@@ -24,7 +24,7 @@
 	// "forwardPorts": [],
 
 	// Use 'postCreateCommand' to run commands after the container is created.
-	"postCreateCommand": "curl -fsSL https://claude.ai/install.sh | bash && curl -LsSf https://astral.sh/uv/install.sh | sh ",
+	"postCreateCommand": "curl -fsSL https://claude.ai/install.sh | bash && curl -LsSf https://astral.sh/uv/install.sh | sh && curl -fsSL https://raw.githubusercontent.com/toms74209200/shampoo/master/install.sh | bash && git config core.hooksPath .githooks",
 
 	// Configure tool-specific properties.
 	// "customizations": {},
