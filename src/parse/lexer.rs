@@ -160,20 +160,37 @@ mod tests {
         let cases = [
             ("a_1", Kind::Name("a_1")),
             ("_a", Kind::Name("_a")),
-            ("値", Kind::Unknown),
-            ("a値", Kind::Unknown),
-            ("r#値", Kind::Unknown),
-            ("\u{212b}", Kind::Unknown),
-            ("A\u{30a}b", Kind::Unknown),
             ("fnord", Kind::Name("fnord")),
             ("r#type", Kind::Name("type")),
-            ("r#_", Kind::Unknown),
-            ("r#", Kind::Unknown),
             ("type", Kind::Keyword),
             ("fn", Kind::Keyword),
-            ("_", Kind::Unknown),
         ];
         for (text, kind) in cases {
+            assert_eq!(
+                lex(text),
+                [Token {
+                    line: 1,
+                    text,
+                    kind
+                }],
+                "{text}"
+            );
+        }
+    }
+
+    #[test]
+    fn when_lex_with_words_that_are_not_names_then_returns_unknown() {
+        for text in [
+            "値",
+            "a値",
+            "r#値",
+            "\u{212b}",
+            "A\u{30a}b",
+            "r#_",
+            "r#",
+            "_",
+        ] {
+            let kind = Kind::Unknown;
             assert_eq!(
                 lex(text),
                 [Token {
@@ -229,13 +246,12 @@ mod tests {
 
     #[test]
     fn when_lex_with_symbols_then_returns_the_longest_first() {
-        let cases: [(&str, &[(&str, Kind)]); 6] = [
+        let cases: [(&str, &[(&str, Kind)]); 5] = [
             ("->", &[("->", Kind::Symbol)]),
             ("<=<", &[("<=", Kind::Symbol), ("<", Kind::Symbol)]),
             ("=!", &[("=", Kind::Symbol), ("!", Kind::Symbol)]),
             ("+-", &[("+", Kind::Symbol), ("-", Kind::Symbol)]),
             ("&&&", &[("&&", Kind::Symbol), ("&", Kind::Unknown)]),
-            ("'é", &[("'", Kind::Unknown), ("é", Kind::Unknown)]),
         ];
         for (source, expected) in cases {
             let tokens = lex(source);
@@ -245,6 +261,16 @@ mod tests {
                 .collect();
             assert_eq!(seen, expected, "{source}");
         }
+    }
+
+    #[test]
+    fn when_lex_with_unknown_characters_then_returns_each_alone() {
+        let tokens = lex("'é");
+        let seen: Vec<_> = tokens
+            .iter()
+            .map(|token| (token.text, token.kind))
+            .collect();
+        assert_eq!(seen, [("'", Kind::Unknown), ("é", Kind::Unknown)]);
     }
 
     #[test]
