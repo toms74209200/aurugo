@@ -139,7 +139,6 @@ mod tests {
             ("larger_of", "LargerOf"),
             ("_hidden", "Hidden"),
             ("_1", "X1"),
-            ("値", "X値"),
         ];
         for (rust, go) in cases {
             assert_eq!(ItemName::from(rust).to_string(), go);

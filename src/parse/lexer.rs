@@ -100,11 +100,16 @@ fn trivia_length(text: &str) -> Option<usize> {
 fn first_kind(text: &str) -> Option<(Kind<'_>, &str)> {
     let word_from = |start: usize| {
         let word = &text[start..];
-        let end = word.find(|c: char| !c.is_alphanumeric() && c != '_');
+        let end = word.find(|c: char| match c.is_ascii() {
+            true => !c.is_ascii_alphanumeric() && c != '_',
+            false => c.is_whitespace(),
+        });
         &word[..end.unwrap_or(word.len())]
     };
-    let is_name =
-        |word: &str| word != "_" && word.starts_with(|c: char| c.is_alphabetic() || c == '_');
+    let is_name = |word: &str| {
+        let starts_name = word.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_');
+        starts_name && word.is_ascii() && word != "_"
+    };
 
     let first = text.chars().next()?;
     let word = word_from(0);
@@ -124,6 +129,9 @@ fn first_kind(text: &str) -> Option<(Kind<'_>, &str)> {
     }
     if is_name(word) {
         return Some((Kind::Name(word), word));
+    }
+    if !word.is_empty() {
+        return Some((Kind::Unknown, word));
     }
     match SYMBOLS.into_iter().find(|symbol| text.starts_with(symbol)) {
         Some(symbol) => Some((Kind::Symbol, symbol)),
@@ -152,7 +160,11 @@ mod tests {
         let cases = [
             ("a_1", Kind::Name("a_1")),
             ("_a", Kind::Name("_a")),
-            ("値", Kind::Name("値")),
+            ("値", Kind::Unknown),
+            ("a値", Kind::Unknown),
+            ("r#値", Kind::Unknown),
+            ("\u{212b}", Kind::Unknown),
+            ("A\u{30a}b", Kind::Unknown),
             ("fnord", Kind::Name("fnord")),
             ("r#type", Kind::Name("type")),
             ("r#_", Kind::Unknown),
@@ -222,7 +234,7 @@ mod tests {
             ("<=<", &[("<=", Kind::Symbol), ("<", Kind::Symbol)]),
             ("=!", &[("=", Kind::Symbol), ("!", Kind::Symbol)]),
             ("&&&", &[("&&", Kind::Symbol), ("&", Kind::Unknown)]),
-            ("'é", &[("'", Kind::Unknown), ("é", Kind::Name("é"))]),
+            ("'é", &[("'", Kind::Unknown), ("é", Kind::Unknown)]),
         ];
         for (source, expected) in cases {
             let tokens = lex(source);
@@ -236,11 +248,12 @@ mod tests {
 
     #[test]
     fn when_lex_with_trivia_then_returns_each_token_at_its_line() {
-        let cases: [(&str, &[(&str, usize)]); 10] = [
+        let cases: [(&str, &[(&str, usize)]); 11] = [
             ("", &[]),
             ("a", &[("a", 1)]),
             ("\n\n  a\nb", &[("a", 3), ("b", 4)]),
             ("/// doc\n// b\na", &[("a", 3)]),
+            ("// 値\n/* é */ a", &[("a", 2)]),
             ("/* x /* \n y */ */ a", &[("a", 2)]),
             ("/**/a/*/ */b", &[("a", 1), ("b", 1)]),
             ("a /* b */ */ c", &[("a", 1), ("*", 1), ("/", 1), ("c", 1)]),
