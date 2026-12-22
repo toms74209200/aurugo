@@ -147,17 +147,26 @@ fn containing_itself(structs: &[Struct]) -> Option<StructId> {
             | Type::Reference(Referent::Str | Referent::String) => None,
         })
     };
-    let all: BTreeSet<StructId> = (0..structs.len()).map(StructId).collect();
-    let rounds = std::iter::successors(Some(all), |open| {
-        let still_open = |id: &StructId| contents(*id).any(|inside| open.contains(&inside));
-        let next: BTreeSet<StructId> = open.iter().copied().filter(still_open).collect();
-        (next.len() < open.len()).then_some(next)
-    });
-    let endless = rounds.last()?;
-    let mut inwards = std::iter::successors(endless.first().copied(), |id| {
-        contents(*id).find(|inside| endless.contains(inside))
-    });
-    inwards.nth(endless.len())
+    let ids = || (0..structs.len()).map(StructId);
+    let containers: BTreeSet<(StructId, StructId)> = ids()
+        .flat_map(|id| contents(id).map(move |inside| (inside, id)))
+        .collect();
+    let mut open = vec![0_usize; structs.len()];
+    for (_, container) in &containers {
+        open[container.0] += 1;
+    }
+    let mut finite: Vec<StructId> = ids().filter(|id| open[id.0] == 0).collect();
+    while let Some(inside) = finite.pop() {
+        let containers = containers.range((inside, StructId(0))..);
+        for (_, container) in containers.take_while(|(id, _)| *id == inside) {
+            open[container.0] -= 1;
+            if open[container.0] == 0 {
+                finite.push(*container);
+            }
+        }
+    }
+    let inwards = |id: &StructId| contents(*id).find(|inside| open[inside.0] > 0);
+    std::iter::successors(ids().find(|id| open[id.0] > 0), inwards).nth(structs.len())
 }
 
 fn ty(types: &HashMap<&str, StructId>, written: &syntax::Type) -> Result<Type, Error> {
@@ -320,8 +329,8 @@ mod tests {
             ),
             (
                 "struct A {}\nstruct B { a: A, c: C }\nstruct C { a: A, b: B }",
-                "B",
-                2,
+                "C",
+                3,
             ),
         ];
         for (source, name, line) in cases {
