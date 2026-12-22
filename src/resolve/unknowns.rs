@@ -1,7 +1,7 @@
 use crate::primitive::Integer;
 use crate::program::Type;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) enum Inferred {
     Known(Type),
     Integer(Unknown),
@@ -10,31 +10,31 @@ pub(crate) enum Inferred {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) struct Unknown(usize);
 
-#[derive(Debug, Default)]
+#[derive(Default)]
 pub(crate) struct Unknowns {
     findings: Vec<Finding>,
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Clone, Copy)]
 enum Finding {
     Nothing(Literal),
     SameAs(Unknown),
     Is(Integer),
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct Literal {
     pub(crate) line: usize,
     pub(crate) magnitude: u128,
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq)]
 pub(crate) struct Mismatch;
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq)]
 pub(crate) struct Unsolved(pub(crate) Literal);
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq)]
 pub(crate) struct Solution(Vec<Integer>);
 
 impl Unknowns {

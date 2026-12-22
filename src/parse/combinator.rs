@@ -4,20 +4,20 @@ use crate::parse::lexer::Token;
 
 const TALLEST_TREE: usize = 1024;
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Clone, Copy)]
 pub(crate) struct Input<'a> {
     pub(crate) tokens: &'a [Token<'a>],
     nesting: usize,
     height: usize,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, PartialEq)]
 pub(crate) enum Failure {
     Declined(Unexpected),
     Refused(Unexpected),
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, PartialEq)]
 pub(crate) struct Unexpected {
     pub(crate) unread: usize,
     pub(crate) expected: &'static str,

@@ -4,7 +4,7 @@ use std::fmt::{Display, Formatter, Result};
 use crate::names::{ExportedName, HelperName, LocalName, PackageName};
 use crate::primitive::{Division, Equality, Integer, Logical, Operator, Ordering, Sign};
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq)]
 pub(crate) struct File {
     pub(crate) package: PackageName,
     pub(crate) structs: Vec<Struct>,
@@ -12,13 +12,13 @@ pub(crate) struct File {
     pub(crate) helpers: BTreeSet<HelperName>,
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq)]
 pub(crate) struct Struct {
     pub(crate) name: ExportedName,
     pub(crate) fields: Vec<(ExportedName, Type)>,
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq)]
 pub(crate) struct Function {
     pub(crate) name: ExportedName,
     pub(crate) parameters: Vec<(LocalName, Type)>,
@@ -26,7 +26,7 @@ pub(crate) struct Function {
     pub(crate) body: Vec<Statement>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, PartialEq)]
 pub(crate) enum Type {
     Bool,
     Integer(Integer),
@@ -34,7 +34,7 @@ pub(crate) enum Type {
     Struct(ExportedName),
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq)]
 pub(crate) enum Statement {
     Var {
         name: LocalName,
@@ -59,7 +59,7 @@ pub(crate) enum Statement {
     Block(Vec<Statement>),
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq)]
 pub(crate) enum Expr {
     Bool(bool),
     Integer {
@@ -93,7 +93,7 @@ pub(crate) enum Expr {
     },
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq)]
 pub(crate) enum Callee {
     Item(ExportedName),
     Helper {
@@ -104,7 +104,7 @@ pub(crate) enum Callee {
     Conversion(Integer),
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq)]
 pub(crate) struct Divisor {
     sign: Sign,
     magnitude: u128,
@@ -300,7 +300,7 @@ impl Statement {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(PartialEq, PartialOrd)]
 enum Precedence {
     Lowest,
     Or,
@@ -309,13 +309,13 @@ enum Precedence {
     Unary,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy)]
 enum Spacing {
     Wide,
     Tight,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq)]
 enum Place {
     Anywhere,
     BeforeBlock,

@@ -88,7 +88,7 @@ struct Lifted {
     value: go::Expr,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
 enum Form {
     Expression,
     ExpressionAfterStatements,

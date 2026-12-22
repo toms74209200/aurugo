@@ -1,31 +1,31 @@
 use crate::primitive::{Arithmetic, Operator};
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, PartialEq)]
 pub(crate) struct Name {
     pub(crate) line: usize,
     pub(crate) text: String,
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq)]
 pub(crate) struct File {
     pub(crate) structs: Vec<Struct>,
     pub(crate) functions: Vec<Function>,
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq)]
 pub(crate) struct Struct {
     pub(crate) derives: Vec<Name>,
     pub(crate) name: Name,
     pub(crate) fields: Vec<Field>,
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq)]
 pub(crate) struct Field {
     pub(crate) name: Name,
     pub(crate) ty: Type,
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq)]
 pub(crate) struct Function {
     pub(crate) name: Name,
     pub(crate) parameters: Vec<Parameter>,
@@ -33,38 +33,38 @@ pub(crate) struct Function {
     pub(crate) body: Block,
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq)]
 pub(crate) struct Parameter {
     pub(crate) name: Name,
     pub(crate) ty: Type,
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq)]
 pub(crate) enum Type {
     Value(Name),
     Reference(Name),
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq)]
 pub(crate) struct Block {
     pub(crate) lets: Vec<Let>,
     pub(crate) value: Box<Expr>,
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq)]
 pub(crate) struct Let {
     pub(crate) name: Name,
     pub(crate) ty: Option<Type>,
     pub(crate) init: Expr,
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq)]
 pub(crate) struct Expr {
     pub(crate) line: usize,
     pub(crate) kind: Kind,
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq)]
 pub(crate) enum Kind {
     Bool(bool),
     Integer {

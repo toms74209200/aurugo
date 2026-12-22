@@ -3,7 +3,7 @@ use std::path::PathBuf;
 
 use crate::names::PackageName;
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq)]
 pub struct Args {
     pub input: PathBuf,
     pub outdir: PathBuf,
@@ -11,7 +11,7 @@ pub struct Args {
     pub package: PackageName,
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq)]
 pub struct Usage;
 
 impl std::fmt::Display for Usage {
