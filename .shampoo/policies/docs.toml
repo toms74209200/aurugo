@@ -1,0 +1,5 @@
+review = true
+text = '''
+docs/ holds the vision: what aurugo and its development are meant to be.
+What exists today, how it works in detail and what is left to do are in the
+code, the rules, the policies and the issues.'''
