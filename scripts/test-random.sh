@@ -30,7 +30,7 @@ rustc --edition 2024 --cap-lints allow -C overflow-checks=on -o "$work/rust" "$w
 grep -q '^  call ' "$work/expected.txt" || { echo "test-random: the Rust program shows no calls" >&2; exit 2; }
 
 cp tests/random/run.go "$work/calls.go" "$work/go/" || exit 2
-cp tests/random/trace.go "$work/go/sample/" || exit 2
+cp tests/random/trace.go "$work/shown.go" "$work/go/sample/" || exit 2
 printf 'module fixture\n\ngo 1.27\n' >"$work/go/go.mod" || exit 2
 sed -i 's/^\treturn traced$/\treturn Traced(call, traced)/' "$work/go/sample/sample.go" || exit 2
 if ! (cd "$work/go" && go run . >"$work/actual.txt"); then
