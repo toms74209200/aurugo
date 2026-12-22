@@ -121,13 +121,13 @@ impl Unknowns {
                 self.reference(line, to)
             }
             Type::Option(inside) => {
-                let of = LibraryType::Option.rust_name();
+                let of = LibraryType::Option.name();
                 let origin = Origin { line, of };
                 let inside = self.declared(line, inside);
                 Inferred::Value(Value::Option(self.slot(origin, Some(inside))))
             }
             Type::Result(value, error) => {
-                let of = LibraryType::Result.rust_name();
+                let of = LibraryType::Result.name();
                 let origin = Origin { line, of };
                 let [value, error] = [value, error].map(|ty| {
                     let ty = self.declared(line, ty);

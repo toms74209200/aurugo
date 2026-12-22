@@ -1,1 +1,1 @@
-line 5: unsupported: second item named in Go `OptionSome`
+line 5: unsupported: second item named in Go `Some`

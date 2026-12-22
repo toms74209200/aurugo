@@ -3,11 +3,12 @@ mod matching;
 use std::collections::HashSet;
 
 use crate::error::{Error, Reason};
-use crate::library::{Constructor, Payload};
+use crate::library::Constructor;
 use crate::names::ExportedName;
 use crate::primitive::{Arithmetic, Integer, Operator, Sign};
 use crate::program::{
-    Block, Expr, Function, Kind, Let, Local, LocalId, Outcome, StrMethod, Type, Usage,
+    Block, Constructed, Expr, Failure, Function, Kind, Let, Local, LocalId, StoredField, StrMethod,
+    Type, Usage,
 };
 use crate::resolve::unknowns::{
     Inferred, Literal, Mismatch, Origin, Slot, Unknown, Unknowns, Unsolved, Value,
@@ -31,13 +32,14 @@ fn common(unknowns: &Unknowns, first: Inferred, second: Inferred) -> Inferred {
 
 struct OpenField {
     rust_name: String,
-    name: ExportedName,
+    stored: StoredField,
     ty: Inferred,
 }
 
 enum OpenVariant {
     Unit(ExportedName),
     WithFields(ExportedName, Vec<OpenField>),
+    Constructed(Constructed<Slot, Slot>),
 }
 
 struct Comparison {
@@ -158,7 +160,7 @@ impl<'a> Inference<'a> {
     fn opened(&mut self, line: usize, fields: &[Field]) -> Vec<OpenField> {
         let fields = fields.iter().map(|field| OpenField {
             rust_name: field.rust_name.clone(),
-            name: field.name.clone(),
+            stored: field.stored.clone(),
             ty: self.unknowns.declared(line, &field.ty),
         });
         fields.collect()
@@ -169,30 +171,27 @@ impl<'a> Inference<'a> {
         line: usize,
         constructor: Constructor,
         expected: Option<Inferred>,
-    ) -> (Value, ExportedName, Vec<OpenField>) {
-        let of = constructor.rust_name();
+    ) -> (Value, Constructed<Slot, Slot>) {
+        let of = constructor.name();
         let origin = Origin { line, of };
-        let (ty, slot) = match constructor {
-            Constructor::Some | Constructor::None => {
+        match constructor {
+            Constructor::Some => {
                 let value = self.unknowns.option(origin, expected);
-                (Value::Option(value), value)
+                (Value::Option(value), Constructed::Some(value))
+            }
+            Constructor::None => {
+                let value = self.unknowns.option(origin, expected);
+                (Value::Option(value), Constructed::None(value))
             }
             Constructor::Ok => {
                 let (value, error) = self.unknowns.result(origin, expected);
-                (Value::Result(value, error), value)
+                (Value::Result(value, error), Constructed::Ok(value, error))
             }
             Constructor::Err => {
                 let (value, error) = self.unknowns.result(origin, expected);
-                (Value::Result(value, error), error)
+                (Value::Result(value, error), Constructed::Err(error, value))
             }
-        };
-        let fields = constructor.payload().map(|payload| OpenField {
-            rust_name: "0".to_string(),
-            name: payload.go_name(),
-            ty: Inferred::Value(Value::Open(slot)),
-        });
-        let fields = fields.into_iter().collect();
-        (ty, constructor.go_name(), fields)
+        }
     }
 
     fn variant(
@@ -208,10 +207,10 @@ impl<'a> Inference<'a> {
         let (definition, variant) = (definition.text.as_str(), variant.text.as_str());
         if !self.items.types.contains_key(definition)
             && let Some(constructor) = Constructor::new(variant)
-            && constructor.library().rust_name() == definition
+            && constructor.library().name() == definition
         {
-            let (ty, name, fields) = self.constructed(line, constructor, expected);
-            return Ok((ty, OpenVariant::WithFields(name, fields)));
+            let (ty, constructed) = self.constructed(line, constructor, expected);
+            return Ok((ty, OpenVariant::Constructed(constructed)));
         }
         let Some((id, found)) = self.items.variants.get(&(definition, variant)).copied() else {
             let construct = "path";
@@ -288,7 +287,7 @@ impl<'a> Inference<'a> {
         line: usize,
         declared: &[OpenField],
         source: &[(syntax::Name, syntax::Expr)],
-    ) -> Result<Vec<(ExportedName, OpenExpr)>, Error> {
+    ) -> Result<Vec<(StoredField, OpenExpr)>, Error> {
         let unsupported = |line, construct, name: &str| {
             let name = name.to_string();
             let reason = Reason::Meaning { construct, name };
@@ -306,7 +305,7 @@ impl<'a> Inference<'a> {
                 return Err(unsupported("second value for field"));
             }
             let value = self.typed(value, field.ty)?;
-            Ok((field.name.clone(), value))
+            Ok((field.stored.clone(), value))
         });
         let values = values.collect::<Result<_, _>>()?;
         let mut declared = declared.iter();
@@ -322,7 +321,7 @@ impl<'a> Inference<'a> {
         variant: &str,
         declared: &[OpenField],
         values: &[syntax::Expr],
-    ) -> Result<Vec<(ExportedName, OpenExpr)>, Error> {
+    ) -> Result<Vec<(StoredField, OpenExpr)>, Error> {
         if values.len() != declared.len() {
             let construct = "number of fields for";
             let name = variant.to_string();
@@ -331,7 +330,7 @@ impl<'a> Inference<'a> {
         }
         let values = declared.iter().zip(values).map(|(field, value)| {
             let value = self.typed(value, field.ty)?;
-            Ok((field.name.clone(), value))
+            Ok((field.stored.clone(), value))
         });
         values.collect()
     }
@@ -342,7 +341,7 @@ impl<'a> Inference<'a> {
         path: &syntax::Path,
         declared: &[OpenField],
         values: &syntax::Fields<syntax::Expr, (syntax::Name, syntax::Expr)>,
-    ) -> Result<Vec<(ExportedName, OpenExpr)>, Error> {
+    ) -> Result<Vec<(StoredField, OpenExpr)>, Error> {
         let variant = &path.variant.text;
         match values {
             syntax::Fields::Named(values) => self.fields(line, declared, values),
@@ -358,13 +357,37 @@ impl<'a> Inference<'a> {
         values: &[syntax::Expr],
         expected: Option<Inferred>,
     ) -> Result<OpenExpr, Error> {
-        let rust_name = constructor.rust_name();
-        let (ty, name, declared) = self.constructed(line, constructor, expected);
-        let fields = self.in_order(line, rust_name, &declared, values)?;
-        Ok(Expr {
-            ty: Inferred::Value(ty),
-            kind: Kind::Struct { name, fields },
-        })
+        let (ty, constructed) = self.constructed(line, constructor, expected);
+        let kind = self.construction(line, constructed, values)?;
+        let ty = Inferred::Value(ty);
+        Ok(Expr { ty, kind })
+    }
+
+    fn construction(
+        &mut self,
+        line: usize,
+        constructed: Constructed<Slot, Slot>,
+        values: &[syntax::Expr],
+    ) -> Result<Kind<Inferred, Unknown>, Error> {
+        let open = |slot| Inferred::Value(Value::Open(slot));
+        let mut boxed = |value, slot| Ok(Box::new(self.typed(value, open(slot))?));
+        let constructed = match (constructed, values) {
+            (Constructed::Some(slot), [value]) => Constructed::Some(boxed(value, slot)?),
+            (Constructed::None(missing), []) => Constructed::None(open(missing)),
+            (Constructed::Ok(slot, missing), [value]) => {
+                Constructed::Ok(boxed(value, slot)?, open(missing))
+            }
+            (Constructed::Err(slot, missing), [value]) => {
+                Constructed::Err(boxed(value, slot)?, open(missing))
+            }
+            (constructed, _) => {
+                let construct = "number of fields for";
+                let name = constructed.constructor().name().to_string();
+                let reason = Reason::Meaning { construct, name };
+                return Err(Error { line, reason });
+            }
+        };
+        Ok(Kind::Constructed(constructed))
     }
 
     fn same_error(&mut self, line: usize, found: Slot, expected: Slot) -> Result<(), Error> {
@@ -663,6 +686,23 @@ impl<'a> Inference<'a> {
                         let fields = self.given(line, path, &declared, fields)?;
                         Kind::Struct { name, fields }
                     }
+                    OpenVariant::Constructed(constructed) => {
+                        let values = match fields {
+                            syntax::Fields::Unit => &[][..],
+                            syntax::Fields::Tuple(values) => values,
+                            syntax::Fields::Named(values) => match values.first() {
+                                None => &[],
+                                Some((name, _)) => {
+                                    let line = name.line;
+                                    let construct = "field";
+                                    let name = name.text.clone();
+                                    let reason = Reason::Meaning { construct, name };
+                                    return Err(Error { line, reason });
+                                }
+                            },
+                        };
+                        self.construction(line, constructed, values)?
+                    }
                 };
                 let ty = Inferred::Value(ty);
                 Ok(Expr { ty, kind })
@@ -721,8 +761,10 @@ impl<'a> Inference<'a> {
                             if let Some(field) = found {
                                 let ty = self.unknowns.declared(line, &field.ty);
                                 let receiver = Box::new(receiver);
-                                let field = field.name.clone();
-                                let kind = Kind::Field { receiver, field };
+                                let kind = Kind::Field {
+                                    receiver,
+                                    field: field.stored.clone(),
+                                };
                                 return Ok(Expr { ty, kind });
                             }
                             "field"
@@ -746,17 +788,21 @@ impl<'a> Inference<'a> {
             syntax::Kind::Try { operand, line } => {
                 let operand = Box::new(self.expr(operand, None)?);
                 let types = [operand.ty, self.result].map(|ty| self.unknowns.found(ty));
-                let (inside, constructors) = match types {
+                let (inside, failure) = match types {
                     [
                         Inferred::Value(Value::Option(inside)),
-                        Inferred::Value(Value::Option(_)),
-                    ] => (inside, (Constructor::Some, Constructor::None)),
+                        Inferred::Value(Value::Option(missing)),
+                    ] => {
+                        let missing = Inferred::Value(Value::Open(missing));
+                        (inside, Failure::None(missing))
+                    }
                     [
                         Inferred::Value(Value::Result(value, error)),
-                        Inferred::Value(Value::Result(_, expected)),
+                        Inferred::Value(Value::Result(missing, expected)),
                     ] => {
                         self.same_error(*line, error, expected)?;
-                        (value, (Constructor::Ok, Constructor::Err))
+                        let missing = Inferred::Value(Value::Open(missing));
+                        (value, Failure::Err(missing))
                     }
                     _ => {
                         let line = *line;
@@ -764,21 +810,9 @@ impl<'a> Inference<'a> {
                         return Err(Error { line, reason });
                     }
                 };
-                let (success, failure) = constructors;
-                Ok(Expr {
-                    ty: Inferred::Value(Value::Open(inside)),
-                    kind: Kind::Try {
-                        operand,
-                        success: Outcome {
-                            variant: success.go_name(),
-                            field: Payload::Value.go_name(),
-                        },
-                        failure: Outcome {
-                            variant: failure.go_name(),
-                            field: failure.payload().map(Payload::go_name),
-                        },
-                    },
-                })
+                let ty = Inferred::Value(Value::Open(inside));
+                let kind = Kind::Try { operand, failure };
+                Ok(Expr { ty, kind })
             }
             syntax::Kind::If {
                 condition,

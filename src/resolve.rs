@@ -1,13 +1,14 @@
 mod inference;
 mod unknowns;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use crate::error::{Error, Reason};
-use crate::library::Constructor;
 use crate::names::ExportedName;
 use crate::primitive::Integer;
-use crate::program::{Content, Definition, Function, Program, TooManyParts, Type, TypeId};
+use crate::program::{
+    Content, Definition, Function, Program, Storage, StoredField, TooManyParts, Type, TypeId,
+};
 use crate::syntax;
 
 struct Items<'a> {
@@ -32,7 +33,7 @@ enum Inside<'a> {
 
 struct Field {
     rust_name: String,
-    name: ExportedName,
+    stored: StoredField,
     ty: Type,
 }
 
@@ -108,17 +109,45 @@ pub(crate) fn resolve(source: &syntax::File) -> Result<Program, Error> {
             })
         })
         .collect::<Result<Vec<_>, _>>()?;
-    let ids = (0..declarations.len()).map(TypeId);
-    let ends = ids
-        .into_iter()
-        .try_fold(HashMap::new(), |known, id| ending(&declarations, known, id));
-    ends.map_err(|EndlessStruct(name)| Error {
-        line: name.line,
-        reason: Reason::Meaning {
-            construct: "struct that contains itself",
-            name: name.text.clone(),
-        },
-    })?;
+    let direct = cycles(&declarations, |ty| contained(ty).into_iter().collect());
+    if let Some(Closing { to, .. }) = direct.iter().min_by_key(|closing| closing.to.0) {
+        let name = declarations[to.0].rust_name;
+        return Err(Error {
+            line: name.line,
+            reason: Reason::Meaning {
+                construct: "struct that contains itself",
+                name: name.text.clone(),
+            },
+        });
+    }
+    let boxed = cycles(&declarations, defined).into_iter();
+    let boxed: HashSet<(TypeId, usize)> =
+        boxed.map(|closing| (closing.of, closing.field)).collect();
+    let declarations = declarations.into_iter().zip(0..);
+    let declarations = declarations.map(|(declaration, id)| {
+        let inside = match declaration.inside {
+            Inside::Struct(fields) => {
+                let fields = fields.into_iter().enumerate().map(|(index, field)| {
+                    let storage = match boxed.contains(&(TypeId(id), index)) {
+                        true => Storage::Boxed,
+                        false => Storage::Direct,
+                    };
+                    let name = field.stored.name;
+                    Field {
+                        stored: StoredField { name, storage },
+                        ..field
+                    }
+                });
+                Inside::Struct(fields.collect())
+            }
+            inside => inside,
+        };
+        Declaration {
+            inside,
+            ..declaration
+        }
+    });
+    let declarations: Vec<Declaration<'_>> = declarations.collect();
     let variants = declarations.iter().zip(0..).flat_map(|(declaration, id)| {
         let variants: Vec<(&str, Variant<'_>)> = match &declaration.inside {
             Inside::Struct(_) => Vec::new(),
@@ -171,10 +200,14 @@ pub(crate) fn resolve(source: &syntax::File) -> Result<Program, Error> {
     let definitions = declarations.into_iter().map(|declaration| {
         let fields = |fields: Vec<Field>| {
             let fields = fields.into_iter();
-            fields.map(|field| (field.name, field.ty)).collect()
+            fields.map(|field| (field.stored.name, field.ty)).collect()
         };
         let content = match declaration.inside {
-            Inside::Struct(inside) => Content::Struct(fields(inside)),
+            Inside::Struct(fields) => {
+                let fields = fields.into_iter();
+                let fields = fields.map(|field| (field.stored, field.ty));
+                Content::Struct(fields.collect())
+            }
             Inside::Units(units) => {
                 Content::Units(units.into_iter().map(|(_, name)| name).collect())
             }
@@ -192,10 +225,10 @@ pub(crate) fn resolve(source: &syntax::File) -> Result<Program, Error> {
         functions,
     };
     let reserved = program.library().into_iter().flat_map(|library| {
-        let constructors = library.constructors().map(Constructor::go_name);
-        [library.go_name()].into_iter().chain(constructors)
+        let functions = library.functions();
+        [library.name()].into_iter().chain(functions)
     });
-    let reserved: Vec<ExportedName> = reserved.collect();
+    let reserved: Vec<ExportedName> = reserved.map(ExportedName::from).collect();
     let clash = names.iter().find(|(name, _)| reserved.contains(name));
     let clash = clash.cloned().or_else(|| repeated(names));
     if let Some((name, line)) = clash {
@@ -226,7 +259,10 @@ fn named(types: &HashMap<&str, TypeId>, written: &[syntax::Field]) -> Result<Vec
     let fields = written.iter().map(|field| {
         Ok(Field {
             rust_name: field.name.text.clone(),
-            name: ExportedName::from(field.name.text.as_str()),
+            stored: StoredField {
+                name: ExportedName::from(field.name.text.as_str()),
+                storage: Storage::Direct,
+            },
             ty: ty(types, &field.ty)?,
         })
     });
@@ -240,7 +276,10 @@ fn positional(
     let fields = written.iter().enumerate().map(|(position, written)| {
         Ok(Field {
             rust_name: position.to_string(),
-            name: ExportedName::from(format!("field{position}").as_str()),
+            stored: StoredField {
+                name: ExportedName::from(format!("field{position}").as_str()),
+                storage: Storage::Direct,
+            },
             ty: ty(types, written)?,
         })
     });
@@ -283,34 +322,64 @@ fn equality(derives: &[syntax::Name]) -> Result<DerivedEquality, Error> {
         })
 }
 
-enum Progress {
-    Entered,
-    Ends,
+struct Closing {
+    of: TypeId,
+    field: usize,
+    to: TypeId,
 }
 
-struct EndlessStruct<'a>(&'a syntax::Name);
+type ClosingWhenLeft = HashMap<TypeId, Option<Vec<Closing>>>;
 
-fn ending<'a>(
-    declarations: &[Declaration<'a>],
-    mut known: HashMap<TypeId, Progress>,
+fn cycles(
+    declarations: &[Declaration<'_>],
+    contained: impl Fn(&Type) -> Vec<TypeId>,
+) -> Vec<Closing> {
+    let ids = (0..declarations.len()).map(TypeId);
+    let known = ids.fold(HashMap::new(), |known, id| {
+        walked(declarations, &contained, known, id)
+    });
+    known.into_values().flatten().flatten().collect()
+}
+
+fn walked(
+    declarations: &[Declaration<'_>],
+    contained: &impl Fn(&Type) -> Vec<TypeId>,
+    mut known: ClosingWhenLeft,
     id: TypeId,
-) -> Result<HashMap<TypeId, Progress>, EndlessStruct<'a>> {
-    let declaration = &declarations[id.0];
-    let Inside::Struct(fields) = &declaration.inside else {
-        return Ok(known);
+) -> ClosingWhenLeft {
+    let Inside::Struct(fields) = &declarations[id.0].inside else {
+        return known;
     };
-    match known.get(&id) {
-        Some(Progress::Ends) => return Ok(known),
-        Some(Progress::Entered) => return Err(EndlessStruct(declaration.rust_name)),
-        None => known.insert(id, Progress::Entered),
-    };
-    let types = fields.iter().map(|field| contained(&field.ty));
-    let mut known = types.into_iter().try_fold(known, |known, ty| match ty {
-        Some(inside) => ending(declarations, known, inside),
-        None => Ok(known),
-    })?;
-    known.insert(id, Progress::Ends);
-    Ok(known)
+    if known.contains_key(&id) {
+        return known;
+    }
+    known.insert(id, None);
+    let edges = fields.iter().enumerate().flat_map(|(field, declared)| {
+        let types = contained(&declared.ty).into_iter();
+        types.map(move |to| Closing { of: id, field, to })
+    });
+    let edges: Vec<Closing> = edges.collect();
+    let types = edges.iter().map(|edge| edge.to);
+    let mut known = types.fold(known, |known, to| {
+        walked(declarations, contained, known, to)
+    });
+    let closing = edges.into_iter();
+    let closing = closing.filter(|edge| matches!(known.get(&edge.to), Some(None)));
+    let closing = closing.collect();
+    known.insert(id, Some(closing));
+    known
+}
+
+fn defined(ty: &Type) -> Vec<TypeId> {
+    match ty {
+        Type::Defined(id) => vec![*id],
+        Type::Reference(inside) | Type::Option(inside) => defined(inside),
+        Type::Result(value, error) => {
+            let types = [value, error].into_iter();
+            types.flat_map(|ty| defined(ty)).collect()
+        }
+        Type::Bool | Type::Integer(_) | Type::Str | Type::String => Vec::new(),
+    }
 }
 
 fn contained(ty: &Type) -> Option<TypeId> {
@@ -393,7 +462,9 @@ mod tests {
     use crate::library::LibraryType;
     use crate::parse::parse;
     use crate::primitive::{Arithmetic, Equality, Logical, Operator, Ordering, Sign};
-    use crate::program::{Block, Expr, Kind, Let, Local, LocalId, Outcome, StrMethod, Usage};
+    use crate::program::{
+        Block, Constructed, Expr, Failure, Kind, Let, Local, LocalId, StrMethod, Usage,
+    };
 
     #[test]
     fn when_resolve_with_each_type_then_returns_its_type() {
@@ -510,7 +581,6 @@ mod tests {
         let byte = Rc::new(Type::Integer(Integer::U8));
         let option = Type::Option(byte.clone());
         let result = Type::Result(byte.clone(), Rc::new(Type::Bool));
-        let name = |text: &str| ExportedName::from(text);
         let one = || {
             let kind = Kind::Integer {
                 ty: Integer::U8,
@@ -518,84 +588,155 @@ mod tests {
                 magnitude: 1,
             };
             let ty = Type::Integer(Integer::U8);
-            vec![(name("value"), Expr { ty, kind })]
+            Box::new(Expr { ty, kind })
         };
-        let error = || {
+        let yes = || {
             let ty = Type::Bool;
             let kind = Kind::Bool(true);
-            vec![(name("error"), Expr { ty, kind })]
+            Box::new(Expr { ty, kind })
         };
+        let missing = || Type::Integer(Integer::U8);
         let cases = [
-            ("Option<u8>", "Some(1)", &option, "OptionSome", one()),
+            ("Option<u8>", "Some(1)", &option, Constructed::Some(one())),
             (
                 "Option<u8>",
                 "Option::Some(1)",
                 &option,
-                "OptionSome",
-                one(),
+                Constructed::Some(one()),
             ),
-            ("Option<u8>", "None", &option, "OptionNone", vec![]),
-            ("Option<u8>", "Option::None", &option, "OptionNone", vec![]),
-            ("Result<u8, bool>", "Ok(1)", &result, "ResultOk", one()),
+            (
+                "Option<u8>",
+                "Option::None {}",
+                &option,
+                Constructed::None(missing()),
+            ),
+            ("Option<u8>", "None", &option, Constructed::None(missing())),
+            (
+                "Option<u8>",
+                "Option::None",
+                &option,
+                Constructed::None(missing()),
+            ),
+            (
+                "Result<u8, bool>",
+                "Ok(1)",
+                &result,
+                Constructed::Ok(one(), Type::Bool),
+            ),
             (
                 "Result<u8, bool>",
                 "Err(true)",
                 &result,
-                "ResultErr",
-                error(),
+                Constructed::Err(yes(), missing()),
             ),
         ];
-        for (written, text, ty, variant, fields) in cases {
+        for (written, text, ty, constructed) in cases {
             let source = format!("fn f() -> {written} {{ {text} }}");
             let program = resolve(&parse(&source).unwrap()).unwrap();
-            let name = name(variant);
             let expected = Expr {
                 ty: ty.clone(),
-                kind: Kind::Struct { name, fields },
+                kind: Kind::Constructed(constructed),
             };
             assert_eq!(*program.functions[0].body.value, expected, "{text}");
         }
     }
 
     #[test]
-    fn when_resolve_with_question_mark_then_returns_the_variants_it_tells_apart() {
+    fn when_resolve_with_question_mark_then_returns_what_the_function_returns_on_failure() {
         let byte = Rc::new(Type::Integer(Integer::U8));
-        let name = |text: &str| ExportedName::from(text);
         let cases = [
             (
                 "Option<u8>",
                 "Option<bool>",
                 Type::Option(byte.clone()),
-                ("OptionSome", ("OptionNone", None)),
+                Failure::None(Type::Bool),
             ),
             (
                 "Result<u8, String>",
                 "Result<bool, String>",
                 Type::Result(byte.clone(), Rc::new(Type::String)),
-                ("ResultOk", ("ResultErr", Some(name("error")))),
+                Failure::Err(Type::Bool),
             ),
         ];
-        for (written, result, ty, (success, (failure, field))) in cases {
+        for (written, result, ty, failure) in cases {
             let source = format!("fn f(a: {written}) -> {result} {{ let b = a?; f(a) }}");
             let program = resolve(&parse(&source).unwrap()).unwrap();
             let kind = Kind::Local(LocalId(0));
+            let operand = Box::new(Expr { ty, kind });
             let expected = Expr {
                 ty: Type::Integer(Integer::U8),
-                kind: Kind::Try {
-                    operand: Box::new(Expr { ty, kind }),
-                    success: Outcome {
-                        variant: name(success),
-                        field: name("value"),
-                    },
-                    failure: Outcome {
-                        variant: name(failure),
-                        field,
-                    },
-                },
+                kind: Kind::Try { operand, failure },
             };
             let init = &program.functions[0].body.lets[0].init;
             assert_eq!(*init, expected, "{written}");
         }
+    }
+
+    #[test]
+    fn when_resolve_with_structs_that_lead_back_then_returns_the_field_that_closes_the_cycle_as_boxed()
+     {
+        let cases = [
+            ("struct S { a: Option<u8> }", vec![]),
+            ("struct S { b: T, a: Option<T> } struct T {}", vec![]),
+            ("struct S { b: bool, a: Option<&'static S> }", vec!["A"]),
+            (
+                "struct S { a: Option<&'static S>, b: Result<u8, Option<&'static S>> }",
+                vec!["A", "B"],
+            ),
+            (
+                "struct S { a: Option<&'static T> } struct T { b: Option<&'static S> }",
+                vec!["B"],
+            ),
+            (
+                "struct S { a: &'static T } struct T { c: U, b: Result<&'static S, u8> } struct U {}",
+                vec!["B"],
+            ),
+            (
+                "struct S { a: Option<&'static E> } enum E { B(Option<&'static S>) }",
+                vec![],
+            ),
+        ];
+        for (source, expected) in cases {
+            let program = resolve(&parse(source).unwrap()).unwrap();
+            let boxed = program.definitions.iter().flat_map(|definition| {
+                let fields = match &definition.content {
+                    Content::Struct(fields) => &fields[..],
+                    Content::Units(_) | Content::Variants(_) => &[],
+                };
+                let boxed = fields
+                    .iter()
+                    .filter(|(field, _)| field.storage == Storage::Boxed);
+                boxed.map(|(field, _)| field.name.to_string())
+            });
+            assert_eq!(boxed.collect::<Vec<_>>(), expected, "{source}");
+        }
+    }
+
+    #[test]
+    fn when_resolve_with_boxed_field_then_returns_it_as_boxed_where_it_is_read_or_set() {
+        let source = "struct S { a: Option<&'static S> } fn f(s: S) -> S { S { a: s.a } }";
+        let program = resolve(&parse(source).unwrap()).unwrap();
+        let stored = || StoredField {
+            name: ExportedName::from("a"),
+            storage: Storage::Boxed,
+        };
+        let of_struct = Type::Defined(TypeId(0));
+        let reference = Type::Reference(Rc::new(of_struct.clone()));
+        let read = Expr {
+            ty: Type::Option(Rc::new(reference)),
+            kind: Kind::Field {
+                receiver: Box::new(Expr {
+                    ty: of_struct,
+                    kind: Kind::Local(LocalId(0)),
+                }),
+                field: stored(),
+            },
+        };
+        let expected = Kind::Struct {
+            name: ExportedName::from("S"),
+            fields: vec![(stored(), read)],
+        };
+        assert_eq!(program.functions[0].body.value.kind, expected);
     }
 
     #[test]
@@ -747,12 +888,27 @@ mod tests {
             Definition {
                 name: ExportedName::from("S"),
                 content: Content::Struct(vec![
-                    (ExportedName::from("b_c"), Type::Defined(inner)),
                     (
-                        ExportedName::from("a"),
+                        StoredField {
+                            name: ExportedName::from("b_c"),
+                            storage: Storage::Direct,
+                        },
+                        Type::Defined(inner),
+                    ),
+                    (
+                        StoredField {
+                            name: ExportedName::from("a"),
+                            storage: Storage::Direct,
+                        },
                         Type::Reference(Rc::new(Type::Defined(inner))),
                     ),
-                    (ExportedName::from("type"), Type::Integer(Integer::U8)),
+                    (
+                        StoredField {
+                            name: ExportedName::from("type"),
+                            storage: Storage::Direct,
+                        },
+                        Type::Integer(Integer::U8),
+                    ),
                 ]),
             },
             Definition {
@@ -817,6 +973,11 @@ mod tests {
         let name = |text: &str| ExportedName::from(text);
         let of_fields = |variant: &str, fields| {
             let name = name(variant);
+            let direct = |(name, value)| {
+                let storage = Storage::Direct;
+                (StoredField { name, storage }, value)
+            };
+            let fields = Vec::into_iter(fields).map(direct).collect();
             (Type::Defined(TypeId(0)), Kind::Struct { name, fields })
         };
         let cases = [
@@ -1363,7 +1524,13 @@ mod tests {
                     kind: Kind::Local(LocalId(0)),
                 });
                 let field = ExportedName::from(name);
-                let kind = Kind::Field { receiver, field };
+                let kind = Kind::Field {
+                    receiver,
+                    field: StoredField {
+                        name: field,
+                        storage: Storage::Direct,
+                    },
+                };
                 let init = &program.functions[0].body.lets[0].init;
                 assert_eq!(*init, Expr { ty, kind }, "{source}");
             }
@@ -1410,8 +1577,20 @@ mod tests {
             kind: Kind::Struct {
                 name: ExportedName::from("S"),
                 fields: vec![
-                    (ExportedName::from("type"), inner),
-                    (ExportedName::from("a"), one),
+                    (
+                        StoredField {
+                            name: ExportedName::from("type"),
+                            storage: Storage::Direct,
+                        },
+                        inner,
+                    ),
+                    (
+                        StoredField {
+                            name: ExportedName::from("a"),
+                            storage: Storage::Direct,
+                        },
+                        one,
+                    ),
                 ],
             },
         });
@@ -1582,12 +1761,37 @@ mod tests {
                 "Option::Ok",
             ),
             (
+                "fn f() -> Option<u8> { Option::Some { a: 1 } }",
+                "field",
+                "a",
+            ),
+            (
                 "fn f(a: Option<u8>, b: Result<u8, u8>) -> bool { a == Some }",
                 "number of fields for",
                 "Some",
             ),
             (
                 "fn f(a: Option<u8>, b: Result<u8, u8>) -> bool { a == Some(1, 2) }",
+                "number of fields for",
+                "Some",
+            ),
+            (
+                "fn f(a: Option<u8>) -> bool { match a { Option::Some { b: 1 } => true, _ => false } }",
+                "field",
+                "b",
+            ),
+            (
+                "fn f(a: Option<u8>) -> bool { match a { Option::Some {} => true, _ => false } }",
+                "number of fields for",
+                "Some",
+            ),
+            (
+                "fn f(a: Option<u8>) -> bool { match a { Option::Some => true, _ => false } }",
+                "number of fields for",
+                "Some",
+            ),
+            (
+                "fn f(a: Option<u8>) -> bool { match a { Option::Some(1, 2) => true, _ => false } }",
                 "number of fields for",
                 "Some",
             ),
@@ -1652,9 +1856,9 @@ mod tests {
                 "Option",
             ),
             (
-                "fn result_ok(a: Result<u8, u8>) -> bool { true }",
+                "fn ok(a: Result<u8, u8>) -> bool { true }",
                 "second item named in Go",
-                "ResultOk",
+                "Ok",
             ),
             (
                 "fn f(a: u8<u8>) -> bool { true }",

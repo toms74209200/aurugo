@@ -9,18 +9,17 @@ func Traced[T any](call uint16, value T) T {
 
 type fields[T any] struct{ Value T }
 
-func (shown OptionSome[T]) String() string {
-	return fmt.Sprintf("Some%v", fields[T]{shown.Value})
-}
-
-func (shown OptionNone[T]) String() string {
+func (shown Option[T]) String() string {
+	if value, some := shown.Get(); some {
+		return fmt.Sprintf("Some%v", fields[T]{value})
+	}
 	return "None{}"
 }
 
-func (shown ResultOk[T, E]) String() string {
-	return fmt.Sprintf("Ok%v", fields[T]{shown.Value})
-}
-
-func (shown ResultErr[T, E]) String() string {
-	return fmt.Sprintf("Err%v", fields[E]{shown.Error})
+func (shown Result[T, E]) String() string {
+	value, err, ok := shown.Get()
+	if ok {
+		return fmt.Sprintf("Ok%v", fields[T]{value})
+	}
+	return fmt.Sprintf("Err%v", fields[E]{err})
 }

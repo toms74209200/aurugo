@@ -2,7 +2,7 @@ use std::collections::HashSet;
 use std::rc::Rc;
 
 use crate::at_least_one::AtLeastOne;
-use crate::library::LibraryType;
+use crate::library::{Constructor, LibraryType};
 use crate::names::ExportedName;
 use crate::primitive::{Arithmetic, Integer, Operator, Sign};
 
@@ -16,10 +16,17 @@ impl Program {
     pub(crate) fn library(&self) -> Vec<LibraryType> {
         let used = LibraryType::ALL.into_iter().filter(|library| {
             let has = |ty: &Type| ty.has(*library);
-            self.definitions
+            let mut contents = self
+                .definitions
                 .iter()
-                .any(|definition| definition.content.any(&has))
-                || self.functions.iter().any(|function| function.any(&has))
+                .map(|definition| &definition.content);
+            match library {
+                LibraryType::Box => contents.any(Content::has_box),
+                LibraryType::Option | LibraryType::Result => {
+                    contents.any(|content| content.any(&has))
+                        || self.functions.iter().any(|function| function.any(&has))
+                }
+            }
         });
         used.collect()
     }
@@ -33,18 +40,42 @@ pub(crate) struct Definition {
 
 #[derive(Debug, PartialEq)]
 pub(crate) enum Content {
-    Struct(Vec<(ExportedName, Type)>),
+    Struct(Vec<(StoredField, Type)>),
     Units(Vec<ExportedName>),
     Variants(Vec<(ExportedName, Vec<(ExportedName, Type)>)>),
 }
 
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct StoredField {
+    pub(crate) name: ExportedName,
+    pub(crate) storage: Storage,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum Storage {
+    Direct,
+    Boxed,
+}
+
 impl Content {
     fn any(&self, holds: &impl Fn(&Type) -> bool) -> bool {
-        let any = |fields: &[(ExportedName, Type)]| fields.iter().any(|(_, ty)| holds(ty));
         match self {
-            Content::Struct(fields) => any(fields),
+            Content::Struct(fields) => fields.iter().any(|(_, ty)| holds(ty)),
             Content::Units(_) => false,
-            Content::Variants(variants) => variants.iter().any(|(_, fields)| any(fields)),
+            Content::Variants(variants) => {
+                let mut fields = variants.iter().flat_map(|(_, fields)| fields);
+                fields.any(|(_, ty)| holds(ty))
+            }
+        }
+    }
+
+    fn has_box(&self) -> bool {
+        match self {
+            Content::Struct(fields) => {
+                let mut fields = fields.iter();
+                fields.any(|(field, _)| field.storage == Storage::Boxed)
+            }
+            Content::Units(_) | Content::Variants(_) => false,
         }
     }
 }
@@ -184,20 +215,20 @@ pub(crate) enum Kind<T, I = Integer> {
     Unit(ExportedName),
     Struct {
         name: ExportedName,
-        fields: Vec<(ExportedName, Expr<T, I>)>,
+        fields: Vec<(StoredField, Expr<T, I>)>,
     },
+    Constructed(Constructed<Box<Expr<T, I>>, T>),
     StrMethod {
         method: StrMethod,
         receiver: Box<Expr<T, I>>,
     },
     Field {
         receiver: Box<Expr<T, I>>,
-        field: ExportedName,
+        field: StoredField,
     },
     Try {
         operand: Box<Expr<T, I>>,
-        success: Outcome<ExportedName>,
-        failure: Outcome<Option<ExportedName>>,
+        failure: Failure<T>,
     },
     If {
         condition: Box<Expr<T, I>>,
@@ -213,14 +244,64 @@ pub(crate) enum Kind<T, I = Integer> {
 }
 
 #[derive(Debug, PartialEq)]
-pub(crate) struct Outcome<F> {
-    pub(crate) variant: ExportedName,
-    pub(crate) field: F,
+pub(crate) enum Failure<T> {
+    None(T),
+    Err(T),
+}
+
+#[derive(Debug, PartialEq)]
+pub(crate) enum Constructed<P, M> {
+    Some(P),
+    None(M),
+    Ok(P, M),
+    Err(P, M),
+}
+
+impl<P, M> Constructed<P, M> {
+    pub(crate) fn constructor(&self) -> Constructor {
+        match self {
+            Constructed::Some(_) => Constructor::Some,
+            Constructed::None(_) => Constructor::None,
+            Constructed::Ok(..) => Constructor::Ok,
+            Constructed::Err(..) => Constructor::Err,
+        }
+    }
+
+    pub(crate) fn payload(&self) -> Option<&P> {
+        match self {
+            Constructed::Some(payload)
+            | Constructed::Ok(payload, _)
+            | Constructed::Err(payload, _) => Some(payload),
+            Constructed::None(_) => None,
+        }
+    }
+
+    pub(crate) fn missing(&self) -> Option<&M> {
+        match self {
+            Constructed::Some(_) => None,
+            Constructed::None(missing)
+            | Constructed::Ok(_, missing)
+            | Constructed::Err(_, missing) => Some(missing),
+        }
+    }
+
+    pub(crate) fn map<Q, N>(
+        self,
+        change: impl FnOnce(P) -> Q,
+        missing: impl FnOnce(M) -> N,
+    ) -> Constructed<Q, N> {
+        match self {
+            Constructed::Some(payload) => Constructed::Some(change(payload)),
+            Constructed::None(ty) => Constructed::None(missing(ty)),
+            Constructed::Ok(payload, ty) => Constructed::Ok(change(payload), missing(ty)),
+            Constructed::Err(payload, ty) => Constructed::Err(change(payload), missing(ty)),
+        }
+    }
 }
 
 #[derive(Debug, PartialEq)]
 pub(crate) struct Arm<T, I = Integer> {
-    pub(crate) cases: AtLeastOne<Case<T>>,
+    pub(crate) cases: AtLeastOne<Case>,
     pub(crate) value: Expr<T, I>,
 }
 
@@ -239,22 +320,40 @@ pub(crate) enum Constant {
 }
 
 #[derive(Debug, PartialEq)]
-pub(crate) enum Case<T> {
+pub(crate) enum Case {
     Constant(Constant),
+    Constructed(Constructed<Box<Pattern>, ()>),
     Variant {
-        ty: T,
         name: ExportedName,
         bindings: Vec<(ExportedName, LocalId)>,
-        inside: Vec<(ExportedName, AtLeastOne<Case<T>>)>,
+        inside: Vec<(ExportedName, AtLeastOne<Case>)>,
     },
 }
 
-impl<T> Case<T> {
-    fn map<U>(self, change: &impl Fn(T) -> U, read: &HashSet<LocalId>) -> Case<U> {
+#[derive(Debug, PartialEq)]
+pub(crate) enum Pattern {
+    Anything(Option<LocalId>),
+    Cases(AtLeastOne<Case>),
+}
+
+impl Case {
+    fn with_only(self, read: &HashSet<LocalId>) -> Self {
         match self {
             Case::Constant(value) => Case::Constant(value),
+            Case::Constructed(constructed) => {
+                let payload = |payload: Box<Pattern>| {
+                    Box::new(match *payload {
+                        Pattern::Anything(binding) => {
+                            Pattern::Anything(binding.filter(|local| read.contains(local)))
+                        }
+                        Pattern::Cases(cases) => {
+                            Pattern::Cases(cases.map(|case| case.with_only(read)))
+                        }
+                    })
+                };
+                Case::Constructed(constructed.map(payload, |()| ()))
+            }
             Case::Variant {
-                ty,
                 name,
                 bindings,
                 inside,
@@ -263,9 +362,8 @@ impl<T> Case<T> {
                 let bindings = bindings.filter(|(_, local)| read.contains(local));
                 let inside = inside.into_iter();
                 let inside =
-                    inside.map(|(name, cases)| (name, cases.map(|case| case.map(change, read))));
+                    inside.map(|(name, cases)| (name, cases.map(|case| case.with_only(read))));
                 Case::Variant {
-                    ty: change(ty),
                     name,
                     bindings: bindings.collect(),
                     inside: inside.collect(),
@@ -323,6 +421,10 @@ impl<T, I> Expr<T, I> {
             }
             Kind::Call { arguments, .. } => arguments.iter().any(|value| value.any(holds)),
             Kind::Struct { fields, .. } => fields.iter().any(|(_, value)| value.any(holds)),
+            Kind::Constructed(constructed) => {
+                let payload = constructed.payload();
+                payload.is_some_and(|payload| payload.any(holds))
+            }
             Kind::If {
                 condition,
                 then,
@@ -400,9 +502,12 @@ impl<T, I> Expr<T, I> {
                 name,
                 fields: fields
                     .into_iter()
-                    .map(|(name, value)| (name, value.map(ty, integer, read)))
+                    .map(|(field, value)| (field, value.map(ty, integer, read)))
                     .collect(),
             },
+            Kind::Constructed(constructed) => Kind::Constructed(
+                constructed.map(|payload| Box::new(payload.map(ty, integer, read)), ty),
+            ),
             Kind::StrMethod { method, receiver } => Kind::StrMethod {
                 method,
                 receiver: Box::new(receiver.map(ty, integer, read)),
@@ -411,14 +516,12 @@ impl<T, I> Expr<T, I> {
                 receiver: Box::new(receiver.map(ty, integer, read)),
                 field,
             },
-            Kind::Try {
-                operand,
-                success,
-                failure,
-            } => Kind::Try {
+            Kind::Try { operand, failure } => Kind::Try {
                 operand: Box::new(operand.map(ty, integer, read)),
-                success,
-                failure,
+                failure: match failure {
+                    Failure::None(value) => Failure::None(ty(value)),
+                    Failure::Err(value) => Failure::Err(ty(value)),
+                },
             },
             Kind::If {
                 condition,
@@ -435,7 +538,7 @@ impl<T, I> Expr<T, I> {
                 otherwise,
             } => {
                 let arms = arms.map(|Arm { cases, value }| Arm {
-                    cases: cases.map(|case| case.map(ty, read)),
+                    cases: cases.map(|case| case.with_only(read)),
                     value: value.map(ty, integer, read),
                 });
                 Kind::Match {

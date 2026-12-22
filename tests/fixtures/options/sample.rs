@@ -18,11 +18,11 @@ pub enum Entry {
     Failed { reason: Result<u8, String> },
 }
 
-pub fn some(a: u8) -> Option<u8> {
+pub fn present(a: u8) -> Option<u8> {
     Some(a)
 }
 
-pub fn none() -> Option<u8> {
+pub fn absent() -> Option<u8> {
     None
 }
 
@@ -199,4 +199,64 @@ pub fn deepest(a: Result<Result<u8, Option<bool>>, Result<bool, u8>>) -> u8 {
         Ok(Err(None)) => 202,
         Err(Ok(b)) => if *b { 203 } else { 204 },
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Color {
+    Red,
+    Blue,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Shape {
+    Point,
+    Square(u8),
+    Named { name: String },
+}
+
+pub fn new_color(a: u8) -> Option<Color> {
+    match a {
+        0 => Some(Color::Red),
+        1 => Some(Color::Blue),
+        _ => None,
+    }
+}
+
+pub fn new_shape(a: u8) -> Result<Shape, Color> {
+    match a {
+        0 => Ok(Shape::Point),
+        1 => Ok(Shape::Square(a)),
+        2 => Ok(Shape::Named {
+            name: "two".to_string(),
+        }),
+        _ => Err(Color::Blue),
+    }
+}
+
+pub fn number_of_color(a: Option<Color>) -> u8 {
+    match a {
+        Some(Color::Red) => 1,
+        Some(Color::Blue) => 2,
+        None => 3,
+    }
+}
+
+pub fn size(a: &Result<Shape, Color>) -> u8 {
+    match a {
+        Ok(Shape::Square(b)) => *b,
+        Ok(Shape::Named { name }) => match name.len() {
+            3 => 4,
+            _ => 5,
+        },
+        Ok(Shape::Point) => 0,
+        Err(Color::Red | Color::Blue) => 9,
+    }
+}
+
+pub fn is_square(a: &Result<Shape, Color>, b: u8) -> bool {
+    a == &Ok(Shape::Square(b)) || a != &Err(Color::Blue) && a == a
+}
+
+pub fn small(a: isize) -> bool {
+    Some(a) == Some(1) || Some(-1) == Some(a)
 }

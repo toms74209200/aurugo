@@ -3,8 +3,8 @@ mod sample;
 use sample::{Entry, Node, Person};
 
 fn main() {
-    println!("some {:?}", sample::some(0));
-    println!("none {:?}", sample::none());
+    println!("some {:?}", sample::present(0));
+    println!("none {:?}", sample::absent());
     for a in [0, 1, 2, 7] {
         println!("half {:?}", sample::half(a));
         println!("with_paths {:?}", sample::with_paths(a));
@@ -75,5 +75,13 @@ fn main() {
         Err(Err(2)),
     ] {
         println!("deepest {:?}", sample::deepest(a));
+    }
+    let shapes: Vec<_> = (0..4).map(sample::new_shape).collect();
+    for a in 0..4 {
+        println!("number_of_color {:?}", sample::number_of_color(sample::new_color(a)));
+        let shape = &shapes[usize::from(a)];
+        println!("size {:?}", sample::size(shape));
+        println!("is_square {:?} {:?}", sample::is_square(shape, 1), sample::is_square(shape, 2));
+        println!("small {:?}", sample::small(isize::from(a) - 1));
     }
 }

@@ -15,35 +15,22 @@ func number[T uint8 | uint](value T) string {
 }
 
 func option[T any](inside func(T) string) func(sample.Option[T]) string {
-	return func(value sample.Option[T]) string {
-		switch value := value.(type) {
-		case sample.OptionSome[T]:
-			return "Some(" + inside(value.Value) + ")"
-		case sample.OptionNone[T]:
-			return "None"
+	return func(option sample.Option[T]) string {
+		if value, some := option.Get(); some {
+			return "Some(" + inside(value) + ")"
 		}
-		return "no option"
+		return "None"
 	}
 }
 
 func result[T, E any](inside func(T) string, failure func(E) string) func(sample.Result[T, E]) string {
-	return func(value sample.Result[T, E]) string {
-		switch value := value.(type) {
-		case sample.ResultOk[T, E]:
-			return "Ok(" + inside(value.Value) + ")"
-		case sample.ResultErr[T, E]:
-			return "Err(" + failure(value.Error) + ")"
+	return func(result sample.Result[T, E]) string {
+		value, err, ok := result.Get()
+		if ok {
+			return "Ok(" + inside(value) + ")"
 		}
-		return "no result"
+		return "Err(" + failure(err) + ")"
 	}
-}
-
-func some[T any](value T) sample.Option[T] {
-	return sample.OptionSome[T]{Value: value}
-}
-
-func none[T any]() sample.Option[T] {
-	return sample.OptionNone[T]{}
 }
 
 func attempt[T any](what string, show func(T) string, calculate func() T) {
@@ -77,22 +64,22 @@ func main() {
 			attempt("after_and", bools, func() sample.Option[bool] { return sample.AfterAnd(a, b) })
 			attempt("after_or", bools, func() sample.Option[bool] { return sample.AfterOr(a, b) })
 			attempt("in_fields", pairs, func() sample.Option[sample.Pair] { return sample.InFields(a, b) })
-			attempt("of_match", bytes, func() byteOption { return sample.OfMatch(a, some(b)) })
+			attempt("of_match", bytes, func() byteOption { return sample.OfMatch(a, sample.Some(b)) })
 			for _, c := range []uint8{0, 1, 3} {
 				attempt("in_arguments", bytes, func() byteOption { return sample.InArguments(a, b, c) })
 			}
 		}
-		attempt("of_match", bytes, func() byteOption { return sample.OfMatch(a, none[uint8]()) })
+		attempt("of_match", bytes, func() byteOption { return sample.OfMatch(a, sample.None[uint8]()) })
 	}
 	attempt("nested", bytes, func() byteOption { return sample.Nested(3) })
-	attempt("first", bytes, func() byteOption { return sample.First(none[sample.Pair]()) })
-	attempt("first", bytes, func() byteOption { return sample.First(some(sample.Pair{First: 0, Second: 1})) })
-	for _, a := range []sample.Option[byteOption]{none[byteOption](), some(none[uint8]()), some(some[uint8](0)), some(some[uint8](7))} {
+	attempt("first", bytes, func() byteOption { return sample.First(sample.None[sample.Pair]()) })
+	attempt("first", bytes, func() byteOption { return sample.First(sample.Some(sample.Pair{First: 0, Second: 1})) })
+	for _, a := range []sample.Option[byteOption]{sample.None[byteOption](), sample.Some(sample.None[uint8]()), sample.Some(sample.Some[uint8](0)), sample.Some(sample.Some[uint8](7))} {
 		attempt("twice", bytes, func() byteOption { return sample.Twice(a) })
 		attempt("once", bytes, func() byteOption { return sample.Once(a) })
 		attempt("of_field", bytes, func() byteOption { return sample.OfField(sample.Holder{Inside: a}) })
 	}
-	for _, a := range []byteOption{none[uint8](), some[uint8](0), some[uint8](1)} {
+	for _, a := range []byteOption{sample.None[uint8](), sample.Some[uint8](0), sample.Some[uint8](1)} {
 		attempt("behind", bools, func() sample.Option[bool] { return sample.Behind(a) })
 	}
 	for _, a := range []bool{false, true} {
@@ -100,14 +87,14 @@ func main() {
 	}
 	type failed = sample.Result[uint8, sample.Option[bool]]
 	for _, a := range []failed{
-		sample.ResultOk[uint8, sample.Option[bool]]{Value: 0},
-		sample.ResultOk[uint8, sample.Option[bool]]{Value: 1},
-		sample.ResultErr[uint8, sample.Option[bool]]{Error: none[bool]()},
-		sample.ResultErr[uint8, sample.Option[bool]]{Error: some(true)},
+		sample.Ok[sample.Option[bool], uint8](0),
+		sample.Ok[sample.Option[bool], uint8](1),
+		sample.Err[uint8](sample.None[bool]()),
+		sample.Err[uint8](sample.Some(true)),
 	} {
 		attempt("error_of_option", result(plain[bool], bools), func() sample.Result[bool, sample.Option[bool]] { return sample.ErrorOfOption(a) })
 	}
-	for _, a := range []sample.Option[string]{none[string](), some(""), some("abc")} {
+	for _, a := range []sample.Option[string]{sample.None[string](), sample.Some(""), sample.Some("abc")} {
 		attempt("text", option(number[uint]), func() sample.Option[uint] { return sample.Text(a) })
 	}
 }

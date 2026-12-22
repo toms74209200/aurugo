@@ -2,7 +2,7 @@ use std::collections::BTreeSet;
 use std::fmt::{Display, Formatter, Result};
 
 use crate::at_least_one::AtLeastOne;
-use crate::library::{Constructor, LibraryType, Payload};
+use crate::library::{Constructor, LibraryType, NEW_BOX};
 use crate::names::{ExportedName, HelperName, LocalName, PackageName};
 use crate::primitive::{Division, Equality, Integer, Logical, Operator, Ordering, Sign};
 
@@ -36,18 +36,15 @@ pub(crate) struct Function {
     pub(crate) body: Vec<Statement>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Type {
     Bool,
     Integer(Integer),
     String,
-    Named(Instance),
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub(crate) struct Instance {
-    pub(crate) name: ExportedName,
-    pub(crate) arguments: Vec<Type>,
+    Named(ExportedName),
+    Option(Box<Type>),
+    Result(Box<Type>, Box<Type>),
+    Box(Box<Type>),
 }
 
 #[derive(Debug, PartialEq)]
@@ -80,34 +77,36 @@ pub(crate) enum Statement {
     TypeSwitch {
         name: Option<LocalName>,
         subject: Expr,
-        cases: Vec<(AtLeastOne<Instance>, Vec<Statement>)>,
+        cases: Vec<(AtLeastOne<ExportedName>, Vec<Statement>)>,
         otherwise: Vec<Statement>,
     },
     ConditionSwitch {
         cases: Vec<(AtLeastOne<Expr>, Vec<Statement>)>,
         otherwise: Vec<Statement>,
     },
-    Assert(TypeAssertion),
-    IfAsserted {
-        assertion: TypeAssertion,
-        then: Vec<Statement>,
+    Assert {
+        value: Option<LocalName>,
+        holds: LocalName,
+        subject: Subject,
+        variant: ExportedName,
     },
     Panic,
     Block(Vec<Statement>),
 }
 
-#[derive(Debug, PartialEq)]
-pub(crate) struct TypeAssertion {
-    pub(crate) value: Option<LocalName>,
-    pub(crate) holds: LocalName,
-    pub(crate) subject: Subject,
-    pub(crate) variant: Instance,
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) struct Subject {
+    pub(crate) variable: LocalName,
+    pub(crate) path: Vec<Member>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub(crate) enum Subject {
-    Variable(LocalName),
-    Field(LocalName, ExportedName),
+pub(crate) enum Member {
+    Exported(ExportedName),
+    Value,
+    Error,
+    IsSome,
+    IsOk,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -141,17 +140,14 @@ pub(crate) enum Expr {
         arguments: Vec<Expr>,
     },
     Struct {
-        instance: Instance,
+        name: ExportedName,
         fields: Vec<(ExportedName, Expr)>,
     },
     Field {
         receiver: Box<Expr>,
-        field: ExportedName,
+        field: Member,
     },
-    Asserted {
-        subject: Box<Expr>,
-        variant: Instance,
-    },
+    Unboxed(Box<Expr>),
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -163,6 +159,11 @@ pub(crate) enum Callee {
     },
     Len,
     Conversion(Type),
+    Constructor {
+        constructor: Constructor,
+        type_argument: Option<Type>,
+    },
+    NewBox,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -223,7 +224,12 @@ impl Display for File {
             f.write_str("}\n")?;
         }
         for library in &self.library {
-            f.write_str(&library_definition(*library))?;
+            let text = match library {
+                LibraryType::Option => OPTION,
+                LibraryType::Result => RESULT,
+                LibraryType::Box => BOX,
+            };
+            f.write_str(text)?;
         }
         if !self.helpers.is_empty() {
             f.write_str(INTEGER_CONSTRAINT)?;
@@ -295,38 +301,70 @@ impl Display for File {
     }
 }
 
-fn library_definition(library: LibraryType) -> String {
-    let name = library.go_name();
-    let constructors = library.constructors();
-    let [first, second] = constructors.map(Constructor::go_name);
-    let (parameters, description) = match library {
-        LibraryType::Option => ("T", format!("an {first} with a value or an {second}")),
-        LibraryType::Result => {
-            let description = format!("a {first} with a value or a {second} with an error");
-            ("T, E", description)
-        }
-    };
-    let variants = constructors.map(|constructor| {
-        let variant = constructor.go_name();
-        let field = constructor.payload().map(|payload| {
-            let ty = match payload {
-                Payload::Value => "T",
-                Payload::Error => "E",
-            };
-            format!(" {{\n\t{} {ty}\n}}", payload.go_name())
-        });
-        let fields = field.unwrap_or("{}".to_string());
-        format!(
-            "\ntype {variant}[{parameters} any] struct{fields}\n\n\
-             func ({variant}[{parameters}]) is{name}({parameters}) {{}}\n"
-        )
-    });
-    format!(
-        "\n// {name} is {description}.\ntype {name}[{parameters} any] interface {{\n\t\
-         is{name}({parameters})\n}}\n{}",
-        variants.concat()
-    )
+const OPTION: &str = "
+// Option is Some with a value or None, which is the zero value.
+type Option[T any] struct {
+	value T
+	some  bool
 }
+
+// Some returns an Option with a value.
+func Some[T any](value T) Option[T] {
+	return Option[T]{value: value, some: true}
+}
+
+// None returns an Option without a value.
+func None[T any]() Option[T] {
+	return Option[T]{}
+}
+
+// Get returns the value and true, or a zero value and false for None.
+func (o Option[T]) Get() (T, bool) {
+	return o.value, o.some
+}
+";
+
+const RESULT: &str = "
+// Result is Ok with a value or Err with an error. The zero value is an Err.
+type Result[T, E any] struct {
+	value T
+	err   E
+	ok    bool
+}
+
+// Ok returns a Result with a value.
+func Ok[E, T any](value T) Result[T, E] {
+	return Result[T, E]{value: value, ok: true}
+}
+
+// Err returns a Result with an error.
+func Err[T, E any](err E) Result[T, E] {
+	return Result[T, E]{err: err}
+}
+
+// Get returns the value, a zero error and true, or a zero value, the error and false.
+func (r Result[T, E]) Get() (T, E, bool) {
+	return r.value, r.err, r.ok
+}
+";
+
+const BOX: &str = "
+// Box is the T it was made of. A struct can contain itself in a Box, and ==
+// compares what is inside. The zero value holds nothing, so only NewBox makes one.
+type Box[T any] struct {
+	inside any
+}
+
+// NewBox returns a Box of a value.
+func NewBox[T any](inside T) Box[T] {
+	return Box[T]{inside: inside}
+}
+
+// Get returns the value inside.
+func (b Box[T]) Get() T {
+	return b.inside.(T)
+}
+";
 
 const INTEGER_CONSTRAINT: &str = "
 type integer interface {
@@ -368,6 +406,15 @@ impl Display for Callee {
             } => write!(f, "{helper}"),
             Callee::Len => f.write_str("len"),
             Callee::Conversion(ty) => write!(f, "{ty}"),
+            Callee::Constructor {
+                constructor,
+                type_argument: Some(ty),
+            } => write!(f, "{}[{ty}]", constructor.name()),
+            Callee::Constructor {
+                constructor,
+                type_argument: None,
+            } => f.write_str(constructor.name()),
+            Callee::NewBox => f.write_str(NEW_BOX),
         }
     }
 }
@@ -387,59 +434,48 @@ impl Display for Type {
             Type::Integer(Integer::U64) => "uint64",
             Type::Integer(Integer::Usize) => "uint",
             Type::String => "string",
-            Type::Named(instance) => return write!(f, "{instance}"),
+            Type::Named(name) => return write!(f, "{name}"),
+            Type::Option(value) => {
+                return write!(f, "{}[{value}]", LibraryType::Option.name());
+            }
+            Type::Result(value, error) => {
+                return write!(f, "{}[{value}, {error}]", LibraryType::Result.name());
+            }
+            Type::Box(inside) => return write!(f, "{}[{inside}]", LibraryType::Box.name()),
         })
     }
 }
 
-impl Display for Instance {
+impl Display for Member {
     fn fmt(&self, f: &mut Formatter<'_>) -> Result {
-        write!(f, "{}", self.name)?;
-        for (index, argument) in self.arguments.iter().enumerate() {
-            let before = match index {
-                0 => "[",
-                _ => ", ",
-            };
-            write!(f, "{before}{argument}")?;
-        }
-        match self.arguments.is_empty() {
-            true => Ok(()),
-            false => f.write_str("]"),
+        match self {
+            Member::Exported(name) => write!(f, "{name}"),
+            Member::Value => f.write_str("value"),
+            Member::Error => f.write_str("err"),
+            Member::IsSome => f.write_str("some"),
+            Member::IsOk => f.write_str("ok"),
         }
     }
 }
 
 impl Display for Subject {
     fn fmt(&self, f: &mut Formatter<'_>) -> Result {
-        match self {
-            Subject::Variable(name) => write!(f, "{name}"),
-            Subject::Field(holder, name) => write!(f, "{holder}.{name}"),
+        write!(f, "{}", self.variable)?;
+        for member in &self.path {
+            write!(f, ".{member}")?;
         }
+        Ok(())
     }
 }
 
 impl From<Subject> for Expr {
     fn from(subject: Subject) -> Self {
-        match subject {
-            Subject::Variable(name) => Expr::Local(name),
-            Subject::Field(holder, field) => Expr::Field {
-                receiver: Box::new(Expr::Local(holder)),
-                field,
-            },
-        }
-    }
-}
-
-impl Display for TypeAssertion {
-    fn fmt(&self, f: &mut Formatter<'_>) -> Result {
-        let TypeAssertion {
-            value,
-            holds,
-            subject,
-            variant,
-        } = self;
-        let value = value.as_ref().map_or("_".to_string(), LocalName::to_string);
-        write!(f, "{value}, {holds} := {subject}.({variant})")
+        let variable = Expr::Local(subject.variable);
+        let path = subject.path.into_iter();
+        path.fold(variable, |receiver, field| Expr::Field {
+            receiver: Box::new(receiver),
+            field,
+        })
     }
 }
 
@@ -463,7 +499,9 @@ impl Statement {
                 for statement in then {
                     statement.write(f, depth + 1)?;
                 }
-                writeln!(f, "{indent}}} else {{")?;
+                if !otherwise.is_empty() {
+                    writeln!(f, "{indent}}} else {{")?;
+                }
                 for statement in otherwise {
                     statement.write(f, depth + 1)?;
                 }
@@ -496,14 +534,14 @@ impl Statement {
                 write!(f, "{indent}switch")?;
                 write_cases(f, depth, cases, otherwise)
             }
-            Statement::Assert(assertion) => writeln!(f, "{indent}{assertion}"),
-            Statement::IfAsserted { assertion, then } => {
-                let TypeAssertion { holds, .. } = assertion;
-                writeln!(f, "{indent}if {assertion}; {holds} {{")?;
-                for statement in then {
-                    statement.write(f, depth + 1)?;
-                }
-                writeln!(f, "{indent}}}")
+            Statement::Assert {
+                value,
+                holds,
+                subject,
+                variant,
+            } => {
+                let value = value.as_ref().map_or("_".to_string(), LocalName::to_string);
+                writeln!(f, "{indent}{value}, {holds} := {subject}.({variant})")
             }
             Statement::Panic => writeln!(f, "{indent}panic(\"unreachable\")"),
             Statement::Block(inside) => {
@@ -605,10 +643,13 @@ impl Expr {
             Expr::Division { dividend, .. } => dividend.has_effect(),
             Expr::Struct { fields, .. } => fields.iter().any(|(_, value)| value.has_effect()),
             Expr::Field { receiver, .. } => receiver.has_effect(),
-            Expr::Asserted { subject, .. } => subject.has_effect(),
+            Expr::Unboxed(inside) => inside.has_effect(),
             Expr::Call { callee, arguments } => match callee {
                 Callee::Item(_) | Callee::Helper { .. } => true,
-                Callee::Len | Callee::Conversion(_) => arguments.iter().any(Expr::has_effect),
+                Callee::Len
+                | Callee::Conversion(_)
+                | Callee::Constructor { .. }
+                | Callee::NewBox => arguments.iter().any(Expr::has_effect),
             },
         }
     }
@@ -730,11 +771,11 @@ impl Expr {
                 }
                 f.write_str(")")
             }
-            Expr::Struct { instance, fields } => {
+            Expr::Struct { name, fields } => {
                 if place == Place::BeforeBlock {
                     return write!(f, "({self})");
                 }
-                write!(f, "{instance}{{")?;
+                write!(f, "{name}{{")?;
                 for (index, (name, value)) in fields.iter().enumerate() {
                     if index > 0 {
                         f.write_str(", ")?;
@@ -747,9 +788,9 @@ impl Expr {
                 receiver.write(f, Precedence::Unary, spacing, place)?;
                 write!(f, ".{field}")
             }
-            Expr::Asserted { subject, variant } => {
-                subject.write(f, Precedence::Unary, spacing, place)?;
-                write!(f, ".({variant})")
+            Expr::Unboxed(inside) => {
+                inside.write(f, Precedence::Unary, spacing, place)?;
+                f.write_str(".Get()")
             }
         }
     }
@@ -794,10 +835,7 @@ mod tests {
                         (ExportedName::from("a"), Type::Bool),
                         (
                             ExportedName::from("origin"),
-                            Type::Named(Instance {
-                                name: ExportedName::from("Point"),
-                                arguments: vec![],
-                            }),
+                            Type::Named(ExportedName::from("Point")),
                         ),
                     ]),
                 },
@@ -825,77 +863,90 @@ mod tests {
     }
 
     #[test]
-    fn when_display_with_instance_then_returns_its_arguments_in_brackets() {
-        let instance = |name: &str, arguments| Instance {
-            name: ExportedName::from(name),
-            arguments,
-        };
-        let option = Type::Named(instance("Option", vec![Type::Bool]));
+    fn when_display_with_type_of_the_library_then_returns_its_arguments_in_brackets() {
+        let option = || Box::new(Type::Option(Box::new(Type::Bool)));
+        let named = Box::new(Type::Named(ExportedName::from("s")));
         let cases = [
-            (instance("S", vec![]), "S"),
-            (instance("Option", vec![Type::String]), "Option[string]"),
-            (instance("Result", vec![option, Type::Bool]), {
-                "Result[Option[bool], bool]"
+            (Type::Option(named), "Option[S]"),
+            (Type::Result(option(), Box::new(Type::String)), {
+                "Result[Option[bool], string]"
             }),
+            (Type::Box(option()), "Box[Option[bool]]"),
         ];
-        for (instance, expected) in cases {
-            assert_eq!(instance.to_string(), expected);
+        for (ty, expected) in cases {
+            assert_eq!(ty.to_string(), expected);
         }
     }
 
     #[test]
-    fn when_display_with_library_then_returns_only_the_types_used() {
-        let option = "
-// Option is an OptionSome with a value or an OptionNone.
-type Option[T any] interface {
-	isOption(T)
-}
-
-type OptionSome[T any] struct {
-	Value T
-}
-
-func (OptionSome[T]) isOption(T) {}
-
-type OptionNone[T any] struct{}
-
-func (OptionNone[T]) isOption(T) {}
-";
-        let result = "
-// Result is a ResultOk with a value or a ResultErr with an error.
-type Result[T, E any] interface {
-	isResult(T, E)
-}
-
-type ResultOk[T, E any] struct {
-	Value T
-}
-
-func (ResultOk[T, E]) isResult(T, E) {}
-
-type ResultErr[T, E any] struct {
-	Error E
-}
-
-func (ResultErr[T, E]) isResult(T, E) {}
-";
+    fn when_display_with_callee_of_the_library_then_returns_type_argument_in_brackets() {
+        let callee = |constructor, type_argument| Callee::Constructor {
+            constructor,
+            type_argument,
+        };
         let cases = [
-            (vec![], String::new()),
-            (vec![LibraryType::Option], option.to_string()),
-            (vec![LibraryType::Result], result.to_string()),
-            (LibraryType::ALL.to_vec(), format!("{option}{result}")),
+            (callee(Constructor::Some, None), "Some"),
+            (callee(Constructor::None, Some(Type::Bool)), "None[bool]"),
+            (callee(Constructor::Ok, Some(Type::String)), "Ok[string]"),
+            (callee(Constructor::Err, Some(Type::Bool)), "Err[bool]"),
+            (Callee::NewBox, "NewBox"),
         ];
-        for (library, expected) in cases {
+        for (callee, expected) in cases {
+            assert_eq!(callee.to_string(), expected);
+        }
+    }
+
+    #[test]
+    fn when_display_with_each_library_type_then_returns_a_definition_of_its_names() {
+        for (library, is_used) in LibraryType::ALL
+            .map(|library| [(library, true), (library, false)])
+            .concat()
+        {
             let package = format!("p{}", RandomState::new().hash_one("package"));
             let file = File {
                 package: package.parse().unwrap(),
                 definitions: vec![],
                 functions: vec![],
-                library,
+                library: is_used.then_some(library).into_iter().collect(),
                 helpers: BTreeSet::new(),
             };
-            assert_eq!(file.to_string(), format!("package {package}\n{expected}"));
+            let text = file.to_string();
+            let functions = library.functions().into_iter();
+            let functions = functions.map(|name| format!("\nfunc {name}["));
+            let names = functions.chain([format!("\ntype {}[", library.name())]);
+            for name in names {
+                assert_eq!(text.contains(&name), is_used, "{name}");
+            }
         }
+    }
+
+    #[test]
+    fn when_display_with_if_without_otherwise_then_returns_no_else() {
+        let variable = Scope::default().introduce("a");
+        let statement = Statement::If {
+            condition: Expr::Unboxed(Box::new(Expr::Local(variable.clone()))),
+            then: vec![Statement::Return(Expr::from(Subject {
+                variable,
+                path: vec![Member::Value, Member::Error, Member::IsSome, Member::IsOk],
+            }))],
+            otherwise: vec![],
+        };
+        let package = format!("p{}", RandomState::new().hash_one("package"));
+        let file = File {
+            package: package.parse().unwrap(),
+            definitions: vec![],
+            functions: vec![Function {
+                name: ExportedName::from("f"),
+                parameters: vec![],
+                result: Type::Bool,
+                body: vec![statement],
+            }],
+            library: vec![],
+            helpers: BTreeSet::new(),
+        };
+        let body = "\tif a.Get() {\n\t\treturn a.value.err.some.ok\n\t}\n";
+        let expected = format!("package {package}\n\nfunc F() bool {{\n{body}}}\n");
+        assert_eq!(file.to_string(), expected);
     }
 
     #[test]
@@ -1134,13 +1185,10 @@ func (ResultErr[T, E]) isResult(T, E) {}
         let returned = |value| vec![Statement::Return(Expr::Bool(value))];
         let field = || Expr::Field {
             receiver: Box::new(Expr::Struct {
-                instance: Instance {
-                    name: first.clone(),
-                    arguments: vec![],
-                },
+                name: first.clone(),
                 fields: vec![],
             }),
-            field: second.clone(),
+            field: Member::Exported(second.clone()),
         };
         let either = |first, more| AtLeastOne { first, more };
         let on_values = Statement::Switch {
@@ -1156,14 +1204,8 @@ func (ResultErr[T, E]) isResult(T, E) {}
             subject: field(),
             cases: vec![(
                 AtLeastOne {
-                    first: Instance {
-                        name: first.clone(),
-                        arguments: vec![],
-                    },
-                    more: vec![Instance {
-                        name: second.clone(),
-                        arguments: vec![],
-                    }],
+                    first: first.clone(),
+                    more: vec![second.clone()],
                 },
                 returned(true),
             )],
@@ -1173,16 +1215,11 @@ func (ResultErr[T, E]) isResult(T, E) {}
             cases: vec![(either(local(&a), vec![local(&b)]), returned(true))],
             otherwise: vec![on_types(None)],
         };
-        let assert = |value, subject| {
-            Statement::Assert(TypeAssertion {
-                value,
-                holds: b.clone(),
-                subject,
-                variant: Instance {
-                    name: first.clone(),
-                    arguments: vec![],
-                },
-            })
+        let assert = |value, subject| Statement::Assert {
+            value,
+            holds: b.clone(),
+            subject,
+            variant: first.clone(),
         };
         let cases = [
             (
@@ -1226,11 +1263,23 @@ func (ResultErr[T, E]) isResult(T, E) {}
                 ],
             ),
             (
-                assert(None, Subject::Variable(a.clone())),
+                assert(
+                    None,
+                    Subject {
+                        variable: a.clone(),
+                        path: vec![],
+                    },
+                ),
                 &["_, b := a.(First)"],
             ),
             (
-                assert(Some(a.clone()), Subject::Field(a.clone(), second.clone())),
+                assert(
+                    Some(a.clone()),
+                    Subject {
+                        variable: a.clone(),
+                        path: vec![Member::Exported(second.clone())],
+                    },
+                ),
                 &["a, b := a.Second.(First)"],
             ),
         ];
@@ -1380,10 +1429,7 @@ func (ResultErr[T, E]) isResult(T, E) {}
     #[test]
     fn when_display_with_struct_literal_then_returns_names_with_values() {
         let literal = |fields| Expr::Struct {
-            instance: Instance {
-                name: ExportedName::from("s"),
-                arguments: vec![],
-            },
+            name: ExportedName::from("s"),
             fields,
         };
         let [a, b] = ["a", "b"].map(ExportedName::from);
@@ -1403,16 +1449,13 @@ func (ResultErr[T, E]) isResult(T, E) {}
     fn when_display_with_struct_literal_in_condition_then_returns_parentheses_where_go_needs_them()
     {
         let literal = |fields| Expr::Struct {
-            instance: Instance {
-                name: ExportedName::from("s"),
-                arguments: vec![],
-            },
+            name: ExportedName::from("s"),
             fields,
         };
         let empty = || Box::new(literal(vec![]));
         let field = |receiver| Expr::Field {
             receiver,
-            field: ExportedName::from("a"),
+            field: Member::Exported(ExportedName::from("a")),
         };
         let equal = |left, right| Expr::Binary {
             operator: Operator::Equality(Equality::Equal),
@@ -1503,7 +1546,7 @@ func (ResultErr[T, E]) isResult(T, E) {}
         };
         let field = |receiver| Expr::Field {
             receiver: Box::new(receiver),
-            field: ExportedName::from("a"),
+            field: Member::Exported(ExportedName::from("a")),
         };
         let cases = [
             (half(), "a / -2"),
@@ -1639,22 +1682,24 @@ func (ResultErr[T, E]) isResult(T, E) {}
         };
         let field = |receiver| Expr::Field {
             receiver: Box::new(receiver),
-            field: ExportedName::from("b"),
+            field: Member::Exported(ExportedName::from("b")),
         };
-        let asserted = |subject| Expr::Asserted {
-            subject: Box::new(subject),
-            variant: Instance {
-                name: ExportedName::from("s"),
-                arguments: vec![],
+        let unboxed = |inside| Expr::Unboxed(Box::new(inside));
+        let boxed = |inside| Expr::Call {
+            callee: Callee::NewBox,
+            arguments: vec![inside],
+        };
+        let constructed = |arguments| Expr::Call {
+            callee: Callee::Constructor {
+                constructor: Constructor::Some,
+                type_argument: None,
             },
+            arguments,
         };
         let literal = |values: Vec<Expr>| {
             let names = ["a", "b"].map(ExportedName::from);
             Expr::Struct {
-                instance: Instance {
-                    name: ExportedName::from("s"),
-                    arguments: vec![],
-                },
+                name: ExportedName::from("s"),
                 fields: names.into_iter().zip(values).collect(),
             }
         };
@@ -1684,8 +1729,12 @@ func (ResultErr[T, E]) isResult(T, E) {}
             (literal(vec![plain(), call()]), true),
             (field(plain()), false),
             (field(call()), true),
-            (asserted(plain()), false),
-            (asserted(call()), true),
+            (unboxed(plain()), false),
+            (unboxed(call()), true),
+            (boxed(plain()), false),
+            (boxed(call()), true),
+            (constructed(vec![]), false),
+            (constructed(vec![call()]), true),
         ];
         for (expr, expected) in cases {
             assert_eq!(expr.has_effect(), expected, "{expr}");

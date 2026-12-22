@@ -15,48 +15,27 @@ func number(value uint8) string {
 }
 
 func option[T any](inside func(T) string) func(sample.Option[T]) string {
-	return func(value sample.Option[T]) string {
-		switch value := value.(type) {
-		case sample.OptionSome[T]:
-			return "Some(" + inside(value.Value) + ")"
-		case sample.OptionNone[T]:
-			return "None"
+	return func(option sample.Option[T]) string {
+		if value, some := option.Get(); some {
+			return "Some(" + inside(value) + ")"
 		}
-		return "no option"
+		return "None"
 	}
 }
 
 func result[T, E any](inside func(T) string, failure func(E) string) func(sample.Result[T, E]) string {
-	return func(value sample.Result[T, E]) string {
-		switch value := value.(type) {
-		case sample.ResultOk[T, E]:
-			return "Ok(" + inside(value.Value) + ")"
-		case sample.ResultErr[T, E]:
-			return "Err(" + failure(value.Error) + ")"
+	return func(result sample.Result[T, E]) string {
+		value, err, ok := result.Get()
+		if ok {
+			return "Ok(" + inside(value) + ")"
 		}
-		return "no result"
+		return "Err(" + failure(err) + ")"
 	}
 }
 
-func some[T any](value T) sample.Option[T] {
-	return sample.OptionSome[T]{Value: value}
-}
-
-func none[T any]() sample.Option[T] {
-	return sample.OptionNone[T]{}
-}
-
-func ok[T, E any](value T) sample.Result[T, E] {
-	return sample.ResultOk[T, E]{Value: value}
-}
-
-func err[T, E any](value E) sample.Result[T, E] {
-	return sample.ResultErr[T, E]{Error: value}
-}
-
 func main() {
-	fmt.Println("some", option(number)(sample.Some(0)))
-	fmt.Println("none", option(number)(sample.None()))
+	fmt.Println("some", option(number)(sample.Present(0)))
+	fmt.Println("none", option(number)(sample.Absent()))
 	for _, a := range []uint8{0, 1, 2, 7} {
 		fmt.Println("half", option(number)(sample.Half(a)))
 		fmt.Println("with_paths", result(option(number), plain[bool])(sample.WithPaths(a)))
@@ -66,33 +45,33 @@ func main() {
 		fmt.Println("later_error", result(number, plain[bool])(sample.LaterError(a)))
 		fmt.Println("unknown", sample.Unknown(a))
 	}
-	for _, a := range []sample.Option[uint8]{none[uint8](), some[uint8](0), some[uint8](9)} {
+	for _, a := range []sample.Option[uint8]{sample.None[uint8](), sample.Some[uint8](0), sample.Some[uint8](9)} {
 		fmt.Println("or", sample.Or(a, 5))
 	}
-	inner := []sample.Option[sample.Option[uint8]]{none[sample.Option[uint8]](), some(none[uint8]()), some(some[uint8](3))}
-	fmt.Println("depth", sample.Depth(none[sample.Option[sample.Option[uint8]]]()))
+	inner := []sample.Option[sample.Option[uint8]]{sample.None[sample.Option[uint8]](), sample.Some(sample.None[uint8]()), sample.Some(sample.Some[uint8](3))}
+	fmt.Println("depth", sample.Depth(sample.None[sample.Option[sample.Option[uint8]]]()))
 	for _, a := range inner {
-		fmt.Println("depth", sample.Depth(some(a)))
+		fmt.Println("depth", sample.Depth(sample.Some(a)))
 	}
-	for _, a := range []sample.Option[string]{none[string](), some(""), some("one"), some("three")} {
+	for _, a := range []sample.Option[string]{sample.None[string](), sample.Some(""), sample.Some("one"), sample.Some("three")} {
 		fmt.Println("text", sample.Text(a))
 	}
-	for _, a := range []sample.Option[string]{none[string](), some(""), some("a")} {
+	for _, a := range []sample.Option[string]{sample.None[string](), sample.Some(""), sample.Some("a")} {
 		fmt.Println("is_empty", sample.IsEmpty(a))
 	}
 	for _, a := range []sample.Result[sample.Option[uint8], string]{
-		ok[sample.Option[uint8], string](none[uint8]()),
-		ok[sample.Option[uint8], string](some[uint8](0)),
-		ok[sample.Option[uint8], string](some[uint8](2)),
-		ok[sample.Option[uint8], string](some[uint8](3)),
-		err[sample.Option[uint8]](""),
-		err[sample.Option[uint8]]("a"),
+		sample.Ok[string](sample.None[uint8]()),
+		sample.Ok[string](sample.Some[uint8](0)),
+		sample.Ok[string](sample.Some[uint8](2)),
+		sample.Ok[string](sample.Some[uint8](3)),
+		sample.Err[sample.Option[uint8]](""),
+		sample.Err[sample.Option[uint8]]("a"),
 	} {
 		fmt.Println("kind", sample.Kind(a))
 	}
-	fmt.Println("either", sample.Either(ok[uint8, uint8](0)), sample.Either(err[uint8, uint8](1)))
+	fmt.Println("either", sample.Either(sample.Ok[uint8, uint8](0)), sample.Either(sample.Err[uint8, uint8](1)))
 
-	options := []sample.Option[sample.Option[uint8]]{none[sample.Option[uint8]](), some(none[uint8]()), some(some[uint8](0)), some(some[uint8](1))}
+	options := []sample.Option[sample.Option[uint8]]{sample.None[sample.Option[uint8]](), sample.Some(sample.None[uint8]()), sample.Some(sample.Some[uint8](0)), sample.Some(sample.Some[uint8](1))}
 	for _, a := range options {
 		fmt.Println("is_some_of_none", sample.IsSomeOfNone(a))
 		for _, b := range options {
@@ -100,7 +79,7 @@ func main() {
 		}
 	}
 
-	first := sample.Node{Value: 1, Next: none[sample.Node]()}
+	first := sample.Node{Value: 1, Next: sample.NewBox(sample.None[sample.Node]())}
 	second := sample.Chain(first)
 	nodes := []sample.Node{first, second, sample.Chain(second), sample.Chain(first)}
 	for _, a := range nodes {
@@ -136,14 +115,21 @@ func main() {
 	type value = sample.Result[uint8, sample.Option[bool]]
 	type failure = sample.Result[bool, uint8]
 	for _, a := range []sample.Result[value, failure]{
-		ok[value, failure](ok[uint8, sample.Option[bool]](1)),
-		ok[value, failure](err[uint8](none[bool]())),
-		ok[value, failure](err[uint8](some(false))),
-		ok[value, failure](err[uint8](some(true))),
-		err[value](ok[bool, uint8](false)),
-		err[value](ok[bool, uint8](true)),
-		err[value](err[bool, uint8](2)),
+		sample.Ok[failure](sample.Ok[sample.Option[bool], uint8](1)),
+		sample.Ok[failure](sample.Err[uint8](sample.None[bool]())),
+		sample.Ok[failure](sample.Err[uint8](sample.Some(false))),
+		sample.Ok[failure](sample.Err[uint8](sample.Some(true))),
+		sample.Err[value](sample.Ok[uint8](false)),
+		sample.Err[value](sample.Ok[uint8](true)),
+		sample.Err[value](sample.Err[bool, uint8](2)),
 	} {
 		fmt.Println("deepest", sample.Deepest(a))
+	}
+	for a := range uint8(4) {
+		fmt.Println("number_of_color", sample.NumberOfColor(sample.NewColor(a)))
+		shape := sample.NewShape(a)
+		fmt.Println("size", sample.Size(shape))
+		fmt.Println("is_square", sample.IsSquare(shape, 1), sample.IsSquare(shape, 2))
+		fmt.Println("small", sample.Small(int(a)-1))
 	}
 }
