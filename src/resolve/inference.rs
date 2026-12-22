@@ -2,7 +2,7 @@ use std::collections::HashMap;
 
 use crate::error::{Error, Reason};
 use crate::primitive::{Operator, Sign, Type};
-use crate::program::{Block, Expr, Function, Kind, Let, Local, LocalId, Tail, Usage};
+use crate::program::{Block, Expr, Function, Kind, Let, Local, LocalId, Usage};
 use crate::resolve::unknowns::{Inferred, Literal, Mismatch, Unknowns, Unsolved};
 use crate::resolve::{Signature, integer, ty};
 use crate::syntax;
@@ -37,7 +37,9 @@ pub(crate) fn function(
         visible: parameters.clone(),
         unknowns: Unknowns::default(),
     };
-    let body = inference.block(&source.body, Inferred::Known(signature.result))?;
+    let body = inference.block(&source.body)?;
+    let result = Inferred::Known(signature.result);
+    inference.equate(source.body.value.line, body.value.ty, result)?;
 
     let solution = inference
         .unknowns
@@ -68,11 +70,7 @@ pub(crate) fn function(
 }
 
 impl Inference<'_> {
-    fn block(
-        &mut self,
-        source: &syntax::Block,
-        result: Inferred,
-    ) -> Result<Block<Inferred>, Error> {
+    fn block(&mut self, source: &syntax::Block) -> Result<Block<Inferred>, Error> {
         let outside = self.visible.len();
         let lets = source
             .lets
@@ -92,20 +90,17 @@ impl Inference<'_> {
                 Ok(Let { local, init })
             })
             .collect::<Result<_, Error>>()?;
-        let tail = match &source.tail {
-            syntax::Tail::Value(value) => Tail::Value(self.typed(value, result)?),
-            syntax::Tail::If {
-                condition,
-                then,
-                otherwise,
-            } => Tail::If {
-                condition: self.typed(condition, Inferred::Known(Type::Bool))?,
-                then: Box::new(self.block(then, result)?),
-                otherwise: Box::new(self.block(otherwise, result)?),
-            },
-        };
+        let value = Box::new(self.expr(&source.value)?);
         self.visible.truncate(outside);
-        Ok(Block { lets, tail })
+        Ok(Block { lets, value })
+    }
+
+    fn equate(&mut self, line: usize, found: Inferred, expected: Inferred) -> Result<(), Error> {
+        let equated = self.unknowns.equate(found, expected);
+        equated.map_err(|Mismatch| Error {
+            line,
+            reason: Reason::Types,
+        })
     }
 
     fn typed(
@@ -114,13 +109,8 @@ impl Inference<'_> {
         expected: Inferred,
     ) -> Result<Expr<Inferred>, Error> {
         let expr = self.expr(source)?;
-        match self.unknowns.equate(expr.ty, expected) {
-            Ok(()) => Ok(expr),
-            Err(Mismatch) => Err(Error {
-                line: source.line,
-                reason: Reason::Types,
-            }),
-        }
+        self.equate(source.line, expr.ty, expected)?;
+        Ok(expr)
     }
 
     fn expr(&mut self, source: &syntax::Expr) -> Result<Expr<Inferred>, Error> {
@@ -257,6 +247,33 @@ impl Inference<'_> {
                         arguments,
                     },
                 })
+            }
+            syntax::Kind::If {
+                condition,
+                then,
+                otherwise,
+            } => {
+                let condition = Box::new(self.typed(condition, bool)?);
+                let line = otherwise.value.line;
+                let then = self.block(then)?;
+                let otherwise = self.block(otherwise)?;
+                let ty = then.value.ty;
+                self.equate(line, otherwise.value.ty, ty)?;
+                let kind = Kind::If {
+                    condition,
+                    then,
+                    otherwise,
+                };
+                Ok(Expr { ty, kind })
+            }
+            syntax::Kind::Block(block) => {
+                let block = self.block(block)?;
+                if block.lets.is_empty() {
+                    return Ok(*block.value);
+                }
+                let ty = block.value.ty;
+                let kind = Kind::Block(block);
+                Ok(Expr { ty, kind })
             }
         }
     }

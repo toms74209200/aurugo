@@ -2,8 +2,8 @@ use std::collections::{BTreeSet, HashMap};
 
 use crate::go;
 use crate::names::{HelperName, LocalName, PackageName};
-use crate::primitive::{Arithmetic, Division, Type};
-use crate::program::{Block, Expr, Function, Kind, Let, Local, LocalId, Program, Tail, Usage};
+use crate::primitive::{Arithmetic, Division, Logical, Operator, Type};
+use crate::program::{Block, Expr, Function, Kind, Let, Local, LocalId, Program, Usage};
 
 pub(crate) fn lower(package: &PackageName, program: &Program) -> go::File {
     let lowered = program.functions.iter().map(function);
@@ -41,7 +41,7 @@ fn function(source: &Function) -> (go::Function, BTreeSet<HelperName>) {
         name: source.name.clone(),
         parameters,
         result: source.result,
-        body: lowering.block(&source.body),
+        body: lowering.scope(&source.body.lets, &source.body.value, &Destination::Return),
     };
     (function, lowering.helpers)
 }
@@ -53,54 +53,215 @@ struct Lowering<'a> {
     helpers: BTreeSet<HelperName>,
 }
 
+struct Lifted {
+    before: Vec<go::Statement>,
+    value: go::Expr,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Form {
+    Expression,
+    ExpressionAfterStatements,
+    Statements,
+}
+
+fn form(source: &Expr<Type>) -> Form {
+    let operands = match &source.kind {
+        Kind::Bool(_) | Kind::Integer { .. } | Kind::Local(_) => Form::Expression,
+        Kind::Not(operand) | Kind::Negative(operand) => form(operand),
+        Kind::Arithmetic { left, right, .. } => form(left).max(form(right)),
+        Kind::Binary {
+            operator,
+            left,
+            right,
+        } => match (operator, form(right)) {
+            (Operator::Logical(_), Form::ExpressionAfterStatements | Form::Statements) => {
+                return Form::Statements;
+            }
+            (_, right) => form(left).max(right),
+        },
+        Kind::Call { arguments, .. } => {
+            let forms = arguments.iter().map(form);
+            forms.max().unwrap_or(Form::Expression)
+        }
+        Kind::If { .. } | Kind::Block(_) => return Form::Statements,
+    };
+    operands.min(Form::ExpressionAfterStatements)
+}
+
+enum Destination {
+    Return,
+    Variable(LocalName),
+}
+
+impl Destination {
+    fn receive(&self, value: go::Expr) -> go::Statement {
+        match self {
+            Destination::Return => go::Statement::Return(value),
+            Destination::Variable(name) => go::Statement::Assign {
+                name: name.clone(),
+                value,
+            },
+        }
+    }
+}
+
 impl Lowering<'_> {
-    fn block(&mut self, source: &Block<Type>) -> Vec<go::Statement> {
+    fn scope(
+        &mut self,
+        lets: &[Let<Type>],
+        value: &Expr<Type>,
+        destination: &Destination,
+    ) -> Vec<go::Statement> {
         let outside = self.visible.len();
-        let lets: Vec<go::Statement> = source
-            .lets
+        let lets: Vec<go::Statement> = lets
             .iter()
             .flat_map(|Let { local, init }| {
-                let init = self.expr(init);
-                let Local { name, ty, usage } = &self.locals[local.0];
-                let name = LocalName::new(name, &self.visible);
-                self.visible.push(name.clone());
+                let Local { name, usage, .. } = &self.locals[local.0];
+                let (name, statements) = self.variable(name, init);
                 self.names.insert(*local, name.clone());
-                let var = go::Statement::Var {
-                    name: name.clone(),
-                    ty: *ty,
-                    init,
+                let discard = match usage {
+                    Usage::Read => None,
+                    Usage::NeverRead => Some(go::Statement::Discard(name)),
                 };
-                match usage {
-                    Usage::Read => vec![var],
-                    Usage::NeverRead => vec![var, go::Statement::Discard(name)],
-                }
+                statements.into_iter().chain(discard)
             })
             .collect();
-        let tail = match &source.tail {
-            Tail::Value(value) => go::Statement::Return(self.expr(value)),
-            Tail::If {
+        let value = match &value.kind {
+            Kind::Block(Block { lets, value }) => self.scope(lets, value, destination),
+            _ => self.deliver(value, destination),
+        };
+        self.visible.truncate(outside);
+        lets.into_iter().chain(value).collect()
+    }
+
+    fn variable(
+        &mut self,
+        rust_name: &str,
+        source: &Expr<Type>,
+    ) -> (LocalName, Vec<go::Statement>) {
+        match form(source) {
+            Form::Expression | Form::ExpressionAfterStatements => {
+                let lifted = self.value(source);
+                self.stored(rust_name, source.ty, lifted)
+            }
+            Form::Statements => {
+                let name = LocalName::new(rust_name, &self.visible);
+                self.visible.push(name.clone());
+                let declare = go::Statement::Declare {
+                    name: name.clone(),
+                    ty: source.ty,
+                };
+                let destination = Destination::Variable(name.clone());
+                let delivered = self.deliver(source, &destination);
+                (name, std::iter::once(declare).chain(delivered).collect())
+            }
+        }
+    }
+
+    fn stored(
+        &mut self,
+        rust_name: &str,
+        ty: Type,
+        lifted: Lifted,
+    ) -> (LocalName, Vec<go::Statement>) {
+        let name = LocalName::new(rust_name, &self.visible);
+        self.visible.push(name.clone());
+        let var = go::Statement::Var {
+            name: name.clone(),
+            ty,
+            init: lifted.value,
+        };
+        (name, lifted.before.into_iter().chain([var]).collect())
+    }
+
+    fn deliver(&mut self, source: &Expr<Type>, destination: &Destination) -> Vec<go::Statement> {
+        match &source.kind {
+            Kind::If {
                 condition,
                 then,
                 otherwise,
-            } => go::Statement::If {
-                condition: self.expr(condition),
-                then: self.block(then),
-                otherwise: self.block(otherwise),
-            },
-        };
-        self.visible.truncate(outside);
-        lets.into_iter().chain([tail]).collect()
+            } => {
+                let Lifted { before, value } = self.value(condition);
+                let branches = go::Statement::If {
+                    condition: value,
+                    then: self.scope(&then.lets, &then.value, destination),
+                    otherwise: self.scope(&otherwise.lets, &otherwise.value, destination),
+                };
+                before.into_iter().chain([branches]).collect()
+            }
+            Kind::Block(Block { lets, value }) => {
+                vec![go::Statement::Block(self.scope(lets, value, destination))]
+            }
+            Kind::Binary {
+                operator: Operator::Logical(operator),
+                left,
+                right,
+            } if form(right) > Form::Expression => {
+                let Lifted { before, value } = self.value(left);
+                let right = self.scope(&[], right, destination);
+                let skipped = |value| vec![destination.receive(go::Expr::Bool(value))];
+                let (then, otherwise) = match operator {
+                    Logical::And => (right, skipped(false)),
+                    Logical::Or => (skipped(true), right),
+                };
+                let branches = go::Statement::If {
+                    condition: value,
+                    then,
+                    otherwise,
+                };
+                before.into_iter().chain([branches]).collect()
+            }
+            _ => {
+                let Lifted { before, value } = self.value(source);
+                let received = destination.receive(value);
+                before.into_iter().chain([received]).collect()
+            }
+        }
     }
 
-    fn expr(&mut self, source: &Expr<Type>) -> go::Expr {
+    fn fixed(&mut self, source: &Expr<Type>) -> Lifted {
+        let lifted = self.value(source);
+        if !lifted.value.has_call() {
+            return lifted;
+        }
+        let (name, before) = self.stored("value", source.ty, lifted);
+        let value = go::Expr::Local(name);
+        Lifted { before, value }
+    }
+
+    fn operands(&mut self, sources: &[&Expr<Type>]) -> (Vec<go::Statement>, Vec<go::Expr>) {
+        let last = sources
+            .iter()
+            .rposition(|source| form(source) > Form::Expression);
+        let lifted = sources.iter().enumerate().map(|(index, source)| {
+            let Lifted { before, value } = match last {
+                Some(last) if index < last => self.fixed(source),
+                _ => self.value(source),
+            };
+            (before, value)
+        });
+        let (before, values): (Vec<_>, _) = lifted.unzip();
+        (before.into_iter().flatten().collect(), values)
+    }
+
+    fn value(&mut self, source: &Expr<Type>) -> Lifted {
+        let plain = |value| Lifted {
+            before: Vec::new(),
+            value,
+        };
         match &source.kind {
-            Kind::Bool(value) => go::Expr::Bool(*value),
-            Kind::Integer { sign, magnitude } => go::Expr::Integer {
+            Kind::Bool(value) => plain(go::Expr::Bool(*value)),
+            Kind::Integer { sign, magnitude } => plain(go::Expr::Integer {
                 sign: *sign,
                 magnitude: *magnitude,
-            },
-            Kind::Local(local) => go::Expr::Local(self.names[local].clone()),
-            Kind::Not(operand) => go::Expr::Not(Box::new(self.expr(operand))),
+            }),
+            Kind::Local(local) => plain(go::Expr::Local(self.names[local].clone())),
+            Kind::Not(operand) => {
+                let Lifted { before, value } = self.value(operand);
+                let value = go::Expr::Not(Box::new(value));
+                Lifted { before, value }
+            }
             Kind::Negative(operand) => {
                 let type_argument = match operand.kind {
                     Kind::Integer { .. } => Some(source.ty),
@@ -108,13 +269,13 @@ impl Lowering<'_> {
                 };
                 let helper = HelperName::Neg;
                 self.helpers.insert(helper);
-                go::Expr::Call {
-                    callee: go::Callee::Helper {
-                        helper,
-                        type_argument,
-                    },
-                    arguments: vec![self.expr(operand)],
-                }
+                let (before, arguments) = self.operands(&[operand]);
+                let callee = go::Callee::Helper {
+                    helper,
+                    type_argument,
+                };
+                let value = go::Expr::Call { callee, arguments };
+                Lifted { before, value }
             }
             Kind::Arithmetic {
                 operator,
@@ -125,11 +286,13 @@ impl Lowering<'_> {
                     (_, Kind::Integer { .. }, Kind::Integer { .. }) => Some(source.ty),
                     (Arithmetic::Divide(operator), _, Kind::Integer { sign, magnitude }) => {
                         if let Some(divisor) = go::Divisor::new(*sign, *magnitude) {
-                            return go::Expr::Division {
+                            let Lifted { before, value } = self.value(left);
+                            let value = go::Expr::Division {
                                 operator: *operator,
-                                dividend: Box::new(self.expr(left)),
+                                dividend: Box::new(value),
                                 divisor,
                             };
+                            return Lifted { before, value };
                         }
                         None
                     }
@@ -143,34 +306,53 @@ impl Lowering<'_> {
                     Arithmetic::Divide(Division::Remainder) => HelperName::Rem,
                 };
                 self.helpers.insert(helper);
-                go::Expr::Call {
-                    callee: go::Callee::Helper {
-                        helper,
-                        type_argument,
-                    },
-                    arguments: vec![self.expr(left), self.expr(right)],
-                }
+                let (before, arguments) = self.operands(&[left, right]);
+                let callee = go::Callee::Helper {
+                    helper,
+                    type_argument,
+                };
+                let value = go::Expr::Call { callee, arguments };
+                Lifted { before, value }
             }
             Kind::Binary {
                 operator,
                 left,
                 right,
-            } => go::Expr::Binary {
-                operator: *operator,
-                left: Box::new(self.expr(left)),
-                right: Box::new(self.expr(right)),
-            },
+            } => {
+                let left = match (operator, form(right)) {
+                    (_, Form::Expression) => self.value(left),
+                    (Operator::Logical(_), _) => return self.held(source),
+                    (Operator::Equality(_) | Operator::Ordering(_), _) => self.fixed(left),
+                };
+                let right = self.value(right);
+                let value = go::Expr::Binary {
+                    operator: *operator,
+                    left: Box::new(left.value),
+                    right: Box::new(right.value),
+                };
+                Lifted {
+                    before: left.before.into_iter().chain(right.before).collect(),
+                    value,
+                }
+            }
             Kind::Call {
                 function,
                 arguments,
-            } => go::Expr::Call {
-                callee: go::Callee::Item(function.clone()),
-                arguments: arguments
-                    .iter()
-                    .map(|argument| self.expr(argument))
-                    .collect(),
-            },
+            } => {
+                let arguments: Vec<_> = arguments.iter().collect();
+                let (before, arguments) = self.operands(&arguments);
+                let callee = go::Callee::Item(function.clone());
+                let value = go::Expr::Call { callee, arguments };
+                Lifted { before, value }
+            }
+            Kind::If { .. } | Kind::Block(_) => self.held(source),
         }
+    }
+
+    fn held(&mut self, source: &Expr<Type>) -> Lifted {
+        let (name, before) = self.variable("value", source);
+        let value = go::Expr::Local(name);
+        Lifted { before, value }
     }
 }
 
@@ -178,7 +360,7 @@ impl Lowering<'_> {
 mod tests {
     use super::*;
     use crate::names::ItemName;
-    use crate::primitive::{Equality, Integer, Operator, Sign};
+    use crate::primitive::{Equality, Integer, Sign};
     use std::hash::{BuildHasher, RandomState};
 
     #[test]
@@ -204,7 +386,7 @@ mod tests {
                 result: Type::Bool,
                 body: Block {
                     lets: vec![],
-                    tail: Tail::Value(Expr {
+                    value: Box::new(Expr {
                         ty: Type::Bool,
                         kind: Kind::Bool(true),
                     }),
@@ -288,7 +470,7 @@ mod tests {
                 result: Type::Bool,
                 body: Block {
                     lets: vec![],
-                    tail: Tail::Value(bool(kind)),
+                    value: Box::new(bool(kind)),
                 },
             });
             assert_eq!(lowered.body, [go::Statement::Return(expected)]);
@@ -322,7 +504,7 @@ mod tests {
                         local: LocalId(0),
                         init: bool(Kind::Bool(false)),
                     }],
-                    tail: Tail::Value(bool(Kind::Bool(true))),
+                    value: Box::new(bool(Kind::Bool(true))),
                 },
             });
             let var = go::Statement::Var {
@@ -347,14 +529,12 @@ mod tests {
         let outer = LocalName::new("a", &[]);
         let inner = LocalName::new("a", std::slice::from_ref(&outer));
         let [first, second, third] = [0, 1, 2].map(LocalId);
-        let branch = |local| {
-            Box::new(Block {
-                lets: vec![Let {
-                    local,
-                    init: bool(Kind::Local(first)),
-                }],
-                tail: Tail::Value(bool(Kind::Local(local))),
-            })
+        let branch = |local| Block {
+            lets: vec![Let {
+                local,
+                init: bool(Kind::Local(first)),
+            }],
+            value: Box::new(bool(Kind::Local(local))),
         };
         let (lowered, _) = function(&Function {
             name: ItemName::from("f"),
@@ -369,11 +549,11 @@ mod tests {
             result: Type::Bool,
             body: Block {
                 lets: vec![],
-                tail: Tail::If {
-                    condition: bool(Kind::Local(first)),
+                value: Box::new(bool(Kind::If {
+                    condition: Box::new(bool(Kind::Local(first))),
                     then: branch(second),
                     otherwise: branch(third),
-                },
+                })),
             },
         });
         let [then, otherwise] = [(); 2].map(|()| {
@@ -489,7 +669,7 @@ mod tests {
                 result: ty,
                 body: Block {
                     lets: vec![],
-                    tail: Tail::Value(calculation),
+                    value: Box::new(calculation),
                 },
             });
             assert_eq!(lowered.body, [go::Statement::Return(expected)]);
@@ -526,7 +706,7 @@ mod tests {
                 result: ty,
                 body: Block {
                     lets: vec![],
-                    tail: Tail::Value(Expr {
+                    value: Box::new(Expr {
                         ty,
                         kind: Kind::Negative(operand),
                     }),
@@ -543,5 +723,531 @@ mod tests {
             assert_eq!(lowered.body, [go::Statement::Return(expected)]);
             assert_eq!(used, BTreeSet::from([helper]));
         }
+    }
+
+    #[test]
+    fn when_lower_with_if_in_let_then_returns_branches_that_assign_the_variable() {
+        let bool = |kind| Expr {
+            ty: Type::Bool,
+            kind,
+        };
+        let branch = |value| Block {
+            lets: vec![],
+            value: Box::new(bool(Kind::Bool(value))),
+        };
+        let [first, second] = [0, 1].map(LocalId);
+        let (lowered, _) = function(&Function {
+            name: ItemName::from("f"),
+            parameters: vec![first],
+            locals: ["a", "b"]
+                .map(|name| Local {
+                    name: name.to_string(),
+                    ty: Type::Bool,
+                    usage: Usage::Read,
+                })
+                .into(),
+            result: Type::Bool,
+            body: Block {
+                lets: vec![Let {
+                    local: second,
+                    init: bool(Kind::If {
+                        condition: Box::new(bool(Kind::Local(first))),
+                        then: branch(true),
+                        otherwise: branch(false),
+                    }),
+                }],
+                value: Box::new(bool(Kind::Local(second))),
+            },
+        });
+        let [a, b] = ["a", "b"].map(|name| LocalName::new(name, &[]));
+        let assign = |value| go::Statement::Assign {
+            name: b.clone(),
+            value: go::Expr::Bool(value),
+        };
+        let expected = [
+            go::Statement::Declare {
+                name: b.clone(),
+                ty: Type::Bool,
+            },
+            go::Statement::If {
+                condition: go::Expr::Local(a),
+                then: vec![assign(true)],
+                otherwise: vec![assign(false)],
+            },
+            go::Statement::Return(go::Expr::Local(b.clone())),
+        ];
+        assert_eq!(lowered.body, expected);
+    }
+
+    #[test]
+    fn when_lower_with_operation_on_an_if_then_returns_variable_declared_after_the_branches() {
+        let ty = Type::Integer(Integer::I8);
+        let [positive, negative] = [Sign::Positive, Sign::Negative];
+        let integer = |sign, magnitude| Expr {
+            ty,
+            kind: Kind::Integer { sign, magnitude },
+        };
+        let branches = || {
+            let branch = |sign| Block {
+                lets: vec![],
+                value: Box::new(integer(sign, 1)),
+            };
+            Box::new(Expr {
+                ty,
+                kind: Kind::If {
+                    condition: Box::new(Expr {
+                        ty: Type::Bool,
+                        kind: Kind::Bool(true),
+                    }),
+                    then: branch(positive),
+                    otherwise: branch(negative),
+                },
+            })
+        };
+        let value = LocalName::new("value", &[]);
+        let lifted = || go::Expr::Local(value.clone());
+        let written = |sign, magnitude| go::Expr::Integer { sign, magnitude };
+        let helper = |helper| go::Callee::Helper {
+            helper,
+            type_argument: None,
+        };
+        let cases = [
+            (
+                Kind::Negative(branches()),
+                go::Expr::Call {
+                    callee: helper(HelperName::Neg),
+                    arguments: vec![lifted()],
+                },
+            ),
+            (
+                Kind::Arithmetic {
+                    operator: Arithmetic::Add,
+                    left: branches(),
+                    right: Box::new(integer(positive, 2)),
+                },
+                go::Expr::Call {
+                    callee: helper(HelperName::Add),
+                    arguments: vec![lifted(), written(positive, 2)],
+                },
+            ),
+            (
+                Kind::Arithmetic {
+                    operator: Arithmetic::Divide(Division::Quotient),
+                    left: branches(),
+                    right: Box::new(integer(positive, 2)),
+                },
+                go::Expr::Division {
+                    operator: Division::Quotient,
+                    dividend: Box::new(lifted()),
+                    divisor: go::Divisor::new(positive, 2).unwrap(),
+                },
+            ),
+            (
+                Kind::Call {
+                    function: ItemName::from("g"),
+                    arguments: vec![*branches()],
+                },
+                go::Expr::Call {
+                    callee: go::Callee::Item(ItemName::from("g")),
+                    arguments: vec![lifted()],
+                },
+            ),
+        ];
+        for (kind, expected) in cases {
+            let (lowered, _) = function(&Function {
+                name: ItemName::from("f"),
+                parameters: vec![],
+                locals: vec![Local {
+                    name: "a".to_string(),
+                    ty,
+                    usage: Usage::Read,
+                }],
+                result: ty,
+                body: Block {
+                    lets: vec![Let {
+                        local: LocalId(0),
+                        init: Expr { ty, kind },
+                    }],
+                    value: Box::new(Expr {
+                        ty,
+                        kind: Kind::Local(LocalId(0)),
+                    }),
+                },
+            });
+            let assign = |sign| go::Statement::Assign {
+                name: value.clone(),
+                value: written(sign, 1),
+            };
+            let a = LocalName::new("a", &[]);
+            let expected = [
+                go::Statement::Declare {
+                    name: value.clone(),
+                    ty,
+                },
+                go::Statement::If {
+                    condition: go::Expr::Bool(true),
+                    then: vec![assign(positive)],
+                    otherwise: vec![assign(negative)],
+                },
+                go::Statement::Var {
+                    name: a.clone(),
+                    ty,
+                    init: expected,
+                },
+                go::Statement::Return(go::Expr::Local(a)),
+            ];
+            assert_eq!(lowered.body, expected);
+        }
+    }
+
+    #[test]
+    fn when_lower_with_if_after_other_arguments_then_returns_variables_for_those_that_call() {
+        let bool = |kind| Expr {
+            ty: Type::Bool,
+            kind,
+        };
+        let local = || Kind::Local(LocalId(0));
+        let called = |function: &str, arguments| Kind::Call {
+            function: ItemName::from(function),
+            arguments,
+        };
+        let not = |kind| bool(Kind::Not(Box::new(bool(kind))));
+        let branch = |value| Block {
+            lets: vec![],
+            value: Box::new(bool(Kind::Bool(value))),
+        };
+        let branches = Kind::If {
+            condition: Box::new(bool(local())),
+            then: branch(true),
+            otherwise: branch(false),
+        };
+        let arguments = vec![
+            not(local()),
+            not(called("g", vec![])),
+            bool(branches),
+            bool(called("g", vec![])),
+        ];
+        let (lowered, _) = function(&Function {
+            name: ItemName::from("f"),
+            parameters: vec![LocalId(0)],
+            locals: vec![Local {
+                name: "a".to_string(),
+                ty: Type::Bool,
+                usage: Usage::Read,
+            }],
+            result: Type::Bool,
+            body: Block {
+                lets: vec![],
+                value: Box::new(bool(called("h", arguments))),
+            },
+        });
+
+        let a = LocalName::new("a", &[]);
+        let value = LocalName::new("value", &[]);
+        let value2 = LocalName::new("value", std::slice::from_ref(&value));
+        let called = |function: &str, arguments| go::Expr::Call {
+            callee: go::Callee::Item(ItemName::from(function)),
+            arguments,
+        };
+        let not = |operand| go::Expr::Not(Box::new(operand));
+        let assign = |value| go::Statement::Assign {
+            name: value2.clone(),
+            value: go::Expr::Bool(value),
+        };
+        let expected = [
+            go::Statement::Var {
+                name: value.clone(),
+                ty: Type::Bool,
+                init: not(called("g", vec![])),
+            },
+            go::Statement::Declare {
+                name: value2.clone(),
+                ty: Type::Bool,
+            },
+            go::Statement::If {
+                condition: go::Expr::Local(a.clone()),
+                then: vec![assign(true)],
+                otherwise: vec![assign(false)],
+            },
+            go::Statement::Return(called(
+                "h",
+                vec![
+                    not(go::Expr::Local(a)),
+                    go::Expr::Local(value),
+                    go::Expr::Local(value2.clone()),
+                    called("g", vec![]),
+                ],
+            )),
+        ];
+        assert_eq!(lowered.body, expected);
+    }
+
+    #[test]
+    fn when_lower_with_if_on_the_right_of_comparison_then_returns_call_on_the_left_before_it() {
+        let bool = |kind| {
+            Box::new(Expr {
+                ty: Type::Bool,
+                kind,
+            })
+        };
+        let branch = |value| Block {
+            lets: vec![],
+            value: bool(Kind::Bool(value)),
+        };
+        let operator = Operator::Equality(Equality::Equal);
+        let comparison = Kind::Binary {
+            operator,
+            left: bool(Kind::Call {
+                function: ItemName::from("g"),
+                arguments: vec![],
+            }),
+            right: bool(Kind::Binary {
+                operator: Operator::Logical(Logical::And),
+                left: bool(Kind::If {
+                    condition: bool(Kind::Bool(true)),
+                    then: branch(true),
+                    otherwise: branch(false),
+                }),
+                right: bool(Kind::Bool(true)),
+            }),
+        };
+        let (lowered, _) = function(&Function {
+            name: ItemName::from("f"),
+            parameters: vec![],
+            locals: vec![],
+            result: Type::Bool,
+            body: Block {
+                lets: vec![],
+                value: bool(comparison),
+            },
+        });
+
+        let value = LocalName::new("value", &[]);
+        let value2 = LocalName::new("value", std::slice::from_ref(&value));
+        let assign = |value| go::Statement::Assign {
+            name: value2.clone(),
+            value: go::Expr::Bool(value),
+        };
+        let expected = [
+            go::Statement::Var {
+                name: value.clone(),
+                ty: Type::Bool,
+                init: go::Expr::Call {
+                    callee: go::Callee::Item(ItemName::from("g")),
+                    arguments: vec![],
+                },
+            },
+            go::Statement::Declare {
+                name: value2.clone(),
+                ty: Type::Bool,
+            },
+            go::Statement::If {
+                condition: go::Expr::Bool(true),
+                then: vec![assign(true)],
+                otherwise: vec![assign(false)],
+            },
+            go::Statement::Return(go::Expr::Binary {
+                operator,
+                left: Box::new(go::Expr::Local(value)),
+                right: Box::new(go::Expr::Binary {
+                    operator: Operator::Logical(Logical::And),
+                    left: Box::new(go::Expr::Local(value2.clone())),
+                    right: Box::new(go::Expr::Bool(true)),
+                }),
+            }),
+        ];
+        assert_eq!(lowered.body, expected);
+    }
+
+    #[test]
+    fn when_lower_with_block_on_the_right_of_logical_then_returns_branch_that_skips_it() {
+        let bool = |kind| Expr {
+            ty: Type::Bool,
+            kind,
+        };
+        let [first, second] = [0, 1].map(LocalId);
+        let [a, b, value] = ["a", "b", "value"].map(|name| LocalName::new(name, &[]));
+        for operator in [Logical::And, Logical::Or] {
+            let logical = || Kind::Binary {
+                operator: Operator::Logical(operator),
+                left: Box::new(bool(Kind::Local(first))),
+                right: Box::new(bool(Kind::Block(Block {
+                    lets: vec![Let {
+                        local: second,
+                        init: bool(Kind::Bool(true)),
+                    }],
+                    value: Box::new(bool(Kind::Local(second))),
+                }))),
+            };
+            let branches = |receive: &dyn Fn(go::Expr) -> go::Statement| {
+                let var = go::Statement::Var {
+                    name: b.clone(),
+                    ty: Type::Bool,
+                    init: go::Expr::Bool(true),
+                };
+                let right = vec![var, receive(go::Expr::Local(b.clone()))];
+                let (then, otherwise) = match operator {
+                    Logical::And => (right, vec![receive(go::Expr::Bool(false))]),
+                    Logical::Or => (vec![receive(go::Expr::Bool(true))], right),
+                };
+                go::Statement::If {
+                    condition: go::Expr::Local(a.clone()),
+                    then,
+                    otherwise,
+                }
+            };
+            let assigned = branches(&|assigned| go::Statement::Assign {
+                name: value.clone(),
+                value: assigned,
+            });
+            let declare = go::Statement::Declare {
+                name: value.clone(),
+                ty: Type::Bool,
+            };
+            let negated = go::Expr::Not(Box::new(go::Expr::Local(value.clone())));
+            let cases = [
+                (logical(), vec![branches(&go::Statement::Return)]),
+                (
+                    Kind::Not(Box::new(bool(logical()))),
+                    vec![declare, assigned, go::Statement::Return(negated)],
+                ),
+            ];
+            for (kind, expected) in cases {
+                let (lowered, _) = function(&Function {
+                    name: ItemName::from("f"),
+                    parameters: vec![first],
+                    locals: ["a", "b"]
+                        .map(|name| Local {
+                            name: name.to_string(),
+                            ty: Type::Bool,
+                            usage: Usage::Read,
+                        })
+                        .into(),
+                    result: Type::Bool,
+                    body: Block {
+                        lets: vec![],
+                        value: Box::new(bool(kind)),
+                    },
+                });
+                assert_eq!(lowered.body, expected, "{operator:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn when_lower_with_block_as_condition_then_returns_it_in_a_scope_before_the_if() {
+        let bool = |kind| Expr {
+            ty: Type::Bool,
+            kind,
+        };
+        let branch = |value| Block {
+            lets: vec![],
+            value: Box::new(bool(Kind::Bool(value))),
+        };
+        let [first, second] = [0, 1].map(LocalId);
+        let condition = Kind::Block(Block {
+            lets: vec![Let {
+                local: second,
+                init: bool(Kind::Local(first)),
+            }],
+            value: Box::new(bool(Kind::Local(second))),
+        });
+        let (lowered, _) = function(&Function {
+            name: ItemName::from("f"),
+            parameters: vec![first],
+            locals: ["a", "a"]
+                .map(|name| Local {
+                    name: name.to_string(),
+                    ty: Type::Bool,
+                    usage: Usage::Read,
+                })
+                .into(),
+            result: Type::Bool,
+            body: Block {
+                lets: vec![],
+                value: Box::new(bool(Kind::If {
+                    condition: Box::new(bool(condition)),
+                    then: branch(true),
+                    otherwise: branch(false),
+                })),
+            },
+        });
+        let a = LocalName::new("a", &[]);
+        let a2 = LocalName::new("a", std::slice::from_ref(&a));
+        let value = LocalName::new("value", &[]);
+        let expected = [
+            go::Statement::Declare {
+                name: value.clone(),
+                ty: Type::Bool,
+            },
+            go::Statement::Block(vec![
+                go::Statement::Var {
+                    name: a2.clone(),
+                    ty: Type::Bool,
+                    init: go::Expr::Local(a),
+                },
+                go::Statement::Assign {
+                    name: value.clone(),
+                    value: go::Expr::Local(a2),
+                },
+            ]),
+            go::Statement::If {
+                condition: go::Expr::Local(value),
+                then: vec![go::Statement::Return(go::Expr::Bool(true))],
+                otherwise: vec![go::Statement::Return(go::Expr::Bool(false))],
+            },
+        ];
+        assert_eq!(lowered.body, expected);
+    }
+
+    #[test]
+    fn when_lower_with_block_at_the_end_of_a_block_then_returns_both_in_one_scope() {
+        let bool = |kind| Expr {
+            ty: Type::Bool,
+            kind,
+        };
+        let [first, second] = [0, 1].map(LocalId);
+        let inner = Block {
+            lets: vec![Let {
+                local: second,
+                init: bool(Kind::Local(first)),
+            }],
+            value: Box::new(bool(Kind::Local(second))),
+        };
+        let (lowered, _) = function(&Function {
+            name: ItemName::from("f"),
+            parameters: vec![],
+            locals: ["a", "a"]
+                .map(|name| Local {
+                    name: name.to_string(),
+                    ty: Type::Bool,
+                    usage: Usage::Read,
+                })
+                .into(),
+            result: Type::Bool,
+            body: Block {
+                lets: vec![Let {
+                    local: first,
+                    init: bool(Kind::Bool(true)),
+                }],
+                value: Box::new(bool(Kind::Block(inner))),
+            },
+        });
+        let a = LocalName::new("a", &[]);
+        let a2 = LocalName::new("a", std::slice::from_ref(&a));
+        let expected = [
+            go::Statement::Var {
+                name: a.clone(),
+                ty: Type::Bool,
+                init: go::Expr::Bool(true),
+            },
+            go::Statement::Var {
+                name: a2.clone(),
+                ty: Type::Bool,
+                init: go::Expr::Local(a),
+            },
+            go::Statement::Return(go::Expr::Local(a2)),
+        ];
+        assert_eq!(lowered.body, expected);
     }
 }

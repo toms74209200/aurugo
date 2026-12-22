@@ -23,7 +23,7 @@ pub(crate) struct Parameter {
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct Block {
     pub(crate) lets: Vec<Let>,
-    pub(crate) tail: Tail,
+    pub(crate) value: Box<Expr>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -31,16 +31,6 @@ pub(crate) struct Let {
     pub(crate) name: Name,
     pub(crate) ty: Option<Name>,
     pub(crate) init: Expr,
-}
-
-#[derive(Debug, PartialEq, Eq)]
-pub(crate) enum Tail {
-    Value(Expr),
-    If {
-        condition: Expr,
-        then: Box<Block>,
-        otherwise: Box<Block>,
-    },
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -73,4 +63,10 @@ pub(crate) enum Kind {
         function: String,
         arguments: Vec<Expr>,
     },
+    If {
+        condition: Box<Expr>,
+        then: Block,
+        otherwise: Block,
+    },
+    Block(Block),
 }
