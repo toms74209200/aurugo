@@ -1,22 +1,14 @@
 use std::collections::BTreeSet;
 use std::fmt::{Display, Formatter, Result};
 
-use crate::names::{ItemName, LocalName, PackageName};
-use crate::primitive::{
-    Arithmetic, Division, Equality, Integer, Logical, Operator, Ordering, Sign, Type,
-};
+use crate::names::{HelperName, ItemName, LocalName, PackageName};
+use crate::primitive::{Division, Equality, Integer, Logical, Operator, Ordering, Sign, Type};
 
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct File {
     pub(crate) package: PackageName,
     pub(crate) functions: Vec<Function>,
-    pub(crate) helpers: BTreeSet<Helper>,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub(crate) enum Helper {
-    Calculate(Arithmetic),
-    Negate,
+    pub(crate) helpers: BTreeSet<HelperName>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -72,7 +64,7 @@ pub(crate) enum Expr {
 pub(crate) enum Callee {
     Item(ItemName),
     Helper {
-        helper: Helper,
+        helper: HelperName,
         type_argument: Option<Type>,
     },
 }
@@ -112,9 +104,70 @@ impl Display for File {
         if !self.helpers.is_empty() {
             f.write_str(INTEGER_CONSTRAINT)?;
         }
-        self.helpers
-            .iter()
-            .try_for_each(|helper| write!(f, "{helper}"))
+        for helper in &self.helpers {
+            let (result, definition) = match helper {
+                HelperName::Add => (
+                    "returns a + b, or panics if T cannot hold it.",
+                    r#"[T integer](a, b T) T {
+	sum := a + b
+	if (sum < a) != (b < 0) {
+		panic("attempt to add with overflow")
+	}
+	return sum
+}"#,
+                ),
+                HelperName::Sub => (
+                    "returns a - b, or panics if T cannot hold it.",
+                    r#"[T integer](a, b T) T {
+	difference := a - b
+	if (difference > a) != (b < 0) {
+		panic("attempt to subtract with overflow")
+	}
+	return difference
+}"#,
+                ),
+                HelperName::Mul => (
+                    "returns a * b, or panics if T cannot hold it.",
+                    r#"[T integer](a, b T) T {
+	product := a * b
+	if b != 0 && (product/b != a || a < 0 && b < 0 && product < 0) {
+		panic("attempt to multiply with overflow")
+	}
+	return product
+}"#,
+                ),
+                HelperName::Div => (
+                    "returns a / b, or panics if b is 0 or T cannot hold the result.",
+                    r#"[T integer](a, b T) T {
+	quotient := a / b
+	if a < 0 && b < 0 && quotient < 0 {
+		panic("attempt to divide with overflow")
+	}
+	return quotient
+}"#,
+                ),
+                HelperName::Rem => (
+                    "returns a % b, or panics if b is 0 or T cannot hold a / b.",
+                    r#"[T integer](a, b T) T {
+	if a < 0 && b < 0 && a/b < 0 {
+		panic("attempt to calculate the remainder with overflow")
+	}
+	return a % b
+}"#,
+                ),
+                HelperName::Neg => (
+                    "returns -a, or panics if T cannot hold it.",
+                    r#"[T integer](a T) T {
+	if a < 0 && -a < 0 {
+		panic("attempt to negate with overflow")
+	}
+	return -a
+}"#,
+                ),
+            };
+            write!(f, "\n// {helper} {result}\nfunc {helper}{definition}\n")?;
+        }
+        Ok(())
     }
 }
 
@@ -124,103 +177,18 @@ type integer interface {
 }
 ";
 
-impl Display for Helper {
-    fn fmt(&self, f: &mut Formatter<'_>) -> Result {
-        f.write_str(match self {
-            Helper::Calculate(Arithmetic::Add) => {
-                r#"
-// add returns a + b, or panics if T cannot hold it.
-func add[T integer](a, b T) T {
-	sum := a + b
-	if (sum < a) != (b < 0) {
-		panic("attempt to add with overflow")
-	}
-	return sum
-}
-"#
-            }
-            Helper::Calculate(Arithmetic::Subtract) => {
-                r#"
-// sub returns a - b, or panics if T cannot hold it.
-func sub[T integer](a, b T) T {
-	difference := a - b
-	if (difference > a) != (b < 0) {
-		panic("attempt to subtract with overflow")
-	}
-	return difference
-}
-"#
-            }
-            Helper::Calculate(Arithmetic::Multiply) => {
-                r#"
-// mul returns a * b, or panics if T cannot hold it.
-func mul[T integer](a, b T) T {
-	product := a * b
-	if b != 0 && (product/b != a || a < 0 && b < 0 && product < 0) {
-		panic("attempt to multiply with overflow")
-	}
-	return product
-}
-"#
-            }
-            Helper::Calculate(Arithmetic::Divide(Division::Quotient)) => {
-                r#"
-// div returns a / b, or panics if b is 0 or T cannot hold the result.
-func div[T integer](a, b T) T {
-	quotient := a / b
-	if a < 0 && b < 0 && quotient < 0 {
-		panic("attempt to divide with overflow")
-	}
-	return quotient
-}
-"#
-            }
-            Helper::Calculate(Arithmetic::Divide(Division::Remainder)) => {
-                r#"
-// rem returns a % b, or panics if b is 0 or T cannot hold a / b.
-func rem[T integer](a, b T) T {
-	if a < 0 && b < 0 && a/b < 0 {
-		panic("attempt to calculate the remainder with overflow")
-	}
-	return a % b
-}
-"#
-            }
-            Helper::Negate => {
-                r#"
-// neg returns -a, or panics if T cannot hold it.
-func neg[T integer](a T) T {
-	if a < 0 && -a < 0 {
-		panic("attempt to negate with overflow")
-	}
-	return -a
-}
-"#
-            }
-        })
-    }
-}
-
 impl Display for Callee {
     fn fmt(&self, f: &mut Formatter<'_>) -> Result {
-        let (helper, type_argument) = match self {
-            Callee::Item(name) => return write!(f, "{name}"),
+        match self {
+            Callee::Item(name) => write!(f, "{name}"),
             Callee::Helper {
                 helper,
-                type_argument,
-            } => (helper, type_argument),
-        };
-        let name = match helper {
-            Helper::Calculate(Arithmetic::Add) => "add",
-            Helper::Calculate(Arithmetic::Subtract) => "sub",
-            Helper::Calculate(Arithmetic::Multiply) => "mul",
-            Helper::Calculate(Arithmetic::Divide(Division::Quotient)) => "div",
-            Helper::Calculate(Arithmetic::Divide(Division::Remainder)) => "rem",
-            Helper::Negate => "neg",
-        };
-        match type_argument {
-            Some(ty) => write!(f, "{name}[{ty}]"),
-            None => f.write_str(name),
+                type_argument: Some(ty),
+            } => write!(f, "{helper}[{ty}]"),
+            Callee::Helper {
+                helper,
+                type_argument: None,
+            } => write!(f, "{helper}"),
         }
     }
 }
@@ -653,18 +621,12 @@ mod tests {
     #[test]
     fn when_display_with_helpers_then_returns_the_definition_each_call_needs() {
         let cases = [
-            (Helper::Calculate(Arithmetic::Add), "add"),
-            (Helper::Calculate(Arithmetic::Subtract), "sub"),
-            (Helper::Calculate(Arithmetic::Multiply), "mul"),
-            (
-                Helper::Calculate(Arithmetic::Divide(Division::Quotient)),
-                "div",
-            ),
-            (
-                Helper::Calculate(Arithmetic::Divide(Division::Remainder)),
-                "rem",
-            ),
-            (Helper::Negate, "neg"),
+            (HelperName::Add, "add"),
+            (HelperName::Sub, "sub"),
+            (HelperName::Mul, "mul"),
+            (HelperName::Div, "div"),
+            (HelperName::Rem, "rem"),
+            (HelperName::Neg, "neg"),
         ];
         for (helper, name) in cases {
             let package = format!("p{}", RandomState::new().hash_one("package"));

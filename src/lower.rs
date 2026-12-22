@@ -1,8 +1,8 @@
 use std::collections::{BTreeSet, HashMap};
 
 use crate::go;
-use crate::names::{LocalName, PackageName};
-use crate::primitive::{Arithmetic, Type};
+use crate::names::{HelperName, LocalName, PackageName};
+use crate::primitive::{Arithmetic, Division, Type};
 use crate::program::{Block, Expr, Function, Kind, Let, Local, LocalId, Program, Tail, Usage};
 
 pub(crate) fn lower(package: &PackageName, program: &Program) -> go::File {
@@ -15,7 +15,7 @@ pub(crate) fn lower(package: &PackageName, program: &Program) -> go::File {
     }
 }
 
-fn function(source: &Function) -> (go::Function, BTreeSet<go::Helper>) {
+fn function(source: &Function) -> (go::Function, BTreeSet<HelperName>) {
     let visible = source
         .parameters
         .iter()
@@ -50,7 +50,7 @@ struct Lowering<'a> {
     locals: &'a [Local<Type>],
     names: HashMap<LocalId, LocalName>,
     visible: Vec<LocalName>,
-    helpers: BTreeSet<go::Helper>,
+    helpers: BTreeSet<HelperName>,
 }
 
 impl Lowering<'_> {
@@ -106,7 +106,7 @@ impl Lowering<'_> {
                     Kind::Integer { .. } => Some(source.ty),
                     _ => None,
                 };
-                let helper = go::Helper::Negate;
+                let helper = HelperName::Neg;
                 self.helpers.insert(helper);
                 go::Expr::Call {
                     callee: go::Callee::Helper {
@@ -135,7 +135,13 @@ impl Lowering<'_> {
                         divisor,
                     };
                 }
-                let helper = go::Helper::Calculate(*operator);
+                let helper = match operator {
+                    Arithmetic::Add => HelperName::Add,
+                    Arithmetic::Subtract => HelperName::Sub,
+                    Arithmetic::Multiply => HelperName::Mul,
+                    Arithmetic::Divide(Division::Quotient) => HelperName::Div,
+                    Arithmetic::Divide(Division::Remainder) => HelperName::Rem,
+                };
                 self.helpers.insert(helper);
                 go::Expr::Call {
                     callee: go::Callee::Helper {
@@ -172,7 +178,7 @@ impl Lowering<'_> {
 mod tests {
     use super::*;
     use crate::names::ItemName;
-    use crate::primitive::{Division, Equality, Integer, Operator, Sign};
+    use crate::primitive::{Equality, Integer, Operator, Sign};
     use std::hash::{BuildHasher, RandomState};
 
     #[test]
@@ -395,8 +401,8 @@ mod tests {
         let written = |sign, magnitude| go::Expr::Integer { sign, magnitude };
         let local = || go::Expr::Local(LocalName::new("a", &[]));
         let quotient = Arithmetic::Divide(Division::Quotient);
-        let called = |operator, type_argument, arguments| {
-            let helper = go::Helper::Calculate(operator);
+        let remainder = Arithmetic::Divide(Division::Remainder);
+        let called = |helper, type_argument, arguments| {
             let callee = go::Callee::Helper {
                 helper,
                 type_argument,
@@ -416,23 +422,35 @@ mod tests {
         let cases = [
             (
                 (Arithmetic::Add, variable(), variable()),
-                called(Arithmetic::Add, None, vec![local(), local()]),
+                called(HelperName::Add, None, vec![local(), local()]),
             ),
             (
                 (Arithmetic::Add, variable(), integer(positive, 2)),
-                called(Arithmetic::Add, None, vec![local(), written(positive, 2)]),
+                called(HelperName::Add, None, vec![local(), written(positive, 2)]),
+            ),
+            (
+                (Arithmetic::Subtract, variable(), variable()),
+                called(HelperName::Sub, None, vec![local(), local()]),
+            ),
+            (
+                (Arithmetic::Multiply, variable(), variable()),
+                called(HelperName::Mul, None, vec![local(), local()]),
+            ),
+            (
+                (remainder, variable(), variable()),
+                called(HelperName::Rem, None, vec![local(), local()]),
             ),
             (
                 (quotient, variable(), variable()),
-                called(quotient, None, vec![local(), local()]),
+                called(HelperName::Div, None, vec![local(), local()]),
             ),
             (
                 (quotient, variable(), integer(positive, 0)),
-                called(quotient, None, vec![local(), written(positive, 0)]),
+                called(HelperName::Div, None, vec![local(), written(positive, 0)]),
             ),
             (
                 (quotient, variable(), integer(negative, 1)),
-                called(quotient, None, vec![local(), written(negative, 1)]),
+                called(HelperName::Div, None, vec![local(), written(negative, 1)]),
             ),
             (
                 (quotient, variable(), integer(positive, 1)),
@@ -445,7 +463,7 @@ mod tests {
             (
                 (quotient, integer(positive, 7), integer(positive, 2)),
                 called(
-                    quotient,
+                    HelperName::Div,
                     Some(ty),
                     vec![written(positive, 7), written(positive, 2)],
                 ),
@@ -514,7 +532,7 @@ mod tests {
                     }),
                 },
             });
-            let helper = go::Helper::Negate;
+            let helper = HelperName::Neg;
             let expected = go::Expr::Call {
                 callee: go::Callee::Helper {
                     helper,
