@@ -2,4 +2,5 @@ text = '''
 A pull request is one task, on its own branch, made of minimal commits.
 - Branch from the current master
 - Its body closes the issue of the task: `Closes #<number>`
-- It is done when its checks pass, and is merged with a merge commit'''
+- It is done when its checks pass, and is merged with a merge commit
+- No line credits the tool that wrote the change'''

@@ -9,3 +9,6 @@ The goal is aurugo as `docs/design.md` describes it.
 - The pull request of a task closes its issue: its body carries `Closes #<number>`
 - An accepted `task` finding is opened as a task issue
 - A mistranslation, where the Go code compiles but behaves differently, comes before new coverage
+- The agent that runs the loop does not write the code: it gives each task to an agent of its own, and the review to another one
+- A task that needs a new structure is designed before it is implemented, by an agent that tries the risky parts in code first
+- What is learned about how to work goes into the policies, the rules or this file, where every agent reads it, not into the memory of one agent

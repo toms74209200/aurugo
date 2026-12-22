@@ -4,4 +4,6 @@ docs/ says what aurugo and its development are meant to be, and why: the
 reason for each choice, and why not the alternatives.
 What exists today, how it works in detail and what is left to do are in the
 code, the rules, the policies and the issues. The docs stand on their own:
-they tell no history and rely on no other project.'''
+they tell no history and rely on no other project.
+docs/design.md has the form of a design doc: background, goals and non-goals
+with their reasons, design, alternatives considered, risks and open questions.'''

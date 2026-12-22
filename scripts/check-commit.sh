@@ -86,6 +86,10 @@ if printf '%s\n' "$msg" | grep -qiE '\[(skip ci|ci skip|no ci|skip actions|actio
 	violate "message must not skip CI; remove \"[skip ci]\" or \"skip-checks: true\""
 fi
 
+if printf '%s\n' "$msg" | grep -qiE '^(co-authored-by|claude-session):|generated with .*claude'; then
+	violate "message must not credit the tool that wrote it; remove the attribution lines"
+fi
+
 if [ -n "$second" ]; then
 	violate "separate the subject from the body with a blank line"
 fi
