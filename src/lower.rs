@@ -121,20 +121,20 @@ impl Lowering<'_> {
                 left,
                 right,
             } => {
-                let (type_argument, divisor) = match (&left.kind, &right.kind) {
-                    (Kind::Integer { .. }, Kind::Integer { .. }) => (Some(source.ty), None),
-                    (_, Kind::Integer { sign, magnitude }) => {
-                        (None, go::Divisor::new(*sign, *magnitude))
+                let type_argument = match (operator, &left.kind, &right.kind) {
+                    (_, Kind::Integer { .. }, Kind::Integer { .. }) => Some(source.ty),
+                    (Arithmetic::Divide(operator), _, Kind::Integer { sign, magnitude }) => {
+                        if let Some(divisor) = go::Divisor::new(*sign, *magnitude) {
+                            return go::Expr::Division {
+                                operator: *operator,
+                                dividend: Box::new(self.expr(left)),
+                                divisor,
+                            };
+                        }
+                        None
                     }
-                    _ => (None, None),
+                    _ => None,
                 };
-                if let (Arithmetic::Divide(operator), Some(divisor)) = (operator, divisor) {
-                    return go::Expr::Division {
-                        operator: *operator,
-                        dividend: Box::new(self.expr(left)),
-                        divisor,
-                    };
-                }
                 let helper = match operator {
                     Arithmetic::Add => HelperName::Add,
                     Arithmetic::Subtract => HelperName::Sub,
