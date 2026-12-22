@@ -31,8 +31,6 @@ const PREDECLARED: [&str; 13] = [
     "uint64", "uint8",
 ];
 
-const HELPERS: [&str; 6] = ["add", "div", "mul", "neg", "rem", "sub"];
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PackageName(String);
 
@@ -89,6 +87,29 @@ impl From<&str> for ItemName {
     }
 }
 
+macro_rules! helper_names {
+    ($($helper:ident $text:literal),+) => {
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+        pub(crate) enum HelperName {
+            $($helper),+
+        }
+
+        impl HelperName {
+            const ALL: &[&str] = &[$($text),+];
+        }
+
+        impl std::fmt::Display for HelperName {
+            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str(match self {
+                    $(HelperName::$helper => $text),+
+                })
+            }
+        }
+    };
+}
+
+helper_names!(Add "add", Sub "sub", Mul "mul", Div "div", Rem "rem", Neg "neg");
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct LocalName(String);
 
@@ -102,7 +123,7 @@ impl LocalName {
     pub(crate) fn new(rust_name: &str, visible: &[LocalName]) -> Self {
         let reserved = KEYWORDS.contains(&rust_name)
             || PREDECLARED.contains(&rust_name)
-            || HELPERS.contains(&rust_name)
+            || HelperName::ALL.contains(&rust_name)
             || rust_name.starts_with(char::is_uppercase);
         let base = if reserved {
             format!("{rust_name}_")

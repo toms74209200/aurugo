@@ -45,7 +45,7 @@ pub(crate) enum Ordering {
     GreaterEqual,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Arithmetic {
     Add,
     Subtract,
@@ -53,7 +53,7 @@ pub(crate) enum Arithmetic {
     Divide(Division),
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Division {
     Quotient,
     Remainder,
