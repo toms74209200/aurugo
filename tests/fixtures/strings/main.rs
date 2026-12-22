@@ -36,7 +36,6 @@ fn main() {
         show("owned", &sample::owned(a.to_string()));
         show("borrowed", sample::borrowed(a));
         show("as_str", sample::as_str(&a.to_string()));
-        show("len_without_the_method", sample::len_without_the_method(a));
         println!("passed {i} {}", sample::passed(a.to_string()));
         println!("chains {i} {}", sample::chains(a));
         for which in [false, true] {

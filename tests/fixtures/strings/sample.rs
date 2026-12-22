@@ -121,10 +121,6 @@ pub fn go_words(len: &str, string: &str) -> usize {
     }
 }
 
-pub fn len_without_the_method(len: &str) -> &str {
-    len
-}
-
 fn checked(text: &str, limit: usize) -> usize {
     text.len() - limit
 }

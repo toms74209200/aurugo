@@ -28,9 +28,9 @@ const KEYWORDS: [&str; 25] = [
     "var",
 ];
 
-const PREDECLARED: [&str; 14] = [
-    "bool", "false", "int", "int16", "int32", "int64", "int8", "string", "true", "uint", "uint16",
-    "uint32", "uint64", "uint8",
+const PREDECLARED: [&str; 15] = [
+    "bool", "false", "int", "int16", "int32", "int64", "int8", "len", "string", "true", "uint",
+    "uint16", "uint32", "uint64", "uint8",
 ];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -111,27 +111,8 @@ macro_rules! helper_names {
 
 helper_names!(Add "add", Sub "sub", Mul "mul", Div "div", Rem "rem", Neg "neg");
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum BuiltinName {
-    Len,
-}
-
-impl std::fmt::Display for BuiltinName {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(match self {
-            BuiltinName::Len => "len",
-        })
-    }
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct LocalName(String);
-
-impl From<BuiltinName> for LocalName {
-    fn from(shadowed: BuiltinName) -> Self {
-        LocalName(shadowed.to_string())
-    }
-}
 
 impl std::fmt::Display for LocalName {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -192,22 +173,15 @@ mod tests {
     }
 
     #[test]
-    fn when_local_name_with_builtin_then_returns_another_name_only_where_it_is_visible() {
-        let builtin = LocalName::from(BuiltinName::Len);
-        for (visible, go) in [(vec![], "len"), (vec![builtin], "len2")] {
-            assert_eq!(LocalName::new("len", &visible).to_string(), go);
-        }
-    }
-
-    #[test]
     fn when_local_name_with_visible_names_then_returns_free_name() {
-        let cases: [(&str, &[&str], &str); 8] = [
+        let cases: [(&str, &[&str], &str); 9] = [
             ("x", &[], "x"),
             ("x", &["x"], "x2"),
             ("x", &["x", "x2"], "x3"),
             ("func", &[], "func_"),
             ("uint8", &["uint8_"], "uint8_2"),
             ("string", &[], "string_"),
+            ("len", &[], "len_"),
             ("add", &[], "add_"),
             ("Max", &[], "Max_"),
         ];

@@ -1,7 +1,7 @@
 use std::collections::{BTreeSet, HashMap};
 
 use crate::go;
-use crate::names::{BuiltinName, HelperName, LocalName, PackageName};
+use crate::names::{HelperName, LocalName, PackageName};
 use crate::primitive::{Arithmetic, Division, Equality, Integer, Logical, Operator};
 use crate::program::{
     Block, Expr, Function, Kind, Let, Local, LocalId, Program, Referent, StrMethod, Type, Usage,
@@ -28,29 +28,28 @@ impl From<Type> for go::Type {
 }
 
 fn function(source: &Function) -> (go::Function, BTreeSet<HelperName>) {
-    let builtins: Vec<LocalName> = source
-        .str_methods
-        .iter()
-        .filter_map(|method| match method {
-            StrMethod::Len => Some(LocalName::from(BuiltinName::Len)),
-            StrMethod::IsEmpty | StrMethod::ToString => None,
-        })
-        .collect();
-    let first_parameter = builtins.len();
     let visible = source
         .parameters
         .iter()
-        .fold(builtins, |mut visible, parameter| {
+        .fold(Vec::new(), |mut visible, parameter| {
             visible.push(LocalName::new(&source.locals[parameter.0].name, &visible));
             visible
         });
-    let names = visible[first_parameter..].iter().cloned();
     let types = source.parameters.iter().map(|id| source.locals[id.0].ty);
-    let parameters = names.clone().zip(types.map(go::Type::from)).collect();
+    let parameters = visible
+        .iter()
+        .cloned()
+        .zip(types.map(go::Type::from))
+        .collect();
 
     let mut lowering = Lowering {
         locals: &source.locals,
-        names: source.parameters.iter().copied().zip(names).collect(),
+        names: source
+            .parameters
+            .iter()
+            .copied()
+            .zip(visible.clone())
+            .collect(),
         visible,
         helpers: BTreeSet::new(),
     };
@@ -374,7 +373,7 @@ impl Lowering<'_> {
                 let value = match method {
                     StrMethod::Len => {
                         let length = go::Expr::Call {
-                            callee: go::Callee::Builtin(BuiltinName::Len),
+                            callee: go::Callee::Len,
                             arguments: vec![value],
                         };
                         go::Expr::Call {
@@ -430,7 +429,6 @@ mod tests {
                     },
                 ],
                 result: Type::Bool,
-                str_methods: BTreeSet::new(),
                 body: Block {
                     lets: vec![],
                     value: Box::new(Expr {
@@ -515,7 +513,6 @@ mod tests {
                     usage: Usage::Read,
                 }],
                 result: Type::Bool,
-                str_methods: BTreeSet::new(),
                 body: Block {
                     lets: vec![],
                     value: Box::new(bool(kind)),
@@ -547,7 +544,6 @@ mod tests {
                     usage,
                 }],
                 result: Type::Bool,
-                str_methods: BTreeSet::new(),
                 body: Block {
                     lets: vec![Let {
                         local: LocalId(0),
@@ -596,7 +592,6 @@ mod tests {
                 })
                 .into(),
             result: Type::Bool,
-            str_methods: BTreeSet::new(),
             body: Block {
                 lets: vec![],
                 value: Box::new(bool(Kind::If {
@@ -706,7 +701,6 @@ mod tests {
                     usage: Usage::Read,
                 }],
                 result: ty,
-                str_methods: BTreeSet::new(),
                 body: Block {
                     lets: vec![],
                     value: Box::new(calculation),
@@ -734,7 +728,6 @@ mod tests {
             parameters: vec![],
             locals: vec![],
             result: ty,
-            str_methods: BTreeSet::new(),
             body: Block {
                 lets: vec![],
                 value: Box::new(Expr {
@@ -798,7 +791,6 @@ mod tests {
                     usage: Usage::Read,
                 }],
                 result: ty,
-                str_methods: BTreeSet::new(),
                 body: Block {
                     lets: vec![],
                     value: Box::new(Expr { ty, kind }),
@@ -835,7 +827,6 @@ mod tests {
                     usage: Usage::Read,
                 }],
                 result: ty,
-                str_methods: BTreeSet::new(),
                 body: Block {
                     lets: vec![],
                     value: Box::new(Expr {
@@ -878,7 +869,6 @@ mod tests {
                 })
                 .into(),
             result: Type::Bool,
-            str_methods: BTreeSet::new(),
             body: Block {
                 lets: vec![Let {
                     local: second,
@@ -995,7 +985,6 @@ mod tests {
                     usage: Usage::Read,
                 }],
                 result: ty,
-                str_methods: BTreeSet::new(),
                 body: Block {
                     lets: vec![Let {
                         local: LocalId(0),
@@ -1069,7 +1058,6 @@ mod tests {
                 usage: Usage::Read,
             }],
             result: Type::Bool,
-            str_methods: BTreeSet::new(),
             body: Block {
                 lets: vec![],
                 value: Box::new(bool(called("h", arguments))),
@@ -1150,7 +1138,6 @@ mod tests {
             parameters: vec![],
             locals: vec![],
             result: Type::Bool,
-            str_methods: BTreeSet::new(),
             body: Block {
                 lets: vec![],
                 value: bool(comparison),
@@ -1259,7 +1246,6 @@ mod tests {
                         })
                         .into(),
                     result: Type::Bool,
-                    str_methods: BTreeSet::new(),
                     body: Block {
                         lets: vec![],
                         value: Box::new(bool(kind)),
@@ -1299,7 +1285,6 @@ mod tests {
                 })
                 .into(),
             result: Type::Bool,
-            str_methods: BTreeSet::new(),
             body: Block {
                 lets: vec![],
                 value: Box::new(bool(Kind::If {
@@ -1362,7 +1347,6 @@ mod tests {
                 })
                 .into(),
             result: Type::Bool,
-            str_methods: BTreeSet::new(),
             body: Block {
                 lets: vec![Let {
                     local: first,
@@ -1417,7 +1401,7 @@ mod tests {
         let a = || go::Expr::Local(LocalName::new("a", &[]));
         let text = |value: &str| go::Expr::Text(value.to_string());
         let length = go::Expr::Call {
-            callee: go::Callee::Builtin(BuiltinName::Len),
+            callee: go::Callee::Len,
             arguments: vec![a()],
         };
         let usize = Integer::Usize;
@@ -1461,48 +1445,12 @@ mod tests {
                     usage: Usage::Read,
                 }],
                 result: ty,
-                str_methods: BTreeSet::new(),
                 body: Block {
                     lets: vec![],
                     value: expr(ty, kind),
                 },
             });
             assert_eq!(lowered.body, [go::Statement::Return(expected)]);
-        }
-    }
-
-    #[test]
-    fn when_lower_with_local_named_len_then_returns_another_name_only_beside_the_method() {
-        let cases = [
-            (BTreeSet::from([StrMethod::Len]), "len2"),
-            (BTreeSet::from([StrMethod::IsEmpty]), "len"),
-            (BTreeSet::from([StrMethod::ToString]), "len"),
-            (BTreeSet::new(), "len"),
-        ];
-        for (str_methods, expected) in cases {
-            let ty = Type::Reference(Referent::Str);
-            let (lowered, _) = function(&Function {
-                name: ItemName::from("f"),
-                parameters: vec![LocalId(0)],
-                locals: vec![Local {
-                    name: "len".to_string(),
-                    ty,
-                    usage: Usage::Read,
-                }],
-                result: ty,
-                str_methods,
-                body: Block {
-                    lets: vec![],
-                    value: Box::new(Expr {
-                        ty,
-                        kind: Kind::Local(LocalId(0)),
-                    }),
-                },
-            });
-            let (name, _) = &lowered.parameters[0];
-            let value = go::Expr::Local(name.clone());
-            assert_eq!(name.to_string(), expected);
-            assert_eq!(lowered.body, [go::Statement::Return(value)]);
         }
     }
 
@@ -1534,7 +1482,6 @@ mod tests {
             parameters: vec![],
             locals: vec![],
             result: Type::String,
-            str_methods: BTreeSet::from([StrMethod::ToString]),
             body: Block {
                 lets: vec![],
                 value: Box::new(Expr {
