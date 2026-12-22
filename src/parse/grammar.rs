@@ -11,7 +11,7 @@ use crate::parse::token::{
 use crate::primitive::{Arithmetic, Division, Equality, Logical, Operator, Ordering, Sign};
 use crate::syntax::{
     Arm, Block, Content, Definition, Expr, Field, Fields, File, Function, Kind, Let, Listed, Name,
-    Parameter, Path, Pattern, PatternForm, Type, Variant,
+    NamedType, Parameter, Path, Pattern, PatternForm, Type, Variant,
 };
 
 enum Item {
@@ -130,10 +130,16 @@ fn function(input: Input<'_>) -> Parsed<'_, Function> {
 }
 
 fn ty(input: Input<'_>) -> Parsed<'_, Type> {
-    let reference = sequence((symbol("&"), optional(lifetime), name), |(_, _, name)| {
-        Type::Reference(name)
+    let arguments = enclosed("<", separated(ty, symbol(",")), ">");
+    let named = sequence((name, optional(arguments)), |(name, arguments)| {
+        let arguments = arguments.unwrap_or_default();
+        NamedType { name, arguments }
     });
-    either((reference, map(name, Type::Value)))(input)
+    let reference = sequence(
+        (symbol("&"), optional(lifetime), &named),
+        |(_, _, named)| Type::Reference(named),
+    );
+    either((reference, map(&named, Type::Value)))(input)
 }
 
 fn block(input: Input<'_>) -> Parsed<'_, Block> {
@@ -323,13 +329,16 @@ fn operators(named: Rule<Kind>, input: Input<'_>) -> Parsed<'_, Expr> {
     let or = map(symbol("||"), |()| Operator::Logical(Logical::Or));
     let equality = |equality| move |()| Operator::Equality(equality);
     let ordering = |ordering| move |()| Operator::Ordering(ordering);
+    let greater = sequence((symbol(">"), optional(symbol("="))), |(_, equal)| {
+        let ordering = equal.map_or(Ordering::Greater, |()| Ordering::GreaterEqual);
+        Operator::Ordering(ordering)
+    });
     let comparing = either((
         map(symbol("=="), equality(Equality::Equal)),
         map(symbol("!="), equality(Equality::NotEqual)),
         map(symbol("<"), ordering(Ordering::Less)),
         map(symbol("<="), ordering(Ordering::LessEqual)),
-        map(symbol(">"), ordering(Ordering::Greater)),
-        map(symbol(">="), ordering(Ordering::GreaterEqual)),
+        greater,
     ));
     let binary = |left: Expr, (operator, right)| Expr {
         line: left.line,

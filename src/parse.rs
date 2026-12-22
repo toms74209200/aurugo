@@ -34,7 +34,7 @@ mod tests {
     use crate::primitive::{Arithmetic, Division, Equality, Logical, Operator, Ordering, Sign};
     use crate::syntax::{
         Arm, Block, Content, Definition, Expr, Field, Fields, Function, Kind, Let, Listed, Name,
-        Parameter, Path, Pattern, PatternForm, Type, Variant,
+        NamedType, Parameter, Path, Pattern, PatternForm, Type, Variant,
     };
 
     #[test]
@@ -43,6 +43,10 @@ mod tests {
         let name = |line, text: &str| Name {
             line,
             text: text.to_string(),
+        };
+        let named = |line, text: &str| NamedType {
+            name: name(line, text),
+            arguments: Vec::new(),
         };
         let local = |text: &str| {
             Box::new(Expr {
@@ -67,13 +71,13 @@ mod tests {
             name: name(1, "f"),
             parameters: vec![Parameter {
                 name: name(1, "a"),
-                ty: Type::Value(name(1, "u8")),
+                ty: Type::Value(named(1, "u8")),
             }],
-            result: Type::Value(name(1, "bool")),
+            result: Type::Value(named(1, "bool")),
             body: Block {
                 lets: vec![Let {
                     name: name(2, "b"),
-                    ty: Some(Type::Value(name(2, "u8"))),
+                    ty: Some(Type::Value(named(2, "u8"))),
                     init: Expr { line: 2, kind: one },
                 }],
                 value: Box::new(Expr { line: 3, kind: not }),
@@ -98,10 +102,11 @@ mod tests {
             ("struct S(u8);", "(", "named fields"),
             ("struct S<T> { a: T }", "<", "named fields"),
             ("struct S { a }", "}", ":"),
-            ("struct S { a: Vec<u8> }", "<", "}"),
+            ("struct S { a: T<u8 }", "}", ">"),
+            ("fn f() -> T<u8>::A { a }", "::", "{"),
             ("enum E<T> { A(T) }", "<", "{"),
             ("enum E { A = 1 }", "=", "}"),
-            ("enum E { A(Vec<u8>) }", "<", ")"),
+            ("enum E { A(T<u8) }", ")", ">"),
             ("enum E { A { a } }", "}", ":"),
             ("fn f() -> E { E::A::B }", "::", "}"),
             ("fn f() -> E { E:: }", "}", "a name"),
@@ -225,21 +230,55 @@ mod tests {
 
     #[test]
     fn when_parse_with_types_then_returns_references_apart_from_values() {
-        let name = |text: &str| Name {
-            line: 1,
-            text: text.to_string(),
+        let named = |text: &str| NamedType {
+            name: Name {
+                line: 1,
+                text: text.to_string(),
+            },
+            arguments: Vec::new(),
         };
         let cases = [
-            ("String", Type::Value(name("String"))),
-            ("&str", Type::Reference(name("str"))),
-            ("&'static str", Type::Reference(name("str"))),
-            ("&'_ String", Type::Reference(name("String"))),
+            ("String", Type::Value(named("String"))),
+            ("&str", Type::Reference(named("str"))),
+            ("&'static str", Type::Reference(named("str"))),
+            ("&'_ String", Type::Reference(named("String"))),
         ];
         for (written, expected) in cases {
             let functions = parse(&format!("fn f() -> {written} {{ a }}"))
                 .unwrap()
                 .functions;
             assert_eq!(functions[0].result, expected, "{written}");
+        }
+    }
+
+    #[test]
+    fn when_parse_with_type_arguments_then_returns_them_inside_the_type() {
+        let named = |text: &str, arguments| NamedType {
+            name: Name {
+                line: 1,
+                text: text.to_string(),
+            },
+            arguments,
+        };
+        let byte = || Type::Value(named("u8", vec![]));
+        let inner = || Type::Value(named("T", vec![byte()]));
+        let cases = [
+            ("T<>", Type::Value(named("T", vec![]))),
+            ("&T<u8>", Type::Reference(named("T", vec![byte()]))),
+            ("T<T<u8>>", Type::Value(named("T", vec![inner()]))),
+            (
+                "U<T<u8>, &'a u8,>",
+                Type::Value(named(
+                    "U",
+                    vec![inner(), Type::Reference(named("u8", vec![]))],
+                )),
+            ),
+        ];
+        for (written, expected) in cases {
+            let source = format!("fn f() -> bool {{ let a: {written}= b; c }}");
+            let functions = parse(&source).unwrap().functions;
+            let ty = functions[0].body.lets[0].ty.as_ref();
+            assert_eq!(ty, Some(&expected), "{written}");
         }
     }
 
@@ -638,7 +677,11 @@ mod tests {
                 line,
                 text: text.to_string(),
             });
-            let ty = Type::Value(ty);
+            let arguments = Vec::new();
+            let ty = Type::Value(NamedType {
+                name: ty,
+                arguments,
+            });
             Field { name, ty }
         };
         let expected = Definition {
@@ -689,7 +732,11 @@ mod tests {
             line,
             text: text.to_string(),
         };
-        let byte = |line| Type::Value(name(line, "u8"));
+        let named = |line, text: &str| NamedType {
+            name: name(line, text),
+            arguments: Vec::new(),
+        };
+        let byte = |line| Type::Value(named(line, "u8"));
         let field = Field {
             name: name(4, "a"),
             ty: byte(4),
@@ -697,7 +744,7 @@ mod tests {
         let variants = [
             (2, "A", Fields::Unit),
             (3, "B", {
-                Fields::Tuple(vec![byte(3), Type::Reference(name(3, "str"))])
+                Fields::Tuple(vec![byte(3), Type::Reference(named(3, "str"))])
             }),
             (4, "C", Fields::Named(vec![field])),
             (5, "D", Fields::Tuple(vec![])),

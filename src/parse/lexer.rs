@@ -28,9 +28,9 @@ const KEYWORDS: [&str; 39] = [
     "type", "unsafe", "use", "where", "while",
 ];
 
-const SYMBOLS: [&str; 32] = [
-    "->", "=>", "::", "..", "==", "!=", "<=", ">=", "&&", "||", "(", ")", "{", "}", ",", ":", ";",
-    "=", "<", ">", "!", "+", "-", "*", "/", "%", "&", "|", ".", "#", "[", "]",
+const SYMBOLS: [&str; 31] = [
+    "->", "=>", "::", "..", "==", "!=", "<=", "&&", "||", "(", ")", "{", "}", ",", ":", ";", "=",
+    "<", ">", "!", "+", "-", "*", "/", "%", "&", "|", ".", "#", "[", "]",
 ];
 
 const RADIXES: [(&str, u32); 3] = [("0x", 16), ("0o", 8), ("0b", 2)];
@@ -251,13 +251,21 @@ mod tests {
 
     #[test]
     fn when_lex_with_symbols_then_returns_the_longest_first() {
-        let cases: [(&str, &[(&str, Kind)]); 9] = [
+        let cases: [(&str, &[(&str, Kind)]); 10] = [
             ("->", &[("->", Kind::Symbol)]),
             ("=>=", &[("=>", Kind::Symbol), ("=", Kind::Symbol)]),
             (":::", &[("::", Kind::Symbol), (":", Kind::Symbol)]),
             ("...", &[("..", Kind::Symbol), (".", Kind::Symbol)]),
             ("|||", &[("||", Kind::Symbol), ("|", Kind::Symbol)]),
             ("<=<", &[("<=", Kind::Symbol), ("<", Kind::Symbol)]),
+            (
+                ">>=",
+                &[
+                    (">", Kind::Symbol),
+                    (">", Kind::Symbol),
+                    ("=", Kind::Symbol),
+                ],
+            ),
             ("=!", &[("=", Kind::Symbol), ("!", Kind::Symbol)]),
             ("+-", &[("+", Kind::Symbol), ("-", Kind::Symbol)]),
             ("&&&", &[("&&", Kind::Symbol), ("&", Kind::Symbol)]),

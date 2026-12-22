@@ -120,6 +120,7 @@ macro_rules! alternatives_of {
 alternatives_of!(1: P1);
 alternatives_of!(1: P1, 2: P2);
 alternatives_of!(1: P1, 2: P2, 3: P3);
+alternatives_of!(1: P1, 2: P2, 3: P3, 4: P4);
 alternatives_of!(1: P1, 2: P2, 3: P3, 4: P4, 5: P5);
 
 pub(crate) fn either<'a, T>(alternatives: impl Alternatives<'a, T>) -> impl Parser<'a, T> {

@@ -310,8 +310,8 @@ fn contained(ty: &Type) -> Option<TypeId> {
 }
 
 fn ty(types: &HashMap<&str, TypeId>, written: &syntax::Type) -> Result<Type, Error> {
-    let (found, construct, name) = match written {
-        syntax::Type::Value(name) => {
+    let (found, construct, name, arguments) = match written {
+        syntax::Type::Value(syntax::NamedType { name, arguments }) => {
             let text = name.text.as_str();
             let found = match (types.get(text), text) {
                 (Some(id), _) => Some(Type::Defined(*id)),
@@ -319,9 +319,9 @@ fn ty(types: &HashMap<&str, TypeId>, written: &syntax::Type) -> Result<Type, Err
                 (None, "String") => Some(Type::String),
                 (None, text) => integer(text).map(Type::Integer),
             };
-            (found, "type", name)
+            (found, "type", name, arguments)
         }
-        syntax::Type::Reference(name) => {
+        syntax::Type::Reference(syntax::NamedType { name, arguments }) => {
             let text = name.text.as_str();
             let found = match (types.get(text), text) {
                 (Some(id), _) => Some(Type::Reference(Rc::new(Type::Defined(*id)))),
@@ -329,10 +329,15 @@ fn ty(types: &HashMap<&str, TypeId>, written: &syntax::Type) -> Result<Type, Err
                 (None, "String") => Some(Type::Reference(Rc::new(Type::String))),
                 _ => None,
             };
-            (found, "reference to", name)
+            (found, "reference to", name, arguments)
         }
     };
-    found.ok_or_else(|| Error {
+    let construct = match (found, arguments.as_slice()) {
+        (Some(found), []) => return Ok(found),
+        (Some(_), _) => "number of type arguments for",
+        (None, _) => construct,
+    };
+    Err(Error {
         line: name.line,
         reason: Reason::Meaning {
             construct,
@@ -1206,6 +1211,17 @@ mod tests {
                 "AB",
             ),
             ("enum E { A(char) }", "type", "char"),
+            ("fn f(a: Vec<u8>) -> bool { true }", "type", "Vec"),
+            (
+                "fn f(a: u8<u8>) -> bool { true }",
+                "number of type arguments for",
+                "u8",
+            ),
+            (
+                "struct S {} fn f(a: &S<u8>) -> bool { true }",
+                "number of type arguments for",
+                "S",
+            ),
             ("enum E { A { a: char } }", "type", "char"),
             ("#[derive(Serialize)] enum E {}", "derive of", "Serialize"),
             (

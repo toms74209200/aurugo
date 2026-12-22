@@ -61,8 +61,14 @@ pub(crate) struct Parameter {
 
 #[derive(Debug, PartialEq)]
 pub(crate) enum Type {
-    Value(Name),
-    Reference(Name),
+    Value(NamedType),
+    Reference(NamedType),
+}
+
+#[derive(Debug, PartialEq)]
+pub(crate) struct NamedType {
+    pub(crate) name: Name,
+    pub(crate) arguments: Vec<Type>,
 }
 
 #[derive(Debug, PartialEq)]
