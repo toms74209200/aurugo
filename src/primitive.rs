@@ -44,3 +44,9 @@ pub(crate) enum Ordering {
     Greater,
     GreaterEqual,
 }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Sign {
+    Positive,
+    Negative,
+}

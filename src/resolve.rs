@@ -2,7 +2,7 @@ use std::collections::HashMap;
 
 use crate::error::{Error, Reason};
 use crate::names;
-use crate::primitive::{Integer, Operator, Type};
+use crate::primitive::{Integer, Operator, Sign, Type};
 use crate::program::{Block, Depth, Expr, Function, Let, Local, Program, Tail};
 use crate::syntax::{self, Kind, Name};
 
@@ -150,14 +150,19 @@ impl Scope<'_> {
         match &source.kind {
             Kind::Bool(value) => Ok((Expr::Bool(*value), Type::Bool)),
             Kind::Integer(literal) => {
-                let digits = literal.value.to_string();
                 let ty = match literal.suffix {
                     None => expected,
                     Some(suffix) => integer(suffix).map(Type::Integer),
                 };
                 match ty {
-                    Some(ty) => Ok((Expr::Integer(digits), ty)),
-                    None => Err(unsupported("type of the integer", line, &digits)),
+                    Some(ty) => {
+                        let (sign, magnitude) = (Sign::Positive, literal.value);
+                        Ok((Expr::Integer { sign, magnitude }, ty))
+                    }
+                    None => {
+                        let digits = literal.value.to_string();
+                        Err(unsupported("type of the integer", line, &digits))
+                    }
                 }
             }
             Kind::Local(name) => {
@@ -172,8 +177,15 @@ impl Scope<'_> {
                 (_, Type::Integer(_)) => Err(unsupported("operator on an integer", line, "!")),
             },
             Kind::Negative(operand) => match self.expr(operand, expected)? {
-                (Expr::Integer(digits), ty) if !digits.starts_with('-') => {
-                    Ok((Expr::Integer(format!("-{digits}")), ty))
+                (
+                    Expr::Integer {
+                        sign: Sign::Positive,
+                        magnitude,
+                    },
+                    ty,
+                ) => {
+                    let sign = Sign::Negative;
+                    Ok((Expr::Integer { sign, magnitude }, ty))
                 }
                 _ => Err(unsupported("operator on a value", line, "-")),
             },
@@ -272,59 +284,54 @@ mod tests {
     #[test]
     fn when_resolve_with_each_operator_then_returns_typed_operands() {
         let cases = [
-            (
-                "true && false",
-                Operator::Logical(Logical::And),
-                "true",
-                "false",
-            ),
-            (
-                "true || false",
-                Operator::Logical(Logical::Or),
-                "true",
-                "false",
-            ),
-            (
-                "true == false",
-                Operator::Equality(Equality::Equal),
-                "true",
-                "false",
-            ),
-            (
-                "true != false",
-                Operator::Equality(Equality::NotEqual),
-                "true",
-                "false",
-            ),
-            ("1u8 < 2", Operator::Ordering(Ordering::Less), "1", "2"),
+            ("true && false", Operator::Logical(Logical::And)),
+            ("true || false", Operator::Logical(Logical::Or)),
+            ("true == false", Operator::Equality(Equality::Equal)),
+            ("true != false", Operator::Equality(Equality::NotEqual)),
+        ];
+        for (body, operator) in cases {
+            let source = format!("fn f() -> bool {{ {body} }}");
+            let program = resolve(&parse(&source).unwrap()).unwrap();
+            let expected = Tail::Value(Expr::Binary {
+                operator,
+                left: Box::new(Expr::Bool(true)),
+                right: Box::new(Expr::Bool(false)),
+            });
+            assert_eq!(program.functions[0].body.tail, expected, "{body}");
+        }
+    }
+
+    #[test]
+    fn when_resolve_with_integer_literals_then_returns_sign_with_magnitude() {
+        let (positive, negative) = (Sign::Positive, Sign::Negative);
+        let cases = [
+            ("1u8 < 2", Ordering::Less, (positive, 1), (positive, 2)),
             (
                 "1 <= 2u8",
-                Operator::Ordering(Ordering::LessEqual),
-                "1",
-                "2",
+                Ordering::LessEqual,
+                (positive, 1),
+                (positive, 2),
             ),
             (
                 "(-1) > 2i8",
-                Operator::Ordering(Ordering::Greater),
-                "-1",
-                "2",
+                Ordering::Greater,
+                (negative, 1),
+                (positive, 2),
             ),
             (
                 "0x10u8 >= 1_0",
-                Operator::Ordering(Ordering::GreaterEqual),
-                "16",
-                "10",
+                Ordering::GreaterEqual,
+                (positive, 16),
+                (positive, 10),
             ),
         ];
-        for (body, operator, left, right) in cases {
+        for (body, ordering, left, right) in cases {
             let source = format!("fn f() -> bool {{ {body} }}");
             let program = resolve(&parse(&source).unwrap()).unwrap();
-            let [left, right] = [left, right].map(|text| match text.parse::<bool>() {
-                Ok(value) => Box::new(Expr::Bool(value)),
-                Err(_) => Box::new(Expr::Integer(text.to_string())),
-            });
+            let [left, right] =
+                [left, right].map(|(sign, magnitude)| Box::new(Expr::Integer { sign, magnitude }));
             let expected = Tail::Value(Expr::Binary {
-                operator,
+                operator: Operator::Ordering(ordering),
                 left,
                 right,
             });

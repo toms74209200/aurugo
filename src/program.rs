@@ -1,4 +1,4 @@
-use crate::primitive::{Operator, Type};
+use crate::primitive::{Operator, Sign, Type};
 
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct Program {
@@ -47,7 +47,10 @@ pub(crate) struct Depth(pub(crate) usize);
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Expr {
     Bool(bool),
-    Integer(String),
+    Integer {
+        sign: Sign,
+        magnitude: u128,
+    },
     Local(Depth),
     Not(Box<Expr>),
     Binary {

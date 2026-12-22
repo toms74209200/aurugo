@@ -1,20 +1,23 @@
 use std::fmt::{Display, Formatter, Result};
 
 use crate::names::PackageName;
-use crate::primitive::{Equality, Integer, Logical, Operator, Ordering, Type};
+use crate::primitive::{Equality, Integer, Logical, Operator, Ordering, Sign, Type};
 
+#[derive(Debug, PartialEq, Eq)]
 pub(crate) struct File {
     pub(crate) package: PackageName,
     pub(crate) functions: Vec<Function>,
 }
 
+#[derive(Debug, PartialEq, Eq)]
 pub(crate) struct Function {
     pub(crate) name: String,
-    pub(crate) params: Vec<(String, Type)>,
+    pub(crate) parameters: Vec<(String, Type)>,
     pub(crate) result: Type,
     pub(crate) body: Vec<Statement>,
 }
 
+#[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Statement {
     Var {
         name: String,
@@ -30,9 +33,14 @@ pub(crate) enum Statement {
     },
 }
 
+#[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Expr {
-    Literal(String),
-    Name(String),
+    Bool(bool),
+    Integer {
+        sign: Sign,
+        magnitude: u128,
+    },
+    Local(String),
     Not(Box<Expr>),
     Binary {
         operator: Operator,
@@ -41,52 +49,29 @@ pub(crate) enum Expr {
     },
     Call {
         function: String,
-        args: Vec<Expr>,
+        arguments: Vec<Expr>,
     },
 }
 
 impl Display for File {
     fn fmt(&self, f: &mut Formatter<'_>) -> Result {
-        let functions: String = self
-            .functions
-            .iter()
-            .map(|function| format!("\n{function}"))
-            .collect();
-        write!(f, "package {}\n{functions}", self.package)
-    }
-}
-
-impl Display for Function {
-    fn fmt(&self, f: &mut Formatter<'_>) -> Result {
-        let Function { name, result, .. } = self;
-        let params: Vec<String> = self
-            .params
-            .iter()
-            .map(|(name, ty)| format!("{name} {ty}"))
-            .collect();
-        let params = params.join(", ");
-        let body = statements(&self.body, 1);
-        write!(f, "func {name}({params}) {result} {{\n{body}}}\n")
-    }
-}
-
-fn statements(source: &[Statement], depth: usize) -> String {
-    let indent = "\t".repeat(depth);
-    let lines = source.iter().map(|statement| match statement {
-        Statement::Var { name, ty, init } => format!("{indent}var {name} {ty} = {init}\n"),
-        Statement::Discard(name) => format!("{indent}_ = {name}\n"),
-        Statement::Return(value) => format!("{indent}return {value}\n"),
-        Statement::If {
-            condition,
-            then,
-            otherwise,
-        } => {
-            let then = statements(then, depth + 1);
-            let otherwise = statements(otherwise, depth + 1);
-            format!("{indent}if {condition} {{\n{then}{indent}}} else {{\n{otherwise}{indent}}}\n")
+        writeln!(f, "package {}", self.package)?;
+        for function in &self.functions {
+            let parameters: Vec<String> = function
+                .parameters
+                .iter()
+                .map(|(name, ty)| format!("{name} {ty}"))
+                .collect();
+            let parameters = parameters.join(", ");
+            let Function { name, result, .. } = function;
+            write!(f, "\nfunc {name}({parameters}) {result} {{\n")?;
+            for statement in &function.body {
+                statement.write(f, 1)?;
+            }
+            f.write_str("}\n")?;
         }
-    });
-    lines.collect()
+        Ok(())
+    }
 }
 
 impl Display for Type {
@@ -107,60 +92,104 @@ impl Display for Type {
     }
 }
 
-impl Display for Operator {
-    fn fmt(&self, f: &mut Formatter<'_>) -> Result {
-        f.write_str(match self {
-            Operator::Logical(Logical::And) => "&&",
-            Operator::Logical(Logical::Or) => "||",
-            Operator::Equality(Equality::Equal) => "==",
-            Operator::Equality(Equality::NotEqual) => "!=",
-            Operator::Ordering(Ordering::Less) => "<",
-            Operator::Ordering(Ordering::LessEqual) => "<=",
-            Operator::Ordering(Ordering::Greater) => ">",
-            Operator::Ordering(Ordering::GreaterEqual) => ">=",
-        })
+impl Statement {
+    fn write(&self, f: &mut Formatter<'_>, depth: usize) -> Result {
+        let indent = "\t".repeat(depth);
+        match self {
+            Statement::Var { name, ty, init } => writeln!(f, "{indent}var {name} {ty} = {init}"),
+            Statement::Discard(name) => writeln!(f, "{indent}_ = {name}"),
+            Statement::Return(value) => writeln!(f, "{indent}return {value}"),
+            Statement::If {
+                condition,
+                then,
+                otherwise,
+            } => {
+                writeln!(f, "{indent}if {condition} {{")?;
+                for statement in then {
+                    statement.write(f, depth + 1)?;
+                }
+                writeln!(f, "{indent}}} else {{")?;
+                for statement in otherwise {
+                    statement.write(f, depth + 1)?;
+                }
+                writeln!(f, "{indent}}}")
+            }
+        }
     }
 }
 
-impl Expr {
-    fn precedence(&self) -> u8 {
-        match self {
-            Expr::Binary { operator, .. } => match operator {
-                Operator::Logical(Logical::Or) => 1,
-                Operator::Logical(Logical::And) => 2,
-                Operator::Equality(_) | Operator::Ordering(_) => 3,
-            },
-            Expr::Literal(_) | Expr::Name(_) | Expr::Not(_) | Expr::Call { .. } => 4,
-        }
-    }
-
-    fn bound_at_least(&self, precedence: u8) -> String {
-        if self.precedence() < precedence {
-            format!("({self})")
-        } else {
-            self.to_string()
-        }
-    }
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Precedence {
+    Lowest,
+    Or,
+    And,
+    Comparison,
+    Unary,
 }
 
 impl Display for Expr {
     fn fmt(&self, f: &mut Formatter<'_>) -> Result {
+        self.write(f, Precedence::Lowest)
+    }
+}
+
+impl Expr {
+    fn write(&self, f: &mut Formatter<'_>, context: Precedence) -> Result {
         match self {
-            Expr::Literal(text) | Expr::Name(text) => f.write_str(text),
-            Expr::Not(operand) => write!(f, "!{}", operand.bound_at_least(4)),
+            Expr::Bool(value) => write!(f, "{value}"),
+            Expr::Integer {
+                sign: Sign::Positive,
+                magnitude,
+            } => write!(f, "{magnitude}"),
+            Expr::Integer {
+                sign: Sign::Negative,
+                magnitude,
+            } => write!(f, "-{magnitude}"),
+            Expr::Local(name) => write!(f, "{name}"),
+            Expr::Not(operand) => {
+                f.write_str("!")?;
+                operand.write(f, Precedence::Unary)
+            }
             Expr::Binary {
                 operator,
                 left,
                 right,
             } => {
-                let precedence = self.precedence();
-                let left = left.bound_at_least(precedence);
-                let right = right.bound_at_least(precedence + 1);
-                write!(f, "{left} {operator} {right}")
+                let (precedence, tighter, symbol) = match operator {
+                    Operator::Logical(Logical::Or) => (Precedence::Or, Precedence::And, "||"),
+                    Operator::Logical(Logical::And) => {
+                        (Precedence::And, Precedence::Comparison, "&&")
+                    }
+                    Operator::Equality(equality) => {
+                        let symbol = match equality {
+                            Equality::Equal => "==",
+                            Equality::NotEqual => "!=",
+                        };
+                        (Precedence::Comparison, Precedence::Unary, symbol)
+                    }
+                    Operator::Ordering(ordering) => {
+                        let symbol = match ordering {
+                            Ordering::Less => "<",
+                            Ordering::LessEqual => "<=",
+                            Ordering::Greater => ">",
+                            Ordering::GreaterEqual => ">=",
+                        };
+                        (Precedence::Comparison, Precedence::Unary, symbol)
+                    }
+                };
+                if precedence < context {
+                    return write!(f, "({self})");
+                }
+                left.write(f, precedence)?;
+                write!(f, " {symbol} ")?;
+                right.write(f, tighter)
             }
-            Expr::Call { function, args } => {
-                let args: Vec<String> = args.iter().map(Expr::to_string).collect();
-                write!(f, "{function}({})", args.join(", "))
+            Expr::Call {
+                function,
+                arguments,
+            } => {
+                let arguments: Vec<String> = arguments.iter().map(Expr::to_string).collect();
+                write!(f, "{function}({})", arguments.join(", "))
             }
         }
     }
@@ -169,6 +198,7 @@ impl Display for Expr {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::hash::{BuildHasher, RandomState};
 
     #[test]
     fn when_display_with_each_type_then_returns_go_type_of_same_width() {
@@ -191,54 +221,82 @@ mod tests {
     }
 
     #[test]
+    fn when_display_with_each_literal_then_returns_go_literal() {
+        let cases = [
+            (Expr::Bool(true), "true"),
+            (Expr::Bool(false), "false"),
+            (
+                Expr::Integer {
+                    sign: Sign::Positive,
+                    magnitude: u64::MAX.into(),
+                },
+                "18446744073709551615",
+            ),
+            (
+                Expr::Integer {
+                    sign: Sign::Negative,
+                    magnitude: 1 << 63,
+                },
+                "-9223372036854775808",
+            ),
+        ];
+        for (literal, expected) in cases {
+            assert_eq!(literal.to_string(), expected);
+        }
+    }
+
+    #[test]
     fn when_display_with_each_operator_then_returns_go_operator() {
         let cases = [
-            (Operator::Logical(Logical::And), "a && b"),
-            (Operator::Logical(Logical::Or), "a || b"),
-            (Operator::Equality(Equality::Equal), "a == b"),
-            (Operator::Equality(Equality::NotEqual), "a != b"),
-            (Operator::Ordering(Ordering::Less), "a < b"),
-            (Operator::Ordering(Ordering::LessEqual), "a <= b"),
-            (Operator::Ordering(Ordering::Greater), "a > b"),
-            (Operator::Ordering(Ordering::GreaterEqual), "a >= b"),
+            (Operator::Logical(Logical::And), "true && false"),
+            (Operator::Logical(Logical::Or), "true || false"),
+            (Operator::Equality(Equality::Equal), "true == false"),
+            (Operator::Equality(Equality::NotEqual), "true != false"),
+            (Operator::Ordering(Ordering::Less), "true < false"),
+            (Operator::Ordering(Ordering::LessEqual), "true <= false"),
+            (Operator::Ordering(Ordering::Greater), "true > false"),
+            (Operator::Ordering(Ordering::GreaterEqual), "true >= false"),
         ];
         for (operator, expected) in cases {
-            let left = Box::new(Expr::Name("a".to_string()));
-            let right = Box::new(Expr::Name("b".to_string()));
             let expr = Expr::Binary {
                 operator,
-                left,
-                right,
+                left: Box::new(Expr::Bool(true)),
+                right: Box::new(Expr::Bool(false)),
             };
             assert_eq!(expr.to_string(), expected);
         }
     }
 
     #[test]
-    fn when_display_with_nested_binary_then_returns_needed_parentheses() {
+    fn when_display_with_each_pair_of_precedences_then_returns_needed_parentheses() {
+        let or = Operator::Logical(Logical::Or);
+        let and = Operator::Logical(Logical::And);
+        let equal = Operator::Equality(Equality::Equal);
+        let less = Operator::Ordering(Ordering::Less);
         let cases = [
-            (
-                Operator::Logical(Logical::And),
-                Operator::Logical(Logical::Or),
-                "(a || b) && (a || b)",
-            ),
-            (
-                Operator::Logical(Logical::Or),
-                Operator::Logical(Logical::And),
-                "a && b || a && b",
-            ),
-            (
-                Operator::Logical(Logical::And),
-                Operator::Logical(Logical::And),
-                "a && b && (a && b)",
-            ),
+            (or, or, "true || true || (true || true)"),
+            (or, and, "true && true || true && true"),
+            (or, equal, "true == true || true == true"),
+            (or, less, "true < true || true < true"),
+            (and, or, "(true || true) && (true || true)"),
+            (and, and, "true && true && (true && true)"),
+            (and, equal, "true == true && true == true"),
+            (and, less, "true < true && true < true"),
+            (equal, or, "(true || true) == (true || true)"),
+            (equal, and, "(true && true) == (true && true)"),
+            (equal, equal, "true == true == (true == true)"),
+            (equal, less, "true < true == (true < true)"),
+            (less, or, "(true || true) < (true || true)"),
+            (less, and, "(true && true) < (true && true)"),
+            (less, equal, "true == true < (true == true)"),
+            (less, less, "true < true < (true < true)"),
         ];
         for (outer, inner, expected) in cases {
             let [left, right] = [(); 2].map(|()| {
                 Box::new(Expr::Binary {
                     operator: inner,
-                    left: Box::new(Expr::Name("a".to_string())),
-                    right: Box::new(Expr::Name("b".to_string())),
+                    left: Box::new(Expr::Bool(true)),
+                    right: Box::new(Expr::Bool(true)),
                 })
             });
             let expr = Expr::Binary {
@@ -251,17 +309,106 @@ mod tests {
     }
 
     #[test]
-    fn when_display_with_not_then_returns_operand_bound_tighter() {
-        let less = Expr::Binary {
-            operator: Operator::Ordering(Ordering::Less),
-            left: Box::new(Expr::Name("a".to_string())),
-            right: Box::new(Expr::Literal("1".to_string())),
+    fn when_display_with_not_then_returns_parentheses_around_binary_only() {
+        let binary = Expr::Binary {
+            operator: Operator::Equality(Equality::Equal),
+            left: Box::new(Expr::Bool(true)),
+            right: Box::new(Expr::Bool(false)),
         };
-        let call = Expr::Call {
-            function: "F".to_string(),
-            args: vec![Expr::Name("a".to_string()), Expr::Literal("1".to_string())],
+        let cases = [
+            (binary, "!(true == false)"),
+            (Expr::Not(Box::new(Expr::Bool(true))), "!!true"),
+            (Expr::Bool(true), "!true"),
+        ];
+        for (operand, expected) in cases {
+            assert_eq!(Expr::Not(Box::new(operand)).to_string(), expected);
+        }
+    }
+
+    #[test]
+    fn when_display_with_call_then_returns_arguments_between_commas() {
+        let local = format!("local{}", RandomState::new().hash_one("local"));
+        let binary = Expr::Binary {
+            operator: Operator::Logical(Logical::Or),
+            left: Box::new(Expr::Bool(true)),
+            right: Box::new(Expr::Local(local.clone())),
         };
-        assert_eq!(Expr::Not(Box::new(less)).to_string(), "!(a < 1)");
-        assert_eq!(Expr::Not(Box::new(call)).to_string(), "!F(a, 1)");
+        let cases = [
+            (vec![], "Called()".to_string()),
+            (
+                vec![Expr::Local(local.clone()), binary],
+                format!("Called({local}, true || {local})"),
+            ),
+        ];
+        for (arguments, expected) in cases {
+            let call = Expr::Call {
+                function: "Called".to_string(),
+                arguments,
+            };
+            assert_eq!(call.to_string(), expected);
+        }
+    }
+
+    #[test]
+    fn when_display_with_file_then_returns_each_statement_at_its_indent() {
+        let package = format!("p{}", RandomState::new().hash_one("package"));
+        let inner = Statement::If {
+            condition: Expr::Local("a".to_string()),
+            then: vec![Statement::Return(Expr::Bool(true))],
+            otherwise: vec![Statement::Return(Expr::Bool(false))],
+        };
+        let outer = Statement::If {
+            condition: Expr::Local("b".to_string()),
+            then: vec![inner],
+            otherwise: vec![
+                Statement::Var {
+                    name: "c".to_string(),
+                    ty: Type::Bool,
+                    init: Expr::Bool(true),
+                },
+                Statement::Discard("c".to_string()),
+                Statement::Return(Expr::Bool(true)),
+            ],
+        };
+        let file = File {
+            package: package.parse().unwrap(),
+            functions: vec![
+                Function {
+                    name: "First".to_string(),
+                    parameters: vec![("a".to_string(), Type::Bool), ("b".to_string(), Type::Bool)],
+                    result: Type::Bool,
+                    body: vec![outer],
+                },
+                Function {
+                    name: "Second".to_string(),
+                    parameters: vec![],
+                    result: Type::Bool,
+                    body: vec![Statement::Return(Expr::Bool(true))],
+                },
+            ],
+        };
+        let expected = [
+            &format!("package {package}"),
+            "",
+            "func First(a bool, b bool) bool {",
+            "\tif b {",
+            "\t\tif a {",
+            "\t\t\treturn true",
+            "\t\t} else {",
+            "\t\t\treturn false",
+            "\t\t}",
+            "\t} else {",
+            "\t\tvar c bool = true",
+            "\t\t_ = c",
+            "\t\treturn true",
+            "\t}",
+            "}",
+            "",
+            "func Second() bool {",
+            "\treturn true",
+            "}",
+            "",
+        ];
+        assert_eq!(file.to_string(), expected.join("\n"));
     }
 }

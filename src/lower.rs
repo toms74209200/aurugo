@@ -18,7 +18,7 @@ fn function(source: &Function) -> go::Function {
     let types = source.params.iter().map(|param| param.ty);
     go::Function {
         name: names::exported(&source.name),
-        params: locals.iter().cloned().zip(types).collect(),
+        parameters: locals.iter().cloned().zip(types).collect(),
         result: source.result,
         body: block(&source.body, locals),
     }
@@ -65,9 +65,12 @@ fn block(source: &Block, outer: Vec<String>) -> Vec<go::Statement> {
 
 fn expr(source: &Expr, locals: &[String]) -> go::Expr {
     match source {
-        Expr::Bool(value) => go::Expr::Literal(value.to_string()),
-        Expr::Integer(digits) => go::Expr::Literal(digits.clone()),
-        Expr::Local(Depth(depth)) => go::Expr::Name(locals[*depth].clone()),
+        Expr::Bool(value) => go::Expr::Bool(*value),
+        Expr::Integer { sign, magnitude } => go::Expr::Integer {
+            sign: *sign,
+            magnitude: *magnitude,
+        },
+        Expr::Local(Depth(depth)) => go::Expr::Local(locals[*depth].clone()),
         Expr::Not(operand) => go::Expr::Not(Box::new(expr(operand, locals))),
         Expr::Binary {
             operator,
@@ -80,14 +83,14 @@ fn expr(source: &Expr, locals: &[String]) -> go::Expr {
         },
         Expr::Call { function, args } => go::Expr::Call {
             function: names::exported(function),
-            args: args.iter().map(|arg| expr(arg, locals)).collect(),
+            arguments: args.iter().map(|arg| expr(arg, locals)).collect(),
         },
     }
 }
 
 fn mentions(source: &Expr, local: Depth) -> bool {
     match source {
-        Expr::Bool(_) | Expr::Integer(_) => false,
+        Expr::Bool(_) | Expr::Integer { .. } => false,
         Expr::Local(depth) => *depth == local,
         Expr::Not(operand) => mentions(operand, local),
         Expr::Binary { left, right, .. } => mentions(left, local) || mentions(right, local),
@@ -124,6 +127,8 @@ mod tests {
     fn when_lower_with_bodies_then_returns_go_bodies() {
         let cases = [
             ("true", "\treturn true\n"),
+            ("a == 0x10", "\treturn a == 16\n"),
+            ("-128 == -1i8", "\treturn -128 == -1\n"),
             ("!(a == b)", "\treturn !(a == b)\n"),
             ("let a = a < b; a", "\tvar a2 bool = a < b\n\treturn a2\n"),
             ("let c = a == b; !c", "\tvar c bool = a == b\n\treturn !c\n"),
