@@ -1,30 +1,28 @@
 use crate::parse::combinator::{
-    Parsed, after, before, both, chain, either, expecting, many, map, optional, separated,
+    Input, Parsed, after, before, both, chain, either, expecting, many, map, optional, separated,
 };
-use crate::parse::input::Input;
-use crate::parse::token::{integer, keyword, name, symbol};
+use crate::parse::token::{integer, keyword, line, name, symbol};
 use crate::primitive::{Equality, Logical, Operator, Ordering};
-use crate::syntax::{Block, Expr, Function, Kind, Let, Param, Tail};
+use crate::syntax::{Block, Expr, Function, Kind, Let, Parameter, Tail};
 
 pub(crate) fn function(input: Input<'_>) -> Parsed<'_, Function> {
     let scope = either(keyword("crate"), either(keyword("super"), keyword("self")));
     let restriction = after(symbol("("), before(scope, symbol(")")));
     let visibility = optional(both(keyword("pub"), optional(restriction)));
-    let param = map(both(name, after(symbol(":"), name)), |(name, ty)| Param {
-        name,
-        ty,
+    let parameter = map(both(name, after(symbol(":"), name)), |(name, ty)| {
+        Parameter { name, ty }
     });
-    let params = after(
+    let parameters = after(
         symbol("("),
-        before(separated(param, symbol(",")), symbol(")")),
+        before(separated(parameter, symbol(",")), symbol(")")),
     );
     let start = after(visibility, after(keyword("fn"), name));
-    let signature = both(both(start, params), after(symbol("->"), name));
+    let signature = both(both(start, parameters), after(symbol("->"), name));
     let function = map(
         both(signature, block),
-        |(((name, params), result), body)| Function {
+        |(((name, parameters), result), body)| Function {
             name,
-            params,
+            parameters,
             result,
             body,
         },
@@ -113,37 +111,40 @@ fn expr(input: Input<'_>) -> Parsed<'_, Expr> {
 }
 
 fn unary(input: Input<'_>) -> Parsed<'_, Expr> {
-    let line = input.line();
-    let wrapped = move |wrap: fn(Box<Expr>) -> Kind| {
-        move |operand| Expr {
-            line,
-            kind: wrap(Box::new(operand)),
-        }
-    };
-    let not = map(after(symbol("!"), unary), wrapped(Kind::Not));
-    let negative = map(after(symbol("-"), unary), wrapped(Kind::Negative));
-    either(not, either(negative, primary))(input)
+    let not = map(after(symbol("!"), unary), |operand| {
+        Kind::Not(Box::new(operand))
+    });
+    let negative = map(after(symbol("-"), unary), |operand| {
+        Kind::Negative(Box::new(operand))
+    });
+    let prefixed = map(both(line, either(not, negative)), |(line, kind)| Expr {
+        line,
+        kind,
+    });
+    either(prefixed, primary)(input)
 }
 
 fn primary(input: Input<'_>) -> Parsed<'_, Expr> {
-    let line = input.line();
     let truth = either(
         map(keyword("true"), |()| Kind::Bool(true)),
         map(keyword("false"), |()| Kind::Bool(false)),
     );
-    let args = after(
+    let arguments = after(
         symbol("("),
         before(separated(expr, symbol(",")), symbol(")")),
     );
-    let named = map(both(name, optional(args)), |(name, args)| match args {
-        Some(args) => Kind::Call {
-            function: name.text,
-            args,
+    let named = map(
+        both(name, optional(arguments)),
+        |(name, arguments)| match arguments {
+            Some(arguments) => Kind::Call {
+                function: name.text,
+                arguments,
+            },
+            None => Kind::Local(name.text),
         },
-        None => Kind::Local(name.text),
-    });
-    let kind = either(truth, either(map(integer, Kind::Integer), named));
-    let atom = map(kind, move |kind| Expr { line, kind });
+    );
+    let kind = either(truth, either(integer, named));
+    let atom = map(both(line, kind), |(line, kind)| Expr { line, kind });
     let nested = after(symbol("("), before(expr, symbol(")")));
     expecting("an expression", either(nested, atom))(input)
 }

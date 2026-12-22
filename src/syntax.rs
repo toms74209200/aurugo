@@ -6,22 +6,16 @@ pub(crate) struct Name {
     pub(crate) text: String,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct Integer {
-    pub(crate) value: u128,
-    pub(crate) suffix: Option<&'static str>,
-}
-
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct Function {
     pub(crate) name: Name,
-    pub(crate) params: Vec<Param>,
+    pub(crate) parameters: Vec<Parameter>,
     pub(crate) result: Name,
     pub(crate) body: Block,
 }
 
 #[derive(Debug, PartialEq, Eq)]
-pub(crate) struct Param {
+pub(crate) struct Parameter {
     pub(crate) name: Name,
     pub(crate) ty: Name,
 }
@@ -58,7 +52,10 @@ pub(crate) struct Expr {
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Kind {
     Bool(bool),
-    Integer(Integer),
+    Integer {
+        magnitude: u128,
+        suffix: Option<String>,
+    },
     Local(String),
     Not(Box<Expr>),
     Negative(Box<Expr>),
@@ -69,6 +66,6 @@ pub(crate) enum Kind {
     },
     Call {
         function: String,
-        args: Vec<Expr>,
+        arguments: Vec<Expr>,
     },
 }

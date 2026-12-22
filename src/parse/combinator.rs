@@ -1,16 +1,43 @@
-use crate::parse::input::Input;
+use crate::parse::lexer::Token;
+
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Input<'a> {
+    pub(crate) tokens: &'a [Token<'a>],
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct Failure<'a> {
-    pub(crate) at: Input<'a>,
+pub(crate) struct Failure {
+    pub(crate) unread: usize,
     pub(crate) expected: &'static str,
 }
 
-pub(crate) type Parsed<'a, T> = Result<(T, Input<'a>), Failure<'a>>;
+pub(crate) type Parsed<'a, T> = Result<(T, Input<'a>), Failure>;
 
 pub(crate) trait Parser<'a, T>: Fn(Input<'a>) -> Parsed<'a, T> {}
 
 impl<'a, T, P> Parser<'a, T> for P where P: Fn(Input<'a>) -> Parsed<'a, T> {}
+
+impl<'a> Input<'a> {
+    pub(crate) fn new(tokens: &'a [Token<'a>]) -> Self {
+        Input { tokens }
+    }
+}
+
+pub(crate) fn token<'a, T>(
+    expected: &'static str,
+    read: impl Fn(&Token<'a>) -> Option<T>,
+) -> impl Parser<'a, T> {
+    move |input: Input<'a>| {
+        let taken = input.tokens.split_first();
+        match taken.and_then(|(first, tokens)| Some((read(first)?, tokens))) {
+            Some((value, tokens)) => Ok((value, Input { tokens })),
+            None => Err(Failure {
+                unread: input.tokens.len(),
+                expected,
+            }),
+        }
+    }
+}
 
 pub(crate) fn map<'a, A, B>(
     parser: impl Parser<'a, A>,
@@ -51,8 +78,8 @@ pub(crate) fn either<'a, T>(
     first: impl Parser<'a, T>,
     second: impl Parser<'a, T>,
 ) -> impl Parser<'a, T> {
-    move |input| match first(input) {
-        Err(failure) if failure.at == input => second(input),
+    move |input: Input<'a>| match first(input) {
+        Err(failure) if failure.unread == input.tokens.len() => second(input),
         parsed => parsed,
     }
 }
@@ -61,9 +88,9 @@ pub(crate) fn expecting<'a, T>(
     expected: &'static str,
     parser: impl Parser<'a, T>,
 ) -> impl Parser<'a, T> {
-    move |input| match parser(input) {
-        Err(failure) if failure.at == input => Err(Failure {
-            at: input,
+    move |input: Input<'a>| match parser(input) {
+        Err(failure) if failure.unread == input.tokens.len() => Err(Failure {
+            unread: input.tokens.len(),
             expected,
         }),
         parsed => parsed,
@@ -71,9 +98,9 @@ pub(crate) fn expecting<'a, T>(
 }
 
 pub(crate) fn optional<'a, T>(parser: impl Parser<'a, T>) -> impl Parser<'a, Option<T>> {
-    move |input| match parser(input) {
+    move |input: Input<'a>| match parser(input) {
         Ok((value, rest)) => Ok((Some(value), rest)),
-        Err(failure) if failure.at == input => Ok((None, input)),
+        Err(failure) if failure.unread == input.tokens.len() => Ok((None, input)),
         Err(failure) => Err(failure),
     }
 }
@@ -88,7 +115,7 @@ pub(crate) fn many<'a, T>(parser: impl Parser<'a, T>) -> impl Parser<'a, Vec<T>>
                     values.push(value);
                     rest = next;
                 }
-                Err(failure) if failure.at == rest => return Ok((values, rest)),
+                Err(failure) if failure.unread == rest.tokens.len() => return Ok((values, rest)),
                 Err(failure) => return Err(failure),
             }
         }
@@ -132,83 +159,87 @@ pub(crate) fn chain<'a, T, O>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::parse::lexer::lex;
     use crate::parse::token::symbol;
 
     #[test]
     fn when_either_with_alternatives_then_returns_first_that_starts() {
-        let parser = either(symbol("a"), after(symbol("b"), symbol("c")));
         let cases = [
-            ("a", Ok("")),
-            ("b c", Ok("")),
-            ("b d", Err(("d", "c"))),
-            ("d", Err(("d", "b"))),
+            ("(", Ok(0)),
+            ("{ }", Ok(0)),
+            ("{ ;", Err((1, "}"))),
+            (";", Err((1, "{"))),
         ];
-        for (text, expected) in cases {
-            let parsed = parser(Input::new(text));
-            let seen = parsed
-                .map(|(_, rest)| rest.text())
-                .map_err(|failure| (failure.at.text(), failure.expected));
-            assert_eq!(seen, expected, "{text}");
+        for (source, expected) in cases {
+            let tokens = lex(source);
+            let parser = either(symbol("("), after(symbol("{"), symbol("}")));
+            let seen = parser(Input::new(&tokens))
+                .map(|(_, rest)| rest.tokens.len())
+                .map_err(|failure| (failure.unread, failure.expected));
+            assert_eq!(seen, expected, "{source}");
         }
     }
 
     #[test]
     fn when_expecting_with_failure_then_returns_name_only_at_start() {
-        let parser = expecting("pair", both(symbol("a"), symbol("b")));
-        let expected = |text| {
-            parser(Input::new(text))
-                .map_err(|failure| failure.expected)
-                .err()
-        };
-        assert_eq!(expected("c"), Some("pair"));
-        assert_eq!(expected("a c"), Some("b"));
-        assert_eq!(expected("a b"), None);
+        for (source, expected) in [("(", Some("braces")), ("{ (", Some("}")), ("{ }", None)] {
+            let tokens = lex(source);
+            let parser = expecting("braces", both(symbol("{"), symbol("}")));
+            let failure = parser(Input::new(&tokens)).err();
+            assert_eq!(
+                failure.map(|failure| failure.expected),
+                expected,
+                "{source}"
+            );
+        }
     }
 
     #[test]
     fn when_repeating_with_partial_match_then_returns_failure_inside_it() {
-        let input = Input::new("a b a c");
-        let failure = |parsed: Option<Failure<'static>>| parsed.map(|failure| failure.at.text());
-        let pair = || both(symbol("a"), symbol("b"));
-        assert_eq!(failure(many(pair())(input).err()), Some("c"));
+        let pair = || both(symbol("("), symbol(")"));
+        let tokens = lex("( ) ( ;");
+        let unread = |failure: Option<Failure>| failure.map(|failure| failure.unread);
+        let input = Input::new(&tokens);
+        let start = Input::new(&tokens[2..]);
+        assert_eq!(unread(many(pair())(input).err()), Some(1));
+        assert_eq!(unread(optional(pair())(start).err()), Some(1));
+        assert_eq!(unread(separated(pair(), symbol(","))(start).err()), Some(1));
+        assert_eq!(unread(separated(symbol("("), pair())(start).err()), None);
+        let separator = both(symbol(")"), symbol(";"));
         assert_eq!(
-            failure(optional(pair())(Input::new("a c")).err()),
-            Some("c")
-        );
-        assert_eq!(
-            failure(separated(pair(), symbol(","))(Input::new("a c")).err()),
-            Some("c")
-        );
-        let separator = both(symbol(","), symbol(";"));
-        assert_eq!(
-            failure(separated(symbol("a"), separator)(Input::new("a,a")).err()),
-            Some("a")
+            unread(separated(symbol("("), separator)(input).err()),
+            Some(2)
         );
     }
 
     #[test]
     fn when_separated_with_lists_then_returns_values_with_trailing_separator() {
-        let cases = [("", 0, ""), ("a", 1, ""), ("a, a,", 2, ""), ("a a", 1, "a")];
-        for (text, count, left) in cases {
-            let parsed = separated(symbol("a"), symbol(","))(Input::new(text));
-            let seen = parsed.map(|(values, rest)| (values.len(), rest.text()));
-            assert_eq!(seen, Ok((count, left)), "{text}");
+        for (source, count, unread) in [("", 0, 0), ("(", 1, 0), ("(, (,", 2, 0), ("( (", 1, 1)] {
+            let tokens = lex(source);
+            let parsed = separated(symbol("("), symbol(","))(Input::new(&tokens));
+            let seen = parsed.map(|(values, rest)| (values.len(), rest.tokens.len()));
+            assert_eq!(seen, Ok((count, unread)), "{source}");
         }
     }
 
     #[test]
     fn when_chain_with_operators_then_returns_left_associated_value() {
-        let digit = || map(symbol("1"), |()| "1".to_string());
-        let parser = chain(digit(), symbol("-"), |left, (), right| {
-            format!("({left}-{right})")
-        });
-        let seen = |text| {
-            parser(Input::new(text))
+        let cases = [
+            ("= - = - =", Ok("((1-1)-1)")),
+            ("- =", Err(2)),
+            ("= - ;", Err(1)),
+        ];
+        for (source, expected) in cases {
+            let tokens = lex(source);
+            let digit = || map(symbol("="), |()| "1".to_string());
+            let parser = chain(digit(), symbol("-"), |left, (), right| {
+                format!("({left}-{right})")
+            });
+            let seen = parser(Input::new(&tokens));
+            let seen = seen
                 .map(|(value, _)| value)
-                .map_err(|f| f.at.text())
-        };
-        assert_eq!(seen("1 - 1 - 1"), Ok("((1-1)-1)".to_string()));
-        assert_eq!(seen("- 1"), Err("- 1"));
-        assert_eq!(seen("1 - x"), Err("x"));
+                .map_err(|failure| failure.unread);
+            assert_eq!(seen, expected.map(str::to_string), "{source}");
+        }
     }
 }

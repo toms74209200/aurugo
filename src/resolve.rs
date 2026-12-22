@@ -37,7 +37,7 @@ pub(crate) fn resolve(source: &[syntax::Function]) -> Result<Program, Error> {
                 return Err(unsupported(construct, line, &name.to_string()));
             }
             let params = function
-                .params
+                .parameters
                 .iter()
                 .map(|param| {
                     let name = param.name.text.clone();
@@ -103,7 +103,7 @@ fn integer(name: &str) -> Option<Integer> {
 
 fn is_untyped_integer(source: &syntax::Expr) -> bool {
     match &source.kind {
-        Kind::Integer(literal) => literal.suffix.is_none(),
+        Kind::Integer { suffix, .. } => suffix.is_none(),
         Kind::Negative(operand) => is_untyped_integer(operand),
         _ => false,
     }
@@ -154,18 +154,21 @@ impl Scope<'_> {
         let line = source.line;
         match &source.kind {
             Kind::Bool(value) => Ok((Expr::Bool(*value), Type::Bool)),
-            Kind::Integer(literal) => {
-                let ty = match literal.suffix {
+            Kind::Integer { magnitude, suffix } => {
+                let ty = match suffix {
                     None => expected,
-                    Some(suffix) => integer(suffix).map(Type::Integer),
+                    Some(suffix) => match integer(suffix) {
+                        Some(integer) => Some(Type::Integer(integer)),
+                        None => return Err(unsupported("type", line, suffix)),
+                    },
                 };
                 match ty {
                     Some(ty) => {
-                        let (sign, magnitude) = (Sign::Positive, literal.value);
+                        let (sign, magnitude) = (Sign::Positive, *magnitude);
                         Ok((Expr::Integer { sign, magnitude }, ty))
                     }
                     None => {
-                        let digits = literal.value.to_string();
+                        let digits = magnitude.to_string();
                         Err(unsupported("type of the integer", line, &digits))
                     }
                 }
@@ -199,11 +202,14 @@ impl Scope<'_> {
                 left,
                 right,
             } => self.binary(*operator, left, right),
-            Kind::Call { function, args } => {
+            Kind::Call {
+                function,
+                arguments,
+            } => {
                 let Some(signature) = self.signatures.get(function.as_str()) else {
                     return Err(unsupported("function", line, function));
                 };
-                let args = args
+                let args = arguments
                     .iter()
                     .zip(&signature.params)
                     .map(|(arg, param)| Ok(self.expr(arg, Some(param.ty))?.0))
@@ -369,7 +375,7 @@ mod tests {
                 "1",
             ),
             ("fn f() -> bool { 1 < 2 }", "type of the integer", "2"),
-            ("fn f() -> bool { 1u128 == 2 }", "type of the integer", "1"),
+            ("fn f() -> bool { 1u128 == 2 }", "type", "u128"),
             ("fn f() -> bool { b }", "name", "b"),
             ("fn f(a: u8) -> u8 { !a }", "operator on an integer", "!"),
             ("fn f(a: i8) -> i8 { -a }", "operator on a value", "-"),

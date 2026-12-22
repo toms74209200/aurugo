@@ -1,7 +1,7 @@
 review = true
 text = '''
 The parser is functions composed from smaller ones.
-- A combinator in src/parse/combinator.rs knows no Rust syntax; a token in src/parse/token.rs knows no grammar; a rule in src/parse/grammar.rs is written with those only, without a loop or a position of its own
+- The lexer in src/parse/lexer.rs turns text into tokens and refuses nothing. A combinator in src/parse/combinator.rs knows no Rust syntax; a token in src/parse/token.rs knows no grammar; a rule in src/parse/grammar.rs is written with those only, without a loop or a position of its own
 - An alternative is chosen by its first token: `either` tries the second parser only when the first took nothing, so parsing never goes back over what it read. Rules that start alike share their start
 - A failure says where it is and what was expected there
 - A rule builds the syntax tree and decides nothing about names or types; src/resolve.rs does'''
