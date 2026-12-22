@@ -8,15 +8,20 @@ pub(crate) struct Name {
 
 #[derive(Debug, PartialEq)]
 pub(crate) struct File {
-    pub(crate) structs: Vec<Struct>,
+    pub(crate) definitions: Vec<Definition>,
     pub(crate) functions: Vec<Function>,
 }
 
 #[derive(Debug, PartialEq)]
-pub(crate) struct Struct {
+pub(crate) struct Definition {
     pub(crate) derives: Vec<Name>,
     pub(crate) name: Name,
-    pub(crate) fields: Vec<Field>,
+    pub(crate) content: Content,
+}
+
+#[derive(Debug, PartialEq)]
+pub(crate) enum Content {
+    Struct(Vec<Field>),
 }
 
 #[derive(Debug, PartialEq)]

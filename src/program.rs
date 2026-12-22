@@ -3,14 +3,19 @@ use crate::primitive::{Arithmetic, Integer, Operator, Sign};
 
 #[derive(Debug, PartialEq)]
 pub(crate) struct Program {
-    pub(crate) structs: Vec<Struct>,
+    pub(crate) definitions: Vec<Definition>,
     pub(crate) functions: Vec<Function>,
 }
 
 #[derive(Debug, PartialEq)]
-pub(crate) struct Struct {
+pub(crate) struct Definition {
     pub(crate) name: ExportedName,
-    pub(crate) fields: Vec<(ExportedName, Type)>,
+    pub(crate) content: Content,
+}
+
+#[derive(Debug, PartialEq)]
+pub(crate) enum Content {
+    Struct(Vec<(ExportedName, Type)>),
 }
 
 #[derive(Debug, PartialEq)]
@@ -27,7 +32,7 @@ pub(crate) enum Type {
     Bool,
     Integer(Integer),
     String,
-    Struct(StructId),
+    Defined(TypeId),
     Reference(Referent),
 }
 
@@ -35,11 +40,11 @@ pub(crate) enum Type {
 pub(crate) enum Referent {
     Str,
     String,
-    Struct(StructId),
+    Defined(TypeId),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub(crate) struct StructId(pub(crate) usize);
+pub(crate) struct TypeId(pub(crate) usize);
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) enum StrMethod {
@@ -110,7 +115,7 @@ pub(crate) enum Kind<T, I = Integer> {
         arguments: Vec<Expr<T, I>>,
     },
     Struct {
-        id: StructId,
+        name: ExportedName,
         fields: Vec<(ExportedName, Expr<T, I>)>,
     },
     StrMethod {
@@ -190,8 +195,8 @@ impl<T, I> Expr<T, I> {
                     .map(|argument| argument.map(ty, integer))
                     .collect(),
             },
-            Kind::Struct { id, fields } => Kind::Struct {
-                id,
+            Kind::Struct { name, fields } => Kind::Struct {
+                name,
                 fields: fields
                     .into_iter()
                     .map(|(name, value)| (name, value.map(ty, integer)))

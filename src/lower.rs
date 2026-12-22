@@ -4,42 +4,43 @@ use crate::go;
 use crate::names::{HelperName, LocalName, PackageName};
 use crate::primitive::{Arithmetic, Division, Equality, Integer, Logical, Operator};
 use crate::program::{
-    Block, Expr, Function, Kind, Let, Local, LocalId, Program, Referent, StrMethod, Struct, Type,
-    Usage,
+    Block, Content, Definition, Expr, Function, Kind, Let, Local, LocalId, Program, Referent,
+    StrMethod, Type, Usage,
 };
 
 pub(crate) fn lower(package: &PackageName, program: &Program) -> go::File {
-    let structs = program.structs.iter().map(|structure| go::Struct {
-        name: structure.name.clone(),
-        fields: structure
-            .fields
-            .iter()
-            .map(|(name, field)| (name.clone(), ty(&program.structs, *field)))
-            .collect(),
+    let definitions = program.definitions.iter().map(|definition| {
+        let Content::Struct(fields) = &definition.content;
+        let fields = fields.iter();
+        let fields = fields.map(|(name, field)| (name.clone(), ty(&program.definitions, *field)));
+        go::Definition {
+            name: definition.name.clone(),
+            content: go::Content::Struct(fields.collect()),
+        }
     });
     let lowered = program.functions.iter();
-    let lowered = lowered.map(|source| function(&program.structs, source));
+    let lowered = lowered.map(|source| function(&program.definitions, source));
     let (functions, helpers): (_, Vec<_>) = lowered.unzip();
     go::File {
         package: package.clone(),
-        structs: structs.collect(),
+        definitions: definitions.collect(),
         functions,
         helpers: helpers.into_iter().flatten().collect(),
     }
 }
 
-fn ty(structs: &[Struct], ty: Type) -> go::Type {
+fn ty(definitions: &[Definition], ty: Type) -> go::Type {
     match ty {
         Type::Bool => go::Type::Bool,
         Type::Integer(integer) => go::Type::Integer(integer),
         Type::String | Type::Reference(Referent::Str | Referent::String) => go::Type::String,
-        Type::Struct(id) | Type::Reference(Referent::Struct(id)) => {
-            go::Type::Struct(structs[id.0].name.clone())
+        Type::Defined(id) | Type::Reference(Referent::Defined(id)) => {
+            go::Type::Named(definitions[id.0].name.clone())
         }
     }
 }
 
-fn function(structs: &[Struct], source: &Function) -> (go::Function, BTreeSet<HelperName>) {
+fn function(definitions: &[Definition], source: &Function) -> (go::Function, BTreeSet<HelperName>) {
     let visible = source
         .parameters
         .iter()
@@ -51,11 +52,11 @@ fn function(structs: &[Struct], source: &Function) -> (go::Function, BTreeSet<He
     let parameters = visible
         .iter()
         .cloned()
-        .zip(types.map(|parameter| ty(structs, parameter)))
+        .zip(types.map(|parameter| ty(definitions, parameter)))
         .collect();
 
     let mut lowering = Lowering {
-        structs,
+        definitions,
         locals: &source.locals,
         names: source
             .parameters
@@ -69,14 +70,14 @@ fn function(structs: &[Struct], source: &Function) -> (go::Function, BTreeSet<He
     let function = go::Function {
         name: source.name.clone(),
         parameters,
-        result: ty(structs, source.result),
+        result: ty(definitions, source.result),
         body: lowering.scope(&source.body.lets, &source.body.value, &Destination::Return),
     };
     (function, lowering.helpers)
 }
 
 struct Lowering<'a> {
-    structs: &'a [Struct],
+    definitions: &'a [Definition],
     locals: &'a [Local<Type>],
     names: HashMap<LocalId, LocalName>,
     visible: Vec<LocalName>,
@@ -192,7 +193,7 @@ impl Lowering<'_> {
                 self.visible.push(name.clone());
                 let declare = go::Statement::Declare {
                     name: name.clone(),
-                    ty: ty(self.structs, source.ty),
+                    ty: ty(self.definitions, source.ty),
                 };
                 let destination = Destination::Variable(name.clone());
                 let delivered = self.deliver(source, &destination);
@@ -211,7 +212,7 @@ impl Lowering<'_> {
         self.visible.push(name.clone());
         let var = go::Statement::Var {
             name: name.clone(),
-            ty: ty(self.structs, stored),
+            ty: ty(self.definitions, stored),
             init: lifted.value,
         };
         (name, lifted.before.into_iter().chain([var]).collect())
@@ -397,12 +398,12 @@ impl Lowering<'_> {
                 let value = go::Expr::Call { callee, arguments };
                 Lifted { before, value }
             }
-            Kind::Struct { id, fields } => {
+            Kind::Struct { name, fields } => {
                 let values: Vec<_> = fields.iter().map(|(_, value)| value).collect();
                 let (before, values) = self.operands(&values);
                 let names = fields.iter().map(|(name, _)| name.clone());
                 let value = go::Expr::Struct {
-                    name: self.structs[id.0].name.clone(),
+                    name: name.clone(),
                     fields: names.zip(values).collect(),
                 };
                 Lifted { before, value }
@@ -453,7 +454,7 @@ mod tests {
     use super::*;
     use crate::names::ExportedName;
     use crate::primitive::Sign;
-    use crate::program::StructId;
+    use crate::program::TypeId;
     use std::hash::{BuildHasher, RandomState};
 
     #[test]
@@ -461,7 +462,7 @@ mod tests {
         let package = format!("p{}", RandomState::new().hash_one("package"));
         let package: PackageName = package.parse().unwrap();
         let program = Program {
-            structs: vec![],
+            definitions: vec![],
             functions: vec![Function {
                 name: ExportedName::from("f"),
                 parameters: vec![LocalId(0), LocalId(1)],
@@ -489,7 +490,7 @@ mod tests {
         };
         let expected = go::File {
             package: package.clone(),
-            structs: vec![],
+            definitions: vec![],
             functions: vec![go::Function {
                 name: ExportedName::from("f"),
                 parameters: vec![
@@ -509,50 +510,50 @@ mod tests {
         let package = format!("p{}", RandomState::new().hash_one("package"));
         let package: PackageName = package.parse().unwrap();
         let [first, second, a, b] = ["first", "second", "a", "b"].map(ExportedName::from);
-        let id = StructId(1);
+        let id = TypeId(1);
         let program = Program {
-            structs: vec![
-                Struct {
+            definitions: vec![
+                Definition {
                     name: first.clone(),
-                    fields: vec![
-                        (a.clone(), Type::Struct(id)),
-                        (b.clone(), Type::Reference(Referent::Struct(id))),
-                    ],
+                    content: Content::Struct(vec![
+                        (a.clone(), Type::Defined(id)),
+                        (b.clone(), Type::Reference(Referent::Defined(id))),
+                    ]),
                 },
-                Struct {
+                Definition {
                     name: second.clone(),
-                    fields: vec![(a.clone(), Type::Bool)],
+                    content: Content::Struct(vec![(a.clone(), Type::Bool)]),
                 },
             ],
             functions: vec![],
         };
         let expected = [
-            go::Struct {
+            go::Definition {
                 name: first,
-                fields: vec![
-                    (a.clone(), go::Type::Struct(second.clone())),
-                    (b, go::Type::Struct(second.clone())),
-                ],
+                content: go::Content::Struct(vec![
+                    (a.clone(), go::Type::Named(second.clone())),
+                    (b, go::Type::Named(second.clone())),
+                ]),
             },
-            go::Struct {
+            go::Definition {
                 name: second,
-                fields: vec![(a, go::Type::Bool)],
+                content: go::Content::Struct(vec![(a, go::Type::Bool)]),
             },
         ];
-        assert_eq!(lower(&package, &program).structs, expected);
+        assert_eq!(lower(&package, &program).definitions, expected);
     }
 
     #[test]
     fn when_lower_with_struct_literal_then_returns_calls_in_the_order_of_its_fields() {
-        let of_struct = Type::Struct(StructId(0));
+        let of_struct = Type::Defined(TypeId(0));
         let [name, first, second, third] = ["s", "c", "b", "a"].map(ExportedName::from);
-        let structs = [Struct {
+        let definitions = [Definition {
             name: name.clone(),
-            fields: vec![
+            content: Content::Struct(vec![
                 (third.clone(), Type::Bool),
                 (second.clone(), Type::Bool),
                 (first.clone(), Type::Bool),
-            ],
+            ]),
         }];
         let bool = |kind| Expr {
             ty: Type::Bool,
@@ -574,7 +575,7 @@ mod tests {
             (third.clone(), call("h")),
         ];
         let (lowered, _) = function(
-            &structs,
+            &definitions,
             &Function {
                 name: ExportedName::from("f"),
                 parameters: vec![],
@@ -585,7 +586,7 @@ mod tests {
                     value: Box::new(Expr {
                         ty: of_struct,
                         kind: Kind::Struct {
-                            id: StructId(0),
+                            name: name.clone(),
                             fields,
                         },
                     }),
@@ -628,9 +629,9 @@ mod tests {
     #[test]
     fn when_lower_with_block_in_struct_literal_then_returns_the_call_before_it_stored() {
         let [name, field] = ["s", "a"].map(ExportedName::from);
-        let structs = [Struct {
+        let definitions = [Definition {
             name: name.clone(),
-            fields: vec![(field.clone(), Type::Bool)],
+            content: Content::Struct(vec![(field.clone(), Type::Bool)]),
         }];
         let bool = |kind| Expr {
             ty: Type::Bool,
@@ -647,14 +648,14 @@ mod tests {
             value: Box::new(bool(Kind::Bool(true))),
         }));
         let literal = Expr {
-            ty: Type::Struct(StructId(0)),
+            ty: Type::Defined(TypeId(0)),
             kind: Kind::Struct {
-                id: StructId(0),
+                name: name.clone(),
                 fields: vec![(field, block)],
             },
         };
         let (lowered, _) = function(
-            &structs,
+            &definitions,
             &Function {
                 name: ExportedName::from("f"),
                 parameters: vec![],
@@ -679,14 +680,14 @@ mod tests {
 
     #[test]
     fn when_lower_with_struct_literal_without_fields_then_returns_it() {
-        let of_struct = Type::Struct(StructId(0));
+        let of_struct = Type::Defined(TypeId(0));
         let name = ExportedName::from("s");
-        let structs = [Struct {
+        let definitions = [Definition {
             name: name.clone(),
-            fields: vec![],
+            content: Content::Struct(vec![]),
         }];
         let (lowered, _) = function(
-            &structs,
+            &definitions,
             &Function {
                 name: ExportedName::from("f"),
                 parameters: vec![],
@@ -697,7 +698,7 @@ mod tests {
                     value: Box::new(Expr {
                         ty: of_struct,
                         kind: Kind::Struct {
-                            id: StructId(0),
+                            name: name.clone(),
                             fields: vec![],
                         },
                     }),
