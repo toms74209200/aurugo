@@ -148,7 +148,11 @@ impl Lowering<'_> {
         };
         let Lifted { before, value } = match in_place {
             true => lifted,
-            false => self.in_variable(&subject.ty, lifted),
+            false => {
+                let (name, before) = self.local(&subject.ty, lifted);
+                let value = go::Expr::Local(name);
+                Lifted { before, value }
+            }
         };
 
         let switch = match selection {

@@ -304,18 +304,14 @@ impl Lowering<'_> {
         }
     }
 
-    fn in_variable(&mut self, ty: &Type, lifted: Lifted) -> Lifted {
-        let (name, before) = self.local(ty, lifted);
-        let value = go::Expr::Local(name);
-        Lifted { before, value }
-    }
-
     fn fixed(&mut self, source: &Expr<Type>) -> Lifted {
         let lifted = self.value(source);
         if !lifted.value.has_effect() {
             return lifted;
         }
-        self.in_variable(&source.ty, lifted)
+        let (name, before) = self.local(&source.ty, lifted);
+        let value = go::Expr::Local(name);
+        Lifted { before, value }
     }
 
     fn operands(&mut self, sources: &[&Expr<Type>]) -> (Vec<go::Statement>, Vec<go::Expr>) {

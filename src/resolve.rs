@@ -2,7 +2,6 @@ mod inference;
 mod unknowns;
 
 use std::collections::HashMap;
-use std::rc::Rc;
 
 use crate::error::{Error, Reason};
 use crate::library::Constructor;
@@ -197,13 +196,14 @@ pub(crate) fn resolve(source: &syntax::File) -> Result<Program, Error> {
         [library.go_name()].into_iter().chain(constructors)
     });
     let reserved: Vec<ExportedName> = reserved.collect();
-    let construct = "second item named in Go";
-    let is_free = |(name, line): &(ExportedName, usize)| match reserved.contains(name) {
-        true => Err(repeated(construct, name, *line)),
-        false => Ok(()),
-    };
-    names.iter().try_for_each(is_free)?;
-    distinct(names.into_iter(), construct)?;
+    let clash = names.iter().find(|(name, _)| reserved.contains(name));
+    let clash = clash.cloned().or_else(|| repeated(names));
+    if let Some((name, line)) = clash {
+        let construct = "second item named in Go";
+        let name = name.to_string();
+        let reason = Reason::Meaning { construct, name };
+        return Err(Error { line, reason });
+    }
     Ok(program)
 }
 
@@ -217,7 +217,12 @@ fn variants_of(definition: &syntax::Definition) -> &[syntax::Variant] {
 fn named(types: &HashMap<&str, TypeId>, written: &[syntax::Field]) -> Result<Vec<Field>, Error> {
     let names = written.iter().map(|field| &field.name);
     let names = names.map(|name| (ExportedName::from(name.text.as_str()), name.line));
-    distinct(names, "second field named in Go")?;
+    if let Some((name, line)) = repeated(names) {
+        let construct = "second field named in Go";
+        let name = name.to_string();
+        let reason = Reason::Meaning { construct, name };
+        return Err(Error { line, reason });
+    }
     let fields = written.iter().map(|field| {
         Ok(Field {
             rust_name: field.name.text.clone(),
@@ -242,26 +247,20 @@ fn positional(
     fields.collect()
 }
 
-fn repeated(construct: &'static str, name: &ExportedName, line: usize) -> Error {
-    let name = name.to_string();
-    let reason = Reason::Meaning { construct, name };
-    Error { line, reason }
-}
-
-fn distinct(
-    mut names: impl Iterator<Item = (ExportedName, usize)>,
-    construct: &'static str,
-) -> Result<(), Error> {
+fn repeated(
+    names: impl IntoIterator<Item = (ExportedName, usize)>,
+) -> Option<(ExportedName, usize)> {
+    let mut names = names.into_iter();
     let taken = names.try_fold(HashMap::new(), |mut taken, (name, line)| {
         match taken.get(&name).copied() {
             None => {
                 taken.insert(name, line);
                 Ok(taken)
             }
-            Some(other) => Err(repeated(construct, &name, line.max(other))),
+            Some(other) => Err((name, line.max(other))),
         }
     });
-    taken.map(|_: HashMap<ExportedName, usize>| ())
+    taken.err()
 }
 
 fn equality(derives: &[syntax::Name]) -> Result<DerivedEquality, Error> {
@@ -327,63 +326,47 @@ fn contained(ty: &Type) -> Option<TypeId> {
     }
 }
 
-fn unsupported(construct: &'static str, name: &syntax::Name) -> Error {
-    Error {
-        line: name.line,
-        reason: Reason::Meaning {
-            construct,
-            name: name.text.clone(),
-        },
-    }
-}
-
 fn ty(types: &HashMap<&str, TypeId>, written: &syntax::Type) -> Result<Type, Error> {
-    match written {
-        syntax::Type::Value(named) => {
-            let found = value_type(types, named)?;
-            found.ok_or_else(|| unsupported("type", &named.name))
-        }
-        syntax::Type::Reference(syntax::NamedType { name, arguments })
-            if name.text == "str" && arguments.is_empty() && !types.contains_key("str") =>
-        {
-            Ok(Type::Str)
-        }
-        syntax::Type::Reference(named) => match value_type(types, named)? {
-            None | Some(Type::Bool | Type::Integer(_)) => {
-                Err(unsupported("reference to", &named.name))
-            }
-            Some(to) => Ok(Type::Reference(inside(&named.name, to)?)),
-        },
-    }
-}
-
-fn inside(name: &syntax::Name, ty: Type) -> Result<Rc<Type>, Error> {
-    let inside = ty.inside();
-    inside.map_err(|TooManyParts| unsupported("size of the type inside", name))
-}
-
-fn value_type(
-    types: &HashMap<&str, TypeId>,
-    syntax::NamedType { name, arguments }: &syntax::NamedType,
-) -> Result<Option<Type>, Error> {
-    let argument = |written| inside(name, ty(types, written)?);
+    let (syntax::Type::Value(named) | syntax::Type::Reference(named)) = written;
+    let syntax::NamedType { name, arguments } = named;
+    let unsupported = |construct| {
+        let name = name.text.clone();
+        let reason = Reason::Meaning { construct, name };
+        let line = named.name.line;
+        Error { line, reason }
+    };
+    let inside = |ty: Type| {
+        let inside = ty.inside();
+        inside.map_err(|TooManyParts| unsupported("size of the type inside"))
+    };
+    let argument = |written| inside(ty(types, written)?);
     let text = name.text.as_str();
     let found = match (types.get(text), text, arguments.as_slice()) {
-        (Some(id), _, []) => Type::Defined(*id),
-        (None, "bool", []) => Type::Bool,
-        (None, "String", []) => Type::String,
-        (None, "Option", [value]) => Type::Option(argument(value)?),
-        (None, "Result", [value, error]) => Type::Result(argument(value)?, argument(error)?),
+        (Some(id), _, []) => Some(Type::Defined(*id)),
+        (None, "bool", []) => Some(Type::Bool),
+        (None, "String", []) => Some(Type::String),
+        (None, "Option", [value]) => Some(Type::Option(argument(value)?)),
+        (None, "Result", [value, error]) => Some(Type::Result(argument(value)?, argument(error)?)),
         (Some(_), _, _) | (None, "bool" | "String" | "Option" | "Result", _) => {
-            return Err(unsupported("number of type arguments for", name));
+            return Err(unsupported("number of type arguments for"));
         }
         (None, text, arguments) => match (integer(text), arguments) {
-            (None, _) => return Ok(None),
-            (Some(integer), []) => Type::Integer(integer),
-            (Some(_), _) => return Err(unsupported("number of type arguments for", name)),
+            (None, _) => None,
+            (Some(integer), []) => Some(Type::Integer(integer)),
+            (Some(_), _) => return Err(unsupported("number of type arguments for")),
         },
     };
-    Ok(Some(found))
+    match (written, found) {
+        (syntax::Type::Value(_), Some(ty)) => Ok(ty),
+        (syntax::Type::Value(_), None) => Err(unsupported("type")),
+        (syntax::Type::Reference(_), None) if text == "str" && arguments.is_empty() => {
+            Ok(Type::Str)
+        }
+        (syntax::Type::Reference(_), None | Some(Type::Bool | Type::Integer(_))) => {
+            Err(unsupported("reference to"))
+        }
+        (syntax::Type::Reference(_), Some(to)) => Ok(Type::Reference(inside(to)?)),
+    }
 }
 
 fn integer(name: &str) -> Option<Integer> {
@@ -404,6 +387,8 @@ fn integer(name: &str) -> Option<Integer> {
 
 #[cfg(test)]
 mod tests {
+    use std::rc::Rc;
+
     use super::*;
     use crate::library::LibraryType;
     use crate::parse::parse;
