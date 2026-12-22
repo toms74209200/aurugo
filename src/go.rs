@@ -532,6 +532,7 @@ impl Expr {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::names::Scope;
     use std::hash::{BuildHasher, RandomState};
 
     #[test]
@@ -709,7 +710,7 @@ mod tests {
 
     #[test]
     fn when_display_with_length_then_returns_it_converted() {
-        let local = Expr::Local(LocalName::new("a", &[]));
+        let local = Expr::Local(Scope::default().introduce("a"));
         let length = Expr::Call {
             callee: Callee::Len,
             arguments: vec![local],
@@ -804,7 +805,7 @@ mod tests {
     #[test]
     fn when_display_with_call_then_returns_arguments_between_commas() {
         let random = RandomState::new().hash_one("local");
-        let local = LocalName::new(&format!("local{random}"), &[]);
+        let local = Scope::default().introduce(&format!("local{random}"));
         let binary = Expr::Binary {
             operator: Operator::Logical(Logical::Or),
             left: Box::new(Expr::Bool(true)),
@@ -830,26 +831,26 @@ mod tests {
     fn when_display_with_file_then_returns_each_statement_at_its_indent() {
         let package = format!("p{}", RandomState::new().hash_one("package"));
         let inner = Statement::If {
-            condition: Expr::Local(LocalName::new("a", &[])),
+            condition: Expr::Local(Scope::default().introduce("a")),
             then: vec![Statement::Return(Expr::Bool(true))],
             otherwise: vec![Statement::Return(Expr::Bool(false))],
         };
         let outer = Statement::If {
-            condition: Expr::Local(LocalName::new("b", &[])),
+            condition: Expr::Local(Scope::default().introduce("b")),
             then: vec![inner],
             otherwise: vec![
                 Statement::Var {
-                    name: LocalName::new("c", &[]),
+                    name: Scope::default().introduce("c"),
                     ty: Type::Bool,
                     init: Expr::Bool(true),
                 },
-                Statement::Discard(LocalName::new("c", &[])),
+                Statement::Discard(Scope::default().introduce("c")),
                 Statement::Declare {
-                    name: LocalName::new("d", &[]),
+                    name: Scope::default().introduce("d"),
                     ty: Type::Bool,
                 },
                 Statement::Block(vec![Statement::Assign {
-                    name: LocalName::new("d", &[]),
+                    name: Scope::default().introduce("d"),
                     value: Expr::Bool(false),
                 }]),
                 Statement::Return(Expr::Bool(true)),
@@ -862,8 +863,8 @@ mod tests {
                 Function {
                     name: ExportedName::from("First"),
                     parameters: vec![
-                        (LocalName::new("a", &[]), Type::Bool),
-                        (LocalName::new("b", &[]), Type::Bool),
+                        (Scope::default().introduce("a"), Type::Bool),
+                        (Scope::default().introduce("b"), Type::Bool),
                     ],
                     result: Type::Bool,
                     body: vec![outer],
@@ -915,7 +916,7 @@ mod tests {
         let [a, b] = ["a", "b"].map(ExportedName::from);
         let half = Expr::Division {
             operator: Division::Quotient,
-            dividend: Box::new(Expr::Local(LocalName::new("c", &[]))),
+            dividend: Box::new(Expr::Local(Scope::default().introduce("c"))),
             divisor: Divisor::new(Sign::Positive, 2).unwrap(),
         };
         let nested = literal(vec![(b, literal(vec![])), (a, half)]);
@@ -1012,7 +1013,7 @@ mod tests {
             dividend: Box::new(dividend),
             divisor: Divisor::new(Sign::Negative, 2).unwrap(),
         };
-        let local = || Expr::Local(LocalName::new("a", &[]));
+        let local = || Expr::Local(Scope::default().introduce("a"));
         let half = || halved(Division::Quotient, local());
         let called = |arguments| Expr::Call {
             callee: Callee::Item(ExportedName::from("F")),
@@ -1119,7 +1120,7 @@ mod tests {
 
     #[test]
     fn when_has_effect_with_each_expression_then_returns_whether_a_function_call_is_inside() {
-        let plain = || Expr::Local(LocalName::new("a", &[]));
+        let plain = || Expr::Local(Scope::default().introduce("a"));
         let call = || Expr::Call {
             callee: Callee::Helper {
                 helper: HelperName::Neg,

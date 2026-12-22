@@ -1,7 +1,7 @@
 use std::collections::{BTreeSet, HashMap};
 
 use crate::go;
-use crate::names::{ExportedName, HelperName, LocalName, PackageName};
+use crate::names::{ExportedName, HelperName, LocalName, PackageName, Scope};
 use crate::primitive::{Arithmetic, Division, Equality, Integer, Logical, Operator};
 use crate::program::{
     Block, Content, Definition, Expr, Function, Kind, Let, Local, LocalId, Program, Referent,
@@ -52,37 +52,30 @@ fn ty(definitions: &[Definition], ty: Type) -> go::Type {
 }
 
 fn function(definitions: &[Definition], source: &Function) -> (go::Function, BTreeSet<HelperName>) {
-    let visible = source
-        .parameters
-        .iter()
-        .fold(Vec::new(), |mut visible, parameter| {
-            visible.push(LocalName::new(&source.locals[parameter.0].name, &visible));
-            visible
-        });
-    let types = source.parameters.iter().map(|id| source.locals[id.0].ty);
-    let parameters = visible
-        .iter()
-        .cloned()
-        .zip(types.map(|parameter| ty(definitions, parameter)))
-        .collect();
+    let mut scope = Scope::default();
+    let parameters = source.parameters.iter().map(|id| {
+        let Local { name, ty, .. } = &source.locals[id.0];
+        (*id, scope.introduce(name), *ty)
+    });
+    let parameters: Vec<(LocalId, LocalName, Type)> = parameters.collect();
+    let names = parameters.iter().map(|(id, name, _)| (*id, name.clone()));
+    let names = names.collect();
+    let parameters = parameters.into_iter();
+    let parameters = parameters.map(|(_, name, found)| (name, ty(definitions, found)));
+    let parameters = parameters.collect();
 
     let mut lowering = Lowering {
         definitions,
         locals: &source.locals,
-        names: source
-            .parameters
-            .iter()
-            .copied()
-            .zip(visible.clone())
-            .collect(),
-        visible,
+        names,
+        scope,
         helpers: BTreeSet::new(),
     };
     let function = go::Function {
         name: source.name.clone(),
         parameters,
         result: ty(definitions, source.result),
-        body: lowering.scope(&source.body.lets, &source.body.value, &Destination::Return),
+        body: lowering.body(&source.body.lets, &source.body.value, &Destination::Return),
     };
     (function, lowering.helpers)
 }
@@ -91,7 +84,7 @@ struct Lowering<'a> {
     definitions: &'a [Definition],
     locals: &'a [Local<Type>],
     names: HashMap<LocalId, LocalName>,
-    visible: Vec<LocalName>,
+    scope: Scope,
     helpers: BTreeSet<HelperName>,
 }
 
@@ -164,13 +157,13 @@ impl Destination {
 }
 
 impl Lowering<'_> {
-    fn scope(
+    fn body(
         &mut self,
         lets: &[Let<Type>],
         value: &Expr<Type>,
         destination: &Destination,
     ) -> Vec<go::Statement> {
-        let outside = self.visible.len();
+        let outside = self.scope.enter();
         let lets: Vec<go::Statement> = lets
             .iter()
             .flat_map(|Let { local, init }| {
@@ -185,10 +178,10 @@ impl Lowering<'_> {
             })
             .collect();
         let value = match &value.kind {
-            Kind::Block(Block { lets, value }) => self.scope(lets, value, destination),
+            Kind::Block(Block { lets, value }) => self.body(lets, value, destination),
             _ => self.deliver(value, destination),
         };
-        self.visible.truncate(outside);
+        self.scope.leave(outside);
         lets.into_iter().chain(value).collect()
     }
 
@@ -203,8 +196,7 @@ impl Lowering<'_> {
                 self.stored(rust_name, source.ty, lifted)
             }
             Form::Statements => {
-                let name = LocalName::new(rust_name, &self.visible);
-                self.visible.push(name.clone());
+                let name = self.scope.introduce(rust_name);
                 let declare = go::Statement::Declare {
                     name: name.clone(),
                     ty: ty(self.definitions, source.ty),
@@ -222,8 +214,7 @@ impl Lowering<'_> {
         stored: Type,
         lifted: Lifted,
     ) -> (LocalName, Vec<go::Statement>) {
-        let name = LocalName::new(rust_name, &self.visible);
-        self.visible.push(name.clone());
+        let name = self.scope.introduce(rust_name);
         let var = go::Statement::Var {
             name: name.clone(),
             ty: ty(self.definitions, stored),
@@ -242,13 +233,13 @@ impl Lowering<'_> {
                 let Lifted { before, value } = self.value(condition);
                 let branches = go::Statement::If {
                     condition: value,
-                    then: self.scope(&then.lets, &then.value, destination),
-                    otherwise: self.scope(&otherwise.lets, &otherwise.value, destination),
+                    then: self.body(&then.lets, &then.value, destination),
+                    otherwise: self.body(&otherwise.lets, &otherwise.value, destination),
                 };
                 before.into_iter().chain([branches]).collect()
             }
             Kind::Block(Block { lets, value }) => {
-                vec![go::Statement::Block(self.scope(lets, value, destination))]
+                vec![go::Statement::Block(self.body(lets, value, destination))]
             }
             Kind::Binary {
                 operator: Operator::Logical(operator),
@@ -256,7 +247,7 @@ impl Lowering<'_> {
                 right,
             } if form(right) > Form::Expression => {
                 let Lifted { before, value } = self.value(left);
-                let right = self.scope(&[], right, destination);
+                let right = self.body(&[], right, destination);
                 let skipped = |value| vec![destination.receive(go::Expr::Bool(value))];
                 let (then, otherwise) = match operator {
                     Logical::And => (right, skipped(false)),
@@ -527,8 +518,11 @@ mod tests {
             functions: vec![go::Function {
                 name: ExportedName::from("f"),
                 parameters: vec![
-                    (LocalName::new("a", &[]), go::Type::Bool),
-                    (LocalName::new("func", &[]), go::Type::Integer(Integer::U8)),
+                    (Scope::default().introduce("a"), go::Type::Bool),
+                    (
+                        Scope::default().introduce("func"),
+                        go::Type::Integer(Integer::U8),
+                    ),
                 ],
                 result: go::Type::Bool,
                 body: vec![go::Statement::Return(go::Expr::Bool(true))],
@@ -724,8 +718,8 @@ mod tests {
             },
         );
 
-        let value = LocalName::new("value", &[]);
-        let value2 = LocalName::new("value", std::slice::from_ref(&value));
+        let value = Scope::default().introduce("value");
+        let value2 = Scope::default().introduce("value2");
         let called = |function: &str| go::Expr::Call {
             callee: go::Callee::Item(ExportedName::from(function)),
             arguments: vec![],
@@ -798,7 +792,7 @@ mod tests {
             },
         );
         let stored = go::Statement::Var {
-            name: LocalName::new("value", &[]),
+            name: Scope::default().introduce("value"),
             ty: go::Type::Bool,
             init: go::Expr::Call {
                 callee: go::Callee::Item(ExportedName::from("h")),
@@ -875,7 +869,7 @@ mod tests {
             ),
             (
                 Kind::Local(LocalId(0)),
-                go::Expr::Local(LocalName::new("a", &[])),
+                go::Expr::Local(Scope::default().introduce("a")),
             ),
             (
                 Kind::Field {
@@ -883,7 +877,7 @@ mod tests {
                     field: ExportedName::from("b"),
                 },
                 go::Expr::Field {
-                    receiver: Box::new(go::Expr::Local(LocalName::new("a", &[]))),
+                    receiver: Box::new(go::Expr::Local(Scope::default().introduce("a"))),
                     field: ExportedName::from("b"),
                 },
             ),
@@ -946,7 +940,7 @@ mod tests {
             (Usage::Read, vec![]),
             (
                 Usage::NeverRead,
-                vec![go::Statement::Discard(LocalName::new("a", &[]))],
+                vec![go::Statement::Discard(Scope::default().introduce("a"))],
             ),
         ] {
             let (lowered, _) = function(
@@ -970,7 +964,7 @@ mod tests {
                 },
             );
             let var = go::Statement::Var {
-                name: LocalName::new("a", &[]),
+                name: Scope::default().introduce("a"),
                 ty: go::Type::Bool,
                 init: go::Expr::Bool(false),
             };
@@ -988,8 +982,8 @@ mod tests {
             ty: Type::Bool,
             kind,
         };
-        let outer = LocalName::new("a", &[]);
-        let inner = LocalName::new("a", std::slice::from_ref(&outer));
+        let outer = Scope::default().introduce("a");
+        let inner = Scope::default().introduce("a2");
         let [first, second, third] = [0, 1, 2].map(LocalId);
         let branch = |local| Block {
             lets: vec![Let {
@@ -1048,7 +1042,7 @@ mod tests {
             magnitude,
         };
         let written = |sign, magnitude| go::Expr::Integer { sign, magnitude };
-        let local = || go::Expr::Local(LocalName::new("a", &[]));
+        let local = || go::Expr::Local(Scope::default().introduce("a"));
         let quotient = Arithmetic::Divide(Division::Quotient);
         let remainder = Arithmetic::Divide(Division::Remainder);
         let called = |helper, arguments| {
@@ -1250,7 +1244,7 @@ mod tests {
             sign: Sign::Negative,
             magnitude: 128,
         };
-        let local = go::Expr::Local(LocalName::new("a", &[]));
+        let local = go::Expr::Local(Scope::default().introduce("a"));
         let cases = [
             (lowest, Some(Integer::I8), written),
             (Kind::Local(LocalId(0)), None, local),
@@ -1326,7 +1320,7 @@ mod tests {
                 },
             },
         );
-        let [a, b] = ["a", "b"].map(|name| LocalName::new(name, &[]));
+        let [a, b] = ["a", "b"].map(|name| Scope::default().introduce(name));
         let assign = |value| go::Statement::Assign {
             name: b.clone(),
             value: go::Expr::Bool(value),
@@ -1375,7 +1369,7 @@ mod tests {
                 },
             })
         };
-        let value = LocalName::new("value", &[]);
+        let value = Scope::default().introduce("value");
         let lifted = || go::Expr::Local(value.clone());
         let written = |sign, magnitude| go::Expr::Integer { sign, magnitude };
         let helper = |helper| go::Callee::Helper {
@@ -1452,7 +1446,7 @@ mod tests {
                 name: value.clone(),
                 value: written(sign, 1),
             };
-            let a = LocalName::new("a", &[]);
+            let a = Scope::default().introduce("a");
             let expected = [
                 go::Statement::Declare {
                     name: value.clone(),
@@ -1519,9 +1513,9 @@ mod tests {
             },
         );
 
-        let a = LocalName::new("a", &[]);
-        let value = LocalName::new("value", &[]);
-        let value2 = LocalName::new("value", std::slice::from_ref(&value));
+        let a = Scope::default().introduce("a");
+        let value = Scope::default().introduce("value");
+        let value2 = Scope::default().introduce("value2");
         let called = |function: &str, arguments| go::Expr::Call {
             callee: go::Callee::Item(ExportedName::from(function)),
             arguments,
@@ -1602,8 +1596,8 @@ mod tests {
             },
         );
 
-        let value = LocalName::new("value", &[]);
-        let value2 = LocalName::new("value", std::slice::from_ref(&value));
+        let value = Scope::default().introduce("value");
+        let value2 = Scope::default().introduce("value2");
         let assign = |value| go::Statement::Assign {
             name: value2.clone(),
             value: go::Expr::Bool(value),
@@ -1646,7 +1640,7 @@ mod tests {
             kind,
         };
         let [first, second] = [0, 1].map(LocalId);
-        let [a, b, value] = ["a", "b", "value"].map(|name| LocalName::new(name, &[]));
+        let [a, b, value] = ["a", "b", "value"].map(|name| Scope::default().introduce(name));
         for operator in [Logical::And, Logical::Or] {
             let logical = || Kind::Binary {
                 operator: Operator::Logical(operator),
@@ -1758,9 +1752,9 @@ mod tests {
                 },
             },
         );
-        let a = LocalName::new("a", &[]);
-        let a2 = LocalName::new("a", std::slice::from_ref(&a));
-        let value = LocalName::new("value", &[]);
+        let a = Scope::default().introduce("a");
+        let a2 = Scope::default().introduce("a2");
+        let value = Scope::default().introduce("value");
         let expected = [
             go::Statement::Declare {
                 name: value.clone(),
@@ -1822,8 +1816,8 @@ mod tests {
                 },
             },
         );
-        let a = LocalName::new("a", &[]);
-        let a2 = LocalName::new("a", std::slice::from_ref(&a));
+        let a = Scope::default().introduce("a");
+        let a2 = Scope::default().introduce("a2");
         let expected = [
             go::Statement::Var {
                 name: a.clone(),
@@ -1865,7 +1859,7 @@ mod tests {
             method,
             receiver: local(),
         };
-        let a = || go::Expr::Local(LocalName::new("a", &[]));
+        let a = || go::Expr::Local(Scope::default().introduce("a"));
         let text = |value: &str| go::Expr::Text(value.to_string());
         let length = go::Expr::Call {
             callee: go::Callee::Len,
@@ -1966,7 +1960,7 @@ mod tests {
                 },
             },
         );
-        let value = LocalName::new("value", &[]);
+        let value = Scope::default().introduce("value");
         let assign = |text: &str| go::Statement::Assign {
             name: value.clone(),
             value: go::Expr::Text(text.to_string()),

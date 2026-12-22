@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 const KEYWORDS: [&str; 25] = [
     "break",
@@ -127,8 +127,23 @@ impl std::fmt::Display for LocalName {
     }
 }
 
-impl LocalName {
-    pub(crate) fn new(rust_name: &str, visible: &[LocalName]) -> Self {
+#[derive(Default)]
+pub(crate) struct Scope {
+    introduced: Vec<Introduced>,
+    taken: HashSet<String>,
+    numbered: HashMap<String, usize>,
+}
+
+struct Introduced {
+    name: String,
+    base: String,
+    numbered_before: Option<usize>,
+}
+
+pub(crate) struct Outside(usize);
+
+impl Scope {
+    pub(crate) fn introduce(&mut self, rust_name: &str) -> LocalName {
         let reserved = KEYWORDS.contains(&rust_name)
             || PREDECLARED.contains(&rust_name)
             || HelperName::ALL.contains(&rust_name)
@@ -138,11 +153,35 @@ impl LocalName {
         } else {
             rust_name.to_string()
         };
-        let taken: HashSet<&str> = visible.iter().map(|name| name.0.as_str()).collect();
-        let free = |name: &String| !taken.contains(name.as_str());
-        let numbered = (2..).map(|n| format!("{base}{n}"));
-        let name = std::iter::once(base.clone()).chain(numbered).find(free);
-        LocalName(name.unwrap_or(base))
+        let numbered_before = self.numbered.get(&base).copied();
+        let candidates = (numbered_before.unwrap_or(1)..).map(|number| match number {
+            1 => (number, base.clone()),
+            _ => (number, format!("{base}{number}")),
+        });
+        let mut free = candidates.filter(|(_, name)| !self.taken.contains(name));
+        let (number, name) = free.next().unwrap_or((1, base.clone()));
+        self.numbered.insert(base.clone(), number);
+        self.taken.insert(name.clone());
+        self.introduced.push(Introduced {
+            name: name.clone(),
+            base,
+            numbered_before,
+        });
+        LocalName(name)
+    }
+
+    pub(crate) fn enter(&self) -> Outside {
+        Outside(self.introduced.len())
+    }
+
+    pub(crate) fn leave(&mut self, outside: Outside) {
+        for introduced in self.introduced.drain(outside.0..).rev() {
+            self.taken.remove(&introduced.name);
+            match introduced.numbered_before {
+                Some(number) => self.numbered.insert(introduced.base, number),
+                None => self.numbered.remove(&introduced.base),
+            };
+        }
     }
 }
 
@@ -186,10 +225,11 @@ mod tests {
     }
 
     #[test]
-    fn when_local_name_with_visible_names_then_returns_free_name() {
-        let cases: [(&str, &[&str], &str); 9] = [
+    fn when_introduce_with_names_in_scope_then_returns_free_name() {
+        let cases: [(&str, &[&str], &str); 10] = [
             ("x", &[], "x"),
             ("x", &["x"], "x2"),
+            ("x", &["x", "x"], "x3"),
             ("x", &["x", "x2"], "x3"),
             ("func", &[], "func_"),
             ("uint8", &["uint8_"], "uint8_2"),
@@ -198,12 +238,25 @@ mod tests {
             ("add", &[], "add_"),
             ("Max", &[], "Max_"),
         ];
-        for (rust, visible, go) in cases {
-            let visible: Vec<LocalName> = visible
-                .iter()
-                .map(|name| LocalName(name.to_string()))
-                .collect();
-            assert_eq!(LocalName::new(rust, &visible).to_string(), go);
+        for (rust, before, go) in cases {
+            let mut scope = Scope::default();
+            for name in before {
+                scope.introduce(name);
+            }
+            assert_eq!(scope.introduce(rust).to_string(), go);
         }
+    }
+
+    #[test]
+    fn when_leave_with_names_introduced_since_enter_then_returns_only_those_to_be_free() {
+        let mut scope = Scope::default();
+        scope.introduce("x");
+        let outside = scope.enter();
+        for name in ["x", "y", "x"] {
+            scope.introduce(name);
+        }
+        scope.leave(outside);
+        let names = ["x", "y", "x"].map(|name| scope.introduce(name).to_string());
+        assert_eq!(names, ["x2", "y", "x3"]);
     }
 }
