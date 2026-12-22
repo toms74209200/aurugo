@@ -1,14 +1,10 @@
-use std::collections::HashSet;
-
 use crate::error::{Error, Reason};
 use crate::names::ExportedName;
 use crate::primitive::{Arithmetic, Operator, Sign};
-use crate::program::{
-    Block, Expr, Function, Kind, Let, Local, LocalId, Referent, StructId, Type, Usage,
-};
+use crate::program::{Block, Expr, Function, Kind, Let, Local, LocalId, Referent, Type, Usage};
 use crate::resolve::library::str_method;
 use crate::resolve::unknowns::{Inferred, Literal, Mismatch, Unknowns, Unsolved};
-use crate::resolve::{Items, PARTIAL_EQ, Signature, integer, ty};
+use crate::resolve::{Definition, Equality, Items, Signature, integer, ty};
 use crate::syntax;
 
 const REFERENCE_TO_STR: Inferred = Inferred::Known(Type::Reference(Referent::Str));
@@ -133,30 +129,31 @@ impl Inference<'_> {
     fn fields(
         &mut self,
         line: usize,
-        id: StructId,
+        definition: &Definition<'_>,
         source: &[(syntax::Name, syntax::Expr)],
     ) -> Result<Vec<(ExportedName, Expr<Inferred>)>, Error> {
-        let items = self.items;
-        let unsupported = |line, construct, name: &syntax::Name| {
-            let name = name.text.clone();
+        let unsupported = |line, construct, name: &str| {
+            let name = name.to_string();
             let reason = Reason::Meaning { construct, name };
             Error { line, reason }
         };
-        let mut given = HashSet::new();
-        let values = source.iter().map(|(field, value)| {
-            let unsupported = |construct| unsupported(field.line, construct, field);
-            let found = items.field(id, &field.text);
-            let (name, ty) = found.ok_or_else(|| unsupported("field"))?;
-            if !given.insert(field.text.as_str()) {
+        let given = |fields: &[(syntax::Name, syntax::Expr)], name: &str| {
+            fields.iter().any(|(field, _)| field.text == name)
+        };
+        let values = source.iter().enumerate().map(|(index, (name, value))| {
+            let unsupported = |construct| unsupported(name.line, construct, &name.text);
+            let field = definition.field(&name.text);
+            let field = field.ok_or_else(|| unsupported("field"))?;
+            if given(&source[..index], &name.text) {
                 return Err(unsupported("second value for field"));
             }
-            let value = self.typed(value, Inferred::Known(*ty))?;
-            Ok((name.clone(), value))
+            let value = self.typed(value, Inferred::Known(field.ty))?;
+            Ok((field.name.clone(), value))
         });
         let values = values.collect::<Result<_, _>>()?;
-        let mut declared = items.written[id.0].fields.iter().map(|field| &field.name);
-        match declared.find(|name| !given.contains(name.text.as_str())) {
-            Some(missing) => Err(unsupported(line, "missing field", missing)),
+        let mut declared = definition.fields.iter();
+        match declared.find(|field| !given(source, field.rust_name)) {
+            Some(missing) => Err(unsupported(line, "missing field", missing.rust_name)),
             None => Ok(values),
         }
     }
@@ -322,7 +319,7 @@ impl Inference<'_> {
                 }
                 let compared = match left.ty {
                     Inferred::Known(Type::Struct(id) | Type::Reference(Referent::Struct(id))) => {
-                        Some(&self.items.written[id.0])
+                        Some(&self.items.structs[id.0])
                     }
                     _ => None,
                 };
@@ -330,14 +327,17 @@ impl Inference<'_> {
                     (Operator::Ordering(_), None) if left.ty == bool => {
                         return unsupported("ordering of", "bool");
                     }
-                    (Operator::Ordering(_), Some(structure)) => {
-                        return unsupported("ordering of", &structure.name.text);
+                    (Operator::Ordering(_), Some(definition)) => {
+                        return unsupported("ordering of", &definition.rust_name.text);
                     }
-                    (Operator::Equality(_), Some(structure))
-                        if !structure.derives.iter().any(|name| name.text == PARTIAL_EQ) =>
-                    {
-                        return unsupported("equality of", &structure.name.text);
-                    }
+                    (
+                        Operator::Equality(_),
+                        Some(Definition {
+                            rust_name,
+                            equality: Equality::Missing,
+                            ..
+                        }),
+                    ) => return unsupported("equality of", &rust_name.text),
                     _ => {}
                 }
                 let kind = Kind::Binary {
@@ -376,7 +376,7 @@ impl Inference<'_> {
                     return unsupported("struct", name);
                 };
                 let ty = Inferred::Known(Type::Struct(*id));
-                let fields = self.fields(line, *id, fields)?;
+                let fields = self.fields(line, &self.items.structs[id.0], fields)?;
                 let kind = Kind::Struct { fields };
                 Ok(Expr { ty, kind })
             }
@@ -420,10 +420,10 @@ impl Inference<'_> {
                 let receiver = self.expr(receiver)?;
                 let construct = match receiver.ty {
                     Inferred::Known(Type::Struct(id) | Type::Reference(Referent::Struct(id))) => {
-                        if let Some((name, ty)) = self.items.field(id, &field.text) {
-                            let ty = Inferred::Known(*ty);
+                        if let Some(field) = self.items.structs[id.0].field(&field.text) {
+                            let ty = Inferred::Known(field.ty);
                             let receiver = Box::new(receiver);
-                            let field = name.clone();
+                            let field = field.name.clone();
                             let kind = Kind::Field { receiver, field };
                             return Ok(Expr { ty, kind });
                         }

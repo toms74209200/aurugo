@@ -2,7 +2,7 @@ mod inference;
 mod library;
 mod unknowns;
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::HashMap;
 
 use crate::error::{Error, Reason};
 use crate::names::ExportedName;
@@ -10,32 +10,35 @@ use crate::primitive::Integer;
 use crate::program::{Program, Referent, Struct, StructId, Type};
 use crate::syntax;
 
-const DERIVES: [&str; 9] = [
-    "Clone",
-    "Copy",
-    "Debug",
-    "Default",
-    "Eq",
-    "Hash",
-    "Ord",
-    PARTIAL_EQ,
-    "PartialOrd",
-];
-
-const PARTIAL_EQ: &str = "PartialEq";
-
 struct Items<'a> {
     types: HashMap<&'a str, StructId>,
-    written: &'a [syntax::Struct],
-    structs: &'a [Struct],
+    structs: Vec<Definition<'a>>,
     functions: HashMap<&'a str, &'a Signature>,
 }
 
-impl Items<'_> {
-    fn field(&self, id: StructId, rust_name: &str) -> Option<&(ExportedName, Type)> {
-        let mut written = self.written[id.0].fields.iter();
-        let index = written.position(|field| field.name.text == rust_name)?;
-        self.structs[id.0].fields.get(index)
+struct Definition<'a> {
+    rust_name: &'a syntax::Name,
+    name: ExportedName,
+    fields: Vec<Field<'a>>,
+    equality: Equality,
+}
+
+struct Field<'a> {
+    rust_name: &'a str,
+    name: ExportedName,
+    ty: Type,
+}
+
+enum Equality {
+    Missing,
+    Derived,
+}
+
+impl Definition<'_> {
+    fn field(&self, rust_name: &str) -> Option<&Field<'_>> {
+        self.fields
+            .iter()
+            .find(|field| field.rust_name == rust_name)
     }
 }
 
@@ -56,35 +59,36 @@ pub(crate) fn resolve(source: &syntax::File) -> Result<Program, Error> {
     let structs = source.structs.iter().zip(names.by_ref());
     let structs = structs
         .map(|(structure, name)| {
-            let mut derives = structure.derives.iter();
-            if let Some(unknown) = derives.find(|name| !DERIVES.contains(&name.text.as_str())) {
-                return Err(Error {
-                    line: unknown.line,
-                    reason: Reason::Meaning {
-                        construct: "derive of",
-                        name: unknown.text.clone(),
-                    },
-                });
-            }
+            let equality = equality(&structure.derives)?;
             let fields = structure.fields.iter().map(|field| &field.name);
             let fields = distinct(fields, "second field named in Go")?.into_iter();
             let fields = fields.zip(&structure.fields);
-            let fields = fields
-                .map(|(name, field)| Ok((name, ty(&types, &field.ty)?)))
-                .collect::<Result<_, _>>()?;
-            Ok(Struct { name, fields })
+            let fields = fields.map(|(name, field)| {
+                Ok(Field {
+                    rust_name: &field.name.text,
+                    name,
+                    ty: ty(&types, &field.ty)?,
+                })
+            });
+            Ok(Definition {
+                rust_name: &structure.name,
+                name,
+                fields: fields.collect::<Result<_, _>>()?,
+                equality,
+            })
         })
         .collect::<Result<Vec<_>, _>>()?;
-    if let Some(id) = containing_itself(&structs) {
-        let name = &source.structs[id.0].name;
-        return Err(Error {
-            line: name.line,
-            reason: Reason::Meaning {
-                construct: "struct that contains itself",
-                name: name.text.clone(),
-            },
-        });
-    }
+    let ids = (0..structs.len()).map(StructId);
+    let ends = ids
+        .into_iter()
+        .try_fold(HashMap::new(), |known, id| ending(&structs, known, id));
+    ends.map_err(|EndlessStruct(name)| Error {
+        line: name.line,
+        reason: Reason::Meaning {
+            construct: "struct that contains itself",
+            name: name.text.clone(),
+        },
+    })?;
 
     let signatures = source.functions.iter().zip(names);
     let signatures = signatures
@@ -103,15 +107,25 @@ pub(crate) fn resolve(source: &syntax::File) -> Result<Program, Error> {
     let rust_names = rust_names.map(|function| function.name.text.as_str());
     let items = Items {
         types,
-        written: &source.structs,
-        structs: &structs,
+        structs,
         functions: rust_names.zip(&signatures).collect(),
     };
     let functions = source.functions.iter().zip(&signatures);
     let functions = functions
         .map(|(function, signature)| inference::function(&items, signature, function))
         .collect::<Result<_, _>>()?;
-    Ok(Program { structs, functions })
+    let structs = items.structs.into_iter().map(|definition| Struct {
+        name: definition.name,
+        fields: definition
+            .fields
+            .into_iter()
+            .map(|field| (field.name, field.ty))
+            .collect(),
+    });
+    Ok(Program {
+        structs: structs.collect(),
+        functions,
+    })
 }
 
 fn distinct<'a>(
@@ -139,37 +153,56 @@ fn distinct<'a>(
     Ok(names)
 }
 
-fn containing_itself(structs: &[Struct]) -> Option<StructId> {
-    let contents = |id: StructId| {
-        let fields = structs[id.0].fields.iter();
-        fields.filter_map(|(_, ty)| match ty {
-            Type::Struct(id) | Type::Reference(Referent::Struct(id)) => Some(*id),
-            Type::Bool
-            | Type::Integer(_)
-            | Type::String
-            | Type::Reference(Referent::Str | Referent::String) => None,
-        })
-    };
-    let ids = || (0..structs.len()).map(StructId);
-    let containers: BTreeSet<(StructId, StructId)> = ids()
-        .flat_map(|id| contents(id).map(move |inside| (inside, id)))
-        .collect();
-    let mut open = vec![0_usize; structs.len()];
-    for (_, container) in &containers {
-        open[container.0] += 1;
-    }
-    let mut finite: Vec<StructId> = ids().filter(|id| open[id.0] == 0).collect();
-    while let Some(inside) = finite.pop() {
-        let containers = containers.range((inside, StructId(0))..);
-        for (_, container) in containers.take_while(|(id, _)| *id == inside) {
-            open[container.0] -= 1;
-            if open[container.0] == 0 {
-                finite.push(*container);
+fn equality(derives: &[syntax::Name]) -> Result<Equality, Error> {
+    derives
+        .iter()
+        .try_fold(Equality::Missing, |equality, derive| {
+            match derive.text.as_str() {
+                "PartialEq" => Ok(Equality::Derived),
+                "Clone" | "Copy" | "Debug" | "Default" | "Eq" | "Hash" | "Ord" | "PartialOrd" => {
+                    Ok(equality)
+                }
+                _ => Err(Error {
+                    line: derive.line,
+                    reason: Reason::Meaning {
+                        construct: "derive of",
+                        name: derive.text.clone(),
+                    },
+                }),
             }
+        })
+}
+
+enum Progress {
+    Entered,
+    Ends,
+}
+
+struct EndlessStruct<'a>(&'a syntax::Name);
+
+fn ending<'a>(
+    structs: &[Definition<'a>],
+    mut known: HashMap<StructId, Progress>,
+    id: StructId,
+) -> Result<HashMap<StructId, Progress>, EndlessStruct<'a>> {
+    let definition = &structs[id.0];
+    match known.get(&id) {
+        Some(Progress::Ends) => return Ok(known),
+        Some(Progress::Entered) => return Err(EndlessStruct(definition.rust_name)),
+        None => known.insert(id, Progress::Entered),
+    };
+    let fields = definition.fields.iter().map(|field| field.ty);
+    let mut known = fields.into_iter().try_fold(known, |known, ty| match ty {
+        Type::Struct(inside) | Type::Reference(Referent::Struct(inside)) => {
+            ending(structs, known, inside)
         }
-    }
-    let inwards = |id: &StructId| contents(*id).find(|inside| open[inside.0] > 0);
-    std::iter::successors(ids().find(|id| open[id.0] > 0), inwards).nth(structs.len())
+        Type::Bool
+        | Type::Integer(_)
+        | Type::String
+        | Type::Reference(Referent::Str | Referent::String) => Ok(known),
+    })?;
+    known.insert(id, Progress::Ends);
+    Ok(known)
 }
 
 fn ty(types: &HashMap<&str, StructId>, written: &syntax::Type) -> Result<Type, Error> {
@@ -332,8 +365,8 @@ mod tests {
             ),
             (
                 "struct A {}\nstruct B { a: A, c: C }\nstruct C { a: A, b: B }",
-                "C",
-                3,
+                "B",
+                2,
             ),
         ];
         for (source, name, line) in cases {

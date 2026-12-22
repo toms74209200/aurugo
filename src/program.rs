@@ -38,7 +38,7 @@ pub(crate) enum Referent {
     Struct(StructId),
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) struct StructId(pub(crate) usize);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
