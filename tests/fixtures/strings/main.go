@@ -40,7 +40,6 @@ func main() {
 		show("owned", sample.Owned(a))
 		show("borrowed", sample.Borrowed(a))
 		show("as_str", sample.AsStr(a))
-		show("len_without_the_method", sample.LenWithoutTheMethod(a))
 		fmt.Println("passed", i, sample.Passed(a))
 		fmt.Println("chains", i, sample.Chains(a))
 		for _, which := range []bool{false, true} {

@@ -1,7 +1,7 @@
 use std::collections::BTreeSet;
 use std::fmt::{Display, Formatter, Result};
 
-use crate::names::{BuiltinName, HelperName, ItemName, LocalName, PackageName};
+use crate::names::{HelperName, ItemName, LocalName, PackageName};
 use crate::primitive::{Division, Equality, Integer, Logical, Operator, Ordering, Sign};
 
 #[derive(Debug, PartialEq, Eq)]
@@ -84,7 +84,7 @@ pub(crate) enum Callee {
         helper: HelperName,
         type_argument: Option<Type>,
     },
-    Builtin(BuiltinName),
+    Len,
     Conversion(Type),
 }
 
@@ -208,7 +208,7 @@ impl Display for Callee {
                 helper,
                 type_argument: None,
             } => write!(f, "{helper}"),
-            Callee::Builtin(name) => write!(f, "{name}"),
+            Callee::Len => f.write_str("len"),
             Callee::Conversion(ty) => write!(f, "{ty}"),
         }
     }
@@ -298,9 +298,7 @@ impl Expr {
             Expr::Division { dividend, .. } => dividend.has_effect(),
             Expr::Call { callee, arguments } => match callee {
                 Callee::Item(_) | Callee::Helper { .. } => true,
-                Callee::Builtin(BuiltinName::Len) | Callee::Conversion(_) => {
-                    arguments.iter().any(Expr::has_effect)
-                }
+                Callee::Len | Callee::Conversion(_) => arguments.iter().any(Expr::has_effect),
             },
         }
     }
@@ -497,7 +495,7 @@ mod tests {
     fn when_display_with_length_then_returns_it_converted() {
         let local = Expr::Local(LocalName::new("a", &[]));
         let length = Expr::Call {
-            callee: Callee::Builtin(BuiltinName::Len),
+            callee: Callee::Len,
             arguments: vec![local],
         };
         let converted = Expr::Call {
@@ -832,7 +830,7 @@ mod tests {
             magnitude: 1,
         };
         let length = |argument| Expr::Call {
-            callee: Callee::Builtin(BuiltinName::Len),
+            callee: Callee::Len,
             arguments: vec![argument],
         };
         let converted = |argument| Expr::Call {

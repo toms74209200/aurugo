@@ -1,5 +1,3 @@
-use std::collections::BTreeSet;
-
 use crate::names::ItemName;
 use crate::primitive::{Arithmetic, Integer, Operator, Sign};
 
@@ -14,7 +12,6 @@ pub(crate) struct Function {
     pub(crate) parameters: Vec<LocalId>,
     pub(crate) locals: Vec<Local<Type>>,
     pub(crate) result: Type,
-    pub(crate) str_methods: BTreeSet<StrMethod>,
     pub(crate) body: Block<Type>,
 }
 
@@ -32,7 +29,7 @@ pub(crate) enum Referent {
     String,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum StrMethod {
     Len,
     IsEmpty,

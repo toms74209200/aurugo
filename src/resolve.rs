@@ -103,7 +103,6 @@ mod tests {
     use crate::parse::parse;
     use crate::primitive::{Arithmetic, Equality, Logical, Operator, Ordering, Sign};
     use crate::program::{Block, Expr, Function, Kind, Let, Local, LocalId, StrMethod, Usage};
-    use std::collections::BTreeSet;
 
     #[test]
     fn when_resolve_with_each_type_then_returns_its_type() {
@@ -134,7 +133,6 @@ mod tests {
                     usage: Usage::Read,
                 }],
                 result: ty,
-                str_methods: BTreeSet::new(),
                 body: Block {
                     lets: vec![],
                     value: Box::new(Expr {
@@ -484,22 +482,6 @@ mod tests {
                 assert_eq!(*init, Expr { ty, kind }, "{source}");
             }
         }
-    }
-
-    #[test]
-    fn when_resolve_with_methods_of_strings_then_returns_each_method_the_function_calls() {
-        let source =
-            "fn f(a: &str) -> bool { a.len() == a.to_string().len() } fn g() -> bool { true }";
-        let program = resolve(&parse(source).unwrap()).unwrap();
-        let methods = program
-            .functions
-            .into_iter()
-            .map(|function| function.str_methods);
-        let expected = [
-            BTreeSet::from([StrMethod::Len, StrMethod::ToString]),
-            BTreeSet::new(),
-        ];
-        assert!(methods.eq(expected));
     }
 
     #[test]
