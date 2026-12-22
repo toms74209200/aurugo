@@ -130,6 +130,10 @@ impl Inference<'_> {
             let reason = Reason::Meaning { construct, name };
             Err(Error { line, reason })
         };
+        let mistyped = || {
+            let reason = Reason::Types;
+            Err(Error { line, reason })
+        };
         let bool = Inferred::Known(Type::Bool);
         match &source.kind {
             syntax::Kind::Bool(value) => Ok(Expr {
@@ -183,6 +187,24 @@ impl Inference<'_> {
                 }
                 _ => unsupported("operator on a value", "-"),
             },
+            syntax::Kind::Arithmetic {
+                operator,
+                left,
+                right,
+            } => {
+                let left = self.expr(left)?;
+                let right = self.typed(right, left.ty)?;
+                let ty = left.ty;
+                if ty == bool {
+                    return mistyped();
+                }
+                let kind = Kind::Arithmetic {
+                    operator: *operator,
+                    left: Box::new(left),
+                    right: Box::new(right),
+                };
+                Ok(Expr { ty, kind })
+            }
             syntax::Kind::Binary {
                 operator,
                 left,

@@ -88,7 +88,7 @@ fn integer(name: &str) -> Option<Integer> {
 mod tests {
     use super::*;
     use crate::parse::parse;
-    use crate::primitive::{Equality, Logical, Operator, Ordering, Sign};
+    use crate::primitive::{Arithmetic, Equality, Logical, Operator, Ordering, Sign};
     use crate::program::{Block, Expr, Function, Kind, Let, Local, LocalId, Tail, Usage};
 
     #[test]
@@ -298,6 +298,9 @@ mod tests {
     fn when_resolve_with_other_types_than_expected_then_returns_types() {
         let cases = [
             "true",
+            "true + true",
+            "a + true",
+            "a * 1i8",
             "f(true)",
             "f(1i8)",
             "if 1 { 1 } else { 2 }",
@@ -379,6 +382,35 @@ mod tests {
                 reason: Reason::Meaning { construct, name },
             };
             assert_eq!(resolve(&parse(source).unwrap()), Err(expected), "{source}");
+        }
+    }
+
+    #[test]
+    fn when_resolve_with_arithmetic_then_returns_literal_of_the_other_type() {
+        let ty = Type::Integer(Integer::I64);
+        let local = || Expr {
+            ty,
+            kind: Kind::Local(LocalId(0)),
+        };
+        let three = || Expr {
+            ty,
+            kind: Kind::Integer {
+                sign: Sign::Positive,
+                magnitude: 3,
+            },
+        };
+        for (body, left, right) in [("a * 3", local(), three()), ("3 * a", three(), local())] {
+            let source = format!("fn f(a: i64) -> bool {{ let b = {body}; b == a }}");
+            let program = resolve(&parse(&source).unwrap()).unwrap();
+            let expected = Expr {
+                ty,
+                kind: Kind::Arithmetic {
+                    operator: Arithmetic::Multiply,
+                    left: Box::new(left),
+                    right: Box::new(right),
+                },
+            };
+            assert_eq!(program.functions[0].body.lets[0].init, expected, "{body}");
         }
     }
 }

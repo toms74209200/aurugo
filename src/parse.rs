@@ -27,7 +27,7 @@ pub(crate) fn parse(source: &str) -> Result<Vec<Function>, Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::primitive::{Equality, Logical, Operator, Ordering};
+    use crate::primitive::{Arithmetic, Division, Equality, Logical, Operator, Ordering};
     use crate::syntax::{Block, Expr, Kind, Let, Name, Parameter, Tail};
 
     #[test]
@@ -237,5 +237,76 @@ mod tests {
         let functions = parse(&"fn f() -> bool { true }\n".repeat(10_000)).unwrap();
         assert_eq!(functions.len(), 10_000);
         assert_eq!(functions[9_999].name.line, 10_000);
+    }
+
+    #[test]
+    fn when_parse_with_arithmetic_then_returns_the_grouping_of_rust() {
+        let local = |name: &str| {
+            Box::new(Expr {
+                line: 1,
+                kind: Kind::Local(name.to_string()),
+            })
+        };
+        let calculated = |operator, left, right| {
+            Box::new(Expr {
+                line: 1,
+                kind: Kind::Arithmetic {
+                    operator,
+                    left,
+                    right,
+                },
+            })
+        };
+        let [a, b, c] = ["a", "b", "c"].map(|name| move || local(name));
+        let negative = Box::new(Expr {
+            line: 1,
+            kind: Kind::Negative(a()),
+        });
+        let less = Box::new(Expr {
+            line: 1,
+            kind: Kind::Binary {
+                operator: Operator::Ordering(Ordering::Less),
+                left: calculated(Arithmetic::Add, a(), b()),
+                right: calculated(Arithmetic::Subtract, b(), c()),
+            },
+        });
+        let quotient = Arithmetic::Divide(Division::Quotient);
+        let remainder = Arithmetic::Divide(Division::Remainder);
+        let cases = [
+            (
+                "a - b + c",
+                calculated(
+                    Arithmetic::Add,
+                    calculated(Arithmetic::Subtract, a(), b()),
+                    c(),
+                ),
+            ),
+            (
+                "a - (b - c)",
+                calculated(
+                    Arithmetic::Subtract,
+                    a(),
+                    calculated(Arithmetic::Subtract, b(), c()),
+                ),
+            ),
+            (
+                "a + b * c",
+                calculated(
+                    Arithmetic::Add,
+                    a(),
+                    calculated(Arithmetic::Multiply, b(), c()),
+                ),
+            ),
+            (
+                "a / b % c",
+                calculated(remainder, calculated(quotient, a(), b()), c()),
+            ),
+            ("-a * b", calculated(Arithmetic::Multiply, negative, b())),
+            ("a + b < b - c", less),
+        ];
+        for (text, expected) in cases {
+            let functions = parse(&format!("fn f() -> i8 {{ {text} }}")).unwrap();
+            assert_eq!(functions[0].body.tail, Tail::Value(*expected), "{text}");
+        }
     }
 }

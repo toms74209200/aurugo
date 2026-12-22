@@ -1,4 +1,4 @@
-use crate::primitive::Operator;
+use crate::primitive::{Arithmetic, Operator};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Name {
@@ -59,6 +59,11 @@ pub(crate) enum Kind {
     Local(String),
     Not(Box<Expr>),
     Negative(Box<Expr>),
+    Arithmetic {
+        operator: Arithmetic,
+        left: Box<Expr>,
+        right: Box<Expr>,
+    },
     Binary {
         operator: Operator,
         left: Box<Expr>,

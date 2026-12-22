@@ -31,6 +31,8 @@ const PREDECLARED: [&str; 13] = [
     "uint64", "uint8",
 ];
 
+const HELPERS: [&str; 5] = ["add", "div", "mul", "rem", "sub"];
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PackageName(String);
 
@@ -100,6 +102,7 @@ impl LocalName {
     pub(crate) fn new(rust_name: &str, visible: &[LocalName]) -> Self {
         let reserved = KEYWORDS.contains(&rust_name)
             || PREDECLARED.contains(&rust_name)
+            || HELPERS.contains(&rust_name)
             || rust_name.starts_with(char::is_uppercase);
         let base = if reserved {
             format!("{rust_name}_")
@@ -157,12 +160,13 @@ mod tests {
 
     #[test]
     fn when_local_name_with_visible_names_then_returns_free_name() {
-        let cases: [(&str, &[&str], &str); 6] = [
+        let cases: [(&str, &[&str], &str); 7] = [
             ("x", &[], "x"),
             ("x", &["x"], "x2"),
             ("x", &["x", "x2"], "x3"),
             ("func", &[], "func_"),
             ("uint8", &["uint8_"], "uint8_2"),
+            ("add", &[], "add_"),
             ("Max", &[], "Max_"),
         ];
         for (rust, visible, go) in cases {

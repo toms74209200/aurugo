@@ -24,9 +24,9 @@ const KEYWORDS: [&str; 38] = [
     "unsafe", "use", "where", "while",
 ];
 
-const SYMBOLS: [&str; 19] = [
+const SYMBOLS: [&str; 23] = [
     "->", "==", "!=", "<=", ">=", "&&", "||", "(", ")", "{", "}", ",", ":", ";", "=", "<", ">",
-    "!", "-",
+    "!", "+", "-", "*", "/", "%",
 ];
 
 const RADIXES: [(&str, u32); 3] = [("0x", 16), ("0o", 8), ("0b", 2)];
@@ -229,10 +229,11 @@ mod tests {
 
     #[test]
     fn when_lex_with_symbols_then_returns_the_longest_first() {
-        let cases: [(&str, &[(&str, Kind)]); 5] = [
+        let cases: [(&str, &[(&str, Kind)]); 6] = [
             ("->", &[("->", Kind::Symbol)]),
             ("<=<", &[("<=", Kind::Symbol), ("<", Kind::Symbol)]),
             ("=!", &[("=", Kind::Symbol), ("!", Kind::Symbol)]),
+            ("+-", &[("+", Kind::Symbol), ("-", Kind::Symbol)]),
             ("&&&", &[("&&", Kind::Symbol), ("&", Kind::Unknown)]),
             ("'é", &[("'", Kind::Unknown), ("é", Kind::Unknown)]),
         ];
@@ -248,7 +249,7 @@ mod tests {
 
     #[test]
     fn when_lex_with_trivia_then_returns_each_token_at_its_line() {
-        let cases: [(&str, &[(&str, usize)]); 11] = [
+        let cases: [(&str, &[(&str, usize)]); 12] = [
             ("", &[]),
             ("a", &[("a", 1)]),
             ("\n\n  a\nb", &[("a", 3), ("b", 4)]),
@@ -257,6 +258,10 @@ mod tests {
             ("/* x /* \n y */ */ a", &[("a", 2)]),
             ("/**/a/*/ */b", &[("a", 1), ("b", 1)]),
             ("a /* b */ */ c", &[("a", 1), ("*", 1), ("/", 1), ("c", 1)]),
+            (
+                "a / b // c\n/ d",
+                &[("a", 1), ("/", 1), ("b", 1), ("/", 2), ("d", 2)],
+            ),
             ("// end", &[]),
             ("a /* open", &[("a", 1)]),
             ("a /* /* open */", &[("a", 1)]),

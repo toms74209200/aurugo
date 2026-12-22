@@ -4,7 +4,7 @@ use crate::parse::combinator::{
     Input, Parsed, chain, either, expecting, many, map, nested, optional, separated, sequence,
 };
 use crate::parse::token::{enclosed, end, integer, keyword, line, name, symbol};
-use crate::primitive::{Equality, Logical, Operator, Ordering};
+use crate::primitive::{Arithmetic, Division, Equality, Logical, Operator, Ordering};
 use crate::syntax::{Block, Expr, Function, Kind, Let, Parameter, Tail};
 
 pub(crate) fn file(input: Input<'_>) -> Parsed<'_, Vec<Function>> {
@@ -105,8 +105,31 @@ fn expr(input: Input<'_>) -> Parsed<'_, Expr> {
             right: Box::new(right),
         },
     };
+    let multiplying = either((
+        map(symbol("*"), |()| Arithmetic::Multiply),
+        map(symbol("/"), |()| Arithmetic::Divide(Division::Quotient)),
+        map(symbol("%"), |()| Arithmetic::Divide(Division::Remainder)),
+    ));
+    let adding = either((
+        map(symbol("+"), |()| Arithmetic::Add),
+        map(symbol("-"), |()| Arithmetic::Subtract),
+    ));
+    let calculation = |left: Expr, (operator, right)| Expr {
+        line: left.line,
+        kind: Kind::Arithmetic {
+            operator,
+            left: Box::new(left),
+            right: Box::new(right),
+        },
+    };
+    let product = chain(unary, sequence((multiplying, unary), identity), calculation);
+    let sum = chain(
+        &product,
+        sequence((adding, &product), identity),
+        calculation,
+    );
     let comparison = sequence(
-        (unary, optional(sequence((comparing, unary), identity))),
+        (&sum, optional(sequence((comparing, &sum), identity))),
         |(left, compared)| match compared {
             Some(compared) => binary(left, compared),
             None => left,

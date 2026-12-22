@@ -1,12 +1,21 @@
+use std::collections::BTreeSet;
 use std::fmt::{Display, Formatter, Result};
 
 use crate::names::{ItemName, LocalName, PackageName};
-use crate::primitive::{Equality, Integer, Logical, Operator, Ordering, Sign, Type};
+use crate::primitive::{
+    Arithmetic, Division, Equality, Integer, Logical, Operator, Ordering, Sign, Type,
+};
 
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct File {
     pub(crate) package: PackageName,
     pub(crate) functions: Vec<Function>,
+    pub(crate) helpers: BTreeSet<Helper>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum Helper {
+    Calculate(Arithmetic),
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -47,10 +56,39 @@ pub(crate) enum Expr {
         left: Box<Expr>,
         right: Box<Expr>,
     },
+    Division {
+        operator: Division,
+        dividend: Box<Expr>,
+        divisor: Divisor,
+    },
     Call {
-        function: ItemName,
+        callee: Callee,
         arguments: Vec<Expr>,
     },
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Callee {
+    Item(ItemName),
+    Helper {
+        helper: Helper,
+        type_argument: Option<Type>,
+    },
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct Divisor {
+    sign: Sign,
+    magnitude: u128,
+}
+
+impl Divisor {
+    pub(crate) fn new(sign: Sign, magnitude: u128) -> Option<Self> {
+        match (sign, magnitude) {
+            (_, 0) | (Sign::Negative, 1) => None,
+            _ => Some(Divisor { sign, magnitude }),
+        }
+    }
 }
 
 impl Display for File {
@@ -70,7 +108,107 @@ impl Display for File {
             }
             f.write_str("}\n")?;
         }
-        Ok(())
+        if !self.helpers.is_empty() {
+            f.write_str(INTEGER_CONSTRAINT)?;
+        }
+        self.helpers
+            .iter()
+            .try_for_each(|helper| write!(f, "{helper}"))
+    }
+}
+
+const INTEGER_CONSTRAINT: &str = "
+type integer interface {
+	int | int8 | int16 | int32 | int64 | uint | uint8 | uint16 | uint32 | uint64
+}
+";
+
+impl Display for Helper {
+    fn fmt(&self, f: &mut Formatter<'_>) -> Result {
+        f.write_str(match self {
+            Helper::Calculate(Arithmetic::Add) => {
+                r#"
+// add returns a + b, or panics if T cannot hold it.
+func add[T integer](a, b T) T {
+	sum := a + b
+	if (sum < a) != (b < 0) {
+		panic("attempt to add with overflow")
+	}
+	return sum
+}
+"#
+            }
+            Helper::Calculate(Arithmetic::Subtract) => {
+                r#"
+// sub returns a - b, or panics if T cannot hold it.
+func sub[T integer](a, b T) T {
+	difference := a - b
+	if (difference > a) != (b < 0) {
+		panic("attempt to subtract with overflow")
+	}
+	return difference
+}
+"#
+            }
+            Helper::Calculate(Arithmetic::Multiply) => {
+                r#"
+// mul returns a * b, or panics if T cannot hold it.
+func mul[T integer](a, b T) T {
+	product := a * b
+	if b != 0 && (product/b != a || a < 0 && b < 0 && product < 0) {
+		panic("attempt to multiply with overflow")
+	}
+	return product
+}
+"#
+            }
+            Helper::Calculate(Arithmetic::Divide(Division::Quotient)) => {
+                r#"
+// div returns a / b, or panics if b is 0 or T cannot hold the result.
+func div[T integer](a, b T) T {
+	quotient := a / b
+	if a < 0 && b < 0 && quotient < 0 {
+		panic("attempt to divide with overflow")
+	}
+	return quotient
+}
+"#
+            }
+            Helper::Calculate(Arithmetic::Divide(Division::Remainder)) => {
+                r#"
+// rem returns a % b, or panics if b is 0 or T cannot hold a / b.
+func rem[T integer](a, b T) T {
+	if a < 0 && b < 0 && a/b < 0 {
+		panic("attempt to calculate the remainder with overflow")
+	}
+	return a % b
+}
+"#
+            }
+        })
+    }
+}
+
+impl Display for Callee {
+    fn fmt(&self, f: &mut Formatter<'_>) -> Result {
+        let (helper, type_argument) = match self {
+            Callee::Item(name) => return write!(f, "{name}"),
+            Callee::Helper {
+                helper,
+                type_argument,
+            } => (helper, type_argument),
+        };
+        let name = match helper {
+            Helper::Calculate(Arithmetic::Add) => "add",
+            Helper::Calculate(Arithmetic::Subtract) => "sub",
+            Helper::Calculate(Arithmetic::Multiply) => "mul",
+            Helper::Calculate(Arithmetic::Divide(Division::Quotient)) => "div",
+            Helper::Calculate(Arithmetic::Divide(Division::Remainder)) => "rem",
+        };
+        match type_argument {
+            Some(ty) => write!(f, "{name}[{ty}]"),
+            None => f.write_str(name),
+        }
     }
 }
 
@@ -127,14 +265,20 @@ enum Precedence {
     Unary,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Spacing {
+    Wide,
+    Tight,
+}
+
 impl Display for Expr {
     fn fmt(&self, f: &mut Formatter<'_>) -> Result {
-        self.write(f, Precedence::Lowest)
+        self.write(f, Precedence::Lowest, Spacing::Wide)
     }
 }
 
 impl Expr {
-    fn write(&self, f: &mut Formatter<'_>, context: Precedence) -> Result {
+    fn write(&self, f: &mut Formatter<'_>, context: Precedence, spacing: Spacing) -> Result {
         match self {
             Expr::Bool(value) => write!(f, "{value}"),
             Expr::Integer {
@@ -148,7 +292,7 @@ impl Expr {
             Expr::Local(name) => write!(f, "{name}"),
             Expr::Not(operand) => {
                 f.write_str("!")?;
-                operand.write(f, Precedence::Unary)
+                operand.write(f, Precedence::Unary, spacing)
             }
             Expr::Binary {
                 operator,
@@ -180,16 +324,42 @@ impl Expr {
                 if precedence < context {
                     return write!(f, "({self})");
                 }
-                left.write(f, precedence)?;
+                left.write(f, precedence, Spacing::Tight)?;
                 write!(f, " {symbol} ")?;
-                right.write(f, tighter)
+                right.write(f, tighter, Spacing::Tight)
             }
-            Expr::Call {
-                function,
-                arguments,
+            Expr::Division {
+                operator,
+                dividend,
+                divisor: Divisor { sign, magnitude },
             } => {
-                let arguments: Vec<String> = arguments.iter().map(Expr::to_string).collect();
-                write!(f, "{function}({})", arguments.join(", "))
+                let around_dividend = match **dividend {
+                    Expr::Division { .. } => spacing,
+                    _ => Spacing::Tight,
+                };
+                dividend.write(f, Precedence::Unary, around_dividend)?;
+                let symbol = match (operator, spacing) {
+                    (Division::Quotient, Spacing::Wide) => " / ",
+                    (Division::Quotient, Spacing::Tight) => "/",
+                    (Division::Remainder, Spacing::Wide) => " % ",
+                    (Division::Remainder, Spacing::Tight) => "%",
+                };
+                let (sign, magnitude) = (*sign, *magnitude);
+                write!(f, "{symbol}{}", Expr::Integer { sign, magnitude })
+            }
+            Expr::Call { callee, arguments } => {
+                let spacing = match arguments.len() {
+                    0 | 1 => spacing,
+                    _ => Spacing::Tight,
+                };
+                write!(f, "{callee}(")?;
+                for (index, argument) in arguments.iter().enumerate() {
+                    if index > 0 {
+                        f.write_str(", ")?;
+                    }
+                    argument.write(f, Precedence::Lowest, spacing)?;
+                }
+                f.write_str(")")
             }
         }
     }
@@ -343,7 +513,7 @@ mod tests {
         ];
         for (arguments, expected) in cases {
             let call = Expr::Call {
-                function: ItemName::from("Called"),
+                callee: Callee::Item(ItemName::from("Called")),
                 arguments,
             };
             assert_eq!(call.to_string(), expected);
@@ -390,6 +560,7 @@ mod tests {
                     body: vec![Statement::Return(Expr::Bool(true))],
                 },
             ],
+            helpers: BTreeSet::new(),
         };
         let expected = [
             &format!("package {package}"),
@@ -414,5 +585,102 @@ mod tests {
             "",
         ];
         assert_eq!(file.to_string(), expected.join("\n"));
+    }
+
+    #[test]
+    fn when_divisor_with_literals_then_returns_none_where_go_could_panic() {
+        let cases = [
+            (Sign::Positive, 0, false),
+            (Sign::Negative, 0, false),
+            (Sign::Negative, 1, false),
+            (Sign::Positive, 1, true),
+            (Sign::Negative, 2, true),
+        ];
+        for (sign, magnitude, divides) in cases {
+            let divisor = Divisor::new(sign, magnitude);
+            assert_eq!(divisor.is_some(), divides, "{sign:?} {magnitude}");
+        }
+    }
+
+    #[test]
+    fn when_display_with_division_then_returns_the_spaces_of_gofmt() {
+        let halved = |operator, dividend| Expr::Division {
+            operator,
+            dividend: Box::new(dividend),
+            divisor: Divisor::new(Sign::Negative, 2).unwrap(),
+        };
+        let local = || Expr::Local(LocalName::new("a", &[]));
+        let half = || halved(Division::Quotient, local());
+        let called = |arguments| Expr::Call {
+            callee: Callee::Item(ItemName::from("F")),
+            arguments,
+        };
+        let equal = Expr::Binary {
+            operator: Operator::Equality(Equality::Equal),
+            left: Box::new(half()),
+            right: Box::new(halved(Division::Remainder, half())),
+        };
+        let cases = [
+            (half(), "a / -2"),
+            (halved(Division::Remainder, half()), "a / -2 % -2"),
+            (equal, "a/-2 == a/-2%-2"),
+            (called(vec![half()]), "F(a / -2)"),
+            (called(vec![half(), local()]), "F(a/-2, a)"),
+            (
+                halved(Division::Remainder, called(vec![half()])),
+                "F(a/-2) % -2",
+            ),
+            (Expr::Not(Box::new(called(vec![half()]))), "!F(a / -2)"),
+        ];
+        for (expr, expected) in cases {
+            assert_eq!(expr.to_string(), expected);
+        }
+    }
+
+    #[test]
+    fn when_display_with_helpers_then_returns_the_definition_each_call_needs() {
+        let cases = [
+            (Helper::Calculate(Arithmetic::Add), "add"),
+            (Helper::Calculate(Arithmetic::Subtract), "sub"),
+            (Helper::Calculate(Arithmetic::Multiply), "mul"),
+            (
+                Helper::Calculate(Arithmetic::Divide(Division::Quotient)),
+                "div",
+            ),
+            (
+                Helper::Calculate(Arithmetic::Divide(Division::Remainder)),
+                "rem",
+            ),
+        ];
+        for (helper, name) in cases {
+            let package = format!("p{}", RandomState::new().hash_one("package"));
+            let file = File {
+                package: package.parse().unwrap(),
+                functions: vec![],
+                helpers: BTreeSet::from([helper]),
+            };
+            let text = file.to_string();
+            let functions = text.lines().filter(|line| line.starts_with("func "));
+            let names: Vec<_> = functions
+                .filter_map(|line| line.split('[').next())
+                .collect();
+            assert_eq!(names, [format!("func {name}")]);
+            assert!(text.contains("\ntype integer interface {\n"), "{text}");
+
+            let byte = Type::Integer(Integer::U8);
+            for (type_argument, expected) in [
+                (None, format!("{name}()")),
+                (Some(byte), format!("{name}[uint8]()")),
+            ] {
+                let call = Expr::Call {
+                    callee: Callee::Helper {
+                        helper,
+                        type_argument,
+                    },
+                    arguments: vec![],
+                };
+                assert_eq!(call.to_string(), expected);
+            }
+        }
     }
 }
