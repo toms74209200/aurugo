@@ -58,6 +58,19 @@ literals="$(repeat 'Point { y, x: ' 511)b$(repeat ' }.x' 511)"
 printf '%s\nfn literals(y: u8, b: bool) -> bool {\n    %s\n}\n' "$point" "$literals" >literals.rs || exit 2
 conditions="$(repeat 'b || b && y == y + y && Point { y, x: ' 1024)b$(repeat ' }.x' 1024)"
 printf '%s\nfn conditions(y: u8, b: bool) -> bool {\n    %s\n}\n' "$point" "$conditions" >conditions.rs || exit 2
+arms="$(repeat 'match a { 0 => 1, b => ' 1023)a$(repeat ' }' 1023)"
+printf 'fn arms(a: u8) -> u8 {\n    %s\n}\n' "$arms" >arms.rs || exit 2
+subjects="$(repeat 'larger(a, match match a { b => ' 340)a$(repeat ' } { 0 => 1, b => b })' 340)"
+printf 'fn larger(a: u8, b: u8) -> u8 {\n    a\n}\nfn subjects(a: u8) -> u8 {\n    %s\n}\n' "$subjects" >subjects.rs || exit 2
+chain="enum Chain {
+    End,
+    Link(&'static Chain, u8),
+}"
+patterns="$(repeat 'Chain::End | Chain::Link(' 1021)Chain::Link(_, b)$(repeat ', _)' 1021)"
+printf '%s\nfn patterns(chain: &Chain) -> u8 {\n    match chain { %s => 1, _ => 2 }\n}\n' "$chain" "${patterns//Link(_, b)/End}" >patterns.rs || exit 2
+bindings="$(repeat 'Chain::Link(' 1021)Chain::Link(_, b)$(repeat ', _)' 1021)"
+printf '%s\nfn bindings(chain: &Chain) -> u8 {\n    match chain { %s => *b, _ => 2 }\n}\n' "$chain" "$bindings" >bindings.rs || exit 2
+printf '%s\nfn deeper(chain: &Chain) -> u8 {\n    match chain { Chain::Link(%s, _) => *b, _ => 2 }\n}\n' "$chain" "$bindings" >deeper-pattern.rs || exit 2
 printf 'struct S%d {\n    a: S%d,\n}\n' $(seq 1 20000 | awk '{ print $1, $1 + 1 }') >structs.rs || exit 2
 printf 'struct S20001 {}\n' >>structs.rs || exit 2
 printf 'not a directory\n' >occupied || exit 2
@@ -89,11 +102,16 @@ expect "borrows with methods within the limit" 0 "" borrows.rs new/nested
 expect "chain of methods within the limit" 0 "" methods.rs new/nested
 expect "long chain of structs inside each other" 0 "" structs.rs new/nested
 expect "struct literals with fields within the limit" 0 "" literals.rs new/nested
+expect "matches in arms within the limit" 0 "" arms.rs new/nested
+expect "matches on matches within the limit" 0 "" subjects.rs new/nested
+expect "patterns with alternatives within the limit" 0 "" patterns.rs new/nested
+expect "patterns with a binding within the limit" 0 "" bindings.rs new/nested
+expect "pattern above the limit" 1 "deeper-pattern.rs: line 6: unsupported: \`_\`, expected less nesting" deeper-pattern.rs new/nested
 expect "struct literals above the limit" 1 "conditions.rs: line 6: unsupported: \`==\`, expected a shorter expression" conditions.rs new/nested
 expect "expression above the limit" 1 "deeper.rs: line 5: unsupported: \`b\`, expected less nesting" deeper.rs new/nested
 
 quarter_of_stack=262144
-for source in tallest.rs sums.rs blocks.rs borrows.rs methods.rs literals.rs conditions.rs structs.rs deeper.rs; do
+for source in tallest.rs sums.rs blocks.rs borrows.rs methods.rs literals.rs conditions.rs structs.rs deeper.rs arms.rs subjects.rs patterns.rs bindings.rs; do
 	peak=$(python3 -I -c '
 import resource, subprocess, sys
 subprocess.run(sys.argv[1:], stderr=subprocess.DEVNULL)

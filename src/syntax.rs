@@ -1,4 +1,4 @@
-use crate::primitive::{Arithmetic, Operator};
+use crate::primitive::{Arithmetic, Operator, Sign};
 
 #[derive(Debug, PartialEq)]
 pub(crate) struct Name {
@@ -138,5 +138,46 @@ pub(crate) enum Kind {
         then: Block,
         otherwise: Block,
     },
+    Match {
+        subject: Box<Expr>,
+        arms: Vec<Arm>,
+    },
     Block(Block),
+}
+
+#[derive(Debug, PartialEq)]
+pub(crate) struct Arm {
+    pub(crate) patterns: Vec<Pattern>,
+    pub(crate) value: Expr,
+}
+
+#[derive(Debug, PartialEq)]
+pub(crate) struct Pattern {
+    pub(crate) line: usize,
+    pub(crate) form: PatternForm,
+}
+
+#[derive(Debug, PartialEq)]
+pub(crate) enum PatternForm {
+    Wildcard,
+    Binding(String),
+    Bool(bool),
+    Integer {
+        sign: Sign,
+        magnitude: u128,
+        suffix: Option<String>,
+    },
+    Text(String),
+    Variant {
+        path: Path,
+        fields: FieldPatterns,
+    },
+}
+
+pub(crate) type FieldPatterns = Fields<Listed<Vec<Pattern>>, Listed<(Name, Vec<Pattern>)>>;
+
+#[derive(Debug, PartialEq)]
+pub(crate) enum Listed<T> {
+    Field(T),
+    Rest,
 }

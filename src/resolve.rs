@@ -287,7 +287,10 @@ fn ending<'a>(
         Type::Bool
         | Type::Integer(_)
         | Type::String
-        | Type::Reference(Referent::Str | Referent::String) => Ok(known),
+        | Type::Reference(
+            Referent::Bool | Referent::Integer(_) | Referent::Str | Referent::String,
+        )
+        | Type::ReferenceToReference(_) => Ok(known),
     })?;
     known.insert(id, Progress::Ends);
     Ok(known)
@@ -346,7 +349,9 @@ mod tests {
     use super::*;
     use crate::parse::parse;
     use crate::primitive::{Arithmetic, Equality, Logical, Operator, Ordering, Sign};
-    use crate::program::{Block, Expr, Function, Kind, Let, Local, LocalId, StrMethod, Usage};
+    use crate::program::{
+        Block, Expr, Function, ImpossibleCase, Kind, Let, Local, LocalId, StrMethod, Usage,
+    };
 
     #[test]
     fn when_resolve_with_each_type_then_returns_its_type() {
@@ -369,6 +374,7 @@ mod tests {
         for (written, ty) in cases {
             let source = format!("fn f(a: {written}) -> {written} {{ a }}");
             let expected = Function {
+                impossible_case: ImpossibleCase::Absent,
                 name: ExportedName::from("f"),
                 parameters: vec![LocalId(0)],
                 locals: vec![Local {
@@ -1238,6 +1244,59 @@ mod tests {
                 "a",
             ),
             ("enum E { A } fn f() -> E { E {} }", "struct", "E"),
+            (
+                "enum E { A(u8) } fn f(a: E) -> u8 { match a { E::A => 1 } }",
+                "number of fields for",
+                "A",
+            ),
+            (
+                "enum E { A(u8) } fn f(a: E) -> u8 { match a { E::A(b, .., c) => 1 } }",
+                "number of fields for",
+                "A",
+            ),
+            (
+                "enum E { A(u8) } fn f(a: E) -> u8 { match a { E::A(b, c) => 1 } }",
+                "number of fields for",
+                "A",
+            ),
+            (
+                "enum E { A { a: u8 } } fn f(a: E) -> u8 { match a { E::A { b } => 1 } }",
+                "field",
+                "b",
+            ),
+            (
+                "enum E { A } fn f(a: E) -> u8 { match a { E::B => 1 } }",
+                "path",
+                "E::B",
+            ),
+            ("fn f(a: u8) -> u8 { match a { 1x => 1 } }", "type", "x"),
+            ("fn f(a: u8) -> u8 { match b { _ => 1 } }", "name", "b"),
+            ("fn f(a: u8) -> u8 { match a { _ => b } }", "name", "b"),
+            (
+                "fn f(a: u8) -> u8 { match a { b => 1, _ => b } }",
+                "name",
+                "b",
+            ),
+            (
+                "enum E { A(bool) } fn f(a: &E) -> bool { match a { E::A(b) => b < b } }",
+                "ordering of",
+                "bool",
+            ),
+            (
+                "enum E { A(&'static E) } fn f(a: &E) -> bool { match a { E::A(b) => b == b } }",
+                "equality of",
+                "E",
+            ),
+            (
+                "enum E { A(&'static E) } fn f(a: &E) -> &E { match a { E::A(b) => &b } }",
+                "operator on a reference",
+                "&",
+            ),
+            (
+                "enum E { A(bool) } fn f(a: &E) -> bool { match a { E::A(b) => b.c() } }",
+                "method of a bool",
+                "c",
+            ),
             ("enum E { A(E) } fn f() -> E { E::A(b) }", "name", "b"),
             (
                 "struct S {} fn s() -> bool { true }",

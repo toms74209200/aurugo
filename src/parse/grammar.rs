@@ -7,10 +7,10 @@ use crate::parse::combinator::{
 use crate::parse::token::{
     enclosed, end, integer, keyword, lifetime, line, name, string, symbol, word,
 };
-use crate::primitive::{Arithmetic, Division, Equality, Logical, Operator, Ordering};
+use crate::primitive::{Arithmetic, Division, Equality, Logical, Operator, Ordering, Sign};
 use crate::syntax::{
-    Block, Content, Definition, Expr, Field, Fields, File, Function, Kind, Let, Name, Parameter,
-    Path, Type, Variant,
+    Arm, Block, Content, Definition, Expr, Field, Fields, File, Function, Kind, Let, Listed, Name,
+    Parameter, Path, Pattern, PatternForm, Type, Variant,
 };
 
 enum Item {
@@ -148,17 +148,101 @@ fn block(input: Input<'_>) -> Parsed<'_, Block> {
         ),
         |(_, name, ty, _, init, _)| Let { name, ty, init },
     );
-    let whole = sequence((line, with_block), |(line, kind)| Expr { line, kind });
-    let value = map(either((members(whole), expr)), Box::new);
-    let inside = sequence((many(binding), value), |(lets, value)| Block {
+    let inside = sequence((many(binding), last), |(lets, value)| Block {
         lets,
-        value,
+        value: Box::new(value),
     });
     enclosed("{", inside, "}")(input)
 }
 
+fn last(input: Input<'_>) -> Parsed<'_, Expr> {
+    let whole = sequence((line, with_block), |(line, kind)| Expr { line, kind });
+    either((members(whole), expr))(input)
+}
+
 fn with_block(input: Input<'_>) -> Parsed<'_, Kind> {
-    either((condition, map(block, Kind::Block)))(input)
+    either((condition, matching, map(block, Kind::Block)))(input)
+}
+
+fn matching(input: Input<'_>) -> Parsed<'_, Kind> {
+    let arm = |input| {
+        let parts = (patterns, symbol("=>"), last, optional(symbol(",")));
+        sequence(parts, |(patterns, _, value, _)| Arm { patterns, value })(input)
+    };
+    let arms = sequence((arm, many(arm)), |(first, more)| {
+        std::iter::once(first).chain(more).collect()
+    });
+    let subject = map(nested(expr_before_block), Box::new);
+    let matching = sequence(
+        (keyword("match"), subject, enclosed("{", arms, "}")),
+        |(_, subject, arms)| Kind::Match { subject, arms },
+    );
+    matching(input)
+}
+
+fn patterns(input: Input<'_>) -> Parsed<'_, Vec<Pattern>> {
+    let another = sequence((symbol("|"), pattern), |(_, pattern)| pattern);
+    let patterns = sequence(
+        (optional(symbol("|")), pattern, many(another)),
+        |(_, first, more)| std::iter::once(first).chain(more).collect(),
+    );
+    expecting("a pattern", patterns)(input)
+}
+
+fn pattern(input: Input<'_>) -> Parsed<'_, Pattern> {
+    let integer = sequence(
+        (optional(symbol("-")), integer),
+        |(minus, (magnitude, suffix))| PatternForm::Integer {
+            sign: minus.map_or(Sign::Positive, |()| Sign::Negative),
+            magnitude,
+            suffix,
+        },
+    );
+    let rest = || symbol("..");
+    let position = either((map(rest(), |()| Listed::Rest), map(patterns, Listed::Field)));
+    let tuple = separated(position, symbol(","));
+    let inside = sequence((symbol(":"), patterns), |(_, patterns)| patterns);
+    let field = sequence((name, optional(inside)), |(name, patterns)| {
+        let binding = || {
+            let form = PatternForm::Binding(name.text.clone());
+            vec![Pattern {
+                line: name.line,
+                form,
+            }]
+        };
+        let patterns = patterns.unwrap_or_else(binding);
+        Listed::Field((name, patterns))
+    });
+    let with_name = either((map(rest(), |()| Listed::Rest), field));
+    let with_names = separated(with_name, symbol(","));
+    let fields = either((
+        map(enclosed("(", tuple, ")"), Fields::Tuple),
+        map(enclosed("{", with_names, "}"), Fields::Named),
+    ));
+    let variant = sequence(
+        (symbol("::"), name, optional(fields)),
+        |(_, variant, fields)| (variant, fields.unwrap_or(Fields::Unit)),
+    );
+    let named = sequence((name, optional(variant)), |(name, variant)| match variant {
+        Some((variant, fields)) => PatternForm::Variant {
+            path: Path {
+                definition: name,
+                variant,
+            },
+            fields,
+        },
+        None => PatternForm::Binding(name.text),
+    });
+    let form = either((
+        map(keyword("_"), |()| PatternForm::Wildcard),
+        map(keyword("true"), |()| PatternForm::Bool(true)),
+        map(keyword("false"), |()| PatternForm::Bool(false)),
+        integer,
+        map(string, PatternForm::Text),
+        named,
+    ));
+    let pattern = sequence((line, form), |(line, form)| Pattern { line, form });
+    expecting("a pattern", pattern)(input)
 }
 
 fn condition(input: Input<'_>) -> Parsed<'_, Kind> {
@@ -313,8 +397,11 @@ fn unary(named: Rule<Kind>, input: Input<'_>) -> Parsed<'_, Expr> {
     let kind = either((
         map(keyword("true"), |()| Kind::Bool(true)),
         map(keyword("false"), |()| Kind::Bool(false)),
-        integer,
-        string,
+        map(integer, |(magnitude, suffix)| Kind::Integer {
+            magnitude,
+            suffix,
+        }),
+        map(string, Kind::Text),
         with_block,
         named,
     ));

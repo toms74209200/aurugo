@@ -33,20 +33,17 @@ pub(crate) fn name(input: Input<'_>) -> Parsed<'_, syntax::Name> {
     name(input)
 }
 
-pub(crate) fn integer(input: Input<'_>) -> Parsed<'_, syntax::Kind> {
+pub(crate) fn integer(input: Input<'_>) -> Parsed<'_, (u128, Option<String>)> {
     let integer = token("an integer", |token| match &token.kind {
-        Kind::Integer { magnitude, suffix } => Some(syntax::Kind::Integer {
-            magnitude: *magnitude,
-            suffix: suffix.map(str::to_string),
-        }),
+        Kind::Integer { magnitude, suffix } => Some((*magnitude, suffix.map(str::to_string))),
         _ => None,
     });
     integer(input)
 }
 
-pub(crate) fn string(input: Input<'_>) -> Parsed<'_, syntax::Kind> {
+pub(crate) fn string(input: Input<'_>) -> Parsed<'_, String> {
     let string = token("a string", |token| match &token.kind {
-        Kind::Text(value) => Some(syntax::Kind::Text(value.clone())),
+        Kind::Text(value) => Some(value.clone()),
         _ => None,
     });
     string(input)
@@ -157,10 +154,8 @@ mod tests {
             let integer = integer(Input::new(&tokens))
                 .ok()
                 .map(|(integer, _)| integer);
-            let expected = expected.map(|(magnitude, suffix)| syntax::Kind::Integer {
-                magnitude,
-                suffix: suffix.map(str::to_string),
-            });
+            let expected =
+                expected.map(|(magnitude, suffix)| (magnitude, suffix.map(str::to_string)));
             assert_eq!(integer, expected, "{source}");
         }
     }
@@ -171,8 +166,7 @@ mod tests {
         for (source, expected) in cases {
             let tokens = lex(source);
             let string = string(Input::new(&tokens)).ok().map(|(string, _)| string);
-            let expected = expected.map(|value| syntax::Kind::Text(value.to_string()));
-            assert_eq!(string, expected, "{source}");
+            assert_eq!(string.as_deref(), expected, "{source}");
         }
     }
 
@@ -207,11 +201,7 @@ mod tests {
             let tokens = lex(source);
             let parser = enclosed("(", integer, ")");
             let value = parser(Input::new(&tokens)).ok().map(|(value, _)| value);
-            let seven = syntax::Kind::Integer {
-                magnitude: 7,
-                suffix: None,
-            };
-            assert_eq!(value, expected.then_some(seven), "{source}");
+            assert_eq!(value, expected.then_some((7, None)), "{source}");
         }
     }
 }

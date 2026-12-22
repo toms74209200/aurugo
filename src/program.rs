@@ -27,6 +27,13 @@ pub(crate) struct Function {
     pub(crate) locals: Vec<Local<Type>>,
     pub(crate) result: Type,
     pub(crate) body: Block<Type>,
+    pub(crate) impossible_case: ImpossibleCase,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum ImpossibleCase {
+    Absent,
+    Present,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -36,10 +43,27 @@ pub(crate) enum Type {
     String,
     Defined(TypeId),
     Reference(Referent),
+    ReferenceToReference(Referent),
+}
+
+impl Type {
+    pub(crate) fn borrowed(self) -> Self {
+        match self {
+            Type::Bool => Type::Reference(Referent::Bool),
+            Type::Integer(integer) => Type::Reference(Referent::Integer(integer)),
+            Type::String => Type::Reference(Referent::String),
+            Type::Defined(id) => Type::Reference(Referent::Defined(id)),
+            Type::Reference(referent) | Type::ReferenceToReference(referent) => {
+                Type::ReferenceToReference(referent)
+            }
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) enum Referent {
+    Bool,
+    Integer(Integer),
     Str,
     String,
     Defined(TypeId),
@@ -49,6 +73,8 @@ impl Referent {
     pub(crate) fn ty(self) -> Option<Type> {
         match self {
             Referent::Str => None,
+            Referent::Bool => Some(Type::Bool),
+            Referent::Integer(integer) => Some(Type::Integer(integer)),
             Referent::String => Some(Type::String),
             Referent::Defined(id) => Some(Type::Defined(id)),
         }
@@ -145,7 +171,56 @@ pub(crate) enum Kind<T, I = Integer> {
         then: Block<T, I>,
         otherwise: Block<T, I>,
     },
+    Match {
+        subject: Box<Expr<T, I>>,
+        arms: Vec<Arm<T, I>>,
+        otherwise: Option<Otherwise<T, I>>,
+    },
     Block(Block<T, I>),
+}
+
+#[derive(Debug, PartialEq)]
+pub(crate) struct Arm<T, I = Integer> {
+    pub(crate) cases: Vec<Case>,
+    pub(crate) value: Expr<T, I>,
+}
+
+#[derive(Debug, PartialEq)]
+pub(crate) struct Otherwise<T, I = Integer> {
+    pub(crate) binding: Option<LocalId>,
+    pub(crate) value: Box<Expr<T, I>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) enum Pattern {
+    Anything(Option<LocalId>),
+    Cases(Vec<Case>),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) enum Constant {
+    Bool(bool),
+    Integer { sign: Sign, magnitude: u128 },
+    Text(String),
+    Unit(ExportedName),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) enum Case {
+    Constant(Constant),
+    Variant {
+        name: ExportedName,
+        fields: Vec<(ExportedName, Pattern)>,
+    },
+}
+
+impl Case {
+    pub(crate) fn variant(&self) -> Option<(&ExportedName, &[(ExportedName, Pattern)])> {
+        match self {
+            Case::Constant(_) => None,
+            Case::Variant { name, fields } => Some((name, fields)),
+        }
+    }
 }
 
 impl<T, I> Block<T, I> {
@@ -235,6 +310,24 @@ impl<T, I> Expr<T, I> {
                 then: then.map(ty, integer),
                 otherwise: otherwise.map(ty, integer),
             },
+            Kind::Match {
+                subject,
+                arms,
+                otherwise,
+            } => {
+                let arms = arms.into_iter().map(|Arm { cases, value }| Arm {
+                    cases,
+                    value: value.map(ty, integer),
+                });
+                Kind::Match {
+                    subject: Box::new(subject.map(ty, integer)),
+                    arms: arms.collect(),
+                    otherwise: otherwise.map(|Otherwise { binding, value }| Otherwise {
+                        binding,
+                        value: Box::new(value.map(ty, integer)),
+                    }),
+                }
+            }
             Kind::Block(block) => Kind::Block(block.map(ty, integer)),
         };
         Expr {
