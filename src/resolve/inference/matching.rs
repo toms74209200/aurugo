@@ -502,12 +502,13 @@ mod tests {
                 "match b { \"c\" => b.is_empty(), _ => false }",
             ),
             ("&'static str", "h(b) && b == b && *b == \"c\""),
+            ("&'static str", "b == &c && &c == b"),
             ("&'static String", "h(b) && h(*b) && **b == \"c\""),
         ] {
             let source = format!(
                 "#[derive(PartialEq)] enum E {{ A({field}), B }}
                 fn g(a: &E) -> bool {{ true }} fn h(a: &str) -> bool {{ true }}
-                fn f(a: &E) -> bool {{ match a {{ E::A(b) => {body}, E::B => false }} }}"
+                fn f(a: &E, c: String) -> bool {{ match a {{ E::A(b) => {body}, E::B => false }} }}"
             );
             assert!(resolve(&parse(&source).unwrap()).is_ok(), "{body}");
         }

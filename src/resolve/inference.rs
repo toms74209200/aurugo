@@ -395,6 +395,16 @@ impl<'a> Inference<'a> {
                     )
                     | (
                         Operator::Equality(_),
+                        REFERENCE_TO_STRING,
+                        Inferred::Known(Type::ReferenceToReference(Referent::Str)),
+                    )
+                    | (
+                        Operator::Equality(_),
+                        Inferred::Known(Type::ReferenceToReference(Referent::Str)),
+                        REFERENCE_TO_STRING,
+                    )
+                    | (
+                        Operator::Equality(_),
                         Inferred::Known(Type::ReferenceToReference(
                             Referent::Str | Referent::String,
                         )),
