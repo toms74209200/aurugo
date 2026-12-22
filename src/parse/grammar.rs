@@ -436,23 +436,31 @@ fn unary(named: Rule<Kind>, input: Input<'_>) -> Parsed<'_, Expr> {
     expecting("an expression", either((prefixed, value)))(input)
 }
 
+enum Step {
+    Member(Name, Option<Vec<Expr>>),
+    Try(usize),
+}
+
 fn members<'a>(receiver: impl Parser<'a, Expr>) -> impl Parser<'a, Expr> {
     let member = sequence(
         (symbol("."), name, optional(arguments)),
-        |(_, name, arguments)| (name, arguments),
+        |(_, name, arguments)| Step::Member(name, arguments),
     );
-    chain(receiver, many(member), |receiver, (name, arguments)| {
+    let question = sequence((line, symbol("?")), |(line, ())| Step::Try(line));
+    let step = either((question, member));
+    chain(receiver, many(step), |receiver, step| {
         let line = receiver.line;
         let receiver = Box::new(receiver);
-        let kind = match arguments {
-            Some(arguments) => Kind::Method {
+        let kind = match step {
+            Step::Member(method, Some(arguments)) => Kind::Method {
                 receiver,
-                method: name,
+                method,
                 arguments,
             },
-            None => Kind::Field {
-                receiver,
-                field: name,
+            Step::Member(field, None) => Kind::Field { receiver, field },
+            Step::Try(line) => Kind::Try {
+                operand: receiver,
+                line,
             },
         };
         Expr { line, kind }

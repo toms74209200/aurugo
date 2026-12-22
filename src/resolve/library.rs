@@ -11,6 +11,9 @@ pub(crate) fn str_method(name: &str) -> Option<(StrMethod, Type)> {
     }
 }
 
+pub(crate) const VALUE: &str = "value";
+pub(crate) const ERROR: &str = "error";
+
 #[derive(Clone, Copy)]
 pub(crate) enum Constructor {
     Some,

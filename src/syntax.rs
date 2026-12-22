@@ -140,6 +140,10 @@ pub(crate) enum Kind {
         receiver: Box<Expr>,
         field: Name,
     },
+    Try {
+        operand: Box<Expr>,
+        line: usize,
+    },
     If {
         condition: Box<Expr>,
         then: Block,

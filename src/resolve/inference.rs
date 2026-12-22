@@ -4,11 +4,11 @@ use std::collections::{BTreeSet, HashSet};
 
 use crate::error::{Error, Reason};
 use crate::names::{ExportedName, LibraryName};
-use crate::primitive::{Arithmetic, Operator, Sign};
-use crate::program::{Block, Expr, Function, Kind, Let, Local, LocalId, Type, Usage};
-use crate::resolve::library::{Constructor, str_method};
+use crate::primitive::{Arithmetic, Integer, Operator, Sign};
+use crate::program::{Block, Expr, Function, Kind, Let, Local, LocalId, Outcome, Type, Usage};
+use crate::resolve::library::{Constructor, ERROR, VALUE, str_method};
 use crate::resolve::unknowns::{
-    Inferred, Literal, Mismatch, Origin, Unknown, Unknowns, Unsolved, Value,
+    Inferred, Literal, Mismatch, Origin, Slot, Unknown, Unknowns, Unsolved, Value,
 };
 use crate::resolve::{
     Declaration, DerivedEquality, Field, Inside, Items, Signature, Variant, integer, ty,
@@ -67,6 +67,7 @@ struct Inference<'a> {
     visible: Vec<LocalId>,
     unknowns: Unknowns,
     comparisons: Vec<Comparison>,
+    result: Inferred,
 }
 
 pub(crate) fn function(
@@ -83,6 +84,8 @@ pub(crate) fn function(
     let locals: Vec<(String, Inferred)> = locals.collect();
     let parameters: Vec<LocalId> = (0..locals.len()).map(LocalId).collect();
 
+    let line = source.name.line;
+    let result = unknowns.declared(line, &signature.result);
     let mut inference = Inference {
         items,
         locals,
@@ -90,9 +93,8 @@ pub(crate) fn function(
         visible: parameters.clone(),
         unknowns,
         comparisons: Vec::new(),
+        result,
     };
-    let line = source.name.line;
-    let result = inference.unknowns.declared(line, &signature.result);
     let body = inference.block(&source.body, Some(result))?;
     inference.coerce(source.body.value.line, body.value.ty, result)?;
 
@@ -168,7 +170,7 @@ impl<'a> Inference<'a> {
         let (ty, fields) = match constructor {
             Constructor::Some => {
                 let inside = self.unknowns.option(origin, expected);
-                (Value::Option(inside), vec![field("value", inside)])
+                (Value::Option(inside), vec![field(VALUE, inside)])
             }
             Constructor::None => {
                 let inside = self.unknowns.option(origin, expected);
@@ -176,11 +178,11 @@ impl<'a> Inference<'a> {
             }
             Constructor::Ok => {
                 let (value, error) = self.unknowns.result(origin, expected);
-                (Value::Result(value, error), vec![field("value", value)])
+                (Value::Result(value, error), vec![field(VALUE, value)])
             }
             Constructor::Err => {
                 let (value, error) = self.unknowns.result(origin, expected);
-                (Value::Result(value, error), vec![field("error", error)])
+                (Value::Result(value, error), vec![field(ERROR, error)])
             }
         };
         (ty, constructor.go_name(), fields)
@@ -355,6 +357,28 @@ impl<'a> Inference<'a> {
             ty: Inferred::Value(ty),
             kind: Kind::Struct { name, fields },
         })
+    }
+
+    fn same_error(&mut self, line: usize, found: Slot, expected: Slot) -> Result<(), Error> {
+        let types = [found, expected].map(|slot| Inferred::Value(Value::Open(slot)));
+        let [found, expected] = types.map(|ty| self.unknowns.found(ty));
+        let from_i32 = matches!(
+            (found, expected),
+            (
+                Inferred::Value(Value::OpenInteger(_)),
+                Inferred::Value(Value::Integer(Integer::I64)),
+            )
+        );
+        match (from_i32, self.unknowns.equate(found, expected)) {
+            (false, Ok(())) => Ok(()),
+            (true, _) | (_, Err(Mismatch)) => Err(Error {
+                line,
+                reason: Reason::Meaning {
+                    construct: "conversion of the error by",
+                    name: "?".to_string(),
+                },
+            }),
+        }
     }
 
     fn expr(
@@ -709,6 +733,44 @@ impl<'a> Inference<'a> {
                 Err(Error {
                     line: field.line,
                     reason,
+                })
+            }
+            syntax::Kind::Try { operand, line } => {
+                let operand = Box::new(self.expr(operand, None)?);
+                let types = [operand.ty, self.result].map(|ty| self.unknowns.found(ty));
+                let (inside, constructors, field) = match types {
+                    [
+                        Inferred::Value(Value::Option(inside)),
+                        Inferred::Value(Value::Option(_)),
+                    ] => (inside, (Constructor::Some, Constructor::None), None),
+                    [
+                        Inferred::Value(Value::Result(value, error)),
+                        Inferred::Value(Value::Result(_, expected)),
+                    ] => {
+                        self.same_error(*line, error, expected)?;
+                        let field = Some(ExportedName::from(ERROR));
+                        (value, (Constructor::Ok, Constructor::Err), field)
+                    }
+                    _ => {
+                        let line = *line;
+                        let reason = Reason::Types;
+                        return Err(Error { line, reason });
+                    }
+                };
+                let (success, failure) = constructors;
+                Ok(Expr {
+                    ty: Inferred::Value(Value::Open(inside)),
+                    kind: Kind::Try {
+                        operand,
+                        success: Outcome {
+                            variant: success.go_name(),
+                            field: ExportedName::from(VALUE),
+                        },
+                        failure: Outcome {
+                            variant: failure.go_name(),
+                            field,
+                        },
+                    },
                 })
             }
             syntax::Kind::If {

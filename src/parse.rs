@@ -181,6 +181,8 @@ mod tests {
             ("fn f() -> u8 { match a { 'b' => 1 } }", "'b'", "a pattern"),
             ("fn f() -> u8 { match a { S { b } => 1 } }", "{", "=>"),
             ("fn f() -> u8 { match a { S(b => 1 } }", "=>", ")"),
+            ("fn f() -> u8 { a?; b }", ";", "}"),
+            ("fn f() -> u8 { return a }", "return", "an expression"),
             ("fn f() -> u8 { a == None::<u8> }", "<", "a name"),
             ("fn f() -> u8 { match a { E::A::B => 1 } }", "::", "=>"),
             ("fn f() -> u8 { match a { b | => 1 } }", "=>", "a pattern"),
@@ -329,6 +331,41 @@ mod tests {
                 .unwrap()
                 .functions;
             assert_eq!(functions[0].body.value, expected, "{text}");
+        }
+    }
+
+    #[test]
+    fn when_parse_with_question_marks_then_returns_each_with_its_line_after_its_operand() {
+        let expr = |kind| Box::new(Expr { line: 1, kind });
+        let local = |name: &str| expr(Kind::Local(name.to_string()));
+        let tried = |operand, line| expr(Kind::Try { operand, line });
+        let field = |receiver, line| {
+            let text = "b".to_string();
+            let field = Name { line, text };
+            expr(Kind::Field { receiver, field })
+        };
+        let block = expr(Kind::Block(Block {
+            lets: vec![],
+            value: local("a"),
+        }));
+        let equal = expr(Kind::Binary {
+            operator: Operator::Equality(Equality::Equal),
+            left: tried(local("a"), 1),
+            right: tried(local("b"), 1),
+        });
+        let cases = [
+            ("a?", tried(local("a"), 1)),
+            ("a\n?", tried(local("a"), 2)),
+            ("a??", tried(tried(local("a"), 1), 1)),
+            ("a?\n.b?", tried(field(tried(local("a"), 1), 2), 2)),
+            ("-a?", expr(Kind::Negative(tried(local("a"), 1)))),
+            ("(-a)?", tried(expr(Kind::Negative(local("a"))), 1)),
+            ("a? == b?", equal),
+            ("{ a }?", tried(block, 1)),
+        ];
+        for (text, expected) in cases {
+            let file = parse(&format!("fn f() -> bool {{ {text} }}")).unwrap();
+            assert_eq!(file.functions[0].body.value, expected, "{text}");
         }
     }
 

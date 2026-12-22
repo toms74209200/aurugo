@@ -86,14 +86,21 @@ pub(crate) enum Statement {
         cases: Vec<(AtLeastOne<Expr>, Vec<Statement>)>,
         otherwise: Vec<Statement>,
     },
-    Assert {
-        value: Option<LocalName>,
-        holds: LocalName,
-        subject: Expr,
-        variant: Instance,
+    Assert(TypeAssertion),
+    IfAsserted {
+        assertion: TypeAssertion,
+        then: Vec<Statement>,
     },
     Panic,
     Block(Vec<Statement>),
+}
+
+#[derive(Debug, PartialEq)]
+pub(crate) struct TypeAssertion {
+    pub(crate) value: Option<LocalName>,
+    pub(crate) holds: LocalName,
+    pub(crate) subject: Expr,
+    pub(crate) variant: Instance,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -133,6 +140,10 @@ pub(crate) enum Expr {
     Field {
         receiver: Box<Expr>,
         field: ExportedName,
+    },
+    Asserted {
+        subject: Box<Expr>,
+        variant: Instance,
     },
 }
 
@@ -405,6 +416,21 @@ impl Display for Instance {
     }
 }
 
+impl Display for TypeAssertion {
+    fn fmt(&self, f: &mut Formatter<'_>) -> Result {
+        let TypeAssertion {
+            value,
+            holds,
+            subject,
+            variant,
+        } = self;
+        let value = value.as_ref().map_or("_".to_string(), LocalName::to_string);
+        write!(f, "{value}, {holds} := ")?;
+        subject.write(f, Precedence::Unary, Spacing::Wide, Place::Anywhere)?;
+        write!(f, ".({variant})")
+    }
+}
+
 impl Statement {
     fn write(&self, f: &mut Formatter<'_>, depth: usize) -> Result {
         let indent = "\t".repeat(depth);
@@ -458,16 +484,14 @@ impl Statement {
                 write!(f, "{indent}switch")?;
                 write_cases(f, depth, cases, otherwise)
             }
-            Statement::Assert {
-                value,
-                holds,
-                subject,
-                variant,
-            } => {
-                let value = value.as_ref().map_or("_".to_string(), LocalName::to_string);
-                write!(f, "{indent}{value}, {holds} := ")?;
-                subject.write(f, Precedence::Unary, Spacing::Wide, Place::Anywhere)?;
-                writeln!(f, ".({variant})")
+            Statement::Assert(assertion) => writeln!(f, "{indent}{assertion}"),
+            Statement::IfAsserted { assertion, then } => {
+                let TypeAssertion { holds, .. } = assertion;
+                writeln!(f, "{indent}if {assertion}; {holds} {{")?;
+                for statement in then {
+                    statement.write(f, depth + 1)?;
+                }
+                writeln!(f, "{indent}}}")
             }
             Statement::Panic => writeln!(f, "{indent}panic(\"unreachable\")"),
             Statement::Block(inside) => {
@@ -569,6 +593,7 @@ impl Expr {
             Expr::Division { dividend, .. } => dividend.has_effect(),
             Expr::Struct { fields, .. } => fields.iter().any(|(_, value)| value.has_effect()),
             Expr::Field { receiver, .. } => receiver.has_effect(),
+            Expr::Asserted { subject, .. } => subject.has_effect(),
             Expr::Call { callee, arguments } => match callee {
                 Callee::Item(_) | Callee::Helper { .. } => true,
                 Callee::Len | Callee::Conversion(_) => arguments.iter().any(Expr::has_effect),
@@ -709,6 +734,10 @@ impl Expr {
             Expr::Field { receiver, field } => {
                 receiver.write(f, Precedence::Unary, spacing, place)?;
                 write!(f, ".{field}")
+            }
+            Expr::Asserted { subject, variant } => {
+                subject.write(f, Precedence::Unary, spacing, place)?;
+                write!(f, ".({variant})")
             }
         }
     }
@@ -1089,11 +1118,13 @@ mod tests {
             cases: vec![(either(local(&a), vec![local(&b)]), returned(true))],
             otherwise: vec![on_types(None)],
         };
-        let assert = |value| Statement::Assert {
-            value,
-            holds: b.clone(),
-            subject: local(&a),
-            variant: first.clone().into(),
+        let assert = |value| {
+            Statement::Assert(TypeAssertion {
+                value,
+                holds: b.clone(),
+                subject: local(&a),
+                variant: first.clone().into(),
+            })
         };
         let cases = [
             (
@@ -1540,6 +1571,10 @@ mod tests {
             receiver: Box::new(receiver),
             field: ExportedName::from("b"),
         };
+        let asserted = |subject| Expr::Asserted {
+            subject: Box::new(subject),
+            variant: ExportedName::from("s").into(),
+        };
         let literal = |values: Vec<Expr>| {
             let names = ["a", "b"].map(ExportedName::from);
             Expr::Struct {
@@ -1573,6 +1608,8 @@ mod tests {
             (literal(vec![plain(), call()]), true),
             (field(plain()), false),
             (field(call()), true),
+            (asserted(plain()), false),
+            (asserted(call()), true),
         ];
         for (expr, expected) in cases {
             assert_eq!(expr.has_effect(), expected, "{expr}");

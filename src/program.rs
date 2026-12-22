@@ -153,6 +153,11 @@ pub(crate) enum Kind<T, I = Integer> {
         receiver: Box<Expr<T, I>>,
         field: ExportedName,
     },
+    Try {
+        operand: Box<Expr<T, I>>,
+        success: Outcome<ExportedName>,
+        failure: Outcome<Option<ExportedName>>,
+    },
     If {
         condition: Box<Expr<T, I>>,
         then: Block<T, I>,
@@ -164,6 +169,12 @@ pub(crate) enum Kind<T, I = Integer> {
         otherwise: Option<Otherwise<T, I>>,
     },
     Block(Block<T, I>),
+}
+
+#[derive(Debug, PartialEq)]
+pub(crate) struct Outcome<F> {
+    pub(crate) variant: ExportedName,
+    pub(crate) field: F,
 }
 
 #[derive(Debug, PartialEq)]
@@ -312,6 +323,15 @@ impl<T, I> Expr<T, I> {
             Kind::Field { receiver, field } => Kind::Field {
                 receiver: Box::new(receiver.map(ty, integer, read)),
                 field,
+            },
+            Kind::Try {
+                operand,
+                success,
+                failure,
+            } => Kind::Try {
+                operand: Box::new(operand.map(ty, integer, read)),
+                success,
+                failure,
             },
             Kind::If {
                 condition,

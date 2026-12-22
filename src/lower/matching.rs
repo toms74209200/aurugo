@@ -141,7 +141,6 @@ impl Lowering<'_> {
         let binding = otherwise.and_then(|otherwise| otherwise.binding);
         let lifted = self.value(subject);
         let in_place = match (&lifted.value, &selection, binding) {
-            (go::Expr::Local(_), _, _) => true,
             (go::Expr::Integer { .. } | go::Expr::Struct { .. }, _, _)
             | (_, Selection::Conditions(_), _)
             | (_, _, Some(_)) => false,
@@ -149,11 +148,7 @@ impl Lowering<'_> {
         };
         let Lifted { before, value } = match in_place {
             true => lifted,
-            false => {
-                let (name, before) = self.stored("value", &subject.ty, lifted);
-                let value = go::Expr::Local(name);
-                Lifted { before, value }
-            }
+            false => self.in_variable(&subject.ty, lifted),
         };
 
         let switch = match selection {
@@ -212,14 +207,16 @@ impl Lowering<'_> {
                 let cases = cases.collect();
                 let otherwise = self.otherwise(otherwise, &value, destination);
                 let made = assertions.made.into_iter();
-                let made = made.map(|assertion| go::Statement::Assert {
-                    value: match assertion.usage {
-                        Usage::Read => Some(assertion.value),
-                        Usage::NeverRead => None,
-                    },
-                    holds: assertion.holds,
-                    subject: assertion.subject,
-                    variant: assertion.variant,
+                let made = made.map(|assertion| {
+                    go::Statement::Assert(go::TypeAssertion {
+                        value: match assertion.usage {
+                            Usage::Read => Some(assertion.value),
+                            Usage::NeverRead => None,
+                        },
+                        holds: assertion.holds,
+                        subject: assertion.subject,
+                        variant: assertion.variant,
+                    })
                 });
                 let switch = go::Statement::ConditionSwitch { cases, otherwise };
                 made.chain([switch]).collect()

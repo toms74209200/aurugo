@@ -421,7 +421,7 @@ mod tests {
     use super::*;
     use crate::parse::parse;
     use crate::primitive::{Arithmetic, Equality, Logical, Operator, Ordering, Sign};
-    use crate::program::{Block, Expr, Kind, Let, Local, LocalId, StrMethod, Usage};
+    use crate::program::{Block, Expr, Kind, Let, Local, LocalId, Outcome, StrMethod, Usage};
 
     #[test]
     fn when_resolve_with_each_type_then_returns_its_type() {
@@ -561,6 +561,99 @@ mod tests {
                 kind: Kind::Struct { name, fields },
             };
             assert_eq!(*program.functions[0].body.value, expected, "{text}");
+        }
+    }
+
+    #[test]
+    fn when_resolve_with_question_mark_then_returns_the_variants_it_tells_apart() {
+        let byte = Rc::new(Type::Integer(Integer::U8));
+        let name = |text: &str| ExportedName::from(text);
+        let cases = [
+            (
+                "Option<u8>",
+                "Option<bool>",
+                Type::Option(byte.clone()),
+                ("OptionSome", ("OptionNone", None)),
+            ),
+            (
+                "Result<u8, String>",
+                "Result<bool, String>",
+                Type::Result(byte.clone(), Rc::new(Type::String)),
+                ("ResultOk", ("ResultErr", Some(name("error")))),
+            ),
+        ];
+        for (written, result, ty, (success, (failure, field))) in cases {
+            let source = format!("fn f(a: {written}) -> {result} {{ let b = a?; f(a) }}");
+            let program = resolve(&parse(&source).unwrap()).unwrap();
+            let kind = Kind::Local(LocalId(0));
+            let expected = Expr {
+                ty: Type::Integer(Integer::U8),
+                kind: Kind::Try {
+                    operand: Box::new(Expr { ty, kind }),
+                    success: Outcome {
+                        variant: name(success),
+                        field: name("value"),
+                    },
+                    failure: Outcome {
+                        variant: name(failure),
+                        field,
+                    },
+                },
+            };
+            let init = &program.functions[0].body.lets[0].init;
+            assert_eq!(*init, expected, "{written}");
+        }
+    }
+
+    #[test]
+    fn when_resolve_with_question_mark_on_error_then_returns_program_only_for_the_same_type() {
+        let cases = [
+            ("bool", "bool", true),
+            ("Option<u8>", "Option<u8>", true),
+            ("u8", "u16", false),
+            ("&str", "String", false),
+            ("&String", "&str", false),
+            ("u8", "Option<u8>", false),
+        ];
+        for (found, expected, is_resolved) in cases {
+            let source =
+                format!("fn f(a: Result<u8, {found}>) -> Result<u8, {expected}> {{ Ok(\na\n?) }}");
+            let refused = Error {
+                line: 3,
+                reason: Reason::Meaning {
+                    construct: "conversion of the error by",
+                    name: "?".to_string(),
+                },
+            };
+            let error = resolve(&parse(&source).unwrap()).err();
+            let expected = (!is_resolved).then_some(refused);
+            assert_eq!(error, expected, "{source}");
+        }
+    }
+
+    #[test]
+    fn when_resolve_with_question_mark_on_integer_then_returns_program_unless_rust_converts_it() {
+        for (integer, is_resolved) in [("i32", true), ("u8", true), ("i64", false)] {
+            let source = format!("fn f() -> Result<u8, {integer}> {{ Err(1)? }}");
+            let program = resolve(&parse(&source).unwrap());
+            assert_eq!(program.is_ok(), is_resolved, "{integer}: {program:?}");
+        }
+    }
+
+    #[test]
+    fn when_resolve_with_question_mark_on_other_types_then_returns_types_with_its_line() {
+        let cases = [
+            ("Option<u8>", "Result<u8, u8>"),
+            ("Result<u8, u8>", "Option<u8>"),
+            ("&Option<u8>", "Option<u8>"),
+            ("Option<u8>", "u8"),
+            ("u8", "Option<u8>"),
+        ];
+        for (written, result) in cases {
+            let source = format!("fn f(a: {written}) -> {result} {{\na\n? }}");
+            let reason = Reason::Types;
+            let expected = Error { line: 3, reason };
+            assert_eq!(resolve(&parse(&source).unwrap()), Err(expected), "{source}");
         }
     }
 

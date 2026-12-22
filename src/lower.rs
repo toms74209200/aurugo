@@ -90,6 +90,7 @@ fn function(definitions: &[Definition], source: &Function) -> (go::Function, BTr
         names,
         scope,
         helpers: BTreeSet::new(),
+        result: &source.result,
     };
     let function = go::Function {
         name: source.name.clone(),
@@ -106,6 +107,7 @@ struct Lowering<'a> {
     names: HashMap<LocalId, LocalName>,
     scope: Scope,
     helpers: BTreeSet<HelperName>,
+    result: &'a Type,
 }
 
 struct Lifted {
@@ -154,6 +156,7 @@ fn form(source: &Expr<Type>) -> Form {
             let forms = fields.iter().map(|(_, value)| form(value));
             forms.max().unwrap_or(Form::Expression)
         }
+        Kind::Try { .. } => return Form::ExpressionAfterStatements,
         Kind::If { .. } | Kind::Match { .. } | Kind::Block(_) => return Form::Statements,
     };
     operands.min(Form::ExpressionAfterStatements)
@@ -293,14 +296,21 @@ impl Lowering<'_> {
         }
     }
 
+    fn in_variable(&mut self, ty: &Type, lifted: Lifted) -> Lifted {
+        if let go::Expr::Local(_) = lifted.value {
+            return lifted;
+        }
+        let (name, before) = self.stored("value", ty, lifted);
+        let value = go::Expr::Local(name);
+        Lifted { before, value }
+    }
+
     fn fixed(&mut self, source: &Expr<Type>) -> Lifted {
         let lifted = self.value(source);
         if !lifted.value.has_effect() {
             return lifted;
         }
-        let (name, before) = self.stored("value", &source.ty, lifted);
-        let value = go::Expr::Local(name);
-        Lifted { before, value }
+        self.in_variable(&source.ty, lifted)
     }
 
     fn operands(&mut self, sources: &[&Expr<Type>]) -> (Vec<go::Statement>, Vec<go::Expr>) {
@@ -480,6 +490,53 @@ impl Lowering<'_> {
                     field: field.clone(),
                 };
                 Lifted { before, value }
+            }
+            Kind::Try {
+                operand,
+                success,
+                failure,
+            } => {
+                let lifted = self.value(operand);
+                let Lifted { before, value } = self.in_variable(&operand.ty, lifted);
+                let outside = self.scope.enter();
+                let holds = self.scope.introduce("failed");
+                let error = failure.field.as_ref();
+                let error = error.map(|field| (self.scope.introduce("failure"), field));
+                self.scope.leave(outside);
+                let variant =
+                    |outcome: &ExportedName, of| instance(self.definitions, outcome.clone(), of);
+                let fields = error.iter().map(|(failure, field)| {
+                    let receiver = Box::new(go::Expr::Local(failure.clone()));
+                    let value = go::Expr::Field {
+                        receiver,
+                        field: (*field).clone(),
+                    };
+                    ((*field).clone(), value)
+                });
+                let returned = go::Expr::Struct {
+                    instance: variant(&failure.variant, self.result),
+                    fields: fields.collect(),
+                };
+                let check = go::Statement::IfAsserted {
+                    assertion: go::TypeAssertion {
+                        value: error.map(|(failure, _)| failure),
+                        holds,
+                        subject: value.clone(),
+                        variant: variant(&failure.variant, &operand.ty),
+                    },
+                    then: vec![go::Statement::Return(returned)],
+                };
+                let asserted = go::Expr::Asserted {
+                    subject: Box::new(value),
+                    variant: variant(&success.variant, &operand.ty),
+                };
+                Lifted {
+                    before: before.into_iter().chain([check]).collect(),
+                    value: go::Expr::Field {
+                        receiver: Box::new(asserted),
+                        field: success.field.clone(),
+                    },
+                }
             }
             Kind::If { .. } | Kind::Match { .. } | Kind::Block(_) => self.held(source),
         }
@@ -726,6 +783,70 @@ mod tests {
                 "package {package}\n\nfunc F(a Option[uint8]) bool {{\n\treturn {expected}\n}}\n"
             );
             assert!(file.starts_with(&start), "{body}: {file}");
+        }
+    }
+
+    #[test]
+    fn when_lower_with_question_mark_then_returns_early_before_what_comes_after_it() {
+        let cases = [
+            (
+                "fn f(a: Option<u8>) -> Option<bool> { Some(a? == 1) }",
+                "if _, failed := a.(OptionNone[uint8]); failed {
+                    return OptionNone[bool]{}
+                }
+                return OptionSome[bool]{Value: a.(OptionSome[uint8]).Value == 1}",
+            ),
+            (
+                "fn f(a: u8) -> Result<u8, bool> { f(f(a)?) }",
+                "var value Result[uint8, bool] = F(a)
+                if failure, failed := value.(ResultErr[uint8, bool]); failed {
+                    return ResultErr[uint8, bool]{Error: failure.Error}
+                }
+                return F(value.(ResultOk[uint8, bool]).Value)",
+            ),
+            (
+                "fn f(a: Option<Option<u8>>) -> Option<u8> { Some(a??) }",
+                "if _, failed := a.(OptionNone[Option[uint8]]); failed {
+                    return OptionNone[uint8]{}
+                }
+                var value Option[uint8] = a.(OptionSome[Option[uint8]]).Value
+                if _, failed := value.(OptionNone[uint8]); failed {
+                    return OptionNone[uint8]{}
+                }
+                return OptionSome[uint8]{Value: value.(OptionSome[uint8]).Value}",
+            ),
+            (
+                "fn f(failed: Option<bool>) -> Option<bool> { Some(f(failed) == Some(failed?)) }",
+                "var value Option[bool] = F(failed)
+                if _, failed2 := failed.(OptionNone[bool]); failed2 {
+                    return OptionNone[bool]{}
+                }
+                return OptionSome[bool]{Value: value == OptionSome[bool]{Value: failed.(OptionSome[bool]).Value}}",
+            ),
+            (
+                "fn f(a: Option<bool>) -> Option<bool> { Some(true && a?) }",
+                "var value bool
+                if true {
+                    if _, failed := a.(OptionNone[bool]); failed {
+                        return OptionNone[bool]{}
+                    }
+                    value = a.(OptionSome[bool]).Value
+                } else {
+                    value = false
+                }
+                return OptionSome[bool]{Value: value}",
+            ),
+        ];
+        for (source, expected) in cases {
+            let package = format!("p{}", RandomState::new().hash_one("package"));
+            let package: PackageName = package.parse().unwrap();
+            let program = resolve(&parse(source).unwrap()).unwrap();
+            let file = lower(&package, &program).to_string();
+            let lines = file.lines().skip_while(|line| !line.starts_with("func F("));
+            let lines = lines.skip(1).take_while(|line| *line != "}");
+            let found: Vec<&str> = lines.map(str::trim).collect();
+            let expected: Vec<&str> = expected.lines().map(str::trim).collect();
+            assert_eq!(found, expected, "{source}");
         }
     }
 
