@@ -740,7 +740,7 @@ mod tests {
     }
 
     #[test]
-    fn when_display_with_helper_then_returns_its_definition() {
+    fn when_display_with_helper_then_returns_one_function_with_its_name() {
         let cases = [
             (HelperName::Add, "add"),
             (HelperName::Sub, "sub"),
