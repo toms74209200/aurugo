@@ -16,21 +16,40 @@ const WITH_STRUCTS: usize = 2;
 const CHAIN: usize = 3;
 const ENUMS: usize = 4;
 const COPY_OF_LIBRARY: usize = 7;
+const OPTION_OF_BYTE: usize = ENUMS;
+const OPTION_OF_OPTION: usize = ENUMS + 1;
+const OPTION_OF_STRING: usize = ENUMS + 7;
+const RESULT_WITH_STRING: usize = ENUMS + 8;
 const LIBRARY: [Library; 13] = [
     Library::Option(Type::U8),
-    Library::Option(Type::Enum(ENUMS)),
+    Library::Option(Type::Enum(OPTION_OF_BYTE)),
     Library::Option(Type::Enum(UNITS)),
     Library::Option(Type::Str),
     Library::Option(Type::Chain),
-    Library::Result(Type::Enum(ENUMS), Type::Str),
+    Library::Result(Type::Enum(OPTION_OF_BYTE), Type::Str),
     Library::Result(Type::Bool, Type::Str),
     Library::Option(Type::String),
     Library::Result(Type::I64, Type::String),
-    Library::Result(Type::Enum(ENUMS + 7), Type::String),
-    Library::Option(Type::Enum(ENUMS + 8)),
+    Library::Result(Type::Enum(OPTION_OF_STRING), Type::String),
+    Library::Option(Type::Enum(RESULT_WITH_STRING)),
     Library::Option(Type::Struct(0)),
-    Library::Result(Type::Enum(DATA), Type::Enum(ENUMS)),
+    Library::Result(Type::Enum(DATA), Type::Enum(OPTION_OF_BYTE)),
 ];
+const _: () = assert!(
+    matches!(LIBRARY[OPTION_OF_BYTE - ENUMS], Library::Option(Type::U8))
+        && matches!(
+            LIBRARY[OPTION_OF_OPTION - ENUMS],
+            Library::Option(Type::Enum(OPTION_OF_BYTE))
+        )
+        && matches!(
+            LIBRARY[OPTION_OF_STRING - ENUMS],
+            Library::Option(Type::String)
+        )
+        && matches!(
+            LIBRARY[RESULT_WITH_STRING - ENUMS],
+            Library::Result(Type::I64, Type::String)
+        )
+);
 
 const TEXTS: [&str; 10] = [
     r#""""#,
@@ -260,7 +279,7 @@ impl Generator {
     fn structure(&mut self, id: usize) -> Fields {
         let inner = (0..id / 2).map(Type::Struct);
         let inner = inner.chain([UNITS, DATA].map(Type::Enum));
-        let library = (ENUMS..ENUMS + COPY_OF_LIBRARY + 2).map(Type::Enum);
+        let library = (ENUMS..=RESULT_WITH_STRING).map(Type::Enum);
         let types: Vec<Type> = Type::BASIC
             .into_iter()
             .chain(inner.clone())
@@ -281,7 +300,7 @@ impl Generator {
                 return vec![Variant::Unit, tuple, named, Variant::Unit];
             }
             DATA => {
-                let inner = [UNITS, ENUMS + 1, ENUMS + 8].map(Type::Enum);
+                let inner = [UNITS, OPTION_OF_OPTION, RESULT_WITH_STRING].map(Type::Enum);
                 Type::BASIC.into_iter().chain(inner).collect()
             }
             WITH_STRUCTS => {
