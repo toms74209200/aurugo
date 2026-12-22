@@ -1,14 +1,17 @@
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Shape {
     pub name: String,
     pub origin: Point,
     pub r#type: u8,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Point {
     pub x: i8,
     pub y: i8,
 }
 
+#[derive(PartialEq)]
 pub struct Nothing {}
 
 pub fn either(first: bool, a: Shape, b: Shape) -> Shape {
@@ -106,4 +109,26 @@ pub fn conditions(a: Point) -> u8 {
 pub fn literals_in_branches(first: bool) -> Point {
     let a = if first { Point { x: 1, y: 2 } } else { Point { x: 3, y: 4 } };
     { a }
+}
+
+pub fn equal(a: Shape, b: &Shape) -> bool {
+    &a == b && a.origin == b.origin && !(a != Shape { name: b.name.to_string(), origin: a.origin, r#type: 3 })
+}
+
+pub fn equal_to_literals(a: Point) -> u8 {
+    let one = Point { x: 1, y: 1 };
+    let nothing = Nothing {} == Nothing {};
+    if a == (Point { x: 0, y: 0 }) {
+        0
+    } else if a == one && nothing {
+        1
+    } else if a != (Point { x: a.y, y: a.x }) {
+        2
+    } else {
+        3
+    }
+}
+
+pub fn order_of_equality(a: i8, b: i8) -> bool {
+    order_of_plain_fields(a, 0) == { let c = checked(b); Point { x: c, y: c } }
 }

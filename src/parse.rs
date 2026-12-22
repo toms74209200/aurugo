@@ -81,6 +81,11 @@ mod tests {
     #[test]
     fn when_parse_with_unsupported_syntax_then_returns_what_it_found() {
         let cases = [
+            ("#![allow(a)]", "!", "["),
+            ("#[derive(Debug)] fn f() -> u8 { 1 }", "fn", "struct"),
+            ("#[derive(Debug)] #[repr(C)] struct S {}", "repr", "derive"),
+            ("#[derive(a::B)] struct S {}", ":", ")"),
+            ("#[derive] struct S {}", "]", "("),
             ("struct S;", ";", "named fields"),
             ("struct S(u8);", "(", "named fields"),
             ("struct S<T> { a: T }", "<", "named fields"),
@@ -88,11 +93,7 @@ mod tests {
             ("struct S { a: Vec<u8> }", "<", "}"),
             ("enum E { A }", "enum", "a function or a struct"),
             ("pub enum E { A }", "enum", "a function or a struct"),
-            (
-                "#[inline] fn f() -> bool { true }",
-                "#",
-                "a function or a struct",
-            ),
+            ("#[inline] fn f() -> bool { true }", "inline", "derive"),
             (
                 "const fn f() -> bool { true }",
                 "const",
@@ -593,6 +594,7 @@ mod tests {
             Field { name, ty }
         };
         let expected = Struct {
+            derives: vec![],
             name: Name {
                 line: 1,
                 text: "S".to_string(),
@@ -604,6 +606,26 @@ mod tests {
             ],
         };
         assert_eq!(parse(source).unwrap().structs, [expected]);
+    }
+
+    #[test]
+    fn when_parse_with_derives_then_returns_all_of_them_in_order() {
+        let name = |line, text: &str| Name {
+            line,
+            text: text.to_string(),
+        };
+        let [a, b, c] = [(1, "A"), (1, "B"), (2, "C")].map(|(line, text)| name(line, text));
+        let cases = [
+            ("#[derive()] struct S {}", vec![]),
+            (
+                "#[derive(A, B,)]\n#[derive(C)] pub struct S {}",
+                vec![a, b, c],
+            ),
+        ];
+        for (source, expected) in cases {
+            let file = parse(source).unwrap();
+            assert_eq!(file.structs[0].derives, expected, "{source}");
+        }
     }
 
     #[test]

@@ -52,8 +52,17 @@ fn main() {
         attempt("order_of_plain_fields", || Pair(sample::order_of_plain_fields(x, y)));
         attempt("moved", || Pair(sample::moved(&Point { x, y }, 100)));
         attempt("parts_of_literals", || sample::parts_of_literals(x));
+        attempt("order_of_equality", || sample::order_of_equality(x, y));
         attempt("conditions", || sample::conditions(Point { x, y }));
         show("named_shape", &sample::named_shape("name".to_string(), x));
+    }
+    for (x, y) in [(0, 0), (1, 1), (0, 1), (2, 2)] {
+        println!("equal_to_literals {}", sample::equal_to_literals(Point { x, y }));
+        let a = Shape { name: "a".to_string(), origin: Point { x, y }, r#type: 3 };
+        for (name, x, r#type) in [("a", 0, 3), ("b", 0, 3), ("a", 1, 3), ("a", 0, 4)] {
+            let b = Shape { name: name.to_string(), origin: Point { x, y: 0 }, r#type };
+            println!("equal {}", sample::equal(a.clone(), &b));
+        }
     }
     for first in [false, true] {
         attempt("literals_in_branches", || Pair(sample::literals_in_branches(first)));

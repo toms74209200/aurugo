@@ -16,6 +16,12 @@ pub(crate) fn keyword<'a>(keyword: &'static str) -> impl Parser<'a, ()> {
     })
 }
 
+pub(crate) fn word<'a>(word: &'static str) -> impl Parser<'a, ()> {
+    token(word, move |token| {
+        (token.kind == Kind::Name(word) && token.text == word).then_some(())
+    })
+}
+
 pub(crate) fn name(input: Input<'_>) -> Parsed<'_, syntax::Name> {
     let name = token("a name", |token| match &token.kind {
         Kind::Name(text) => Some(syntax::Name {
@@ -107,6 +113,18 @@ mod tests {
             let tokens = lex(source);
             assert_eq!(
                 keyword("fn")(Input::new(&tokens)).is_ok(),
+                matched,
+                "{source}"
+            );
+        }
+    }
+
+    #[test]
+    fn when_word_with_names_then_returns_whether_it_is_first() {
+        for (source, matched) in [("derive(", true), ("derived", false), ("r#derive", false)] {
+            let tokens = lex(source);
+            assert_eq!(
+                word("derive")(Input::new(&tokens)).is_ok(),
                 matched,
                 "{source}"
             );

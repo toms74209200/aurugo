@@ -44,8 +44,16 @@ func main() {
 		attempt("order_of_plain_fields", func() sample.Point { return sample.OrderOfPlainFields(a.X, a.Y) })
 		attempt("moved", func() sample.Point { return sample.Moved(a, 100) })
 		attempt("parts_of_literals", func() int8 { return sample.PartsOfLiterals(a.X) })
+		attempt("order_of_equality", func() bool { return sample.OrderOfEquality(a.X, a.Y) })
 		attempt("conditions", func() uint8 { return sample.Conditions(a) })
 		show("named_shape", sample.NamedShape("name", a.X))
+	}
+	for _, point := range []sample.Point{{X: 0, Y: 0}, {X: 1, Y: 1}, {X: 0, Y: 1}, {X: 2, Y: 2}} {
+		fmt.Println("equal_to_literals", sample.EqualToLiterals(point))
+		a := sample.Shape{Name: "a", Origin: point, Type: 3}
+		for _, b := range []sample.Shape{{Name: "a", Type: 3}, {Name: "b", Type: 3}, {Name: "a", Origin: sample.Point{X: 1}, Type: 3}, {Name: "a", Type: 4}} {
+			fmt.Println("equal", sample.Equal(a, b))
+		}
 	}
 	for _, first := range []bool{false, true} {
 		attempt("literals_in_branches", func() sample.Point { return sample.LiteralsInBranches(first) })

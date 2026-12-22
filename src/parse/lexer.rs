@@ -28,9 +28,9 @@ const KEYWORDS: [&str; 38] = [
     "unsafe", "use", "where", "while",
 ];
 
-const SYMBOLS: [&str; 25] = [
+const SYMBOLS: [&str; 28] = [
     "->", "==", "!=", "<=", ">=", "&&", "||", "(", ")", "{", "}", ",", ":", ";", "=", "<", ">",
-    "!", "+", "-", "*", "/", "%", "&", ".",
+    "!", "+", "-", "*", "/", "%", "&", ".", "#", "[", "]",
 ];
 
 const RADIXES: [(&str, u32); 3] = [("0x", 16), ("0o", 8), ("0b", 2)];
@@ -325,12 +325,12 @@ mod tests {
 
     #[test]
     fn when_lex_with_unknown_characters_then_returns_each_alone() {
-        let tokens = lex("#é");
+        let tokens = lex("@é");
         let seen: Vec<_> = tokens
             .into_iter()
             .map(|token| (token.text, token.kind))
             .collect();
-        assert_eq!(seen, [("#", Kind::Unknown), ("é", Kind::Unknown)]);
+        assert_eq!(seen, [("@", Kind::Unknown), ("é", Kind::Unknown)]);
     }
 
     #[test]

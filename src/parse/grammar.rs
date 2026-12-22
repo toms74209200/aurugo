@@ -4,7 +4,9 @@ use crate::parse::combinator::{
     Input, Parsed, Parser, chain, either, expecting, many, map, nested, optional, separated,
     sequence,
 };
-use crate::parse::token::{enclosed, end, integer, keyword, lifetime, line, name, string, symbol};
+use crate::parse::token::{
+    enclosed, end, integer, keyword, lifetime, line, name, string, symbol, word,
+};
 use crate::primitive::{Arithmetic, Division, Equality, Logical, Operator, Ordering};
 use crate::syntax::{Block, Expr, Field, File, Function, Kind, Let, Name, Parameter, Struct, Type};
 
@@ -16,7 +18,18 @@ enum Item {
 pub(crate) fn file(input: Input<'_>) -> Parsed<'_, File> {
     let kind = either((map(structure, Item::Struct), map(function, Item::Function)));
     let kind = expecting("a function or a struct", kind);
-    let item = sequence((optional(visibility), kind), |(_, item)| item);
+    let plain = sequence((optional(visibility), kind), |(_, item)| item);
+    let derived = sequence(
+        (derive, many(derive), optional(visibility), structure),
+        |(first, more, _, structure)| {
+            let derives = std::iter::once(first).chain(more).flatten().collect();
+            Item::Struct(Struct {
+                derives,
+                ..structure
+            })
+        },
+    );
+    let item = either((derived, plain));
     let end = expecting("a function or a struct", end);
     sequence((many(item), end), |(items, _)| {
         items.into_iter().fold(File::default(), |mut file, item| {
@@ -27,6 +40,15 @@ pub(crate) fn file(input: Input<'_>) -> Parsed<'_, File> {
             file
         })
     })(input)
+}
+
+fn derive(input: Input<'_>) -> Parsed<'_, Vec<Name>> {
+    let traits = enclosed("(", separated(name, symbol(",")), ")");
+    let derive = sequence((word("derive"), traits), |(_, traits)| traits);
+    let attribute = sequence((symbol("#"), enclosed("[", derive, "]")), |(_, traits)| {
+        traits
+    });
+    attribute(input)
 }
 
 fn visibility(input: Input<'_>) -> Parsed<'_, ()> {
@@ -47,7 +69,11 @@ fn structure(input: Input<'_>) -> Parsed<'_, Struct> {
     let fields = enclosed("{", separated(field, symbol(",")), "}");
     let fields = expecting("named fields", fields);
     let structure = sequence((keyword("struct"), name, fields), |(_, name, fields)| {
-        Struct { name, fields }
+        Struct {
+            derives: Vec::new(),
+            name,
+            fields,
+        }
     });
     structure(input)
 }
