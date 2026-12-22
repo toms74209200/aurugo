@@ -1,1 +1,1 @@
-line 5: unsupported: second function named in Go `IsLow`
+line 5: unsupported: second item named in Go `IsLow`

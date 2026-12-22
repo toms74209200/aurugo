@@ -16,8 +16,14 @@ pub(crate) fn keyword<'a>(keyword: &'static str) -> impl Parser<'a, ()> {
     })
 }
 
+pub(crate) fn word<'a>(word: &'static str) -> impl Parser<'a, ()> {
+    token(word, move |token| {
+        (token.kind == Kind::Name(word) && token.text == word).then_some(())
+    })
+}
+
 pub(crate) fn name(input: Input<'_>) -> Parsed<'_, syntax::Name> {
-    let name = token("a name", |token| match token.kind {
+    let name = token("a name", |token| match &token.kind {
         Kind::Name(text) => Some(syntax::Name {
             line: token.line,
             text: text.to_string(),
@@ -27,15 +33,27 @@ pub(crate) fn name(input: Input<'_>) -> Parsed<'_, syntax::Name> {
     name(input)
 }
 
-pub(crate) fn integer(input: Input<'_>) -> Parsed<'_, syntax::Kind> {
-    let integer = token("an integer", |token| match token.kind {
-        Kind::Integer { magnitude, suffix } => Some(syntax::Kind::Integer {
-            magnitude,
-            suffix: suffix.map(str::to_string),
-        }),
+pub(crate) fn integer(input: Input<'_>) -> Parsed<'_, (u128, Option<String>)> {
+    let integer = token("an integer", |token| match &token.kind {
+        Kind::Integer { magnitude, suffix } => Some((*magnitude, suffix.map(str::to_string))),
         _ => None,
     });
     integer(input)
+}
+
+pub(crate) fn string(input: Input<'_>) -> Parsed<'_, String> {
+    let string = token("a string", |token| match &token.kind {
+        Kind::Text(value) => Some(value.clone()),
+        _ => None,
+    });
+    string(input)
+}
+
+pub(crate) fn lifetime(input: Input<'_>) -> Parsed<'_, ()> {
+    let lifetime = token("a lifetime", |token| {
+        (token.kind == Kind::Lifetime).then_some(())
+    });
+    lifetime(input)
 }
 
 pub(crate) fn line(input: Input<'_>) -> Parsed<'_, usize> {
@@ -99,6 +117,18 @@ mod tests {
     }
 
     #[test]
+    fn when_word_with_names_then_returns_whether_it_is_first() {
+        for (source, matched) in [("derive(", true), ("derived", false), ("r#derive", false)] {
+            let tokens = lex(source);
+            assert_eq!(
+                word("derive")(Input::new(&tokens)).is_ok(),
+                matched,
+                "{source}"
+            );
+        }
+    }
+
+    #[test]
     fn when_name_with_tokens_then_returns_name_at_its_line() {
         let cases = [("\nr#type", Some((2, "type"))), ("type", None), ("1", None)];
         for (source, expected) in cases {
@@ -124,11 +154,27 @@ mod tests {
             let integer = integer(Input::new(&tokens))
                 .ok()
                 .map(|(integer, _)| integer);
-            let expected = expected.map(|(magnitude, suffix)| syntax::Kind::Integer {
-                magnitude,
-                suffix: suffix.map(str::to_string),
-            });
+            let expected =
+                expected.map(|(magnitude, suffix)| (magnitude, suffix.map(str::to_string)));
             assert_eq!(integer, expected, "{source}");
+        }
+    }
+
+    #[test]
+    fn when_string_with_tokens_then_returns_its_value() {
+        let cases = [(r#""a\n""#, Some("a\n")), ("a", None), (r#"b"a""#, None)];
+        for (source, expected) in cases {
+            let tokens = lex(source);
+            let string = string(Input::new(&tokens)).ok().map(|(string, _)| string);
+            assert_eq!(string.as_deref(), expected, "{source}");
+        }
+    }
+
+    #[test]
+    fn when_lifetime_with_tokens_then_returns_whether_it_is_first() {
+        for (source, matched) in [("'static str", true), ("'a'", false), ("a", false)] {
+            let tokens = lex(source);
+            assert_eq!(lifetime(Input::new(&tokens)).is_ok(), matched, "{source}");
         }
     }
 
@@ -155,11 +201,7 @@ mod tests {
             let tokens = lex(source);
             let parser = enclosed("(", integer, ")");
             let value = parser(Input::new(&tokens)).ok().map(|(value, _)| value);
-            let seven = syntax::Kind::Integer {
-                magnitude: 7,
-                suffix: None,
-            };
-            assert_eq!(value, expected.then_some(seven), "{source}");
+            assert_eq!(value, expected.then_some((7, None)), "{source}");
         }
     }
 }

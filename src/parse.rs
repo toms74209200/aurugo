@@ -1,22 +1,25 @@
 mod combinator;
 mod grammar;
 mod lexer;
+mod quoted;
 mod token;
 
 use crate::error::{Error, Reason};
-use crate::syntax::Function;
+use crate::syntax::File;
 use combinator::{Failure, Input};
 
-pub(crate) fn parse(source: &str) -> Result<Vec<Function>, Error> {
-    let tokens = lexer::lex(source);
+pub(crate) fn parse(source: &str) -> Result<File, Error> {
+    let source = source.replace("\r\n", "\n");
+    let tokens = lexer::lex(&source);
     let unexpected = match grammar::file(Input::new(&tokens)) {
-        Ok((functions, _)) => return Ok(functions),
+        Ok((file, _)) => return Ok(file),
         Err(Failure::Declined(unexpected) | Failure::Refused(unexpected)) => unexpected,
     };
 
     let found = tokens.get(tokens.len() - unexpected.unread);
     let line = found.or(tokens.last()).map_or(1, |token| token.line);
-    let found = found.map_or("end of file", |token| token.text).to_string();
+    let found = found.map_or(Some("end of file"), |token| token.text.lines().next());
+    let found = found.unwrap_or_default().to_string();
     let expected = unexpected.expected;
     Err(Error {
         line,
@@ -27,8 +30,12 @@ pub(crate) fn parse(source: &str) -> Result<Vec<Function>, Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::primitive::{Equality, Logical, Operator, Ordering};
-    use crate::syntax::{Block, Expr, Kind, Let, Name, Parameter, Tail};
+    use crate::at_least_one::AtLeastOne;
+    use crate::primitive::{Arithmetic, Division, Equality, Logical, Operator, Ordering, Sign};
+    use crate::syntax::{
+        Arm, Block, Content, Definition, Expr, Field, Fields, Function, Kind, Let, Listed, Name,
+        NamedType, Parameter, Path, Pattern, PatternForm, Type, Variant,
+    };
 
     #[test]
     fn when_parse_with_function_then_returns_its_tree() {
@@ -36,6 +43,10 @@ mod tests {
         let name = |line, text: &str| Name {
             line,
             text: text.to_string(),
+        };
+        let named = |line, text: &str| NamedType {
+            name: name(line, text),
+            arguments: Vec::new(),
         };
         let local = |text: &str| {
             Box::new(Expr {
@@ -60,27 +71,58 @@ mod tests {
             name: name(1, "f"),
             parameters: vec![Parameter {
                 name: name(1, "a"),
-                ty: name(1, "u8"),
+                ty: Type::Value(named(1, "u8")),
             }],
-            result: name(1, "bool"),
+            result: Type::Value(named(1, "bool")),
             body: Block {
                 lets: vec![Let {
                     name: name(2, "b"),
-                    ty: Some(name(2, "u8")),
+                    ty: Some(Type::Value(named(2, "u8"))),
                     init: Expr { line: 2, kind: one },
                 }],
-                tail: Tail::Value(Expr { line: 3, kind: not }),
+                value: Box::new(Expr { line: 3, kind: not }),
             },
         };
-        assert_eq!(parse(source), Ok(vec![expected]));
+        assert_eq!(parse(source).unwrap().functions, [expected]);
     }
 
     #[test]
     fn when_parse_with_unsupported_syntax_then_returns_what_it_found() {
         let cases = [
-            ("struct S;", "struct", "a function"),
-            ("#[inline] fn f() -> bool { true }", "#", "a function"),
-            ("const fn f() -> bool { true }", "const", "a function"),
+            ("#![allow(a)]", "!", "["),
+            (
+                "#[derive(Debug)] fn f() -> u8 { 1 }",
+                "fn",
+                "a struct or an enum",
+            ),
+            ("#[derive(Debug)] #[repr(C)] struct S {}", "repr", "derive"),
+            ("#[derive(a::B)] struct S {}", "::", ")"),
+            ("#[derive] struct S {}", "]", "("),
+            ("struct S;", ";", "named fields"),
+            ("struct S(u8);", "(", "named fields"),
+            ("struct S<T> { a: T }", "<", "named fields"),
+            ("struct S { a }", "}", ":"),
+            ("struct S { a: T<u8 }", "}", ">"),
+            ("fn f() -> T<u8>::A { a }", "::", "{"),
+            ("enum E<T> { A(T) }", "<", "{"),
+            ("enum E { A = 1 }", "=", "}"),
+            ("enum E { A(T<u8) }", ")", ">"),
+            ("enum E { A { a } }", "}", ":"),
+            ("fn f() -> E { E::A::B }", "::", "}"),
+            ("fn f() -> E { E:: }", "}", "a name"),
+            ("fn f() -> E { E::<u8>::A }", "<", "a name"),
+            ("fn f() -> E { Self::A }", "Self", "an expression"),
+            (
+                "fn f() -> u8 { if E::A { a: 1 } { 1 } else { 2 } }",
+                ":",
+                "}",
+            ),
+            ("#[inline] fn f() -> bool { true }", "inline", "derive"),
+            (
+                "const fn f() -> bool { true }",
+                "const",
+                "a function, a struct or an enum",
+            ),
             (
                 "pub(in a) fn f() -> bool { true }",
                 "in",
@@ -89,18 +131,70 @@ mod tests {
             ("fn f<T>() -> bool { true }", "<", "("),
             ("fn f(&self) -> bool { true }", "&", ")"),
             ("fn f(mut a: u8) -> u8 { a }", "mut", ")"),
-            ("fn f(a: &u8) -> bool { true }", "&", "a name"),
+            ("fn f(a: &mut u8) -> bool { true }", "mut", "a name"),
             ("fn f() {}", "{", "->"),
             ("fn f() -> bool { }", "}", "an expression"),
             ("fn f() -> bool { let a; true }", ";", "="),
             ("fn f() -> bool { let (a, b) = c; true }", "(", "a name"),
-            ("fn f() -> bool { 'a' }", "'", "an expression"),
+            ("fn f() -> bool { 'a' }", "'a'", "an expression"),
             ("fn f() -> bool { a & b }", "&", "}"),
-            ("fn f() -> bool { a == 1.0 }", ".", "}"),
+            ("fn f() -> bool { a == 1.0 }", "1.0", "an expression"),
             ("fn f() -> bool { a == | b }", "|", "an expression"),
             ("fn f() -> bool { loop {} }", "loop", "an expression"),
             ("fn f() -> bool { if a { true } }", "}", "else"),
             ("fn f() -> bool { a", "end of file", "}"),
+            ("fn f() -> i8 { if a { 1 } else { 2 } - 1 }", "-", "}"),
+            ("fn f() -> i8 { { 1 } - 1 }", "-", "}"),
+            ("fn f() -> i8 { let a = 1; }", "}", "an expression"),
+            ("fn f() -> usize { { a }.len() - 1 }", "-", "}"),
+            ("fn f() -> bool { a == b\"a\" }", "b\"a\"", "an expression"),
+            ("fn f() -> bool { a.0 }", "0", "a name"),
+            ("fn f() -> bool { a.b { c } }", "{", "}"),
+            ("fn f() -> S { S { a: 1, ..b } }", "..", "}"),
+            ("fn f() -> S { S { 0: 1 } }", "0", "}"),
+            ("fn f() -> S { S { a = 1 } }", "=", "}"),
+            ("fn f() -> S { S { a: } }", "}", "an expression"),
+            (
+                "fn f() -> u8 { if S { a: 1 }.b { 1 } else { 2 } }",
+                ":",
+                "}",
+            ),
+            ("fn f() -> u8 { match S { a: 1 } { _ => 1 } }", ":", "=>"),
+            ("fn f() -> u8 { match a {} }", "}", "a pattern"),
+            ("fn f() -> u8 { match a { b if c => 1 } }", "if", "=>"),
+            ("fn f() -> u8 { match a { 1..=2 => 1 } }", "..", "=>"),
+            ("fn f() -> u8 { match a { ..2 => 1 } }", "..", "a pattern"),
+            ("fn f() -> u8 { match a { b @ 1 => 1 } }", "@", "=>"),
+            (
+                "fn f() -> u8 { match a { ref b => 1 } }",
+                "ref",
+                "a pattern",
+            ),
+            (
+                "fn f() -> u8 { match a { mut b => 1 } }",
+                "mut",
+                "a pattern",
+            ),
+            ("fn f() -> u8 { match a { &b => 1 } }", "&", "a pattern"),
+            ("fn f() -> u8 { match a { (b) => 1 } }", "(", "a pattern"),
+            ("fn f() -> u8 { match a { [b] => 1 } }", "[", "a pattern"),
+            ("fn f() -> u8 { match a { 'b' => 1 } }", "'b'", "a pattern"),
+            ("fn f() -> u8 { match a { S { b } => 1 } }", "{", "=>"),
+            ("fn f() -> u8 { match a { S(b => 1 } }", "=>", ")"),
+            ("fn f() -> u8 { a?; b }", ";", "}"),
+            ("fn f() -> u8 { return a }", "return", "an expression"),
+            ("fn f() -> u8 { a == None::<u8> }", "<", "a name"),
+            ("fn f() -> u8 { match a { E::A::B => 1 } }", "::", "=>"),
+            ("fn f() -> u8 { match a { b | => 1 } }", "=>", "a pattern"),
+            ("fn f() -> u8 { match a { b 1 } }", "1", "=>"),
+            ("fn f() -> u8 { match a { b => { 1 } + 1 } }", "+", "}"),
+            ("fn f() -> u8 { match a { b => 1 } + 1 }", "+", "}"),
+            ("fn f() -> u8 { let E::A = a; 1 }", "::", "="),
+            (
+                "fn f() -> u8 { if a == S {} { 1 } else { 2 } }",
+                "}",
+                "an expression",
+            ),
         ];
         for (source, found, expected) in cases {
             let found = found.to_string();
@@ -110,6 +204,377 @@ mod tests {
             };
             assert_eq!(parse(source), Err(expected), "{source}");
         }
+    }
+
+    #[test]
+    fn when_parse_with_literal_on_many_lines_then_returns_error_with_its_first_line() {
+        let expected = Error {
+            line: 2,
+            reason: Reason::Syntax {
+                found: "b\"a".to_string(),
+                expected: "an expression",
+            },
+        };
+        assert_eq!(parse("fn f() -> bool {\nb\"a\nb\" }"), Err(expected));
+    }
+
+    #[test]
+    fn when_parse_with_carriage_returns_then_returns_text_with_newlines_alone() {
+        for literal in ["\"a\r\nb\"", "r\"a\r\nb\"", "\"a\\\r\n  \\nb\""] {
+            let source = format!("fn f() -> String {{\r\n{literal} }}");
+            let expected = Box::new(Expr {
+                line: 2,
+                kind: Kind::Text("a\nb".to_string()),
+            });
+            let functions = parse(&source).unwrap().functions;
+            assert_eq!(functions[0].body.value, expected, "{source:?}");
+        }
+    }
+
+    #[test]
+    fn when_parse_with_types_then_returns_references_apart_from_values() {
+        let named = |text: &str| NamedType {
+            name: Name {
+                line: 1,
+                text: text.to_string(),
+            },
+            arguments: Vec::new(),
+        };
+        let cases = [
+            ("String", Type::Value(named("String"))),
+            ("&str", Type::Reference(named("str"))),
+            ("&'static str", Type::Reference(named("str"))),
+            ("&'_ String", Type::Reference(named("String"))),
+        ];
+        for (written, expected) in cases {
+            let functions = parse(&format!("fn f() -> {written} {{ a }}"))
+                .unwrap()
+                .functions;
+            assert_eq!(functions[0].result, expected, "{written}");
+        }
+    }
+
+    #[test]
+    fn when_parse_with_type_arguments_then_returns_them_inside_the_type() {
+        let named = |text: &str, arguments| NamedType {
+            name: Name {
+                line: 1,
+                text: text.to_string(),
+            },
+            arguments,
+        };
+        let byte = || Type::Value(named("u8", vec![]));
+        let inner = || Type::Value(named("T", vec![byte()]));
+        let cases = [
+            ("T<>", Type::Value(named("T", vec![]))),
+            ("&T<u8>", Type::Reference(named("T", vec![byte()]))),
+            ("T<T<u8>>", Type::Value(named("T", vec![inner()]))),
+            (
+                "U<T<u8>, &'a u8,>",
+                Type::Value(named(
+                    "U",
+                    vec![inner(), Type::Reference(named("u8", vec![]))],
+                )),
+            ),
+        ];
+        for (written, expected) in cases {
+            let source = format!("fn f() -> bool {{ let a: {written}= b; c }}");
+            let functions = parse(&source).unwrap().functions;
+            let ty = functions[0].body.lets[0].ty.as_ref();
+            assert_eq!(ty, Some(&expected), "{written}");
+        }
+    }
+
+    #[test]
+    fn when_parse_with_methods_then_returns_each_with_the_value_before_it() {
+        let expr = |kind| Box::new(Expr { line: 1, kind });
+        let local = |name: &str| expr(Kind::Local(name.to_string()));
+        let method = |receiver, name: &str, arguments| {
+            let text = name.to_string();
+            expr(Kind::Method {
+                receiver,
+                method: Name { line: 1, text },
+                arguments,
+            })
+        };
+        let block = expr(Kind::Block(Block {
+            lets: vec![],
+            value: local("a"),
+        }));
+        let equal = expr(Kind::Binary {
+            operator: Operator::Equality(Equality::Equal),
+            left: method(local("a"), "b", vec![]),
+            right: method(local("c"), "d", vec![]),
+        });
+        let cases = [
+            ("a.b(c, d)", {
+                method(local("a"), "b", vec![*local("c"), *local("d")])
+            }),
+            ("a.b().c()", {
+                method(method(local("a"), "b", vec![]), "c", vec![])
+            }),
+            ("!a.b()", expr(Kind::Not(method(local("a"), "b", vec![])))),
+            ("-a.b()", {
+                expr(Kind::Negative(method(local("a"), "b", vec![])))
+            }),
+            ("&a.b()", {
+                expr(Kind::Borrow(method(local("a"), "b", vec![])))
+            }),
+            ("(&a).b()", {
+                method(expr(Kind::Borrow(local("a"))), "b", vec![])
+            }),
+            ("a.b() == c.d()", equal),
+            ("{ a }.b()", method(block, "b", vec![])),
+        ];
+        for (text, expected) in cases {
+            let functions = parse(&format!("fn f() -> bool {{ {text} }}"))
+                .unwrap()
+                .functions;
+            assert_eq!(functions[0].body.value, expected, "{text}");
+        }
+    }
+
+    #[test]
+    fn when_parse_with_question_marks_then_returns_each_with_its_line_after_its_operand() {
+        let expr = |kind| Box::new(Expr { line: 1, kind });
+        let local = |name: &str| expr(Kind::Local(name.to_string()));
+        let tried = |operand, line| expr(Kind::Try { operand, line });
+        let field = |receiver, line| {
+            let text = "b".to_string();
+            let field = Name { line, text };
+            expr(Kind::Field { receiver, field })
+        };
+        let block = expr(Kind::Block(Block {
+            lets: vec![],
+            value: local("a"),
+        }));
+        let equal = expr(Kind::Binary {
+            operator: Operator::Equality(Equality::Equal),
+            left: tried(local("a"), 1),
+            right: tried(local("b"), 1),
+        });
+        let cases = [
+            ("a?", tried(local("a"), 1)),
+            ("a\n?", tried(local("a"), 2)),
+            ("a??", tried(tried(local("a"), 1), 1)),
+            ("a?\n.b?", tried(field(tried(local("a"), 1), 2), 2)),
+            ("-a?", expr(Kind::Negative(tried(local("a"), 1)))),
+            ("(-a)?", tried(expr(Kind::Negative(local("a"))), 1)),
+            ("a? == b?", equal),
+            ("{ a }?", tried(block, 1)),
+        ];
+        for (text, expected) in cases {
+            let file = parse(&format!("fn f() -> bool {{ {text} }}")).unwrap();
+            assert_eq!(file.functions[0].body.value, expected, "{text}");
+        }
+    }
+
+    #[test]
+    fn when_parse_with_fields_then_returns_each_with_the_value_before_it() {
+        let expr = |kind| Box::new(Expr { line: 1, kind });
+        let name = |text: &str| Name {
+            line: 1,
+            text: text.to_string(),
+        };
+        let local = |name: &str| expr(Kind::Local(name.to_string()));
+        let field = |receiver, field: &str| {
+            let field = name(field);
+            expr(Kind::Field { receiver, field })
+        };
+        let method = |receiver, method: &str| {
+            expr(Kind::Method {
+                receiver,
+                method: name(method),
+                arguments: vec![],
+            })
+        };
+        let call = expr(Kind::Call {
+            function: "a".to_string(),
+            arguments: vec![],
+        });
+        let block = expr(Kind::Block(Block {
+            lets: vec![],
+            value: local("a"),
+        }));
+        let cases = [
+            ("a.b", field(local("a"), "b")),
+            ("a.b.c", field(field(local("a"), "b"), "c")),
+            ("a.b.c()", method(field(local("a"), "b"), "c")),
+            ("a.b().c", field(method(local("a"), "b"), "c")),
+            ("a().b", field(call, "b")),
+            ("{ a }.b", field(block, "b")),
+            ("&a.b", expr(Kind::Borrow(field(local("a"), "b")))),
+            ("(&a).b", field(expr(Kind::Borrow(local("a"))), "b")),
+            ("!a.b", expr(Kind::Not(field(local("a"), "b")))),
+            ("-a.b", expr(Kind::Negative(field(local("a"), "b")))),
+        ];
+        for (text, expected) in cases {
+            let file = parse(&format!("fn f() -> bool {{ {text} }}")).unwrap();
+            assert_eq!(file.functions[0].body.value, expected, "{text}");
+        }
+    }
+
+    #[test]
+    fn when_parse_with_struct_literal_then_returns_its_fields_in_the_order_written() {
+        let name = |text: &str| Name {
+            line: 1,
+            text: text.to_string(),
+        };
+        let expr = |kind| Expr { line: 1, kind };
+        let local = |name: &str| expr(Kind::Local(name.to_string()));
+        let literal = |fields| {
+            let name = "S".to_string();
+            expr(Kind::Struct { name, fields })
+        };
+        let field = Kind::Field {
+            receiver: Box::new(literal(vec![])),
+            field: name("a"),
+        };
+        let cases = [
+            ("S {}", literal(vec![])),
+            ("S { b: c, a: d }", {
+                literal(vec![(name("b"), local("c")), (name("a"), local("d"))])
+            }),
+            ("S { b, r#type, }", {
+                literal(vec![(name("b"), local("b")), (name("type"), local("type"))])
+            }),
+            ("S { a: S {} }", literal(vec![(name("a"), literal(vec![]))])),
+            ("&S {}", expr(Kind::Borrow(Box::new(literal(vec![]))))),
+            ("S {}.a", expr(field)),
+        ];
+        for (text, expected) in cases {
+            let file = parse(&format!("fn f() -> bool {{ {text} }}")).unwrap();
+            assert_eq!(*file.functions[0].body.value, expected, "{text}");
+        }
+    }
+
+    #[test]
+    fn when_parse_with_struct_literal_on_many_lines_then_returns_the_line_of_each_field() {
+        let file = parse("fn f() -> bool {\nS {\na: 1,\nb } }").unwrap();
+        let name = |line, text: &str| Name {
+            line,
+            text: text.to_string(),
+        };
+        let one = Kind::Integer {
+            magnitude: 1,
+            suffix: None,
+        };
+        let one = Expr { line: 3, kind: one };
+        let kind = Kind::Local("b".to_string());
+        let local = Expr { line: 4, kind };
+        let expected = Kind::Struct {
+            name: "S".to_string(),
+            fields: vec![(name(3, "a"), one), (name(4, "b"), local)],
+        };
+        assert_eq!(file.functions[0].body.value.kind, expected);
+    }
+
+    #[test]
+    fn when_parse_with_name_before_the_block_of_if_then_returns_it_as_local() {
+        let local = |name: &str| {
+            Box::new(Expr {
+                line: 1,
+                kind: Kind::Local(name.to_string()),
+            })
+        };
+        let equal = Kind::Binary {
+            operator: Operator::Equality(Equality::Equal),
+            left: local("a"),
+            right: local("b"),
+        };
+        let field = Kind::Field {
+            receiver: local("a"),
+            field: Name {
+                line: 1,
+                text: "b".to_string(),
+            },
+        };
+        let cases = [
+            ("a", Kind::Local("a".to_string())),
+            ("!a", Kind::Not(local("a"))),
+            ("a == b", equal),
+            ("a.b", field),
+        ];
+        for (text, kind) in cases {
+            let file = parse(&format!(
+                "fn f() -> u8 {{ if {text} {{ c }} else {{ d }} }}"
+            ));
+            let expected = Kind::If {
+                condition: Box::new(Expr { line: 1, kind }),
+                then: Block {
+                    lets: vec![],
+                    value: local("c"),
+                },
+                otherwise: Block {
+                    lets: vec![],
+                    value: local("d"),
+                },
+            };
+            let value = &file.unwrap().functions[0].body.value;
+            assert_eq!(value.kind, expected, "{text}");
+        }
+    }
+
+    #[test]
+    fn when_parse_with_struct_literal_in_brackets_before_a_block_then_returns_it_as_condition() {
+        let literal = || {
+            Box::new(Expr {
+                line: 1,
+                kind: Kind::Struct {
+                    name: "S".to_string(),
+                    fields: vec![],
+                },
+            })
+        };
+        let call = Kind::Call {
+            function: "g".to_string(),
+            arguments: vec![*literal()],
+        };
+        let block = Kind::Block(Block {
+            lets: vec![],
+            value: literal(),
+        });
+        let branch = |value| Block {
+            lets: vec![],
+            value: Box::new(Expr {
+                line: 1,
+                kind: Kind::Bool(value),
+            }),
+        };
+        for (text, kind) in [
+            ("(S {})", literal().kind),
+            ("g(S {})", call),
+            ("{ S {} }", block),
+        ] {
+            let source = format!("fn f() -> u8 {{ if {text} {{ true }} else {{ false }} }}");
+            let expected = Kind::If {
+                condition: Box::new(Expr { line: 1, kind }),
+                then: branch(true),
+                otherwise: branch(false),
+            };
+            let file = parse(&source).unwrap();
+            assert_eq!(file.functions[0].body.value.kind, expected, "{text}");
+        }
+    }
+
+    #[test]
+    fn when_parse_with_method_on_its_own_line_then_returns_the_line_of_its_name() {
+        let functions = parse("fn f() -> bool {\na\n.b() }").unwrap().functions;
+        let expected = Box::new(Expr {
+            line: 2,
+            kind: Kind::Method {
+                receiver: Box::new(Expr {
+                    line: 2,
+                    kind: Kind::Local("a".to_string()),
+                }),
+                method: Name {
+                    line: 3,
+                    text: "b".to_string(),
+                },
+                arguments: vec![],
+            },
+        });
+        assert_eq!(functions[0].body.value, expected);
     }
 
     #[test]
@@ -161,8 +626,10 @@ mod tests {
             ("!a < b", binary(less, not, local("b"))),
         ];
         for (text, expected) in cases {
-            let functions = parse(&format!("fn f() -> bool {{ {text} }}")).unwrap();
-            assert_eq!(functions[0].body.tail, Tail::Value(*expected), "{text}");
+            let functions = parse(&format!("fn f() -> bool {{ {text} }}"))
+                .unwrap()
+                .functions;
+            assert_eq!(functions[0].body.value, expected, "{text}");
         }
     }
 
@@ -175,6 +642,10 @@ mod tests {
                 suffix: Some("i8".to_string()),
             },
         };
+        let block = || Block {
+            lets: vec![],
+            value: Box::new(nine()),
+        };
         let call = |arguments| Kind::Call {
             function: "g".to_string(),
             arguments,
@@ -186,38 +657,353 @@ mod tests {
             ("g()", call(vec![])),
             ("g(9i8, 9i8)", call(vec![nine(), nine()])),
             ("-9i8", Kind::Negative(Box::new(nine()))),
+            ("*9i8", Kind::Dereference(Box::new(nine()))),
+            ("{ 9i8 }", Kind::Block(block())),
+            ("({ 9i8 })", Kind::Block(block())),
+            ("!{ 9i8 }", {
+                let kind = Kind::Block(block());
+                Kind::Not(Box::new(Expr { line: 1, kind }))
+            }),
+            (
+                "if 9i8 { 9i8 } else { 9i8 }",
+                Kind::If {
+                    condition: Box::new(nine()),
+                    then: block(),
+                    otherwise: block(),
+                },
+            ),
+            ("g({ 9i8 })", {
+                let kind = Kind::Block(block());
+                call(vec![Expr { line: 1, kind }])
+            }),
         ];
         for (text, kind) in cases {
-            let functions = parse(&format!("fn f() -> bool {{ {text} }}")).unwrap();
-            let expected = Tail::Value(Expr { line: 1, kind });
-            assert_eq!(functions[0].body.tail, expected, "{text}");
+            let functions = parse(&format!("fn f() -> bool {{ {text} }}"))
+                .unwrap()
+                .functions;
+            let expected = Box::new(Expr { line: 1, kind });
+            assert_eq!(functions[0].body.value, expected, "{text}");
         }
     }
 
     #[test]
     fn when_parse_with_else_if_then_returns_the_second_condition_in_a_block() {
-        let bool = |value| Expr {
-            line: 1,
-            kind: Kind::Bool(value),
+        let value = |kind| Box::new(Expr { line: 1, kind });
+        let block = |kind| Block {
+            lets: Vec::new(),
+            value: value(kind),
         };
-        let block = |tail| {
-            Box::new(Block {
-                lets: Vec::new(),
-                tail,
-            })
+        let inner = Kind::If {
+            condition: value(Kind::Bool(false)),
+            then: block(Kind::Bool(true)),
+            otherwise: block(Kind::Bool(false)),
         };
-        let inner = Tail::If {
-            condition: bool(false),
-            then: block(Tail::Value(bool(true))),
-            otherwise: block(Tail::Value(bool(false))),
-        };
-        let outer = Tail::If {
-            condition: bool(true),
-            then: block(Tail::Value(bool(false))),
+        let outer = Kind::If {
+            condition: value(Kind::Bool(true)),
+            then: block(Kind::Bool(false)),
             otherwise: block(inner),
         };
         let source = "fn f() -> bool { if true { false } else if false { true } else { false } }";
-        assert_eq!(parse(source).unwrap()[0].body.tail, outer);
+        assert_eq!(parse(source).unwrap().functions[0].body.value, value(outer));
+    }
+
+    #[test]
+    fn when_parse_with_struct_then_returns_its_fields_in_order() {
+        let source = "pub struct S {\n    pub b: u8,\n    pub(crate) r#type: String,\n    a: S,\n}";
+        let field = |line, name: &str, ty: &str| {
+            let [name, ty] = [name, ty].map(|text| Name {
+                line,
+                text: text.to_string(),
+            });
+            let arguments = Vec::new();
+            let ty = Type::Value(NamedType {
+                name: ty,
+                arguments,
+            });
+            Field { name, ty }
+        };
+        let expected = Definition {
+            derives: vec![],
+            name: Name {
+                line: 1,
+                text: "S".to_string(),
+            },
+            content: Content::Struct(vec![
+                field(2, "b", "u8"),
+                field(3, "type", "String"),
+                field(4, "a", "S"),
+            ]),
+        };
+        assert_eq!(parse(source).unwrap().definitions, [expected]);
+    }
+
+    #[test]
+    fn when_parse_with_derives_then_returns_all_of_them_in_order() {
+        let name = |line, text: &str| Name {
+            line,
+            text: text.to_string(),
+        };
+        let [a, b, c] = [(1, "A"), (1, "B"), (2, "C")].map(|(line, text)| name(line, text));
+        let cases = [
+            ("#[derive()] struct S {}", vec![]),
+            (
+                "#[derive(A, B,)]\n#[derive(C)] pub struct S {}",
+                vec![a, b, c],
+            ),
+        ];
+        for (source, expected) in cases {
+            let file = parse(source).unwrap();
+            assert_eq!(file.definitions[0].derives, expected, "{source}");
+        }
+    }
+
+    #[test]
+    fn when_parse_with_struct_without_fields_then_returns_no_fields() {
+        let file = parse("struct S {}").unwrap();
+        assert_eq!(file.definitions[0].content, Content::Struct(vec![]));
+    }
+
+    #[test]
+    fn when_parse_with_enum_then_returns_its_variants_with_their_fields() {
+        let source = "#[derive(C)] pub enum E {\nA,\nB(u8, &str),\nC { a: u8 },\nD(), F {}\n}";
+        let name = |line, text: &str| Name {
+            line,
+            text: text.to_string(),
+        };
+        let named = |line, text: &str| NamedType {
+            name: name(line, text),
+            arguments: Vec::new(),
+        };
+        let byte = |line| Type::Value(named(line, "u8"));
+        let field = Field {
+            name: name(4, "a"),
+            ty: byte(4),
+        };
+        let variants = [
+            (2, "A", Fields::Unit),
+            (3, "B", {
+                Fields::Tuple(vec![byte(3), Type::Reference(named(3, "str"))])
+            }),
+            (4, "C", Fields::Named(vec![field])),
+            (5, "D", Fields::Tuple(vec![])),
+            (5, "F", Fields::Named(vec![])),
+        ];
+        let variants = variants.map(|(line, text, fields)| Variant {
+            name: name(line, text),
+            fields,
+        });
+        let expected = Definition {
+            derives: vec![name(1, "C")],
+            name: name(1, "E"),
+            content: Content::Enum(variants.into()),
+        };
+        assert_eq!(parse(source).unwrap().definitions, [expected]);
+    }
+
+    #[test]
+    fn when_parse_with_path_then_returns_variant_with_its_values() {
+        let expr = |kind| Expr { line: 1, kind };
+        let name = |text: &str| Name {
+            line: 1,
+            text: text.to_string(),
+        };
+        let local = |name: &str| expr(Kind::Local(name.to_string()));
+        let variant = |fields| {
+            let path = Path {
+                definition: name("E"),
+                variant: name("A"),
+            };
+            expr(Kind::Variant { path, fields })
+        };
+        let cases = [
+            ("E::A", variant(Fields::Unit)),
+            ("E::A(b, c)", {
+                variant(Fields::Tuple(vec![local("b"), local("c")]))
+            }),
+            ("E::A { b: c }", {
+                variant(Fields::Named(vec![(name("b"), local("c"))]))
+            }),
+            ("&E::A", expr(Kind::Borrow(Box::new(variant(Fields::Unit))))),
+        ];
+        for (text, expected) in cases {
+            let file = parse(&format!("fn f() -> bool {{ {text} }}")).unwrap();
+            assert_eq!(*file.functions[0].body.value, expected, "{text}");
+        }
+    }
+
+    #[test]
+    fn when_parse_with_path_before_the_block_of_if_then_returns_it_without_fields() {
+        let file = parse("fn f() -> u8 { if E::A { b } else { c } }").unwrap();
+        let value = &file.functions[0].body.value.kind;
+        let name = |text: &str| Name {
+            line: 1,
+            text: text.to_string(),
+        };
+        let path = Path {
+            definition: name("E"),
+            variant: name("A"),
+        };
+        let kind = Kind::Variant {
+            path,
+            fields: Fields::Unit,
+        };
+        let branch = |name: &str| Block {
+            lets: vec![],
+            value: Box::new(Expr {
+                line: 1,
+                kind: Kind::Local(name.to_string()),
+            }),
+        };
+        let expected = Kind::If {
+            condition: Box::new(Expr { line: 1, kind }),
+            then: branch("b"),
+            otherwise: branch("c"),
+        };
+        assert_eq!(*value, expected);
+    }
+
+    #[test]
+    fn when_parse_with_each_pattern_then_returns_its_form() {
+        let name = |text: &str| Name {
+            line: 1,
+            text: text.to_string(),
+        };
+        let pattern = |form| Pattern { line: 1, form };
+        let either = |form, more| AtLeastOne {
+            first: pattern(form),
+            more,
+        };
+        let binding = |name: &str| PatternForm::Binding(name.to_string());
+        let integer = |sign, suffix: Option<&str>| PatternForm::Integer {
+            sign,
+            magnitude: 1,
+            suffix: suffix.map(str::to_string),
+        };
+        let variant = |fields| PatternForm::Variant {
+            path: Path {
+                definition: name("E"),
+                variant: name("A"),
+            },
+            fields,
+        };
+        let cases = [
+            ("_", PatternForm::Wildcard),
+            ("a", binding("a")),
+            ("true", PatternForm::Bool(true)),
+            ("false", PatternForm::Bool(false)),
+            ("1", integer(Sign::Positive, None)),
+            ("-1i8", integer(Sign::Negative, Some("i8"))),
+            ("\"a\"", PatternForm::Text("a".to_string())),
+            ("A(a, ..)", {
+                let first = Listed::Field(either(binding("a"), vec![]));
+                PatternForm::Tuple {
+                    name: "A".to_string(),
+                    fields: vec![first, Listed::Rest],
+                }
+            }),
+            ("E::A", variant(Fields::Unit)),
+            ("E::A()", variant(Fields::Tuple(vec![]))),
+            ("E::A(a, .., _ | b,)", {
+                variant(Fields::Tuple(vec![
+                    Listed::Field(either(binding("a"), vec![])),
+                    Listed::Rest,
+                    Listed::Field(either(PatternForm::Wildcard, vec![pattern(binding("b"))])),
+                ]))
+            }),
+            ("E::A { a, b: | _, .. }", {
+                variant(Fields::Named(vec![
+                    Listed::Field((name("a"), either(binding("a"), vec![]))),
+                    Listed::Field((name("b"), either(PatternForm::Wildcard, vec![]))),
+                    Listed::Rest,
+                ]))
+            }),
+        ];
+        for (text, form) in cases {
+            let file = parse(&format!("fn f() -> u8 {{ match c {{ {text} => d }} }}")).unwrap();
+            let local = |name: &str| Expr {
+                line: 1,
+                kind: Kind::Local(name.to_string()),
+            };
+            let expected = Kind::Match {
+                subject: Box::new(local("c")),
+                arms: Box::new(AtLeastOne {
+                    first: Arm {
+                        alternatives: either(form, vec![]),
+                        value: local("d"),
+                    },
+                    more: vec![],
+                }),
+            };
+            assert_eq!(file.functions[0].body.value.kind, expected, "{text}");
+        }
+    }
+
+    #[test]
+    fn when_parse_with_arms_then_returns_each_with_its_alternatives_and_lines() {
+        let source = "fn f() -> u8 { match a\n{ | 1\n| b => { c }\nd => { e }.f, g => h } }";
+        let local = |line, name: &str| Expr {
+            line,
+            kind: Kind::Local(name.to_string()),
+        };
+        let binding = |line, name: &str| Pattern {
+            line,
+            form: PatternForm::Binding(name.to_string()),
+        };
+        let one = Pattern {
+            line: 2,
+            form: PatternForm::Integer {
+                sign: Sign::Positive,
+                magnitude: 1,
+                suffix: None,
+            },
+        };
+        let block = |line, name| Expr {
+            line,
+            kind: Kind::Block(Block {
+                lets: vec![],
+                value: Box::new(local(line, name)),
+            }),
+        };
+        let field = Expr {
+            line: 4,
+            kind: Kind::Field {
+                receiver: Box::new(block(4, "e")),
+                field: Name {
+                    line: 4,
+                    text: "f".to_string(),
+                },
+            },
+        };
+        let arm = |first, more, value| Arm {
+            alternatives: AtLeastOne { first, more },
+            value,
+        };
+        let expected = Kind::Match {
+            subject: Box::new(local(1, "a")),
+            arms: Box::new(AtLeastOne {
+                first: arm(one, vec![binding(3, "b")], block(3, "c")),
+                more: vec![
+                    arm(binding(4, "d"), vec![], field),
+                    arm(binding(4, "g"), vec![], local(4, "h")),
+                ],
+            }),
+        };
+        let file = parse(source).unwrap();
+        assert_eq!(file.functions[0].body.value.kind, expected);
+    }
+
+    #[test]
+    fn when_parse_with_structs_between_functions_then_returns_each_kind_in_order() {
+        let source = "struct A {} fn b() -> bool { true } struct C {} fn d() -> bool { true }";
+        let file = parse(source).unwrap();
+        let definitions = file.definitions.iter();
+        let definitions = definitions.map(|definition| &definition.name);
+        let functions = file.functions.iter().map(|function| &function.name);
+        let names: Vec<_> = definitions
+            .chain(functions)
+            .map(|name| &name.text)
+            .collect();
+        assert_eq!(names, ["A", "C", "b", "d"]);
     }
 
     #[test]
@@ -225,7 +1011,7 @@ mod tests {
         for visibility in ["", "pub", "pub(crate)", "pub(super)", "pub(self)"] {
             let functions = parse(&format!("{visibility} fn f() -> bool {{ true }}"));
             assert_eq!(
-                functions.map(|functions| functions.len()),
+                functions.map(|file| file.functions.len()),
                 Ok(1),
                 "{visibility}"
             );
@@ -234,8 +1020,139 @@ mod tests {
 
     #[test]
     fn when_parse_with_many_functions_then_returns_all_of_them() {
-        let functions = parse(&"fn f() -> bool { true }\n".repeat(10_000)).unwrap();
-        assert_eq!(functions.len(), 10_000);
-        assert_eq!(functions[9_999].name.line, 10_000);
+        let functions = parse(&"fn f() -> bool { true }\n".repeat(10_000))
+            .unwrap()
+            .functions;
+        let lines = functions.iter().map(|function| function.name.line);
+        assert!(lines.eq(1..=10_000));
+    }
+
+    #[test]
+    fn when_parse_with_arithmetic_then_returns_the_grouping_of_rust() {
+        let local = |name: &str| {
+            Box::new(Expr {
+                line: 1,
+                kind: Kind::Local(name.to_string()),
+            })
+        };
+        let calculated = |operator, left, right| {
+            Box::new(Expr {
+                line: 1,
+                kind: Kind::Arithmetic {
+                    operator,
+                    left,
+                    right,
+                },
+            })
+        };
+        let [a, b, c] = ["a", "b", "c"].map(|name| move || local(name));
+        let negative = Box::new(Expr {
+            line: 1,
+            kind: Kind::Negative(a()),
+        });
+        let less = Box::new(Expr {
+            line: 1,
+            kind: Kind::Binary {
+                operator: Operator::Ordering(Ordering::Less),
+                left: calculated(Arithmetic::Add, a(), b()),
+                right: calculated(Arithmetic::Subtract, b(), c()),
+            },
+        });
+        let quotient = Arithmetic::Divide(Division::Quotient);
+        let remainder = Arithmetic::Divide(Division::Remainder);
+        let cases = [
+            (
+                "a - b + c",
+                calculated(
+                    Arithmetic::Add,
+                    calculated(Arithmetic::Subtract, a(), b()),
+                    c(),
+                ),
+            ),
+            (
+                "a - (b - c)",
+                calculated(
+                    Arithmetic::Subtract,
+                    a(),
+                    calculated(Arithmetic::Subtract, b(), c()),
+                ),
+            ),
+            (
+                "a + b * c",
+                calculated(
+                    Arithmetic::Add,
+                    a(),
+                    calculated(Arithmetic::Multiply, b(), c()),
+                ),
+            ),
+            (
+                "a / b % c",
+                calculated(remainder, calculated(quotient, a(), b()), c()),
+            ),
+            ("-a * b", calculated(Arithmetic::Multiply, negative, b())),
+            ("a + b < b - c", less),
+        ];
+        for (text, expected) in cases {
+            let functions = parse(&format!("fn f() -> i8 {{ {text} }}"))
+                .unwrap()
+                .functions;
+            assert_eq!(functions[0].body.value, expected, "{text}");
+        }
+    }
+
+    #[test]
+    fn when_parse_with_operator_after_block_in_let_then_returns_block_as_operand() {
+        let one = || {
+            let kind = Kind::Integer {
+                magnitude: 1,
+                suffix: None,
+            };
+            Box::new(Expr { line: 1, kind })
+        };
+        let left = Kind::Block(Block {
+            lets: vec![],
+            value: one(),
+        });
+        let difference = Expr {
+            line: 1,
+            kind: Kind::Arithmetic {
+                operator: Arithmetic::Subtract,
+                left: Box::new(Expr {
+                    line: 1,
+                    kind: left,
+                }),
+                right: one(),
+            },
+        };
+        let file = parse("fn f() -> i8 { let a = { 1 } - 1; a }").unwrap();
+        assert_eq!(file.functions[0].body.lets[0].init, difference);
+    }
+
+    #[test]
+    fn when_parse_with_operator_after_block_in_parentheses_then_returns_block_as_operand() {
+        let one = || {
+            let kind = Kind::Integer {
+                magnitude: 1,
+                suffix: None,
+            };
+            Box::new(Expr { line: 1, kind })
+        };
+        let left = Kind::Block(Block {
+            lets: vec![],
+            value: one(),
+        });
+        let difference = Expr {
+            line: 1,
+            kind: Kind::Arithmetic {
+                operator: Arithmetic::Subtract,
+                left: Box::new(Expr {
+                    line: 1,
+                    kind: left,
+                }),
+                right: one(),
+            },
+        };
+        let functions = parse("fn f() -> i8 { ({ 1 } - 1) }").unwrap().functions;
+        assert_eq!(*functions[0].body.value, difference);
     }
 }

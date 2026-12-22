@@ -1,28 +1,66 @@
+use std::collections::BTreeSet;
 use std::fmt::{Display, Formatter, Result};
 
-use crate::names::{ItemName, LocalName, PackageName};
-use crate::primitive::{Equality, Integer, Logical, Operator, Ordering, Sign, Type};
+use crate::at_least_one::AtLeastOne;
+use crate::library::{Constructor, LibraryType, NEW_BOX};
+use crate::names::{ExportedName, HelperName, LocalName, PackageName};
+use crate::primitive::{Division, Equality, Integer, Logical, Operator, Ordering, Sign};
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq)]
 pub(crate) struct File {
     pub(crate) package: PackageName,
+    pub(crate) definitions: Vec<Definition>,
     pub(crate) functions: Vec<Function>,
+    pub(crate) library: Vec<LibraryType>,
+    pub(crate) helpers: BTreeSet<HelperName>,
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq)]
+pub(crate) struct Definition {
+    pub(crate) name: ExportedName,
+    pub(crate) content: Content,
+}
+
+#[derive(Debug, PartialEq)]
+pub(crate) enum Content {
+    Struct(Vec<(ExportedName, Type)>),
+    Constants(Vec<ExportedName>),
+    Interface(Vec<(ExportedName, Vec<(ExportedName, Type)>)>),
+}
+
+#[derive(Debug, PartialEq)]
 pub(crate) struct Function {
-    pub(crate) name: ItemName,
+    pub(crate) name: ExportedName,
     pub(crate) parameters: Vec<(LocalName, Type)>,
     pub(crate) result: Type,
     pub(crate) body: Vec<Statement>,
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum Type {
+    Bool,
+    Integer(Integer),
+    String,
+    Named(ExportedName),
+    Option(Box<Type>),
+    Result(Box<Type>, Box<Type>),
+    Box(Box<Type>),
+}
+
+#[derive(Debug, PartialEq)]
 pub(crate) enum Statement {
     Var {
         name: LocalName,
         ty: Type,
         init: Expr,
+    },
+    Declare {
+        name: LocalName,
+        ty: Type,
+    },
+    Assign {
+        name: LocalName,
+        value: Expr,
     },
     Discard(LocalName),
     Return(Expr),
@@ -31,31 +69,146 @@ pub(crate) enum Statement {
         then: Vec<Statement>,
         otherwise: Vec<Statement>,
     },
+    Switch {
+        subject: Expr,
+        cases: Vec<(AtLeastOne<Expr>, Vec<Statement>)>,
+        otherwise: Vec<Statement>,
+    },
+    TypeSwitch {
+        name: Option<LocalName>,
+        subject: Expr,
+        cases: Vec<(AtLeastOne<ExportedName>, Vec<Statement>)>,
+        otherwise: Vec<Statement>,
+    },
+    ConditionSwitch {
+        cases: Vec<(AtLeastOne<Expr>, Vec<Statement>)>,
+        otherwise: Vec<Statement>,
+    },
+    Assert {
+        value: Option<LocalName>,
+        holds: LocalName,
+        subject: Subject,
+        variant: ExportedName,
+    },
+    Panic,
+    Block(Vec<Statement>),
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) struct Subject {
+    pub(crate) variable: LocalName,
+    pub(crate) path: Vec<Member>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) enum Member {
+    Exported(ExportedName),
+    Value,
+    Error,
+    IsSome,
+    IsOk,
+}
+
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Expr {
     Bool(bool),
     Integer {
         sign: Sign,
         magnitude: u128,
     },
+    Text(String),
     Local(LocalName),
+    Constant(ExportedName),
     Not(Box<Expr>),
     Binary {
         operator: Operator,
         left: Box<Expr>,
         right: Box<Expr>,
     },
+    Joined {
+        operator: Logical,
+        first: Box<Expr>,
+        more: Box<AtLeastOne<Expr>>,
+    },
+    Division {
+        operator: Division,
+        dividend: Box<Expr>,
+        divisor: Divisor,
+    },
     Call {
-        function: ItemName,
+        callee: Callee,
         arguments: Vec<Expr>,
     },
+    Struct {
+        name: ExportedName,
+        fields: Vec<(ExportedName, Expr)>,
+    },
+    Field {
+        receiver: Box<Expr>,
+        field: Member,
+    },
+    Unboxed(Box<Expr>),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum Callee {
+    Item(ExportedName),
+    Helper {
+        helper: HelperName,
+        type_argument: Option<Integer>,
+    },
+    Len,
+    Conversion(Type),
+    Constructor {
+        constructor: Constructor,
+        type_argument: Option<Type>,
+    },
+    NewBox,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Divisor {
+    sign: Sign,
+    magnitude: u128,
+}
+
+impl Divisor {
+    pub(crate) fn new(sign: Sign, magnitude: u128) -> Option<Self> {
+        match (sign, magnitude) {
+            (_, 0) | (Sign::Negative, 1) => None,
+            _ => Some(Divisor { sign, magnitude }),
+        }
+    }
 }
 
 impl Display for File {
     fn fmt(&self, f: &mut Formatter<'_>) -> Result {
         writeln!(f, "package {}", self.package)?;
+        for Definition { name, content } in &self.definitions {
+            match content {
+                Content::Struct(fields) => write!(f, "\n{}", Struct { name, fields })?,
+                Content::Constants(constants) => {
+                    writeln!(f, "\ntype {name} int")?;
+                    if let [first, rest @ ..] = constants.as_slice() {
+                        writeln!(f, "\nconst (\n\t{first} {name} = iota + 1")?;
+                        for constant in rest {
+                            writeln!(f, "\t{constant}")?;
+                        }
+                        f.write_str(")\n")?;
+                    }
+                }
+                Content::Interface(variants) => {
+                    writeln!(f, "\ntype {name} interface {{\n\tis{name}()\n}}")?;
+                    for (variant, fields) in variants {
+                        let structure = Struct {
+                            name: variant,
+                            fields,
+                        };
+                        write!(f, "\n{structure}\nfunc ({variant}) is{name}() {{}}\n")?;
+                    }
+                }
+            }
+        }
         for function in &self.functions {
             let parameters: Vec<String> = function
                 .parameters
@@ -70,7 +223,199 @@ impl Display for File {
             }
             f.write_str("}\n")?;
         }
+        for library in &self.library {
+            let text = match library {
+                LibraryType::Option => OPTION,
+                LibraryType::Result => RESULT,
+                LibraryType::Box => BOX,
+            };
+            f.write_str(text)?;
+        }
+        if !self.helpers.is_empty() {
+            f.write_str(INTEGER_CONSTRAINT)?;
+        }
+        for helper in &self.helpers {
+            let (result, definition) = match helper {
+                HelperName::Add => (
+                    "returns a + b, or panics if T cannot hold it.",
+                    r#"[T integer](a, b T) T {
+	sum := a + b
+	if (sum < a) != (b < 0) {
+		panic("attempt to add with overflow")
+	}
+	return sum
+}"#,
+                ),
+                HelperName::Sub => (
+                    "returns a - b, or panics if T cannot hold it.",
+                    r#"[T integer](a, b T) T {
+	difference := a - b
+	if (difference > a) != (b < 0) {
+		panic("attempt to subtract with overflow")
+	}
+	return difference
+}"#,
+                ),
+                HelperName::Mul => (
+                    "returns a * b, or panics if T cannot hold it.",
+                    r#"[T integer](a, b T) T {
+	product := a * b
+	if b != 0 && (product/b != a || a < 0 && b < 0 && product < 0) {
+		panic("attempt to multiply with overflow")
+	}
+	return product
+}"#,
+                ),
+                HelperName::Div => (
+                    "returns a / b, or panics if b is 0 or T cannot hold the result.",
+                    r#"[T integer](a, b T) T {
+	quotient := a / b
+	if a < 0 && b < 0 && quotient < 0 {
+		panic("attempt to divide with overflow")
+	}
+	return quotient
+}"#,
+                ),
+                HelperName::Rem => (
+                    "returns a % b, or panics if b is 0 or T cannot hold a / b.",
+                    r#"[T integer](a, b T) T {
+	if a < 0 && b < 0 && a/b < 0 {
+		panic("attempt to calculate the remainder with overflow")
+	}
+	return a % b
+}"#,
+                ),
+                HelperName::Neg => (
+                    "returns -a, or panics if T cannot hold it.",
+                    r#"[T integer](a T) T {
+	if a < 0 && -a < 0 {
+		panic("attempt to negate with overflow")
+	}
+	return -a
+}"#,
+                ),
+            };
+            write!(f, "\n// {helper} {result}\nfunc {helper}{definition}\n")?;
+        }
         Ok(())
+    }
+}
+
+const OPTION: &str = "
+// Option is Some with a value or None, which is the zero value.
+type Option[T any] struct {
+	value T
+	some  bool
+}
+
+// Some returns an Option with a value.
+func Some[T any](value T) Option[T] {
+	return Option[T]{value: value, some: true}
+}
+
+// None returns an Option without a value.
+func None[T any]() Option[T] {
+	return Option[T]{}
+}
+
+// Get returns the value and true, or a zero value and false for None.
+func (o Option[T]) Get() (T, bool) {
+	return o.value, o.some
+}
+";
+
+const RESULT: &str = "
+// Result is Ok with a value or Err with an error. The zero value is an Err.
+type Result[T, E any] struct {
+	value T
+	err   E
+	ok    bool
+}
+
+// Ok returns a Result with a value.
+func Ok[E, T any](value T) Result[T, E] {
+	return Result[T, E]{value: value, ok: true}
+}
+
+// Err returns a Result with an error.
+func Err[T, E any](err E) Result[T, E] {
+	return Result[T, E]{err: err}
+}
+
+// Get returns the value, a zero error and true, or a zero value, the error and false.
+func (r Result[T, E]) Get() (T, E, bool) {
+	return r.value, r.err, r.ok
+}
+";
+
+const BOX: &str = "
+// Box is the T it was made of. A struct can contain itself in a Box, and ==
+// compares what is inside. The zero value holds nothing, so only NewBox makes one.
+type Box[T any] struct {
+	inside any
+}
+
+// NewBox returns a Box of a value.
+func NewBox[T any](inside T) Box[T] {
+	return Box[T]{inside: inside}
+}
+
+// Get returns the value inside.
+func (b Box[T]) Get() T {
+	return b.inside.(T)
+}
+";
+
+const INTEGER_CONSTRAINT: &str = "
+type integer interface {
+	int | int8 | int16 | int32 | int64 | uint | uint8 | uint16 | uint32 | uint64
+}
+";
+
+struct Struct<'a> {
+    name: &'a ExportedName,
+    fields: &'a [(ExportedName, Type)],
+}
+
+impl Display for Struct<'_> {
+    fn fmt(&self, f: &mut Formatter<'_>) -> Result {
+        let Struct { name, fields } = self;
+        let names: Vec<String> = fields.iter().map(|(name, _)| name.to_string()).collect();
+        let Some(width) = names.iter().map(String::len).max() else {
+            return writeln!(f, "type {name} struct{{}}");
+        };
+        writeln!(f, "type {name} struct {{")?;
+        for (name, (_, ty)) in names.iter().zip(*fields) {
+            writeln!(f, "\t{name:width$} {ty}")?;
+        }
+        f.write_str("}\n")
+    }
+}
+
+impl Display for Callee {
+    fn fmt(&self, f: &mut Formatter<'_>) -> Result {
+        match self {
+            Callee::Item(name) => write!(f, "{name}"),
+            Callee::Helper {
+                helper,
+                type_argument: Some(integer),
+            } => write!(f, "{helper}[{}]", Type::Integer(*integer)),
+            Callee::Helper {
+                helper,
+                type_argument: None,
+            } => write!(f, "{helper}"),
+            Callee::Len => f.write_str("len"),
+            Callee::Conversion(ty) => write!(f, "{ty}"),
+            Callee::Constructor {
+                constructor,
+                type_argument: Some(ty),
+            } => write!(f, "{}[{ty}]", constructor.name()),
+            Callee::Constructor {
+                constructor,
+                type_argument: None,
+            } => f.write_str(constructor.name()),
+            Callee::NewBox => f.write_str(NEW_BOX),
+        }
     }
 }
 
@@ -88,6 +433,48 @@ impl Display for Type {
             Type::Integer(Integer::U32) => "uint32",
             Type::Integer(Integer::U64) => "uint64",
             Type::Integer(Integer::Usize) => "uint",
+            Type::String => "string",
+            Type::Named(name) => return write!(f, "{name}"),
+            Type::Option(value) => {
+                return write!(f, "{}[{value}]", LibraryType::Option.name());
+            }
+            Type::Result(value, error) => {
+                return write!(f, "{}[{value}, {error}]", LibraryType::Result.name());
+            }
+            Type::Box(inside) => return write!(f, "{}[{inside}]", LibraryType::Box.name()),
+        })
+    }
+}
+
+impl Display for Member {
+    fn fmt(&self, f: &mut Formatter<'_>) -> Result {
+        match self {
+            Member::Exported(name) => write!(f, "{name}"),
+            Member::Value => f.write_str("value"),
+            Member::Error => f.write_str("err"),
+            Member::IsSome => f.write_str("some"),
+            Member::IsOk => f.write_str("ok"),
+        }
+    }
+}
+
+impl Display for Subject {
+    fn fmt(&self, f: &mut Formatter<'_>) -> Result {
+        write!(f, "{}", self.variable)?;
+        for member in &self.path {
+            write!(f, ".{member}")?;
+        }
+        Ok(())
+    }
+}
+
+impl From<Subject> for Expr {
+    fn from(subject: Subject) -> Self {
+        let variable = Expr::Local(subject.variable);
+        let path = subject.path.into_iter();
+        path.fold(variable, |receiver, field| Expr::Field {
+            receiver: Box::new(receiver),
+            field,
         })
     }
 }
@@ -97,6 +484,8 @@ impl Statement {
         let indent = "\t".repeat(depth);
         match self {
             Statement::Var { name, ty, init } => writeln!(f, "{indent}var {name} {ty} = {init}"),
+            Statement::Declare { name, ty } => writeln!(f, "{indent}var {name} {ty}"),
+            Statement::Assign { name, value } => writeln!(f, "{indent}{name} = {value}"),
             Statement::Discard(name) => writeln!(f, "{indent}_ = {name}"),
             Statement::Return(value) => writeln!(f, "{indent}return {value}"),
             Statement::If {
@@ -104,12 +493,60 @@ impl Statement {
                 then,
                 otherwise,
             } => {
-                writeln!(f, "{indent}if {condition} {{")?;
+                write!(f, "{indent}if ")?;
+                condition.write(f, Precedence::Lowest, Spacing::Wide, Place::BeforeBlock)?;
+                f.write_str(" {\n")?;
                 for statement in then {
                     statement.write(f, depth + 1)?;
                 }
-                writeln!(f, "{indent}}} else {{")?;
+                if !otherwise.is_empty() {
+                    writeln!(f, "{indent}}} else {{")?;
+                }
                 for statement in otherwise {
+                    statement.write(f, depth + 1)?;
+                }
+                writeln!(f, "{indent}}}")
+            }
+            Statement::Switch {
+                subject,
+                cases,
+                otherwise,
+            } => {
+                write!(f, "{indent}switch ")?;
+                subject.write(f, Precedence::Lowest, Spacing::Wide, Place::BeforeBlock)?;
+                write_cases(f, depth, cases, otherwise)
+            }
+            Statement::TypeSwitch {
+                name,
+                subject,
+                cases,
+                otherwise,
+            } => {
+                write!(f, "{indent}switch ")?;
+                if let Some(name) = name {
+                    write!(f, "{name} := ")?;
+                }
+                subject.write(f, Precedence::Unary, Spacing::Wide, Place::BeforeBlock)?;
+                f.write_str(".(type)")?;
+                write_cases(f, depth, cases, otherwise)
+            }
+            Statement::ConditionSwitch { cases, otherwise } => {
+                write!(f, "{indent}switch")?;
+                write_cases(f, depth, cases, otherwise)
+            }
+            Statement::Assert {
+                value,
+                holds,
+                subject,
+                variant,
+            } => {
+                let value = value.as_ref().map_or("_".to_string(), LocalName::to_string);
+                writeln!(f, "{indent}{value}, {holds} := {subject}.({variant})")
+            }
+            Statement::Panic => writeln!(f, "{indent}panic(\"unreachable\")"),
+            Statement::Block(inside) => {
+                writeln!(f, "{indent}{{")?;
+                for statement in inside {
                     statement.write(f, depth + 1)?;
                 }
                 writeln!(f, "{indent}}}")
@@ -118,7 +555,29 @@ impl Statement {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+fn write_cases<T: Display>(
+    f: &mut Formatter<'_>,
+    depth: usize,
+    cases: &[(AtLeastOne<T>, Vec<Statement>)],
+    otherwise: &[Statement],
+) -> Result {
+    let indent = "\t".repeat(depth);
+    f.write_str(" {\n")?;
+    for (values, body) in cases {
+        let values: Vec<String> = values.iter().map(T::to_string).collect();
+        writeln!(f, "{indent}case {}:", values.join(", "))?;
+        for statement in body {
+            statement.write(f, depth + 1)?;
+        }
+    }
+    writeln!(f, "{indent}default:")?;
+    for statement in otherwise {
+        statement.write(f, depth + 1)?;
+    }
+    writeln!(f, "{indent}}}")
+}
+
+#[derive(PartialEq, PartialOrd)]
 enum Precedence {
     Lowest,
     Or,
@@ -127,14 +586,81 @@ enum Precedence {
     Unary,
 }
 
+fn notation(operator: Operator) -> (Precedence, Precedence, &'static str) {
+    match operator {
+        Operator::Logical(Logical::Or) => (Precedence::Or, Precedence::And, "||"),
+        Operator::Logical(Logical::And) => (Precedence::And, Precedence::Comparison, "&&"),
+        Operator::Equality(equality) => {
+            let symbol = match equality {
+                Equality::Equal => "==",
+                Equality::NotEqual => "!=",
+            };
+            (Precedence::Comparison, Precedence::Unary, symbol)
+        }
+        Operator::Ordering(ordering) => {
+            let symbol = match ordering {
+                Ordering::Less => "<",
+                Ordering::LessEqual => "<=",
+                Ordering::Greater => ">",
+                Ordering::GreaterEqual => ">=",
+            };
+            (Precedence::Comparison, Precedence::Unary, symbol)
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Spacing {
+    Wide,
+    Tight,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Place {
+    Anywhere,
+    BeforeBlock,
+}
+
 impl Display for Expr {
     fn fmt(&self, f: &mut Formatter<'_>) -> Result {
-        self.write(f, Precedence::Lowest)
+        self.write(f, Precedence::Lowest, Spacing::Wide, Place::Anywhere)
     }
 }
 
 impl Expr {
-    fn write(&self, f: &mut Formatter<'_>, context: Precedence) -> Result {
+    pub(crate) fn has_effect(&self) -> bool {
+        match self {
+            Expr::Bool(_)
+            | Expr::Integer { .. }
+            | Expr::Text(_)
+            | Expr::Local(_)
+            | Expr::Constant(_) => false,
+            Expr::Not(operand) => operand.has_effect(),
+            Expr::Binary { left, right, .. } => left.has_effect() || right.has_effect(),
+            Expr::Joined { first, more, .. } => {
+                first.has_effect() || more.iter().any(Expr::has_effect)
+            }
+            Expr::Division { dividend, .. } => dividend.has_effect(),
+            Expr::Struct { fields, .. } => fields.iter().any(|(_, value)| value.has_effect()),
+            Expr::Field { receiver, .. } => receiver.has_effect(),
+            Expr::Unboxed(inside) => inside.has_effect(),
+            Expr::Call { callee, arguments } => match callee {
+                Callee::Item(_) | Callee::Helper { .. } => true,
+                Callee::Len
+                | Callee::Conversion(_)
+                | Callee::Constructor { .. }
+                | Callee::NewBox => arguments.iter().any(Expr::has_effect),
+            },
+        }
+    }
+
+    fn write(
+        &self,
+        f: &mut Formatter<'_>,
+        context: Precedence,
+        spacing: Spacing,
+        place: Place,
+    ) -> Result {
         match self {
             Expr::Bool(value) => write!(f, "{value}"),
             Expr::Integer {
@@ -145,51 +671,126 @@ impl Expr {
                 sign: Sign::Negative,
                 magnitude,
             } => write!(f, "-{magnitude}"),
+            Expr::Text(value) => {
+                f.write_str("\"")?;
+                for character in value.chars() {
+                    match character {
+                        '"' | '\\' => write!(f, "\\{character}")?,
+                        '\n' => f.write_str("\\n")?,
+                        '\r' => f.write_str("\\r")?,
+                        '\t' => f.write_str("\\t")?,
+                        '\0'..' '
+                        | '\u{7f}'..='\u{9f}'
+                        | '\u{a0}'
+                        | '\u{ad}'
+                        | '\u{61c}'
+                        | '\u{1680}'
+                        | '\u{180e}'
+                        | '\u{2000}'..='\u{200f}'
+                        | '\u{2028}'..='\u{202f}'
+                        | '\u{205f}'..='\u{206f}'
+                        | '\u{feff}'
+                        | '\u{fff9}'..='\u{fffb}' => {
+                            write!(f, "\\u{:04x}", u32::from(character))?;
+                        }
+                        '\u{e0000}'..='\u{e0fff}' => {
+                            write!(f, "\\U{:08x}", u32::from(character))?;
+                        }
+                        visible => write!(f, "{visible}")?,
+                    }
+                }
+                f.write_str("\"")
+            }
             Expr::Local(name) => write!(f, "{name}"),
+            Expr::Constant(name) => write!(f, "{name}"),
             Expr::Not(operand) => {
                 f.write_str("!")?;
-                operand.write(f, Precedence::Unary)
+                operand.write(f, Precedence::Unary, spacing, place)
             }
             Expr::Binary {
                 operator,
                 left,
                 right,
             } => {
-                let (precedence, tighter, symbol) = match operator {
-                    Operator::Logical(Logical::Or) => (Precedence::Or, Precedence::And, "||"),
-                    Operator::Logical(Logical::And) => {
-                        (Precedence::And, Precedence::Comparison, "&&")
-                    }
-                    Operator::Equality(equality) => {
-                        let symbol = match equality {
-                            Equality::Equal => "==",
-                            Equality::NotEqual => "!=",
-                        };
-                        (Precedence::Comparison, Precedence::Unary, symbol)
-                    }
-                    Operator::Ordering(ordering) => {
-                        let symbol = match ordering {
-                            Ordering::Less => "<",
-                            Ordering::LessEqual => "<=",
-                            Ordering::Greater => ">",
-                            Ordering::GreaterEqual => ">=",
-                        };
-                        (Precedence::Comparison, Precedence::Unary, symbol)
-                    }
-                };
+                let (precedence, tighter, symbol) = notation(*operator);
                 if precedence < context {
                     return write!(f, "({self})");
                 }
-                left.write(f, precedence)?;
+                left.write(f, precedence, Spacing::Tight, place)?;
                 write!(f, " {symbol} ")?;
-                right.write(f, tighter)
+                right.write(f, tighter, Spacing::Tight, place)
             }
-            Expr::Call {
-                function,
-                arguments,
+            Expr::Joined {
+                operator,
+                first,
+                more,
             } => {
-                let arguments: Vec<String> = arguments.iter().map(Expr::to_string).collect();
-                write!(f, "{function}({})", arguments.join(", "))
+                let operator = Operator::Logical(*operator);
+                let (precedence, _, symbol) = notation(operator);
+                if precedence < context {
+                    return write!(f, "({self})");
+                }
+                first.write(f, precedence, Spacing::Tight, place)?;
+                for operand in more.iter() {
+                    let (_, tighter, _) = notation(operator);
+                    write!(f, " {symbol} ")?;
+                    operand.write(f, tighter, Spacing::Tight, place)?;
+                }
+                Ok(())
+            }
+            Expr::Division {
+                operator,
+                dividend,
+                divisor: Divisor { sign, magnitude },
+            } => {
+                let around_dividend = match **dividend {
+                    Expr::Division { .. } => spacing,
+                    _ => Spacing::Tight,
+                };
+                dividend.write(f, Precedence::Unary, around_dividend, place)?;
+                let symbol = match (operator, spacing) {
+                    (Division::Quotient, Spacing::Wide) => " / ",
+                    (Division::Quotient, Spacing::Tight) => "/",
+                    (Division::Remainder, Spacing::Wide) => " % ",
+                    (Division::Remainder, Spacing::Tight) => "%",
+                };
+                let (sign, magnitude) = (*sign, *magnitude);
+                write!(f, "{symbol}{}", Expr::Integer { sign, magnitude })
+            }
+            Expr::Call { callee, arguments } => {
+                let spacing = match arguments.len() {
+                    0 | 1 => spacing,
+                    _ => Spacing::Tight,
+                };
+                write!(f, "{callee}(")?;
+                for (index, argument) in arguments.iter().enumerate() {
+                    if index > 0 {
+                        f.write_str(", ")?;
+                    }
+                    argument.write(f, Precedence::Lowest, spacing, Place::Anywhere)?;
+                }
+                f.write_str(")")
+            }
+            Expr::Struct { name, fields } => {
+                if place == Place::BeforeBlock {
+                    return write!(f, "({self})");
+                }
+                write!(f, "{name}{{")?;
+                for (index, (name, value)) in fields.iter().enumerate() {
+                    if index > 0 {
+                        f.write_str(", ")?;
+                    }
+                    write!(f, "{name}: {value}")?;
+                }
+                f.write_str("}")
+            }
+            Expr::Field { receiver, field } => {
+                receiver.write(f, Precedence::Unary, spacing, place)?;
+                write!(f, ".{field}")
+            }
+            Expr::Unboxed(inside) => {
+                inside.write(f, Precedence::Unary, spacing, place)?;
+                f.write_str(".Get()")
             }
         }
     }
@@ -198,6 +799,7 @@ impl Expr {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::names::Scope;
     use std::hash::{BuildHasher, RandomState};
 
     #[test]
@@ -214,6 +816,7 @@ mod tests {
             (Type::Integer(Integer::U32), "uint32"),
             (Type::Integer(Integer::U64), "uint64"),
             (Type::Integer(Integer::Usize), "uint"),
+            (Type::String, "string"),
         ];
         for (ty, expected) in cases {
             assert_eq!(ty.to_string(), expected);
@@ -221,8 +824,205 @@ mod tests {
     }
 
     #[test]
+    fn when_display_with_struct_then_returns_its_types_in_one_column() {
+        let package = format!("p{}", RandomState::new().hash_one("package"));
+        let file = File {
+            package: package.parse().unwrap(),
+            definitions: vec![
+                Definition {
+                    name: ExportedName::from("Shape"),
+                    content: Content::Struct(vec![
+                        (ExportedName::from("a"), Type::Bool),
+                        (
+                            ExportedName::from("origin"),
+                            Type::Named(ExportedName::from("Point")),
+                        ),
+                    ]),
+                },
+                Definition {
+                    name: ExportedName::from("Point"),
+                    content: Content::Struct(vec![]),
+                },
+            ],
+            functions: vec![],
+            library: vec![],
+            helpers: BTreeSet::new(),
+        };
+        let expected = [
+            &format!("package {package}"),
+            "",
+            "type Shape struct {",
+            "\tA      bool",
+            "\tOrigin Point",
+            "}",
+            "",
+            "type Point struct{}",
+            "",
+        ];
+        assert_eq!(file.to_string(), expected.join("\n"));
+    }
+
+    #[test]
+    fn when_display_with_type_of_the_library_then_returns_its_arguments_in_brackets() {
+        let option = || Box::new(Type::Option(Box::new(Type::Bool)));
+        let named = Box::new(Type::Named(ExportedName::from("s")));
+        let cases = [
+            (Type::Option(named), "Option[S]"),
+            (Type::Result(option(), Box::new(Type::String)), {
+                "Result[Option[bool], string]"
+            }),
+            (Type::Box(option()), "Box[Option[bool]]"),
+        ];
+        for (ty, expected) in cases {
+            assert_eq!(ty.to_string(), expected);
+        }
+    }
+
+    #[test]
+    fn when_display_with_callee_of_the_library_then_returns_type_argument_in_brackets() {
+        let callee = |constructor, type_argument| Callee::Constructor {
+            constructor,
+            type_argument,
+        };
+        let cases = [
+            (callee(Constructor::Some, None), "Some"),
+            (callee(Constructor::None, Some(Type::Bool)), "None[bool]"),
+            (callee(Constructor::Ok, Some(Type::String)), "Ok[string]"),
+            (callee(Constructor::Err, Some(Type::Bool)), "Err[bool]"),
+            (Callee::NewBox, "NewBox"),
+        ];
+        for (callee, expected) in cases {
+            assert_eq!(callee.to_string(), expected);
+        }
+    }
+
+    #[test]
+    fn when_display_with_each_library_type_then_returns_a_definition_of_its_names() {
+        for (library, is_used) in LibraryType::ALL
+            .map(|library| [(library, true), (library, false)])
+            .concat()
+        {
+            let package = format!("p{}", RandomState::new().hash_one("package"));
+            let file = File {
+                package: package.parse().unwrap(),
+                definitions: vec![],
+                functions: vec![],
+                library: is_used.then_some(library).into_iter().collect(),
+                helpers: BTreeSet::new(),
+            };
+            let text = file.to_string();
+            let functions = library.functions().into_iter();
+            let functions = functions.map(|name| format!("\nfunc {name}["));
+            let names = functions.chain([format!("\ntype {}[", library.name())]);
+            for name in names {
+                assert_eq!(text.contains(&name), is_used, "{name}");
+            }
+        }
+    }
+
+    #[test]
+    fn when_display_with_if_without_otherwise_then_returns_no_else() {
+        let variable = Scope::default().introduce("a");
+        let statement = Statement::If {
+            condition: Expr::Unboxed(Box::new(Expr::Local(variable.clone()))),
+            then: vec![Statement::Return(Expr::from(Subject {
+                variable,
+                path: vec![Member::Value, Member::Error, Member::IsSome, Member::IsOk],
+            }))],
+            otherwise: vec![],
+        };
+        let package = format!("p{}", RandomState::new().hash_one("package"));
+        let file = File {
+            package: package.parse().unwrap(),
+            definitions: vec![],
+            functions: vec![Function {
+                name: ExportedName::from("f"),
+                parameters: vec![],
+                result: Type::Bool,
+                body: vec![statement],
+            }],
+            library: vec![],
+            helpers: BTreeSet::new(),
+        };
+        let body = "\tif a.Get() {\n\t\treturn a.value.err.some.ok\n\t}\n";
+        let expected = format!("package {package}\n\nfunc F() bool {{\n{body}}}\n");
+        assert_eq!(file.to_string(), expected);
+    }
+
+    #[test]
+    fn when_display_with_constants_then_returns_none_that_is_the_zero_value() {
+        let package = format!("p{}", RandomState::new().hash_one("package"));
+        let definitions = [("Never", &[][..]), ("Color", &["ColorRed", "ColorBlue"])];
+        let definitions = definitions.map(|(name, constants)| {
+            let constants = constants.iter().map(|name| ExportedName::from(*name));
+            Definition {
+                name: ExportedName::from(name),
+                content: Content::Constants(constants.collect()),
+            }
+        });
+        let file = File {
+            package: package.parse().unwrap(),
+            definitions: definitions.into(),
+            functions: vec![],
+            library: vec![],
+            helpers: BTreeSet::new(),
+        };
+        let expected = [
+            &format!("package {package}"),
+            "",
+            "type Never int",
+            "",
+            "type Color int",
+            "",
+            "const (",
+            "\tColorRed Color = iota + 1",
+            "\tColorBlue",
+            ")",
+            "",
+        ];
+        assert_eq!(file.to_string(), expected.join("\n"));
+    }
+
+    #[test]
+    fn when_display_with_interface_then_returns_a_struct_for_each_variant() {
+        let package = format!("p{}", RandomState::new().hash_one("package"));
+        let [name, dot, square] = ["Shape", "ShapeDot", "ShapeSquare"].map(ExportedName::from);
+        let side = (ExportedName::from("Side"), Type::Bool);
+        let file = File {
+            package: package.parse().unwrap(),
+            definitions: vec![Definition {
+                name,
+                content: Content::Interface(vec![(dot, vec![]), (square, vec![side])]),
+            }],
+            functions: vec![],
+            library: vec![],
+            helpers: BTreeSet::new(),
+        };
+        let expected = [
+            &format!("package {package}"),
+            "",
+            "type Shape interface {",
+            "\tisShape()",
+            "}",
+            "",
+            "type ShapeDot struct{}",
+            "",
+            "func (ShapeDot) isShape() {}",
+            "",
+            "type ShapeSquare struct {",
+            "\tSide bool",
+            "}",
+            "",
+            "func (ShapeSquare) isShape() {}",
+            "",
+        ];
+        assert_eq!(file.to_string(), expected.join("\n"));
+    }
+
+    #[test]
     fn when_display_with_each_literal_then_returns_go_literal() {
         let cases = [
+            (Expr::Constant(ExportedName::from("red")), "Red"),
             (Expr::Bool(true), "true"),
             (Expr::Bool(false), "false"),
             (
@@ -243,6 +1043,40 @@ mod tests {
         for (literal, expected) in cases {
             assert_eq!(literal.to_string(), expected);
         }
+    }
+
+    #[test]
+    fn when_display_with_text_then_returns_escapes_for_what_a_reader_cannot_see() {
+        let cases = [
+            ("", r#""""#),
+            ("it's 値 😀", r#""it's 値 😀""#),
+            ("e\u{301} नमस्ते", "\"e\u{301} नमस्ते\""),
+            ("\"\\\n\r\t", r#""\"\\\n\r\t""#),
+            ("\0\u{7f}\u{85}", r#""\u0000\u007f\u0085""#),
+            (
+                "\u{a0}\u{feff}\u{202e}\u{200d}",
+                r#""\u00a0\ufeff\u202e\u200d""#,
+            ),
+            ("\u{e0001}", r#""\U000e0001""#),
+            ("%d ${a} `", r#""%d ${a} `""#),
+        ];
+        for (value, expected) in cases {
+            assert_eq!(Expr::Text(value.to_string()).to_string(), expected);
+        }
+    }
+
+    #[test]
+    fn when_display_with_length_then_returns_it_converted() {
+        let local = Expr::Local(Scope::default().introduce("a"));
+        let length = Expr::Call {
+            callee: Callee::Len,
+            arguments: vec![local],
+        };
+        let converted = Expr::Call {
+            callee: Callee::Conversion(Type::Integer(Integer::Usize)),
+            arguments: vec![length],
+        };
+        assert_eq!(converted.to_string(), "uint(len(a))");
     }
 
     #[test]
@@ -309,6 +1143,167 @@ mod tests {
     }
 
     #[test]
+    fn when_display_with_joined_operands_then_returns_needed_parentheses() {
+        let joined = |operator, inner| {
+            let inner = Expr::Joined {
+                operator: inner,
+                first: Box::new(Expr::Bool(true)),
+                more: Box::new(AtLeastOne {
+                    first: Expr::Bool(false),
+                    more: vec![],
+                }),
+            };
+            let equal = Expr::Binary {
+                operator: Operator::Equality(Equality::Equal),
+                left: Box::new(Expr::Bool(true)),
+                right: Box::new(Expr::Bool(true)),
+            };
+            Expr::Joined {
+                operator,
+                first: Box::new(inner),
+                more: Box::new(AtLeastOne {
+                    first: equal,
+                    more: vec![Expr::Bool(true)],
+                }),
+            }
+        };
+        let (and, or) = (Logical::And, Logical::Or);
+        let cases = [
+            (joined(and, or), "(true || false) && true == true && true"),
+            (joined(or, and), "true && false || true == true || true"),
+        ];
+        for (expr, expected) in cases {
+            assert_eq!(expr.to_string(), expected);
+        }
+    }
+
+    #[test]
+    fn when_display_with_switches_then_returns_cases_in_the_column_of_the_switch() {
+        let [first, second] = ["First", "Second"].map(ExportedName::from);
+        let [a, b] = ["a", "b"].map(|name| Scope::default().introduce(name));
+        let local = |name: &LocalName| Expr::Local(name.clone());
+        let returned = |value| vec![Statement::Return(Expr::Bool(value))];
+        let field = || Expr::Field {
+            receiver: Box::new(Expr::Struct {
+                name: first.clone(),
+                fields: vec![],
+            }),
+            field: Member::Exported(second.clone()),
+        };
+        let either = |first, more| AtLeastOne { first, more };
+        let on_values = Statement::Switch {
+            subject: field(),
+            cases: vec![
+                (either(local(&a), vec![local(&b)]), returned(true)),
+                (either(Expr::Bool(true), vec![]), returned(false)),
+            ],
+            otherwise: vec![Statement::Panic],
+        };
+        let on_types = |name| Statement::TypeSwitch {
+            name,
+            subject: field(),
+            cases: vec![(
+                AtLeastOne {
+                    first: first.clone(),
+                    more: vec![second.clone()],
+                },
+                returned(true),
+            )],
+            otherwise: returned(false),
+        };
+        let on_conditions = Statement::ConditionSwitch {
+            cases: vec![(either(local(&a), vec![local(&b)]), returned(true))],
+            otherwise: vec![on_types(None)],
+        };
+        let assert = |value, subject| Statement::Assert {
+            value,
+            holds: b.clone(),
+            subject,
+            variant: first.clone(),
+        };
+        let cases = [
+            (
+                on_values,
+                &[
+                    "switch (First{}).Second {",
+                    "case a, b:",
+                    "\treturn true",
+                    "case true:",
+                    "\treturn false",
+                    "default:",
+                    "\tpanic(\"unreachable\")",
+                    "}",
+                ][..],
+            ),
+            (
+                on_types(Some(a.clone())),
+                &[
+                    "switch a := (First{}).Second.(type) {",
+                    "case First, Second:",
+                    "\treturn true",
+                    "default:",
+                    "\treturn false",
+                    "}",
+                ],
+            ),
+            (
+                on_conditions,
+                &[
+                    "switch {",
+                    "case a, b:",
+                    "\treturn true",
+                    "default:",
+                    "\tswitch (First{}).Second.(type) {",
+                    "\tcase First, Second:",
+                    "\t\treturn true",
+                    "\tdefault:",
+                    "\t\treturn false",
+                    "\t}",
+                    "}",
+                ],
+            ),
+            (
+                assert(
+                    None,
+                    Subject {
+                        variable: a.clone(),
+                        path: vec![],
+                    },
+                ),
+                &["_, b := a.(First)"],
+            ),
+            (
+                assert(
+                    Some(a.clone()),
+                    Subject {
+                        variable: a.clone(),
+                        path: vec![Member::Exported(second.clone())],
+                    },
+                ),
+                &["a, b := a.Second.(First)"],
+            ),
+        ];
+        for (statement, expected) in cases {
+            let package = format!("p{}", RandomState::new().hash_one("package"));
+            let file = File {
+                package: package.parse().unwrap(),
+                definitions: vec![],
+                functions: vec![Function {
+                    name: ExportedName::from("f"),
+                    parameters: vec![],
+                    result: Type::Bool,
+                    body: vec![statement],
+                }],
+                library: vec![],
+                helpers: BTreeSet::new(),
+            };
+            let body: String = expected.iter().map(|line| format!("\t{line}\n")).collect();
+            let expected = format!("package {package}\n\nfunc F() bool {{\n{body}}}\n");
+            assert_eq!(file.to_string(), expected);
+        }
+    }
+
+    #[test]
     fn when_display_with_not_then_returns_parentheses_around_binary_only() {
         let binary = Expr::Binary {
             operator: Operator::Equality(Equality::Equal),
@@ -328,7 +1323,7 @@ mod tests {
     #[test]
     fn when_display_with_call_then_returns_arguments_between_commas() {
         let random = RandomState::new().hash_one("local");
-        let local = LocalName::new(&format!("local{random}"), &[]);
+        let local = Scope::default().introduce(&format!("local{random}"));
         let binary = Expr::Binary {
             operator: Operator::Logical(Logical::Or),
             left: Box::new(Expr::Bool(true)),
@@ -343,7 +1338,7 @@ mod tests {
         ];
         for (arguments, expected) in cases {
             let call = Expr::Call {
-                function: ItemName::from("Called"),
+                callee: Callee::Item(ExportedName::from("Called")),
                 arguments,
             };
             assert_eq!(call.to_string(), expected);
@@ -354,42 +1349,53 @@ mod tests {
     fn when_display_with_file_then_returns_each_statement_at_its_indent() {
         let package = format!("p{}", RandomState::new().hash_one("package"));
         let inner = Statement::If {
-            condition: Expr::Local(LocalName::new("a", &[])),
+            condition: Expr::Local(Scope::default().introduce("a")),
             then: vec![Statement::Return(Expr::Bool(true))],
             otherwise: vec![Statement::Return(Expr::Bool(false))],
         };
         let outer = Statement::If {
-            condition: Expr::Local(LocalName::new("b", &[])),
+            condition: Expr::Local(Scope::default().introduce("b")),
             then: vec![inner],
             otherwise: vec![
                 Statement::Var {
-                    name: LocalName::new("c", &[]),
+                    name: Scope::default().introduce("c"),
                     ty: Type::Bool,
                     init: Expr::Bool(true),
                 },
-                Statement::Discard(LocalName::new("c", &[])),
+                Statement::Discard(Scope::default().introduce("c")),
+                Statement::Declare {
+                    name: Scope::default().introduce("d"),
+                    ty: Type::Bool,
+                },
+                Statement::Block(vec![Statement::Assign {
+                    name: Scope::default().introduce("d"),
+                    value: Expr::Bool(false),
+                }]),
                 Statement::Return(Expr::Bool(true)),
             ],
         };
         let file = File {
             package: package.parse().unwrap(),
+            definitions: vec![],
             functions: vec![
                 Function {
-                    name: ItemName::from("First"),
+                    name: ExportedName::from("First"),
                     parameters: vec![
-                        (LocalName::new("a", &[]), Type::Bool),
-                        (LocalName::new("b", &[]), Type::Bool),
+                        (Scope::default().introduce("a"), Type::Bool),
+                        (Scope::default().introduce("b"), Type::Bool),
                     ],
                     result: Type::Bool,
                     body: vec![outer],
                 },
                 Function {
-                    name: ItemName::from("Second"),
+                    name: ExportedName::from("Second"),
                     parameters: vec![],
                     result: Type::Bool,
                     body: vec![Statement::Return(Expr::Bool(true))],
                 },
             ],
+            library: vec![],
+            helpers: BTreeSet::new(),
         };
         let expected = [
             &format!("package {package}"),
@@ -404,6 +1410,10 @@ mod tests {
             "\t} else {",
             "\t\tvar c bool = true",
             "\t\t_ = c",
+            "\t\tvar d bool",
+            "\t\t{",
+            "\t\t\td = false",
+            "\t\t}",
             "\t\treturn true",
             "\t}",
             "}",
@@ -414,5 +1424,320 @@ mod tests {
             "",
         ];
         assert_eq!(file.to_string(), expected.join("\n"));
+    }
+
+    #[test]
+    fn when_display_with_struct_literal_then_returns_names_with_values() {
+        let literal = |fields| Expr::Struct {
+            name: ExportedName::from("s"),
+            fields,
+        };
+        let [a, b] = ["a", "b"].map(ExportedName::from);
+        let half = Expr::Division {
+            operator: Division::Quotient,
+            dividend: Box::new(Expr::Local(Scope::default().introduce("c"))),
+            divisor: Divisor::new(Sign::Positive, 2).unwrap(),
+        };
+        let nested = literal(vec![(b, literal(vec![])), (a, half)]);
+        let cases = [(literal(vec![]), "S{}"), (nested, "S{B: S{}, A: c / 2}")];
+        for (expr, expected) in cases {
+            assert_eq!(expr.to_string(), expected);
+        }
+    }
+
+    #[test]
+    fn when_display_with_struct_literal_in_condition_then_returns_parentheses_where_go_needs_them()
+    {
+        let literal = |fields| Expr::Struct {
+            name: ExportedName::from("s"),
+            fields,
+        };
+        let empty = || Box::new(literal(vec![]));
+        let field = |receiver| Expr::Field {
+            receiver,
+            field: Member::Exported(ExportedName::from("a")),
+        };
+        let equal = |left, right| Expr::Binary {
+            operator: Operator::Equality(Equality::Equal),
+            left,
+            right,
+        };
+        let call = Expr::Call {
+            callee: Callee::Item(ExportedName::from("f")),
+            arguments: vec![*empty()],
+        };
+        let half = Expr::Division {
+            operator: Division::Quotient,
+            dividend: Box::new(field(empty())),
+            divisor: Divisor::new(Sign::Positive, 2).unwrap(),
+        };
+        let a = ExportedName::from("a");
+        let bool = Box::new(Expr::Bool(true));
+        let in_parentheses = equal(Box::new(equal(empty(), empty())), bool);
+        let in_parentheses = Expr::Not(Box::new(in_parentheses));
+        let cases = [
+            (equal(empty(), empty()), "(S{}) == (S{})"),
+            (field(empty()), "(S{}).A"),
+            (Expr::Not(Box::new(field(empty()))), "!(S{}).A"),
+            (
+                field(Box::new(literal(vec![(a, *empty())]))),
+                "(S{A: S{}}).A",
+            ),
+            (call, "F(S{})"),
+            (half, "(S{}).A / 2"),
+            (in_parentheses, "!(S{} == S{} == true)"),
+        ];
+        for (condition, expected) in cases {
+            let package = format!("p{}", RandomState::new().hash_one("package"));
+            let file = File {
+                package: package.parse().unwrap(),
+                definitions: vec![],
+                functions: vec![Function {
+                    name: ExportedName::from("f"),
+                    parameters: vec![],
+                    result: Type::Bool,
+                    body: vec![Statement::If {
+                        condition,
+                        then: vec![],
+                        otherwise: vec![],
+                    }],
+                }],
+                library: vec![],
+                helpers: BTreeSet::new(),
+            };
+            let text = file.to_string();
+            let written = text.lines().find_map(|line| line.strip_prefix("\tif "));
+            assert_eq!(written, Some(format!("{expected} {{").as_str()));
+        }
+    }
+
+    #[test]
+    fn when_divisor_with_literals_then_returns_none_where_go_could_panic() {
+        let cases = [
+            (Sign::Positive, 0, false),
+            (Sign::Negative, 0, false),
+            (Sign::Negative, 1, false),
+            (Sign::Positive, 1, true),
+            (Sign::Negative, 2, true),
+        ];
+        for (sign, magnitude, divides) in cases {
+            let divisor = Divisor::new(sign, magnitude);
+            assert_eq!(divisor.is_some(), divides, "{sign:?} {magnitude}");
+        }
+    }
+
+    #[test]
+    fn when_display_with_division_then_returns_the_spaces_of_gofmt() {
+        let halved = |operator, dividend| Expr::Division {
+            operator,
+            dividend: Box::new(dividend),
+            divisor: Divisor::new(Sign::Negative, 2).unwrap(),
+        };
+        let local = || Expr::Local(Scope::default().introduce("a"));
+        let half = || halved(Division::Quotient, local());
+        let called = |arguments| Expr::Call {
+            callee: Callee::Item(ExportedName::from("F")),
+            arguments,
+        };
+        let equal = Expr::Binary {
+            operator: Operator::Equality(Equality::Equal),
+            left: Box::new(half()),
+            right: Box::new(halved(Division::Remainder, half())),
+        };
+        let field = |receiver| Expr::Field {
+            receiver: Box::new(receiver),
+            field: Member::Exported(ExportedName::from("a")),
+        };
+        let cases = [
+            (half(), "a / -2"),
+            (halved(Division::Remainder, half()), "a / -2 % -2"),
+            (equal, "a/-2 == a/-2%-2"),
+            (called(vec![half()]), "F(a / -2)"),
+            (called(vec![half(), local()]), "F(a/-2, a)"),
+            (
+                halved(Division::Remainder, called(vec![half()])),
+                "F(a/-2) % -2",
+            ),
+            (Expr::Not(Box::new(called(vec![half()]))), "!F(a / -2)"),
+            (field(called(vec![half()])), "F(a / -2).A"),
+            (
+                halved(Division::Remainder, field(called(vec![half()]))),
+                "F(a/-2).A % -2",
+            ),
+        ];
+        for (expr, expected) in cases {
+            assert_eq!(expr.to_string(), expected);
+        }
+    }
+
+    #[test]
+    fn when_display_with_helper_then_returns_one_function_with_its_name() {
+        let cases = [
+            (HelperName::Add, "add"),
+            (HelperName::Sub, "sub"),
+            (HelperName::Mul, "mul"),
+            (HelperName::Div, "div"),
+            (HelperName::Rem, "rem"),
+            (HelperName::Neg, "neg"),
+        ];
+        for (helper, name) in cases {
+            let package = format!("p{}", RandomState::new().hash_one("package"));
+            let file = File {
+                package: package.parse().unwrap(),
+                definitions: vec![],
+                functions: vec![],
+                library: vec![],
+                helpers: BTreeSet::from([helper]),
+            };
+            let text = file.to_string();
+            let functions = text.lines().filter(|line| line.starts_with("func "));
+            let names: Vec<_> = functions
+                .filter_map(|line| line.split('[').next())
+                .collect();
+            assert_eq!(names, [format!("func {name}")]);
+        }
+    }
+
+    #[test]
+    fn when_display_with_helpers_then_returns_one_constraint_for_all() {
+        let package = format!("p{}", RandomState::new().hash_one("package"));
+        let file = File {
+            package: package.parse().unwrap(),
+            definitions: vec![],
+            functions: vec![],
+            library: vec![],
+            helpers: BTreeSet::from([HelperName::Add, HelperName::Neg]),
+        };
+        let text = file.to_string();
+        assert_eq!(text.matches("\ntype integer interface {\n").count(), 1);
+    }
+
+    #[test]
+    fn when_display_with_helper_call_then_returns_type_argument_only_if_given() {
+        let cases = [
+            (HelperName::Add, "add"),
+            (HelperName::Sub, "sub"),
+            (HelperName::Mul, "mul"),
+            (HelperName::Div, "div"),
+            (HelperName::Rem, "rem"),
+            (HelperName::Neg, "neg"),
+        ];
+        for (helper, name) in cases {
+            let byte = Integer::U8;
+            for (type_argument, expected) in [
+                (None, format!("{name}()")),
+                (Some(byte), format!("{name}[uint8]()")),
+            ] {
+                let call = Expr::Call {
+                    callee: Callee::Helper {
+                        helper,
+                        type_argument,
+                    },
+                    arguments: vec![],
+                };
+                assert_eq!(call.to_string(), expected);
+            }
+        }
+    }
+
+    #[test]
+    fn when_has_effect_with_each_expression_then_returns_whether_a_function_call_is_inside() {
+        let plain = || Expr::Local(Scope::default().introduce("a"));
+        let call = || Expr::Call {
+            callee: Callee::Helper {
+                helper: HelperName::Neg,
+                type_argument: None,
+            },
+            arguments: vec![plain()],
+        };
+        let binary = |left, right| Expr::Binary {
+            operator: Operator::Equality(Equality::Equal),
+            left: Box::new(left),
+            right: Box::new(right),
+        };
+        let joined = |first, second| Expr::Joined {
+            operator: Logical::And,
+            first: Box::new(first),
+            more: Box::new(AtLeastOne {
+                first: second,
+                more: vec![],
+            }),
+        };
+        let divided = |dividend| Expr::Division {
+            operator: Division::Quotient,
+            dividend: Box::new(dividend),
+            divisor: Divisor::new(Sign::Positive, 2).unwrap(),
+        };
+        let one = Expr::Integer {
+            sign: Sign::Positive,
+            magnitude: 1,
+        };
+        let length = |argument| Expr::Call {
+            callee: Callee::Len,
+            arguments: vec![argument],
+        };
+        let converted = |argument| Expr::Call {
+            callee: Callee::Conversion(Type::Integer(Integer::Usize)),
+            arguments: vec![argument],
+        };
+        let field = |receiver| Expr::Field {
+            receiver: Box::new(receiver),
+            field: Member::Exported(ExportedName::from("b")),
+        };
+        let unboxed = |inside| Expr::Unboxed(Box::new(inside));
+        let boxed = |inside| Expr::Call {
+            callee: Callee::NewBox,
+            arguments: vec![inside],
+        };
+        let constructed = |arguments| Expr::Call {
+            callee: Callee::Constructor {
+                constructor: Constructor::Some,
+                type_argument: None,
+            },
+            arguments,
+        };
+        let literal = |values: Vec<Expr>| {
+            let names = ["a", "b"].map(ExportedName::from);
+            Expr::Struct {
+                name: ExportedName::from("s"),
+                fields: names.into_iter().zip(values).collect(),
+            }
+        };
+        let cases = [
+            (Expr::Bool(true), false),
+            (Expr::Constant(ExportedName::from("a")), false),
+            (one, false),
+            (plain(), false),
+            (Expr::Not(Box::new(plain())), false),
+            (joined(plain(), plain()), false),
+            (joined(plain(), call()), true),
+            (joined(call(), plain()), true),
+            (Expr::Not(Box::new(call())), true),
+            (binary(plain(), plain()), false),
+            (binary(call(), plain()), true),
+            (binary(plain(), call()), true),
+            (divided(plain()), false),
+            (divided(call()), true),
+            (call(), true),
+            (Expr::Text("a".to_string()), false),
+            (length(plain()), false),
+            (length(call()), true),
+            (converted(plain()), false),
+            (converted(call()), true),
+            (literal(vec![]), false),
+            (literal(vec![plain(), plain()]), false),
+            (literal(vec![plain(), call()]), true),
+            (field(plain()), false),
+            (field(call()), true),
+            (unboxed(plain()), false),
+            (unboxed(call()), true),
+            (boxed(plain()), false),
+            (boxed(call()), true),
+            (constructed(vec![]), false),
+            (constructed(vec![call()]), true),
+        ];
+        for (expr, expected) in cases {
+            assert_eq!(expr.has_effect(), expected, "{expr}");
+        }
     }
 }

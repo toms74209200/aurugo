@@ -1,64 +1,119 @@
-use crate::primitive::Operator;
+use crate::at_least_one::AtLeastOne;
+use crate::primitive::{Arithmetic, Operator, Sign};
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, PartialEq)]
 pub(crate) struct Name {
     pub(crate) line: usize,
     pub(crate) text: String,
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq)]
+pub(crate) struct File {
+    pub(crate) definitions: Vec<Definition>,
+    pub(crate) functions: Vec<Function>,
+}
+
+#[derive(Debug, PartialEq)]
+pub(crate) struct Definition {
+    pub(crate) derives: Vec<Name>,
+    pub(crate) name: Name,
+    pub(crate) content: Content,
+}
+
+#[derive(Debug, PartialEq)]
+pub(crate) enum Content {
+    Struct(Vec<Field>),
+    Enum(Vec<Variant>),
+}
+
+#[derive(Debug, PartialEq)]
+pub(crate) struct Variant {
+    pub(crate) name: Name,
+    pub(crate) fields: Fields<Type, Field>,
+}
+
+#[derive(Debug, PartialEq)]
+pub(crate) enum Fields<Positional, Named> {
+    Unit,
+    Tuple(Vec<Positional>),
+    Named(Vec<Named>),
+}
+
+#[derive(Debug, PartialEq)]
+pub(crate) struct Field {
+    pub(crate) name: Name,
+    pub(crate) ty: Type,
+}
+
+#[derive(Debug, PartialEq)]
 pub(crate) struct Function {
     pub(crate) name: Name,
     pub(crate) parameters: Vec<Parameter>,
-    pub(crate) result: Name,
+    pub(crate) result: Type,
     pub(crate) body: Block,
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq)]
 pub(crate) struct Parameter {
     pub(crate) name: Name,
-    pub(crate) ty: Name,
+    pub(crate) ty: Type,
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq)]
+pub(crate) enum Type {
+    Value(NamedType),
+    Reference(NamedType),
+}
+
+#[derive(Debug, PartialEq)]
+pub(crate) struct NamedType {
+    pub(crate) name: Name,
+    pub(crate) arguments: Vec<Type>,
+}
+
+#[derive(Debug, PartialEq)]
 pub(crate) struct Block {
     pub(crate) lets: Vec<Let>,
-    pub(crate) tail: Tail,
+    pub(crate) value: Box<Expr>,
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq)]
 pub(crate) struct Let {
     pub(crate) name: Name,
-    pub(crate) ty: Option<Name>,
+    pub(crate) ty: Option<Type>,
     pub(crate) init: Expr,
 }
 
-#[derive(Debug, PartialEq, Eq)]
-pub(crate) enum Tail {
-    Value(Expr),
-    If {
-        condition: Expr,
-        then: Box<Block>,
-        otherwise: Box<Block>,
-    },
-}
-
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq)]
 pub(crate) struct Expr {
     pub(crate) line: usize,
     pub(crate) kind: Kind,
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq)]
+pub(crate) struct Path {
+    pub(crate) definition: Name,
+    pub(crate) variant: Name,
+}
+
+#[derive(Debug, PartialEq)]
 pub(crate) enum Kind {
     Bool(bool),
     Integer {
         magnitude: u128,
         suffix: Option<String>,
     },
+    Text(String),
     Local(String),
+    Borrow(Box<Expr>),
+    Dereference(Box<Expr>),
     Not(Box<Expr>),
     Negative(Box<Expr>),
+    Arithmetic {
+        operator: Arithmetic,
+        left: Box<Expr>,
+        right: Box<Expr>,
+    },
     Binary {
         operator: Operator,
         left: Box<Expr>,
@@ -68,4 +123,77 @@ pub(crate) enum Kind {
         function: String,
         arguments: Vec<Expr>,
     },
+    Struct {
+        name: String,
+        fields: Vec<(Name, Expr)>,
+    },
+    Variant {
+        path: Path,
+        fields: Fields<Expr, (Name, Expr)>,
+    },
+    Method {
+        receiver: Box<Expr>,
+        method: Name,
+        arguments: Vec<Expr>,
+    },
+    Field {
+        receiver: Box<Expr>,
+        field: Name,
+    },
+    Try {
+        operand: Box<Expr>,
+        line: usize,
+    },
+    If {
+        condition: Box<Expr>,
+        then: Block,
+        otherwise: Block,
+    },
+    Match {
+        subject: Box<Expr>,
+        arms: Box<AtLeastOne<Arm>>,
+    },
+    Block(Block),
+}
+
+#[derive(Debug, PartialEq)]
+pub(crate) struct Arm {
+    pub(crate) alternatives: AtLeastOne<Pattern>,
+    pub(crate) value: Expr,
+}
+
+#[derive(Debug, PartialEq)]
+pub(crate) struct Pattern {
+    pub(crate) line: usize,
+    pub(crate) form: PatternForm,
+}
+
+#[derive(Debug, PartialEq)]
+pub(crate) enum PatternForm {
+    Wildcard,
+    Binding(String),
+    Bool(bool),
+    Integer {
+        sign: Sign,
+        magnitude: u128,
+        suffix: Option<String>,
+    },
+    Text(String),
+    Tuple {
+        name: String,
+        fields: Vec<Listed<AtLeastOne<Pattern>>>,
+    },
+    Variant {
+        path: Path,
+        fields: FieldPatterns,
+    },
+}
+
+pub(crate) type FieldPatterns =
+    Fields<Listed<AtLeastOne<Pattern>>, Listed<(Name, AtLeastOne<Pattern>)>>;
+
+#[derive(Debug, PartialEq)]
+pub(crate) enum Listed<T> {
+    Field(T),
+    Rest,
 }

@@ -3,7 +3,9 @@ set -u
 
 root=$(git rev-parse --show-toplevel) || exit 2
 cd "$root" || exit 2
-command -v cargo >/dev/null || { echo "test-cli: cargo not found" >&2; exit 2; }
+for tool in cargo python3; do
+	command -v "$tool" >/dev/null || { echo "test-cli: $tool not found" >&2; exit 2; }
+done
 cargo build --quiet || exit 2
 aurugo="$root/target/debug/aurugo"
 work=$(mktemp -d) || exit 2
@@ -32,12 +34,46 @@ the last part of <outdir> names the Go package: lowercase letters and digits, no
 printf 'pub fn is_zero(a: u8) -> bool {\n    a == 0\n}\n' >supported.rs || exit 2
 cp supported.rs $'a\xff.rs' || exit 2
 cp supported.rs supported.v1.rs || exit 2
-chain=$(printf ' && a%.0s' {1..256})
-tallest=a
-for _ in {1..127}; do
-	tallest="($tallest)$chain"
-done
-printf 'fn tallest(a: bool) -> bool {\n    %s\n}\n' "$tallest" >tallest.rs || exit 2
+repeat() {
+	local copies
+	printf -v copies '%*s' "$2" ''
+	printf '%s' "${copies// /"$1"}"
+}
+
+calls="$(repeat 'larger(a, ' 1023)a$(repeat ')' 1023)"
+printf 'fn larger(a: u8, b: u8) -> u8 {\n    a\n}\nfn tallest(a: u8) -> u8 {\n    %s\n}\n' "$calls" >tallest.rs || exit 2
+sum=$(repeat ' + a' 340)
+printf 'fn sums(a: u8) -> u8 {\n    sums(sums(sums(a)%s)%s)%s\n}\n' "$sum" "$sum" "$sum" >sums.rs || exit 2
+operators="$(repeat 'b || b && a == a + a * count(' 1024)b$(repeat ')' 1024)"
+printf 'fn count(b: bool) -> u8 {\n    1\n}\nfn deeper(a: u8, b: bool) -> bool {\n    %s\n}\n' "$operators" >deeper.rs || exit 2
+blocks="$(repeat 'larger(a, { let b = ' 511)a$(repeat '; b })' 511)"
+printf 'fn larger(a: u8, b: u8) -> u8 {\n    a\n}\nfn blocks(a: u8) -> u8 {\n    %s\n}\n' "$blocks" >blocks.rs || exit 2
+borrows="$(repeat 'same(&' 340)a$(repeat '.to_string())' 340)"
+printf 'fn same(a: &str) -> &str {\n    a\n}\nfn borrows(a: &str) -> &str {\n    %s\n}\n' "$borrows" >borrows.rs || exit 2
+printf 'fn methods(a: &str) -> String {\n    a%s\n}\n' "$(repeat '.to_string()' 1022)" >methods.rs || exit 2
+point='struct Point {
+    x: bool,
+    y: u8,
+}'
+literals="$(repeat 'Point { y, x: ' 511)b$(repeat ' }.x' 511)"
+printf '%s\nfn literals(y: u8, b: bool) -> bool {\n    %s\n}\n' "$point" "$literals" >literals.rs || exit 2
+conditions="$(repeat 'b || b && y == y + y && Point { y, x: ' 1024)b$(repeat ' }.x' 1024)"
+printf '%s\nfn conditions(y: u8, b: bool) -> bool {\n    %s\n}\n' "$point" "$conditions" >conditions.rs || exit 2
+arms="$(repeat 'match a { 0 => 1, b => ' 1023)a$(repeat ' }' 1023)"
+printf 'fn arms(a: u8) -> u8 {\n    %s\n}\n' "$arms" >arms.rs || exit 2
+subjects="$(repeat 'larger(a, match match a { b => ' 340)a$(repeat ' } { 0 => 1, b => b })' 340)"
+printf 'fn larger(a: u8, b: u8) -> u8 {\n    a\n}\nfn subjects(a: u8) -> u8 {\n    %s\n}\n' "$subjects" >subjects.rs || exit 2
+chain="enum Chain {
+    End,
+    Link(&'static Chain, u8),
+}"
+patterns="$(repeat 'Chain::End | Chain::Link(' 1021)Chain::Link(_, b)$(repeat ', _)' 1021)"
+printf '%s\nfn patterns(chain: &Chain) -> u8 {\n    match chain { %s => 1, _ => 2 }\n}\n' "$chain" "${patterns//Link(_, b)/End}" >patterns.rs || exit 2
+bindings="$(repeat 'Chain::Link(' 1021)Chain::Link(_, b)$(repeat ', _)' 1021)"
+printf '%s\nfn bindings(chain: &Chain) -> u8 {\n    match chain { %s => *b, _ => 2 }\n}\n' "$chain" "$bindings" >bindings.rs || exit 2
+printf '%s\nfn deeper(chain: &Chain) -> u8 {\n    match chain { Chain::Link(%s, _) => *b, _ => 2 }\n}\n' "$chain" "$bindings" >deeper-pattern.rs || exit 2
+printf 'struct S%d {\n    a: S%d,\n}\n' $(seq 1 20000 | awk '{ print $1, $1 + 1 }') >structs.rs || exit 2
+printf 'struct S20001 {}\n' >>structs.rs || exit 2
 printf 'not a directory\n' >occupied || exit 2
 mkdir -p blocked/supported.go || exit 2
 
@@ -65,6 +101,29 @@ expect "file name outside Unicode" 0 "" $'a\xff.rs' new/nested
 expect "missing file with a name outside Unicode" 1 "missing"$'\xef\xbf\xbd'".rs: No such file or directory (os error 2)" $'missing\xff.rs' new/nested
 expect "package name outside Unicode" 2 "$usage" supported.rs $'out\xff'
 [ ! -e $'out\xff' ] || fail "package name outside Unicode: the output directory is created"
-expect "tallest expression within the limits" 0 "" tallest.rs new/nested
+expect "tallest expression within the limit" 0 "" tallest.rs new/nested
+expect "long sums in calls within the limit" 0 "" sums.rs new/nested
+expect "blocks in calls within the limit" 0 "" blocks.rs new/nested
+expect "borrows with methods within the limit" 0 "" borrows.rs new/nested
+expect "chain of methods within the limit" 0 "" methods.rs new/nested
+expect "long chain of structs inside each other" 0 "" structs.rs new/nested
+expect "struct literals with fields within the limit" 0 "" literals.rs new/nested
+expect "matches in arms within the limit" 0 "" arms.rs new/nested
+expect "matches on matches within the limit" 0 "" subjects.rs new/nested
+expect "patterns with alternatives within the limit" 0 "" patterns.rs new/nested
+expect "patterns with a binding within the limit" 0 "" bindings.rs new/nested
+expect "pattern above the limit" 1 "deeper-pattern.rs: line 6: unsupported: \`_\`, expected less nesting" deeper-pattern.rs new/nested
+expect "struct literals above the limit" 1 "conditions.rs: line 6: unsupported: \`==\`, expected a shorter expression" conditions.rs new/nested
+expect "expression above the limit" 1 "deeper.rs: line 5: unsupported: \`b\`, expected less nesting" deeper.rs new/nested
+
+quarter_of_stack=262144
+for source in tallest.rs sums.rs blocks.rs borrows.rs methods.rs literals.rs conditions.rs structs.rs deeper.rs arms.rs subjects.rs patterns.rs bindings.rs; do
+	peak=$(python3 -I -c '
+import resource, subprocess, sys
+subprocess.run(sys.argv[1:], stderr=subprocess.DEVNULL)
+print(resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss)
+' "$aurugo" "$source" new/nested) || exit 2
+	[ "$peak" -le "$quarter_of_stack" ] || fail "$source: needs $peak KiB of memory, at most $quarter_of_stack expected"
+done
 
 exit $result

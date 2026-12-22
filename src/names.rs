@@ -1,3 +1,5 @@
+use std::collections::{HashMap, HashSet};
+
 const KEYWORDS: [&str; 25] = [
     "break",
     "case",
@@ -26,15 +28,15 @@ const KEYWORDS: [&str; 25] = [
     "var",
 ];
 
-const PREDECLARED: [&str; 13] = [
-    "bool", "false", "int", "int16", "int32", "int64", "int8", "true", "uint", "uint16", "uint32",
-    "uint64", "uint8",
+const PREDECLARED: [&str; 16] = [
+    "bool", "false", "int", "int16", "int32", "int64", "int8", "len", "panic", "string", "true",
+    "uint", "uint16", "uint32", "uint64", "uint8",
 ];
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct PackageName(String);
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq)]
 pub struct InvalidPackageName;
 
 impl std::str::FromStr for PackageName {
@@ -61,15 +63,15 @@ impl std::fmt::Display for PackageName {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub(crate) struct ItemName(String);
+pub(crate) struct ExportedName(String);
 
-impl std::fmt::Display for ItemName {
+impl std::fmt::Display for ExportedName {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(&self.0)
     }
 }
 
-impl From<&str> for ItemName {
+impl From<&str> for ExportedName {
     fn from(rust_name: &str) -> Self {
         let pascal: String = rust_name
             .split('_')
@@ -80,14 +82,44 @@ impl From<&str> for ItemName {
             })
             .collect();
         if pascal.starts_with(char::is_uppercase) {
-            ItemName(pascal)
+            ExportedName(pascal)
         } else {
-            ItemName(format!("X{pascal}"))
+            ExportedName(format!("X{pascal}"))
         }
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+impl ExportedName {
+    pub(crate) fn of_variant(definition: &str, variant: &str) -> Self {
+        let [definition, variant] = [definition, variant].map(ExportedName::from);
+        ExportedName(format!("{definition}{variant}"))
+    }
+}
+
+macro_rules! helper_names {
+    ($($helper:ident $text:literal),+) => {
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+        pub(crate) enum HelperName {
+            $($helper),+
+        }
+
+        impl HelperName {
+            const ALL: &[&str] = &[$($text),+];
+        }
+
+        impl std::fmt::Display for HelperName {
+            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str(match self {
+                    $(HelperName::$helper => $text),+
+                })
+            }
+        }
+    };
+}
+
+helper_names!(Add "add", Sub "sub", Mul "mul", Div "div", Rem "rem", Neg "neg");
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) struct LocalName(String);
 
 impl std::fmt::Display for LocalName {
@@ -96,20 +128,67 @@ impl std::fmt::Display for LocalName {
     }
 }
 
-impl LocalName {
-    pub(crate) fn new(rust_name: &str, visible: &[LocalName]) -> Self {
+#[derive(Default)]
+pub(crate) struct Scope {
+    introduced: Vec<Introduced>,
+    taken: HashSet<String>,
+    numbered: HashMap<String, usize>,
+}
+
+struct Introduced {
+    name: String,
+    base: String,
+    numbered_before: Option<usize>,
+}
+
+pub(crate) struct Outside(usize);
+
+impl Scope {
+    pub(crate) fn introduce(&mut self, rust_name: &str) -> LocalName {
         let reserved = KEYWORDS.contains(&rust_name)
             || PREDECLARED.contains(&rust_name)
+            || HelperName::ALL.contains(&rust_name)
             || rust_name.starts_with(char::is_uppercase);
         let base = if reserved {
             format!("{rust_name}_")
         } else {
             rust_name.to_string()
         };
-        let free = |name: &String| visible.iter().all(|other| other.0 != *name);
-        let numbered = (2..).map(|n| format!("{base}{n}"));
-        let name = std::iter::once(base.clone()).chain(numbered).find(free);
-        LocalName(name.unwrap_or(base))
+        let numbered_before = self.numbered.get(&base).copied();
+        let (number, name) = self.free(&base, numbered_before.unwrap_or(1));
+        self.numbered.insert(base.clone(), number);
+        self.taken.insert(name.clone());
+        self.introduced.push(Introduced {
+            name: name.clone(),
+            base,
+            numbered_before,
+        });
+        LocalName(name)
+    }
+
+    fn free(&self, base: &str, number: usize) -> (usize, String) {
+        let name = match number {
+            1 => base.to_string(),
+            _ => format!("{base}{number}"),
+        };
+        match self.taken.contains(&name) {
+            true => self.free(base, number + 1),
+            false => (number, name),
+        }
+    }
+
+    pub(crate) fn enter(&self) -> Outside {
+        Outside(self.introduced.len())
+    }
+
+    pub(crate) fn leave(&mut self, outside: Outside) {
+        for introduced in self.introduced.drain(outside.0..).rev() {
+            self.taken.remove(&introduced.name);
+            match introduced.numbered_before {
+                Some(number) => self.numbered.insert(introduced.base, number),
+                None => self.numbered.remove(&introduced.base),
+            };
+        }
     }
 }
 
@@ -144,33 +223,57 @@ mod tests {
     }
 
     #[test]
-    fn when_item_name_with_rust_names_then_returns_pascal_case() {
+    fn when_exported_name_with_rust_names_then_returns_pascal_case() {
         let cases = [
             ("larger_of", "LargerOf"),
             ("_hidden", "Hidden"),
             ("_1", "X1"),
         ];
         for (rust, go) in cases {
-            assert_eq!(ItemName::from(rust).to_string(), go);
+            assert_eq!(ExportedName::from(rust).to_string(), go);
         }
     }
 
     #[test]
-    fn when_local_name_with_visible_names_then_returns_free_name() {
-        let cases: [(&str, &[&str], &str); 6] = [
+    fn when_of_variant_with_rust_names_then_returns_the_enum_before_the_variant() {
+        let name = ExportedName::of_variant("line_kind", "Two_words");
+        assert_eq!(name.to_string(), "LineKindTwoWords");
+    }
+
+    #[test]
+    fn when_introduce_with_names_in_scope_then_returns_free_name() {
+        let cases: [(&str, &[&str], &str); 11] = [
             ("x", &[], "x"),
             ("x", &["x"], "x2"),
+            ("x", &["x", "x"], "x3"),
             ("x", &["x", "x2"], "x3"),
             ("func", &[], "func_"),
             ("uint8", &["uint8_"], "uint8_2"),
+            ("string", &[], "string_"),
+            ("len", &[], "len_"),
+            ("panic", &[], "panic_"),
+            ("add", &[], "add_"),
             ("Max", &[], "Max_"),
         ];
-        for (rust, visible, go) in cases {
-            let visible: Vec<LocalName> = visible
-                .iter()
-                .map(|name| LocalName(name.to_string()))
-                .collect();
-            assert_eq!(LocalName::new(rust, &visible).to_string(), go);
+        for (rust, before, go) in cases {
+            let mut scope = Scope::default();
+            for name in before {
+                scope.introduce(name);
+            }
+            assert_eq!(scope.introduce(rust).to_string(), go);
         }
+    }
+
+    #[test]
+    fn when_leave_with_names_introduced_since_enter_then_returns_only_those_to_be_free() {
+        let mut scope = Scope::default();
+        scope.introduce("x");
+        let outside = scope.enter();
+        for name in ["x", "y", "x"] {
+            scope.introduce(name);
+        }
+        scope.leave(outside);
+        let names = ["x", "y", "x"].map(|name| scope.introduce(name).to_string());
+        assert_eq!(names, ["x2", "y", "x3"]);
     }
 }

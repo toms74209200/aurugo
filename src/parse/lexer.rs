@@ -1,32 +1,36 @@
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+use crate::parse::quoted::quoted;
+
+#[derive(Debug, PartialEq)]
 pub(crate) struct Token<'a> {
     pub(crate) line: usize,
     pub(crate) text: &'a str,
     pub(crate) kind: Kind<'a>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, PartialEq)]
 pub(crate) enum Kind<'a> {
     Name(&'a str),
     Integer {
         magnitude: u128,
         suffix: Option<&'a str>,
     },
+    Text(String),
+    Lifetime,
     Keyword,
     Symbol,
     Unknown,
 }
 
-const KEYWORDS: [&str; 38] = [
-    "Self", "as", "async", "await", "break", "const", "continue", "crate", "dyn", "else", "enum",
-    "extern", "false", "fn", "for", "if", "impl", "in", "let", "loop", "match", "mod", "move",
-    "mut", "pub", "ref", "return", "self", "static", "struct", "super", "trait", "true", "type",
-    "unsafe", "use", "where", "while",
+const KEYWORDS: [&str; 39] = [
+    "_", "Self", "as", "async", "await", "break", "const", "continue", "crate", "dyn", "else",
+    "enum", "extern", "false", "fn", "for", "if", "impl", "in", "let", "loop", "match", "mod",
+    "move", "mut", "pub", "ref", "return", "self", "static", "struct", "super", "trait", "true",
+    "type", "unsafe", "use", "where", "while",
 ];
 
-const SYMBOLS: [&str; 19] = [
-    "->", "==", "!=", "<=", ">=", "&&", "||", "(", ")", "{", "}", ",", ":", ";", "=", "<", ">",
-    "!", "-",
+const SYMBOLS: [&str; 32] = [
+    "->", "=>", "::", "..", "==", "!=", "<=", "&&", "||", "(", ")", "{", "}", ",", ":", ";", "=",
+    "<", ">", "!", "+", "-", "*", "/", "%", "&", "|", ".", "?", "#", "[", "]",
 ];
 
 const RADIXES: [(&str, u32); 3] = [("0x", 16), ("0o", 8), ("0b", 2)];
@@ -98,6 +102,9 @@ fn trivia_length(text: &str) -> Option<usize> {
 }
 
 fn first_kind(text: &str) -> Option<(Kind<'_>, &str)> {
+    if let Some(literal) = quoted(text) {
+        return Some(literal);
+    }
     let word_from = |start: usize| {
         let word = &text[start..];
         let end = word.find(|c: char| match c.is_ascii() {
@@ -114,6 +121,12 @@ fn first_kind(text: &str) -> Option<(Kind<'_>, &str)> {
     let first = text.chars().next()?;
     let word = word_from(0);
     if first.is_ascii_digit() {
+        if let Some(fraction) = text[word.len()..].strip_prefix('.')
+            && !fraction.starts_with(|c: char| c == '.' || c == '_' || c.is_alphabetic())
+        {
+            let float = word.len() + 1 + word_from(word.len() + 1).len();
+            return Some((Kind::Unknown, &text[..float]));
+        }
         return Some((integer(word).unwrap_or(Kind::Unknown), word));
     }
     if text.starts_with("r#") {
@@ -160,20 +173,29 @@ mod tests {
         let cases = [
             ("a_1", Kind::Name("a_1")),
             ("_a", Kind::Name("_a")),
-            ("値", Kind::Unknown),
-            ("a値", Kind::Unknown),
-            ("r#値", Kind::Unknown),
-            ("\u{212b}", Kind::Unknown),
-            ("A\u{30a}b", Kind::Unknown),
             ("fnord", Kind::Name("fnord")),
             ("r#type", Kind::Name("type")),
-            ("r#_", Kind::Unknown),
-            ("r#", Kind::Unknown),
             ("type", Kind::Keyword),
             ("fn", Kind::Keyword),
-            ("_", Kind::Unknown),
+            ("_", Kind::Keyword),
         ];
         for (text, kind) in cases {
+            assert_eq!(
+                lex(text),
+                [Token {
+                    line: 1,
+                    text,
+                    kind
+                }],
+                "{text}"
+            );
+        }
+    }
+
+    #[test]
+    fn when_lex_with_words_that_are_not_names_then_returns_unknown() {
+        for text in ["値", "a値", "r#値", "\u{212b}", "A\u{30a}b", "r#_", "r#"] {
+            let kind = Kind::Unknown;
             assert_eq!(
                 lex(text),
                 [Token {
@@ -229,17 +251,29 @@ mod tests {
 
     #[test]
     fn when_lex_with_symbols_then_returns_the_longest_first() {
-        let cases: [(&str, &[(&str, Kind)]); 5] = [
+        let cases: [(&str, &[(&str, Kind)]); 10] = [
             ("->", &[("->", Kind::Symbol)]),
+            ("=>=", &[("=>", Kind::Symbol), ("=", Kind::Symbol)]),
+            (":::", &[("::", Kind::Symbol), (":", Kind::Symbol)]),
+            ("...", &[("..", Kind::Symbol), (".", Kind::Symbol)]),
+            ("|||", &[("||", Kind::Symbol), ("|", Kind::Symbol)]),
             ("<=<", &[("<=", Kind::Symbol), ("<", Kind::Symbol)]),
+            (
+                ">>=",
+                &[
+                    (">", Kind::Symbol),
+                    (">", Kind::Symbol),
+                    ("=", Kind::Symbol),
+                ],
+            ),
             ("=!", &[("=", Kind::Symbol), ("!", Kind::Symbol)]),
-            ("&&&", &[("&&", Kind::Symbol), ("&", Kind::Unknown)]),
-            ("'é", &[("'", Kind::Unknown), ("é", Kind::Unknown)]),
+            ("+-", &[("+", Kind::Symbol), ("-", Kind::Symbol)]),
+            ("&&&", &[("&&", Kind::Symbol), ("&", Kind::Symbol)]),
         ];
         for (source, expected) in cases {
             let tokens = lex(source);
             let seen: Vec<_> = tokens
-                .iter()
+                .into_iter()
                 .map(|token| (token.text, token.kind))
                 .collect();
             assert_eq!(seen, expected, "{source}");
@@ -247,8 +281,65 @@ mod tests {
     }
 
     #[test]
+    fn when_lex_with_floats_then_returns_each_as_one_unknown() {
+        for text in ["1.0", "1.", "0.5f32", "1_0.2_5"] {
+            let kind = Kind::Unknown;
+            assert_eq!(
+                lex(text),
+                [Token {
+                    line: 1,
+                    text,
+                    kind
+                }],
+                "{text}"
+            );
+        }
+    }
+
+    #[test]
+    fn when_lex_with_integer_before_a_dot_then_returns_the_integer_alone() {
+        for (source, dots) in [("1.max", "."), ("1..2", ".."), ("1._a", ".")] {
+            let tokens = lex(source);
+            assert_eq!((tokens[0].text, tokens[1].text), ("1", dots), "{source}");
+        }
+    }
+
+    #[test]
+    fn when_lex_with_quotes_in_literals_and_comments_then_returns_the_tokens_around_them() {
+        let cases: [(&str, &[(&str, usize)]); 6] = [
+            (
+                r#""/*" a "*/""#,
+                &[(r#""/*""#, 1), ("a", 1), (r#""*/""#, 1)],
+            ),
+            ("\"a\n//\" b", &[("\"a\n//\"", 1), ("b", 2)]),
+            ("'\"' a", &[("'\"'", 1), ("a", 1)]),
+            ("&'a b", &[("&", 1), ("'a", 1), ("b", 1)]),
+            ("// \"\na", &[("a", 2)]),
+            ("/* ' \" */ a", &[("a", 1)]),
+        ];
+        for (source, expected) in cases {
+            let tokens = lex(source);
+            let seen: Vec<_> = tokens
+                .iter()
+                .map(|token| (token.text, token.line))
+                .collect();
+            assert_eq!(seen, expected, "{source}");
+        }
+    }
+
+    #[test]
+    fn when_lex_with_unknown_characters_then_returns_each_alone() {
+        let tokens = lex("@é");
+        let seen: Vec<_> = tokens
+            .into_iter()
+            .map(|token| (token.text, token.kind))
+            .collect();
+        assert_eq!(seen, [("@", Kind::Unknown), ("é", Kind::Unknown)]);
+    }
+
+    #[test]
     fn when_lex_with_trivia_then_returns_each_token_at_its_line() {
-        let cases: [(&str, &[(&str, usize)]); 11] = [
+        let cases: [(&str, &[(&str, usize)]); 12] = [
             ("", &[]),
             ("a", &[("a", 1)]),
             ("\n\n  a\nb", &[("a", 3), ("b", 4)]),
@@ -257,6 +348,10 @@ mod tests {
             ("/* x /* \n y */ */ a", &[("a", 2)]),
             ("/**/a/*/ */b", &[("a", 1), ("b", 1)]),
             ("a /* b */ */ c", &[("a", 1), ("*", 1), ("/", 1), ("c", 1)]),
+            (
+                "a / b // c\n/ d",
+                &[("a", 1), ("/", 1), ("b", 1), ("/", 2), ("d", 2)],
+            ),
             ("// end", &[]),
             ("a /* open", &[("a", 1)]),
             ("a /* /* open */", &[("a", 1)]),

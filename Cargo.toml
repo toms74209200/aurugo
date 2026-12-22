@@ -7,3 +7,7 @@ edition = "2024"
 
 [lints.rust]
 unsafe_code = "forbid"
+
+[[example]]
+name = "random_programs"
+path = "tests/random/generate.rs"

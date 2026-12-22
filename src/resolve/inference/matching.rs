@@ -1,0 +1,947 @@
+use std::collections::HashSet;
+
+use crate::at_least_one::AtLeastOne;
+use crate::error::{Error, Reason};
+use crate::library::Constructor;
+use crate::names::ExportedName;
+use crate::primitive::Sign;
+use crate::program::{
+    Arm, Block, Case, Constant, Constructed, Expr, Kind, Let, LocalId, Otherwise, Pattern,
+};
+use crate::resolve::inference::{Inference, OpenExpr, OpenField, OpenVariant, common};
+use crate::resolve::integer;
+use crate::resolve::unknowns::{Inferred, Literal, Slot, Unknown, Unknowns, Value};
+use crate::syntax;
+
+#[derive(Clone, Copy)]
+enum Matched {
+    Owned(Inferred),
+    Borrowed(Inferred),
+}
+
+impl Matched {
+    fn behind_references(self, unknowns: &Unknowns) -> Self {
+        let (Matched::Owned(ty) | Matched::Borrowed(ty)) = self;
+        match unknowns.found(ty) {
+            Inferred::Reference(_) => {
+                let (_, value) = unknowns.behind(ty);
+                Matched::Borrowed(Inferred::Value(value))
+            }
+            Inferred::Value(_) => self,
+        }
+    }
+
+    fn field(self, ty: Inferred) -> Self {
+        match self {
+            Matched::Owned(_) => Matched::Owned(ty),
+            Matched::Borrowed(_) => Matched::Borrowed(ty),
+        }
+    }
+}
+
+struct WrittenArm {
+    line: usize,
+    pattern: Pattern,
+    value: OpenExpr,
+    reads: Vec<LocalId>,
+}
+
+#[derive(Default)]
+struct Covered {
+    constants: HashSet<Constant>,
+    constructors: HashSet<Constructor>,
+    variants: HashSet<ExportedName>,
+}
+
+impl Covered {
+    fn has(&self, case: &Case) -> bool {
+        match case {
+            Case::Constant(value) => self.constants.contains(value),
+            Case::Constructed(constructed) => {
+                self.constructors.contains(&constructed.constructor())
+            }
+            Case::Variant { name, .. } => self.variants.contains(name),
+        }
+    }
+
+    fn add(&mut self, case: &Case) {
+        match case {
+            Case::Constant(value) => {
+                self.constants.insert(value.clone());
+            }
+            Case::Variant { name, inside, .. } if inside.is_empty() => {
+                self.variants.insert(name.clone());
+            }
+            Case::Variant { .. } => {}
+            Case::Constructed(constructed) => match constructed.payload().map(Box::as_ref) {
+                None | Some(Pattern::Anything(_)) => {
+                    self.constructors.insert(constructed.constructor());
+                }
+                Some(Pattern::Cases(_)) => {}
+            },
+        }
+    }
+
+    fn add_new(&mut self, cases: impl IntoIterator<Item = Case>) -> Vec<Case> {
+        let new = cases.into_iter().filter(|case| {
+            let is_new = !self.has(case);
+            self.add(case);
+            is_new
+        });
+        new.collect()
+    }
+}
+
+struct Reached {
+    arms: AtLeastOne<Arm<Inferred, Unknown>>,
+    otherwise: Option<Otherwise<Inferred, Unknown>>,
+    covered: Covered,
+    reads: Vec<LocalId>,
+}
+
+impl Reached {
+    fn new(cases: AtLeastOne<Case>, value: OpenExpr, reads: Vec<LocalId>) -> Self {
+        let mut covered = Covered::default();
+        covered.add(&cases.first);
+        let first = cases.first;
+        let more = covered.add_new(cases.more);
+        let cases = AtLeastOne { first, more };
+        let first = Arm { cases, value };
+        let more = Vec::new();
+        Reached {
+            arms: AtLeastOne { first, more },
+            otherwise: None,
+            covered,
+            reads,
+        }
+    }
+
+    fn followed_by(mut self, arm: WrittenArm) -> Self {
+        let value = arm.value;
+        match (&self.otherwise, arm.pattern) {
+            (Some(_), _) => return self,
+            (None, Pattern::Anything(binding)) => {
+                let value = Box::new(value);
+                self.otherwise = Some(Otherwise { binding, value });
+            }
+            (None, Pattern::Cases(cases)) => {
+                let Some(cases) = AtLeastOne::new(self.covered.add_new(cases)) else {
+                    return self;
+                };
+                self.arms.more.push(Arm { cases, value });
+            }
+        }
+        self.reads.extend(arm.reads);
+        self
+    }
+}
+
+impl Inference<'_> {
+    pub(super) fn matching(
+        &mut self,
+        subject: &syntax::Expr,
+        arms: &AtLeastOne<syntax::Arm>,
+        expected: Option<Inferred>,
+    ) -> Result<OpenExpr, Error> {
+        let subject = Box::new(self.expr(subject, None)?);
+        let first = self.arm(&arms.first, subject.ty, expected)?;
+        let more = arms
+            .more
+            .iter()
+            .map(|arm| self.arm(arm, subject.ty, expected));
+        let more: Vec<WrittenArm> = more.collect::<Result<_, _>>()?;
+        let types = more.iter().map(|arm| arm.value.ty);
+        let ty = types.fold(first.value.ty, |first, second| {
+            common(&self.unknowns, first, second)
+        });
+        for arm in std::iter::once(&first).chain(&more) {
+            self.coerce(arm.line, arm.value.ty, ty)?;
+        }
+
+        let kind = match first.pattern {
+            Pattern::Anything(binding) => {
+                self.reads.extend(first.reads);
+                let local = binding.unwrap_or_else(|| {
+                    self.locals.push(("value".to_string(), subject.ty));
+                    LocalId(self.locals.len() - 1)
+                });
+                let init = *subject;
+                Kind::Block(Block {
+                    lets: vec![Let { local, init }],
+                    value: Box::new(first.value),
+                })
+            }
+            Pattern::Cases(cases) => {
+                let first = Reached::new(cases, first.value, first.reads);
+                let reached = more.into_iter().fold(first, Reached::followed_by);
+                self.reads.extend(reached.reads);
+                Kind::Match {
+                    subject,
+                    arms: Box::new(reached.arms),
+                    otherwise: reached.otherwise,
+                }
+            }
+        };
+        Ok(Expr { ty, kind })
+    }
+
+    fn arm(
+        &mut self,
+        source: &syntax::Arm,
+        subject: Inferred,
+        expected: Option<Inferred>,
+    ) -> Result<WrittenArm, Error> {
+        let outside = self.visible.len();
+        let pattern = self.pattern(&source.alternatives, Matched::Owned(subject), outside)?;
+        let before = std::mem::take(&mut self.reads);
+        let value = self.expr(&source.value, expected)?;
+        let reads = std::mem::replace(&mut self.reads, before);
+        self.visible.truncate(outside);
+        Ok(WrittenArm {
+            line: source.value.line,
+            pattern,
+            value,
+            reads,
+        })
+    }
+
+    fn pattern(
+        &mut self,
+        alternatives: &AtLeastOne<syntax::Pattern>,
+        matched: Matched,
+        outside: usize,
+    ) -> Result<Pattern, Error> {
+        let first = self.alternative(&alternatives.first, matched, outside)?;
+        let mut more = alternatives.more.iter();
+        more.try_fold(first, |found, alternative| {
+            let next = self.alternative(alternative, matched, outside)?;
+            Ok(match (found, next) {
+                (Pattern::Cases(cases), Pattern::Cases(next)) => {
+                    Pattern::Cases(cases.followed_by(next))
+                }
+                (Pattern::Anything(binding), _) | (_, Pattern::Anything(binding)) => {
+                    Pattern::Anything(binding)
+                }
+            })
+        })
+    }
+
+    fn alternative(
+        &mut self,
+        source: &syntax::Pattern,
+        matched: Matched,
+        outside: usize,
+    ) -> Result<Pattern, Error> {
+        let line = source.line;
+        let unsupported = |construct, name: &str| {
+            let name = name.to_string();
+            let reason = Reason::Meaning { construct, name };
+            Err(Error { line, reason })
+        };
+        let behind = matched.behind_references(&self.unknowns);
+        let (Matched::Owned(expected) | Matched::Borrowed(expected)) = behind;
+        let (value, case) = match &source.form {
+            syntax::PatternForm::Wildcard => return Ok(Pattern::Anything(None)),
+            syntax::PatternForm::Binding(name) => match Constructor::new(name) {
+                Some(constructor) => {
+                    self.constructor_pattern(line, constructor, &[], behind, outside)?
+                }
+                None => {
+                    let ty = match matched {
+                        Matched::Owned(ty) => ty,
+                        Matched::Borrowed(ty) => self.unknowns.reference(line, ty),
+                    };
+                    let local = self.bound(line, name, ty, outside)?;
+                    return Ok(Pattern::Anything(Some(local)));
+                }
+            },
+            syntax::PatternForm::Tuple { name, fields } => match Constructor::new(name) {
+                Some(constructor) => {
+                    self.constructor_pattern(line, constructor, fields, behind, outside)?
+                }
+                None => return unsupported("pattern", name),
+            },
+            syntax::PatternForm::Bool(value) => {
+                (Value::Bool, Case::Constant(Constant::Bool(*value)))
+            }
+            syntax::PatternForm::Integer {
+                sign,
+                magnitude,
+                suffix,
+            } => {
+                let suffix = match suffix {
+                    None => None,
+                    Some(suffix) => match integer(suffix) {
+                        Some(integer) => Some(integer),
+                        None => return unsupported("type", suffix),
+                    },
+                };
+                let magnitude = *magnitude;
+                let sign = match magnitude {
+                    0 => Sign::Positive,
+                    _ => *sign,
+                };
+                let ty = self.unknowns.integer(Literal { line, magnitude }, suffix);
+                let value = Constant::Integer { sign, magnitude };
+                (Value::OpenInteger(ty), Case::Constant(value))
+            }
+            syntax::PatternForm::Text(value) => {
+                let value = Constant::Text(value.clone());
+                (Value::Str, Case::Constant(value))
+            }
+            syntax::PatternForm::Variant { path, fields } => {
+                let (ty, variant) = self.variant(path, Some(expected))?;
+                let written = |declared| match fields {
+                    syntax::Fields::Named(written) => with_names(declared, written),
+                    syntax::Fields::Tuple(written) => {
+                        in_order(line, &path.variant.text, declared, written)
+                    }
+                    syntax::Fields::Unit => in_order(line, &path.variant.text, declared, &[]),
+                };
+                let case = match variant {
+                    OpenVariant::Unit(name) => {
+                        written(&[])?;
+                        Case::Constant(Constant::Unit(name))
+                    }
+                    OpenVariant::WithFields(name, declared) => {
+                        self.case(name, written(&declared)?, behind, outside)?
+                    }
+                    OpenVariant::Constructed(constructed) => {
+                        let written = match fields {
+                            syntax::Fields::Unit => &[][..],
+                            syntax::Fields::Tuple(written) => written,
+                            syntax::Fields::Named(written) => match written.first() {
+                                None => &[][..],
+                                Some(syntax::Listed::Rest) => &[syntax::Listed::Rest],
+                                Some(syntax::Listed::Field((name, _))) => {
+                                    let line = name.line;
+                                    let construct = "field";
+                                    let name = name.text.clone();
+                                    let reason = Reason::Meaning { construct, name };
+                                    return Err(Error { line, reason });
+                                }
+                            },
+                        };
+                        self.construction_pattern(line, constructed, written, behind, outside)?
+                    }
+                };
+                (ty, case)
+            }
+        };
+        self.coerce(line, Inferred::Value(value), expected)?;
+        let more = Vec::new();
+        Ok(Pattern::Cases(AtLeastOne { first: case, more }))
+    }
+
+    fn constructor_pattern(
+        &mut self,
+        line: usize,
+        constructor: Constructor,
+        written: &[syntax::Listed<AtLeastOne<syntax::Pattern>>],
+        behind: Matched,
+        outside: usize,
+    ) -> Result<(Value, Case), Error> {
+        let (Matched::Owned(expected) | Matched::Borrowed(expected)) = behind;
+        let (ty, constructed) = self.constructed(line, constructor, Some(expected));
+        let case = self.construction_pattern(line, constructed, written, behind, outside)?;
+        Ok((ty, case))
+    }
+
+    fn construction_pattern(
+        &mut self,
+        line: usize,
+        constructed: Constructed<Slot, Slot>,
+        written: &[syntax::Listed<AtLeastOne<syntax::Pattern>>],
+        behind: Matched,
+        outside: usize,
+    ) -> Result<Case, Error> {
+        let name = constructed.constructor().name();
+        let declared: Vec<&Slot> = constructed.payload().into_iter().collect();
+        let written = in_order(line, name, &declared, written)?;
+        let pattern = match written.first() {
+            None => Pattern::Anything(None),
+            Some((slot, alternatives)) => {
+                let behind = behind.field(Inferred::Value(Value::Open(***slot)));
+                self.pattern(alternatives, behind, outside)?
+            }
+        };
+        Ok(Case::Constructed(
+            constructed.map(|_| Box::new(pattern), |_| ()),
+        ))
+    }
+
+    fn case(
+        &mut self,
+        name: ExportedName,
+        written: Written<'_>,
+        behind: Matched,
+        outside: usize,
+    ) -> Result<Case, Error> {
+        let patterns = written.into_iter().map(|(field, alternatives)| {
+            let pattern = self.pattern(alternatives, behind.field(field.ty), outside)?;
+            Ok((field.stored.name.clone(), pattern))
+        });
+        let patterns: Vec<_> = patterns.collect::<Result<_, _>>()?;
+        let start = (Vec::new(), Vec::new());
+        let (bindings, inside) =
+            patterns
+                .into_iter()
+                .fold(start, |(mut bindings, mut inside), (name, pattern)| {
+                    match pattern {
+                        Pattern::Anything(None) => {}
+                        Pattern::Anything(Some(local)) => bindings.push((name, local)),
+                        Pattern::Cases(cases) => inside.push((name, cases)),
+                    }
+                    (bindings, inside)
+                });
+        Ok(Case::Variant {
+            name,
+            bindings,
+            inside,
+        })
+    }
+
+    fn bound(
+        &mut self,
+        line: usize,
+        name: &str,
+        ty: Inferred,
+        outside: usize,
+    ) -> Result<LocalId, Error> {
+        let mut bound = self.visible[outside..].iter();
+        let bound = bound.find(|id| self.locals[id.0].0 == name).copied();
+        if let Some(local) = bound {
+            self.coerce(line, ty, self.locals[local.0].1)?;
+            return Ok(local);
+        }
+        let local = LocalId(self.locals.len());
+        self.locals.push((name.to_string(), ty));
+        self.visible.push(local);
+        Ok(local)
+    }
+}
+
+type Written<'a, T = OpenField> = Vec<(&'a T, &'a AtLeastOne<syntax::Pattern>)>;
+
+fn in_order<'a, T>(
+    line: usize,
+    variant: &str,
+    declared: &'a [T],
+    written: &'a [syntax::Listed<AtLeastOne<syntax::Pattern>>],
+) -> Result<Written<'a, T>, Error> {
+    let given = |listed: &'a [syntax::Listed<AtLeastOne<syntax::Pattern>>]| {
+        let given = listed.iter().filter_map(|listed| match listed {
+            syntax::Listed::Field(inside) => Some(inside),
+            syntax::Listed::Rest => None,
+        });
+        given.collect::<Vec<_>>()
+    };
+    let is_rest = |listed| matches!(listed, &syntax::Listed::Rest);
+    let rest = written.iter().position(is_rest);
+    let (start, end) = written.split_at(rest.unwrap_or(written.len()));
+    let (start, end) = (given(start), given(end));
+    let omitted = declared.len().checked_sub(start.len() + end.len());
+    match (rest, omitted) {
+        (Some(_), Some(omitted)) | (None, Some(omitted @ 0)) => {
+            let declared_at_end = declared.iter().skip(start.len() + omitted);
+            let start = declared.iter().zip(start);
+            Ok(start.chain(declared_at_end.zip(end)).collect())
+        }
+        (None, Some(_)) | (_, None) => Err(Error {
+            line,
+            reason: Reason::Meaning {
+                construct: "number of fields for",
+                name: variant.to_string(),
+            },
+        }),
+    }
+}
+
+fn with_names<'a>(
+    declared: &'a [OpenField],
+    written: &'a [syntax::Listed<(syntax::Name, AtLeastOne<syntax::Pattern>)>],
+) -> Result<Written<'a>, Error> {
+    let given = written.iter().filter_map(|listed| match listed {
+        syntax::Listed::Field(field) => Some(field),
+        syntax::Listed::Rest => None,
+    });
+    let found = given.map(|(name, inside)| {
+        let mut declared = declared.iter();
+        let field = declared.find(|field| field.rust_name == name.text);
+        let field = field.ok_or_else(|| Error {
+            line: name.line,
+            reason: Reason::Meaning {
+                construct: "field",
+                name: name.text.clone(),
+            },
+        })?;
+        Ok((field, inside))
+    });
+    found.collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::parse::parse;
+    use crate::primitive::Integer;
+    use crate::program::{Function, Type, TypeId, Usage};
+    use crate::resolve::resolve;
+    use std::rc::Rc;
+
+    #[test]
+    fn when_matching_with_each_pattern_then_returns_the_cases_it_covers() {
+        let name = |text: &str| ExportedName::from(text);
+        let integer = |sign, magnitude| Case::Constant(Constant::Integer { sign, magnitude });
+        let bool = |value| Case::Constant(Constant::Bool(value));
+        let text = |value: &str| Case::Constant(Constant::Text(value.to_string()));
+        let unit = |text| Case::Constant(Constant::Unit(name(text)));
+        let variant = |text, inside| Case::Variant {
+            name: name(text),
+            bindings: vec![],
+            inside,
+        };
+        let only = |first| AtLeastOne {
+            first,
+            more: vec![],
+        };
+        let one = || integer(Sign::Positive, 1);
+        let two = || integer(Sign::Positive, 2);
+        let field = |text, case| (name(text), only(case));
+        let either = |first, second| AtLeastOne {
+            first,
+            more: vec![second],
+        };
+        let cases = [
+            ("i8", "1", only(one())),
+            ("i8", "-1i8", only(integer(Sign::Negative, 1))),
+            ("i8", "-0", only(integer(Sign::Positive, 0))),
+            ("i8", "1 | 2", either(one(), two())),
+            ("bool", "true", only(bool(true))),
+            ("&str", "\"a\"", only(text("a"))),
+            ("U", "U::A", only(unit("UA"))),
+            ("U", "U::B()", only(unit("UB"))),
+            ("U", "U::A {} | U::B(..)", either(unit("UA"), unit("UB"))),
+            ("&U", "U::A", only(unit("UA"))),
+            ("E", "E::A", only(variant("EA", vec![]))),
+            ("E", "E::A(..)", only(variant("EA", vec![]))),
+            ("E", "E::B { .. }", only(variant("EB", vec![]))),
+            ("E", "E::B(_, _, _)", only(variant("EB", vec![]))),
+            ("E", "E::B(_, _ | 1, _)", only(variant("EB", vec![]))),
+            ("&E", "E::B(1, _, _)", {
+                only(variant("EB", vec![field("Field0", one())]))
+            }),
+            ("E", "E::B(1, ..)", {
+                only(variant("EB", vec![field("Field0", one())]))
+            }),
+            ("E", "E::B(.., 1)", {
+                only(variant("EB", vec![field("Field2", one())]))
+            }),
+            ("E", "E::B(.., 1, _)", {
+                only(variant("EB", vec![field("Field1", one())]))
+            }),
+            ("E", "E::B(1, .., 2)", {
+                let inside = vec![field("Field0", one()), field("Field2", two())];
+                only(variant("EB", inside))
+            }),
+            ("E", "E::B(1, _, .., 2)", {
+                let inside = vec![field("Field0", one()), field("Field2", two())];
+                only(variant("EB", inside))
+            }),
+            ("E", "E::C { d: E::A, c: U::A | U::B }", {
+                let units = (name("C"), either(unit("UA"), unit("UB")));
+                let inside = vec![field("D", variant("EA", vec![])), units];
+                only(variant("EC", inside))
+            }),
+        ];
+        for (ty, pattern, expected) in cases {
+            let source = format!(
+                "enum U {{ A, B() }} enum E {{ A, B(i8, i8, i8), C {{ c: U, d: &'static E }} }}
+                fn f(a: {ty}) -> bool {{ match a {{ {pattern} => true, _ => false }} }}"
+            );
+            let program = resolve(&parse(&source).unwrap()).unwrap();
+            let found = &program.functions[0].body.value.kind;
+            let is_expected = matches!(
+                found,
+                Kind::Match { arms, .. } if arms.first.cases == expected
+            );
+            assert!(is_expected, "{pattern}: {found:?}");
+        }
+    }
+
+    #[test]
+    fn when_matching_with_each_pattern_of_the_library_then_returns_the_cases_it_covers() {
+        let one = || {
+            let sign = Sign::Positive;
+            let magnitude = 1;
+            let first = Case::Constant(Constant::Integer { sign, magnitude });
+            let more = vec![];
+            Box::new(Pattern::Cases(AtLeastOne { first, more }))
+        };
+        let anything = || Box::new(Pattern::Anything(None));
+        let cases = [
+            ("Option<u8>", "None", Constructed::None(())),
+            ("&Option<u8>", "None", Constructed::None(())),
+            ("Option<u8>", "Option::None", Constructed::None(())),
+            ("Option<u8>", "Option::None {}", Constructed::None(())),
+            ("Option<u8>", "Some(..)", Constructed::Some(anything())),
+            (
+                "Option<u8>",
+                "Option::Some { .. }",
+                Constructed::Some(anything()),
+            ),
+            (
+                "Result<bool, u8>",
+                "Result::Ok(_)",
+                Constructed::Ok(anything(), ()),
+            ),
+            ("Option<u8>", "Some(1)", Constructed::Some(one())),
+            (
+                "Result<bool, u8>",
+                "Result::Err(1)",
+                Constructed::Err(one(), ()),
+            ),
+            ("&Result<Option<u8>, u8>", "Ok(Some(_))", {
+                let first = Case::Constructed(Constructed::Some(anything()));
+                let more = vec![];
+                let some = Pattern::Cases(AtLeastOne { first, more });
+                Constructed::Ok(Box::new(some), ())
+            }),
+        ];
+        for (ty, pattern, expected) in cases {
+            let source =
+                format!("fn f(a: {ty}) -> bool {{ match a {{ {pattern} => true, _ => false }} }}");
+            let program = resolve(&parse(&source).unwrap()).unwrap();
+            let found = &program.functions[0].body.value.kind;
+            let is_expected = matches!(
+                found,
+                Kind::Match { arms, .. } if arms.first.cases.first == Case::Constructed(expected)
+            );
+            assert!(is_expected, "{pattern}: {found:?}");
+        }
+    }
+
+    #[test]
+    fn when_matching_with_binding_in_library_pattern_then_returns_its_type() {
+        let byte = Type::Integer(Integer::U8);
+        let borrowed = |ty: &Type| Type::Reference(Rc::new(ty.clone()));
+        let cases = [
+            ("Option<u8>", "Some(b)", byte.clone()),
+            ("&Option<u8>", "Some(b)", borrowed(&byte)),
+            ("Option<Option<u8>>", "Some(Some(b))", byte.clone()),
+            ("Option<&Option<u8>>", "Some(Some(b))", borrowed(&byte)),
+            ("&Option<&str>", "Some(b)", borrowed(&Type::Str)),
+            ("Result<u8, bool>", "Err(b)", Type::Bool),
+            ("&Result<u8, String>", "Err(b)", borrowed(&Type::String)),
+            ("Option<u8>", "b", Type::Option(Rc::new(byte.clone()))),
+        ];
+        for (ty, pattern, expected) in cases {
+            let source =
+                format!("fn f(a: {ty}) -> bool {{ match a {{ {pattern} => true, _ => false }} }}");
+            let program = resolve(&parse(&source).unwrap()).unwrap();
+            assert_eq!(program.functions[0].locals[1].ty, expected, "{pattern}");
+        }
+    }
+
+    #[test]
+    fn when_matching_with_value_of_open_type_then_returns_the_type_of_its_later_use() {
+        let source =
+            "fn f(a: u8) -> bool { match None { Some(b) => Some(b) == Some(a), _ => true } }";
+        let program = resolve(&parse(source).unwrap()).unwrap();
+        assert_eq!(
+            program.functions[0].locals[1].ty,
+            Type::Integer(Integer::U8)
+        );
+    }
+
+    #[test]
+    fn when_matching_with_binding_then_returns_reference_for_what_is_behind_one() {
+        let byte = Type::Integer(Integer::U8);
+        let of_enum = Type::Defined(TypeId(0));
+        let borrowed = |ty: &Type| Type::Reference(Rc::new(ty.clone()));
+        let cases = [
+            ("E", "b", of_enum.clone()),
+            ("&E", "b", borrowed(&of_enum)),
+            ("E", "E::A(b, ..)", byte.clone()),
+            ("&E", "E::A(b, ..)", borrowed(&byte)),
+            ("&E", "E::B { b }", borrowed(&Type::Bool)),
+            ("&E", "E::C(b)", borrowed(&Type::String)),
+            ("E", "E::A(_, b)", borrowed(&of_enum)),
+            ("&E", "E::A(_, b)", borrowed(&borrowed(&of_enum))),
+            ("E", "E::A(_, E::A(b, _))", borrowed(&byte)),
+            ("&E", "E::A(_, E::A(_, b))", {
+                borrowed(&borrowed(&of_enum))
+            }),
+        ];
+        for (ty, pattern, expected) in cases {
+            let source = format!(
+                "enum E {{ A(u8, &'static E), B {{ b: bool }}, C(String) }}
+                fn f(a: {ty}) -> bool {{ match a {{ {pattern} => true, _ => false }} }}"
+            );
+            let program = resolve(&parse(&source).unwrap()).unwrap();
+            assert_eq!(
+                program.functions[0].locals[1].ty, expected,
+                "{ty} {pattern}"
+            );
+        }
+    }
+
+    #[test]
+    fn when_matching_with_binding_to_reference_then_returns_program() {
+        for (field, body) in [
+            ("&'static E", "match b { E::B => true, _ => false }"),
+            ("&'static E", "g(b) && b == b && *b == &E::B && **b == E::B"),
+            ("&'static E", "g(match a { E::A(c) => b, E::B => &E::B })"),
+            (
+                "&'static str",
+                "match b { \"c\" => b.is_empty(), _ => false }",
+            ),
+            ("&'static str", "h(b) && b == b && *b == \"c\""),
+            ("&'static str", "b == &c && &c == b"),
+            ("&'static String", "h(b) && h(*b) && **b == \"c\""),
+        ] {
+            let source = format!(
+                "#[derive(PartialEq)] enum E {{ A({field}), B }}
+                fn g(a: &E) -> bool {{ true }} fn h(a: &str) -> bool {{ true }}
+                fn f(a: &E, c: String) -> bool {{ match a {{ E::A(b) => {body}, E::B => false }} }}"
+            );
+            assert!(resolve(&parse(&source).unwrap()).is_ok(), "{body}");
+        }
+    }
+
+    #[test]
+    fn when_matching_with_references_to_values_then_returns_the_result_of_operators_as_values() {
+        let byte = Type::Integer(Integer::I8);
+        let borrowed = |ty: &Type| Type::Reference(Rc::new(ty.clone()));
+        let cases = [
+            ("b + 1", byte.clone()),
+            ("1 + b", byte.clone()),
+            ("b * b", byte.clone()),
+            ("-b", byte.clone()),
+            ("*b", byte.clone()),
+            ("b", borrowed(&byte)),
+            ("!c", Type::Bool),
+            ("*c", Type::Bool),
+            ("b < b", Type::Bool),
+            ("c == c", Type::Bool),
+        ];
+        for (body, expected) in cases {
+            let source = format!(
+                "enum E {{ A(i8, bool) }}
+                fn f(a: &E) -> bool {{ match a {{ E::A(b, c) => {{ let d = {body}; true }} }} }}"
+            );
+            let program = resolve(&parse(&source).unwrap()).unwrap();
+            assert_eq!(program.functions[0].locals[3].ty, expected, "{body}");
+        }
+    }
+
+    #[test]
+    fn when_matching_with_name_in_many_alternatives_then_returns_one_local() {
+        let source = "enum E { A(u8, u8), B { b: u8, c: u8 } }
+            fn g(a: u8, b: u8) -> u8 { a }
+            fn f(a: E) -> u8 { match a { E::A(b, c) | E::B { c, b } => g(b, c) } }";
+        let program = resolve(&parse(source).unwrap()).unwrap();
+        let Function { locals, body, .. } = &program.functions[1];
+        let local = |local| Expr {
+            ty: Type::Integer(Integer::U8),
+            kind: Kind::Local(LocalId(local)),
+        };
+        let names: Vec<&str> = locals.iter().map(|local| local.name.as_str()).collect();
+        assert_eq!(names, ["a", "b", "c"]);
+        let variant = |name, fields: [(&str, usize); 2]| Case::Variant {
+            name: ExportedName::from(name),
+            bindings: fields
+                .map(|(name, local)| (ExportedName::from(name), LocalId(local)))
+                .into(),
+            inside: vec![],
+        };
+        let expected = Arm {
+            cases: AtLeastOne {
+                first: variant("EA", [("Field0", 1), ("Field1", 2)]),
+                more: vec![variant("EB", [("C", 2), ("B", 1)])],
+            },
+            value: Expr {
+                ty: Type::Integer(Integer::U8),
+                kind: Kind::Call {
+                    function: ExportedName::from("g"),
+                    arguments: vec![local(1), local(2)],
+                },
+            },
+        };
+        let found = &body.value.kind;
+        let is_expected = matches!(found, Kind::Match { arms, .. } if arms.first == expected);
+        assert!(is_expected, "{found:?}");
+    }
+
+    #[test]
+    fn when_matching_with_binding_that_is_never_read_then_returns_only_the_others() {
+        let source = "enum E { A(u8, u8), B(&'static E) }
+            fn f(a: E) -> u8 {
+                match a { E::A(b, c) => b, E::B(E::A(d, e)) => *e, other => 1 }
+            }";
+        let program = resolve(&parse(source).unwrap()).unwrap();
+        let variant = |name, field, local, inside| Case::Variant {
+            name: ExportedName::from(name),
+            bindings: vec![(ExportedName::from(field), LocalId(local))],
+            inside,
+        };
+        let expected = [
+            variant("EA", "Field0", 1, vec![]),
+            Case::Variant {
+                name: ExportedName::from("EB"),
+                bindings: vec![],
+                inside: vec![(
+                    ExportedName::from("Field0"),
+                    AtLeastOne {
+                        first: variant("EA", "Field1", 4, vec![]),
+                        more: vec![],
+                    },
+                )],
+            },
+        ];
+        let found = &program.functions[0].body.value.kind;
+        let is_expected = matches!(
+            found,
+            Kind::Match { arms, otherwise: Some(Otherwise { binding: None, .. }), .. }
+                if arms.iter().map(|arm| &arm.cases.first).eq(&expected)
+        );
+        assert!(is_expected, "{found:?}");
+    }
+
+    #[test]
+    fn when_matching_with_binding_named_as_local_then_returns_the_local_after_the_arm() {
+        let source = "fn f(a: u8, b: u8) -> u8 { let c = match b { 0 => 1, a => a }; a }";
+        let program = resolve(&parse(source).unwrap()).unwrap();
+        let Block { lets, value } = &program.functions[0].body;
+        assert!(matches!(
+            &lets[0].init.kind,
+            Kind::Match { otherwise: Some(Otherwise { value, .. }), .. }
+                if value.kind == Kind::Local(LocalId(2))
+        ));
+        assert_eq!(value.kind, Kind::Local(LocalId(0)));
+    }
+
+    #[test]
+    fn when_matching_with_arms_that_cannot_be_reached_then_returns_the_others() {
+        let cases = [
+            ("E", "E::A => 0, E::A => 1, _ => 2", vec![0]),
+            ("E", "E::B(_) => 0, E::B(1) => 1, _ => 2", vec![0]),
+            (
+                "E",
+                "E::B(1) => 0, E::B(b) => 1, E::B(_) => 2, _ => 3",
+                vec![0, 1],
+            ),
+            ("E", "E::B(1) => 0, E::B(1) => 1, _ => 2", vec![0, 1]),
+            ("E", "E::A => 0, _ => 1, E::B(_) => 2", vec![0]),
+            ("E", "E::A => 0, b => 1, _ => 2", vec![0]),
+            ("i8", "0 => 0, -0 => 1, 1 => 2, _ => 3", vec![0, 2]),
+            ("i8", "0 => 0, 0 | 1 => 1, _ => 2", vec![0, 1]),
+            ("&str", "\"\" => 0, \"\" => 1, _ => 2", vec![0]),
+            ("bool", "true => 0, true => 1, false => 2", vec![0, 2]),
+        ];
+        for (ty, arms, expected) in cases {
+            let source =
+                format!("enum E {{ A, B(u8) }} fn f(a: {ty}) -> u8 {{ match a {{ {arms} }} }}");
+            let program = resolve(&parse(&source).unwrap()).unwrap();
+            let expected = expected.into_iter().map(|magnitude| Kind::Integer {
+                ty: Integer::U8,
+                sign: Sign::Positive,
+                magnitude,
+            });
+            let expected: Vec<Kind<Type>> = expected.collect();
+            let found = &program.functions[0].body.value.kind;
+            let is_expected = matches!(
+                found,
+                Kind::Match { arms, .. } if arms.iter().map(|arm| &arm.value.kind).eq(&expected)
+            );
+            assert!(is_expected, "{arms}: {found:?}");
+        }
+    }
+
+    #[test]
+    fn when_matching_with_alternative_of_earlier_arm_then_returns_it_once() {
+        let source = "fn f(a: u8) -> u8 { match a { 0 | 1 => 0, 1 | 2 | 2 => 1, _ => 2 } }";
+        let program = resolve(&parse(source).unwrap()).unwrap();
+        let two = Case::Constant(Constant::Integer {
+            sign: Sign::Positive,
+            magnitude: 2,
+        });
+        assert!(matches!(
+            &program.functions[0].body.value.kind,
+            Kind::Match { arms, .. } if arms.more[0].cases.iter().eq([&two])
+        ));
+    }
+
+    #[test]
+    fn when_matching_with_locals_then_returns_as_read_only_those_in_arms_that_can_be_reached() {
+        let cases = [
+            ("0 => b, _ => 1", Usage::Read),
+            ("0 => 1, _ => b", Usage::Read),
+            ("_ => 1, 0 => b", Usage::NeverRead),
+            ("0 => 1, 0 => b, _ => 2", Usage::NeverRead),
+            ("0 => b, 0 => b, _ => 2", Usage::Read),
+        ];
+        for (arms, expected) in cases {
+            let source = format!("fn f(a: u8, b: u8) -> u8 {{ match a {{ {arms} }} }}");
+            let program = resolve(&parse(&source).unwrap()).unwrap();
+            assert_eq!(program.functions[0].locals[1].usage, expected, "{arms}");
+        }
+    }
+
+    #[test]
+    fn when_matching_with_only_one_arm_for_every_value_then_returns_block() {
+        let cases = [("b", "b"), ("_", "value")];
+        for (pattern, name) in cases {
+            let source = format!("fn f(a: u8) -> bool {{ match a {{ {pattern} => true }} }}");
+            let program = resolve(&parse(&source).unwrap()).unwrap();
+            let Function { locals, body, .. } = &program.functions[0];
+            let expected = Kind::Block(Block {
+                lets: vec![Let {
+                    local: LocalId(1),
+                    init: Expr {
+                        ty: Type::Integer(Integer::U8),
+                        kind: Kind::Local(LocalId(0)),
+                    },
+                }],
+                value: Box::new(Expr {
+                    ty: Type::Bool,
+                    kind: Kind::Bool(true),
+                }),
+            });
+            assert_eq!(body.value.kind, expected, "{pattern}");
+            assert_eq!(locals[1].name, name);
+        }
+    }
+
+    #[test]
+    fn when_matching_with_integers_as_values_then_returns_one_type_for_all_arms() {
+        let source = "fn f(a: u8) -> u8 { let b = match a { 1 => 2, _ => match a { _ => 3 } }; b }";
+        let program = resolve(&parse(source).unwrap()).unwrap();
+        let locals = program.functions[0].locals.iter();
+        let types: Vec<&Type> = locals.map(|local| &local.ty).collect();
+        assert_eq!(types, [&Type::Integer(Integer::U8); 3]);
+    }
+
+    #[test]
+    fn when_matching_with_other_types_then_returns_the_line_of_the_first() {
+        let cases = [
+            ("true => 1,\n_ => 2", 2),
+            ("0 => 1,\n_ => true", 3),
+            ("0 => b,\n_ => true", 3),
+            ("0 => true,\n_ => b", 3),
+            ("0 => 1,\n\"a\" => 2", 3),
+            ("0 => 1,\nE::A(_) => 2", 3),
+            ("0u8 => 1,\n1i8 => 2", 3),
+            ("0 => 1,\nNone => 2", 3),
+            ("0 => 1,\nOk(_) => 2", 3),
+        ];
+        for (arms, line) in cases {
+            let source = format!(
+                "enum E {{ A(u8) }} fn f(a: u8, b: &String) -> u8 {{ match a {{\n{arms}\n}} }}"
+            );
+            let reason = Reason::Types;
+            let expected = Error { line, reason };
+            assert_eq!(resolve(&parse(&source).unwrap()), Err(expected), "{arms}");
+        }
+    }
+}
