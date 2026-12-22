@@ -1,0 +1,6 @@
+review = true
+text = '''
+The Go code behaves as the Rust code does (docs/design.md §3.1).
+- A construct is mapped by a rule that holds for every use of it. A shape the rule does not hold for is rejected with `unsupported`, naming the construct and its position, never guessed or dropped
+- Where Go and Rust differ, such as shared slices and maps, integer width or a sentinel in place of an `Option`, the rule keeps Rust's behavior
+- A change to what is translated updates the coverage in docs/design.md §9'''

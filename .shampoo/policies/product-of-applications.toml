@@ -1,0 +1,23 @@
+review = true
+text = '''
+Recognize it by: one value run through several checks or steps, each with
+its own `if`, the results collected by hand.
+
+Concepts: a product type states a conjunction—several propositions holding
+together. Applying independent functions to the same value yields that
+conjunction without hand-written branching.
+
+Instead of:
+```rust
+let mut out = src.to_owned();
+if cfg.trim { out = trim_trailing_whitespace(&out); }
+if cfg.newline { out = end_with_newline(&out); }
+```
+
+Tests no longer needed: every combination of steps on and off. Each step
+is tested alone, and adding one changes no other test.'''
+example = '''
+```rust
+let steps: Vec<Step> = profile.steps();
+let out = steps.iter().try_fold(src.to_owned(), |text, step| step.apply(&text))?;
+```'''

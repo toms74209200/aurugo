@@ -1,0 +1,37 @@
+review = true
+text = '''
+Recognize it by: a struct of optional or boolean fields where only some
+combinations are valid; or an earlier step returning a bare flag whose meaning
+a later step must reconstruct by branching.
+
+Concepts: a sum type (`enum`) is a disjunction: a value proves one case among
+mutually exclusive alternatives, carrying only the data valid in that case.
+Constructing the enum introduces the disjunction; case analysis (`match`)
+eliminates it by showing that every case yields the conclusion—cases that share
+the same proof may be handled together. By contrast, a struct of options states
+a conjunction of maybes, admitting combinations that cannot occur.
+
+Instead of:
+```rust
+struct Outcome { changed: bool, error: Option<String>, output: Option<String> }
+if o.error.is_some() { return 2; }
+if o.changed { return 1; }
+0
+```
+
+Tests no longer needed: the combinations that cannot occur, such as an
+error with an output, or `changed: true` with `output: None`.'''
+example = '''
+```rust
+pub enum Outcome {
+    Unchanged,
+    Changed(String),
+    Rejected(SyntaxError),
+}
+
+let code = match outcome {
+    Outcome::Unchanged => 0,
+    Outcome::Changed(_) => 1,
+    Outcome::Rejected(_) => 2,
+};
+```'''

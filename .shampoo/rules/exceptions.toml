@@ -1,0 +1,5 @@
+rule = 'The only exception is `#[expect(<lint>, reason = "<reason>")]`. `allow`, `rustfmt::skip`, `cfg_attr` and crate-level exceptions are prohibited.'
+check = "exceptions"
+transitions = ["edit", "task", "pr"]
+paths = ["scripts/brief.sh", "**.rs", "sg/rules/exceptions.yml", "scripts/check-sg.sh", "scripts/ast-grep.sh"]
+judge = { exit = { 1 = "task-failure", other = "workflow-failure" } }

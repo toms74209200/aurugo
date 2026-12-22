@@ -1,0 +1,2 @@
+command = "scripts/brief.sh scripts/test-small.sh"
+size = "small"

@@ -1,0 +1,6 @@
+text = '''
+A design choice is settled by the first of these that answers it, without
+asking: the task issue, docs/design.md, earlier answers to `shampoo ask`
+issues, the policies. Ask a human for a choice that none of them settles and
+that changes the generated Go or the command line. Any other choice is the
+agent's: it takes the simplest alternative and states it in the PR body.'''

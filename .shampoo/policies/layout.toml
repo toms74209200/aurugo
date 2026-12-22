@@ -1,0 +1,6 @@
+review = true
+text = '''
+- `src/main.rs` is the only file with side effects: it reads the arguments and the files, calls the library and writes the result. Everything else is pure
+- The library has one module per concern of the translation, such as sums, products or results, in `src/<concern>.rs`; a concern that outgrows one file gets `src/<concern>/`
+- One responsibility per file, named after it in snake_case
+- White-box tests sit at the end of their file as `#[cfg(test)] mod tests`'''
