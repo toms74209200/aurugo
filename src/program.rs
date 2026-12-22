@@ -1,3 +1,5 @@
+use std::collections::BTreeSet;
+
 use crate::names::ItemName;
 use crate::primitive::{Arithmetic, Integer, Operator, Sign};
 
@@ -12,6 +14,7 @@ pub(crate) struct Function {
     pub(crate) parameters: Vec<LocalId>,
     pub(crate) locals: Vec<Local<Type>>,
     pub(crate) result: Type,
+    pub(crate) str_methods: BTreeSet<StrMethod>,
     pub(crate) body: Block<Type>,
 }
 
@@ -27,6 +30,13 @@ pub(crate) enum Type {
 pub(crate) enum Referent {
     Str,
     String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum StrMethod {
+    Len,
+    IsEmpty,
+    ToString,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -89,6 +99,10 @@ pub(crate) enum Kind<T> {
         function: ItemName,
         arguments: Vec<Expr<T>>,
     },
+    StrMethod {
+        method: StrMethod,
+        receiver: Box<Expr<T>>,
+    },
     If {
         condition: Box<Expr<T>>,
         then: Block<T>,
@@ -149,6 +163,10 @@ impl<T> Expr<T> {
                     .into_iter()
                     .map(|argument| argument.map(convert))
                     .collect(),
+            },
+            Kind::StrMethod { method, receiver } => Kind::StrMethod {
+                method,
+                receiver: Box::new(receiver.map(convert)),
             },
             Kind::If {
                 condition,

@@ -99,7 +99,7 @@ mod tests {
             ("fn f() -> bool { let (a, b) = c; true }", "(", "a name"),
             ("fn f() -> bool { 'a' }", "'a'", "an expression"),
             ("fn f() -> bool { a & b }", "&", "}"),
-            ("fn f() -> bool { a == 1.0 }", ".", "}"),
+            ("fn f() -> bool { a == 1.0 }", "1.0", "an expression"),
             ("fn f() -> bool { a == | b }", "|", "an expression"),
             ("fn f() -> bool { loop {} }", "loop", "an expression"),
             ("fn f() -> bool { if a { true } }", "}", "else"),
@@ -107,7 +107,10 @@ mod tests {
             ("fn f() -> i8 { if a { 1 } else { 2 } - 1 }", "-", "}"),
             ("fn f() -> i8 { { 1 } - 1 }", "-", "}"),
             ("fn f() -> i8 { let a = 1; }", "}", "an expression"),
+            ("fn f() -> usize { { a }.len() - 1 }", "-", "}"),
             ("fn f() -> bool { a == b\"a\" }", "b\"a\"", "an expression"),
+            ("fn f() -> bool { a.0 }", "0", "a name"),
+            ("fn f() -> bool { a.b }", "}", "("),
         ];
         for (source, found, expected) in cases {
             let found = found.to_string();
@@ -163,18 +166,69 @@ mod tests {
     }
 
     #[test]
-    fn when_parse_with_borrow_then_returns_it_around_the_operand_alone() {
+    fn when_parse_with_methods_then_returns_each_with_the_value_before_it() {
         let expr = |kind| Box::new(Expr { line: 1, kind });
-        let borrowed = |name: &str| {
-            let operand = expr(Kind::Local(name.to_string()));
-            expr(Kind::Borrow(operand))
+        let local = |name: &str| expr(Kind::Local(name.to_string()));
+        let method = |receiver, name: &str, arguments| {
+            let text = name.to_string();
+            expr(Kind::Method {
+                receiver,
+                method: Name { line: 1, text },
+                arguments,
+            })
         };
-        let expected = expr(Kind::Binary {
+        let block = expr(Kind::Block(Block {
+            lets: vec![],
+            value: local("a"),
+        }));
+        let equal = expr(Kind::Binary {
             operator: Operator::Equality(Equality::Equal),
-            left: borrowed("a"),
-            right: borrowed("b"),
+            left: method(local("a"), "b", vec![]),
+            right: method(local("c"), "d", vec![]),
         });
-        let functions = parse("fn f() -> bool { &a == &b }").unwrap();
+        let cases = [
+            ("a.b(c, d)", {
+                method(local("a"), "b", vec![*local("c"), *local("d")])
+            }),
+            ("a.b().c()", {
+                method(method(local("a"), "b", vec![]), "c", vec![])
+            }),
+            ("!a.b()", expr(Kind::Not(method(local("a"), "b", vec![])))),
+            ("-a.b()", {
+                expr(Kind::Negative(method(local("a"), "b", vec![])))
+            }),
+            ("&a.b()", {
+                expr(Kind::Borrow(method(local("a"), "b", vec![])))
+            }),
+            ("(&a).b()", {
+                method(expr(Kind::Borrow(local("a"))), "b", vec![])
+            }),
+            ("a.b() == c.d()", equal),
+            ("{ a }.b()", method(block, "b", vec![])),
+        ];
+        for (text, expected) in cases {
+            let functions = parse(&format!("fn f() -> bool {{ {text} }}")).unwrap();
+            assert_eq!(functions[0].body.value, expected, "{text}");
+        }
+    }
+
+    #[test]
+    fn when_parse_with_method_on_its_own_line_then_returns_the_line_of_its_name() {
+        let functions = parse("fn f() -> bool {\na\n.b() }").unwrap();
+        let expected = Box::new(Expr {
+            line: 2,
+            kind: Kind::Method {
+                receiver: Box::new(Expr {
+                    line: 2,
+                    kind: Kind::Local("a".to_string()),
+                }),
+                method: Name {
+                    line: 3,
+                    text: "b".to_string(),
+                },
+                arguments: vec![],
+            },
+        });
         assert_eq!(functions[0].body.value, expected);
     }
 

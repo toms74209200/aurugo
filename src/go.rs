@@ -1,7 +1,7 @@
 use std::collections::BTreeSet;
 use std::fmt::{Display, Formatter, Result};
 
-use crate::names::{HelperName, ItemName, LocalName, PackageName};
+use crate::names::{BuiltinName, HelperName, ItemName, LocalName, PackageName};
 use crate::primitive::{Division, Equality, Integer, Logical, Operator, Ordering, Sign};
 
 #[derive(Debug, PartialEq, Eq)]
@@ -84,6 +84,8 @@ pub(crate) enum Callee {
         helper: HelperName,
         type_argument: Option<Type>,
     },
+    Builtin(BuiltinName),
+    Conversion(Type),
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -206,6 +208,8 @@ impl Display for Callee {
                 helper,
                 type_argument: None,
             } => write!(f, "{helper}"),
+            Callee::Builtin(name) => write!(f, "{name}"),
+            Callee::Conversion(ty) => write!(f, "{ty}"),
         }
     }
 }
@@ -286,13 +290,18 @@ impl Display for Expr {
 }
 
 impl Expr {
-    pub(crate) fn has_call(&self) -> bool {
+    pub(crate) fn has_effect(&self) -> bool {
         match self {
             Expr::Bool(_) | Expr::Integer { .. } | Expr::Text(_) | Expr::Local(_) => false,
-            Expr::Not(operand) => operand.has_call(),
-            Expr::Binary { left, right, .. } => left.has_call() || right.has_call(),
-            Expr::Division { dividend, .. } => dividend.has_call(),
-            Expr::Call { .. } => true,
+            Expr::Not(operand) => operand.has_effect(),
+            Expr::Binary { left, right, .. } => left.has_effect() || right.has_effect(),
+            Expr::Division { dividend, .. } => dividend.has_effect(),
+            Expr::Call { callee, arguments } => match callee {
+                Callee::Item(_) | Callee::Helper { .. } => true,
+                Callee::Builtin(BuiltinName::Len) | Callee::Conversion(_) => {
+                    arguments.iter().any(Expr::has_effect)
+                }
+            },
         }
     }
 
@@ -482,6 +491,20 @@ mod tests {
         for (value, expected) in cases {
             assert_eq!(Expr::Text(value.to_string()).to_string(), expected);
         }
+    }
+
+    #[test]
+    fn when_display_with_length_then_returns_it_converted() {
+        let local = Expr::Local(LocalName::new("a", &[]));
+        let length = Expr::Call {
+            callee: Callee::Builtin(BuiltinName::Len),
+            arguments: vec![local],
+        };
+        let converted = Expr::Call {
+            callee: Callee::Conversion(Type::Integer(Integer::Usize)),
+            arguments: vec![length],
+        };
+        assert_eq!(converted.to_string(), "uint(len(a))");
     }
 
     #[test]
@@ -785,7 +808,7 @@ mod tests {
     }
 
     #[test]
-    fn when_has_call_with_each_expression_then_returns_whether_a_call_is_inside() {
+    fn when_has_effect_with_each_expression_then_returns_whether_a_function_call_is_inside() {
         let plain = || Expr::Local(LocalName::new("a", &[]));
         let call = || Expr::Call {
             callee: Callee::Helper {
@@ -808,6 +831,14 @@ mod tests {
             sign: Sign::Positive,
             magnitude: 1,
         };
+        let length = |argument| Expr::Call {
+            callee: Callee::Builtin(BuiltinName::Len),
+            arguments: vec![argument],
+        };
+        let converted = |argument| Expr::Call {
+            callee: Callee::Conversion(Type::Integer(Integer::Usize)),
+            arguments: vec![argument],
+        };
         let cases = [
             (Expr::Bool(true), false),
             (one, false),
@@ -821,9 +852,13 @@ mod tests {
             (divided(call()), true),
             (call(), true),
             (Expr::Text("a".to_string()), false),
+            (length(plain()), false),
+            (length(call()), true),
+            (converted(plain()), false),
+            (converted(call()), true),
         ];
         for (expr, expected) in cases {
-            assert_eq!(expr.has_call(), expected, "{expr}");
+            assert_eq!(expr.has_effect(), expected, "{expr}");
         }
     }
 }

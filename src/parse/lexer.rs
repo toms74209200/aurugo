@@ -28,9 +28,9 @@ const KEYWORDS: [&str; 38] = [
     "unsafe", "use", "where", "while",
 ];
 
-const SYMBOLS: [&str; 24] = [
+const SYMBOLS: [&str; 25] = [
     "->", "==", "!=", "<=", ">=", "&&", "||", "(", ")", "{", "}", ",", ":", ";", "=", "<", ">",
-    "!", "+", "-", "*", "/", "%", "&",
+    "!", "+", "-", "*", "/", "%", "&", ".",
 ];
 
 const RADIXES: [(&str, u32); 3] = [("0x", 16), ("0o", 8), ("0b", 2)];
@@ -121,6 +121,12 @@ fn first_kind(text: &str) -> Option<(Kind<'_>, &str)> {
     let first = text.chars().next()?;
     let word = word_from(0);
     if first.is_ascii_digit() {
+        if let Some(fraction) = text[word.len()..].strip_prefix('.')
+            && !fraction.starts_with(|c: char| c == '.' || c == '_' || c.is_alphabetic())
+        {
+            let float = word.len() + 1 + word_from(word.len() + 1).len();
+            return Some((Kind::Unknown, &text[..float]));
+        }
         return Some((integer(word).unwrap_or(Kind::Unknown), word));
     }
     if text.starts_with("r#") {
@@ -267,6 +273,30 @@ mod tests {
                 .map(|token| (token.text, token.kind))
                 .collect();
             assert_eq!(seen, expected, "{source}");
+        }
+    }
+
+    #[test]
+    fn when_lex_with_floats_then_returns_each_as_one_unknown() {
+        for text in ["1.0", "1.", "0.5f32", "1_0.2_5"] {
+            let kind = Kind::Unknown;
+            assert_eq!(
+                lex(text),
+                [Token {
+                    line: 1,
+                    text,
+                    kind
+                }],
+                "{text}"
+            );
+        }
+    }
+
+    #[test]
+    fn when_lex_with_integer_before_a_dot_then_returns_the_integer_alone() {
+        for source in ["1.max", "1..2", "1._a"] {
+            let tokens = lex(source);
+            assert_eq!((tokens[0].text, tokens[1].text), ("1", "."), "{source}");
         }
     }
 

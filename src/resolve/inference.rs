@@ -1,8 +1,11 @@
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 
 use crate::error::{Error, Reason};
 use crate::primitive::{Arithmetic, Operator, Sign};
-use crate::program::{Block, Expr, Function, Kind, Let, Local, LocalId, Referent, Type, Usage};
+use crate::program::{
+    Block, Expr, Function, Kind, Let, Local, LocalId, Referent, StrMethod, Type, Usage,
+};
+use crate::resolve::library::str_method;
 use crate::resolve::unknowns::{Inferred, Literal, Mismatch, Unknowns, Unsolved};
 use crate::resolve::{Signature, integer, ty};
 use crate::syntax;
@@ -15,6 +18,7 @@ struct Inference<'a> {
     locals: Vec<Local<Inferred>>,
     visible: Vec<LocalId>,
     unknowns: Unknowns,
+    str_methods: BTreeSet<StrMethod>,
 }
 
 pub(crate) fn function(
@@ -39,6 +43,7 @@ pub(crate) fn function(
         locals,
         visible: parameters.clone(),
         unknowns: Unknowns::default(),
+        str_methods: BTreeSet::new(),
     };
     let body = inference.block(&source.body)?;
     let result = Inferred::Known(signature.result);
@@ -68,6 +73,7 @@ pub(crate) fn function(
         parameters,
         locals,
         result: signature.result,
+        str_methods: inference.str_methods,
         body: body.map(&|ty| solution.ty(ty)),
     })
 }
@@ -303,6 +309,38 @@ impl Inference<'_> {
                         function,
                         arguments,
                     },
+                })
+            }
+            syntax::Kind::Method {
+                receiver,
+                method,
+                arguments,
+            } => {
+                let receiver = self.expr(receiver)?;
+                let line = method.line;
+                let unsupported = |construct| {
+                    let name = method.text.clone();
+                    let reason = Reason::Meaning { construct, name };
+                    Err(Error { line, reason })
+                };
+                let found = match receiver.ty {
+                    Inferred::Known(Type::String | Type::Reference(_)) => str_method(&method.text),
+                    Inferred::Known(Type::Bool) => return unsupported("method of a bool"),
+                    Inferred::Known(Type::Integer(_)) | Inferred::Integer(_) => {
+                        return unsupported("method of an integer");
+                    }
+                };
+                let Some((method, result)) = found else {
+                    return unsupported("method of a string");
+                };
+                if !arguments.is_empty() {
+                    return unsupported("number of arguments for");
+                }
+                self.str_methods.insert(method);
+                let receiver = Box::new(receiver);
+                Ok(Expr {
+                    ty: Inferred::Known(result),
+                    kind: Kind::StrMethod { method, receiver },
                 })
             }
             syntax::Kind::If {

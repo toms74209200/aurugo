@@ -111,8 +111,27 @@ macro_rules! helper_names {
 
 helper_names!(Add "add", Sub "sub", Mul "mul", Div "div", Rem "rem", Neg "neg");
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum BuiltinName {
+    Len,
+}
+
+impl std::fmt::Display for BuiltinName {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            BuiltinName::Len => "len",
+        })
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct LocalName(String);
+
+impl From<BuiltinName> for LocalName {
+    fn from(shadowed: BuiltinName) -> Self {
+        LocalName(shadowed.to_string())
+    }
+}
 
 impl std::fmt::Display for LocalName {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -169,6 +188,14 @@ mod tests {
         ];
         for (rust, go) in cases {
             assert_eq!(ItemName::from(rust).to_string(), go);
+        }
+    }
+
+    #[test]
+    fn when_local_name_with_builtin_then_returns_another_name_only_where_it_is_visible() {
+        let builtin = LocalName::from(BuiltinName::Len);
+        for (visible, go) in [(vec![], "len"), (vec![builtin], "len2")] {
+            assert_eq!(LocalName::new("len", &visible).to_string(), go);
         }
     }
 
