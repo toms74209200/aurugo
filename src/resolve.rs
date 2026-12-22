@@ -10,6 +10,20 @@ use crate::primitive::Integer;
 use crate::program::{Program, Referent, Struct, StructId, Type};
 use crate::syntax;
 
+const DERIVES: [&str; 9] = [
+    "Clone",
+    "Copy",
+    "Debug",
+    "Default",
+    "Eq",
+    "Hash",
+    "Ord",
+    PARTIAL_EQ,
+    "PartialOrd",
+];
+
+const PARTIAL_EQ: &str = "PartialEq";
+
 struct Items<'a> {
     types: HashMap<&'a str, StructId>,
     written: &'a [syntax::Struct],
@@ -42,6 +56,16 @@ pub(crate) fn resolve(source: &syntax::File) -> Result<Program, Error> {
     let structs = source.structs.iter().zip(names.by_ref());
     let structs = structs
         .map(|(structure, name)| {
+            let mut derives = structure.derives.iter();
+            if let Some(unknown) = derives.find(|name| !DERIVES.contains(&name.text.as_str())) {
+                return Err(Error {
+                    line: unknown.line,
+                    reason: Reason::Meaning {
+                        construct: "derive of",
+                        name: unknown.text.clone(),
+                    },
+                });
+            }
             let fields = structure.fields.iter().map(|field| &field.name);
             let fields = distinct(fields, "second field named in Go")?.into_iter();
             let fields = fields.zip(&structure.fields);
@@ -702,6 +726,40 @@ mod tests {
     }
 
     #[test]
+    fn when_resolve_with_each_derive_of_rust_then_returns_program() {
+        let source = "#[derive(Clone, Copy, Debug, Default, Eq, Hash, Ord, PartialEq, PartialOrd)]
+            struct S {}";
+        assert!(resolve(&parse(source).unwrap()).is_ok());
+    }
+
+    #[test]
+    fn when_resolve_with_derived_equality_then_returns_comparison_of_structs() {
+        let of_struct = Type::Struct(StructId(0));
+        let reference = Type::Reference(Referent::Struct(StructId(0)));
+        let cases = [
+            ("S", "==", of_struct, Equality::Equal),
+            ("S", "!=", of_struct, Equality::NotEqual),
+            ("&S", "==", reference, Equality::Equal),
+        ];
+        for (written, symbol, ty, equality) in cases {
+            let source = format!(
+                "#[derive(PartialEq)] struct S {{}} fn f(a: {written}) -> bool {{ a {symbol} a }}"
+            );
+            let program = resolve(&parse(&source).unwrap()).unwrap();
+            let [left, right] = [(); 2].map(|()| {
+                let kind = Kind::Local(LocalId(0));
+                Box::new(Expr { ty, kind })
+            });
+            let expected = Kind::Binary {
+                operator: Operator::Equality(equality),
+                left,
+                right,
+            };
+            assert_eq!(program.functions[0].body.value.kind, expected, "{source}");
+        }
+    }
+
+    #[test]
     fn when_resolve_with_field_then_returns_its_go_name_with_its_type() {
         let [first, second] = [0, 1].map(StructId);
         let receivers = [
@@ -869,6 +927,21 @@ mod tests {
                 "AB",
             ),
             ("struct S { a: u8, a: u8 }", "second field named in Go", "A"),
+            (
+                "#[derive(Debug, Serialize)] struct S {}",
+                "derive of",
+                "Serialize",
+            ),
+            (
+                "#[derive(Eq, PartialOrd)] struct S {} fn f(a: S) -> bool { a == a }",
+                "equality of",
+                "S",
+            ),
+            (
+                "#[derive(PartialEq, PartialOrd)] struct S {} fn f(a: S) -> bool { a < a }",
+                "ordering of",
+                "S",
+            ),
             ("struct S { a: T }", "type", "T"),
             ("struct S { a: &'static T }", "reference to", "T"),
             (

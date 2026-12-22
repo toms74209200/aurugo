@@ -14,6 +14,7 @@ pub(crate) struct File {
 
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct Struct {
+    pub(crate) derives: Vec<Name>,
     pub(crate) name: Name,
     pub(crate) fields: Vec<Field>,
 }

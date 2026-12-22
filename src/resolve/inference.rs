@@ -8,7 +8,7 @@ use crate::program::{
 };
 use crate::resolve::library::str_method;
 use crate::resolve::unknowns::{Inferred, Literal, Mismatch, Unknowns, Unsolved};
-use crate::resolve::{Items, Signature, integer, ty};
+use crate::resolve::{Items, PARTIAL_EQ, Signature, integer, ty};
 use crate::syntax;
 
 const REFERENCE_TO_STR: Inferred = Inferred::Known(Type::Reference(Referent::Str));
@@ -333,7 +333,9 @@ impl Inference<'_> {
                     (Operator::Ordering(_), Some(structure)) => {
                         return unsupported("ordering of", &structure.name.text);
                     }
-                    (Operator::Equality(_), Some(structure)) => {
+                    (Operator::Equality(_), Some(structure))
+                        if !structure.derives.iter().any(|name| name.text == PARTIAL_EQ) =>
+                    {
                         return unsupported("equality of", &structure.name.text);
                     }
                     _ => {}
