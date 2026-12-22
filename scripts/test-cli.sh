@@ -47,6 +47,9 @@ operators="$(repeat 'b || b && a == a + a * count(' 1024)b$(repeat ')' 1024)"
 printf 'fn count(b: bool) -> u8 {\n    1\n}\nfn deeper(a: u8, b: bool) -> bool {\n    %s\n}\n' "$operators" >deeper.rs || exit 2
 blocks="$(repeat 'larger(a, { let b = ' 511)a$(repeat '; b })' 511)"
 printf 'fn larger(a: u8, b: u8) -> u8 {\n    a\n}\nfn blocks(a: u8) -> u8 {\n    %s\n}\n' "$blocks" >blocks.rs || exit 2
+borrows="$(repeat 'same(&' 340)a$(repeat '.to_string())' 340)"
+printf 'fn same(a: &str) -> &str {\n    a\n}\nfn borrows(a: &str) -> &str {\n    %s\n}\n' "$borrows" >borrows.rs || exit 2
+printf 'fn methods(a: &str) -> String {\n    a%s\n}\n' "$(repeat '.to_string()' 1022)" >methods.rs || exit 2
 printf 'not a directory\n' >occupied || exit 2
 mkdir -p blocked/supported.go || exit 2
 
@@ -72,10 +75,12 @@ expect "package name outside Unicode" 2 "$usage" supported.rs $'out\xff'
 expect "tallest expression within the limit" 0 "" tallest.rs new/nested
 expect "long sums in calls within the limit" 0 "" sums.rs new/nested
 expect "blocks in calls within the limit" 0 "" blocks.rs new/nested
+expect "borrows with methods within the limit" 0 "" borrows.rs new/nested
+expect "chain of methods within the limit" 0 "" methods.rs new/nested
 expect "expression above the limit" 1 "deeper.rs: line 5: unsupported: \`b\`, expected less nesting" deeper.rs new/nested
 
 quarter_of_stack=262144
-for source in tallest.rs sums.rs blocks.rs deeper.rs; do
+for source in tallest.rs sums.rs blocks.rs borrows.rs methods.rs deeper.rs; do
 	peak=$(python3 -I -c '
 import resource, subprocess, sys
 subprocess.run(sys.argv[1:], stderr=subprocess.DEVNULL)
