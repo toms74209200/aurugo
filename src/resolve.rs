@@ -200,6 +200,12 @@ mod tests {
         let locals = program.functions[0].locals.iter();
         let types: Vec<Type> = locals.map(|local| local.ty).collect();
         assert_eq!(types, [Type::Integer(Integer::I64); 3]);
+    }
+
+    #[test]
+    fn when_resolve_with_literal_in_let_then_returns_it_with_the_type_of_its_later_use() {
+        let source = "fn f(a: i64) -> bool { let b = 1; a == b }";
+        let program = resolve(&parse(source).unwrap()).unwrap();
         let init = Expr {
             ty: Type::Integer(Integer::I64),
             kind: Kind::Integer {

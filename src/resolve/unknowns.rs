@@ -136,15 +136,40 @@ mod tests {
         let mut unknowns = Unknowns::default();
         let [first, second, third] = [(); 3].map(|()| unknowns.integer(literal));
 
-        let equated = [(first, second), (second, third), (known, first)]
-            .map(|(left, right)| unknowns.equate(left, right));
+        for (left, right) in [(first, second), (second, third), (known, first)] {
+            unknowns.equate(left, right).unwrap();
+        }
+
         let solution = unknowns.solve().unwrap();
 
-        assert_eq!(equated, [Ok(()), Ok(()), Ok(())]);
         for inferred in [first, second, third, known] {
-            assert_eq!(unknowns.found(inferred), known);
             assert_eq!(solution.ty(inferred), Type::Integer(Integer::I64));
         }
+    }
+
+    #[test]
+    fn when_found_with_linked_integers_then_returns_their_known_type() {
+        let literal = Literal {
+            line: RandomState::new().hash_one("line") as usize,
+            magnitude: RandomState::new().hash_one("magnitude").into(),
+        };
+        let known = Inferred::Known(Type::Integer(Integer::I64));
+        let mut unknowns = Unknowns::default();
+        let [first, second] = [(); 2].map(|()| unknowns.integer(literal));
+        unknowns.equate(first, second).unwrap();
+        unknowns.equate(known, first).unwrap();
+        assert_eq!([first, second].map(|ty| unknowns.found(ty)), [known; 2]);
+    }
+
+    #[test]
+    fn when_found_with_open_integer_then_returns_it() {
+        let literal = Literal {
+            line: RandomState::new().hash_one("line") as usize,
+            magnitude: RandomState::new().hash_one("magnitude").into(),
+        };
+        let mut unknowns = Unknowns::default();
+        let integer = unknowns.integer(literal);
+        assert_eq!(unknowns.found(integer), integer);
     }
 
     #[test]
@@ -154,8 +179,7 @@ mod tests {
             magnitude: RandomState::new().hash_one("magnitude").into(),
         };
         let mut unknowns = Unknowns::default();
-        let integer = unknowns.integer(literal);
-        assert_eq!(unknowns.found(integer), integer);
+        unknowns.integer(literal);
         assert_eq!(unknowns.solve(), Err(Unsolved(literal)));
     }
 }
