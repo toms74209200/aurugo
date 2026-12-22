@@ -101,6 +101,21 @@ impl Lowering<'_> {
             },
             Kind::Local(local) => go::Expr::Local(self.names[local].clone()),
             Kind::Not(operand) => go::Expr::Not(Box::new(self.expr(operand))),
+            Kind::Negative(operand) => {
+                let type_argument = match operand.kind {
+                    Kind::Integer { .. } => Some(source.ty),
+                    _ => None,
+                };
+                let helper = go::Helper::Negate;
+                self.helpers.insert(helper);
+                go::Expr::Call {
+                    callee: go::Callee::Helper {
+                        helper,
+                        type_argument,
+                    },
+                    arguments: vec![self.expr(operand)],
+                }
+            }
             Kind::Arithmetic {
                 operator,
                 left,
@@ -461,6 +476,54 @@ mod tests {
             });
             assert_eq!(lowered.body, [go::Statement::Return(expected)]);
             assert_eq!(used, BTreeSet::from_iter(helpers));
+        }
+    }
+
+    #[test]
+    fn when_lower_with_minus_then_returns_type_argument_for_literal() {
+        let ty = Type::Integer(Integer::I8);
+        let lowest = Kind::Integer {
+            sign: Sign::Negative,
+            magnitude: 128,
+        };
+        let written = go::Expr::Integer {
+            sign: Sign::Negative,
+            magnitude: 128,
+        };
+        let local = go::Expr::Local(LocalName::new("a", &[]));
+        let cases = [
+            (lowest, Some(ty), written),
+            (Kind::Local(LocalId(0)), None, local),
+        ];
+        for (operand, type_argument, argument) in cases {
+            let operand = Box::new(Expr { ty, kind: operand });
+            let (lowered, used) = function(&Function {
+                name: ItemName::from("f"),
+                parameters: vec![LocalId(0)],
+                locals: vec![Local {
+                    name: "a".to_string(),
+                    ty,
+                    usage: Usage::Read,
+                }],
+                result: ty,
+                body: Block {
+                    lets: vec![],
+                    tail: Tail::Value(Expr {
+                        ty,
+                        kind: Kind::Negative(operand),
+                    }),
+                },
+            });
+            let helper = go::Helper::Negate;
+            let expected = go::Expr::Call {
+                callee: go::Callee::Helper {
+                    helper,
+                    type_argument,
+                },
+                arguments: vec![argument],
+            };
+            assert_eq!(lowered.body, [go::Statement::Return(expected)]);
+            assert_eq!(used, BTreeSet::from([helper]));
         }
     }
 }

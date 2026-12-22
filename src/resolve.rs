@@ -298,6 +298,7 @@ mod tests {
     fn when_resolve_with_other_types_than_expected_then_returns_types() {
         let cases = [
             "true",
+            "-true",
             "true + true",
             "a + true",
             "a * 1i8",
@@ -364,8 +365,6 @@ mod tests {
                 "name",
                 "a",
             ),
-            ("fn f(a: i8) -> i8 { -a }", "operator on a value", "-"),
-            ("fn f() -> i8 { -(-1) }", "operator on a value", "-"),
             ("fn f() -> bool { true < false }", "ordering of", "bool"),
             ("fn f() -> bool { g() }", "function", "g"),
             ("fn f(a: u8) -> u8 { f() }", "number of arguments for", "f"),
@@ -411,6 +410,24 @@ mod tests {
                 },
             };
             assert_eq!(program.functions[0].body.lets[0].init, expected, "{body}");
+        }
+    }
+
+    #[test]
+    fn when_resolve_with_minus_then_returns_literal_only_for_the_innermost() {
+        let ty = Type::Integer(Integer::I8);
+        let lowest = Kind::Integer {
+            sign: Sign::Negative,
+            magnitude: 128,
+        };
+        let cases = [("-(-128)", lowest), ("-a", Kind::Local(LocalId(0)))];
+        for (body, operand) in cases {
+            let source = format!("fn f(a: i8) -> i8 {{ {body} }}");
+            let program = resolve(&parse(&source).unwrap()).unwrap();
+            let operand = Box::new(Expr { ty, kind: operand });
+            let kind = Kind::Negative(operand);
+            let expected = Tail::Value(Expr { ty, kind });
+            assert_eq!(program.functions[0].body.tail, expected, "{body}");
         }
     }
 }
