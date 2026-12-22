@@ -3,7 +3,9 @@ set -u
 
 root=$(git rev-parse --show-toplevel) || exit 2
 cd "$root" || exit 2
-command -v cargo >/dev/null || { echo "test-cli: cargo not found" >&2; exit 2; }
+for tool in cargo python3; do
+	command -v "$tool" >/dev/null || { echo "test-cli: $tool not found" >&2; exit 2; }
+done
 cargo build --quiet || exit 2
 aurugo="$root/target/debug/aurugo"
 work=$(mktemp -d) || exit 2
@@ -74,5 +76,15 @@ expect "package name outside Unicode" 2 "$usage" supported.rs $'out\xff'
 expect "tallest expression within the limit" 0 "" tallest.rs new/nested
 expect "long sums in calls within the limit" 0 "" sums.rs new/nested
 expect "expression above the limit" 1 "deeper.rs: line 5: unsupported: \`b\`, expected less nesting" deeper.rs new/nested
+
+quarter_of_stack=262144
+for source in tallest.rs sums.rs deeper.rs; do
+	peak=$(python3 -I -c '
+import resource, subprocess, sys
+subprocess.run(sys.argv[1:], stderr=subprocess.DEVNULL)
+print(resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss)
+' "$aurugo" "$source" new/nested) || exit 2
+	[ "$peak" -le "$quarter_of_stack" ] || fail "$source: needs $peak KiB of memory, at most $quarter_of_stack expected"
+done
 
 exit $result
