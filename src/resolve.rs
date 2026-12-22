@@ -67,22 +67,18 @@ pub(crate) fn resolve(source: &syntax::File) -> Result<Program, Error> {
             (name, variant.line)
         })
     });
-    let names = distinct(written.chain(variants), "second item named in Go")?;
-    let mut names = names.into_iter();
-    let names_of_definitions = names.by_ref().take(source.definitions.len());
-    let names_of_definitions: Vec<ExportedName> = names_of_definitions.collect();
-    let names_of_functions = names.by_ref().take(source.functions.len());
-    let names_of_functions: Vec<ExportedName> = names_of_functions.collect();
+    distinct(written.chain(variants), "second item named in Go")?;
 
-    let declarations = source.definitions.iter().zip(names_of_definitions);
+    let declarations = source.definitions.iter();
     let declarations = declarations
-        .map(|(definition, name)| {
+        .map(|definition| {
             let equality = equality(&definition.derives)?;
             let inside = match &definition.content {
                 syntax::Content::Struct(written) => Inside::Struct(named(&types, written)?),
                 syntax::Content::Enum(variants) => {
-                    let variants = variants.iter().zip(names.by_ref());
-                    let variants = variants.map(|(variant, name)| {
+                    let variants = variants.iter().map(|variant| {
+                        let name = &variant.name.text;
+                        let name = ExportedName::of_variant(&definition.name.text, name);
                         let fields = match &variant.fields {
                             syntax::Fields::Unit => Vec::new(),
                             syntax::Fields::Tuple(written) => positional(&types, written)?,
@@ -99,7 +95,7 @@ pub(crate) fn resolve(source: &syntax::File) -> Result<Program, Error> {
             };
             Ok(Declaration {
                 rust_name: &definition.name,
-                name,
+                name: ExportedName::from(definition.name.text.as_str()),
                 inside,
                 equality,
             })
@@ -132,13 +128,13 @@ pub(crate) fn resolve(source: &syntax::File) -> Result<Program, Error> {
     });
     let variants = variants.collect();
 
-    let signatures = source.functions.iter().zip(names_of_functions);
+    let signatures = source.functions.iter();
     let signatures = signatures
-        .map(|(function, name)| {
+        .map(|function| {
             let parameters = function.parameters.iter();
             let parameters = parameters.map(|parameter| ty(&types, &parameter.ty));
             Ok(Signature {
-                name,
+                name: ExportedName::from(function.name.text.as_str()),
                 parameters: parameters.collect::<Result<_, _>>()?,
                 result: ty(&types, &function.result)?,
             })
@@ -190,11 +186,11 @@ fn variants_of(definition: &syntax::Definition) -> &[syntax::Variant] {
 fn named(types: &HashMap<&str, TypeId>, written: &[syntax::Field]) -> Result<Vec<Field>, Error> {
     let names = written.iter().map(|field| &field.name);
     let names = names.map(|name| (ExportedName::from(name.text.as_str()), name.line));
-    let names = distinct(names, "second field named in Go")?;
-    let fields = written.iter().zip(names).map(|(field, name)| {
+    distinct(names, "second field named in Go")?;
+    let fields = written.iter().map(|field| {
         Ok(Field {
             rust_name: field.name.text.clone(),
-            name,
+            name: ExportedName::from(field.name.text.as_str()),
             ty: ty(types, &field.ty)?,
         })
     });
@@ -216,26 +212,25 @@ fn positional(
 }
 
 fn distinct(
-    names: impl Iterator<Item = (ExportedName, usize)>,
+    mut names: impl Iterator<Item = (ExportedName, usize)>,
     construct: &'static str,
-) -> Result<Vec<ExportedName>, Error> {
-    let (names, lines): (Vec<ExportedName>, Vec<usize>) = names.unzip();
-    names
-        .iter()
-        .zip(lines)
-        .try_fold(HashMap::new(), |mut taken, (name, line)| {
-            match taken.insert(name, line) {
-                None => Ok(taken),
-                Some(other) => Err(Error {
-                    line: line.max(other),
-                    reason: Reason::Meaning {
-                        construct,
-                        name: name.to_string(),
-                    },
-                }),
+) -> Result<(), Error> {
+    let taken = names.try_fold(HashMap::new(), |mut taken, (name, line)| {
+        match taken.get(&name).copied() {
+            None => {
+                taken.insert(name, line);
+                Ok(taken)
             }
-        })?;
-    Ok(names)
+            Some(other) => Err(Error {
+                line: line.max(other),
+                reason: Reason::Meaning {
+                    construct,
+                    name: name.to_string(),
+                },
+            }),
+        }
+    });
+    taken.map(|_: HashMap<ExportedName, usize>| ())
 }
 
 fn equality(derives: &[syntax::Name]) -> Result<DerivedEquality, Error> {
