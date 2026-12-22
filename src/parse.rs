@@ -255,8 +255,8 @@ mod tests {
     #[test]
     fn when_parse_with_many_functions_then_returns_all_of_them() {
         let functions = parse(&"fn f() -> bool { true }\n".repeat(10_000)).unwrap();
-        assert_eq!(functions.len(), 10_000);
-        assert_eq!(functions[9_999].name.line, 10_000);
+        let lines = functions.iter().map(|function| function.name.line);
+        assert!(lines.eq(1..=10_000));
     }
 
     #[test]
@@ -331,17 +331,17 @@ mod tests {
     }
 
     #[test]
-    fn when_parse_with_block_before_an_operator_then_returns_operand_unless_it_ends_a_statement() {
-        let one = |line| {
+    fn when_parse_with_operator_after_block_in_let_then_returns_block_as_operand() {
+        let one = || {
             let kind = Kind::Integer {
                 magnitude: 1,
                 suffix: None,
             };
-            Box::new(Expr { line, kind })
+            Box::new(Expr { line: 1, kind })
         };
         let left = Kind::Block(Block {
             lets: vec![],
-            value: one(1),
+            value: one(),
         });
         let difference = Expr {
             line: 1,
@@ -351,11 +351,37 @@ mod tests {
                     line: 1,
                     kind: left,
                 }),
-                right: one(1),
+                right: one(),
             },
         };
         let functions = parse("fn f() -> i8 { let a = { 1 } - 1; a }").unwrap();
         assert_eq!(functions[0].body.lets[0].init, difference);
+    }
+
+    #[test]
+    fn when_parse_with_operator_after_block_in_parentheses_then_returns_block_as_operand() {
+        let one = || {
+            let kind = Kind::Integer {
+                magnitude: 1,
+                suffix: None,
+            };
+            Box::new(Expr { line: 1, kind })
+        };
+        let left = Kind::Block(Block {
+            lets: vec![],
+            value: one(),
+        });
+        let difference = Expr {
+            line: 1,
+            kind: Kind::Arithmetic {
+                operator: Arithmetic::Subtract,
+                left: Box::new(Expr {
+                    line: 1,
+                    kind: left,
+                }),
+                right: one(),
+            },
+        };
         let functions = parse("fn f() -> i8 { ({ 1 } - 1) }").unwrap();
         assert_eq!(*functions[0].body.value, difference);
     }

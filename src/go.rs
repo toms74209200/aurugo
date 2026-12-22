@@ -659,7 +659,7 @@ mod tests {
     }
 
     #[test]
-    fn when_display_with_helpers_then_returns_the_definition_each_call_needs() {
+    fn when_display_with_helper_then_returns_its_definition() {
         let cases = [
             (HelperName::Add, "add"),
             (HelperName::Sub, "sub"),
@@ -681,8 +681,32 @@ mod tests {
                 .filter_map(|line| line.split('[').next())
                 .collect();
             assert_eq!(names, [format!("func {name}")]);
-            assert!(text.contains("\ntype integer interface {\n"), "{text}");
+        }
+    }
 
+    #[test]
+    fn when_display_with_helpers_then_returns_one_constraint_for_all() {
+        let package = format!("p{}", RandomState::new().hash_one("package"));
+        let file = File {
+            package: package.parse().unwrap(),
+            functions: vec![],
+            helpers: BTreeSet::from([HelperName::Add, HelperName::Neg]),
+        };
+        let text = file.to_string();
+        assert_eq!(text.matches("\ntype integer interface {\n").count(), 1);
+    }
+
+    #[test]
+    fn when_display_with_helper_call_then_returns_type_argument_only_if_given() {
+        let cases = [
+            (HelperName::Add, "add"),
+            (HelperName::Sub, "sub"),
+            (HelperName::Mul, "mul"),
+            (HelperName::Div, "div"),
+            (HelperName::Rem, "rem"),
+            (HelperName::Neg, "neg"),
+        ];
+        for (helper, name) in cases {
             let byte = Type::Integer(Integer::U8);
             for (type_argument, expected) in [
                 (None, format!("{name}()")),
