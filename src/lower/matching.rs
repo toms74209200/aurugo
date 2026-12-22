@@ -646,28 +646,6 @@ mod tests {
     }
 
     #[test]
-    fn when_matching_with_local_named_panic_then_returns_it_renamed_only_next_to_a_panic() {
-        let cases = [
-            (
-                "true => panic, false => 1",
-                "func F(a bool, panic2 uint8) uint8 {",
-            ),
-            (
-                "true => panic, _ => 1",
-                "func F(a bool, panic uint8) uint8 {",
-            ),
-        ];
-        for (arms, expected) in cases {
-            let source = format!("fn f(a: bool, panic: u8) -> u8 {{ match a {{ {arms} }} }}");
-            let program = resolve(&parse(&source).unwrap()).unwrap();
-            let package = format!("p{}", RandomState::new().hash_one("package"));
-            let package: PackageName = package.parse().unwrap();
-            let file = lower(&package, &program).to_string();
-            assert!(file.contains(expected), "{file}");
-        }
-    }
-
-    #[test]
     fn when_matching_with_let_then_returns_switch_that_assigns_the_variable() {
         let source = "fn f(a: u8) -> u8 { let b = match a { 0 => 1, c => c }; b + a }";
         let program = resolve(&parse(source).unwrap()).unwrap();

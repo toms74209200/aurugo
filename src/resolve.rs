@@ -344,9 +344,7 @@ mod tests {
     use super::*;
     use crate::parse::parse;
     use crate::primitive::{Arithmetic, Equality, Logical, Operator, Ordering, Sign};
-    use crate::program::{
-        Block, Expr, Function, ImpossibleCase, Kind, Let, Local, LocalId, StrMethod, Usage,
-    };
+    use crate::program::{Block, Expr, Function, Kind, Let, Local, LocalId, StrMethod, Usage};
 
     #[test]
     fn when_resolve_with_each_type_then_returns_its_type() {
@@ -369,7 +367,6 @@ mod tests {
         for (written, ty) in cases {
             let source = format!("fn f(a: {written}) -> {written} {{ a }}");
             let expected = Function {
-                impossible_case: ImpossibleCase::Absent,
                 name: ExportedName::from("f"),
                 parameters: vec![LocalId(0)],
                 locals: vec![Local {

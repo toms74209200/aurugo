@@ -6,8 +6,8 @@ use crate::go;
 use crate::names::{ExportedName, HelperName, LocalName, PackageName, Scope};
 use crate::primitive::{Arithmetic, Division, Equality, Integer, Logical, Operator};
 use crate::program::{
-    Block, Content, Definition, Expr, Function, ImpossibleCase, Kind, Let, Local, LocalId, Program,
-    Referent, StrMethod, Type, Usage,
+    Block, Content, Definition, Expr, Function, Kind, Let, Local, LocalId, Program, Referent,
+    StrMethod, Type, Usage,
 };
 
 pub(crate) fn lower(package: &PackageName, program: &Program) -> go::File {
@@ -57,9 +57,6 @@ fn ty(definitions: &[Definition], written: Type) -> go::Type {
 
 fn function(definitions: &[Definition], source: &Function) -> (go::Function, BTreeSet<HelperName>) {
     let mut scope = Scope::default();
-    if source.impossible_case == ImpossibleCase::Present {
-        scope.introduce("panic");
-    }
     let parameters = source.parameters.iter().map(|id| {
         let Local { name, ty, .. } = &source.locals[id.0];
         (*id, scope.introduce(name), *ty)
@@ -522,7 +519,6 @@ mod tests {
                         kind: Kind::Bool(true),
                     }),
                 },
-                impossible_case: ImpossibleCase::Absent,
             }],
         };
         let expected = go::File {
@@ -669,7 +665,6 @@ mod tests {
                             },
                         }),
                     },
-                    impossible_case: ImpossibleCase::Absent,
                 },
             );
             let expected = go::Expr::Binary {
@@ -729,7 +724,6 @@ mod tests {
                         },
                     }),
                 },
-                impossible_case: ImpossibleCase::Absent,
             },
         );
 
@@ -804,7 +798,6 @@ mod tests {
                     lets: vec![],
                     value: Box::new(call("g", vec![call("h", vec![]), literal])),
                 },
-                impossible_case: ImpossibleCase::Absent,
             },
         );
         let stored = go::Statement::Var {
@@ -843,7 +836,6 @@ mod tests {
                         },
                     }),
                 },
-                impossible_case: ImpossibleCase::Absent,
             },
         );
         let literal = go::Expr::Struct {
@@ -941,7 +933,6 @@ mod tests {
                         lets: vec![],
                         value: Box::new(bool(kind)),
                     },
-                    impossible_case: ImpossibleCase::Absent,
                 },
             );
             assert_eq!(lowered.body, [go::Statement::Return(expected)]);
@@ -979,7 +970,6 @@ mod tests {
                         }],
                         value: Box::new(bool(Kind::Bool(true))),
                     },
-                    impossible_case: ImpossibleCase::Absent,
                 },
             );
             let var = go::Statement::Var {
@@ -1032,7 +1022,6 @@ mod tests {
                         otherwise: branch(third),
                     })),
                 },
-                impossible_case: ImpossibleCase::Absent,
             },
         );
         let [then, otherwise] = [(); 2].map(|()| {
@@ -1145,7 +1134,6 @@ mod tests {
                         lets: vec![],
                         value: Box::new(calculation),
                     },
-                    impossible_case: ImpossibleCase::Absent,
                 },
             );
             assert_eq!(lowered.body, [go::Statement::Return(expected)]);
@@ -1183,7 +1171,6 @@ mod tests {
                         kind: calculation,
                     }),
                 },
-                impossible_case: ImpossibleCase::Absent,
             },
         );
         let expected = go::Expr::Call {
@@ -1248,7 +1235,6 @@ mod tests {
                         lets: vec![],
                         value: Box::new(Expr { ty, kind }),
                     },
-                    impossible_case: ImpossibleCase::Absent,
                 },
             );
             assert_eq!(helpers, BTreeSet::from_iter(expected));
@@ -1292,7 +1278,6 @@ mod tests {
                             kind: Kind::Negative(operand),
                         }),
                     },
-                    impossible_case: ImpossibleCase::Absent,
                 },
             );
             let helper = HelperName::Neg;
@@ -1342,7 +1327,6 @@ mod tests {
                     }],
                     value: Box::new(bool(Kind::Local(second))),
                 },
-                impossible_case: ImpossibleCase::Absent,
             },
         );
         let [a, b] = ["a", "b"].map(|name| Scope::default().introduce(name));
@@ -1465,7 +1449,6 @@ mod tests {
                             kind: Kind::Local(LocalId(0)),
                         }),
                     },
-                    impossible_case: ImpossibleCase::Absent,
                 },
             );
             let assign = |sign| go::Statement::Assign {
@@ -1536,7 +1519,6 @@ mod tests {
                     lets: vec![],
                     value: Box::new(bool(called("h", arguments))),
                 },
-                impossible_case: ImpossibleCase::Absent,
             },
         );
 
@@ -1620,7 +1602,6 @@ mod tests {
                     lets: vec![],
                     value: bool(comparison),
                 },
-                impossible_case: ImpossibleCase::Absent,
             },
         );
 
@@ -1732,7 +1713,6 @@ mod tests {
                             lets: vec![],
                             value: Box::new(bool(kind)),
                         },
-                        impossible_case: ImpossibleCase::Absent,
                     },
                 );
                 assert_eq!(lowered.body, expected, "{operator:?}");
@@ -1779,7 +1759,6 @@ mod tests {
                         otherwise: branch(false),
                     })),
                 },
-                impossible_case: ImpossibleCase::Absent,
             },
         );
         let a = Scope::default().introduce("a");
@@ -1844,7 +1823,6 @@ mod tests {
                     }],
                     value: Box::new(bool(Kind::Block(inner))),
                 },
-                impossible_case: ImpossibleCase::Absent,
             },
         );
         let a = Scope::default().introduce("a");
@@ -1943,7 +1921,6 @@ mod tests {
                         lets: vec![],
                         value: expr(ty, kind),
                     },
-                    impossible_case: ImpossibleCase::Absent,
                 },
             );
             assert_eq!(lowered.body, [go::Statement::Return(expected)]);
@@ -1990,7 +1967,6 @@ mod tests {
                         },
                     }),
                 },
-                impossible_case: ImpossibleCase::Absent,
             },
         );
         let value = Scope::default().introduce("value");

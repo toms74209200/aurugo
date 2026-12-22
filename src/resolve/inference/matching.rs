@@ -4,7 +4,7 @@ use crate::error::{Error, Reason};
 use crate::names::ExportedName;
 use crate::primitive::Sign;
 use crate::program::{
-    Arm, Block, Case, Constant, Expr, ImpossibleCase, Kind, Let, LocalId, Otherwise, Pattern, Type,
+    Arm, Block, Case, Constant, Expr, Kind, Let, LocalId, Otherwise, Pattern, Type,
 };
 use crate::resolve::inference::{
     Inference, OpenExpr, REFERENCE_TO_STR, REFERENCE_TO_STRING, common,
@@ -132,16 +132,11 @@ impl Inference<'_> {
                 let lets = vec![Let { local, init }];
                 Kind::Block(Block { lets, value })
             }
-            otherwise => {
-                if otherwise.is_none() {
-                    self.impossible_case = ImpossibleCase::Present;
-                }
-                Kind::Match {
-                    subject,
-                    arms,
-                    otherwise,
-                }
-            }
+            otherwise => Kind::Match {
+                subject,
+                arms,
+                otherwise,
+            },
         };
         Ok(Expr { ty, kind })
     }
@@ -622,21 +617,6 @@ mod tests {
             });
             assert_eq!(body.value.kind, expected, "{pattern}");
             assert_eq!(locals[1].name, name);
-        }
-    }
-
-    #[test]
-    fn when_matching_with_or_without_arm_for_every_value_then_returns_impossible_case_as_present() {
-        let cases = [
-            ("true => 1, false => 2", ImpossibleCase::Present),
-            ("true => 1, _ => 2", ImpossibleCase::Absent),
-            ("true => 1, b => 2", ImpossibleCase::Absent),
-            ("_ => 1", ImpossibleCase::Absent),
-        ];
-        for (arms, expected) in cases {
-            let source = format!("fn f(a: bool) -> u8 {{ match a {{ {arms} }} }}");
-            let program = resolve(&parse(&source).unwrap()).unwrap();
-            assert_eq!(program.functions[0].impossible_case, expected, "{arms}");
         }
     }
 
