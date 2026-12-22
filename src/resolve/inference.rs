@@ -224,8 +224,7 @@ impl Inference<'_> {
                     Operator::Equality(_) | Operator::Ordering(_) => self.expr(left)?,
                 };
                 let right = self.typed(right, left.ty)?;
-                let operands = self.unknowns.found(left.ty);
-                if let (Operator::Ordering(_), Inferred::Known(Type::Bool)) = (operator, operands) {
+                if let (Operator::Ordering(_), Inferred::Known(Type::Bool)) = (operator, left.ty) {
                     return unsupported("ordering of", "bool");
                 }
                 let kind = Kind::Binary {
