@@ -91,7 +91,7 @@ fn block(input: Input<'_>) -> Parsed<'_, Block> {
         |(_, name, ty, _, init, _)| Let { name, ty, init },
     );
     let whole = sequence((line, with_block), |(line, kind)| Expr { line, kind });
-    let value = map(either((methods(whole), expr)), Box::new);
+    let value = map(either((members(whole), expr)), Box::new);
     let inside = sequence((many(binding), value), |(lets, value)| Block {
         lets,
         value,
@@ -223,23 +223,30 @@ fn unary(input: Input<'_>) -> Parsed<'_, Expr> {
     ));
     let prefixed = sequence((line, prefixed), |(line, kind)| Expr { line, kind });
     let located = sequence((line, kind), |(line, kind)| Expr { line, kind });
-    let value = methods(either((enclosed("(", expr, ")"), located)));
+    let value = members(either((enclosed("(", expr, ")"), located)));
     expecting("an expression", either((prefixed, value)))(input)
 }
 
-fn methods<'a>(receiver: impl Parser<'a, Expr>) -> impl Parser<'a, Expr> {
-    let method = sequence((symbol("."), name, arguments), |(_, method, arguments)| {
-        (method, arguments)
-    });
-    chain(receiver, many(method), |receiver, (method, arguments)| {
-        Expr {
-            line: receiver.line,
-            kind: Kind::Method {
-                receiver: Box::new(receiver),
-                method,
+fn members<'a>(receiver: impl Parser<'a, Expr>) -> impl Parser<'a, Expr> {
+    let member = sequence(
+        (symbol("."), name, optional(arguments)),
+        |(_, name, arguments)| (name, arguments),
+    );
+    chain(receiver, many(member), |receiver, (name, arguments)| {
+        let line = receiver.line;
+        let receiver = Box::new(receiver);
+        let kind = match arguments {
+            Some(arguments) => Kind::Method {
+                receiver,
+                method: name,
                 arguments,
             },
-        }
+            None => Kind::Field {
+                receiver,
+                field: name,
+            },
+        };
+        Expr { line, kind }
     })
 }
 

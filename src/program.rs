@@ -112,6 +112,10 @@ pub(crate) enum Kind<T> {
         method: StrMethod,
         receiver: Box<Expr<T>>,
     },
+    Field {
+        receiver: Box<Expr<T>>,
+        field: ExportedName,
+    },
     If {
         condition: Box<Expr<T>>,
         then: Block<T>,
@@ -176,6 +180,10 @@ impl<T> Expr<T> {
             Kind::StrMethod { method, receiver } => Kind::StrMethod {
                 method,
                 receiver: Box::new(receiver.map(convert)),
+            },
+            Kind::Field { receiver, field } => Kind::Field {
+                receiver: Box::new(receiver.map(convert)),
+                field,
             },
             Kind::If {
                 condition,

@@ -94,6 +94,10 @@ pub(crate) enum Kind {
         method: Name,
         arguments: Vec<Expr>,
     },
+    Field {
+        receiver: Box<Expr>,
+        field: Name,
+    },
     If {
         condition: Box<Expr>,
         then: Block,

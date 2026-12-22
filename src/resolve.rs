@@ -12,8 +12,17 @@ use crate::syntax;
 
 struct Items<'a> {
     types: HashMap<&'a str, StructId>,
-    structs: &'a [syntax::Struct],
+    written: &'a [syntax::Struct],
+    structs: &'a [Struct],
     functions: HashMap<&'a str, &'a Signature>,
+}
+
+impl Items<'_> {
+    fn field(&self, id: StructId, rust_name: &str) -> Option<&(ExportedName, Type)> {
+        let mut written = self.written[id.0].fields.iter();
+        let index = written.position(|field| field.name.text == rust_name)?;
+        self.structs[id.0].fields.get(index)
+    }
 }
 
 struct Signature {
@@ -70,7 +79,8 @@ pub(crate) fn resolve(source: &syntax::File) -> Result<Program, Error> {
     let rust_names = rust_names.map(|function| function.name.text.as_str());
     let items = Items {
         types,
-        structs: &source.structs,
+        written: &source.structs,
+        structs: &structs,
         functions: rust_names.zip(&signatures).collect(),
     };
     let functions = source.functions.iter().zip(&signatures);
@@ -689,6 +699,51 @@ mod tests {
     }
 
     #[test]
+    fn when_resolve_with_field_then_returns_its_go_name_with_its_type() {
+        let [first, second] = [0, 1].map(StructId);
+        let receivers = [
+            ("S", Type::Struct(first)),
+            ("&S", Type::Reference(Referent::Struct(first))),
+        ];
+        let fields = [
+            ("r#type", "type", Type::Integer(Integer::U8)),
+            ("a", "a", Type::Struct(second)),
+        ];
+        for (written, of) in receivers {
+            for (text, name, ty) in fields {
+                let source = format!(
+                    "struct S {{ r#type: u8, a: T }} struct T {{}}
+                    fn f(s: {written}) -> bool {{ let b = s.{text}; true }}"
+                );
+                let program = resolve(&parse(&source).unwrap()).unwrap();
+                let receiver = Box::new(Expr {
+                    ty: of,
+                    kind: Kind::Local(LocalId(0)),
+                });
+                let field = ExportedName::from(name);
+                let kind = Kind::Field { receiver, field };
+                let init = &program.functions[0].body.lets[0].init;
+                assert_eq!(*init, Expr { ty, kind }, "{source}");
+            }
+        }
+    }
+
+    #[test]
+    fn when_resolve_with_literal_next_to_field_then_returns_it_with_the_type_of_the_field() {
+        let source = "struct S { a: i64 } fn f(s: S) -> bool { let b = 1; s.a == b }";
+        let program = resolve(&parse(source).unwrap()).unwrap();
+        let ty = program.functions[0].locals[1].ty;
+        assert_eq!(ty, Type::Integer(Integer::I64));
+    }
+
+    #[test]
+    fn when_resolve_with_field_of_local_then_returns_the_local_as_read() {
+        let source = "struct S { a: bool } fn f(s: S) -> bool { s.a }";
+        let program = resolve(&parse(source).unwrap()).unwrap();
+        assert_eq!(program.functions[0].locals[0].usage, Usage::Read);
+    }
+
+    #[test]
     fn when_resolve_with_borrow_of_struct_then_returns_reference_to_it() {
         let source = "struct S {} fn f(a: S) -> bool { let b = &a; true }";
         let program = resolve(&parse(source).unwrap()).unwrap();
@@ -760,6 +815,15 @@ mod tests {
                 "ordering of",
                 "S",
             ),
+            ("struct S { a: u8 } fn f(s: S) -> u8 { s.b }", "field", "b"),
+            ("struct S { a: u8 } fn f(s: &S) -> u8 { s.b }", "field", "b"),
+            ("fn f(a: bool) -> bool { a.b }", "field of a bool", "b"),
+            ("fn f(a: u8) -> bool { a.b }", "field of an integer", "b"),
+            ("fn f() -> bool { 1.b }", "field of an integer", "b"),
+            ("fn f(a: String) -> bool { a.b }", "field of a string", "b"),
+            ("fn f(a: &str) -> bool { a.b }", "field of a string", "b"),
+            ("fn f(a: &String) -> bool { a.b }", "field of a string", "b"),
+            ("fn f() -> bool { a.b }", "name", "a"),
             (
                 "struct S {} fn f(a: S) -> bool { a.b() }",
                 "method of a struct",
