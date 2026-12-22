@@ -30,10 +30,10 @@ pub(crate) fn parse(source: &str) -> Result<File, Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::primitive::{Arithmetic, Division, Equality, Logical, Operator, Ordering};
+    use crate::primitive::{Arithmetic, Division, Equality, Logical, Operator, Ordering, Sign};
     use crate::syntax::{
-        Block, Content, Definition, Expr, Field, Fields, Function, Kind, Let, Name, Parameter,
-        Path, Type, Variant,
+        Arm, Block, Content, Definition, Expr, Field, Fields, Function, Kind, Let, Listed, Name,
+        Parameter, Path, Pattern, PatternForm, Type, Variant,
     };
 
     #[test]
@@ -153,6 +153,34 @@ mod tests {
                 ":",
                 "}",
             ),
+            ("fn f() -> u8 { match S { a: 1 } { _ => 1 } }", ":", "=>"),
+            ("fn f() -> u8 { match a {} }", "}", "a pattern"),
+            ("fn f() -> u8 { match a { b if c => 1 } }", "if", "=>"),
+            ("fn f() -> u8 { match a { 1..=2 => 1 } }", "..", "=>"),
+            ("fn f() -> u8 { match a { ..2 => 1 } }", "..", "a pattern"),
+            ("fn f() -> u8 { match a { b @ 1 => 1 } }", "@", "=>"),
+            (
+                "fn f() -> u8 { match a { ref b => 1 } }",
+                "ref",
+                "a pattern",
+            ),
+            (
+                "fn f() -> u8 { match a { mut b => 1 } }",
+                "mut",
+                "a pattern",
+            ),
+            ("fn f() -> u8 { match a { &b => 1 } }", "&", "a pattern"),
+            ("fn f() -> u8 { match a { (b) => 1 } }", "(", "a pattern"),
+            ("fn f() -> u8 { match a { [b] => 1 } }", "[", "a pattern"),
+            ("fn f() -> u8 { match a { 'b' => 1 } }", "'b'", "a pattern"),
+            ("fn f() -> u8 { match a { S { b } => 1 } }", "{", "=>"),
+            ("fn f() -> u8 { match a { S(b) => 1 } }", "(", "=>"),
+            ("fn f() -> u8 { match a { E::A::B => 1 } }", "::", "=>"),
+            ("fn f() -> u8 { match a { b | => 1 } }", "=>", "a pattern"),
+            ("fn f() -> u8 { match a { b 1 } }", "1", "=>"),
+            ("fn f() -> u8 { match a { b => { 1 } + 1 } }", "+", "}"),
+            ("fn f() -> u8 { match a { b => 1 } + 1 }", "+", "}"),
+            ("fn f() -> u8 { let E::A = a; 1 }", "::", "="),
             (
                 "fn f() -> u8 { if a == S {} { 1 } else { 2 } }",
                 "}",
@@ -746,6 +774,117 @@ mod tests {
             otherwise: branch("c"),
         };
         assert_eq!(*value, expected);
+    }
+
+    #[test]
+    fn when_parse_with_each_pattern_then_returns_its_form() {
+        let name = |text: &str| Name {
+            line: 1,
+            text: text.to_string(),
+        };
+        let pattern = |form| Pattern { line: 1, form };
+        let binding = |name: &str| PatternForm::Binding(name.to_string());
+        let integer = |sign, suffix: Option<&str>| PatternForm::Integer {
+            sign,
+            magnitude: 1,
+            suffix: suffix.map(str::to_string),
+        };
+        let variant = |fields| PatternForm::Variant {
+            path: Path {
+                definition: name("E"),
+                variant: name("A"),
+            },
+            fields,
+        };
+        let cases = [
+            ("_", PatternForm::Wildcard),
+            ("a", binding("a")),
+            ("true", PatternForm::Bool(true)),
+            ("false", PatternForm::Bool(false)),
+            ("1", integer(Sign::Positive, None)),
+            ("-1i8", integer(Sign::Negative, Some("i8"))),
+            ("\"a\"", PatternForm::Text("a".to_string())),
+            ("E::A", variant(Fields::Unit)),
+            ("E::A()", variant(Fields::Tuple(vec![]))),
+            ("E::A(a, .., _ | b,)", {
+                variant(Fields::Tuple(vec![
+                    Listed::Field(vec![pattern(binding("a"))]),
+                    Listed::Rest,
+                    Listed::Field(vec![pattern(PatternForm::Wildcard), pattern(binding("b"))]),
+                ]))
+            }),
+            ("E::A { a, b: | _, .. }", {
+                variant(Fields::Named(vec![
+                    Listed::Field((name("a"), vec![pattern(binding("a"))])),
+                    Listed::Field((name("b"), vec![pattern(PatternForm::Wildcard)])),
+                    Listed::Rest,
+                ]))
+            }),
+        ];
+        for (text, form) in cases {
+            let file = parse(&format!("fn f() -> u8 {{ match c {{ {text} => d }} }}")).unwrap();
+            let local = |name: &str| Expr {
+                line: 1,
+                kind: Kind::Local(name.to_string()),
+            };
+            let expected = Kind::Match {
+                subject: Box::new(local("c")),
+                arms: vec![Arm {
+                    patterns: vec![pattern(form)],
+                    value: local("d"),
+                }],
+            };
+            assert_eq!(file.functions[0].body.value.kind, expected, "{text}");
+        }
+    }
+
+    #[test]
+    fn when_parse_with_arms_then_returns_each_with_its_alternatives_and_lines() {
+        let source = "fn f() -> u8 { match a\n{ | 1\n| b => { c }\nd => { e }.f, g => h } }";
+        let local = |line, name: &str| Expr {
+            line,
+            kind: Kind::Local(name.to_string()),
+        };
+        let binding = |line, name: &str| Pattern {
+            line,
+            form: PatternForm::Binding(name.to_string()),
+        };
+        let one = Pattern {
+            line: 2,
+            form: PatternForm::Integer {
+                sign: Sign::Positive,
+                magnitude: 1,
+                suffix: None,
+            },
+        };
+        let block = |line, name| Expr {
+            line,
+            kind: Kind::Block(Block {
+                lets: vec![],
+                value: Box::new(local(line, name)),
+            }),
+        };
+        let field = Expr {
+            line: 4,
+            kind: Kind::Field {
+                receiver: Box::new(block(4, "e")),
+                field: Name {
+                    line: 4,
+                    text: "f".to_string(),
+                },
+            },
+        };
+        let arms = [
+            (vec![one, binding(3, "b")], block(3, "c")),
+            (vec![binding(4, "d")], field),
+            (vec![binding(4, "g")], local(4, "h")),
+        ];
+        let expected = Kind::Match {
+            subject: Box::new(local(1, "a")),
+            arms: arms.map(|(patterns, value)| Arm { patterns, value }).into(),
+        };
+        let file = parse(source).unwrap();
+        assert_eq!(file.functions[0].body.value.kind, expected);
     }
 
     #[test]

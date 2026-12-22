@@ -98,7 +98,7 @@ impl ExportedName {
 
 macro_rules! helper_names {
     ($($helper:ident $text:literal),+) => {
-        #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
         pub(crate) enum HelperName {
             $($helper),+
         }
@@ -119,7 +119,7 @@ macro_rules! helper_names {
 
 helper_names!(Add "add", Sub "sub", Mul "mul", Div "div", Rem "rem", Neg "neg");
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) struct LocalName(String);
 
 impl std::fmt::Display for LocalName {

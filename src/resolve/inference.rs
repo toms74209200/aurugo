@@ -1,10 +1,12 @@
+mod pattern;
+
 use std::collections::HashSet;
 
 use crate::error::{Error, Reason};
 use crate::names::ExportedName;
 use crate::primitive::{Arithmetic, Operator, Sign};
 use crate::program::{
-    Block, Expr, Function, Kind, Let, Local, LocalId, Referent, Type, TypeId, Usage,
+    Block, Expr, Function, ImpossibleCase, Kind, Let, Local, LocalId, Referent, Type, TypeId, Usage,
 };
 use crate::resolve::library::str_method;
 use crate::resolve::unknowns::{Inferred, Literal, Mismatch, Unknown, Unknowns, Unsolved};
@@ -18,12 +20,28 @@ const REFERENCE_TO_STRING: Inferred = Inferred::Known(Type::Reference(Referent::
 
 type OpenExpr = Expr<Inferred, Unknown>;
 
+fn common(first: Inferred, second: Inferred) -> Inferred {
+    match (first, second) {
+        (Inferred::Known(Type::ReferenceToReference(_)) | REFERENCE_TO_STRING, ty) | (ty, _) => ty,
+    }
+}
+
+fn behind_references(ty: Inferred) -> Inferred {
+    match ty {
+        Inferred::Known(Type::Reference(referent) | Type::ReferenceToReference(referent)) => {
+            Inferred::Known(referent.ty().unwrap_or(Type::Reference(referent)))
+        }
+        ty => ty,
+    }
+}
+
 struct Inference<'a> {
     items: &'a Items<'a>,
     locals: Vec<(String, Inferred)>,
     reads: Vec<LocalId>,
     visible: Vec<LocalId>,
     unknowns: Unknowns,
+    impossible_case: ImpossibleCase,
 }
 
 pub(crate) fn function(
@@ -43,6 +61,7 @@ pub(crate) fn function(
         reads: Vec::new(),
         visible: parameters.clone(),
         unknowns: Unknowns::default(),
+        impossible_case: ImpossibleCase::Absent,
     };
     let body = inference.block(&source.body)?;
     let result = Inferred::Known(signature.result);
@@ -74,6 +93,7 @@ pub(crate) fn function(
         locals: locals.collect(),
         result: signature.result,
         body: body.map(&|ty| solution.ty(ty), &|integer| solution.integer(integer)),
+        impossible_case: inference.impossible_case,
     })
 }
 
@@ -125,6 +145,14 @@ impl<'a> Inference<'a> {
     fn coerce(&mut self, line: usize, found: Inferred, expected: Inferred) -> Result<(), Error> {
         if (found, expected) == (REFERENCE_TO_STRING, REFERENCE_TO_STR) {
             return Ok(());
+        }
+        if let (
+            Inferred::Known(Type::ReferenceToReference(referent)),
+            Inferred::Known(Type::Reference(_)),
+        ) = (found, expected)
+        {
+            let found = Inferred::Known(Type::Reference(referent));
+            return self.coerce(line, found, expected);
         }
         let equated = self.unknowns.equate(found, expected);
         equated.map_err(|Mismatch| Error {
@@ -235,7 +263,7 @@ impl<'a> Inference<'a> {
                         ty: Inferred::Known(Type::Reference(Referent::Defined(id))),
                         kind: Kind::Borrow(Box::new(operand)),
                     }),
-                    Inferred::Known(Type::Reference(_)) => {
+                    Inferred::Known(Type::Reference(_) | Type::ReferenceToReference(_)) => {
                         unsupported("operator on a reference", "&")
                     }
                     Inferred::Known(Type::Bool) => unsupported("operator on a bool", "&"),
@@ -246,10 +274,14 @@ impl<'a> Inference<'a> {
             }
             syntax::Kind::Dereference(operand) => {
                 let operand = self.expr(operand)?;
-                let Inferred::Known(Type::Reference(referent)) = operand.ty else {
-                    return mistyped();
+                let ty = match operand.ty {
+                    Inferred::Known(Type::Reference(referent)) => referent.ty(),
+                    Inferred::Known(Type::ReferenceToReference(referent)) => {
+                        Some(Type::Reference(referent))
+                    }
+                    _ => return mistyped(),
                 };
-                match referent.ty() {
+                match ty {
                     Some(ty) => Ok(Expr {
                         ty: Inferred::Known(ty),
                         kind: Kind::Dereference(Box::new(operand)),
@@ -259,7 +291,7 @@ impl<'a> Inference<'a> {
             }
             syntax::Kind::Not(operand) => {
                 let operand = self.expr(operand)?;
-                match operand.ty {
+                match behind_references(operand.ty) {
                     Inferred::Known(Type::Bool) => Ok(Expr {
                         ty: bool,
                         kind: Kind::Not(Box::new(operand)),
@@ -267,48 +299,41 @@ impl<'a> Inference<'a> {
                     Inferred::Known(Type::Integer(_)) | Inferred::Integer(_) => {
                         unsupported("operator on an integer", "!")
                     }
-                    Inferred::Known(Type::String | Type::Defined(_) | Type::Reference(_)) => {
-                        mistyped()
-                    }
+                    Inferred::Known(
+                        Type::String
+                        | Type::Defined(_)
+                        | Type::Reference(_)
+                        | Type::ReferenceToReference(_),
+                    ) => mistyped(),
                 }
             }
-            syntax::Kind::Negative(operand) => match self.expr(operand)? {
-                Expr {
-                    ty:
-                        Inferred::Known(
-                            Type::Bool | Type::String | Type::Defined(_) | Type::Reference(_),
-                        ),
-                    ..
-                } => mistyped(),
-                Expr {
-                    ty,
-                    kind:
-                        Kind::Integer {
-                            ty: integer,
-                            sign: Sign::Positive,
-                            magnitude,
-                        },
-                } => {
-                    let sign = Sign::Negative;
-                    let kind = Kind::Integer {
-                        ty: integer,
-                        sign,
+            syntax::Kind::Negative(operand) => {
+                let operand = self.expr(operand)?;
+                let ty = behind_references(operand.ty);
+                let (Inferred::Known(Type::Integer(_)) | Inferred::Integer(_)) = ty else {
+                    return mistyped();
+                };
+                let kind = match operand.kind {
+                    Kind::Integer {
+                        ty,
+                        sign: Sign::Positive,
                         magnitude,
-                    };
-                    Ok(Expr { ty, kind })
-                }
-                operand => Ok(Expr {
-                    ty: operand.ty,
-                    kind: Kind::Negative(Box::new(operand)),
-                }),
-            },
+                    } => Kind::Integer {
+                        ty,
+                        sign: Sign::Negative,
+                        magnitude,
+                    },
+                    _ => Kind::Negative(Box::new(operand)),
+                };
+                Ok(Expr { ty, kind })
+            }
             syntax::Kind::Arithmetic {
                 operator,
                 left,
                 right,
             } => {
                 let left = self.expr(left)?;
-                let ty = left.ty;
+                let ty = behind_references(left.ty);
                 match (operator, ty) {
                     (Arithmetic::Add, Inferred::Known(Type::String)) => {
                         return unsupported("operator on a string", "+");
@@ -316,14 +341,20 @@ impl<'a> Inference<'a> {
                     (
                         _,
                         Inferred::Known(
-                            Type::Bool | Type::String | Type::Defined(_) | Type::Reference(_),
+                            Type::Bool
+                            | Type::String
+                            | Type::Defined(_)
+                            | Type::Reference(_)
+                            | Type::ReferenceToReference(_),
                         ),
                     ) => {
                         return mistyped();
                     }
                     (_, Inferred::Known(Type::Integer(_)) | Inferred::Integer(_)) => {}
                 }
-                let right = self.typed(right, ty)?;
+                let line = right.line;
+                let right = self.expr(right)?;
+                self.coerce(line, behind_references(right.ty), ty)?;
                 let kind = Kind::Arithmetic {
                     operator: *operator,
                     left: Box::new(left),
@@ -352,17 +383,24 @@ impl<'a> Inference<'a> {
                         Operator::Equality(_),
                         Inferred::Known(Type::String) | REFERENCE_TO_STRING,
                         REFERENCE_TO_STR,
+                    )
+                    | (
+                        Operator::Equality(_),
+                        Inferred::Known(Type::ReferenceToReference(
+                            Referent::Str | Referent::String,
+                        )),
+                        Inferred::Known(Type::ReferenceToReference(
+                            Referent::Str | Referent::String,
+                        )),
                     ) => {}
                     _ => self.coerce(line, right.ty, left.ty)?,
                 }
-                let compared = match left.ty {
-                    Inferred::Known(Type::Defined(id) | Type::Reference(Referent::Defined(id))) => {
-                        Some(&self.items.declarations[id.0])
-                    }
+                let compared = match behind_references(left.ty) {
+                    Inferred::Known(Type::Defined(id)) => Some(&self.items.declarations[id.0]),
                     _ => None,
                 };
                 match (operator, compared) {
-                    (Operator::Ordering(_), None) if left.ty == bool => {
+                    (Operator::Ordering(_), None) if behind_references(left.ty) == bool => {
                         return unsupported("ordering of", "bool");
                     }
                     (Operator::Ordering(_), Some(declaration)) => {
@@ -471,17 +509,19 @@ impl<'a> Inference<'a> {
                     let reason = Reason::Meaning { construct, name };
                     Err(Error { line, reason })
                 };
-                let found = match receiver.ty {
+                let found = match behind_references(receiver.ty) {
                     Inferred::Known(
-                        Type::String | Type::Reference(Referent::Str | Referent::String),
+                        Type::String | Type::Reference(_) | Type::ReferenceToReference(_),
                     ) => str_method(&method.text),
-                    Inferred::Known(Type::Defined(id) | Type::Reference(Referent::Defined(id))) => {
+                    Inferred::Known(Type::Defined(id)) => {
                         return unsupported(match self.items.declarations[id.0].inside {
                             Inside::Struct(_) => "method of a struct",
                             Inside::Units(_) | Inside::Variants(_) => "method of an enum",
                         });
                     }
-                    Inferred::Known(Type::Bool) => return unsupported("method of a bool"),
+                    Inferred::Known(Type::Bool) => {
+                        return unsupported("method of a bool");
+                    }
                     Inferred::Known(Type::Integer(_)) | Inferred::Integer(_) => {
                         return unsupported("method of an integer");
                     }
@@ -500,8 +540,8 @@ impl<'a> Inference<'a> {
             }
             syntax::Kind::Field { receiver, field } => {
                 let receiver = self.expr(receiver)?;
-                let construct = match receiver.ty {
-                    Inferred::Known(Type::Defined(id) | Type::Reference(Referent::Defined(id))) => {
+                let construct = match behind_references(receiver.ty) {
+                    Inferred::Known(Type::Defined(id)) => {
                         match &self.items.declarations[id.0].inside {
                             Inside::Struct(declared) => {
                                 let mut declared = declared.iter();
@@ -523,7 +563,7 @@ impl<'a> Inference<'a> {
                         "field of an integer"
                     }
                     Inferred::Known(
-                        Type::String | Type::Reference(Referent::Str | Referent::String),
+                        Type::String | Type::Reference(_) | Type::ReferenceToReference(_),
                     ) => "field of a string",
                 };
                 let name = field.text.clone();
@@ -542,10 +582,7 @@ impl<'a> Inference<'a> {
                 let line = otherwise.value.line;
                 let then = self.block(then)?;
                 let otherwise = self.block(otherwise)?;
-                let ty = match then.value.ty {
-                    REFERENCE_TO_STRING => otherwise.value.ty,
-                    ty => ty,
-                };
+                let ty = common(then.value.ty, otherwise.value.ty);
                 self.coerce(line, then.value.ty, ty)?;
                 self.coerce(line, otherwise.value.ty, ty)?;
                 let kind = Kind::If {
@@ -555,6 +592,7 @@ impl<'a> Inference<'a> {
                 };
                 Ok(Expr { ty, kind })
             }
+            syntax::Kind::Match { subject, arms } => self.matching(subject, arms),
             syntax::Kind::Block(block) => {
                 let block = self.block(block)?;
                 if block.lets.is_empty() {

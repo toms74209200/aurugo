@@ -33,7 +33,7 @@ pub(crate) struct Function {
     pub(crate) body: Vec<Statement>,
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) enum Type {
     Bool,
     Integer(Integer),
@@ -63,10 +63,32 @@ pub(crate) enum Statement {
         then: Vec<Statement>,
         otherwise: Vec<Statement>,
     },
+    Switch {
+        subject: Expr,
+        cases: Vec<(Vec<Expr>, Vec<Statement>)>,
+        otherwise: Vec<Statement>,
+    },
+    TypeSwitch {
+        name: Option<LocalName>,
+        subject: Expr,
+        cases: Vec<(Vec<ExportedName>, Vec<Statement>)>,
+        otherwise: Vec<Statement>,
+    },
+    ConditionSwitch {
+        cases: Vec<(Vec<Expr>, Vec<Statement>)>,
+        otherwise: Vec<Statement>,
+    },
+    Assert {
+        value: Option<LocalName>,
+        holds: LocalName,
+        subject: Expr,
+        variant: ExportedName,
+    },
+    Panic,
     Block(Vec<Statement>),
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) enum Expr {
     Bool(bool),
     Integer {
@@ -81,6 +103,10 @@ pub(crate) enum Expr {
         operator: Operator,
         left: Box<Expr>,
         right: Box<Expr>,
+    },
+    Joined {
+        operator: Logical,
+        operands: Vec<Expr>,
     },
     Division {
         operator: Division,
@@ -101,7 +127,7 @@ pub(crate) enum Expr {
     },
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) enum Callee {
     Item(ExportedName),
     Helper {
@@ -112,7 +138,7 @@ pub(crate) enum Callee {
     Conversion(Type),
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) struct Divisor {
     sign: Sign,
     magnitude: u128,
@@ -330,6 +356,45 @@ impl Statement {
                 }
                 writeln!(f, "{indent}}}")
             }
+            Statement::Switch {
+                subject,
+                cases,
+                otherwise,
+            } => {
+                write!(f, "{indent}switch ")?;
+                subject.write(f, Precedence::Lowest, Spacing::Wide, Place::BeforeBlock)?;
+                write_cases(f, depth, cases, otherwise)
+            }
+            Statement::TypeSwitch {
+                name,
+                subject,
+                cases,
+                otherwise,
+            } => {
+                write!(f, "{indent}switch ")?;
+                if let Some(name) = name {
+                    write!(f, "{name} := ")?;
+                }
+                subject.write(f, Precedence::Unary, Spacing::Wide, Place::BeforeBlock)?;
+                f.write_str(".(type)")?;
+                write_cases(f, depth, cases, otherwise)
+            }
+            Statement::ConditionSwitch { cases, otherwise } => {
+                write!(f, "{indent}switch")?;
+                write_cases(f, depth, cases, otherwise)
+            }
+            Statement::Assert {
+                value,
+                holds,
+                subject,
+                variant,
+            } => {
+                let value = value.as_ref().map_or("_".to_string(), LocalName::to_string);
+                write!(f, "{indent}{value}, {holds} := ")?;
+                subject.write(f, Precedence::Unary, Spacing::Wide, Place::Anywhere)?;
+                writeln!(f, ".({variant})")
+            }
+            Statement::Panic => writeln!(f, "{indent}panic(\"unreachable\")"),
             Statement::Block(inside) => {
                 writeln!(f, "{indent}{{")?;
                 for statement in inside {
@@ -341,6 +406,28 @@ impl Statement {
     }
 }
 
+fn write_cases<T: Display>(
+    f: &mut Formatter<'_>,
+    depth: usize,
+    cases: &[(Vec<T>, Vec<Statement>)],
+    otherwise: &[Statement],
+) -> Result {
+    let indent = "\t".repeat(depth);
+    f.write_str(" {\n")?;
+    for (values, body) in cases {
+        let values: Vec<String> = values.iter().map(T::to_string).collect();
+        writeln!(f, "{indent}case {}:", values.join(", "))?;
+        for statement in body {
+            statement.write(f, depth + 1)?;
+        }
+    }
+    writeln!(f, "{indent}default:")?;
+    for statement in otherwise {
+        statement.write(f, depth + 1)?;
+    }
+    writeln!(f, "{indent}}}")
+}
+
 #[derive(PartialEq, PartialOrd)]
 enum Precedence {
     Lowest,
@@ -348,6 +435,29 @@ enum Precedence {
     And,
     Comparison,
     Unary,
+}
+
+fn notation(operator: Operator) -> (Precedence, Precedence, &'static str) {
+    match operator {
+        Operator::Logical(Logical::Or) => (Precedence::Or, Precedence::And, "||"),
+        Operator::Logical(Logical::And) => (Precedence::And, Precedence::Comparison, "&&"),
+        Operator::Equality(equality) => {
+            let symbol = match equality {
+                Equality::Equal => "==",
+                Equality::NotEqual => "!=",
+            };
+            (Precedence::Comparison, Precedence::Unary, symbol)
+        }
+        Operator::Ordering(ordering) => {
+            let symbol = match ordering {
+                Ordering::Less => "<",
+                Ordering::LessEqual => "<=",
+                Ordering::Greater => ">",
+                Ordering::GreaterEqual => ">=",
+            };
+            (Precedence::Comparison, Precedence::Unary, symbol)
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -378,6 +488,7 @@ impl Expr {
             | Expr::Constant(_) => false,
             Expr::Not(operand) => operand.has_effect(),
             Expr::Binary { left, right, .. } => left.has_effect() || right.has_effect(),
+            Expr::Joined { operands, .. } => operands.iter().any(Expr::has_effect),
             Expr::Division { dividend, .. } => dividend.has_effect(),
             Expr::Struct { fields, .. } => fields.iter().any(|(_, value)| value.has_effect()),
             Expr::Field { receiver, .. } => receiver.has_effect(),
@@ -446,34 +557,27 @@ impl Expr {
                 left,
                 right,
             } => {
-                let (precedence, tighter, symbol) = match operator {
-                    Operator::Logical(Logical::Or) => (Precedence::Or, Precedence::And, "||"),
-                    Operator::Logical(Logical::And) => {
-                        (Precedence::And, Precedence::Comparison, "&&")
-                    }
-                    Operator::Equality(equality) => {
-                        let symbol = match equality {
-                            Equality::Equal => "==",
-                            Equality::NotEqual => "!=",
-                        };
-                        (Precedence::Comparison, Precedence::Unary, symbol)
-                    }
-                    Operator::Ordering(ordering) => {
-                        let symbol = match ordering {
-                            Ordering::Less => "<",
-                            Ordering::LessEqual => "<=",
-                            Ordering::Greater => ">",
-                            Ordering::GreaterEqual => ">=",
-                        };
-                        (Precedence::Comparison, Precedence::Unary, symbol)
-                    }
-                };
+                let (precedence, tighter, symbol) = notation(*operator);
                 if precedence < context {
                     return write!(f, "({self})");
                 }
                 left.write(f, precedence, Spacing::Tight, place)?;
                 write!(f, " {symbol} ")?;
                 right.write(f, tighter, Spacing::Tight, place)
+            }
+            Expr::Joined { operator, operands } => {
+                let (precedence, _, symbol) = notation(Operator::Logical(*operator));
+                if precedence < context {
+                    return write!(f, "({self})");
+                }
+                for (index, operand) in operands.iter().enumerate() {
+                    if index > 0 {
+                        write!(f, " {symbol} ")?;
+                    }
+                    let (_, tighter, _) = notation(Operator::Logical(*operator));
+                    operand.write(f, tighter, Spacing::Tight, place)?;
+                }
+                Ok(())
             }
             Expr::Division {
                 operator,
@@ -782,6 +886,131 @@ mod tests {
                 right,
             };
             assert_eq!(expr.to_string(), expected);
+        }
+    }
+
+    #[test]
+    fn when_display_with_joined_operands_then_returns_needed_parentheses() {
+        let joined = |operator, inner| {
+            let inner = Expr::Joined {
+                operator: inner,
+                operands: vec![Expr::Bool(true), Expr::Bool(false)],
+            };
+            let equal = Expr::Binary {
+                operator: Operator::Equality(Equality::Equal),
+                left: Box::new(Expr::Bool(true)),
+                right: Box::new(Expr::Bool(true)),
+            };
+            let operands = vec![inner, equal, Expr::Bool(true)];
+            Expr::Joined { operator, operands }
+        };
+        let (and, or) = (Logical::And, Logical::Or);
+        let cases = [
+            (joined(and, or), "(true || false) && true == true && true"),
+            (joined(or, and), "true && false || true == true || true"),
+        ];
+        for (expr, expected) in cases {
+            assert_eq!(expr.to_string(), expected);
+        }
+    }
+
+    #[test]
+    fn when_display_with_switches_then_returns_cases_in_the_column_of_the_switch() {
+        let [first, second] = ["First", "Second"].map(ExportedName::from);
+        let [a, b] = ["a", "b"].map(|name| Scope::default().introduce(name));
+        let local = |name: &LocalName| Expr::Local(name.clone());
+        let returned = |value| vec![Statement::Return(Expr::Bool(value))];
+        let field = || Expr::Field {
+            receiver: Box::new(Expr::Struct {
+                name: first.clone(),
+                fields: vec![],
+            }),
+            field: second.clone(),
+        };
+        let on_values = Statement::Switch {
+            subject: field(),
+            cases: vec![
+                (vec![local(&a), local(&b)], returned(true)),
+                (vec![Expr::Bool(true)], returned(false)),
+            ],
+            otherwise: vec![Statement::Panic],
+        };
+        let on_types = |name| Statement::TypeSwitch {
+            name,
+            subject: field(),
+            cases: vec![(vec![first.clone(), second.clone()], returned(true))],
+            otherwise: returned(false),
+        };
+        let on_conditions = Statement::ConditionSwitch {
+            cases: vec![(vec![local(&a), local(&b)], returned(true))],
+            otherwise: vec![on_types(None)],
+        };
+        let assert = |value| Statement::Assert {
+            value,
+            holds: b.clone(),
+            subject: local(&a),
+            variant: first.clone(),
+        };
+        let cases = [
+            (
+                on_values,
+                &[
+                    "switch (First{}).Second {",
+                    "case a, b:",
+                    "\treturn true",
+                    "case true:",
+                    "\treturn false",
+                    "default:",
+                    "\tpanic(\"unreachable\")",
+                    "}",
+                ][..],
+            ),
+            (
+                on_types(Some(a.clone())),
+                &[
+                    "switch a := (First{}).Second.(type) {",
+                    "case First, Second:",
+                    "\treturn true",
+                    "default:",
+                    "\treturn false",
+                    "}",
+                ],
+            ),
+            (
+                on_conditions,
+                &[
+                    "switch {",
+                    "case a, b:",
+                    "\treturn true",
+                    "default:",
+                    "\tswitch (First{}).Second.(type) {",
+                    "\tcase First, Second:",
+                    "\t\treturn true",
+                    "\tdefault:",
+                    "\t\treturn false",
+                    "\t}",
+                    "}",
+                ],
+            ),
+            (assert(None), &["_, b := a.(First)"]),
+            (assert(Some(a.clone())), &["a, b := a.(First)"]),
+        ];
+        for (statement, expected) in cases {
+            let package = format!("p{}", RandomState::new().hash_one("package"));
+            let file = File {
+                package: package.parse().unwrap(),
+                definitions: vec![],
+                functions: vec![Function {
+                    name: ExportedName::from("f"),
+                    parameters: vec![],
+                    result: Type::Bool,
+                    body: vec![statement],
+                }],
+                helpers: BTreeSet::new(),
+            };
+            let body: String = expected.iter().map(|line| format!("\t{line}\n")).collect();
+            let expected = format!("package {package}\n\nfunc F() bool {{\n{body}}}\n");
+            assert_eq!(file.to_string(), expected);
         }
     }
 
@@ -1133,6 +1362,10 @@ mod tests {
             left: Box::new(left),
             right: Box::new(right),
         };
+        let joined = |operands| Expr::Joined {
+            operator: Logical::And,
+            operands,
+        };
         let divided = |dividend| Expr::Division {
             operator: Division::Quotient,
             dividend: Box::new(dividend),
@@ -1167,6 +1400,8 @@ mod tests {
             (one, false),
             (plain(), false),
             (Expr::Not(Box::new(plain())), false),
+            (joined(vec![plain(), plain()]), false),
+            (joined(vec![plain(), call()]), true),
             (Expr::Not(Box::new(call())), true),
             (binary(plain(), plain()), false),
             (binary(call(), plain()), true),
