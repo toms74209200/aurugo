@@ -1,4 +1,4 @@
-mod pattern;
+mod matching;
 
 use std::collections::HashSet;
 
