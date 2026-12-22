@@ -16,6 +16,8 @@ pub(crate) struct Definition {
 #[derive(Debug, PartialEq)]
 pub(crate) enum Content {
     Struct(Vec<(ExportedName, Type)>),
+    Units(Vec<ExportedName>),
+    Variants(Vec<(ExportedName, Vec<(ExportedName, Type)>)>),
 }
 
 #[derive(Debug, PartialEq)]
@@ -114,6 +116,7 @@ pub(crate) enum Kind<T, I = Integer> {
         function: ExportedName,
         arguments: Vec<Expr<T, I>>,
     },
+    Unit(ExportedName),
     Struct {
         name: ExportedName,
         fields: Vec<(ExportedName, Expr<T, I>)>,
@@ -195,6 +198,7 @@ impl<T, I> Expr<T, I> {
                     .map(|argument| argument.map(ty, integer))
                     .collect(),
             },
+            Kind::Unit(name) => Kind::Unit(name),
             Kind::Struct { name, fields } => Kind::Struct {
                 name,
                 fields: fields

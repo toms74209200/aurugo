@@ -1,7 +1,7 @@
 use std::collections::{BTreeSet, HashMap};
 
 use crate::go;
-use crate::names::{HelperName, LocalName, PackageName};
+use crate::names::{ExportedName, HelperName, LocalName, PackageName};
 use crate::primitive::{Arithmetic, Division, Equality, Integer, Logical, Operator};
 use crate::program::{
     Block, Content, Definition, Expr, Function, Kind, Let, Local, LocalId, Program, Referent,
@@ -10,13 +10,24 @@ use crate::program::{
 
 pub(crate) fn lower(package: &PackageName, program: &Program) -> go::File {
     let definitions = program.definitions.iter().map(|definition| {
-        let Content::Struct(fields) = &definition.content;
-        let fields = fields.iter();
-        let fields = fields.map(|(name, field)| (name.clone(), ty(&program.definitions, *field)));
-        go::Definition {
-            name: definition.name.clone(),
-            content: go::Content::Struct(fields.collect()),
-        }
+        let fields = |fields: &[(ExportedName, Type)]| {
+            let fields = fields.iter();
+            let lowered = |field| ty(&program.definitions, field);
+            fields
+                .map(|(name, field)| (name.clone(), lowered(*field)))
+                .collect()
+        };
+        let content = match &definition.content {
+            Content::Struct(inside) => go::Content::Struct(fields(inside)),
+            Content::Units(units) => go::Content::Constants(units.clone()),
+            Content::Variants(variants) => {
+                let variants = variants.iter();
+                let variants = variants.map(|(name, inside)| (name.clone(), fields(inside)));
+                go::Content::Interface(variants.collect())
+            }
+        };
+        let name = definition.name.clone();
+        go::Definition { name, content }
     });
     let lowered = program.functions.iter();
     let lowered = lowered.map(|source| function(&program.definitions, source));
@@ -98,7 +109,9 @@ enum Form {
 
 fn form(source: &Expr<Type>) -> Form {
     let operands = match &source.kind {
-        Kind::Bool(_) | Kind::Integer { .. } | Kind::Text(_) | Kind::Local(_) => Form::Expression,
+        Kind::Bool(_) | Kind::Integer { .. } | Kind::Text(_) | Kind::Local(_) | Kind::Unit(_) => {
+            Form::Expression
+        }
         Kind::Borrow(operand)
         | Kind::Not(operand)
         | Kind::Negative(operand)
@@ -303,6 +316,7 @@ impl Lowering<'_> {
             }),
             Kind::Text(value) => plain(go::Expr::Text(value.clone())),
             Kind::Local(local) => plain(go::Expr::Local(self.names[local].clone())),
+            Kind::Unit(name) => plain(go::Expr::Constant(name.clone())),
             Kind::Borrow(operand) => self.value(operand),
             Kind::Not(operand) => {
                 let Lifted { before, value } = self.value(operand);
@@ -372,12 +386,31 @@ impl Lowering<'_> {
                 left,
                 right,
             } => {
+                let compared = left.ty;
                 let left = match (operator, form(right)) {
                     (_, Form::Expression) => self.value(left),
                     (Operator::Logical(_), _) => return self.held(source),
                     (Operator::Equality(_) | Operator::Ordering(_), _) => self.fixed(left),
                 };
                 let right = self.value(right);
+                let left = match (left, &right.value, compared) {
+                    (
+                        Lifted {
+                            before,
+                            value: value @ go::Expr::Struct { .. },
+                        },
+                        go::Expr::Struct { .. },
+                        Type::Defined(id) | Type::Reference(Referent::Defined(id)),
+                    ) if let Content::Variants(_) = self.definitions[id.0].content => {
+                        let of_enum = ty(self.definitions, compared);
+                        let value = go::Expr::Call {
+                            callee: go::Callee::Conversion(of_enum),
+                            arguments: vec![value],
+                        };
+                        Lifted { before, value }
+                    }
+                    (left, _, _) => left,
+                };
                 let value = go::Expr::Binary {
                     operator: *operator,
                     left: Box::new(left.value),
@@ -417,7 +450,7 @@ impl Lowering<'_> {
                             arguments: vec![value],
                         };
                         go::Expr::Call {
-                            callee: go::Callee::Conversion(Integer::Usize),
+                            callee: go::Callee::Conversion(go::Type::Integer(Integer::Usize)),
                             arguments: vec![length],
                         }
                     }
@@ -452,7 +485,6 @@ impl Lowering<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::names::ExportedName;
     use crate::primitive::Sign;
     use crate::program::TypeId;
     use std::hash::{BuildHasher, RandomState};
@@ -541,6 +573,103 @@ mod tests {
             },
         ];
         assert_eq!(lower(&package, &program).definitions, expected);
+    }
+
+    #[test]
+    fn when_lower_with_enums_then_returns_constants_unless_a_variant_has_fields() {
+        let package = format!("p{}", RandomState::new().hash_one("package"));
+        let package: PackageName = package.parse().unwrap();
+        let [first, second, a, b] = ["first", "second", "a", "b"].map(ExportedName::from);
+        let program = Program {
+            definitions: vec![
+                Definition {
+                    name: first.clone(),
+                    content: Content::Units(vec![a.clone(), b.clone()]),
+                },
+                Definition {
+                    name: second.clone(),
+                    content: Content::Variants(vec![
+                        (a.clone(), vec![]),
+                        (b.clone(), vec![(a.clone(), Type::Defined(TypeId(0)))]),
+                    ]),
+                },
+            ],
+            functions: vec![],
+        };
+        let expected = [
+            go::Definition {
+                name: first.clone(),
+                content: go::Content::Constants(vec![a.clone(), b.clone()]),
+            },
+            go::Definition {
+                name: second,
+                content: go::Content::Interface(vec![
+                    (a.clone(), vec![]),
+                    (b, vec![(a, go::Type::Named(first))]),
+                ]),
+            },
+        ];
+        assert_eq!(lower(&package, &program).definitions, expected);
+    }
+
+    #[test]
+    fn when_lower_with_comparison_of_literals_then_returns_the_enum_for_variants_only() {
+        let [name, of_enum] = ["s", "e"].map(ExportedName::from);
+        let definitions = [
+            Definition {
+                name: name.clone(),
+                content: Content::Struct(vec![]),
+            },
+            Definition {
+                name: of_enum.clone(),
+                content: Content::Variants(vec![(name.clone(), vec![])]),
+            },
+        ];
+        let literal = || go::Expr::Struct {
+            name: name.clone(),
+            fields: vec![],
+        };
+        let converted = go::Expr::Call {
+            callee: go::Callee::Conversion(go::Type::Named(of_enum)),
+            arguments: vec![literal()],
+        };
+        for (id, left) in [(TypeId(0), literal()), (TypeId(1), converted)] {
+            let ty = Type::Defined(id);
+            let [first, second] = [(); 2].map(|()| {
+                let kind = Kind::Struct {
+                    name: name.clone(),
+                    fields: vec![],
+                };
+                Box::new(Expr { ty, kind })
+            });
+            let equal = Operator::Equality(Equality::Equal);
+            let (lowered, _) = function(
+                &definitions,
+                &Function {
+                    name: ExportedName::from("f"),
+                    parameters: vec![],
+                    locals: vec![],
+                    result: Type::Bool,
+                    body: Block {
+                        lets: vec![],
+                        value: Box::new(Expr {
+                            ty: Type::Bool,
+                            kind: Kind::Binary {
+                                operator: equal,
+                                left: first,
+                                right: second,
+                            },
+                        }),
+                    },
+                },
+            );
+            let expected = go::Expr::Binary {
+                operator: equal,
+                left: Box::new(left),
+                right: Box::new(literal()),
+            };
+            assert_eq!(lowered.body, [go::Statement::Return(expected)]);
+        }
     }
 
     #[test]
@@ -720,6 +849,10 @@ mod tests {
         };
         let cases = [
             (Kind::Bool(false), go::Expr::Bool(false)),
+            (
+                Kind::Unit(ExportedName::from("u")),
+                go::Expr::Constant(ExportedName::from("u")),
+            ),
             (
                 Kind::Integer {
                     ty: Integer::I8,
@@ -1755,7 +1888,7 @@ mod tests {
                 Type::Integer(usize),
                 called(StrMethod::Len),
                 go::Expr::Call {
-                    callee: go::Callee::Conversion(usize),
+                    callee: go::Callee::Conversion(go::Type::Integer(usize)),
                     arguments: vec![length],
                 },
             ),

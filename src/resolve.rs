@@ -12,34 +12,39 @@ use crate::syntax;
 
 struct Items<'a> {
     types: HashMap<&'a str, TypeId>,
-    declarations: Vec<Declaration<'a>>,
+    declarations: &'a [Declaration<'a>],
+    variants: HashMap<(&'a str, &'a str), (TypeId, Variant<'a>)>,
     functions: HashMap<&'a str, &'a Signature>,
 }
 
 struct Declaration<'a> {
     rust_name: &'a syntax::Name,
     name: ExportedName,
-    fields: Vec<Field<'a>>,
+    inside: Inside,
     equality: DerivedEquality,
 }
 
-struct Field<'a> {
-    rust_name: &'a str,
+enum Inside {
+    Struct(Vec<Field>),
+    Units(Vec<ExportedName>),
+    Variants(Vec<(ExportedName, Vec<Field>)>),
+}
+
+struct Field {
+    rust_name: String,
     name: ExportedName,
     ty: Type,
+}
+
+#[derive(Clone, Copy)]
+enum Variant<'a> {
+    Unit(&'a ExportedName),
+    WithFields(&'a ExportedName, &'a [Field]),
 }
 
 enum DerivedEquality {
     Missing,
     Present,
-}
-
-impl Declaration<'_> {
-    fn field(&self, rust_name: &str) -> Option<&Field<'_>> {
-        self.fields
-            .iter()
-            .find(|field| field.rust_name == rust_name)
-    }
 }
 
 struct Signature {
@@ -54,27 +59,48 @@ pub(crate) fn resolve(source: &syntax::File) -> Result<Program, Error> {
     let types = written.clone().map(|name| name.text.as_str()).zip(types);
     let types: HashMap<&str, TypeId> = types.collect();
     let written = written.chain(source.functions.iter().map(|function| &function.name));
-    let mut names = distinct(written, "second item named in Go")?.into_iter();
+    let written = written.map(|name| (ExportedName::from(name.text.as_str()), name.line));
+    let variants = source.definitions.iter().flat_map(|definition| {
+        let variants = variants_of(definition).iter().map(|variant| &variant.name);
+        variants.map(|variant| {
+            let name = ExportedName::of_variant(&definition.name.text, &variant.text);
+            (name, variant.line)
+        })
+    });
+    let names = distinct(written.chain(variants), "second item named in Go")?;
+    let mut names = names.into_iter();
+    let names_of_definitions = names.by_ref().take(source.definitions.len());
+    let names_of_definitions: Vec<ExportedName> = names_of_definitions.collect();
+    let names_of_functions = names.by_ref().take(source.functions.len());
+    let names_of_functions: Vec<ExportedName> = names_of_functions.collect();
 
-    let declarations = source.definitions.iter().zip(names.by_ref());
+    let declarations = source.definitions.iter().zip(names_of_definitions);
     let declarations = declarations
         .map(|(definition, name)| {
             let equality = equality(&definition.derives)?;
-            let syntax::Content::Struct(written) = &definition.content;
-            let fields = written.iter().map(|field| &field.name);
-            let fields = distinct(fields, "second field named in Go")?.into_iter();
-            let fields = fields.zip(written);
-            let fields = fields.map(|(name, field)| {
-                Ok(Field {
-                    rust_name: &field.name.text,
-                    name,
-                    ty: ty(&types, &field.ty)?,
-                })
-            });
+            let inside = match &definition.content {
+                syntax::Content::Struct(written) => Inside::Struct(named(&types, written)?),
+                syntax::Content::Enum(variants) => {
+                    let variants = variants.iter().zip(names.by_ref());
+                    let variants = variants.map(|(variant, name)| {
+                        let fields = match &variant.fields {
+                            syntax::Fields::Unit => Vec::new(),
+                            syntax::Fields::Tuple(written) => positional(&types, written)?,
+                            syntax::Fields::Named(written) => named(&types, written)?,
+                        };
+                        Ok((name, fields))
+                    });
+                    let variants: Vec<_> = variants.collect::<Result<_, _>>()?;
+                    match variants.iter().all(|(_, fields)| fields.is_empty()) {
+                        true => Inside::Units(variants.into_iter().map(|(name, _)| name).collect()),
+                        false => Inside::Variants(variants),
+                    }
+                }
+            };
             Ok(Declaration {
                 rust_name: &definition.name,
                 name,
-                fields: fields.collect::<Result<_, _>>()?,
+                inside,
                 equality,
             })
         })
@@ -90,8 +116,23 @@ pub(crate) fn resolve(source: &syntax::File) -> Result<Program, Error> {
             name: name.text.clone(),
         },
     })?;
+    let variants = source.definitions.iter().zip(&declarations).zip(0..);
+    let variants = variants.flat_map(|((definition, declaration), id)| {
+        let found: Vec<Variant<'_>> = match &declaration.inside {
+            Inside::Struct(_) => Vec::new(),
+            Inside::Units(units) => units.iter().map(Variant::Unit).collect(),
+            Inside::Variants(variants) => variants
+                .iter()
+                .map(|(name, fields)| Variant::WithFields(name, fields))
+                .collect(),
+        };
+        let written = variants_of(definition).iter().map(|variant| &variant.name);
+        let paths = written.map(|variant| (definition.name.text.as_str(), variant.text.as_str()));
+        paths.zip(found.into_iter().map(move |found| (TypeId(id), found)))
+    });
+    let variants = variants.collect();
 
-    let signatures = source.functions.iter().zip(names);
+    let signatures = source.functions.iter().zip(names_of_functions);
     let signatures = signatures
         .map(|(function, name)| {
             let parameters = function.parameters.iter();
@@ -108,20 +149,30 @@ pub(crate) fn resolve(source: &syntax::File) -> Result<Program, Error> {
     let rust_names = rust_names.map(|function| function.name.text.as_str());
     let items = Items {
         types,
-        declarations,
+        declarations: &declarations,
+        variants,
         functions: rust_names.zip(&signatures).collect(),
     };
     let functions = source.functions.iter().zip(&signatures);
     let functions = functions
         .map(|(function, signature)| inference::function(&items, signature, function))
         .collect::<Result<_, _>>()?;
-    let definitions = items.declarations.into_iter().map(|declaration| {
-        let fields = declaration.fields.into_iter();
-        let fields = fields.map(|field| (field.name, field.ty)).collect();
-        Definition {
-            name: declaration.name,
-            content: Content::Struct(fields),
-        }
+    let definitions = declarations.into_iter().map(|declaration| {
+        let fields = |fields: Vec<Field>| {
+            let fields = fields.into_iter();
+            fields.map(|field| (field.name, field.ty)).collect()
+        };
+        let content = match declaration.inside {
+            Inside::Struct(inside) => Content::Struct(fields(inside)),
+            Inside::Units(units) => Content::Units(units),
+            Inside::Variants(variants) => {
+                let variants = variants.into_iter();
+                let variants = variants.map(|(name, inside)| (name, fields(inside)));
+                Content::Variants(variants.collect())
+            }
+        };
+        let name = declaration.name;
+        Definition { name, content }
     });
     Ok(Program {
         definitions: definitions.collect(),
@@ -129,12 +180,45 @@ pub(crate) fn resolve(source: &syntax::File) -> Result<Program, Error> {
     })
 }
 
-fn distinct<'a>(
-    written: impl IntoIterator<Item = &'a syntax::Name>,
+fn variants_of(definition: &syntax::Definition) -> &[syntax::Variant] {
+    match &definition.content {
+        syntax::Content::Struct(_) => &[],
+        syntax::Content::Enum(variants) => variants,
+    }
+}
+
+fn named(types: &HashMap<&str, TypeId>, written: &[syntax::Field]) -> Result<Vec<Field>, Error> {
+    let names = written.iter().map(|field| &field.name);
+    let names = names.map(|name| (ExportedName::from(name.text.as_str()), name.line));
+    let names = distinct(names, "second field named in Go")?;
+    let fields = written.iter().zip(names).map(|(field, name)| {
+        Ok(Field {
+            rust_name: field.name.text.clone(),
+            name,
+            ty: ty(types, &field.ty)?,
+        })
+    });
+    fields.collect()
+}
+
+fn positional(
+    types: &HashMap<&str, TypeId>,
+    written: &[syntax::Type],
+) -> Result<Vec<Field>, Error> {
+    let fields = written.iter().enumerate().map(|(position, written)| {
+        Ok(Field {
+            rust_name: position.to_string(),
+            name: ExportedName::from(format!("field{position}").as_str()),
+            ty: ty(types, written)?,
+        })
+    });
+    fields.collect()
+}
+
+fn distinct(
+    names: impl Iterator<Item = (ExportedName, usize)>,
     construct: &'static str,
 ) -> Result<Vec<ExportedName>, Error> {
-    let written = written.into_iter();
-    let names = written.map(|written| (ExportedName::from(written.text.as_str()), written.line));
     let (names, lines): (Vec<ExportedName>, Vec<usize>) = names.unzip();
     names
         .iter()
@@ -187,13 +271,16 @@ fn ending<'a>(
     id: TypeId,
 ) -> Result<HashMap<TypeId, Progress>, EndlessStruct<'a>> {
     let declaration = &declarations[id.0];
+    let Inside::Struct(fields) = &declaration.inside else {
+        return Ok(known);
+    };
     match known.get(&id) {
         Some(Progress::Ends) => return Ok(known),
         Some(Progress::Entered) => return Err(EndlessStruct(declaration.rust_name)),
         None => known.insert(id, Progress::Entered),
     };
-    let fields = declaration.fields.iter().map(|field| field.ty);
-    let mut known = fields.into_iter().try_fold(known, |known, ty| match ty {
+    let types = fields.iter().map(|field| field.ty);
+    let mut known = types.into_iter().try_fold(known, |known, ty| match ty {
         Type::Defined(inside) | Type::Reference(Referent::Defined(inside)) => {
             ending(declarations, known, inside)
         }
@@ -334,6 +421,91 @@ mod tests {
             },
         ];
         assert_eq!(program.definitions, expected);
+    }
+
+    #[test]
+    fn when_resolve_with_enum_then_returns_its_variants_with_named_fields() {
+        let source = "enum E { A, B(u8, F), C { b_c: bool } } enum F { A, B(), C {} } enum G {}";
+        let program = resolve(&parse(source).unwrap()).unwrap();
+        let name = |text: &str| ExportedName::from(text);
+        let variants = vec![
+            (name("EA"), vec![]),
+            (
+                name("EB"),
+                vec![
+                    (name("Field0"), Type::Integer(Integer::U8)),
+                    (name("Field1"), Type::Defined(TypeId(1))),
+                ],
+            ),
+            (name("EC"), vec![(name("BC"), Type::Bool)]),
+        ];
+        let units = ["FA", "FB", "FC"].map(name).into();
+        let contents = [
+            ("E", Content::Variants(variants)),
+            ("F", Content::Units(units)),
+            ("G", Content::Units(vec![])),
+        ];
+        let expected = contents.map(|(text, content)| Definition {
+            name: name(text),
+            content,
+        });
+        assert_eq!(program.definitions, expected);
+    }
+
+    #[test]
+    fn when_resolve_with_enum_that_contains_itself_then_returns_program() {
+        for source in [
+            "enum E { A, B(&'static E) }",
+            "struct S { e: E } enum E { A, B(&'static S) }",
+            "enum E { A, B(&'static S) } struct S { e: E }",
+        ] {
+            assert!(resolve(&parse(source).unwrap()).is_ok(), "{source}");
+        }
+    }
+
+    #[test]
+    fn when_resolve_with_variants_then_returns_typed_values_in_the_order_written() {
+        let u8 = Type::Integer(Integer::U8);
+        let integer = |magnitude| Expr {
+            ty: u8,
+            kind: Kind::Integer {
+                ty: Integer::U8,
+                sign: Sign::Positive,
+                magnitude,
+            },
+        };
+        let name = |text: &str| ExportedName::from(text);
+        let of_fields = |variant: &str, fields| {
+            let name = name(variant);
+            (Type::Defined(TypeId(0)), Kind::Struct { name, fields })
+        };
+        let cases = [
+            ("E::A", of_fields("EA", vec![])),
+            ("E::B(1, 2)", {
+                let fields = ["Field0", "Field1"].map(name).into_iter();
+                of_fields("EB", fields.zip([integer(1), integer(2)]).collect())
+            }),
+            ("E::C { b: 1, a: 2 }", {
+                let fields = ["B", "A"].map(name).into_iter();
+                of_fields("EC", fields.zip([integer(1), integer(2)]).collect())
+            }),
+            ("E::A {}", of_fields("EA", vec![])),
+            ("G::A", {
+                (Type::Defined(TypeId(1)), Kind::Unit(name("GA")))
+            }),
+            ("G::B()", {
+                (Type::Defined(TypeId(1)), Kind::Unit(name("GB")))
+            }),
+        ];
+        for (text, (ty, kind)) in cases {
+            let source = format!(
+                "enum E {{ A, B(u8, u8), C {{ a: u8, b: u8 }} }} enum G {{ A, B() }}
+                fn f() -> bool {{ let b = {text}; true }}"
+            );
+            let program = resolve(&parse(&source).unwrap()).unwrap();
+            let init = &program.functions[0].body.lets[0].init;
+            assert_eq!(*init, Expr { ty, kind }, "{text}");
+        }
     }
 
     #[test]
@@ -747,6 +919,10 @@ mod tests {
         let cases = [
             "let c = I { b: 1 }; true",
             "let c = I { b: b }; true",
+            "let c = E::B(1); true",
+            "let c = E::C { b: 1 }; true",
+            "let c: A = E::D; true",
+            "e == G::A",
             "let c: B = a; true",
             "let c: A = r; true",
             "let c: &A = a; true",
@@ -767,10 +943,12 @@ mod tests {
         ];
         for body in cases {
             let source = format!(
-                "struct A {{}} struct B {{}} struct I {{ b: bool }} fn f(a: A, b: B, r: &A) -> bool {{ {body} }}"
+                "struct A {{}} struct B {{}} struct I {{ b: bool }}
+                #[derive(PartialEq)] enum E {{ B(bool), C {{ b: bool }}, D }} enum G {{ A }}
+                fn f(a: A, b: B, r: &A, e: E) -> bool {{ {body} }}"
             );
             let expected = Error {
-                line: 1,
+                line: 3,
                 reason: Reason::Types,
             };
             assert_eq!(resolve(&parse(&source).unwrap()), Err(expected), "{body}");
@@ -972,6 +1150,75 @@ mod tests {
                 "AB",
             ),
             ("fn f(a: f64) -> bool { true }", "type", "f64"),
+            ("enum E { A_B, AB }", "second item named in Go", "EAB"),
+            (
+                "enum E { AB } enum EA { B }",
+                "second item named in Go",
+                "EAB",
+            ),
+            (
+                "enum E { A } fn e_a() -> bool { true }",
+                "second item named in Go",
+                "EA",
+            ),
+            (
+                "enum E { A { a_b: u8, aB: u8 } }",
+                "second field named in Go",
+                "AB",
+            ),
+            ("enum E { A(char) }", "type", "char"),
+            ("enum E { A { a: char } }", "type", "char"),
+            ("#[derive(Serialize)] enum E {}", "derive of", "Serialize"),
+            (
+                "enum E { A } fn f(a: E) -> bool { a == a }",
+                "equality of",
+                "E",
+            ),
+            (
+                "enum E { A } fn f(a: E) -> bool { a.b }",
+                "field of an enum",
+                "b",
+            ),
+            (
+                "enum E { A(u8) } fn f(a: &E) -> bool { a.b }",
+                "field of an enum",
+                "b",
+            ),
+            (
+                "enum E { A } fn f(a: E) -> bool { a.b() }",
+                "method of an enum",
+                "b",
+            ),
+            (
+                "enum E { A(u8) } fn f(a: &E) -> bool { a.b() }",
+                "method of an enum",
+                "b",
+            ),
+            ("enum E { A } fn f() -> E { E::B }", "path", "E::B"),
+            ("fn f() -> E { E::A }", "type", "E"),
+            ("fn f() -> String { String::new() }", "path", "String::new"),
+            (
+                "enum E { A(u8) } fn f() -> E { E::A }",
+                "number of fields for",
+                "A",
+            ),
+            (
+                "enum E { A(u8) } fn f() -> E { E::A(1, 2) }",
+                "number of fields for",
+                "A",
+            ),
+            (
+                "enum E { A { a: u8 } } fn f() -> E { E::A { b: 1 } }",
+                "field",
+                "b",
+            ),
+            (
+                "enum E { A { a: u8 } } fn f() -> E { E::A {} }",
+                "missing field",
+                "a",
+            ),
+            ("enum E { A } fn f() -> E { E {} }", "struct", "E"),
+            ("enum E { A(E) } fn f() -> E { E::A(b) }", "name", "b"),
             (
                 "struct S {} fn s() -> bool { true }",
                 "second item named in Go",

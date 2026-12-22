@@ -32,7 +32,8 @@ mod tests {
     use super::*;
     use crate::primitive::{Arithmetic, Division, Equality, Logical, Operator, Ordering};
     use crate::syntax::{
-        Block, Content, Definition, Expr, Field, Function, Kind, Let, Name, Parameter, Type,
+        Block, Content, Definition, Expr, Field, Fields, Function, Kind, Let, Name, Parameter,
+        Path, Type, Variant,
     };
 
     #[test]
@@ -84,7 +85,11 @@ mod tests {
     fn when_parse_with_unsupported_syntax_then_returns_what_it_found() {
         let cases = [
             ("#![allow(a)]", "!", "["),
-            ("#[derive(Debug)] fn f() -> u8 { 1 }", "fn", "struct"),
+            (
+                "#[derive(Debug)] fn f() -> u8 { 1 }",
+                "fn",
+                "a struct or an enum",
+            ),
             ("#[derive(Debug)] #[repr(C)] struct S {}", "repr", "derive"),
             ("#[derive(a::B)] struct S {}", "::", ")"),
             ("#[derive] struct S {}", "]", "("),
@@ -93,13 +98,24 @@ mod tests {
             ("struct S<T> { a: T }", "<", "named fields"),
             ("struct S { a }", "}", ":"),
             ("struct S { a: Vec<u8> }", "<", "}"),
-            ("enum E { A }", "enum", "a function or a struct"),
-            ("pub enum E { A }", "enum", "a function or a struct"),
+            ("enum E<T> { A(T) }", "<", "{"),
+            ("enum E { A = 1 }", "=", "}"),
+            ("enum E { A(Vec<u8>) }", "<", ")"),
+            ("enum E { A { a } }", "}", ":"),
+            ("fn f() -> E { E::A::B }", "::", "}"),
+            ("fn f() -> E { E:: }", "}", "a name"),
+            ("fn f() -> E { E::<u8>::A }", "<", "a name"),
+            ("fn f() -> E { Self::A }", "Self", "an expression"),
+            (
+                "fn f() -> u8 { if E::A { a: 1 } { 1 } else { 2 } }",
+                ":",
+                "}",
+            ),
             ("#[inline] fn f() -> bool { true }", "inline", "derive"),
             (
                 "const fn f() -> bool { true }",
                 "const",
-                "a function or a struct",
+                "a function, a struct or an enum",
             ),
             (
                 "pub(in a) fn f() -> bool { true }",
@@ -634,6 +650,101 @@ mod tests {
     fn when_parse_with_struct_without_fields_then_returns_no_fields() {
         let file = parse("struct S {}").unwrap();
         assert_eq!(file.definitions[0].content, Content::Struct(vec![]));
+    }
+
+    #[test]
+    fn when_parse_with_enum_then_returns_its_variants_with_their_fields() {
+        let source = "#[derive(C)] pub enum E {\nA,\nB(u8, &str),\nC { a: u8 },\nD(), F {}\n}";
+        let name = |line, text: &str| Name {
+            line,
+            text: text.to_string(),
+        };
+        let byte = |line| Type::Value(name(line, "u8"));
+        let field = Field {
+            name: name(4, "a"),
+            ty: byte(4),
+        };
+        let variants = [
+            (2, "A", Fields::Unit),
+            (3, "B", {
+                Fields::Tuple(vec![byte(3), Type::Reference(name(3, "str"))])
+            }),
+            (4, "C", Fields::Named(vec![field])),
+            (5, "D", Fields::Tuple(vec![])),
+            (5, "F", Fields::Named(vec![])),
+        ];
+        let variants = variants.map(|(line, text, fields)| Variant {
+            name: name(line, text),
+            fields,
+        });
+        let expected = Definition {
+            derives: vec![name(1, "C")],
+            name: name(1, "E"),
+            content: Content::Enum(variants.into()),
+        };
+        assert_eq!(parse(source).unwrap().definitions, [expected]);
+    }
+
+    #[test]
+    fn when_parse_with_path_then_returns_variant_with_its_values() {
+        let expr = |kind| Expr { line: 1, kind };
+        let name = |text: &str| Name {
+            line: 1,
+            text: text.to_string(),
+        };
+        let local = |name: &str| expr(Kind::Local(name.to_string()));
+        let variant = |fields| {
+            let path = Path {
+                definition: name("E"),
+                variant: name("A"),
+            };
+            expr(Kind::Variant { path, fields })
+        };
+        let cases = [
+            ("E::A", variant(Fields::Unit)),
+            ("E::A(b, c)", {
+                variant(Fields::Tuple(vec![local("b"), local("c")]))
+            }),
+            ("E::A { b: c }", {
+                variant(Fields::Named(vec![(name("b"), local("c"))]))
+            }),
+            ("&E::A", expr(Kind::Borrow(Box::new(variant(Fields::Unit))))),
+        ];
+        for (text, expected) in cases {
+            let file = parse(&format!("fn f() -> bool {{ {text} }}")).unwrap();
+            assert_eq!(*file.functions[0].body.value, expected, "{text}");
+        }
+    }
+
+    #[test]
+    fn when_parse_with_path_before_the_block_of_if_then_returns_it_without_fields() {
+        let file = parse("fn f() -> u8 { if E::A { b } else { c } }").unwrap();
+        let value = &file.functions[0].body.value.kind;
+        let name = |text: &str| Name {
+            line: 1,
+            text: text.to_string(),
+        };
+        let path = Path {
+            definition: name("E"),
+            variant: name("A"),
+        };
+        let kind = Kind::Variant {
+            path,
+            fields: Fields::Unit,
+        };
+        let branch = |name: &str| Block {
+            lets: vec![],
+            value: Box::new(Expr {
+                line: 1,
+                kind: Kind::Local(name.to_string()),
+            }),
+        };
+        let expected = Kind::If {
+            condition: Box::new(Expr { line: 1, kind }),
+            then: branch("b"),
+            otherwise: branch("c"),
+        };
+        assert_eq!(*value, expected);
     }
 
     #[test]
