@@ -63,14 +63,32 @@ struct Covered {
 }
 
 impl Covered {
-    fn leaves(&mut self, case: &Case) -> bool {
+    fn has(&self, case: &Case) -> bool {
         match case {
-            Case::Constant(value) => self.constants.insert(value.clone()),
-            Case::Variant { name, inside, .. } if inside.is_empty() => {
-                self.variants.insert(name.clone())
-            }
-            Case::Variant { name, .. } => !self.variants.contains(name),
+            Case::Constant(value) => self.constants.contains(value),
+            Case::Variant { name, .. } => self.variants.contains(name),
         }
+    }
+
+    fn add(&mut self, case: &Case) {
+        match case {
+            Case::Constant(value) => {
+                self.constants.insert(value.clone());
+            }
+            Case::Variant { name, inside, .. } if inside.is_empty() => {
+                self.variants.insert(name.clone());
+            }
+            Case::Variant { .. } => {}
+        }
+    }
+
+    fn add_new(&mut self, cases: impl IntoIterator<Item = Case>) -> Vec<Case> {
+        let new = cases.into_iter().filter(|case| {
+            let is_new = !self.has(case);
+            self.add(case);
+            is_new
+        });
+        new.collect()
     }
 }
 
@@ -84,10 +102,9 @@ struct Reached {
 impl Reached {
     fn new(cases: AtLeastOne<Case>, value: OpenExpr, reads: Vec<LocalId>) -> Self {
         let mut covered = Covered::default();
-        covered.leaves(&cases.first);
+        covered.add(&cases.first);
         let first = cases.first;
-        let more = cases.more.into_iter().filter(|case| covered.leaves(case));
-        let more = more.collect();
+        let more = covered.add_new(cases.more);
         let cases = AtLeastOne { first, more };
         let first = Arm { cases, value };
         let more = Vec::new();
@@ -108,8 +125,7 @@ impl Reached {
                 self.otherwise = Some(Otherwise { binding, value });
             }
             (None, Pattern::Cases(cases)) => {
-                let left = cases.into_iter().filter(|case| self.covered.leaves(case));
-                let Some(cases) = AtLeastOne::new(left) else {
+                let Some(cases) = AtLeastOne::new(self.covered.add_new(cases)) else {
                     return self;
                 };
                 self.arms.more.push(Arm { cases, value });
