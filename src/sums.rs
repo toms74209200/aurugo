@@ -244,15 +244,15 @@ impl<'a> Emitter<'a> {
             match peel_ref_pat(p) {
                 syn::Pat::TupleStruct(ts) if path_last_is(&ts.path, "Some") => {
                     conds.push(format!("{held} != nil"));
-                    if let Some(inner) = ts.elems.first() {
-                        if let syn::Pat::Ident(pi) = peel_ref_pat(inner) {
-                            let name = go_keyword_escape(&pi.ident.to_string());
-                            self.pre(0, format!("var {name} {}", base.render()));
-                            self.pre(0, format!("if {held} != nil {{"));
-                            self.pre(1, format!("{name} = *{held}"));
-                            self.pre(0, "}".to_string());
-                            self.bind(&name, base.clone());
-                        }
+                    if let Some(inner) = ts.elems.first()
+                        && let syn::Pat::Ident(pi) = peel_ref_pat(inner)
+                    {
+                        let name = go_keyword_escape(&pi.ident.to_string());
+                        self.pre(0, format!("var {name} {}", base.render()));
+                        self.pre(0, format!("if {held} != nil {{"));
+                        self.pre(1, format!("{name} = *{held}"));
+                        self.pre(0, "}".to_string());
+                        self.bind(&name, base.clone());
                     }
                 }
                 p if is_none_pat(p) && !matches!(p, syn::Pat::Wild(_)) => {
@@ -348,7 +348,6 @@ impl<'a> Emitter<'a> {
             other => return unsupported("let-else diverge form", other.span()),
         }
         self.push(indent, "}");
-        // Bind the pattern's names to the variant's fields.
         let binds: Vec<(String, String)> = match pat {
             syn::Pat::Struct(ps) => ps
                 .fields
@@ -444,8 +443,6 @@ impl<'a> Emitter<'a> {
                 .collect::<Result<_>>()?,
             _ => Vec::new(),
         };
-        // Only fields the guard actually reads need to be bound; without a
-        // guard the assertion result alone is the condition.
         let used = match &arm.guard {
             Some(g) => idents_in_expr(g),
             None => HashSet::new(),
@@ -487,20 +484,18 @@ impl<'a> Emitter<'a> {
 mod tests {
     use crate::transpile;
 
-    fn code(src: &str) -> String {
-        transpile(src).unwrap().code
-    }
-
     #[test]
-    fn enum_without_data_becomes_int_constants() {
-        let go = code("enum Color { Red, Green, Blue }");
+    fn when_transpile_with_plain_enum_then_returns_int_constants() {
+        let go = transpile("enum Color { Red, Green, Blue }").unwrap().code;
         assert!(go.contains("type Color int"));
         assert!(go.contains("ColorRed Color = iota"));
     }
 
     #[test]
-    fn enum_with_data_becomes_sealed_interface() {
-        let go = code("enum Expr { Lit(u64), Add(String, String) }");
+    fn when_transpile_with_data_enum_then_returns_sealed_interface() {
+        let go = transpile("enum Expr { Lit(u64), Add(String, String) }")
+            .unwrap()
+            .code;
         assert!(go.contains("type Expr interface {"));
         assert!(go.contains("isExpr()"));
         assert!(go.contains("type ExprLit struct {"));
@@ -508,17 +503,17 @@ mod tests {
     }
 
     #[test]
-    fn struct_variant_fields_keep_their_names() {
-        let go = code("pub enum Cmd { Shell { name: Option<String> }, Help }");
+    fn when_transpile_with_struct_variant_then_returns_named_fields() {
+        let go = transpile("pub enum Cmd { Shell { name: Option<String> }, Help }")
+            .unwrap()
+            .code;
         assert!(go.contains("type CmdShell struct {"));
         assert!(go.contains("Name *string"));
     }
 
     #[test]
-    fn match_on_variants_dispatches_on_the_concrete_type_and_is_sealed() {
-        let go = code(
-            "enum E { A(String), B }\nimpl E { fn s(&self) -> String { match self { Self::A(x) => x.to_string(), Self::B => String::new() } } }",
-        );
+    fn when_transpile_with_variant_match_then_returns_sealed_type_dispatch() {
+        let go = transpile("enum E { A(String), B }\nimpl E { fn s(&self) -> String { match self { Self::A(x) => x.to_string(), Self::B => String::new() } } }").unwrap().code;
         assert!(go.contains(".(EA)"), "got: {go}");
         assert!(go.contains(".(EB)"), "got: {go}");
         assert!(go.contains("panic(\"unreachable\")"), "got: {go}");

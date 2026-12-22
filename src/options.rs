@@ -316,11 +316,11 @@ impl<'a> Emitter<'a> {
                 if let Some((_, vdef)) = em.resolve_variant(&segs) {
                     let vdef = vdef.clone();
                     for (i, p) in ts.elems.iter().enumerate() {
-                        if let syn::Pat::Ident(pi) = peel_ref_pat(p) {
-                            if let Some(f) = vdef.fields.get(i) {
-                                let n = go_keyword_escape(&pi.ident.to_string());
-                                em.bind(&n, f.ty.clone());
-                            }
+                        if let syn::Pat::Ident(pi) = peel_ref_pat(p)
+                            && let Some(f) = vdef.fields.get(i)
+                        {
+                            let n = go_keyword_escape(&pi.ident.to_string());
+                            em.bind(&n, f.ty.clone());
                         }
                     }
                 }
@@ -347,11 +347,11 @@ impl<'a> Emitter<'a> {
             }
             if let syn::Pat::TupleStruct(ts) = &arm.pat {
                 if path_last_is(&ts.path, "Some") || path_last_is(&ts.path, "Ok") {
-                    if let Some(inner) = ts.elems.first() {
-                        if let syn::Pat::Ident(pi) = peel_ref_pat(inner) {
-                            let n = go_keyword_escape(&pi.ident.to_string());
-                            self.bind(&n, base.clone());
-                        }
+                    if let Some(inner) = ts.elems.first()
+                        && let syn::Pat::Ident(pi) = peel_ref_pat(inner)
+                    {
+                        let n = go_keyword_escape(&pi.ident.to_string());
+                        self.bind(&n, base.clone());
                     }
                 } else {
                     variant_binding(self, arm);
@@ -362,18 +362,14 @@ impl<'a> Emitter<'a> {
             let mut ok = true;
             for st in prelude_stmts {
                 if self.stmt(st, 0, &Sink::Discard).is_err() {
-                    if let syn::Stmt::Local(local) = st {
-                        if let syn::Pat::Ident(pi) = peel_ref_pat(&local.pat) {
-                            if let Some(init) = &local.init {
-                                let n = go_keyword_escape(&pi.ident.to_string());
-                                match self.probe_type(&init.expr, None) {
-                                    Ok(t) => {
-                                        self.bind(&n, t);
-                                        continue;
-                                    }
-                                    Err(_) => {}
-                                }
-                            }
+                    if let syn::Stmt::Local(local) = st
+                        && let syn::Pat::Ident(pi) = peel_ref_pat(&local.pat)
+                        && let Some(init) = &local.init
+                    {
+                        let n = go_keyword_escape(&pi.ident.to_string());
+                        if let Ok(t) = self.probe_type(&init.expr, None) {
+                            self.bind(&n, t);
+                            continue;
                         }
                     }
                     ok = false;
@@ -388,10 +384,10 @@ impl<'a> Emitter<'a> {
             self.out = saved_out;
             self.prelude = saved_prelude;
             self.scopes.pop();
-            if let Ok(t) = probed {
-                if !matches!(t, GoType::Unit) {
-                    return Ok(t);
-                }
+            if let Ok(t) = probed
+                && !matches!(t, GoType::Unit)
+            {
+                return Ok(t);
             }
         }
         unsupported("match without a value", m.span())
@@ -576,42 +572,52 @@ impl<'a> Emitter<'a> {
 mod tests {
     use crate::transpile;
 
-    fn code(src: &str) -> String {
-        transpile(src).unwrap().code
-    }
-
     #[test]
-    fn a_nested_option_keeps_both_levels() {
-        let go = code("pub fn f(a: &str) -> Option<Option<String>> { Some(Some(a.to_string())) }");
+    fn when_transpile_with_nested_option_then_returns_both_levels() {
+        let go =
+            transpile("pub fn f(a: &str) -> Option<Option<String>> { Some(Some(a.to_string())) }")
+                .unwrap()
+                .code;
         assert!(go.contains("**string"), "got: {go}");
     }
 
     #[test]
-    fn option_of_value_type_becomes_a_pointer() {
-        let go = code("pub fn f(a: Option<String>) -> Option<String> { a }");
+    fn when_transpile_with_option_of_value_then_returns_pointer() {
+        let go = transpile("pub fn f(a: Option<String>) -> Option<String> { a }")
+            .unwrap()
+            .code;
         assert!(go.contains("func F(a *string) *string {"));
     }
 
     #[test]
-    fn unwrap_or_else_takes_the_default_only_when_absent() {
-        let go =
-            code("pub fn f(a: Option<String>) -> String { a.unwrap_or_else(|| String::new()) }");
+    fn when_transpile_with_unwrap_or_else_then_returns_default_in_else() {
+        let go = transpile(
+            "pub fn f(a: Option<String>) -> String { a.unwrap_or_else(|| String::new()) }",
+        )
+        .unwrap()
+        .code;
         assert!(go.contains("if a != nil {"), "got: {go}");
         assert!(go.contains("} else {"), "got: {go}");
         assert!(go.contains("= \"\""), "got: {go}");
     }
 
     #[test]
-    fn map_becomes_a_nil_checked_block_not_a_func_value() {
-        let go = code("pub fn f(a: Option<String>) -> Option<String> { a.map(|x| x.to_string()) }");
+    fn when_transpile_with_option_map_then_returns_nil_checked_block() {
+        let go =
+            transpile("pub fn f(a: Option<String>) -> Option<String> { a.map(|x| x.to_string()) }")
+                .unwrap()
+                .code;
         assert!(go.contains("if opt1 != nil {"), "got: {go}");
         assert!(!go.contains("func("), "closure must be inlined: {go}");
     }
 
     #[test]
-    fn filter_clears_the_option_when_the_predicate_fails() {
-        let go =
-            code("pub fn f(a: Option<String>) -> Option<String> { a.filter(|x| x.len() > 3) }");
+    fn when_transpile_with_option_filter_then_returns_cleared_option() {
+        let go = transpile(
+            "pub fn f(a: Option<String>) -> Option<String> { a.filter(|x| x.len() > 3) }",
+        )
+        .unwrap()
+        .code;
         assert!(go.contains("= nil"), "got: {go}");
     }
 }

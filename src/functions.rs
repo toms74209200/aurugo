@@ -43,14 +43,12 @@ struct LocalFinder {
 
 impl<'ast> syn::visit::Visit<'ast> for LocalFinder {
     fn visit_local(&mut self, l: &'ast syn::Local) {
-        if self.init.is_none() {
-            if let syn::Pat::Ident(pi) = peel_ref_pat(&l.pat) {
-                if pi.ident == self.name {
-                    if let Some(init) = &l.init {
-                        self.init = Some((*init.expr).clone());
-                    }
-                }
-            }
+        if self.init.is_none()
+            && let syn::Pat::Ident(pi) = peel_ref_pat(&l.pat)
+            && pi.ident == self.name
+            && let Some(init) = &l.init
+        {
+            self.init = Some((*init.expr).clone());
         }
         syn::visit::visit_local(self, l);
     }
@@ -64,13 +62,14 @@ struct InsertFinder {
 
 impl<'ast> syn::visit::Visit<'ast> for InsertFinder {
     fn visit_expr_method_call(&mut self, mc: &'ast syn::ExprMethodCall) {
-        if mc.method == "insert" && self.key.is_none() && mc.args.len() == 2 {
-            if let syn::Expr::Path(p) = &*mc.receiver {
-                if p.path.is_ident(&self.name) {
-                    self.key = mc.args.first().cloned();
-                    self.value = mc.args.get(1).cloned();
-                }
-            }
+        if mc.method == "insert"
+            && self.key.is_none()
+            && mc.args.len() == 2
+            && let syn::Expr::Path(p) = &*mc.receiver
+            && p.path.is_ident(&self.name)
+        {
+            self.key = mc.args.first().cloned();
+            self.value = mc.args.get(1).cloned();
         }
         syn::visit::visit_expr_method_call(self, mc);
     }
@@ -84,23 +83,23 @@ struct PushFinder {
 
 impl<'ast> syn::visit::Visit<'ast> for PushFinder {
     fn visit_expr_method_call(&mut self, mc: &'ast syn::ExprMethodCall) {
-        if mc.method == "push" && self.arg.is_none() {
-            if let syn::Expr::Path(p) = &*mc.receiver {
-                if p.path.is_ident(&self.name) {
-                    self.arg = mc.args.first().cloned();
-                }
-            }
+        if mc.method == "push"
+            && self.arg.is_none()
+            && let syn::Expr::Path(p) = &*mc.receiver
+            && p.path.is_ident(&self.name)
+        {
+            self.arg = mc.args.first().cloned();
         }
         syn::visit::visit_expr_method_call(self, mc);
     }
 
     fn visit_expr_call(&mut self, c: &'ast syn::ExprCall) {
-        if self.wrapped.is_none() && c.args.len() == 1 {
-            if let (syn::Expr::Path(callee), syn::Expr::Path(arg)) = (&*c.func, &c.args[0]) {
-                if arg.path.is_ident(&self.name) {
-                    self.wrapped = Some(callee.path.clone());
-                }
-            }
+        if self.wrapped.is_none()
+            && c.args.len() == 1
+            && let (syn::Expr::Path(callee), syn::Expr::Path(arg)) = (&*c.func, &c.args[0])
+            && arg.path.is_ident(&self.name)
+        {
+            self.wrapped = Some(callee.path.clone());
         }
         syn::visit::visit_expr_call(self, c);
     }
@@ -154,7 +153,10 @@ pub(crate) fn emit_fn_code(
     )
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "one argument per part of the emitter state"
+)]
 pub(crate) fn emit_fn_code_tracked(
     ctx: &Program,
     extra_fns: &HashMap<String, FnSig>,
@@ -752,24 +754,24 @@ impl<'a> Emitter<'a> {
                 let saved_scope = self.scopes.len();
                 self.scopes.push(HashMap::new());
                 let mut vt = self.probe_type(&v, None);
-                if vt.is_err() {
-                    if let syn::Expr::Path(vp) = &v {
-                        let vname = last_ident(&vp.path);
-                        let mut lf = LocalFinder {
-                            name: vname,
-                            init: None,
+                if vt.is_err()
+                    && let syn::Expr::Path(vp) = &v
+                {
+                    let vname = last_ident(&vp.path);
+                    let mut lf = LocalFinder {
+                        name: vname,
+                        init: None,
+                    };
+                    syn::visit::Visit::visit_block(&mut lf, b);
+                    if let Some(init) = lf.init {
+                        let saved = std::mem::take(&mut self.out);
+                        let saved_pre = std::mem::take(&mut self.prelude);
+                        vt = match &init {
+                            syn::Expr::Match(m) => self.probe_match_type(m),
+                            other => self.probe_type(other, None),
                         };
-                        syn::visit::Visit::visit_block(&mut lf, b);
-                        if let Some(init) = lf.init {
-                            let saved = std::mem::take(&mut self.out);
-                            let saved_pre = std::mem::take(&mut self.prelude);
-                            vt = match &init {
-                                syn::Expr::Match(m) => self.probe_match_type(m),
-                                other => self.probe_type(other, None),
-                            };
-                            self.out = saved;
-                            self.prelude = saved_pre;
-                        }
+                        self.out = saved;
+                        self.prelude = saved_pre;
                     }
                 }
                 while self.scopes.len() > saved_scope {
@@ -817,22 +819,20 @@ impl<'a> Emitter<'a> {
             };
             syn::visit::Visit::visit_block(&mut finder, b);
             let mut elem = None;
-            if let Some(arg) = &finder.arg {
-                if let Ok(ty) = self.probe_type(arg, None) {
-                    elem = Some(ty);
-                }
+            if let Some(arg) = &finder.arg
+                && let Ok(ty) = self.probe_type(arg, None)
+            {
+                elem = Some(ty);
             }
-            if elem.is_none() {
-                if let Some(path) = &finder.wrapped {
-                    let segs: Vec<String> =
-                        path.segments.iter().map(|x| x.ident.to_string()).collect();
-                    if let Some((_, vdef)) = self.resolve_variant(&segs) {
-                        if let Some(f) = vdef.fields.first() {
-                            if let GoType::Slice(inner) = &f.ty {
-                                elem = Some((**inner).clone());
-                            }
-                        }
-                    }
+            if elem.is_none()
+                && let Some(path) = &finder.wrapped
+            {
+                let segs: Vec<String> = path.segments.iter().map(|x| x.ident.to_string()).collect();
+                if let Some((_, vdef)) = self.resolve_variant(&segs)
+                    && let Some(f) = vdef.fields.first()
+                    && let GoType::Slice(inner) = &f.ty
+                {
+                    elem = Some((**inner).clone());
                 }
             }
             if let Some(ty) = elem {
@@ -995,7 +995,7 @@ impl<'a> Emitter<'a> {
         let saved_out = std::mem::take(&mut self.out);
         let saved_prelude = std::mem::take(&mut self.prelude);
         let sink = Sink::Tail;
-        let saved_ret = std::mem::replace(&mut self.ret, Some(ret.clone()));
+        let saved_ret = self.ret.replace(ret.clone());
         let saved_err = std::mem::replace(&mut self.returns_error, false);
         let body_result = self.expr_stmt(&c.body, 1, &sink);
         self.ret = saved_ret;
@@ -1129,15 +1129,14 @@ impl<'a> Emitter<'a> {
                         parts.push(format!("{held} == nil"));
                         continue;
                     }
-                    if let syn::Pat::TupleStruct(ts) = peel_ref_pat(alt) {
-                        if path_last_is(&ts.path, "Some") {
-                            if let Some(inner) = ts.elems.first() {
-                                let (variant_cond, _) =
-                                    self.variant_probe(&target, peel_ref_pat(inner), &base)?;
-                                parts.push(format!("{held} != nil && {variant_cond}"));
-                                continue;
-                            }
-                        }
+                    if let syn::Pat::TupleStruct(ts) = peel_ref_pat(alt)
+                        && path_last_is(&ts.path, "Some")
+                        && let Some(inner) = ts.elems.first()
+                    {
+                        let (variant_cond, _) =
+                            self.variant_probe(&target, peel_ref_pat(inner), &base)?;
+                        parts.push(format!("{held} != nil && {variant_cond}"));
+                        continue;
                     }
                     return unsupported("or-pattern alternative", alt.span());
                 }
@@ -1841,20 +1840,20 @@ impl<'a> Emitter<'a> {
                 return Ok((go_name.clone(), ty.clone()));
             }
         }
-        if let Some((en, vdef)) = self.resolve_variant(&segs) {
-            if vdef.fields.is_empty() {
-                return if en.has_data {
-                    Ok((
-                        format!("{}{}{{}}", en.go_name, vdef.name),
-                        GoType::Interface(en.go_name.clone()),
-                    ))
-                } else {
-                    Ok((
-                        format!("{}{}", en.go_name, vdef.name),
-                        GoType::Named(en.go_name.clone()),
-                    ))
-                };
-            }
+        if let Some((en, vdef)) = self.resolve_variant(&segs)
+            && vdef.fields.is_empty()
+        {
+            return if en.has_data {
+                Ok((
+                    format!("{}{}{{}}", en.go_name, vdef.name),
+                    GoType::Interface(en.go_name.clone()),
+                ))
+            } else {
+                Ok((
+                    format!("{}{}", en.go_name, vdef.name),
+                    GoType::Named(en.go_name.clone()),
+                ))
+            };
         }
         unsupported(&format!("path {}", segs.join("::")), span)
     }
@@ -1891,15 +1890,16 @@ impl<'a> Emitter<'a> {
             };
             return Ok((format!("{}({})", sig.go_name, args.join(", ")), ret));
         }
-        if (method == "unwrap" || method == "expect") && mc.args.len() <= 1 {
-            if let Some(res) = self.try_unwrap_result(&mc.receiver)? {
-                return Ok(res);
-            }
+        if (method == "unwrap" || method == "expect")
+            && mc.args.len() <= 1
+            && let Some(res) = self.try_unwrap_result(&mc.receiver)?
+        {
+            return Ok(res);
         }
-        if method == "is_err" || method == "is_ok" {
-            if let Some(res) = self.try_result_predicate(&mc.receiver, &method)? {
-                return Ok(res);
-            }
+        if (method == "is_err" || method == "is_ok")
+            && let Some(res) = self.try_result_predicate(&mc.receiver, &method)?
+        {
+            return Ok(res);
         }
         if let Some(result) = self.try_iter_combinator(mc, &method)? {
             return Ok(result);
@@ -2323,21 +2323,21 @@ impl<'a> Emitter<'a> {
             }
             _ => {}
         }
-        if let Some((en, vdef)) = self.resolve_variant(&segs) {
-            if !vdef.fields.is_empty() {
-                if c.args.len() != vdef.fields.len() {
-                    return unsupported("variant constructor arity", c.span());
-                }
-                let mut fields = Vec::new();
-                for (arg, fdef) in c.args.iter().zip(&vdef.fields) {
-                    let (code, _) = self.expr(arg, Some(&fdef.ty))?;
-                    fields.push(format!("{}: {code}", fdef.go_name));
-                }
-                return Ok((
-                    format!("{}{}{{{}}}", en.go_name, vdef.name, fields.join(", ")),
-                    GoType::Interface(en.go_name.clone()),
-                ));
+        if let Some((en, vdef)) = self.resolve_variant(&segs)
+            && !vdef.fields.is_empty()
+        {
+            if c.args.len() != vdef.fields.len() {
+                return unsupported("variant constructor arity", c.span());
             }
+            let mut fields = Vec::new();
+            for (arg, fdef) in c.args.iter().zip(&vdef.fields) {
+                let (code, _) = self.expr(arg, Some(&fdef.ty))?;
+                fields.push(format!("{}: {code}", fdef.go_name));
+            }
+            return Ok((
+                format!("{}{}{{{}}}", en.go_name, vdef.name, fields.join(", ")),
+                GoType::Interface(en.go_name.clone()),
+            ));
         }
         if segs.len() == 1 {
             let local = go_keyword_escape(&segs[0]);
@@ -2383,21 +2383,21 @@ impl<'a> Emitter<'a> {
 mod tests {
     use crate::{TranspileError, transpile};
 
-    fn code(src: &str) -> String {
-        transpile(src).unwrap().code
-    }
-
     #[test]
-    fn snake_case_names_become_pascal_case() {
-        let go = code("pub fn expand_variables(v: &str) -> String { v.to_string() }");
+    fn when_transpile_with_snake_case_name_then_returns_pascal_case() {
+        let go = transpile("pub fn expand_variables(v: &str) -> String { v.to_string() }")
+            .unwrap()
+            .code;
         assert!(go.contains("func ExpandVariables(v string) string {"));
     }
 
     #[test]
-    fn if_else_reaches_both_branches() {
-        let go = code(
+    fn when_transpile_with_if_else_then_returns_both_branches() {
+        let go = transpile(
             "pub fn f(a: bool) -> String { if a { \"y\".to_string() } else { \"n\".to_string() } }",
-        );
+        )
+        .unwrap()
+        .code;
         assert!(go.contains("if a {"));
         assert!(go.contains("return \"y\""));
         assert!(go.contains("} else {"));
@@ -2405,19 +2405,22 @@ mod tests {
     }
 
     #[test]
-    fn a_value_match_without_a_catch_all_is_sealed_with_a_panic() {
-        let go = code("pub fn f(a: &str) -> String { match a { \"x\" => \"y\".to_string() } }");
+    fn when_transpile_with_value_match_without_catch_all_then_returns_panic() {
+        let go =
+            transpile("pub fn f(a: &str) -> String { match a { \"x\" => \"y\".to_string() } }")
+                .unwrap()
+                .code;
         assert!(go.contains("panic(\"unreachable\")"), "got: {go}");
     }
 
     #[test]
-    fn an_unknown_method_is_rejected_rather_than_guessed() {
+    fn when_transpile_with_unknown_method_then_returns_unsupported() {
         let err = transpile("pub fn f(s: &str) -> String { s.mystery_method() }").unwrap_err();
         assert!(matches!(err, TranspileError::Unsupported { .. }));
     }
 
     #[test]
-    fn an_out_of_subset_construct_reports_its_line() {
+    fn when_transpile_with_async_block_then_returns_its_line() {
         let err = transpile("pub fn f() { let x = async {}; }").unwrap_err();
         match err {
             TranspileError::Unsupported { line, .. } => assert_eq!(line, 1),

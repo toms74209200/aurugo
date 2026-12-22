@@ -208,8 +208,6 @@ pub(crate) fn fidelity_plan(modules: &[Module], cases: usize) -> Result<crate::F
                     let name = f.sig.ident.to_string();
                     rust_paths.push((name.clone(), format!("{}::{}", module.rust_path, name)));
                 }
-                #[allow(unreachable_patterns)]
-                syn::Item::Fn(_) => {}
                 syn::Item::Impl(imp) => {
                     let target = impl_target(imp)?;
                     for ii in &imp.items {
@@ -237,11 +235,11 @@ pub(crate) fn fidelity_plan(modules: &[Module], cases: usize) -> Result<crate::F
             continue;
         }
         for item in &file.items {
-            if let syn::Item::Enum(e) = item {
-                if matches!(e.vis, syn::Visibility::Public(_)) {
-                    let name = e.ident.to_string();
-                    type_paths.push((name.clone(), format!("{}::{}", module.rust_path, name)));
-                }
+            if let syn::Item::Enum(e) = item
+                && matches!(e.vis, syn::Visibility::Public(_))
+            {
+                let name = e.ident.to_string();
+                type_paths.push((name.clone(), format!("{}::{}", module.rust_path, name)));
             }
         }
     }
@@ -455,7 +453,7 @@ pub(crate) fn emit_module_body(file: &syn::File, ctx: &Program) -> Result<String
                         if let Some((_, go_name, ty)) =
                             ctx.consts.iter().find(|(k, _, _)| k == &key)
                         {
-                            let mut em = Emitter::detached(&ctx);
+                            let mut em = Emitter::detached(ctx);
                             let (value, _) = em.expr(&c.expr, Some(ty))?;
                             body.push_str(&format!(
                                 "var {go_name} {} = {}\n\n",
@@ -475,7 +473,7 @@ pub(crate) fn emit_module_body(file: &syn::File, ctx: &Program) -> Result<String
                                 .map(|s| s.go_name.clone())
                         };
                         body.push_str(&emit_fn_code(
-                            &ctx,
+                            ctx,
                             &no_extra,
                             &m.sig,
                             &m.block,
@@ -486,9 +484,7 @@ pub(crate) fn emit_module_body(file: &syn::File, ctx: &Program) -> Result<String
                 }
             }
             syn::Item::Fn(f) => {
-                body.push_str(&emit_fn_code(
-                    &ctx, &no_extra, &f.sig, &f.block, None, None,
-                )?);
+                body.push_str(&emit_fn_code(ctx, &no_extra, &f.sig, &f.block, None, None)?);
             }
             syn::Item::Const(c) => {
                 let ty = map_type(&c.ty, None, &ctx.reg)?;
@@ -513,7 +509,7 @@ mod tests {
     use crate::{Module, transpile_crate};
 
     #[test]
-    fn types_resolve_across_modules_of_one_package() {
+    fn when_transpile_crate_with_type_of_other_module_then_returns_resolved_type() {
         let out = transpile_crate(&[
             Module {
                 name: "config".to_string(),
@@ -540,7 +536,7 @@ mod tests {
     }
 
     #[test]
-    fn a_shared_helper_is_defined_once_per_package() {
+    fn when_transpile_crate_with_helper_used_twice_then_returns_one_definition() {
         let source = "use std::collections::HashMap;\npub fn f(m: &HashMap<String, String>, k: &str) -> String { m.get(k).cloned().unwrap_or_default() }";
         let out = transpile_crate(&[
             Module {
@@ -565,7 +561,7 @@ mod tests {
     }
 
     #[test]
-    fn each_module_becomes_its_own_go_file() {
+    fn when_transpile_crate_with_module_then_returns_file_named_after_it() {
         let out = transpile_crate(&[Module {
             name: "shell".to_string(),
             rust_path: String::new(),

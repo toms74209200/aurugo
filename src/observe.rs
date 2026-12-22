@@ -295,8 +295,9 @@ mod tests {
     use super::*;
     use crate::gotype::GoType;
 
-    fn enum_def() -> EnumDef {
-        EnumDef {
+    #[test]
+    fn when_definitions_with_enum_then_returns_same_variant_labels() {
+        let en = EnumDef {
             rust_name: "Command".to_string(),
             go_name: "Command".to_string(),
             has_data: true,
@@ -314,13 +315,9 @@ mod tests {
                     fields: Vec::new(),
                 },
             ],
-        }
-    }
-
-    #[test]
-    fn both_sides_agree_on_the_variant_label() {
-        let rust = rust_definition(&enum_def(), "cashyyc::cli::parser::Command");
-        let go = go_definition(&enum_def());
+        };
+        let rust = rust_definition(&en, "domain::Command");
+        let go = go_definition(&en);
         assert!(rust.contains("\"Shell({})\""), "rust: {rust}");
         assert!(go.contains("\"Shell(\""), "go: {go}");
         assert!(rust.contains("\"Help\""), "rust: {rust}");
@@ -328,16 +325,53 @@ mod tests {
     }
 
     #[test]
-    fn both_sides_label_a_named_field() {
-        let rust = rust_definition(&enum_def(), "P::Command");
-        let go = go_definition(&enum_def());
+    fn when_definitions_with_named_field_then_returns_its_label() {
+        let en = EnumDef {
+            rust_name: "Command".to_string(),
+            go_name: "Command".to_string(),
+            has_data: true,
+            variants: vec![
+                VariantDef {
+                    name: "Shell".to_string(),
+                    fields: vec![FieldDef {
+                        rust_name: Some("name".to_string()),
+                        go_name: "Name".to_string(),
+                        ty: GoType::Pointer(Box::new(GoType::String)),
+                    }],
+                },
+                VariantDef {
+                    name: "Help".to_string(),
+                    fields: Vec::new(),
+                },
+            ],
+        };
+        let rust = rust_definition(&en, "P::Command");
+        let go = go_definition(&en);
         assert!(rust.contains("name="), "rust: {rust}");
         assert!(go.contains("\"name=\""), "go: {go}");
     }
 
     #[test]
-    fn an_enum_with_an_unobservable_field_is_rejected() {
-        let mut en = enum_def();
+    fn when_observable_enum_with_interface_field_then_returns_false() {
+        let mut en = EnumDef {
+            rust_name: "Command".to_string(),
+            go_name: "Command".to_string(),
+            has_data: true,
+            variants: vec![
+                VariantDef {
+                    name: "Shell".to_string(),
+                    fields: vec![FieldDef {
+                        rust_name: Some("name".to_string()),
+                        go_name: "Name".to_string(),
+                        ty: GoType::Pointer(Box::new(GoType::String)),
+                    }],
+                },
+                VariantDef {
+                    name: "Help".to_string(),
+                    fields: Vec::new(),
+                },
+            ],
+        };
         en.variants[0].fields[0].ty = GoType::Interface("Other".to_string());
         assert!(!observable_enum(&en));
     }

@@ -277,61 +277,186 @@ pub fn map_type(
 mod tests {
     use super::*;
 
-    fn reg() -> TypeRegistry {
-        TypeRegistry {
+    #[test]
+    fn when_map_type_with_primitives_then_returns_go_primitives() {
+        let reg = TypeRegistry {
             enums: vec![("Var".to_string(), "Var".to_string(), true)],
             structs: vec![("Cfg".to_string(), "Cfg".to_string())],
             tuples: Default::default(),
-        }
-    }
-
-    fn map(src: &str) -> GoType {
-        let ty: syn::Type = syn::parse_str(src).unwrap();
-        map_type(&ty, Some("Var"), &reg()).unwrap()
-    }
-
-    #[test]
-    fn primitives() {
-        assert_eq!(map("String").render(), "string");
-        assert_eq!(map("&str").render(), "string");
-        assert_eq!(map("bool").render(), "bool");
-        assert_eq!(map("u64").render(), "uint64");
-        assert_eq!(map("u8").render(), "byte");
-        assert_eq!(map("usize").render(), "int");
-        assert_eq!(map("&Path").render(), "string");
-    }
-
-    #[test]
-    fn option_of_value_type_is_pointer() {
-        assert_eq!(map("Option<String>").render(), "*string");
-    }
-
-    #[test]
-    fn option_of_data_enum_is_the_interface_itself() {
-        assert_eq!(map("Option<Self>"), GoType::Interface("Var".to_string()));
-    }
-
-    #[test]
-    fn hashmap_is_go_map() {
+        };
         assert_eq!(
-            map("&HashMap<String, String>").render(),
+            map_type(
+                &syn::parse_str::<syn::Type>("String").unwrap(),
+                Some("Var"),
+                &reg
+            )
+            .unwrap()
+            .render(),
+            "string"
+        );
+        assert_eq!(
+            map_type(
+                &syn::parse_str::<syn::Type>("&str").unwrap(),
+                Some("Var"),
+                &reg
+            )
+            .unwrap()
+            .render(),
+            "string"
+        );
+        assert_eq!(
+            map_type(
+                &syn::parse_str::<syn::Type>("bool").unwrap(),
+                Some("Var"),
+                &reg
+            )
+            .unwrap()
+            .render(),
+            "bool"
+        );
+        assert_eq!(
+            map_type(
+                &syn::parse_str::<syn::Type>("u64").unwrap(),
+                Some("Var"),
+                &reg
+            )
+            .unwrap()
+            .render(),
+            "uint64"
+        );
+        assert_eq!(
+            map_type(
+                &syn::parse_str::<syn::Type>("u8").unwrap(),
+                Some("Var"),
+                &reg
+            )
+            .unwrap()
+            .render(),
+            "byte"
+        );
+        assert_eq!(
+            map_type(
+                &syn::parse_str::<syn::Type>("usize").unwrap(),
+                Some("Var"),
+                &reg
+            )
+            .unwrap()
+            .render(),
+            "int"
+        );
+        assert_eq!(
+            map_type(
+                &syn::parse_str::<syn::Type>("&Path").unwrap(),
+                Some("Var"),
+                &reg
+            )
+            .unwrap()
+            .render(),
+            "string"
+        );
+    }
+
+    #[test]
+    fn when_map_type_with_option_of_value_then_returns_pointer() {
+        let reg = TypeRegistry {
+            enums: vec![("Var".to_string(), "Var".to_string(), true)],
+            structs: vec![("Cfg".to_string(), "Cfg".to_string())],
+            tuples: Default::default(),
+        };
+        assert_eq!(
+            map_type(
+                &syn::parse_str::<syn::Type>("Option<String>").unwrap(),
+                Some("Var"),
+                &reg
+            )
+            .unwrap()
+            .render(),
+            "*string"
+        );
+    }
+
+    #[test]
+    fn when_map_type_with_option_of_data_enum_then_returns_interface() {
+        let reg = TypeRegistry {
+            enums: vec![("Var".to_string(), "Var".to_string(), true)],
+            structs: vec![("Cfg".to_string(), "Cfg".to_string())],
+            tuples: Default::default(),
+        };
+        assert_eq!(
+            map_type(
+                &syn::parse_str::<syn::Type>("Option<Self>").unwrap(),
+                Some("Var"),
+                &reg
+            )
+            .unwrap(),
+            GoType::Interface("Var".to_string())
+        );
+    }
+
+    #[test]
+    fn when_map_type_with_hashmap_then_returns_map() {
+        let reg = TypeRegistry {
+            enums: vec![("Var".to_string(), "Var".to_string(), true)],
+            structs: vec![("Cfg".to_string(), "Cfg".to_string())],
+            tuples: Default::default(),
+        };
+        assert_eq!(
+            map_type(
+                &syn::parse_str::<syn::Type>("&HashMap<String, String>").unwrap(),
+                Some("Var"),
+                &reg
+            )
+            .unwrap()
+            .render(),
             "map[string]string"
         );
     }
 
     #[test]
-    fn struct_type_resolves_to_named_struct() {
-        assert_eq!(map("&Cfg"), GoType::Struct("Cfg".to_string()));
+    fn when_map_type_with_struct_then_returns_named_struct() {
+        let reg = TypeRegistry {
+            enums: vec![("Var".to_string(), "Var".to_string(), true)],
+            structs: vec![("Cfg".to_string(), "Cfg".to_string())],
+            tuples: Default::default(),
+        };
+        assert_eq!(
+            map_type(
+                &syn::parse_str::<syn::Type>("&Cfg").unwrap(),
+                Some("Var"),
+                &reg
+            )
+            .unwrap(),
+            GoType::Struct("Cfg".to_string())
+        );
     }
 
     #[test]
-    fn option_of_struct_is_pointer() {
-        assert_eq!(map("Option<Cfg>").render(), "*Cfg");
+    fn when_map_type_with_option_of_struct_then_returns_pointer() {
+        let reg = TypeRegistry {
+            enums: vec![("Var".to_string(), "Var".to_string(), true)],
+            structs: vec![("Cfg".to_string(), "Cfg".to_string())],
+            tuples: Default::default(),
+        };
+        assert_eq!(
+            map_type(
+                &syn::parse_str::<syn::Type>("Option<Cfg>").unwrap(),
+                Some("Var"),
+                &reg
+            )
+            .unwrap()
+            .render(),
+            "*Cfg"
+        );
     }
 
     #[test]
-    fn unknown_type_is_rejected() {
+    fn when_map_type_with_unknown_type_then_returns_error() {
+        let reg = TypeRegistry {
+            enums: vec![("Var".to_string(), "Var".to_string(), true)],
+            structs: vec![("Cfg".to_string(), "Cfg".to_string())],
+            tuples: Default::default(),
+        };
         let ty: syn::Type = syn::parse_str("File").unwrap();
-        assert!(map_type(&ty, None, &reg()).is_err());
+        assert!(map_type(&ty, None, &reg).is_err());
     }
 }

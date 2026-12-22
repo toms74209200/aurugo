@@ -655,22 +655,22 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_path_parameter_is_reached_from_a_generated_string() {
+    fn when_adapter_with_path_parameter_then_returns_path_from_string() {
         assert_eq!(adapter("&Path", "v0").as_deref(), Some("Path::new(&v0)"));
     }
 
     #[test]
-    fn an_unreachable_rust_parameter_type_is_not_adapted() {
+    fn when_adapter_with_unreachable_type_then_returns_none() {
         assert!(adapter("&mutFile", "v0").is_none());
     }
 
     #[test]
-    fn an_enum_return_is_compared_through_its_observation() {
+    fn when_go_type_with_enum_then_returns_string() {
         assert_eq!(go_type(&Observable::Enum("Command".to_string())), "string");
     }
 
     #[test]
-    fn the_generated_harness_carries_the_corpus_vocabulary() {
+    fn when_harness_with_vocabulary_then_returns_source_holding_it() {
         let src = harness(&[], 1, &Program::default(), &["shell".to_string()]);
         assert!(src.contains("\"shell\""), "got: {src}");
     }

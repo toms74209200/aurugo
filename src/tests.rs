@@ -70,21 +70,21 @@ pub(crate) fn emit_tests(
     let mut extra_fns: HashMap<String, FnSig> = HashMap::new();
     let mut untranslatable: Vec<(String, String)> = Vec::new();
     for item in items {
-        if let syn::Item::Fn(f) = item {
-            if !has_test_attr(f) {
-                let rust_name = f.sig.ident.to_string();
-                match fn_sig(&f.sig, None, &ctx.reg) {
-                    Ok(mut sig) => {
-                        sig.go_name = test_helper_go_name(module, &rust_name);
-                        extra_fns.insert(rust_name, sig);
-                    }
-                    Err(e) => {
-                        let why = match &e {
-                            TranspileError::Unsupported { construct, .. } => construct.clone(),
-                            other => other.to_string(),
-                        };
-                        untranslatable.push((rust_name, why));
-                    }
+        if let syn::Item::Fn(f) = item
+            && !has_test_attr(f)
+        {
+            let rust_name = f.sig.ident.to_string();
+            match fn_sig(&f.sig, None, &ctx.reg) {
+                Ok(mut sig) => {
+                    sig.go_name = test_helper_go_name(module, &rust_name);
+                    extra_fns.insert(rust_name, sig);
+                }
+                Err(e) => {
+                    let why = match &e {
+                        TranspileError::Unsupported { construct, .. } => construct.clone(),
+                        other => other.to_string(),
+                    };
+                    untranslatable.push((rust_name, why));
                 }
             }
         }
@@ -221,25 +221,8 @@ mod tests {
 }
 "#;
 
-    fn crate_of(source: &str) -> crate::CrateOutput {
-        transpile_crate(&[Module {
-            name: "m".to_string(),
-            rust_path: String::new(),
-            source: source.to_string(),
-        }])
-        .unwrap()
-    }
-
-    fn file(out: &crate::CrateOutput, name: &str) -> String {
-        out.files
-            .iter()
-            .find(|(n, _)| n == name)
-            .map(|(_, c)| c.clone())
-            .unwrap()
-    }
-
     #[test]
-    fn an_undeclared_external_dependency_is_rejected_not_dropped() {
+    fn when_transpile_with_undeclared_dependency_then_returns_unsupported() {
         let err = transpile(FS_HELPER).unwrap_err();
         match err {
             TranspileError::Unsupported { construct, .. } => {
@@ -251,17 +234,27 @@ mod tests {
     }
 
     #[test]
-    fn translated_tests_carry_the_small_build_tag() {
-        let out = crate_of(
-            "pub fn f(a: &str) -> String { a.to_string() }\n#[cfg(test)]\nmod tests { use super::*; #[test] fn t() { assert_eq!(f(\"a\"), \"a\"); } }",
+    fn when_transpile_crate_with_tests_then_returns_small_build_tag() {
+        let out = transpile_crate(&[Module { name: "m".to_string(), rust_path: String::new(), source: "pub fn f(a: &str) -> String { a.to_string() }\n#[cfg(test)]\nmod tests { use super::*; #[test] fn t() { assert_eq!(f(\"a\"), \"a\"); } }".to_string() }]).unwrap();
+        assert!(
+            out.files
+                .iter()
+                .find(|(n, _)| n == "m_test.go")
+                .map(|(_, c)| c.clone())
+                .unwrap()
+                .starts_with("//go:build small")
         );
-        assert!(file(&out, "m_test.go").starts_with("//go:build small"));
         assert!(out.substitutions.is_empty());
     }
 
     #[test]
-    fn a_declared_substitution_is_reported_as_data() {
-        let out = crate_of(URANDOM_HELPER);
+    fn when_transpile_crate_with_substitution_then_returns_its_record() {
+        let out = transpile_crate(&[Module {
+            name: "m".to_string(),
+            rust_path: String::new(),
+            source: URANDOM_HELPER.to_string(),
+        }])
+        .unwrap();
         assert_eq!(out.substitutions.len(), 1);
         let sub = &out.substitutions[0];
         assert_eq!(sub.rust_name, "generate_random_string");
@@ -270,9 +263,19 @@ mod tests {
     }
 
     #[test]
-    fn a_substituted_dependency_leaves_no_trace_in_the_generated_code() {
-        let out = crate_of(URANDOM_HELPER);
-        let tests = file(&out, "m_test.go");
+    fn when_transpile_crate_with_substitution_then_returns_no_trace_of_it() {
+        let out = transpile_crate(&[Module {
+            name: "m".to_string(),
+            rust_path: String::new(),
+            source: URANDOM_HELPER.to_string(),
+        }])
+        .unwrap();
+        let tests = out
+            .files
+            .iter()
+            .find(|(n, _)| n == "m_test.go")
+            .map(|(_, c)| c.clone())
+            .unwrap();
         assert!(!tests.contains("mUrandom"));
         assert!(!tests.contains("File"));
     }

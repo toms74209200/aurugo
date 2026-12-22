@@ -167,40 +167,40 @@ impl<'a> Emitter<'a> {
 mod tests {
     use crate::transpile;
 
-    fn code(src: &str) -> String {
-        transpile(src).unwrap().code
-    }
-
-    fn field(go: &str, name: &str) -> Option<String> {
-        go.lines()
-            .map(|l| l.trim())
-            .find(|l| l.starts_with(name) && l.len() > name.len())
-            .map(|l| l.split_whitespace().collect::<Vec<_>>().join(" "))
-    }
-
     #[test]
-    fn struct_fields_become_exported_go_fields() {
-        let go = code("pub struct Build { pub docker_file: String, pub target: Option<String> }");
-        assert!(go.contains("type Build struct {"));
-        assert_eq!(
-            field(&go, "DockerFile").as_deref(),
-            Some("DockerFile string")
-        );
-        assert_eq!(field(&go, "Target").as_deref(), Some("Target *string"));
-    }
-
-    #[test]
-    fn tuple_becomes_a_generated_struct_named_after_its_elements() {
+    fn when_transpile_with_struct_then_returns_exported_fields() {
         let go =
-            code("pub fn pair(a: &str) -> (String, String) { (a.to_string(), a.to_string()) }");
+            transpile("pub struct Build { pub docker_file: String, pub target: Option<String> }")
+                .unwrap()
+                .code;
+        assert!(go.contains("type Build struct {"));
+        assert!(go.contains(
+            "	DockerFile string
+"
+        ));
+        assert!(go.contains(
+            "	Target     *string
+"
+        ));
+    }
+
+    #[test]
+    fn when_transpile_with_tuple_then_returns_struct_named_after_elements() {
+        let go = transpile(
+            "pub fn pair(a: &str) -> (String, String) { (a.to_string(), a.to_string()) }",
+        )
+        .unwrap()
+        .code;
         assert!(go.contains("TupleStringString"), "got: {go}");
     }
 
     #[test]
-    fn tuple_destructuring_reads_positional_fields() {
-        let go = code(
+    fn when_transpile_with_tuple_pattern_then_returns_positional_fields() {
+        let go = transpile(
             "pub fn first(a: &str) -> String { let (x, _y) = (a.to_string(), a.to_string()); x }",
-        );
+        )
+        .unwrap()
+        .code;
         assert!(go.contains(".F0"), "got: {go}");
     }
 }

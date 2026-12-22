@@ -451,34 +451,31 @@ pub(crate) fn is_none_pat(p: &syn::Pat) -> bool {
 }
 
 pub(crate) fn some_inner_pat(pat: &syn::Pat) -> Result<&syn::Pat> {
-    if let syn::Pat::TupleStruct(ts) = pat {
-        if path_last_is(&ts.path, "Some") {
-            if let Some(inner) = ts.elems.first() {
-                return Ok(peel_ref_pat(inner));
-            }
-        }
+    if let syn::Pat::TupleStruct(ts) = pat
+        && path_last_is(&ts.path, "Some")
+        && let Some(inner) = ts.elems.first()
+    {
+        return Ok(peel_ref_pat(inner));
     }
     unsupported("pattern (expected Some(x))", pat.span())
 }
 
 pub(crate) fn some_bind_ident(arm: &syn::Arm) -> Result<String> {
-    if let syn::Pat::TupleStruct(ts) = &arm.pat {
-        if let Some(first) = ts.elems.first() {
-            return pat_ident_raw(peel_ref_pat(first));
-        }
+    if let syn::Pat::TupleStruct(ts) = &arm.pat
+        && let Some(first) = ts.elems.first()
+    {
+        return pat_ident_raw(peel_ref_pat(first));
     }
     unsupported("Some pattern binding", arm.pat.span())
 }
 
 pub(crate) fn tuple2_binds(pat: &syn::Pat) -> Result<(String, String)> {
-    if let syn::Pat::TupleStruct(ts) = pat {
-        if path_last_is(&ts.path, "Some") {
-            if let Some(syn::Pat::Tuple(t)) = ts.elems.first() {
-                if t.elems.len() == 2 {
-                    return Ok((pat_ident_raw(&t.elems[0])?, pat_ident_raw(&t.elems[1])?));
-                }
-            }
-        }
+    if let syn::Pat::TupleStruct(ts) = pat
+        && path_last_is(&ts.path, "Some")
+        && let Some(syn::Pat::Tuple(t)) = ts.elems.first()
+        && t.elems.len() == 2
+    {
+        return Ok((pat_ident_raw(&t.elems[0])?, pat_ident_raw(&t.elems[1])?));
     }
     unsupported("pattern (expected Some((a, b)))", pat.span())
 }

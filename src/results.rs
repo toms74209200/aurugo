@@ -91,25 +91,22 @@ impl<'a> Emitter<'a> {
                 return Ok(());
             }
         }
-        if self.returns_error {
-            if let syn::Expr::Call(c) = peel_parens(inner) {
-                if let syn::Expr::Path(p) = &*c.func {
-                    if let Some(sig) = self.sig_of_path(&p.path) {
-                        if sig.returns_error {
-                            let mut args = Vec::new();
-                            for (i, a) in c.args.iter().enumerate() {
-                                let (code, _) = self.expr(a, sig.params.get(i))?;
-                                args.push(code);
-                            }
-                            self.push(
-                                indent,
-                                &format!("return {}({})", sig.go_name, args.join(", ")),
-                            );
-                            return Ok(());
-                        }
-                    }
-                }
+        if self.returns_error
+            && let syn::Expr::Call(c) = peel_parens(inner)
+            && let syn::Expr::Path(p) = &*c.func
+            && let Some(sig) = self.sig_of_path(&p.path)
+            && sig.returns_error
+        {
+            let mut args = Vec::new();
+            for (i, a) in c.args.iter().enumerate() {
+                let (code, _) = self.expr(a, sig.params.get(i))?;
+                args.push(code);
             }
+            self.push(
+                indent,
+                &format!("return {}({})", sig.go_name, args.join(", ")),
+            );
+            return Ok(());
         }
         let expected = self.ret.clone();
         let (code, _) = self.expr(inner, expected.as_ref())?;
@@ -152,43 +149,38 @@ impl<'a> Emitter<'a> {
                 return Ok((value, payload));
             }
         }
-        if let syn::Expr::Call(c) = inner {
-            if let syn::Expr::Path(p) = &*c.func {
-                if let Some(sig) = self.sig_of_path(&p.path) {
-                    if sig.returns_error {
-                        let mut args = Vec::new();
-                        for (i, a) in c.args.iter().enumerate() {
-                            let (code, _) = self.expr(a, sig.params.get(i))?;
-                            args.push(code);
-                        }
-                        let err = self.tmp("err");
-                        let payload = match sig.ret {
-                            Some(GoType::Unit) | None => {
-                                self.pre(
-                                    0,
-                                    format!("{err} := {}({})", sig.go_name, args.join(", ")),
-                                );
-                                self.pre(0, format!("if {err} != nil {{"));
-                                let ret = self.error_return(&err);
-                                self.pre(1, ret);
-                                self.pre(0, "}".to_string());
-                                return Ok((String::new(), GoType::Unit));
-                            }
-                            Some(t) => t,
-                        };
-                        let val = self.tmp("v");
-                        self.pre(
-                            0,
-                            format!("{val}, {err} := {}({})", sig.go_name, args.join(", ")),
-                        );
-                        self.pre(0, format!("if {err} != nil {{"));
-                        let ret = self.error_return(&err);
-                        self.pre(1, ret);
-                        self.pre(0, "}".to_string());
-                        return Ok((val, payload));
-                    }
-                }
+        if let syn::Expr::Call(c) = inner
+            && let syn::Expr::Path(p) = &*c.func
+            && let Some(sig) = self.sig_of_path(&p.path)
+            && sig.returns_error
+        {
+            let mut args = Vec::new();
+            for (i, a) in c.args.iter().enumerate() {
+                let (code, _) = self.expr(a, sig.params.get(i))?;
+                args.push(code);
             }
+            let err = self.tmp("err");
+            let payload = match sig.ret {
+                Some(GoType::Unit) | None => {
+                    self.pre(0, format!("{err} := {}({})", sig.go_name, args.join(", ")));
+                    self.pre(0, format!("if {err} != nil {{"));
+                    let ret = self.error_return(&err);
+                    self.pre(1, ret);
+                    self.pre(0, "}".to_string());
+                    return Ok((String::new(), GoType::Unit));
+                }
+                Some(t) => t,
+            };
+            let val = self.tmp("v");
+            self.pre(
+                0,
+                format!("{val}, {err} := {}({})", sig.go_name, args.join(", ")),
+            );
+            self.pre(0, format!("if {err} != nil {{"));
+            let ret = self.error_return(&err);
+            self.pre(1, ret);
+            self.pre(0, "}".to_string());
+            return Ok((val, payload));
         }
         let (code, ty) = self.expr(inner, None)?;
         match ty {
@@ -303,13 +295,11 @@ impl<'a> Emitter<'a> {
 mod tests {
     use crate::transpile;
 
-    fn code(src: &str) -> String {
-        transpile(src).unwrap().code
-    }
-
     #[test]
-    fn result_return_gains_a_trailing_error() {
-        let go = code("pub fn f(a: &str) -> Result<String, String> { Ok(a.to_string()) }");
+    fn when_transpile_with_result_then_returns_trailing_error() {
+        let go = transpile("pub fn f(a: &str) -> Result<String, String> { Ok(a.to_string()) }")
+            .unwrap()
+            .code;
         assert!(
             go.contains("func F(a string) (string, error) {"),
             "got: {go}"
@@ -318,10 +308,8 @@ mod tests {
     }
 
     #[test]
-    fn err_returns_the_zero_value_alongside_the_error() {
-        let go = code(
-            "pub fn f(a: &str) -> Result<String, String> { if a.is_empty() { return Err(err!(\"empty\")); } Ok(a.to_string()) }",
-        );
+    fn when_transpile_with_err_then_returns_zero_value_and_error() {
+        let go = transpile("pub fn f(a: &str) -> Result<String, String> { if a.is_empty() { return Err(err!(\"empty\")); } Ok(a.to_string()) }").unwrap().code;
         assert!(
             go.contains("return \"\", fmt.Errorf(\"empty\")"),
             "got: {go}"
@@ -329,10 +317,8 @@ mod tests {
     }
 
     #[test]
-    fn question_mark_propagates_the_error() {
-        let go = code(
-            "pub fn g(a: &str) -> Result<String, String> { Ok(a.to_string()) }\npub fn f(a: &str) -> Result<String, String> { let v = g(a)?; Ok(v) }",
-        );
+    fn when_transpile_with_question_mark_then_returns_error_early() {
+        let go = transpile("pub fn g(a: &str) -> Result<String, String> { Ok(a.to_string()) }\npub fn f(a: &str) -> Result<String, String> { let v = g(a)?; Ok(v) }").unwrap().code;
         assert!(go.contains("if err"), "got: {go}");
         assert!(go.contains("return \"\", err"), "got: {go}");
     }

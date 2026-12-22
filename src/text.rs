@@ -72,33 +72,33 @@ pub(crate) fn convert_format(s: &str, span: Span) -> Result<(String, usize, Vec<
 }
 
 pub(crate) fn as_components_next_back(e: &syn::Expr) -> Option<&syn::Expr> {
-    if let syn::Expr::MethodCall(outer) = e {
-        if outer.method == "next_back" && outer.args.is_empty() {
-            if let syn::Expr::MethodCall(inner) = &*outer.receiver {
-                if inner.method == "components" && inner.args.is_empty() {
-                    return Some(&inner.receiver);
-                }
-            }
-        }
+    if let syn::Expr::MethodCall(outer) = e
+        && outer.method == "next_back"
+        && outer.args.is_empty()
+        && let syn::Expr::MethodCall(inner) = &*outer.receiver
+        && inner.method == "components"
+        && inner.args.is_empty()
+    {
+        return Some(&inner.receiver);
     }
     None
 }
 
 impl<'a> Emitter<'a> {
     pub(crate) fn as_split_once(&mut self, e: &syn::Expr) -> Result<Option<(String, String)>> {
-        if let syn::Expr::MethodCall(mc) = e {
-            if mc.method == "split_once" {
-                let (r, rty) = self.expr(&mc.receiver, None)?;
-                if rty != GoType::String {
-                    return unsupported("split_once on non-string", e.span());
-                }
-                let arg = match mc.args.first() {
-                    Some(a) => a,
-                    None => return unsupported("split_once without argument", e.span()),
-                };
-                let (sep, _) = self.expr(arg, Some(&GoType::String))?;
-                return Ok(Some((r, sep)));
+        if let syn::Expr::MethodCall(mc) = e
+            && mc.method == "split_once"
+        {
+            let (r, rty) = self.expr(&mc.receiver, None)?;
+            if rty != GoType::String {
+                return unsupported("split_once on non-string", e.span());
             }
+            let arg = match mc.args.first() {
+                Some(a) => a,
+                None => return unsupported("split_once without argument", e.span()),
+            };
+            let (sep, _) = self.expr(arg, Some(&GoType::String))?;
+            return Ok(Some((r, sep)));
         }
         Ok(None)
     }
@@ -148,17 +148,17 @@ impl<'a> Emitter<'a> {
         for arm in &m.arms {
             match &arm.pat {
                 syn::Pat::TupleStruct(ts) if path_last_is(&ts.path, "Some") => {
-                    if let Some(syn::Pat::TupleStruct(inner)) = ts.elems.first() {
-                        if path_last_is(&inner.path, "Normal") {
-                            let name = match inner.elems.first() {
-                                Some(p) => pat_ident_raw(p)?,
-                                None => {
-                                    return unsupported("Normal pattern binding", arm.pat.span());
-                                }
-                            };
-                            normal_arm = Some((name, &arm.body));
-                            continue;
-                        }
+                    if let Some(syn::Pat::TupleStruct(inner)) = ts.elems.first()
+                        && path_last_is(&inner.path, "Normal")
+                    {
+                        let name = match inner.elems.first() {
+                            Some(p) => pat_ident_raw(p)?,
+                            None => {
+                                return unsupported("Normal pattern binding", arm.pat.span());
+                            }
+                        };
+                        normal_arm = Some((name, &arm.body));
+                        continue;
                     }
                     return unsupported("component match pattern", arm.pat.span());
                 }
@@ -261,37 +261,41 @@ impl<'a> Emitter<'a> {
 mod tests {
     use crate::{TranspileError, transpile};
 
-    fn code(src: &str) -> String {
-        transpile(src).unwrap().code
-    }
-
     #[test]
-    fn format_placeholders_become_go_verbs() {
-        let go = code("pub fn f(a: &str) -> String { format!(\"x={} y={}\", a, a) }");
+    fn when_transpile_with_format_placeholders_then_returns_go_verbs() {
+        let go = transpile("pub fn f(a: &str) -> String { format!(\"x={} y={}\", a, a) }")
+            .unwrap()
+            .code;
         assert!(go.contains("fmt.Sprintf(\"x=%v y=%v\", a, a)"), "got: {go}");
     }
 
     #[test]
-    fn escaped_braces_survive_as_literals() {
-        let go = code("pub fn f(a: &str) -> String { format!(\"${{{}}}\", a) }");
+    fn when_transpile_with_escaped_braces_then_returns_literal_braces() {
+        let go = transpile("pub fn f(a: &str) -> String { format!(\"${{{}}}\", a) }")
+            .unwrap()
+            .code;
         assert!(go.contains("\"${%v}\""), "got: {go}");
     }
 
     #[test]
-    fn inline_captures_become_arguments() {
-        let go = code("pub fn f(name: &str) -> String { format!(\"hi {name}\") }");
+    fn when_transpile_with_inline_capture_then_returns_argument() {
+        let go = transpile("pub fn f(name: &str) -> String { format!(\"hi {name}\") }")
+            .unwrap()
+            .code;
         assert!(go.contains("fmt.Sprintf(\"hi %v\", name)"), "got: {go}");
     }
 
     #[test]
-    fn an_unsupported_format_spec_is_rejected() {
+    fn when_transpile_with_width_spec_then_returns_unsupported() {
         let err = transpile("pub fn f(a: &str) -> String { format!(\"{:>8}\", a) }").unwrap_err();
         assert!(matches!(err, TranspileError::Unsupported { .. }));
     }
 
     #[test]
-    fn find_yields_an_optional_index_not_a_sentinel() {
-        let go = code("pub fn f(a: &str) -> Option<usize> { a.find(':') }");
+    fn when_transpile_with_find_then_returns_optional_index() {
+        let go = transpile("pub fn f(a: &str) -> Option<usize> { a.find(':') }")
+            .unwrap()
+            .code;
         assert!(go.contains("strFind("), "got: {go}");
         assert!(go.contains("*int"), "got: {go}");
     }

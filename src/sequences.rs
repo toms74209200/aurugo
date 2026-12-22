@@ -67,19 +67,19 @@ impl<'a> Emitter<'a> {
         let uses_param = tuple_pat || idents_in_expr(&closure.body).contains(&param);
         let loop_var = if uses_param { param.as_str() } else { "_" };
         let mut destructure: Vec<String> = Vec::new();
-        if tuple_pat {
-            if let (syn::Pat::Tuple(pt), GoType::Tuple(elems)) = (peel_ref_pat(raw_pat), &elem_ty) {
-                if pt.elems.len() != elems.len() {
-                    return unsupported("closure tuple arity", raw_pat.span());
+        if tuple_pat
+            && let (syn::Pat::Tuple(pt), GoType::Tuple(elems)) = (peel_ref_pat(raw_pat), &elem_ty)
+        {
+            if pt.elems.len() != elems.len() {
+                return unsupported("closure tuple arity", raw_pat.span());
+            }
+            for (i, p) in pt.elems.iter().enumerate() {
+                if matches!(p, syn::Pat::Wild(_)) {
+                    continue;
                 }
-                for (i, p) in pt.elems.iter().enumerate() {
-                    if matches!(p, syn::Pat::Wild(_)) {
-                        continue;
-                    }
-                    let name = go_keyword_escape(&pat_ident_raw(p)?);
-                    destructure.push(format!("{name} := {param}.F{i}"));
-                    self.bind(&name, elems[i].clone());
-                }
+                let name = go_keyword_escape(&pat_ident_raw(p)?);
+                destructure.push(format!("{name} := {param}.F{i}"));
+                self.bind(&name, elems[i].clone());
             }
         }
         let idx = self.tmp("i");
@@ -278,19 +278,17 @@ impl<'a> Emitter<'a> {
                 &format!("for {index_name}, {var} := range {iter} {{"),
             );
         }
-        if tuple_pat {
-            if let (syn::Pat::Tuple(pt), GoType::Tuple(elems)) = (pat, &elem) {
-                if pt.elems.len() != elems.len() {
-                    return unsupported("for tuple arity", f.pat.span());
+        if tuple_pat && let (syn::Pat::Tuple(pt), GoType::Tuple(elems)) = (pat, &elem) {
+            if pt.elems.len() != elems.len() {
+                return unsupported("for tuple arity", f.pat.span());
+            }
+            for (i, p) in pt.elems.iter().enumerate() {
+                if matches!(p, syn::Pat::Wild(_)) {
+                    continue;
                 }
-                for (i, p) in pt.elems.iter().enumerate() {
-                    if matches!(p, syn::Pat::Wild(_)) {
-                        continue;
-                    }
-                    let name = go_keyword_escape(&pat_ident_raw(p)?);
-                    self.push(indent + 1, &format!("{name} := {var}.F{i}"));
-                    self.bind(&name, elems[i].clone());
-                }
+                let name = go_keyword_escape(&pat_ident_raw(p)?);
+                self.push(indent + 1, &format!("{name} := {var}.F{i}"));
+                self.bind(&name, elems[i].clone());
             }
         }
         self.block(&f.body, indent + 1, &Sink::Discard)?;
@@ -339,31 +337,30 @@ impl<'a> Emitter<'a> {
 mod tests {
     use crate::transpile;
 
-    fn code(src: &str) -> String {
-        transpile(src).unwrap().code
-    }
-
     #[test]
-    fn position_becomes_a_loop_yielding_an_optional_index() {
-        let go =
-            code("pub fn f(a: &[String]) -> Option<usize> { a.iter().position(|x| x == \"y\") }");
+    fn when_transpile_with_position_then_returns_loop_with_optional_index() {
+        let go = transpile(
+            "pub fn f(a: &[String]) -> Option<usize> { a.iter().position(|x| x == \"y\") }",
+        )
+        .unwrap()
+        .code;
         assert!(go.contains("func F(a []string) *int {"), "got: {go}");
         assert!(go.contains("for "), "got: {go}");
         assert!(go.contains("break"), "got: {go}");
     }
 
     #[test]
-    fn any_short_circuits() {
-        let go = code("pub fn f(a: &[String]) -> bool { a.iter().any(|x| x == \"y\") }");
+    fn when_transpile_with_any_then_returns_loop_with_break() {
+        let go = transpile("pub fn f(a: &[String]) -> bool { a.iter().any(|x| x == \"y\") }")
+            .unwrap()
+            .code;
         assert!(go.contains("break"), "got: {go}");
         assert!(!go.contains("func("), "closure must be inlined: {go}");
     }
 
     #[test]
-    fn map_collect_builds_a_slice() {
-        let go = code(
-            "pub fn f(a: &[String]) -> Vec<String> { a.iter().map(|x| x.to_uppercase()).collect() }",
-        );
+    fn when_transpile_with_map_collect_then_returns_append() {
+        let go = transpile("pub fn f(a: &[String]) -> Vec<String> { a.iter().map(|x| x.to_uppercase()).collect() }").unwrap().code;
         assert!(go.contains("append("), "got: {go}");
     }
 }

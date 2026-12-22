@@ -97,9 +97,7 @@ pub(crate) fn emit(program: &Program) -> Option<String> {
         }
         let call = if sig.returns_error && !matches!(sig.ret, Some(GoType::Unit) | None) {
             format!("_, _ = {}({})", sig.go_name, names.join(", "))
-        } else if sig.returns_error {
-            format!("_ = {}({})", sig.go_name, names.join(", "))
-        } else if sig.ret.is_some() {
+        } else if sig.returns_error || sig.ret.is_some() {
             format!("_ = {}({})", sig.go_name, names.join(", "))
         } else {
             format!("{}({})", sig.go_name, names.join(", "))
@@ -134,36 +132,33 @@ pub(crate) fn emit(program: &Program) -> Option<String> {
 mod tests {
     use crate::{Module, transpile_crate};
 
-    fn probe_file(source: &str) -> Option<String> {
-        transpile_crate(&[Module {
-            name: "m".to_string(),
-            rust_path: String::new(),
-            source: source.to_string(),
-        }])
-        .unwrap()
-        .files
-        .iter()
-        .find(|(n, _)| n == "valuesemantics_test.go")
-        .map(|(_, c)| c.clone())
-    }
-
     #[test]
-    fn a_shared_map_argument_gets_a_probe() {
-        let go = probe_file(
-            "use std::collections::HashMap;\npub fn f(env: &HashMap<String, String>) -> String { String::new() }",
-        )
+    fn when_transpile_crate_with_shared_map_then_returns_probe() {
+        let go = transpile_crate(&[Module { name: "m".to_string(), rust_path: String::new(), source: "use std::collections::HashMap;\npub fn f(env: &HashMap<String, String>) -> String { String::new() }".to_string() }]).unwrap().files.iter().find(|(n, _)| n == "valuesemantics_test.go").map(|(_, c)| c.clone())
         .unwrap();
         assert!(go.contains("func TestValueSemanticsF("), "got: {go}");
         assert!(go.contains("mutated shared argument"), "got: {go}");
     }
 
     #[test]
-    fn a_function_without_aliasable_arguments_gets_no_probe() {
-        assert!(probe_file("pub fn f(a: &str) -> String { a.to_string() }").is_none());
+    fn when_transpile_crate_with_plain_argument_then_returns_no_probe() {
+        assert!(
+            transpile_crate(&[Module {
+                name: "m".to_string(),
+                rust_path: String::new(),
+                source: "pub fn f(a: &str) -> String { a.to_string() }".to_string()
+            }])
+            .unwrap()
+            .files
+            .iter()
+            .find(|(n, _)| n == "valuesemantics_test.go")
+            .map(|(_, c)| c.clone())
+            .is_none()
+        );
     }
 
     #[test]
-    fn clone_of_a_map_copies_so_the_probe_passes() {
+    fn when_transpile_crate_with_map_clone_then_returns_maps_clone() {
         let out = transpile_crate(&[Module {
             name: "m".to_string(),
             rust_path: String::new(),
