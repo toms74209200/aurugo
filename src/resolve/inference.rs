@@ -22,7 +22,15 @@ type OpenExpr = Expr<Inferred, Unknown>;
 
 fn common(first: Inferred, second: Inferred) -> Inferred {
     match (first, second) {
-        (Inferred::Known(Type::ReferenceToReference(_)) | REFERENCE_TO_STRING, ty) | (ty, _) => ty,
+        (first, second) if first == second => first,
+        (
+            Inferred::Known(Type::Reference(first) | Type::ReferenceToReference(first)),
+            Inferred::Known(Type::Reference(second) | Type::ReferenceToReference(second)),
+        ) => Inferred::Known(Type::Reference(match (first, second) {
+            (Referent::Str, Referent::String) | (Referent::String, Referent::Str) => Referent::Str,
+            (first, _) => first,
+        })),
+        (first, _) => first,
     }
 }
 
@@ -602,6 +610,90 @@ impl<'a> Inference<'a> {
                 let ty = block.value.ty;
                 let kind = Kind::Block(block);
                 Ok(Expr { ty, kind })
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::hash::{BuildHasher, RandomState};
+
+    use super::*;
+    use crate::parse::parse;
+    use crate::primitive::Integer;
+    use crate::resolve::resolve;
+
+    #[test]
+    fn when_common_with_two_references_then_returns_the_type_both_become_in_either_order() {
+        let [one, two] = [Type::Reference, Type::ReferenceToReference];
+        let [text, string] = [Referent::Str, Referent::String];
+        let others = [
+            Referent::Bool,
+            Referent::Integer(Integer::U8),
+            Referent::Defined(TypeId(RandomState::new().hash_one(0) as usize)),
+        ];
+        let others = others.map(|other| (one(other), two(other), one(other)));
+        let cases = [
+            (one(text), two(text), one(text)),
+            (one(text), one(string), one(text)),
+            (one(text), two(string), one(text)),
+            (two(text), one(string), one(text)),
+            (two(text), two(string), one(text)),
+            (one(string), two(string), one(string)),
+            (two(text), two(text), two(text)),
+            (two(string), two(string), two(string)),
+        ];
+        for (first, second, expected) in cases.into_iter().chain(others) {
+            let [first, second, expected] = [first, second, expected].map(Inferred::Known);
+            assert_eq!(common(first, second), expected, "{first:?} {second:?}");
+            assert_eq!(common(second, first), expected, "{second:?} {first:?}");
+        }
+    }
+
+    #[test]
+    fn when_resolve_with_branches_of_mixed_references_then_returns_program() {
+        let cases = [
+            ("bool", "g(IF b1 ELSE b2)"),
+            ("bool", "let c = IF b1 ELSE b2; g(c)"),
+            ("bool", "IF b1 ELSE b2.is_empty()"),
+            ("bool", "IF b1 ELSE b2 == a1"),
+            ("&str", "IF b1 ELSE b2"),
+            ("&str", "IF a2 ELSE b1"),
+            ("&str", "IF a2 ELSE b2"),
+            ("bool", "let c: &str = IF a2 ELSE b1; true"),
+            ("bool", "h(IF a2 ELSE b2)"),
+            ("&str", "let c = IF a1 ELSE a2; c"),
+            ("&str", "let c = IF a1 ELSE b1; c"),
+            ("&str", "let c = IF a1 ELSE b2; c"),
+            ("&S", "let c = IF s1 ELSE s2; c"),
+            ("bool", "let c = IF s1 ELSE s2; *c == *s1"),
+        ];
+        for (result, body) in cases {
+            let (start, rest) = body.split_once("IF ").unwrap();
+            let (first, rest) = rest.split_once(" ELSE ").unwrap();
+            let (second, end) = rest.split_at(2);
+            for (first, second) in [(first, second), (second, first)] {
+                let branches = [
+                    format!("(if d {{ {first} }} else {{ {second} }})"),
+                    format!("(match d {{ true => {first}, false => {second} }})"),
+                    format!("(match d {{ true => {first}, _ => {{ let e = 1u8; {second} }} }})"),
+                ];
+                for value in branches {
+                    let source = format!(
+                        "#[derive(PartialEq)] struct S {{ x: u8 }}
+                        enum E {{ E(&'static str, String, &'static String, S, &'static S) }}
+                        fn g(a: &String) -> bool {{ true }} fn h(a: &str) -> bool {{ true }}
+                        fn f(d: bool, e: &E) -> {result} {{
+                            match e {{ E::E(a2, b1, b2, s1, s2) => {{
+                                let a1 = *a2;
+                                {start}{value}{end}
+                            }} }}
+                        }}"
+                    );
+                    let program = resolve(&parse(&source).unwrap());
+                    assert!(program.is_ok(), "{start}{value}{end}: {program:?}");
+                }
             }
         }
     }
