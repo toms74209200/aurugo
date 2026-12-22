@@ -7,15 +7,20 @@ use crate::primitive::{Division, Equality, Integer, Logical, Operator, Ordering,
 #[derive(Debug, PartialEq)]
 pub(crate) struct File {
     pub(crate) package: PackageName,
-    pub(crate) structs: Vec<Struct>,
+    pub(crate) definitions: Vec<Definition>,
     pub(crate) functions: Vec<Function>,
     pub(crate) helpers: BTreeSet<HelperName>,
 }
 
 #[derive(Debug, PartialEq)]
-pub(crate) struct Struct {
+pub(crate) struct Definition {
     pub(crate) name: ExportedName,
-    pub(crate) fields: Vec<(ExportedName, Type)>,
+    pub(crate) content: Content,
+}
+
+#[derive(Debug, PartialEq)]
+pub(crate) enum Content {
+    Struct(Vec<(ExportedName, Type)>),
 }
 
 #[derive(Debug, PartialEq)]
@@ -31,7 +36,7 @@ pub(crate) enum Type {
     Bool,
     Integer(Integer),
     String,
-    Struct(ExportedName),
+    Named(ExportedName),
 }
 
 #[derive(Debug, PartialEq)]
@@ -122,7 +127,8 @@ impl Divisor {
 impl Display for File {
     fn fmt(&self, f: &mut Formatter<'_>) -> Result {
         writeln!(f, "package {}", self.package)?;
-        for Struct { name, fields } in &self.structs {
+        for Definition { name, content } in &self.definitions {
+            let Content::Struct(fields) = content;
             if fields.is_empty() {
                 writeln!(f, "\ntype {name} struct{{}}")?;
                 continue;
@@ -258,7 +264,7 @@ impl Display for Type {
             Type::Integer(Integer::U64) => "uint64",
             Type::Integer(Integer::Usize) => "uint",
             Type::String => "string",
-            Type::Struct(name) => return write!(f, "{name}"),
+            Type::Named(name) => return write!(f, "{name}"),
         })
     }
 }
@@ -514,20 +520,20 @@ mod tests {
         let package = format!("p{}", RandomState::new().hash_one("package"));
         let file = File {
             package: package.parse().unwrap(),
-            structs: vec![
-                Struct {
+            definitions: vec![
+                Definition {
                     name: ExportedName::from("Shape"),
-                    fields: vec![
+                    content: Content::Struct(vec![
                         (ExportedName::from("a"), Type::Bool),
                         (
                             ExportedName::from("origin"),
-                            Type::Struct(ExportedName::from("Point")),
+                            Type::Named(ExportedName::from("Point")),
                         ),
-                    ],
+                    ]),
                 },
-                Struct {
+                Definition {
                     name: ExportedName::from("Point"),
-                    fields: vec![],
+                    content: Content::Struct(vec![]),
                 },
             ],
             functions: vec![],
@@ -742,7 +748,7 @@ mod tests {
         };
         let file = File {
             package: package.parse().unwrap(),
-            structs: vec![],
+            definitions: vec![],
             functions: vec![
                 Function {
                     name: ExportedName::from("First"),
@@ -856,7 +862,7 @@ mod tests {
             let package = format!("p{}", RandomState::new().hash_one("package"));
             let file = File {
                 package: package.parse().unwrap(),
-                structs: vec![],
+                definitions: vec![],
                 functions: vec![Function {
                     name: ExportedName::from("f"),
                     parameters: vec![],
@@ -948,7 +954,7 @@ mod tests {
             let package = format!("p{}", RandomState::new().hash_one("package"));
             let file = File {
                 package: package.parse().unwrap(),
-                structs: vec![],
+                definitions: vec![],
                 functions: vec![],
                 helpers: BTreeSet::from([helper]),
             };
@@ -966,7 +972,7 @@ mod tests {
         let package = format!("p{}", RandomState::new().hash_one("package"));
         let file = File {
             package: package.parse().unwrap(),
-            structs: vec![],
+            definitions: vec![],
             functions: vec![],
             helpers: BTreeSet::from([HelperName::Add, HelperName::Neg]),
         };

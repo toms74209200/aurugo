@@ -7,16 +7,16 @@ use std::collections::HashMap;
 use crate::error::{Error, Reason};
 use crate::names::ExportedName;
 use crate::primitive::Integer;
-use crate::program::{Program, Referent, Struct, StructId, Type};
+use crate::program::{Content, Definition, Program, Referent, Type, TypeId};
 use crate::syntax;
 
 struct Items<'a> {
-    types: HashMap<&'a str, StructId>,
-    structs: Vec<Definition<'a>>,
+    types: HashMap<&'a str, TypeId>,
+    declarations: Vec<Declaration<'a>>,
     functions: HashMap<&'a str, &'a Signature>,
 }
 
-struct Definition<'a> {
+struct Declaration<'a> {
     rust_name: &'a syntax::Name,
     name: ExportedName,
     fields: Vec<Field<'a>>,
@@ -34,7 +34,7 @@ enum DerivedEquality {
     Present,
 }
 
-impl Definition<'_> {
+impl Declaration<'_> {
     fn field(&self, rust_name: &str) -> Option<&Field<'_>> {
         self.fields
             .iter()
@@ -49,20 +49,21 @@ struct Signature {
 }
 
 pub(crate) fn resolve(source: &syntax::File) -> Result<Program, Error> {
-    let written = source.structs.iter().map(|structure| &structure.name);
-    let types = (0..).map(StructId);
+    let written = source.definitions.iter().map(|definition| &definition.name);
+    let types = (0..).map(TypeId);
     let types = written.clone().map(|name| name.text.as_str()).zip(types);
-    let types: HashMap<&str, StructId> = types.collect();
+    let types: HashMap<&str, TypeId> = types.collect();
     let written = written.chain(source.functions.iter().map(|function| &function.name));
     let mut names = distinct(written, "second item named in Go")?.into_iter();
 
-    let structs = source.structs.iter().zip(names.by_ref());
-    let structs = structs
-        .map(|(structure, name)| {
-            let equality = equality(&structure.derives)?;
-            let fields = structure.fields.iter().map(|field| &field.name);
+    let declarations = source.definitions.iter().zip(names.by_ref());
+    let declarations = declarations
+        .map(|(definition, name)| {
+            let equality = equality(&definition.derives)?;
+            let syntax::Content::Struct(written) = &definition.content;
+            let fields = written.iter().map(|field| &field.name);
             let fields = distinct(fields, "second field named in Go")?.into_iter();
-            let fields = fields.zip(&structure.fields);
+            let fields = fields.zip(written);
             let fields = fields.map(|(name, field)| {
                 Ok(Field {
                     rust_name: &field.name.text,
@@ -70,18 +71,18 @@ pub(crate) fn resolve(source: &syntax::File) -> Result<Program, Error> {
                     ty: ty(&types, &field.ty)?,
                 })
             });
-            Ok(Definition {
-                rust_name: &structure.name,
+            Ok(Declaration {
+                rust_name: &definition.name,
                 name,
                 fields: fields.collect::<Result<_, _>>()?,
                 equality,
             })
         })
         .collect::<Result<Vec<_>, _>>()?;
-    let ids = (0..structs.len()).map(StructId);
+    let ids = (0..declarations.len()).map(TypeId);
     let ends = ids
         .into_iter()
-        .try_fold(HashMap::new(), |known, id| ending(&structs, known, id));
+        .try_fold(HashMap::new(), |known, id| ending(&declarations, known, id));
     ends.map_err(|EndlessStruct(name)| Error {
         line: name.line,
         reason: Reason::Meaning {
@@ -107,23 +108,23 @@ pub(crate) fn resolve(source: &syntax::File) -> Result<Program, Error> {
     let rust_names = rust_names.map(|function| function.name.text.as_str());
     let items = Items {
         types,
-        structs,
+        declarations,
         functions: rust_names.zip(&signatures).collect(),
     };
     let functions = source.functions.iter().zip(&signatures);
     let functions = functions
         .map(|(function, signature)| inference::function(&items, signature, function))
         .collect::<Result<_, _>>()?;
-    let structs = items.structs.into_iter().map(|definition| Struct {
-        name: definition.name,
-        fields: definition
-            .fields
-            .into_iter()
-            .map(|field| (field.name, field.ty))
-            .collect(),
+    let definitions = items.declarations.into_iter().map(|declaration| {
+        let fields = declaration.fields.into_iter();
+        let fields = fields.map(|field| (field.name, field.ty)).collect();
+        Definition {
+            name: declaration.name,
+            content: Content::Struct(fields),
+        }
     });
     Ok(Program {
-        structs: structs.collect(),
+        definitions: definitions.collect(),
         functions,
     })
 }
@@ -181,20 +182,20 @@ enum Progress {
 struct EndlessStruct<'a>(&'a syntax::Name);
 
 fn ending<'a>(
-    structs: &[Definition<'a>],
-    mut known: HashMap<StructId, Progress>,
-    id: StructId,
-) -> Result<HashMap<StructId, Progress>, EndlessStruct<'a>> {
-    let definition = &structs[id.0];
+    declarations: &[Declaration<'a>],
+    mut known: HashMap<TypeId, Progress>,
+    id: TypeId,
+) -> Result<HashMap<TypeId, Progress>, EndlessStruct<'a>> {
+    let declaration = &declarations[id.0];
     match known.get(&id) {
         Some(Progress::Ends) => return Ok(known),
-        Some(Progress::Entered) => return Err(EndlessStruct(definition.rust_name)),
+        Some(Progress::Entered) => return Err(EndlessStruct(declaration.rust_name)),
         None => known.insert(id, Progress::Entered),
     };
-    let fields = definition.fields.iter().map(|field| field.ty);
+    let fields = declaration.fields.iter().map(|field| field.ty);
     let mut known = fields.into_iter().try_fold(known, |known, ty| match ty {
-        Type::Struct(inside) | Type::Reference(Referent::Struct(inside)) => {
-            ending(structs, known, inside)
+        Type::Defined(inside) | Type::Reference(Referent::Defined(inside)) => {
+            ending(declarations, known, inside)
         }
         Type::Bool
         | Type::Integer(_)
@@ -205,12 +206,12 @@ fn ending<'a>(
     Ok(known)
 }
 
-fn ty(types: &HashMap<&str, StructId>, written: &syntax::Type) -> Result<Type, Error> {
+fn ty(types: &HashMap<&str, TypeId>, written: &syntax::Type) -> Result<Type, Error> {
     let (found, construct, name) = match written {
         syntax::Type::Value(name) => {
             let text = name.text.as_str();
             let found = match (types.get(text), text) {
-                (Some(id), _) => Some(Type::Struct(*id)),
+                (Some(id), _) => Some(Type::Defined(*id)),
                 (None, "bool") => Some(Type::Bool),
                 (None, "String") => Some(Type::String),
                 (None, text) => integer(text).map(Type::Integer),
@@ -220,7 +221,7 @@ fn ty(types: &HashMap<&str, StructId>, written: &syntax::Type) -> Result<Type, E
         syntax::Type::Reference(name) => {
             let text = name.text.as_str();
             let referent = match (types.get(text), text) {
-                (Some(id), _) => Some(Referent::Struct(*id)),
+                (Some(id), _) => Some(Referent::Defined(*id)),
                 (None, "str") => Some(Referent::Str),
                 (None, "String") => Some(Referent::String),
                 _ => None,
@@ -302,7 +303,7 @@ mod tests {
             assert_eq!(
                 program,
                 Ok(Program {
-                    structs: vec![],
+                    definitions: vec![],
                     functions
                 }),
                 "{written}"
@@ -314,31 +315,31 @@ mod tests {
     fn when_resolve_with_structs_then_returns_their_fields_with_types() {
         let source = "struct S { b_c: Inner, a: &'static Inner, r#type: u8 } struct Inner {}";
         let program = resolve(&parse(source).unwrap()).unwrap();
-        let inner = StructId(1);
+        let inner = TypeId(1);
         let expected = [
-            Struct {
+            Definition {
                 name: ExportedName::from("S"),
-                fields: vec![
-                    (ExportedName::from("b_c"), Type::Struct(inner)),
+                content: Content::Struct(vec![
+                    (ExportedName::from("b_c"), Type::Defined(inner)),
                     (
                         ExportedName::from("a"),
-                        Type::Reference(Referent::Struct(inner)),
+                        Type::Reference(Referent::Defined(inner)),
                     ),
                     (ExportedName::from("type"), Type::Integer(Integer::U8)),
-                ],
+                ]),
             },
-            Struct {
+            Definition {
                 name: ExportedName::from("Inner"),
-                fields: vec![],
+                content: Content::Struct(vec![]),
             },
         ];
-        assert_eq!(program.structs, expected);
+        assert_eq!(program.definitions, expected);
     }
 
     #[test]
     fn when_resolve_with_struct_named_as_a_type_of_rust_then_returns_the_struct() {
-        let of_struct = Type::Struct(StructId(0));
-        let reference = Type::Reference(Referent::Struct(StructId(0)));
+        let of_struct = Type::Defined(TypeId(0));
+        let reference = Type::Reference(Referent::Defined(TypeId(0)));
         let cases = [
             ("u8", "u8", of_struct),
             ("String", "String", of_struct),
@@ -785,8 +786,8 @@ mod tests {
 
     #[test]
     fn when_resolve_with_derived_equality_then_returns_comparison_of_structs() {
-        let of_struct = Type::Struct(StructId(0));
-        let reference = Type::Reference(Referent::Struct(StructId(0)));
+        let of_struct = Type::Defined(TypeId(0));
+        let reference = Type::Reference(Referent::Defined(TypeId(0)));
         let cases = [
             ("S", "==", of_struct, Equality::Equal),
             ("S", "!=", of_struct, Equality::NotEqual),
@@ -812,14 +813,14 @@ mod tests {
 
     #[test]
     fn when_resolve_with_field_then_returns_its_go_name_with_its_type() {
-        let [first, second] = [0, 1].map(StructId);
+        let [first, second] = [0, 1].map(TypeId);
         let receivers = [
-            ("S", Type::Struct(first)),
-            ("&S", Type::Reference(Referent::Struct(first))),
+            ("S", Type::Defined(first)),
+            ("&S", Type::Reference(Referent::Defined(first))),
         ];
         let fields = [
             ("r#type", "type", Type::Integer(Integer::U8)),
-            ("a", "a", Type::Struct(second)),
+            ("a", "a", Type::Defined(second)),
         ];
         for (written, of) in receivers {
             for (text, name, ty) in fields {
@@ -861,9 +862,9 @@ mod tests {
             "struct S { a: i64, r#type: T } struct T {} fn f() -> S { S { r#type: T {}, a: 1 } }";
         let program = resolve(&parse(source).unwrap()).unwrap();
         let inner = Expr {
-            ty: Type::Struct(StructId(1)),
+            ty: Type::Defined(TypeId(1)),
             kind: Kind::Struct {
-                id: StructId(1),
+                name: ExportedName::from("T"),
                 fields: vec![],
             },
         };
@@ -876,9 +877,9 @@ mod tests {
             },
         };
         let expected = Box::new(Expr {
-            ty: Type::Struct(StructId(0)),
+            ty: Type::Defined(TypeId(0)),
             kind: Kind::Struct {
-                id: StructId(0),
+                name: ExportedName::from("S"),
                 fields: vec![
                     (ExportedName::from("type"), inner),
                     (ExportedName::from("a"), one),
@@ -938,11 +939,11 @@ mod tests {
         let source = "struct S {} fn f(a: S) -> bool { let b = &a; true }";
         let program = resolve(&parse(source).unwrap()).unwrap();
         let operand = Box::new(Expr {
-            ty: Type::Struct(StructId(0)),
+            ty: Type::Defined(TypeId(0)),
             kind: Kind::Local(LocalId(0)),
         });
         let expected = Expr {
-            ty: Type::Reference(Referent::Struct(StructId(0))),
+            ty: Type::Reference(Referent::Defined(TypeId(0))),
             kind: Kind::Borrow(operand),
         };
         assert_eq!(program.functions[0].body.lets[0].init, expected);

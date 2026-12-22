@@ -31,7 +31,9 @@ pub(crate) fn parse(source: &str) -> Result<File, Error> {
 mod tests {
     use super::*;
     use crate::primitive::{Arithmetic, Division, Equality, Logical, Operator, Ordering};
-    use crate::syntax::{Block, Expr, Field, Function, Kind, Let, Name, Parameter, Struct, Type};
+    use crate::syntax::{
+        Block, Content, Definition, Expr, Field, Function, Kind, Let, Name, Parameter, Type,
+    };
 
     #[test]
     fn when_parse_with_function_then_returns_its_tree() {
@@ -593,19 +595,19 @@ mod tests {
             let ty = Type::Value(ty);
             Field { name, ty }
         };
-        let expected = Struct {
+        let expected = Definition {
             derives: vec![],
             name: Name {
                 line: 1,
                 text: "S".to_string(),
             },
-            fields: vec![
+            content: Content::Struct(vec![
                 field(2, "b", "u8"),
                 field(3, "type", "String"),
                 field(4, "a", "S"),
-            ],
+            ]),
         };
-        assert_eq!(parse(source).unwrap().structs, [expected]);
+        assert_eq!(parse(source).unwrap().definitions, [expected]);
     }
 
     #[test]
@@ -624,23 +626,27 @@ mod tests {
         ];
         for (source, expected) in cases {
             let file = parse(source).unwrap();
-            assert_eq!(file.structs[0].derives, expected, "{source}");
+            assert_eq!(file.definitions[0].derives, expected, "{source}");
         }
     }
 
     #[test]
     fn when_parse_with_struct_without_fields_then_returns_no_fields() {
         let file = parse("struct S {}").unwrap();
-        assert_eq!(file.structs[0].fields, []);
+        assert_eq!(file.definitions[0].content, Content::Struct(vec![]));
     }
 
     #[test]
     fn when_parse_with_structs_between_functions_then_returns_each_kind_in_order() {
         let source = "struct A {} fn b() -> bool { true } struct C {} fn d() -> bool { true }";
         let file = parse(source).unwrap();
-        let structs = file.structs.iter().map(|structure| &structure.name);
+        let definitions = file.definitions.iter();
+        let definitions = definitions.map(|definition| &definition.name);
         let functions = file.functions.iter().map(|function| &function.name);
-        let names: Vec<_> = structs.chain(functions).map(|name| &name.text).collect();
+        let names: Vec<_> = definitions
+            .chain(functions)
+            .map(|name| &name.text)
+            .collect();
         assert_eq!(names, ["A", "C", "b", "d"]);
     }
 

@@ -4,7 +4,7 @@ use crate::primitive::{Arithmetic, Operator, Sign};
 use crate::program::{Block, Expr, Function, Kind, Let, Local, LocalId, Referent, Type, Usage};
 use crate::resolve::library::str_method;
 use crate::resolve::unknowns::{Inferred, Literal, Mismatch, Unknown, Unknowns, Unsolved};
-use crate::resolve::{Definition, DerivedEquality, Items, Signature, integer, ty};
+use crate::resolve::{Declaration, DerivedEquality, Items, Signature, integer, ty};
 use crate::syntax;
 
 const REFERENCE_TO_STR: Inferred = Inferred::Known(Type::Reference(Referent::Str));
@@ -127,7 +127,7 @@ impl Inference<'_> {
     fn fields(
         &mut self,
         line: usize,
-        definition: &Definition<'_>,
+        declaration: &Declaration<'_>,
         source: &[(syntax::Name, syntax::Expr)],
     ) -> Result<Vec<(ExportedName, OpenExpr)>, Error> {
         let unsupported = |line, construct, name: &str| {
@@ -140,7 +140,7 @@ impl Inference<'_> {
         };
         let values = source.iter().enumerate().map(|(index, (name, value))| {
             let unsupported = |construct| unsupported(name.line, construct, &name.text);
-            let field = definition.field(&name.text);
+            let field = declaration.field(&name.text);
             let field = field.ok_or_else(|| unsupported("field"))?;
             if given(&source[..index], &name.text) {
                 return Err(unsupported("second value for field"));
@@ -149,7 +149,7 @@ impl Inference<'_> {
             Ok((field.name.clone(), value))
         });
         let values = values.collect::<Result<_, _>>()?;
-        let mut declared = definition.fields.iter();
+        let mut declared = declaration.fields.iter();
         match declared.find(|field| !given(source, field.rust_name)) {
             Some(missing) => Err(unsupported(line, "missing field", missing.rust_name)),
             None => Ok(values),
@@ -216,8 +216,8 @@ impl Inference<'_> {
                         ty: REFERENCE_TO_STRING,
                         kind: Kind::Borrow(Box::new(operand)),
                     }),
-                    Inferred::Known(Type::Struct(id)) => Ok(Expr {
-                        ty: Inferred::Known(Type::Reference(Referent::Struct(id))),
+                    Inferred::Known(Type::Defined(id)) => Ok(Expr {
+                        ty: Inferred::Known(Type::Reference(Referent::Defined(id))),
                         kind: Kind::Borrow(Box::new(operand)),
                     }),
                     Inferred::Known(Type::Reference(_)) => {
@@ -239,7 +239,7 @@ impl Inference<'_> {
                     Inferred::Known(Type::Integer(_)) | Inferred::Integer(_) => {
                         unsupported("operator on an integer", "!")
                     }
-                    Inferred::Known(Type::String | Type::Struct(_) | Type::Reference(_)) => {
+                    Inferred::Known(Type::String | Type::Defined(_) | Type::Reference(_)) => {
                         mistyped()
                     }
                 }
@@ -248,7 +248,7 @@ impl Inference<'_> {
                 Expr {
                     ty:
                         Inferred::Known(
-                            Type::Bool | Type::String | Type::Struct(_) | Type::Reference(_),
+                            Type::Bool | Type::String | Type::Defined(_) | Type::Reference(_),
                         ),
                     ..
                 } => mistyped(),
@@ -288,7 +288,7 @@ impl Inference<'_> {
                     (
                         _,
                         Inferred::Known(
-                            Type::Bool | Type::String | Type::Struct(_) | Type::Reference(_),
+                            Type::Bool | Type::String | Type::Defined(_) | Type::Reference(_),
                         ),
                     ) => {
                         return mistyped();
@@ -328,8 +328,8 @@ impl Inference<'_> {
                     _ => self.coerce(line, right.ty, left.ty)?,
                 }
                 let compared = match left.ty {
-                    Inferred::Known(Type::Struct(id) | Type::Reference(Referent::Struct(id))) => {
-                        Some(&self.items.structs[id.0])
+                    Inferred::Known(Type::Defined(id) | Type::Reference(Referent::Defined(id))) => {
+                        Some(&self.items.declarations[id.0])
                     }
                     _ => None,
                 };
@@ -337,12 +337,12 @@ impl Inference<'_> {
                     (Operator::Ordering(_), None) if left.ty == bool => {
                         return unsupported("ordering of", "bool");
                     }
-                    (Operator::Ordering(_), Some(definition)) => {
-                        return unsupported("ordering of", &definition.rust_name.text);
+                    (Operator::Ordering(_), Some(declaration)) => {
+                        return unsupported("ordering of", &declaration.rust_name.text);
                     }
                     (
                         Operator::Equality(_),
-                        Some(Definition {
+                        Some(Declaration {
                             rust_name,
                             equality: DerivedEquality::Missing,
                             ..
@@ -386,9 +386,11 @@ impl Inference<'_> {
                     return unsupported("struct", name);
                 };
                 let id = *id;
-                let ty = Inferred::Known(Type::Struct(id));
-                let fields = self.fields(line, &self.items.structs[id.0], fields)?;
-                let kind = Kind::Struct { id, fields };
+                let ty = Inferred::Known(Type::Defined(id));
+                let declaration = &self.items.declarations[id.0];
+                let fields = self.fields(line, declaration, fields)?;
+                let name = declaration.name.clone();
+                let kind = Kind::Struct { name, fields };
                 Ok(Expr { ty, kind })
             }
             syntax::Kind::Method {
@@ -407,7 +409,7 @@ impl Inference<'_> {
                     Inferred::Known(
                         Type::String | Type::Reference(Referent::Str | Referent::String),
                     ) => str_method(&method.text),
-                    Inferred::Known(Type::Struct(_) | Type::Reference(Referent::Struct(_))) => {
+                    Inferred::Known(Type::Defined(_) | Type::Reference(Referent::Defined(_))) => {
                         return unsupported("method of a struct");
                     }
                     Inferred::Known(Type::Bool) => return unsupported("method of a bool"),
@@ -430,8 +432,8 @@ impl Inference<'_> {
             syntax::Kind::Field { receiver, field } => {
                 let receiver = self.expr(receiver)?;
                 let construct = match receiver.ty {
-                    Inferred::Known(Type::Struct(id) | Type::Reference(Referent::Struct(id))) => {
-                        if let Some(field) = self.items.structs[id.0].field(&field.text) {
+                    Inferred::Known(Type::Defined(id) | Type::Reference(Referent::Defined(id))) => {
+                        if let Some(field) = self.items.declarations[id.0].field(&field.text) {
                             let ty = Inferred::Known(field.ty);
                             let receiver = Box::new(receiver);
                             let field = field.name.clone();

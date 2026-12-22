@@ -8,24 +8,29 @@ use crate::parse::token::{
     enclosed, end, integer, keyword, lifetime, line, name, string, symbol, word,
 };
 use crate::primitive::{Arithmetic, Division, Equality, Logical, Operator, Ordering};
-use crate::syntax::{Block, Expr, Field, File, Function, Kind, Let, Name, Parameter, Struct, Type};
+use crate::syntax::{
+    Block, Content, Definition, Expr, Field, File, Function, Kind, Let, Name, Parameter, Type,
+};
 
 enum Item {
-    Struct(Struct),
+    Definition(Definition),
     Function(Function),
 }
 
 pub(crate) fn file(input: Input<'_>) -> Parsed<'_, File> {
-    let kind = either((map(structure, Item::Struct), map(function, Item::Function)));
+    let kind = either((
+        map(definition, Item::Definition),
+        map(function, Item::Function),
+    ));
     let kind = expecting("a function or a struct", kind);
     let plain = sequence((optional(visibility), kind), |(_, item)| item);
     let derived = sequence(
-        (derive, many(derive), optional(visibility), structure),
-        |(first, more, _, structure)| {
+        (derive, many(derive), optional(visibility), definition),
+        |(first, more, _, definition)| {
             let derives = std::iter::once(first).chain(more).flatten().collect();
-            Item::Struct(Struct {
+            Item::Definition(Definition {
                 derives,
-                ..structure
+                ..definition
             })
         },
     );
@@ -33,12 +38,12 @@ pub(crate) fn file(input: Input<'_>) -> Parsed<'_, File> {
     let end = expecting("a function or a struct", end);
     sequence((many(item), end), |(items, _)| {
         let file = File {
-            structs: Vec::new(),
+            definitions: Vec::new(),
             functions: Vec::new(),
         };
         items.into_iter().fold(file, |mut file, item| {
             match item {
-                Item::Struct(structure) => file.structs.push(structure),
+                Item::Definition(definition) => file.definitions.push(definition),
                 Item::Function(function) => file.functions.push(function),
             }
             file
@@ -65,7 +70,7 @@ fn visibility(input: Input<'_>) -> Parsed<'_, ()> {
     visibility(input)
 }
 
-fn structure(input: Input<'_>) -> Parsed<'_, Struct> {
+fn definition(input: Input<'_>) -> Parsed<'_, Definition> {
     let field = sequence(
         (optional(visibility), name, symbol(":"), ty),
         |(_, name, _, ty)| Field { name, ty },
@@ -73,10 +78,10 @@ fn structure(input: Input<'_>) -> Parsed<'_, Struct> {
     let fields = enclosed("{", separated(field, symbol(",")), "}");
     let fields = expecting("named fields", fields);
     let structure = sequence((keyword("struct"), name, fields), |(_, name, fields)| {
-        Struct {
+        Definition {
             derives: Vec::new(),
             name,
-            fields,
+            content: Content::Struct(fields),
         }
     });
     structure(input)
