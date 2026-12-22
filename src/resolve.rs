@@ -420,10 +420,12 @@ mod tests {
                 i8,
                 (
                     Kind::Integer {
+                        ty: Integer::I8,
                         sign: Sign::Negative,
                         magnitude: 1,
                     },
                     Kind::Integer {
+                        ty: Integer::I8,
                         sign: Sign::Positive,
                         magnitude: 2,
                     },
@@ -435,10 +437,12 @@ mod tests {
                 i8,
                 (
                     Kind::Integer {
+                        ty: Integer::I8,
                         sign: Sign::Positive,
                         magnitude: 16,
                     },
                     Kind::Integer {
+                        ty: Integer::I8,
                         sign: Sign::Positive,
                         magnitude: 10,
                     },
@@ -476,6 +480,7 @@ mod tests {
         let init = Expr {
             ty: Type::Integer(Integer::I64),
             kind: Kind::Integer {
+                ty: Integer::I64,
                 sign: Sign::Positive,
                 magnitude: 1,
             },
@@ -493,6 +498,7 @@ mod tests {
                 Expr {
                     ty: Type::Integer(Integer::U8),
                     kind: Kind::Integer {
+                        ty: Integer::U8,
                         sign: Sign::Positive,
                         magnitude: 1,
                     },
@@ -856,11 +862,15 @@ mod tests {
         let program = resolve(&parse(source).unwrap()).unwrap();
         let inner = Expr {
             ty: Type::Struct(StructId(1)),
-            kind: Kind::Struct { fields: vec![] },
+            kind: Kind::Struct {
+                id: StructId(1),
+                fields: vec![],
+            },
         };
         let one = Expr {
             ty: Type::Integer(Integer::I64),
             kind: Kind::Integer {
+                ty: Integer::I64,
                 sign: Sign::Positive,
                 magnitude: 1,
             },
@@ -868,6 +878,7 @@ mod tests {
         let expected = Box::new(Expr {
             ty: Type::Struct(StructId(0)),
             kind: Kind::Struct {
+                id: StructId(0),
                 fields: vec![
                     (ExportedName::from("type"), inner),
                     (ExportedName::from("a"), one),
@@ -1160,6 +1171,7 @@ mod tests {
         let three = || Expr {
             ty,
             kind: Kind::Integer {
+                ty: Integer::I64,
                 sign: Sign::Positive,
                 magnitude: 3,
             },
@@ -1183,6 +1195,7 @@ mod tests {
     fn when_resolve_with_minus_then_returns_literal_only_for_the_innermost() {
         let ty = Type::Integer(Integer::I8);
         let lowest = Kind::Integer {
+            ty: Integer::I8,
             sign: Sign::Negative,
             magnitude: 128,
         };
@@ -1202,7 +1215,11 @@ mod tests {
         let ty = Type::Integer(Integer::I64);
         let integer = |magnitude| {
             let sign = Sign::Positive;
-            let kind = Kind::Integer { sign, magnitude };
+            let kind = Kind::Integer {
+                ty: Integer::I64,
+                sign,
+                magnitude,
+            };
             Box::new(Expr { ty, kind })
         };
         let block = |magnitude| Block {
@@ -1230,6 +1247,7 @@ mod tests {
         let one = || Expr {
             ty,
             kind: Kind::Integer {
+                ty: Integer::U8,
                 sign: Sign::Positive,
                 magnitude: 1,
             },

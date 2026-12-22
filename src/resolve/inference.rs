@@ -3,12 +3,14 @@ use crate::names::ExportedName;
 use crate::primitive::{Arithmetic, Operator, Sign};
 use crate::program::{Block, Expr, Function, Kind, Let, Local, LocalId, Referent, Type, Usage};
 use crate::resolve::library::str_method;
-use crate::resolve::unknowns::{Inferred, Literal, Mismatch, Unknowns, Unsolved};
+use crate::resolve::unknowns::{Inferred, Literal, Mismatch, Unknown, Unknowns, Unsolved};
 use crate::resolve::{Definition, Equality, Items, Signature, integer, ty};
 use crate::syntax;
 
 const REFERENCE_TO_STR: Inferred = Inferred::Known(Type::Reference(Referent::Str));
 const REFERENCE_TO_STRING: Inferred = Inferred::Known(Type::Reference(Referent::String));
+
+type OpenExpr = Expr<Inferred, Unknown>;
 
 struct Inference<'a> {
     items: &'a Items<'a>,
@@ -68,12 +70,12 @@ pub(crate) fn function(
         parameters,
         locals,
         result: signature.result,
-        body: body.map(&|ty| solution.ty(ty)),
+        body: body.map(&|ty| solution.ty(ty), &|integer| solution.integer(integer)),
     })
 }
 
 impl Inference<'_> {
-    fn block(&mut self, source: &syntax::Block) -> Result<Block<Inferred>, Error> {
+    fn block(&mut self, source: &syntax::Block) -> Result<Block<Inferred, Unknown>, Error> {
         let outside = self.visible.len();
         let lets = source
             .lets
@@ -116,11 +118,7 @@ impl Inference<'_> {
         })
     }
 
-    fn typed(
-        &mut self,
-        source: &syntax::Expr,
-        expected: Inferred,
-    ) -> Result<Expr<Inferred>, Error> {
+    fn typed(&mut self, source: &syntax::Expr, expected: Inferred) -> Result<OpenExpr, Error> {
         let expr = self.expr(source)?;
         self.coerce(source.line, expr.ty, expected)?;
         Ok(expr)
@@ -131,7 +129,7 @@ impl Inference<'_> {
         line: usize,
         definition: &Definition<'_>,
         source: &[(syntax::Name, syntax::Expr)],
-    ) -> Result<Vec<(ExportedName, Expr<Inferred>)>, Error> {
+    ) -> Result<Vec<(ExportedName, OpenExpr)>, Error> {
         let unsupported = |line, construct, name: &str| {
             let name = name.to_string();
             let reason = Reason::Meaning { construct, name };
@@ -158,7 +156,7 @@ impl Inference<'_> {
         }
     }
 
-    fn expr(&mut self, source: &syntax::Expr) -> Result<Expr<Inferred>, Error> {
+    fn expr(&mut self, source: &syntax::Expr) -> Result<OpenExpr, Error> {
         let line = source.line;
         let unsupported = |construct, name: &str| {
             let name = name.to_string();
@@ -177,16 +175,23 @@ impl Inference<'_> {
             }),
             syntax::Kind::Integer { magnitude, suffix } => {
                 let magnitude = *magnitude;
-                let ty = match suffix {
-                    None => self.unknowns.integer(Literal { line, magnitude }),
+                let suffix = match suffix {
+                    None => None,
                     Some(suffix) => match integer(suffix) {
-                        Some(integer) => Inferred::Known(Type::Integer(integer)),
+                        Some(integer) => Some(integer),
                         None => return unsupported("type", suffix),
                     },
                 };
+                let ty = self.unknowns.integer(Literal { line, magnitude }, suffix);
                 let sign = Sign::Positive;
-                let kind = Kind::Integer { sign, magnitude };
-                Ok(Expr { ty, kind })
+                Ok(Expr {
+                    ty: Inferred::Integer(ty),
+                    kind: Kind::Integer {
+                        ty,
+                        sign,
+                        magnitude,
+                    },
+                })
             }
             syntax::Kind::Text(value) => Ok(Expr {
                 ty: REFERENCE_TO_STR,
@@ -251,12 +256,17 @@ impl Inference<'_> {
                     ty,
                     kind:
                         Kind::Integer {
+                            ty: integer,
                             sign: Sign::Positive,
                             magnitude,
                         },
                 } => {
                     let sign = Sign::Negative;
-                    let kind = Kind::Integer { sign, magnitude };
+                    let kind = Kind::Integer {
+                        ty: integer,
+                        sign,
+                        magnitude,
+                    };
                     Ok(Expr { ty, kind })
                 }
                 operand => Ok(Expr {
@@ -375,9 +385,10 @@ impl Inference<'_> {
                 let Some(id) = self.items.types.get(name.as_str()) else {
                     return unsupported("struct", name);
                 };
-                let ty = Inferred::Known(Type::Struct(*id));
+                let id = *id;
+                let ty = Inferred::Known(Type::Struct(id));
                 let fields = self.fields(line, &self.items.structs[id.0], fields)?;
-                let kind = Kind::Struct { fields };
+                let kind = Kind::Struct { id, fields };
                 Ok(Expr { ty, kind })
             }
             syntax::Kind::Method {

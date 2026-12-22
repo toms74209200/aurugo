@@ -65,101 +65,111 @@ pub(crate) enum Usage {
 }
 
 #[derive(Debug, PartialEq, Eq)]
-pub(crate) struct Block<T> {
-    pub(crate) lets: Vec<Let<T>>,
-    pub(crate) value: Box<Expr<T>>,
+pub(crate) struct Block<T, I = Integer> {
+    pub(crate) lets: Vec<Let<T, I>>,
+    pub(crate) value: Box<Expr<T, I>>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
-pub(crate) struct Let<T> {
+pub(crate) struct Let<T, I = Integer> {
     pub(crate) local: LocalId,
-    pub(crate) init: Expr<T>,
+    pub(crate) init: Expr<T, I>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
-pub(crate) struct Expr<T> {
+pub(crate) struct Expr<T, I = Integer> {
     pub(crate) ty: T,
-    pub(crate) kind: Kind<T>,
+    pub(crate) kind: Kind<T, I>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
-pub(crate) enum Kind<T> {
+pub(crate) enum Kind<T, I = Integer> {
     Bool(bool),
     Integer {
+        ty: I,
         sign: Sign,
         magnitude: u128,
     },
     Text(String),
     Local(LocalId),
-    Borrow(Box<Expr<T>>),
-    Not(Box<Expr<T>>),
-    Negative(Box<Expr<T>>),
+    Borrow(Box<Expr<T, I>>),
+    Not(Box<Expr<T, I>>),
+    Negative(Box<Expr<T, I>>),
     Arithmetic {
         operator: Arithmetic,
-        left: Box<Expr<T>>,
-        right: Box<Expr<T>>,
+        left: Box<Expr<T, I>>,
+        right: Box<Expr<T, I>>,
     },
     Binary {
         operator: Operator,
-        left: Box<Expr<T>>,
-        right: Box<Expr<T>>,
+        left: Box<Expr<T, I>>,
+        right: Box<Expr<T, I>>,
     },
     Call {
         function: ExportedName,
-        arguments: Vec<Expr<T>>,
+        arguments: Vec<Expr<T, I>>,
     },
     Struct {
-        fields: Vec<(ExportedName, Expr<T>)>,
+        id: StructId,
+        fields: Vec<(ExportedName, Expr<T, I>)>,
     },
     StrMethod {
         method: StrMethod,
-        receiver: Box<Expr<T>>,
+        receiver: Box<Expr<T, I>>,
     },
     Field {
-        receiver: Box<Expr<T>>,
+        receiver: Box<Expr<T, I>>,
         field: ExportedName,
     },
     If {
-        condition: Box<Expr<T>>,
-        then: Block<T>,
-        otherwise: Block<T>,
+        condition: Box<Expr<T, I>>,
+        then: Block<T, I>,
+        otherwise: Block<T, I>,
     },
-    Block(Block<T>),
+    Block(Block<T, I>),
 }
 
-impl<T> Block<T> {
-    pub(crate) fn map<U>(self, convert: &impl Fn(T) -> U) -> Block<U> {
+impl<T, I> Block<T, I> {
+    pub(crate) fn map<U, J>(self, ty: &impl Fn(T) -> U, integer: &impl Fn(I) -> J) -> Block<U, J> {
         let lets = self
             .lets
             .into_iter()
             .map(|Let { local, init }| Let {
                 local,
-                init: init.map(convert),
+                init: init.map(ty, integer),
             })
             .collect();
-        let value = Box::new(self.value.map(convert));
+        let value = Box::new(self.value.map(ty, integer));
         Block { lets, value }
     }
 }
 
-impl<T> Expr<T> {
-    fn map<U>(self, convert: &impl Fn(T) -> U) -> Expr<U> {
+impl<T, I> Expr<T, I> {
+    fn map<U, J>(self, ty: &impl Fn(T) -> U, integer: &impl Fn(I) -> J) -> Expr<U, J> {
         let kind = match self.kind {
             Kind::Bool(value) => Kind::Bool(value),
-            Kind::Integer { sign, magnitude } => Kind::Integer { sign, magnitude },
+            Kind::Integer {
+                ty,
+                sign,
+                magnitude,
+            } => Kind::Integer {
+                ty: integer(ty),
+                sign,
+                magnitude,
+            },
             Kind::Text(value) => Kind::Text(value),
             Kind::Local(local) => Kind::Local(local),
-            Kind::Borrow(operand) => Kind::Borrow(Box::new(operand.map(convert))),
-            Kind::Not(operand) => Kind::Not(Box::new(operand.map(convert))),
-            Kind::Negative(operand) => Kind::Negative(Box::new(operand.map(convert))),
+            Kind::Borrow(operand) => Kind::Borrow(Box::new(operand.map(ty, integer))),
+            Kind::Not(operand) => Kind::Not(Box::new(operand.map(ty, integer))),
+            Kind::Negative(operand) => Kind::Negative(Box::new(operand.map(ty, integer))),
             Kind::Arithmetic {
                 operator,
                 left,
                 right,
             } => Kind::Arithmetic {
                 operator,
-                left: Box::new(left.map(convert)),
-                right: Box::new(right.map(convert)),
+                left: Box::new(left.map(ty, integer)),
+                right: Box::new(right.map(ty, integer)),
             },
             Kind::Binary {
                 operator,
@@ -167,8 +177,8 @@ impl<T> Expr<T> {
                 right,
             } => Kind::Binary {
                 operator,
-                left: Box::new(left.map(convert)),
-                right: Box::new(right.map(convert)),
+                left: Box::new(left.map(ty, integer)),
+                right: Box::new(right.map(ty, integer)),
             },
             Kind::Call {
                 function,
@@ -177,21 +187,22 @@ impl<T> Expr<T> {
                 function,
                 arguments: arguments
                     .into_iter()
-                    .map(|argument| argument.map(convert))
+                    .map(|argument| argument.map(ty, integer))
                     .collect(),
             },
-            Kind::Struct { fields } => Kind::Struct {
+            Kind::Struct { id, fields } => Kind::Struct {
+                id,
                 fields: fields
                     .into_iter()
-                    .map(|(name, value)| (name, value.map(convert)))
+                    .map(|(name, value)| (name, value.map(ty, integer)))
                     .collect(),
             },
             Kind::StrMethod { method, receiver } => Kind::StrMethod {
                 method,
-                receiver: Box::new(receiver.map(convert)),
+                receiver: Box::new(receiver.map(ty, integer)),
             },
             Kind::Field { receiver, field } => Kind::Field {
-                receiver: Box::new(receiver.map(convert)),
+                receiver: Box::new(receiver.map(ty, integer)),
                 field,
             },
             Kind::If {
@@ -199,14 +210,14 @@ impl<T> Expr<T> {
                 then,
                 otherwise,
             } => Kind::If {
-                condition: Box::new(condition.map(convert)),
-                then: then.map(convert),
-                otherwise: otherwise.map(convert),
+                condition: Box::new(condition.map(ty, integer)),
+                then: then.map(ty, integer),
+                otherwise: otherwise.map(ty, integer),
             },
-            Kind::Block(block) => Kind::Block(block.map(convert)),
+            Kind::Block(block) => Kind::Block(block.map(ty, integer)),
         };
         Expr {
-            ty: convert(self.ty),
+            ty: ty(self.ty),
             kind,
         }
     }

@@ -122,7 +122,7 @@ fn form(source: &Expr<Type>) -> Form {
             let forms = arguments.iter().map(form);
             forms.max().unwrap_or(Form::Expression)
         }
-        Kind::Struct { fields } => {
+        Kind::Struct { fields, .. } => {
             let forms = fields.iter().map(|(_, value)| form(value));
             forms.max().unwrap_or(Form::Expression)
         }
@@ -294,7 +294,9 @@ impl Lowering<'_> {
         };
         match &source.kind {
             Kind::Bool(value) => plain(go::Expr::Bool(*value)),
-            Kind::Integer { sign, magnitude } => plain(go::Expr::Integer {
+            Kind::Integer {
+                sign, magnitude, ..
+            } => plain(go::Expr::Integer {
                 sign: *sign,
                 magnitude: *magnitude,
             }),
@@ -308,7 +310,7 @@ impl Lowering<'_> {
             }
             Kind::Negative(operand) => {
                 let type_argument = match operand.kind {
-                    Kind::Integer { .. } => Some(ty(self.structs, source.ty)),
+                    Kind::Integer { ty, .. } => Some(ty),
                     _ => None,
                 };
                 let helper = HelperName::Neg;
@@ -327,10 +329,14 @@ impl Lowering<'_> {
                 right,
             } => {
                 let type_argument = match (operator, &left.kind, &right.kind) {
-                    (_, Kind::Integer { .. }, Kind::Integer { .. }) => {
-                        Some(ty(self.structs, source.ty))
-                    }
-                    (Arithmetic::Divide(operator), _, Kind::Integer { sign, magnitude }) => {
+                    (_, Kind::Integer { ty, .. }, Kind::Integer { .. }) => Some(*ty),
+                    (
+                        Arithmetic::Divide(operator),
+                        _,
+                        Kind::Integer {
+                            sign, magnitude, ..
+                        },
+                    ) => {
                         if let Some(divisor) = go::Divisor::new(*sign, *magnitude) {
                             let Lifted { before, value } = self.value(left);
                             let value = go::Expr::Division {
@@ -391,12 +397,12 @@ impl Lowering<'_> {
                 let value = go::Expr::Call { callee, arguments };
                 Lifted { before, value }
             }
-            Kind::Struct { fields } => {
+            Kind::Struct { id, fields } => {
                 let values: Vec<_> = fields.iter().map(|(_, value)| value).collect();
                 let (before, values) = self.operands(&values);
                 let names = fields.iter().map(|(name, _)| name.clone());
                 let value = go::Expr::Struct {
-                    ty: ty(self.structs, source.ty),
+                    name: self.structs[id.0].name.clone(),
                     fields: names.zip(values).collect(),
                 };
                 Lifted { before, value }
@@ -410,7 +416,7 @@ impl Lowering<'_> {
                             arguments: vec![value],
                         };
                         go::Expr::Call {
-                            callee: go::Callee::Conversion(go::Type::Integer(Integer::Usize)),
+                            callee: go::Callee::Conversion(Integer::Usize),
                             arguments: vec![length],
                         }
                     }
@@ -578,7 +584,10 @@ mod tests {
                     lets: vec![],
                     value: Box::new(Expr {
                         ty: of_struct,
-                        kind: Kind::Struct { fields },
+                        kind: Kind::Struct {
+                            id: StructId(0),
+                            fields,
+                        },
                     }),
                 },
             },
@@ -605,7 +614,7 @@ mod tests {
                 value: called("g"),
             }]),
             go::Statement::Return(go::Expr::Struct {
-                ty: go::Type::Struct(name),
+                name,
                 fields: vec![
                     (first, go::Expr::Local(value)),
                     (second, go::Expr::Local(value2)),
@@ -640,6 +649,7 @@ mod tests {
         let literal = Expr {
             ty: Type::Struct(StructId(0)),
             kind: Kind::Struct {
+                id: StructId(0),
                 fields: vec![(field, block)],
             },
         };
@@ -686,13 +696,16 @@ mod tests {
                     lets: vec![],
                     value: Box::new(Expr {
                         ty: of_struct,
-                        kind: Kind::Struct { fields: vec![] },
+                        kind: Kind::Struct {
+                            id: StructId(0),
+                            fields: vec![],
+                        },
                     }),
                 },
             },
         );
         let literal = go::Expr::Struct {
-            ty: go::Type::Struct(name),
+            name,
             fields: vec![],
         };
         assert_eq!(lowered.body, [go::Statement::Return(literal)]);
@@ -708,6 +721,7 @@ mod tests {
             (Kind::Bool(false), go::Expr::Bool(false)),
             (
                 Kind::Integer {
+                    ty: Integer::I8,
                     sign: Sign::Negative,
                     magnitude: 128,
                 },
@@ -885,7 +899,11 @@ mod tests {
     #[test]
     fn when_lower_with_arithmetic_then_returns_operator_only_where_it_cannot_panic() {
         let ty = Type::Integer(Integer::I8);
-        let integer = |sign, magnitude| Kind::Integer { sign, magnitude };
+        let integer = |sign, magnitude| Kind::Integer {
+            ty: Integer::I8,
+            sign,
+            magnitude,
+        };
         let written = |sign, magnitude| go::Expr::Integer { sign, magnitude };
         let local = || go::Expr::Local(LocalName::new("a", &[]));
         let quotient = Arithmetic::Divide(Division::Quotient);
@@ -981,7 +999,11 @@ mod tests {
         let ty = Type::Integer(Integer::I8);
         let [seven, two] = [7, 2].map(|magnitude| {
             let sign = Sign::Positive;
-            let kind = Kind::Integer { sign, magnitude };
+            let kind = Kind::Integer {
+                ty: Integer::I8,
+                sign,
+                magnitude,
+            };
             Box::new(Expr { ty, kind })
         });
         let calculation = Kind::Arithmetic {
@@ -1008,7 +1030,7 @@ mod tests {
         let expected = go::Expr::Call {
             callee: go::Callee::Helper {
                 helper: HelperName::Div,
-                type_argument: Some(go::Type::Integer(Integer::I8)),
+                type_argument: Some(Integer::I8),
             },
             arguments: vec![
                 go::Expr::Integer {
@@ -1039,6 +1061,7 @@ mod tests {
         let two = Box::new(Expr {
             ty,
             kind: Kind::Integer {
+                ty: Integer::I8,
                 sign: Sign::Positive,
                 magnitude: 2,
             },
@@ -1076,6 +1099,7 @@ mod tests {
     fn when_lower_with_minus_then_returns_type_argument_for_literal() {
         let ty = Type::Integer(Integer::I8);
         let lowest = Kind::Integer {
+            ty: Integer::I8,
             sign: Sign::Negative,
             magnitude: 128,
         };
@@ -1085,7 +1109,7 @@ mod tests {
         };
         let local = go::Expr::Local(LocalName::new("a", &[]));
         let cases = [
-            (lowest, Some(go::Type::Integer(Integer::I8)), written),
+            (lowest, Some(Integer::I8), written),
             (Kind::Local(LocalId(0)), None, local),
         ];
         for (operand, type_argument, argument) in cases {
@@ -1185,7 +1209,11 @@ mod tests {
         let [positive, negative] = [Sign::Positive, Sign::Negative];
         let integer = |sign, magnitude| Expr {
             ty,
-            kind: Kind::Integer { sign, magnitude },
+            kind: Kind::Integer {
+                ty: Integer::I8,
+                sign,
+                magnitude,
+            },
         };
         let branches = || {
             let branch = |sign| Block {
@@ -1726,7 +1754,7 @@ mod tests {
                 Type::Integer(usize),
                 called(StrMethod::Len),
                 go::Expr::Call {
-                    callee: go::Callee::Conversion(go::Type::Integer(usize)),
+                    callee: go::Callee::Conversion(usize),
                     arguments: vec![length],
                 },
             ),

@@ -38,10 +38,11 @@ pub(crate) struct Unsolved(pub(crate) Literal);
 pub(crate) struct Solution(Vec<Integer>);
 
 impl Unknowns {
-    pub(crate) fn integer(&mut self, literal: Literal) -> Inferred {
+    pub(crate) fn integer(&mut self, literal: Literal, suffix: Option<Integer>) -> Unknown {
         let unknown = Unknown(self.findings.len());
-        self.findings.push(Finding::Nothing(literal));
-        Inferred::Integer(unknown)
+        let finding = suffix.map_or(Finding::Nothing(literal), Finding::Is);
+        self.findings.push(finding);
+        unknown
     }
 
     fn found(&self, ty: Inferred) -> Inferred {
@@ -89,8 +90,12 @@ impl Solution {
     pub(crate) fn ty(&self, inferred: Inferred) -> Type {
         match inferred {
             Inferred::Known(ty) => ty,
-            Inferred::Integer(unknown) => Type::Integer(self.0[unknown.0]),
+            Inferred::Integer(unknown) => Type::Integer(self.integer(unknown)),
         }
+    }
+
+    pub(crate) fn integer(&self, unknown: Unknown) -> Integer {
+        self.0[unknown.0]
     }
 }
 
@@ -122,7 +127,7 @@ mod tests {
             magnitude: RandomState::new().hash_one("magnitude").into(),
         };
         let mut unknowns = Unknowns::default();
-        let integer = unknowns.integer(literal);
+        let integer = Inferred::Integer(unknowns.integer(literal, None));
         let equated = unknowns.equate(integer, Inferred::Known(Type::Bool));
         assert_eq!(equated, Err(Mismatch));
     }
@@ -135,7 +140,8 @@ mod tests {
         };
         let known = Inferred::Known(Type::Integer(Integer::I64));
         let mut unknowns = Unknowns::default();
-        let [first, second, third] = [(); 3].map(|()| unknowns.integer(literal));
+        let [first, second, third] =
+            [(); 3].map(|()| Inferred::Integer(unknowns.integer(literal, None)));
 
         for (left, right) in [(first, second), (second, third), (known, first)] {
             unknowns.equate(left, right).unwrap();
@@ -156,7 +162,7 @@ mod tests {
         };
         let known = Inferred::Known(Type::Integer(Integer::I64));
         let mut unknowns = Unknowns::default();
-        let [first, second] = [(); 2].map(|()| unknowns.integer(literal));
+        let [first, second] = [(); 2].map(|()| Inferred::Integer(unknowns.integer(literal, None)));
         unknowns.equate(first, second).unwrap();
         unknowns.equate(known, first).unwrap();
         assert_eq!([first, second].map(|ty| unknowns.found(ty)), [known; 2]);
@@ -169,8 +175,20 @@ mod tests {
             magnitude: RandomState::new().hash_one("magnitude").into(),
         };
         let mut unknowns = Unknowns::default();
-        let integer = unknowns.integer(literal);
+        let integer = Inferred::Integer(unknowns.integer(literal, None));
         assert_eq!(unknowns.found(integer), integer);
+    }
+
+    #[test]
+    fn when_solve_with_suffix_then_returns_its_type() {
+        let literal = Literal {
+            line: RandomState::new().hash_one("line") as usize,
+            magnitude: RandomState::new().hash_one("magnitude").into(),
+        };
+        let mut unknowns = Unknowns::default();
+        let integer = unknowns.integer(literal, Some(Integer::U16));
+        let solution = unknowns.solve().unwrap();
+        assert_eq!(solution.integer(integer), Integer::U16);
     }
 
     #[test]
@@ -180,7 +198,7 @@ mod tests {
             magnitude: RandomState::new().hash_one("magnitude").into(),
         };
         let mut unknowns = Unknowns::default();
-        unknowns.integer(literal);
+        unknowns.integer(literal, None);
         assert_eq!(unknowns.solve(), Err(Unsolved(literal)));
     }
 }
