@@ -32,13 +32,15 @@ pub(crate) fn file(input: Input<'_>) -> Parsed<'_, File> {
     let item = either((derived, plain));
     let end = expecting("a function or a struct", end);
     sequence((many(item), end), |(items, _)| {
-        items.into_iter().fold(File::default(), |mut file, item| {
-            match item {
-                Item::Struct(structure) => file.structs.push(structure),
-                Item::Function(function) => file.functions.push(function),
-            }
-            file
-        })
+        let kinds = items.into_iter().map(|item| match item {
+            Item::Struct(structure) => (Some(structure), None),
+            Item::Function(function) => (None, Some(function)),
+        });
+        let (structs, functions): (Vec<_>, Vec<_>) = kinds.unzip();
+        File {
+            structs: structs.into_iter().flatten().collect(),
+            functions: functions.into_iter().flatten().collect(),
+        }
     })(input)
 }
 

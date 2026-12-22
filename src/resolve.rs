@@ -118,20 +118,23 @@ fn distinct<'a>(
     written: impl IntoIterator<Item = &'a syntax::Name>,
     construct: &'static str,
 ) -> Result<Vec<ExportedName>, Error> {
-    let start = (HashMap::new(), Vec::new());
-    let (_, names) = written
-        .into_iter()
-        .try_fold(start, |(mut lines, mut names), written| {
-            let name = ExportedName::from(written.text.as_str());
-            if let Some(line) = lines.insert(name.clone(), written.line) {
-                let name = name.to_string();
-                return Err(Error {
-                    line: written.line.max(line),
-                    reason: Reason::Meaning { construct, name },
-                });
+    let written = written.into_iter();
+    let names = written.map(|written| (ExportedName::from(written.text.as_str()), written.line));
+    let (names, lines): (Vec<ExportedName>, Vec<usize>) = names.unzip();
+    names
+        .iter()
+        .zip(lines)
+        .try_fold(HashMap::new(), |mut taken, (name, line)| {
+            match taken.insert(name, line) {
+                None => Ok(taken),
+                Some(other) => Err(Error {
+                    line: line.max(other),
+                    reason: Reason::Meaning {
+                        construct,
+                        name: name.to_string(),
+                    },
+                }),
             }
-            names.push(name);
-            Ok((lines, names))
         })?;
     Ok(names)
 }

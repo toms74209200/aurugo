@@ -39,16 +39,11 @@ fn string(text: &str) -> Option<(Kind<'_>, &str)> {
 }
 
 fn unescaped(body: &str) -> Option<String> {
-    let mut rest = body;
-    let read = std::iter::from_fn(|| {
-        (!rest.is_empty()).then(|| {
-            let (character, after) = first_character(rest)?;
-            rest = after;
-            Some(character)
-        })
-    });
-    let characters = read.collect::<Option<Vec<Option<char>>>>()?;
-    Some(characters.into_iter().flatten().collect())
+    let read = std::iter::successors(first_character(body), |(_, rest)| first_character(rest));
+    let read: Vec<(Option<char>, &str)> = read.collect();
+    let unread = read.last().map_or(body, |(_, rest)| rest);
+    let characters = read.iter().filter_map(|(character, _)| *character);
+    unread.is_empty().then(|| characters.collect())
 }
 
 fn first_character(text: &str) -> Option<(Option<char>, &str)> {
