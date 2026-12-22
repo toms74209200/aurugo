@@ -1,19 +1,19 @@
 use crate::names::ExportedName;
 use crate::primitive::{Arithmetic, Integer, Operator, Sign};
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq)]
 pub(crate) struct Program {
     pub(crate) structs: Vec<Struct>,
     pub(crate) functions: Vec<Function>,
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq)]
 pub(crate) struct Struct {
     pub(crate) name: ExportedName,
     pub(crate) fields: Vec<(ExportedName, Type)>,
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq)]
 pub(crate) struct Function {
     pub(crate) name: ExportedName,
     pub(crate) parameters: Vec<LocalId>,
@@ -22,7 +22,7 @@ pub(crate) struct Function {
     pub(crate) body: Block<Type>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) enum Type {
     Bool,
     Integer(Integer),
@@ -31,7 +31,7 @@ pub(crate) enum Type {
     Reference(Referent),
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) enum Referent {
     Str,
     String,
@@ -41,7 +41,7 @@ pub(crate) enum Referent {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) struct StructId(pub(crate) usize);
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) enum StrMethod {
     Len,
     IsEmpty,
@@ -51,38 +51,38 @@ pub(crate) enum StrMethod {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) struct LocalId(pub(crate) usize);
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq)]
 pub(crate) struct Local<T> {
     pub(crate) name: String,
     pub(crate) ty: T,
     pub(crate) usage: Usage,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) enum Usage {
     Read,
     NeverRead,
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq)]
 pub(crate) struct Block<T, I = Integer> {
     pub(crate) lets: Vec<Let<T, I>>,
     pub(crate) value: Box<Expr<T, I>>,
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq)]
 pub(crate) struct Let<T, I = Integer> {
     pub(crate) local: LocalId,
     pub(crate) init: Expr<T, I>,
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq)]
 pub(crate) struct Expr<T, I = Integer> {
     pub(crate) ty: T,
     pub(crate) kind: Kind<T, I>,
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq)]
 pub(crate) enum Kind<T, I = Integer> {
     Bool(bool),
     Integer {

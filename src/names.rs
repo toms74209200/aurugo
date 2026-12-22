@@ -33,10 +33,10 @@ const PREDECLARED: [&str; 15] = [
     "uint16", "uint32", "uint64", "uint8",
 ];
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct PackageName(String);
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq)]
 pub struct InvalidPackageName;
 
 impl std::str::FromStr for PackageName {
@@ -112,7 +112,7 @@ macro_rules! helper_names {
 
 helper_names!(Add "add", Sub "sub", Mul "mul", Div "div", Rem "rem", Neg "neg");
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) struct LocalName(String);
 
 impl std::fmt::Display for LocalName {

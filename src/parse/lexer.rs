@@ -1,13 +1,13 @@
 use crate::parse::quoted::quoted;
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq)]
 pub(crate) struct Token<'a> {
     pub(crate) line: usize,
     pub(crate) text: &'a str,
     pub(crate) kind: Kind<'a>,
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq)]
 pub(crate) enum Kind<'a> {
     Name(&'a str),
     Integer {
