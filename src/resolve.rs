@@ -20,14 +20,14 @@ struct Items<'a> {
 struct Declaration<'a> {
     rust_name: &'a syntax::Name,
     name: ExportedName,
-    inside: Inside,
+    inside: Inside<'a>,
     equality: DerivedEquality,
 }
 
-enum Inside {
+enum Inside<'a> {
     Struct(Vec<Field>),
-    Units(Vec<ExportedName>),
-    Variants(Vec<(ExportedName, Vec<Field>)>),
+    Units(Vec<(&'a str, ExportedName)>),
+    Variants(Vec<(&'a str, ExportedName, Vec<Field>)>),
 }
 
 struct Field {
@@ -77,18 +77,25 @@ pub(crate) fn resolve(source: &syntax::File) -> Result<Program, Error> {
                 syntax::Content::Struct(written) => Inside::Struct(named(&types, written)?),
                 syntax::Content::Enum(variants) => {
                     let variants = variants.iter().map(|variant| {
-                        let name = &variant.name.text;
-                        let name = ExportedName::of_variant(&definition.name.text, name);
+                        let rust_name = variant.name.text.as_str();
+                        let name = ExportedName::of_variant(&definition.name.text, rust_name);
                         let fields = match &variant.fields {
                             syntax::Fields::Unit => Vec::new(),
                             syntax::Fields::Tuple(written) => positional(&types, written)?,
                             syntax::Fields::Named(written) => named(&types, written)?,
                         };
-                        Ok((name, fields))
+                        Ok((rust_name, name, fields))
                     });
                     let variants: Vec<_> = variants.collect::<Result<_, _>>()?;
-                    match variants.iter().all(|(_, fields)| fields.is_empty()) {
-                        true => Inside::Units(variants.into_iter().map(|(name, _)| name).collect()),
+                    match variants.iter().all(|(_, _, fields)| fields.is_empty()) {
+                        true => {
+                            let units = variants.into_iter();
+                            Inside::Units(
+                                units
+                                    .map(|(rust_name, name, _)| (rust_name, name))
+                                    .collect(),
+                            )
+                        }
                         false => Inside::Variants(variants),
                     }
                 }
@@ -112,19 +119,27 @@ pub(crate) fn resolve(source: &syntax::File) -> Result<Program, Error> {
             name: name.text.clone(),
         },
     })?;
-    let variants = source.definitions.iter().zip(&declarations).zip(0..);
-    let variants = variants.flat_map(|((definition, declaration), id)| {
-        let found: Vec<Variant<'_>> = match &declaration.inside {
+    let variants = declarations.iter().zip(0..).flat_map(|(declaration, id)| {
+        let variants: Vec<(&str, Variant<'_>)> = match &declaration.inside {
             Inside::Struct(_) => Vec::new(),
-            Inside::Units(units) => units.iter().map(Variant::Unit).collect(),
-            Inside::Variants(variants) => variants
-                .iter()
-                .map(|(name, fields)| Variant::WithFields(name, fields))
-                .collect(),
+            Inside::Units(units) => {
+                let units = units.iter();
+                units
+                    .map(|(rust_name, name)| (*rust_name, Variant::Unit(name)))
+                    .collect()
+            }
+            Inside::Variants(variants) => {
+                let variants = variants.iter();
+                variants
+                    .map(|(rust_name, name, fields)| {
+                        (*rust_name, Variant::WithFields(name, fields))
+                    })
+                    .collect()
+            }
         };
-        let written = variants_of(definition).iter().map(|variant| &variant.name);
-        let paths = written.map(|variant| (definition.name.text.as_str(), variant.text.as_str()));
-        paths.zip(found.into_iter().map(move |found| (TypeId(id), found)))
+        let of_enum = declaration.rust_name.text.as_str();
+        let variants = variants.into_iter();
+        variants.map(move |(rust_name, variant)| ((of_enum, rust_name), (TypeId(id), variant)))
     });
     let variants = variants.collect();
 
@@ -160,10 +175,12 @@ pub(crate) fn resolve(source: &syntax::File) -> Result<Program, Error> {
         };
         let content = match declaration.inside {
             Inside::Struct(inside) => Content::Struct(fields(inside)),
-            Inside::Units(units) => Content::Units(units),
+            Inside::Units(units) => {
+                Content::Units(units.into_iter().map(|(_, name)| name).collect())
+            }
             Inside::Variants(variants) => {
                 let variants = variants.into_iter();
-                let variants = variants.map(|(name, inside)| (name, fields(inside)));
+                let variants = variants.map(|(_, name, inside)| (name, fields(inside)));
                 Content::Variants(variants.collect())
             }
         };
