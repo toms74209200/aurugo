@@ -1,3 +1,5 @@
+use std::convert::identity;
+
 use crate::parse::lexer::Token;
 
 #[derive(Debug, Clone, Copy)]
@@ -6,7 +8,13 @@ pub(crate) struct Input<'a> {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct Failure {
+pub(crate) enum Failure {
+    Declined(Unexpected),
+    Refused(Unexpected),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Unexpected {
     pub(crate) unread: usize,
     pub(crate) expected: &'static str,
 }
@@ -31,56 +39,91 @@ pub(crate) fn token<'a, T>(
         let taken = input.tokens.split_first();
         match taken.and_then(|(first, tokens)| Some((read(first)?, tokens))) {
             Some((value, tokens)) => Ok((value, Input { tokens })),
-            None => Err(Failure {
+            None => Err(Failure::Declined(Unexpected {
                 unread: input.tokens.len(),
                 expected,
-            }),
+            })),
         }
     }
 }
 
+pub(crate) trait Sequence<'a, Values> {
+    fn parse(&self, input: Input<'a>) -> Parsed<'a, Values>;
+}
+
+macro_rules! sequence_of {
+    ($($index:tt: $parser:ident -> $type:ident $value:ident),+) => {
+        impl<'a, $($parser, $type),+> Sequence<'a, ($($type,)+)> for ($($parser,)+)
+        where
+            $($parser: Parser<'a, $type>),+
+        {
+            fn parse(&self, input: Input<'a>) -> Parsed<'a, ($($type,)+)> {
+                $(let ($value, input) = (self.$index)(input)?;)+
+                Ok((($($value,)+), input))
+            }
+        }
+    };
+}
+
+sequence_of!(0: P0 -> A a, 1: P1 -> B b);
+sequence_of!(0: P0 -> A a, 1: P1 -> B b, 2: P2 -> C c);
+sequence_of!(0: P0 -> A a, 1: P1 -> B b, 2: P2 -> C c, 3: P3 -> D d, 4: P4 -> E e);
+sequence_of!(0: P0 -> A a, 1: P1 -> B b, 2: P2 -> C c, 3: P3 -> D d, 4: P4 -> E e, 5: P5 -> F f);
+sequence_of!(0: P0 -> A a, 1: P1 -> B b, 2: P2 -> C c, 3: P3 -> D d, 4: P4 -> E e, 5: P5 -> F f, 6: P6 -> G g);
+
+pub(crate) fn sequence<'a, V, T>(
+    parts: impl Sequence<'a, V>,
+    build: impl Fn(V) -> T,
+) -> impl Parser<'a, T> {
+    move |input| {
+        let (values, rest) = parts.parse(input).map_err(|failure| match failure {
+            Failure::Declined(unexpected) if unexpected.unread < input.tokens.len() => {
+                Failure::Refused(unexpected)
+            }
+            settled => settled,
+        })?;
+        Ok((build(values), rest))
+    }
+}
+
+pub(crate) trait Alternatives<'a, T> {
+    fn parse(&self, input: Input<'a>) -> Parsed<'a, T>;
+}
+
+macro_rules! alternatives_of {
+    ($($index:tt: $parser:ident),+) => {
+        impl<'a, T, First, $($parser),+> Alternatives<'a, T> for (First, $($parser),+)
+        where
+            First: Parser<'a, T>,
+            $($parser: Parser<'a, T>),+
+        {
+            fn parse(&self, input: Input<'a>) -> Parsed<'a, T> {
+                let parsed = (self.0)(input);
+                $(let parsed = match parsed {
+                    Err(Failure::Declined(_)) => (self.$index)(input),
+                    settled => settled,
+                };)+
+                parsed
+            }
+        }
+    };
+}
+
+alternatives_of!(1: P1);
+alternatives_of!(1: P1, 2: P2);
+alternatives_of!(1: P1, 2: P2, 3: P3, 4: P4, 5: P5);
+
+pub(crate) fn either<'a, T>(alternatives: impl Alternatives<'a, T>) -> impl Parser<'a, T> {
+    move |input| alternatives.parse(input)
+}
+
 pub(crate) fn map<'a, A, B>(
     parser: impl Parser<'a, A>,
-    convert: impl Fn(A) -> B,
+    build: impl Fn(A) -> B,
 ) -> impl Parser<'a, B> {
     move |input| {
         let (value, rest) = parser(input)?;
-        Ok((convert(value), rest))
-    }
-}
-
-pub(crate) fn both<'a, A, B>(
-    first: impl Parser<'a, A>,
-    second: impl Parser<'a, B>,
-) -> impl Parser<'a, (A, B)> {
-    move |input| {
-        let (a, rest) = first(input)?;
-        let (b, rest) = second(rest)?;
-        Ok(((a, b), rest))
-    }
-}
-
-pub(crate) fn after<'a, A, B>(
-    skipped: impl Parser<'a, A>,
-    kept: impl Parser<'a, B>,
-) -> impl Parser<'a, B> {
-    map(both(skipped, kept), |(_, value)| value)
-}
-
-pub(crate) fn before<'a, A, B>(
-    kept: impl Parser<'a, A>,
-    skipped: impl Parser<'a, B>,
-) -> impl Parser<'a, A> {
-    map(both(kept, skipped), |(value, _)| value)
-}
-
-pub(crate) fn either<'a, T>(
-    first: impl Parser<'a, T>,
-    second: impl Parser<'a, T>,
-) -> impl Parser<'a, T> {
-    move |input: Input<'a>| match first(input) {
-        Err(failure) if failure.unread == input.tokens.len() => second(input),
-        parsed => parsed,
+        Ok((build(value), rest))
     }
 }
 
@@ -89,10 +132,9 @@ pub(crate) fn expecting<'a, T>(
     parser: impl Parser<'a, T>,
 ) -> impl Parser<'a, T> {
     move |input: Input<'a>| match parser(input) {
-        Err(failure) if failure.unread == input.tokens.len() => Err(Failure {
-            unread: input.tokens.len(),
-            expected,
-        }),
+        Err(Failure::Declined(Unexpected { unread, .. })) => {
+            Err(Failure::Declined(Unexpected { unread, expected }))
+        }
         parsed => parsed,
     }
 }
@@ -100,60 +142,51 @@ pub(crate) fn expecting<'a, T>(
 pub(crate) fn optional<'a, T>(parser: impl Parser<'a, T>) -> impl Parser<'a, Option<T>> {
     move |input: Input<'a>| match parser(input) {
         Ok((value, rest)) => Ok((Some(value), rest)),
-        Err(failure) if failure.unread == input.tokens.len() => Ok((None, input)),
-        Err(failure) => Err(failure),
+        Err(Failure::Declined(_)) => Ok((None, input)),
+        Err(refused) => Err(refused),
     }
 }
 
-pub(crate) fn many<'a, T>(parser: impl Parser<'a, T>) -> impl Parser<'a, Vec<T>> {
-    move |input| {
-        let mut values = Vec::new();
-        let mut rest = input;
-        loop {
-            match parser(rest) {
-                Ok((value, next)) => {
-                    values.push(value);
-                    rest = next;
-                }
-                Err(failure) if failure.unread == rest.tokens.len() => return Ok((values, rest)),
-                Err(failure) => return Err(failure),
-            }
-        }
-    }
-}
-
-pub(crate) fn separated<'a, T, S>(
+fn repeat<'a, T>(
     parser: impl Parser<'a, T>,
-    separator: impl Parser<'a, S>,
+    goes_on: impl Fn(&T) -> bool,
 ) -> impl Parser<'a, Vec<T>> {
+    let next = optional(parser);
     move |input| {
-        let mut values = Vec::new();
-        let mut rest = input;
-        while let (Some(value), next) = optional(&parser)(rest)? {
-            values.push(value);
-            let (separated, next) = optional(&separator)(next)?;
-            rest = next;
-            if separated.is_none() {
-                break;
-            }
-        }
+        let steps = std::iter::successors(Some(next(input)), |step| match step {
+            Ok((Some(value), rest)) if goes_on(value) => Some(next(*rest)),
+            _ => None,
+        });
+        let steps = steps.collect::<Result<Vec<_>, Failure>>()?;
+        let rest = steps.last().map_or(input, |(_, rest)| *rest);
+        let values = steps.into_iter().filter_map(|(value, _)| value).collect();
         Ok((values, rest))
     }
 }
 
-pub(crate) fn chain<'a, T, O>(
-    operand: impl Parser<'a, T>,
-    operator: impl Parser<'a, O>,
-    join: impl Fn(T, O, T) -> T,
+pub(crate) fn many<'a, T>(parser: impl Parser<'a, T>) -> impl Parser<'a, Vec<T>> {
+    repeat(parser, |_| true)
+}
+
+pub(crate) fn separated<'a, T>(
+    parser: impl Parser<'a, T>,
+    separator: impl Parser<'a, ()>,
+) -> impl Parser<'a, Vec<T>> {
+    let item = sequence((parser, optional(separator)), identity);
+    let items = repeat(item, |(_, separator)| separator.is_some());
+    map(items, |items| {
+        items.into_iter().map(|(value, _)| value).collect()
+    })
+}
+
+pub(crate) fn chain<'a, T, S>(
+    first: impl Parser<'a, T>,
+    step: impl Parser<'a, S>,
+    join: impl Fn(T, S) -> T,
 ) -> impl Parser<'a, T> {
-    move |input| {
-        let (first, rest) = operand(input)?;
-        let (others, rest) = many(both(&operator, &operand))(rest)?;
-        let joined = others
-            .into_iter()
-            .fold(first, |left, (operator, right)| join(left, operator, right));
-        Ok((joined, rest))
-    }
+    sequence((first, many(step)), move |(first, steps)| {
+        steps.into_iter().fold(first, &join)
+    })
 }
 
 #[cfg(test)]
@@ -163,83 +196,171 @@ mod tests {
     use crate::parse::token::symbol;
 
     #[test]
-    fn when_either_with_alternatives_then_returns_first_that_starts() {
+    fn when_token_with_reader_then_returns_value_or_declines() {
+        let cases = [("a ;", Ok(("a", 1))), ("", Err(0)), ("; a", Err(2))];
+        for (source, expected) in cases {
+            let tokens = lex(source);
+            let name = token("a name", |token| match token.kind {
+                crate::parse::lexer::Kind::Name(name) => Some(name),
+                _ => None,
+            });
+            let parsed = name(Input::new(&tokens)).map(|(name, rest)| (name, rest.tokens.len()));
+            let expected = expected.map_err(|unread| {
+                Failure::Declined(Unexpected {
+                    unread,
+                    expected: "a name",
+                })
+            });
+            assert_eq!(parsed, expected, "{source}");
+        }
+    }
+
+    #[test]
+    fn when_sequence_with_failure_then_returns_refused_only_after_the_first_token() {
         let cases = [
-            ("(", Ok(0)),
-            ("{ }", Ok(0)),
-            ("{ ;", Err((1, "}"))),
-            (";", Err((1, "{"))),
+            ("( ) ;", Ok(1)),
+            (
+                "; )",
+                Err(Failure::Declined(Unexpected {
+                    unread: 2,
+                    expected: "(",
+                })),
+            ),
+            (
+                "( ;",
+                Err(Failure::Refused(Unexpected {
+                    unread: 1,
+                    expected: ")",
+                })),
+            ),
         ];
         for (source, expected) in cases {
             let tokens = lex(source);
-            let parser = either(symbol("("), after(symbol("{"), symbol("}")));
-            let seen = parser(Input::new(&tokens))
-                .map(|(_, rest)| rest.tokens.len())
-                .map_err(|failure| (failure.unread, failure.expected));
-            assert_eq!(seen, expected, "{source}");
+            let pair = sequence((symbol("("), symbol(")")), identity);
+            let unread = pair(Input::new(&tokens)).map(|(_, rest)| rest.tokens.len());
+            assert_eq!(unread, expected, "{source}");
         }
     }
 
     #[test]
-    fn when_expecting_with_failure_then_returns_name_only_at_start() {
-        for (source, expected) in [("(", Some("braces")), ("{ (", Some("}")), ("{ }", None)] {
+    fn when_either_with_alternatives_then_returns_first_that_does_not_decline() {
+        let cases = [
+            ("( )", Ok("parentheses")),
+            ("{", Ok("brace")),
+            (
+                "( {",
+                Err(Failure::Refused(Unexpected {
+                    unread: 1,
+                    expected: ")",
+                })),
+            ),
+            (
+                ";",
+                Err(Failure::Declined(Unexpected {
+                    unread: 1,
+                    expected: "{",
+                })),
+            ),
+        ];
+        for (source, expected) in cases {
             let tokens = lex(source);
-            let parser = expecting("braces", both(symbol("{"), symbol("}")));
-            let failure = parser(Input::new(&tokens)).err();
-            assert_eq!(
-                failure.map(|failure| failure.expected),
-                expected,
-                "{source}"
-            );
+            let parser = either((
+                sequence((symbol("("), symbol(")")), |_| "parentheses"),
+                map(symbol("{"), |()| "brace"),
+            ));
+            let value = parser(Input::new(&tokens)).map(|(value, _)| value);
+            assert_eq!(value, expected, "{source}");
         }
     }
 
     #[test]
-    fn when_repeating_with_partial_match_then_returns_failure_inside_it() {
-        let pair = || both(symbol("("), symbol(")"));
-        let tokens = lex("( ) ( ;");
-        let unread = |failure: Option<Failure>| failure.map(|failure| failure.unread);
-        let input = Input::new(&tokens);
-        let start = Input::new(&tokens[2..]);
-        assert_eq!(unread(many(pair())(input).err()), Some(1));
-        assert_eq!(unread(optional(pair())(start).err()), Some(1));
-        assert_eq!(unread(separated(pair(), symbol(","))(start).err()), Some(1));
-        assert_eq!(unread(separated(symbol("("), pair())(start).err()), None);
-        let separator = both(symbol(")"), symbol(";"));
-        assert_eq!(
-            unread(separated(symbol("("), separator)(input).err()),
-            Some(2)
-        );
+    fn when_expecting_with_failure_then_returns_name_only_if_declined() {
+        let cases = [
+            ("{ }", Ok(())),
+            (
+                "(",
+                Err(Failure::Declined(Unexpected {
+                    unread: 1,
+                    expected: "braces",
+                })),
+            ),
+            (
+                "{ (",
+                Err(Failure::Refused(Unexpected {
+                    unread: 1,
+                    expected: "}",
+                })),
+            ),
+        ];
+        for (source, expected) in cases {
+            let tokens = lex(source);
+            let braces = expecting("braces", sequence((symbol("{"), symbol("}")), |_| ()));
+            let value = braces(Input::new(&tokens)).map(|(value, _)| value);
+            assert_eq!(value, expected, "{source}");
+        }
+    }
+
+    #[test]
+    fn when_optional_with_failure_then_returns_none_only_if_declined() {
+        let cases = [
+            ("( )", Ok((Some(()), 0))),
+            (";", Ok((None, 1))),
+            (
+                "( ;",
+                Err(Failure::Refused(Unexpected {
+                    unread: 1,
+                    expected: ")",
+                })),
+            ),
+        ];
+        for (source, expected) in cases {
+            let tokens = lex(source);
+            let pair = optional(sequence((symbol("("), symbol(")")), |_| ()));
+            let parsed = pair(Input::new(&tokens)).map(|(value, rest)| (value, rest.tokens.len()));
+            assert_eq!(parsed, expected, "{source}");
+        }
+    }
+
+    #[test]
+    fn when_many_with_steps_then_returns_values_until_one_declines() {
+        let cases = [
+            ("", Ok((0, 0))),
+            ("() () ;", Ok((2, 1))),
+            (
+                "() ( ;",
+                Err(Failure::Refused(Unexpected {
+                    unread: 1,
+                    expected: ")",
+                })),
+            ),
+        ];
+        for (source, expected) in cases {
+            let tokens = lex(source);
+            let pairs = many(sequence((symbol("("), symbol(")")), |_| ()));
+            let parsed = pairs(Input::new(&tokens));
+            let parsed = parsed.map(|(values, rest)| (values.len(), rest.tokens.len()));
+            assert_eq!(parsed, expected, "{source}");
+        }
     }
 
     #[test]
     fn when_separated_with_lists_then_returns_values_with_trailing_separator() {
         for (source, count, unread) in [("", 0, 0), ("(", 1, 0), ("(, (,", 2, 0), ("( (", 1, 1)] {
             let tokens = lex(source);
-            let parsed = separated(symbol("("), symbol(","))(Input::new(&tokens));
-            let seen = parsed.map(|(values, rest)| (values.len(), rest.tokens.len()));
-            assert_eq!(seen, Ok((count, unread)), "{source}");
+            let list = separated(symbol("("), symbol(","));
+            let parsed = list(Input::new(&tokens));
+            let parsed = parsed.map(|(values, rest)| (values.len(), rest.tokens.len()));
+            assert_eq!(parsed, Ok((count, unread)), "{source}");
         }
     }
 
     #[test]
-    fn when_chain_with_operators_then_returns_left_associated_value() {
-        let cases = [
-            ("= - = - =", Ok("((1-1)-1)")),
-            ("- =", Err(2)),
-            ("= - ;", Err(1)),
-        ];
-        for (source, expected) in cases {
-            let tokens = lex(source);
-            let digit = || map(symbol("="), |()| "1".to_string());
-            let parser = chain(digit(), symbol("-"), |left, (), right| {
-                format!("({left}-{right})")
-            });
-            let seen = parser(Input::new(&tokens));
-            let seen = seen
-                .map(|(value, _)| value)
-                .map_err(|failure| failure.unread);
-            assert_eq!(seen, expected.map(str::to_string), "{source}");
-        }
+    fn when_chain_with_steps_then_returns_value_joined_from_the_left() {
+        let tokens = lex("= - = - = ;");
+        let digit = || map(symbol("="), |()| "1".to_string());
+        let step = sequence((symbol("-"), digit()), |(_, right)| right);
+        let parser = chain(digit(), step, |left, right| format!("({left}-{right})"));
+        let parsed = parser(Input::new(&tokens)).map(|(value, rest)| (value, rest.tokens.len()));
+        assert_eq!(parsed, Ok(("((1-1)-1)".to_string(), 1)));
     }
 }

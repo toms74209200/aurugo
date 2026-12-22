@@ -5,24 +5,19 @@ mod token;
 
 use crate::error::{Error, Reason};
 use crate::syntax::Function;
-use combinator::{Failure, Input, many};
+use combinator::{Failure, Input};
 
 pub(crate) fn parse(source: &str) -> Result<Vec<Function>, Error> {
     let tokens = lexer::lex(source);
-    let parsed = many(grammar::function)(Input::new(&tokens));
-    let failure = match parsed {
-        Ok((functions, rest)) if rest.tokens.is_empty() => return Ok(functions),
-        Ok((_, rest)) => Failure {
-            unread: rest.tokens.len(),
-            expected: "a function",
-        },
-        Err(failure) => failure,
+    let unexpected = match grammar::file(Input::new(&tokens)) {
+        Ok((functions, _)) => return Ok(functions),
+        Err(Failure::Declined(unexpected) | Failure::Refused(unexpected)) => unexpected,
     };
 
-    let found = tokens.get(tokens.len() - failure.unread);
+    let found = tokens.get(tokens.len() - unexpected.unread);
     let line = found.or(tokens.last()).map_or(1, |token| token.line);
     let found = found.map_or("end of file", |token| token.text).to_string();
-    let expected = failure.expected;
+    let expected = unexpected.expected;
     Err(Error {
         line,
         reason: Reason::Syntax { found, expected },
@@ -32,7 +27,7 @@ pub(crate) fn parse(source: &str) -> Result<Vec<Function>, Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::primitive::{Equality, Operator};
+    use crate::primitive::{Equality, Logical, Operator, Ordering};
     use crate::syntax::{Block, Expr, Kind, Let, Name, Parameter, Tail};
 
     #[test]
@@ -111,5 +106,132 @@ mod tests {
             };
             assert_eq!(parse(source), Err(expected), "{source}");
         }
+    }
+
+    #[test]
+    fn when_parse_with_operators_then_returns_the_tighter_ones_inside() {
+        let local = |name: &str| {
+            Box::new(Expr {
+                line: 1,
+                kind: Kind::Local(name.to_string()),
+            })
+        };
+        let binary = |operator, left, right| {
+            Box::new(Expr {
+                line: 1,
+                kind: Kind::Binary {
+                    operator,
+                    left,
+                    right,
+                },
+            })
+        };
+        let or = Operator::Logical(Logical::Or);
+        let and = Operator::Logical(Logical::And);
+        let less = Operator::Ordering(Ordering::Less);
+        let not = Box::new(Expr {
+            line: 1,
+            kind: Kind::Not(local("a")),
+        });
+        let cases = [
+            (
+                "a || b && c < d",
+                binary(
+                    or,
+                    local("a"),
+                    binary(and, local("b"), binary(less, local("c"), local("d"))),
+                ),
+            ),
+            (
+                "a && b && c || d",
+                binary(
+                    or,
+                    binary(and, binary(and, local("a"), local("b")), local("c")),
+                    local("d"),
+                ),
+            ),
+            (
+                "a && (b || c)",
+                binary(and, local("a"), binary(or, local("b"), local("c"))),
+            ),
+            ("!a < b", binary(less, not, local("b"))),
+        ];
+        for (text, expected) in cases {
+            let functions = parse(&format!("fn f() -> bool {{ {text} }}")).unwrap();
+            assert_eq!(functions[0].body.tail, Tail::Value(*expected), "{text}");
+        }
+    }
+
+    #[test]
+    fn when_parse_with_each_operand_then_returns_its_kind() {
+        let nine = || Expr {
+            line: 1,
+            kind: Kind::Integer {
+                magnitude: 9,
+                suffix: Some("i8".to_string()),
+            },
+        };
+        let call = |arguments| Kind::Call {
+            function: "g".to_string(),
+            arguments,
+        };
+        let cases = [
+            ("true", Kind::Bool(true)),
+            ("false", Kind::Bool(false)),
+            ("g", Kind::Local("g".to_string())),
+            ("g()", call(vec![])),
+            ("g(9i8, 9i8)", call(vec![nine(), nine()])),
+            ("-9i8", Kind::Negative(Box::new(nine()))),
+        ];
+        for (text, kind) in cases {
+            let functions = parse(&format!("fn f() -> bool {{ {text} }}")).unwrap();
+            let expected = Tail::Value(Expr { line: 1, kind });
+            assert_eq!(functions[0].body.tail, expected, "{text}");
+        }
+    }
+
+    #[test]
+    fn when_parse_with_else_if_then_returns_the_second_condition_in_a_block() {
+        let bool = |value| Expr {
+            line: 1,
+            kind: Kind::Bool(value),
+        };
+        let block = |tail| {
+            Box::new(Block {
+                lets: Vec::new(),
+                tail,
+            })
+        };
+        let inner = Tail::If {
+            condition: bool(false),
+            then: block(Tail::Value(bool(true))),
+            otherwise: block(Tail::Value(bool(false))),
+        };
+        let outer = Tail::If {
+            condition: bool(true),
+            then: block(Tail::Value(bool(false))),
+            otherwise: block(inner),
+        };
+        let source = "fn f() -> bool { if true { false } else if false { true } else { false } }";
+        assert_eq!(parse(source).unwrap()[0].body.tail, outer);
+    }
+
+    #[test]
+    fn when_parse_with_visibilities_then_returns_the_function() {
+        for visibility in ["", "pub", "pub(crate)", "pub(super)", "pub(self)"] {
+            let functions = parse(&format!("{visibility} fn f() -> bool {{ true }}"));
+            assert_eq!(
+                functions.map(|functions| functions.len()),
+                Ok(1),
+                "{visibility}"
+            );
+        }
+    }
+
+    #[test]
+    fn when_parse_with_many_functions_then_returns_all_of_them() {
+        let functions = parse(&"fn f() -> bool { true }\n".repeat(10_000)).unwrap();
+        assert_eq!(functions.len(), 10_000);
+        assert_eq!(functions[9_999].name.line, 10_000);
     }
 }

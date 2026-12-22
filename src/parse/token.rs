@@ -1,4 +1,4 @@
-use crate::parse::combinator::{Failure, Input, Parsed, Parser, token};
+use crate::parse::combinator::{Failure, Input, Parsed, Parser, Unexpected, sequence, token};
 use crate::parse::lexer::Kind;
 use crate::syntax;
 
@@ -39,11 +39,29 @@ pub(crate) fn integer(input: Input<'_>) -> Parsed<'_, syntax::Kind> {
 pub(crate) fn line(input: Input<'_>) -> Parsed<'_, usize> {
     match input.tokens {
         [next, ..] => Ok((next.line, input)),
-        [] => Err(Failure {
+        [] => Err(Failure::Declined(Unexpected {
             unread: 0,
             expected: "a token",
-        }),
+        })),
     }
+}
+
+pub(crate) fn end(input: Input<'_>) -> Parsed<'_, ()> {
+    match input.tokens {
+        [] => Ok(((), input)),
+        unread => Err(Failure::Declined(Unexpected {
+            unread: unread.len(),
+            expected: "the end of the file",
+        })),
+    }
+}
+
+pub(crate) fn enclosed<'a, T>(
+    open: &'static str,
+    inside: impl Parser<'a, T>,
+    close: &'static str,
+) -> impl Parser<'a, T> {
+    sequence((symbol(open), inside, symbol(close)), |(_, value, _)| value)
 }
 
 #[cfg(test)]
@@ -115,6 +133,28 @@ mod tests {
             let tokens = lex(source);
             let line = line(Input::new(&tokens)).ok().map(|(line, _)| line);
             assert_eq!(line, expected, "{source:?}");
+        }
+    }
+
+    #[test]
+    fn when_end_with_tokens_then_returns_whether_none_is_left() {
+        for (source, matched) in [("", true), ("// a", true), ("a", false)] {
+            let tokens = lex(source);
+            assert_eq!(end(Input::new(&tokens)).is_ok(), matched, "{source}");
+        }
+    }
+
+    #[test]
+    fn when_enclosed_with_brackets_then_returns_value_between_them() {
+        for (source, expected) in [("(7)", true), ("7", false), ("(7", false), ("()", false)] {
+            let tokens = lex(source);
+            let parser = enclosed("(", integer, ")");
+            let value = parser(Input::new(&tokens)).ok().map(|(value, _)| value);
+            let seven = syntax::Kind::Integer {
+                magnitude: 7,
+                suffix: None,
+            };
+            assert_eq!(value, expected.then_some(seven), "{source}");
         }
     }
 }
