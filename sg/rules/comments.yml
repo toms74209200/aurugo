@@ -1,7 +1,7 @@
 id: comments
 language: Rust
 severity: error
-message: Comments are prohibited in all code, test code included; say it in names and types, or in docs/.
+message: Comments are prohibited in all code, test code included; say it in names and types.
 files:
   - src/**/*.rs
   - tests/**/*.rs
