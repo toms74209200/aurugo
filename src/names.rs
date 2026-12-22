@@ -28,9 +28,9 @@ const KEYWORDS: [&str; 25] = [
     "var",
 ];
 
-const PREDECLARED: [&str; 13] = [
-    "bool", "false", "int", "int16", "int32", "int64", "int8", "true", "uint", "uint16", "uint32",
-    "uint64", "uint8",
+const PREDECLARED: [&str; 14] = [
+    "bool", "false", "int", "int16", "int32", "int64", "int8", "string", "true", "uint", "uint16",
+    "uint32", "uint64", "uint8",
 ];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -184,12 +184,13 @@ mod tests {
 
     #[test]
     fn when_local_name_with_visible_names_then_returns_free_name() {
-        let cases: [(&str, &[&str], &str); 7] = [
+        let cases: [(&str, &[&str], &str); 8] = [
             ("x", &[], "x"),
             ("x", &["x"], "x2"),
             ("x", &["x", "x2"], "x3"),
             ("func", &[], "func_"),
             ("uint8", &["uint8_"], "uint8_2"),
+            ("string", &[], "string_"),
             ("add", &[], "add_"),
             ("Max", &[], "Max_"),
         ];

@@ -23,6 +23,7 @@ pub(crate) struct Function {
 pub(crate) enum Type {
     Bool,
     Integer(Integer),
+    String,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -57,6 +58,7 @@ pub(crate) enum Expr {
         sign: Sign,
         magnitude: u128,
     },
+    Text(String),
     Local(LocalName),
     Not(Box<Expr>),
     Binary {
@@ -222,6 +224,7 @@ impl Display for Type {
             Type::Integer(Integer::U32) => "uint32",
             Type::Integer(Integer::U64) => "uint64",
             Type::Integer(Integer::Usize) => "uint",
+            Type::String => "string",
         })
     }
 }
@@ -285,7 +288,7 @@ impl Display for Expr {
 impl Expr {
     pub(crate) fn has_call(&self) -> bool {
         match self {
-            Expr::Bool(_) | Expr::Integer { .. } | Expr::Local(_) => false,
+            Expr::Bool(_) | Expr::Integer { .. } | Expr::Text(_) | Expr::Local(_) => false,
             Expr::Not(operand) => operand.has_call(),
             Expr::Binary { left, right, .. } => left.has_call() || right.has_call(),
             Expr::Division { dividend, .. } => dividend.has_call(),
@@ -304,6 +307,36 @@ impl Expr {
                 sign: Sign::Negative,
                 magnitude,
             } => write!(f, "-{magnitude}"),
+            Expr::Text(value) => {
+                f.write_str("\"")?;
+                for character in value.chars() {
+                    match character {
+                        '"' | '\\' => write!(f, "\\{character}")?,
+                        '\n' => f.write_str("\\n")?,
+                        '\r' => f.write_str("\\r")?,
+                        '\t' => f.write_str("\\t")?,
+                        '\0'..' '
+                        | '\u{7f}'..='\u{9f}'
+                        | '\u{a0}'
+                        | '\u{ad}'
+                        | '\u{61c}'
+                        | '\u{1680}'
+                        | '\u{180e}'
+                        | '\u{2000}'..='\u{200f}'
+                        | '\u{2028}'..='\u{202f}'
+                        | '\u{205f}'..='\u{206f}'
+                        | '\u{feff}'
+                        | '\u{fff9}'..='\u{fffb}' => {
+                            write!(f, "\\u{:04x}", u32::from(character))?;
+                        }
+                        '\u{e0000}'..='\u{e0fff}' => {
+                            write!(f, "\\U{:08x}", u32::from(character))?;
+                        }
+                        visible => write!(f, "{visible}")?,
+                    }
+                }
+                f.write_str("\"")
+            }
             Expr::Local(name) => write!(f, "{name}"),
             Expr::Not(operand) => {
                 f.write_str("!")?;
@@ -399,6 +432,7 @@ mod tests {
             (Type::Integer(Integer::U32), "uint32"),
             (Type::Integer(Integer::U64), "uint64"),
             (Type::Integer(Integer::Usize), "uint"),
+            (Type::String, "string"),
         ];
         for (ty, expected) in cases {
             assert_eq!(ty.to_string(), expected);
@@ -427,6 +461,26 @@ mod tests {
         ];
         for (literal, expected) in cases {
             assert_eq!(literal.to_string(), expected);
+        }
+    }
+
+    #[test]
+    fn when_display_with_text_then_returns_escapes_for_what_a_reader_cannot_see() {
+        let cases = [
+            ("", r#""""#),
+            ("it's 値 😀", r#""it's 値 😀""#),
+            ("e\u{301} नमस्ते", "\"e\u{301} नमस्ते\""),
+            ("\"\\\n\r\t", r#""\"\\\n\r\t""#),
+            ("\0\u{7f}\u{85}", r#""\u0000\u007f\u0085""#),
+            (
+                "\u{a0}\u{feff}\u{202e}\u{200d}",
+                r#""\u00a0\ufeff\u202e\u200d""#,
+            ),
+            ("\u{e0001}", r#""\U000e0001""#),
+            ("%d ${a} `", r#""%d ${a} `""#),
+        ];
+        for (value, expected) in cases {
+            assert_eq!(Expr::Text(value.to_string()).to_string(), expected);
         }
     }
 
@@ -766,6 +820,7 @@ mod tests {
             (divided(plain()), false),
             (divided(call()), true),
             (call(), true),
+            (Expr::Text("a".to_string()), false),
         ];
         for (expr, expected) in cases {
             assert_eq!(expr.has_call(), expected, "{expr}");

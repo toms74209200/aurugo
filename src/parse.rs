@@ -1,6 +1,7 @@
 mod combinator;
 mod grammar;
 mod lexer;
+mod quoted;
 mod token;
 
 use crate::error::{Error, Reason};
@@ -8,7 +9,8 @@ use crate::syntax::Function;
 use combinator::{Failure, Input};
 
 pub(crate) fn parse(source: &str) -> Result<Vec<Function>, Error> {
-    let tokens = lexer::lex(source);
+    let source = source.replace("\r\n", "\n");
+    let tokens = lexer::lex(&source);
     let unexpected = match grammar::file(Input::new(&tokens)) {
         Ok((functions, _)) => return Ok(functions),
         Err(Failure::Declined(unexpected) | Failure::Refused(unexpected)) => unexpected,
@@ -16,7 +18,8 @@ pub(crate) fn parse(source: &str) -> Result<Vec<Function>, Error> {
 
     let found = tokens.get(tokens.len() - unexpected.unread);
     let line = found.or(tokens.last()).map_or(1, |token| token.line);
-    let found = found.map_or("end of file", |token| token.text).to_string();
+    let found = found.map_or(Some("end of file"), |token| token.text.lines().next());
+    let found = found.unwrap_or_default().to_string();
     let expected = unexpected.expected;
     Err(Error {
         line,
@@ -28,7 +31,7 @@ pub(crate) fn parse(source: &str) -> Result<Vec<Function>, Error> {
 mod tests {
     use super::*;
     use crate::primitive::{Arithmetic, Division, Equality, Logical, Operator, Ordering};
-    use crate::syntax::{Block, Expr, Kind, Let, Name, Parameter};
+    use crate::syntax::{Block, Expr, Kind, Let, Name, Parameter, Type};
 
     #[test]
     fn when_parse_with_function_then_returns_its_tree() {
@@ -60,13 +63,13 @@ mod tests {
             name: name(1, "f"),
             parameters: vec![Parameter {
                 name: name(1, "a"),
-                ty: name(1, "u8"),
+                ty: Type::Value(name(1, "u8")),
             }],
-            result: name(1, "bool"),
+            result: Type::Value(name(1, "bool")),
             body: Block {
                 lets: vec![Let {
                     name: name(2, "b"),
-                    ty: Some(name(2, "u8")),
+                    ty: Some(Type::Value(name(2, "u8"))),
                     init: Expr { line: 2, kind: one },
                 }],
                 value: Box::new(Expr { line: 3, kind: not }),
@@ -89,12 +92,12 @@ mod tests {
             ("fn f<T>() -> bool { true }", "<", "("),
             ("fn f(&self) -> bool { true }", "&", ")"),
             ("fn f(mut a: u8) -> u8 { a }", "mut", ")"),
-            ("fn f(a: &u8) -> bool { true }", "&", "a name"),
+            ("fn f(a: &mut u8) -> bool { true }", "mut", "a name"),
             ("fn f() {}", "{", "->"),
             ("fn f() -> bool { }", "}", "an expression"),
             ("fn f() -> bool { let a; true }", ";", "="),
             ("fn f() -> bool { let (a, b) = c; true }", "(", "a name"),
-            ("fn f() -> bool { 'a' }", "'", "an expression"),
+            ("fn f() -> bool { 'a' }", "'a'", "an expression"),
             ("fn f() -> bool { a & b }", "&", "}"),
             ("fn f() -> bool { a == 1.0 }", ".", "}"),
             ("fn f() -> bool { a == | b }", "|", "an expression"),
@@ -104,6 +107,7 @@ mod tests {
             ("fn f() -> i8 { if a { 1 } else { 2 } - 1 }", "-", "}"),
             ("fn f() -> i8 { { 1 } - 1 }", "-", "}"),
             ("fn f() -> i8 { let a = 1; }", "}", "an expression"),
+            ("fn f() -> bool { a == b\"a\" }", "b\"a\"", "an expression"),
         ];
         for (source, found, expected) in cases {
             let found = found.to_string();
@@ -113,6 +117,65 @@ mod tests {
             };
             assert_eq!(parse(source), Err(expected), "{source}");
         }
+    }
+
+    #[test]
+    fn when_parse_with_literal_on_many_lines_then_returns_error_with_its_first_line() {
+        let expected = Error {
+            line: 2,
+            reason: Reason::Syntax {
+                found: "b\"a".to_string(),
+                expected: "an expression",
+            },
+        };
+        assert_eq!(parse("fn f() -> bool {\nb\"a\nb\" }"), Err(expected));
+    }
+
+    #[test]
+    fn when_parse_with_carriage_returns_then_returns_text_with_newlines_alone() {
+        for literal in ["\"a\r\nb\"", "r\"a\r\nb\"", "\"a\\\r\n  \\nb\""] {
+            let source = format!("fn f() -> String {{\r\n{literal} }}");
+            let expected = Box::new(Expr {
+                line: 2,
+                kind: Kind::Text("a\nb".to_string()),
+            });
+            let functions = parse(&source).unwrap();
+            assert_eq!(functions[0].body.value, expected, "{source:?}");
+        }
+    }
+
+    #[test]
+    fn when_parse_with_types_then_returns_references_apart_from_values() {
+        let name = |text: &str| Name {
+            line: 1,
+            text: text.to_string(),
+        };
+        let cases = [
+            ("String", Type::Value(name("String"))),
+            ("&str", Type::Reference(name("str"))),
+            ("&'static str", Type::Reference(name("str"))),
+            ("&'_ String", Type::Reference(name("String"))),
+        ];
+        for (written, expected) in cases {
+            let functions = parse(&format!("fn f() -> {written} {{ a }}")).unwrap();
+            assert_eq!(functions[0].result, expected, "{written}");
+        }
+    }
+
+    #[test]
+    fn when_parse_with_borrow_then_returns_it_around_the_operand_alone() {
+        let expr = |kind| Box::new(Expr { line: 1, kind });
+        let borrowed = |name: &str| {
+            let operand = expr(Kind::Local(name.to_string()));
+            expr(Kind::Borrow(operand))
+        };
+        let expected = expr(Kind::Binary {
+            operator: Operator::Equality(Equality::Equal),
+            left: borrowed("a"),
+            right: borrowed("b"),
+        });
+        let functions = parse("fn f() -> bool { &a == &b }").unwrap();
+        assert_eq!(functions[0].body.value, expected);
     }
 
     #[test]

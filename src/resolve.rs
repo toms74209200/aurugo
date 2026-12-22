@@ -6,7 +6,7 @@ use std::collections::HashSet;
 use crate::error::{Error, Reason};
 use crate::names::ItemName;
 use crate::primitive::Integer;
-use crate::program::{Program, Type};
+use crate::program::{Program, Referent, Type};
 use crate::syntax;
 
 struct Signature {
@@ -52,20 +52,32 @@ pub(crate) fn resolve(source: &[syntax::Function]) -> Result<Program, Error> {
     Ok(Program { functions })
 }
 
-fn ty(name: &syntax::Name) -> Result<Type, Error> {
-    match name.text.as_str() {
-        "bool" => Ok(Type::Bool),
-        text => match integer(text) {
-            Some(integer) => Ok(Type::Integer(integer)),
-            None => Err(Error {
-                line: name.line,
-                reason: Reason::Meaning {
-                    construct: "type",
-                    name: text.to_string(),
-                },
-            }),
+fn ty(written: &syntax::Type) -> Result<Type, Error> {
+    let (found, construct, name) = match written {
+        syntax::Type::Value(name) => {
+            let found = match name.text.as_str() {
+                "bool" => Some(Type::Bool),
+                "String" => Some(Type::String),
+                text => integer(text).map(Type::Integer),
+            };
+            (found, "type", name)
+        }
+        syntax::Type::Reference(name) => {
+            let referent = match name.text.as_str() {
+                "str" => Some(Referent::Str),
+                "String" => Some(Referent::String),
+                _ => None,
+            };
+            (referent.map(Type::Reference), "reference to", name)
+        }
+    };
+    found.ok_or_else(|| Error {
+        line: name.line,
+        reason: Reason::Meaning {
+            construct,
+            name: name.text.clone(),
         },
-    }
+    })
 }
 
 fn integer(name: &str) -> Option<Integer> {
@@ -105,6 +117,9 @@ mod tests {
             ("u32", Type::Integer(Integer::U32)),
             ("u64", Type::Integer(Integer::U64)),
             ("usize", Type::Integer(Integer::Usize)),
+            ("String", Type::String),
+            ("&str", Type::Reference(Referent::Str)),
+            ("&String", Type::Reference(Referent::String)),
         ];
         for (written, ty) in cases {
             let source = format!("fn f(a: {written}) -> {written} {{ a }}");
@@ -335,6 +350,130 @@ mod tests {
     }
 
     #[test]
+    fn when_resolve_with_other_kinds_of_strings_then_returns_types() {
+        let cases = [
+            "let d: &str = a; true",
+            "let d: String = b; true",
+            "let d: &String = b; true",
+            "let d: String = c; true",
+            "let d = if true { a } else { b }; true",
+            "let d = if true { c } else { a }; true",
+            "g(a)",
+            "a == c",
+            "c == a",
+            "a < b",
+            "b < a",
+            "c < b",
+            "b == 1",
+            "1 == b",
+            "b && true",
+            "!b",
+            "-a",
+            "-b",
+            "b + b",
+            "a - b",
+            "1 + b",
+        ];
+        for body in cases {
+            let source = format!(
+                "fn f(a: String, b: &str, c: &String) -> bool {{ {body} }} fn g(a: &str) -> bool {{ true }}"
+            );
+            let expected = Error {
+                line: 1,
+                reason: Reason::Types,
+            };
+            assert_eq!(resolve(&parse(&source).unwrap()), Err(expected), "{body}");
+        }
+    }
+
+    #[test]
+    fn when_resolve_with_strings_that_rust_compares_then_returns_operands_with_their_own_types() {
+        let equal = ("==", Operator::Equality(Equality::Equal));
+        let less = ("<", Operator::Ordering(Ordering::Less));
+        let string = ("String", Type::String);
+        let str = ("&str", Type::Reference(Referent::Str));
+        let reference = ("&String", Type::Reference(Referent::String));
+        let cases = [
+            (equal, string, string),
+            (equal, string, str),
+            (equal, str, string),
+            (equal, str, str),
+            (equal, str, reference),
+            (equal, reference, str),
+            (equal, reference, reference),
+            (less, string, string),
+            (less, str, str),
+            (less, str, reference),
+            (less, reference, reference),
+        ];
+        for ((symbol, operator), (left, left_type), (right, right_type)) in cases {
+            let source = format!("fn f(a: {left}, b: {right}) -> bool {{ a {symbol} b }}");
+            let program = resolve(&parse(&source).unwrap()).unwrap();
+            let local = |id, ty| {
+                let kind = Kind::Local(LocalId(id));
+                Box::new(Expr { ty, kind })
+            };
+            let expected = Kind::Binary {
+                operator,
+                left: local(0, left_type),
+                right: local(1, right_type),
+            };
+            assert_eq!(program.functions[0].body.value.kind, expected, "{source}");
+        }
+    }
+
+    #[test]
+    fn when_resolve_with_reference_to_string_where_str_is_expected_then_returns_program() {
+        let cases = [
+            "a",
+            "let c: &str = a; c",
+            "g(a)",
+            "g(&b)",
+            "if true { a } else { a }",
+        ];
+        for body in cases {
+            let source = format!(
+                "fn f(a: &String, b: String) -> &str {{ {body} }} fn g(a: &str) -> &str {{ a }}"
+            );
+            assert!(resolve(&parse(&source).unwrap()).is_ok(), "{body}");
+        }
+    }
+
+    #[test]
+    fn when_resolve_with_let_of_strings_then_returns_type_of_the_variable() {
+        let [str, string] = [Referent::Str, Referent::String].map(Type::Reference);
+        let cases = [
+            (r#"let b = "b";"#, str),
+            ("let b = a;", string),
+            ("let b: &str = a;", str),
+            ("let b = &c;", string),
+            ("let b = c;", Type::String),
+            (r#"let b = if true { "b" } else { a };"#, str),
+            (r#"let b = if true { a } else { "b" };"#, str),
+            ("let b = if true { a } else { a };", string),
+        ];
+        for (binding, ty) in cases {
+            let source = format!("fn f(a: &String, c: String) -> bool {{ {binding} true }}");
+            let program = resolve(&parse(&source).unwrap()).unwrap();
+            assert_eq!(program.functions[0].locals[2].ty, ty, "{binding}");
+        }
+    }
+
+    #[test]
+    fn when_resolve_with_borrow_then_returns_reference_to_the_string() {
+        let program = resolve(&parse("fn f(a: String) -> &String { &a }").unwrap()).unwrap();
+        let operand = Box::new(Expr {
+            ty: Type::String,
+            kind: Kind::Local(LocalId(0)),
+        });
+        let expected = Box::new(Expr {
+            ty: Type::Reference(Referent::String),
+            kind: Kind::Borrow(operand),
+        });
+        assert_eq!(program.functions[0].body.value, expected);
+    }
+
+    #[test]
     fn when_resolve_with_unsupported_meaning_then_returns_construct() {
         let cases = [
             (
@@ -344,6 +483,13 @@ mod tests {
             ),
             ("fn f(a: f64) -> bool { true }", "type", "f64"),
             ("fn f() -> f64 { a }", "type", "f64"),
+            ("fn f(a: str) -> bool { true }", "type", "str"),
+            ("fn f(a: &u8) -> bool { true }", "reference to", "u8"),
+            (
+                "fn f() -> bool { let a: &bool = b; true }",
+                "reference to",
+                "bool",
+            ),
             ("fn f() -> bool { let a: char = b; true }", "type", "char"),
             ("fn f() -> bool { 1u128 == 2 }", "type", "u128"),
             (
@@ -386,6 +532,24 @@ mod tests {
             ("fn f(a: u8) -> u8 { !a }", "operator on an integer", "!"),
             ("fn f() -> u8 { !1 }", "operator on an integer", "!"),
             ("fn f() -> bool { true < false }", "ordering of", "bool"),
+            (
+                "fn f(a: u8) -> bool { &a == b }",
+                "operator on an integer",
+                "&",
+            ),
+            ("fn f() -> bool { &1 == b }", "operator on an integer", "&"),
+            ("fn f() -> bool { &true == b }", "operator on a bool", "&"),
+            (
+                r#"fn f() -> bool { &"a" == b }"#,
+                "operator on a reference",
+                "&",
+            ),
+            ("fn f() -> bool { &b == b }", "name", "b"),
+            (
+                "fn f(a: String) -> String { a + b }",
+                "operator on a string",
+                "+",
+            ),
             ("fn f() -> bool { g() }", "function", "g"),
             ("fn f(a: u8) -> u8 { f() }", "number of arguments for", "f"),
             (

@@ -120,7 +120,6 @@ macro_rules! alternatives_of {
 alternatives_of!(1: P1);
 alternatives_of!(1: P1, 2: P2);
 alternatives_of!(1: P1, 2: P2, 3: P3, 4: P4, 5: P5);
-alternatives_of!(1: P1, 2: P2, 3: P3, 4: P4, 5: P5, 6: P6);
 
 pub(crate) fn either<'a, T>(alternatives: impl Alternatives<'a, T>) -> impl Parser<'a, T> {
     move |input| alternatives.parse(input)
@@ -247,8 +246,8 @@ mod tests {
         let cases = [("a ;", Ok(("a", 1))), ("", Err(0)), ("; a", Err(2))];
         for (source, expected) in cases {
             let tokens = lex(source);
-            let name = token("a name", |token| match token.kind {
-                crate::parse::lexer::Kind::Name(name) => Some(name),
+            let name = token("a name", |token| match &token.kind {
+                crate::parse::lexer::Kind::Name(name) => Some(*name),
                 _ => None,
             });
             let parsed = name(Input::new(&tokens)).map(|(name, rest)| (name, rest.tokens.len()));

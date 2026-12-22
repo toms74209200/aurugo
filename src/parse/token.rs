@@ -17,7 +17,7 @@ pub(crate) fn keyword<'a>(keyword: &'static str) -> impl Parser<'a, ()> {
 }
 
 pub(crate) fn name(input: Input<'_>) -> Parsed<'_, syntax::Name> {
-    let name = token("a name", |token| match token.kind {
+    let name = token("a name", |token| match &token.kind {
         Kind::Name(text) => Some(syntax::Name {
             line: token.line,
             text: text.to_string(),
@@ -28,14 +28,29 @@ pub(crate) fn name(input: Input<'_>) -> Parsed<'_, syntax::Name> {
 }
 
 pub(crate) fn integer(input: Input<'_>) -> Parsed<'_, syntax::Kind> {
-    let integer = token("an integer", |token| match token.kind {
+    let integer = token("an integer", |token| match &token.kind {
         Kind::Integer { magnitude, suffix } => Some(syntax::Kind::Integer {
-            magnitude,
+            magnitude: *magnitude,
             suffix: suffix.map(str::to_string),
         }),
         _ => None,
     });
     integer(input)
+}
+
+pub(crate) fn string(input: Input<'_>) -> Parsed<'_, syntax::Kind> {
+    let string = token("a string", |token| match &token.kind {
+        Kind::Text(value) => Some(syntax::Kind::Text(value.clone())),
+        _ => None,
+    });
+    string(input)
+}
+
+pub(crate) fn lifetime(input: Input<'_>) -> Parsed<'_, ()> {
+    let lifetime = token("a lifetime", |token| {
+        (token.kind == Kind::Lifetime).then_some(())
+    });
+    lifetime(input)
 }
 
 pub(crate) fn line(input: Input<'_>) -> Parsed<'_, usize> {
@@ -129,6 +144,25 @@ mod tests {
                 suffix: suffix.map(str::to_string),
             });
             assert_eq!(integer, expected, "{source}");
+        }
+    }
+
+    #[test]
+    fn when_string_with_tokens_then_returns_its_value() {
+        let cases = [(r#""a\n""#, Some("a\n")), ("a", None), (r#"b"a""#, None)];
+        for (source, expected) in cases {
+            let tokens = lex(source);
+            let string = string(Input::new(&tokens)).ok().map(|(string, _)| string);
+            let expected = expected.map(|value| syntax::Kind::Text(value.to_string()));
+            assert_eq!(string, expected, "{source}");
+        }
+    }
+
+    #[test]
+    fn when_lifetime_with_tokens_then_returns_whether_it_is_first() {
+        for (source, matched) in [("'static str", true), ("'a'", false), ("a", false)] {
+            let tokens = lex(source);
+            assert_eq!(lifetime(Input::new(&tokens)).is_ok(), matched, "{source}");
         }
     }
 
