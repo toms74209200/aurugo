@@ -2,7 +2,8 @@ use std::collections::HashMap;
 
 use crate::go;
 use crate::names::{LocalName, PackageName};
-use crate::program::{Block, Expr, Function, Let, Local, LocalId, Program, Tail, Usage};
+use crate::primitive::Type;
+use crate::program::{Block, Expr, Function, Kind, Let, Local, LocalId, Program, Tail, Usage};
 
 pub(crate) fn lower(package: &PackageName, program: &Program) -> go::File {
     go::File {
@@ -31,7 +32,7 @@ fn function(source: &Function) -> go::Function {
 }
 
 struct Lowering<'a> {
-    locals: &'a [Local],
+    locals: &'a [Local<Type>],
     names: HashMap<LocalId, LocalName>,
     visible: Vec<LocalName>,
 }
@@ -44,7 +45,7 @@ impl Lowering<'_> {
         name
     }
 
-    fn block(&mut self, source: &Block) -> Vec<go::Statement> {
+    fn block(&mut self, source: &Block<Type>) -> Vec<go::Statement> {
         let outside = self.visible.len();
         let lets: Vec<go::Statement> = source
             .lets
@@ -80,16 +81,16 @@ impl Lowering<'_> {
         lets.into_iter().chain([tail]).collect()
     }
 
-    fn expr(&self, source: &Expr) -> go::Expr {
-        match source {
-            Expr::Bool(value) => go::Expr::Bool(*value),
-            Expr::Integer { sign, magnitude } => go::Expr::Integer {
+    fn expr(&self, source: &Expr<Type>) -> go::Expr {
+        match &source.kind {
+            Kind::Bool(value) => go::Expr::Bool(*value),
+            Kind::Integer { sign, magnitude } => go::Expr::Integer {
                 sign: *sign,
                 magnitude: *magnitude,
             },
-            Expr::Local(local) => go::Expr::Local(self.names[local].clone()),
-            Expr::Not(operand) => go::Expr::Not(Box::new(self.expr(operand))),
-            Expr::Binary {
+            Kind::Local(local) => go::Expr::Local(self.names[local].clone()),
+            Kind::Not(operand) => go::Expr::Not(Box::new(self.expr(operand))),
+            Kind::Binary {
                 operator,
                 left,
                 right,
@@ -98,7 +99,7 @@ impl Lowering<'_> {
                 left: Box::new(self.expr(left)),
                 right: Box::new(self.expr(right)),
             },
-            Expr::Call {
+            Kind::Call {
                 function,
                 arguments,
             } => go::Expr::Call {
@@ -116,7 +117,7 @@ impl Lowering<'_> {
 mod tests {
     use super::*;
     use crate::names::ItemName;
-    use crate::primitive::{Equality, Integer, Operator, Sign, Type};
+    use crate::primitive::{Equality, Integer, Operator, Sign};
     use std::hash::{BuildHasher, RandomState};
 
     #[test]
@@ -142,7 +143,10 @@ mod tests {
                 result: Type::Bool,
                 body: Block {
                     lets: vec![],
-                    tail: Tail::Value(Expr::Bool(true)),
+                    tail: Tail::Value(Expr {
+                        ty: Type::Bool,
+                        kind: Kind::Bool(true),
+                    }),
                 },
             }],
         };
@@ -163,10 +167,14 @@ mod tests {
 
     #[test]
     fn when_lower_with_expressions_then_returns_the_same_in_go() {
+        let bool = |kind| Expr {
+            ty: Type::Bool,
+            kind,
+        };
         let cases = [
-            (Expr::Bool(false), go::Expr::Bool(false)),
+            (Kind::Bool(false), go::Expr::Bool(false)),
             (
-                Expr::Integer {
+                Kind::Integer {
                     sign: Sign::Negative,
                     magnitude: 128,
                 },
@@ -176,18 +184,18 @@ mod tests {
                 },
             ),
             (
-                Expr::Local(LocalId(0)),
+                Kind::Local(LocalId(0)),
                 go::Expr::Local(LocalName::new("a", &[])),
             ),
             (
-                Expr::Not(Box::new(Expr::Bool(true))),
+                Kind::Not(Box::new(bool(Kind::Bool(true)))),
                 go::Expr::Not(Box::new(go::Expr::Bool(true))),
             ),
             (
-                Expr::Binary {
+                Kind::Binary {
                     operator: Operator::Equality(Equality::Equal),
-                    left: Box::new(Expr::Bool(true)),
-                    right: Box::new(Expr::Bool(false)),
+                    left: Box::new(bool(Kind::Bool(true))),
+                    right: Box::new(bool(Kind::Bool(false))),
                 },
                 go::Expr::Binary {
                     operator: Operator::Equality(Equality::Equal),
@@ -196,9 +204,9 @@ mod tests {
                 },
             ),
             (
-                Expr::Call {
+                Kind::Call {
                     function: ItemName::from("g"),
-                    arguments: vec![Expr::Bool(true), Expr::Bool(false)],
+                    arguments: vec![bool(Kind::Bool(true)), bool(Kind::Bool(false))],
                 },
                 go::Expr::Call {
                     function: ItemName::from("g"),
@@ -206,7 +214,7 @@ mod tests {
                 },
             ),
         ];
-        for (value, expected) in cases {
+        for (kind, expected) in cases {
             let lowered = function(&Function {
                 name: ItemName::from("f"),
                 parameters: vec![LocalId(0)],
@@ -218,7 +226,7 @@ mod tests {
                 result: Type::Bool,
                 body: Block {
                     lets: vec![],
-                    tail: Tail::Value(value),
+                    tail: Tail::Value(bool(kind)),
                 },
             });
             assert_eq!(lowered.body, [go::Statement::Return(expected)]);
@@ -227,6 +235,10 @@ mod tests {
 
     #[test]
     fn when_lower_with_let_that_is_never_read_then_returns_discard_after_it() {
+        let bool = |kind| Expr {
+            ty: Type::Bool,
+            kind,
+        };
         for (usage, discards) in [
             (Usage::Read, vec![]),
             (
@@ -246,9 +258,9 @@ mod tests {
                 body: Block {
                     lets: vec![Let {
                         local: LocalId(0),
-                        init: Expr::Bool(false),
+                        init: bool(Kind::Bool(false)),
                     }],
-                    tail: Tail::Value(Expr::Bool(true)),
+                    tail: Tail::Value(bool(Kind::Bool(true))),
                 },
             });
             let var = go::Statement::Var {
@@ -266,6 +278,10 @@ mod tests {
 
     #[test]
     fn when_lower_with_same_name_in_nested_blocks_then_returns_it_numbered_by_go_scope() {
+        let bool = |kind| Expr {
+            ty: Type::Bool,
+            kind,
+        };
         let outer = LocalName::new("a", &[]);
         let inner = LocalName::new("a", std::slice::from_ref(&outer));
         let [first, second, third] = [0, 1, 2].map(LocalId);
@@ -273,9 +289,9 @@ mod tests {
             Box::new(Block {
                 lets: vec![Let {
                     local,
-                    init: Expr::Local(first),
+                    init: bool(Kind::Local(first)),
                 }],
-                tail: Tail::Value(Expr::Local(local)),
+                tail: Tail::Value(bool(Kind::Local(local))),
             })
         };
         let lowered = function(&Function {
@@ -292,7 +308,7 @@ mod tests {
             body: Block {
                 lets: vec![],
                 tail: Tail::If {
-                    condition: Expr::Local(first),
+                    condition: bool(Kind::Local(first)),
                     then: branch(second),
                     otherwise: branch(third),
                 },

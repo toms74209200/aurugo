@@ -14,21 +14,16 @@ pub enum Reason {
         construct: &'static str,
         name: String,
     },
+    Types,
 }
 
 impl std::fmt::Display for Error {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let line = self.line;
+        write!(f, "line {}: unsupported: ", self.line)?;
         match &self.reason {
-            Reason::Syntax { found, expected } => {
-                write!(
-                    f,
-                    "line {line}: unsupported: `{found}`, expected {expected}"
-                )
-            }
-            Reason::Meaning { construct, name } => {
-                write!(f, "line {line}: unsupported: {construct} `{name}`")
-            }
+            Reason::Syntax { found, expected } => write!(f, "`{found}`, expected {expected}"),
+            Reason::Meaning { construct, name } => write!(f, "{construct} `{name}`"),
+            Reason::Types => f.write_str("a value of another type than expected here"),
         }
     }
 }
@@ -61,6 +56,10 @@ mod tests {
                     name: name.clone(),
                 },
                 format!("line {line}: unsupported: type `{name}`"),
+            ),
+            (
+                Reason::Types,
+                format!("line {line}: unsupported: a value of another type than expected here"),
             ),
         ];
 
