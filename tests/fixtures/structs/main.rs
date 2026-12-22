@@ -5,6 +5,14 @@ use std::panic::{UnwindSafe, catch_unwind, set_hook};
 
 use sample::{Nothing, Point, Shape};
 
+struct Pair(Point);
+
+impl Display for Pair {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{{{} {}}}", self.0.x, self.0.y)
+    }
+}
+
 fn show(what: &str, shape: &Shape) {
     let Shape { name, origin, r#type } = shape;
     println!("{what} = {name} {} {} {}", origin.x, origin.y, r#type);
@@ -38,6 +46,17 @@ fn main() {
         let a = Shape { name: "a".to_string(), origin: Point { x, y: 0 }, r#type: 0 };
         let b = Shape { name: "b".to_string(), origin: Point { x: 0, y }, r#type: 0 };
         attempt("order", || sample::order(a, b));
+    }
+    for (x, y) in [(1, 2), (28, 1), (1, 28), (28, 29), (-128, 3), (2, 3), (7, 5)] {
+        attempt("order_of_fields", || Pair(sample::order_of_fields(x, y)));
+        attempt("order_of_plain_fields", || Pair(sample::order_of_plain_fields(x, y)));
+        attempt("moved", || Pair(sample::moved(&Point { x, y }, 100)));
+        attempt("parts_of_literals", || sample::parts_of_literals(x));
+        attempt("conditions", || sample::conditions(Point { x, y }));
+        show("named_shape", &sample::named_shape("name".to_string(), x));
+    }
+    for first in [false, true] {
+        attempt("literals_in_branches", || Pair(sample::literals_in_branches(first)));
     }
     let Nothing {} = sample::empty(Nothing {});
 }

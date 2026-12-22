@@ -39,5 +39,16 @@ func main() {
 		b := sample.Shape{Name: "b", Origin: sample.Point{X: 0, Y: point.Y}, Type: 0}
 		attempt("order", func() bool { return sample.Order(a, b) })
 	}
+	for _, a := range []sample.Point{{X: 1, Y: 2}, {X: 28, Y: 1}, {X: 1, Y: 28}, {X: 28, Y: 29}, {X: -128, Y: 3}, {X: 2, Y: 3}, {X: 7, Y: 5}} {
+		attempt("order_of_fields", func() sample.Point { return sample.OrderOfFields(a.X, a.Y) })
+		attempt("order_of_plain_fields", func() sample.Point { return sample.OrderOfPlainFields(a.X, a.Y) })
+		attempt("moved", func() sample.Point { return sample.Moved(a, 100) })
+		attempt("parts_of_literals", func() int8 { return sample.PartsOfLiterals(a.X) })
+		attempt("conditions", func() uint8 { return sample.Conditions(a) })
+		show("named_shape", sample.NamedShape("name", a.X))
+	}
+	for _, first := range []bool{false, true} {
+		attempt("literals_in_branches", func() sample.Point { return sample.LiteralsInBranches(first) })
+	}
 	var _ sample.Nothing = sample.Empty(sample.Nothing{})
 }

@@ -122,6 +122,10 @@ fn form(source: &Expr<Type>) -> Form {
             let forms = arguments.iter().map(form);
             forms.max().unwrap_or(Form::Expression)
         }
+        Kind::Struct { fields } => {
+            let forms = fields.iter().map(|(_, value)| form(value));
+            forms.max().unwrap_or(Form::Expression)
+        }
         Kind::If { .. } | Kind::Block(_) => return Form::Statements,
     };
     operands.min(Form::ExpressionAfterStatements)
@@ -387,6 +391,16 @@ impl Lowering<'_> {
                 let value = go::Expr::Call { callee, arguments };
                 Lifted { before, value }
             }
+            Kind::Struct { fields } => {
+                let values: Vec<_> = fields.iter().map(|(_, value)| value).collect();
+                let (before, values) = self.operands(&values);
+                let names = fields.iter().map(|(name, _)| name.clone());
+                let value = go::Expr::Struct {
+                    ty: ty(self.structs, source.ty),
+                    fields: names.zip(values).collect(),
+                };
+                Lifted { before, value }
+            }
             Kind::StrMethod { method, receiver } => {
                 let Lifted { before, value } = self.value(receiver);
                 let value = match method {
@@ -520,6 +534,168 @@ mod tests {
             },
         ];
         assert_eq!(lower(&package, &program).structs, expected);
+    }
+
+    #[test]
+    fn when_lower_with_struct_literal_then_returns_calls_in_the_order_of_its_fields() {
+        let of_struct = Type::Struct(StructId(0));
+        let [name, first, second, third] = ["s", "c", "b", "a"].map(ExportedName::from);
+        let structs = [Struct {
+            name: name.clone(),
+            fields: vec![
+                (third.clone(), Type::Bool),
+                (second.clone(), Type::Bool),
+                (first.clone(), Type::Bool),
+            ],
+        }];
+        let bool = |kind| Expr {
+            ty: Type::Bool,
+            kind,
+        };
+        let call = |function: &str| {
+            bool(Kind::Call {
+                function: ExportedName::from(function),
+                arguments: vec![],
+            })
+        };
+        let block = bool(Kind::Block(Block {
+            lets: vec![],
+            value: Box::new(call("g")),
+        }));
+        let fields = vec![
+            (first.clone(), call("f")),
+            (second.clone(), block),
+            (third.clone(), call("h")),
+        ];
+        let (lowered, _) = function(
+            &structs,
+            &Function {
+                name: ExportedName::from("f"),
+                parameters: vec![],
+                locals: vec![],
+                result: of_struct,
+                body: Block {
+                    lets: vec![],
+                    value: Box::new(Expr {
+                        ty: of_struct,
+                        kind: Kind::Struct { fields },
+                    }),
+                },
+            },
+        );
+
+        let value = LocalName::new("value", &[]);
+        let value2 = LocalName::new("value", std::slice::from_ref(&value));
+        let called = |function: &str| go::Expr::Call {
+            callee: go::Callee::Item(ExportedName::from(function)),
+            arguments: vec![],
+        };
+        let expected = [
+            go::Statement::Var {
+                name: value.clone(),
+                ty: go::Type::Bool,
+                init: called("f"),
+            },
+            go::Statement::Declare {
+                name: value2.clone(),
+                ty: go::Type::Bool,
+            },
+            go::Statement::Block(vec![go::Statement::Assign {
+                name: value2.clone(),
+                value: called("g"),
+            }]),
+            go::Statement::Return(go::Expr::Struct {
+                ty: go::Type::Struct(name),
+                fields: vec![
+                    (first, go::Expr::Local(value)),
+                    (second, go::Expr::Local(value2)),
+                    (third, called("h")),
+                ],
+            }),
+        ];
+        assert_eq!(lowered.body, expected);
+    }
+
+    #[test]
+    fn when_lower_with_block_in_struct_literal_then_returns_the_call_before_it_stored() {
+        let [name, field] = ["s", "a"].map(ExportedName::from);
+        let structs = [Struct {
+            name: name.clone(),
+            fields: vec![(field.clone(), Type::Bool)],
+        }];
+        let bool = |kind| Expr {
+            ty: Type::Bool,
+            kind,
+        };
+        let call = |function: &str, arguments| {
+            bool(Kind::Call {
+                function: ExportedName::from(function),
+                arguments,
+            })
+        };
+        let block = bool(Kind::Block(Block {
+            lets: vec![],
+            value: Box::new(bool(Kind::Bool(true))),
+        }));
+        let literal = Expr {
+            ty: Type::Struct(StructId(0)),
+            kind: Kind::Struct {
+                fields: vec![(field, block)],
+            },
+        };
+        let (lowered, _) = function(
+            &structs,
+            &Function {
+                name: ExportedName::from("f"),
+                parameters: vec![],
+                locals: vec![],
+                result: Type::Bool,
+                body: Block {
+                    lets: vec![],
+                    value: Box::new(call("g", vec![call("h", vec![]), literal])),
+                },
+            },
+        );
+        let stored = go::Statement::Var {
+            name: LocalName::new("value", &[]),
+            ty: go::Type::Bool,
+            init: go::Expr::Call {
+                callee: go::Callee::Item(ExportedName::from("h")),
+                arguments: vec![],
+            },
+        };
+        assert_eq!(lowered.body[0], stored);
+    }
+
+    #[test]
+    fn when_lower_with_struct_literal_without_fields_then_returns_it() {
+        let of_struct = Type::Struct(StructId(0));
+        let name = ExportedName::from("s");
+        let structs = [Struct {
+            name: name.clone(),
+            fields: vec![],
+        }];
+        let (lowered, _) = function(
+            &structs,
+            &Function {
+                name: ExportedName::from("f"),
+                parameters: vec![],
+                locals: vec![],
+                result: of_struct,
+                body: Block {
+                    lets: vec![],
+                    value: Box::new(Expr {
+                        ty: of_struct,
+                        kind: Kind::Struct { fields: vec![] },
+                    }),
+                },
+            },
+        );
+        let literal = go::Expr::Struct {
+            ty: go::Type::Struct(name),
+            fields: vec![],
+        };
+        assert_eq!(lowered.body, [go::Statement::Return(literal)]);
     }
 
     #[test]

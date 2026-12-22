@@ -669,6 +669,8 @@ mod tests {
     #[test]
     fn when_resolve_with_other_structs_then_returns_types() {
         let cases = [
+            "let c = I { b: 1 }; true",
+            "let c = I { b: b }; true",
             "let c: B = a; true",
             "let c: A = r; true",
             "let c: &A = a; true",
@@ -688,8 +690,9 @@ mod tests {
             "1 + a",
         ];
         for body in cases {
-            let source =
-                format!("struct A {{}} struct B {{}} fn f(a: A, b: B, r: &A) -> bool {{ {body} }}");
+            let source = format!(
+                "struct A {{}} struct B {{}} struct I {{ b: bool }} fn f(a: A, b: B, r: &A) -> bool {{ {body} }}"
+            );
             let expected = Error {
                 line: 1,
                 reason: Reason::Types,
@@ -741,6 +744,79 @@ mod tests {
         let source = "struct S { a: bool } fn f(s: S) -> bool { s.a }";
         let program = resolve(&parse(source).unwrap()).unwrap();
         assert_eq!(program.functions[0].locals[0].usage, Usage::Read);
+    }
+
+    #[test]
+    fn when_resolve_with_struct_literal_then_returns_typed_values_in_the_order_written() {
+        let source =
+            "struct S { a: i64, r#type: T } struct T {} fn f() -> S { S { r#type: T {}, a: 1 } }";
+        let program = resolve(&parse(source).unwrap()).unwrap();
+        let inner = Expr {
+            ty: Type::Struct(StructId(1)),
+            kind: Kind::Struct { fields: vec![] },
+        };
+        let one = Expr {
+            ty: Type::Integer(Integer::I64),
+            kind: Kind::Integer {
+                sign: Sign::Positive,
+                magnitude: 1,
+            },
+        };
+        let expected = Box::new(Expr {
+            ty: Type::Struct(StructId(0)),
+            kind: Kind::Struct {
+                fields: vec![
+                    (ExportedName::from("type"), inner),
+                    (ExportedName::from("a"), one),
+                ],
+            },
+        });
+        assert_eq!(program.functions[0].body.value, expected);
+    }
+
+    #[test]
+    fn when_resolve_with_unsupported_literal_then_returns_the_line_of_its_cause() {
+        let cases = [
+            ("S {\n a: 1,\n b: 2,\n c: 3 }", "field", "c", 4),
+            (
+                "S {\n a: 1,\n a: 2,\n b: 3 }",
+                "second value for field",
+                "a",
+                3,
+            ),
+            ("S {\n b: 1 }", "missing field", "a", 1),
+            ("S {}", "missing field", "a", 1),
+            ("T {}", "struct", "T", 1),
+            ("u8 {}", "struct", "u8", 1),
+            ("S { a,\n b }", "name", "b", 2),
+        ];
+        for (body, construct, name, line) in cases {
+            let source = format!("struct S {{ a: u8, b: u8 }} fn f(a: u8) -> S {{ {body} }}");
+            let name = name.to_string();
+            let expected = Error {
+                line,
+                reason: Reason::Meaning { construct, name },
+            };
+            assert_eq!(resolve(&parse(&source).unwrap()), Err(expected), "{body}");
+        }
+    }
+
+    #[test]
+    fn when_resolve_with_field_from_reference_to_string_where_str_is_expected_then_returns_program()
+    {
+        let source = "struct S { a: &'static str } fn f(a: &'static String) -> S { S { a } }";
+        assert!(resolve(&parse(source).unwrap()).is_ok());
+    }
+
+    #[test]
+    fn when_resolve_with_local_as_value_of_field_then_returns_the_local_as_read() {
+        for body in ["S { a: b }", "S { a }"] {
+            let source = format!("struct S {{ a: u8 }} fn f(a: u8, b: u8) -> S {{ {body} }}");
+            let program = resolve(&parse(&source).unwrap()).unwrap();
+            let locals = program.functions[0].locals.iter();
+            let read = locals.filter(|local| local.usage == Usage::Read);
+            assert_eq!(read.count(), 1, "{body}");
+        }
     }
 
     #[test]

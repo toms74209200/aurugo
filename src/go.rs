@@ -83,6 +83,10 @@ pub(crate) enum Expr {
         callee: Callee,
         arguments: Vec<Expr>,
     },
+    Struct {
+        ty: Type,
+        fields: Vec<(ExportedName, Expr)>,
+    },
     Field {
         receiver: Box<Expr>,
         field: ExportedName,
@@ -273,7 +277,9 @@ impl Statement {
                 then,
                 otherwise,
             } => {
-                writeln!(f, "{indent}if {condition} {{")?;
+                write!(f, "{indent}if ")?;
+                condition.write(f, Precedence::Lowest, Spacing::Wide, Place::BeforeBlock)?;
+                f.write_str(" {\n")?;
                 for statement in then {
                     statement.write(f, depth + 1)?;
                 }
@@ -309,9 +315,15 @@ enum Spacing {
     Tight,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Place {
+    Anywhere,
+    BeforeBlock,
+}
+
 impl Display for Expr {
     fn fmt(&self, f: &mut Formatter<'_>) -> Result {
-        self.write(f, Precedence::Lowest, Spacing::Wide)
+        self.write(f, Precedence::Lowest, Spacing::Wide, Place::Anywhere)
     }
 }
 
@@ -322,6 +334,7 @@ impl Expr {
             Expr::Not(operand) => operand.has_effect(),
             Expr::Binary { left, right, .. } => left.has_effect() || right.has_effect(),
             Expr::Division { dividend, .. } => dividend.has_effect(),
+            Expr::Struct { fields, .. } => fields.iter().any(|(_, value)| value.has_effect()),
             Expr::Field { receiver, .. } => receiver.has_effect(),
             Expr::Call { callee, arguments } => match callee {
                 Callee::Item(_) | Callee::Helper { .. } => true,
@@ -330,7 +343,13 @@ impl Expr {
         }
     }
 
-    fn write(&self, f: &mut Formatter<'_>, context: Precedence, spacing: Spacing) -> Result {
+    fn write(
+        &self,
+        f: &mut Formatter<'_>,
+        context: Precedence,
+        spacing: Spacing,
+        place: Place,
+    ) -> Result {
         match self {
             Expr::Bool(value) => write!(f, "{value}"),
             Expr::Integer {
@@ -374,7 +393,7 @@ impl Expr {
             Expr::Local(name) => write!(f, "{name}"),
             Expr::Not(operand) => {
                 f.write_str("!")?;
-                operand.write(f, Precedence::Unary, spacing)
+                operand.write(f, Precedence::Unary, spacing, place)
             }
             Expr::Binary {
                 operator,
@@ -406,9 +425,9 @@ impl Expr {
                 if precedence < context {
                     return write!(f, "({self})");
                 }
-                left.write(f, precedence, Spacing::Tight)?;
+                left.write(f, precedence, Spacing::Tight, place)?;
                 write!(f, " {symbol} ")?;
-                right.write(f, tighter, Spacing::Tight)
+                right.write(f, tighter, Spacing::Tight, place)
             }
             Expr::Division {
                 operator,
@@ -419,7 +438,7 @@ impl Expr {
                     Expr::Division { .. } => spacing,
                     _ => Spacing::Tight,
                 };
-                dividend.write(f, Precedence::Unary, around_dividend)?;
+                dividend.write(f, Precedence::Unary, around_dividend, place)?;
                 let symbol = match (operator, spacing) {
                     (Division::Quotient, Spacing::Wide) => " / ",
                     (Division::Quotient, Spacing::Tight) => "/",
@@ -439,12 +458,25 @@ impl Expr {
                     if index > 0 {
                         f.write_str(", ")?;
                     }
-                    argument.write(f, Precedence::Lowest, spacing)?;
+                    argument.write(f, Precedence::Lowest, spacing, Place::Anywhere)?;
                 }
                 f.write_str(")")
             }
+            Expr::Struct { ty, fields } => {
+                if place == Place::BeforeBlock {
+                    return write!(f, "({self})");
+                }
+                write!(f, "{ty}{{")?;
+                for (index, (name, value)) in fields.iter().enumerate() {
+                    if index > 0 {
+                        f.write_str(", ")?;
+                    }
+                    write!(f, "{name}: {value}")?;
+                }
+                f.write_str("}")
+            }
             Expr::Field { receiver, field } => {
-                receiver.write(f, Precedence::Unary, spacing)?;
+                receiver.write(f, Precedence::Unary, spacing, place)?;
                 write!(f, ".{field}")
             }
         }
@@ -760,6 +792,89 @@ mod tests {
     }
 
     #[test]
+    fn when_display_with_struct_literal_then_returns_names_with_values() {
+        let literal = |fields| Expr::Struct {
+            ty: Type::Struct(ExportedName::from("s")),
+            fields,
+        };
+        let [a, b] = ["a", "b"].map(ExportedName::from);
+        let half = Expr::Division {
+            operator: Division::Quotient,
+            dividend: Box::new(Expr::Local(LocalName::new("c", &[]))),
+            divisor: Divisor::new(Sign::Positive, 2).unwrap(),
+        };
+        let nested = literal(vec![(b, literal(vec![])), (a, half)]);
+        let cases = [(literal(vec![]), "S{}"), (nested, "S{B: S{}, A: c / 2}")];
+        for (expr, expected) in cases {
+            assert_eq!(expr.to_string(), expected);
+        }
+    }
+
+    #[test]
+    fn when_display_with_struct_literal_in_condition_then_returns_parentheses_where_go_needs_them()
+    {
+        let literal = |fields| Expr::Struct {
+            ty: Type::Struct(ExportedName::from("s")),
+            fields,
+        };
+        let empty = || Box::new(literal(vec![]));
+        let field = |receiver| Expr::Field {
+            receiver,
+            field: ExportedName::from("a"),
+        };
+        let equal = |left, right| Expr::Binary {
+            operator: Operator::Equality(Equality::Equal),
+            left,
+            right,
+        };
+        let call = Expr::Call {
+            callee: Callee::Item(ExportedName::from("f")),
+            arguments: vec![*empty()],
+        };
+        let half = Expr::Division {
+            operator: Division::Quotient,
+            dividend: Box::new(field(empty())),
+            divisor: Divisor::new(Sign::Positive, 2).unwrap(),
+        };
+        let a = ExportedName::from("a");
+        let bool = Box::new(Expr::Bool(true));
+        let in_parentheses = equal(Box::new(equal(empty(), empty())), bool);
+        let in_parentheses = Expr::Not(Box::new(in_parentheses));
+        let cases = [
+            (equal(empty(), empty()), "(S{}) == (S{})"),
+            (field(empty()), "(S{}).A"),
+            (Expr::Not(Box::new(field(empty()))), "!(S{}).A"),
+            (
+                field(Box::new(literal(vec![(a, *empty())]))),
+                "(S{A: S{}}).A",
+            ),
+            (call, "F(S{})"),
+            (half, "(S{}).A / 2"),
+            (in_parentheses, "!(S{} == S{} == true)"),
+        ];
+        for (condition, expected) in cases {
+            let file = File {
+                package: "p".parse().unwrap(),
+                structs: vec![],
+                functions: vec![Function {
+                    name: ExportedName::from("f"),
+                    parameters: vec![],
+                    result: Type::Bool,
+                    body: vec![Statement::If {
+                        condition,
+                        then: vec![],
+                        otherwise: vec![],
+                    }],
+                }],
+                helpers: BTreeSet::new(),
+            };
+            let text = file.to_string();
+            let written = text.lines().find_map(|line| line.strip_prefix("\tif "));
+            assert_eq!(written, Some(format!("{expected} {{").as_str()));
+        }
+    }
+
+    #[test]
     fn when_divisor_with_literals_then_returns_none_where_go_could_panic() {
         let cases = [
             (Sign::Positive, 0, false),
@@ -922,6 +1037,13 @@ mod tests {
             receiver: Box::new(receiver),
             field: ExportedName::from("b"),
         };
+        let literal = |values: Vec<Expr>| {
+            let names = ["a", "b"].map(ExportedName::from);
+            Expr::Struct {
+                ty: Type::Struct(ExportedName::from("s")),
+                fields: names.into_iter().zip(values).collect(),
+            }
+        };
         let cases = [
             (Expr::Bool(true), false),
             (one, false),
@@ -939,6 +1061,9 @@ mod tests {
             (length(call()), true),
             (converted(plain()), false),
             (converted(call()), true),
+            (literal(vec![]), false),
+            (literal(vec![plain(), plain()]), false),
+            (literal(vec![plain(), call()]), true),
             (field(plain()), false),
             (field(call()), true),
         ];
