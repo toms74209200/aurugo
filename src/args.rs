@@ -1,3 +1,4 @@
+use std::ffi::OsString;
 use std::path::PathBuf;
 
 use crate::names::PackageName;
@@ -22,7 +23,7 @@ impl std::fmt::Display for Usage {
 }
 
 impl Args {
-    pub fn parse(args: &[String]) -> Result<Self, Usage> {
+    pub fn parse(args: &[OsString]) -> Result<Self, Usage> {
         let [input, outdir] = args else {
             return Err(Usage);
         };
@@ -52,7 +53,7 @@ mod tests {
         let stem = format!("file_{}", random.hash_one("stem"));
         let package = format!("p{}", random.hash_one("package"));
 
-        let args = [format!("src/{stem}.rs"), format!("out/{package}")];
+        let args = [format!("src/{stem}.rs"), format!("out/{package}")].map(OsString::from);
         let expected = Args {
             input: PathBuf::from(format!("src/{stem}.rs")),
             outdir: PathBuf::from(format!("out/{package}")),
@@ -72,7 +73,7 @@ mod tests {
             &["a.rs", "Out"],
         ];
         for case in cases {
-            let args: Vec<String> = case.iter().map(|arg| arg.to_string()).collect();
+            let args: Vec<OsString> = case.iter().map(OsString::from).collect();
             assert_eq!(Args::parse(&args), Err(Usage), "{case:?}");
         }
     }

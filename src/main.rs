@@ -1,4 +1,5 @@
 use std::error::Error;
+use std::ffi::OsString;
 use std::panic::resume_unwind;
 use std::process::ExitCode;
 
@@ -7,7 +8,7 @@ use aurugo::Args;
 const STACK_SIZE: usize = 1 << 30;
 
 fn main() -> ExitCode {
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    let args: Vec<OsString> = std::env::args_os().skip(1).collect();
     let args = match Args::parse(&args) {
         Ok(args) => args,
         Err(usage) => {
