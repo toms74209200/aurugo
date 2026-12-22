@@ -154,12 +154,7 @@ impl Scope {
             rust_name.to_string()
         };
         let numbered_before = self.numbered.get(&base).copied();
-        let candidates = (numbered_before.unwrap_or(1)..).map(|number| match number {
-            1 => (number, base.clone()),
-            _ => (number, format!("{base}{number}")),
-        });
-        let mut free = candidates.filter(|(_, name)| !self.taken.contains(name));
-        let (number, name) = free.next().unwrap_or((1, base.clone()));
+        let (number, name) = self.free(&base, numbered_before.unwrap_or(1));
         self.numbered.insert(base.clone(), number);
         self.taken.insert(name.clone());
         self.introduced.push(Introduced {
@@ -168,6 +163,17 @@ impl Scope {
             numbered_before,
         });
         LocalName(name)
+    }
+
+    fn free(&self, base: &str, number: usize) -> (usize, String) {
+        let name = match number {
+            1 => base.to_string(),
+            _ => format!("{base}{number}"),
+        };
+        match self.taken.contains(&name) {
+            true => self.free(base, number + 1),
+            false => (number, name),
+        }
     }
 
     pub(crate) fn enter(&self) -> Outside {
