@@ -9,15 +9,26 @@ pub(crate) struct Program {
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct Function {
     pub(crate) name: ItemName,
-    pub(crate) params: Vec<Local>,
+    pub(crate) parameters: Vec<LocalId>,
+    pub(crate) locals: Vec<Local>,
     pub(crate) result: Type,
     pub(crate) body: Block,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) struct LocalId(pub(crate) usize);
+
+#[derive(Debug, PartialEq, Eq)]
 pub(crate) struct Local {
     pub(crate) name: String,
     pub(crate) ty: Type,
+    pub(crate) usage: Usage,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Usage {
+    Read,
+    NeverRead,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -28,7 +39,7 @@ pub(crate) struct Block {
 
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct Let {
-    pub(crate) local: Local,
+    pub(crate) local: LocalId,
     pub(crate) init: Expr,
 }
 
@@ -42,9 +53,6 @@ pub(crate) enum Tail {
     },
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct Depth(pub(crate) usize);
-
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Expr {
     Bool(bool),
@@ -52,7 +60,7 @@ pub(crate) enum Expr {
         sign: Sign,
         magnitude: u128,
     },
-    Local(Depth),
+    Local(LocalId),
     Not(Box<Expr>),
     Binary {
         operator: Operator,
@@ -61,6 +69,6 @@ pub(crate) enum Expr {
     },
     Call {
         function: ItemName,
-        args: Vec<Expr>,
+        arguments: Vec<Expr>,
     },
 }

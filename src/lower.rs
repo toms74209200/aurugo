@@ -1,163 +1,318 @@
+use std::collections::HashMap;
+
 use crate::go;
 use crate::names::{LocalName, PackageName};
-use crate::program::{Block, Depth, Expr, Function, Program, Tail};
+use crate::program::{Block, Expr, Function, Let, Local, LocalId, Program, Tail, Usage};
 
 pub(crate) fn lower(package: &PackageName, program: &Program) -> go::File {
-    let functions = program.functions.iter().map(function).collect();
     go::File {
         package: package.clone(),
-        functions,
+        functions: program.functions.iter().map(function).collect(),
     }
 }
 
 fn function(source: &Function) -> go::Function {
-    let locals = source.params.iter().fold(Vec::new(), |taken, param| {
-        let name = LocalName::new(&param.name, &taken);
-        [taken, vec![name]].concat()
-    });
-    let types = source.params.iter().map(|param| param.ty);
+    let mut lowering = Lowering {
+        locals: &source.locals,
+        names: HashMap::new(),
+        visible: Vec::new(),
+    };
+    let parameters = source
+        .parameters
+        .iter()
+        .map(|parameter| (lowering.declare(*parameter), source.locals[parameter.0].ty))
+        .collect();
     go::Function {
         name: source.name.clone(),
-        parameters: locals.iter().cloned().zip(types).collect(),
+        parameters,
         result: source.result,
-        body: block(&source.body, locals),
+        body: lowering.block(&source.body),
     }
 }
 
-fn block(source: &Block, outer: Vec<LocalName>) -> Vec<go::Statement> {
-    let (lets, locals) = source.lets.iter().enumerate().fold(
-        (Vec::new(), outer),
-        |(statements, locals), (index, binding)| {
-            let name = LocalName::new(&binding.local.name, &locals);
-            let depth = Depth(locals.len());
-            let used = source.lets[index + 1..]
-                .iter()
-                .any(|later| mentions(&later.init, depth))
-                || tail_mentions(&source.tail, depth);
-            let var = go::Statement::Var {
-                name: name.clone(),
-                ty: binding.local.ty,
-                init: expr(&binding.init, &locals),
-            };
-            let discard = (!used).then(|| go::Statement::Discard(name.clone()));
-            let statements = statements
-                .into_iter()
-                .chain([var])
-                .chain(discard)
-                .collect::<Vec<_>>();
-            (statements, [locals, vec![name]].concat())
-        },
-    );
-    let tail = match &source.tail {
-        Tail::Value(value) => go::Statement::Return(expr(value, &locals)),
-        Tail::If {
-            condition,
-            then,
-            otherwise,
-        } => go::Statement::If {
-            condition: expr(condition, &locals),
-            then: block(then, locals.clone()),
-            otherwise: block(otherwise, locals),
-        },
-    };
-    lets.into_iter().chain([tail]).collect()
+struct Lowering<'a> {
+    locals: &'a [Local],
+    names: HashMap<LocalId, LocalName>,
+    visible: Vec<LocalName>,
 }
 
-fn expr(source: &Expr, locals: &[LocalName]) -> go::Expr {
-    match source {
-        Expr::Bool(value) => go::Expr::Bool(*value),
-        Expr::Integer { sign, magnitude } => go::Expr::Integer {
-            sign: *sign,
-            magnitude: *magnitude,
-        },
-        Expr::Local(Depth(depth)) => go::Expr::Local(locals[*depth].clone()),
-        Expr::Not(operand) => go::Expr::Not(Box::new(expr(operand, locals))),
-        Expr::Binary {
-            operator,
-            left,
-            right,
-        } => go::Expr::Binary {
-            operator: *operator,
-            left: Box::new(expr(left, locals)),
-            right: Box::new(expr(right, locals)),
-        },
-        Expr::Call { function, args } => go::Expr::Call {
-            function: function.clone(),
-            arguments: args.iter().map(|arg| expr(arg, locals)).collect(),
-        },
+impl Lowering<'_> {
+    fn declare(&mut self, local: LocalId) -> LocalName {
+        let name = LocalName::new(&self.locals[local.0].name, &self.visible);
+        self.visible.push(name.clone());
+        self.names.insert(local, name.clone());
+        name
     }
-}
 
-fn mentions(source: &Expr, local: Depth) -> bool {
-    match source {
-        Expr::Bool(_) | Expr::Integer { .. } => false,
-        Expr::Local(depth) => *depth == local,
-        Expr::Not(operand) => mentions(operand, local),
-        Expr::Binary { left, right, .. } => mentions(left, local) || mentions(right, local),
-        Expr::Call { args, .. } => args.iter().any(|arg| mentions(arg, local)),
+    fn block(&mut self, source: &Block) -> Vec<go::Statement> {
+        let outside = self.visible.len();
+        let lets: Vec<go::Statement> = source
+            .lets
+            .iter()
+            .flat_map(|Let { local, init }| {
+                let init = self.expr(init);
+                let name = self.declare(*local);
+                let Local { ty, usage, .. } = &self.locals[local.0];
+                let var = go::Statement::Var {
+                    name: name.clone(),
+                    ty: *ty,
+                    init,
+                };
+                match usage {
+                    Usage::Read => vec![var],
+                    Usage::NeverRead => vec![var, go::Statement::Discard(name)],
+                }
+            })
+            .collect();
+        let tail = match &source.tail {
+            Tail::Value(value) => go::Statement::Return(self.expr(value)),
+            Tail::If {
+                condition,
+                then,
+                otherwise,
+            } => go::Statement::If {
+                condition: self.expr(condition),
+                then: self.block(then),
+                otherwise: self.block(otherwise),
+            },
+        };
+        self.visible.truncate(outside);
+        lets.into_iter().chain([tail]).collect()
     }
-}
 
-fn tail_mentions(tail: &Tail, local: Depth) -> bool {
-    match tail {
-        Tail::Value(value) => mentions(value, local),
-        Tail::If {
-            condition,
-            then,
-            otherwise,
-        } => {
-            mentions(condition, local)
-                || [then, otherwise].into_iter().any(|branch| {
-                    branch
-                        .lets
-                        .iter()
-                        .any(|binding| mentions(&binding.init, local))
-                        || tail_mentions(&branch.tail, local)
-                })
+    fn expr(&self, source: &Expr) -> go::Expr {
+        match source {
+            Expr::Bool(value) => go::Expr::Bool(*value),
+            Expr::Integer { sign, magnitude } => go::Expr::Integer {
+                sign: *sign,
+                magnitude: *magnitude,
+            },
+            Expr::Local(local) => go::Expr::Local(self.names[local].clone()),
+            Expr::Not(operand) => go::Expr::Not(Box::new(self.expr(operand))),
+            Expr::Binary {
+                operator,
+                left,
+                right,
+            } => go::Expr::Binary {
+                operator: *operator,
+                left: Box::new(self.expr(left)),
+                right: Box::new(self.expr(right)),
+            },
+            Expr::Call {
+                function,
+                arguments,
+            } => go::Expr::Call {
+                function: function.clone(),
+                arguments: arguments
+                    .iter()
+                    .map(|argument| self.expr(argument))
+                    .collect(),
+            },
         }
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use crate::{PackageName, transpile};
+    use super::*;
+    use crate::names::ItemName;
+    use crate::primitive::{Equality, Integer, Operator, Sign, Type};
     use std::hash::{BuildHasher, RandomState};
 
     #[test]
-    fn when_lower_with_bodies_then_returns_go_bodies() {
+    fn when_lower_with_signature_then_returns_parameters_with_go_names() {
+        let package = format!("p{}", RandomState::new().hash_one("package"));
+        let package: PackageName = package.parse().unwrap();
+        let program = Program {
+            functions: vec![Function {
+                name: ItemName::from("f"),
+                parameters: vec![LocalId(0), LocalId(1)],
+                locals: vec![
+                    Local {
+                        name: "a".to_string(),
+                        ty: Type::Bool,
+                        usage: Usage::NeverRead,
+                    },
+                    Local {
+                        name: "func".to_string(),
+                        ty: Type::Integer(Integer::U8),
+                        usage: Usage::NeverRead,
+                    },
+                ],
+                result: Type::Bool,
+                body: Block {
+                    lets: vec![],
+                    tail: Tail::Value(Expr::Bool(true)),
+                },
+            }],
+        };
+        let expected = go::File {
+            package: package.clone(),
+            functions: vec![go::Function {
+                name: ItemName::from("f"),
+                parameters: vec![
+                    (LocalName::new("a", &[]), Type::Bool),
+                    (LocalName::new("func", &[]), Type::Integer(Integer::U8)),
+                ],
+                result: Type::Bool,
+                body: vec![go::Statement::Return(go::Expr::Bool(true))],
+            }],
+        };
+        assert_eq!(lower(&package, &program), expected);
+    }
+
+    #[test]
+    fn when_lower_with_expressions_then_returns_the_same_in_go() {
         let cases = [
-            ("true", "\treturn true\n"),
-            ("a == 0x10", "\treturn a == 16\n"),
-            ("-128 == -1i8", "\treturn -128 == -1\n"),
-            ("!(a == b)", "\treturn !(a == b)\n"),
-            ("let a = a < b; a", "\tvar a2 bool = a < b\n\treturn a2\n"),
-            ("let c = a == b; !c", "\tvar c bool = a == b\n\treturn !c\n"),
+            (Expr::Bool(false), go::Expr::Bool(false)),
             (
-                "let c: u8 = 1; true",
-                "\tvar c uint8 = 1\n\t_ = c\n\treturn true\n",
+                Expr::Integer {
+                    sign: Sign::Negative,
+                    magnitude: 128,
+                },
+                go::Expr::Integer {
+                    sign: Sign::Negative,
+                    magnitude: 128,
+                },
             ),
             (
-                "let c: u8 = 1; let d = c; f(d, 2) || !f(1, 2)",
-                "\tvar c uint8 = 1\n\tvar d uint8 = c\n\treturn F(d, 2) || !F(1, 2)\n",
+                Expr::Local(LocalId(0)),
+                go::Expr::Local(LocalName::new("a", &[])),
             ),
             (
-                "let c = a; if a < b { let d = c; d == 1 } else { true }",
-                "\tvar c uint8 = a\n\tif a < b {\n\t\tvar d uint8 = c\n\t\treturn d == 1\n\t} else {\n\t\treturn true\n\t}\n",
+                Expr::Not(Box::new(Expr::Bool(true))),
+                go::Expr::Not(Box::new(go::Expr::Bool(true))),
             ),
             (
-                "let c = a; if a < b { true } else if c == 1 { true } else { false }",
-                "\tvar c uint8 = a\n\tif a < b {\n\t\treturn true\n\t} else {\n\t\tif c == 1 {\n\t\t\treturn true\n\t\t} else {\n\t\t\treturn false\n\t\t}\n\t}\n",
+                Expr::Binary {
+                    operator: Operator::Equality(Equality::Equal),
+                    left: Box::new(Expr::Bool(true)),
+                    right: Box::new(Expr::Bool(false)),
+                },
+                go::Expr::Binary {
+                    operator: Operator::Equality(Equality::Equal),
+                    left: Box::new(go::Expr::Bool(true)),
+                    right: Box::new(go::Expr::Bool(false)),
+                },
+            ),
+            (
+                Expr::Call {
+                    function: ItemName::from("g"),
+                    arguments: vec![Expr::Bool(true), Expr::Bool(false)],
+                },
+                go::Expr::Call {
+                    function: ItemName::from("g"),
+                    arguments: vec![go::Expr::Bool(true), go::Expr::Bool(false)],
+                },
             ),
         ];
-        let package_name = format!("p{}", RandomState::new().hash_one("package"));
-        let package = package_name.parse::<PackageName>().unwrap();
-
-        for (body, expected) in cases {
-            let source = format!("fn f(a: u8, b: u8) -> bool {{ {body} }}");
-            let go = format!(
-                "package {package_name}\n\nfunc F(a uint8, b uint8) bool {{\n{expected}}}\n"
-            );
-            assert_eq!(transpile(&package, &source), Ok(go), "{body}");
+        for (value, expected) in cases {
+            let lowered = function(&Function {
+                name: ItemName::from("f"),
+                parameters: vec![LocalId(0)],
+                locals: vec![Local {
+                    name: "a".to_string(),
+                    ty: Type::Bool,
+                    usage: Usage::Read,
+                }],
+                result: Type::Bool,
+                body: Block {
+                    lets: vec![],
+                    tail: Tail::Value(value),
+                },
+            });
+            assert_eq!(lowered.body, [go::Statement::Return(expected)]);
         }
+    }
+
+    #[test]
+    fn when_lower_with_let_that_is_never_read_then_returns_discard_after_it() {
+        for (usage, discards) in [
+            (Usage::Read, vec![]),
+            (
+                Usage::NeverRead,
+                vec![go::Statement::Discard(LocalName::new("a", &[]))],
+            ),
+        ] {
+            let lowered = function(&Function {
+                name: ItemName::from("f"),
+                parameters: vec![],
+                locals: vec![Local {
+                    name: "a".to_string(),
+                    ty: Type::Bool,
+                    usage,
+                }],
+                result: Type::Bool,
+                body: Block {
+                    lets: vec![Let {
+                        local: LocalId(0),
+                        init: Expr::Bool(false),
+                    }],
+                    tail: Tail::Value(Expr::Bool(true)),
+                },
+            });
+            let var = go::Statement::Var {
+                name: LocalName::new("a", &[]),
+                ty: Type::Bool,
+                init: go::Expr::Bool(false),
+            };
+            let expected: Vec<_> = std::iter::once(var)
+                .chain(discards)
+                .chain([go::Statement::Return(go::Expr::Bool(true))])
+                .collect();
+            assert_eq!(lowered.body, expected);
+        }
+    }
+
+    #[test]
+    fn when_lower_with_same_name_in_nested_blocks_then_returns_it_numbered_by_go_scope() {
+        let outer = LocalName::new("a", &[]);
+        let inner = LocalName::new("a", std::slice::from_ref(&outer));
+        let [first, second, third] = [0, 1, 2].map(LocalId);
+        let branch = |local| {
+            Box::new(Block {
+                lets: vec![Let {
+                    local,
+                    init: Expr::Local(first),
+                }],
+                tail: Tail::Value(Expr::Local(local)),
+            })
+        };
+        let lowered = function(&Function {
+            name: ItemName::from("f"),
+            parameters: vec![first],
+            locals: [first, second, third]
+                .map(|_| Local {
+                    name: "a".to_string(),
+                    ty: Type::Bool,
+                    usage: Usage::Read,
+                })
+                .into(),
+            result: Type::Bool,
+            body: Block {
+                lets: vec![],
+                tail: Tail::If {
+                    condition: Expr::Local(first),
+                    then: branch(second),
+                    otherwise: branch(third),
+                },
+            },
+        });
+        let [then, otherwise] = [(); 2].map(|()| {
+            vec![
+                go::Statement::Var {
+                    name: inner.clone(),
+                    ty: Type::Bool,
+                    init: go::Expr::Local(outer.clone()),
+                },
+                go::Statement::Return(go::Expr::Local(inner.clone())),
+            ]
+        });
+        let expected = go::Statement::If {
+            condition: go::Expr::Local(outer),
+            then,
+            otherwise,
+        };
+        assert_eq!(lowered.body, [expected]);
     }
 }
