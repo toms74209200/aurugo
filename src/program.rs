@@ -1,5 +1,5 @@
 use crate::names::ItemName;
-use crate::primitive::{Operator, Sign, Type};
+use crate::primitive::{Arithmetic, Operator, Sign, Type};
 
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct Program {
@@ -68,6 +68,11 @@ pub(crate) enum Kind<T> {
     },
     Local(LocalId),
     Not(Box<Expr<T>>),
+    Arithmetic {
+        operator: Arithmetic,
+        left: Box<Expr<T>>,
+        right: Box<Expr<T>>,
+    },
     Binary {
         operator: Operator,
         left: Box<Expr<T>>,
@@ -112,6 +117,15 @@ impl<T> Expr<T> {
             Kind::Integer { sign, magnitude } => Kind::Integer { sign, magnitude },
             Kind::Local(local) => Kind::Local(local),
             Kind::Not(operand) => Kind::Not(Box::new(operand.map(convert))),
+            Kind::Arithmetic {
+                operator,
+                left,
+                right,
+            } => Kind::Arithmetic {
+                operator,
+                left: Box::new(left.map(convert)),
+                right: Box::new(right.map(convert)),
+            },
             Kind::Binary {
                 operator,
                 left,

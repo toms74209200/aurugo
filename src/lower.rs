@@ -1,18 +1,21 @@
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 
 use crate::go;
 use crate::names::{LocalName, PackageName};
-use crate::primitive::Type;
+use crate::primitive::{Arithmetic, Type};
 use crate::program::{Block, Expr, Function, Kind, Let, Local, LocalId, Program, Tail, Usage};
 
 pub(crate) fn lower(package: &PackageName, program: &Program) -> go::File {
+    let lowered = program.functions.iter().map(function);
+    let (functions, helpers): (_, Vec<_>) = lowered.unzip();
     go::File {
         package: package.clone(),
-        functions: program.functions.iter().map(function).collect(),
+        functions,
+        helpers: helpers.into_iter().flatten().collect(),
     }
 }
 
-fn function(source: &Function) -> go::Function {
+fn function(source: &Function) -> (go::Function, BTreeSet<go::Helper>) {
     let visible = source
         .parameters
         .iter()
@@ -32,19 +35,22 @@ fn function(source: &Function) -> go::Function {
             .zip(visible.clone())
             .collect(),
         visible,
+        helpers: BTreeSet::new(),
     };
-    go::Function {
+    let function = go::Function {
         name: source.name.clone(),
         parameters,
         result: source.result,
         body: lowering.block(&source.body),
-    }
+    };
+    (function, lowering.helpers)
 }
 
 struct Lowering<'a> {
     locals: &'a [Local<Type>],
     names: HashMap<LocalId, LocalName>,
     visible: Vec<LocalName>,
+    helpers: BTreeSet<go::Helper>,
 }
 
 impl Lowering<'_> {
@@ -86,7 +92,7 @@ impl Lowering<'_> {
         lets.into_iter().chain([tail]).collect()
     }
 
-    fn expr(&self, source: &Expr<Type>) -> go::Expr {
+    fn expr(&mut self, source: &Expr<Type>) -> go::Expr {
         match &source.kind {
             Kind::Bool(value) => go::Expr::Bool(*value),
             Kind::Integer { sign, magnitude } => go::Expr::Integer {
@@ -95,6 +101,35 @@ impl Lowering<'_> {
             },
             Kind::Local(local) => go::Expr::Local(self.names[local].clone()),
             Kind::Not(operand) => go::Expr::Not(Box::new(self.expr(operand))),
+            Kind::Arithmetic {
+                operator,
+                left,
+                right,
+            } => {
+                let (type_argument, divisor) = match (&left.kind, &right.kind) {
+                    (Kind::Integer { .. }, Kind::Integer { .. }) => (Some(source.ty), None),
+                    (_, Kind::Integer { sign, magnitude }) => {
+                        (None, go::Divisor::new(*sign, *magnitude))
+                    }
+                    _ => (None, None),
+                };
+                if let (Arithmetic::Divide(operator), Some(divisor)) = (operator, divisor) {
+                    return go::Expr::Division {
+                        operator: *operator,
+                        dividend: Box::new(self.expr(left)),
+                        divisor,
+                    };
+                }
+                let helper = go::Helper::Calculate(*operator);
+                self.helpers.insert(helper);
+                go::Expr::Call {
+                    callee: go::Callee::Helper {
+                        helper,
+                        type_argument,
+                    },
+                    arguments: vec![self.expr(left), self.expr(right)],
+                }
+            }
             Kind::Binary {
                 operator,
                 left,
@@ -108,7 +143,7 @@ impl Lowering<'_> {
                 function,
                 arguments,
             } => go::Expr::Call {
-                function: function.clone(),
+                callee: go::Callee::Item(function.clone()),
                 arguments: arguments
                     .iter()
                     .map(|argument| self.expr(argument))
@@ -122,7 +157,7 @@ impl Lowering<'_> {
 mod tests {
     use super::*;
     use crate::names::ItemName;
-    use crate::primitive::{Equality, Integer, Operator, Sign};
+    use crate::primitive::{Division, Equality, Integer, Operator, Sign};
     use std::hash::{BuildHasher, RandomState};
 
     #[test]
@@ -166,6 +201,7 @@ mod tests {
                 result: Type::Bool,
                 body: vec![go::Statement::Return(go::Expr::Bool(true))],
             }],
+            helpers: BTreeSet::new(),
         };
         assert_eq!(lower(&package, &program), expected);
     }
@@ -214,13 +250,13 @@ mod tests {
                     arguments: vec![bool(Kind::Bool(true)), bool(Kind::Bool(false))],
                 },
                 go::Expr::Call {
-                    function: ItemName::from("g"),
+                    callee: go::Callee::Item(ItemName::from("g")),
                     arguments: vec![go::Expr::Bool(true), go::Expr::Bool(false)],
                 },
             ),
         ];
         for (kind, expected) in cases {
-            let lowered = function(&Function {
+            let (lowered, _) = function(&Function {
                 name: ItemName::from("f"),
                 parameters: vec![LocalId(0)],
                 locals: vec![Local {
@@ -251,7 +287,7 @@ mod tests {
                 vec![go::Statement::Discard(LocalName::new("a", &[]))],
             ),
         ] {
-            let lowered = function(&Function {
+            let (lowered, _) = function(&Function {
                 name: ItemName::from("f"),
                 parameters: vec![],
                 locals: vec![Local {
@@ -299,7 +335,7 @@ mod tests {
                 tail: Tail::Value(bool(Kind::Local(local))),
             })
         };
-        let lowered = function(&Function {
+        let (lowered, _) = function(&Function {
             name: ItemName::from("f"),
             parameters: vec![first],
             locals: [first, second, third]
@@ -335,5 +371,96 @@ mod tests {
             otherwise,
         };
         assert_eq!(lowered.body, [expected]);
+    }
+
+    #[test]
+    fn when_lower_with_arithmetic_then_returns_operator_only_where_it_cannot_panic() {
+        let ty = Type::Integer(Integer::I8);
+        let integer = |sign, magnitude| Kind::Integer { sign, magnitude };
+        let written = |sign, magnitude| go::Expr::Integer { sign, magnitude };
+        let local = || go::Expr::Local(LocalName::new("a", &[]));
+        let quotient = Arithmetic::Divide(Division::Quotient);
+        let called = |operator, type_argument, arguments| {
+            let helper = go::Helper::Calculate(operator);
+            let callee = go::Callee::Helper {
+                helper,
+                type_argument,
+            };
+            (go::Expr::Call { callee, arguments }, vec![helper])
+        };
+        let divided = |sign, magnitude| {
+            let division = go::Expr::Division {
+                operator: Division::Quotient,
+                dividend: Box::new(local()),
+                divisor: go::Divisor::new(sign, magnitude).unwrap(),
+            };
+            (division, vec![])
+        };
+        let [positive, negative] = [Sign::Positive, Sign::Negative];
+        let variable = || Kind::Local(LocalId(0));
+        let cases = [
+            (
+                (Arithmetic::Add, variable(), variable()),
+                called(Arithmetic::Add, None, vec![local(), local()]),
+            ),
+            (
+                (Arithmetic::Add, variable(), integer(positive, 2)),
+                called(Arithmetic::Add, None, vec![local(), written(positive, 2)]),
+            ),
+            (
+                (quotient, variable(), variable()),
+                called(quotient, None, vec![local(), local()]),
+            ),
+            (
+                (quotient, variable(), integer(positive, 0)),
+                called(quotient, None, vec![local(), written(positive, 0)]),
+            ),
+            (
+                (quotient, variable(), integer(negative, 1)),
+                called(quotient, None, vec![local(), written(negative, 1)]),
+            ),
+            (
+                (quotient, variable(), integer(positive, 1)),
+                divided(positive, 1),
+            ),
+            (
+                (quotient, variable(), integer(negative, 2)),
+                divided(negative, 2),
+            ),
+            (
+                (quotient, integer(positive, 7), integer(positive, 2)),
+                called(
+                    quotient,
+                    Some(ty),
+                    vec![written(positive, 7), written(positive, 2)],
+                ),
+            ),
+        ];
+        for ((operator, left, right), (expected, helpers)) in cases {
+            let calculation = Expr {
+                ty,
+                kind: Kind::Arithmetic {
+                    operator,
+                    left: Box::new(Expr { ty, kind: left }),
+                    right: Box::new(Expr { ty, kind: right }),
+                },
+            };
+            let (lowered, used) = function(&Function {
+                name: ItemName::from("f"),
+                parameters: vec![LocalId(0)],
+                locals: vec![Local {
+                    name: "a".to_string(),
+                    ty,
+                    usage: Usage::Read,
+                }],
+                result: ty,
+                body: Block {
+                    lets: vec![],
+                    tail: Tail::Value(calculation),
+                },
+            });
+            assert_eq!(lowered.body, [go::Statement::Return(expected)]);
+            assert_eq!(used, BTreeSet::from_iter(helpers));
+        }
     }
 }
