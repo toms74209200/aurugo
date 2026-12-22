@@ -16,7 +16,7 @@ for fixture in tests/fixtures/*/; do
 	mkdir -p "$dir/sample" || exit 2
 	cp "$fixture/main.go" "$dir/" || exit 2
 	printf 'module fixture\n\ngo 1.27\n' >"$dir/go.mod" || exit 2
-	rustc --edition 2024 -A warnings -o "$dir/expected" "$fixture/main.rs" || exit 2
+	rustc --edition 2024 -A warnings -C overflow-checks=on -o "$dir/expected" "$fixture/main.rs" || exit 2
 	"$dir/expected" >"$dir/expected.txt" || exit 2
 	[ -s "$dir/expected.txt" ] || { echo "test-behavior: $name prints nothing" >&2; exit 2; }
 	if ! target/debug/aurugo "$fixture/sample.rs" "$dir/sample"; then
