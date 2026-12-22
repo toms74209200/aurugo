@@ -2,9 +2,8 @@ use std::collections::HashMap;
 
 use crate::error::{Error, Reason};
 use crate::names;
-use crate::program::{
-    Block, Depth, Expr, Function, Integer, Let, Local, Operator, Program, Tail, Type,
-};
+use crate::primitive::{Integer, Operator, Type};
+use crate::program::{Block, Depth, Expr, Function, Let, Local, Program, Tail};
 use crate::syntax::{self, Kind, Name};
 
 struct Signature {
@@ -212,13 +211,7 @@ impl Scope<'_> {
             let (left, ty) = self.expr(left, None)?;
             (left, self.expr(right, Some(ty))?.0, ty)
         };
-        let ordering = match operator {
-            Operator::Less | Operator::LessEqual | Operator::Greater | Operator::GreaterEqual => {
-                true
-            }
-            Operator::And | Operator::Or | Operator::Equal | Operator::NotEqual => false,
-        };
-        if ordering && operands == Type::Bool {
+        if let (Operator::Ordering(_), Type::Bool) = (operator, operands) {
             return Err(unsupported("ordering of", line, "bool"));
         }
         let (left, right) = (Box::new(left), Box::new(right));
@@ -235,6 +228,7 @@ impl Scope<'_> {
 mod tests {
     use super::*;
     use crate::parse::parse;
+    use crate::primitive::{Equality, Logical, Ordering};
 
     #[test]
     fn when_resolve_with_each_type_then_returns_its_type() {
@@ -278,14 +272,49 @@ mod tests {
     #[test]
     fn when_resolve_with_each_operator_then_returns_typed_operands() {
         let cases = [
-            ("true && false", Operator::And, "true", "false"),
-            ("true || false", Operator::Or, "true", "false"),
-            ("true == false", Operator::Equal, "true", "false"),
-            ("true != false", Operator::NotEqual, "true", "false"),
-            ("1u8 < 2", Operator::Less, "1", "2"),
-            ("1 <= 2u8", Operator::LessEqual, "1", "2"),
-            ("(-1) > 2i8", Operator::Greater, "-1", "2"),
-            ("0x10u8 >= 1_0", Operator::GreaterEqual, "16", "10"),
+            (
+                "true && false",
+                Operator::Logical(Logical::And),
+                "true",
+                "false",
+            ),
+            (
+                "true || false",
+                Operator::Logical(Logical::Or),
+                "true",
+                "false",
+            ),
+            (
+                "true == false",
+                Operator::Equality(Equality::Equal),
+                "true",
+                "false",
+            ),
+            (
+                "true != false",
+                Operator::Equality(Equality::NotEqual),
+                "true",
+                "false",
+            ),
+            ("1u8 < 2", Operator::Ordering(Ordering::Less), "1", "2"),
+            (
+                "1 <= 2u8",
+                Operator::Ordering(Ordering::LessEqual),
+                "1",
+                "2",
+            ),
+            (
+                "(-1) > 2i8",
+                Operator::Ordering(Ordering::Greater),
+                "-1",
+                "2",
+            ),
+            (
+                "0x10u8 >= 1_0",
+                Operator::Ordering(Ordering::GreaterEqual),
+                "16",
+                "10",
+            ),
         ];
         for (body, operator, left, right) in cases {
             let source = format!("fn f() -> bool {{ {body} }}");

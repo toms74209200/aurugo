@@ -3,7 +3,7 @@ use crate::parse::combinator::{
 };
 use crate::parse::input::Input;
 use crate::parse::token::{integer, keyword, name, symbol};
-use crate::program::Operator;
+use crate::primitive::{Equality, Logical, Operator, Ordering};
 use crate::syntax::{Block, Expr, Function, Kind, Let, Param, Tail};
 
 pub(crate) fn function(input: Input<'_>) -> Parsed<'_, Function> {
@@ -80,16 +80,16 @@ fn binary(left: Expr, operator: Operator, right: Expr) -> Expr {
 fn expr(input: Input<'_>) -> Parsed<'_, Expr> {
     let operator = |text, operator| map(symbol(text), move |()| operator);
     let equality = either(
-        operator("==", Operator::Equal),
-        operator("!=", Operator::NotEqual),
+        operator("==", Operator::Equality(Equality::Equal)),
+        operator("!=", Operator::Equality(Equality::NotEqual)),
     );
     let less = either(
-        operator("<=", Operator::LessEqual),
-        operator("<", Operator::Less),
+        operator("<=", Operator::Ordering(Ordering::LessEqual)),
+        operator("<", Operator::Ordering(Ordering::Less)),
     );
     let greater = either(
-        operator(">=", Operator::GreaterEqual),
-        operator(">", Operator::Greater),
+        operator(">=", Operator::Ordering(Ordering::GreaterEqual)),
+        operator(">", Operator::Ordering(Ordering::Greater)),
     );
     let comparing = either(equality, either(less, greater));
     let comparison = map(
@@ -99,8 +99,16 @@ fn expr(input: Input<'_>) -> Parsed<'_, Expr> {
             None => left,
         },
     );
-    let conjunction = chain(comparison, operator("&&", Operator::And), binary);
-    let disjunction = chain(conjunction, operator("||", Operator::Or), binary);
+    let conjunction = chain(
+        comparison,
+        operator("&&", Operator::Logical(Logical::And)),
+        binary,
+    );
+    let disjunction = chain(
+        conjunction,
+        operator("||", Operator::Logical(Logical::Or)),
+        binary,
+    );
     disjunction(input)
 }
 

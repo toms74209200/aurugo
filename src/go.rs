@@ -1,7 +1,7 @@
 use std::fmt::{Display, Formatter, Result};
 
 use crate::names::PackageName;
-use crate::program::{Integer, Operator, Type};
+use crate::primitive::{Equality, Integer, Logical, Operator, Ordering, Type};
 
 pub(crate) struct File {
     pub(crate) package: PackageName,
@@ -110,14 +110,14 @@ impl Display for Type {
 impl Display for Operator {
     fn fmt(&self, f: &mut Formatter<'_>) -> Result {
         f.write_str(match self {
-            Operator::And => "&&",
-            Operator::Or => "||",
-            Operator::Equal => "==",
-            Operator::NotEqual => "!=",
-            Operator::Less => "<",
-            Operator::LessEqual => "<=",
-            Operator::Greater => ">",
-            Operator::GreaterEqual => ">=",
+            Operator::Logical(Logical::And) => "&&",
+            Operator::Logical(Logical::Or) => "||",
+            Operator::Equality(Equality::Equal) => "==",
+            Operator::Equality(Equality::NotEqual) => "!=",
+            Operator::Ordering(Ordering::Less) => "<",
+            Operator::Ordering(Ordering::LessEqual) => "<=",
+            Operator::Ordering(Ordering::Greater) => ">",
+            Operator::Ordering(Ordering::GreaterEqual) => ">=",
         })
     }
 }
@@ -126,14 +126,9 @@ impl Expr {
     fn precedence(&self) -> u8 {
         match self {
             Expr::Binary { operator, .. } => match operator {
-                Operator::Or => 1,
-                Operator::And => 2,
-                Operator::Equal
-                | Operator::NotEqual
-                | Operator::Less
-                | Operator::LessEqual
-                | Operator::Greater
-                | Operator::GreaterEqual => 3,
+                Operator::Logical(Logical::Or) => 1,
+                Operator::Logical(Logical::And) => 2,
+                Operator::Equality(_) | Operator::Ordering(_) => 3,
             },
             Expr::Literal(_) | Expr::Name(_) | Expr::Not(_) | Expr::Call { .. } => 4,
         }
@@ -198,14 +193,14 @@ mod tests {
     #[test]
     fn when_display_with_each_operator_then_returns_go_operator() {
         let cases = [
-            (Operator::And, "a && b"),
-            (Operator::Or, "a || b"),
-            (Operator::Equal, "a == b"),
-            (Operator::NotEqual, "a != b"),
-            (Operator::Less, "a < b"),
-            (Operator::LessEqual, "a <= b"),
-            (Operator::Greater, "a > b"),
-            (Operator::GreaterEqual, "a >= b"),
+            (Operator::Logical(Logical::And), "a && b"),
+            (Operator::Logical(Logical::Or), "a || b"),
+            (Operator::Equality(Equality::Equal), "a == b"),
+            (Operator::Equality(Equality::NotEqual), "a != b"),
+            (Operator::Ordering(Ordering::Less), "a < b"),
+            (Operator::Ordering(Ordering::LessEqual), "a <= b"),
+            (Operator::Ordering(Ordering::Greater), "a > b"),
+            (Operator::Ordering(Ordering::GreaterEqual), "a >= b"),
         ];
         for (operator, expected) in cases {
             let left = Box::new(Expr::Name("a".to_string()));
@@ -222,9 +217,21 @@ mod tests {
     #[test]
     fn when_display_with_nested_binary_then_returns_needed_parentheses() {
         let cases = [
-            (Operator::And, Operator::Or, "(a || b) && (a || b)"),
-            (Operator::Or, Operator::And, "a && b || a && b"),
-            (Operator::And, Operator::And, "a && b && (a && b)"),
+            (
+                Operator::Logical(Logical::And),
+                Operator::Logical(Logical::Or),
+                "(a || b) && (a || b)",
+            ),
+            (
+                Operator::Logical(Logical::Or),
+                Operator::Logical(Logical::And),
+                "a && b || a && b",
+            ),
+            (
+                Operator::Logical(Logical::And),
+                Operator::Logical(Logical::And),
+                "a && b && (a && b)",
+            ),
         ];
         for (outer, inner, expected) in cases {
             let [left, right] = [(); 2].map(|()| {
@@ -246,7 +253,7 @@ mod tests {
     #[test]
     fn when_display_with_not_then_returns_operand_bound_tighter() {
         let less = Expr::Binary {
-            operator: Operator::Less,
+            operator: Operator::Ordering(Ordering::Less),
             left: Box::new(Expr::Name("a".to_string())),
             right: Box::new(Expr::Literal("1".to_string())),
         };

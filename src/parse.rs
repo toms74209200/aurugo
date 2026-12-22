@@ -40,7 +40,7 @@ fn unexpected(failure: Failure<'_>) -> Error {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::program::Operator;
+    use crate::primitive::{Equality, Operator};
     use crate::syntax::{Block, Expr, Integer, Kind, Let, Name, Param, Tail};
 
     #[test]
@@ -57,7 +57,7 @@ mod tests {
             })
         };
         let equal = Kind::Binary {
-            operator: Operator::Equal,
+            operator: Operator::Equality(Equality::Equal),
             left: local("a"),
             right: local("b"),
         };

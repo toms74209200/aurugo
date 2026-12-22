@@ -4,6 +4,7 @@ mod go;
 mod lower;
 mod names;
 mod parse;
+mod primitive;
 mod program;
 mod resolve;
 mod syntax;

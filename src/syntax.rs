@@ -1,4 +1,4 @@
-use crate::program::Operator;
+use crate::primitive::Operator;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Name {

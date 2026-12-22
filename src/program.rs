@@ -1,22 +1,4 @@
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Integer {
-    I8,
-    I16,
-    I32,
-    I64,
-    Isize,
-    U8,
-    U16,
-    U32,
-    U64,
-    Usize,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Type {
-    Bool,
-    Integer(Integer),
-}
+use crate::primitive::{Operator, Type};
 
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct Program {
@@ -61,18 +43,6 @@ pub(crate) enum Tail {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Depth(pub(crate) usize);
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Operator {
-    And,
-    Or,
-    Equal,
-    NotEqual,
-    Less,
-    LessEqual,
-    Greater,
-    GreaterEqual,
-}
 
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Expr {

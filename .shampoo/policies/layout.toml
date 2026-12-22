@@ -1,7 +1,7 @@
 review = true
 text = '''
 - `src/main.rs` is the only file with side effects: it reads the arguments and the file, calls the library and writes the result. Everything else is pure
-- Each stage of the translation is one module and passes the next one a value of its own type: `parse` (text → `syntax`), `resolve` (`syntax` → `program`), `lower` (`program` → `go`), and `go` prints itself. A stage does not reach into another one's
+- Each stage of the translation is one module and passes the next one a value of its own type: `parse` (text → `syntax`), `resolve` (`syntax` → `program`), `lower` (`program` → `go`), and `go` prints itself. A stage does not reach into another one's. What Rust and Go share, such as the integer types, is in src/primitive.rs, which belongs to no stage
 - Go text is produced only in src/go.rs. The other stages build values, never pieces of Go text
 - One responsibility per file, named after it in snake_case
 - White-box tests sit at the end of their file as `#[cfg(test)] mod tests`'''
