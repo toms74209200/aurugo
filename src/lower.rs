@@ -1,5 +1,5 @@
 use crate::go;
-use crate::names::{self, PackageName};
+use crate::names::{LocalName, PackageName};
 use crate::program::{Block, Depth, Expr, Function, Program, Tail};
 
 pub(crate) fn lower(package: &PackageName, program: &Program) -> go::File {
@@ -12,23 +12,23 @@ pub(crate) fn lower(package: &PackageName, program: &Program) -> go::File {
 
 fn function(source: &Function) -> go::Function {
     let locals = source.params.iter().fold(Vec::new(), |taken, param| {
-        let name = names::local(&param.name, &taken);
+        let name = LocalName::new(&param.name, &taken);
         [taken, vec![name]].concat()
     });
     let types = source.params.iter().map(|param| param.ty);
     go::Function {
-        name: names::exported(&source.name),
+        name: source.name.clone(),
         parameters: locals.iter().cloned().zip(types).collect(),
         result: source.result,
         body: block(&source.body, locals),
     }
 }
 
-fn block(source: &Block, outer: Vec<String>) -> Vec<go::Statement> {
+fn block(source: &Block, outer: Vec<LocalName>) -> Vec<go::Statement> {
     let (lets, locals) = source.lets.iter().enumerate().fold(
         (Vec::new(), outer),
         |(statements, locals), (index, binding)| {
-            let name = names::local(&binding.local.name, &locals);
+            let name = LocalName::new(&binding.local.name, &locals);
             let depth = Depth(locals.len());
             let used = source.lets[index + 1..]
                 .iter()
@@ -63,7 +63,7 @@ fn block(source: &Block, outer: Vec<String>) -> Vec<go::Statement> {
     lets.into_iter().chain([tail]).collect()
 }
 
-fn expr(source: &Expr, locals: &[String]) -> go::Expr {
+fn expr(source: &Expr, locals: &[LocalName]) -> go::Expr {
     match source {
         Expr::Bool(value) => go::Expr::Bool(*value),
         Expr::Integer { sign, magnitude } => go::Expr::Integer {
@@ -82,7 +82,7 @@ fn expr(source: &Expr, locals: &[String]) -> go::Expr {
             right: Box::new(expr(right, locals)),
         },
         Expr::Call { function, args } => go::Expr::Call {
-            function: names::exported(function),
+            function: function.clone(),
             arguments: args.iter().map(|arg| expr(arg, locals)).collect(),
         },
     }

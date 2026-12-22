@@ -1,18 +1,19 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use crate::error::{Error, Reason};
-use crate::names;
+use crate::names::ItemName;
 use crate::primitive::{Integer, Operator, Sign, Type};
 use crate::program::{Block, Depth, Expr, Function, Let, Local, Program, Tail};
 use crate::syntax::{self, Kind, Name};
 
 struct Signature {
+    name: ItemName,
     params: Vec<Local>,
     result: Type,
 }
 
 struct Scope<'a> {
-    signatures: &'a HashMap<String, Signature>,
+    signatures: &'a HashMap<&'a str, &'a Signature>,
     locals: Vec<Local>,
 }
 
@@ -25,46 +26,50 @@ fn unsupported(construct: &'static str, line: usize, name: &str) -> Error {
 }
 
 pub(crate) fn resolve(source: &[syntax::Function]) -> Result<Program, Error> {
-    let signatures = source.iter().try_fold(HashMap::new(), |known, function| {
-        let Name { line, text } = &function.name;
-        let exported = names::exported(text);
-        let taken = known
-            .keys()
-            .any(|other: &String| names::exported(other) == exported);
-        if taken {
-            return Err(unsupported("second function named in Go", *line, &exported));
-        }
-        let params = function
-            .params
-            .iter()
-            .map(|param| {
-                let name = param.name.text.clone();
-                let ty = written_type(&param.ty)?;
-                Ok(Local { name, ty })
-            })
-            .collect::<Result<_, Error>>()?;
-        let result = written_type(&function.result)?;
-        let signature = Signature { params, result };
-        Ok(known
-            .into_iter()
-            .chain([(text.clone(), signature)])
-            .collect())
-    })?;
-    let functions = source
+    let mut names = HashSet::new();
+    let signatures = source
         .iter()
         .map(|function| {
-            let name = function.name.text.clone();
-            let Signature { params, result } = &signatures[&name];
-            let scope = Scope {
-                signatures: &signatures,
-                locals: params.clone(),
-            };
-            let body = scope.block(&function.body, *result)?;
-            Ok(Function {
+            let name = ItemName::from(function.name.text.as_str());
+            if !names.insert(name.clone()) {
+                let line = function.name.line;
+                let construct = "second function named in Go";
+                return Err(unsupported(construct, line, &name.to_string()));
+            }
+            let params = function
+                .params
+                .iter()
+                .map(|param| {
+                    let name = param.name.text.clone();
+                    let ty = written_type(&param.ty)?;
+                    Ok(Local { name, ty })
+                })
+                .collect::<Result<_, Error>>()?;
+            let result = written_type(&function.result)?;
+            Ok(Signature {
                 name,
-                params: params.clone(),
-                result: *result,
-                body,
+                params,
+                result,
+            })
+        })
+        .collect::<Result<Vec<Signature>, Error>>()?;
+
+    let rust_names = source.iter().map(|function| function.name.text.as_str());
+    let callable = rust_names.zip(&signatures).collect();
+
+    let functions = source
+        .iter()
+        .zip(&signatures)
+        .map(|(function, signature)| {
+            let scope = Scope {
+                signatures: &callable,
+                locals: signature.params.clone(),
+            };
+            Ok(Function {
+                name: signature.name.clone(),
+                params: signature.params.clone(),
+                result: signature.result,
+                body: scope.block(&function.body, signature.result)?,
             })
         })
         .collect::<Result<_, Error>>()?;
@@ -195,7 +200,7 @@ impl Scope<'_> {
                 right,
             } => self.binary(*operator, left, right),
             Kind::Call { function, args } => {
-                let Some(signature) = self.signatures.get(function) else {
+                let Some(signature) = self.signatures.get(function.as_str()) else {
                     return Err(unsupported("function", line, function));
                 };
                 let args = args
@@ -203,7 +208,7 @@ impl Scope<'_> {
                     .zip(&signature.params)
                     .map(|(arg, param)| Ok(self.expr(arg, Some(param.ty))?.0))
                     .collect::<Result<_, Error>>()?;
-                let function = function.clone();
+                let function = signature.name.clone();
                 Ok((Expr::Call { function, args }, signature.result))
             }
         }
@@ -260,7 +265,7 @@ mod tests {
         for (written, ty) in cases {
             let source = format!("fn f(a: {written}) -> {written} {{ a }}");
             let expected = Function {
-                name: "f".to_string(),
+                name: ItemName::from("f"),
                 params: vec![Local {
                     name: "a".to_string(),
                     ty,

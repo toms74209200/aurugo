@@ -1,6 +1,6 @@
 use std::fmt::{Display, Formatter, Result};
 
-use crate::names::PackageName;
+use crate::names::{ItemName, LocalName, PackageName};
 use crate::primitive::{Equality, Integer, Logical, Operator, Ordering, Sign, Type};
 
 #[derive(Debug, PartialEq, Eq)]
@@ -11,8 +11,8 @@ pub(crate) struct File {
 
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct Function {
-    pub(crate) name: String,
-    pub(crate) parameters: Vec<(String, Type)>,
+    pub(crate) name: ItemName,
+    pub(crate) parameters: Vec<(LocalName, Type)>,
     pub(crate) result: Type,
     pub(crate) body: Vec<Statement>,
 }
@@ -20,11 +20,11 @@ pub(crate) struct Function {
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Statement {
     Var {
-        name: String,
+        name: LocalName,
         ty: Type,
         init: Expr,
     },
-    Discard(String),
+    Discard(LocalName),
     Return(Expr),
     If {
         condition: Expr,
@@ -40,7 +40,7 @@ pub(crate) enum Expr {
         sign: Sign,
         magnitude: u128,
     },
-    Local(String),
+    Local(LocalName),
     Not(Box<Expr>),
     Binary {
         operator: Operator,
@@ -48,7 +48,7 @@ pub(crate) enum Expr {
         right: Box<Expr>,
     },
     Call {
-        function: String,
+        function: ItemName,
         arguments: Vec<Expr>,
     },
 }
@@ -327,7 +327,8 @@ mod tests {
 
     #[test]
     fn when_display_with_call_then_returns_arguments_between_commas() {
-        let local = format!("local{}", RandomState::new().hash_one("local"));
+        let random = RandomState::new().hash_one("local");
+        let local = LocalName::new(&format!("local{random}"), &[]);
         let binary = Expr::Binary {
             operator: Operator::Logical(Logical::Or),
             left: Box::new(Expr::Bool(true)),
@@ -342,7 +343,7 @@ mod tests {
         ];
         for (arguments, expected) in cases {
             let call = Expr::Call {
-                function: "Called".to_string(),
+                function: ItemName::from("Called"),
                 arguments,
             };
             assert_eq!(call.to_string(), expected);
@@ -353,20 +354,20 @@ mod tests {
     fn when_display_with_file_then_returns_each_statement_at_its_indent() {
         let package = format!("p{}", RandomState::new().hash_one("package"));
         let inner = Statement::If {
-            condition: Expr::Local("a".to_string()),
+            condition: Expr::Local(LocalName::new("a", &[])),
             then: vec![Statement::Return(Expr::Bool(true))],
             otherwise: vec![Statement::Return(Expr::Bool(false))],
         };
         let outer = Statement::If {
-            condition: Expr::Local("b".to_string()),
+            condition: Expr::Local(LocalName::new("b", &[])),
             then: vec![inner],
             otherwise: vec![
                 Statement::Var {
-                    name: "c".to_string(),
+                    name: LocalName::new("c", &[]),
                     ty: Type::Bool,
                     init: Expr::Bool(true),
                 },
-                Statement::Discard("c".to_string()),
+                Statement::Discard(LocalName::new("c", &[])),
                 Statement::Return(Expr::Bool(true)),
             ],
         };
@@ -374,13 +375,16 @@ mod tests {
             package: package.parse().unwrap(),
             functions: vec![
                 Function {
-                    name: "First".to_string(),
-                    parameters: vec![("a".to_string(), Type::Bool), ("b".to_string(), Type::Bool)],
+                    name: ItemName::from("First"),
+                    parameters: vec![
+                        (LocalName::new("a", &[]), Type::Bool),
+                        (LocalName::new("b", &[]), Type::Bool),
+                    ],
                     result: Type::Bool,
                     body: vec![outer],
                 },
                 Function {
-                    name: "Second".to_string(),
+                    name: ItemName::from("Second"),
                     parameters: vec![],
                     result: Type::Bool,
                     body: vec![Statement::Return(Expr::Bool(true))],

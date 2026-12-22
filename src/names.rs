@@ -59,36 +59,57 @@ impl std::fmt::Display for PackageName {
     }
 }
 
-pub(crate) fn exported(rust_name: &str) -> String {
-    let pascal: String = rust_name
-        .split('_')
-        .flat_map(|word| {
-            let mut rest = word.chars();
-            let first = rest.next().into_iter().flat_map(char::to_uppercase);
-            first.chain(rest).collect::<Vec<char>>()
-        })
-        .collect();
-    if pascal.starts_with(char::is_uppercase) {
-        pascal
-    } else {
-        format!("X{pascal}")
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) struct ItemName(String);
+
+impl std::fmt::Display for ItemName {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
     }
 }
 
-pub(crate) fn local(rust_name: &str, taken: &[String]) -> String {
-    let reserved = KEYWORDS.contains(&rust_name)
-        || PREDECLARED.contains(&rust_name)
-        || rust_name.starts_with(char::is_uppercase);
-    let base = if reserved {
-        format!("{rust_name}_")
-    } else {
-        rust_name.to_string()
-    };
-    let numbered = (2..).map(|n| format!("{base}{n}"));
-    std::iter::once(base.clone())
-        .chain(numbered)
-        .find(|name| !taken.contains(name))
-        .unwrap_or(base)
+impl From<&str> for ItemName {
+    fn from(rust_name: &str) -> Self {
+        let pascal: String = rust_name
+            .split('_')
+            .flat_map(|word| {
+                let mut rest = word.chars();
+                let first = rest.next().into_iter().flat_map(char::to_uppercase);
+                first.chain(rest).collect::<Vec<char>>()
+            })
+            .collect();
+        if pascal.starts_with(char::is_uppercase) {
+            ItemName(pascal)
+        } else {
+            ItemName(format!("X{pascal}"))
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct LocalName(String);
+
+impl std::fmt::Display for LocalName {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl LocalName {
+    pub(crate) fn new(rust_name: &str, visible: &[LocalName]) -> Self {
+        let reserved = KEYWORDS.contains(&rust_name)
+            || PREDECLARED.contains(&rust_name)
+            || rust_name.starts_with(char::is_uppercase);
+        let base = if reserved {
+            format!("{rust_name}_")
+        } else {
+            rust_name.to_string()
+        };
+        let free = |name: &String| visible.iter().all(|other| other.0 != *name);
+        let numbered = (2..).map(|n| format!("{base}{n}"));
+        let name = std::iter::once(base.clone()).chain(numbered).find(free);
+        LocalName(name.unwrap_or(base))
+    }
 }
 
 #[cfg(test)]
@@ -113,7 +134,7 @@ mod tests {
     }
 
     #[test]
-    fn when_exported_with_rust_names_then_returns_pascal_case() {
+    fn when_item_name_with_rust_names_then_returns_pascal_case() {
         let cases = [
             ("larger_of", "LargerOf"),
             ("_hidden", "Hidden"),
@@ -121,12 +142,12 @@ mod tests {
             ("値", "X値"),
         ];
         for (rust, go) in cases {
-            assert_eq!(exported(rust), go);
+            assert_eq!(ItemName::from(rust).to_string(), go);
         }
     }
 
     #[test]
-    fn when_local_with_name_and_taken_names_then_returns_free_name() {
+    fn when_local_name_with_visible_names_then_returns_free_name() {
         let cases: [(&str, &[&str], &str); 6] = [
             ("x", &[], "x"),
             ("x", &["x"], "x2"),
@@ -135,9 +156,12 @@ mod tests {
             ("uint8", &["uint8_"], "uint8_2"),
             ("Max", &[], "Max_"),
         ];
-        for (rust, taken, go) in cases {
-            let taken: Vec<String> = taken.iter().map(|name| name.to_string()).collect();
-            assert_eq!(local(rust, &taken), go);
+        for (rust, visible, go) in cases {
+            let visible: Vec<LocalName> = visible
+                .iter()
+                .map(|name| LocalName(name.to_string()))
+                .collect();
+            assert_eq!(LocalName::new(rust, &visible).to_string(), go);
         }
     }
 }
