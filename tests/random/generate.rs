@@ -46,7 +46,7 @@ const TEXTS: [&str; 10] = [
         ""#,
 ];
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq)]
 enum Type {
     Bool,
     U8,
@@ -60,7 +60,7 @@ enum Type {
     Chain,
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Clone, Copy)]
 enum Library {
     Option(Type),
     Result(Type, Type),
@@ -157,7 +157,7 @@ impl Type {
     }
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Clone, Copy)]
 enum Literals {
     WithSuffix,
     TypedByContext,
@@ -167,7 +167,7 @@ type Scope = Vec<(&'static str, Type)>;
 
 type Fields = Vec<(&'static str, Type)>;
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 enum Variant {
     Unit,
     Tuple(Vec<Type>),
@@ -199,7 +199,7 @@ impl Variant {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, PartialEq)]
 enum Bound {
     Value,
     Reference,

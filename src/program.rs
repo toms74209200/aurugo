@@ -77,7 +77,6 @@ pub(crate) enum Type {
     Result(Rc<Type>, Rc<Type>),
 }
 
-#[derive(Debug)]
 pub(crate) struct TooManyParts;
 
 impl Type {
@@ -113,7 +112,7 @@ impl Type {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) struct TypeId(pub(crate) usize);
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) enum StrMethod {
     Len,
     IsEmpty,

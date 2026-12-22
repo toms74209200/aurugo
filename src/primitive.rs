@@ -39,7 +39,7 @@ pub(crate) enum Ordering {
     GreaterEqual,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) enum Arithmetic {
     Add,
     Subtract,

@@ -1,6 +1,6 @@
 use crate::names::ExportedName;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) enum LibraryType {
     Option,
     Result,
@@ -72,7 +72,6 @@ impl Constructor {
     }
 }
 
-#[derive(Clone, Copy)]
 pub(crate) enum Payload {
     Value,
     Error,
