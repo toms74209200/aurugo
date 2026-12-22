@@ -853,8 +853,9 @@ mod tests {
             (in_parentheses, "!(S{} == S{} == true)"),
         ];
         for (condition, expected) in cases {
+            let package = format!("p{}", RandomState::new().hash_one("package"));
             let file = File {
-                package: "p".parse().unwrap(),
+                package: package.parse().unwrap(),
                 structs: vec![],
                 functions: vec![Function {
                     name: ExportedName::from("f"),
