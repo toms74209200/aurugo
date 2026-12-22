@@ -32,12 +32,13 @@ the last part of <outdir> names the Go package: lowercase letters and digits, no
 printf 'pub fn is_zero(a: u8) -> bool {\n    a == 0\n}\n' >supported.rs || exit 2
 cp supported.rs $'a\xff.rs' || exit 2
 cp supported.rs supported.v1.rs || exit 2
-chain=$(printf ' && a%.0s' {1..256})
+calculation=$(printf ' * a%.0s' {1..256})$(printf ' + a%.0s' {1..256})
+condition=$(printf ' && b%.0s' {1..256})$(printf ' || b%.0s' {1..256})
 tallest=a
 for _ in {1..127}; do
-	tallest="($tallest)$chain"
+	tallest="count($tallest$calculation == a$condition)"
 done
-printf 'fn tallest(a: bool) -> bool {\n    %s\n}\n' "$tallest" >tallest.rs || exit 2
+printf 'fn count(b: bool) -> u8 {\n    1\n}\nfn tallest(a: u8, b: bool) -> u8 {\n    %s\n}\n' "$tallest" >tallest.rs || exit 2
 printf 'not a directory\n' >occupied || exit 2
 mkdir -p blocked/supported.go || exit 2
 
