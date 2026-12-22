@@ -4,7 +4,7 @@ use crate::primitive::{Arithmetic, Operator, Sign};
 use crate::program::{Block, Expr, Function, Kind, Let, Local, LocalId, Referent, Type, Usage};
 use crate::resolve::library::str_method;
 use crate::resolve::unknowns::{Inferred, Literal, Mismatch, Unknown, Unknowns, Unsolved};
-use crate::resolve::{Definition, Equality, Items, Signature, integer, ty};
+use crate::resolve::{Definition, DerivedEquality, Items, Signature, integer, ty};
 use crate::syntax;
 
 const REFERENCE_TO_STR: Inferred = Inferred::Known(Type::Reference(Referent::Str));
@@ -344,7 +344,7 @@ impl Inference<'_> {
                         Operator::Equality(_),
                         Some(Definition {
                             rust_name,
-                            equality: Equality::Missing,
+                            equality: DerivedEquality::Missing,
                             ..
                         }),
                     ) => return unsupported("equality of", &rust_name.text),

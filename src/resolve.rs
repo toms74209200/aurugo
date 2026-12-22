@@ -20,7 +20,7 @@ struct Definition<'a> {
     rust_name: &'a syntax::Name,
     name: ExportedName,
     fields: Vec<Field<'a>>,
-    equality: Equality,
+    equality: DerivedEquality,
 }
 
 struct Field<'a> {
@@ -29,9 +29,9 @@ struct Field<'a> {
     ty: Type,
 }
 
-enum Equality {
+enum DerivedEquality {
     Missing,
-    Derived,
+    Present,
 }
 
 impl Definition<'_> {
@@ -153,12 +153,12 @@ fn distinct<'a>(
     Ok(names)
 }
 
-fn equality(derives: &[syntax::Name]) -> Result<Equality, Error> {
+fn equality(derives: &[syntax::Name]) -> Result<DerivedEquality, Error> {
     derives
         .iter()
-        .try_fold(Equality::Missing, |equality, derive| {
+        .try_fold(DerivedEquality::Missing, |equality, derive| {
             match derive.text.as_str() {
-                "PartialEq" => Ok(Equality::Derived),
+                "PartialEq" => Ok(DerivedEquality::Present),
                 "Clone" | "Copy" | "Debug" | "Default" | "Eq" | "Hash" | "Ord" | "PartialOrd" => {
                     Ok(equality)
                 }
