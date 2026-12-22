@@ -4,6 +4,8 @@ use std::path::PathBuf;
 const SEED: u64 = 13;
 const FUNCTIONS: usize = 2500;
 const DEEPEST: u32 = 5;
+const STRUCTS: usize = 6;
+const FIELDS: [&str; 7] = ["a", "value", "r#type", "x_y", "len", "d", "string"];
 const NAMES: [&str; 9] = ["a", "b", "c", "d", "x", "value", "value2", "len", "string"];
 
 const TEXTS: [&str; 10] = [
@@ -29,10 +31,11 @@ enum Type {
     Usize,
     Str,
     String,
+    Struct(usize),
 }
 
 impl Type {
-    const ALL: [Type; 7] = [
+    const BASIC: [Type; 7] = [
         Type::Bool,
         Type::U8,
         Type::I8,
@@ -43,33 +46,41 @@ impl Type {
     ];
     const INTEGERS: [Type; 4] = [Type::U8, Type::I8, Type::I64, Type::Usize];
 
-    fn in_rust(self) -> &'static str {
+    fn all() -> Vec<Type> {
+        let structs = (0..STRUCTS).map(Type::Struct);
+        Type::BASIC.into_iter().chain(structs).collect()
+    }
+
+    fn in_rust(self) -> String {
         match self {
-            Type::Bool => "bool",
-            Type::U8 => "u8",
-            Type::I8 => "i8",
-            Type::I64 => "i64",
-            Type::Usize => "usize",
-            Type::Str => "&str",
-            Type::String => "String",
+            Type::Bool => "bool".to_string(),
+            Type::U8 => "u8".to_string(),
+            Type::I8 => "i8".to_string(),
+            Type::I64 => "i64".to_string(),
+            Type::Usize => "usize".to_string(),
+            Type::Str => "&'static str".to_string(),
+            Type::String => "String".to_string(),
+            Type::Struct(id) => format!("S{id}"),
         }
     }
 
-    fn in_go(self) -> &'static str {
+    fn in_go(self) -> String {
         match self {
-            Type::Bool => "bool",
-            Type::U8 => "uint8",
-            Type::I8 => "int8",
-            Type::I64 => "int64",
-            Type::Usize => "uint",
-            Type::Str | Type::String => "string",
+            Type::Bool => "bool".to_string(),
+            Type::U8 => "uint8".to_string(),
+            Type::I8 => "int8".to_string(),
+            Type::I64 => "int64".to_string(),
+            Type::Usize => "uint".to_string(),
+            Type::Str | Type::String => "string".to_string(),
+            Type::Struct(id) => format!("sample.S{id}"),
         }
     }
 
-    fn in_names(self) -> &'static str {
+    fn in_names(self) -> String {
         match self {
-            Type::Str => "str",
-            Type::String => "owned",
+            Type::Str => "str".to_string(),
+            Type::String => "owned".to_string(),
+            Type::Struct(id) => format!("s{id}"),
             _ => self.in_rust(),
         }
     }
@@ -83,7 +94,10 @@ enum Literals {
 
 type Scope = Vec<(&'static str, Type)>;
 
+type Fields = Vec<(&'static str, Type)>;
+
 struct Generator {
+    structs: Vec<Fields>,
     state: u64,
     calls: usize,
 }
@@ -100,9 +114,100 @@ impl Generator {
         choices[self.below(choices.len())]
     }
 
+    fn shuffled<T: Copy>(&mut self, items: &[T]) -> Vec<T> {
+        let start = (Vec::new(), items.to_vec());
+        let (shuffled, _) = items.iter().fold(start, |(mut shuffled, mut left), _| {
+            shuffled.push(left.swap_remove(self.below(left.len())));
+            (shuffled, left)
+        });
+        shuffled
+    }
+
+    fn structure(&mut self, id: usize) -> Fields {
+        let inner = (0..id / 2).map(Type::Struct);
+        let types: Vec<Type> = Type::BASIC
+            .into_iter()
+            .chain(inner.clone())
+            .chain(inner)
+            .collect();
+        let names = self.shuffled(&FIELDS);
+        let count = 2 + self.below(3);
+        let fields = names.into_iter().take(count);
+        fields.map(|name| (name, self.one_of(&types))).collect()
+    }
+
+    fn is_copy(&self, ty: Type) -> bool {
+        match ty {
+            Type::String => false,
+            Type::Struct(id) => self.structs[id].iter().all(|(_, ty)| self.is_copy(*ty)),
+            _ => true,
+        }
+    }
+
+    fn copied(&self, ty: Type, place: &str) -> String {
+        match ty {
+            Type::String => format!("{place}.to_string()"),
+            Type::Struct(id) if !self.is_copy(ty) => {
+                let fields = self.structs[id].iter().map(|(name, ty)| {
+                    format!("{name}: {}", self.copied(*ty, &format!("{place}.{name}")))
+                });
+                format!("S{id} {{ {} }}", fields.collect::<Vec<_>>().join(", "))
+            }
+            _ => place.to_string(),
+        }
+    }
+
+    fn literal(&mut self, id: usize, scope: &Scope, depth: u32) -> String {
+        let fields = self.structs[id].clone();
+        let fields = self.shuffled(&fields).into_iter().map(|(name, ty)| {
+            if self.is_copy(ty) && variables(scope, ty).contains(&name) {
+                return name.to_string();
+            }
+            let value = self.expr(ty, Literals::TypedByContext, scope, depth);
+            format!("{name}: {value}")
+        });
+        format!("S{id} {{ {} }}", fields.collect::<Vec<_>>().join(", "))
+    }
+
+    fn field(&mut self, ty: Type, scope: &Scope, depth: u32) -> Option<String> {
+        let structs = self.structs.iter().enumerate();
+        let places = structs.flat_map(|(id, fields)| fields.iter().map(move |field| (id, field)));
+        let places: Vec<(usize, &str)> = places
+            .filter(|(_, (_, other))| *other == ty)
+            .map(|(id, (name, _))| (id, *name))
+            .collect();
+        if places.is_empty() {
+            return None;
+        }
+        let (id, name) = self.one_of(&places);
+        let variables = variables(scope, Type::Struct(id));
+        if !variables.is_empty() && self.below(2) == 0 {
+            let place = format!("{}.{name}", self.one_of(&variables));
+            return Some(self.copied(ty, &place));
+        }
+        let from = self.expr(Type::Struct(id), Literals::TypedByContext, scope, depth);
+        Some(match self.below(3) {
+            0 if self.is_copy(ty) => format!("(&{from}).{name}"),
+            1 => format!("read_s{id}_{}(&{from})", name.trim_start_matches("r#")),
+            _ => format!("({from}).{name}"),
+        })
+    }
+
+    fn comparison_of_structs(&mut self, scope: &Scope, depth: u32) -> String {
+        let ty = Type::Struct(self.below(STRUCTS));
+        let [left, right] = [(); 2].map(|()| self.expr(ty, Literals::TypedByContext, scope, depth));
+        let operator = self.one_of(&["==", "!="]);
+        match self.below(3) {
+            0 => format!("(&{left} {operator} &{right})"),
+            1 => format!("same_{}(&{left}, &{right})", ty.in_names()),
+            _ => format!("({left} {operator} {right})"),
+        }
+    }
+
     fn function(&mut self, number: usize) -> String {
         self.calls = 0;
-        let result = Type::ALL[number % Type::ALL.len()];
+        let types = Type::all();
+        let result = types[number % types.len()];
         let scope = vec![
             ("a", Type::U8),
             ("b", Type::I8),
@@ -111,14 +216,15 @@ impl Generator {
         ];
         let body = self.body(result, Literals::TypedByContext, &scope, DEEPEST);
         let result = result.in_rust();
-        format!("pub fn f{number}(a: u8, b: i8, c: bool, d: &str) -> {result} {{\n    {body}\n}}\n")
+        let parameters = "a: u8, b: i8, c: bool, d: &'static str";
+        format!("pub fn f{number}({parameters}) -> {result} {{\n    {body}\n}}\n")
     }
 
     fn body(&mut self, ty: Type, literals: Literals, scope: &Scope, depth: u32) -> String {
         let start = (String::new(), scope.clone());
         let (lets, scope) = (0..self.below(3)).fold(start, |(lets, scope), _| {
             let name = self.one_of(&NAMES);
-            let ty = self.one_of(&Type::ALL);
+            let ty = self.one_of(&Type::all());
             let (annotation, literals) = match self.below(2) {
                 0 => (String::new(), Literals::WithSuffix),
                 _ => (format!(": {}", ty.in_rust()), Literals::TypedByContext),
@@ -136,7 +242,13 @@ impl Generator {
             return self.leaf(ty, literals, scope);
         };
         let typed = Literals::TypedByContext;
-        match (self.below(18), ty) {
+        let choice = self.below(21);
+        if let 18 | 19 = choice
+            && let Some(field) = self.field(ty, scope, depth)
+        {
+            return field;
+        }
+        match (choice, ty) {
             (0..=2, _) => self.leaf(ty, literals, scope),
             (3..=6, _) => {
                 self.calls += 1;
@@ -151,7 +263,6 @@ impl Generator {
                 let otherwise = self.body(ty, typed, scope, depth);
                 format!("if {condition} {{ {then} }} else {{ {otherwise} }}")
             }
-            (12.., Type::Str) => self.leaf(ty, literals, scope),
             (12, _) => {
                 let name = ty.in_names();
                 let which = self.expr(Type::Bool, typed, scope, depth);
@@ -159,6 +270,9 @@ impl Generator {
                 let second = self.expr(ty, typed, scope, depth);
                 format!("choose_{name}({which}, {first}, {second})")
             }
+            (13.., Type::Str) => self.leaf(ty, literals, scope),
+            (13.., Type::Struct(id)) => self.literal(id, scope, depth),
+            (20, Type::Bool) => self.comparison_of_structs(scope, depth),
             (13, Type::Bool) => format!("!{}", self.expr(ty, typed, scope, depth)),
             (14, Type::Bool) => {
                 let operand = self.one_of(&Type::INTEGERS);
@@ -228,19 +342,17 @@ impl Generator {
         let variables = variables(scope, ty);
         if !variables.is_empty() && self.below(4) > 0 {
             let variable = self.one_of(&variables);
-            return match ty {
-                Type::String => format!("{variable}.to_string()"),
-                _ => variable.to_string(),
-            };
+            return self.copied(ty, variable);
         }
         let suffix = match literals {
             Literals::WithSuffix => ty.in_rust(),
-            Literals::TypedByContext => "",
+            Literals::TypedByContext => String::new(),
         };
         match ty {
             Type::Bool => self.one_of(&["true", "false"]).to_string(),
             Type::Str => self.one_of(&TEXTS).to_string(),
             Type::String => format!("{}.to_string()", self.one_of(&TEXTS)),
+            Type::Struct(id) => self.literal(id, scope, 0),
             Type::U8 | Type::Usize => format!("{}{suffix}", self.one_of(&[0, 1, 2, 3, 100])),
             Type::I8 | Type::I64 => {
                 format!("{}{suffix}", self.one_of(&[-128, -2, -1, 0, 1, 2, 3, 100]))
@@ -262,45 +374,86 @@ fn main() -> Result<(), Error> {
     let directory = std::env::args_os().nth(1).map(PathBuf::from);
     let directory = directory.ok_or(Error::other("usage: random_programs <directory>"))?;
 
-    let known = Type::ALL.map(|ty| {
+    let types = Type::all();
+    let known = types.iter().map(|ty| {
         let (name, written) = (ty.in_names(), ty.in_rust());
-        let trace = format!(
-            "fn trace_{name}(call: u16, traced: {written}) -> {written} {{\n    traced\n}}\n"
-        );
-        let choose = format!(
-            "fn choose_{name}(which: bool, first: {written}, second: {written}) -> {written} {{\n    \
+        format!(
+            "fn trace_{name}(call: u16, traced: {written}) -> {written} {{\n    traced\n}}\n\
+             fn choose_{name}(which: bool, first: {written}, second: {written}) -> {written} {{\n    \
              if which {{ first }} else {{ second }}\n}}\n"
-        );
-        match ty {
-            Type::Str => trace,
-            _ => trace + &choose,
-        }
+        )
     });
     let mut generator = Generator {
+        structs: vec![],
         state: SEED,
         calls: 0,
     };
-    let random = (0..FUNCTIONS).map(|number| generator.function(number));
-    let sample: String = known.into_iter().chain(random).collect();
+    for id in 0..STRUCTS {
+        let structure = generator.structure(id);
+        generator.structs.push(structure);
+    }
+    let random: String = (0..FUNCTIONS)
+        .map(|number| generator.function(number))
+        .collect();
+    let reads = (0..STRUCTS).map(|id| {
+        let equal = format!(
+            "fn same_s{id}(first: &S{id}, second: &S{id}) -> bool {{\n    first == second\n}}\n"
+        );
+        let reads = generator.structs[id].iter().map(|(name, ty)| {
+            let value = generator.copied(*ty, &format!("from.{name}"));
+            let (name, ty) = (name.trim_start_matches("r#"), ty.in_rust());
+            format!("fn read_s{id}_{name}(from: &S{id}) -> {ty} {{\n    {value}\n}}\n")
+        });
+        equal + &reads.collect::<String>()
+    });
+    let reads: String = reads.collect();
+    let structs = (0..STRUCTS).rev().map(|id| {
+        let copy = match generator.is_copy(Type::Struct(id)) {
+            true => "Clone, Copy, ",
+            false => "",
+        };
+        let fields = generator.structs[id]
+            .iter()
+            .zip(["", "pub ", "pub(crate) "].iter().cycle());
+        let fields = fields
+            .map(|((name, ty), visibility)| format!("    {visibility}{name}: {},\n", ty.in_rust()));
+        let fields: String = fields.collect();
+        format!("#[derive({copy}Debug, PartialEq)]\npub struct S{id} {{\n{fields}}}\n")
+    });
+    let structs: String = structs.collect();
+    let sample = known.collect::<String>() + &random + &structs + &reads;
     std::fs::write(directory.join("sample.rs"), sample)?;
 
-    let numbers =
-        |ty| (0..FUNCTIONS).filter(move |number| Type::ALL[number % Type::ALL.len()] == ty);
-    let in_rust = Type::ALL.map(|ty| {
+    let shown = (0..STRUCTS).map(|id| {
+        let fields = &generator.structs[id];
+        let holes = vec!["{}"; fields.len()].join(" ");
+        let values = fields.iter().map(|(name, _)| format!(", self.{name}"));
+        let values: String = values.collect();
+        format!(
+            "impl std::fmt::Display for S{id} {{\n    \
+             fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {{\n        \
+             write!(f, \"{{{{{holes}}}}}\"{values})\n    }}\n}}\n"
+        )
+    });
+    std::fs::write(directory.join("shown.rs"), shown.collect::<String>())?;
+
+    let numbers = |index| (index..FUNCTIONS).step_by(types.len());
+    let in_rust = (0..types.len()).map(|index| {
         let functions =
-            numbers(ty).map(|number| format!("        ({number}, sample::f{number}),\n"));
+            numbers(index).map(|number| format!("        ({number}, sample::f{number}),\n"));
         format!("    show(&[\n{}    ]);\n", functions.collect::<String>())
     });
-    let in_rust = in_rust.concat();
+    let in_rust: String = in_rust.collect();
     let in_rust = format!("use crate::{{sample, show}};\n\npub fn run() {{\n{in_rust}}}\n");
     std::fs::write(directory.join("calls.rs"), in_rust)?;
 
-    let in_go = Type::ALL.map(|ty| {
-        let functions = numbers(ty).map(|number| format!("\t\t{{{number}, sample.F{number}}},\n"));
+    let in_go = types.iter().enumerate().map(|(index, ty)| {
+        let functions =
+            numbers(index).map(|number| format!("\t\t{{{number}, sample.F{number}}},\n"));
         let functions: String = functions.collect();
         format!("\tshow([]function[{}]{{\n{functions}\t}})\n", ty.in_go())
     });
-    let in_go = in_go.concat();
+    let in_go: String = in_go.collect();
     let in_go = format!("package main\n\nimport \"fixture/sample\"\n\nfunc run() {{\n{in_go}}}\n");
     std::fs::write(directory.join("calls.go"), in_go)
 }

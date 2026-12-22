@@ -24,6 +24,7 @@ fi
 
 cp tests/random/run.rs "$work/" || exit 2
 sed -i 's/^    traced$/    crate::traced(call, traced)/' "$work/sample.rs" || exit 2
+cat "$work/shown.rs" >>"$work/sample.rs" || exit 2
 rustc --edition 2024 --cap-lints allow -C overflow-checks=on -o "$work/rust" "$work/run.rs" || exit 2
 "$work/rust" >"$work/expected.txt" || exit 2
 grep -q '^  call ' "$work/expected.txt" || { echo "test-random: the Rust program shows no calls" >&2; exit 2; }
