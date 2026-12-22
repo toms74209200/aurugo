@@ -103,22 +103,26 @@ impl Inference<'_> {
             otherwise: None,
             covered: HashSet::new(),
         };
-        let start = (start, REFERENCE_TO_STRING);
-        let (reached, ty) = arms.iter().try_fold(start, |(reached, ty), arm| {
+        let start = (start, Vec::new());
+        let (reached, types) = arms.iter().try_fold(start, |(reached, mut types), arm| {
             let outside = self.visible.len();
             let pattern = self.pattern(&arm.patterns, Matched::Owned(subject.ty), outside)?;
             let reads = self.reads.len();
             let value = self.expr(&arm.value)?;
             self.visible.truncate(outside);
-            let ty = common(ty, value.ty);
-            self.coerce(arm.value.line, value.ty, ty)?;
+            types.push((arm.value.line, value.ty));
             let reached = reached.add(pattern, value);
             let reached = reached.unwrap_or_else(|(reached, Unreachable)| {
                 self.reads.truncate(reads);
                 reached
             });
-            Ok((reached, ty))
+            Ok((reached, types))
         })?;
+        let all = types.iter().map(|(_, ty)| *ty);
+        let ty = all.fold(REFERENCE_TO_STRING, common);
+        for (line, given) in types {
+            self.coerce(line, given, ty)?;
+        }
         let Reached {
             arms, otherwise, ..
         } = reached;
@@ -633,13 +637,16 @@ mod tests {
         let cases = [
             ("true => 1,\n_ => 2", 2),
             ("0 => 1,\n_ => true", 3),
+            ("0 => b,\n_ => true", 2),
+            ("0 => true,\n_ => b", 3),
             ("0 => 1,\n\"a\" => 2", 3),
             ("0 => 1,\nE::A(_) => 2", 3),
             ("0u8 => 1,\n1i8 => 2", 3),
         ];
         for (arms, line) in cases {
-            let source =
-                format!("enum E {{ A(u8) }} fn f(a: u8) -> u8 {{ match a {{\n{arms}\n}} }}");
+            let source = format!(
+                "enum E {{ A(u8) }} fn f(a: u8, b: &String) -> u8 {{ match a {{\n{arms}\n}} }}"
+            );
             let reason = Reason::Types;
             let expected = Error { line, reason };
             assert_eq!(resolve(&parse(&source).unwrap()), Err(expected), "{arms}");
