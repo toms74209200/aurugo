@@ -2,12 +2,12 @@ use std::collections::HashSet;
 
 use crate::at_least_one::AtLeastOne;
 use crate::error::{Error, Reason};
+use crate::library::Constructor;
 use crate::names::ExportedName;
 use crate::primitive::Sign;
 use crate::program::{Arm, Block, Case, Constant, Expr, Kind, Let, LocalId, Otherwise};
 use crate::resolve::inference::{Inference, OpenExpr, OpenField, OpenVariant, common};
 use crate::resolve::integer;
-use crate::resolve::library::Constructor;
 use crate::resolve::unknowns::{Inferred, Literal, Unknown, Unknowns, Value};
 use crate::syntax;
 
@@ -317,9 +317,8 @@ impl Inference<'_> {
         outside: usize,
     ) -> Result<(Value, Case<Inferred>), Error> {
         let (Matched::Owned(expected) | Matched::Borrowed(expected)) = behind;
-        let (_, rust_name) = constructor.rust_names();
         let (ty, name, declared) = self.constructed(line, constructor, Some(expected));
-        let written = in_order(line, rust_name, &declared, written)?;
+        let written = in_order(line, constructor.rust_name(), &declared, written)?;
         Ok((ty, self.case(ty, name, written, behind, outside)?))
     }
 

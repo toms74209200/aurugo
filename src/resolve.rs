@@ -1,15 +1,14 @@
 mod inference;
-mod library;
 mod unknowns;
 
 use std::collections::{BTreeSet, HashMap};
 use std::rc::Rc;
 
 use crate::error::{Error, Reason};
-use crate::names::{ExportedName, LibraryName};
+use crate::library::{Constructor, LibraryType};
+use crate::names::ExportedName;
 use crate::primitive::Integer;
 use crate::program::{Content, Definition, Function, Program, TooManyParts, Type, TypeId};
-use crate::resolve::library::go_names;
 use crate::resolve::unknowns::Unknowns;
 use crate::syntax;
 
@@ -170,7 +169,7 @@ pub(crate) fn resolve(source: &syntax::File) -> Result<Program, Error> {
     let functions = source.functions.iter().zip(&signatures);
     let functions =
         functions.map(|(function, signature)| inference::function(&items, signature, function));
-    let functions: Vec<(Function, BTreeSet<LibraryName>)> = functions.collect::<Result<_, _>>()?;
+    let functions: Vec<(Function, BTreeSet<LibraryType>)> = functions.collect::<Result<_, _>>()?;
     let (functions, used): (_, Vec<_>) = functions.into_iter().unzip();
     let fields = declarations.iter().flat_map(|declaration| {
         let fields: Vec<&Field> = match &declaration.inside {
@@ -187,12 +186,15 @@ pub(crate) fn resolve(source: &syntax::File) -> Result<Program, Error> {
         unknowns.declared(line, ty);
         unknowns
     });
-    let library: BTreeSet<LibraryName> = used
+    let library: BTreeSet<LibraryType> = used
         .into_iter()
         .flatten()
         .chain(in_fields.library)
         .collect();
-    let reserved = library.iter().copied().flat_map(go_names);
+    let reserved = library.iter().flat_map(|library| {
+        let constructors = library.constructors().map(Constructor::go_name);
+        [library.go_name()].into_iter().chain(constructors)
+    });
     let reserved = reserved.map(|name| (name, 0));
     distinct(reserved.chain(names), "second item named in Go")?;
     let definitions = declarations.into_iter().map(|declaration| {
@@ -494,9 +496,9 @@ mod tests {
 
     #[test]
     fn when_resolve_with_types_of_the_library_then_returns_which_are_used() {
-        let option = &[LibraryName::Option][..];
-        let result = &[LibraryName::Result][..];
-        let both = &[LibraryName::Option, LibraryName::Result][..];
+        let option = &[LibraryType::Option][..];
+        let result = &[LibraryType::Result][..];
+        let both = &[LibraryType::Option, LibraryType::Result][..];
         let cases = [
             ("struct S { a: u8 }", &[][..]),
             ("struct S { a: Option<u8> }", option),

@@ -2,7 +2,8 @@ use std::collections::BTreeSet;
 use std::fmt::{Display, Formatter, Result};
 
 use crate::at_least_one::AtLeastOne;
-use crate::names::{ExportedName, HelperName, LibraryName, LocalName, PackageName};
+use crate::library::{Constructor, LibraryType, Payload};
+use crate::names::{ExportedName, HelperName, LocalName, PackageName};
 use crate::primitive::{Division, Equality, Integer, Logical, Operator, Ordering, Sign};
 
 #[derive(Debug, PartialEq)]
@@ -10,7 +11,7 @@ pub(crate) struct File {
     pub(crate) package: PackageName,
     pub(crate) definitions: Vec<Definition>,
     pub(crate) functions: Vec<Function>,
-    pub(crate) library: BTreeSet<LibraryName>,
+    pub(crate) library: BTreeSet<LibraryType>,
     pub(crate) helpers: BTreeSet<HelperName>,
 }
 
@@ -216,11 +217,7 @@ impl Display for File {
             f.write_str("}\n")?;
         }
         for library in &self.library {
-            let definition = match library {
-                LibraryName::Option => OPTION,
-                LibraryName::Result => RESULT,
-            };
-            f.write_str(definition)?;
+            f.write_str(&library_definition(*library))?;
         }
         if !self.helpers.is_empty() {
             f.write_str(INTEGER_CONSTRAINT)?;
@@ -292,41 +289,38 @@ impl Display for File {
     }
 }
 
-const OPTION: &str = "
-// Option is an OptionSome with a value or an OptionNone.
-type Option[T any] interface {
-	isOption(T)
+fn library_definition(library: LibraryType) -> String {
+    let name = library.go_name();
+    let constructors = library.constructors();
+    let [first, second] = constructors.map(Constructor::go_name);
+    let (parameters, description) = match library {
+        LibraryType::Option => ("T", format!("an {first} with a value or an {second}")),
+        LibraryType::Result => {
+            let description = format!("a {first} with a value or a {second} with an error");
+            ("T, E", description)
+        }
+    };
+    let variants = constructors.map(|constructor| {
+        let variant = constructor.go_name();
+        let field = constructor.payload().map(|payload| {
+            let ty = match payload {
+                Payload::Value => "T",
+                Payload::Error => "E",
+            };
+            format!(" {{\n\t{} {ty}\n}}", payload.go_name())
+        });
+        let fields = field.unwrap_or("{}".to_string());
+        format!(
+            "\ntype {variant}[{parameters} any] struct{fields}\n\n\
+             func ({variant}[{parameters}]) is{name}({parameters}) {{}}\n"
+        )
+    });
+    format!(
+        "\n// {name} is {description}.\ntype {name}[{parameters} any] interface {{\n\t\
+         is{name}({parameters})\n}}\n{}",
+        variants.concat()
+    )
 }
-
-type OptionSome[T any] struct {
-	Value T
-}
-
-func (OptionSome[T]) isOption(T) {}
-
-type OptionNone[T any] struct{}
-
-func (OptionNone[T]) isOption(T) {}
-";
-
-const RESULT: &str = "
-// Result is a ResultOk with a value or a ResultErr with an error.
-type Result[T, E any] interface {
-	isResult(T, E)
-}
-
-type ResultOk[T, E any] struct {
-	Value T
-}
-
-func (ResultOk[T, E]) isResult(T, E) {}
-
-type ResultErr[T, E any] struct {
-	Error E
-}
-
-func (ResultErr[T, E]) isResult(T, E) {}
-";
 
 const INTEGER_CONSTRAINT: &str = "
 type integer interface {
@@ -830,13 +824,45 @@ mod tests {
 
     #[test]
     fn when_display_with_library_then_returns_only_the_types_used() {
-        let option = "\n// Option is an OptionSome with a value or an OptionNone.\ntype Option[T any] interface {\n\tisOption(T)\n}\n";
-        let result = "\n// Result is a ResultOk with a value or a ResultErr with an error.\ntype Result[T, E any] interface {\n\tisResult(T, E)\n}\n";
+        let option = "
+// Option is an OptionSome with a value or an OptionNone.
+type Option[T any] interface {
+	isOption(T)
+}
+
+type OptionSome[T any] struct {
+	Value T
+}
+
+func (OptionSome[T]) isOption(T) {}
+
+type OptionNone[T any] struct{}
+
+func (OptionNone[T]) isOption(T) {}
+";
+        let result = "
+// Result is a ResultOk with a value or a ResultErr with an error.
+type Result[T, E any] interface {
+	isResult(T, E)
+}
+
+type ResultOk[T, E any] struct {
+	Value T
+}
+
+func (ResultOk[T, E]) isResult(T, E) {}
+
+type ResultErr[T, E any] struct {
+	Error E
+}
+
+func (ResultErr[T, E]) isResult(T, E) {}
+";
         let cases = [
-            (vec![], [false, false]),
-            (vec![LibraryName::Option], [true, false]),
-            (vec![LibraryName::Result], [false, true]),
-            (vec![LibraryName::Option, LibraryName::Result], [true, true]),
+            (vec![], String::new()),
+            (vec![LibraryType::Option], option.to_string()),
+            (vec![LibraryType::Result], result.to_string()),
+            (LibraryType::ALL.to_vec(), format!("{option}{result}")),
         ];
         for (library, expected) in cases {
             let package = format!("p{}", RandomState::new().hash_one("package"));
@@ -847,8 +873,7 @@ mod tests {
                 library: BTreeSet::from_iter(library),
                 helpers: BTreeSet::new(),
             };
-            let text = file.to_string();
-            assert_eq!([option, result].map(|ty| text.contains(ty)), expected);
+            assert_eq!(file.to_string(), format!("package {package}\n{expected}"));
         }
     }
 

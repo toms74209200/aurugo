@@ -2,14 +2,15 @@ use std::collections::{BTreeSet, HashSet};
 use std::rc::Rc;
 
 use crate::at_least_one::AtLeastOne;
-use crate::names::{ExportedName, LibraryName};
+use crate::library::LibraryType;
+use crate::names::ExportedName;
 use crate::primitive::{Arithmetic, Integer, Operator, Sign};
 
 #[derive(Debug, PartialEq)]
 pub(crate) struct Program {
     pub(crate) definitions: Vec<Definition>,
     pub(crate) functions: Vec<Function>,
-    pub(crate) library: BTreeSet<LibraryName>,
+    pub(crate) library: BTreeSet<LibraryType>,
 }
 
 #[derive(Debug, PartialEq)]

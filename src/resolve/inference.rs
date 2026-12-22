@@ -3,10 +3,12 @@ mod matching;
 use std::collections::{BTreeSet, HashSet};
 
 use crate::error::{Error, Reason};
-use crate::names::{ExportedName, LibraryName};
+use crate::library::{Constructor, LibraryType, Payload};
+use crate::names::ExportedName;
 use crate::primitive::{Arithmetic, Integer, Operator, Sign};
-use crate::program::{Block, Expr, Function, Kind, Let, Local, LocalId, Outcome, Type, Usage};
-use crate::resolve::library::{Constructor, ERROR, VALUE, str_method};
+use crate::program::{
+    Block, Expr, Function, Kind, Let, Local, LocalId, Outcome, StrMethod, Type, Usage,
+};
 use crate::resolve::unknowns::{
     Inferred, Literal, Mismatch, Origin, Slot, Unknown, Unknowns, Unsolved, Value,
 };
@@ -60,6 +62,15 @@ fn without_equality<'a>(items: &'a Items<'_>, ty: &Type) -> Option<&'a Declarati
     }
 }
 
+fn str_method(name: &str) -> Option<(StrMethod, Type)> {
+    match name {
+        "len" => Some((StrMethod::Len, Type::Integer(Integer::Usize))),
+        "is_empty" => Some((StrMethod::IsEmpty, Type::Bool)),
+        "to_string" => Some((StrMethod::ToString, Type::String)),
+        _ => None,
+    }
+}
+
 struct Inference<'a> {
     items: &'a Items<'a>,
     locals: Vec<(String, Inferred)>,
@@ -74,7 +85,7 @@ pub(crate) fn function(
     items: &Items<'_>,
     signature: &Signature,
     source: &syntax::Function,
-) -> Result<(Function, BTreeSet<LibraryName>), Error> {
+) -> Result<(Function, BTreeSet<LibraryType>), Error> {
     let mut unknowns = Unknowns::default();
     let parameters = source.parameters.iter().zip(&signature.parameters);
     let locals = parameters.map(|(syntax::Parameter { name, .. }, ty)| {
@@ -160,31 +171,28 @@ impl<'a> Inference<'a> {
         constructor: Constructor,
         expected: Option<Inferred>,
     ) -> (Value, ExportedName, Vec<OpenField>) {
-        let (_, of) = constructor.rust_names();
+        let of = constructor.rust_name();
         let origin = Origin { line, of };
-        let field = |name, slot| OpenField {
-            rust_name: "0".to_string(),
-            name: ExportedName::from(name),
-            ty: Inferred::Value(Value::Open(slot)),
-        };
-        let (ty, fields) = match constructor {
-            Constructor::Some => {
-                let inside = self.unknowns.option(origin, expected);
-                (Value::Option(inside), vec![field(VALUE, inside)])
-            }
-            Constructor::None => {
-                let inside = self.unknowns.option(origin, expected);
-                (Value::Option(inside), Vec::new())
+        let (ty, slot) = match constructor {
+            Constructor::Some | Constructor::None => {
+                let value = self.unknowns.option(origin, expected);
+                (Value::Option(value), value)
             }
             Constructor::Ok => {
                 let (value, error) = self.unknowns.result(origin, expected);
-                (Value::Result(value, error), vec![field(VALUE, value)])
+                (Value::Result(value, error), value)
             }
             Constructor::Err => {
                 let (value, error) = self.unknowns.result(origin, expected);
-                (Value::Result(value, error), vec![field(ERROR, error)])
+                (Value::Result(value, error), error)
             }
         };
+        let fields = constructor.payload().map(|payload| OpenField {
+            rust_name: "0".to_string(),
+            name: payload.go_name(),
+            ty: Inferred::Value(Value::Open(slot)),
+        });
+        let fields = fields.into_iter().collect();
         (ty, constructor.go_name(), fields)
     }
 
@@ -200,7 +208,8 @@ impl<'a> Inference<'a> {
         let line = definition.line;
         let (definition, variant) = (definition.text.as_str(), variant.text.as_str());
         if !self.items.types.contains_key(definition)
-            && let Some(constructor) = Constructor::of_path(definition, variant)
+            && let Some(constructor) = Constructor::new(variant)
+            && constructor.library().rust_name() == definition
         {
             let (ty, name, fields) = self.constructed(line, constructor, expected);
             return Ok((ty, OpenVariant::WithFields(name, fields)));
@@ -350,7 +359,7 @@ impl<'a> Inference<'a> {
         values: &[syntax::Expr],
         expected: Option<Inferred>,
     ) -> Result<OpenExpr, Error> {
-        let (_, rust_name) = constructor.rust_names();
+        let rust_name = constructor.rust_name();
         let (ty, name, declared) = self.constructed(line, constructor, expected);
         let fields = self.in_order(line, rust_name, &declared, values)?;
         Ok(Expr {
@@ -738,18 +747,17 @@ impl<'a> Inference<'a> {
             syntax::Kind::Try { operand, line } => {
                 let operand = Box::new(self.expr(operand, None)?);
                 let types = [operand.ty, self.result].map(|ty| self.unknowns.found(ty));
-                let (inside, constructors, field) = match types {
+                let (inside, constructors) = match types {
                     [
                         Inferred::Value(Value::Option(inside)),
                         Inferred::Value(Value::Option(_)),
-                    ] => (inside, (Constructor::Some, Constructor::None), None),
+                    ] => (inside, (Constructor::Some, Constructor::None)),
                     [
                         Inferred::Value(Value::Result(value, error)),
                         Inferred::Value(Value::Result(_, expected)),
                     ] => {
                         self.same_error(*line, error, expected)?;
-                        let field = Some(ExportedName::from(ERROR));
-                        (value, (Constructor::Ok, Constructor::Err), field)
+                        (value, (Constructor::Ok, Constructor::Err))
                     }
                     _ => {
                         let line = *line;
@@ -764,11 +772,11 @@ impl<'a> Inference<'a> {
                         operand,
                         success: Outcome {
                             variant: success.go_name(),
-                            field: ExportedName::from(VALUE),
+                            field: Payload::Value.go_name(),
                         },
                         failure: Outcome {
                             variant: failure.go_name(),
-                            field,
+                            field: failure.payload().map(Payload::go_name),
                         },
                     },
                 })

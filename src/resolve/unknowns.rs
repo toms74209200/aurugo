@@ -2,7 +2,7 @@ use std::collections::{BTreeSet, HashMap};
 use std::convert::Infallible;
 use std::rc::Rc;
 
-use crate::names::LibraryName;
+use crate::library::LibraryType;
 use crate::primitive::Integer;
 use crate::program::{TooManyParts, Type, TypeId};
 
@@ -35,7 +35,7 @@ pub(crate) struct Slot(usize);
 pub(crate) struct Unknowns {
     findings: Vec<Finding>,
     slots: Vec<Argument>,
-    pub(crate) library: BTreeSet<LibraryName>,
+    pub(crate) library: BTreeSet<LibraryType>,
 }
 
 #[derive(Clone, Copy)]
@@ -97,7 +97,7 @@ impl Unknowns {
     }
 
     pub(crate) fn option(&mut self, origin: Origin, expected: Option<Inferred>) -> Slot {
-        self.library.insert(LibraryName::Option);
+        self.library.insert(LibraryType::Option);
         match expected.map(|ty| self.found(ty)) {
             Some(Inferred::Value(Value::Option(inside))) => inside,
             _ => self.slot(origin, None),
@@ -105,7 +105,7 @@ impl Unknowns {
     }
 
     pub(crate) fn result(&mut self, origin: Origin, expected: Option<Inferred>) -> (Slot, Slot) {
-        self.library.insert(LibraryName::Result);
+        self.library.insert(LibraryType::Result);
         match expected.map(|ty| self.found(ty)) {
             Some(Inferred::Value(Value::Result(value, error))) => (value, error),
             _ => (self.slot(origin, None), self.slot(origin, None)),
@@ -124,14 +124,16 @@ impl Unknowns {
                 self.reference(line, to)
             }
             Type::Option(inside) => {
-                self.library.insert(LibraryName::Option);
-                let origin = Origin { line, of: "Option" };
+                self.library.insert(LibraryType::Option);
+                let of = LibraryType::Option.rust_name();
+                let origin = Origin { line, of };
                 let inside = self.declared(line, inside);
                 Inferred::Value(Value::Option(self.slot(origin, Some(inside))))
             }
             Type::Result(value, error) => {
-                self.library.insert(LibraryName::Result);
-                let origin = Origin { line, of: "Result" };
+                self.library.insert(LibraryType::Result);
+                let of = LibraryType::Result.rust_name();
+                let origin = Origin { line, of };
                 let [value, error] = [value, error].map(|ty| {
                     let ty = self.declared(line, ty);
                     self.slot(origin, Some(ty))

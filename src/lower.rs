@@ -3,6 +3,7 @@ mod matching;
 use std::collections::{BTreeSet, HashMap};
 
 use crate::go;
+use crate::library::LibraryType;
 use crate::names::{ExportedName, HelperName, LocalName, PackageName, Scope};
 use crate::primitive::{Arithmetic, Division, Equality, Integer, Logical, Operator};
 use crate::program::{
@@ -51,11 +52,11 @@ fn ty(definitions: &[Definition], written: &Type) -> go::Type {
         Type::Defined(id) => go::Type::Named(definitions[id.0].name.clone().into()),
         Type::Reference(to) => ty(definitions, to),
         Type::Option(_) => {
-            let name = ExportedName::from("Option");
+            let name = LibraryType::Option.go_name();
             go::Type::Named(instance(definitions, name, written))
         }
         Type::Result(..) => {
-            let name = ExportedName::from("Result");
+            let name = LibraryType::Result.go_name();
             go::Type::Named(instance(definitions, name, written))
         }
     }

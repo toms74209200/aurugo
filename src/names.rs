@@ -117,12 +117,6 @@ macro_rules! helper_names {
     };
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub(crate) enum LibraryName {
-    Option,
-    Result,
-}
-
 helper_names!(Add "add", Sub "sub", Mul "mul", Div "div", Rem "rem", Neg "neg");
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
