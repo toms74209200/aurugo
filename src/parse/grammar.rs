@@ -6,43 +6,68 @@ use crate::parse::combinator::{
 };
 use crate::parse::token::{enclosed, end, integer, keyword, lifetime, line, name, string, symbol};
 use crate::primitive::{Arithmetic, Division, Equality, Logical, Operator, Ordering};
-use crate::syntax::{Block, Expr, Function, Kind, Let, Parameter, Type};
+use crate::syntax::{Block, Expr, Field, File, Function, Kind, Let, Parameter, Struct, Type};
 
-pub(crate) fn file(input: Input<'_>) -> Parsed<'_, Vec<Function>> {
-    let end = expecting("a function", end);
-    sequence((many(function), end), |(functions, _)| functions)(input)
+enum Item {
+    Struct(Struct),
+    Function(Function),
 }
 
-fn function(input: Input<'_>) -> Parsed<'_, Function> {
+pub(crate) fn file(input: Input<'_>) -> Parsed<'_, File> {
+    let kind = either((map(structure, Item::Struct), map(function, Item::Function)));
+    let kind = expecting("a function or a struct", kind);
+    let item = sequence((optional(visibility), kind), |(_, item)| item);
+    let end = expecting("a function or a struct", end);
+    sequence((many(item), end), |(items, _)| {
+        items.into_iter().fold(File::default(), |mut file, item| {
+            match item {
+                Item::Struct(structure) => file.structs.push(structure),
+                Item::Function(function) => file.functions.push(function),
+            }
+            file
+        })
+    })(input)
+}
+
+fn visibility(input: Input<'_>) -> Parsed<'_, ()> {
     let scope = either((keyword("crate"), keyword("super"), keyword("self")));
     let scope = expecting("crate, super or self", scope);
     let visibility = sequence(
         (keyword("pub"), optional(enclosed("(", scope, ")"))),
         |_| (),
     );
+    visibility(input)
+}
+
+fn structure(input: Input<'_>) -> Parsed<'_, Struct> {
+    let field = sequence(
+        (optional(visibility), name, symbol(":"), ty),
+        |(_, name, _, ty)| Field { name, ty },
+    );
+    let fields = enclosed("{", separated(field, symbol(",")), "}");
+    let fields = expecting("named fields", fields);
+    let structure = sequence((keyword("struct"), name, fields), |(_, name, fields)| {
+        Struct { name, fields }
+    });
+    structure(input)
+}
+
+fn function(input: Input<'_>) -> Parsed<'_, Function> {
     let parameter = sequence((name, symbol(":"), ty), |(name, _, ty)| Parameter {
         name,
         ty,
     });
     let parameters = enclosed("(", separated(parameter, symbol(",")), ")");
     let function = sequence(
-        (
-            optional(visibility),
-            keyword("fn"),
-            name,
-            parameters,
-            symbol("->"),
-            ty,
-            block,
-        ),
-        |(_, _, name, parameters, _, result, body)| Function {
+        (keyword("fn"), name, parameters, symbol("->"), ty, block),
+        |(_, name, parameters, _, result, body)| Function {
             name,
             parameters,
             result,
             body,
         },
     );
-    expecting("a function", function)(input)
+    function(input)
 }
 
 fn ty(input: Input<'_>) -> Parsed<'_, Type> {

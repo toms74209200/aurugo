@@ -75,9 +75,9 @@ macro_rules! sequence_of {
 
 sequence_of!(0: P0 -> A a, 1: P1 -> B b);
 sequence_of!(0: P0 -> A a, 1: P1 -> B b, 2: P2 -> C c);
+sequence_of!(0: P0 -> A a, 1: P1 -> B b, 2: P2 -> C c, 3: P3 -> D d);
 sequence_of!(0: P0 -> A a, 1: P1 -> B b, 2: P2 -> C c, 3: P3 -> D d, 4: P4 -> E e);
 sequence_of!(0: P0 -> A a, 1: P1 -> B b, 2: P2 -> C c, 3: P3 -> D d, 4: P4 -> E e, 5: P5 -> F f);
-sequence_of!(0: P0 -> A a, 1: P1 -> B b, 2: P2 -> C c, 3: P3 -> D d, 4: P4 -> E e, 5: P5 -> F f, 6: P6 -> G g);
 
 pub(crate) fn sequence<'a, V, T>(
     parts: impl Sequence<'a, V>,

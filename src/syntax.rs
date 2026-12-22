@@ -6,6 +6,24 @@ pub(crate) struct Name {
     pub(crate) text: String,
 }
 
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(crate) struct File {
+    pub(crate) structs: Vec<Struct>,
+    pub(crate) functions: Vec<Function>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct Struct {
+    pub(crate) name: Name,
+    pub(crate) fields: Vec<Field>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct Field {
+    pub(crate) name: Name,
+    pub(crate) ty: Type,
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct Function {
     pub(crate) name: Name,

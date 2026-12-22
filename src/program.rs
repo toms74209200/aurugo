@@ -3,7 +3,14 @@ use crate::primitive::{Arithmetic, Integer, Operator, Sign};
 
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct Program {
+    pub(crate) structs: Vec<Struct>,
     pub(crate) functions: Vec<Function>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct Struct {
+    pub(crate) name: ExportedName,
+    pub(crate) fields: Vec<(ExportedName, Type)>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -20,6 +27,7 @@ pub(crate) enum Type {
     Bool,
     Integer(Integer),
     String,
+    Struct(StructId),
     Reference(Referent),
 }
 
@@ -27,7 +35,11 @@ pub(crate) enum Type {
 pub(crate) enum Referent {
     Str,
     String,
+    Struct(StructId),
 }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct StructId(pub(crate) usize);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum StrMethod {

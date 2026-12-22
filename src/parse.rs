@@ -5,14 +5,14 @@ mod quoted;
 mod token;
 
 use crate::error::{Error, Reason};
-use crate::syntax::Function;
+use crate::syntax::File;
 use combinator::{Failure, Input};
 
-pub(crate) fn parse(source: &str) -> Result<Vec<Function>, Error> {
+pub(crate) fn parse(source: &str) -> Result<File, Error> {
     let source = source.replace("\r\n", "\n");
     let tokens = lexer::lex(&source);
     let unexpected = match grammar::file(Input::new(&tokens)) {
-        Ok((functions, _)) => return Ok(functions),
+        Ok((file, _)) => return Ok(file),
         Err(Failure::Declined(unexpected) | Failure::Refused(unexpected)) => unexpected,
     };
 
@@ -31,7 +31,7 @@ pub(crate) fn parse(source: &str) -> Result<Vec<Function>, Error> {
 mod tests {
     use super::*;
     use crate::primitive::{Arithmetic, Division, Equality, Logical, Operator, Ordering};
-    use crate::syntax::{Block, Expr, Kind, Let, Name, Parameter, Type};
+    use crate::syntax::{Block, Expr, Field, Function, Kind, Let, Name, Parameter, Struct, Type};
 
     #[test]
     fn when_parse_with_function_then_returns_its_tree() {
@@ -75,15 +75,29 @@ mod tests {
                 value: Box::new(Expr { line: 3, kind: not }),
             },
         };
-        assert_eq!(parse(source), Ok(vec![expected]));
+        assert_eq!(parse(source).unwrap().functions, [expected]);
     }
 
     #[test]
     fn when_parse_with_unsupported_syntax_then_returns_what_it_found() {
         let cases = [
-            ("struct S;", "struct", "a function"),
-            ("#[inline] fn f() -> bool { true }", "#", "a function"),
-            ("const fn f() -> bool { true }", "const", "a function"),
+            ("struct S;", ";", "named fields"),
+            ("struct S(u8);", "(", "named fields"),
+            ("struct S<T> { a: T }", "<", "named fields"),
+            ("struct S { a }", "}", ":"),
+            ("struct S { a: Vec<u8> }", "<", "}"),
+            ("enum E { A }", "enum", "a function or a struct"),
+            ("pub enum E { A }", "enum", "a function or a struct"),
+            (
+                "#[inline] fn f() -> bool { true }",
+                "#",
+                "a function or a struct",
+            ),
+            (
+                "const fn f() -> bool { true }",
+                "const",
+                "a function or a struct",
+            ),
             (
                 "pub(in a) fn f() -> bool { true }",
                 "in",
@@ -142,7 +156,7 @@ mod tests {
                 line: 2,
                 kind: Kind::Text("a\nb".to_string()),
             });
-            let functions = parse(&source).unwrap();
+            let functions = parse(&source).unwrap().functions;
             assert_eq!(functions[0].body.value, expected, "{source:?}");
         }
     }
@@ -160,7 +174,9 @@ mod tests {
             ("&'_ String", Type::Reference(name("String"))),
         ];
         for (written, expected) in cases {
-            let functions = parse(&format!("fn f() -> {written} {{ a }}")).unwrap();
+            let functions = parse(&format!("fn f() -> {written} {{ a }}"))
+                .unwrap()
+                .functions;
             assert_eq!(functions[0].result, expected, "{written}");
         }
     }
@@ -207,14 +223,16 @@ mod tests {
             ("{ a }.b()", method(block, "b", vec![])),
         ];
         for (text, expected) in cases {
-            let functions = parse(&format!("fn f() -> bool {{ {text} }}")).unwrap();
+            let functions = parse(&format!("fn f() -> bool {{ {text} }}"))
+                .unwrap()
+                .functions;
             assert_eq!(functions[0].body.value, expected, "{text}");
         }
     }
 
     #[test]
     fn when_parse_with_method_on_its_own_line_then_returns_the_line_of_its_name() {
-        let functions = parse("fn f() -> bool {\na\n.b() }").unwrap();
+        let functions = parse("fn f() -> bool {\na\n.b() }").unwrap().functions;
         let expected = Box::new(Expr {
             line: 2,
             kind: Kind::Method {
@@ -281,7 +299,9 @@ mod tests {
             ("!a < b", binary(less, not, local("b"))),
         ];
         for (text, expected) in cases {
-            let functions = parse(&format!("fn f() -> bool {{ {text} }}")).unwrap();
+            let functions = parse(&format!("fn f() -> bool {{ {text} }}"))
+                .unwrap()
+                .functions;
             assert_eq!(functions[0].body.value, expected, "{text}");
         }
     }
@@ -330,7 +350,9 @@ mod tests {
             }),
         ];
         for (text, kind) in cases {
-            let functions = parse(&format!("fn f() -> bool {{ {text} }}")).unwrap();
+            let functions = parse(&format!("fn f() -> bool {{ {text} }}"))
+                .unwrap()
+                .functions;
             let expected = Box::new(Expr { line: 1, kind });
             assert_eq!(functions[0].body.value, expected, "{text}");
         }
@@ -354,7 +376,48 @@ mod tests {
             otherwise: block(inner),
         };
         let source = "fn f() -> bool { if true { false } else if false { true } else { false } }";
-        assert_eq!(parse(source).unwrap()[0].body.value, value(outer));
+        assert_eq!(parse(source).unwrap().functions[0].body.value, value(outer));
+    }
+
+    #[test]
+    fn when_parse_with_struct_then_returns_its_fields_in_order() {
+        let source = "pub struct S {\n    pub b: u8,\n    pub(crate) r#type: String,\n    a: S,\n}";
+        let field = |line, name: &str, ty: &str| {
+            let [name, ty] = [name, ty].map(|text| Name {
+                line,
+                text: text.to_string(),
+            });
+            let ty = Type::Value(ty);
+            Field { name, ty }
+        };
+        let expected = Struct {
+            name: Name {
+                line: 1,
+                text: "S".to_string(),
+            },
+            fields: vec![
+                field(2, "b", "u8"),
+                field(3, "type", "String"),
+                field(4, "a", "S"),
+            ],
+        };
+        assert_eq!(parse(source).unwrap().structs, [expected]);
+    }
+
+    #[test]
+    fn when_parse_with_struct_without_fields_then_returns_no_fields() {
+        let file = parse("struct S {}").unwrap();
+        assert_eq!(file.structs[0].fields, []);
+    }
+
+    #[test]
+    fn when_parse_with_structs_between_functions_then_returns_each_kind_in_order() {
+        let source = "struct A {} fn b() -> bool { true } struct C {} fn d() -> bool { true }";
+        let file = parse(source).unwrap();
+        let structs = file.structs.iter().map(|structure| &structure.name);
+        let functions = file.functions.iter().map(|function| &function.name);
+        let names: Vec<_> = structs.chain(functions).map(|name| &name.text).collect();
+        assert_eq!(names, ["A", "C", "b", "d"]);
     }
 
     #[test]
@@ -362,7 +425,7 @@ mod tests {
         for visibility in ["", "pub", "pub(crate)", "pub(super)", "pub(self)"] {
             let functions = parse(&format!("{visibility} fn f() -> bool {{ true }}"));
             assert_eq!(
-                functions.map(|functions| functions.len()),
+                functions.map(|file| file.functions.len()),
                 Ok(1),
                 "{visibility}"
             );
@@ -371,7 +434,9 @@ mod tests {
 
     #[test]
     fn when_parse_with_many_functions_then_returns_all_of_them() {
-        let functions = parse(&"fn f() -> bool { true }\n".repeat(10_000)).unwrap();
+        let functions = parse(&"fn f() -> bool { true }\n".repeat(10_000))
+            .unwrap()
+            .functions;
         let lines = functions.iter().map(|function| function.name.line);
         assert!(lines.eq(1..=10_000));
     }
@@ -442,7 +507,9 @@ mod tests {
             ("a + b < b - c", less),
         ];
         for (text, expected) in cases {
-            let functions = parse(&format!("fn f() -> i8 {{ {text} }}")).unwrap();
+            let functions = parse(&format!("fn f() -> i8 {{ {text} }}"))
+                .unwrap()
+                .functions;
             assert_eq!(functions[0].body.value, expected, "{text}");
         }
     }
@@ -471,8 +538,8 @@ mod tests {
                 right: one(),
             },
         };
-        let functions = parse("fn f() -> i8 { let a = { 1 } - 1; a }").unwrap();
-        assert_eq!(functions[0].body.lets[0].init, difference);
+        let file = parse("fn f() -> i8 { let a = { 1 } - 1; a }").unwrap();
+        assert_eq!(file.functions[0].body.lets[0].init, difference);
     }
 
     #[test]
@@ -499,7 +566,7 @@ mod tests {
                 right: one(),
             },
         };
-        let functions = parse("fn f() -> i8 { ({ 1 } - 1) }").unwrap();
+        let functions = parse("fn f() -> i8 { ({ 1 } - 1) }").unwrap().functions;
         assert_eq!(*functions[0].body.value, difference);
     }
 }

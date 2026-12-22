@@ -4,30 +4,42 @@ use crate::go;
 use crate::names::{HelperName, LocalName, PackageName};
 use crate::primitive::{Arithmetic, Division, Equality, Integer, Logical, Operator};
 use crate::program::{
-    Block, Expr, Function, Kind, Let, Local, LocalId, Program, Referent, StrMethod, Type, Usage,
+    Block, Expr, Function, Kind, Let, Local, LocalId, Program, Referent, StrMethod, Struct, Type,
+    Usage,
 };
 
 pub(crate) fn lower(package: &PackageName, program: &Program) -> go::File {
-    let lowered = program.functions.iter().map(function);
+    let structs = program.structs.iter().map(|structure| go::Struct {
+        name: structure.name.clone(),
+        fields: structure
+            .fields
+            .iter()
+            .map(|(name, field)| (name.clone(), ty(&program.structs, *field)))
+            .collect(),
+    });
+    let lowered = program.functions.iter();
+    let lowered = lowered.map(|source| function(&program.structs, source));
     let (functions, helpers): (_, Vec<_>) = lowered.unzip();
     go::File {
         package: package.clone(),
+        structs: structs.collect(),
         functions,
         helpers: helpers.into_iter().flatten().collect(),
     }
 }
 
-impl From<Type> for go::Type {
-    fn from(ty: Type) -> Self {
-        match ty {
-            Type::Bool => go::Type::Bool,
-            Type::Integer(integer) => go::Type::Integer(integer),
-            Type::String | Type::Reference(Referent::Str | Referent::String) => go::Type::String,
+fn ty(structs: &[Struct], ty: Type) -> go::Type {
+    match ty {
+        Type::Bool => go::Type::Bool,
+        Type::Integer(integer) => go::Type::Integer(integer),
+        Type::String | Type::Reference(Referent::Str | Referent::String) => go::Type::String,
+        Type::Struct(id) | Type::Reference(Referent::Struct(id)) => {
+            go::Type::Struct(structs[id.0].name.clone())
         }
     }
 }
 
-fn function(source: &Function) -> (go::Function, BTreeSet<HelperName>) {
+fn function(structs: &[Struct], source: &Function) -> (go::Function, BTreeSet<HelperName>) {
     let visible = source
         .parameters
         .iter()
@@ -39,10 +51,11 @@ fn function(source: &Function) -> (go::Function, BTreeSet<HelperName>) {
     let parameters = visible
         .iter()
         .cloned()
-        .zip(types.map(go::Type::from))
+        .zip(types.map(|parameter| ty(structs, parameter)))
         .collect();
 
     let mut lowering = Lowering {
+        structs,
         locals: &source.locals,
         names: source
             .parameters
@@ -56,13 +69,14 @@ fn function(source: &Function) -> (go::Function, BTreeSet<HelperName>) {
     let function = go::Function {
         name: source.name.clone(),
         parameters,
-        result: source.result.into(),
+        result: ty(structs, source.result),
         body: lowering.scope(&source.body.lets, &source.body.value, &Destination::Return),
     };
     (function, lowering.helpers)
 }
 
 struct Lowering<'a> {
+    structs: &'a [Struct],
     locals: &'a [Local<Type>],
     names: HashMap<LocalId, LocalName>,
     visible: Vec<LocalName>,
@@ -171,7 +185,7 @@ impl Lowering<'_> {
                 self.visible.push(name.clone());
                 let declare = go::Statement::Declare {
                     name: name.clone(),
-                    ty: source.ty.into(),
+                    ty: ty(self.structs, source.ty),
                 };
                 let destination = Destination::Variable(name.clone());
                 let delivered = self.deliver(source, &destination);
@@ -183,14 +197,14 @@ impl Lowering<'_> {
     fn stored(
         &mut self,
         rust_name: &str,
-        ty: Type,
+        stored: Type,
         lifted: Lifted,
     ) -> (LocalName, Vec<go::Statement>) {
         let name = LocalName::new(rust_name, &self.visible);
         self.visible.push(name.clone());
         let var = go::Statement::Var {
             name: name.clone(),
-            ty: ty.into(),
+            ty: ty(self.structs, stored),
             init: lifted.value,
         };
         (name, lifted.before.into_iter().chain([var]).collect())
@@ -287,7 +301,7 @@ impl Lowering<'_> {
             }
             Kind::Negative(operand) => {
                 let type_argument = match operand.kind {
-                    Kind::Integer { .. } => Some(source.ty.into()),
+                    Kind::Integer { .. } => Some(ty(self.structs, source.ty)),
                     _ => None,
                 };
                 let helper = HelperName::Neg;
@@ -306,7 +320,9 @@ impl Lowering<'_> {
                 right,
             } => {
                 let type_argument = match (operator, &left.kind, &right.kind) {
-                    (_, Kind::Integer { .. }, Kind::Integer { .. }) => Some(source.ty.into()),
+                    (_, Kind::Integer { .. }, Kind::Integer { .. }) => {
+                        Some(ty(self.structs, source.ty))
+                    }
                     (Arithmetic::Divide(operator), _, Kind::Integer { sign, magnitude }) => {
                         if let Some(divisor) = go::Divisor::new(*sign, *magnitude) {
                             let Lifted { before, value } = self.value(left);
@@ -406,6 +422,7 @@ mod tests {
     use super::*;
     use crate::names::ExportedName;
     use crate::primitive::Sign;
+    use crate::program::StructId;
     use std::hash::{BuildHasher, RandomState};
 
     #[test]
@@ -413,6 +430,7 @@ mod tests {
         let package = format!("p{}", RandomState::new().hash_one("package"));
         let package: PackageName = package.parse().unwrap();
         let program = Program {
+            structs: vec![],
             functions: vec![Function {
                 name: ExportedName::from("f"),
                 parameters: vec![LocalId(0), LocalId(1)],
@@ -440,6 +458,7 @@ mod tests {
         };
         let expected = go::File {
             package: package.clone(),
+            structs: vec![],
             functions: vec![go::Function {
                 name: ExportedName::from("f"),
                 parameters: vec![
@@ -452,6 +471,44 @@ mod tests {
             helpers: BTreeSet::new(),
         };
         assert_eq!(lower(&package, &program), expected);
+    }
+
+    #[test]
+    fn when_lower_with_struct_then_returns_its_fields_with_go_types() {
+        let package = format!("p{}", RandomState::new().hash_one("package"));
+        let package: PackageName = package.parse().unwrap();
+        let [first, second, a, b] = ["first", "second", "a", "b"].map(ExportedName::from);
+        let id = StructId(1);
+        let program = Program {
+            structs: vec![
+                Struct {
+                    name: first.clone(),
+                    fields: vec![
+                        (a.clone(), Type::Struct(id)),
+                        (b.clone(), Type::Reference(Referent::Struct(id))),
+                    ],
+                },
+                Struct {
+                    name: second.clone(),
+                    fields: vec![(a.clone(), Type::Bool)],
+                },
+            ],
+            functions: vec![],
+        };
+        let expected = [
+            go::Struct {
+                name: first,
+                fields: vec![
+                    (a.clone(), go::Type::Struct(second.clone())),
+                    (b, go::Type::Struct(second.clone())),
+                ],
+            },
+            go::Struct {
+                name: second,
+                fields: vec![(a, go::Type::Bool)],
+            },
+        ];
+        assert_eq!(lower(&package, &program).structs, expected);
     }
 
     #[test]
@@ -504,20 +561,23 @@ mod tests {
             ),
         ];
         for (kind, expected) in cases {
-            let (lowered, _) = function(&Function {
-                name: ExportedName::from("f"),
-                parameters: vec![LocalId(0)],
-                locals: vec![Local {
-                    name: "a".to_string(),
-                    ty: Type::Bool,
-                    usage: Usage::Read,
-                }],
-                result: Type::Bool,
-                body: Block {
-                    lets: vec![],
-                    value: Box::new(bool(kind)),
+            let (lowered, _) = function(
+                &[],
+                &Function {
+                    name: ExportedName::from("f"),
+                    parameters: vec![LocalId(0)],
+                    locals: vec![Local {
+                        name: "a".to_string(),
+                        ty: Type::Bool,
+                        usage: Usage::Read,
+                    }],
+                    result: Type::Bool,
+                    body: Block {
+                        lets: vec![],
+                        value: Box::new(bool(kind)),
+                    },
                 },
-            });
+            );
             assert_eq!(lowered.body, [go::Statement::Return(expected)]);
         }
     }
@@ -535,23 +595,26 @@ mod tests {
                 vec![go::Statement::Discard(LocalName::new("a", &[]))],
             ),
         ] {
-            let (lowered, _) = function(&Function {
-                name: ExportedName::from("f"),
-                parameters: vec![],
-                locals: vec![Local {
-                    name: "a".to_string(),
-                    ty: Type::Bool,
-                    usage,
-                }],
-                result: Type::Bool,
-                body: Block {
-                    lets: vec![Let {
-                        local: LocalId(0),
-                        init: bool(Kind::Bool(false)),
+            let (lowered, _) = function(
+                &[],
+                &Function {
+                    name: ExportedName::from("f"),
+                    parameters: vec![],
+                    locals: vec![Local {
+                        name: "a".to_string(),
+                        ty: Type::Bool,
+                        usage,
                     }],
-                    value: Box::new(bool(Kind::Bool(true))),
+                    result: Type::Bool,
+                    body: Block {
+                        lets: vec![Let {
+                            local: LocalId(0),
+                            init: bool(Kind::Bool(false)),
+                        }],
+                        value: Box::new(bool(Kind::Bool(true))),
+                    },
                 },
-            });
+            );
             let var = go::Statement::Var {
                 name: LocalName::new("a", &[]),
                 ty: go::Type::Bool,
@@ -581,26 +644,29 @@ mod tests {
             }],
             value: Box::new(bool(Kind::Local(local))),
         };
-        let (lowered, _) = function(&Function {
-            name: ExportedName::from("f"),
-            parameters: vec![first],
-            locals: [first, second, third]
-                .map(|_| Local {
-                    name: "a".to_string(),
-                    ty: Type::Bool,
-                    usage: Usage::Read,
-                })
-                .into(),
-            result: Type::Bool,
-            body: Block {
-                lets: vec![],
-                value: Box::new(bool(Kind::If {
-                    condition: Box::new(bool(Kind::Local(first))),
-                    then: branch(second),
-                    otherwise: branch(third),
-                })),
+        let (lowered, _) = function(
+            &[],
+            &Function {
+                name: ExportedName::from("f"),
+                parameters: vec![first],
+                locals: [first, second, third]
+                    .map(|_| Local {
+                        name: "a".to_string(),
+                        ty: Type::Bool,
+                        usage: Usage::Read,
+                    })
+                    .into(),
+                result: Type::Bool,
+                body: Block {
+                    lets: vec![],
+                    value: Box::new(bool(Kind::If {
+                        condition: Box::new(bool(Kind::Local(first))),
+                        then: branch(second),
+                        otherwise: branch(third),
+                    })),
+                },
             },
-        });
+        );
         let [then, otherwise] = [(); 2].map(|()| {
             vec![
                 go::Statement::Var {
@@ -692,20 +758,23 @@ mod tests {
                     right: Box::new(Expr { ty, kind: right }),
                 },
             };
-            let (lowered, _) = function(&Function {
-                name: ExportedName::from("f"),
-                parameters: vec![LocalId(0)],
-                locals: vec![Local {
-                    name: "a".to_string(),
-                    ty,
-                    usage: Usage::Read,
-                }],
-                result: ty,
-                body: Block {
-                    lets: vec![],
-                    value: Box::new(calculation),
+            let (lowered, _) = function(
+                &[],
+                &Function {
+                    name: ExportedName::from("f"),
+                    parameters: vec![LocalId(0)],
+                    locals: vec![Local {
+                        name: "a".to_string(),
+                        ty,
+                        usage: Usage::Read,
+                    }],
+                    result: ty,
+                    body: Block {
+                        lets: vec![],
+                        value: Box::new(calculation),
+                    },
                 },
-            });
+            );
             assert_eq!(lowered.body, [go::Statement::Return(expected)]);
         }
     }
@@ -723,19 +792,22 @@ mod tests {
             left: seven,
             right: two,
         };
-        let (lowered, _) = function(&Function {
-            name: ExportedName::from("f"),
-            parameters: vec![],
-            locals: vec![],
-            result: ty,
-            body: Block {
-                lets: vec![],
-                value: Box::new(Expr {
-                    ty,
-                    kind: calculation,
-                }),
+        let (lowered, _) = function(
+            &[],
+            &Function {
+                name: ExportedName::from("f"),
+                parameters: vec![],
+                locals: vec![],
+                result: ty,
+                body: Block {
+                    lets: vec![],
+                    value: Box::new(Expr {
+                        ty,
+                        kind: calculation,
+                    }),
+                },
             },
-        });
+        );
         let expected = go::Expr::Call {
             callee: go::Callee::Helper {
                 helper: HelperName::Div,
@@ -782,20 +854,23 @@ mod tests {
             (Kind::Negative(local()), vec![HelperName::Neg]),
         ];
         for (kind, expected) in cases {
-            let (_, helpers) = function(&Function {
-                name: ExportedName::from("f"),
-                parameters: vec![LocalId(0)],
-                locals: vec![Local {
-                    name: "a".to_string(),
-                    ty,
-                    usage: Usage::Read,
-                }],
-                result: ty,
-                body: Block {
-                    lets: vec![],
-                    value: Box::new(Expr { ty, kind }),
+            let (_, helpers) = function(
+                &[],
+                &Function {
+                    name: ExportedName::from("f"),
+                    parameters: vec![LocalId(0)],
+                    locals: vec![Local {
+                        name: "a".to_string(),
+                        ty,
+                        usage: Usage::Read,
+                    }],
+                    result: ty,
+                    body: Block {
+                        lets: vec![],
+                        value: Box::new(Expr { ty, kind }),
+                    },
                 },
-            });
+            );
             assert_eq!(helpers, BTreeSet::from_iter(expected));
         }
     }
@@ -818,23 +893,26 @@ mod tests {
         ];
         for (operand, type_argument, argument) in cases {
             let operand = Box::new(Expr { ty, kind: operand });
-            let (lowered, _) = function(&Function {
-                name: ExportedName::from("f"),
-                parameters: vec![LocalId(0)],
-                locals: vec![Local {
-                    name: "a".to_string(),
-                    ty,
-                    usage: Usage::Read,
-                }],
-                result: ty,
-                body: Block {
-                    lets: vec![],
-                    value: Box::new(Expr {
+            let (lowered, _) = function(
+                &[],
+                &Function {
+                    name: ExportedName::from("f"),
+                    parameters: vec![LocalId(0)],
+                    locals: vec![Local {
+                        name: "a".to_string(),
                         ty,
-                        kind: Kind::Negative(operand),
-                    }),
+                        usage: Usage::Read,
+                    }],
+                    result: ty,
+                    body: Block {
+                        lets: vec![],
+                        value: Box::new(Expr {
+                            ty,
+                            kind: Kind::Negative(operand),
+                        }),
+                    },
                 },
-            });
+            );
             let helper = HelperName::Neg;
             let expected = go::Expr::Call {
                 callee: go::Callee::Helper {
@@ -858,29 +936,32 @@ mod tests {
             value: Box::new(bool(Kind::Bool(value))),
         };
         let [first, second] = [0, 1].map(LocalId);
-        let (lowered, _) = function(&Function {
-            name: ExportedName::from("f"),
-            parameters: vec![first],
-            locals: ["a", "b"]
-                .map(|name| Local {
-                    name: name.to_string(),
-                    ty: Type::Bool,
-                    usage: Usage::Read,
-                })
-                .into(),
-            result: Type::Bool,
-            body: Block {
-                lets: vec![Let {
-                    local: second,
-                    init: bool(Kind::If {
-                        condition: Box::new(bool(Kind::Local(first))),
-                        then: branch(true),
-                        otherwise: branch(false),
-                    }),
-                }],
-                value: Box::new(bool(Kind::Local(second))),
+        let (lowered, _) = function(
+            &[],
+            &Function {
+                name: ExportedName::from("f"),
+                parameters: vec![first],
+                locals: ["a", "b"]
+                    .map(|name| Local {
+                        name: name.to_string(),
+                        ty: Type::Bool,
+                        usage: Usage::Read,
+                    })
+                    .into(),
+                result: Type::Bool,
+                body: Block {
+                    lets: vec![Let {
+                        local: second,
+                        init: bool(Kind::If {
+                            condition: Box::new(bool(Kind::Local(first))),
+                            then: branch(true),
+                            otherwise: branch(false),
+                        }),
+                    }],
+                    value: Box::new(bool(Kind::Local(second))),
+                },
             },
-        });
+        );
         let [a, b] = ["a", "b"].map(|name| LocalName::new(name, &[]));
         let assign = |value| go::Statement::Assign {
             name: b.clone(),
@@ -976,26 +1057,29 @@ mod tests {
             ),
         ];
         for (kind, expected) in cases {
-            let (lowered, _) = function(&Function {
-                name: ExportedName::from("f"),
-                parameters: vec![],
-                locals: vec![Local {
-                    name: "a".to_string(),
-                    ty,
-                    usage: Usage::Read,
-                }],
-                result: ty,
-                body: Block {
-                    lets: vec![Let {
-                        local: LocalId(0),
-                        init: Expr { ty, kind },
-                    }],
-                    value: Box::new(Expr {
+            let (lowered, _) = function(
+                &[],
+                &Function {
+                    name: ExportedName::from("f"),
+                    parameters: vec![],
+                    locals: vec![Local {
+                        name: "a".to_string(),
                         ty,
-                        kind: Kind::Local(LocalId(0)),
-                    }),
+                        usage: Usage::Read,
+                    }],
+                    result: ty,
+                    body: Block {
+                        lets: vec![Let {
+                            local: LocalId(0),
+                            init: Expr { ty, kind },
+                        }],
+                        value: Box::new(Expr {
+                            ty,
+                            kind: Kind::Local(LocalId(0)),
+                        }),
+                    },
                 },
-            });
+            );
             let assign = |sign| go::Statement::Assign {
                 name: value.clone(),
                 value: written(sign, 1),
@@ -1049,20 +1133,23 @@ mod tests {
             bool(branches),
             bool(called("g", vec![])),
         ];
-        let (lowered, _) = function(&Function {
-            name: ExportedName::from("f"),
-            parameters: vec![LocalId(0)],
-            locals: vec![Local {
-                name: "a".to_string(),
-                ty: Type::Bool,
-                usage: Usage::Read,
-            }],
-            result: Type::Bool,
-            body: Block {
-                lets: vec![],
-                value: Box::new(bool(called("h", arguments))),
+        let (lowered, _) = function(
+            &[],
+            &Function {
+                name: ExportedName::from("f"),
+                parameters: vec![LocalId(0)],
+                locals: vec![Local {
+                    name: "a".to_string(),
+                    ty: Type::Bool,
+                    usage: Usage::Read,
+                }],
+                result: Type::Bool,
+                body: Block {
+                    lets: vec![],
+                    value: Box::new(bool(called("h", arguments))),
+                },
             },
-        });
+        );
 
         let a = LocalName::new("a", &[]);
         let value = LocalName::new("value", &[]);
@@ -1133,16 +1220,19 @@ mod tests {
                 right: bool(Kind::Bool(true)),
             }),
         };
-        let (lowered, _) = function(&Function {
-            name: ExportedName::from("f"),
-            parameters: vec![],
-            locals: vec![],
-            result: Type::Bool,
-            body: Block {
-                lets: vec![],
-                value: bool(comparison),
+        let (lowered, _) = function(
+            &[],
+            &Function {
+                name: ExportedName::from("f"),
+                parameters: vec![],
+                locals: vec![],
+                result: Type::Bool,
+                body: Block {
+                    lets: vec![],
+                    value: bool(comparison),
+                },
             },
-        });
+        );
 
         let value = LocalName::new("value", &[]);
         let value2 = LocalName::new("value", std::slice::from_ref(&value));
@@ -1235,22 +1325,25 @@ mod tests {
                 ),
             ];
             for (kind, expected) in cases {
-                let (lowered, _) = function(&Function {
-                    name: ExportedName::from("f"),
-                    parameters: vec![first],
-                    locals: ["a", "b"]
-                        .map(|name| Local {
-                            name: name.to_string(),
-                            ty: Type::Bool,
-                            usage: Usage::Read,
-                        })
-                        .into(),
-                    result: Type::Bool,
-                    body: Block {
-                        lets: vec![],
-                        value: Box::new(bool(kind)),
+                let (lowered, _) = function(
+                    &[],
+                    &Function {
+                        name: ExportedName::from("f"),
+                        parameters: vec![first],
+                        locals: ["a", "b"]
+                            .map(|name| Local {
+                                name: name.to_string(),
+                                ty: Type::Bool,
+                                usage: Usage::Read,
+                            })
+                            .into(),
+                        result: Type::Bool,
+                        body: Block {
+                            lets: vec![],
+                            value: Box::new(bool(kind)),
+                        },
                     },
-                });
+                );
                 assert_eq!(lowered.body, expected, "{operator:?}");
             }
         }
@@ -1274,26 +1367,29 @@ mod tests {
             }],
             value: Box::new(bool(Kind::Local(second))),
         });
-        let (lowered, _) = function(&Function {
-            name: ExportedName::from("f"),
-            parameters: vec![first],
-            locals: ["a", "a"]
-                .map(|name| Local {
-                    name: name.to_string(),
-                    ty: Type::Bool,
-                    usage: Usage::Read,
-                })
-                .into(),
-            result: Type::Bool,
-            body: Block {
-                lets: vec![],
-                value: Box::new(bool(Kind::If {
-                    condition: Box::new(bool(condition)),
-                    then: branch(true),
-                    otherwise: branch(false),
-                })),
+        let (lowered, _) = function(
+            &[],
+            &Function {
+                name: ExportedName::from("f"),
+                parameters: vec![first],
+                locals: ["a", "a"]
+                    .map(|name| Local {
+                        name: name.to_string(),
+                        ty: Type::Bool,
+                        usage: Usage::Read,
+                    })
+                    .into(),
+                result: Type::Bool,
+                body: Block {
+                    lets: vec![],
+                    value: Box::new(bool(Kind::If {
+                        condition: Box::new(bool(condition)),
+                        then: branch(true),
+                        otherwise: branch(false),
+                    })),
+                },
             },
-        });
+        );
         let a = LocalName::new("a", &[]);
         let a2 = LocalName::new("a", std::slice::from_ref(&a));
         let value = LocalName::new("value", &[]);
@@ -1336,25 +1432,28 @@ mod tests {
             }],
             value: Box::new(bool(Kind::Local(second))),
         };
-        let (lowered, _) = function(&Function {
-            name: ExportedName::from("f"),
-            parameters: vec![],
-            locals: ["a", "a"]
-                .map(|name| Local {
-                    name: name.to_string(),
-                    ty: Type::Bool,
-                    usage: Usage::Read,
-                })
-                .into(),
-            result: Type::Bool,
-            body: Block {
-                lets: vec![Let {
-                    local: first,
-                    init: bool(Kind::Bool(true)),
-                }],
-                value: Box::new(bool(Kind::Block(inner))),
+        let (lowered, _) = function(
+            &[],
+            &Function {
+                name: ExportedName::from("f"),
+                parameters: vec![],
+                locals: ["a", "a"]
+                    .map(|name| Local {
+                        name: name.to_string(),
+                        ty: Type::Bool,
+                        usage: Usage::Read,
+                    })
+                    .into(),
+                result: Type::Bool,
+                body: Block {
+                    lets: vec![Let {
+                        local: first,
+                        init: bool(Kind::Bool(true)),
+                    }],
+                    value: Box::new(bool(Kind::Block(inner))),
+                },
             },
-        });
+        );
         let a = LocalName::new("a", &[]);
         let a2 = LocalName::new("a", std::slice::from_ref(&a));
         let expected = [
@@ -1386,7 +1485,7 @@ mod tests {
             (Type::Reference(Referent::String), go::Type::String),
         ];
         for (ty, expected) in cases {
-            assert_eq!(go::Type::from(ty), expected);
+            assert_eq!(super::ty(&[], ty), expected);
         }
     }
 
@@ -1436,20 +1535,23 @@ mod tests {
             ),
         ];
         for (ty, kind, expected) in cases {
-            let (lowered, _) = function(&Function {
-                name: ExportedName::from("f"),
-                parameters: vec![LocalId(0)],
-                locals: vec![Local {
-                    name: "a".to_string(),
-                    ty: Type::String,
-                    usage: Usage::Read,
-                }],
-                result: ty,
-                body: Block {
-                    lets: vec![],
-                    value: expr(ty, kind),
+            let (lowered, _) = function(
+                &[],
+                &Function {
+                    name: ExportedName::from("f"),
+                    parameters: vec![LocalId(0)],
+                    locals: vec![Local {
+                        name: "a".to_string(),
+                        ty: Type::String,
+                        usage: Usage::Read,
+                    }],
+                    result: ty,
+                    body: Block {
+                        lets: vec![],
+                        value: expr(ty, kind),
+                    },
                 },
-            });
+            );
             assert_eq!(lowered.body, [go::Statement::Return(expected)]);
         }
     }
@@ -1477,22 +1579,25 @@ mod tests {
                 otherwise: branch("b"),
             },
         });
-        let (lowered, _) = function(&Function {
-            name: ExportedName::from("f"),
-            parameters: vec![],
-            locals: vec![],
-            result: Type::String,
-            body: Block {
-                lets: vec![],
-                value: Box::new(Expr {
-                    ty: Type::String,
-                    kind: Kind::StrMethod {
-                        method: StrMethod::ToString,
-                        receiver,
-                    },
-                }),
+        let (lowered, _) = function(
+            &[],
+            &Function {
+                name: ExportedName::from("f"),
+                parameters: vec![],
+                locals: vec![],
+                result: Type::String,
+                body: Block {
+                    lets: vec![],
+                    value: Box::new(Expr {
+                        ty: Type::String,
+                        kind: Kind::StrMethod {
+                            method: StrMethod::ToString,
+                            receiver,
+                        },
+                    }),
+                },
             },
-        });
+        );
         let value = LocalName::new("value", &[]);
         let assign = |text: &str| go::Statement::Assign {
             name: value.clone(),
