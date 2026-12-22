@@ -81,7 +81,11 @@ mod tests {
             ("struct S;", "struct", "a function"),
             ("#[inline] fn f() -> bool { true }", "#", "a function"),
             ("const fn f() -> bool { true }", "const", "a function"),
-            ("pub(in a) fn f() -> bool { true }", "in", "self"),
+            (
+                "pub(in a) fn f() -> bool { true }",
+                "in",
+                "crate, super or self",
+            ),
             ("fn f<T>() -> bool { true }", "<", "("),
             ("fn f(&self) -> bool { true }", "&", ")"),
             ("fn f(mut a: u8) -> u8 { a }", "mut", ")"),
