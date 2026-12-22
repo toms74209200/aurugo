@@ -1,3 +1,5 @@
+use std::collections::HashSet;
+
 use crate::error::{Error, Reason};
 use crate::names::ExportedName;
 use crate::primitive::{Arithmetic, Operator, Sign};
@@ -14,7 +16,8 @@ type OpenExpr = Expr<Inferred, Unknown>;
 
 struct Inference<'a> {
     items: &'a Items<'a>,
-    locals: Vec<Local<Inferred>>,
+    locals: Vec<(String, Inferred)>,
+    reads: Vec<LocalId>,
     visible: Vec<LocalId>,
     unknowns: Unknowns,
 }
@@ -24,21 +27,16 @@ pub(crate) fn function(
     signature: &Signature,
     source: &syntax::Function,
 ) -> Result<Function, Error> {
-    let locals: Vec<Local<Inferred>> = source
-        .parameters
-        .iter()
-        .zip(&signature.parameters)
-        .map(|(parameter, ty)| Local {
-            name: parameter.name.text.clone(),
-            ty: Inferred::Known(*ty),
-            usage: Usage::NeverRead,
-        })
-        .collect();
+    let names = source.parameters.iter();
+    let names = names.map(|parameter| parameter.name.text.clone());
+    let types = signature.parameters.iter().map(|ty| Inferred::Known(*ty));
+    let locals: Vec<(String, Inferred)> = names.zip(types).collect();
     let parameters: Vec<LocalId> = (0..locals.len()).map(LocalId).collect();
 
     let mut inference = Inference {
         items,
         locals,
+        reads: Vec::new(),
         visible: parameters.clone(),
         unknowns: Unknowns::default(),
     };
@@ -56,19 +54,20 @@ pub(crate) fn function(
                 name: literal.magnitude.to_string(),
             },
         })?;
-    let locals = inference
-        .locals
-        .into_iter()
-        .map(|Local { name, ty, usage }| Local {
-            name,
-            ty: solution.ty(ty),
-            usage,
-        })
-        .collect();
+    let read: HashSet<LocalId> = inference.reads.into_iter().collect();
+    let locals = (0..).map(LocalId).zip(inference.locals);
+    let locals = locals.map(|(id, (name, ty))| Local {
+        name,
+        ty: solution.ty(ty),
+        usage: match read.contains(&id) {
+            true => Usage::Read,
+            false => Usage::NeverRead,
+        },
+    });
     Ok(Function {
         name: signature.name.clone(),
         parameters,
-        locals,
+        locals: locals.collect(),
         result: signature.result,
         body: body.map(&|ty| solution.ty(ty), &|integer| solution.integer(integer)),
     })
@@ -93,11 +92,7 @@ impl Inference<'_> {
                     }
                 };
                 let local = LocalId(self.locals.len());
-                self.locals.push(Local {
-                    name: binding.name.text.clone(),
-                    ty,
-                    usage: Usage::NeverRead,
-                });
+                self.locals.push((binding.name.text.clone(), ty));
                 self.visible.push(local);
                 Ok(Let { local, init })
             })
@@ -199,13 +194,12 @@ impl Inference<'_> {
             }),
             syntax::Kind::Local(name) => {
                 let mut visible = self.visible.iter().rev();
-                let Some(id) = visible.find(|id| &self.locals[id.0].name == name) else {
+                let Some(id) = visible.find(|id| &self.locals[id.0].0 == name) else {
                     return unsupported("name", name);
                 };
-                let local = &mut self.locals[id.0];
-                local.usage = Usage::Read;
+                self.reads.push(*id);
                 Ok(Expr {
-                    ty: local.ty,
+                    ty: self.locals[id.0].1,
                     kind: Kind::Local(*id),
                 })
             }
