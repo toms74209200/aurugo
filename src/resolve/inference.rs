@@ -90,7 +90,11 @@ pub(crate) fn function(
         parameters,
         locals: locals.collect(),
         result: signature.result,
-        body: body.map(&|ty| solution.ty(ty), &|integer| solution.integer(integer)),
+        body: body.map(
+            &|ty| solution.ty(ty),
+            &|integer| solution.integer(integer),
+            &read,
+        ),
     })
 }
 

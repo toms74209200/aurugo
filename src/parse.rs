@@ -30,6 +30,7 @@ pub(crate) fn parse(source: &str) -> Result<File, Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::at_least_one::AtLeastOne;
     use crate::primitive::{Arithmetic, Division, Equality, Logical, Operator, Ordering, Sign};
     use crate::syntax::{
         Arm, Block, Content, Definition, Expr, Field, Fields, Function, Kind, Let, Listed, Name,
@@ -783,6 +784,10 @@ mod tests {
             text: text.to_string(),
         };
         let pattern = |form| Pattern { line: 1, form };
+        let either = |form, more| AtLeastOne {
+            first: pattern(form),
+            more,
+        };
         let binding = |name: &str| PatternForm::Binding(name.to_string());
         let integer = |sign, suffix: Option<&str>| PatternForm::Integer {
             sign,
@@ -808,15 +813,15 @@ mod tests {
             ("E::A()", variant(Fields::Tuple(vec![]))),
             ("E::A(a, .., _ | b,)", {
                 variant(Fields::Tuple(vec![
-                    Listed::Field(vec![pattern(binding("a"))]),
+                    Listed::Field(either(binding("a"), vec![])),
                     Listed::Rest,
-                    Listed::Field(vec![pattern(PatternForm::Wildcard), pattern(binding("b"))]),
+                    Listed::Field(either(PatternForm::Wildcard, vec![pattern(binding("b"))])),
                 ]))
             }),
             ("E::A { a, b: | _, .. }", {
                 variant(Fields::Named(vec![
-                    Listed::Field((name("a"), vec![pattern(binding("a"))])),
-                    Listed::Field((name("b"), vec![pattern(PatternForm::Wildcard)])),
+                    Listed::Field((name("a"), either(binding("a"), vec![]))),
+                    Listed::Field((name("b"), either(PatternForm::Wildcard, vec![]))),
                     Listed::Rest,
                 ]))
             }),
@@ -829,10 +834,13 @@ mod tests {
             };
             let expected = Kind::Match {
                 subject: Box::new(local("c")),
-                arms: vec![Arm {
-                    patterns: vec![pattern(form)],
-                    value: local("d"),
-                }],
+                arms: Box::new(AtLeastOne {
+                    first: Arm {
+                        alternatives: either(form, vec![]),
+                        value: local("d"),
+                    },
+                    more: vec![],
+                }),
             };
             assert_eq!(file.functions[0].body.value.kind, expected, "{text}");
         }
@@ -874,14 +882,19 @@ mod tests {
                 },
             },
         };
-        let arms = [
-            (vec![one, binding(3, "b")], block(3, "c")),
-            (vec![binding(4, "d")], field),
-            (vec![binding(4, "g")], local(4, "h")),
-        ];
+        let arm = |first, more, value| Arm {
+            alternatives: AtLeastOne { first, more },
+            value,
+        };
         let expected = Kind::Match {
             subject: Box::new(local(1, "a")),
-            arms: arms.map(|(patterns, value)| Arm { patterns, value }).into(),
+            arms: Box::new(AtLeastOne {
+                first: arm(one, vec![binding(3, "b")], block(3, "c")),
+                more: vec![
+                    arm(binding(4, "d"), vec![], field),
+                    arm(binding(4, "g"), vec![], local(4, "h")),
+                ],
+            }),
         };
         let file = parse(source).unwrap();
         assert_eq!(file.functions[0].body.value.kind, expected);
