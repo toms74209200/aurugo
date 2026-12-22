@@ -42,14 +42,19 @@ impl Args {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::hash::{BuildHasher, RandomState};
 
     #[test]
     fn when_parse_with_file_and_outdir_then_returns_args() {
-        let args = ["src/shape.rs".to_string(), "out/shapes".to_string()];
+        let random = RandomState::new();
+        let stem = format!("file_{}", random.hash_one("stem"));
+        let package = format!("p{}", random.hash_one("package"));
+
+        let args = [format!("src/{stem}.rs"), format!("out/{package}")];
         let expected = Args {
-            input: PathBuf::from("src/shape.rs"),
-            output: PathBuf::from("out/shapes/shape.go"),
-            package: "shapes".parse().unwrap(),
+            input: PathBuf::from(format!("src/{stem}.rs")),
+            output: PathBuf::from(format!("out/{package}/{stem}.go")),
+            package: package.parse().unwrap(),
         };
         assert_eq!(Args::parse(&args), Ok(expected));
     }

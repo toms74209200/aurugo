@@ -118,6 +118,7 @@ fn tail_mentions(tail: &Tail, local: Depth) -> bool {
 #[cfg(test)]
 mod tests {
     use crate::{PackageName, transpile};
+    use std::hash::{BuildHasher, RandomState};
 
     #[test]
     fn when_lower_with_bodies_then_returns_go_bodies() {
@@ -143,10 +144,14 @@ mod tests {
                 "\tvar c uint8 = a\n\tif a < b {\n\t\treturn true\n\t} else {\n\t\tif c == 1 {\n\t\t\treturn true\n\t\t} else {\n\t\t\treturn false\n\t\t}\n\t}\n",
             ),
         ];
-        let package = "p".parse::<PackageName>().unwrap();
+        let package_name = format!("p{}", RandomState::new().hash_one("package"));
+        let package = package_name.parse::<PackageName>().unwrap();
+
         for (body, expected) in cases {
             let source = format!("fn f(a: u8, b: u8) -> bool {{ {body} }}");
-            let go = format!("package p\n\nfunc F(a uint8, b uint8) bool {{\n{expected}}}\n");
+            let go = format!(
+                "package {package_name}\n\nfunc F(a uint8, b uint8) bool {{\n{expected}}}\n"
+            );
             assert_eq!(transpile(&package, &source), Ok(go), "{body}");
         }
     }

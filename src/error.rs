@@ -38,29 +38,34 @@ impl std::error::Error for Error {}
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::hash::{BuildHasher, RandomState};
 
     #[test]
     fn when_display_with_each_reason_then_returns_line_with_reason() {
-        let found = "struct".to_string();
-        let name = "f64".to_string();
+        let random = RandomState::new();
+        let line = random.hash_one("line") as usize;
+        let found = format!("found_{}", random.hash_one("found"));
+        let name = format!("name_{}", random.hash_one("name"));
+
         let cases = [
             (
                 Reason::Syntax {
-                    found,
+                    found: found.clone(),
                     expected: "a function",
                 },
-                "line 3: unsupported: `struct`, expected a function",
+                format!("line {line}: unsupported: `{found}`, expected a function"),
             ),
             (
                 Reason::Meaning {
                     construct: "type",
-                    name,
+                    name: name.clone(),
                 },
-                "line 3: unsupported: type `f64`",
+                format!("line {line}: unsupported: type `{name}`"),
             ),
         ];
+
         for (reason, expected) in cases {
-            assert_eq!(Error { line: 3, reason }.to_string(), expected);
+            assert_eq!(Error { line, reason }.to_string(), expected);
         }
     }
 }
