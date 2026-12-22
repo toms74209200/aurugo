@@ -551,6 +551,7 @@ mod tests {
             ("g()", call(vec![])),
             ("g(9i8, 9i8)", call(vec![nine(), nine()])),
             ("-9i8", Kind::Negative(Box::new(nine()))),
+            ("*9i8", Kind::Dereference(Box::new(nine()))),
             ("{ 9i8 }", Kind::Block(block())),
             ("({ 9i8 })", Kind::Block(block())),
             ("!{ 9i8 }", {

@@ -99,6 +99,7 @@ pub(crate) enum Kind {
     Text(String),
     Local(String),
     Borrow(Box<Expr>),
+    Dereference(Box<Expr>),
     Not(Box<Expr>),
     Negative(Box<Expr>),
     Arithmetic {

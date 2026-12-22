@@ -244,6 +244,19 @@ impl<'a> Inference<'a> {
                     }
                 }
             }
+            syntax::Kind::Dereference(operand) => {
+                let operand = self.expr(operand)?;
+                let Inferred::Known(Type::Reference(referent)) = operand.ty else {
+                    return mistyped();
+                };
+                match referent.ty() {
+                    Some(ty) => Ok(Expr {
+                        ty: Inferred::Known(ty),
+                        kind: Kind::Dereference(Box::new(operand)),
+                    }),
+                    None => unsupported("operator on a string", "*"),
+                }
+            }
             syntax::Kind::Not(operand) => {
                 let operand = self.expr(operand)?;
                 match operand.ty {

@@ -306,6 +306,9 @@ fn unary(named: Rule<Kind>, input: Input<'_>) -> Parsed<'_, Expr> {
         sequence((symbol("&"), operand()), |(_, operand)| {
             Kind::Borrow(Box::new(operand))
         }),
+        sequence((symbol("*"), operand()), |(_, operand)| {
+            Kind::Dereference(Box::new(operand))
+        }),
     ));
     let kind = either((
         map(keyword("true"), |()| Kind::Bool(true)),
