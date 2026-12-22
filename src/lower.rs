@@ -404,7 +404,7 @@ impl Lowering<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::names::ItemName;
+    use crate::names::ExportedName;
     use crate::primitive::Sign;
     use std::hash::{BuildHasher, RandomState};
 
@@ -414,7 +414,7 @@ mod tests {
         let package: PackageName = package.parse().unwrap();
         let program = Program {
             functions: vec![Function {
-                name: ItemName::from("f"),
+                name: ExportedName::from("f"),
                 parameters: vec![LocalId(0), LocalId(1)],
                 locals: vec![
                     Local {
@@ -441,7 +441,7 @@ mod tests {
         let expected = go::File {
             package: package.clone(),
             functions: vec![go::Function {
-                name: ItemName::from("f"),
+                name: ExportedName::from("f"),
                 parameters: vec![
                     (LocalName::new("a", &[]), go::Type::Bool),
                     (LocalName::new("func", &[]), go::Type::Integer(Integer::U8)),
@@ -494,18 +494,18 @@ mod tests {
             ),
             (
                 Kind::Call {
-                    function: ItemName::from("g"),
+                    function: ExportedName::from("g"),
                     arguments: vec![bool(Kind::Bool(true)), bool(Kind::Bool(false))],
                 },
                 go::Expr::Call {
-                    callee: go::Callee::Item(ItemName::from("g")),
+                    callee: go::Callee::Item(ExportedName::from("g")),
                     arguments: vec![go::Expr::Bool(true), go::Expr::Bool(false)],
                 },
             ),
         ];
         for (kind, expected) in cases {
             let (lowered, _) = function(&Function {
-                name: ItemName::from("f"),
+                name: ExportedName::from("f"),
                 parameters: vec![LocalId(0)],
                 locals: vec![Local {
                     name: "a".to_string(),
@@ -536,7 +536,7 @@ mod tests {
             ),
         ] {
             let (lowered, _) = function(&Function {
-                name: ItemName::from("f"),
+                name: ExportedName::from("f"),
                 parameters: vec![],
                 locals: vec![Local {
                     name: "a".to_string(),
@@ -582,7 +582,7 @@ mod tests {
             value: Box::new(bool(Kind::Local(local))),
         };
         let (lowered, _) = function(&Function {
-            name: ItemName::from("f"),
+            name: ExportedName::from("f"),
             parameters: vec![first],
             locals: [first, second, third]
                 .map(|_| Local {
@@ -693,7 +693,7 @@ mod tests {
                 },
             };
             let (lowered, _) = function(&Function {
-                name: ItemName::from("f"),
+                name: ExportedName::from("f"),
                 parameters: vec![LocalId(0)],
                 locals: vec![Local {
                     name: "a".to_string(),
@@ -724,7 +724,7 @@ mod tests {
             right: two,
         };
         let (lowered, _) = function(&Function {
-            name: ItemName::from("f"),
+            name: ExportedName::from("f"),
             parameters: vec![],
             locals: vec![],
             result: ty,
@@ -783,7 +783,7 @@ mod tests {
         ];
         for (kind, expected) in cases {
             let (_, helpers) = function(&Function {
-                name: ItemName::from("f"),
+                name: ExportedName::from("f"),
                 parameters: vec![LocalId(0)],
                 locals: vec![Local {
                     name: "a".to_string(),
@@ -819,7 +819,7 @@ mod tests {
         for (operand, type_argument, argument) in cases {
             let operand = Box::new(Expr { ty, kind: operand });
             let (lowered, _) = function(&Function {
-                name: ItemName::from("f"),
+                name: ExportedName::from("f"),
                 parameters: vec![LocalId(0)],
                 locals: vec![Local {
                     name: "a".to_string(),
@@ -859,7 +859,7 @@ mod tests {
         };
         let [first, second] = [0, 1].map(LocalId);
         let (lowered, _) = function(&Function {
-            name: ItemName::from("f"),
+            name: ExportedName::from("f"),
             parameters: vec![first],
             locals: ["a", "b"]
                 .map(|name| Local {
@@ -966,18 +966,18 @@ mod tests {
             ),
             (
                 Kind::Call {
-                    function: ItemName::from("g"),
+                    function: ExportedName::from("g"),
                     arguments: vec![*branches()],
                 },
                 go::Expr::Call {
-                    callee: go::Callee::Item(ItemName::from("g")),
+                    callee: go::Callee::Item(ExportedName::from("g")),
                     arguments: vec![lifted()],
                 },
             ),
         ];
         for (kind, expected) in cases {
             let (lowered, _) = function(&Function {
-                name: ItemName::from("f"),
+                name: ExportedName::from("f"),
                 parameters: vec![],
                 locals: vec![Local {
                     name: "a".to_string(),
@@ -1030,7 +1030,7 @@ mod tests {
         };
         let local = || Kind::Local(LocalId(0));
         let called = |function: &str, arguments| Kind::Call {
-            function: ItemName::from(function),
+            function: ExportedName::from(function),
             arguments,
         };
         let not = |kind| bool(Kind::Not(Box::new(bool(kind))));
@@ -1050,7 +1050,7 @@ mod tests {
             bool(called("g", vec![])),
         ];
         let (lowered, _) = function(&Function {
-            name: ItemName::from("f"),
+            name: ExportedName::from("f"),
             parameters: vec![LocalId(0)],
             locals: vec![Local {
                 name: "a".to_string(),
@@ -1068,7 +1068,7 @@ mod tests {
         let value = LocalName::new("value", &[]);
         let value2 = LocalName::new("value", std::slice::from_ref(&value));
         let called = |function: &str, arguments| go::Expr::Call {
-            callee: go::Callee::Item(ItemName::from(function)),
+            callee: go::Callee::Item(ExportedName::from(function)),
             arguments,
         };
         let not = |operand| go::Expr::Not(Box::new(operand));
@@ -1120,7 +1120,7 @@ mod tests {
         let comparison = Kind::Binary {
             operator,
             left: bool(Kind::Call {
-                function: ItemName::from("g"),
+                function: ExportedName::from("g"),
                 arguments: vec![],
             }),
             right: bool(Kind::Binary {
@@ -1134,7 +1134,7 @@ mod tests {
             }),
         };
         let (lowered, _) = function(&Function {
-            name: ItemName::from("f"),
+            name: ExportedName::from("f"),
             parameters: vec![],
             locals: vec![],
             result: Type::Bool,
@@ -1155,7 +1155,7 @@ mod tests {
                 name: value.clone(),
                 ty: go::Type::Bool,
                 init: go::Expr::Call {
-                    callee: go::Callee::Item(ItemName::from("g")),
+                    callee: go::Callee::Item(ExportedName::from("g")),
                     arguments: vec![],
                 },
             },
@@ -1236,7 +1236,7 @@ mod tests {
             ];
             for (kind, expected) in cases {
                 let (lowered, _) = function(&Function {
-                    name: ItemName::from("f"),
+                    name: ExportedName::from("f"),
                     parameters: vec![first],
                     locals: ["a", "b"]
                         .map(|name| Local {
@@ -1275,7 +1275,7 @@ mod tests {
             value: Box::new(bool(Kind::Local(second))),
         });
         let (lowered, _) = function(&Function {
-            name: ItemName::from("f"),
+            name: ExportedName::from("f"),
             parameters: vec![first],
             locals: ["a", "a"]
                 .map(|name| Local {
@@ -1337,7 +1337,7 @@ mod tests {
             value: Box::new(bool(Kind::Local(second))),
         };
         let (lowered, _) = function(&Function {
-            name: ItemName::from("f"),
+            name: ExportedName::from("f"),
             parameters: vec![],
             locals: ["a", "a"]
                 .map(|name| Local {
@@ -1437,7 +1437,7 @@ mod tests {
         ];
         for (ty, kind, expected) in cases {
             let (lowered, _) = function(&Function {
-                name: ItemName::from("f"),
+                name: ExportedName::from("f"),
                 parameters: vec![LocalId(0)],
                 locals: vec![Local {
                     name: "a".to_string(),
@@ -1478,7 +1478,7 @@ mod tests {
             },
         });
         let (lowered, _) = function(&Function {
-            name: ItemName::from("f"),
+            name: ExportedName::from("f"),
             parameters: vec![],
             locals: vec![],
             result: Type::String,

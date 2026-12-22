@@ -1,7 +1,7 @@
 use std::collections::BTreeSet;
 use std::fmt::{Display, Formatter, Result};
 
-use crate::names::{HelperName, ItemName, LocalName, PackageName};
+use crate::names::{ExportedName, HelperName, LocalName, PackageName};
 use crate::primitive::{Division, Equality, Integer, Logical, Operator, Ordering, Sign};
 
 #[derive(Debug, PartialEq, Eq)]
@@ -13,7 +13,7 @@ pub(crate) struct File {
 
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct Function {
-    pub(crate) name: ItemName,
+    pub(crate) name: ExportedName,
     pub(crate) parameters: Vec<(LocalName, Type)>,
     pub(crate) result: Type,
     pub(crate) body: Vec<Statement>,
@@ -79,7 +79,7 @@ pub(crate) enum Expr {
 
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Callee {
-    Item(ItemName),
+    Item(ExportedName),
     Helper {
         helper: HelperName,
         type_argument: Option<Type>,
@@ -603,7 +603,7 @@ mod tests {
         ];
         for (arguments, expected) in cases {
             let call = Expr::Call {
-                callee: Callee::Item(ItemName::from("Called")),
+                callee: Callee::Item(ExportedName::from("Called")),
                 arguments,
             };
             assert_eq!(call.to_string(), expected);
@@ -643,7 +643,7 @@ mod tests {
             package: package.parse().unwrap(),
             functions: vec![
                 Function {
-                    name: ItemName::from("First"),
+                    name: ExportedName::from("First"),
                     parameters: vec![
                         (LocalName::new("a", &[]), Type::Bool),
                         (LocalName::new("b", &[]), Type::Bool),
@@ -652,7 +652,7 @@ mod tests {
                     body: vec![outer],
                 },
                 Function {
-                    name: ItemName::from("Second"),
+                    name: ExportedName::from("Second"),
                     parameters: vec![],
                     result: Type::Bool,
                     body: vec![Statement::Return(Expr::Bool(true))],
@@ -714,7 +714,7 @@ mod tests {
         let local = || Expr::Local(LocalName::new("a", &[]));
         let half = || halved(Division::Quotient, local());
         let called = |arguments| Expr::Call {
-            callee: Callee::Item(ItemName::from("F")),
+            callee: Callee::Item(ExportedName::from("F")),
             arguments,
         };
         let equal = Expr::Binary {
