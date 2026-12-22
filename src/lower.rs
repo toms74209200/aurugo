@@ -49,7 +49,10 @@ fn ty(definitions: &[Definition], written: &Type) -> go::Type {
         Type::Bool => go::Type::Bool,
         Type::Integer(integer) => go::Type::Integer(*integer),
         Type::Str | Type::String => go::Type::String,
-        Type::Defined(id) => go::Type::Named(definitions[id.0].name.clone().into()),
+        Type::Defined(id) => {
+            let name = definitions[id.0].name.clone();
+            go::Type::Named(instance(definitions, name, written))
+        }
         Type::Reference(to) => ty(definitions, to),
         Type::Option(_) => {
             let name = LibraryType::Option.go_name();
@@ -639,8 +642,20 @@ mod tests {
             go::Definition {
                 name: first,
                 content: go::Content::Struct(vec![
-                    (a.clone(), go::Type::Named(second.clone().into())),
-                    (b, go::Type::Named(second.clone().into())),
+                    (
+                        a.clone(),
+                        go::Type::Named(go::Instance {
+                            name: second.clone(),
+                            arguments: vec![],
+                        }),
+                    ),
+                    (
+                        b,
+                        go::Type::Named(go::Instance {
+                            name: second.clone(),
+                            arguments: vec![],
+                        }),
+                    ),
                 ]),
             },
             go::Definition {
@@ -681,7 +696,16 @@ mod tests {
                 name: second,
                 content: go::Content::Interface(vec![
                     (a.clone(), vec![]),
-                    (b, vec![(a, go::Type::Named(first.into()))]),
+                    (
+                        b,
+                        vec![(
+                            a,
+                            go::Type::Named(go::Instance {
+                                name: first,
+                                arguments: vec![],
+                            }),
+                        )],
+                    ),
                 ]),
             },
         ];
@@ -702,11 +726,17 @@ mod tests {
             },
         ];
         let literal = || go::Expr::Struct {
-            instance: name.clone().into(),
+            instance: go::Instance {
+                name: name.clone(),
+                arguments: vec![],
+            },
             fields: vec![],
         };
         let converted = go::Expr::Call {
-            callee: go::Callee::Conversion(go::Type::Named(of_enum.into())),
+            callee: go::Callee::Conversion(go::Type::Named(go::Instance {
+                name: of_enum,
+                arguments: vec![],
+            })),
             arguments: vec![literal()],
         };
         let of_enum = Type::Defined(TypeId(1));
@@ -920,7 +950,10 @@ mod tests {
                 value: called("g"),
             }]),
             go::Statement::Return(go::Expr::Struct {
-                instance: name.into(),
+                instance: go::Instance {
+                    name,
+                    arguments: vec![],
+                },
                 fields: vec![
                     (first, go::Expr::Local(value)),
                     (second, go::Expr::Local(value2)),
@@ -1011,7 +1044,10 @@ mod tests {
             },
         );
         let literal = go::Expr::Struct {
-            instance: name.into(),
+            instance: go::Instance {
+                name,
+                arguments: vec![],
+            },
             fields: vec![],
         };
         assert_eq!(lowered.body, [go::Statement::Return(literal)]);

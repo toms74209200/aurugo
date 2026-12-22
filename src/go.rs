@@ -386,13 +386,6 @@ impl Display for Type {
     }
 }
 
-impl From<ExportedName> for Instance {
-    fn from(name: ExportedName) -> Self {
-        let arguments = Vec::new();
-        Instance { name, arguments }
-    }
-}
-
 impl Display for Instance {
     fn fmt(&self, f: &mut Formatter<'_>) -> Result {
         write!(f, "{}", self.name)?;
@@ -774,7 +767,10 @@ mod tests {
                         (ExportedName::from("a"), Type::Bool),
                         (
                             ExportedName::from("origin"),
-                            Type::Named(ExportedName::from("Point").into()),
+                            Type::Named(Instance {
+                                name: ExportedName::from("Point"),
+                                arguments: vec![],
+                            }),
                         ),
                     ]),
                 },
@@ -1111,7 +1107,10 @@ func (ResultErr[T, E]) isResult(T, E) {}
         let returned = |value| vec![Statement::Return(Expr::Bool(value))];
         let field = || Expr::Field {
             receiver: Box::new(Expr::Struct {
-                instance: first.clone().into(),
+                instance: Instance {
+                    name: first.clone(),
+                    arguments: vec![],
+                },
                 fields: vec![],
             }),
             field: second.clone(),
@@ -1130,8 +1129,14 @@ func (ResultErr[T, E]) isResult(T, E) {}
             subject: field(),
             cases: vec![(
                 AtLeastOne {
-                    first: first.clone().into(),
-                    more: vec![second.clone().into()],
+                    first: Instance {
+                        name: first.clone(),
+                        arguments: vec![],
+                    },
+                    more: vec![Instance {
+                        name: second.clone(),
+                        arguments: vec![],
+                    }],
                 },
                 returned(true),
             )],
@@ -1146,7 +1151,10 @@ func (ResultErr[T, E]) isResult(T, E) {}
                 value,
                 holds: b.clone(),
                 subject: local(&a),
-                variant: first.clone().into(),
+                variant: Instance {
+                    name: first.clone(),
+                    arguments: vec![],
+                },
             })
         };
         let cases = [
@@ -1339,7 +1347,10 @@ func (ResultErr[T, E]) isResult(T, E) {}
     #[test]
     fn when_display_with_struct_literal_then_returns_names_with_values() {
         let literal = |fields| Expr::Struct {
-            instance: ExportedName::from("s").into(),
+            instance: Instance {
+                name: ExportedName::from("s"),
+                arguments: vec![],
+            },
             fields,
         };
         let [a, b] = ["a", "b"].map(ExportedName::from);
@@ -1359,7 +1370,10 @@ func (ResultErr[T, E]) isResult(T, E) {}
     fn when_display_with_struct_literal_in_condition_then_returns_parentheses_where_go_needs_them()
     {
         let literal = |fields| Expr::Struct {
-            instance: ExportedName::from("s").into(),
+            instance: Instance {
+                name: ExportedName::from("s"),
+                arguments: vec![],
+            },
             fields,
         };
         let empty = || Box::new(literal(vec![]));
@@ -1596,12 +1610,18 @@ func (ResultErr[T, E]) isResult(T, E) {}
         };
         let asserted = |subject| Expr::Asserted {
             subject: Box::new(subject),
-            variant: ExportedName::from("s").into(),
+            variant: Instance {
+                name: ExportedName::from("s"),
+                arguments: vec![],
+            },
         };
         let literal = |values: Vec<Expr>| {
             let names = ["a", "b"].map(ExportedName::from);
             Expr::Struct {
-                instance: ExportedName::from("s").into(),
+                instance: Instance {
+                    name: ExportedName::from("s"),
+                    arguments: vec![],
+                },
                 fields: names.into_iter().zip(values).collect(),
             }
         };
