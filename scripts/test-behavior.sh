@@ -37,4 +37,13 @@ for fixture in tests/fixtures/*/; do
 		result=1
 	fi
 done
+for source in tests/refusals/*.rs; do
+	name=$(basename "$source" .rs)
+	expected=$(<"${source%.rs}.txt") || exit 2
+	message=$(target/debug/aurugo "$source" "$work/refused" 2>&1)
+	status=$?
+	[ "$status" -eq 1 ] || { echo "FAIL $name: exit status $status, expected 1"; result=1; }
+	[ "$message" = "$source: $expected" ] || { echo "FAIL $name: \"$message\", expected \"$source: $expected\""; result=1; }
+	[ ! -e "$work/refused" ] || { echo "FAIL $name: aurugo writes output for a refused source"; exit 1; }
+done
 exit $result

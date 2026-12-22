@@ -30,8 +30,12 @@ usage='usage: aurugo <file.rs> <outdir>
 the last part of <outdir> names the Go package: lowercase letters and digits, not a Go keyword'
 
 printf 'pub fn is_zero(a: u8) -> bool {\n    a == 0\n}\n' >supported.rs || exit 2
-printf '\nstruct Shape;\n' >syntax.rs || exit 2
-printf 'fn half(a: f64) -> f64 {\n    a\n}\n' >meaning.rs || exit 2
+chain=$(printf ' && a%.0s' {1..256})
+tallest=a
+for _ in {1..127}; do
+	tallest="($tallest)$chain"
+done
+printf 'fn tallest(a: bool) -> bool {\n    %s\n}\n' "$tallest" >tallest.rs || exit 2
 printf 'not a directory\n' >occupied || exit 2
 mkdir -p blocked/supported.go || exit 2
 
@@ -42,14 +46,13 @@ expect "invalid package name" 2 "$usage" supported.rs Out
 [ ! -e Out ] || fail "invalid package name: the output directory is created"
 
 expect "missing file" 1 "missing.rs: No such file or directory (os error 2)" missing.rs out
-expect "unsupported syntax" 1 'syntax.rs: line 2: unsupported: `struct`, expected a function' syntax.rs out
-expect "unsupported meaning" 1 'meaning.rs: line 1: unsupported: type `f64`' meaning.rs out
-[ ! -e out ] || fail "failed translation: the output directory is created"
+[ ! -e out ] || fail "missing file: the output directory is created"
 
 expect "output directory below a file" 1 "supported.rs: Not a directory (os error 20)" supported.rs occupied/out
 expect "output file taken by a directory" 1 "supported.rs: Is a directory (os error 21)" supported.rs blocked
 
 expect "supported file" 0 "" supported.rs new/nested
 [ -s new/nested/supported.go ] || fail "supported file: no Go file is written"
+expect "tallest expression within the limits" 0 "" tallest.rs new/nested
 
 exit $result
