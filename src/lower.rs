@@ -297,11 +297,15 @@ impl Lowering<'_> {
         }
     }
 
-    fn in_variable(&mut self, ty: &Type, lifted: Lifted) -> Lifted {
-        if let go::Expr::Local(_) = lifted.value {
-            return lifted;
+    fn local(&mut self, ty: &Type, lifted: Lifted) -> (LocalName, Vec<go::Statement>) {
+        match lifted.value {
+            go::Expr::Local(name) => (name, lifted.before),
+            _ => self.stored("value", ty, lifted),
         }
-        let (name, before) = self.stored("value", ty, lifted);
+    }
+
+    fn in_variable(&mut self, ty: &Type, lifted: Lifted) -> Lifted {
+        let (name, before) = self.local(ty, lifted);
         let value = go::Expr::Local(name);
         Lifted { before, value }
     }
@@ -498,7 +502,7 @@ impl Lowering<'_> {
                 failure,
             } => {
                 let lifted = self.value(operand);
-                let Lifted { before, value } = self.in_variable(&operand.ty, lifted);
+                let (subject, before) = self.local(&operand.ty, lifted);
                 let outside = self.scope.enter();
                 let holds = self.scope.introduce("failed");
                 let error = failure.field.as_ref();
@@ -522,13 +526,13 @@ impl Lowering<'_> {
                     assertion: go::TypeAssertion {
                         value: error.map(|(failure, _)| failure),
                         holds,
-                        subject: value.clone(),
+                        subject: subject.clone(),
                         variant: variant(&failure.variant, &operand.ty),
                     },
                     then: vec![go::Statement::Return(returned)],
                 };
                 let asserted = go::Expr::Asserted {
-                    subject: Box::new(value),
+                    subject: Box::new(go::Expr::Local(subject)),
                     variant: variant(&success.variant, &operand.ty),
                 };
                 Lifted {

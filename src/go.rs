@@ -87,9 +87,9 @@ pub(crate) enum Statement {
         cases: Vec<(AtLeastOne<Expr>, Vec<Statement>)>,
         otherwise: Vec<Statement>,
     },
-    Assert(TypeAssertion),
+    Assert(TypeAssertion<Expr>),
     IfAsserted {
-        assertion: TypeAssertion,
+        assertion: TypeAssertion<LocalName>,
         then: Vec<Statement>,
     },
     Panic,
@@ -97,10 +97,10 @@ pub(crate) enum Statement {
 }
 
 #[derive(Debug, PartialEq)]
-pub(crate) struct TypeAssertion {
+pub(crate) struct TypeAssertion<Subject> {
     pub(crate) value: Option<LocalName>,
     pub(crate) holds: LocalName,
-    pub(crate) subject: Expr,
+    pub(crate) subject: Subject,
     pub(crate) variant: Instance,
 }
 
@@ -410,7 +410,7 @@ impl Display for Instance {
     }
 }
 
-impl Display for TypeAssertion {
+impl<Subject: Display> Display for TypeAssertion<Subject> {
     fn fmt(&self, f: &mut Formatter<'_>) -> Result {
         let TypeAssertion {
             value,
@@ -419,9 +419,7 @@ impl Display for TypeAssertion {
             variant,
         } = self;
         let value = value.as_ref().map_or("_".to_string(), LocalName::to_string);
-        write!(f, "{value}, {holds} := ")?;
-        subject.write(f, Precedence::Unary, Spacing::Wide, Place::Anywhere)?;
-        write!(f, ".({variant})")
+        write!(f, "{value}, {holds} := {subject}.({variant})")
     }
 }
 
