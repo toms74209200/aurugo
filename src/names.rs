@@ -95,6 +95,10 @@ impl ExportedName {
         ExportedName(format!("{definition}{inside}"))
     }
 
+    pub(crate) fn unnamed(position: usize) -> Self {
+        ExportedName(format!("Field{position}"))
+    }
+
     pub(crate) fn free(&self, is_taken: &impl Fn(&ExportedName) -> bool) -> ExportedName {
         match is_taken(self) {
             true => self.numbered(2, is_taken),
@@ -370,6 +374,13 @@ mod tests {
     fn when_inside_with_rust_names_then_returns_the_definition_first() {
         let name = ExportedName::inside("line_kind", "Two_words");
         assert_eq!(name.to_string(), "LineKindTwoWords");
+    }
+
+    #[test]
+    fn when_unnamed_with_position_then_returns_the_field_there() {
+        let position = usize::from(RandomState::new().hash_one("position") as u16);
+        let name = ExportedName::unnamed(position);
+        assert_eq!(name.to_string(), format!("Field{position}"));
     }
 
     #[test]

@@ -8,8 +8,8 @@ use crate::parse::combinator::{
 };
 use crate::parse::format::format;
 use crate::parse::token::{
-    enclosed, end, integer, keyword, label, lifetime, line, name, no_bracket, outer, own, string,
-    symbol, word,
+    enclosed, end, integer, keyword, label, lifetime, line, name, no_bracket, outer, own, position,
+    string, symbol, word,
 };
 use crate::primitive::{
     Arithmetic, Division, Ending, Equality, Limit, Logical, Operator, Ordering, Sign, Stream,
@@ -251,19 +251,22 @@ fn definition(input: Input<'_>) -> Parsed<'_, Definition> {
         generics: Generics::new(declared, conditions),
         content,
     };
-    let fields = map(expecting("named fields", named_fields), Content::Struct);
+    let tuple = (tuple_fields, optional(conditions), symbol(";"));
+    let tuple = sequence(tuple, |(fields, conditions, ())| {
+        (conditions, Fields::Tuple(fields))
+    });
+    let unit = map(symbol(";"), |()| Fields::Unit);
+    let other = either((map(named_fields, Fields::Named), unit));
+    let other = (optional(conditions), expecting("fields or ;", other));
+    let fields = either((tuple, sequence(other, identity)));
     let variants = enclosed("{", separated(variant, symbol(",")), "}");
     let variants = map(variants, Content::Enum);
     let definition = either((
         sequence(
-            (
-                keyword("struct"),
-                name,
-                optional(type_parameters),
-                optional(conditions),
-                fields,
-            ),
-            |(_, name, declared, conditions, content)| build(name, declared, conditions, content),
+            (keyword("struct"), name, optional(type_parameters), fields),
+            |(_, name, declared, (conditions, fields))| {
+                build(name, declared, conditions, Content::Struct(fields))
+            },
         ),
         sequence(
             (
@@ -358,13 +361,18 @@ fn conditions(input: Input<'_>) -> Parsed<'_, Vec<Bounded>> {
 }
 
 fn variant(input: Input<'_>) -> Parsed<'_, Variant> {
-    let types = enclosed("(", separated(ty, symbol(",")), ")");
-    let fields = either((map(types, Fields::Tuple), map(named_fields, Fields::Named)));
+    let tuple = map(tuple_fields, Fields::Tuple);
+    let fields = either((tuple, map(named_fields, Fields::Named)));
     let variant = sequence((name, optional(fields)), |(name, fields)| {
         let fields = fields.unwrap_or(Fields::Unit);
         Variant { name, fields }
     });
     variant(input)
+}
+
+fn tuple_fields(input: Input<'_>) -> Parsed<'_, Vec<Type>> {
+    let field = sequence((optional(visibility), ty), |(_, ty)| ty);
+    enclosed("(", separated(field, symbol(",")), ")")(input)
 }
 
 fn named_fields(input: Input<'_>) -> Parsed<'_, Vec<Field>> {
@@ -1225,16 +1233,15 @@ fn step(input: Input<'_>) -> Parsed<'_, Step> {
     let called = sequence((optional(types), arguments), |(types, arguments)| {
         (types.unwrap_or_default(), arguments)
     });
-    let member = sequence(
-        (symbol("."), name, optional(called)),
-        |(_, name, called)| match called {
-            Some((types, values)) => {
-                let arguments = types;
-                Step::Method(Segment { name, arguments }, values)
-            }
-            None => Step::Field(name),
-        },
-    );
+    let named = sequence((name, optional(called)), |(name, called)| match called {
+        Some((types, values)) => {
+            let arguments = types;
+            Step::Method(Segment { name, arguments }, values)
+        }
+        None => Step::Field(name),
+    });
+    let member = expecting("a name", either((named, map(position, Step::Field))));
+    let member = sequence((symbol("."), member), |(_, member)| member);
     let question = sequence((line, symbol("?")), |(line, ())| Step::Try(line));
     either((question, member))(input)
 }
@@ -1286,6 +1293,10 @@ fn values(input: Input<'_>) -> Parsed<'_, Vec<(Name, Expr)>> {
         let value = value.unwrap_or_else(variable);
         (name, value)
     });
+    let at_position = sequence((position, symbol(":"), expr), |(name, _, value)| {
+        (name, value)
+    });
+    let field = either((field, at_position));
     enclosed("{", separated(field, symbol(",")), "}")(input)
 }
 

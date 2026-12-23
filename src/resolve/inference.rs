@@ -188,15 +188,8 @@ pub(super) fn function<'a>(
         };
         Some(("self".to_string(), ty))
     });
-    let parameters = written.parameters.iter().zip(&signature.parameters);
-    let locals = parameters.map(|(syntax::Parameter { name, .. }, ty)| {
-        let ty = unknowns.declared(name.line, ty, Within::Function);
-        (name.text.clone(), ty)
-    });
-    let locals = locals.collect::<Vec<_>>().into_iter();
-    let locals: Vec<(String, Inferred)> = own.into_iter().chain(locals).collect();
-    let visible: Vec<LocalId> = (0..locals.len()).map(LocalId).collect();
-    let parameters = visible[usize::from(receiver.is_some())..].to_vec();
+    let locals: Vec<(String, Inferred)> = own.into_iter().collect();
+    let visible = (0..locals.len()).map(LocalId).collect();
 
     let line = written.name.line;
     let result = signature.result.as_ref();
@@ -230,6 +223,12 @@ pub(super) fn function<'a>(
         result,
         loops: Vec::new(),
     };
+    let parameters = written.parameters.iter().zip(&signature.parameters);
+    let parameters = parameters.map(|(syntax::Parameter { name, .. }, ty)| {
+        let declared = inference.unknowns.declared(name.line, ty, Within::Function);
+        inference.introduced(name, declared)
+    });
+    let parameters = parameters.collect::<Result<_, _>>()?;
     let body = inference.block(source, result)?;
     let line = source.value.as_ref().map_or(line, |value| value.line);
     inference.returned(line, body.ty())?;
@@ -1085,6 +1084,13 @@ impl<'a> Inference<'a> {
                 _ => {}
             }
         }
+        if let (PathTarget::Item(NamedItem::Defined(id)), syntax::Fields::Unit) =
+            (self.types.target(namespace, path), fields)
+            && let (_, definition) = self.types.definitions[id.0]
+            && let syntax::Content::Struct(syntax::Fields::Tuple(_)) = definition.content
+        {
+            return unsupported("function as a value", path.to_string());
+        }
         let Some((ty, variant)) = self.built(line, (namespace, path), expected)? else {
             let construct = match (&path.of, fields) {
                 (Some(_), _) => "path",
@@ -1509,12 +1515,14 @@ mod tests {
             ("E {};", "struct", "E"),
             ("a::T {};", "path", "a::T"),
             ("a;", "name", "a"),
+            ("S;", "function as a value", "S"),
+            ("a::U;", "function as a value", "a::U"),
             ("match 1 { a::g => 1 };", "path", "a::g"),
             ("match 1 { a::g::h => 1 };", "path", "a::g::h"),
         ];
         for (body, construct, name) in cases {
             let source = format!(
-                "enum E {{ A }} mod a {{ pub fn g() {{}} fn h() {{}} trait T {{}} }} fn f() {{\n{body} }}"
+                "enum E {{ A }} struct S(u8); mod a {{ pub struct U(); pub fn g() {{}} fn h() {{}} trait T {{}} }} fn f() {{\n{body} }}"
             );
             let expected = Error {
                 line: 2,

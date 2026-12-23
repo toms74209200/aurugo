@@ -6,7 +6,7 @@ use crate::program::{
 };
 use crate::resolve::inference::{Inference, OpenExpr, common};
 use crate::resolve::unknowns::{Inferred, Unknown, Value, Within};
-use crate::resolve::{CalledFunction, ty};
+use crate::resolve::{CalledFunction, NamedItem, Namespace, ty};
 use crate::syntax;
 
 type OpenStatement = Statement<Inferred, Unknown>;
@@ -208,7 +208,7 @@ impl<'a> Inference<'a> {
             (None, Some(ty)) => (None, ty),
             (None, None) => (None, self.unknowns.open(line)),
         };
-        let local = self.introduced(&source.name, ty);
+        let local = self.introduced(&source.name, ty)?;
         Ok(Evaluated {
             statements: vec![Statement::Let(Let { local, init })],
             end: End::Unit,
@@ -303,8 +303,9 @@ impl<'a> Inference<'a> {
                 };
                 self.loops.push(enclosing(End::Unit));
                 let variable = variable.as_ref();
+                let variable = variable.map(|name| self.introduced(name, first.ty));
                 LoopForm::For {
-                    variable: variable.map(|name| self.introduced(name, first.ty)),
+                    variable: variable.transpose()?,
                     start: Box::new(first),
                     limit: *limit,
                     end: Box::new(last),
@@ -334,20 +335,21 @@ impl<'a> Inference<'a> {
         };
         let mut variable = |name: &Option<syntax::Name>, slot| {
             let name = name.as_ref();
-            name.map(|name| self.introduced(name, part(slot)))
+            let introduced = name.map(|name| self.introduced(name, part(slot)));
+            introduced.transpose()
         };
         let (construct, of) = match (value, variables) {
             (Value::Vec(element) | Value::Slice(element), syntax::Variables::One(name))
                 if references < 2 =>
             {
-                return Ok(Parts::Element(variable(name, element)));
+                return Ok(Parts::Element(variable(name, element)?));
             }
             (Value::HashMap(key, value), syntax::Variables::Pair(first, second))
                 if references < 2 =>
             {
                 return Ok(Parts::Entry {
-                    key: variable(first, key),
-                    value: variable(second, value),
+                    key: variable(first, key)?,
+                    value: variable(second, value)?,
                 });
             }
             (Value::Vec(_), _) if references < 2 => ("pattern of a loop over", "Vec"),
@@ -365,11 +367,22 @@ impl<'a> Inference<'a> {
         Err(Error { line, reason })
     }
 
-    fn introduced(&mut self, name: &syntax::Name, ty: Inferred) -> LocalId {
+    pub(super) fn introduced(
+        &mut self,
+        name: &syntax::Name,
+        ty: Inferred,
+    ) -> Result<LocalId, Error> {
+        if let NamedItem::Defined(_) = self.types.named(Namespace::Values, &[&name.text]) {
+            let construct = "pattern";
+            let line = name.line;
+            let name = name.text.clone();
+            let reason = Reason::Meaning { construct, name };
+            return Err(Error { line, reason });
+        }
         let local = LocalId(self.locals.len());
         self.locals.push((name.text.clone(), ty));
         self.visible.push(local);
-        local
+        Ok(local)
     }
 
     fn target(
@@ -876,6 +889,35 @@ mod tests {
             let locals = program.functions[0].locals.iter();
             let usages = locals.map(|local| &local.usage);
             assert!(usages.eq(&expected), "{body}");
+        }
+    }
+
+    #[test]
+    fn when_introduced_with_name_of_unit_struct_then_returns_the_pattern_with_its_line() {
+        let cases = [
+            "fn f(\nS: S) {}",
+            "fn f(a: S) { let\nS = a; }",
+            "fn f(a: Vec<S>) { for\nS in a {} }",
+            "fn f(a: HashMap<S, u8>) { for (\nS, b) in a {} }",
+            "fn f(a: HashMap<u8, S>) { for (b,\nS) in a {} }",
+            "fn f() { for\nS in 0..1 {} }",
+        ];
+        for function in cases {
+            let source = format!(
+                "use std::collections::HashMap; #[derive(PartialEq, Eq, Hash)] struct S; {function}"
+            );
+            let expected = Error {
+                line: 2,
+                reason: Reason::Meaning {
+                    construct: "pattern",
+                    name: "S".to_string(),
+                },
+            };
+            assert_eq!(
+                resolve(&parse(0, &source).unwrap().items.into()),
+                Err(expected),
+                "{function}"
+            );
         }
     }
 

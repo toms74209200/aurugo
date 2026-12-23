@@ -61,7 +61,11 @@ pub(crate) fn lex(source: &str) -> Vec<Token<'_>> {
         line: 1,
         text: source,
     };
-    let tokens = std::iter::successors(start.token(), |(_, rest)| rest.token());
+    let first = start.token(first_kind);
+    let tokens = std::iter::successors(first, |(before, rest)| match before.text {
+        "." => rest.token(|text| position(text).or_else(|| first_kind(text))),
+        _ => rest.token(first_kind),
+    });
     tokens.map(|(token, _)| token).collect()
 }
 
@@ -102,12 +106,15 @@ struct Rest<'a> {
 }
 
 impl<'a> Rest<'a> {
-    fn token(self) -> Option<(Token<'a>, Self)> {
+    fn token(
+        self,
+        kind: impl Fn(&'a str) -> Option<(Kind<'a>, &'a str)>,
+    ) -> Option<(Token<'a>, Self)> {
         let trivia = std::iter::successors(Some(self), |rest| {
             Some(rest.after(trivia_length(rest.text)?))
         });
         let start = trivia.last()?;
-        let (kind, text) = first_kind(start.text)?;
+        let (kind, text) = kind(start.text)?;
         let token = Token {
             line: start.line,
             text,
@@ -150,6 +157,12 @@ fn trivia_length(text: &str) -> Option<usize> {
         Some((read, 0)) => Some(read),
         _ => Some(text.len()),
     }
+}
+
+fn position(text: &str) -> Option<(Kind<'_>, &str)> {
+    let end = text.find(|c: char| !c.is_ascii_digit());
+    let digits = &text[..end.unwrap_or(text.len())];
+    Some((integer(digits)?, digits))
 }
 
 fn first_kind(text: &str) -> Option<(Kind<'_>, &str)> {
@@ -376,6 +389,21 @@ mod tests {
                 .map(|token| (token.text, token.kind))
                 .collect();
             assert_eq!(seen, expected, "{source}");
+        }
+    }
+
+    #[test]
+    fn when_lex_with_digits_after_a_dot_then_returns_each_position_apart() {
+        let cases = [
+            ("a.0.1", vec!["a", ".", "0", ".", "1"]),
+            ("a. 0.b", vec!["a", ".", "0", ".", "b"]),
+            ("a.10..2", vec!["a", ".", "10", "..", "2"]),
+            ("a..0.1", vec!["a", "..", "0.1"]),
+            ("a.b.1_", vec!["a", ".", "b", ".", "1", "_"]),
+        ];
+        for (source, expected) in cases {
+            let tokens = lex(source).into_iter().map(|token| token.text);
+            assert_eq!(tokens.collect::<Vec<_>>(), expected, "{source}");
         }
     }
 

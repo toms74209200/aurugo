@@ -444,17 +444,12 @@ pub(crate) fn resolve(modules: &Modules) -> Result<Program, Error> {
                 ..types
             };
             let inside = match &definition.content {
-                syntax::Content::Struct(written) => Inside::Struct(named(types, written)?),
+                syntax::Content::Struct(written) => Inside::Struct(fields(types, written)?),
                 syntax::Content::Enum(variants) => {
                     let variants = variants.iter().map(|variant| {
                         let rust_name = variant.name.text.as_str();
                         let name = ExportedName::inside(&definition.name.text, rust_name);
-                        let fields = match &variant.fields {
-                            syntax::Fields::Unit => Vec::new(),
-                            syntax::Fields::Tuple(written) => positional(types, written)?,
-                            syntax::Fields::Named(written) => named(types, written)?,
-                        };
-                        Ok((rust_name, name, fields))
+                        Ok((rust_name, name, fields(types, &variant.fields)?))
                     });
                     let variants: Vec<_> = variants.collect::<Result<_, _>>()?;
                     match variants.iter().all(|(_, _, fields)| fields.is_empty()) {
@@ -781,6 +776,17 @@ fn variants_of(definition: &syntax::Definition) -> &[syntax::Variant] {
     }
 }
 
+fn fields(
+    types: Types<'_>,
+    written: &syntax::Fields<syntax::Type, syntax::Field>,
+) -> Result<Vec<Field>, Error> {
+    match written {
+        syntax::Fields::Unit => Ok(Vec::new()),
+        syntax::Fields::Tuple(written) => positional(types, written),
+        syntax::Fields::Named(written) => named(types, written),
+    }
+}
+
 fn named(types: Types<'_>, written: &[syntax::Field]) -> Result<Vec<Field>, Error> {
     let names = written.iter().map(|field| &field.name);
     let names = names.map(|name| (ExportedName::from(name.text.as_str()), name.line));
@@ -808,7 +814,7 @@ fn positional(types: Types<'_>, written: &[syntax::Type]) -> Result<Vec<Field>, 
             line: written.line(),
             rust_name: position.to_string(),
             stored: StoredField {
-                name: ExportedName::from(format!("field{position}").as_str()),
+                name: ExportedName::unnamed(position),
                 storage: Storage::Direct,
             },
             ty: ty(types, written)?,

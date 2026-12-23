@@ -10,9 +10,9 @@ use crate::program::{
 };
 use crate::resolve::inference::statements::Evaluated;
 use crate::resolve::inference::{Inference, OpenField, OpenVariant};
-use crate::resolve::integer;
 use crate::resolve::names::{NamedItem, Namespace};
 use crate::resolve::unknowns::{Inferred, Slot, Unknown, Unknowns, Value};
+use crate::resolve::{PathTarget, integer};
 use crate::syntax;
 
 #[derive(Clone, Copy)]
@@ -248,11 +248,8 @@ impl Inference<'_> {
             syntax::PatternForm::Binding(name) => {
                 let is_case = match self.types.named(Namespace::Values, &[name]) {
                     NamedItem::Library(library) => Constructor::new(&library).is_some(),
-                    NamedItem::Variant(..) => true,
-                    NamedItem::Module(_)
-                    | NamedItem::Defined(_)
-                    | NamedItem::Trait(_)
-                    | NamedItem::Function(_) => false,
+                    NamedItem::Variant(..) | NamedItem::Defined(_) => true,
+                    NamedItem::Module(_) | NamedItem::Trait(_) | NamedItem::Function(_) => false,
                 };
                 if is_case {
                     let text = name.clone();
@@ -297,8 +294,11 @@ impl Inference<'_> {
                 (Value::Str, Case::Constant(value))
             }
             syntax::PatternForm::Path { path, fields } => {
-                let meant = (Namespace::Values, path);
-                let Some((ty, variant)) = self.built(line, meant, Some(expected))? else {
+                let built = match self.types.target(Namespace::Values, path) {
+                    PathTarget::Item(NamedItem::Defined(_)) => None,
+                    _ => self.built(line, (Namespace::Values, path), Some(expected))?,
+                };
+                let Some((ty, variant)) = built else {
                     let construct = match path.of {
                         Some(_) => "path",
                         None => "pattern",
@@ -944,6 +944,31 @@ mod tests {
         let locals = program.functions[0].locals.iter();
         let types: Vec<&Type> = locals.map(|local| &local.ty).collect();
         assert_eq!(types, [&Type::Integer(Integer::U8); 3]);
+    }
+
+    #[test]
+    fn when_matching_with_pattern_of_struct_then_returns_it_with_its_line() {
+        let cases = [
+            ("struct S(u8);", "S(b) => 1"),
+            ("struct S;", "S => 1"),
+            ("struct S;", "S {} => 1"),
+            ("struct S { b: u8 }", "S { b } => 1"),
+        ];
+        for (definition, arm) in cases {
+            let source = format!("{definition} fn f(a: S) -> u8 {{ match a {{\n{arm}\n}} }}");
+            let expected = Error {
+                line: 2,
+                reason: Reason::Meaning {
+                    construct: "pattern",
+                    name: "S".to_string(),
+                },
+            };
+            assert_eq!(
+                resolve(&parse(0, &source).unwrap().items.into()),
+                Err(expected),
+                "{definition} {arm}"
+            );
+        }
     }
 
     #[test]
