@@ -1,5 +1,6 @@
 mod args;
 mod at_least_one;
+mod clean_up;
 mod error;
 mod file_name;
 mod go;
@@ -19,6 +20,7 @@ use modules::Modules;
 use syntax::File;
 
 pub use args::{Args, Usage};
+pub use clean_up::after_clean_up;
 pub use file_name::GoFileName;
 pub use names::PackageName;
 pub use sources::Refusal;

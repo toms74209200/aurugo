@@ -53,8 +53,7 @@ fn write(outdir: &Path, files: &[(GoFileName, String)]) -> std::io::Result<()> {
     let staging = outdir.join(format!(".aurugo-{}", std::process::id()));
     std::fs::create_dir(&staging)?;
     let written = replace(outdir, &staging, files);
-    std::fs::remove_dir_all(&staging)?;
-    written
+    aurugo::after_clean_up(written, std::fs::remove_dir_all(&staging))
 }
 
 fn replace(outdir: &Path, staging: &Path, files: &[(GoFileName, String)]) -> std::io::Result<()> {
