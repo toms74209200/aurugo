@@ -112,17 +112,16 @@ impl Lowering<'_, '_> {
                 (name, *usage)
             })
         });
-        let started = self.changes.now();
         let inside = self.scope.enter();
         let body = self.statements(body);
         self.scope.leave(inside);
         let [key, value] = [key, value].map(|part| {
             let (name, usage) = part?;
             let variable = go::Expr::Local(name.clone());
-            match (usage, self.changes.reach(started, &variable)) {
-                (Usage::Read, _) => Some((name, None)),
-                (Usage::NeverRead, true) => Some((name, Some(go::Statement::Discard(variable)))),
-                (Usage::NeverRead, false) => None,
+            match usage {
+                Usage::Read => Some((name, None)),
+                Usage::OnlyChanged => Some((name, Some(go::Statement::Discard(variable)))),
+                Usage::NeverRead => None,
             }
         });
         let (key, discard_key) = key.unzip();

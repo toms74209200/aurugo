@@ -16,6 +16,7 @@ use crate::program::{
     StoredField, StrMethod, Type, TypeId, TypeParameter, Usage,
 };
 use crate::resolve::generics::{BoundedParameter, Context, Node, Of};
+use crate::resolve::inference::matching::{Matched, Overlap};
 use crate::resolve::inference::postponed::{Assumed, Calculation, Compared, Comparison, Postponed};
 use crate::resolve::inference::statements::{Enclosing, End, Evaluated};
 use crate::resolve::names::{FreeFunction, NamedItem, Namespace};
@@ -48,6 +49,7 @@ struct OpenField {
 }
 
 enum OpenVariant {
+    Struct(ExportedName, Vec<OpenField>),
     Unit(ExportedName),
     WithFields(ExportedName, Vec<OpenField>),
     Constructed(Constructed<Slot, Slot>),
@@ -144,6 +146,9 @@ struct Inference<'a> {
     changing: Option<LocalId>,
     locals: Vec<(String, Inferred)>,
     reads: Vec<LocalId>,
+    read_in_guards: Vec<LocalId>,
+    changes: Vec<LocalId>,
+    overlaps: Option<Vec<Overlap>>,
     visible: Vec<LocalId>,
     unknowns: Unknowns<'a>,
     obligations: Vec<Obligation>,
@@ -220,6 +225,9 @@ pub(super) fn function<'a>(
         },
         locals,
         reads: Vec::new(),
+        read_in_guards: Vec::new(),
+        changes: Vec::new(),
+        overlaps: None,
         visible,
         unknowns,
         obligations: Vec::new(),
@@ -229,11 +237,18 @@ pub(super) fn function<'a>(
         loops: Vec::new(),
     };
     let parameters = written.parameters.iter().zip(&signature.parameters);
-    let parameters = parameters.map(|(syntax::Parameter { name, .. }, ty)| {
-        let declared = inference.unknowns.declared(name.line, ty, Within::Function);
-        inference.introduced(name, declared)
+    let parameters = parameters.map(|(syntax::Parameter { pattern, .. }, ty)| {
+        let declared = inference
+            .unknowns
+            .declared(pattern.line, ty, Within::Function);
+        let outside = inference.visible.len();
+        let pattern = inference.alternative(pattern, Matched::new(declared), outside)?;
+        let (local, taken_apart) = inference.introduced(pattern, declared);
+        let local = local.unwrap_or_else(|| inference.hidden(declared));
+        Ok((local, taken_apart))
     });
-    let parameters = parameters.collect::<Result<_, _>>()?;
+    let parameters: Vec<_> = parameters.collect::<Result<_, _>>()?;
+    let (parameters, taken_apart): (_, Vec<_>) = parameters.into_iter().unzip();
     let body = inference.block(source, result)?;
     let line = source.value.as_ref().map_or(line, |value| value.line);
     inference.returned(line, body.ty())?;
@@ -322,20 +337,29 @@ pub(super) fn function<'a>(
     });
     let mentioned = mentioned.collect();
     let read: HashSet<LocalId> = inference.reads.into_iter().collect();
+    let changed: HashSet<LocalId> = inference.changes.into_iter().collect();
     let locals = (0..).map(LocalId).zip(inference.locals);
     let locals = locals.map(|(id, (name, ty))| Local {
         name,
         ty: solution.ty(ty),
-        usage: match read.contains(&id) {
-            true => Usage::Read,
-            false => Usage::NeverRead,
+        usage: match (read.contains(&id), changed.contains(&id)) {
+            (true, _) => Usage::Read,
+            (false, true) => Usage::OnlyChanged,
+            (false, false) => Usage::NeverRead,
         },
     });
     let locals = locals.collect();
+    let used = read.into_iter().chain(changed);
+    let used = used.chain(inference.read_in_guards).collect();
+    let taken_apart = taken_apart.into_iter().flatten();
+    let body = Evaluated {
+        statements: taken_apart.chain(body.statements).collect(),
+        end: body.end,
+    };
     let body = Block::from(body).map(
         &|ty| solution.ty(ty),
         &|integer| solution.integer(integer),
-        &read,
+        &used,
     );
     let build = move |functions| Function {
         module: *module,
@@ -512,23 +536,30 @@ impl<'a> Inference<'a> {
             return Ok(None);
         };
         let expected = written.or(expected);
-        let (id, name, fields) = match meant {
+        let instance = |inference: &mut Self, id, fields| {
+            let slots = inference.instance(line, id, expected);
+            let fields = inference.opened(line, fields, slots);
+            (Value::Defined(id, slots), fields)
+        };
+        Ok(Some(match meant {
             Meant::Constructor(constructor) => {
                 let (ty, constructed) = self.constructed(line, constructor, expected);
-                return Ok(Some((ty, OpenVariant::Constructed(constructed))));
+                (ty, OpenVariant::Constructed(constructed))
             }
             Meant::Variant(id, Variant::Unit(name)) => {
                 let slots = self.instance(line, id, expected);
                 let variant = OpenVariant::Unit(name.clone());
-                return Ok(Some((Value::Defined(id, slots), variant)));
+                (Value::Defined(id, slots), variant)
             }
-            Meant::Variant(id, Variant::WithFields(name, fields))
-            | Meant::Struct(id, name, fields) => (id, name, fields),
-        };
-        let slots = self.instance(line, id, expected);
-        let fields = self.opened(line, fields, slots);
-        let variant = OpenVariant::WithFields(name.clone(), fields);
-        Ok(Some((Value::Defined(id, slots), variant)))
+            Meant::Variant(id, Variant::WithFields(name, fields)) => {
+                let (ty, fields) = instance(self, id, fields);
+                (ty, OpenVariant::WithFields(name.clone(), fields))
+            }
+            Meant::Struct(id, name, fields) => {
+                let (ty, fields) = instance(self, id, fields);
+                (ty, OpenVariant::Struct(name.clone(), fields))
+            }
+        }))
     }
 
     fn called_function<'s>(
@@ -1123,7 +1154,7 @@ impl<'a> Inference<'a> {
                 self.given(line, path, &[], fields)?;
                 Kind::Unit(name)
             }
-            OpenVariant::WithFields(name, declared) => {
+            OpenVariant::Struct(name, declared) | OpenVariant::WithFields(name, declared) => {
                 let fields = self.given(line, path, &declared, fields)?;
                 Kind::Struct { name, fields }
             }
@@ -1158,7 +1189,7 @@ impl<'a> Inference<'a> {
         expected: Option<Inferred>,
     ) -> Result<OpenExpr, Error> {
         let built = self.built(line, (Namespace::Types, path), expected)?;
-        let Some((ty, OpenVariant::WithFields(name, declared))) = built else {
+        let Some((ty, OpenVariant::Struct(name, declared))) = built else {
             let construct = "struct";
             let name = path.to_string();
             let reason = Reason::Meaning { construct, name };

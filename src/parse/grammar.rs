@@ -4,7 +4,7 @@ use std::ops::ControlFlow;
 use crate::at_least_one::AtLeastOne;
 use crate::parse::combinator::{
     Input, Parsed, Parser, ahead, chain, dependent, either, expecting, many, map, nested, optional,
-    separated, sequence, token, until_break,
+    refused, separated, sequence, token, until_break,
 };
 use crate::parse::format::format;
 use crate::parse::token::{
@@ -15,11 +15,12 @@ use crate::primitive::{
     Arithmetic, Division, Ending, Equality, Limit, Logical, Operator, Ordering, Sign, Stream,
 };
 use crate::syntax::{
-    Argument, Arm, AssociatedFunction, Block, Bound, BoundArgument, Bounded, Content, Definition,
-    Elements, Expr, Field, Fields, File, Function, Generics, Implementation, Imported, Kind, Let,
-    Listed, LoopForm, Macro, Message, Module, ModuleBody, Name, NamedType, Object, Over, Parameter,
-    ParameterType, Path, Pattern, PatternForm, Piece, QualifiedName, Receiver, Segment, Signature,
-    Statement, Trait, Type, Use, Variables, Variant, Visibility, Visible,
+    Argument, Arm, AssociatedFunction, Block, Bound, BoundArgument, Bounded, Capture, Content,
+    Definition, Elements, Expr, Field, FieldPatterns, Fields, File, Function, Generics,
+    Implementation, Imported, Kind, Let, Listed, LoopForm, Macro, Message, Module, ModuleBody,
+    Name, NamedType, Number, Object, Over, Parameter, ParameterType, Path, Pattern, PatternForm,
+    Piece, QualifiedName, Range, Receiver, Segment, Signature, Statement, Trait, Type, Use,
+    Variables, Variant, Visibility, Visible,
 };
 
 enum Item {
@@ -441,8 +442,8 @@ fn parameter_type(input: Input<'_>) -> Parsed<'_, ParameterType> {
 }
 
 fn parameter(input: Input<'_>) -> Parsed<'_, Parameter> {
-    let parts = (optional(keyword("mut")), name, symbol(":"), parameter_type);
-    sequence(parts, |(_, name, _, ty)| Parameter { name, ty })(input)
+    let parts = (pattern, symbol(":"), parameter_type);
+    sequence(parts, |(pattern, _, ty)| Parameter { pattern, ty })(input)
 }
 
 fn function(input: Input<'_>) -> Parsed<'_, Function> {
@@ -530,37 +531,57 @@ fn members<'a, T>(member: impl Parser<'a, T>) -> impl Parser<'a, Vec<T>> {
 
 enum First {
     Receiver(Receiver),
-    Parameter(Parameter),
+    Parameter(Box<PatternForm>, ParameterType),
 }
 
 fn associated_function<'a, B>(body: impl Parser<'a, B>) -> impl Parser<'a, AssociatedFunction<B>> {
-    let changing = optional(keyword("mut"));
-    let borrowed = (symbol("&"), optional(lifetime), changing, keyword("self"));
-    let borrowed = sequence(borrowed, |(_, _, changing, _)| {
+    let itself = |receiver: Receiver| map(keyword("self"), move |()| First::Receiver(receiver));
+    let typed = || sequence((symbol(":"), parameter_type), |(_, ty)| ty);
+    let with_lifetime = (lifetime, optional(keyword("mut")), keyword("self"));
+    let with_lifetime = sequence(with_lifetime, |(_, changing, _)| {
         First::Receiver(changing.map_or(Receiver::Reference, |()| Receiver::Changing))
     });
-    let owned = map(keyword("self"), |()| First::Receiver(Receiver::Value));
-    let named = sequence((name, symbol(":"), parameter_type), |(name, _, ty)| {
-        First::Parameter(Parameter { name, ty })
+    let borrowed = either((
+        with_lifetime,
+        sequence(
+            (keyword("mut"), itself(Receiver::Changing)),
+            |(_, first)| first,
+        ),
+        itself(Receiver::Reference),
+        sequence((behind, typed()), |(form, ty)| {
+            First::Parameter(Box::new(form), ty)
+        }),
+    ));
+    let changing = (name, optional(inside_of_name), typed());
+    let changing = sequence(changing, |(name, inside, ty)| {
+        let form = PatternForm::captured(Capture::Value, name, inside);
+        First::Parameter(Box::new(form), ty)
     });
-    let owned = sequence(
-        (optional(keyword("mut")), either((owned, named))),
-        |(_, first)| first,
-    );
+    let changing = either((itself(Receiver::Value), changing));
+    let other = sequence((pattern, typed()), |(Pattern { form, .. }, ty)| {
+        First::Parameter(Box::new(form), ty)
+    });
+    let first = either((
+        sequence((symbol("&"), borrowed), |(_, first)| first),
+        sequence((keyword("mut"), changing), |(_, first)| first),
+        itself(Receiver::Value),
+        other,
+    ));
     let more = sequence(
         (symbol(","), separated(parameter, symbol(","))),
         |(_, more)| more,
     );
-    let parameters = sequence(
-        (either((borrowed, owned)), optional(more)),
-        |(first, more)| {
-            let more = more.unwrap_or_default();
-            match first {
-                First::Receiver(receiver) => (Some(receiver), more),
-                First::Parameter(first) => (None, std::iter::once(first).chain(more).collect()),
+    let parameters = sequence((line, first, optional(more)), |(line, first, more)| {
+        let more = more.unwrap_or_default();
+        match first {
+            First::Receiver(receiver) => (Some(receiver), more),
+            First::Parameter(form, ty) => {
+                let pattern = Pattern { line, form: *form };
+                let first = Parameter { pattern, ty };
+                (None, std::iter::once(first).chain(more).collect())
             }
-        },
-    );
+        }
+    });
     sequence((head(optional(parameters)), body), |(head, body)| {
         let Head {
             name,
@@ -655,13 +676,15 @@ fn block(input: Input<'_>) -> Parsed<'_, Block> {
     let binding = sequence(
         (
             keyword("let"),
-            optional(keyword("mut")),
-            name,
+            pattern,
             optional(ty),
             optional(init),
             symbol(";"),
         ),
-        |(_, _, name, ty, init, _)| ControlFlow::Continue(Statement::Let(Let { name, ty, init })),
+        |(_, pattern, ty, init, _)| {
+            let pattern = Box::new(pattern);
+            ControlFlow::Continue(Statement::Let(Let { pattern, ty, init }))
+        },
     );
     let end = either((
         map(symbol(";"), |()| End::Statement),
@@ -703,11 +726,24 @@ fn with_block(input: Input<'_>) -> Parsed<'_, Kind> {
 fn looping(input: Input<'_>) -> Parsed<'_, Kind> {
     let label = sequence((label, symbol(":")), |(label, ())| label);
     let condition = map(nested(expr_before_block), Box::new);
-    let named = sequence((optional(keyword("mut")), name), |(_, name)| Some(name));
-    let variable = expecting("a name", either((map(keyword("_"), |()| None), named)));
-    let pair = (&variable, symbol(","), &variable, optional(symbol(",")));
-    let pair = sequence(pair, |(first, _, second, _)| Variables::Pair(first, second));
-    let variables = either((enclosed("(", pair, ")"), map(&variable, Variables::One)));
+    let second = (symbol(","), alternatives, optional(symbol(",")));
+    let second = sequence(second, |(_, second, _)| Box::new(second));
+    let grouped = enclosed(
+        "(",
+        sequence((alternatives, optional(second)), identity),
+        ")",
+    );
+    let grouped = map(grouped, |(first, second)| {
+        let first = Box::new(first);
+        match second {
+            None => Variables::One(first),
+            Some(second) => Variables::Pair(first, second),
+        }
+    });
+    let variables = either((
+        grouped,
+        map(alternatives, |only| Variables::One(Box::new(only))),
+    ));
     let bound = map(
         nested(|input| operators(named_before_block, input)),
         Box::new,
@@ -745,24 +781,45 @@ fn matching(input: Input<'_>) -> Parsed<'_, Kind> {
     let arm = |input| {
         let steps = map(optional(steps_after_block), Option::unwrap_or_default);
         let value = either((chain(whole, steps, member), expr));
-        let parts = (alternatives, symbol("=>"), value, optional(symbol(",")));
-        let arm = sequence(parts, |(alternatives, _, value, _)| Arm {
+        let guard = sequence((keyword("if"), nested(expr)), |(_, guard)| guard);
+        let end = optional(symbol(","));
+        let parts = (alternatives, optional(guard), symbol("=>"), value, end);
+        let arm = sequence(parts, |(alternatives, guard, _, value, _)| Arm {
             alternatives,
+            guard,
             value,
         });
         arm(input)
     };
-    let arms = sequence((arm, many(arm)), |(first, more)| AtLeastOne { first, more });
+    let arms = sequence((arm, many(arm)), |(first, more)| {
+        [first].into_iter().chain(more).collect()
+    });
+    let arms = either((map(ahead(symbol("}")), |()| Vec::new()), arms));
+    let arms = enclosed("{", arms, "}");
     let subject = map(nested(expr_before_block), Box::new);
-    let arms = map(enclosed("{", arms, "}"), Box::new);
     let matching = sequence((keyword("match"), subject, arms), |(_, subject, arms)| {
         Kind::Match { subject, arms }
     });
     matching(input)
 }
 
+fn number(input: Input<'_>) -> Parsed<'_, Number> {
+    let number = sequence(
+        (optional(symbol("-")), integer),
+        |(minus, (magnitude, suffix))| Number {
+            sign: minus.map_or(Sign::Positive, |()| Sign::Negative),
+            magnitude,
+            suffix,
+        },
+    );
+    number(input)
+}
+
+fn another(input: Input<'_>) -> Parsed<'_, Pattern> {
+    sequence((symbol("|"), pattern), |(_, pattern)| pattern)(input)
+}
+
 fn alternatives(input: Input<'_>) -> Parsed<'_, AtLeastOne<Pattern>> {
-    let another = sequence((symbol("|"), pattern), |(_, pattern)| pattern);
     let alternatives = sequence(
         (optional(symbol("|")), pattern, many(another)),
         |(_, first, more)| AtLeastOne { first, more },
@@ -770,23 +827,95 @@ fn alternatives(input: Input<'_>) -> Parsed<'_, AtLeastOne<Pattern>> {
     expecting("a pattern", alternatives)(input)
 }
 
+fn behind(input: Input<'_>) -> Parsed<'_, PatternForm> {
+    let inside = either((refused("a pattern", keyword("mut")), nested(pattern)));
+    map(inside, |inside| PatternForm::Reference(Box::new(inside)))(input)
+}
+
+fn inside_of_name(input: Input<'_>) -> Parsed<'_, Box<Pattern>> {
+    let parts = (symbol("@"), nested(pattern));
+    sequence(parts, |(_, inside)| Box::new(inside))(input)
+}
+
+impl PatternForm {
+    fn captured(capture: Capture, name: Name, inside: Option<Box<Pattern>>) -> Self {
+        let line = name.line;
+        let form = PatternForm::Wildcard;
+        PatternForm::Captured {
+            capture,
+            name: name.text,
+            inside: inside.unwrap_or_else(|| Box::new(Pattern { line, form })),
+        }
+    }
+}
+
+fn capture(input: Input<'_>) -> Parsed<'_, Capture> {
+    let capture = either((
+        map(keyword("mut"), |()| Capture::Value),
+        map(keyword("ref"), |()| Capture::Reference),
+    ));
+    capture(input)
+}
+
+enum AfterStart {
+    Captured(Box<Pattern>),
+    Path(Vec<Name>, Option<FieldPatterns>),
+}
+
 fn pattern(input: Input<'_>) -> Parsed<'_, Pattern> {
-    let integer = sequence(
-        (optional(symbol("-")), integer),
-        |(minus, (magnitude, suffix))| PatternForm::Integer {
-            sign: minus.map_or(Sign::Positive, |()| Sign::Negative),
-            magnitude,
-            suffix,
+    let referred = sequence((symbol("&"), behind), |(_, form)| form);
+    let referred_twice = sequence((line, symbol("&&"), behind), |(line, _, form)| {
+        PatternForm::Reference(Box::new(Pattern { line, form }))
+    });
+    let after = either((
+        sequence((symbol("..="), number), |(_, end)| {
+            (Limit::Included, Some(end))
+        }),
+        sequence((symbol(".."), optional(number)), |(_, end)| {
+            (Limit::Excluded, end)
+        }),
+    ));
+    let numbers = sequence((number, optional(after)), |(start, after)| match after {
+        None => PatternForm::Integer(start),
+        Some((_, None)) => PatternForm::Range(Range::From(start)),
+        Some((limit, Some(end))) => {
+            let start = Some(start);
+            PatternForm::Range(Range::To { start, limit, end })
+        }
+    });
+    let below = |limit, end| {
+        let start = None;
+        PatternForm::Range(Range::To { start, limit, end })
+    };
+    let without_start = either((
+        sequence((symbol("..="), number), |(_, end)| {
+            below(Limit::Included, end)
+        }),
+        sequence((symbol(".."), number), |(_, end)| {
+            below(Limit::Excluded, end)
+        }),
+    ));
+    let rest = || symbol("..");
+    let below_or_rest = sequence(
+        (
+            line,
+            rest(),
+            optional(sequence((number, many(another)), identity)),
+        ),
+        |(line, (), end)| match end {
+            None => Listed::Rest,
+            Some((end, more)) => {
+                let form = below(Limit::Excluded, end);
+                let first = Pattern { line, form };
+                Listed::Field(AtLeastOne { first, more })
+            }
         },
     );
-    let rest = || symbol("..");
-    let position = either((
-        map(rest(), |()| Listed::Rest),
-        map(alternatives, Listed::Field),
-    ));
-    let tuple = enclosed("(", separated(position, symbol(",")), ")");
-    let inside = sequence((symbol(":"), alternatives), |(_, inside)| inside);
-    let field = sequence((name, optional(inside)), |(name, inside)| {
+    let listed = either((below_or_rest, map(alternatives, Listed::Field)));
+    let tuple = enclosed("(", separated(listed, symbol(",")), ")");
+    let inside = || sequence((symbol(":"), alternatives), |(_, inside)| inside);
+    let at_position = sequence((position, inside()), Listed::Field);
+    let field = sequence((name, optional(inside())), |(name, inside)| {
         let binding = || AtLeastOne {
             first: Pattern {
                 line: name.line,
@@ -797,14 +926,45 @@ fn pattern(input: Input<'_>) -> Parsed<'_, Pattern> {
         let inside = inside.unwrap_or_else(binding);
         Listed::Field((name, inside))
     });
-    let with_name = either((map(rest(), |()| Listed::Rest), field));
+    let with_capture = sequence((capture, name), |(capture, name)| {
+        let field = Name {
+            line: name.line,
+            text: name.text.clone(),
+        };
+        let first = Pattern {
+            line: name.line,
+            form: PatternForm::captured(capture, name, None),
+        };
+        let more = Vec::new();
+        Listed::Field((field, AtLeastOne { first, more }))
+    });
+    let with_name = either((
+        map(rest(), |()| Listed::Rest),
+        with_capture,
+        field,
+        at_position,
+    ));
     let with_names = separated(with_name, symbol(","));
     let fields = either((
         map(tuple, Fields::Tuple),
         map(enclosed("{", with_names, "}"), Fields::Named),
     ));
-    let parts = (either((name, own)), many(after_name), optional(fields));
-    let named = sequence(parts, |(first, more, fields)| {
+    let with_keyword = sequence(
+        (capture, name, optional(inside_of_name)),
+        |(capture, name, inside)| PatternForm::captured(capture, name, inside),
+    );
+    let parts = sequence((many(after_name), optional(fields)), identity);
+    let after = either((
+        map(inside_of_name, AfterStart::Captured),
+        map(parts, |(more, fields)| AfterStart::Path(more, fields)),
+    ));
+    let named = sequence((either((name, own)), after), |(first, after)| {
+        let (more, fields) = match after {
+            AfterStart::Path(more, fields) => (more, fields),
+            AfterStart::Captured(inside) => {
+                return PatternForm::captured(Capture::Itself, first, Some(inside));
+            }
+        };
         let start = Path::from(first);
         let more = more.into_iter();
         let path = more.fold(start, |path, name| Path {
@@ -820,11 +980,18 @@ fn pattern(input: Input<'_>) -> Parsed<'_, Pattern> {
         }
     });
     let form = either((
-        map(keyword("_"), |()| PatternForm::Wildcard),
-        map(keyword("true"), |()| PatternForm::Bool(true)),
-        map(keyword("false"), |()| PatternForm::Bool(false)),
-        integer,
-        map(string, PatternForm::Text),
+        either((
+            map(keyword("_"), |()| PatternForm::Wildcard),
+            map(keyword("true"), |()| PatternForm::Bool(true)),
+            map(keyword("false"), |()| PatternForm::Bool(false)),
+            map(string, PatternForm::Text),
+        )),
+        either((numbers, without_start)),
+        with_keyword,
+        either((referred, referred_twice)),
+        map(enclosed("(", alternatives, ")"), |inside| {
+            PatternForm::Grouped(Box::new(inside))
+        }),
         named,
     ));
     let pattern = sequence((line, form), |(line, form)| Pattern { line, form });

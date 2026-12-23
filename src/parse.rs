@@ -34,11 +34,12 @@ mod tests {
         Arithmetic, Division, Ending, Equality, Limit, Logical, Operator, Ordering, Sign, Stream,
     };
     use crate::syntax::{
-        Argument, Arm, Block, Bound, BoundArgument, Bounded, Content, Definition, Elements, Expr,
-        Field, Fields, Function, Generics, Imported, Kind, Let, Listed, LoopForm, Macro, Message,
-        Module, ModuleBody, ModuleItems, Name, NamedType, Object, Over, Parameter, ParameterType,
-        Path, Pattern, PatternForm, Piece, QualifiedName, Receiver, Segment, Signature, Statement,
-        Type, Use, Variables, Variant, Visibility, Visible,
+        Argument, Arm, Block, Bound, BoundArgument, Bounded, Capture, Content, Definition,
+        Elements, Expr, Field, Fields, Function, Generics, Imported, Kind, Let, Listed, LoopForm,
+        Macro, Message, Module, ModuleBody, ModuleItems, Name, NamedType, Number, Object, Over,
+        Parameter, ParameterType, Path, Pattern, PatternForm, Piece, QualifiedName, Range,
+        Receiver, Segment, Signature, Statement, Type, Use, Variables, Variant, Visibility,
+        Visible,
     };
     use std::hash::{BuildHasher, RandomState};
 
@@ -77,14 +78,20 @@ mod tests {
                 name: name(1, "f"),
                 generics: Generics::default(),
                 parameters: vec![Parameter {
-                    name: name(1, "a"),
+                    pattern: Pattern {
+                        line: 1,
+                        form: PatternForm::Binding("a".to_string()),
+                    },
                     ty: ParameterType::Type(Type::Value(Box::new(named(1, "u8")))),
                 }],
                 result: Some(Type::Value(Box::new(named(1, "bool")))),
             },
             body: Block {
                 statements: vec![Statement::Let(Let {
-                    name: name(2, "b"),
+                    pattern: Box::new(Pattern {
+                        line: 2,
+                        form: PatternForm::Binding("b".to_string()),
+                    }),
                     ty: Some(Type::Value(Box::new(named(2, "u8")))),
                     init: Some(Expr { line: 2, kind: one }),
                 })],
@@ -238,7 +245,7 @@ mod tests {
             ("trait A { fn f(&self) }", "}", "{"),
             ("impl A for &S {}", "&", "a name"),
             ("impl S { fn f(self: S) {} }", ":", ")"),
-            ("impl S { fn f(a: u8, self) {} }", "self", ")"),
+            ("impl S { fn f(a: u8, self) {} }", ")", ":"),
             ("struct S", "end of file", "fields or ;"),
             ("struct S(u8) {}", "{", ";"),
             ("struct S(a: u8);", ":", ")"),
@@ -283,7 +290,7 @@ mod tests {
             ("fn f<T: ?Sized>(a: &T) {}", "?", ">"),
             ("fn f<T: Fn(u8)>(a: T) {}", "(", ">"),
             ("fn f<T>() where Vec<T>: Clone {}", "<", "{"),
-            ("fn f(&self) -> bool { true }", "&", ")"),
+            ("fn f(&self) -> bool { true }", ")", ":"),
             ("fn f(mut mut a: u8) -> u8 { a }", "mut", "a name"),
             ("fn f(a: &mut u8) -> bool { true }", "mut", "a name"),
             ("fn f(a: &[u8; 1]) -> bool { true }", ";", "]"),
@@ -304,7 +311,7 @@ mod tests {
             ("fn f() -> bool { let a true }", "true", ";"),
             ("fn f() { a = ; }", ";", "an expression"),
             ("fn f() { _ = a; }", "_", "an expression"),
-            ("fn f() -> bool { let (a, b) = c; true }", "(", "a name"),
+            ("fn f() -> bool { let (a, b) = c; true }", ",", ")"),
             ("fn f() -> bool { 'a' }", "'a'", "an expression"),
             ("fn f() -> bool { a & b }", "&", "}"),
             ("fn f() -> bool { a == 1.0 }", "1.0", "an expression"),
@@ -313,9 +320,9 @@ mod tests {
             ("fn f() { 'a: {} }", "{", "a loop"),
             ("fn f() { 'a loop {} }", "loop", ":"),
             ("fn f() { while {} }", "}", "{"),
-            ("fn f() { for 1 in a..b {} }", "1", "a name"),
+            ("fn f() { for [a] in a..b {} }", "[", "a pattern"),
             ("fn f() { for a b {} }", "b", "in"),
-            ("fn f() { for (a) in b {} }", ")", ","),
+            ("fn f() { for () in b {} }", ")", "a pattern"),
             ("fn f() { for a in b as c {} }", "as", "{"),
             ("fn f() { for a in b.. {} }", "{", "the end of the range"),
             ("fn f() { for a in S { a: 1 }..b {} }", ":", "}"),
@@ -342,26 +349,48 @@ mod tests {
                 "}",
             ),
             ("fn f() -> u8 { match S { a: 1 } { _ => 1 } }", ":", "=>"),
-            ("fn f() -> u8 { match a {} }", "}", "a pattern"),
-            ("fn f() -> u8 { match a { b if c => 1 } }", "if", "=>"),
-            ("fn f() -> u8 { match a { 1..=2 => 1 } }", "..=", "=>"),
-            ("fn f() -> u8 { match a { ..2 => 1 } }", "..", "a pattern"),
-            ("fn f() -> u8 { match a { b @ 1 => 1 } }", "@", "=>"),
+            ("fn f() -> u8 { match a { , } }", ",", "a pattern"),
             (
-                "fn f() -> u8 { match a { ref b => 1 } }",
-                "ref",
-                "a pattern",
+                "fn f() -> u8 { match a { b if => 1 } }",
+                "=>",
+                "an expression",
+            ),
+            ("fn f() -> u8 { match a { b if c, => 1 } }", ",", "=>"),
+            ("fn f() -> u8 { match a { 1..=b => 1 } }", "b", "an integer"),
+            ("fn f() -> u8 { match a { ..=b => 1 } }", "b", "an integer"),
+            ("fn f() -> u8 { match a { 1..= => 1 } }", "=>", "an integer"),
+            ("fn f() -> u8 { match a { .. => 1 } }", "=>", "an integer"),
+            ("fn f() -> u8 { match a { b..=1 => 1 } }", "..=", "=>"),
+            ("fn f() -> u8 { match a { 1..b => 1 } }", "b", "=>"),
+            ("fn f() -> u8 { match a { S(..2 b) => 1 } }", "b", ")"),
+            ("fn f() -> u8 { match a { b @ => 1 } }", "=>", "a pattern"),
+            ("fn f() -> u8 { match a { b::C @ 1 => 1 } }", "@", "=>"),
+            (
+                "fn f() -> u8 { match a { ref mut b => 1 } }",
+                "mut",
+                "a name",
             ),
             (
-                "fn f() -> u8 { match a { mut b => 1 } }",
+                "fn f() -> u8 { match a { mut ref b => 1 } }",
+                "ref",
+                "a name",
+            ),
+            (
+                "fn f() -> u8 { match a { &mut b => 1 } }",
                 "mut",
                 "a pattern",
             ),
-            ("fn f() -> u8 { match a { &b => 1 } }", "&", "a pattern"),
-            ("fn f() -> u8 { match a { (b) => 1 } }", "(", "a pattern"),
+            (
+                "fn f() -> u8 { match a { &&mut b => 1 } }",
+                "mut",
+                "a pattern",
+            ),
+            ("fn f() -> u8 { match a { (b, c) => 1 } }", ",", ")"),
+            ("fn f() -> u8 { match a { () => 1 } }", ")", "a pattern"),
             ("fn f() -> u8 { match a { [b] => 1 } }", "[", "a pattern"),
             ("fn f() -> u8 { match a { 'b' => 1 } }", "'b'", "a pattern"),
             ("fn f() -> u8 { match a { S(b => 1 } }", "=>", ")"),
+            ("fn f() -> u8 { match a { S { 0 } => 1 } }", "}", ":"),
             ("fn f() -> u8 { a b }", "b", "}"),
             ("fn f() -> u8 { return a b }", "b", "}"),
             (
@@ -381,7 +410,7 @@ mod tests {
                 "+",
                 "an expression",
             ),
-            ("fn f() -> u8 { let E::A = a; 1 }", "::", ";"),
+            ("fn f() -> u8 { let E::A { .. b } = a; 1 }", "b", "}"),
             (
                 "fn f() -> u8 { if a == S {} { 1 } else { 2 } }",
                 "else",
@@ -560,16 +589,23 @@ mod tests {
 
     #[test]
     fn when_parse_with_for_then_returns_its_variable_with_its_range() {
-        let name = |text: &str| Name {
-            line: 1,
-            text: text.to_string(),
+        let name = PatternForm::Binding("a".to_string());
+        let line = 1;
+        let form = PatternForm::Wildcard;
+        let changing = PatternForm::Captured {
+            capture: Capture::Value,
+            name: "a".to_string(),
+            inside: Box::new(Pattern { line, form }),
         };
         let cases = [
-            ("for a in b..c {}", Some(name("a")), Limit::Excluded),
-            ("for _ in b..=c {}", None, Limit::Included),
-            ("for mut a in b..c {}", Some(name("a")), Limit::Excluded),
+            ("for a in b..c {}", name, Limit::Excluded),
+            ("for _ in b..=c {}", PatternForm::Wildcard, Limit::Included),
+            ("for mut a in b..c {}", changing, Limit::Excluded),
         ];
-        for (text, variable, limit) in cases {
+        for (text, form, limit) in cases {
+            let first = Pattern { line: 1, form };
+            let more = vec![];
+            let variable = Box::new(AtLeastOne { first, more });
             let file = parse(0, &format!("fn f() {{ {text} }}")).unwrap();
             let bound = |name: &str| {
                 let kind = Kind::Local(name.to_string());
@@ -620,12 +656,6 @@ mod tests {
             let expected = Some(Box::new(Expr { line: 1, kind }));
             assert_eq!(file.items.functions[0].item.body.value, expected, "{text}");
         }
-    }
-
-    #[test]
-    fn when_parse_with_mut_then_returns_the_same_as_without() {
-        let source = "fn f(mut a: u8) { let mut b: u8 = a; }";
-        assert_eq!(parse(0, source), parse(0, &source.replace("mut ", "")));
     }
 
     #[test]
@@ -701,12 +731,10 @@ mod tests {
         };
         for (written, ty) in [("", None), (": u8", Some(Type::Value(Box::new(named))))] {
             let file = parse(0, &format!("fn f() {{ let a{written}; }}")).unwrap();
-            let name = Name {
-                line: 1,
-                text: "a".to_string(),
-            };
+            let form = PatternForm::Binding("a".to_string());
+            let pattern = Box::new(Pattern { line: 1, form });
             let init = None;
-            let expected = [Statement::Let(Let { name, ty, init })];
+            let expected = [Statement::Let(Let { pattern, ty, init })];
             assert_eq!(
                 file.items.functions[0].item.body.statements, expected,
                 "{written}"
@@ -1622,11 +1650,19 @@ mod tests {
             more,
         };
         let binding = |name: &str| PatternForm::Binding(name.to_string());
-        let integer = |sign, suffix: Option<&str>| PatternForm::Integer {
+        let boxed = |form| Box::new(pattern(form));
+        let captured = |capture, inside| PatternForm::Captured {
+            capture,
+            name: "a".to_string(),
+            inside: boxed(inside),
+        };
+        let number = |sign, magnitude, suffix: Option<&str>| Number {
             sign,
-            magnitude: 1,
+            magnitude,
             suffix: suffix.map(str::to_string),
         };
+        let one = || number(Sign::Positive, 1, None);
+        let to = |start, limit, end| PatternForm::Range(Range::To { start, limit, end });
         let variant = |fields| PatternForm::Path {
             path: Path {
                 of: Some(NamedType {
@@ -1642,9 +1678,48 @@ mod tests {
             ("a", binding("a")),
             ("true", PatternForm::Bool(true)),
             ("false", PatternForm::Bool(false)),
-            ("1", integer(Sign::Positive, None)),
-            ("-1i8", integer(Sign::Negative, Some("i8"))),
+            ("1", PatternForm::Integer(one())),
+            ("-1i8", {
+                PatternForm::Integer(number(Sign::Negative, 1, Some("i8")))
+            }),
+            ("1..=2u8", {
+                let end = number(Sign::Positive, 2, Some("u8"));
+                to(Some(one()), Limit::Included, end)
+            }),
+            ("-3..1", {
+                let start = number(Sign::Negative, 3, None);
+                to(Some(start), Limit::Excluded, one())
+            }),
+            ("1..", PatternForm::Range(Range::From(one()))),
+            ("..=-3", {
+                to(None, Limit::Included, number(Sign::Negative, 3, None))
+            }),
+            ("..1", to(None, Limit::Excluded, one())),
             ("\"a\"", PatternForm::Text("a".to_string())),
+            ("(a | b)", {
+                let inside = either(binding("a"), vec![pattern(binding("b"))]);
+                PatternForm::Grouped(Box::new(inside))
+            }),
+            ("&a", PatternForm::Reference(boxed(binding("a")))),
+            ("&&1", {
+                let one = PatternForm::Integer(one());
+                PatternForm::Reference(boxed(PatternForm::Reference(boxed(one))))
+            }),
+            ("a @ 1", {
+                captured(Capture::Itself, PatternForm::Integer(one()))
+            }),
+            ("a @ (b)", {
+                let inside = Box::new(either(binding("b"), vec![]));
+                captured(Capture::Itself, PatternForm::Grouped(inside))
+            }),
+            ("mut a", captured(Capture::Value, PatternForm::Wildcard)),
+            ("ref a", {
+                captured(Capture::Reference, PatternForm::Wildcard)
+            }),
+            ("ref a @ mut a", {
+                let inside = captured(Capture::Value, PatternForm::Wildcard);
+                captured(Capture::Reference, inside)
+            }),
             ("A(a, ..)", {
                 let first = Listed::Field(either(binding("a"), vec![]));
                 let last = name("A").into();
@@ -1673,6 +1748,22 @@ mod tests {
                     Listed::Field(either(PatternForm::Wildcard, vec![pattern(binding("b"))])),
                 ]))
             }),
+            ("E::A(..1 | a, 1.., ..=1, ..)", {
+                let below = to(None, Limit::Excluded, one());
+                let up_to = to(None, Limit::Included, one());
+                variant(Fields::Tuple(vec![
+                    Listed::Field(either(below, vec![pattern(binding("a"))])),
+                    Listed::Field(either(PatternForm::Range(Range::From(one())), vec![])),
+                    Listed::Field(either(up_to, vec![])),
+                    Listed::Rest,
+                ]))
+            }),
+            ("E::A { 0: a, }", {
+                variant(Fields::Named(vec![Listed::Field((
+                    name("0"),
+                    either(binding("a"), vec![]),
+                ))]))
+            }),
             ("E::A { a, b: | _, .. }", {
                 variant(Fields::Named(vec![
                     Listed::Field((name("a"), either(binding("a"), vec![]))),
@@ -1689,13 +1780,11 @@ mod tests {
             };
             let expected = Kind::Match {
                 subject: Box::new(local("c")),
-                arms: Box::new(AtLeastOne {
-                    first: Arm {
-                        alternatives: either(form, vec![]),
-                        value: local("d"),
-                    },
-                    more: vec![],
-                }),
+                arms: vec![Arm {
+                    alternatives: either(form, vec![]),
+                    guard: None,
+                    value: local("d"),
+                }],
             };
             assert_eq!(
                 file.items.functions[0]
@@ -1712,8 +1801,19 @@ mod tests {
     }
 
     #[test]
+    fn when_parse_with_match_without_arms_then_returns_none() {
+        let file = parse(0, "fn f() { match a {} }").unwrap();
+        let kind = Kind::Local("a".to_string());
+        let subject = Box::new(Expr { line: 1, kind });
+        let arms = vec![];
+        let kind = Kind::Match { subject, arms };
+        let expected = Some(Box::new(Expr { line: 1, kind }));
+        assert_eq!(file.items.functions[0].item.body.value, expected);
+    }
+
+    #[test]
     fn when_parse_with_arms_then_returns_each_with_its_alternatives_and_lines() {
-        let source = "fn f() -> u8 { match a\n{ | 1\n| b => { c }\nd => { e }.f, g => h } }";
+        let source = "fn f() -> u8 { match a\n{ | 1\n| b => { c }\nd if i => { e }.f, g => h } }";
         let local = |line, name: &str| Expr {
             line,
             kind: Kind::Local(name.to_string()),
@@ -1724,11 +1824,11 @@ mod tests {
         };
         let one = Pattern {
             line: 2,
-            form: PatternForm::Integer {
+            form: PatternForm::Integer(Number {
                 sign: Sign::Positive,
                 magnitude: 1,
                 suffix: None,
-            },
+            }),
         };
         let block = |line, name| Expr {
             line,
@@ -1747,19 +1847,18 @@ mod tests {
                 },
             },
         };
-        let arm = |first, more, value| Arm {
+        let arm = |first, more, guard, value| Arm {
             alternatives: AtLeastOne { first, more },
+            guard,
             value,
         };
         let expected = Kind::Match {
             subject: Box::new(local(1, "a")),
-            arms: Box::new(AtLeastOne {
-                first: arm(one, vec![binding(3, "b")], block(3, "c")),
-                more: vec![
-                    arm(binding(4, "d"), vec![], field),
-                    arm(binding(4, "g"), vec![], local(4, "h")),
-                ],
-            }),
+            arms: vec![
+                arm(one, vec![binding(3, "b")], None, block(3, "c")),
+                arm(binding(4, "d"), vec![], Some(local(4, "i")), field),
+                arm(binding(4, "g"), vec![], None, local(4, "h")),
+            ],
         };
         let file = parse(0, source).unwrap();
         assert_eq!(
@@ -2454,18 +2553,34 @@ mod tests {
 
     #[test]
     fn when_parse_with_for_over_items_then_returns_the_variables_of_its_pattern() {
-        let name = |text: &str| {
-            let line = 1;
-            let text = text.to_string();
-            Some(Name { line, text })
+        let pattern = |form| Pattern { line: 1, form };
+        let form = |text: &str| PatternForm::Binding(text.to_string());
+        let only = |form| {
+            let first = pattern(form);
+            let more = vec![];
+            Box::new(AtLeastOne { first, more })
         };
+        let either = || {
+            let first = pattern(form("a"));
+            let more = vec![pattern(form("b"))];
+            Box::new(AtLeastOne { first, more })
+        };
+        let reference = || PatternForm::Reference(Box::new(pattern(form("a"))));
         let cases = [
-            ("a", Variables::One(name("a"))),
-            ("_", Variables::One(None)),
-            ("(a, b)", Variables::Pair(name("a"), name("b"))),
-            ("(a, b,)", Variables::Pair(name("a"), name("b"))),
-            ("(mut a, _)", Variables::Pair(name("a"), None)),
-            ("(_, mut b)", Variables::Pair(None, name("b"))),
+            ("a", Variables::One(only(form("a")))),
+            ("_", Variables::One(only(PatternForm::Wildcard))),
+            ("&a", Variables::One(only(reference()))),
+            ("(a)", Variables::One(only(form("a")))),
+            ("a | b", Variables::One(either())),
+            ("(a | b)", Variables::One(either())),
+            ("(a, b)", Variables::Pair(only(form("a")), only(form("b")))),
+            ("(a, b,)", Variables::Pair(only(form("a")), only(form("b")))),
+            ("(&a, _)", {
+                Variables::Pair(only(reference()), only(PatternForm::Wildcard))
+            }),
+            ("(_, a | b)", {
+                Variables::Pair(only(PatternForm::Wildcard), either())
+            }),
         ];
         for (written, variables) in cases {
             let file = parse(0, &format!("fn f() {{ for {written} in c {{}} }}")).unwrap();
@@ -2483,6 +2598,86 @@ mod tests {
                 file.items.functions[0].item.body.value, expected,
                 "{written}"
             );
+        }
+    }
+
+    #[test]
+    fn when_parse_with_first_parameter_of_a_method_then_returns_its_pattern_with_its_line() {
+        let pattern = |form| Pattern { line: 2, form };
+        let binding = |name: &str| PatternForm::Binding(name.to_string());
+        let changing = |inside| PatternForm::Captured {
+            capture: Capture::Value,
+            name: "a".to_string(),
+            inside: Box::new(pattern(inside)),
+        };
+        let reference = |inside| PatternForm::Reference(Box::new(pattern(inside)));
+        let cases = [
+            ("a", binding("a")),
+            ("_", PatternForm::Wildcard),
+            ("mut a", changing(PatternForm::Wildcard)),
+            ("mut a @ b", changing(binding("b"))),
+            ("&a", reference(binding("a"))),
+        ];
+        for (written, form) in cases {
+            let source = format!("impl S {{ fn f(\n{written}: u8) {{}} }}");
+            let found = parse(0, &source).unwrap().items.implementations;
+            let parameters = &found[0].functions[0].signature.parameters;
+            assert_eq!(parameters[0].pattern, pattern(form), "{written}");
+        }
+    }
+
+    #[test]
+    fn when_parse_with_let_then_returns_its_pattern() {
+        let pattern = |form| Pattern { line: 1, form };
+        let changing = PatternForm::Captured {
+            capture: Capture::Value,
+            name: "a".to_string(),
+            inside: Box::new(pattern(PatternForm::Wildcard)),
+        };
+        let inside = Box::new(pattern(PatternForm::Binding("a".to_string())));
+        let cases = [
+            ("_", PatternForm::Wildcard),
+            ("mut a", changing),
+            ("&a", PatternForm::Reference(inside)),
+        ];
+        for (written, form) in cases {
+            let source = format!("fn f() {{ let {written} = 1; }}");
+            let functions = parse(0, &source).unwrap().items.functions;
+            let statement = &functions[0].item.body.statements[0];
+            let expected = pattern(form);
+            let is_expected =
+                matches!(statement, Statement::Let(found) if *found.pattern == expected);
+            assert!(is_expected, "{written}: {statement:?}");
+        }
+    }
+
+    #[test]
+    fn when_parse_with_name_after_keyword_in_struct_pattern_then_returns_its_field() {
+        let cases = [("mut a", Capture::Value), ("ref a", Capture::Reference)];
+        for (written, capture) in cases {
+            let source = format!("fn f() {{ let S {{ {written} }} = b; }}");
+            let functions = parse(0, &source).unwrap().items.functions;
+            let statement = &functions[0].item.body.statements[0];
+            let line = 1;
+            let form = PatternForm::Wildcard;
+            let inside = Box::new(Pattern { line, form });
+            let name = "a".to_string();
+            let form = PatternForm::Captured {
+                capture,
+                name: name.clone(),
+                inside,
+            };
+            let first = Pattern { line, form };
+            let more = vec![];
+            let field = Listed::Field((Name { line, text: name }, AtLeastOne { first, more }));
+            let is_expected = matches!(
+                statement,
+                Statement::Let(Let { pattern, .. }) if matches!(
+                    &pattern.form,
+                    PatternForm::Path { fields: Fields::Named(found), .. } if found[..] == [field]
+                )
+            );
+            assert!(is_expected, "{written}: {statement:?}");
         }
     }
 }

@@ -1,4 +1,5 @@
 use crate::go;
+use crate::lower::matching::impossible;
 use crate::lower::{Form, Lifted, Lowering, converted, form, ty};
 use crate::primitive::{Logical, Operator};
 use crate::program::{Block, Control, Expr, Kind, Let, Local, Statement, Type, Usage};
@@ -90,10 +91,13 @@ impl Lowering<'_, '_> {
                 self.names.insert(*local, name.clone());
                 let discard = match usage {
                     Usage::Read => None,
-                    Usage::NeverRead => Some(go::Statement::Discard(go::Expr::Local(name))),
+                    Usage::OnlyChanged | Usage::NeverRead => {
+                        Some(go::Statement::Discard(go::Expr::Local(name)))
+                    }
                 };
                 statements.into_iter().chain(discard).collect()
             }
+            Statement::Destructure { pattern, value } => self.destructured(pattern, value),
             Statement::Evaluate(value) => self.deliver(value, &Destination::Discard),
             Statement::Call(call) => {
                 let called = self.call(call);
@@ -122,6 +126,7 @@ impl Lowering<'_, '_> {
                 let panic = go::Statement::Panic(value);
                 before.into_iter().chain([panic]).collect()
             }
+            Statement::Impossible => vec![impossible()],
             Statement::Return(None) => vec![go::Statement::Return(None)],
             Statement::Return(Some(value)) => self.deliver(value, &Destination::Return),
         }
@@ -145,8 +150,8 @@ impl Lowering<'_, '_> {
             Control::Match {
                 subject,
                 arms,
-                otherwise,
-            } => self.matching(subject, arms, otherwise.as_ref(), destination),
+                last,
+            } => self.matching(subject, arms, last, destination),
             Control::Block(block) => vec![go::Statement::Block(self.body(block, destination))],
             Control::Loop { label, form, body } => {
                 self.looping(label.as_ref(), form, body, destination)

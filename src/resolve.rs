@@ -83,18 +83,20 @@ impl<'a> Types<'a> {
         found.map(ParameterId)
     }
 
-    fn implementor(&self, of: &syntax::Name) -> Result<Type, Error> {
+    fn implementor(&self, of: &syntax::Pattern) -> Result<Type, Error> {
+        let line = of.line;
+        let unsupported = |construct, name: &str| {
+            let name = name.to_string();
+            let reason = Reason::Meaning { construct, name };
+            Error { line, reason }
+        };
+        let name = of.name();
+        let name = name.ok_or_else(|| unsupported("pattern for a parameter of type", "impl"))?;
         let mut parameters = self.parameters.iter();
         let found = parameters.position(|declared| {
-            matches!(&declared.name, ParameterName::Implementor { parameter, .. } if *parameter == of.text)
+            matches!(&declared.name, ParameterName::Implementor { parameter, .. } if parameter == name)
         });
-        let found = found.ok_or_else(|| Error {
-            line: of.line,
-            reason: Reason::Meaning {
-                construct: "`impl` parameter of a trait function",
-                name: of.text.clone(),
-            },
-        });
+        let found = found.ok_or_else(|| unsupported("`impl` parameter of a trait function", name));
         Ok(Type::Parameter(ParameterId(found?)))
     }
 }
@@ -220,9 +222,9 @@ impl Signature {
         let parameters = source.parameters.iter();
         let parameters = parameters.map(|parameter| match &parameter.ty {
             syntax::ParameterType::Type(written) => ty(types, written),
-            syntax::ParameterType::Implementor(_) => types.implementor(&parameter.name),
+            syntax::ParameterType::Implementor(_) => types.implementor(&parameter.pattern),
             syntax::ParameterType::ReferenceToImplementor(_) => Ok(Type::Reference(Rc::new(
-                types.implementor(&parameter.name)?,
+                types.implementor(&parameter.pattern)?,
             ))),
         });
         let result = source.result.as_ref();

@@ -141,7 +141,7 @@ pub(super) fn parameters(
         };
         let names = bounds.iter().map(|bound| bound.name.to_string());
         let name = ParameterName::Implementor {
-            parameter: parameter.name.text.clone(),
+            parameter: parameter.pattern.name()?.to_string(),
             written: format!("impl {}", names.collect::<Vec<_>>().join(" + ")),
         };
         Some((name, bounds.iter().collect()))
@@ -540,6 +540,11 @@ mod tests {
                 "a",
             ),
             ("fn g(a: impl Add<Output = S>) {}", "bound", "Add"),
+            (
+                "fn g(_: impl A) {}",
+                "pattern for a parameter of type",
+                "impl",
+            ),
             (
                 "fn g(a: impl Sized) { g(Some(a)); }",
                 "type argument that grows for",

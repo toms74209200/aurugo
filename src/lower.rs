@@ -316,6 +316,7 @@ fn function(support: &mut Support<'_>, source: &Function) -> go::Function {
         support,
         locals: &source.locals,
         names,
+        matched: HashMap::new(),
         pointer: match source.receiver {
             Some(Receiver {
                 local,
@@ -344,6 +345,7 @@ struct Lowering<'a, 'd> {
     support: &'a mut Support<'d>,
     locals: &'a [Local<Type>],
     names: HashMap<LocalId, LocalName>,
+    matched: HashMap<LocalId, go::Expr>,
     pointer: Option<LocalId>,
     scope: Scope,
     changes: Changes,
@@ -572,7 +574,7 @@ impl Lowering<'_, '_> {
         match base {
             Base::Place(FieldPath { local, fields }) => {
                 let (before, values) = self.operands(sources);
-                let root = go::Expr::from(&self.root(*local));
+                let root = self.value_of(*local);
                 (before, values, fields.iter().fold(root, member))
             }
             Base::Value(base) => {
@@ -682,7 +684,7 @@ impl Lowering<'_, '_> {
                 magnitude: *magnitude,
             }),
             Kind::Text(value) => plain(go::Expr::Text(value.clone())),
-            Kind::Local(local) => plain(go::Expr::from(&self.root(*local))),
+            Kind::Local(local) => plain(self.value_of(*local)),
             Kind::Unit(name) => plain(go::Expr::Constant(name.clone())),
             Kind::Borrow(operand) | Kind::Dereference(operand) => self.value(operand),
             Kind::Not(operand) => {
@@ -965,7 +967,7 @@ impl Lowering<'_, '_> {
                 let (variable, before) = self.local(&operand.ty, lifted);
                 let member = |member| {
                     let variable = variable.clone();
-                    let path = vec![member];
+                    let path = vec![go::Access::Member(member)];
                     go::Expr::from(go::Subject { variable, path })
                 };
                 let (succeeded, constructor, missing, error) = match failure {

@@ -197,7 +197,7 @@ pub(crate) enum Receiver {
 
 #[derive(Debug, PartialEq)]
 pub(crate) struct Parameter {
-    pub(crate) name: Name,
+    pub(crate) pattern: Pattern,
     pub(crate) ty: ParameterType,
 }
 
@@ -260,7 +260,7 @@ pub(crate) enum Statement {
 
 #[derive(Debug, PartialEq)]
 pub(crate) struct Let {
-    pub(crate) name: Name,
+    pub(crate) pattern: Box<Pattern>,
     pub(crate) ty: Option<Type>,
     pub(crate) init: Option<Expr>,
 }
@@ -347,7 +347,7 @@ pub(crate) enum Kind {
     },
     Match {
         subject: Box<Expr>,
-        arms: Box<AtLeastOne<Arm>>,
+        arms: Vec<Arm>,
     },
     Block(Block),
     Return(Option<Box<Expr>>),
@@ -383,8 +383,8 @@ pub(crate) enum LoopForm {
 
 #[derive(Debug, PartialEq)]
 pub(crate) enum Variables {
-    One(Option<Name>),
-    Pair(Option<Name>, Option<Name>),
+    One(Box<AtLeastOne<Pattern>>),
+    Pair(Box<AtLeastOne<Pattern>>, Box<AtLeastOne<Pattern>>),
 }
 
 #[derive(Debug, PartialEq)]
@@ -457,6 +457,7 @@ pub(crate) enum Elements {
 #[derive(Debug, PartialEq)]
 pub(crate) struct Arm {
     pub(crate) alternatives: AtLeastOne<Pattern>,
+    pub(crate) guard: Option<Expr>,
     pub(crate) value: Expr,
 }
 
@@ -466,20 +467,57 @@ pub(crate) struct Pattern {
     pub(crate) form: PatternForm,
 }
 
+impl Pattern {
+    pub(crate) fn name(&self) -> Option<&str> {
+        match &self.form {
+            PatternForm::Binding(name) | PatternForm::Captured { name, .. } => Some(name),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Debug, PartialEq)]
 pub(crate) enum PatternForm {
     Wildcard,
     Binding(String),
-    Bool(bool),
-    Integer {
-        sign: Sign,
-        magnitude: u128,
-        suffix: Option<String>,
+    Captured {
+        capture: Capture,
+        name: String,
+        inside: Box<Pattern>,
     },
+    Reference(Box<Pattern>),
+    Grouped(Box<AtLeastOne<Pattern>>),
+    Bool(bool),
+    Integer(Number),
+    Range(Range),
     Text(String),
     Path {
         path: Path,
         fields: FieldPatterns,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum Capture {
+    Itself,
+    Value,
+    Reference,
+}
+
+#[derive(Debug, PartialEq)]
+pub(crate) struct Number {
+    pub(crate) sign: Sign,
+    pub(crate) magnitude: u128,
+    pub(crate) suffix: Option<String>,
+}
+
+#[derive(Debug, PartialEq)]
+pub(crate) enum Range {
+    From(Number),
+    To {
+        start: Option<Number>,
+        limit: Limit,
+        end: Number,
     },
 }
 

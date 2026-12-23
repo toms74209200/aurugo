@@ -481,7 +481,14 @@ impl Variant {
 #[derive(Clone, Copy, PartialEq)]
 enum Bound {
     Value,
+    Changing,
     Reference,
+}
+
+struct Alternatives {
+    pattern: String,
+    bindings: Vec<Binding>,
+    guardable: bool,
 }
 
 struct Binding {
@@ -502,6 +509,7 @@ struct Generator {
     calls: usize,
     result: Type,
     loops: Vec<Enclosing>,
+    can_match_twice: bool,
 }
 
 fn path(id: usize, index: usize) -> String {
@@ -717,6 +725,19 @@ impl Generator {
             false => format!("{borrow}({subject})"),
         };
         let first = (0..self.below(4)).map(|_| self.patterns(matched, bound, 3));
+        let first: Vec<Alternatives> = first.collect();
+        let first = first.into_iter().map(|alternatives| {
+            let Alternatives {
+                pattern,
+                bindings,
+                guardable,
+            } = alternatives;
+            let guard = match guardable && self.below(4) == 0 {
+                true => format!(" if {}", self.guard(&bindings, scope)),
+                false => String::new(),
+            };
+            (format!("{pattern}{guard}"), bindings)
+        });
         let first: Vec<(String, Vec<Binding>)> = first.collect();
         let last = match matched {
             Type::Bool if self.below(2) == 0 => {
@@ -728,7 +749,13 @@ impl Generator {
             _ => vec![self.irrefutable(matched, bound)],
         };
         let never = (0..self.below(8) / 7).map(|_| self.patterns(matched, bound, 1));
-        let never: Vec<(String, Vec<Binding>)> = never.collect();
+        let never: Vec<Alternatives> = never.collect();
+        let never = never.into_iter().map(|alternatives| {
+            let Alternatives {
+                pattern, bindings, ..
+            } = alternatives;
+            (pattern, bindings)
+        });
         let arms: Vec<_> = first.into_iter().chain(last).chain(never).collect();
         let count = arms.len();
         let arms = arms.into_iter().enumerate();
@@ -748,25 +775,15 @@ impl Generator {
                 0 => literals,
                 _ => Literals::TypedByContext,
             };
-            let references = bindings
-                .iter()
-                .filter(|binding| binding.bound == Bound::Reference);
-            let lets = references.map(|Binding { name, ty, .. }| {
-                let value = match (ty, self.below(3)) {
-                    (Type::Bool, 0) => format!("!!{name}"),
-                    (Type::U8 | Type::I8 | Type::I32 | Type::I64 | Type::Usize, 0) => {
-                        format!("{name} - 0")
-                    }
-                    (Type::I64, 1) => format!("0 + {name}"),
-                    _ => self.copied_from_reference(*ty, name),
-                };
-                format!("let {name} = {value}; ")
-            });
-            let lets: String = lets.collect();
+            let lets = self.copies(&bindings);
             let depth = depth.saturating_sub(1 + self.below(3) as u32);
-            let bindings = bindings
-                .iter()
-                .map(|binding| (binding.name, binding.ty, Access::ReadOnly));
+            let bindings = bindings.iter().map(|binding| {
+                let access = match binding.bound {
+                    Bound::Changing => Access::Assignable,
+                    Bound::Value | Bound::Reference => Access::ReadOnly,
+                };
+                (binding.name, binding.ty, access)
+            });
             let scope = scope.iter().copied().chain(bindings).collect();
             match lets.is_empty() && self.below(2) == 0 {
                 true => format!("{pattern} => {}, ", self.expr(ty, literals, &scope, depth)),
@@ -785,10 +802,40 @@ impl Generator {
 
     fn irrefutable(&mut self, ty: Type, bound: Bound) -> (String, Vec<Binding>) {
         let name = self.one_of(&NAMES);
+        if let Type::Struct(id) = ty
+            && self.below(2) == 0
+        {
+            return self.taken_apart(id, bound);
+        }
         match self.below(2) {
             0 => ("_".to_string(), vec![]),
             _ => (name.to_string(), vec![Binding { name, ty, bound }]),
         }
+    }
+
+    fn taken_apart(&mut self, id: usize, bound: Bound) -> (String, Vec<Binding>) {
+        let names = self.shuffled(&NAMES).into_iter();
+        let fields = self.structs[id].clone().into_iter().zip(names);
+        let parts = fields.map(|((_, ty), name)| {
+            let (keyword, bound) = match bound {
+                Bound::Reference => ("", bound),
+                Bound::Value | Bound::Changing => self.one_of(&[
+                    ("", Bound::Value),
+                    ("mut ", Bound::Changing),
+                    ("ref ", Bound::Reference),
+                ]),
+            };
+            match self.below(3) {
+                0 => ("_".to_string(), None),
+                _ => {
+                    let binding = Binding { name, ty, bound };
+                    (format!("{keyword}{name}"), Some(binding))
+                }
+            }
+        });
+        let (patterns, bindings): (Vec<String>, Vec<Option<Binding>>) = parts.unzip();
+        let pattern = self.parts(id, &patterns);
+        (pattern, bindings.into_iter().flatten().collect())
     }
 
     fn every_variant(&mut self, id: usize, bound: Bound) -> Vec<(String, Vec<Binding>)> {
@@ -814,16 +861,107 @@ impl Generator {
         arms.collect()
     }
 
-    fn patterns(&mut self, ty: Type, bound: Bound, depth: u32) -> (String, Vec<Binding>) {
+    fn patterns(&mut self, ty: Type, bound: Bound, depth: u32) -> Alternatives {
         let names = self.shuffled(&NAMES);
+        self.can_match_twice = false;
         let (pattern, bindings, _) = self.pattern(ty, bound, names, depth);
+        let guardable = !self.can_match_twice;
         let start = self.one_of(&["", "", "", "| "]);
         let pattern = format!("{start}{pattern}");
         if self.below(3) > 0 || !bindings.is_empty() {
-            return (pattern, bindings);
+            return Alternatives {
+                pattern,
+                bindings,
+                guardable,
+            };
         }
         let (other, _, _) = self.pattern(ty, bound, vec![], depth);
-        (format!("{pattern} | {other}"), vec![])
+        Alternatives {
+            pattern: format!("{pattern} | {other}"),
+            bindings,
+            guardable: false,
+        }
+    }
+
+    fn copies(&mut self, bindings: &[Binding]) -> String {
+        let references = bindings
+            .iter()
+            .filter(|binding| binding.bound == Bound::Reference);
+        let lets = references.map(|Binding { name, ty, .. }| {
+            let value = match (ty, self.below(3)) {
+                (Type::Bool, 0) => format!("!!{name}"),
+                (Type::U8 | Type::I8 | Type::I32 | Type::I64 | Type::Usize, 0) => {
+                    format!("{name} - 0")
+                }
+                (Type::I64, 1) => format!("0 + {name}"),
+                _ => self.copied_from_reference(*ty, name),
+            };
+            format!("let {name} = {value}; ")
+        });
+        lets.collect()
+    }
+
+    fn guard(&mut self, bindings: &[Binding], scope: &Scope) -> String {
+        let of_bindings = bindings.iter().map(|binding| {
+            let access = Access::ReadOnly;
+            (binding.name, binding.ty, access)
+        });
+        let scope = while_borrowed(scope).into_iter().chain(of_bindings);
+        let scope = scope.map(|(name, ty, _)| (name, ty, Access::ReadOnly));
+        let copies = self.copies(bindings);
+        let depth = 1 + self.below(2) as u32;
+        let typed = Literals::TypedByContext;
+        let condition = self.expr(Type::Bool, typed, &scope.collect(), depth);
+        match copies.is_empty() {
+            true => condition,
+            false => format!("{{ {copies}{condition} }}"),
+        }
+    }
+
+    fn range(&mut self, ty: Type) -> String {
+        let (least, most) = match ty {
+            Type::U8 => (0, u8::MAX as i128),
+            Type::I8 => (i8::MIN as i128, i8::MAX as i128),
+            Type::I32 => (i32::MIN as i128, i32::MAX as i128),
+            Type::I64 => (i64::MIN as i128, i64::MAX as i128),
+            _ => (0, u64::MAX as i128),
+        };
+        let ends = [least, least + 1, -2, 0, 1, 2, 5, most - 1, most];
+        let start = self.one_of(&ends).max(least);
+        let end = self.one_of(&ends).max(start);
+        let suffix = self.one_of(&["", &ty.in_rust()]).to_string();
+        match self.below(4) {
+            0 => format!("{start}{suffix}.."),
+            1 => format!("..={end}{suffix}"),
+            2 if start < end => format!("{start}..{end}{suffix}"),
+            _ => format!("{start}{suffix}..={end}"),
+        }
+    }
+
+    fn parts(&mut self, id: usize, patterns: &[String]) -> String {
+        let fields = self.structs[id].clone();
+        let name = Type::Struct(id).in_rust();
+        let name = name.split('<').next().unwrap_or_default();
+        let given = self.below(fields.len() + 1);
+        let kept = patterns.iter().rposition(|pattern| pattern != "_");
+        let given = given.max(kept.map_or(0, |last| last + 1));
+        let rest = match given < fields.len() {
+            true => "..",
+            false => "",
+        };
+        let written = fields.iter().zip(&patterns[..given]);
+        if id == UNNAMED && self.below(2) == 0 {
+            let written = written.map(|(_, pattern)| format!("{pattern}, "));
+            return format!("{name}({}{rest})", written.collect::<String>());
+        }
+        let written =
+            written.map(
+                |((field, _), pattern)| match pattern == field && id != UNNAMED {
+                    true => format!("{field}, "),
+                    false => format!("{field}: {pattern}, "),
+                },
+            );
+        format!("{name} {{ {}{rest} }}", written.collect::<String>())
     }
 
     fn pattern(
@@ -839,7 +977,7 @@ impl Generator {
             Type::Chain => Some((CHAIN, Bound::Reference)),
             _ => None,
         };
-        match (self.below(8), ty, names.as_slice()) {
+        match (self.below(12), ty, names.as_slice()) {
             (0, _, _) => any(names),
             (1, _, [name, rest @ ..]) => {
                 let (name, rest) = (*name, rest.to_vec());
@@ -851,6 +989,41 @@ impl Generator {
             {
                 let (name, rest) = (*name, rest.to_vec());
                 (pattern, vec![Binding { name, ty, bound }], rest)
+            }
+            (3, _, [name, rest @ ..]) if bound == Bound::Value => {
+                let (name, rest) = (*name, rest.to_vec());
+                let (keyword, bound) =
+                    self.one_of(&[("mut", Bound::Changing), ("ref", Bound::Reference)]);
+                let binding = Binding { name, ty, bound };
+                (format!("{keyword} {name}"), vec![binding], rest)
+            }
+            (4, _, [name, rest @ ..]) => {
+                let inside = match bound == Bound::Reference || self.is_copy(ty) {
+                    true => rest.to_vec(),
+                    false => vec![],
+                };
+                let left = rest[..rest.len() - inside.len()].to_vec();
+                let first = Binding { name, ty, bound };
+                let start = format!("{name} @ ");
+                let (inside, more, names) = self.pattern(ty, bound, inside, depth);
+                let names = names.into_iter().chain(left).collect();
+                let bindings = [first].into_iter().chain(more).collect();
+                (format!("{start}({inside})"), bindings, names)
+            }
+            (5 | 6, Type::U8 | Type::I8 | Type::I32 | Type::I64 | Type::Usize, _) => {
+                (self.range(ty), vec![], names)
+            }
+            (_, Type::Struct(id), _) if depth > 0 => {
+                let types = self.structs[id].clone().into_iter();
+                let start = (vec![], vec![], names);
+                let (patterns, bindings, names) =
+                    types.fold(start, |(mut patterns, mut bindings, names), (_, ty)| {
+                        let (pattern, more, names) = self.pattern(ty, bound, names, depth - 1);
+                        patterns.push(pattern);
+                        bindings.extend(more);
+                        (patterns, bindings, names)
+                    });
+                (self.parts(id, &patterns), bindings, names)
             }
             (_, Type::Str, _) => (self.one_of(&TEXTS).to_string(), vec![], names),
             (_, Type::Bool | Type::U8 | Type::I8 | Type::I32 | Type::I64 | Type::Usize, _) => {
@@ -925,6 +1098,10 @@ impl Generator {
         }
         let (_, _, ty) = self.one_of(&places);
         let places = places.iter().filter(|(_, _, other)| *other == ty);
+        let places: Vec<&(usize, usize, Type)> = places.collect();
+        let is_twice = |pair: &[&(usize, usize, Type)]| pair[0].0 == pair[1].0;
+        self.can_match_twice |= places.windows(2).any(is_twice);
+        let places = places.into_iter();
         let patterns = places.map(|(index, position, _)| {
             let variant = &variants[*index];
             let fields = (0..variant.types().len()).map(|other| match other == *position {
@@ -1080,6 +1257,16 @@ impl Generator {
     }
 
     fn binding(&mut self, mut scope: Scope, depth: u32) -> (String, Scope) {
+        if self.below(16) == 0 {
+            let id = self.below(self.structs.len());
+            let typed = Literals::TypedByContext;
+            let init = self.expr(Type::Struct(id), typed, &scope, depth);
+            let (pattern, bindings) = self.taken_apart(id, Bound::Value);
+            let copies = self.copies(&bindings);
+            let bindings = bindings.iter();
+            scope.extend(bindings.map(|Binding { name, ty, .. }| (*name, *ty, Access::ReadOnly)));
+            return (format!("let {pattern} = {init}; {copies}"), scope);
+        }
         let name = self.one_of(&NAMES);
         let ty = self.one_of(&Type::all());
         let written = ty.in_rust();
@@ -2472,6 +2659,7 @@ fn main() -> Result<(), Error> {
         calls: 0,
         result: Type::Bool,
         loops: vec![],
+        can_match_twice: false,
     };
     for id in 0..ENUMS {
         let enumeration = generator.enumeration(id);
