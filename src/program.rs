@@ -183,6 +183,7 @@ pub(crate) enum Statement<T, I = Integer> {
         arguments: Vec<Expr<T, I>>,
     },
     Control(Control<T, I>),
+    Return(Option<Expr<T, I>>),
 }
 
 #[derive(Debug, PartialEq)]
@@ -421,6 +422,7 @@ impl<T, I> Statement<T, I> {
             Statement::Evaluate(value) => value.any(holds),
             Statement::Call { arguments, .. } => arguments.iter().any(|value| value.any(holds)),
             Statement::Control(control) => control.any(holds),
+            Statement::Return(value) => value.iter().any(|value| value.any(holds)),
         }
     }
 
@@ -448,6 +450,9 @@ impl<T, I> Statement<T, I> {
                 }
             }
             Statement::Control(control) => Statement::Control(control.map(ty, integer, read)),
+            Statement::Return(value) => {
+                Statement::Return(value.map(|value| value.map(ty, integer, read)))
+            }
         }
     }
 }

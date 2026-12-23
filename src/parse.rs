@@ -183,7 +183,7 @@ mod tests {
             ("fn f() -> u8 { match a { S { b } => 1 } }", "{", "=>"),
             ("fn f() -> u8 { match a { S(b => 1 } }", "=>", ")"),
             ("fn f() -> u8 { a b }", "b", "}"),
-            ("fn f() -> u8 { return a }", "return", "an expression"),
+            ("fn f() -> u8 { return a b }", "b", "}"),
             ("fn f() -> u8 { a == None::<u8> }", "<", "a name"),
             ("fn f() -> u8 { match a { E::A::B => 1 } }", "::", "=>"),
             ("fn f() -> u8 { match a { b | => 1 } }", "=>", "a pattern"),
@@ -251,6 +251,35 @@ mod tests {
             let value = value.map(Box::new);
             let expected = Block { statements, value };
             assert_eq!(file.functions[0].body, expected, "{body}");
+        }
+    }
+
+    #[test]
+    fn when_parse_with_return_then_returns_all_after_it_as_its_value() {
+        let expr = |kind| Expr { line: 1, kind };
+        let local = |text: &str| Box::new(expr(Kind::Local(text.to_string())));
+        let equal = |left, right| {
+            let operator = Operator::Equality(Equality::Equal);
+            let kind = Kind::Binary {
+                operator,
+                left,
+                right,
+            };
+            Box::new(expr(kind))
+        };
+        let not = Kind::Not(Box::new(expr(Kind::Return(Some(local("a"))))));
+        let cases = [
+            ("return", Kind::Return(None)),
+            (
+                "return a == b",
+                Kind::Return(Some(equal(local("a"), local("b")))),
+            ),
+            ("!return a", not),
+        ];
+        for (text, kind) in cases {
+            let file = parse(&format!("fn f() {{ {text} }}")).unwrap();
+            let expected = Some(Box::new(expr(kind)));
+            assert_eq!(file.functions[0].body.value, expected, "{text}");
         }
     }
 

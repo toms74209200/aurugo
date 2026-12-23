@@ -161,6 +161,7 @@ pub(crate) enum Kind {
         arms: Box<AtLeastOne<Arm>>,
     },
     Block(Block),
+    Return(Option<Box<Expr>>),
 }
 
 #[derive(Debug, PartialEq)]

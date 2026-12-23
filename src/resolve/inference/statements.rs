@@ -7,12 +7,15 @@ use crate::syntax;
 
 type OpenStatement = Statement<Inferred, Unknown>;
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Default)]
 pub(super) enum End<V> {
     Value(V),
+    #[default]
     Unit,
+    Never,
 }
 
+#[derive(Default)]
 pub(super) struct Evaluated {
     pub(super) statements: Vec<OpenStatement>,
     pub(super) end: End<OpenExpr>,
@@ -32,6 +35,10 @@ impl Evaluated {
                 statements: vec![Statement::Control(control)],
                 end: End::Unit,
             },
+            End::Never => Evaluated {
+                statements: vec![Statement::Control(control)],
+                end: End::Never,
+            },
         }
     }
 
@@ -39,6 +46,7 @@ impl Evaluated {
         match &self.end {
             End::Value(value) => End::Value(value.ty),
             End::Unit => End::Unit,
+            End::Never => End::Never,
         }
     }
 }
@@ -47,7 +55,7 @@ impl From<Evaluated> for Block<Inferred, Unknown> {
     fn from(evaluated: Evaluated) -> Self {
         let value = match evaluated.end {
             End::Value(value) => Some(Box::new(value)),
-            End::Unit => None,
+            End::Unit | End::Never => None,
         };
         Block {
             statements: evaluated.statements,
@@ -63,25 +71,40 @@ impl Inference<'_> {
         expected: Option<Inferred>,
     ) -> Result<Evaluated, Error> {
         let outside = self.visible.len();
-        let mut statements = Vec::new();
-        for statement in &source.statements {
-            statements.extend(self.statement(statement)?);
-        }
-        let end = match &source.value {
-            None => End::Unit,
+        let mut statements = source.statements.iter();
+        let before = statements.try_fold(Evaluated::default(), |before, statement| {
+            self.followed(before, |inference| inference.statement(statement))
+        })?;
+        let block = match &source.value {
+            None => before,
             Some(value) => {
-                let last = self.evaluated(value, expected)?;
-                statements.extend(last.statements);
-                last.end
+                self.followed(before, |inference| inference.evaluated(value, expected))?
             }
         };
         self.visible.truncate(outside);
-        Ok(Evaluated { statements, end })
+        Ok(block)
     }
 
-    fn statement(&mut self, source: &syntax::Statement) -> Result<Vec<OpenStatement>, Error> {
+    fn followed(
+        &mut self,
+        mut before: Evaluated,
+        next: impl FnOnce(&mut Self) -> Result<Evaluated, Error>,
+    ) -> Result<Evaluated, Error> {
+        if let End::Never = before.end {
+            let reads = std::mem::take(&mut self.reads);
+            next(self)?;
+            self.reads = reads;
+            return Ok(before);
+        }
+        let next = next(self)?;
+        before.statements.extend(next.statements);
+        before.end = next.end;
+        Ok(before)
+    }
+
+    fn statement(&mut self, source: &syntax::Statement) -> Result<Evaluated, Error> {
         let (expr, end) = match source {
-            syntax::Statement::Let(binding) => return Ok(vec![self.binding(binding)?]),
+            syntax::Statement::Let(binding) => return self.binding(binding),
             syntax::Statement::Expression(expr) => (expr, None),
             syntax::Statement::Unit(expr) => (expr, Some(End::Unit)),
         };
@@ -89,19 +112,24 @@ impl Inference<'_> {
         if let Some(end) = end {
             self.joined(expr.line, evaluated.ty(), end)?;
         }
-        let is_let = |statement: &OpenStatement| matches!(statement, Statement::Let(_));
-        if evaluated.statements.iter().any(is_let) {
-            let block = Control::Block(evaluated.into());
-            return Ok(vec![Statement::Control(block)]);
-        }
-        let value = match evaluated.end {
-            End::Value(value) => Some(Statement::Evaluate(value)),
-            End::Unit => None,
+        let end = match evaluated.end {
+            End::Never => End::Never,
+            End::Value(_) | End::Unit => End::Unit,
         };
-        Ok(evaluated.statements.into_iter().chain(value).collect())
+        let is_let = |statement: &OpenStatement| matches!(statement, Statement::Let(_));
+        let statements = if evaluated.statements.iter().any(is_let) {
+            vec![Statement::Control(Control::Block(evaluated.into()))]
+        } else {
+            let value = match evaluated.end {
+                End::Value(value) => Some(Statement::Evaluate(value)),
+                End::Unit | End::Never => None,
+            };
+            evaluated.statements.into_iter().chain(value).collect()
+        };
+        Ok(Evaluated { statements, end })
     }
 
-    fn binding(&mut self, source: &syntax::Let) -> Result<OpenStatement, Error> {
+    fn binding(&mut self, source: &syntax::Let) -> Result<Evaluated, Error> {
         let (init, ty) = match &source.ty {
             Some(written) => {
                 let ty = ty(&self.items.types, written)?;
@@ -117,7 +145,10 @@ impl Inference<'_> {
         let local = LocalId(self.locals.len());
         self.locals.push((source.name.text.clone(), ty));
         self.visible.push(local);
-        Ok(Statement::Let(Let { local, init }))
+        Ok(Evaluated {
+            statements: vec![Statement::Let(Let { local, init })],
+            end: End::Unit,
+        })
     }
 
     pub(super) fn joined(
@@ -133,8 +164,20 @@ impl Inference<'_> {
                 self.coerce(line, second, ty)?;
                 Ok(End::Value(ty))
             }
+            (End::Never, end) | (end, End::Never) => Ok(end),
             (End::Unit, End::Unit) => Ok(End::Unit),
             (End::Value(_), End::Unit) | (End::Unit, End::Value(_)) => {
+                let reason = Reason::Types;
+                Err(Error { line, reason })
+            }
+        }
+    }
+
+    pub(super) fn returned(&mut self, line: usize, found: End<Inferred>) -> Result<(), Error> {
+        match (found, self.result) {
+            (End::Value(found), Some(expected)) => self.coerce(line, found, expected),
+            (End::Unit, None) | (End::Never, _) => Ok(()),
+            (End::Value(_), None) | (End::Unit, Some(_)) => {
                 let reason = Reason::Types;
                 Err(Error { line, reason })
             }
@@ -183,6 +226,22 @@ impl Inference<'_> {
                     end: End::Unit,
                 })
             }
+            syntax::Kind::Return(value) => {
+                let line = value.as_ref().map_or(line, |value| value.line);
+                let mut returned = match value {
+                    Some(value) => self.evaluated(value, self.result)?,
+                    None => Evaluated::default(),
+                };
+                self.returned(line, returned.ty())?;
+                let last = match returned.end {
+                    End::Value(value) => Some(Statement::Return(Some(value))),
+                    End::Unit => Some(Statement::Return(None)),
+                    End::Never => None,
+                };
+                returned.statements.extend(last);
+                let end = End::Never;
+                Ok(Evaluated { end, ..returned })
+            }
             _ => Ok(Evaluated {
                 statements: Vec::new(),
                 end: End::Value(self.expr(source, expected)?),
@@ -197,7 +256,9 @@ mod tests {
     use crate::names::ExportedName;
     use crate::parse::parse;
     use crate::primitive::Integer;
-    use crate::program::{Block, Control, Expr, Kind, Let, LocalId, Statement, Type};
+    use crate::program::{
+        Block, Control, Expr, Function, Kind, Let, LocalId, Statement, Type, Usage,
+    };
     use crate::resolve::resolve;
 
     #[test]
@@ -241,6 +302,84 @@ mod tests {
             value: None,
         };
         assert_eq!(program.functions[1].body, expected);
+    }
+
+    #[test]
+    fn when_block_with_statements_after_return_then_returns_none_of_them() {
+        let cases = [
+            "return a; g(a); b",
+            "{ return a } b",
+            "return a; { let c = b; c }",
+            "return { return a };",
+            "return a; return b",
+            "if true { return a } else { return a } b",
+        ];
+        for body in cases {
+            let source = format!("fn g(a: u8) {{}} fn f(a: u8, b: u8) -> u8 {{ {body} }}");
+            let program = resolve(&parse(&source).unwrap()).unwrap();
+            let Function { body: found, .. } = &program.functions[1];
+            assert_eq!((found.statements.len(), &found.value), (1, &None), "{body}");
+        }
+    }
+
+    #[test]
+    fn when_block_with_local_read_only_after_return_then_returns_it_as_never_read() {
+        let source = "fn f(a: u8, b: u8) -> u8 { return a; b }";
+        let program = resolve(&parse(source).unwrap()).unwrap();
+        let locals = program.functions[0].locals.iter();
+        let usages: Vec<&Usage> = locals.map(|local| &local.usage).collect();
+        assert_eq!(usages, [&Usage::Read, &Usage::NeverRead]);
+    }
+
+    #[test]
+    fn when_joined_with_branch_that_returns_then_returns_the_type_of_the_other() {
+        let cases = [
+            "if a { 1 } else { return true }",
+            "if a { return true } else { 1 }",
+            "match a { true => return false, false => 1 }",
+            "match a { true => 1, false => { return a; } }",
+        ];
+        for value in cases {
+            let source =
+                format!("fn g(a: u8) {{}} fn f(a: bool) -> bool {{ let b = {value}; g(b); a }}");
+            let program = resolve(&parse(&source).unwrap()).unwrap();
+            let ty = &program.functions[1].locals[1].ty;
+            assert_eq!(*ty, Type::Integer(Integer::U8), "{value}");
+        }
+    }
+
+    #[test]
+    fn when_returned_with_other_type_than_the_result_then_returns_its_line() {
+        let cases = [
+            "fn f() -> u8 { return\ntrue; }",
+            "fn f(a: bool) -> u8 { if a {\nreturn; } 1 }",
+            "fn f() {\nreturn 1u8; }",
+        ];
+        for source in cases {
+            let line = 2;
+            let reason = Reason::Types;
+            let expected = Err(Error { line, reason });
+            assert_eq!(resolve(&parse(source).unwrap()), expected, "{source}");
+        }
+    }
+
+    #[test]
+    fn when_evaluated_with_return_where_a_value_is_needed_then_returns_its_line() {
+        for value in [
+            "return a",
+            "{ return a }",
+            "if a == 1 { return 1 } else { return 2 }",
+        ] {
+            let source = format!("fn f(a: u8) -> u8 {{ a +\n {value} }}");
+            let expected = Error {
+                line: 2,
+                reason: Reason::Meaning {
+                    construct: "value of type",
+                    name: "!".to_string(),
+                },
+            };
+            assert_eq!(resolve(&parse(&source).unwrap()), Err(expected), "{value}");
+        }
     }
 
     #[test]

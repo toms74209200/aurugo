@@ -475,7 +475,7 @@ impl Lowering<'_> {
                 let returned = go::Expr::Call { callee, arguments };
                 let check = go::Statement::If {
                     condition: go::Expr::Not(Box::new(member(succeeded))),
-                    then: vec![go::Statement::Return(returned)],
+                    then: vec![go::Statement::Return(Some(returned))],
                     otherwise: Vec::new(),
                 };
                 Lifted {
@@ -549,7 +549,7 @@ mod tests {
                     ),
                 ],
                 result: Some(go::Type::Bool),
-                body: vec![go::Statement::Return(go::Expr::Bool(true))],
+                body: vec![go::Statement::Return(Some(go::Expr::Bool(true)))],
             }],
             library: vec![],
             helpers: BTreeSet::new(),
@@ -714,7 +714,7 @@ mod tests {
                 left: Box::new(left),
                 right: Box::new(literal()),
             };
-            assert_eq!(lowered.body, [go::Statement::Return(expected)]);
+            assert_eq!(lowered.body, [go::Statement::Return(Some(expected))]);
         }
     }
 
@@ -926,14 +926,14 @@ mod tests {
                 name: value2.clone(),
                 value: called("g"),
             }]),
-            go::Statement::Return(go::Expr::Struct {
+            go::Statement::Return(Some(go::Expr::Struct {
                 name,
                 fields: vec![
                     (first, go::Expr::Local(value)),
                     (second, go::Expr::Local(value2)),
                     (third, called("h")),
                 ],
-            }),
+            })),
         ];
         assert_eq!(lowered.body, expected);
     }
@@ -1033,7 +1033,7 @@ mod tests {
             name,
             fields: vec![],
         };
-        assert_eq!(lowered.body, [go::Statement::Return(literal)]);
+        assert_eq!(lowered.body, [go::Statement::Return(Some(literal))]);
     }
 
     #[test]
@@ -1129,7 +1129,7 @@ mod tests {
                     },
                 },
             );
-            assert_eq!(lowered.body, [go::Statement::Return(expected)]);
+            assert_eq!(lowered.body, [go::Statement::Return(Some(expected))]);
         }
     }
 
@@ -1175,7 +1175,7 @@ mod tests {
             };
             let expected: Vec<_> = std::iter::once(var)
                 .chain(discards)
-                .chain([go::Statement::Return(go::Expr::Bool(true))])
+                .chain([go::Statement::Return(Some(go::Expr::Bool(true)))])
                 .collect();
             assert_eq!(lowered.body, expected);
         }
@@ -1227,7 +1227,7 @@ mod tests {
                     ty: go::Type::Bool,
                     init: go::Expr::Local(outer.clone()),
                 },
-                go::Statement::Return(go::Expr::Local(inner.clone())),
+                go::Statement::Return(Some(go::Expr::Local(inner.clone()))),
             ]
         });
         let expected = go::Statement::If {
@@ -1338,7 +1338,7 @@ mod tests {
                     },
                 },
             );
-            assert_eq!(lowered.body, [go::Statement::Return(expected)]);
+            assert_eq!(lowered.body, [go::Statement::Return(Some(expected))]);
         }
     }
 
@@ -1394,7 +1394,7 @@ mod tests {
                 },
             ],
         };
-        assert_eq!(lowered.body, [go::Statement::Return(expected)]);
+        assert_eq!(lowered.body, [go::Statement::Return(Some(expected))]);
     }
 
     #[test]
@@ -1502,7 +1502,7 @@ mod tests {
                 },
                 arguments: vec![argument],
             };
-            assert_eq!(lowered.body, [go::Statement::Return(expected)]);
+            assert_eq!(lowered.body, [go::Statement::Return(Some(expected))]);
         }
     }
 
@@ -1558,7 +1558,7 @@ mod tests {
                 then: vec![assign(true)],
                 otherwise: vec![assign(false)],
             },
-            go::Statement::Return(go::Expr::Local(b.clone())),
+            go::Statement::Return(Some(go::Expr::Local(b.clone()))),
         ];
         assert_eq!(lowered.body, expected);
     }
@@ -1688,7 +1688,7 @@ mod tests {
                     ty: go::Type::Integer(Integer::I8),
                     init: expected,
                 },
-                go::Statement::Return(go::Expr::Local(a)),
+                go::Statement::Return(Some(go::Expr::Local(a))),
             ];
             assert_eq!(lowered.body, expected);
         }
@@ -1766,7 +1766,7 @@ mod tests {
                 then: vec![assign(true)],
                 otherwise: vec![assign(false)],
             },
-            go::Statement::Return(called(
+            go::Statement::Return(Some(called(
                 "h",
                 vec![
                     not(go::Expr::Local(a)),
@@ -1774,7 +1774,7 @@ mod tests {
                     go::Expr::Local(value2.clone()),
                     called("g", vec![]),
                 ],
-            )),
+            ))),
         ];
         assert_eq!(lowered.body, expected);
     }
@@ -1846,7 +1846,7 @@ mod tests {
                 then: vec![assign(true)],
                 otherwise: vec![assign(false)],
             },
-            go::Statement::Return(go::Expr::Binary {
+            go::Statement::Return(Some(go::Expr::Binary {
                 operator,
                 left: Box::new(go::Expr::Local(value)),
                 right: Box::new(go::Expr::Binary {
@@ -1854,7 +1854,7 @@ mod tests {
                     left: Box::new(go::Expr::Local(value2.clone())),
                     right: Box::new(go::Expr::Bool(true)),
                 }),
-            }),
+            })),
         ];
         assert_eq!(lowered.body, expected);
     }
@@ -1906,10 +1906,13 @@ mod tests {
             };
             let negated = go::Expr::Not(Box::new(go::Expr::Local(value.clone())));
             let cases = [
-                (logical(), vec![branches(&go::Statement::Return)]),
+                (
+                    logical(),
+                    vec![branches(&|value| go::Statement::Return(Some(value)))],
+                ),
                 (
                     Kind::Not(Box::new(bool(logical()))),
-                    vec![declare, assigned, go::Statement::Return(negated)],
+                    vec![declare, assigned, go::Statement::Return(Some(negated))],
                 ),
             ];
             for (kind, expected) in cases {
@@ -1999,8 +2002,8 @@ mod tests {
             ]),
             go::Statement::If {
                 condition: go::Expr::Local(value),
-                then: vec![go::Statement::Return(go::Expr::Bool(true))],
-                otherwise: vec![go::Statement::Return(go::Expr::Bool(false))],
+                then: vec![go::Statement::Return(Some(go::Expr::Bool(true)))],
+                otherwise: vec![go::Statement::Return(Some(go::Expr::Bool(false)))],
             },
         ];
         assert_eq!(lowered.body, expected);
@@ -2082,7 +2085,7 @@ mod tests {
                     },
                 },
             );
-            assert_eq!(lowered.body, [go::Statement::Return(expected)]);
+            assert_eq!(lowered.body, [go::Statement::Return(Some(expected))]);
         }
     }
 
@@ -2146,7 +2149,7 @@ mod tests {
                 then: vec![assign("a")],
                 otherwise: vec![assign("b")],
             },
-            go::Statement::Return(go::Expr::Local(value.clone())),
+            go::Statement::Return(Some(go::Expr::Local(value.clone()))),
         ];
         assert_eq!(lowered.body, expected);
     }

@@ -13,7 +13,7 @@ pub(super) enum Destination {
 impl Destination {
     fn receive(&self, value: go::Expr, ty: go::Type) -> go::Statement {
         match self {
-            Destination::Return => go::Statement::Return(value),
+            Destination::Return => go::Statement::Return(Some(value)),
             Destination::Variable(name) => go::Statement::Assign {
                 name: name.clone(),
                 value,
@@ -72,6 +72,8 @@ impl Lowering<'_> {
                 before.into_iter().chain([call]).collect()
             }
             Statement::Control(control) => self.control(control, &Destination::Discard),
+            Statement::Return(None) => vec![go::Statement::Return(None)],
+            Statement::Return(Some(value)) => self.deliver(value, &Destination::Return),
         }
     }
 
@@ -208,6 +210,32 @@ func F(a Option[uint8]) Option[bool] {
 }
 ";
         assert!(file.contains(expected), "{file}");
+    }
+
+    #[test]
+    fn when_statement_with_return_then_returns_it_with_the_value_delivered() {
+        let cases = [
+            ("-> u8", "return a", "return a"),
+            (
+                "-> u8",
+                "return if a == 1 { 2 } else { a }",
+                "if a == 1 {\nreturn 2\n} else {\nreturn a\n}",
+            ),
+            ("", "return;", "return"),
+            ("", "return g(a)", "G(a)\nreturn"),
+        ];
+        for (result, body, expected) in cases {
+            let source = format!("fn g(a: u8) {{}} fn f(a: u8) {result} {{ {body} }}");
+            let program = resolve(&parse(&source).unwrap()).unwrap();
+            let package = format!("p{}", RandomState::new().hash_one("package"));
+            let package: PackageName = package.parse().unwrap();
+            let file = lower(&package, &program).to_string();
+            let lines = file.lines().skip_while(|line| !line.starts_with("func F("));
+            let lines = lines.skip(1).take_while(|line| *line != "}");
+            let found: Vec<&str> = lines.map(str::trim).collect();
+            let expected: Vec<&str> = expected.lines().collect();
+            assert_eq!(found, expected, "{body}");
+        }
     }
 
     #[test]

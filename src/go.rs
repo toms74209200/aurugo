@@ -67,7 +67,7 @@ pub(crate) enum Statement {
         callee: Callee,
         arguments: Vec<Expr>,
     },
-    Return(Expr),
+    Return(Option<Expr>),
     If {
         condition: Expr,
         then: Vec<Statement>,
@@ -500,7 +500,8 @@ impl Statement {
                 write_call(f, callee, arguments, Spacing::Wide)?;
                 f.write_str("\n")
             }
-            Statement::Return(value) => writeln!(f, "{indent}return {value}"),
+            Statement::Return(None) => writeln!(f, "{indent}return"),
+            Statement::Return(Some(value)) => writeln!(f, "{indent}return {value}"),
             Statement::If {
                 condition,
                 then,
@@ -945,10 +946,10 @@ mod tests {
         let variable = Scope::default().introduce("a");
         let statement = Statement::If {
             condition: Expr::Unboxed(Box::new(Expr::Local(variable.clone()))),
-            then: vec![Statement::Return(Expr::from(Subject {
+            then: vec![Statement::Return(Some(Expr::from(Subject {
                 variable,
                 path: vec![Member::Value, Member::Error, Member::IsSome, Member::IsOk],
-            }))],
+            })))],
             otherwise: vec![],
         };
         let package = format!("p{}", RandomState::new().hash_one("package"));
@@ -1202,7 +1203,7 @@ mod tests {
         let [first, second] = ["First", "Second"].map(ExportedName::from);
         let [a, b] = ["a", "b"].map(|name| Scope::default().introduce(name));
         let local = |name: &LocalName| Expr::Local(name.clone());
-        let returned = |value| vec![Statement::Return(Expr::Bool(value))];
+        let returned = |value| vec![Statement::Return(Some(Expr::Bool(value)))];
         let field = || Expr::Field {
             receiver: Box::new(Expr::Struct {
                 name: first.clone(),
@@ -1370,8 +1371,8 @@ mod tests {
         let package = format!("p{}", RandomState::new().hash_one("package"));
         let inner = Statement::If {
             condition: Expr::Local(Scope::default().introduce("a")),
-            then: vec![Statement::Return(Expr::Bool(true))],
-            otherwise: vec![Statement::Return(Expr::Bool(false))],
+            then: vec![Statement::Return(Some(Expr::Bool(true)))],
+            otherwise: vec![Statement::Return(Some(Expr::Bool(false)))],
         };
         let outer = Statement::If {
             condition: Expr::Local(Scope::default().introduce("b")),
@@ -1391,7 +1392,7 @@ mod tests {
                     name: Scope::default().introduce("d"),
                     value: Expr::Bool(false),
                 }]),
-                Statement::Return(Expr::Bool(true)),
+                Statement::Return(Some(Expr::Bool(true))),
             ],
         };
         let file = File {
@@ -1411,7 +1412,7 @@ mod tests {
                     name: ExportedName::from("Second"),
                     parameters: vec![],
                     result: Some(Type::Bool),
-                    body: vec![Statement::Return(Expr::Bool(true))],
+                    body: vec![Statement::Return(Some(Expr::Bool(true)))],
                 },
             ],
             library: vec![],

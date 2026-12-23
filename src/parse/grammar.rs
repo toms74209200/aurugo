@@ -441,6 +441,7 @@ fn operators(named: Rule<Kind>, input: Input<'_>) -> Parsed<'_, Expr> {
 
 fn unary(named: Rule<Kind>, input: Input<'_>) -> Parsed<'_, Expr> {
     let operand = || nested(|input| unary(named, input));
+    let returned = optional(nested(|input| operators(named, input)));
     let prefixed = either((
         sequence((symbol("!"), operand()), |(_, operand)| {
             Kind::Not(Box::new(operand))
@@ -453,6 +454,9 @@ fn unary(named: Rule<Kind>, input: Input<'_>) -> Parsed<'_, Expr> {
         }),
         sequence((symbol("*"), operand()), |(_, operand)| {
             Kind::Dereference(Box::new(operand))
+        }),
+        sequence((keyword("return"), returned), |(_, value)| {
+            Kind::Return(value.map(Box::new))
         }),
     ));
     let kind = either((

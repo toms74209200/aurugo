@@ -112,14 +112,7 @@ pub(crate) fn function(
     };
     let body = inference.block(&source.body, result)?;
     let line = source.body.value.as_ref().map_or(line, |value| value.line);
-    match (body.ty(), result) {
-        (End::Value(found), Some(expected)) => inference.coerce(line, found, expected)?,
-        (End::Unit, None) => {}
-        (End::Value(_), None) | (End::Unit, Some(_)) => {
-            let reason = Reason::Types;
-            return Err(Error { line, reason });
-        }
-    }
+    inference.returned(line, body.ty())?;
 
     let solution = inference.unknowns.solve().map_err(|unsolved| {
         let (line, construct, name) = match unsolved {
@@ -806,11 +799,15 @@ impl<'a> Inference<'a> {
                 let kind = Kind::Try { operand, failure };
                 Ok(Expr { ty, kind })
             }
-            syntax::Kind::If { .. } | syntax::Kind::Match { .. } | syntax::Kind::Block(_) => {
+            syntax::Kind::If { .. }
+            | syntax::Kind::Match { .. }
+            | syntax::Kind::Block(_)
+            | syntax::Kind::Return(_) => {
                 let Evaluated { statements, end } = self.evaluated(source, expected)?;
                 let value = match end {
                     End::Value(value) => value,
                     End::Unit => return unsupported("value of type", "()"),
+                    End::Never => return unsupported("value of type", "!"),
                 };
                 if statements.is_empty() {
                     return Ok(value);
