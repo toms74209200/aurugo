@@ -19,7 +19,7 @@ use crate::resolve::generics::{
     BoundedParameter, Context, Keyed, Node, Of, Passed, compared_in, grouped, growing, in_keys,
     mentions, raised, spread,
 };
-use crate::resolve::inference::{Method, Resolved};
+use crate::resolve::inference::{Resolved, TypedMethod};
 use crate::syntax;
 
 const HASH_MAP: &str = "std::collections::HashMap";
@@ -308,10 +308,10 @@ impl Owner {
         Type::Defined(self.ty, self.arguments.clone())
     }
 
-    fn of_method(&self) -> Option<Method> {
+    fn of_method(&self) -> Option<TypedMethod> {
         let (_, position) = self.receiver?;
         let arguments = self.arguments.iter();
-        (position == Position::BeforeName).then(|| Method {
+        (position == Position::BeforeName).then(|| TypedMethod {
             of: self.ty,
             parameters: arguments.flat_map(|ty| ty.mentioned()).collect(),
             is_of_interface: self.implemented.is_some(),

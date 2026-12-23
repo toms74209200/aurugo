@@ -57,7 +57,7 @@ struct Obligation {
     ty: Inferred,
 }
 
-pub(super) struct Method {
+pub(super) struct TypedMethod {
     pub(super) of: TypeId,
     pub(super) parameters: Vec<ParameterId>,
     pub(super) is_of_interface: bool,
@@ -67,7 +67,7 @@ pub(crate) struct Resolved<'a, Build> {
     pub(super) id: FunctionId,
     pub(super) line: usize,
     pub(super) parameters: &'a [BoundedParameter],
-    pub(super) method: Option<Method>,
+    pub(super) method: Option<TypedMethod>,
     pub(super) build: Build,
     pub(super) needed: HashSet<(ParameterId, Derived)>,
     pub(super) mentioned: Vec<Mentioned>,
