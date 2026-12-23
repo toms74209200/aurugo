@@ -1056,7 +1056,7 @@ mod tests {
     }
 
     #[test]
-    fn when_lower_with_method_then_returns_a_function_for_an_enum_with_fields() {
+    fn when_lower_with_each_position_then_returns_the_receiver_there() {
         let package = format!("p{}", RandomState::new().hash_one("package"));
         let package: PackageName = package.parse().unwrap();
         let [of, name] = ["of", "name"].map(ExportedName::from);
