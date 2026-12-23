@@ -88,7 +88,7 @@ pub(crate) enum Statement {
 pub(crate) struct Let {
     pub(crate) name: Name,
     pub(crate) ty: Option<Type>,
-    pub(crate) init: Expr,
+    pub(crate) init: Option<Expr>,
 }
 
 #[derive(Debug, PartialEq)]
@@ -162,6 +162,10 @@ pub(crate) enum Kind {
     },
     Block(Block),
     Return(Option<Box<Expr>>),
+    Assign {
+        place: Box<Expr>,
+        value: Box<Expr>,
+    },
 }
 
 #[derive(Debug, PartialEq)]

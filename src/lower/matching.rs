@@ -461,8 +461,8 @@ impl Lowering<'_> {
                 go::Statement::Var { name, ty, init }
             }
             Introduction::Declared => {
-                let name = self.names[&local].clone();
-                go::Statement::Assign { name, value }
+                let place = self.names[&local].clone().into();
+                go::Statement::Assign { place, value }
             }
         }
     }

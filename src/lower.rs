@@ -1,3 +1,4 @@
+mod changes;
 mod matching;
 mod statements;
 
@@ -5,6 +6,7 @@ use std::collections::{BTreeSet, HashMap};
 
 use crate::go;
 use crate::library::Constructor;
+use crate::lower::changes::{Changes, Moment};
 use crate::lower::statements::Destination;
 use crate::names::{ExportedName, HelperName, LocalName, PackageName, Scope};
 use crate::primitive::{Arithmetic, Division, Equality, Integer, Operator};
@@ -80,6 +82,13 @@ fn name_of_value(ty: &Type) -> &'static str {
     }
 }
 
+fn boxed(value: go::Expr) -> go::Expr {
+    go::Expr::Call {
+        callee: go::Callee::NewBox,
+        arguments: vec![value],
+    }
+}
+
 fn converted(value: go::Expr, expected: go::Type) -> go::Expr {
     let ty = match &value {
         go::Expr::Integer { .. } => go::Type::Integer(Integer::Isize),
@@ -114,6 +123,7 @@ fn function(definitions: &[Definition], source: &Function) -> (go::Function, BTr
         names,
         scope,
         helpers: BTreeSet::new(),
+        changes: Changes::default(),
     };
     let function = go::Function {
         name: source.name.clone(),
@@ -130,6 +140,7 @@ struct Lowering<'a> {
     names: HashMap<LocalId, LocalName>,
     scope: Scope,
     helpers: BTreeSet<HelperName>,
+    changes: Changes,
 }
 
 struct Lifted {
@@ -205,7 +216,7 @@ impl Lowering<'_> {
                     name: name.clone(),
                     ty: ty(self.definitions, &source.ty),
                 };
-                let destination = Destination::Variable(name.clone());
+                let destination = Destination::Place(name.clone().into());
                 let delivered = self.deliver(source, &destination);
                 (name, std::iter::once(declare).chain(delivered).collect())
             }
@@ -244,18 +255,32 @@ impl Lowering<'_> {
         Lifted { before, value }
     }
 
+    fn kept(&mut self, ty: &Type, lifted: Lifted, read_at: Moment) -> Lifted {
+        if !self.changes.reach(read_at, &lifted.value) {
+            return lifted;
+        }
+        let (name, before) = self.stored(name_of_value(ty), ty, lifted);
+        let value = go::Expr::Local(name);
+        Lifted { before, value }
+    }
+
     fn operands(&mut self, sources: &[&Expr<Type>]) -> (Vec<go::Statement>, Vec<go::Expr>) {
         let last = sources
             .iter()
             .rposition(|source| form(source) > Form::Expression);
         let lifted = sources.iter().enumerate().map(|(index, source)| {
-            let Lifted { before, value } = match last {
+            let lifted = match last {
                 Some(last) if index < last => self.fixed(source),
                 _ => self.value(source),
             };
+            (source, lifted, self.changes.now())
+        });
+        let lifted: Vec<_> = lifted.collect();
+        let kept = lifted.into_iter().map(|(source, lifted, read_at)| {
+            let Lifted { before, value } = self.kept(&source.ty, lifted, read_at);
             (before, value)
         });
-        let (before, values): (Vec<_>, _) = lifted.unzip();
+        let (before, values): (Vec<_>, _) = kept.unzip();
         (before.into_iter().flatten().collect(), values)
     }
 
@@ -345,12 +370,14 @@ impl Lowering<'_> {
                 right,
             } => {
                 let compared = ty(self.definitions, &left.ty);
-                let left = match (operator, form(right)) {
+                let lifted = match (operator, form(right)) {
                     (_, Form::Expression) => self.value(left),
                     (Operator::Logical(_), _) => return self.held(source),
                     (Operator::Equality(_) | Operator::Ordering(_), _) => self.fixed(left),
                 };
+                let read_at = self.changes.now();
                 let right = self.value(right);
+                let left = self.kept(&left.ty, lifted, read_at);
                 let left = match right.value {
                     go::Expr::Struct { .. } => {
                         let value = converted(left.value, compared);
@@ -385,10 +412,7 @@ impl Lowering<'_> {
                 let fields = fields.map(|((field, _), value)| {
                     let value = match field.storage {
                         Storage::Direct => value,
-                        Storage::Boxed => go::Expr::Call {
-                            callee: go::Callee::NewBox,
-                            arguments: vec![value],
-                        },
+                        Storage::Boxed => boxed(value),
                     };
                     (field.name.clone(), value)
                 });
@@ -923,7 +947,7 @@ mod tests {
                 ty: go::Type::Bool,
             },
             go::Statement::Block(vec![go::Statement::Assign {
-                name: value2.clone(),
+                place: go::Subject::from(value2.clone()),
                 value: called("g"),
             }]),
             go::Statement::Return(Some(go::Expr::Struct {
@@ -1162,7 +1186,7 @@ mod tests {
                     body: Block {
                         statements: vec![Statement::Let(Let {
                             local: LocalId(0),
-                            init: bool(Kind::Bool(false)),
+                            init: Some(bool(Kind::Bool(false))),
                         })],
                         value: Some(Box::new(bool(Kind::Bool(true)))),
                     },
@@ -1193,7 +1217,7 @@ mod tests {
         let branch = |local| Block {
             statements: vec![Statement::Let(Let {
                 local,
-                init: bool(Kind::Local(first)),
+                init: Some(bool(Kind::Local(first))),
             })],
             value: Some(Box::new(bool(Kind::Local(local)))),
         };
@@ -1533,11 +1557,11 @@ mod tests {
                 body: Block {
                     statements: vec![Statement::Let(Let {
                         local: second,
-                        init: bool(Kind::Control(Control::If {
+                        init: Some(bool(Kind::Control(Control::If {
                             condition: Box::new(bool(Kind::Local(first))),
                             then: branch(true),
                             otherwise: branch(false),
-                        })),
+                        }))),
                     })],
                     value: Some(Box::new(bool(Kind::Local(second)))),
                 },
@@ -1545,7 +1569,7 @@ mod tests {
         );
         let [a, b] = ["a", "b"].map(|name| Scope::default().introduce(name));
         let assign = |value| go::Statement::Assign {
-            name: b.clone(),
+            place: go::Subject::from(b.clone()),
             value: go::Expr::Bool(value),
         };
         let expected = [
@@ -1656,10 +1680,10 @@ mod tests {
                     body: Block {
                         statements: vec![Statement::Let(Let {
                             local: LocalId(0),
-                            init: Expr {
+                            init: Some(Expr {
                                 ty: ty.clone(),
                                 kind,
-                            },
+                            }),
                         })],
                         value: Some(Box::new(Expr {
                             ty: ty.clone(),
@@ -1669,7 +1693,7 @@ mod tests {
                 },
             );
             let assign = |sign| go::Statement::Assign {
-                name: value.clone(),
+                place: go::Subject::from(value.clone()),
                 value: written(sign, 1),
             };
             let a = Scope::default().introduce("a");
@@ -1748,7 +1772,7 @@ mod tests {
         };
         let not = |operand| go::Expr::Not(Box::new(operand));
         let assign = |value| go::Statement::Assign {
-            name: value2.clone(),
+            place: go::Subject::from(value2.clone()),
             value: go::Expr::Bool(value),
         };
         let expected = [
@@ -1825,7 +1849,7 @@ mod tests {
         let value = Scope::default().introduce("value");
         let value2 = Scope::default().introduce("value2");
         let assign = |value| go::Statement::Assign {
-            name: value2.clone(),
+            place: go::Subject::from(value2.clone()),
             value: go::Expr::Bool(value),
         };
         let expected = [
@@ -1874,7 +1898,7 @@ mod tests {
                 right: Box::new(bool(Kind::Control(Control::Block(Block {
                     statements: vec![Statement::Let(Let {
                         local: second,
-                        init: bool(Kind::Bool(true)),
+                        init: Some(bool(Kind::Bool(true))),
                     })],
                     value: Some(Box::new(bool(Kind::Local(second)))),
                 })))),
@@ -1897,7 +1921,7 @@ mod tests {
                 }
             };
             let assigned = branches(&|assigned| go::Statement::Assign {
-                name: value.clone(),
+                place: go::Subject::from(value.clone()),
                 value: assigned,
             });
             let declare = go::Statement::Declare {
@@ -1954,7 +1978,7 @@ mod tests {
         let condition = Kind::Control(Control::Block(Block {
             statements: vec![Statement::Let(Let {
                 local: second,
-                init: bool(Kind::Local(first)),
+                init: Some(bool(Kind::Local(first))),
             })],
             value: Some(Box::new(bool(Kind::Local(second)))),
         }));
@@ -1996,7 +2020,7 @@ mod tests {
                     init: go::Expr::Local(a),
                 },
                 go::Statement::Assign {
-                    name: value.clone(),
+                    place: go::Subject::from(value.clone()),
                     value: go::Expr::Local(a2),
                 },
             ]),
@@ -2136,7 +2160,7 @@ mod tests {
         );
         let value = Scope::default().introduce("value");
         let assign = |text: &str| go::Statement::Assign {
-            name: value.clone(),
+            place: go::Subject::from(value.clone()),
             value: go::Expr::Text(text.to_string()),
         };
         let expected = [

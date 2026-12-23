@@ -1,12 +1,13 @@
 use crate::go;
-use crate::lower::{Form, Lifted, Lowering, converted, form, ty};
-use crate::names::LocalName;
+use crate::lower::{Form, Lifted, Lowering, boxed, converted, form, name_of_value, ty};
 use crate::primitive::{Logical, Operator};
-use crate::program::{Block, Control, Expr, Kind, Let, Local, Statement, Type, Usage};
+use crate::program::{
+    Block, Control, Expr, Kind, Let, Local, Statement, Storage, StoredField, Type, Usage,
+};
 
 pub(super) enum Destination {
     Return,
-    Variable(LocalName),
+    Place(go::Subject),
     Discard,
 }
 
@@ -14,8 +15,11 @@ impl Destination {
     fn receive(&self, value: go::Expr, ty: go::Type) -> go::Statement {
         match self {
             Destination::Return => go::Statement::Return(Some(value)),
-            Destination::Variable(name) => go::Statement::Assign {
-                name: name.clone(),
+            Destination::Place(place) if value == place.clone().into() => {
+                go::Statement::Discard(value)
+            }
+            Destination::Place(place) => go::Statement::Assign {
+                place: place.clone(),
                 value,
             },
             Destination::Discard => match value {
@@ -51,8 +55,22 @@ impl Lowering<'_> {
     fn statement(&mut self, source: &Statement<Type>) -> Vec<go::Statement> {
         match source {
             Statement::Let(Let { local, init }) => {
-                let Local { name, usage, .. } = &self.locals[local.0];
-                let (name, statements) = self.variable(name, init);
+                let Local {
+                    name,
+                    ty: declared,
+                    usage,
+                } = &self.locals[local.0];
+                let (name, statements) = match init {
+                    Some(init) => self.variable(name, init),
+                    None => {
+                        let name = self.scope.introduce(name);
+                        let declare = go::Statement::Declare {
+                            name: name.clone(),
+                            ty: ty(self.definitions, declared),
+                        };
+                        (name, vec![declare])
+                    }
+                };
                 self.names.insert(*local, name.clone());
                 let discard = match usage {
                     Usage::Read => None,
@@ -72,8 +90,57 @@ impl Lowering<'_> {
                 before.into_iter().chain([call]).collect()
             }
             Statement::Control(control) => self.control(control, &Destination::Discard),
+            Statement::Assign { place, value } => {
+                let variable = self.names[&place.local].clone();
+                let is_direct = |(field, _): &(StoredField, Type)| field.storage == Storage::Direct;
+                let statements = if place.fields.iter().all(is_direct) {
+                    let fields = place.fields.iter();
+                    let path = fields.map(|(field, _)| go::Member::Exported(field.name.clone()));
+                    let place = go::Subject {
+                        variable: variable.clone(),
+                        path: path.collect(),
+                    };
+                    self.deliver(value, &Destination::Place(place))
+                } else {
+                    let Lifted { before, value } = self.value(value);
+                    let stored = self.store(variable.clone().into(), &place.fields, value);
+                    before.into_iter().chain(stored).collect()
+                };
+                self.changes.add(variable);
+                statements
+            }
             Statement::Return(None) => vec![go::Statement::Return(None)],
             Statement::Return(Some(value)) => self.deliver(value, &Destination::Return),
+        }
+    }
+
+    fn store(
+        &mut self,
+        mut place: go::Subject,
+        fields: &[(StoredField, Type)],
+        value: go::Expr,
+    ) -> Vec<go::Statement> {
+        let Some(((field, ty), inside)) = fields.split_first() else {
+            return vec![go::Statement::Assign { place, value }];
+        };
+        place.path.push(go::Member::Exported(field.name.clone()));
+        match field.storage {
+            Storage::Direct => self.store(place, inside, value),
+            Storage::Boxed if inside.is_empty() => {
+                let value = boxed(value);
+                vec![go::Statement::Assign { place, value }]
+            }
+            Storage::Boxed => {
+                let opened = Lifted {
+                    before: Vec::new(),
+                    value: go::Expr::Unboxed(Box::new(place.clone().into())),
+                };
+                let (name, opened) = self.stored(name_of_value(ty), ty, opened);
+                let stored = self.store(name.clone().into(), inside, value);
+                let value = boxed(go::Expr::Local(name));
+                let closed = go::Statement::Assign { place, value };
+                opened.into_iter().chain(stored).chain([closed]).collect()
+            }
         }
     }
 
@@ -234,6 +301,131 @@ func F(a Option[uint8]) Option[bool] {
             let lines = lines.skip(1).take_while(|line| *line != "}");
             let found: Vec<&str> = lines.map(str::trim).collect();
             let expected: Vec<&str> = expected.lines().collect();
+            assert_eq!(found, expected, "{body}");
+        }
+    }
+
+    #[test]
+    fn when_statement_with_let_without_value_then_returns_declaration() {
+        let cases = [
+            ("let b: bool; g(b)", "var b bool\nG(b)"),
+            ("let b: bool;", "var b bool\n_ = b"),
+            ("let b; b = a", "var b bool\n_ = b\nb = a"),
+        ];
+        for (body, expected) in cases {
+            let source = format!("fn g(a: bool) {{}} fn f(a: bool) {{ {body} }}");
+            let program = resolve(&parse(&source).unwrap()).unwrap();
+            let package = format!("p{}", RandomState::new().hash_one("package"));
+            let package: PackageName = package.parse().unwrap();
+            let file = lower(&package, &program).to_string();
+            let lines = file.lines().skip_while(|line| !line.starts_with("func F("));
+            let lines = lines.skip(1).take_while(|line| *line != "}");
+            let found: Vec<&str> = lines.map(str::trim).collect();
+            let expected: Vec<&str> = expected.lines().collect();
+            assert_eq!(found, expected, "{body}");
+        }
+    }
+
+    #[test]
+    fn when_statement_with_assignment_then_returns_value_delivered_into_the_place() {
+        let cases = [
+            ("a = b.c", "a = b.C"),
+            ("b.c = a", "b.C = a"),
+            (
+                "b.c = if a == 1 { 2 } else { return }",
+                "if a == 1 {\nb.C = 2\n} else {\nreturn\n}",
+            ),
+            ("a = a", "_ = a"),
+            ("a = { let c = a; c }", "{\nvar c uint8 = a\na = c\n}"),
+        ];
+        for (body, expected) in cases {
+            let source = format!("struct S {{ c: u8 }} fn f(a: u8, b: S) {{ {body} }}");
+            let program = resolve(&parse(&source).unwrap()).unwrap();
+            let package = format!("p{}", RandomState::new().hash_one("package"));
+            let package: PackageName = package.parse().unwrap();
+            let file = lower(&package, &program).to_string();
+            let lines = file.lines().skip_while(|line| !line.starts_with("func F("));
+            let lines = lines.skip(1).take_while(|line| *line != "}");
+            let found: Vec<&str> = lines.map(str::trim).collect();
+            let expected: Vec<&str> = expected.lines().collect();
+            assert_eq!(found, expected, "{body}");
+        }
+    }
+
+    #[test]
+    fn when_store_with_boxed_fields_then_returns_a_new_box_for_each() {
+        let cases = [
+            ("a.b = b", "a.B = NewBox(b)"),
+            (
+                "a.b.f = c",
+                "var value B = a.B.Get()\nvalue.F = c\na.B = NewBox(value)",
+            ),
+            (
+                "a.b.d.e.f = c + 1",
+                "var value B = a.B.Get()
+                var value2 E = value.D.E.Get()
+                value2.F = add(c, 1)
+                value.D.E = NewBox(value2)
+                a.B = NewBox(value)",
+            ),
+            (
+                "a.b.f = if c == 1 { 2 } else { return }",
+                "var value uint8
+                if c == 1 {
+                value = 2
+                } else {
+                return
+                }
+                var value2 B = a.B.Get()
+                value2.F = value
+                a.B = NewBox(value2)",
+            ),
+        ];
+        for (body, expected) in cases {
+            let source = format!(
+                "struct E {{ d: Option<&'static D>, f: u8 }}
+                struct D {{ e: E }}
+                struct B {{ a: Option<&'static A>, d: D, f: u8 }}
+                struct A {{ b: B }}
+                fn f(a: A, b: B, c: u8) {{ {body} }}"
+            );
+            let program = resolve(&parse(&source).unwrap()).unwrap();
+            let package = format!("p{}", RandomState::new().hash_one("package"));
+            let package: PackageName = package.parse().unwrap();
+            let file = lower(&package, &program).to_string();
+            let lines = file.lines().skip_while(|line| !line.starts_with("func F("));
+            let lines = lines.skip(1).take_while(|line| *line != "}");
+            let found: Vec<&str> = lines.map(str::trim).collect();
+            let expected: Vec<&str> = expected.lines().map(str::trim).collect();
+            assert_eq!(found, expected, "{body}");
+        }
+    }
+
+    #[test]
+    fn when_statement_with_change_after_a_read_then_returns_the_value_read_before_it() {
+        let changed = "var value uint8\n{\na = 2\nvalue = a\n}";
+        let cases = [
+            ("g(a, { a = 2; a })", "G(value2, value)", true),
+            ("a + { a = 2; a };", "add(value2, value)", true),
+            ("a == { a = 2; a };", "_ = value2 == value", true),
+            ("g({ a = 2; a }, a)", "G(value, a)", false),
+            ("g(b, { a = 2; a })", "G(b, value)", false),
+        ];
+        for (body, last, is_saved) in cases {
+            let source = format!("fn g(a: u8, b: u8) {{}} fn f(a: u8, b: u8) {{ {body} }}");
+            let program = resolve(&parse(&source).unwrap()).unwrap();
+            let package = format!("p{}", RandomState::new().hash_one("package"));
+            let package: PackageName = package.parse().unwrap();
+            let file = lower(&package, &program).to_string();
+            let lines = file.lines().skip_while(|line| !line.starts_with("func F("));
+            let lines = lines.skip(1).take_while(|line| *line != "}");
+            let found: Vec<&str> = lines.map(str::trim).collect();
+            let saved = is_saved.then_some("var value2 uint8 = a");
+            let expected: Vec<&str> = saved
+                .into_iter()
+                .chain(changed.lines())
+                .chain([last])
+                .collect();
             assert_eq!(found, expected, "{body}");
         }
     }

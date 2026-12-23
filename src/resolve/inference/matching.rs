@@ -161,7 +161,7 @@ impl Inference<'_> {
                     self.locals.push(("value".to_string(), subject.ty));
                     LocalId(self.locals.len() - 1)
                 });
-                let init = *subject;
+                let init = Some(*subject);
                 let binding = Statement::Let(Let { local, init });
                 let statements = [binding].into_iter().chain(first.body.statements);
                 return Ok(Evaluated {
@@ -824,10 +824,10 @@ mod tests {
         assert!(matches!(
             &statements[..],
             [Statement::Let(Let {
-                init: Expr {
+                init: Some(Expr {
                     kind: Kind::Control(Control::Match { otherwise: Some(Otherwise { body, .. }), .. }),
                     ..
-                },
+                }),
                 ..
             })] if body.value == local(2)
         ));
@@ -911,10 +911,10 @@ mod tests {
             let expected = Block {
                 statements: vec![Statement::Let(Let {
                     local: LocalId(1),
-                    init: Expr {
+                    init: Some(Expr {
                         ty: Type::Integer(Integer::U8),
                         kind: Kind::Local(LocalId(0)),
-                    },
+                    }),
                 })],
                 value: Some(Box::new(Expr {
                     ty: Type::Bool,

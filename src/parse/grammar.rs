@@ -113,10 +113,10 @@ fn named_fields(input: Input<'_>) -> Parsed<'_, Vec<Field>> {
 }
 
 fn function(input: Input<'_>) -> Parsed<'_, Function> {
-    let parameter = sequence((name, symbol(":"), ty), |(name, _, ty)| Parameter {
-        name,
-        ty,
-    });
+    let parameter = sequence(
+        (optional(keyword("mut")), name, symbol(":"), ty),
+        |(_, name, _, ty)| Parameter { name, ty },
+    );
     let parameters = enclosed("(", separated(parameter, symbol(",")), ")");
     let result = sequence((symbol("->"), ty), |(_, result)| result);
     let function = sequence(
@@ -151,16 +151,17 @@ enum End {
 
 fn block(input: Input<'_>) -> Parsed<'_, Block> {
     let ty = sequence((symbol(":"), ty), |(_, ty)| ty);
+    let init = sequence((symbol("="), expr), |(_, init)| init);
     let binding = sequence(
         (
             keyword("let"),
+            optional(keyword("mut")),
             name,
             optional(ty),
-            symbol("="),
-            expr,
+            optional(init),
             symbol(";"),
         ),
-        |(_, name, ty, _, init, _)| ControlFlow::Continue(Statement::Let(Let { name, ty, init })),
+        |(_, _, name, ty, init, _)| ControlFlow::Continue(Statement::Let(Let { name, ty, init })),
     );
     let end = either((
         map(symbol(";"), |()| End::Statement),
@@ -326,11 +327,11 @@ fn condition(input: Input<'_>) -> Parsed<'_, Kind> {
 }
 
 fn expr(input: Input<'_>) -> Parsed<'_, Expr> {
-    operators(named, input)
+    assignment(named, input)
 }
 
 fn expr_before_block(input: Input<'_>) -> Parsed<'_, Expr> {
-    operators(named_before_block, input)
+    assignment(named_before_block, input)
 }
 
 type Rule<T> = for<'a> fn(Input<'a>) -> Parsed<'a, T>;
@@ -367,6 +368,22 @@ fn with_name<'a>(values: impl Parser<'a, Fields<Expr, (Name, Expr)>>) -> impl Pa
             Fields::Named(fields) => Kind::Struct { name, fields },
         }
     })
+}
+
+fn assignment(named: Rule<Kind>, input: Input<'_>) -> Parsed<'_, Expr> {
+    let value = nested(|input| assignment(named, input));
+    let assigned = chain(
+        |input| operators(named, input),
+        optional(sequence((symbol("="), value), |(_, value)| value)),
+        |place, value| Expr {
+            line: place.line,
+            kind: Kind::Assign {
+                place: Box::new(place),
+                value: Box::new(value),
+            },
+        },
+    );
+    assigned(input)
 }
 
 fn operators(named: Rule<Kind>, input: Input<'_>) -> Parsed<'_, Expr> {
@@ -441,7 +458,7 @@ fn operators(named: Rule<Kind>, input: Input<'_>) -> Parsed<'_, Expr> {
 
 fn unary(named: Rule<Kind>, input: Input<'_>) -> Parsed<'_, Expr> {
     let operand = || nested(|input| unary(named, input));
-    let returned = optional(nested(|input| operators(named, input)));
+    let returned = optional(nested(|input| assignment(named, input)));
     let prefixed = either((
         sequence((symbol("!"), operand()), |(_, operand)| {
             Kind::Not(Box::new(operand))

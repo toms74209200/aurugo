@@ -90,6 +90,11 @@ impl Unknowns {
         Slot(self.slots.len() - 1)
     }
 
+    pub(crate) fn open(&mut self, line: usize) -> Inferred {
+        let origin = Origin { line, of: "let" };
+        Inferred::Value(Value::Open(self.slot(origin, None)))
+    }
+
     pub(crate) fn reference(&mut self, line: usize, to: Inferred) -> Inferred {
         let origin = Origin { line, of: "&" };
         Inferred::Reference(self.slot(origin, Some(to)))

@@ -1,5 +1,5 @@
 use crate::error::{Error, Reason};
-use crate::program::{Block, Control, Expr, Kind, Let, LocalId, Statement};
+use crate::program::{Block, Control, Expr, Kind, Let, LocalId, Place, Statement};
 use crate::resolve::inference::{Inference, OpenExpr, common};
 use crate::resolve::ty;
 use crate::resolve::unknowns::{Inferred, Unknown, Value};
@@ -47,6 +47,23 @@ impl Evaluated {
             End::Value(value) => End::Value(value.ty),
             End::Unit => End::Unit,
             End::Never => End::Never,
+        }
+    }
+}
+
+impl Place<Inferred> {
+    fn new(source: OpenExpr) -> Option<Self> {
+        match source.kind {
+            Kind::Local(local) => Some(Place {
+                local,
+                fields: Vec::new(),
+            }),
+            Kind::Field { receiver, field } => {
+                let mut place = Place::new(*receiver)?;
+                place.fields.push((field, source.ty));
+                Some(place)
+            }
+            _ => None,
         }
     }
 }
@@ -130,17 +147,20 @@ impl Inference<'_> {
     }
 
     fn binding(&mut self, source: &syntax::Let) -> Result<Evaluated, Error> {
-        let (init, ty) = match &source.ty {
-            Some(written) => {
-                let ty = ty(&self.items.types, written)?;
-                let ty = self.unknowns.declared(source.name.line, &ty);
-                (self.typed(&source.init, ty)?, ty)
-            }
-            None => {
-                let init = self.expr(&source.init, None)?;
+        let line = source.name.line;
+        let written = source.ty.as_ref();
+        let written = written.map(|written| ty(&self.items.types, written));
+        let written = written.transpose()?;
+        let declared = written.map(|ty| self.unknowns.declared(line, &ty));
+        let (init, ty) = match (&source.init, declared) {
+            (Some(init), Some(ty)) => (Some(self.typed(init, ty)?), ty),
+            (Some(init), None) => {
+                let init = self.expr(init, None)?;
                 let ty = init.ty;
-                (init, ty)
+                (Some(init), ty)
             }
+            (None, Some(ty)) => (None, ty),
+            (None, None) => (None, self.unknowns.open(line)),
         };
         let local = LocalId(self.locals.len());
         self.locals.push((source.name.text.clone(), ty));
@@ -182,6 +202,35 @@ impl Inference<'_> {
                 Err(Error { line, reason })
             }
         }
+    }
+
+    fn place(
+        &mut self,
+        source: &syntax::Expr,
+        operator: &str,
+    ) -> Result<(Place<Inferred>, Inferred), Error> {
+        let line = source.line;
+        let reason = || Reason::Meaning {
+            construct: "target of the operator",
+            name: operator.to_string(),
+        };
+        let receivers = std::iter::successors(Some(source), |part| match &part.kind {
+            syntax::Kind::Field { receiver, .. } => Some(receiver),
+            _ => None,
+        });
+        let Some(syntax::Kind::Local(_)) = receivers.last().map(|root| &root.kind) else {
+            let reason = reason();
+            return Err(Error { line, reason });
+        };
+        let read_before = self.reads.len();
+        let place = self.expr(source, None)?;
+        self.reads.truncate(read_before);
+        let ty = place.ty;
+        let place = Place::new(place).ok_or_else(|| Error {
+            line,
+            reason: reason(),
+        })?;
+        Ok((place, ty))
     }
 
     pub(super) fn evaluated(
@@ -242,6 +291,14 @@ impl Inference<'_> {
                 let end = End::Never;
                 Ok(Evaluated { end, ..returned })
             }
+            syntax::Kind::Assign { place, value } => {
+                let (place, ty) = self.place(place, "=")?;
+                let value = self.typed(value, ty)?;
+                Ok(Evaluated {
+                    statements: vec![Statement::Assign { place, value }],
+                    end: End::Unit,
+                })
+            }
             _ => Ok(Evaluated {
                 statements: Vec::new(),
                 end: End::Value(self.expr(source, expected)?),
@@ -257,7 +314,8 @@ mod tests {
     use crate::parse::parse;
     use crate::primitive::Integer;
     use crate::program::{
-        Block, Control, Expr, Function, Kind, Let, LocalId, Statement, Type, Usage,
+        Block, Control, Expr, Function, Kind, Let, LocalId, Place, Statement, Storage, StoredField,
+        Type, TypeId, Usage,
     };
     use crate::resolve::resolve;
 
@@ -271,7 +329,10 @@ mod tests {
         };
         let binding = |local, init| {
             let local = LocalId(local);
-            Statement::Let(Let { local, init })
+            Statement::Let(Let {
+                local,
+                init: Some(init),
+            })
         };
         let expected = Block {
             statements: vec![binding(1, read(0)), binding(2, read(1))],
@@ -290,7 +351,10 @@ mod tests {
         };
         let local = LocalId(1);
         let block = Control::Block(Block {
-            statements: vec![Statement::Let(Let { local, init })],
+            statements: vec![Statement::Let(Let {
+                local,
+                init: Some(init),
+            })],
             value: None,
         });
         let call = || Statement::Call {
@@ -379,6 +443,86 @@ mod tests {
                 },
             };
             assert_eq!(resolve(&parse(&source).unwrap()), Err(expected), "{value}");
+        }
+    }
+
+    #[test]
+    fn when_place_with_fields_then_returns_each_with_its_type() {
+        let source = "struct A { b: B } struct B { c: u8 } fn f(a: A) { a.b.c = 1; }";
+        let program = resolve(&parse(source).unwrap()).unwrap();
+        let field = |name| StoredField {
+            name: ExportedName::from(name),
+            storage: Storage::Direct,
+        };
+        let expected = Place {
+            local: LocalId(0),
+            fields: vec![
+                (field("b"), Type::Defined(TypeId(1))),
+                (field("c"), Type::Integer(Integer::U8)),
+            ],
+        };
+        let found = &program.functions[0].body.statements[..];
+        let is_expected = matches!(found, [Statement::Assign { place, .. }] if *place == expected);
+        assert!(is_expected, "{found:?}");
+    }
+
+    #[test]
+    fn when_place_with_other_expression_then_returns_the_operator_with_its_line() {
+        for place in ["g()", "*b", "1", "({ a }).c", "None"] {
+            let source = format!(
+                "struct S {{ c: u8 }} fn g() -> u8 {{ 1 }} fn f(a: S, b: &S) {{\n{place} = 1; }}"
+            );
+            let expected = Error {
+                line: 2,
+                reason: Reason::Meaning {
+                    construct: "target of the operator",
+                    name: "=".to_string(),
+                },
+            };
+            assert_eq!(resolve(&parse(&source).unwrap()), Err(expected), "{place}");
+        }
+    }
+
+    #[test]
+    fn when_place_with_local_then_returns_it_as_never_read_without_another_use() {
+        let cases = [
+            ("a = b", [Usage::NeverRead, Usage::Read]),
+            ("a = a", [Usage::Read, Usage::NeverRead]),
+            ("a = 1; b = a", [Usage::Read, Usage::NeverRead]),
+        ];
+        for (body, expected) in cases {
+            let source = format!("fn f(a: u8, b: u8) {{ {body} }}");
+            let program = resolve(&parse(&source).unwrap()).unwrap();
+            let locals = program.functions[0].locals.iter();
+            let usages = locals.map(|local| &local.usage);
+            assert!(usages.eq(&expected), "{body}");
+        }
+    }
+
+    #[test]
+    fn when_binding_with_type_known_later_then_returns_it() {
+        let cases = [
+            "let a = 0; a = b;",
+            "let a; a = b;",
+            "let a; if b == 1 { a = 1 } else { a = b }",
+            "let a; let c = Some(a); c = Some(b);",
+            "let a: u8;",
+        ];
+        for body in cases {
+            let source = format!("fn f(b: u8) {{ {body} }}");
+            let program = resolve(&parse(&source).unwrap()).unwrap();
+            let ty = &program.functions[0].locals[1].ty;
+            assert_eq!(*ty, Type::Integer(Integer::U8), "{body}");
+        }
+    }
+
+    #[test]
+    fn when_evaluated_with_assignment_of_other_type_then_returns_the_line_of_the_value() {
+        for statement in ["a =\n true", "a = 1 +\n true", "a = return", "a = a = 1"] {
+            let source = format!("fn f(a: u8) {{ {statement}; }}");
+            let error = resolve(&parse(&source).unwrap()).unwrap_err();
+            let line = 1 + statement.matches('\n').count();
+            assert_eq!(error.line, line, "{statement}");
         }
     }
 

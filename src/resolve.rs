@@ -675,7 +675,7 @@ mod tests {
             };
             let found = &program.functions[0].body.statements[0];
             let is_expected =
-                matches!(found, Statement::Let(Let { init, .. }) if *init == expected);
+                matches!(found, Statement::Let(Let { init: Some(init), .. }) if *init == expected);
             assert!(is_expected, "{written}");
         }
     }
@@ -1018,7 +1018,7 @@ mod tests {
             let expected = Expr { ty, kind };
             let found = &program.functions[0].body.statements[0];
             let is_expected =
-                matches!(found, Statement::Let(Let { init, .. }) if *init == expected);
+                matches!(found, Statement::Let(Let { init: Some(init), .. }) if *init == expected);
             assert!(is_expected, "{text}");
         }
     }
@@ -1178,7 +1178,7 @@ mod tests {
         };
         let found = &program.functions[0].body.statements[0];
         let is_expected =
-            matches!(found, Statement::Let(Let { init: found, .. }) if *found == init);
+            matches!(found, Statement::Let(Let { init: Some(found), .. }) if *found == init);
         assert!(is_expected, "{found:?}");
     }
 
@@ -1224,17 +1224,17 @@ mod tests {
         let then = Block {
             statements: vec![Statement::Let(Let {
                 local: LocalId(2),
-                init: Expr {
+                init: Some(Expr {
                     ty: Type::Bool,
                     kind: Kind::Bool(false),
-                },
+                }),
             })],
             value: Some(Box::new(local(2))),
         };
         let expected = Block {
             statements: vec![Statement::Let(Let {
                 local: LocalId(1),
-                init: local(0),
+                init: Some(local(0)),
             })],
             value: Some(Box::new(Expr {
                 ty: Type::Bool,
@@ -1440,8 +1440,7 @@ mod tests {
                 let kind = Kind::StrMethod { method, receiver };
                 let expected = Expr { ty, kind };
                 let found = &program.functions[0].body.statements[0];
-                let is_expected =
-                    matches!(found, Statement::Let(Let { init, .. }) if *init == expected);
+                let is_expected = matches!(found, Statement::Let(Let { init: Some(init), .. }) if *init == expected);
                 assert!(is_expected, "{source}");
             }
         }
@@ -1561,8 +1560,7 @@ mod tests {
                 };
                 let expected = Expr { ty, kind };
                 let found = &program.functions[0].body.statements[0];
-                let is_expected =
-                    matches!(found, Statement::Let(Let { init, .. }) if *init == expected);
+                let is_expected = matches!(found, Statement::Let(Let { init: Some(init), .. }) if *init == expected);
                 assert!(is_expected, "{source}");
             }
         }
@@ -1687,7 +1685,7 @@ mod tests {
         };
         let found = &program.functions[0].body.statements[0];
         let is_expected =
-            matches!(found, Statement::Let(Let { init: found, .. }) if *found == expected);
+            matches!(found, Statement::Let(Let { init: Some(found), .. }) if *found == expected);
         assert!(is_expected, "{found:?}");
     }
 
@@ -1705,7 +1703,7 @@ mod tests {
             let expected = Expr { ty, kind };
             let found = &program.functions[0].body.statements[0];
             let is_expected =
-                matches!(found, Statement::Let(Let { init, .. }) if *init == expected);
+                matches!(found, Statement::Let(Let { init: Some(init), .. }) if *init == expected);
             assert!(is_expected, "{written}");
         }
     }
@@ -2235,8 +2233,7 @@ mod tests {
                 },
             };
             let found = &program.functions[0].body.statements[0];
-            let is_expected =
-                matches!(found, Statement::Let(Let { init: found, .. }) if *found == expected);
+            let is_expected = matches!(found, Statement::Let(Let { init: Some(found), .. }) if *found == expected);
             assert!(is_expected, "{body}");
         }
     }
@@ -2302,7 +2299,7 @@ mod tests {
         };
         let found = &program.functions[0].body.statements[0];
         let is_expected =
-            matches!(found, Statement::Let(Let { init: found, .. }) if *found == expected);
+            matches!(found, Statement::Let(Let { init: Some(found), .. }) if *found == expected);
         assert!(is_expected, "{found:?}");
     }
 }

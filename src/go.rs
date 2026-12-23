@@ -59,7 +59,7 @@ pub(crate) enum Statement {
         ty: Type,
     },
     Assign {
-        name: LocalName,
+        place: Subject,
         value: Expr,
     },
     Discard(Expr),
@@ -476,6 +476,13 @@ impl Display for Subject {
     }
 }
 
+impl From<LocalName> for Subject {
+    fn from(variable: LocalName) -> Self {
+        let path = Vec::new();
+        Subject { variable, path }
+    }
+}
+
 impl From<Subject> for Expr {
     fn from(subject: Subject) -> Self {
         let variable = Expr::Local(subject.variable);
@@ -493,7 +500,7 @@ impl Statement {
         match self {
             Statement::Var { name, ty, init } => writeln!(f, "{indent}var {name} {ty} = {init}"),
             Statement::Declare { name, ty } => writeln!(f, "{indent}var {name} {ty}"),
-            Statement::Assign { name, value } => writeln!(f, "{indent}{name} = {value}"),
+            Statement::Assign { place, value } => writeln!(f, "{indent}{place} = {value}"),
             Statement::Discard(value) => writeln!(f, "{indent}_ = {value}"),
             Statement::Call { callee, arguments } => {
                 f.write_str(&indent)?;
@@ -663,29 +670,32 @@ impl Display for Expr {
 
 impl Expr {
     pub(crate) fn has_effect(&self) -> bool {
-        match self {
+        self.any(&|part| {
+            let Expr::Call { callee, .. } = part else {
+                return false;
+            };
+            matches!(callee, Callee::Item(_) | Callee::Helper { .. })
+        })
+    }
+
+    pub(crate) fn any(&self, holds: &impl Fn(&Expr) -> bool) -> bool {
+        let inside = match self {
             Expr::Bool(_)
             | Expr::Integer { .. }
             | Expr::Text(_)
             | Expr::Local(_)
             | Expr::Constant(_) => false,
-            Expr::Not(operand) => operand.has_effect(),
-            Expr::Binary { left, right, .. } => left.has_effect() || right.has_effect(),
+            Expr::Not(inside) | Expr::Unboxed(inside) => inside.any(holds),
+            Expr::Binary { left, right, .. } => left.any(holds) || right.any(holds),
             Expr::Joined { first, more, .. } => {
-                first.has_effect() || more.iter().any(Expr::has_effect)
+                first.any(holds) || more.iter().any(|operand| operand.any(holds))
             }
-            Expr::Division { dividend, .. } => dividend.has_effect(),
-            Expr::Struct { fields, .. } => fields.iter().any(|(_, value)| value.has_effect()),
-            Expr::Field { receiver, .. } => receiver.has_effect(),
-            Expr::Unboxed(inside) => inside.has_effect(),
-            Expr::Call { callee, arguments } => match callee {
-                Callee::Item(_) | Callee::Helper { .. } => true,
-                Callee::Len
-                | Callee::Conversion(_)
-                | Callee::Constructor { .. }
-                | Callee::NewBox => arguments.iter().any(Expr::has_effect),
-            },
-        }
+            Expr::Division { dividend, .. } => dividend.any(holds),
+            Expr::Struct { fields, .. } => fields.iter().any(|(_, value)| value.any(holds)),
+            Expr::Field { receiver, .. } => receiver.any(holds),
+            Expr::Call { arguments, .. } => arguments.iter().any(|value| value.any(holds)),
+        };
+        inside || holds(self)
     }
 
     fn write(
@@ -1389,7 +1399,7 @@ mod tests {
                     ty: Type::Bool,
                 },
                 Statement::Block(vec![Statement::Assign {
-                    name: Scope::default().introduce("d"),
+                    place: Subject::from(Scope::default().introduce("d")),
                     value: Expr::Bool(false),
                 }]),
                 Statement::Return(Some(Expr::Bool(true))),

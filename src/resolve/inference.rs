@@ -802,7 +802,8 @@ impl<'a> Inference<'a> {
             syntax::Kind::If { .. }
             | syntax::Kind::Match { .. }
             | syntax::Kind::Block(_)
-            | syntax::Kind::Return(_) => {
+            | syntax::Kind::Return(_)
+            | syntax::Kind::Assign { .. } => {
                 let Evaluated { statements, end } = self.evaluated(source, expected)?;
                 let value = match end {
                     End::Value(value) => value,

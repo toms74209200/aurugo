@@ -78,7 +78,7 @@ mod tests {
                 statements: vec![Statement::Let(Let {
                     name: name(2, "b"),
                     ty: Some(Type::Value(named(2, "u8"))),
-                    init: Expr { line: 2, kind: one },
+                    init: Some(Expr { line: 2, kind: one }),
                 })],
                 value: Some(Box::new(Expr { line: 3, kind: not })),
             },
@@ -130,10 +130,12 @@ mod tests {
             ),
             ("fn f<T>() -> bool { true }", "<", "("),
             ("fn f(&self) -> bool { true }", "&", ")"),
-            ("fn f(mut a: u8) -> u8 { a }", "mut", ")"),
+            ("fn f(mut mut a: u8) -> u8 { a }", "mut", "a name"),
             ("fn f(a: &mut u8) -> bool { true }", "mut", "a name"),
             ("fn f() -> { a }", "{", "a name"),
-            ("fn f() -> bool { let a; true }", ";", "="),
+            ("fn f() -> bool { let a true }", "true", ";"),
+            ("fn f() { a = ; }", ";", "an expression"),
+            ("fn f() { _ = a; }", "_", "an expression"),
             ("fn f() -> bool { let (a, b) = c; true }", "(", "a name"),
             ("fn f() -> bool { 'a' }", "'a'", "an expression"),
             ("fn f() -> bool { a & b }", "&", "}"),
@@ -194,7 +196,7 @@ mod tests {
                 "+",
                 "an expression",
             ),
-            ("fn f() -> u8 { let E::A = a; 1 }", "::", "="),
+            ("fn f() -> u8 { let E::A = a; 1 }", "::", ";"),
             (
                 "fn f() -> u8 { if a == S {} { 1 } else { 2 } }",
                 "else",
@@ -280,6 +282,62 @@ mod tests {
             let file = parse(&format!("fn f() {{ {text} }}")).unwrap();
             let expected = Some(Box::new(expr(kind)));
             assert_eq!(file.functions[0].body.value, expected, "{text}");
+        }
+    }
+
+    #[test]
+    fn when_parse_with_assignment_then_returns_place_with_all_after_the_sign() {
+        let expr = |kind| Box::new(Expr { line: 1, kind });
+        let local = |text: &str| expr(Kind::Local(text.to_string()));
+        let assign = |place, value| expr(Kind::Assign { place, value });
+        let field = Name {
+            line: 1,
+            text: "b".to_string(),
+        };
+        let field = expr(Kind::Field {
+            receiver: local("a"),
+            field,
+        });
+        let returned = expr(Kind::Return(Some(assign(local("a"), local("b")))));
+        let cases = [
+            ("a = b", assign(local("a"), local("b"))),
+            ("a.b = c", assign(field, local("c"))),
+            (
+                "a = b = c",
+                assign(local("a"), assign(local("b"), local("c"))),
+            ),
+            ("return a = b", returned),
+        ];
+        for (text, expected) in cases {
+            let file = parse(&format!("fn f() {{ {text} }}")).unwrap();
+            assert_eq!(file.functions[0].body.value, Some(expected), "{text}");
+        }
+    }
+
+    #[test]
+    fn when_parse_with_mut_then_returns_the_same_as_without() {
+        let source = "fn f(mut a: u8) { let mut b: u8 = a; }";
+        assert_eq!(parse(source), parse(&source.replace("mut ", "")));
+    }
+
+    #[test]
+    fn when_parse_with_let_without_value_then_returns_its_type_alone() {
+        let named = NamedType {
+            name: Name {
+                line: 1,
+                text: "u8".to_string(),
+            },
+            arguments: vec![],
+        };
+        for (written, ty) in [("", None), (": u8", Some(Type::Value(named)))] {
+            let file = parse(&format!("fn f() {{ let a{written}; }}")).unwrap();
+            let name = Name {
+                line: 1,
+                text: "a".to_string(),
+            };
+            let init = None;
+            let expected = [Statement::Let(Let { name, ty, init })];
+            assert_eq!(file.functions[0].body.statements, expected, "{written}");
         }
     }
 
@@ -1252,7 +1310,8 @@ mod tests {
         };
         let file = parse("fn f() -> i8 { let a = { 1 } - 1; a }").unwrap();
         let found = &file.functions[0].body.statements[0];
-        let is_expected = matches!(found, Statement::Let(Let { init, .. }) if *init == difference);
+        let is_expected =
+            matches!(found, Statement::Let(Let { init: Some(init), .. }) if *init == difference);
         assert!(is_expected, "{found:?}");
     }
 

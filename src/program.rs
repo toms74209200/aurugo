@@ -91,10 +91,9 @@ pub(crate) struct Function {
 
 impl Function {
     fn any(&self, holds: &impl Fn(&Type) -> bool) -> bool {
-        let parameters = self.parameters.iter();
-        let parameters = parameters.map(|id| &self.locals[id.0].ty);
-        let mut signature = parameters.chain(&self.result);
-        signature.any(holds) || self.body.any(holds)
+        let locals = self.locals.iter().map(|local| &local.ty);
+        let mut declared = locals.chain(&self.result);
+        declared.any(holds) || self.body.any(holds)
     }
 }
 
@@ -184,12 +183,22 @@ pub(crate) enum Statement<T, I = Integer> {
     },
     Control(Control<T, I>),
     Return(Option<Expr<T, I>>),
+    Assign {
+        place: Place<T>,
+        value: Expr<T, I>,
+    },
+}
+
+#[derive(Debug, PartialEq)]
+pub(crate) struct Place<T> {
+    pub(crate) local: LocalId,
+    pub(crate) fields: Vec<(StoredField, T)>,
 }
 
 #[derive(Debug, PartialEq)]
 pub(crate) struct Let<T, I = Integer> {
     pub(crate) local: LocalId,
-    pub(crate) init: Expr<T, I>,
+    pub(crate) init: Option<Expr<T, I>>,
 }
 
 #[derive(Debug, PartialEq)]
@@ -418,11 +427,12 @@ impl<T, I> Block<T, I> {
 impl<T, I> Statement<T, I> {
     fn any(&self, holds: &impl Fn(&T) -> bool) -> bool {
         match self {
-            Statement::Let(Let { init, .. }) => init.any(holds),
+            Statement::Let(Let { init, .. }) => init.iter().any(|value| value.any(holds)),
             Statement::Evaluate(value) => value.any(holds),
             Statement::Call { arguments, .. } => arguments.iter().any(|value| value.any(holds)),
             Statement::Control(control) => control.any(holds),
             Statement::Return(value) => value.iter().any(|value| value.any(holds)),
+            Statement::Assign { value, .. } => value.any(holds),
         }
     }
 
@@ -434,7 +444,7 @@ impl<T, I> Statement<T, I> {
     ) -> Statement<U, J> {
         match self {
             Statement::Let(Let { local, init }) => {
-                let init = init.map(ty, integer, read);
+                let init = init.map(|init| init.map(ty, integer, read));
                 Statement::Let(Let { local, init })
             }
             Statement::Evaluate(value) => Statement::Evaluate(value.map(ty, integer, read)),
@@ -452,6 +462,18 @@ impl<T, I> Statement<T, I> {
             Statement::Control(control) => Statement::Control(control.map(ty, integer, read)),
             Statement::Return(value) => {
                 Statement::Return(value.map(|value| value.map(ty, integer, read)))
+            }
+            Statement::Assign {
+                place: Place { local, fields },
+                value,
+            } => {
+                let fields = fields.into_iter();
+                let fields = fields.map(|(field, found)| (field, ty(found)));
+                let fields = fields.collect();
+                Statement::Assign {
+                    place: Place { local, fields },
+                    value: value.map(ty, integer, read),
+                }
             }
         }
     }
