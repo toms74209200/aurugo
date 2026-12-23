@@ -1443,7 +1443,7 @@ mod tests {
         for (short, whole) in cases {
             let [short, whole] = [short, whole].map(|body| {
                 let source = format!("{items} fn f(e: E, n: u8) {{ {body} }}");
-                let program = resolve(&parse(&source).unwrap().into()).unwrap();
+                let program = resolve(&parse(0, &source).unwrap().try_into().unwrap()).unwrap();
                 program.functions.into_iter().next_back().unwrap().body
             });
             assert_eq!(short, whole);
@@ -1473,7 +1473,7 @@ mod tests {
                 },
             };
             assert_eq!(
-                resolve(&parse(&source).unwrap().into()),
+                resolve(&parse(0, &source).unwrap().try_into().unwrap()),
                 Err(expected),
                 "{body}"
             );
@@ -1555,7 +1555,7 @@ mod tests {
                             }} }}
                         }}"
                     );
-                    let program = resolve(&parse(&source).unwrap().into());
+                    let program = resolve(&parse(0, &source).unwrap().try_into().unwrap());
                     assert!(program.is_ok(), "{start}{value}{end}: {program:?}");
                 }
             }
@@ -1600,7 +1600,7 @@ mod tests {
                 impl From<HashMap<u8, bool>> for E {{ fn from(a: HashMap<u8, bool>) -> Self {{ E::A }} }}
                 impl From<&dyn T> for E {{ fn from(a: &dyn T) -> Self {{ E::A }} }}"
             );
-            let program = resolve(&parse(&source).unwrap().into()).unwrap();
+            let program = resolve(&parse(0, &source).unwrap().try_into().unwrap()).unwrap();
             let body = &program.functions.last().unwrap().body;
             let body = format!("{body:?}");
             let expected = format!("Function(Plain(ExportedName({name:?})))");
@@ -1621,7 +1621,7 @@ mod tests {
                 impl From<bool> for E {{ fn from(a: bool) -> E {{ E::A }} }}
                 fn f(a: Result<u8, {error}>) -> Result<bool, E> {{ let b = a?; Ok(true) }}"
             );
-            let program = resolve(&parse(&source).unwrap().into()).unwrap();
+            let program = resolve(&parse(0, &source).unwrap().try_into().unwrap()).unwrap();
             let expected = match by {
                 None => Failure::Err(Type::Bool),
                 Some(by) => Failure::Converted {
@@ -1669,7 +1669,11 @@ mod tests {
             let name = name.to_string();
             let reason = Reason::Meaning { construct, name };
             let expected = Err(Error { line, reason });
-            assert_eq!(resolve(&parse(&source).unwrap().into()), expected, "{body}");
+            assert_eq!(
+                resolve(&parse(0, &source).unwrap().try_into().unwrap()),
+                expected,
+                "{body}"
+            );
         }
     }
 
@@ -1696,7 +1700,7 @@ mod tests {
                 "fn g(s: &[u8]) -> bool {{ true }} fn h(v: &Vec<u8>) -> bool {{ true }}
                 fn f(v: &Vec<u8>, w: Vec<u8>, s: &[u8], b: bool) -> bool {{ {value} }}"
             );
-            let program = resolve(&parse(&source).unwrap().into());
+            let program = resolve(&parse(0, &source).unwrap().try_into().unwrap());
             assert_eq!(program.is_ok(), is_resolved, "{value}: {program:?}");
         }
     }
@@ -1708,7 +1712,7 @@ mod tests {
             let reason = Reason::Types;
             let expected = Err(Error { line: 2, reason });
             assert_eq!(
-                resolve(&parse(&source).unwrap().into()),
+                resolve(&parse(0, &source).unwrap().try_into().unwrap()),
                 expected,
                 "{value}"
             );

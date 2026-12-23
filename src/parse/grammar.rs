@@ -13,8 +13,8 @@ use crate::primitive::{Arithmetic, Division, Equality, Limit, Logical, Operator,
 use crate::syntax::{
     Arm, AssociatedFunction, Block, Bound, BoundArgument, Bounded, Content, Definition, Elements,
     Expr, Field, Fields, File, Function, Generics, Implementation, Imported, Kind, Let, Listed,
-    LoopForm, Module, Name, NamedType, Object, Over, Parameter, ParameterType, Path, Pattern,
-    PatternForm, QualifiedName, Receiver, Segment, Signature, Statement, Trait, Type, Use,
+    LoopForm, Module, ModuleBody, Name, NamedType, Object, Over, Parameter, ParameterType, Path,
+    Pattern, PatternForm, QualifiedName, Receiver, Segment, Signature, Statement, Trait, Type, Use,
     Variables, Variant, Visibility, Visible,
 };
 
@@ -37,9 +37,12 @@ fn items(input: Input<'_>) -> Parsed<'_, File> {
     let used = (keyword("use"), used, symbol(";"));
     let used = sequence(used, |(_, uses, _)| Item::Use(uses));
     let end = expecting(AN_ITEM, symbol("}"));
-    let module = (keyword("mod"), name, symbol("{"), nested(items), end);
-    let module = sequence(module, |(_, name, _, file, _)| {
-        Item::Module(Module { name, file })
+    let here = (symbol("{"), nested(items), end);
+    let here = sequence(here, |(_, file, _)| ModuleBody::Here(file));
+    let elsewhere = map(symbol(";"), |()| ModuleBody::Elsewhere);
+    let module = (keyword("mod"), name, either((here, elsewhere)));
+    let module = sequence(module, |(_, name, body)| {
+        Item::Module(Module { name, body })
     });
     let kind = either((
         either((module, used)),

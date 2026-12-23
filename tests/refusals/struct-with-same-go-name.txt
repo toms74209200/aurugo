@@ -1,1 +1,1 @@
-line 5: unsupported: second item named in Go `IsLow`
+line 5: unsupported: second item named in Go `IsLow`; the first is in tests/refusals/struct-with-same-go-name.rs: line 1

@@ -110,6 +110,25 @@ expect "package name of a program" 2 "$usage" supported.rs out/main
 expect "file name that Go leaves out" 2 "Go does not always build \`supported_test.go\`: its name ends in \`_test\`
 $usage" supported_test.rs out
 
+mkdir -p files/twice files/shapes || exit 2
+printf 'mod shapes;\nmod area;\n' >files/main.rs || exit 2
+printf 'pub struct Area {}\n\nmod lines;\n' >files/shapes/mod.rs || exit 2
+printf '\npub fn f() -> f64 {}\n' >files/shapes/lines.rs || exit 2
+printf '\npub fn area() {}\n' >files/area.rs || exit 2
+printf 'mod shapes;\nmod gone;\n' >files/lost.rs || exit 2
+printf 'mod twice;\n' >files/double.rs || exit 2
+printf '' | tee files/twice.rs >files/twice/mod.rs || exit 2
+printf 'mod a { mod taken; }\n' >files/taken.rs || exit 2
+mkdir -p files/a/taken.rs || exit 2
+
+expect "unsupported file of a module" 1 "files/shapes/lines.rs: line 2: unsupported: type \`f64\`" files/main.rs out
+printf '' >files/shapes/lines.rs || exit 2
+expect "items of two files with one Go name" 1 "files/area.rs: line 2: unsupported: second item named in Go \`Area\`; the first is in files/shapes/mod.rs: line 1" files/main.rs out
+expect "module without a file" 1 "files/lost.rs: line 2: unsupported: module without a file \`gone\`" files/lost.rs out
+expect "module with two files" 1 "files/double.rs: line 1: unsupported: module with two files \`twice\`" files/double.rs out
+expect "file of a module that is a directory" 1 "files/a/taken.rs: Is a directory (os error 21)" files/taken.rs out
+[ ! -e out ] || fail "refused modules: the output directory is created"
+
 expect "missing file" 1 "missing.rs: No such file or directory (os error 2)" missing.rs out
 [ ! -e out ] || fail "missing file: the output directory is created"
 

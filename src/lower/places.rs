@@ -529,7 +529,7 @@ mod tests {
             let source = format!(
                 "fn c(a: usize) -> usize {{ a }} fn f(mut v: Vec<Vec<usize>>, w: Vec<usize>, mut a: usize) {{ {body} }}"
             );
-            let program = resolve(&parse(&source).unwrap().into()).unwrap();
+            let program = resolve(&parse(0, &source).unwrap().try_into().unwrap()).unwrap();
             let package = format!("p{}", RandomState::new().hash_one("package"));
             let package: PackageName = package.parse().unwrap();
             let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
@@ -585,7 +585,7 @@ mod tests {
             let source = format!(
                 "fn c(a: usize) -> usize {{ a }} fn f(mut v: Vec<Vec<usize>>, w: Vec<usize>, mut a: usize) {{ {body} }}"
             );
-            let program = resolve(&parse(&source).unwrap().into()).unwrap();
+            let program = resolve(&parse(0, &source).unwrap().try_into().unwrap()).unwrap();
             let package = format!("p{}", RandomState::new().hash_one("package"));
             let package: PackageName = package.parse().unwrap();
             let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
@@ -661,7 +661,7 @@ mod tests {
             let source = format!(
                 "use std::collections::HashMap; fn c(a: usize) -> usize {{ a }} fn f(mut v: Vec<Vec<usize>>, mut m: HashMap<usize, usize>, mut n: Vec<HashMap<usize, usize>>, mut a: usize) {{ {body} }}"
             );
-            let program = resolve(&parse(&source).unwrap().into()).unwrap();
+            let program = resolve(&parse(0, &source).unwrap().try_into().unwrap()).unwrap();
             let package = format!("p{}", RandomState::new().hash_one("package"));
             let package: PackageName = package.parse().unwrap();
             let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
@@ -728,7 +728,7 @@ mod tests {
             let source = format!(
                 "use std::collections::HashMap; fn c(a: usize) -> usize {{ a }} enum E {{ A, B(u8) }} fn f(mut v: Vec<Vec<usize>>, mut m: HashMap<usize, usize>, mut e: HashMap<u8, E>, mut a: usize) {{ {body} }}"
             );
-            let program = resolve(&parse(&source).unwrap().into()).unwrap();
+            let program = resolve(&parse(0, &source).unwrap().try_into().unwrap()).unwrap();
             let package = format!("p{}", RandomState::new().hash_one("package"));
             let package: PackageName = package.parse().unwrap();
             let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
@@ -825,7 +825,7 @@ mod tests {
                 fn g(a: usize, b: usize, c: usize) {{}}
                 fn f(mut s: S, mut e: E, mut t: T, mut v: Vec<S>, mut w: Vec<usize>, mut o: Vec<Option<usize>>, mut a: usize) {{ {body} }}"
             );
-            let program = resolve(&parse(&source).unwrap().into()).unwrap();
+            let program = resolve(&parse(0, &source).unwrap().try_into().unwrap()).unwrap();
             let package = format!("p{}", RandomState::new().hash_one("package"));
             let package: PackageName = package.parse().unwrap();
             let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
@@ -949,7 +949,7 @@ mod tests {
                 fn g(a: usize, b: usize, c: usize) {{}}
                 fn f(mut s: S, mut t: T, mut w: Vec<usize>, mut a: usize) {{ {body} }}"
             );
-            let program = resolve(&parse(&source).unwrap().into()).unwrap();
+            let program = resolve(&parse(0, &source).unwrap().try_into().unwrap()).unwrap();
             let package = format!("p{}", RandomState::new().hash_one("package"));
             let package: PackageName = package.parse().unwrap();
             let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
@@ -1010,7 +1010,7 @@ mod tests {
         for (definition, body, head, expected) in cases {
             let source =
                 format!("{definition} impl S {{ fn f(&mut self) {{ {body}; }} }} fn g(s: &S) {{}}");
-            let program = resolve(&parse(&source).unwrap().into()).unwrap();
+            let program = resolve(&parse(0, &source).unwrap().try_into().unwrap()).unwrap();
             let package = format!("p{}", RandomState::new().hash_one("package"));
             let package: PackageName = package.parse().unwrap();
             let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
@@ -1072,7 +1072,7 @@ mod tests {
             let source = format!(
                 "struct T {{ h: Option<&'static H>, v: Vec<u8> }} struct H {{ t: T }} fn f(mut h: H, mut l: Vec<H>, mut a: u8) {{ {body} }}"
             );
-            let program = resolve(&parse(&source).unwrap().into()).unwrap();
+            let program = resolve(&parse(0, &source).unwrap().try_into().unwrap()).unwrap();
             let package = format!("p{}", RandomState::new().hash_one("package"));
             let package: PackageName = package.parse().unwrap();
             let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
@@ -1129,7 +1129,7 @@ mod tests {
             let source = format!(
                 "use std::collections::HashMap; fn c(a: usize) -> usize {{ a }} fn g(a: usize, b: usize) -> bool {{ true }} fn f(mut v: Vec<usize>, mut m: HashMap<usize, usize>, mut a: usize) {{ {body} }}"
             );
-            let program = resolve(&parse(&source).unwrap().into()).unwrap();
+            let program = resolve(&parse(0, &source).unwrap().try_into().unwrap()).unwrap();
             let package = format!("p{}", RandomState::new().hash_one("package"));
             let package: PackageName = package.parse().unwrap();
             let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();

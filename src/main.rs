@@ -1,5 +1,6 @@
 use std::error::Error;
 use std::ffi::OsString;
+use std::io::ErrorKind::{NotADirectory, NotFound};
 use std::panic::resume_unwind;
 use std::path::Path;
 use std::process::ExitCode;
@@ -28,21 +29,32 @@ fn main() -> ExitCode {
     match translated {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
-            eprintln!("{}: {error}", args.input.display());
+            eprintln!("{error}");
             ExitCode::FAILURE
         }
     }
 }
 
 fn run(args: &Args) -> Result<(), Box<dyn Error + Send + Sync>> {
-    let source = std::fs::read_to_string(&args.input)?;
-    let files = aurugo::transpile(&args.package, &args.file, &source)?;
-    std::fs::create_dir_all(&args.outdir)?;
-    let staging = args.outdir.join(format!(".aurugo-{}", std::process::id()));
+    let at = |path: &Path, error: std::io::Error| format!("{}: {error}", path.display());
+    let input = &args.input;
+    let source = std::fs::read_to_string(input).map_err(|error| at(input, error))?;
+    let files = aurugo::transpile(args, &source, |path| match std::fs::read_to_string(path) {
+        Ok(source) => Ok(Some(source)),
+        Err(error) if matches!(error.kind(), NotFound | NotADirectory) => Ok(None),
+        Err(error) => Err(Box::<dyn Error + Send + Sync>::from(at(path, error))),
+    })?;
+    write(&args.outdir, &files).map_err(|error| at(input, error))?;
+    Ok(())
+}
+
+fn write(outdir: &Path, files: &[(GoFileName, String)]) -> std::io::Result<()> {
+    std::fs::create_dir_all(outdir)?;
+    let staging = outdir.join(format!(".aurugo-{}", std::process::id()));
     std::fs::create_dir(&staging)?;
-    let written = replace(&args.outdir, &staging, &files);
+    let written = replace(outdir, &staging, files);
     std::fs::remove_dir_all(&staging)?;
-    Ok(written?)
+    written
 }
 
 fn replace(outdir: &Path, staging: &Path, files: &[(GoFileName, String)]) -> std::io::Result<()> {

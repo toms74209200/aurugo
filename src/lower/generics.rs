@@ -166,7 +166,7 @@ mod tests {
         ];
         for (source, expected) in cases {
             let source = format!("use std::collections::HashMap; trait A {{}} {source}");
-            let program = resolve(&parse(&source).unwrap().into()).unwrap();
+            let program = resolve(&parse(0, &source).unwrap().try_into().unwrap()).unwrap();
             let package = format!("p{}", RandomState::new().hash_one("package"));
             let package: PackageName = package.parse().unwrap();
             let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
@@ -177,7 +177,7 @@ mod tests {
     #[test]
     fn when_lower_with_two_bounds_then_returns_an_interface_with_both() {
         let source = "trait A {} trait B {} fn f<T: A + B>(a: T) {}";
-        let program = resolve(&parse(source).unwrap().into()).unwrap();
+        let program = resolve(&parse(0, source).unwrap().try_into().unwrap()).unwrap();
         let package = format!("p{}", RandomState::new().hash_one("package"));
         let package: PackageName = package.parse().unwrap();
         let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
@@ -227,7 +227,7 @@ mod tests {
                 impl E {{ fn put<T>(&mut self, a: T) {{}} }}
                 fn f(a: u8, mut s: S, mut e: E) {{ {body} }}"
             );
-            let program = resolve(&parse(&source).unwrap().into()).unwrap();
+            let program = resolve(&parse(0, &source).unwrap().try_into().unwrap()).unwrap();
             let package = format!("p{}", RandomState::new().hash_one("package"));
             let package: PackageName = package.parse().unwrap();
             let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
@@ -302,7 +302,7 @@ mod tests {
         ];
         for (source, signature, value) in cases {
             let source = format!("#[derive(Clone)] struct S {{ a: Vec<u8> }} {source}");
-            let program = resolve(&parse(&source).unwrap().into()).unwrap();
+            let program = resolve(&parse(0, &source).unwrap().try_into().unwrap()).unwrap();
             let package = format!("p{}", RandomState::new().hash_one("package"));
             let package: PackageName = package.parse().unwrap();
             let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
@@ -343,7 +343,7 @@ mod tests {
             ),
         ];
         for (source, expected) in cases {
-            let program = resolve(&parse(source).unwrap().into()).unwrap();
+            let program = resolve(&parse(0, source).unwrap().try_into().unwrap()).unwrap();
             let package = format!("p{}", RandomState::new().hash_one("package"));
             let package: PackageName = package.parse().unwrap();
             let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
@@ -389,7 +389,7 @@ mod tests {
         ];
         for (source, expected) in cases {
             let source = format!("#[derive(Clone, PartialEq)] {source}");
-            let program = resolve(&parse(&source).unwrap().into()).unwrap();
+            let program = resolve(&parse(0, &source).unwrap().try_into().unwrap()).unwrap();
             let package = format!("p{}", RandomState::new().hash_one("package"));
             let package: PackageName = package.parse().unwrap();
             let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
@@ -459,7 +459,7 @@ mod tests {
         for (source, expected) in cases {
             let types = "struct P<A, B> { a: A, b: B } struct M<T> { a: HashMap<T, u8> } enum E<T> { A(T) } trait A { fn a(&self); } trait C {} struct Q<T: A + C> { a: T }";
             let source = format!("{types} {source}");
-            let program = resolve(&parse(&source).unwrap().into()).unwrap();
+            let program = resolve(&parse(0, &source).unwrap().try_into().unwrap()).unwrap();
             let package = format!("p{}", RandomState::new().hash_one("package"));
             let package: PackageName = package.parse().unwrap();
             let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
@@ -515,7 +515,7 @@ mod tests {
                 impl<T> P<T> { fn new(a: T) -> Self { P { a } } fn get(&self) -> T where T: Clone { self.a.clone() } }
                 impl<T> P<T> { fn with<U>(self, a: U) -> U { a } } impl<T> E<T> { fn with<U>(self, a: U) -> U { a } }";
             let source = format!("{types} {source}");
-            let program = resolve(&parse(&source).unwrap().into()).unwrap();
+            let program = resolve(&parse(0, &source).unwrap().try_into().unwrap()).unwrap();
             let package = format!("p{}", RandomState::new().hash_one("package"));
             let package: PackageName = package.parse().unwrap();
             let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
@@ -534,7 +534,7 @@ mod tests {
         ];
         for (body, expected) in cases {
             let source = format!("enum E<T> {{ A, B(T) }} fn f(a: E<u8>) -> u8 {{ {body} }}");
-            let program = resolve(&parse(&source).unwrap().into()).unwrap();
+            let program = resolve(&parse(0, &source).unwrap().try_into().unwrap()).unwrap();
             let package = format!("p{}", RandomState::new().hash_one("package"));
             let package: PackageName = package.parse().unwrap();
             let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();

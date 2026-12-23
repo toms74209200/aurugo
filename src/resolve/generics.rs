@@ -171,11 +171,9 @@ pub(super) fn parameters(
         });
         match repeated(methods) {
             None => Ok(parameter),
-            Some((name, line)) => {
+            Some(repeated) => {
                 let construct = "second method of the bounds named in Go";
-                let name = name.to_string();
-                let reason = Reason::Meaning { construct, name };
-                Err(Error { line, reason })
+                Err(repeated.clash(construct, repeated.name.to_string()))
             }
         }
     });
@@ -482,8 +480,7 @@ mod tests {
     use std::hash::{BuildHasher, RandomState};
 
     #[test]
-    fn when_resolve_with_two_bounds_with_a_method_of_one_go_name_then_returns_the_line_of_the_later()
-     {
+    fn when_resolve_with_two_bounds_with_a_method_of_one_go_name_then_returns_the_line_of_both() {
         let cases = [
             ("fn f<T: A +\nB>(a: T) {}", "X"),
             ("fn f(a: impl A +\nB) {}", "X"),
@@ -499,10 +496,19 @@ mod tests {
             let types = "trait A { fn x(&self); } trait B { fn x(&self) -> u8; fn get_z(&self); }
                 trait C { fn z(&self); } struct Z { z: u8 } impl C for Z { fn z(&self) {} } trait D { fn getZ(&self); }";
             let line = types.lines().count() + 1;
-            let found = resolve(&parse(&format!("{types} {source}")).unwrap().into());
+            let found = resolve(
+                &parse(0, &format!("{types} {source}"))
+                    .unwrap()
+                    .try_into()
+                    .unwrap(),
+            );
             let construct = "second method of the bounds named in Go";
             let name = name.to_string();
-            let reason = Reason::Meaning { construct, name };
+            let reason = Reason::Clash {
+                construct,
+                name,
+                first: line - 1,
+            };
             assert_eq!(found, Err(Error { line, reason }), "{source}");
         }
     }
@@ -661,8 +667,12 @@ mod tests {
             let reason = Reason::Meaning { construct, name };
             let line = before + 1;
             let expected = Err(Error { line, reason });
-            let found = parse(&format!("{above}{source} {used}"));
-            assert_eq!(resolve(&found.unwrap().into()), expected, "{source}");
+            let found = parse(0, &format!("{above}{source} {used}"));
+            assert_eq!(
+                resolve(&found.unwrap().try_into().unwrap()),
+                expected,
+                "{source}"
+            );
         }
     }
 
@@ -687,7 +697,7 @@ mod tests {
                 fn key<T: Hash>(a: T) {} fn less<T: Ord>(a: T) {} fn sum<T: Add<Output = T>>(a: T) -> T { a }
                 fn of_a<T: A>(a: T) {}";
             let source = format!("{source} {used}");
-            let resolved = resolve(&parse(&source).unwrap().into());
+            let resolved = resolve(&parse(0, &source).unwrap().try_into().unwrap());
             assert_eq!(resolved.err(), None, "{source}");
         }
     }
@@ -712,7 +722,7 @@ mod tests {
             let reason = Reason::Types;
             let expected = Error { line: 4, reason };
             assert_eq!(
-                resolve(&parse(&source).unwrap().into()),
+                resolve(&parse(0, &source).unwrap().try_into().unwrap()),
                 Err(expected),
                 "{body}"
             );

@@ -372,7 +372,7 @@ mod tests {
             let source = format!(
                 "use std::collections::HashMap; #[derive(Clone, PartialEq)] struct S {{ v: Vec<u8> }} #[derive(Clone, PartialEq)] enum U {{ A, B }} fn f(a: {body}) {{ let b = a.clone(); }}"
             );
-            let program = resolve(&parse(&source).unwrap().into()).unwrap();
+            let program = resolve(&parse(0, &source).unwrap().try_into().unwrap()).unwrap();
             let package = format!("p{}", RandomState::new().hash_one("package"));
             let package: PackageName = package.parse().unwrap();
             let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
@@ -477,7 +477,7 @@ mod tests {
             let source = format!(
                 "use std::collections::HashMap; #[derive(Clone, PartialEq)] struct S {{ v: Vec<u8> }} #[derive(Clone, PartialEq)] enum U {{ A, B }} fn f(a: {body}, b: {body}) {{ let c = a == b; }}"
             );
-            let program = resolve(&parse(&source).unwrap().into()).unwrap();
+            let program = resolve(&parse(0, &source).unwrap().try_into().unwrap()).unwrap();
             let package = format!("p{}", RandomState::new().hash_one("package"));
             let package: PackageName = package.parse().unwrap();
             let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
@@ -565,7 +565,7 @@ mod tests {
                 "use std::collections::HashMap; #[derive(Clone, PartialEq)] struct S {{ v: Vec<u8> }}
                 #[derive(Clone, PartialEq)] struct P {{ a: u8 }} {definition}"
             );
-            let program = resolve(&parse(&source).unwrap().into()).unwrap();
+            let program = resolve(&parse(0, &source).unwrap().try_into().unwrap()).unwrap();
             let package = format!("p{}", RandomState::new().hash_one("package"));
             let package: PackageName = package.parse().unwrap();
             let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();

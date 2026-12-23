@@ -2,7 +2,7 @@ use std::ffi::OsStr;
 
 use crate::error::{Error, Reason};
 use crate::file_name::GoFileName;
-use crate::syntax::{File, Module, ModuleItems, Visibility, Visible};
+use crate::syntax::{File, Module, ModuleBody, ModuleItems, Visibility, Visible};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(crate) struct ModuleId(usize);
@@ -24,31 +24,45 @@ pub(crate) struct InnerModule {
     items: ModuleItems,
 }
 
-impl From<File> for Modules {
-    fn from(File { modules, items }: File) -> Self {
+impl TryFrom<File> for Modules {
+    type Error = Error;
+
+    fn try_from(File { modules, items }: File) -> Result<Self, Error> {
         let start = Modules {
             root: items,
             inside: Vec::new(),
         };
-        let modules = modules.into_iter();
-        modules.fold(start, |known, module| known.with(ModuleId::ROOT, module))
+        let mut modules = modules.into_iter();
+        modules.try_fold(start, |known, module| known.with(ModuleId::ROOT, module))
     }
 }
 
 impl Modules {
-    fn with(mut self, parent: ModuleId, module: Visible<Module>) -> Self {
+    fn with(mut self, parent: ModuleId, module: Visible<Module>) -> Result<Self, Error> {
         let Visible { visibility, item } = module;
-        let Module { name, file } = item;
+        let Module { name, body } = item;
+        let File { modules, items } = match body {
+            ModuleBody::Here(file) => file,
+            ModuleBody::Elsewhere => {
+                return Err(Error {
+                    line: name.line,
+                    reason: Reason::Meaning {
+                        construct: "module without a file",
+                        name: name.text,
+                    },
+                });
+            }
+        };
         self.inside.push(InnerModule {
             parent,
             name: name.text,
             line: name.line,
             visibility,
-            items: file.items,
+            items,
         });
         let id = ModuleId(self.inside.len());
-        let modules = file.modules.into_iter();
-        modules.fold(self, |known, module| known.with(id, module))
+        let mut modules = modules.into_iter();
+        modules.try_fold(self, |known, module| known.with(id, module))
     }
 
     pub(crate) fn items(&self) -> impl Iterator<Item = (ModuleId, &ModuleItems)> + Clone {
@@ -99,7 +113,7 @@ mod tests {
     #[test]
     fn when_go_files_with_modules_then_returns_a_name_from_their_path() {
         let source = "mod b { mod c { mod d {} } mod b_c {} } mod linux {}";
-        let modules = Modules::from(parse(source).unwrap());
+        let modules = Modules::try_from(parse(0, source).unwrap()).unwrap();
         let root = GoFileName::try_from(OsStr::new("a")).unwrap();
         let names = ["a", "b", "b.c", "b.c.d", "b.b_c", "linux"];
         let names = names.map(|stem| GoFileName::try_from(OsStr::new(stem)).unwrap());
@@ -123,10 +137,25 @@ mod tests {
             ),
         ];
         for (source, reason) in cases {
-            let modules = Modules::from(parse(&format!("\n{source}")).unwrap());
+            let modules = Modules::try_from(parse(0, &format!("\n{source}")).unwrap()).unwrap();
             let root = GoFileName::try_from(OsStr::new("a")).unwrap();
             let expected = Error { line: 2, reason };
             assert_eq!(modules.go_files(&root), Err(expected), "{source}");
+        }
+    }
+
+    #[test]
+    fn when_try_from_with_module_elsewhere_then_returns_it_with_its_line() {
+        for (source, line) in [("mod a;", 1), ("mod b {}\nmod c {\nmod a; }", 3)] {
+            let expected = Error {
+                line,
+                reason: Reason::Meaning {
+                    construct: "module without a file",
+                    name: "a".to_string(),
+                },
+            };
+            let error = Modules::try_from(parse(0, source).unwrap()).err();
+            assert_eq!(error, Some(expected), "{source}");
         }
     }
 }

@@ -40,7 +40,13 @@ pub(crate) struct File {
 #[derive(Debug, PartialEq)]
 pub(crate) struct Module {
     pub(crate) name: Name,
-    pub(crate) file: File,
+    pub(crate) body: ModuleBody,
+}
+
+#[derive(Debug, PartialEq)]
+pub(crate) enum ModuleBody {
+    Here(File),
+    Elsewhere,
 }
 
 #[derive(Debug, PartialEq)]

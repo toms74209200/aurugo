@@ -372,7 +372,7 @@ mod tests {
         ];
         for (definition, function, name, position) in cases {
             let source = format!("{definition} impl S {{ {function} }}");
-            let program = resolve(&parse(&source).unwrap().into()).unwrap();
+            let program = resolve(&parse(0, &source).unwrap().try_into().unwrap()).unwrap();
             let functions = program.functions.iter();
             let functions = functions.map(|function| (&function.name, function.receiver));
             let functions: Vec<_> = functions.collect();
@@ -387,10 +387,11 @@ mod tests {
     }
 
     #[test]
-    fn when_functions_with_same_go_name_then_returns_the_line_of_the_second() {
+    fn when_functions_with_same_go_name_then_returns_the_line_of_both() {
         let of_type = "second field or method named in Go";
         let item = "second item named in Go";
         let cases = [
+            ("trait T {}\nstruct T {}", item, "T"),
             (
                 "impl S { fn f(&self) {} }\nimpl S { fn F(&self) {} }",
                 of_type,
@@ -414,10 +415,14 @@ mod tests {
         for (items, construct, name) in cases {
             let source = format!("struct S {{ b: u8 }} enum E {{ A(u8) }} {items}");
             let name = name.to_string();
-            let reason = Reason::Meaning { construct, name };
+            let reason = Reason::Clash {
+                construct,
+                name,
+                first: 1,
+            };
             let expected = Err(Error { line: 2, reason });
             assert_eq!(
-                resolve(&parse(&source).unwrap().into()),
+                resolve(&parse(0, &source).unwrap().try_into().unwrap()),
                 expected,
                 "{source}"
             );
@@ -449,7 +454,7 @@ mod tests {
                 true => source.replacen("impl T for S {}", "", 1),
                 false => source,
             };
-            let program = resolve(&parse(&source).unwrap().into()).unwrap();
+            let program = resolve(&parse(0, &source).unwrap().try_into().unwrap()).unwrap();
             let names = program
                 .functions
                 .iter()
@@ -481,7 +486,6 @@ mod tests {
             ("fn f(\na: Box<dyn T>) {}", "dyn of", "T"),
             ("trait T {} fn f(\na: Rc<dyn T>) {}", "type", "Rc"),
             ("trait T {} fn f(\na: T) {}", "type", "T"),
-            ("trait T {}\nstruct T {}", "second item named in Go", "T"),
         ];
         for (items, construct, name) in cases {
             let source = format!("struct S {{}} {items}");
@@ -489,7 +493,7 @@ mod tests {
             let reason = Reason::Meaning { construct, name };
             let expected = Err(Error { line: 2, reason });
             assert_eq!(
-                resolve(&parse(&source).unwrap().into()),
+                resolve(&parse(0, &source).unwrap().try_into().unwrap()),
                 expected,
                 "{source}"
             );
@@ -500,7 +504,7 @@ mod tests {
     fn when_functions_with_same_go_name_on_two_types_then_returns_program() {
         let source = "struct S {} enum E { A } impl S { fn f(&self) {} } impl E { fn f(&self) {} }
             fn f() {}";
-        assert!(resolve(&parse(source).unwrap().into()).is_ok());
+        assert!(resolve(&parse(0, source).unwrap().try_into().unwrap()).is_ok());
     }
 
     #[test]
@@ -521,7 +525,7 @@ mod tests {
             let reason = Reason::Meaning { construct, name };
             let expected = Err(Error { line: 2, reason });
             assert_eq!(
-                resolve(&parse(&source).unwrap().into()),
+                resolve(&parse(0, &source).unwrap().try_into().unwrap()),
                 expected,
                 "{source}"
             );

@@ -1,1 +1,1 @@
-line 22: unsupported: second method of the bounds named in Go `GetSize`
+line 22: unsupported: second method of the bounds named in Go `GetSize`; the first is in tests/refusals/bounds-with-one-method-name-in-go.rs: line 21

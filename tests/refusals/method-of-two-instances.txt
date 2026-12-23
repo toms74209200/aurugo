@@ -1,1 +1,1 @@
-line 13: unsupported: second item named in Go `PairSum`
+line 13: unsupported: second item named in Go `PairSum`; the first is in tests/refusals/method-of-two-instances.rs: line 7

@@ -232,7 +232,7 @@ mod tests {
                 fn h(a: u8) {{}}
                 fn f(a: u8) {{ {statement} }}"
             );
-            let program = resolve(&parse(&source).unwrap().into()).unwrap();
+            let program = resolve(&parse(0, &source).unwrap().try_into().unwrap()).unwrap();
             let package = format!("p{}", RandomState::new().hash_one("package"));
             let package: PackageName = package.parse().unwrap();
             let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
@@ -247,7 +247,7 @@ mod tests {
     #[test]
     fn when_statement_with_unused_question_mark_then_returns_only_its_check() {
         let source = "fn f(a: Option<u8>) -> Option<bool> { a?; Some(true) }";
-        let program = resolve(&parse(source).unwrap().into()).unwrap();
+        let program = resolve(&parse(0, source).unwrap().try_into().unwrap()).unwrap();
         let package = format!("p{}", RandomState::new().hash_one("package"));
         let package: PackageName = package.parse().unwrap();
         let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
@@ -276,7 +276,7 @@ func F(a Option[uint8]) Option[bool] {
         ];
         for (result, body, expected) in cases {
             let source = format!("fn g(a: u8) {{}} fn f(a: u8) {result} {{ {body} }}");
-            let program = resolve(&parse(&source).unwrap().into()).unwrap();
+            let program = resolve(&parse(0, &source).unwrap().try_into().unwrap()).unwrap();
             let package = format!("p{}", RandomState::new().hash_one("package"));
             let package: PackageName = package.parse().unwrap();
             let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
@@ -297,7 +297,7 @@ func F(a Option[uint8]) Option[bool] {
         ];
         for (body, expected) in cases {
             let source = format!("fn g(a: bool) {{}} fn f(a: bool) {{ {body} }}");
-            let program = resolve(&parse(&source).unwrap().into()).unwrap();
+            let program = resolve(&parse(0, &source).unwrap().try_into().unwrap()).unwrap();
             let package = format!("p{}", RandomState::new().hash_one("package"));
             let package: PackageName = package.parse().unwrap();
             let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
@@ -323,7 +323,7 @@ func F(a Option[uint8]) Option[bool] {
         ];
         for (body, expected) in cases {
             let source = format!("struct S {{ c: u8 }} fn f(a: u8, b: S) {{ {body} }}");
-            let program = resolve(&parse(&source).unwrap().into()).unwrap();
+            let program = resolve(&parse(0, &source).unwrap().try_into().unwrap()).unwrap();
             let package = format!("p{}", RandomState::new().hash_one("package"));
             let package: PackageName = package.parse().unwrap();
             let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
@@ -372,7 +372,7 @@ func F(a Option[uint8]) Option[bool] {
                 struct A {{ b: B }}
                 fn f(a: A, b: B, c: u8) {{ {body} }}"
             );
-            let program = resolve(&parse(&source).unwrap().into()).unwrap();
+            let program = resolve(&parse(0, &source).unwrap().try_into().unwrap()).unwrap();
             let package = format!("p{}", RandomState::new().hash_one("package"));
             let package: PackageName = package.parse().unwrap();
             let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
@@ -396,7 +396,7 @@ func F(a Option[uint8]) Option[bool] {
         ];
         for (body, last, is_saved) in cases {
             let source = format!("fn g(a: u8, b: u8) {{}} fn f(a: u8, b: u8) {{ {body} }}");
-            let program = resolve(&parse(&source).unwrap().into()).unwrap();
+            let program = resolve(&parse(0, &source).unwrap().try_into().unwrap()).unwrap();
             let package = format!("p{}", RandomState::new().hash_one("package"));
             let package: PackageName = package.parse().unwrap();
             let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
@@ -438,7 +438,7 @@ func F(a Option[uint8]) Option[bool] {
                 struct D {{ e: E }}
                 fn f(a: u8, b: S, d: D) {{ {body} }}"
             );
-            let program = resolve(&parse(&source).unwrap().into()).unwrap();
+            let program = resolve(&parse(0, &source).unwrap().try_into().unwrap()).unwrap();
             let package = format!("p{}", RandomState::new().hash_one("package"));
             let package: PackageName = package.parse().unwrap();
             let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
@@ -465,7 +465,7 @@ func F(a Option[uint8]) Option[bool] {
         ];
         for (body, expected) in cases {
             let source = format!("fn g(a: u8) {{}} fn f(a: u8) {{ {body} }}");
-            let program = resolve(&parse(&source).unwrap().into()).unwrap();
+            let program = resolve(&parse(0, &source).unwrap().try_into().unwrap()).unwrap();
             let package = format!("p{}", RandomState::new().hash_one("package"));
             let package: PackageName = package.parse().unwrap();
             let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
@@ -480,7 +480,7 @@ func F(a Option[uint8]) Option[bool] {
     #[test]
     fn when_deliver_with_block_on_the_right_of_logical_then_returns_its_lets_in_the_branch() {
         let source = "fn f(a: bool) -> bool { a && { let b = a; b } }";
-        let program = resolve(&parse(source).unwrap().into()).unwrap();
+        let program = resolve(&parse(0, source).unwrap().try_into().unwrap()).unwrap();
         let package = format!("p{}", RandomState::new().hash_one("package"));
         let package: PackageName = package.parse().unwrap();
         let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
