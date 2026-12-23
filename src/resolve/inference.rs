@@ -707,26 +707,13 @@ impl<'a> Inference<'a> {
                 };
                 let operand = self.expr(operand, expected)?;
                 match self.unknowns.behind(operand.ty) {
-                    (
-                        0,
-                        Value::String
-                        | Value::Defined(_)
-                        | Value::Object(_)
-                        | Value::Option(_)
-                        | Value::Result(..)
-                        | Value::Vec(_)
-                        | Value::HashMap(..),
-                    ) => Ok(Expr {
-                        ty: self.unknowns.reference(line, operand.ty),
-                        kind: Kind::Borrow(Box::new(operand)),
-                    }),
-                    (0, Value::Bool) => unsupported("operator on a bool", "&"),
-                    (0, Value::Integer(_) | Value::OpenInteger(_)) => {
-                        unsupported("operator on an integer", "&")
-                    }
                     (0, Value::Open(_)) => {
                         unsupported("operator on a value without a known type", "&")
                     }
+                    (0, _) => Ok(Expr {
+                        ty: self.unknowns.reference(line, operand.ty),
+                        kind: Kind::Borrow(Box::new(operand)),
+                    }),
                     _ => unsupported("operator on a reference", "&"),
                 }
             }

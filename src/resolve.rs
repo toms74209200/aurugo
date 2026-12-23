@@ -756,9 +756,7 @@ fn ty(types: Types<'_>, written: &syntax::Type) -> Result<Type, Error> {
         }
         syntax::Type::Reference(named) => match value_type(types, named)? {
             None if named.name.text == "str" && named.arguments.is_empty() => Ok(Type::Str),
-            None | Some(Type::Bool | Type::Integer(_)) => {
-                Err(unsupported("reference to", &named.name))
-            }
+            None => Err(unsupported("reference to", &named.name)),
             Some(to) => {
                 let to = to.inside();
                 let to = to.map_err(|TooManyParts| unsupported(too_large, &named.name));
@@ -2561,12 +2559,6 @@ mod tests {
             ),
             ("fn f() -> f64 { a }", "type", "f64"),
             ("fn f(a: str) -> bool { true }", "type", "str"),
-            ("fn f(a: &u8) -> bool { true }", "reference to", "u8"),
-            (
-                "fn f() -> bool { let a: &bool = b; true }",
-                "reference to",
-                "bool",
-            ),
             ("fn f() -> bool { let a: char = b; true }", "type", "char"),
             ("fn f() -> bool { 1u128 == 2 }", "type", "u128"),
             (
@@ -2609,13 +2601,6 @@ mod tests {
             ("fn f(a: u8) -> u8 { !a }", "operator on an integer", "!"),
             ("fn f() -> u8 { !1 }", "operator on an integer", "!"),
             ("fn f() -> bool { true < false }", "ordering of", "bool"),
-            (
-                "fn f(a: u8) -> bool { &a == b }",
-                "operator on an integer",
-                "&",
-            ),
-            ("fn f() -> bool { &1 == b }", "operator on an integer", "&"),
-            ("fn f() -> bool { &true == b }", "operator on a bool", "&"),
             (
                 r#"fn f() -> bool { &"a" == b }"#,
                 "operator on a reference",

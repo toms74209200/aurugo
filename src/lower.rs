@@ -139,6 +139,16 @@ fn name_of_value(ty: &Type) -> &'static str {
     }
 }
 
+fn type_of_literal(source: &Expr<Type>) -> Option<Integer> {
+    match &source.kind {
+        Kind::Integer { ty, .. } => Some(*ty),
+        Kind::Borrow(operand) | Kind::Dereference(operand) | Kind::Clone(operand) => {
+            type_of_literal(operand)
+        }
+        _ => None,
+    }
+}
+
 fn boxed(value: go::Expr) -> go::Expr {
     go::Expr::Call {
         callee: go::Callee::NewBox,
@@ -528,10 +538,7 @@ impl Lowering<'_, '_> {
                 Lifted { before, value }
             }
             Kind::Negative(operand) => {
-                let type_argument = match operand.kind {
-                    Kind::Integer { ty, .. } => Some(ty),
-                    _ => None,
-                };
+                let type_argument = type_of_literal(operand);
                 let helper = HelperName::Neg;
                 self.support.helpers.insert(helper);
                 let (before, arguments) = self.operands([&**operand]);
@@ -547,10 +554,8 @@ impl Lowering<'_, '_> {
                 left,
                 right,
             } => {
-                let type_argument = match (&left.kind, &right.kind) {
-                    (Kind::Integer { ty, .. }, Kind::Integer { .. }) => Some(*ty),
-                    _ => None,
-                };
+                let literals = type_of_literal(left).zip(type_of_literal(right));
+                let type_argument = literals.map(|(ty, _)| ty);
                 let (before, [left, right]) = self.pair(left, right);
                 let value = self.calculation(*operator, type_argument, left, right);
                 Lifted { before, value }
@@ -2006,6 +2011,27 @@ mod tests {
             ],
         };
         assert_eq!(lowered.body, [go::Statement::Return(Some(expected))]);
+    }
+
+    #[test]
+    fn when_lower_with_arithmetic_on_borrowed_literals_then_returns_type_argument() {
+        let calculations = ["&4 + &3", "&4 + 3", "*&4 + 3", "-&4", "(&4).clone() + 3"];
+        for calculation in calculations {
+            let source = format!("fn f() -> i8 {{ {calculation} }}");
+            let program = resolve(&parse(&source).unwrap()).unwrap();
+            let lowered = function(&mut Support::default(), &program.functions[0]);
+            let is_typed = matches!(
+                &lowered.body[..],
+                [go::Statement::Return(Some(go::Expr::Call {
+                    callee: go::Callee::Helper {
+                        type_argument: Some(Integer::I8),
+                        ..
+                    },
+                    ..
+                }))]
+            );
+            assert!(is_typed, "{calculation}: {:?}", lowered.body);
+        }
     }
 
     #[test]
