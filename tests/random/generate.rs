@@ -3,6 +3,7 @@ use std::path::PathBuf;
 
 const SEED: u64 = 13;
 const FUNCTIONS: usize = 2000;
+const MODULES: usize = 4;
 const DEEPEST: u32 = 5;
 const STRUCTS: usize = 6;
 const HELD: [Type; 4] = [
@@ -2181,9 +2182,13 @@ fn main() -> Result<(), Error> {
         let items = COLLECTIONS.iter().position(of_value).unwrap_or(BYTES);
         vec![("value", value), ("items", Type::Collection(items))]
     }));
-    let random: String = (0..FUNCTIONS)
+    let random: Vec<String> = (0..FUNCTIONS)
         .map(|number| generator.function(number))
         .collect();
+    let mut random = random
+        .chunks(FUNCTIONS.div_ceil(MODULES))
+        .map(<[String]>::concat);
+    let [beside, within, inline, listed] = std::array::from_fn(|_| random.next().unwrap());
     let methods = implementing().into_iter();
     let methods: String = methods.map(|ty| generator.methods(ty)).collect();
     let methods = "trait Turn {\n    fn turn(&mut self, by: u8) -> u8;\n    \
@@ -2253,15 +2258,37 @@ fn main() -> Result<(), Error> {
         format!("fn same_c{id}(first: &{ty}, second: &{ty}) -> bool {{\n    first == second\n}}\n")
     });
     let imports = "use std::collections::HashMap;\n".to_string();
-    let sample = imports
+    let shared = imports
         + &known.collect::<String>()
         + &collections.collect::<String>()
         + GENERIC
-        + &random
         + &structs
         + &enums
         + &methods
         + &reads;
+    let names = shared.lines().filter_map(|line| {
+        let line = line.strip_prefix("pub ").unwrap_or(line);
+        let (kind, rest) = line.split_once(' ')?;
+        let is_item = matches!(kind, "fn" | "struct" | "enum" | "trait");
+        let name = rest.split(['(', '<', ' ']).next()?;
+        is_item.then_some(name)
+    });
+    let names = names.collect::<Vec<_>>().join(", ");
+    let listed = format!("use std::collections::HashMap;\nuse super::{{{names}}};\n{listed}");
+    let sample = shared
+        + "mod beside;\npub mod within;\nmod listed;\n\
+           pub use beside::*;\npub use within::*;\npub use inline::inner::*;\npub use listed::*;\n\
+           mod inline {\npub mod inner {\nuse super::super::*;\n"
+        + &inline
+        + "}\n}\n";
+    std::fs::write(directory.join("listed.rs"), listed)?;
+    std::fs::write(
+        directory.join("beside.rs"),
+        format!("use super::*;\n{beside}"),
+    )?;
+    std::fs::create_dir(directory.join("within"))?;
+    let within = format!("use super::*;\n{within}");
+    std::fs::write(directory.join("within/mod.rs"), within)?;
     std::fs::write(directory.join("sample.rs"), sample)?;
 
     let of_enums = (0..ENUMS).map(|id| {

@@ -1,4 +1,5 @@
 mod calls;
+#[path = "sample.rs"]
 mod sample;
 
 use std::collections::HashMap;
