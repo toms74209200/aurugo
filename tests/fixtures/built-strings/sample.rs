@@ -219,3 +219,57 @@ pub fn names_of_go(string: &str) -> String {
     len += string;
     len.clone() + string + &len
 }
+
+pub fn of_signed(a: i8, b: i16, c: i32, d: i64, e: isize) -> String {
+    a.to_string() + " " + &b.to_string() + " " + &c.to_string() + " " + &d.to_string() + " " + &e.to_string()
+}
+
+pub fn of_unsigned(a: u8, b: u16, c: u32, d: u64, e: usize) -> String {
+    a.to_string() + " " + &b.to_string() + " " + &c.to_string() + " " + &d.to_string() + " " + &e.to_string()
+}
+
+pub fn of_references(a: &i64, b: &bool, all: &[u8]) -> String {
+    let mut text = a.to_string() + "," + &(*b).to_string() + "," + &(&all.len()).to_string();
+    for number in all {
+        text += ",";
+        text += &number.to_string();
+    }
+    text
+}
+
+pub fn of_literals() -> Vec<String> {
+    vec![
+        1.to_string(),
+        (-1).to_string(),
+        (-0).to_string(),
+        (-2147483648).to_string(),
+        (-128i8).to_string(),
+        (-9223372036854775808i64).to_string(),
+        9223372036854775807i64.to_string(),
+        18446744073709551615u64.to_string(),
+        7usize.to_string(),
+        (3 / 2).to_string(),
+        true.to_string(),
+        (&false).to_string(),
+        (1 < 2).to_string(),
+    ]
+}
+
+pub fn of_calculations(a: i32, b: i32) -> Vec<String> {
+    let mut count = 250;
+    let text = count.to_string();
+    count += 5u8;
+    let sum = (a + b).to_string();
+    let half = (a / 2).to_string() + &(a % 2 == 0).to_string();
+    vec![text, count.to_string(), sum, half, (-a).to_string(), (if a < b { a } else { b }).to_string()]
+}
+
+pub fn numbered(fmt: &str, count: u32) -> String {
+    let mut text = String::from(fmt);
+    let mut turn = 0;
+    while turn < count && text != fmt.to_string() + &10.to_string() {
+        text += &turn.to_string();
+        turn += 1;
+    }
+    text + "/" + &turn.to_string()
+}

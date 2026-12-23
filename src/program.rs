@@ -559,6 +559,7 @@ pub(crate) enum Kind<T, I = Integer> {
         method: StrMethod,
         receiver: Box<Expr<T, I>>,
     },
+    Formatted(Box<Expr<T, I>>),
     Clone(Box<Expr<T, I>>),
     Object {
         passing: Passing,
@@ -1091,6 +1092,7 @@ impl<T, I> Expr<T, I> {
                 inside || place.any(holds)
             }
             Kind::Borrow(operand)
+            | Kind::Formatted(operand)
             | Kind::Clone(operand)
             | Kind::Dereference(operand)
             | Kind::Not(operand)
@@ -1192,6 +1194,7 @@ impl<T, I> Expr<T, I> {
                 passing,
                 value: Box::new(value.map(ty, integer, read)),
             },
+            Kind::Formatted(operand) => Kind::Formatted(Box::new(operand.map(ty, integer, read))),
             Kind::Clone(operand) => Kind::Clone(Box::new(operand.map(ty, integer, read))),
             Kind::EmptyMap => Kind::EmptyMap,
             Kind::Repeated { value, count } => Kind::Repeated {

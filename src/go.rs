@@ -398,6 +398,7 @@ pub(crate) enum Callee {
     Append,
     Delete,
     Repeat,
+    Sprint,
     Derived {
         derived: Derived,
         by: Derivation,
@@ -789,6 +790,7 @@ impl Callee {
             | Callee::Append
             | Callee::Delete
             | Callee::Repeat
+            | Callee::Sprint
             | Callee::Derived { .. } => true,
             Callee::Len
             | Callee::LenOfMap
@@ -820,6 +822,7 @@ impl Callee {
             Callee::Append => write!(f, "{}", Predeclared::Append),
             Callee::Delete => write!(f, "{}", Predeclared::Delete),
             Callee::Repeat => write!(f, "{}.Repeat", Package::Slices),
+            Callee::Sprint => write!(f, "{}.Sprint", Package::Fmt),
             Callee::Derived { derived, by } => f.write_str(&by.of_function(*derived)),
             Callee::Conversion(ty) => write!(f, "{ty}"),
             Callee::Constructor {

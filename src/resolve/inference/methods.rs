@@ -201,6 +201,10 @@ impl<'a> Inference<'a> {
             (Value::Parameter(_), _, _) => {
                 return Err(unsupported("method of a type parameter"));
             }
+            (Value::Bool | Value::Integer(_) | Value::OpenInteger(_), "to_string", []) => {
+                let kind = Kind::Formatted(Box::new(receiver));
+                (Returned::Value(Value::String), kind)
+            }
             (Value::Bool, _, _) => return Err(unsupported("method of a bool")),
             (Value::Integer(_) | Value::OpenInteger(_), _, _) => {
                 return Err(unsupported("method of an integer"));
@@ -368,6 +372,11 @@ mod tests {
             ("m.clone()", "HashMap<String, String>"),
             ("k.clone()", "String"),
             ("1u8.clone()", "u8"),
+            ("1.to_string()", "String"),
+            ("(-1i64).to_string()", "String"),
+            ("v[0].to_string()", "String"),
+            ("(&v.len()).to_string()", "String"),
+            ("v.is_empty().to_string()", "String"),
         ];
         for (value, ty) in cases {
             for (written, is_resolved) in [(ty, true), ("Option<Vec<bool>>", false)] {

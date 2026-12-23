@@ -20,6 +20,21 @@ fn main() {
             println!("in_loops {a} {b} {:?}", sample::in_loops(&[a.to_string(), b.to_string()], b));
         }
     }
+    let (a, b, c, d, e) = (i8::MIN, i16::MIN, i32::MIN, i64::MIN, isize::MIN);
+    println!("of_signed smallest {}", sample::of_signed(a, b, c, d, e));
+    let (a, b, c, d, e) = (i8::MAX, i16::MAX, i32::MAX, i64::MAX, isize::MAX);
+    println!("of_signed largest {}", sample::of_signed(a, b, c, d, e));
+    println!("of_signed between {}", sample::of_signed(-1, 0, 1, -10, 100));
+    let (a, b, c, d, e) = (u8::MAX, u16::MAX, u32::MAX, u64::MAX, usize::MAX);
+    println!("of_unsigned largest {}", sample::of_unsigned(a, b, c, d, e));
+    println!("of_unsigned smallest {}", sample::of_unsigned(0, 0, 0, 0, 0));
+    println!("of_references {}", sample::of_references(&i64::MIN, &true, &[0, 255]));
+    println!("of_references empty {}", sample::of_references(&0, &false, &[]));
+    println!("of_literals {:?}", sample::of_literals());
+    println!("of_calculations {:?}", sample::of_calculations(-7, 7));
+    println!("of_calculations even {:?}", sample::of_calculations(8, -9));
+    println!("numbered {}", sample::numbered("", 5));
+    println!("numbered longer {}", sample::numbered("x", 12));
     for form in 0..3 {
         for (index, limit) in [(0, 2), (0, 1), (0, 9), (1, 2), (1, 9)] {
             let result = match catch_unwind(|| sample::order_of_stops(form, index, limit)) {

@@ -3096,9 +3096,15 @@ mod tests {
                 "method of an integer",
                 "pow",
             ),
+            ("fn f() -> i32 { 1.pow(2) }", "method of an integer", "pow"),
             (
-                "fn f() -> String { 1.to_string() }",
-                "method of an integer",
+                "fn f<T>(a: T) -> String { a.to_string() }",
+                "method of a type parameter",
+                "to_string",
+            ),
+            (
+                "struct S {} fn f(a: S) -> String { a.to_string() }",
+                "method of a struct",
                 "to_string",
             ),
             (
