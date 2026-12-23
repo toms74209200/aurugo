@@ -4,7 +4,8 @@ use crate::error::{Error, Reason};
 use crate::names::ExportedName;
 use crate::program::Position;
 use crate::resolve::{
-    Associated, Declaration, DeclaredMethod, DeclaredTrait, Owner, Signature, Source, Types,
+    Associated, Conversion, Declaration, DeclaredMethod, DeclaredTrait, Owner, Signature, Source,
+    Types, ty,
 };
 use crate::syntax;
 
@@ -128,34 +129,36 @@ pub(super) fn conversions<'a>(
     types: Types<'_>,
     declarations: &[Declaration<'_>],
     source: &'a syntax::File,
-) -> Result<Vec<(Source<'a>, Associated)>, Error> {
+) -> Result<Vec<Conversion<'a>>, Error> {
     let implementations = source.implementations.iter();
     let implementations = implementations.filter_map(|implementation| {
         let from = converted(types, implementation)?;
-        Some((words(from), implementation))
+        Some((from, implementation))
     });
     let conversions = implementations.flat_map(|(from, implementation)| {
         let functions = implementation.functions.iter();
         functions.map(move |function| {
             let syntax::NamedType { name, arguments } = &implementation.of;
-            let ty = types.get(&name.text).filter(|_| arguments.is_empty());
-            let ty = ty.ok_or_else(|| {
+            let into = types.get(&name.text).filter(|_| arguments.is_empty());
+            let into = into.ok_or_else(|| {
                 let construct = "impl block for";
                 let line = name.line;
                 let name = name.text.clone();
                 let reason = Reason::Meaning { construct, name };
                 Error { line, reason }
             })?;
-            let own = Some(ty);
+            let own = Some(into);
             let types = Types { own, ..types };
             let (signature, body) = (&function.signature, &function.body);
             let source = Source { signature, body };
-            let rust_name = &declarations[ty.0].rust_name.text;
-            let name = ExportedName::inside(rust_name, &format!("from_{from}"));
-            let signature = Signature::new(types, name, signature)?;
-            let receiver = None;
-            let owner = Owner { ty, receiver };
-            Ok((source, Associated { owner, signature }))
+            let rust_name = &declarations[into.0].rust_name.text;
+            let name = ExportedName::inside(rust_name, &format!("from_{}", words(from)));
+            Ok(Conversion {
+                source,
+                from: ty(types, from)?,
+                into,
+                signature: Signature::new(types, name, signature)?,
+            })
         })
     });
     conversions.collect()

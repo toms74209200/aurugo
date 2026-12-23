@@ -18,8 +18,8 @@ use crate::resolve::unknowns::{
     Inferred, Key, Literal, Mismatch, Origin, Slot, Unknown, Unknowns, Unsolved, Value,
 };
 use crate::resolve::{
-    Associated, Declaration, Field, HASH_MAP, Inside, Items, Owner, Signature, Source, Types,
-    Variant, integer, part_that_shares,
+    Associated, Conversion, Declaration, Field, HASH_MAP, Inside, Items, Owner, Signature, Source,
+    Types, Variant, integer, part_that_shares,
 };
 use crate::syntax;
 
@@ -567,11 +567,9 @@ impl<'a> Inference<'a> {
         let conversions = self.items.conversions.get(&into)?;
         let fitting = |open_fits: fn(Integer) -> bool| {
             let conversions = conversions.iter().copied();
-            let conversions = conversions.filter(|conversion| {
-                let mut parameters = conversion.parameters.iter();
-                parameters.all(|ty| self.unknowns.fits(found, ty, &open_fits))
-            });
-            conversions.collect::<Vec<&Signature>>()
+            let conversions = conversions
+                .filter(|conversion| self.unknowns.fits(found, &conversion.from, &open_fits));
+            conversions.collect::<Vec<&Conversion<'_>>>()
         };
         let every = fitting(|_| true);
         let of_default = fitting(|integer| integer == Integer::I32);
@@ -579,12 +577,9 @@ impl<'a> Inference<'a> {
             ([conversion], _) | (_, [conversion]) => conversion,
             _ => return None,
         };
-        let equated = conversion.parameters.iter().try_for_each(|ty| {
-            let ty = self.unknowns.declared(line, ty);
-            self.unknowns.equate(found, ty)
-        });
-        equated.ok()?;
-        Some(conversion.name.clone())
+        let from = self.unknowns.declared(line, &conversion.from);
+        self.unknowns.equate(found, from).ok()?;
+        Some(conversion.signature.name.clone())
     }
 
     fn dereferenced(&self, line: usize, operand: OpenExpr) -> Result<OpenExpr, Error> {

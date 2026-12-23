@@ -39,7 +39,7 @@ struct Items<'a> {
     variants: HashMap<(TypeId, &'a str), Variant<'a>>,
     functions: HashMap<&'a str, &'a Signature>,
     associated: HashMap<(TypeId, &'a str), &'a Associated>,
-    conversions: HashMap<TypeId, Vec<&'a Signature>>,
+    conversions: HashMap<TypeId, Vec<&'a Conversion<'a>>>,
     traits: &'a [DeclaredTrait<'a>],
     methods: HashMap<(TraitId, &'a str), &'a DeclaredMethod<'a>>,
     sharing: Sharing,
@@ -176,6 +176,13 @@ impl From<DeclaredTrait<'_>> for Interface {
 
 struct Associated {
     owner: Owner,
+    signature: Signature,
+}
+
+struct Conversion<'a> {
+    source: Source<'a>,
+    from: Type,
+    into: TypeId,
     signature: Signature,
 }
 
@@ -348,8 +355,11 @@ pub(crate) fn resolve(source: &syntax::File) -> Result<Program, Error> {
         let fields = fields.iter();
         fields.map(move |field| ((Some(TypeId(id)), field.stored.name.clone()), field.line))
     });
-    let functions = associated.iter().chain(&conversions);
-    let functions = functions.map(|(source, associated)| {
+    let converting = conversions.iter().map(|conversion| {
+        let name = conversion.signature.name.clone();
+        ((None, name), conversion.source.signature.name.line)
+    });
+    let functions = associated.iter().map(|(source, associated)| {
         let Associated { owner, signature } = associated;
         let of = match owner.receiver {
             Some((_, Position::BeforeName)) => Some(owner.ty),
@@ -357,7 +367,7 @@ pub(crate) fn resolve(source: &syntax::File) -> Result<Program, Error> {
         };
         ((of, signature.name.clone()), source.signature.name.line)
     });
-    let names = names.chain(fields).chain(functions);
+    let names = names.chain(fields).chain(functions).chain(converting);
     let names: Vec<((Option<TypeId>, ExportedName), usize)> = names.collect();
     let clash = |((of, name), line): ((Option<TypeId>, ExportedName), usize)| {
         let construct = match of {
@@ -387,14 +397,13 @@ pub(crate) fn resolve(source: &syntax::File) -> Result<Program, Error> {
             let methods = declared.methods.iter();
             methods.map(move |method| ((id, method.source.signature.name.text.as_str()), method))
         });
-    let by_result = conversions.iter().fold(
-        HashMap::new(),
-        |mut by_result, (_, Associated { owner, signature })| {
-            let signatures = by_result.entry(owner.ty).or_insert_with(Vec::new);
-            signatures.push(signature);
+    let by_result = conversions
+        .iter()
+        .fold(HashMap::new(), |mut by_result, conversion| {
+            let conversions = by_result.entry(conversion.into).or_insert_with(Vec::new);
+            conversions.push(conversion);
             by_result
-        },
-    );
+        });
     let items = Items {
         types,
         conversions: by_result,
@@ -420,14 +429,19 @@ pub(crate) fn resolve(source: &syntax::File) -> Result<Program, Error> {
         };
         inference::function(&items, None, signature, &source)
     });
-    let functions = associated
-        .iter()
-        .chain(&conversions)
-        .map(|(source, associated)| {
-            let Associated { owner, signature } = associated;
-            inference::function(&items, Some(*owner), signature, source)
-        })
-        .chain(functions);
+    let converting = conversions.iter().map(|conversion| {
+        let owner = Owner {
+            ty: conversion.into,
+            receiver: None,
+        };
+        let signature = &conversion.signature;
+        inference::function(&items, Some(owner), signature, &conversion.source)
+    });
+    let associated = associated.iter().map(|(source, associated)| {
+        let Associated { owner, signature } = associated;
+        inference::function(&items, Some(*owner), signature, source)
+    });
+    let functions = associated.chain(converting).chain(functions);
     let functions: Vec<Function> = functions.collect::<Result<_, _>>()?;
     let sharing = items.sharing;
     let definitions = declarations.into_iter().zip(0..);
