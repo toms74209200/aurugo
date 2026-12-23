@@ -1,5 +1,6 @@
 mod matching;
 mod methods;
+mod postponed;
 mod statements;
 
 use std::collections::HashSet;
@@ -15,6 +16,7 @@ use crate::program::{
 };
 use crate::resolve::generics::{BoundedParameter, Context, Node, Of};
 use crate::resolve::inference::methods::Sought;
+use crate::resolve::inference::postponed::Assumed;
 use crate::resolve::inference::statements::{Enclosing, End, Evaluated};
 use crate::resolve::names::{FreeFunction, NamedItem, Namespace};
 use crate::resolve::unknowns::{
@@ -131,6 +133,7 @@ struct Inference<'a> {
     unknowns: Unknowns<'a>,
     obligations: Vec<Obligation>,
     sought: Vec<Sought>,
+    assumed: Vec<Assumed>,
     result: Option<Inferred>,
     loops: Vec<Enclosing>,
 }
@@ -213,6 +216,7 @@ pub(super) fn function<'a>(
         unknowns,
         obligations: Vec::new(),
         sought: Vec::new(),
+        assumed: Vec::new(),
         result,
         loops: Vec::new(),
     };
@@ -222,6 +226,9 @@ pub(super) fn function<'a>(
 
     for sought in std::mem::take(&mut inference.sought) {
         inference.found_by(&sought)?;
+    }
+    for assumed in std::mem::take(&mut inference.assumed) {
+        inference.confirmed(assumed)?;
     }
     let solution = inference.unknowns.solve().map_err(|unsolved| {
         let (line, construct, name) = match unsolved {
@@ -812,28 +819,38 @@ impl<'a> Inference<'a> {
     }
 
     fn same_error(&mut self, line: usize, found: Slot, expected: Slot) -> Result<(), Error> {
+        let (construct, name) = ("conversion of the error by", "?");
         let types = [found, expected].map(|slot| Inferred::Value(Value::Open(slot)));
         let [found, expected] = types.map(|ty| self.unknowns.found(ty));
-        let from_i32 = matches!(
-            (found, expected),
-            (
-                Inferred::Value(Value::OpenInteger(_)),
-                Inferred::Value(Value::Integer(Integer::I64)),
-            )
-        );
-        match (from_i32, self.unknowns.equate(found, expected)) {
-            (false, Ok(())) => Ok(()),
-            (true, _) | (_, Err(Mismatch)) => Err(Error {
+        if let (
+            Inferred::Value(Value::Open(_) | Value::OpenInteger(_)),
+            Inferred::Value(Value::Integer(Integer::I64)),
+        ) = (found, expected)
+        {
+            self.assumed.push(Assumed {
                 line,
-                reason: Reason::Meaning {
-                    construct: "conversion of the error by",
-                    name: "?".to_string(),
-                },
-            }),
+                found,
+                expected: Type::Integer(Integer::I64),
+                construct,
+                name,
+            });
+            return Ok(());
         }
+        let equated = self.unknowns.equate(found, expected);
+        equated.map_err(|Mismatch| {
+            let name = name.to_string();
+            let reason = Reason::Meaning { construct, name };
+            Error { line, reason }
+        })
     }
 
-    fn conversion(&mut self, line: usize, into: TypeId, found: Inferred) -> Option<ExportedName> {
+    fn conversion(
+        &mut self,
+        line: usize,
+        into: TypeId,
+        found: Inferred,
+        (construct, name): (&'static str, &'static str),
+    ) -> Option<ExportedName> {
         let conversions = self.items.conversions.get(&into)?;
         let fitting = |open_fits: fn(Integer) -> bool| {
             let conversions = conversions.iter().copied();
@@ -844,13 +861,24 @@ impl<'a> Inference<'a> {
         let every = fitting(|_| true);
         let of_default = fitting(|integer| integer == Integer::I32);
         let conversion = match (every.as_slice(), of_default.as_slice()) {
-            ([conversion], _) | (_, [conversion]) => conversion,
+            ([conversion], _) => {
+                let from = &conversion.from;
+                let from = self.unknowns.declared(line, from, Within::Function);
+                self.unknowns.equate(found, from).ok()?;
+                conversion
+            }
+            (_, [conversion]) => {
+                self.assumed.push(Assumed {
+                    line,
+                    found,
+                    expected: conversion.from.clone(),
+                    construct,
+                    name,
+                });
+                conversion
+            }
             _ => return None,
         };
-        let from = self
-            .unknowns
-            .declared(line, &conversion.from, Within::Function);
-        self.unknowns.equate(found, from).ok()?;
         Some(conversion.function.name.clone())
     }
 
@@ -946,8 +974,10 @@ impl<'a> Inference<'a> {
                     if self.items.conversions.contains_key(id) =>
                 {
                     let argument = self.expr(argument, None)?;
-                    let Some(name) = self.conversion(line, *id, argument.ty) else {
-                        return unsupported("type of the argument of", "from".to_string());
+                    let construct = "type of the argument of";
+                    let refused = (construct, "from");
+                    let Some(name) = self.conversion(line, *id, argument.ty, refused) else {
+                        return unsupported(construct, "from".to_string());
                     };
                     let ty = Type::Defined(*id, Vec::new());
                     let ty = self.unknowns.declared(line, &ty, Within::Function);
@@ -1370,7 +1400,8 @@ impl<'a> Inference<'a> {
                         let into = self.unknowns.found(Inferred::Value(Value::Open(expected)));
                         let by = match into {
                             Inferred::Value(Value::Defined(into, _)) => {
-                                self.conversion(*line, into, found)
+                                let refused = ("conversion of the error by", "?");
+                                self.conversion(*line, into, found, refused)
                             }
                             _ => None,
                         };
@@ -1685,6 +1716,43 @@ mod tests {
                 expected,
                 "{body}"
             );
+        }
+    }
+
+    #[test]
+    fn when_conversion_with_integer_set_later_then_returns_program_only_for_the_type_assumed() {
+        let from = ("type of the argument of", "from");
+        let into = ("conversion by", "into");
+        let question_mark = ("conversion of the error by", "?");
+        let cases = [
+            ("let b = 1; let c =\nE::from(b); let d: i32 = b;", None),
+            ("let b = 1; let c =\nE::from(b); let d: u8 = b;", Some(from)),
+            ("let b = 1; let c: E =\nb.into(); let d: i32 = b;", None),
+            (
+                "let b = 1; let c: E =\nb.into(); let d: u8 = b;",
+                Some(into),
+            ),
+            ("let b = 1; let c = Err(b);\nc?; let d: i64 = b;", None),
+            (
+                "let b = 1; let c = Err(b);\nc?; let d: i32 = b;",
+                Some(question_mark),
+            ),
+            ("let b = 1; let c = Err(b);\nc?;", Some(question_mark)),
+            ("let mut c = Ok(a);\nc?; c = Err(1i64);", None),
+            ("let mut c = Ok(a);\nc?; c = Err(1);", Some(question_mark)),
+        ];
+        for (body, refused) in cases {
+            let body = body.replace("c?;", "let e: bool = c?;");
+            let source = format!(
+                "enum E {{ A }} impl From<u8> for E {{ fn from(a: u8) -> E {{ E::A }} }} impl From<i32> for E {{ fn from(a: i32) -> E {{ E::A }} }} fn f(a: bool) -> Result<bool, i64> {{ {body} Ok(a) }}"
+            );
+            let expected = refused.map(|(construct, name)| {
+                let name = name.to_string();
+                let reason = Reason::Meaning { construct, name };
+                Error { line: 2, reason }
+            });
+            let program = resolve(&parse(0, &source).unwrap().items.into());
+            assert_eq!(program.err(), expected, "{body}");
         }
     }
 

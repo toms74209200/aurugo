@@ -81,7 +81,7 @@ impl<'a> Inference<'a> {
         }
         if let ("into", [], Some(expected)) = (name, arguments, expected)
             && let Inferred::Value(Value::Defined(id, _)) = self.unknowns.found(expected)
-            && let Some(name) = self.conversion(line, id, receiver.ty)
+            && let Some(name) = self.conversion(line, id, receiver.ty, ("conversion by", "into"))
         {
             let callee = Callee::Function(Invoked::Plain(name));
             let arguments = vec![receiver];
