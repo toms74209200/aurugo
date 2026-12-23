@@ -98,11 +98,23 @@ impl Content {
 #[derive(Debug, PartialEq)]
 pub(crate) struct Function {
     pub(crate) name: ExportedName,
-    pub(crate) receiver: Option<LocalId>,
+    pub(crate) receiver: Option<Receiver>,
     pub(crate) parameters: Vec<LocalId>,
     pub(crate) locals: Vec<Local<Type>>,
     pub(crate) result: Option<Type>,
     pub(crate) body: Block<Type>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Receiver {
+    pub(crate) local: LocalId,
+    pub(crate) passing: Passing,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum Passing {
+    Value,
+    Pointer,
 }
 
 impl Function {
@@ -277,6 +289,11 @@ pub(crate) enum Callee<T, I = Integer> {
     Function(ExportedName),
     Method {
         receiver: Box<Expr<T, I>>,
+        name: ExportedName,
+    },
+    Changing {
+        place: Place<T, I>,
+        of: T,
         name: ExportedName,
     },
 }
@@ -666,14 +683,20 @@ impl<T, I> Statement<T, I> {
 
 impl<T, I> Call<T, I> {
     fn any(&self, holds: &impl Fn(&T) -> bool) -> bool {
-        self.operands()
-            .into_iter()
-            .any(|operand| operand.any(holds))
+        let in_place = match &self.callee {
+            Callee::Function(_) | Callee::Method { .. } => false,
+            Callee::Changing { place, .. } => place.any(holds),
+        };
+        in_place
+            || self
+                .operands()
+                .into_iter()
+                .any(|operand| operand.any(holds))
     }
 
     pub(crate) fn operands(&self) -> Vec<&Expr<T, I>> {
         let receiver = match &self.callee {
-            Callee::Function(_) => None,
+            Callee::Function(_) | Callee::Changing { .. } => None,
             Callee::Method { receiver, .. } => Some(&**receiver),
         };
         receiver.into_iter().chain(&self.arguments).collect()
@@ -692,6 +715,11 @@ impl<T, I> Call<T, I> {
                 Callee::Function(name) => Callee::Function(name),
                 Callee::Method { receiver, name } => Callee::Method {
                     receiver: Box::new(receiver.map(ty, integer, read)),
+                    name,
+                },
+                Callee::Changing { place, of, name } => Callee::Changing {
+                    place: place.map(ty, integer, read),
+                    of: ty(of),
                     name,
                 },
             },

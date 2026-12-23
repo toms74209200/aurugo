@@ -75,6 +75,7 @@ pub(crate) enum Type {
     Box(Box<Type>),
     Slice(Box<Type>),
     Map(Box<Type>, Box<Type>),
+    Pointer(Box<Type>),
 }
 
 #[derive(Debug, PartialEq)]
@@ -172,6 +173,7 @@ pub(crate) enum CountLimit {
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Target {
     Variable(LocalName),
+    Pointee(LocalName),
     Field {
         of: Box<Target>,
         field: ExportedName,
@@ -192,6 +194,7 @@ impl From<&Target> for Expr {
     fn from(target: &Target) -> Self {
         match target {
             Target::Variable(name) => Expr::Local(name.clone()),
+            Target::Pointee(name) => Expr::Pointee(name.clone()),
             Target::Field { of, field } => Expr::Field {
                 receiver: Box::new(Expr::from(of.as_ref())),
                 field: Member::Exported(field.clone()),
@@ -228,6 +231,7 @@ pub(crate) enum Expr {
     },
     Text(String),
     Local(LocalName),
+    Pointee(LocalName),
     Constant(ExportedName),
     Not(Box<Expr>),
     Binary {
@@ -581,7 +585,7 @@ impl Callee {
         match self {
             Callee::Item(name) => write!(f, "{name}"),
             Callee::Method { receiver, name } => {
-                receiver.write(f, Precedence::Unary, spacing, place)?;
+                receiver.write_before_dot(f, spacing, place)?;
                 write!(f, ".{name}")
             }
             Callee::Helper {
@@ -964,6 +968,7 @@ impl Display for Type {
             }
             Type::Slice(element) => return write!(f, "[]{element}"),
             Type::Map(key, value) => return write!(f, "map[{key}]{value}"),
+            Type::Pointer(to) => return write!(f, "*{to}"),
             Type::Box(inside) => return write!(f, "{}[{inside}]", LibraryType::Box.name()),
         })
     }
@@ -1064,7 +1069,7 @@ impl Statement {
                 if let Some(name) = name {
                     write!(f, "{name} := ")?;
                 }
-                subject.write(f, Precedence::Unary, Spacing::Wide, Place::BeforeBlock)?;
+                subject.write(f, Precedence::Primary, Spacing::Wide, Place::BeforeBlock)?;
                 f.write_str(".(type)")?;
                 write_cases(f, depth, cases, otherwise)
             }
@@ -1222,7 +1227,7 @@ fn write_call(
             },
             [receiver, others @ ..],
         ) => {
-            receiver.write(f, Precedence::Unary, spacing, place)?;
+            receiver.write(f, Precedence::Primary, spacing, place)?;
             write!(f, ".{derived}(")?;
             others
         }
@@ -1268,6 +1273,7 @@ enum Precedence {
     And,
     Comparison,
     Unary,
+    Primary,
 }
 
 fn notation(operator: Operator) -> (Precedence, Precedence, &'static str) {
@@ -1358,6 +1364,7 @@ impl Expr {
             | Expr::Integer { .. }
             | Expr::Text(_)
             | Expr::Local(_)
+            | Expr::Pointee(_)
             | Expr::Constant(_)
             | Expr::Pointer(_)
             | Expr::Call { .. } => self,
@@ -1412,7 +1419,7 @@ impl Expr {
         !self.any(&|part| {
             !matches!(
                 part,
-                Expr::Integer { .. } | Expr::Local(_) | Expr::Field { .. }
+                Expr::Integer { .. } | Expr::Local(_) | Expr::Pointee(_) | Expr::Field { .. }
             )
         })
     }
@@ -1428,6 +1435,7 @@ impl Expr {
             | Expr::Integer { .. }
             | Expr::Text(_)
             | Expr::Local(_)
+            | Expr::Pointee(_)
             | Expr::Constant(_) => Vec::new(),
             Expr::Not(inside) | Expr::Unboxed(inside) | Expr::Pointer(inside) => vec![inside],
             Expr::Binary { left, right, .. } => vec![left, right],
@@ -1442,6 +1450,13 @@ impl Expr {
                 arguments: values, ..
             }
             | Expr::Literal { values, .. } => values.iter().collect(),
+        }
+    }
+
+    fn write_before_dot(&self, f: &mut Formatter<'_>, spacing: Spacing, place: Place) -> Result {
+        match self {
+            Expr::Pointee(pointer) => write!(f, "{pointer}"),
+            _ => self.write(f, Precedence::Primary, spacing, place),
         }
     }
 
@@ -1493,6 +1508,8 @@ impl Expr {
                 f.write_str("\"")
             }
             Expr::Local(name) => write!(f, "{name}"),
+            Expr::Pointee(pointer) if context == Precedence::Primary => write!(f, "(*{pointer})"),
+            Expr::Pointee(pointer) => write!(f, "*{pointer}"),
             Expr::Constant(name) => write!(f, "{name}"),
             Expr::Not(operand) => {
                 f.write_str("!")?;
@@ -1563,7 +1580,7 @@ impl Expr {
                 f.write_str("}")
             }
             Expr::Field { receiver, field } => {
-                receiver.write(f, Precedence::Unary, spacing, place)?;
+                receiver.write_before_dot(f, spacing, place)?;
                 write!(f, ".{field}")
             }
             Expr::Literal { ty, values } => {
@@ -1708,6 +1725,60 @@ mod tests {
         };
         let expected = "package p\n\nfunc (a string) F() {\n\tif (S{}).S() {\n\t}\n}\n";
         assert_eq!(file.to_string(), expected);
+    }
+
+    #[test]
+    fn when_display_with_pointee_then_returns_the_star_only_where_go_needs_it() {
+        let mut scope = Scope::default();
+        let pointee = || Box::new(Expr::Pointee(Scope::default().introduce("a")));
+        let name = ExportedName::from("s");
+        let method = Callee::Method {
+            receiver: pointee(),
+            name: name.clone(),
+        };
+        let clone = Callee::Derived {
+            derived: Derived::Clone,
+            by: Derivation::Method(name.clone()),
+        };
+        let cases = [
+            (*pointee(), "*a"),
+            (
+                Expr::Field {
+                    receiver: pointee(),
+                    field: Member::Exported(name),
+                },
+                "a.S",
+            ),
+            (
+                Expr::Call {
+                    callee: method,
+                    arguments: vec![*pointee()],
+                },
+                "a.S(*a)",
+            ),
+            (
+                Expr::Call {
+                    callee: clone,
+                    arguments: vec![*pointee()],
+                },
+                "(*a).clone()",
+            ),
+            (
+                Expr::Binary {
+                    operator: Operator::Equality(Equality::Equal),
+                    left: pointee(),
+                    right: Box::new(Expr::Local(scope.introduce("b"))),
+                },
+                "*a == b",
+            ),
+        ];
+        for (expr, expected) in cases {
+            assert_eq!(expr.to_string(), expected);
+            assert_eq!(expr.clone().with_calls_for_indexes(), expr);
+            assert!(expr.is_path() == (expected == "a.S" || expected == "*a"));
+        }
+        let pointer = Type::Pointer(Box::new(Type::Bool));
+        assert_eq!(pointer.to_string(), "*bool");
     }
 
     #[test]

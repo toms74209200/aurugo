@@ -191,8 +191,11 @@ enum First {
 }
 
 fn associated_function(input: Input<'_>) -> Parsed<'_, AssociatedFunction> {
-    let borrowed = (symbol("&"), optional(lifetime), keyword("self"));
-    let borrowed = sequence(borrowed, |_| First::Receiver(Receiver::Reference));
+    let changing = optional(keyword("mut"));
+    let borrowed = (symbol("&"), optional(lifetime), changing, keyword("self"));
+    let borrowed = sequence(borrowed, |(_, _, changing, _)| {
+        First::Receiver(changing.map_or(Receiver::Reference, |()| Receiver::Changing))
+    });
     let owned = map(keyword("self"), |()| First::Receiver(Receiver::Value));
     let named = sequence((name, symbol(":"), ty), |(name, _, ty)| {
         First::Parameter(Parameter { name, ty })

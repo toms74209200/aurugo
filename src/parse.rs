@@ -99,6 +99,8 @@ mod tests {
             ("(mut self, a: u8,)", Some(Receiver::Value), 1),
             ("(&self,)", Some(Receiver::Reference), 0),
             ("(&'a self, a: u8, b: u8)", Some(Receiver::Reference), 2),
+            ("(&mut self)", Some(Receiver::Changing), 0),
+            ("(&'a mut self, a: u8)", Some(Receiver::Changing), 1),
         ];
         for (parameters, receiver, others) in cases {
             let source = format!("impl S {{ pub fn f{parameters} {{}} }}");

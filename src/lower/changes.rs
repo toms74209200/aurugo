@@ -26,7 +26,9 @@ impl Changes {
         let Moment(read_at) = read_at;
         read_at < self.made
             && value.any(&|part| match part {
-                Expr::Local(name) => self.last.get(name).is_some_and(|last| *last > read_at),
+                Expr::Local(name) | Expr::Pointee(name) => {
+                    self.last.get(name).is_some_and(|last| *last > read_at)
+                }
                 _ => false,
             })
     }

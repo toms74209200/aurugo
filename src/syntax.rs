@@ -71,6 +71,7 @@ pub(crate) struct AssociatedFunction {
 pub(crate) enum Receiver {
     Value,
     Reference,
+    Changing,
 }
 
 #[derive(Debug, PartialEq)]

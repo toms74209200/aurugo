@@ -85,9 +85,11 @@ impl Lowering<'_, '_> {
             }
             Statement::Evaluate(value) => self.deliver(value, &Destination::Discard),
             Statement::Call(call) => {
-                let (before, callee, arguments) = self.call(call);
+                let called = self.call(call);
+                let (callee, arguments) = (called.callee, called.arguments);
                 let call = go::Statement::Call { callee, arguments };
-                before.into_iter().chain([call]).collect()
+                let statements = called.before.into_iter().chain([call]);
+                statements.chain(called.after).collect()
             }
             Statement::Control(control) => self.control(control, &Destination::Discard),
             Statement::Assign { place, value } => self.assign(place, value),

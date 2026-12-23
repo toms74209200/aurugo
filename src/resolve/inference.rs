@@ -10,7 +10,7 @@ use crate::names::ExportedName;
 use crate::primitive::{Arithmetic, Derived, Integer, Operator, Sign};
 use crate::program::{
     Block, Call, Callee, Constructed, Control, Expr, Failure, Function, Kind, Local, LocalId,
-    Lookup, Statement, StoredField, StrMethod, Type, Usage,
+    Lookup, Passing, Receiver, Statement, StoredField, StrMethod, Type, Usage,
 };
 use crate::resolve::inference::methods::Sought;
 use crate::resolve::inference::statements::{Enclosing, End, Evaluated};
@@ -88,6 +88,7 @@ fn str_method(name: &str) -> Option<(StrMethod, Value)> {
 struct Inference<'a> {
     items: &'a Items<'a>,
     types: Types<'a>,
+    changing: Option<LocalId>,
     locals: Vec<(String, Inferred)>,
     reads: Vec<LocalId>,
     visible: Vec<LocalId>,
@@ -105,11 +106,22 @@ pub(crate) fn function(
     source: &syntax::Function,
 ) -> Result<Function, Error> {
     let mut unknowns = Unknowns::default();
-    let receiver = owner.and_then(|Owner { ty, receiver }| {
+    let receiver = owner.and_then(|owner| {
+        Some(Receiver {
+            local: LocalId(0),
+            passing: match owner.receiver? {
+                syntax::Receiver::Value | syntax::Receiver::Reference => Passing::Value,
+                syntax::Receiver::Changing => Passing::Pointer,
+            },
+        })
+    });
+    let own = owner.and_then(|Owner { ty, receiver }| {
         let ty = Inferred::Value(Value::Defined(ty));
         let ty = match receiver? {
             syntax::Receiver::Value => ty,
-            syntax::Receiver::Reference => unknowns.reference(source.name.line, ty),
+            syntax::Receiver::Reference | syntax::Receiver::Changing => {
+                unknowns.reference(source.name.line, ty)
+            }
         };
         Some(("self".to_string(), ty))
     });
@@ -119,8 +131,9 @@ pub(crate) fn function(
         (name.text.clone(), ty)
     });
     let locals = locals.collect::<Vec<_>>().into_iter();
-    let locals: Vec<(String, Inferred)> = receiver.into_iter().chain(locals).collect();
-    let parameters: Vec<LocalId> = (0..locals.len()).map(LocalId).collect();
+    let locals: Vec<(String, Inferred)> = own.into_iter().chain(locals).collect();
+    let visible: Vec<LocalId> = (0..locals.len()).map(LocalId).collect();
+    let parameters = visible[usize::from(receiver.is_some())..].to_vec();
 
     let line = source.name.line;
     let result = signature.result.as_ref();
@@ -131,9 +144,16 @@ pub(crate) fn function(
             defined: items.types,
             own: owner.map(|owner| owner.ty),
         },
+        changing: match receiver {
+            Some(Receiver {
+                local,
+                passing: Passing::Pointer,
+            }) => Some(local),
+            _ => None,
+        },
         locals,
         reads: Vec::new(),
-        visible: parameters.clone(),
+        visible,
         unknowns,
         obligations: Vec::new(),
         sought: Vec::new(),
@@ -193,12 +213,10 @@ pub(crate) fn function(
             false => Usage::NeverRead,
         },
     });
-    let has_receiver = owner.is_some_and(|owner| owner.receiver.is_some());
-    let (receiver, parameters) = parameters.split_at(usize::from(has_receiver));
     Ok(Function {
         name: signature.name.clone(),
-        receiver: receiver.first().copied(),
-        parameters: parameters.to_vec(),
+        receiver,
+        parameters,
         locals: locals.collect(),
         result: signature.result.clone(),
         body: Block::from(body).map(

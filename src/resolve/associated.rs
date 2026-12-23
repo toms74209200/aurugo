@@ -55,7 +55,7 @@ mod tests {
     use crate::error::{Error, Reason};
     use crate::names::ExportedName;
     use crate::parse::parse;
-    use crate::program::LocalId;
+    use crate::program::{LocalId, Passing, Receiver};
     use crate::resolve::resolve;
 
     #[test]
@@ -75,7 +75,11 @@ mod tests {
             let functions = program.functions.iter();
             let functions = functions.map(|function| (&function.name, function.receiver));
             let functions: Vec<_> = functions.collect();
-            let receiver = has_receiver.then_some(LocalId(0));
+            let receiver = Receiver {
+                local: LocalId(0),
+                passing: Passing::Value,
+            };
+            let receiver = has_receiver.then_some(receiver);
             let expected = [(&ExportedName::from(name), receiver)];
             assert_eq!(functions, expected, "{source}");
         }

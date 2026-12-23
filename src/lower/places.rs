@@ -3,10 +3,14 @@ use std::slice;
 use crate::go;
 use crate::lower::changes::Moment;
 use crate::lower::statements::Destination;
-use crate::lower::{Form, Lifted, Lowering, boxed, form, member, name_of_value};
-use crate::names::HelperName;
+use crate::lower::{
+    Called, Form, Lifted, Lowering, boxed, form, has_go_methods, member, name_of_value,
+};
+use crate::names::{ExportedName, HelperName};
 use crate::primitive::{Arithmetic, Integer};
-use crate::program::{Change, Expr, Place, Step, Storage, StoredField, Taking, Type};
+use crate::program::{
+    Call, Callee, Change, Expr, Kind, LocalId, Place, Step, Storage, StoredField, Taking, Type,
+};
 
 enum Evaluated<'a> {
     Field(&'a StoredField, &'a Type),
@@ -57,7 +61,8 @@ impl Lowering<'_, '_> {
         let started = self.changes.now();
         let steps = self.evaluated(place, Form::Expression);
         let reached = self.reached(place, steps, Vec::new(), &[]);
-        let is_in_place = reached.steps.iter().all(Settled::is_in_place);
+        let mut steps = reached.steps.iter();
+        let is_in_place = steps.all(|step| step.is_in_place() && !self.moves(value, step));
         let statements = if is_in_place && reached.before.is_empty() {
             let opened = self.opened(place, reached.steps);
             self.deliver(value, &Destination::Place(opened.target))
@@ -70,6 +75,22 @@ impl Lowering<'_, '_> {
         };
         self.changes.add(self.names[&place.local].clone());
         statements
+    }
+
+    fn moves(&self, value: &Expr<Type>, step: &Settled<'_>) -> bool {
+        match (&value.kind, step) {
+            (
+                Kind::Call(Call {
+                    callee: Callee::Changing { place, .. },
+                    ..
+                }),
+                Settled::Element(index),
+            ) => {
+                let changed = go::Expr::from(&self.root(place.local));
+                index.any(&|part| *part == changed)
+            }
+            _ => false,
+        }
     }
 
     pub(super) fn calculate(
@@ -201,6 +222,47 @@ impl Lowering<'_, '_> {
         }
     }
 
+    pub(super) fn root(&self, local: LocalId) -> go::Target {
+        let name = self.names[&local].clone();
+        match self.pointer == Some(local) {
+            true => go::Target::Pointee(name),
+            false => go::Target::Variable(name),
+        }
+    }
+
+    pub(super) fn changing(
+        &mut self,
+        place: &Place<Type>,
+        name: ExportedName,
+        (of, arguments): (&Type, &[Expr<Type>]),
+    ) -> Called {
+        let next = arguments.iter().map(form).max();
+        let steps = self.evaluated(place, next.unwrap_or(Form::Expression));
+        let (before, mut arguments) = self.operands(arguments);
+        let reached = self.reached(place, steps, before, &arguments);
+        let opened = self.opened(place, reached.steps);
+        self.changes.add(self.names[&place.local].clone());
+        let callee = if has_go_methods(self.support.definitions, of) {
+            let receiver = Box::new(go::Expr::from(&opened.target));
+            go::Callee::Method { receiver, name }
+        } else {
+            arguments.insert(
+                0,
+                match opened.target {
+                    go::Target::Pointee(pointer) => go::Expr::Local(pointer),
+                    target => go::Expr::Pointer(Box::new(go::Expr::from(&target))),
+                },
+            );
+            go::Callee::Item(name)
+        };
+        Called {
+            before: reached.before.into_iter().chain(opened.before).collect(),
+            callee,
+            arguments,
+            after: opened.after,
+        }
+    }
+
     fn before_place(
         &mut self,
         reached: &Reached<'_>,
@@ -307,7 +369,7 @@ impl Lowering<'_, '_> {
     }
 
     fn read(&self, place: &Place<Type>, steps: &[Settled<'_>]) -> go::Expr {
-        let root = go::Expr::Local(self.names[&place.local].clone());
+        let root = go::Expr::from(&self.root(place.local));
         steps.iter().fold(root, |receiver, step| match step {
             Settled::Field(field, _) => member(receiver, field),
             Settled::Element(index) => go::Expr::Index {
@@ -320,7 +382,7 @@ impl Lowering<'_, '_> {
     fn opened(&mut self, place: &Place<Type>, steps: Vec<Settled<'_>>) -> Opened {
         let start = Opened {
             before: Vec::new(),
-            target: self.names[&place.local].clone().into(),
+            target: self.root(place.local),
             after: Vec::new(),
         };
         steps.into_iter().fold(start, |mut opened, step| {
@@ -663,6 +725,116 @@ mod tests {
             let found: Vec<&str> = lines.map(str::trim).collect();
             let expected: Vec<&str> = expected.lines().map(str::trim).collect();
             assert_eq!(found, expected, "{body}");
+        }
+    }
+
+    #[test]
+    fn when_changing_with_place_then_returns_the_call_through_a_pointer() {
+        let cases = [
+            ("s.add(1);", "s.Add(1)"),
+            ("s.next(1);", "s.Next(1)"),
+            ("let b = s.next(1);", "var b uint = s.Next(1)\n_ = b"),
+            ("s.a = s.next(1);", "s.A = s.Next(1)"),
+            ("v[a].add(1);", "v[a].Add(1)"),
+            (
+                "v[a].add(c(1));",
+                "_ = v[a]
+                v[a].Add(C(1))",
+            ),
+            (
+                "t.s.add(t.e.next());",
+                "var value uint = ENext(&t.E)\nt.S.Add(value)",
+            ),
+            ("e.next();", "ENext(&e)"),
+            (
+                "s.a = s.a + s.next(s.a);",
+                "var value2 uint = s.A
+                var value uint = s.Next(s.A)
+                s.A = add(value2, value)",
+            ),
+            (
+                "w[s.a] = s.next(1);",
+                "var value uint = s.Next(1)
+                w[s.A] = value",
+            ),
+            ("w[a] = s.next(1);", "w[a] = s.Next(1)"),
+        ];
+        for (body, expected) in cases {
+            let source = format!(
+                "struct S {{ a: usize }} enum E {{ A(usize), B }} struct T {{ s: S, e: E }}
+                impl S {{ fn add(&mut self, b: usize) {{ self.a = b; }} fn next(&mut self, b: usize) -> usize {{ b }} }}
+                impl E {{ fn next(&mut self) -> usize {{ 1 }} }}
+                fn c(a: usize) -> usize {{ a }}
+                fn f(mut s: S, mut e: E, mut t: T, mut v: Vec<S>, mut w: Vec<usize>, a: usize) {{ {body} }}"
+            );
+            let program = resolve(&parse(&source).unwrap()).unwrap();
+            let package = format!("p{}", RandomState::new().hash_one("package"));
+            let package: PackageName = package.parse().unwrap();
+            let file = lower(&package, &program).to_string();
+            let lines = file.lines().skip_while(|line| !line.starts_with("func F("));
+            let lines = lines.skip(1).take_while(|line| *line != "}");
+            let found: Vec<&str> = lines.map(str::trim).collect();
+            let expected: Vec<&str> = expected.lines().map(str::trim).collect();
+            assert_eq!(found, expected, "{body}");
+        }
+    }
+
+    #[test]
+    fn when_changing_with_own_receiver_then_returns_the_pointer_itself() {
+        let cases = [
+            (
+                "struct S { a: u8 }",
+                "self.a = 1",
+                "func (self *S) F() {",
+                "self.A = 1",
+            ),
+            (
+                "struct S { a: u8 }",
+                "self.f()",
+                "func (self *S) F() {",
+                "self.F()",
+            ),
+            (
+                "struct S { a: u8 }",
+                "(*self).f()",
+                "func (self *S) F() {",
+                "self.F()",
+            ),
+            (
+                "struct S { a: u8 }",
+                "g(self)",
+                "func (self *S) F() {",
+                "G(*self)",
+            ),
+            (
+                "enum S { A }",
+                "*self = S::A",
+                "func (self *S) F() {",
+                "*self = SA",
+            ),
+            (
+                "enum S { A(u8) }",
+                "self.f()",
+                "func SF(self *S) {",
+                "SF(self)",
+            ),
+            (
+                "enum S { A(u8) }",
+                "*self = S::A(1)",
+                "func SF(self *S) {",
+                "*self = SA{Field0: 1}",
+            ),
+        ];
+        for (definition, body, head, expected) in cases {
+            let source =
+                format!("{definition} impl S {{ fn f(&mut self) {{ {body}; }} }} fn g(s: &S) {{}}");
+            let program = resolve(&parse(&source).unwrap()).unwrap();
+            let package = format!("p{}", RandomState::new().hash_one("package"));
+            let package: PackageName = package.parse().unwrap();
+            let file = lower(&package, &program).to_string();
+            let lines = file.lines().skip_while(|line| *line != head).skip(1);
+            let lines = lines.take_while(|line| *line != "}").map(str::trim);
+            assert_eq!(lines.collect::<Vec<_>>(), [expected], "{source}");
         }
     }
 

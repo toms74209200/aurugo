@@ -114,32 +114,6 @@ impl From<OpenStatement> for Evaluated {
     }
 }
 
-impl Place<Inferred, Unknown> {
-    pub(super) fn new(source: OpenExpr) -> Option<Self> {
-        match source.kind {
-            Kind::Local(local) => Some(Place {
-                local,
-                steps: Vec::new(),
-            }),
-            Kind::Field { receiver, field } => {
-                let mut place = Place::new(*receiver)?;
-                place.steps.push(Step::Field(field, source.ty));
-                Some(place)
-            }
-            Kind::Lookup {
-                lookup: Lookup::Element,
-                receiver,
-                sought,
-            } => {
-                let mut place = Place::new(*receiver)?;
-                place.steps.push(Step::Element(*sought));
-                Some(place)
-            }
-            _ => None,
-        }
-    }
-}
-
 impl From<Evaluated> for Block<Inferred, Unknown> {
     fn from(evaluated: Evaluated) -> Self {
         let value = match evaluated.end {
@@ -421,6 +395,39 @@ impl Inference<'_> {
         })
     }
 
+    fn changed(&self, target: OpenExpr) -> Option<Place<Inferred, Unknown>> {
+        match target.kind {
+            Kind::Local(local) => Some(Place {
+                local,
+                steps: Vec::new(),
+            }),
+            Kind::Dereference(operand) => self.changed_inside(*operand),
+            Kind::Field { receiver, field } => {
+                let mut place = self.changed_inside(*receiver)?;
+                place.steps.push(Step::Field(field, target.ty));
+                Some(place)
+            }
+            Kind::Lookup {
+                lookup: Lookup::Element,
+                receiver,
+                sought,
+            } => {
+                let mut place = self.changed_inside(*receiver)?;
+                place.steps.push(Step::Element(*sought));
+                Some(place)
+            }
+            _ => None,
+        }
+    }
+
+    pub(super) fn changed_inside(&self, target: OpenExpr) -> Option<Place<Inferred, Unknown>> {
+        let is_receiver = matches!(target.kind, Kind::Local(local) if self.changing == Some(local));
+        match self.unknowns.found(target.ty) {
+            Inferred::Reference(_) if !is_receiver => None,
+            _ => self.changed(target),
+        }
+    }
+
     fn place(
         &mut self,
         source: &syntax::Expr,
@@ -432,9 +439,9 @@ impl Inference<'_> {
             name: operator.to_string(),
         };
         let receivers = std::iter::successors(Some(source), |part| match &part.kind {
-            syntax::Kind::Field { receiver, .. } | syntax::Kind::Index { receiver, .. } => {
-                Some(receiver)
-            }
+            syntax::Kind::Field { receiver, .. }
+            | syntax::Kind::Index { receiver, .. }
+            | syntax::Kind::Dereference(receiver) => Some(receiver),
             _ => None,
         });
         let Some(syntax::Kind::Local(_)) = receivers.last().map(|root| &root.kind) else {
@@ -444,7 +451,7 @@ impl Inference<'_> {
         let read_before = self.reads.len();
         let place = self.expr(source, None)?;
         let ty = place.ty;
-        let place = Place::new(place).ok_or_else(|| Error {
+        let place = self.changed(place).ok_or_else(|| Error {
             line,
             reason: reason(),
         })?;
