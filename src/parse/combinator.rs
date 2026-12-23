@@ -1,4 +1,5 @@
 use std::convert::identity;
+use std::ops::ControlFlow;
 
 use crate::parse::lexer::Token;
 
@@ -157,25 +158,56 @@ pub(crate) fn optional<'a, T>(parser: impl Parser<'a, T>) -> impl Parser<'a, Opt
     }
 }
 
+pub(crate) fn ahead<'a, T>(parser: impl Parser<'a, T>) -> impl Parser<'a, ()> {
+    move |input: Input<'a>| {
+        parser(input)?;
+        Ok(((), input))
+    }
+}
+
 fn repeat<'a, T>(
     parser: impl Parser<'a, T>,
     goes_on: impl Fn(&T) -> bool,
 ) -> impl Parser<'a, Vec<T>> {
-    let next = optional(parser);
-    move |input| {
-        let steps = std::iter::successors(Some(next(input)), |step| match step {
-            Ok((Some(value), rest)) if goes_on(value) => Some(next(*rest)),
-            _ => None,
-        });
-        let steps = steps.collect::<Result<Vec<_>, Failure>>()?;
-        let rest = steps.last().map_or(input, |(_, rest)| *rest);
-        let values = steps.into_iter().filter_map(|(value, _)| value).collect();
-        Ok((values, rest))
-    }
+    let step = map(optional(parser), move |value| match value {
+        Some(value) if goes_on(&value) => ControlFlow::Continue(value),
+        last => ControlFlow::Break(last),
+    });
+    map(until_break(step), |(values, last)| {
+        values.into_iter().chain(last).collect()
+    })
 }
 
 pub(crate) fn many<'a, T>(parser: impl Parser<'a, T>) -> impl Parser<'a, Vec<T>> {
     repeat(parser, |_| true)
+}
+
+pub(crate) fn until_break<'a, T, B>(
+    parser: impl Parser<'a, ControlFlow<B, T>>,
+) -> impl Parser<'a, (Vec<T>, B)> {
+    move |input: Input<'a>| {
+        let start = (Vec::new(), input);
+        let ended =
+            (0..=input.tokens.len()).try_fold(start, |(mut values, input), _| {
+                match parser(input) {
+                    Ok((ControlFlow::Continue(value), rest)) => {
+                        values.push(value);
+                        ControlFlow::Continue((values, rest))
+                    }
+                    Ok((ControlFlow::Break(last), rest)) => {
+                        ControlFlow::Break(Ok(((values, last), rest)))
+                    }
+                    Err(failure) => ControlFlow::Break(Err(failure)),
+                }
+            });
+        match ended {
+            ControlFlow::Break(parsed) => parsed,
+            ControlFlow::Continue((_, rest)) => Err(Failure::Refused(Unexpected {
+                unread: rest.tokens.len(),
+                expected: "a step that reads a token",
+            })),
+        }
+    }
 }
 
 pub(crate) fn separated<'a, T>(
@@ -389,6 +421,51 @@ mod tests {
             let parsed = parsed.map(|(values, rest)| (values.len(), rest.tokens.len()));
             assert_eq!(parsed, expected, "{source}");
         }
+    }
+
+    #[test]
+    fn when_ahead_with_token_then_returns_without_reading_it() {
+        for (source, is_ahead) in [("( ;", true), ("; (", false)] {
+            let tokens = lex(source);
+            let parsed = ahead(symbol("("))(Input::new(&tokens));
+            let unread = parsed.ok().map(|(_, rest)| rest.tokens.len());
+            assert_eq!(unread, is_ahead.then_some(2), "{source}");
+        }
+    }
+
+    #[test]
+    fn when_until_break_with_steps_then_returns_the_values_before_the_break() {
+        let declined = Failure::Declined(Unexpected {
+            unread: 1,
+            expected: ")",
+        });
+        let cases = [
+            (")", Ok((0, 0))),
+            ("( ( ) (", Ok((2, 1))),
+            ("( ;", Err(declined)),
+        ];
+        for (source, expected) in cases {
+            let tokens = lex(source);
+            let step = either((
+                map(symbol("("), ControlFlow::Continue),
+                map(symbol(")"), ControlFlow::Break),
+            ));
+            let parsed = until_break(step)(Input::new(&tokens));
+            let parsed = parsed.map(|((values, ()), rest)| (values.len(), rest.tokens.len()));
+            assert_eq!(parsed, expected, "{source}");
+        }
+    }
+
+    #[test]
+    fn when_until_break_with_step_that_reads_nothing_then_returns_refused() {
+        let tokens = lex("( )");
+        let step = map(ahead(symbol("(")), ControlFlow::<(), ()>::Continue);
+        let expected = Failure::Refused(Unexpected {
+            unread: 2,
+            expected: "a step that reads a token",
+        });
+        let parsed = until_break(step)(Input::new(&tokens));
+        assert_eq!(parsed.map(|(values, _)| values), Err(expected));
     }
 
     #[test]

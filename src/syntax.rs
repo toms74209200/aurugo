@@ -1,5 +1,5 @@
 use crate::at_least_one::AtLeastOne;
-use crate::primitive::{Arithmetic, Operator, Sign};
+use crate::primitive::{Arithmetic, Limit, Operator, Sign};
 
 #[derive(Debug, PartialEq)]
 pub(crate) struct Name {
@@ -49,7 +49,7 @@ pub(crate) struct Field {
 pub(crate) struct Function {
     pub(crate) name: Name,
     pub(crate) parameters: Vec<Parameter>,
-    pub(crate) result: Type,
+    pub(crate) result: Option<Type>,
     pub(crate) body: Block,
 }
 
@@ -73,15 +73,22 @@ pub(crate) struct NamedType {
 
 #[derive(Debug, PartialEq)]
 pub(crate) struct Block {
-    pub(crate) lets: Vec<Let>,
-    pub(crate) value: Box<Expr>,
+    pub(crate) statements: Vec<Statement>,
+    pub(crate) value: Option<Box<Expr>>,
+}
+
+#[derive(Debug, PartialEq)]
+pub(crate) enum Statement {
+    Let(Let),
+    Expression(Expr),
+    Unit(Expr),
 }
 
 #[derive(Debug, PartialEq)]
 pub(crate) struct Let {
     pub(crate) name: Name,
     pub(crate) ty: Option<Type>,
-    pub(crate) init: Expr,
+    pub(crate) init: Option<Expr>,
 }
 
 #[derive(Debug, PartialEq)]
@@ -154,6 +161,40 @@ pub(crate) enum Kind {
         arms: Box<AtLeastOne<Arm>>,
     },
     Block(Block),
+    Return(Option<Box<Expr>>),
+    Assign {
+        place: Box<Expr>,
+        value: Box<Expr>,
+    },
+    Calculate {
+        place: Box<Expr>,
+        operator: Arithmetic,
+        value: Box<Expr>,
+    },
+    Loop {
+        label: Option<Name>,
+        form: LoopForm,
+        body: Block,
+    },
+    Break {
+        label: Option<Name>,
+        value: Option<Box<Expr>>,
+    },
+    Continue {
+        label: Option<Name>,
+    },
+}
+
+#[derive(Debug, PartialEq)]
+pub(crate) enum LoopForm {
+    Endless,
+    While(Box<Expr>),
+    For {
+        variable: Option<Name>,
+        start: Box<Expr>,
+        limit: Limit,
+        end: Box<Expr>,
+    },
 }
 
 #[derive(Debug, PartialEq)]

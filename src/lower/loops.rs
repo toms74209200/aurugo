@@ -1,0 +1,674 @@
+use crate::go;
+use crate::lower::statements::Destination;
+use crate::lower::{Lifted, Lowering, converted, ty};
+use crate::names::LocalName;
+use crate::primitive::{Limit, Sign};
+use crate::program::{Expr, Local, LocalId, LoopForm, LoopId, Statement, Type, Usage};
+
+pub(super) struct Enclosing {
+    label: String,
+    used_label: Option<LocalName>,
+    destination: Destination,
+}
+
+pub(super) enum Innermost {
+    Loop,
+    Switch,
+}
+
+impl Lowering<'_> {
+    pub(super) fn looping(
+        &mut self,
+        label: Option<&String>,
+        form: &LoopForm<Type>,
+        body: &[Statement<Type>],
+        destination: &Destination,
+    ) -> Vec<go::Statement> {
+        let enclosing = Enclosing {
+            label: label.cloned().unwrap_or_else(|| "loop".to_string()),
+            used_label: None,
+            destination: destination.clone(),
+        };
+        match form {
+            LoopForm::Endless => {
+                let (label, body) = self.turns(enclosing, |lowering| lowering.statements(body));
+                let clause = go::Clause::Endless;
+                vec![go::Statement::For {
+                    label,
+                    clause,
+                    body,
+                }]
+            }
+            LoopForm::While(condition) => {
+                let (label, (clause, body)) = self.turns(enclosing, |lowering| {
+                    let Lifted { mut before, value } = lowering.value(condition);
+                    let clause = if before.is_empty() {
+                        go::Clause::While(value)
+                    } else {
+                        before.push(go::Statement::If {
+                            condition: go::Expr::Not(Box::new(value)),
+                            then: vec![go::Statement::Break(None)],
+                            otherwise: Vec::new(),
+                        });
+                        go::Clause::Endless
+                    };
+                    let body = before.into_iter().chain(lowering.statements(body));
+                    (clause, body.collect())
+                });
+                vec![go::Statement::For {
+                    label,
+                    clause,
+                    body,
+                }]
+            }
+            LoopForm::For {
+                variable,
+                start,
+                limit,
+                end,
+            } => {
+                let (before, [first, last]) = self.pair(start, end);
+                let ty = &start.ty;
+                let (label, (clause, body)) = self.turns(enclosing, |lowering| {
+                    lowering.counted(*variable, ty, (first, *limit, last), body)
+                });
+                let turns = go::Statement::For {
+                    label,
+                    clause,
+                    body,
+                };
+                before.into_iter().chain([turns]).collect()
+            }
+        }
+    }
+
+    fn turns<T>(
+        &mut self,
+        enclosing: Enclosing,
+        build: impl FnOnce(&mut Self) -> T,
+    ) -> (Option<LocalName>, T) {
+        let outside = self.scope.enter();
+        let innermost = std::mem::replace(&mut self.innermost, Innermost::Loop);
+        let depth = self.loops.len();
+        self.loops.push(enclosing);
+        let turns = build(self);
+        let label = self.loops[depth].used_label.take();
+        self.loops.truncate(depth);
+        self.innermost = innermost;
+        self.scope.leave(outside);
+        (label, turns)
+    }
+
+    fn counted(
+        &mut self,
+        variable: Option<LocalId>,
+        counted: &Type,
+        (start, limit, end): (go::Expr, Limit, go::Expr),
+        body: &[Statement<Type>],
+    ) -> (go::Clause, Vec<go::Statement>) {
+        let locals = self.locals;
+        let source = variable.map(|local| &locals[local.0]);
+        let name = source.map_or("i", |Local { name, .. }| name);
+        let name = self.scope.introduce(name);
+        self.names
+            .extend(variable.map(|local| (local, name.clone())));
+        let started = self.changes.now();
+        let inside = self.scope.enter();
+        let body = self.statements(body);
+        self.scope.leave(inside);
+
+        let is_read = source.is_some_and(|Local { usage, .. }| *usage == Usage::Read);
+        let is_changed = self.changes.reach(started, &go::Expr::Local(name.clone()));
+        let discard =
+            (is_changed && !is_read).then(|| go::Statement::Discard(go::Expr::Local(name.clone())));
+        let ty = ty(self.definitions, counted);
+        let from_zero = matches!(start, go::Expr::Integer { magnitude: 0, .. });
+        if let (Limit::Excluded, true) = (limit, from_zero) {
+            let clause = go::Clause::Range {
+                variable: (is_read || is_changed).then_some(name),
+                count: converted(end, ty),
+            };
+            return (clause, discard.into_iter().chain(body).collect());
+        }
+
+        let (counter, copied) = match is_changed {
+            false => (name, None),
+            true => {
+                let counter = self.scope.introduce("next");
+                let init = go::Expr::Local(counter.clone());
+                let ty = ty.clone();
+                (counter, Some(go::Statement::Var { name, ty, init }))
+            }
+        };
+        let limit = match (limit, &end, counted) {
+            (Limit::Excluded, ..) => go::CountLimit::Excluded,
+            (Limit::Included, go::Expr::Integer { sign, magnitude }, Type::Integer(integer))
+                if *sign == Sign::Negative || *magnitude < integer.largest_on_every_platform() =>
+            {
+                go::CountLimit::Included
+            }
+            (Limit::Included, ..) => go::CountLimit::IncludedLargest {
+                more: self.scope.introduce("more"),
+            },
+        };
+        let end = if end.is_path() && !self.changes.reach(started, &end) {
+            go::CountEnd::InPlace(end)
+        } else {
+            go::CountEnd::Saved(self.scope.introduce("end"), end)
+        };
+        let clause = go::Clause::Count {
+            counter,
+            start: converted(start, ty),
+            end,
+            limit,
+        };
+        let body = copied.into_iter().chain(discard).chain(body);
+        (clause, body.collect())
+    }
+
+    pub(super) fn switching<T>(&mut self, build: impl FnOnce(&mut Self) -> T) -> T {
+        let innermost = std::mem::replace(&mut self.innermost, Innermost::Switch);
+        let switch = build(self);
+        self.innermost = innermost;
+        switch
+    }
+
+    pub(super) fn left(
+        &mut self,
+        target: LoopId,
+        value: Option<&Expr<Type>>,
+    ) -> Vec<go::Statement> {
+        let label = match self.innermost {
+            Innermost::Loop if self.is_innermost(target) => None,
+            _ => Some(target),
+        };
+        let left = |lowering: &mut Self| {
+            let label = label.map(|target| lowering.label(target));
+            go::Statement::Break(label)
+        };
+        let Some(value) = value else {
+            return vec![left(self)];
+        };
+        let destination = self.loops[target.0].destination.clone();
+        let delivered = self.deliver(value, &destination);
+        let left = match destination {
+            Destination::Return => None,
+            Destination::Place(_) | Destination::Discard => Some(left(self)),
+        };
+        delivered.into_iter().chain(left).collect()
+    }
+
+    pub(super) fn continued(&mut self, target: LoopId) -> go::Statement {
+        let label = match self.is_innermost(target) {
+            true => None,
+            false => Some(self.label(target)),
+        };
+        go::Statement::Continue(label)
+    }
+
+    fn is_innermost(&self, target: LoopId) -> bool {
+        target.0 + 1 == self.loops.len()
+    }
+
+    fn label(&mut self, target: LoopId) -> LocalName {
+        let Enclosing {
+            label, used_label, ..
+        } = &mut self.loops[target.0];
+        let used = used_label.get_or_insert_with(|| self.labels.introduce(label));
+        used.clone()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::lower::lower;
+    use crate::names::PackageName;
+    use crate::parse::parse;
+    use crate::resolve::resolve;
+    use std::hash::{BuildHasher, RandomState};
+
+    #[test]
+    fn when_looping_with_each_form_then_returns_its_clause() {
+        let cases = [
+            (
+                "loop {}",
+                "for {
+                }",
+            ),
+            (
+                "while a == 1 {} None",
+                "for a == 1 {
+                }
+                return None[uint8]()",
+            ),
+            (
+                "while g(a)? == 1 {} None",
+                "for {
+                var option Option[uint8] = G(a)
+                if !option.some {
+                return None[uint8]()
+                }
+                if !(option.value == 1) {
+                break
+                }
+                }
+                return None[uint8]()",
+            ),
+        ];
+        for (body, expected) in cases {
+            let source = format!(
+                "fn g(a: u8) -> Option<u8> {{ g(a) }} fn f(a: u8) -> Option<u8> {{ {body} }}"
+            );
+            let program = resolve(&parse(&source).unwrap()).unwrap();
+            let package = format!("p{}", RandomState::new().hash_one("package"));
+            let package: PackageName = package.parse().unwrap();
+            let file = lower(&package, &program).to_string();
+            let lines = file.lines().skip_while(|line| !line.starts_with("func F("));
+            let lines = lines.skip(1).take_while(|line| *line != "}");
+            let found: Vec<&str> = lines.map(str::trim).collect();
+            let expected: Vec<&str> = expected.lines().map(str::trim).collect();
+            assert_eq!(found, expected, "{body}");
+        }
+    }
+
+    #[test]
+    fn when_left_with_value_then_returns_it_delivered_before_the_break() {
+        let cases = [
+            (
+                "loop { break a }",
+                "for {
+                return a
+                }",
+            ),
+            (
+                "let b = loop { break a }; b",
+                "var b uint8
+                for {
+                b = a
+                break
+                }
+                return b",
+            ),
+            (
+                "loop { break a }; a",
+                "for {
+                _ = a
+                break
+                }
+                return a",
+            ),
+        ];
+        for (body, expected) in cases {
+            let source = format!("fn f(a: u8) -> u8 {{ {body} }}");
+            let program = resolve(&parse(&source).unwrap()).unwrap();
+            let package = format!("p{}", RandomState::new().hash_one("package"));
+            let package: PackageName = package.parse().unwrap();
+            let file = lower(&package, &program).to_string();
+            let lines = file.lines().skip_while(|line| !line.starts_with("func F("));
+            let lines = lines.skip(1).take_while(|line| *line != "}");
+            let found: Vec<&str> = lines.map(str::trim).collect();
+            let expected: Vec<&str> = expected.lines().map(str::trim).collect();
+            assert_eq!(found, expected, "{body}");
+        }
+    }
+
+    #[test]
+    fn when_left_with_switch_around_it_then_returns_the_label_of_the_loop() {
+        let cases = [
+            (
+                "loop { match a { 0 => break, _ => {} } }",
+                "loop:
+                for {
+                switch a {
+                case 0:
+                break loop
+                default:
+                }
+                }",
+            ),
+            (
+                "loop { match a { 0 => continue, _ => {} } }",
+                "for {
+                switch a {
+                case 0:
+                continue
+                default:
+                }
+                }",
+            ),
+            (
+                "loop { match b { Some(_) => break, None => {} } }",
+                "for {
+                if b.some {
+                break
+                }
+                }",
+            ),
+            (
+                "loop { match a { 0 => loop { break }, _ => {} } }",
+                "for {
+                switch a {
+                case 0:
+                for {
+                break
+                }
+                default:
+                }
+                }",
+            ),
+            (
+                "loop { match b { Some(1) | None => break, Some(2) => {}, _ => {} } }",
+                "loop:
+                for {
+                switch {
+                case b.some && b.value == 1, !b.some:
+                break loop
+                case b.some && b.value == 2:
+                default:
+                }
+                }",
+            ),
+        ];
+        for (body, expected) in cases {
+            let source = format!("fn f(a: u8, b: Option<u8>) {{ {body} }}");
+            let program = resolve(&parse(&source).unwrap()).unwrap();
+            let package = format!("p{}", RandomState::new().hash_one("package"));
+            let package: PackageName = package.parse().unwrap();
+            let file = lower(&package, &program).to_string();
+            let lines = file.lines().skip_while(|line| !line.starts_with("func F("));
+            let lines = lines.skip(1).take_while(|line| *line != "}");
+            let found: Vec<&str> = lines.map(str::trim).collect();
+            let expected: Vec<&str> = expected.lines().map(str::trim).collect();
+            assert_eq!(found, expected, "{body}");
+        }
+    }
+
+    #[test]
+    fn when_label_with_outer_loop_then_returns_one_name_for_each_loop() {
+        let cases = [
+            (
+                "'a: loop { loop { break 'a } }",
+                "a:
+                for {
+                for {
+                break a
+                }
+                }",
+            ),
+            (
+                "'a: loop { loop { continue 'a } }",
+                "a:
+                for {
+                for {
+                continue a
+                }
+                }",
+            ),
+            (
+                "'a: loop { 'a: loop { break 'a } }",
+                "for {
+                for {
+                break
+                }
+                }",
+            ),
+            (
+                "'go: loop { while true { if a { break 'go } continue 'go } }",
+                "go_:
+                for {
+                for true {
+                if a {
+                break go_
+                }
+                continue go_
+                }
+                }",
+            ),
+            (
+                "'a: while a { loop { break 'a } } 'a: loop { loop { break 'a } }",
+                "a:
+                for a {
+                for {
+                break a
+                }
+                }
+                a2:
+                for {
+                for {
+                break a2
+                }
+                }",
+            ),
+        ];
+        for (body, expected) in cases {
+            let source = format!("fn f(a: bool) {{ {body} }}");
+            let program = resolve(&parse(&source).unwrap()).unwrap();
+            let package = format!("p{}", RandomState::new().hash_one("package"));
+            let package: PackageName = package.parse().unwrap();
+            let file = lower(&package, &program).to_string();
+            let lines = file.lines().skip_while(|line| !line.starts_with("func F("));
+            let lines = lines.skip(1).take_while(|line| *line != "}");
+            let found: Vec<&str> = lines.map(str::trim).collect();
+            let expected: Vec<&str> = expected.lines().map(str::trim).collect();
+            assert_eq!(found, expected, "{body}");
+        }
+    }
+
+    #[test]
+    fn when_counted_with_range_from_zero_then_returns_a_range_of_go() {
+        let cases = [
+            (
+                "for i in 0..a { g(i); }",
+                "for i := range a {
+                G(i)
+                }",
+            ),
+            (
+                "for i in 0..9u8 { g(i); }",
+                "for i := range uint8(9) {
+                G(i)
+                }",
+            ),
+            (
+                "for i in 0..9isize { i; }",
+                "for i := range 9 {
+                _ = i
+                }",
+            ),
+            (
+                "for i in 0..a {}",
+                "for range a {
+                }",
+            ),
+            (
+                "for _ in 0..a {}",
+                "for range a {
+                }",
+            ),
+            (
+                "for mut i in 0..a { i = 1; }",
+                "for i := range a {
+                _ = i
+                i = 1
+                }",
+            ),
+        ];
+        for (body, expected) in cases {
+            let source = format!("fn g(a: u8) -> u8 {{ a }} fn f(a: u8, mut b: u8) {{ {body} }}");
+            let program = resolve(&parse(&source).unwrap()).unwrap();
+            let package = format!("p{}", RandomState::new().hash_one("package"));
+            let package: PackageName = package.parse().unwrap();
+            let file = lower(&package, &program).to_string();
+            let lines = file.lines().skip_while(|line| !line.starts_with("func F("));
+            let lines = lines.skip(1).take_while(|line| *line != "}");
+            let found: Vec<&str> = lines.map(str::trim).collect();
+            let expected: Vec<&str> = expected.lines().map(str::trim).collect();
+            assert_eq!(found, expected, "{body}");
+        }
+    }
+
+    #[test]
+    fn when_counted_with_other_start_then_returns_its_type_on_a_literal() {
+        let cases = [
+            (
+                "for i in a..9 {}",
+                "for i := a; i < 9; i++ {
+                }",
+            ),
+            (
+                "for i in 1..a {}",
+                "for i := uint8(1); i < a; i++ {
+                }",
+            ),
+            (
+                "for i in 1..9isize {}",
+                "for i := 1; i < 9; i++ {
+                }",
+            ),
+            (
+                "for _ in 1..a {}",
+                "for i := uint8(1); i < a; i++ {
+                }",
+            ),
+        ];
+        for (body, expected) in cases {
+            let source = format!("fn g(a: u8) -> u8 {{ a }} fn f(a: u8, mut b: u8) {{ {body} }}");
+            let program = resolve(&parse(&source).unwrap()).unwrap();
+            let package = format!("p{}", RandomState::new().hash_one("package"));
+            let package: PackageName = package.parse().unwrap();
+            let file = lower(&package, &program).to_string();
+            let lines = file.lines().skip_while(|line| !line.starts_with("func F("));
+            let lines = lines.skip(1).take_while(|line| *line != "}");
+            let found: Vec<&str> = lines.map(str::trim).collect();
+            let expected: Vec<&str> = expected.lines().map(str::trim).collect();
+            assert_eq!(found, expected, "{body}");
+        }
+    }
+
+    #[test]
+    fn when_counted_with_included_end_then_returns_more_only_where_the_end_may_be_the_largest() {
+        let cases = [
+            (
+                "for i in 0..=254u8 {}",
+                "for i := uint8(0); i <= 254; i++ {
+                }",
+            ),
+            (
+                "for i in 0..=255u8 {}",
+                "for i, more := uint8(0), true; more && i <= 255; i, more = i+1, i < 255 {
+                }",
+            ),
+            (
+                "for i in -9..=-1i8 {}",
+                "for i := int8(-9); i <= -1; i++ {
+                }",
+            ),
+            (
+                "for i in 1..=a {}",
+                "for i, more := uint8(1), true; more && i <= a; i, more = i+1, i < a {
+                }",
+            ),
+        ];
+        for (body, expected) in cases {
+            let source = format!("fn g(a: u8) -> u8 {{ a }} fn f(a: u8, mut b: u8) {{ {body} }}");
+            let program = resolve(&parse(&source).unwrap()).unwrap();
+            let package = format!("p{}", RandomState::new().hash_one("package"));
+            let package: PackageName = package.parse().unwrap();
+            let file = lower(&package, &program).to_string();
+            let lines = file.lines().skip_while(|line| !line.starts_with("func F("));
+            let lines = lines.skip(1).take_while(|line| *line != "}");
+            let found: Vec<&str> = lines.map(str::trim).collect();
+            let expected: Vec<&str> = expected.lines().map(str::trim).collect();
+            assert_eq!(found, expected, "{body}");
+        }
+    }
+
+    #[test]
+    fn when_counted_with_end_then_returns_it_saved_unless_every_turn_reads_the_same() {
+        let cases = [
+            (
+                "for i in 1..b { a; } b = 2;",
+                "for i := uint8(1); i < b; i++ {
+                _ = a
+                }
+                b = 2",
+            ),
+            (
+                "for i in 1..b { b = 2; }",
+                "for i, end := uint8(1), b; i < end; i++ {
+                b = 2
+                }",
+            ),
+            (
+                "for i in 1..g(a) {}",
+                "for i, end := uint8(1), G(a); i < end; i++ {
+                }",
+            ),
+            (
+                "for i in g(b)..({ b = 1; b }) {}",
+                "var value uint8 = G(b)
+                var value2 uint8
+                {
+                b = 1
+                value2 = b
+                }
+                for i := value; i < value2; i++ {
+                }",
+            ),
+        ];
+        for (body, expected) in cases {
+            let source = format!("fn g(a: u8) -> u8 {{ a }} fn f(a: u8, mut b: u8) {{ {body} }}");
+            let program = resolve(&parse(&source).unwrap()).unwrap();
+            let package = format!("p{}", RandomState::new().hash_one("package"));
+            let package: PackageName = package.parse().unwrap();
+            let file = lower(&package, &program).to_string();
+            let lines = file.lines().skip_while(|line| !line.starts_with("func F("));
+            let lines = lines.skip(1).take_while(|line| *line != "}");
+            let found: Vec<&str> = lines.map(str::trim).collect();
+            let expected: Vec<&str> = expected.lines().map(str::trim).collect();
+            assert_eq!(found, expected, "{body}");
+        }
+    }
+
+    #[test]
+    fn when_counted_with_variable_changed_in_the_body_then_returns_a_counter_beside_it() {
+        let cases = [
+            (
+                "for mut i in 1..a { i += 1; }",
+                "for next := uint8(1); next < a; next++ {
+                var i uint8 = next
+                _ = i
+                i = add(i, 1)
+                }",
+            ),
+            (
+                "for mut i in 1..a { i = 1; }",
+                "for next := uint8(1); next < a; next++ {
+                var i uint8 = next
+                _ = i
+                i = 1
+                }",
+            ),
+            (
+                "for mut next in 1..a { next += 1; }",
+                "for next2 := uint8(1); next2 < a; next2++ {
+                var next uint8 = next2
+                _ = next
+                next = add(next, 1)
+                }",
+            ),
+        ];
+        for (body, expected) in cases {
+            let source = format!("fn g(a: u8) -> u8 {{ a }} fn f(a: u8, mut b: u8) {{ {body} }}");
+            let program = resolve(&parse(&source).unwrap()).unwrap();
+            let package = format!("p{}", RandomState::new().hash_one("package"));
+            let package: PackageName = package.parse().unwrap();
+            let file = lower(&package, &program).to_string();
+            let lines = file.lines().skip_while(|line| !line.starts_with("func F("));
+            let lines = lines.skip(1).take_while(|line| *line != "}");
+            let found: Vec<&str> = lines.map(str::trim).collect();
+            let expected: Vec<&str> = expected.lines().map(str::trim).collect();
+            assert_eq!(found, expected, "{body}");
+        }
+    }
+}

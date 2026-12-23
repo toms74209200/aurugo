@@ -12,6 +12,28 @@ pub(crate) enum Integer {
     Usize,
 }
 
+impl Integer {
+    pub(crate) fn largest_on_every_platform(self) -> u128 {
+        let bits = match self {
+            Integer::I8 => 7,
+            Integer::U8 => 8,
+            Integer::I16 => 15,
+            Integer::U16 => 16,
+            Integer::I32 | Integer::Isize => 31,
+            Integer::U32 | Integer::Usize => 32,
+            Integer::I64 => 63,
+            Integer::U64 => 64,
+        };
+        (1 << bits) - 1
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum Limit {
+    Excluded,
+    Included,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) enum Operator {
     Logical(Logical),
@@ -57,4 +79,28 @@ pub(crate) enum Division {
 pub(crate) enum Sign {
     Positive,
     Negative,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn when_largest_with_each_integer_then_returns_a_value_that_go_can_hold() {
+        let cases = [
+            (Integer::I8, i8::MAX as u128),
+            (Integer::U8, u8::MAX.into()),
+            (Integer::I16, i16::MAX as u128),
+            (Integer::U16, u16::MAX.into()),
+            (Integer::I32, i32::MAX as u128),
+            (Integer::U32, u32::MAX.into()),
+            (Integer::I64, i64::MAX as u128),
+            (Integer::U64, u64::MAX.into()),
+            (Integer::Isize, i32::MAX as u128),
+            (Integer::Usize, u32::MAX.into()),
+        ];
+        for (integer, expected) in cases {
+            assert_eq!(integer.largest_on_every_platform(), expected, "{integer:?}");
+        }
+    }
 }

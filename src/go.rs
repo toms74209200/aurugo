@@ -32,7 +32,7 @@ pub(crate) enum Content {
 pub(crate) struct Function {
     pub(crate) name: ExportedName,
     pub(crate) parameters: Vec<(LocalName, Type)>,
-    pub(crate) result: Type,
+    pub(crate) result: Option<Type>,
     pub(crate) body: Vec<Statement>,
 }
 
@@ -59,11 +59,15 @@ pub(crate) enum Statement {
         ty: Type,
     },
     Assign {
-        name: LocalName,
+        place: Subject,
         value: Expr,
     },
-    Discard(LocalName),
-    Return(Expr),
+    Discard(Expr),
+    Call {
+        callee: Callee,
+        arguments: Vec<Expr>,
+    },
+    Return(Option<Expr>),
     If {
         condition: Expr,
         then: Vec<Statement>,
@@ -92,6 +96,42 @@ pub(crate) enum Statement {
     },
     Panic,
     Block(Vec<Statement>),
+    For {
+        label: Option<LocalName>,
+        clause: Clause,
+        body: Vec<Statement>,
+    },
+    Break(Option<LocalName>),
+    Continue(Option<LocalName>),
+}
+
+#[derive(Debug, PartialEq)]
+pub(crate) enum Clause {
+    Endless,
+    While(Expr),
+    Range {
+        variable: Option<LocalName>,
+        count: Expr,
+    },
+    Count {
+        counter: LocalName,
+        start: Expr,
+        end: CountEnd,
+        limit: CountLimit,
+    },
+}
+
+#[derive(Debug, PartialEq)]
+pub(crate) enum CountEnd {
+    InPlace(Expr),
+    Saved(LocalName, Expr),
+}
+
+#[derive(Debug, PartialEq)]
+pub(crate) enum CountLimit {
+    Excluded,
+    Included,
+    IncludedLargest { more: LocalName },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -217,7 +257,11 @@ impl Display for File {
                 .collect();
             let parameters = parameters.join(", ");
             let Function { name, result, .. } = function;
-            write!(f, "\nfunc {name}({parameters}) {result} {{\n")?;
+            write!(f, "\nfunc {name}({parameters}) ")?;
+            if let Some(result) = result {
+                write!(f, "{result} ")?;
+            }
+            f.write_str("{\n")?;
             for statement in &function.body {
                 statement.write(f, 1)?;
             }
@@ -468,6 +512,13 @@ impl Display for Subject {
     }
 }
 
+impl From<LocalName> for Subject {
+    fn from(variable: LocalName) -> Self {
+        let path = Vec::new();
+        Subject { variable, path }
+    }
+}
+
 impl From<Subject> for Expr {
     fn from(subject: Subject) -> Self {
         let variable = Expr::Local(subject.variable);
@@ -485,9 +536,15 @@ impl Statement {
         match self {
             Statement::Var { name, ty, init } => writeln!(f, "{indent}var {name} {ty} = {init}"),
             Statement::Declare { name, ty } => writeln!(f, "{indent}var {name} {ty}"),
-            Statement::Assign { name, value } => writeln!(f, "{indent}{name} = {value}"),
-            Statement::Discard(name) => writeln!(f, "{indent}_ = {name}"),
-            Statement::Return(value) => writeln!(f, "{indent}return {value}"),
+            Statement::Assign { place, value } => writeln!(f, "{indent}{place} = {value}"),
+            Statement::Discard(value) => writeln!(f, "{indent}_ = {value}"),
+            Statement::Call { callee, arguments } => {
+                f.write_str(&indent)?;
+                write_call(f, callee, arguments, Spacing::Wide)?;
+                f.write_str("\n")
+            }
+            Statement::Return(None) => writeln!(f, "{indent}return"),
+            Statement::Return(Some(value)) => writeln!(f, "{indent}return {value}"),
             Statement::If {
                 condition,
                 then,
@@ -551,6 +608,84 @@ impl Statement {
                 }
                 writeln!(f, "{indent}}}")
             }
+            Statement::For {
+                label,
+                clause,
+                body,
+            } => {
+                if let Some(label) = label {
+                    writeln!(f, "{}{label}:", &indent[1..])?;
+                }
+                write!(f, "{indent}for ")?;
+                clause.write(f)?;
+                f.write_str("{\n")?;
+                for statement in body {
+                    statement.write(f, depth + 1)?;
+                }
+                writeln!(f, "{indent}}}")
+            }
+            Statement::Break(None) => writeln!(f, "{indent}break"),
+            Statement::Break(Some(label)) => writeln!(f, "{indent}break {label}"),
+            Statement::Continue(None) => writeln!(f, "{indent}continue"),
+            Statement::Continue(Some(label)) => writeln!(f, "{indent}continue {label}"),
+        }
+    }
+}
+
+impl Clause {
+    fn write(&self, f: &mut Formatter<'_>) -> Result {
+        let before_block = |f: &mut Formatter<'_>, expr: &Expr| {
+            expr.write(f, Precedence::Lowest, Spacing::Wide, Place::BeforeBlock)?;
+            f.write_str(" ")
+        };
+        match self {
+            Clause::Endless => Ok(()),
+            Clause::While(condition) => before_block(f, condition),
+            Clause::Range { variable, count } => {
+                if let Some(variable) = variable {
+                    write!(f, "{variable} := ")?;
+                }
+                f.write_str("range ")?;
+                before_block(f, count)
+            }
+            Clause::Count {
+                counter,
+                start,
+                end,
+                limit,
+            } => {
+                let (saved, end) = match end {
+                    CountEnd::InPlace(end) => (None, end.to_string()),
+                    CountEnd::Saved(name, value) => (Some((name, value)), name.to_string()),
+                };
+                let more = match limit {
+                    CountLimit::Excluded | CountLimit::Included => None,
+                    CountLimit::IncludedLargest { more } => Some((more, &Expr::Bool(true))),
+                };
+                let more_variables = || saved.into_iter().chain(more);
+                write!(f, "{counter}")?;
+                for (name, _) in more_variables() {
+                    write!(f, ", {name}")?;
+                }
+                f.write_str(" := ")?;
+                let spacing = match more_variables().next() {
+                    None => Spacing::Wide,
+                    Some(_) => Spacing::Tight,
+                };
+                start.write(f, Precedence::Lowest, spacing, Place::BeforeBlock)?;
+                for (_, value) in more_variables() {
+                    f.write_str(", ")?;
+                    value.write(f, Precedence::Lowest, Spacing::Tight, Place::BeforeBlock)?;
+                }
+                match limit {
+                    CountLimit::Excluded => write!(f, "; {counter} < {end}; {counter}++ "),
+                    CountLimit::Included => write!(f, "; {counter} <= {end}; {counter}++ "),
+                    CountLimit::IncludedLargest { more } => write!(
+                        f,
+                        "; {more} && {counter} <= {end}; {counter}, {more} = {counter}+1, {counter} < {end} "
+                    ),
+                }
+            }
         }
     }
 }
@@ -575,6 +710,26 @@ fn write_cases<T: Display>(
         statement.write(f, depth + 1)?;
     }
     writeln!(f, "{indent}}}")
+}
+
+fn write_call(
+    f: &mut Formatter<'_>,
+    callee: &Callee,
+    arguments: &[Expr],
+    spacing: Spacing,
+) -> Result {
+    let spacing = match arguments.len() {
+        0 | 1 => spacing,
+        _ => Spacing::Tight,
+    };
+    write!(f, "{callee}(")?;
+    for (index, argument) in arguments.iter().enumerate() {
+        if index > 0 {
+            f.write_str(", ")?;
+        }
+        argument.write(f, Precedence::Lowest, spacing, Place::Anywhere)?;
+    }
+    f.write_str(")")
 }
 
 #[derive(PartialEq, PartialOrd)]
@@ -629,29 +784,41 @@ impl Display for Expr {
 
 impl Expr {
     pub(crate) fn has_effect(&self) -> bool {
-        match self {
+        self.any(&|part| {
+            let Expr::Call { callee, .. } = part else {
+                return false;
+            };
+            matches!(callee, Callee::Item(_) | Callee::Helper { .. })
+        })
+    }
+
+    pub(crate) fn is_path(&self) -> bool {
+        !self.any(&|part| {
+            !matches!(
+                part,
+                Expr::Integer { .. } | Expr::Local(_) | Expr::Field { .. }
+            )
+        })
+    }
+
+    pub(crate) fn any(&self, holds: &impl Fn(&Expr) -> bool) -> bool {
+        let inside = match self {
             Expr::Bool(_)
             | Expr::Integer { .. }
             | Expr::Text(_)
             | Expr::Local(_)
             | Expr::Constant(_) => false,
-            Expr::Not(operand) => operand.has_effect(),
-            Expr::Binary { left, right, .. } => left.has_effect() || right.has_effect(),
+            Expr::Not(inside) | Expr::Unboxed(inside) => inside.any(holds),
+            Expr::Binary { left, right, .. } => left.any(holds) || right.any(holds),
             Expr::Joined { first, more, .. } => {
-                first.has_effect() || more.iter().any(Expr::has_effect)
+                first.any(holds) || more.iter().any(|operand| operand.any(holds))
             }
-            Expr::Division { dividend, .. } => dividend.has_effect(),
-            Expr::Struct { fields, .. } => fields.iter().any(|(_, value)| value.has_effect()),
-            Expr::Field { receiver, .. } => receiver.has_effect(),
-            Expr::Unboxed(inside) => inside.has_effect(),
-            Expr::Call { callee, arguments } => match callee {
-                Callee::Item(_) | Callee::Helper { .. } => true,
-                Callee::Len
-                | Callee::Conversion(_)
-                | Callee::Constructor { .. }
-                | Callee::NewBox => arguments.iter().any(Expr::has_effect),
-            },
-        }
+            Expr::Division { dividend, .. } => dividend.any(holds),
+            Expr::Struct { fields, .. } => fields.iter().any(|(_, value)| value.any(holds)),
+            Expr::Field { receiver, .. } => receiver.any(holds),
+            Expr::Call { arguments, .. } => arguments.iter().any(|value| value.any(holds)),
+        };
+        inside || holds(self)
     }
 
     fn write(
@@ -757,20 +924,7 @@ impl Expr {
                 let (sign, magnitude) = (*sign, *magnitude);
                 write!(f, "{symbol}{}", Expr::Integer { sign, magnitude })
             }
-            Expr::Call { callee, arguments } => {
-                let spacing = match arguments.len() {
-                    0 | 1 => spacing,
-                    _ => Spacing::Tight,
-                };
-                write!(f, "{callee}(")?;
-                for (index, argument) in arguments.iter().enumerate() {
-                    if index > 0 {
-                        f.write_str(", ")?;
-                    }
-                    argument.write(f, Precedence::Lowest, spacing, Place::Anywhere)?;
-                }
-                f.write_str(")")
-            }
+            Expr::Call { callee, arguments } => write_call(f, callee, arguments, spacing),
             Expr::Struct { name, fields } => {
                 if place == Place::BeforeBlock {
                     return write!(f, "({self})");
@@ -925,10 +1079,10 @@ mod tests {
         let variable = Scope::default().introduce("a");
         let statement = Statement::If {
             condition: Expr::Unboxed(Box::new(Expr::Local(variable.clone()))),
-            then: vec![Statement::Return(Expr::from(Subject {
+            then: vec![Statement::Return(Some(Expr::from(Subject {
                 variable,
                 path: vec![Member::Value, Member::Error, Member::IsSome, Member::IsOk],
-            }))],
+            })))],
             otherwise: vec![],
         };
         let package = format!("p{}", RandomState::new().hash_one("package"));
@@ -938,7 +1092,7 @@ mod tests {
             functions: vec![Function {
                 name: ExportedName::from("f"),
                 parameters: vec![],
-                result: Type::Bool,
+                result: Some(Type::Bool),
                 body: vec![statement],
             }],
             library: vec![],
@@ -1182,7 +1336,7 @@ mod tests {
         let [first, second] = ["First", "Second"].map(ExportedName::from);
         let [a, b] = ["a", "b"].map(|name| Scope::default().introduce(name));
         let local = |name: &LocalName| Expr::Local(name.clone());
-        let returned = |value| vec![Statement::Return(Expr::Bool(value))];
+        let returned = |value| vec![Statement::Return(Some(Expr::Bool(value)))];
         let field = || Expr::Field {
             receiver: Box::new(Expr::Struct {
                 name: first.clone(),
@@ -1291,7 +1445,7 @@ mod tests {
                 functions: vec![Function {
                     name: ExportedName::from("f"),
                     parameters: vec![],
-                    result: Type::Bool,
+                    result: Some(Type::Bool),
                     body: vec![statement],
                 }],
                 library: vec![],
@@ -1350,8 +1504,8 @@ mod tests {
         let package = format!("p{}", RandomState::new().hash_one("package"));
         let inner = Statement::If {
             condition: Expr::Local(Scope::default().introduce("a")),
-            then: vec![Statement::Return(Expr::Bool(true))],
-            otherwise: vec![Statement::Return(Expr::Bool(false))],
+            then: vec![Statement::Return(Some(Expr::Bool(true)))],
+            otherwise: vec![Statement::Return(Some(Expr::Bool(false)))],
         };
         let outer = Statement::If {
             condition: Expr::Local(Scope::default().introduce("b")),
@@ -1362,16 +1516,16 @@ mod tests {
                     ty: Type::Bool,
                     init: Expr::Bool(true),
                 },
-                Statement::Discard(Scope::default().introduce("c")),
+                Statement::Discard(Expr::Local(Scope::default().introduce("c"))),
                 Statement::Declare {
                     name: Scope::default().introduce("d"),
                     ty: Type::Bool,
                 },
                 Statement::Block(vec![Statement::Assign {
-                    name: Scope::default().introduce("d"),
+                    place: Subject::from(Scope::default().introduce("d")),
                     value: Expr::Bool(false),
                 }]),
-                Statement::Return(Expr::Bool(true)),
+                Statement::Return(Some(Expr::Bool(true))),
             ],
         };
         let file = File {
@@ -1384,14 +1538,14 @@ mod tests {
                         (Scope::default().introduce("a"), Type::Bool),
                         (Scope::default().introduce("b"), Type::Bool),
                     ],
-                    result: Type::Bool,
+                    result: Some(Type::Bool),
                     body: vec![outer],
                 },
                 Function {
                     name: ExportedName::from("Second"),
                     parameters: vec![],
-                    result: Type::Bool,
-                    body: vec![Statement::Return(Expr::Bool(true))],
+                    result: Some(Type::Bool),
+                    body: vec![Statement::Return(Some(Expr::Bool(true)))],
                 },
             ],
             library: vec![],
@@ -1495,7 +1649,7 @@ mod tests {
                 functions: vec![Function {
                     name: ExportedName::from("f"),
                     parameters: vec![],
-                    result: Type::Bool,
+                    result: Some(Type::Bool),
                     body: vec![Statement::If {
                         condition,
                         then: vec![],
@@ -1738,6 +1892,99 @@ mod tests {
         ];
         for (expr, expected) in cases {
             assert_eq!(expr.has_effect(), expected, "{expr}");
+        }
+    }
+
+    #[test]
+    fn when_is_path_with_each_expression_then_returns_whether_reading_it_twice_is_plain() {
+        let local = || Expr::Local(Scope::default().introduce("a"));
+        let field = |receiver| Expr::Field {
+            receiver: Box::new(receiver),
+            field: Member::Value,
+        };
+        let one = Expr::Integer {
+            sign: Sign::Positive,
+            magnitude: 1,
+        };
+        let cases = [
+            (one, true),
+            (local(), true),
+            (field(field(local())), true),
+            (Expr::Unboxed(Box::new(local())), false),
+            (field(Expr::Unboxed(Box::new(local()))), false),
+        ];
+        for (expr, expected) in cases {
+            assert_eq!(expr.is_path(), expected, "{expr}");
+        }
+    }
+
+    #[test]
+    fn when_display_with_loops_then_returns_the_clause_of_each() {
+        let mut scope = Scope::default();
+        let [i, end, more] = ["i", "end", "more"].map(|name| scope.introduce(name));
+        let half = || Expr::Division {
+            operator: Division::Quotient,
+            dividend: Box::new(Expr::Local(i.clone())),
+            divisor: Divisor::new(Sign::Positive, 2).unwrap(),
+        };
+        let range = |variable| Clause::Range {
+            variable,
+            count: half(),
+        };
+        let count = |end, limit| Clause::Count {
+            counter: i.clone(),
+            start: half(),
+            end,
+            limit,
+        };
+        let in_place = || CountEnd::InPlace(Expr::Local(end.clone()));
+        let saved = || CountEnd::Saved(end.clone(), half());
+        let largest = || CountLimit::IncludedLargest { more: more.clone() };
+        let cases = [
+            (Clause::Endless, "for {"),
+            (Clause::While(half()), "for i / 2 {"),
+            (range(None), "for range i / 2 {"),
+            (range(Some(i.clone())), "for i := range i / 2 {"),
+            (
+                count(in_place(), CountLimit::Excluded),
+                "for i := i / 2; i < end; i++ {",
+            ),
+            (
+                count(in_place(), CountLimit::Included),
+                "for i := i / 2; i <= end; i++ {",
+            ),
+            (
+                count(saved(), CountLimit::Excluded),
+                "for i, end := i/2, i/2; i < end; i++ {",
+            ),
+            (
+                count(in_place(), largest()),
+                "for i, more := i/2, true; more && i <= end; i, more = i+1, i < end {",
+            ),
+            (
+                count(saved(), largest()),
+                "for i, end, more := i/2, i/2, true; more && i <= end; i, more = i+1, i < end {",
+            ),
+        ];
+        for (clause, expected) in cases {
+            let file = File {
+                package: "sample".parse().unwrap(),
+                definitions: vec![],
+                functions: vec![Function {
+                    name: ExportedName::from("f"),
+                    parameters: vec![],
+                    result: None,
+                    body: vec![Statement::For {
+                        label: None,
+                        clause,
+                        body: vec![],
+                    }],
+                }],
+                library: vec![],
+                helpers: BTreeSet::new(),
+            };
+            let expected = format!("package sample\n\nfunc F() {{\n\t{expected}\n\t}}\n}}\n");
+            assert_eq!(file.to_string(), expected);
         }
     }
 }

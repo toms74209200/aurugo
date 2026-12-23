@@ -63,6 +63,16 @@ arms="$(repeat 'match a { 0 => 1, b => ' 1023)a$(repeat ' }' 1023)"
 printf 'fn arms(a: u8) -> u8 {\n    %s\n}\n' "$arms" >arms.rs || exit 2
 subjects="$(repeat 'larger(a, match match a { b => ' 340)a$(repeat ' } { 0 => 1, b => b })' 340)"
 printf 'fn larger(a: u8, b: u8) -> u8 {\n    a\n}\nfn subjects(a: u8) -> u8 {\n    %s\n}\n' "$subjects" >subjects.rs || exit 2
+ranges="$(repeat 'for i in 1..=a { ' 1021)a = i;$(repeat ' }' 1021)"
+printf 'fn ranges(mut a: u8) {\n    %s\n}\n' "$ranges" >ranges.rs || exit 2
+while_blocks="$(repeat 'while { ' 510)a = 1; a$(repeat ' == 1 } {} a' 510)"
+printf 'fn turns(mut a: u8) -> u8 {\n    %s\n}\n' "$while_blocks" >while-blocks.rs || exit 2
+breaks="$(repeat 'loop { break a + ' 341)a$(repeat ' }' 341)"
+printf 'fn breaks(a: u8) -> u8 {\n    %s\n}\n' "$breaks" >breaks.rs || exit 2
+returns="$(repeat 'return a + { if a == 1 { ' 255)a$(repeat ' } else { 1 } }' 255)"
+printf 'fn returns(a: u8) -> u8 {\n    %s\n}\n' "$returns" >returns.rs || exit 2
+changes="$(repeat 'a += { ' 341)a$(repeat '; a }' 341)"
+printf 'fn changes(mut a: u8) -> u8 {\n    %s; a\n}\n' "$changes" >changes.rs || exit 2
 chain="enum Chain {
     End,
     Link(&'static Chain, u8),
@@ -110,6 +120,11 @@ expect "long chain of structs inside each other" 0 "" structs.rs new/nested
 expect "struct literals with fields within the limit" 0 "" literals.rs new/nested
 expect "matches in arms within the limit" 0 "" arms.rs new/nested
 expect "matches on matches within the limit" 0 "" subjects.rs new/nested
+expect "loops in loops within the limit" 0 "" ranges.rs new/nested
+expect "loops in conditions within the limit" 0 "" while-blocks.rs new/nested
+expect "values of breaks within the limit" 0 "" breaks.rs new/nested
+expect "values of returns within the limit" 0 "" returns.rs new/nested
+expect "changes in changes within the limit" 0 "" changes.rs new/nested
 expect "patterns with alternatives within the limit" 0 "" patterns.rs new/nested
 expect "patterns with a binding within the limit" 0 "" bindings.rs new/nested
 expect "pattern above the limit" 1 "deeper-pattern.rs: line 6: unsupported: \`_\`, expected less nesting" deeper-pattern.rs new/nested
@@ -117,7 +132,7 @@ expect "struct literals above the limit" 1 "conditions.rs: line 6: unsupported: 
 expect "expression above the limit" 1 "deeper.rs: line 5: unsupported: \`b\`, expected less nesting" deeper.rs new/nested
 
 quarter_of_stack=262144
-for source in tallest.rs sums.rs blocks.rs borrows.rs methods.rs literals.rs conditions.rs structs.rs deeper.rs arms.rs subjects.rs patterns.rs bindings.rs; do
+for source in tallest.rs sums.rs blocks.rs borrows.rs methods.rs literals.rs conditions.rs structs.rs deeper.rs arms.rs subjects.rs patterns.rs bindings.rs ranges.rs while-blocks.rs breaks.rs returns.rs changes.rs; do
 	peak=$(python3 -I -c '
 import resource, subprocess, sys
 subprocess.run(sys.argv[1:], stderr=subprocess.DEVNULL)

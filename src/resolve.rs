@@ -51,7 +51,7 @@ enum DerivedEquality {
 struct Signature {
     name: ExportedName,
     parameters: Vec<Type>,
-    result: Type,
+    result: Option<Type>,
 }
 
 pub(crate) fn resolve(source: &syntax::File) -> Result<Program, Error> {
@@ -177,10 +177,11 @@ pub(crate) fn resolve(source: &syntax::File) -> Result<Program, Error> {
         .map(|function| {
             let parameters = function.parameters.iter();
             let parameters = parameters.map(|parameter| ty(&types, &parameter.ty));
+            let result = function.result.as_ref();
             Ok(Signature {
                 name: ExportedName::from(function.name.text.as_str()),
                 parameters: parameters.collect::<Result<_, _>>()?,
-                result: ty(&types, &function.result)?,
+                result: result.map(|result| ty(&types, result)).transpose()?,
             })
         })
         .collect::<Result<Vec<_>, _>>()?;
@@ -463,7 +464,8 @@ mod tests {
     use crate::parse::parse;
     use crate::primitive::{Arithmetic, Equality, Logical, Operator, Ordering, Sign};
     use crate::program::{
-        Block, Constructed, Expr, Failure, Kind, Let, Local, LocalId, StrMethod, Usage,
+        Block, Constructed, Control, Expr, Failure, Kind, Let, Local, LocalId, Statement,
+        StrMethod, Usage,
     };
 
     #[test]
@@ -494,13 +496,13 @@ mod tests {
                     ty: ty.clone(),
                     usage: Usage::Read,
                 }],
-                result: ty.clone(),
+                result: Some(ty.clone()),
                 body: Block {
-                    lets: vec![],
-                    value: Box::new(Expr {
+                    statements: vec![],
+                    value: Some(Box::new(Expr {
                         ty,
                         kind: Kind::Local(LocalId(0)),
-                    }),
+                    })),
                 },
             };
             let functions = vec![expected];
@@ -637,7 +639,11 @@ mod tests {
                 ty: ty.clone(),
                 kind: Kind::Constructed(constructed),
             };
-            assert_eq!(*program.functions[0].body.value, expected, "{text}");
+            assert_eq!(
+                program.functions[0].body.value,
+                Some(Box::new(expected)),
+                "{text}"
+            );
         }
     }
 
@@ -667,8 +673,10 @@ mod tests {
                 ty: Type::Integer(Integer::U8),
                 kind: Kind::Try { operand, failure },
             };
-            let init = &program.functions[0].body.lets[0].init;
-            assert_eq!(*init, expected, "{written}");
+            let found = &program.functions[0].body.statements[0];
+            let is_expected =
+                matches!(found, Statement::Let(Let { init: Some(init), .. }) if *init == expected);
+            assert!(is_expected, "{written}");
         }
     }
 
@@ -736,7 +744,10 @@ mod tests {
             name: ExportedName::from("S"),
             fields: vec![(stored(), read)],
         };
-        assert_eq!(program.functions[0].body.value.kind, expected);
+        assert_eq!(
+            program.functions[0].body.value.as_ref().unwrap().kind,
+            expected
+        );
     }
 
     #[test]
@@ -1004,8 +1015,11 @@ mod tests {
                 fn f() -> bool {{ let b = {text}; true }}"
             );
             let program = resolve(&parse(&source).unwrap()).unwrap();
-            let init = &program.functions[0].body.lets[0].init;
-            assert_eq!(*init, Expr { ty, kind }, "{text}");
+            let expected = Expr { ty, kind };
+            let found = &program.functions[0].body.statements[0];
+            let is_expected =
+                matches!(found, Statement::Let(Let { init: Some(init), .. }) if *init == expected);
+            assert!(is_expected, "{text}");
         }
     }
 
@@ -1022,7 +1036,7 @@ mod tests {
         for (name, written, ty) in cases {
             let source = format!("fn f(a: {written}) -> {written} {{ a }} struct {name} {{}}");
             let program = resolve(&parse(&source).unwrap()).unwrap();
-            assert_eq!(program.functions[0].result, ty, "{source}");
+            assert_eq!(program.functions[0].result, Some(ty), "{source}");
         }
     }
 
@@ -1137,7 +1151,7 @@ mod tests {
                     right: Box::new(Expr { ty, kind: right }),
                 },
             });
-            assert_eq!(program.functions[0].body.value, expected, "{body}");
+            assert_eq!(program.functions[0].body.value, Some(expected), "{body}");
         }
     }
 
@@ -1162,7 +1176,10 @@ mod tests {
                 magnitude: 1,
             },
         };
-        assert_eq!(program.functions[0].body.lets[0].init, init);
+        let found = &program.functions[0].body.statements[0];
+        let is_expected =
+            matches!(found, Statement::Let(Let { init: Some(found), .. }) if *found == init);
+        assert!(is_expected, "{found:?}");
     }
 
     #[test]
@@ -1193,7 +1210,7 @@ mod tests {
                 kind: call,
             })),
         });
-        assert_eq!(functions[0].body.value, expected);
+        assert_eq!(functions[0].body.value, Some(expected));
     }
 
     #[test]
@@ -1205,31 +1222,31 @@ mod tests {
             kind: Kind::Local(LocalId(id)),
         };
         let then = Block {
-            lets: vec![Let {
+            statements: vec![Statement::Let(Let {
                 local: LocalId(2),
-                init: Expr {
+                init: Some(Expr {
                     ty: Type::Bool,
                     kind: Kind::Bool(false),
-                },
-            }],
-            value: Box::new(local(2)),
+                }),
+            })],
+            value: Some(Box::new(local(2))),
         };
         let expected = Block {
-            lets: vec![Let {
+            statements: vec![Statement::Let(Let {
                 local: LocalId(1),
-                init: local(0),
-            }],
-            value: Box::new(Expr {
+                init: Some(local(0)),
+            })],
+            value: Some(Box::new(Expr {
                 ty: Type::Bool,
-                kind: Kind::If {
+                kind: Kind::Control(Control::If {
                     condition: Box::new(local(1)),
                     then,
                     otherwise: Block {
-                        lets: vec![],
-                        value: Box::new(local(1)),
+                        statements: vec![],
+                        value: Some(Box::new(local(1))),
                     },
-                },
-            }),
+                }),
+            })),
         };
         assert_eq!(functions[0].body, expected);
     }
@@ -1358,7 +1375,11 @@ mod tests {
                 left: local(0, left_type),
                 right: local(1, right_type),
             };
-            assert_eq!(program.functions[0].body.value.kind, expected, "{source}");
+            assert_eq!(
+                program.functions[0].body.value.as_ref().unwrap().kind,
+                expected,
+                "{source}"
+            );
         }
     }
 
@@ -1417,8 +1438,10 @@ mod tests {
                     kind: Kind::Local(LocalId(0)),
                 });
                 let kind = Kind::StrMethod { method, receiver };
-                let init = &program.functions[0].body.lets[0].init;
-                assert_eq!(*init, Expr { ty, kind }, "{source}");
+                let expected = Expr { ty, kind };
+                let found = &program.functions[0].body.statements[0];
+                let is_expected = matches!(found, Statement::Let(Let { init: Some(init), .. }) if *init == expected);
+                assert!(is_expected, "{source}");
             }
         }
     }
@@ -1497,7 +1520,11 @@ mod tests {
                 left,
                 right,
             };
-            assert_eq!(program.functions[0].body.value.kind, expected, "{source}");
+            assert_eq!(
+                program.functions[0].body.value.as_ref().unwrap().kind,
+                expected,
+                "{source}"
+            );
         }
     }
 
@@ -1531,8 +1558,10 @@ mod tests {
                         storage: Storage::Direct,
                     },
                 };
-                let init = &program.functions[0].body.lets[0].init;
-                assert_eq!(*init, Expr { ty, kind }, "{source}");
+                let expected = Expr { ty, kind };
+                let found = &program.functions[0].body.statements[0];
+                let is_expected = matches!(found, Statement::Let(Let { init: Some(init), .. }) if *init == expected);
+                assert!(is_expected, "{source}");
             }
         }
     }
@@ -1594,7 +1623,7 @@ mod tests {
                 ],
             },
         });
-        assert_eq!(program.functions[0].body.value, expected);
+        assert_eq!(program.functions[0].body.value, Some(expected));
     }
 
     #[test]
@@ -1654,7 +1683,10 @@ mod tests {
             ty: Type::Reference(Rc::new(Type::Defined(TypeId(0)))),
             kind: Kind::Borrow(operand),
         };
-        assert_eq!(program.functions[0].body.lets[0].init, expected);
+        let found = &program.functions[0].body.statements[0];
+        let is_expected =
+            matches!(found, Statement::Let(Let { init: Some(found), .. }) if *found == expected);
+        assert!(is_expected, "{found:?}");
     }
 
     #[test]
@@ -1668,8 +1700,11 @@ mod tests {
                 kind: Kind::Local(LocalId(0)),
             });
             let kind = Kind::Dereference(operand);
-            let init = &program.functions[0].body.lets[0].init;
-            assert_eq!(*init, Expr { ty, kind }, "{written}");
+            let expected = Expr { ty, kind };
+            let found = &program.functions[0].body.statements[0];
+            let is_expected =
+                matches!(found, Statement::Let(Let { init: Some(init), .. }) if *init == expected);
+            assert!(is_expected, "{written}");
         }
     }
 
@@ -1684,7 +1719,7 @@ mod tests {
             ty: Type::Reference(Rc::new(Type::String)),
             kind: Kind::Borrow(operand),
         });
-        assert_eq!(program.functions[0].body.value, expected);
+        assert_eq!(program.functions[0].body.value, Some(expected));
     }
 
     #[test]
@@ -2197,7 +2232,9 @@ mod tests {
                     right: Box::new(right),
                 },
             };
-            assert_eq!(program.functions[0].body.lets[0].init, expected, "{body}");
+            let found = &program.functions[0].body.statements[0];
+            let is_expected = matches!(found, Statement::Let(Let { init: Some(found), .. }) if *found == expected);
+            assert!(is_expected, "{body}");
         }
     }
 
@@ -2222,7 +2259,7 @@ mod tests {
                 ty: ty.clone(),
                 kind,
             });
-            assert_eq!(program.functions[0].body.value, expected, "{body}");
+            assert_eq!(program.functions[0].body.value, Some(expected), "{body}");
         }
     }
 
@@ -2242,8 +2279,8 @@ mod tests {
             })
         };
         let block = |magnitude| Block {
-            lets: vec![],
-            value: integer(magnitude),
+            statements: vec![],
+            value: Some(integer(magnitude)),
         };
         let bool = |value| Expr {
             ty: Type::Bool,
@@ -2251,48 +2288,18 @@ mod tests {
         };
         let source = "fn f(a: i64) -> bool { let b = if true { 1 } else { 2 }; a == b }";
         let program = resolve(&parse(source).unwrap()).unwrap();
-        let kind = Kind::If {
+        let kind = Kind::Control(Control::If {
             condition: Box::new(bool(true)),
             then: block(1),
             otherwise: block(2),
-        };
+        });
         let expected = Expr {
             ty: ty.clone(),
             kind,
         };
-        assert_eq!(program.functions[0].body.lets[0].init, expected);
-    }
-
-    #[test]
-    fn when_resolve_with_block_then_returns_its_value_alone_without_lets() {
-        let ty = Type::Integer(Integer::U8);
-        let one = || Expr {
-            ty: ty.clone(),
-            kind: Kind::Integer {
-                ty: Integer::U8,
-                sign: Sign::Positive,
-                magnitude: 1,
-            },
-        };
-        let local = |id| Expr {
-            ty: ty.clone(),
-            kind: Kind::Local(LocalId(id)),
-        };
-        let block = Expr {
-            ty: ty.clone(),
-            kind: Kind::Block(Block {
-                lets: vec![Let {
-                    local: LocalId(0),
-                    init: one(),
-                }],
-                value: Box::new(local(0)),
-            }),
-        };
-        let cases = [("{ { 1 } }", one()), ("{ let a = 1; a }", block)];
-        for (body, expected) in cases {
-            let source = format!("fn f() -> u8 {{ {body} }}");
-            let program = resolve(&parse(&source).unwrap()).unwrap();
-            assert_eq!(*program.functions[0].body.value, expected, "{body}");
-        }
+        let found = &program.functions[0].body.statements[0];
+        let is_expected =
+            matches!(found, Statement::Let(Let { init: Some(found), .. }) if *found == expected);
+        assert!(is_expected, "{found:?}");
     }
 }
