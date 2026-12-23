@@ -46,7 +46,7 @@ impl Inference<'_> {
         };
         let open = |slot| Inferred::Value(Value::Open(slot));
         let read_before = self.reads.len();
-        let receiver = self.expr(receiver, None)?;
+        let receiver = self.receiver(receiver)?;
         let (_, value) = self.unknowns.behind(receiver.ty);
         let (returned, kind) = match (value, method.text.as_str(), arguments) {
             (Value::Open(_), _, _) => {
@@ -163,6 +163,17 @@ impl Inference<'_> {
         Ok(Expr { ty, kind }.into())
     }
 
+    fn receiver(&mut self, source: &syntax::Expr) -> Result<OpenExpr, Error> {
+        let syntax::Kind::Dereference(operand) = &source.kind else {
+            return self.expr(source, None);
+        };
+        let operand = self.expr(operand, None)?;
+        match self.unknowns.found(operand.ty) {
+            Inferred::Value(Value::Str | Value::String) => Ok(operand),
+            _ => self.dereferenced(source.line, operand),
+        }
+    }
+
     fn cloned(&mut self, line: usize, receiver: OpenExpr) -> OpenExpr {
         let ty = match self.unknowns.found(receiver.ty) {
             Inferred::Reference(to) => Inferred::Value(Value::Open(to)),
@@ -260,6 +271,23 @@ mod tests {
                     "{value} as {written}: {program:?}"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn when_method_with_dereferenced_text_then_returns_a_value_of_its_type() {
+        let cases = [
+            ("(*a).len()", "usize"),
+            ("(*a).is_empty()", "bool"),
+            ("(*a).to_string()", "String"),
+            ("(*b).len()", "usize"),
+            ("(**b).len()", "usize"),
+            ("(*c).len()", "usize"),
+        ];
+        for (value, ty) in cases {
+            let source = format!("fn f(a: &str, b: &String, c: String) -> {ty} {{ {value} }}");
+            let program = resolve(&parse(&source).unwrap());
+            assert!(program.is_ok(), "{value}: {program:?}");
         }
     }
 

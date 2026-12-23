@@ -485,6 +485,23 @@ impl<'a> Inference<'a> {
         }
     }
 
+    fn dereferenced(&self, line: usize, operand: OpenExpr) -> Result<OpenExpr, Error> {
+        let reason = match self.unknowns.found(operand.ty) {
+            Inferred::Reference(to) => {
+                return Ok(Expr {
+                    ty: Inferred::Value(Value::Open(to)),
+                    kind: Kind::Dereference(Box::new(operand)),
+                });
+            }
+            Inferred::Value(Value::Str) => Reason::Meaning {
+                construct: "operator on a string",
+                name: "*".to_string(),
+            },
+            Inferred::Value(_) => Reason::Types,
+        };
+        Err(Error { line, reason })
+    }
+
     fn expr(
         &mut self,
         source: &syntax::Expr,
@@ -577,14 +594,7 @@ impl<'a> Inference<'a> {
             }
             syntax::Kind::Dereference(operand) => {
                 let operand = self.expr(operand, None)?;
-                match self.unknowns.found(operand.ty) {
-                    Inferred::Reference(to) => Ok(Expr {
-                        ty: Inferred::Value(Value::Open(to)),
-                        kind: Kind::Dereference(Box::new(operand)),
-                    }),
-                    Inferred::Value(Value::Str) => unsupported("operator on a string", "*"),
-                    Inferred::Value(_) => mistyped(),
-                }
+                self.dereferenced(line, operand)
             }
             syntax::Kind::Not(operand) => {
                 let operand = self.expr(operand, None)?;
