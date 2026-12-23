@@ -900,6 +900,12 @@ impl<'a> Inference<'a> {
                 (references, found @ (Value::Defined(..) | Value::Parameter(_))),
                 (expected, Value::Object(object)),
             ] if references == expected => (found, object),
+            [(1.., Value::Open(_)), (_, Value::Object(object))] => {
+                let construct = "value without a known type as dyn";
+                let name = self.items.traits[object.0].source.name.text.clone();
+                let reason = Reason::Meaning { construct, name };
+                return Err(Error { line, reason });
+            }
             _ => return Ok(expr),
         };
         if let Value::Defined(id, _) = found
@@ -956,9 +962,17 @@ impl<'a> Inference<'a> {
                 }
                 (NamedItem::Library(library), "new", [inside]) if library == "Box" => {
                     if let Some(expected) = expected
-                        && let Inferred::Value(Value::Object(_)) = self.unknowns.found(expected)
+                        && let Inferred::Value(Value::Object(object)) =
+                            self.unknowns.found(expected)
                     {
-                        return self.typed(inside, expected);
+                        let value = self.expr(inside, Some(expected))?;
+                        if let Value::Open(_) = self.unknowns.behind(value.ty).1 {
+                            let declared = &self.items.traits[object.0];
+                            let name = declared.source.name.text.clone();
+                            return unsupported("value without a known type as dyn", name);
+                        }
+                        self.coerce(inside.line, value.ty, expected)?;
+                        return Ok(value);
                     }
                 }
                 (NamedItem::Library(library), "new", []) if library == "Vec" => {
@@ -1670,6 +1684,28 @@ mod tests {
             let name = name.to_string();
             let reason = Reason::Meaning { construct, name };
             let expected = Err(Error { line, reason });
+            assert_eq!(
+                resolve(&parse(0, &source).unwrap().items.into()),
+                expected,
+                "{body}"
+            );
+        }
+    }
+
+    #[test]
+    fn when_as_expected_with_value_whose_type_is_open_then_returns_the_trait() {
+        let cases = [
+            "match b.get(0) { Some(c) => g(\nc), None => {} } b.push(a);",
+            "match b.pop() { Some(c) => h(\nBox::new(c)), None => {} } b.push(a);",
+        ];
+        for body in cases {
+            let source = format!(
+                "trait T {{}} struct S {{}} impl T for S {{}} fn g(a: &dyn T) {{}} fn h(a: Box<dyn T>) {{}} fn f(a: S) {{ let mut b = Vec::new(); {body} }}"
+            );
+            let construct = "value without a known type as dyn";
+            let name = "T".to_string();
+            let reason = Reason::Meaning { construct, name };
+            let expected = Err(Error { line: 2, reason });
             assert_eq!(
                 resolve(&parse(0, &source).unwrap().items.into()),
                 expected,
