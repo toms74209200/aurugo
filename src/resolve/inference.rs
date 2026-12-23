@@ -18,8 +18,7 @@ use crate::resolve::inference::methods::Sought;
 use crate::resolve::inference::statements::{Enclosing, End, Evaluated};
 use crate::resolve::names::{FreeFunction, NamedItem, Namespace};
 use crate::resolve::unknowns::{
-    Demand, Inferred, Literal, Mismatch, Origin, Slot, Slots, Unknown, Unknowns, Unsolved, Value,
-    Within,
+    Demand, Inferred, Mismatch, Origin, Slot, Slots, Unknown, Unknowns, Unsolved, Value, Within,
 };
 use crate::resolve::{
     CalledFunction, Conversion, Declaration, DeclaredFunction, Field, HASH_MAP, Inside, Items, Own,
@@ -226,9 +225,6 @@ pub(super) fn function<'a>(
     }
     let solution = inference.unknowns.solve().map_err(|unsolved| {
         let (line, construct, name) = match unsolved {
-            Unsolved::Integer(Literal { line, magnitude }) => {
-                (line, "type of the integer", magnitude.to_string())
-            }
             Unsolved::Argument(Origin { line, of }) => (line, "type argument of", of.to_string()),
             Unsolved::Size(Origin { line, of }) => {
                 (line, "size of the type inside", of.to_string())
@@ -1064,7 +1060,7 @@ impl<'a> Inference<'a> {
                         None => return unsupported("type", suffix),
                     },
                 };
-                let ty = self.unknowns.integer(Literal { line, magnitude }, suffix);
+                let ty = self.unknowns.integer(suffix);
                 let sign = Sign::Positive;
                 Ok(Expr {
                     ty: Inferred::Value(Value::OpenInteger(ty)),

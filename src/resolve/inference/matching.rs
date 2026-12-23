@@ -12,7 +12,7 @@ use crate::resolve::inference::statements::Evaluated;
 use crate::resolve::inference::{Inference, OpenField, OpenVariant};
 use crate::resolve::integer;
 use crate::resolve::names::{NamedItem, Namespace};
-use crate::resolve::unknowns::{Inferred, Literal, Slot, Unknown, Unknowns, Value};
+use crate::resolve::unknowns::{Inferred, Slot, Unknown, Unknowns, Value};
 use crate::syntax;
 
 #[derive(Clone, Copy)]
@@ -288,7 +288,7 @@ impl Inference<'_> {
                     0 => Sign::Positive,
                     _ => *sign,
                 };
-                let ty = self.unknowns.integer(Literal { line, magnitude }, suffix);
+                let ty = self.unknowns.integer(suffix);
                 let value = Constant::Integer { sign, magnitude };
                 (Value::OpenInteger(ty), Case::Constant(value))
             }

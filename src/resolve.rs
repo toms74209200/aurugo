@@ -1638,6 +1638,36 @@ mod tests {
     }
 
     #[test]
+    fn when_resolve_with_integer_that_nothing_sets_then_returns_it_as_i32() {
+        let cases = [
+            "let a = 1;",
+            "1;",
+            "let a = 1 < 2;",
+            "let a = 1; let b = a + 1;",
+            "let a = { 1 } == if true { 2 } else { 3 };",
+            "let a = loop { break 1; };",
+            "let a = match 1 { 1 => true, _ => false };",
+            "let a = vec![1].len();",
+            "let a; a = 1;",
+            "for a in 0..3 {}",
+            "let a = Some(1);",
+            "let a = S { b: 1 };",
+            "g(1);",
+        ];
+        for body in cases {
+            let source = format!("struct S<T> {{ b: T }} fn g<T>(a: T) {{}} fn f() {{ {body} }}");
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
+            let found = format!("{:?}", program.functions[1].body);
+            let types: Vec<&str> = found.split("Integer { ty: ").skip(1).collect();
+            let is_i32 = |ty: &&str| ty.starts_with("I32,");
+            assert!(
+                !types.is_empty() && types.iter().all(is_i32),
+                "{body}: {found}"
+            );
+        }
+    }
+
+    #[test]
     fn when_resolve_with_reference_to_string_in_constructor_then_returns_str_where_expected() {
         let accepted = [
             "g(Some(a))",
@@ -2637,11 +2667,6 @@ mod tests {
                 "HashMap",
             ),
             (
-                "fn f() -> usize { vec![1].len() }",
-                "type of the integer",
-                "1",
-            ),
-            (
                 "fn f(a: Vec) -> bool { true }",
                 "number of type arguments for",
                 "Vec",
@@ -3019,12 +3044,6 @@ mod tests {
             ("fn f(a: str) -> bool { true }", "type", "str"),
             ("fn f() -> bool { let a: char = b; true }", "type", "char"),
             ("fn f() -> bool { 1u128 == 2 }", "type", "u128"),
-            (
-                "fn f() -> bool { let a = 1; true }",
-                "type of the integer",
-                "1",
-            ),
-            ("fn f() -> bool { 1 < 2 }", "type of the integer", "1"),
             ("fn f() -> bool { b }", "name", "b"),
             ("fn f() -> bool { let b = b; true }", "name", "b"),
             ("fn f() -> bool { !b }", "name", "b"),
@@ -3051,11 +3070,6 @@ mod tests {
             ("fn f() -> bool { !{ let a = b; a } }", "name", "b"),
             ("fn f() -> bool { !{ let a = true; b } }", "name", "b"),
             ("fn f() -> bool { ({ let a = true; a }) == a }", "name", "a"),
-            (
-                "fn f() -> bool { ({ 1 } == if true { 2 } else { 3 }) }",
-                "type of the integer",
-                "1",
-            ),
             ("fn f(a: u8) -> u8 { !a }", "operator on an integer", "!"),
             ("fn f() -> u8 { !1 }", "operator on an integer", "!"),
             ("fn f() -> bool { true < false }", "ordering of", "bool"),
