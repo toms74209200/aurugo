@@ -112,6 +112,16 @@ impl Lowering<'_, '_> {
             Statement::Change { place, change } => self.change(place, change),
             Statement::Break { target, value } => self.left(*target, value.as_ref()),
             Statement::Continue(target) => vec![self.continued(*target)],
+            Statement::Print {
+                stream,
+                ending,
+                message,
+            } => self.print(*stream, *ending, message),
+            Statement::Panic(message) => {
+                let Lifted { before, value } = self.text(message);
+                let panic = go::Statement::Panic(value);
+                before.into_iter().chain([panic]).collect()
+            }
             Statement::Return(None) => vec![go::Statement::Return(None)],
             Statement::Return(Some(value)) => self.deliver(value, &Destination::Return),
         }

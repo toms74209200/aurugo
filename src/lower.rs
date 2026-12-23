@@ -3,6 +3,7 @@ mod derived;
 mod generics;
 mod loops;
 mod matching;
+mod messages;
 mod places;
 mod statements;
 
@@ -20,7 +21,7 @@ use crate::names::{ExportedName, HelperName, LocalName, Package, PackageName, Sc
 use crate::primitive::{Ability, Arithmetic, Derived, Division, Equality, Integer, Operator, Sign};
 use crate::program::{
     Call, Callee, Content, Definition, Expr, Failure, Function, Interface, Kind, Local, LocalId,
-    Lookup, ParameterId, Passing, Position, Program, Receiver, Size, Storage, StoredField,
+    Lookup, Message, ParameterId, Passing, Position, Program, Receiver, Size, Storage, StoredField,
     StrMethod, Type,
 };
 
@@ -378,7 +379,6 @@ fn form(source: &Expr<Type>) -> Form {
         | Kind::Unit(_)
         | Kind::EmptyMap => Form::Expression,
         Kind::Borrow(operand)
-        | Kind::Formatted(operand)
         | Kind::Clone(operand)
         | Kind::Dereference(operand)
         | Kind::Not(operand)
@@ -417,7 +417,10 @@ fn form(source: &Expr<Type>) -> Form {
             let forms = call.operands().into_iter().map(form);
             forms.max().unwrap_or(Form::Expression)
         }
-        Kind::List(values) => {
+        Kind::Formatted(Message {
+            arguments: values, ..
+        })
+        | Kind::List(values) => {
             let forms = values.iter().map(form);
             forms.max().unwrap_or(Form::Expression)
         }
@@ -781,15 +784,7 @@ impl Lowering<'_, '_> {
                 };
                 Lifted { before, value }
             }
-            Kind::Formatted(operand) => {
-                let Lifted { before, value } = self.value(operand);
-                self.support.packages.insert(Package::Fmt);
-                let value = go::Expr::Call {
-                    callee: go::Callee::Sprint,
-                    arguments: vec![converted(value, ty(self.support.named, &operand.ty))],
-                };
-                Lifted { before, value }
-            }
+            Kind::Formatted(message) => self.text(message),
             Kind::Clone(operand) => {
                 let Lifted { before, value } = self.value(operand);
                 let value = self.support.cloned(&source.ty, value);

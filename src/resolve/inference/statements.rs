@@ -610,6 +610,24 @@ impl<'a> Inference<'a> {
                 self.loops[target.0].end = self.joined(line, end, left.ty())?;
                 Ok(left.leaving(|value| Statement::Break { target, value }))
             }
+            syntax::Kind::Macro(syntax::Macro::Print {
+                stream,
+                ending,
+                message,
+            }) => {
+                let message = self.message(message)?;
+                let (stream, ending) = (*stream, *ending);
+                let print = Statement::Print {
+                    stream,
+                    ending,
+                    message,
+                };
+                Ok(print.into())
+            }
+            syntax::Kind::Macro(syntax::Macro::Panic(message)) => Ok(Evaluated {
+                statements: vec![Statement::Panic(self.message(message)?)],
+                end: End::Never,
+            }),
             syntax::Kind::Continue { label } => {
                 let target = self.target(line, "continue", label.as_ref())?;
                 Ok(Evaluated {

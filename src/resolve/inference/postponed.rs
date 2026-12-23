@@ -10,6 +10,7 @@ pub(super) enum Postponed {
     Comparison(Comparison),
     Calculation(Calculation),
     Borrow { line: usize, operand: Inferred },
+    Shown { line: usize, ty: Inferred },
 }
 
 #[derive(Clone, Copy)]
@@ -64,6 +65,17 @@ impl Inference<'_> {
                     },
                 }),
             },
+            Postponed::Shown { line, ty } => match self.unknowns.behind(ty).1 {
+                Value::Bool
+                | Value::Integer(_)
+                | Value::OpenInteger(_)
+                | Value::Str
+                | Value::String => Ok(()),
+                _ => {
+                    let reason = Reason::Types;
+                    Err(Error { line, reason })
+                }
+            },
         }
     }
 
@@ -91,6 +103,7 @@ impl Inference<'_> {
                 }
             }
             Postponed::Borrow { operand, .. } => is_open(*operand),
+            Postponed::Shown { ty, .. } => is_open(*ty),
         }
     }
 
@@ -115,7 +128,10 @@ impl Inference<'_> {
                     name: written.to_string(),
                 },
             }),
-            Postponed::Key(_) | Postponed::Comparison(_) | Postponed::Borrow { .. } => None,
+            Postponed::Key(_)
+            | Postponed::Comparison(_)
+            | Postponed::Borrow { .. }
+            | Postponed::Shown { .. } => None,
         })
     }
 
@@ -264,6 +280,11 @@ mod tests {
             ("b + &t", "t"),
             ("{ let mut d = b; d += s; d }", "t"),
             ("*&b", "n"),
+            ("format!(\"{b}\")", "n"),
+            ("format!(\"{b}\")", "s"),
+            ("format!(\"{b}\")", "&t"),
+            ("format!(\"{b}\")", "true"),
+            ("format!(\"{:b$}\", s)", "s.len()"),
         ];
         for (value, later) in cases {
             let source = format!(
@@ -417,6 +438,7 @@ mod tests {
             ("b < b", "true", refused("ordering of", "bool")),
             ("b == s", "true", Reason::Types),
             ("&b", "&n", refused("operator on a reference", "&")),
+            ("format!(\"{b}\")", "p", Reason::Types),
         ];
         for (value, later, reason) in cases {
             let source = format!(

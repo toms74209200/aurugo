@@ -96,6 +96,57 @@ pub(crate) enum Sign {
     Negative,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum Alignment {
+    Left,
+    Center,
+    Right,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum Width<Argument> {
+    Literal(u16),
+    Argument(Argument),
+}
+
+#[derive(Debug, PartialEq)]
+pub(crate) struct Padding<Argument> {
+    pub(crate) fill: char,
+    pub(crate) alignment: Option<Alignment>,
+    pub(crate) has_zeros: bool,
+    pub(crate) width: Width<Argument>,
+}
+
+impl<A> Padding<A> {
+    pub(crate) fn try_map<'a, B, E>(
+        &'a self,
+        argument: impl FnOnce(&'a A) -> Result<B, E>,
+    ) -> Result<Padding<B>, E> {
+        let width = match &self.width {
+            Width::Literal(width) => Width::Literal(*width),
+            Width::Argument(width) => Width::Argument(argument(width)?),
+        };
+        Ok(Padding {
+            fill: self.fill,
+            alignment: self.alignment,
+            has_zeros: self.has_zeros,
+            width,
+        })
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum Stream {
+    Output,
+    Error,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum Ending {
+    Open,
+    Line,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

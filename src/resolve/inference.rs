@@ -1,4 +1,5 @@
 mod matching;
+mod messages;
 mod methods;
 mod postponed;
 mod statements;
@@ -1294,10 +1295,12 @@ impl<'a> Inference<'a> {
             syntax::Kind::Path { path, fields } if self.called_function(path, fields).is_none() => {
                 self.by_path(line, path, fields, expected)
             }
-            syntax::Kind::Macro { name, elements } => {
-                if name != "vec" {
-                    return unsupported("macro", name);
-                }
+            syntax::Kind::Macro(syntax::Macro::Other(name)) => unsupported("macro", name),
+            syntax::Kind::Macro(syntax::Macro::Format(message)) => Ok(Expr {
+                ty: Inferred::Value(Value::String),
+                kind: Kind::Formatted(self.message(message)?),
+            }),
+            syntax::Kind::Macro(syntax::Macro::Vec(elements)) => {
                 let element = self.unknowns.vec(line, expected);
                 let kind = match elements {
                     syntax::Elements::Listed(elements) => {
@@ -1427,6 +1430,7 @@ impl<'a> Inference<'a> {
                 Ok(Expr { ty, kind })
             }
             syntax::Kind::Path { .. }
+            | syntax::Kind::Macro(syntax::Macro::Print { .. } | syntax::Macro::Panic(_))
             | syntax::Kind::If { .. }
             | syntax::Kind::Match { .. }
             | syntax::Kind::Method { .. }

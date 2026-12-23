@@ -166,6 +166,7 @@ names_of_go!(
         Cmp "cmp",
         Fmt "fmt",
         Maps "maps",
+        Os "os",
         Slices "slices",
     }
 );
@@ -197,6 +198,10 @@ names_of_go!(
         CloneMaps "cloneMaps",
         CloneOptions "cloneOptions",
         CloneResults "cloneResults",
+        PadStart "padStart",
+        PadBoth "padBoth",
+        PadEnd "padEnd",
+        CheckedWidth "checkedWidth",
     }
 );
 
@@ -226,7 +231,11 @@ impl HelperName {
             | HelperName::CloneSlices
             | HelperName::CloneMaps
             | HelperName::CloneOptions
-            | HelperName::CloneResults => false,
+            | HelperName::CloneResults
+            | HelperName::PadStart
+            | HelperName::PadBoth
+            | HelperName::PadEnd
+            | HelperName::CheckedWidth => false,
         }
     }
 }

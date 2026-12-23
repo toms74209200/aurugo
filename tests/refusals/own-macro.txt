@@ -1,0 +1,1 @@
+line 1: unsupported: `macro_rules`, expected a function, a struct, an enum, a trait, an impl block or a module

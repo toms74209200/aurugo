@@ -6,7 +6,8 @@ use crate::library::{Constructor, LibraryType, NEW_BOX, Shared};
 use crate::modules::ModuleId;
 use crate::names::{ExportedName, HelperName, LocalName, Package, PackageName, Predeclared};
 use crate::primitive::{
-    Ability, Derived, Division, Equality, Integer, Logical, Operator, Ordering, Sign,
+    Ability, Derived, Division, Ending, Equality, Integer, Logical, Operator, Ordering, Sign,
+    Stream, Width,
 };
 
 #[derive(Debug, PartialEq)]
@@ -199,7 +200,11 @@ pub(crate) enum Statement {
         subject: Subject,
         variant: Instance,
     },
-    Panic,
+    Panic(Expr),
+    Print {
+        stream: Stream,
+        printed: Printed,
+    },
     Block(Vec<Statement>),
     For {
         label: Option<LocalName>,
@@ -380,6 +385,34 @@ pub(crate) enum Expr {
         derived: Derived,
         by: Derivation,
     },
+    Formatted(Vec<Format>),
+}
+
+#[derive(Debug, PartialEq)]
+pub(crate) enum Printed {
+    Value(Option<Expr>, Ending),
+    Format(Vec<Format>),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum Format {
+    Text(String),
+    Value(Verb, Expr),
+    Padded(Padded, Width<Expr>, Verb, Expr),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum Verb {
+    Integer,
+    Text,
+    Value,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum Padded {
+    Start,
+    End,
+    Zeros,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -1045,6 +1078,46 @@ impl HelperName {
 	return value
 }"#,
             ),
+            HelperName::PadStart => (
+                "returns the text with fills before it, up to a width in characters.",
+                r#"(text string, width int, fill string) string {
+	for range width - len([]rune(text)) {
+		text = fill + text
+	}
+	return text
+}"#,
+            ),
+            HelperName::PadBoth => (
+                "returns the text with fills on both sides, up to a width in characters.",
+                r#"(text string, width int, fill string) string {
+	for missing := width - len([]rune(text)); missing > 0; missing-- {
+		if missing%2 == 0 {
+			text = fill + text
+		} else {
+			text += fill
+		}
+	}
+	return text
+}"#,
+            ),
+            HelperName::PadEnd => (
+                "returns the text with fills after it, up to a width in characters.",
+                r#"(text string, width int, fill string) string {
+	for range width - len([]rune(text)) {
+		text += fill
+	}
+	return text
+}"#,
+            ),
+            HelperName::CheckedWidth => (
+                "returns the width, or panics if it is more than Rust can format.",
+                r#"(width uint) int {
+	if width > 65535 {
+		panic("Formatting argument out of range")
+	}
+	return int(width)
+}"#,
+            ),
             HelperName::CloneSlices => (
                 "returns a function that copies a slice, and its values with clone.",
                 r#"[T any](clone func(value T) T) func(values []T) []T {
@@ -1300,7 +1373,34 @@ impl Statement {
                 let value = value.as_ref().map_or("_".to_string(), LocalName::to_string);
                 writeln!(f, "{indent}{value}, {holds} := {subject}.({variant})")
             }
-            Statement::Panic => writeln!(f, "{indent}{}(\"unreachable\")", Predeclared::Panic),
+            Statement::Panic(value) => writeln!(f, "{indent}{}({value})", Predeclared::Panic),
+            Statement::Print { stream, printed } => {
+                let name = match (stream, printed) {
+                    (Stream::Output, Printed::Value(_, Ending::Open)) => "Print",
+                    (Stream::Output, Printed::Value(_, Ending::Line)) => "Println",
+                    (Stream::Output, Printed::Format(_)) => "Printf",
+                    (Stream::Error, Printed::Value(_, Ending::Open)) => "Fprint",
+                    (Stream::Error, Printed::Value(_, Ending::Line)) => "Fprintln",
+                    (Stream::Error, Printed::Format(_)) => "Fprintf",
+                };
+                write!(f, "{indent}{}.{name}(", Package::Fmt)?;
+                let (separator, spacing) = match stream {
+                    Stream::Output => ("", Spacing::Wide),
+                    Stream::Error => {
+                        write!(f, "{}.Stderr", Package::Os)?;
+                        (", ", Spacing::Tight)
+                    }
+                };
+                match printed {
+                    Printed::Value(None, _) => {}
+                    Printed::Value(Some(value), _) => {
+                        f.write_str(separator)?;
+                        value.write(f, Precedence::Lowest, spacing, Place::Anywhere)?;
+                    }
+                    Printed::Format(format) => write!(f, "{separator}{}", Arguments(format))?,
+                }
+                f.write_str(")\n")
+            }
             Statement::Block(inside) => {
                 writeln!(f, "{indent}{{")?;
                 for statement in inside {
@@ -1571,6 +1671,90 @@ impl Display for Expr {
     }
 }
 
+fn write_escaped(f: &mut Formatter<'_>, text: &str) -> Result {
+    for character in text.chars() {
+        match character {
+            '"' | '\\' => write!(f, "\\{character}")?,
+            '\n' => f.write_str("\\n")?,
+            '\r' => f.write_str("\\r")?,
+            '\t' => f.write_str("\\t")?,
+            '\0'..' '
+            | '\u{7f}'..='\u{9f}'
+            | '\u{a0}'
+            | '\u{ad}'
+            | '\u{61c}'
+            | '\u{1680}'
+            | '\u{180e}'
+            | '\u{2000}'..='\u{200f}'
+            | '\u{2028}'..='\u{202f}'
+            | '\u{205f}'..='\u{206f}'
+            | '\u{feff}'
+            | '\u{fff9}'..='\u{fffb}' => {
+                write!(f, "\\u{:04x}", u32::from(character))?;
+            }
+            '\u{e0000}'..='\u{e0fff}' => {
+                write!(f, "\\U{:08x}", u32::from(character))?;
+            }
+            visible => write!(f, "{visible}")?,
+        }
+    }
+    Ok(())
+}
+
+impl Display for Verb {
+    fn fmt(&self, f: &mut Formatter<'_>) -> Result {
+        f.write_str(match self {
+            Verb::Integer => "d",
+            Verb::Text => "s",
+            Verb::Value => "v",
+        })
+    }
+}
+
+struct Arguments<'a>(&'a [Format]);
+
+impl Display for Arguments<'_> {
+    fn fmt(&self, f: &mut Formatter<'_>) -> Result {
+        let Arguments(format) = self;
+        f.write_str("\"")?;
+        for part in *format {
+            match part {
+                Format::Text(text) => write_escaped(f, &text.replace('%', "%%"))?,
+                Format::Value(verb, _) => write!(f, "%{verb}")?,
+                Format::Padded(padded, width, verb, _) => {
+                    let flag = match padded {
+                        Padded::Start => "",
+                        Padded::End => "-",
+                        Padded::Zeros => "0",
+                    };
+                    match width {
+                        Width::Literal(width) => write!(f, "%{flag}{width}{verb}")?,
+                        Width::Argument(_) => write!(f, "%{flag}*{verb}")?,
+                    }
+                }
+            }
+        }
+        f.write_str("\"")?;
+        for argument in format.iter().flat_map(Format::arguments) {
+            f.write_str(", ")?;
+            argument.write(f, Precedence::Lowest, Spacing::Tight, Place::Anywhere)?;
+        }
+        Ok(())
+    }
+}
+
+impl Format {
+    fn arguments(&self) -> Vec<&Expr> {
+        match self {
+            Format::Text(_) => Vec::new(),
+            Format::Value(_, value) | Format::Padded(_, Width::Literal(_), _, value) => {
+                vec![value]
+            }
+            Format::Padded(_, Width::Argument(width), _, value) => vec![width, value],
+        }
+    }
+}
+
 impl Expr {
     pub(crate) fn has_effect(&self) -> bool {
         let reads = |part: &Expr| match part {
@@ -1584,6 +1768,7 @@ impl Expr {
     pub(crate) fn calls(&self) -> bool {
         self.any(&|part| match part {
             Expr::Call { callee, .. } => callee.is_function(),
+            Expr::Formatted(_) => true,
             _ => false,
         })
     }
@@ -1592,6 +1777,7 @@ impl Expr {
         match self {
             Expr::Index { .. } => true,
             Expr::Call { callee, .. } if callee.is_function() => false,
+            Expr::Formatted(_) => false,
             _ => {
                 let mut parts = self.parts().into_iter();
                 parts.any(Expr::has_index_outside_calls)
@@ -1622,6 +1808,7 @@ impl Expr {
             | Expr::Constant(_)
             | Expr::Pointer(_)
             | Expr::Function { .. }
+            | Expr::Formatted(_)
             | Expr::Call { .. } => self,
             Expr::Not(inside) => Expr::Not(changed(inside)),
             Expr::Unboxed(inside) => Expr::Unboxed(changed(inside)),
@@ -1705,6 +1892,7 @@ impl Expr {
                 std::iter::once(&**first).chain(more.iter()).collect()
             }
             Expr::Division { dividend, .. } => vec![dividend],
+            Expr::Formatted(format) => format.iter().flat_map(Format::arguments).collect(),
             Expr::Struct { fields, .. } => fields.iter().map(|(_, value)| value).collect(),
             Expr::Field { receiver, .. } => vec![receiver],
             Expr::Index { receiver, index } => vec![receiver, index],
@@ -1742,32 +1930,7 @@ impl Expr {
             } => write!(f, "-{magnitude}"),
             Expr::Text(value) => {
                 f.write_str("\"")?;
-                for character in value.chars() {
-                    match character {
-                        '"' | '\\' => write!(f, "\\{character}")?,
-                        '\n' => f.write_str("\\n")?,
-                        '\r' => f.write_str("\\r")?,
-                        '\t' => f.write_str("\\t")?,
-                        '\0'..' '
-                        | '\u{7f}'..='\u{9f}'
-                        | '\u{a0}'
-                        | '\u{ad}'
-                        | '\u{61c}'
-                        | '\u{1680}'
-                        | '\u{180e}'
-                        | '\u{2000}'..='\u{200f}'
-                        | '\u{2028}'..='\u{202f}'
-                        | '\u{205f}'..='\u{206f}'
-                        | '\u{feff}'
-                        | '\u{fff9}'..='\u{fffb}' => {
-                            write!(f, "\\u{:04x}", u32::from(character))?;
-                        }
-                        '\u{e0000}'..='\u{e0fff}' => {
-                            write!(f, "\\U{:08x}", u32::from(character))?;
-                        }
-                        visible => write!(f, "{visible}")?,
-                    }
-                }
+                write_escaped(f, value)?;
                 f.write_str("\"")
             }
             Expr::Local(name) => write!(f, "{name}"),
@@ -1843,6 +2006,9 @@ impl Expr {
                 write!(f, "{symbol}{}", Expr::Integer { sign, magnitude })
             }
             Expr::Call { callee, arguments } => write_call(f, callee, arguments, spacing, place),
+            Expr::Formatted(format) => {
+                write!(f, "{}.Sprintf({})", Package::Fmt, Arguments(format))
+            }
             Expr::Struct { item, fields } => {
                 if place == Place::BeforeBlock {
                     return write!(f, "({self})");
@@ -2382,7 +2548,7 @@ mod tests {
                 (either(local(&a), vec![local(&b)]), returned(true)),
                 (either(Expr::Bool(true), vec![]), returned(false)),
             ],
-            otherwise: vec![Statement::Panic],
+            otherwise: vec![Statement::Panic(Expr::Text("unreachable".to_string()))],
         };
         let on_types = |name| Statement::TypeSwitch {
             name,
@@ -2519,14 +2685,32 @@ mod tests {
         let cases = [
             (vec![], Else::Nothing),
             (vec![Statement::If(branches())], Else::If(branches())),
-            (vec![Statement::Panic], block(Statement::Panic, vec![])),
             (
-                vec![Statement::If(branches()), Statement::Panic],
-                block(Statement::If(branches()), vec![Statement::Panic]),
+                vec![Statement::Panic(Expr::Text("unreachable".to_string()))],
+                block(
+                    Statement::Panic(Expr::Text("unreachable".to_string())),
+                    vec![],
+                ),
             ),
             (
-                vec![Statement::Panic, Statement::If(branches())],
-                block(Statement::Panic, vec![Statement::If(branches())]),
+                vec![
+                    Statement::If(branches()),
+                    Statement::Panic(Expr::Text("unreachable".to_string())),
+                ],
+                block(
+                    Statement::If(branches()),
+                    vec![Statement::Panic(Expr::Text("unreachable".to_string()))],
+                ),
+            ),
+            (
+                vec![
+                    Statement::Panic(Expr::Text("unreachable".to_string())),
+                    Statement::If(branches()),
+                ],
+                block(
+                    Statement::Panic(Expr::Text("unreachable".to_string())),
+                    vec![Statement::If(branches())],
+                ),
             ),
         ];
         for (statements, expected) in cases {
@@ -2858,6 +3042,10 @@ func F() {
             (HelperName::CloneMaps, "cloneMaps"),
             (HelperName::CloneOptions, "cloneOptions"),
             (HelperName::CloneResults, "cloneResults"),
+            (HelperName::PadStart, "padStart"),
+            (HelperName::PadBoth, "padBoth"),
+            (HelperName::PadEnd, "padEnd"),
+            (HelperName::CheckedWidth, "checkedWidth"),
         ];
         for (helper, name) in cases {
             let package = format!("p{}", RandomState::new().hash_one("package"));
@@ -2868,7 +3056,7 @@ func F() {
             let text = file.to_string();
             let functions = text.lines().filter(|line| line.starts_with("func "));
             let names: Vec<_> = functions
-                .filter_map(|line| line.split('[').next())
+                .filter_map(|line| line.split(['[', '(']).next())
                 .collect();
             assert_eq!(names, [format!("func {name}")]);
         }

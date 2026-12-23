@@ -1,13 +1,14 @@
 mod combinator;
+mod format;
 mod grammar;
 mod lexer;
 mod quoted;
 mod token;
 
-use crate::error::{Error, Reason};
+use crate::error::Error;
 use crate::syntax::File;
-use combinator::{Failure, Input};
-use lexer::{Kind, Token};
+use combinator::Input;
+use lexer::Token;
 
 pub(crate) fn parse(lines_before: usize, source: &str) -> Result<File, Error> {
     let source = source.replace("\r\n", "\n");
@@ -16,42 +17,28 @@ pub(crate) fn parse(lines_before: usize, source: &str) -> Result<File, Error> {
         Token { line, ..token }
     });
     let tokens: Vec<Token<'_>> = tokens.collect();
-    let unexpected = match grammar::file(Input::new(&tokens)) {
-        Ok((file, _)) => return Ok(file),
-        Err(Failure::Declined(unexpected) | Failure::Refused(unexpected)) => unexpected,
-    };
-
-    let found = tokens.get(tokens.len() - unexpected.unread);
-    let line = found
-        .or(tokens.last())
-        .map_or(lines_before + 1, |token| token.line);
-    let expected = match found.map(|token| &token.kind) {
-        Some(Kind::NotInGo | Kind::Lifetime(Err(_))) => {
-            "a name of letters and digits that Go allows"
-        }
-        _ => unexpected.expected,
-    };
-    let found = found.map_or(Some("end of file"), |token| token.text.lines().next());
-    let found = found.unwrap_or_default().to_string();
-    Err(Error {
-        line,
-        reason: Reason::Syntax { found, expected },
-    })
+    let parsed = grammar::file(Input::new(&tokens));
+    let line = tokens.last().map_or(lines_before + 1, |token| token.line);
+    let end = (line, "end of file");
+    parsed
+        .map(|(file, _)| file)
+        .map_err(|failure| failure.among(&tokens, end))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::at_least_one::AtLeastOne;
+    use crate::error::Reason;
     use crate::primitive::{
-        Arithmetic, Division, Equality, Limit, Logical, Operator, Ordering, Sign,
+        Arithmetic, Division, Ending, Equality, Limit, Logical, Operator, Ordering, Sign, Stream,
     };
     use crate::syntax::{
-        Arm, Block, Bound, BoundArgument, Bounded, Content, Definition, Elements, Expr, Field,
-        Fields, Function, Generics, Imported, Kind, Let, Listed, LoopForm, Module, ModuleBody,
-        ModuleItems, Name, NamedType, Object, Over, Parameter, ParameterType, Path, Pattern,
-        PatternForm, QualifiedName, Receiver, Segment, Signature, Statement, Type, Use, Variables,
-        Variant, Visibility, Visible,
+        Argument, Arm, Block, Bound, BoundArgument, Bounded, Content, Definition, Elements, Expr,
+        Field, Fields, Function, Generics, Imported, Kind, Let, Listed, LoopForm, Macro, Message,
+        Module, ModuleBody, ModuleItems, Name, NamedType, Object, Over, Parameter, ParameterType,
+        Path, Pattern, PatternForm, Piece, QualifiedName, Receiver, Segment, Signature, Statement,
+        Type, Use, Variables, Variant, Visibility, Visible,
     };
     use std::hash::{BuildHasher, RandomState};
 
@@ -303,7 +290,11 @@ mod tests {
             ("use a::{b c};", "c", "}"),
             ("use *;", "*", "a name"),
             ("use a as self;", "self", "_"),
-            ("fn f() { a! { b } }", "{", "("),
+            ("fn f() { a! b }", "b", "{"),
+            ("fn f() { println!(b) }", "b", "a format string"),
+            ("fn f() { format!() }", ")", "a format string"),
+            ("fn f() { format!(b) }", "b", "a format string"),
+            ("fn f() { format!(\"{b\") }", "end of format string", "}"),
             ("fn f() { a[] }", "]", "an expression"),
             ("fn f() { a[1..] }", "..", "]"),
             ("fn f() { if a { b } else { c } [0] }", "[", "an expression"),
@@ -768,6 +759,21 @@ mod tests {
             };
             let source = format!("fn f() {{\n{name} }}");
             assert_eq!(parse(0, &source), Err(expected));
+        }
+    }
+
+    #[test]
+    fn when_parse_with_such_a_name_where_none_fits_then_returns_what_fits_there() {
+        let cases = [
+            ("fn f() { a की }", "की", "}"),
+            ("fn f(a: u8 की) {}", "की", ")"),
+            ("fn f() { a 'की }", "'की", "}"),
+        ];
+        for (source, found, expected) in cases {
+            let found = found.to_string();
+            let reason = Reason::Syntax { found, expected };
+            let expected = Err(Error { line: 1, reason });
+            assert_eq!(parse(0, source), expected, "{source}");
         }
     }
 
@@ -2209,7 +2215,7 @@ mod tests {
     }
 
     #[test]
-    fn when_parse_with_macro_then_returns_its_elements() {
+    fn when_parse_with_vec_then_returns_its_elements() {
         let value = |text: &str| Expr {
             line: 1,
             kind: Kind::Local(text.to_string()),
@@ -2219,22 +2225,93 @@ mod tests {
             count: Box::new(value("b")),
         };
         let cases = [
-            ("vec![]", "vec", Elements::Listed(vec![])),
-            ("vec![a]", "vec", Elements::Listed(vec![value("a")])),
-            ("vec![a,]", "vec", Elements::Listed(vec![value("a")])),
+            ("vec![]", Elements::Listed(vec![])),
+            ("vec![a]", Elements::Listed(vec![value("a")])),
+            ("vec![a,]", Elements::Listed(vec![value("a")])),
             (
                 "vec![a, b, c]",
-                "vec",
                 Elements::Listed(vec![value("a"), value("b"), value("c")]),
             ),
-            ("vec![a; b]", "vec", repeated()),
-            ("vec!(a; b)", "vec", repeated()),
-            ("b::c!(a)", "b::c", Elements::Listed(vec![value("a")])),
+            ("vec![a; b]", repeated()),
+            ("vec!(a; b)", repeated()),
+            ("vec! { a; b }", repeated()),
         ];
-        for (written, name, elements) in cases {
+        for (written, elements) in cases {
             let file = parse(0, &format!("fn f() {{ {written} }}")).unwrap();
-            let name = name.to_string();
-            let kind = Kind::Macro { name, elements };
+            let kind = Kind::Macro(Macro::Vec(elements));
+            let expected = Some(Box::new(Expr { line: 1, kind }));
+            assert_eq!(
+                file.items.functions[0].item.body.value, expected,
+                "{written}"
+            );
+        }
+    }
+
+    #[test]
+    fn when_parse_with_print_without_message_then_returns_an_empty_one() {
+        let file = parse(0, "fn f() { println!() }").unwrap();
+        let kind = Kind::Macro(Macro::Print {
+            stream: Stream::Output,
+            ending: Ending::Line,
+            message: Message::default(),
+        });
+        let expected = Some(Box::new(Expr { line: 1, kind }));
+        assert_eq!(file.items.functions[0].item.body.value, expected);
+    }
+
+    #[test]
+    fn when_parse_with_panic_without_message_then_returns_the_text_of_rust() {
+        let file = parse(0, "fn f() { panic!() }").unwrap();
+        let kind = Kind::Macro(Macro::Panic(Message {
+            pieces: vec![Piece::Text("explicit panic".to_string())],
+            arguments: vec![],
+        }));
+        let expected = Some(Box::new(Expr { line: 1, kind }));
+        assert_eq!(file.items.functions[0].item.body.value, expected);
+    }
+
+    #[test]
+    fn when_parse_with_arguments_of_a_message_then_returns_the_names_before_equals_signs() {
+        let value = |text: &str| Expr {
+            line: 1,
+            kind: Kind::Local(text.to_string()),
+        };
+        let file = parse(0, "fn f() { format!(\"\", a, b = c, *d = e,) }").unwrap();
+        let assigned = Expr {
+            line: 1,
+            kind: Kind::Assign {
+                place: Box::new(Expr {
+                    line: 1,
+                    kind: Kind::Dereference(Box::new(value("d"))),
+                }),
+                value: Box::new(value("e")),
+            },
+        };
+        let arguments = [
+            (None, value("a")),
+            (Some("b".to_string()), value("c")),
+            (None, assigned),
+        ];
+        let arguments = arguments.map(|(name, value)| Argument { name, value });
+        let kind = Kind::Macro(Macro::Format(Message {
+            pieces: vec![],
+            arguments: arguments.into(),
+        }));
+        let expected = Some(Box::new(Expr { line: 1, kind }));
+        assert_eq!(file.items.functions[0].item.body.value, expected);
+    }
+
+    #[test]
+    fn when_parse_with_other_macro_then_returns_its_name_whatever_is_inside() {
+        let cases = [
+            ("a!(b)", "a"),
+            ("a!(b => c, _ | d)", "a"),
+            ("a::b![{ ; }]", "a::b"),
+            ("a! { b => c }", "a"),
+        ];
+        for (written, name) in cases {
+            let file = parse(0, &format!("fn f() {{ {written} }}")).unwrap();
+            let kind = Kind::Macro(Macro::Other(name.to_string()));
             let expected = Some(Box::new(Expr { line: 1, kind }));
             assert_eq!(
                 file.items.functions[0].item.body.value, expected,

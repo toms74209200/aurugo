@@ -1,6 +1,7 @@
 use std::convert::identity;
 use std::ops::ControlFlow;
 
+use crate::error::Error;
 use crate::parse::lexer::Token;
 
 const TALLEST_TREE: usize = 1024;
@@ -16,6 +17,7 @@ pub(crate) struct Input<'a> {
 pub(crate) enum Failure {
     Declined(Unexpected),
     Refused(Unexpected),
+    Inside(Error),
 }
 
 #[derive(Debug, PartialEq)]
@@ -29,6 +31,17 @@ pub(crate) type Parsed<'a, T> = Result<(T, Input<'a>), Failure>;
 pub(crate) trait Parser<'a, T>: Fn(Input<'a>) -> Parsed<'a, T> {}
 
 impl<'a, T, P> Parser<'a, T> for P where P: Fn(Input<'a>) -> Parsed<'a, T> {}
+
+impl Failure {
+    fn since(self, start: Input<'_>) -> Self {
+        match self {
+            Failure::Declined(unexpected) if unexpected.unread < start.tokens.len() => {
+                Failure::Refused(unexpected)
+            }
+            settled => settled,
+        }
+    }
+}
 
 impl<'a> Input<'a> {
     pub(crate) fn new(tokens: &'a [Token<'a>]) -> Self {
@@ -53,6 +66,25 @@ pub(crate) fn token<'a, T>(
                 expected,
             })),
         }
+    }
+}
+
+pub(crate) fn checked<'a, T>(parser: impl Parser<'a, Result<T, Error>>) -> impl Parser<'a, T> {
+    move |input| {
+        let (checked, rest) = parser(input)?;
+        let value = checked.map_err(Failure::Inside)?;
+        Ok((value, rest))
+    }
+}
+
+pub(crate) fn refused<'a, A, T>(
+    expected: &'static str,
+    parser: impl Parser<'a, A>,
+) -> impl Parser<'a, T> {
+    move |input: Input<'a>| {
+        parser(input)?;
+        let unread = input.tokens.len();
+        Err(Failure::Refused(Unexpected { unread, expected }))
     }
 }
 
@@ -85,13 +117,21 @@ pub(crate) fn sequence<'a, V, T>(
     build: impl Fn(V) -> T,
 ) -> impl Parser<'a, T> {
     move |input| {
-        let (values, rest) = parts.parse(input).map_err(|failure| match failure {
-            Failure::Declined(unexpected) if unexpected.unread < input.tokens.len() => {
-                Failure::Refused(unexpected)
-            }
-            settled => settled,
-        })?;
+        let parsed = parts.parse(input);
+        let (values, rest) = parsed.map_err(|failure| failure.since(input))?;
         Ok((build(values), rest))
+    }
+}
+
+pub(crate) fn dependent<'a, A, B>(
+    first: impl Parser<'a, A>,
+    next: impl Fn(&A, Input<'a>) -> Parsed<'a, B>,
+) -> impl Parser<'a, (A, B)> {
+    move |input| {
+        let (value, after) = first(input)?;
+        let parsed = next(&value, after);
+        let (more, rest) = parsed.map_err(|failure| failure.since(input))?;
+        Ok(((value, more), rest))
     }
 }
 
@@ -272,6 +312,7 @@ pub(crate) fn nested<'a, T>(parser: impl Parser<'a, T>) -> impl Parser<'a, T> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::error::Reason;
     use crate::parse::lexer::lex;
     use crate::parse::token::symbol;
 
@@ -300,6 +341,48 @@ mod tests {
     }
 
     #[test]
+    fn when_checked_with_error_then_returns_it_past_every_alternative() {
+        let error = || Error {
+            line: 7,
+            reason: Reason::Types,
+        };
+        let tokens = lex("( )");
+        let inside = checked(map(symbol("("), |()| Err::<(), _>(error())));
+        let parser = optional(sequence(
+            (either((&inside, symbol("("))), symbol(")")),
+            |_| (),
+        ));
+        let parsed = parser(Input::new(&tokens)).map(|(value, _)| value);
+        assert_eq!(parsed, Err(Failure::Inside(error())));
+    }
+
+    #[test]
+    fn when_refused_with_what_it_reads_then_returns_refused_before_it() {
+        let cases = [
+            (
+                "( )",
+                Failure::Refused(Unexpected {
+                    unread: 2,
+                    expected: "a bracket",
+                }),
+            ),
+            (
+                "{ )",
+                Failure::Declined(Unexpected {
+                    unread: 2,
+                    expected: "(",
+                }),
+            ),
+        ];
+        for (source, expected) in cases {
+            let tokens = lex(source);
+            let parser = refused::<_, ()>("a bracket", symbol("("));
+            let parsed = parser(Input::new(&tokens)).map(|(value, _)| value);
+            assert_eq!(parsed, Err(expected), "{source}");
+        }
+    }
+
+    #[test]
     fn when_sequence_with_failure_then_returns_refused_only_after_the_first_token() {
         let cases = [
             ("( ) ;", Ok(1)),
@@ -321,6 +404,36 @@ mod tests {
         for (source, expected) in cases {
             let tokens = lex(source);
             let pair = sequence((symbol("("), symbol(")")), identity);
+            let unread = pair(Input::new(&tokens)).map(|(_, rest)| rest.tokens.len());
+            assert_eq!(unread, expected, "{source}");
+        }
+    }
+
+    #[test]
+    fn when_dependent_with_first_value_then_returns_what_the_parser_made_of_it_reads() {
+        let cases = [
+            ("( ) ;", Ok(1)),
+            ("[ ] ;", Ok(1)),
+            (
+                "; )",
+                Err(Failure::Declined(Unexpected {
+                    unread: 2,
+                    expected: "[",
+                })),
+            ),
+            (
+                "( ]",
+                Err(Failure::Refused(Unexpected {
+                    unread: 1,
+                    expected: ")",
+                })),
+            ),
+        ];
+        for (source, expected) in cases {
+            let tokens = lex(source);
+            let opening = |opening, closing| map(symbol(opening), move |()| closing);
+            let opening = either((opening("(", ")"), opening("[", "]")));
+            let pair = dependent(opening, |closing, input| symbol(closing)(input));
             let unread = pair(Input::new(&tokens)).map(|(_, rest)| rest.tokens.len());
             assert_eq!(unread, expected, "{source}");
         }

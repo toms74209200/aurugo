@@ -3,8 +3,8 @@ use std::collections::BTreeSet;
 use crate::error::{Error, Reason};
 use crate::primitive::{Arithmetic, Derived};
 use crate::program::{
-    Call, Callee, Change, ChangingCall, Expr, Invoked, Kind, Lookup, Position, Size, Statement,
-    Taking, TraitId,
+    ArgumentId, Call, Callee, Change, ChangingCall, Expr, Invoked, Kind, Lookup, Message, Piece,
+    Position, Size, Statement, Taking, TraitId,
 };
 use crate::resolve::inference::postponed::Postponed;
 use crate::resolve::inference::statements::{End, Evaluated};
@@ -202,7 +202,11 @@ impl<'a> Inference<'a> {
                 return Err(unsupported("method of a type parameter"));
             }
             (Value::Bool | Value::Integer(_) | Value::OpenInteger(_), "to_string", []) => {
-                let kind = Kind::Formatted(Box::new(receiver));
+                let (id, padding) = (ArgumentId(0), None);
+                let kind = Kind::Formatted(Message {
+                    arguments: vec![receiver],
+                    pieces: vec![Piece::Argument { id, padding }],
+                });
                 (Returned::Value(Value::String), kind)
             }
             (Value::Bool, _, _) => return Err(unsupported("method of a bool")),

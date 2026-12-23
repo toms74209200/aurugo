@@ -1,5 +1,5 @@
 use crate::at_least_one::AtLeastOne;
-use crate::primitive::{Arithmetic, Limit, Operator, Sign};
+use crate::primitive::{Arithmetic, Ending, Limit, Operator, Padding, Sign, Stream};
 
 #[derive(Debug, PartialEq)]
 pub(crate) struct Name {
@@ -317,10 +317,7 @@ pub(crate) enum Kind {
         path: Path,
         fields: Fields<Expr, (Name, Expr)>,
     },
-    Macro {
-        name: String,
-        elements: Elements,
-    },
+    Macro(Macro),
     Method {
         receiver: Box<Expr>,
         method: Segment,
@@ -393,6 +390,57 @@ pub(crate) enum Over {
         end: Box<Expr>,
     },
     Items(Box<Expr>),
+}
+
+#[derive(Debug, PartialEq)]
+pub(crate) enum Macro {
+    Vec(Elements),
+    Format(Message),
+    Print {
+        stream: Stream,
+        ending: Ending,
+        message: Message,
+    },
+    Panic(Message),
+    Other(String),
+}
+
+#[derive(Debug, Default, PartialEq)]
+pub(crate) struct Message {
+    pub(crate) pieces: Vec<Piece>,
+    pub(crate) arguments: Vec<Argument>,
+}
+
+#[derive(Debug, PartialEq)]
+pub(crate) enum Piece {
+    Text(String),
+    Placeholder(Placeholder),
+}
+
+#[derive(Debug, PartialEq)]
+pub(crate) struct Placeholder {
+    pub(crate) line: usize,
+    pub(crate) argument: Reference,
+    pub(crate) form: PlaceholderForm,
+}
+
+#[derive(Debug, PartialEq)]
+pub(crate) enum PlaceholderForm {
+    Plain,
+    Padded(Padding<Reference>),
+    Unsupported(String),
+}
+
+#[derive(Debug, PartialEq)]
+pub(crate) enum Reference {
+    At(u16),
+    Named(String),
+}
+
+#[derive(Debug, PartialEq)]
+pub(crate) struct Argument {
+    pub(crate) name: Option<String>,
+    pub(crate) value: Expr,
 }
 
 #[derive(Debug, PartialEq)]

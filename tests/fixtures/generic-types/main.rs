@@ -13,6 +13,7 @@ fn show(tree: &Tree<Vec<u8>>) -> String {
 }
 
 fn main() {
+    std::panic::set_hook(Box::new(|_| ()));
     let pair = Pair::new(200u8, 50u8);
     println!("{}", pair.sum());
     let wide = Pair::new(200u8, 100u8);

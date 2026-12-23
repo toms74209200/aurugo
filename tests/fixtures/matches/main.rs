@@ -35,6 +35,7 @@ fn paths() -> Vec<Path> {
 }
 
 fn main() {
+    std::panic::set_hook(Box::new(|_| ()));
     for color in COLORS {
         println!("number {}", sample::number(color));
         println!("is_warm {}", sample::is_warm(&color));

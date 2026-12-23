@@ -70,6 +70,7 @@ macro_rules! at_limits {
 }
 
 fn main() {
+    std::panic::set_hook(Box::new(|_| ()));
     println!("{}", sample::largest(&[3u32, 9, 2], 5));
     println!("{}", sample::largest(&["b", "c", "a"], ""));
     for small in [vec![], vec![2], vec![7, 200]] {

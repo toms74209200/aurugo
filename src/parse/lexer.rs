@@ -16,11 +16,17 @@ pub(crate) enum Kind<'a> {
         magnitude: u128,
         suffix: Option<&'a str>,
     },
-    Text(String),
+    Text(Text),
     Lifetime(Result<Spelling, NotInGo>),
     Keyword,
     Symbol,
     Unknown,
+}
+
+#[derive(Debug, Default, PartialEq)]
+pub(crate) struct Text {
+    pub(crate) value: String,
+    pub(crate) line_ends: Vec<usize>,
 }
 
 const KEYWORDS: [&str; 39] = [
@@ -56,6 +62,36 @@ pub(crate) fn lex(source: &str) -> Vec<Token<'_>> {
         text: source,
     };
     let tokens = std::iter::successors(start.token(), |(_, rest)| rest.token());
+    tokens.map(|(token, _)| token).collect()
+}
+
+pub(crate) fn lex_format(line: usize, text: &Text) -> Vec<Token<'_>> {
+    let Text { value, line_ends } = text;
+    let next = |start: usize| {
+        let rest = &value[start..];
+        let mut characters = rest.chars();
+        let first = characters.next()?;
+        let is_fill = value[..start].ends_with(':')
+            && characters.next().is_some_and(|next| "<^>".contains(next));
+        let digits = rest.len() - rest.trim_start_matches(|c: char| c.is_ascii_digit()).len();
+        let Word(word) = Word::from(rest);
+        let length = match (is_fill, first) {
+            (true, _) => first.len_utf8() + 1,
+            (false, '0') => 1,
+            (false, '1'..='9') => digits,
+            _ => word.len().max(first.len_utf8()),
+        };
+        let text = &rest[..length];
+        let kind = match (integer(text), Spelling::try_from(text)) {
+            (Some(integer), _) => integer,
+            (None, Ok(name)) => Kind::Name(name),
+            (None, Err(NotInGo)) if text == word => Kind::NotInGo,
+            (None, Err(NotInGo)) => Kind::Symbol,
+        };
+        let line = line + line_ends.partition_point(|end| *end <= start);
+        Some((Token { line, text, kind }, start + length))
+    };
+    let tokens = std::iter::successors(next(0), |(_, end)| next(*end));
     tokens.map(|(token, _)| token).collect()
 }
 
@@ -209,6 +245,42 @@ mod tests {
                 "{text}"
             );
         }
+    }
+
+    #[test]
+    fn when_lex_format_with_text_then_returns_words_and_numbers_apart() {
+        let cases = [
+            ("a b_1", vec!["a", " ", "b_1"]),
+            ("{12$}", vec!["{", "12", "$", "}"]),
+            ("{:010e$}", vec!["{", ":", "0", "10", "e", "$", "}"]),
+            ("{:値>5}", vec!["{", ":", "値>", "5", "}"]),
+            ("{:}^5}", vec!["{", ":", "}^", "5", "}"]),
+            ("{:>5}", vec!["{", ":", ">", "5", "}"]),
+            ("a<5", vec!["a", "<", "5"]),
+        ];
+        for (value, expected) in cases {
+            let text = Text {
+                value: value.to_string(),
+                line_ends: Vec::new(),
+            };
+            let tokens = lex_format(1, &text);
+            let found: Vec<&str> = tokens.iter().map(|token| token.text).collect();
+            assert_eq!(found, expected, "{value}");
+        }
+    }
+
+    #[test]
+    fn when_lex_format_with_line_ends_then_returns_the_line_of_each_token_in_the_source() {
+        let text = Text {
+            value: "a\n{\n}".to_string(),
+            line_ends: vec![1, 4],
+        };
+        let tokens = lex_format(2, &text);
+        let lines: Vec<(&str, usize)> = tokens
+            .iter()
+            .map(|token| (token.text, token.line))
+            .collect();
+        assert_eq!(lines, [("a", 2), ("\n", 3), ("{", 3), ("\n", 3), ("}", 4)]);
     }
 
     #[test]
