@@ -94,7 +94,7 @@ fn character_or_lifetime(text: &str) -> Option<(Kind<'_>, &str)> {
 
     let Word(word) = Word::from(after);
     let kind = match (start, word.is_empty()) {
-        (1, false) => Spelling::try_from(word).map_or(Kind::NotInGo, Kind::Lifetime),
+        (1, false) => Kind::Lifetime(Spelling::try_from(word)),
         _ => Kind::Unknown,
     };
     Some((kind, &text[..start + word.len()]))
@@ -103,6 +103,7 @@ fn character_or_lifetime(text: &str) -> Option<(Kind<'_>, &str)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::spelling::NotInGo;
 
     #[test]
     fn when_quoted_with_escapes_then_returns_the_characters_they_mean() {
@@ -229,14 +230,18 @@ mod tests {
             ("'e\u{301}", "é"),
         ] {
             let name = Spelling::try_from(name).unwrap();
-            assert_eq!(quoted(text), Some((Kind::Lifetime(name), text)), "{text}");
+            assert_eq!(
+                quoted(text),
+                Some((Kind::Lifetime(Ok(name)), text)),
+                "{text}"
+            );
         }
     }
 
     #[test]
-    fn when_quoted_with_lifetime_that_go_does_not_allow_as_a_name_then_returns_it_as_not_in_go() {
+    fn when_quoted_with_lifetime_that_go_does_not_allow_as_a_name_then_returns_lifetime() {
         let text = "'की";
-        assert_eq!(quoted(text), Some((Kind::NotInGo, text)));
+        assert_eq!(quoted(text), Some((Kind::Lifetime(Err(NotInGo)), text)));
     }
 
     #[test]

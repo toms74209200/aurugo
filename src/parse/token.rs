@@ -84,7 +84,7 @@ pub(crate) fn lifetime(input: Input<'_>) -> Parsed<'_, ()> {
 
 pub(crate) fn label(input: Input<'_>) -> Parsed<'_, syntax::Name> {
     let label = token("a label", |token| match &token.kind {
-        Kind::Lifetime(text) => Some(syntax::Name {
+        Kind::Lifetime(Ok(text)) => Some(syntax::Name {
             line: token.line,
             text: text.to_string(),
         }),
@@ -209,7 +209,12 @@ mod tests {
 
     #[test]
     fn when_lifetime_with_tokens_then_returns_whether_it_is_first() {
-        for (source, matched) in [("'static str", true), ("'a'", false), ("a", false)] {
+        for (source, matched) in [
+            ("'static str", true),
+            ("'की str", true),
+            ("'a'", false),
+            ("a", false),
+        ] {
             let tokens = lex(source);
             assert_eq!(lifetime(Input::new(&tokens)).is_ok(), matched, "{source}");
         }
@@ -220,6 +225,7 @@ mod tests {
         for (source, expected) in [
             ("'a1: loop", Some("a1")),
             ("'é: loop", Some("é")),
+            ("'की: loop", None),
             ("a", None),
         ] {
             let tokens = lex(source);

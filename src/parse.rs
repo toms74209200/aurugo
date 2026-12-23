@@ -26,7 +26,9 @@ pub(crate) fn parse(lines_before: usize, source: &str) -> Result<File, Error> {
         .or(tokens.last())
         .map_or(lines_before + 1, |token| token.line);
     let expected = match found.map(|token| &token.kind) {
-        Some(Kind::NotInGo) => "a name of letters and digits that Go allows",
+        Some(Kind::NotInGo | Kind::Lifetime(Err(_))) => {
+            "a name of letters and digits that Go allows"
+        }
         _ => unexpected.expected,
     };
     let found = found.map_or(Some("end of file"), |token| token.text.lines().next());

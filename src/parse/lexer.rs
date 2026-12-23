@@ -1,5 +1,5 @@
 use crate::parse::quoted::quoted;
-use crate::spelling::Spelling;
+use crate::spelling::{NotInGo, Spelling};
 
 #[derive(Debug, PartialEq)]
 pub(crate) struct Token<'a> {
@@ -17,7 +17,7 @@ pub(crate) enum Kind<'a> {
         suffix: Option<&'a str>,
     },
     Text(String),
-    Lifetime(Spelling),
+    Lifetime(Result<Spelling, NotInGo>),
     Keyword,
     Symbol,
     Unknown,
