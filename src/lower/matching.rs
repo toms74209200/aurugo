@@ -366,21 +366,32 @@ impl Lowering<'_, '_> {
                     }
                     found => Some(Remaining { found, body }),
                 };
+                let is_read = tested.iter().any(|arm| match &arm.tested {
+                    Tested::Cases(_) | Tested::Guarded(Found::Cases(_), _) => true,
+                    Tested::Guarded(Found::Anything(places), _) => !places.is_empty(),
+                });
+                let is_read = is_read
+                    || end.as_ref().is_some_and(|end| match &end.found {
+                        Found::Cases(tests) => !tests.first.bound().is_empty(),
+                        Found::Anything(places) => !places.is_empty(),
+                    });
+                let discard = (!is_read).then(|| go::Statement::Discard(place.into()));
+                let discard = discard.into_iter();
                 let tried = match (&tested[..], &end) {
                     (
                         [],
                         Some(Remaining {
-                            found: Found::Cases(tests),
+                            found: Found::Cases(_),
                             ..
                         }),
                     ) => {
-                        let discard = go::Statement::Discard(place.into());
-                        let discard = tests.first.bound().is_empty().then_some(discard);
                         let ended = self.ended(end.as_ref(), destination);
-                        let ended = discard.into_iter().chain(ended).collect();
-                        vec![go::Statement::Block(ended)]
+                        vec![go::Statement::Block(discard.chain(ended).collect())]
                     }
-                    (tested, _) => self.tried(&subject.ty, tested, end.as_ref(), destination),
+                    (tested, _) => {
+                        let tried = self.tried(&subject.ty, tested, end.as_ref(), destination);
+                        discard.chain(tried).collect()
+                    }
                 };
                 let asserted = assertions.asserted().into_iter();
                 (before, asserted.chain(tried).collect())
@@ -1402,6 +1413,26 @@ mod tests {
             let found: Vec<&str> = lines.map(str::trim).collect();
             let expected: Vec<&str> = expected.lines().map(str::trim).collect();
             assert_eq!(found, expected, "{body}");
+        }
+    }
+
+    #[test]
+    fn when_matching_with_guards_that_read_no_part_then_returns_a_discard_of_the_subject() {
+        let cases = [
+            ("_ if c => 1, _ => 2", "var value uint8 = G()\n\t_ = value"),
+            ("_ if c => 1, b => b", "var value uint8 = G()"),
+            ("b if b > 1 => 1, _ => 2", "var value uint8 = G()"),
+            ("0 => 3, _ if c => 1, _ => 2", "var value uint8 = G()"),
+        ];
+        for (arms, expected) in cases {
+            let source =
+                format!("fn g() -> u8 {{ 1 }} fn f(c: bool) -> u8 {{ match g() {{ {arms} }} }}");
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
+            let package = format!("p{}", RandomState::new().hash_one("package"));
+            let package: PackageName = package.parse().unwrap();
+            let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
+            let start = format!("func F(c bool) uint8 {{\n\t{expected}\n\tswitch {{\n");
+            assert!(file.contains(&start), "{arms}: {file}");
         }
     }
 

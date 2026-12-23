@@ -292,6 +292,19 @@ pub fn of_library() {
     }
 }
 
+fn unread(list: &Vec<u8>, is_true: bool) -> u8 {
+    let last = list.len();
+    let first = match last {
+        _ if is_true => 1,
+        _ => 2,
+    };
+    match list.len() {
+        _ if is_true => first,
+        _ if list.is_empty() => 10 + first,
+        _ => 20 + first,
+    }
+}
+
 pub fn constants() {
     for is_true in vec![true, false] {
         for unit in vec![Unit::Second, Unit::Minute, Unit::Hour] {
@@ -301,5 +314,6 @@ pub fn constants() {
             println!("{}", of_words(text, is_true));
         }
         println!("{} {}", of_bool(true, is_true), of_bool(false, is_true));
+        println!("{} {}", unread(&vec![], is_true), unread(&vec![1], is_true));
     }
 }
