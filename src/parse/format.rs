@@ -11,7 +11,7 @@ pub(crate) fn format(input: Input<'_>) -> Parsed<'_, Vec<Piece>> {
         Kind::Text(text) => {
             let tokens = lex_format(token.line, text);
             let pieces = pieces(Input::new(&tokens)).map(|(pieces, _)| pieces);
-            let end = (token.line, "end of format string");
+            let end = (token.line + text.line_ends.len(), "end of format string");
             Some(pieces.map_err(|failure| failure.among(&tokens, end)))
         }
         _ => None,
@@ -337,6 +337,8 @@ mod tests {
             ("r\"one\n\\{a b}\"", 2, "b"),
             ("\"one \\\n  two \\\n  {a b}\"", 3, "b"),
             ("\"one\n}\ntwo\"", 2, "end of line"),
+            ("\"one {a\n\"", 2, end),
+            ("\"one {a \\\n\n  \"", 3, end),
         ];
         for (source, line, found) in cases {
             let tokens = lex(source);
@@ -352,14 +354,79 @@ mod tests {
     }
 
     #[test]
-    fn when_format_with_name_that_go_does_not_allow_then_returns_what_go_allows() {
-        let tokens = lex("\"{की}\"");
-        let reason = Reason::Syntax {
-            found: "की".to_string(),
-            expected: "a name of letters and digits that Go allows",
+    fn when_format_with_name_that_go_does_not_allow_then_returns_what_go_allows_there() {
+        let cases = [
+            ("{😀}", "😀"),
+            ("{a😀}", "a😀"),
+            ("{:😀$}", "😀"),
+            ("{:>😀$}", "😀"),
+            ("{:0😀$}", "😀"),
+        ];
+        for (text, found) in cases {
+            let source = format!("\"{text}\"");
+            let tokens = lex(&source);
+            let reason = Reason::Syntax {
+                found: found.to_string(),
+                expected: "a name of letters and digits that Go allows",
+            };
+            let expected = Err(Failure::Inside(Error { line: 1, reason }));
+            let found = format(Input::new(&tokens)).map(|(pieces, _)| pieces);
+            assert_eq!(found, expected, "{text}");
+        }
+    }
+
+    #[test]
+    fn when_format_with_other_character_where_no_name_fits_then_returns_the_brace_it_expects() {
+        let cases = [
+            ("{a 😀}", "😀"),
+            ("{0😀}", "😀"),
+            ("}😀", "😀"),
+            ("}。{}", "。"),
+        ];
+        for (text, found) in cases {
+            let source = format!("\"{text}\"");
+            let tokens = lex(&source);
+            let reason = Reason::Syntax {
+                found: found.to_string(),
+                expected: "}",
+            };
+            let expected = Err(Failure::Inside(Error { line: 1, reason }));
+            let found = format(Input::new(&tokens)).map(|(pieces, _)| pieces);
+            assert_eq!(found, expected, "{text}");
+        }
+    }
+
+    #[test]
+    fn when_format_with_other_character_outside_names_then_returns_it_as_written() {
+        let placeholder = |form| {
+            Piece::Placeholder(Placeholder {
+                line: 1,
+                argument: Reference::At(0),
+                form,
+            })
         };
-        let expected = Err(Failure::Inside(Error { line: 1, reason }));
-        let found = format(Input::new(&tokens)).map(|(pieces, _)| pieces);
-        assert_eq!(found, expected);
+        let text = |text: &str| Piece::Text(text.to_string());
+        let filled = PlaceholderForm::Padded(Padding {
+            fill: '😀',
+            alignment: Some(Alignment::Center),
+            has_zeros: false,
+            width: Width::Literal(5),
+        });
+        let option = PlaceholderForm::Unsupported("😀".to_string());
+        let cases = [
+            ("a 😀。", vec![text("a 😀。")]),
+            (
+                "{}😀",
+                vec![placeholder(PlaceholderForm::Plain), text("😀")],
+            ),
+            ("{:😀^5}", vec![placeholder(filled)]),
+            ("{:5😀}", vec![placeholder(option)]),
+        ];
+        for (text, expected) in cases {
+            let source = format!("\"{text}\"");
+            let tokens = lex(&source);
+            let (pieces, _) = format(Input::new(&tokens)).unwrap();
+            assert_eq!(pieces, expected, "{text}");
+        }
     }
 }

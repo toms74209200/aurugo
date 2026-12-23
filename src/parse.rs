@@ -18,7 +18,8 @@ pub(crate) fn parse(lines_before: usize, source: &str) -> Result<File, Error> {
     });
     let tokens: Vec<Token<'_>> = tokens.collect();
     let parsed = grammar::file(Input::new(&tokens));
-    let end = (lines_before + 1, "end of file");
+    let line = tokens.last().map_or(lines_before + 1, |token| token.line);
+    let end = (line, "end of file");
     parsed
         .map(|(file, _)| file)
         .map_err(|failure| failure.among(&tokens, end))
@@ -758,6 +759,21 @@ mod tests {
             };
             let source = format!("fn f() {{\n{name} }}");
             assert_eq!(parse(0, &source), Err(expected));
+        }
+    }
+
+    #[test]
+    fn when_parse_with_such_a_name_where_none_fits_then_returns_what_fits_there() {
+        let cases = [
+            ("fn f() { a की }", "की", "}"),
+            ("fn f(a: u8 की) {}", "की", ")"),
+            ("fn f() { a 'की }", "'की", "}"),
+        ];
+        for (source, found, expected) in cases {
+            let found = found.to_string();
+            let reason = Reason::Syntax { found, expected };
+            let expected = Err(Error { line: 1, reason });
+            assert_eq!(parse(0, source), expected, "{source}");
         }
     }
 

@@ -1,9 +1,11 @@
 use crate::error::{Error, Reason};
 use crate::parse::combinator::{
-    Failure, Input, Parsed, Parser, Unexpected, nested, sequence, token,
+    Failure, Input, Parsed, Parser, Unexpected, either, nested, refused, sequence, token,
 };
 use crate::parse::lexer::{Kind, Token};
 use crate::syntax;
+
+const A_NAME_IN_GO: &str = "a name of letters and digits that Go allows";
 
 impl Failure {
     pub(crate) fn among(self, tokens: &[Token<'_>], end: (usize, &str)) -> Error {
@@ -13,15 +15,8 @@ impl Failure {
         };
         let (line_of_end, end) = end;
         let found = tokens.get(tokens.len() - unexpected.unread);
-        let line = found
-            .or(tokens.last())
-            .map_or(line_of_end, |token| token.line);
-        let expected = match found.map(|token| &token.kind) {
-            Some(Kind::NotInGo | Kind::Lifetime(Err(_))) => {
-                "a name of letters and digits that Go allows"
-            }
-            _ => unexpected.expected,
-        };
+        let line = found.map_or(line_of_end, |token| token.line);
+        let expected = unexpected.expected;
         let found = match found.map(|token| token.text.lines().next().unwrap_or_default()) {
             None => end,
             Some("") => "end of line",
@@ -61,7 +56,10 @@ pub(crate) fn name(input: Input<'_>) -> Parsed<'_, syntax::Name> {
         }),
         _ => None,
     });
-    name(input)
+    let not_in_go = token("a name", |token| {
+        (token.kind == Kind::NotInGo).then_some(())
+    });
+    either((refused(A_NAME_IN_GO, not_in_go), name))(input)
 }
 
 fn keyword_as_name<'a>(keywords: &'static [&'static str]) -> impl Parser<'a, syntax::Name> {
@@ -121,7 +119,10 @@ pub(crate) fn label(input: Input<'_>) -> Parsed<'_, syntax::Name> {
         }),
         _ => None,
     });
-    label(input)
+    let not_in_go = token("a label", |token| {
+        matches!(token.kind, Kind::Lifetime(Err(_))).then_some(())
+    });
+    either((refused(A_NAME_IN_GO, not_in_go), label))(input)
 }
 
 pub(crate) fn line(input: Input<'_>) -> Parsed<'_, usize> {

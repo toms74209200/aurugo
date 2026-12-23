@@ -77,6 +77,17 @@ pub(crate) fn checked<'a, T>(parser: impl Parser<'a, Result<T, Error>>) -> impl 
     }
 }
 
+pub(crate) fn refused<'a, A, T>(
+    expected: &'static str,
+    parser: impl Parser<'a, A>,
+) -> impl Parser<'a, T> {
+    move |input: Input<'a>| {
+        parser(input)?;
+        let unread = input.tokens.len();
+        Err(Failure::Refused(Unexpected { unread, expected }))
+    }
+}
+
 pub(crate) trait Sequence<'a, Values> {
     fn parse(&self, input: Input<'a>) -> Parsed<'a, Values>;
 }
@@ -343,6 +354,32 @@ mod tests {
         ));
         let parsed = parser(Input::new(&tokens)).map(|(value, _)| value);
         assert_eq!(parsed, Err(Failure::Inside(error())));
+    }
+
+    #[test]
+    fn when_refused_with_what_it_reads_then_returns_refused_before_it() {
+        let cases = [
+            (
+                "( )",
+                Failure::Refused(Unexpected {
+                    unread: 2,
+                    expected: "a bracket",
+                }),
+            ),
+            (
+                "{ )",
+                Failure::Declined(Unexpected {
+                    unread: 2,
+                    expected: "(",
+                }),
+            ),
+        ];
+        for (source, expected) in cases {
+            let tokens = lex(source);
+            let parser = refused::<_, ()>("a bracket", symbol("("));
+            let parsed = parser(Input::new(&tokens)).map(|(value, _)| value);
+            assert_eq!(parsed, Err(expected), "{source}");
+        }
     }
 
     #[test]
