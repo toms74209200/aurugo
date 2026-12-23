@@ -1,0 +1,1 @@
+line 2: unsupported: `r#ชื่อ`, expected a name of letters and digits that Go allows

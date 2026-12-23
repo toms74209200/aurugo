@@ -1,5 +1,7 @@
 use std::collections::{HashMap, HashSet};
 
+use crate::spelling::Spelling;
+
 const KEYWORDS: [&str; 25] = [
     "break",
     "case",
@@ -72,8 +74,11 @@ impl From<&str> for ExportedName {
             .split('_')
             .flat_map(|word| {
                 let mut rest = word.chars();
-                let first = rest.next().into_iter().flat_map(char::to_uppercase);
-                first.chain(rest).collect::<Vec<char>>()
+                let first = rest.next().map(|first| {
+                    let upper = Spelling::try_from(first.to_uppercase().to_string().as_str());
+                    upper.map_or(first.to_string(), |upper| upper.to_string())
+                });
+                first.into_iter().chain([rest.as_str().to_string()])
             })
             .collect();
         if pascal.starts_with(char::is_uppercase) {
@@ -336,6 +341,15 @@ mod tests {
             ("larger_of", "LargerOf"),
             ("_hidden", "Hidden"),
             ("_1", "X1"),
+            ("été_été", "ÉtéÉté"),
+            ("ǆ", "Ǆ"),
+            ("ǅ", "Ǆ"),
+            ("合計", "X合計"),
+            ("商品_数", "X商品数"),
+            ("ßa_ßa", "SSaSSa"),
+            ("ŉ", "XʼN"),
+            ("ǰ", "Xǰ"),
+            ("ɷ", "Xɷ"),
         ];
         for (rust, go) in cases {
             assert_eq!(ExportedName::from(rust).to_string(), go);
@@ -370,7 +384,7 @@ mod tests {
 
     #[test]
     fn when_introduce_with_names_in_scope_then_returns_free_name() {
-        let cases: [(&str, &[&str], &str); 13] = [
+        let cases: [(&str, &[&str], &str); 16] = [
             ("x", &[], "x"),
             ("x", &["x"], "x2"),
             ("x", &["x", "x"], "x3"),
@@ -384,6 +398,9 @@ mod tests {
             ("slices", &[], "slices_"),
             ("add", &[], "add_"),
             ("Max", &[], "Max_"),
+            ("合計", &["合計"], "合計2"),
+            ("É", &[], "É_"),
+            ("ǅ", &[], "ǅ"),
         ];
         for (rust, before, go) in cases {
             let mut scope = Scope::default();

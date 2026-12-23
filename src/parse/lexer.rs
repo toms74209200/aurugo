@@ -1,4 +1,5 @@
 use crate::parse::quoted::quoted;
+use crate::spelling::{NotInGo, Spelling};
 
 #[derive(Debug, PartialEq)]
 pub(crate) struct Token<'a> {
@@ -9,13 +10,14 @@ pub(crate) struct Token<'a> {
 
 #[derive(Debug, PartialEq)]
 pub(crate) enum Kind<'a> {
-    Name(&'a str),
+    Name(Spelling),
+    NotInGo,
     Integer {
         magnitude: u128,
         suffix: Option<&'a str>,
     },
     Text(String),
-    Lifetime(&'a str),
+    Lifetime(Result<Spelling, NotInGo>),
     Keyword,
     Symbol,
     Unknown,
@@ -35,6 +37,18 @@ const SYMBOLS: [&str; 42] = [
 ];
 
 const RADIXES: [(&str, u32); 3] = [("0x", 16), ("0o", 8), ("0b", 2)];
+
+pub(crate) struct Word<'a>(pub(crate) &'a str);
+
+impl<'a> From<&'a str> for Word<'a> {
+    fn from(text: &'a str) -> Self {
+        let end = text.find(|c: char| match c.is_ascii() {
+            true => !c.is_ascii_alphanumeric() && c != '_',
+            false => c.is_whitespace(),
+        });
+        Word(&text[..end.unwrap_or(text.len())])
+    }
+}
 
 pub(crate) fn lex(source: &str) -> Vec<Token<'_>> {
     let start = Rest {
@@ -106,46 +120,32 @@ fn first_kind(text: &str) -> Option<(Kind<'_>, &str)> {
     if let Some(literal) = quoted(text) {
         return Some(literal);
     }
-    let word_from = |start: usize| {
-        let word = &text[start..];
-        let end = word.find(|c: char| match c.is_ascii() {
-            true => !c.is_ascii_alphanumeric() && c != '_',
-            false => c.is_whitespace(),
-        });
-        &word[..end.unwrap_or(word.len())]
-    };
-    let is_name = |word: &str| {
-        let starts_name = word.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_');
-        starts_name && word.is_ascii() && word != "_"
-    };
+    let name = |word| Spelling::try_from(word).map_or(Kind::NotInGo, Kind::Name);
 
     let first = text.chars().next()?;
-    let word = word_from(0);
+    let Word(word) = Word::from(text);
     if first.is_ascii_digit() {
         if let Some(fraction) = text[word.len()..].strip_prefix('.')
             && !fraction.starts_with(|c: char| c == '.' || c == '_' || c.is_alphabetic())
         {
-            let float = word.len() + 1 + word_from(word.len() + 1).len();
+            let float = word.len() + 1 + Word::from(fraction).0.len();
             return Some((Kind::Unknown, &text[..float]));
         }
         return Some((integer(word).unwrap_or(Kind::Unknown), word));
     }
-    if text.starts_with("r#") {
-        let name = word_from(2);
-        let raw = &text[..2 + name.len()];
-        return Some(match is_name(name) {
-            true => (Kind::Name(name), raw),
-            false => (Kind::Unknown, raw),
+    if let Some(after) = text.strip_prefix("r#") {
+        let Word(word) = Word::from(after);
+        let raw = &text[..2 + word.len()];
+        return Some(match word {
+            "" | "_" => (Kind::Unknown, raw),
+            _ => (name(word), raw),
         });
     }
     if KEYWORDS.contains(&word) {
         return Some((Kind::Keyword, word));
     }
-    if is_name(word) {
-        return Some((Kind::Name(word), word));
-    }
     if !word.is_empty() {
-        return Some((Kind::Unknown, word));
+        return Some((name(word), word));
     }
     match SYMBOLS.into_iter().find(|symbol| text.starts_with(symbol)) {
         Some(symbol) => Some((Kind::Symbol, symbol)),
@@ -170,17 +170,35 @@ mod tests {
     use super::*;
 
     #[test]
+    fn when_word_with_text_then_returns_the_start_up_to_a_space_or_a_symbol() {
+        let cases = [
+            ("a_1 b", "a_1"),
+            ("値+a", "値"),
+            ("e\u{301}\u{2028}a", "e\u{301}"),
+            ("+a", ""),
+            ("", ""),
+        ];
+        for (text, word) in cases {
+            assert_eq!(Word::from(text).0, word, "{text}");
+        }
+    }
+
+    #[test]
     fn when_lex_with_words_then_returns_names_apart_from_keywords() {
         let cases = [
-            ("a_1", Kind::Name("a_1")),
-            ("_a", Kind::Name("_a")),
-            ("fnord", Kind::Name("fnord")),
-            ("r#type", Kind::Name("type")),
-            ("type", Kind::Keyword),
-            ("fn", Kind::Keyword),
-            ("_", Kind::Keyword),
+            ("a_1", Some("a_1")),
+            ("_a", Some("_a")),
+            ("fnord", Some("fnord")),
+            ("r#type", Some("type")),
+            ("値", Some("値")),
+            ("r#e\u{301}", Some("é")),
+            ("type", None),
+            ("fn", None),
+            ("_", None),
         ];
-        for (text, kind) in cases {
+        for (text, name) in cases {
+            let name = name.map(|name| Spelling::try_from(name).unwrap());
+            let kind = name.map_or(Kind::Keyword, Kind::Name);
             assert_eq!(
                 lex(text),
                 [Token {
@@ -194,9 +212,15 @@ mod tests {
     }
 
     #[test]
-    fn when_lex_with_words_that_are_not_names_then_returns_unknown() {
-        for text in ["値", "a値", "r#値", "\u{212b}", "A\u{30a}b", "r#_", "r#"] {
-            let kind = Kind::Unknown;
+    fn when_lex_with_words_that_are_no_names_in_go_then_returns_their_kind() {
+        let cases = [
+            ("की", Kind::NotInGo),
+            ("aकी", Kind::NotInGo),
+            ("r#की", Kind::NotInGo),
+            ("r#_", Kind::Unknown),
+            ("r#", Kind::Unknown),
+        ];
+        for (text, kind) in cases {
             assert_eq!(
                 lex(text),
                 [Token {
@@ -332,12 +356,12 @@ mod tests {
 
     #[test]
     fn when_lex_with_unknown_characters_then_returns_each_alone() {
-        let tokens = lex("@é");
+        let tokens = lex("@\\");
         let seen: Vec<_> = tokens
             .into_iter()
             .map(|token| (token.text, token.kind))
             .collect();
-        assert_eq!(seen, [("@", Kind::Unknown), ("é", Kind::Unknown)]);
+        assert_eq!(seen, [("@", Kind::Unknown), ("\\", Kind::Unknown)]);
     }
 
     #[test]

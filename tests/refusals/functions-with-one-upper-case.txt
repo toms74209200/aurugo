@@ -1,0 +1,1 @@
+line 2: unsupported: second item named in Go `Μ`; the first is in tests/refusals/functions-with-one-upper-case.rs: line 1

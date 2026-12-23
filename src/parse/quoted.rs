@@ -1,4 +1,5 @@
-use crate::parse::lexer::Kind;
+use crate::parse::lexer::{Kind, Word};
+use crate::spelling::Spelling;
 
 pub(crate) fn quoted(text: &str) -> Option<(Kind<'_>, &str)> {
     string(text).or_else(|| character_or_lifetime(text))
@@ -91,18 +92,18 @@ fn character_or_lifetime(text: &str) -> Option<(Kind<'_>, &str)> {
         return Some((Kind::Unknown, &text[..start + closing + 1]));
     }
 
-    let name = after.find(|c: char| !c.is_alphanumeric() && c != '_');
-    let name = name.unwrap_or(after.len());
-    let kind = match (start, name) {
-        (1, 1..) => Kind::Lifetime(&after[..name]),
+    let Word(word) = Word::from(after);
+    let kind = match (start, word.is_empty()) {
+        (1, false) => Kind::Lifetime(Spelling::try_from(word)),
         _ => Kind::Unknown,
     };
-    Some((kind, &text[..start + name]))
+    Some((kind, &text[..start + word.len()]))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::spelling::NotInGo;
 
     #[test]
     fn when_quoted_with_escapes_then_returns_the_characters_they_mean() {
@@ -222,13 +223,25 @@ mod tests {
 
     #[test]
     fn when_quoted_with_lifetimes_then_returns_lifetime() {
-        for text in ["'static", "'_", "'a1"] {
+        for (text, name) in [
+            ("'static", "static"),
+            ("'_", "_"),
+            ("'a1", "a1"),
+            ("'e\u{301}", "é"),
+        ] {
+            let name = Spelling::try_from(name).unwrap();
             assert_eq!(
                 quoted(text),
-                Some((Kind::Lifetime(&text[1..]), text)),
+                Some((Kind::Lifetime(Ok(name)), text)),
                 "{text}"
             );
         }
+    }
+
+    #[test]
+    fn when_quoted_with_lifetime_that_go_does_not_allow_as_a_name_then_returns_lifetime() {
+        let text = "'की";
+        assert_eq!(quoted(text), Some((Kind::Lifetime(Err(NotInGo)), text)));
     }
 
     #[test]

@@ -7,7 +7,7 @@ mod token;
 use crate::error::{Error, Reason};
 use crate::syntax::File;
 use combinator::{Failure, Input};
-use lexer::Token;
+use lexer::{Kind, Token};
 
 pub(crate) fn parse(lines_before: usize, source: &str) -> Result<File, Error> {
     let source = source.replace("\r\n", "\n");
@@ -25,9 +25,14 @@ pub(crate) fn parse(lines_before: usize, source: &str) -> Result<File, Error> {
     let line = found
         .or(tokens.last())
         .map_or(lines_before + 1, |token| token.line);
+    let expected = match found.map(|token| &token.kind) {
+        Some(Kind::NotInGo | Kind::Lifetime(Err(_))) => {
+            "a name of letters and digits that Go allows"
+        }
+        _ => unexpected.expected,
+    };
     let found = found.map_or(Some("end of file"), |token| token.text.lines().next());
     let found = found.unwrap_or_default().to_string();
-    let expected = unexpected.expected;
     Err(Error {
         line,
         reason: Reason::Syntax { found, expected },
@@ -749,6 +754,21 @@ mod tests {
             },
         };
         assert_eq!(parse(0, "fn f() -> bool {\nb\"a\nb\" }"), Err(expected));
+    }
+
+    #[test]
+    fn when_parse_with_name_that_go_does_not_allow_then_returns_error_with_its_line() {
+        for name in ["की", "r#की", "'की"] {
+            let expected = Error {
+                line: 2,
+                reason: Reason::Syntax {
+                    found: name.to_string(),
+                    expected: "a name of letters and digits that Go allows",
+                },
+            };
+            let source = format!("fn f() {{\n{name} }}");
+            assert_eq!(parse(0, &source), Err(expected));
+        }
     }
 
     #[test]

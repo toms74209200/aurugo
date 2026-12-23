@@ -1,5 +1,6 @@
 mod args;
 mod at_least_one;
+mod characters;
 mod clean_up;
 mod error;
 mod file_name;
@@ -13,6 +14,7 @@ mod primitive;
 mod program;
 mod resolve;
 mod sources;
+mod spelling;
 mod syntax;
 
 use error::Error;

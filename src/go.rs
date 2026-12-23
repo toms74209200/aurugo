@@ -738,7 +738,7 @@ impl Display for Struct<'_> {
         } = self;
         let declared = Declared(type_parameters);
         let names: Vec<String> = fields.iter().map(|(name, _)| name.to_string()).collect();
-        let Some(width) = names.iter().map(String::len).max() else {
+        let Some(width) = names.iter().map(|name| name.chars().count()).max() else {
             return writeln!(f, "type {name}{declared} struct{{}}");
         };
         writeln!(f, "type {name}{declared} struct {{")?;
@@ -1855,6 +1855,7 @@ mod tests {
                             ExportedName::from("origin"),
                             Type::Named(ExportedName::from("Point").into()),
                         ),
+                        (ExportedName::from("合計"), Type::Bool),
                     ]),
                     derived: vec![],
                 },
@@ -1874,6 +1875,7 @@ mod tests {
             "type Shape struct {",
             "\tA      bool",
             "\tOrigin Point",
+            "\tX合計    bool",
             "}",
             "",
             "type Point struct{}",
