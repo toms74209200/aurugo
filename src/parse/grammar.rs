@@ -159,7 +159,7 @@ fn lifetimes(input: Input<'_>) -> Parsed<'_, ()> {
     map(enclosed("<", separated(declared, symbol(",")), ">"), |_| ())(input)
 }
 
-fn bounds(input: Input<'_>) -> Parsed<'_, Vec<Bound>> {
+fn listed_bounds(input: Input<'_>) -> Parsed<'_, Vec<Bound>> {
     let arguments = enclosed("<", separated(argument, symbol(",")), ">");
     let parts = (name, many(after_name), optional(arguments));
     let bound = sequence(parts, |(first, more, arguments)| {
@@ -169,11 +169,13 @@ fn bounds(input: Input<'_>) -> Parsed<'_, Vec<Bound>> {
         })
     });
     let bound = either((map(lifetime, |()| None), bound));
-    let bounds = sequence(
-        (symbol(":"), separated(bound, symbol("+"))),
-        |(_, bounds)| bounds.into_iter().flatten().collect(),
-    );
-    bounds(input)
+    map(separated(bound, symbol("+")), |bounds| {
+        bounds.into_iter().flatten().collect()
+    })(input)
+}
+
+fn bounds(input: Input<'_>) -> Parsed<'_, Vec<Bound>> {
+    sequence((symbol(":"), listed_bounds), |(_, bounds)| bounds)(input)
 }
 
 fn argument(input: Input<'_>) -> Parsed<'_, Argument> {
@@ -246,12 +248,22 @@ struct Head<P> {
     result: Option<Type>,
 }
 
-impl From<Head<Vec<Parameter>>> for Signature {
-    fn from(head: Head<Vec<Parameter>>) -> Self {
+impl From<Head<Vec<Declared>>> for Signature {
+    fn from(head: Head<Vec<Declared>>) -> Self {
+        let (anonymous, parameters): (Vec<Option<Bounded>>, Vec<Parameter>) =
+            head.parameters.into_iter().unzip();
+        let Generics {
+            parameters: named,
+            conditions,
+        } = head.generics;
+        let anonymous = anonymous.into_iter().flatten();
         Signature {
             name: head.name,
-            generics: head.generics,
-            parameters: head.parameters,
+            generics: Generics {
+                parameters: named.into_iter().chain(anonymous).collect(),
+                conditions,
+            },
+            parameters,
             result: head.result,
         }
     }
@@ -278,9 +290,56 @@ fn head<'a, P>(parameters: impl Parser<'a, P>) -> impl Parser<'a, Head<P>> {
     )
 }
 
-fn parameter(input: Input<'_>) -> Parsed<'_, Parameter> {
-    let parts = (optional(keyword("mut")), name, symbol(":"), ty);
-    sequence(parts, |(_, name, _, ty)| Parameter { name, ty })(input)
+type Declared = (Option<Bounded>, Parameter);
+
+enum Taken {
+    Type(Type),
+    Implementor(Vec<Bound>, fn(NamedType) -> Type),
+}
+
+fn taken(input: Input<'_>) -> Parsed<'_, Taken> {
+    let implementor = || sequence((keyword("impl"), listed_bounds), |(_, bounds)| bounds);
+    match input.tokens {
+        [first, second, ..] if first.text == "&" && second.text == "impl" => {
+            let referred = sequence((symbol("&"), implementor()), |(_, bounds)| {
+                Taken::Implementor(bounds, Type::Reference)
+            });
+            referred(input)
+        }
+        _ => {
+            let owned = map(implementor(), |bounds| {
+                Taken::Implementor(bounds, Type::Value)
+            });
+            either((owned, map(ty, Taken::Type)))(input)
+        }
+    }
+}
+
+impl Taken {
+    fn declared(self, name: Name) -> Declared {
+        match self {
+            Taken::Type(ty) => (None, Parameter { name, ty }),
+            Taken::Implementor(bounds, ty) => {
+                let written = bounds.iter().map(|bound| bound.name.text.as_str());
+                let written = written.collect::<Vec<_>>().join(" + ");
+                let anonymous = || Name {
+                    line: name.line,
+                    text: format!("{}: impl {written}", name.text),
+                };
+                let ty = ty(anonymous().into());
+                let bounded = Bounded {
+                    name: anonymous(),
+                    bounds,
+                };
+                (Some(bounded), Parameter { name, ty })
+            }
+        }
+    }
+}
+
+fn parameter(input: Input<'_>) -> Parsed<'_, Declared> {
+    let parts = (optional(keyword("mut")), name, symbol(":"), taken);
+    sequence(parts, |(_, name, _, taken)| taken.declared(name))(input)
 }
 
 fn function(input: Input<'_>) -> Parsed<'_, Function> {
@@ -363,7 +422,7 @@ fn members<'a, T>(member: impl Parser<'a, T>) -> impl Parser<'a, Vec<T>> {
 
 enum First {
     Receiver(Receiver),
-    Parameter(Parameter),
+    Parameter(Declared),
 }
 
 fn associated_function<'a, B>(body: impl Parser<'a, B>) -> impl Parser<'a, AssociatedFunction<B>> {
@@ -373,8 +432,8 @@ fn associated_function<'a, B>(body: impl Parser<'a, B>) -> impl Parser<'a, Assoc
         First::Receiver(changing.map_or(Receiver::Reference, |()| Receiver::Changing))
     });
     let owned = map(keyword("self"), |()| First::Receiver(Receiver::Value));
-    let named = sequence((name, symbol(":"), ty), |(name, _, ty)| {
-        First::Parameter(Parameter { name, ty })
+    let named = sequence((name, symbol(":"), taken), |(name, _, taken)| {
+        First::Parameter(taken.declared(name))
     });
     let owned = sequence(
         (optional(keyword("mut")), either((owned, named))),
@@ -404,12 +463,13 @@ fn associated_function<'a, B>(body: impl Parser<'a, B>) -> impl Parser<'a, Assoc
         let (receiver, parameters) = parameters.unwrap_or_default();
         AssociatedFunction {
             receiver,
-            signature: Signature {
+            signature: Head {
                 name,
                 generics,
                 parameters,
                 result,
-            },
+            }
+            .into(),
             body,
         }
     })

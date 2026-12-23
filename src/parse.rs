@@ -311,6 +311,9 @@ mod tests {
                 "a name",
             ),
             ("fn f() -> u8 { a.b::<u8> }", "}", "("),
+            ("fn f() -> impl A { a }", "impl", "a name"),
+            ("fn f(a: Vec<impl A>) {}", "impl", ">"),
+            ("fn f(a: impl ?Sized) {}", "?", ")"),
             ("fn f() -> u8 { match a { E::A::B => 1 } }", "::", "=>"),
             ("fn f() -> u8 { match a { b | => 1 } }", "=>", "a pattern"),
             ("fn f() -> u8 { match a { b 1 } }", "1", "=>"),
@@ -1713,6 +1716,32 @@ mod tests {
             let arguments = vec![];
             let expected = Type::Value(NamedType { name, arguments });
             assert_eq!(file.functions[0].signature.result, Some(expected), "{text}");
+        }
+    }
+
+    #[test]
+    fn when_parse_with_impl_parameter_then_returns_type_parameter_with_its_bounds() {
+        let cases = [
+            ("fn f(a: impl A + B) {}", "a: impl A + B", 2),
+            ("fn f<T>(a: T, b: impl A) {}", "b: impl A", 1),
+            ("fn f(a: &impl A) {}", "a: impl A", 1),
+            ("fn f(mut a: impl b::A) {}", "a: impl b::A", 1),
+        ];
+        for (source, expected, bounds) in cases {
+            let file = parse(source).unwrap();
+            let Signature {
+                generics,
+                parameters,
+                ..
+            } = &file.functions[0].signature;
+            let declared = generics.parameters.last().unwrap();
+            assert_eq!(declared.name.text, expected, "{source}");
+            assert_eq!(declared.bounds.len(), bounds, "{source}");
+            let is_expected = matches!(
+                &parameters.last().unwrap().ty,
+                Type::Value(named) | Type::Reference(named) if named.name.text == expected
+            );
+            assert!(is_expected, "{source}");
         }
     }
 

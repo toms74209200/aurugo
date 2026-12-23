@@ -16,7 +16,8 @@ pub(super) fn names(
 ) -> Vec<ExportedName> {
     let parameters = parameters.iter();
     parameters.fold(Vec::new(), |mut names, parameter| {
-        let name = ExportedName::from(parameter.name.as_str());
+        let name: String = parameter.name.split(':').take(1).collect();
+        let name = ExportedName::from(name.as_str());
         names.push(name.unless_taken(|name| taken.contains(name) || names.contains(name)));
         names
     })
@@ -144,6 +145,12 @@ mod tests {
                 "F[T any](a []map[uint8]T)",
             ),
             ("fn f<A>(a: A) {}", "F[A2 any](a A2)"),
+            ("fn f(a: impl A) {}", "F[A2 A](a A2)"),
+            ("fn f(b: &impl A) {}", "F[B A](b B)"),
+            (
+                "fn f<T>(b: T, c: impl A, d: impl A) {}",
+                "F[T any, C, D A](b T, c C, d D)",
+            ),
             (
                 "fn f<t, T, Option>(a: t, b: T, c: Option) {}",
                 "F[T, T2, Option2 any](a T, b T2, c Option2)",
