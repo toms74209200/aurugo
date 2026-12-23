@@ -23,9 +23,7 @@ enum Item {
 }
 
 pub(crate) fn file(input: Input<'_>) -> Parsed<'_, File> {
-    let path = sequence((name, many(after_name)), |(first, more)| {
-        more.into_iter().fold(first, joined)
-    });
+    let path = sequence((name, many(after_name)), Name::from);
     let used = sequence((keyword("use"), path, symbol(";")), |(_, path, _)| {
         Item::Use(path)
     });
@@ -74,10 +72,14 @@ fn after_name(input: Input<'_>) -> Parsed<'_, Name> {
     sequence((symbol("::"), name), |(_, name)| name)(input)
 }
 
-fn joined(first: Name, second: Name) -> Name {
-    Name {
-        line: first.line,
-        text: format!("{}::{}", first.text, second.text),
+impl From<(Name, Vec<Name>)> for Name {
+    fn from((first, more): (Name, Vec<Name>)) -> Self {
+        let more = more.into_iter().map(|name| name.text);
+        let parts: Vec<String> = std::iter::once(first.text).chain(more).collect();
+        Name {
+            line: first.line,
+            text: parts.join("::"),
+        }
     }
 }
 
@@ -161,7 +163,7 @@ fn named_type(input: Input<'_>) -> Parsed<'_, NamedType> {
     let arguments = enclosed("<", separated(ty, symbol(",")), ">");
     let parts = (name, many(after_name), optional(arguments));
     let named = sequence(parts, |(first, more, arguments)| NamedType {
-        name: more.into_iter().fold(first, joined),
+        name: (first, more).into(),
         arguments: arguments.unwrap_or_default(),
     });
     named(input)
@@ -462,12 +464,12 @@ fn with_name<'a>(values: impl Parser<'a, Fields<Expr, (Name, Expr)>>) -> impl Pa
             Some(AfterPath::Fields(fields)) => fields,
             None => Fields::Unit,
             Some(AfterPath::Elements(elements)) => {
-                let name = more.into_iter().fold(name, joined).text;
+                let name = Name::from((name, more)).text;
                 return Kind::Macro { name, elements };
             }
         };
         if let Some(variant) = more.pop() {
-            let definition = more.into_iter().fold(name, joined);
+            let definition = (name, more).into();
             let path = Path {
                 definition,
                 variant,

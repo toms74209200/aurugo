@@ -42,7 +42,7 @@ pub(crate) struct Slot(usize);
 pub(crate) struct Unknowns {
     findings: Vec<Finding>,
     slots: Vec<Argument>,
-    keys: Vec<Key>,
+    pub(crate) keys: Vec<Key>,
 }
 
 pub(crate) struct Key {
@@ -128,18 +128,12 @@ impl Unknowns {
     }
 
     pub(crate) fn hash_map(&mut self, line: usize, expected: Option<Inferred>) -> (Slot, Slot) {
-        match expected.map(|ty| self.found(ty)) {
-            Some(Inferred::Value(Value::HashMap(key, value))) => (key, value),
-            _ => self.entry(line, [None, None]),
+        if let Some(Inferred::Value(Value::HashMap(key, value))) = expected.map(|ty| self.found(ty))
+        {
+            return (key, value);
         }
-    }
-
-    fn entry(&mut self, line: usize, types: [Option<Inferred>; 2]) -> (Slot, Slot) {
-        let origin = Origin {
-            line,
-            of: "HashMap",
-        };
-        let [key, value] = types.map(|ty| self.slot(origin, ty));
+        let of = "HashMap";
+        let [key, value] = [None, None].map(|ty| self.slot(Origin { line, of }, ty));
         let ty = Inferred::Value(Value::Open(key));
         self.keys.push(Key { line, ty });
         (key, value)
@@ -189,8 +183,11 @@ impl Unknowns {
                 Inferred::Value(Value::Slice(self.slot(origin, Some(element))))
             }
             Type::HashMap(key, value) => {
+                let of = "HashMap";
                 let types = [key, value].map(|ty| Some(self.declared(line, ty)));
-                let (key, value) = self.entry(line, types);
+                let [key, value] = types.map(|ty| self.slot(Origin { line, of }, ty));
+                let ty = Inferred::Value(Value::Open(key));
+                self.keys.push(Key { line, ty });
                 Inferred::Value(Value::HashMap(key, value))
             }
         }
@@ -306,10 +303,6 @@ impl Unknowns {
             }
             Inferred::Value(_) => false,
         }
-    }
-
-    pub(crate) fn keys(&self) -> &[Key] {
-        &self.keys
     }
 
     pub(crate) fn solve(&self) -> Result<Solution, Unsolved> {

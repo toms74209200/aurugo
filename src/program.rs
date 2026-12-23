@@ -127,7 +127,7 @@ pub(crate) enum Type {
     HashMap(Rc<Type>, Rc<Type>),
 }
 
-#[derive(Clone, PartialEq, Eq, Hash)]
+#[derive(PartialEq, Eq, Hash)]
 pub(crate) enum Need {
     Storage,
     Definition(TypeId),
@@ -201,13 +201,13 @@ pub(crate) enum StrMethod {
     ToString,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, PartialEq)]
 pub(crate) enum Size {
     Len,
     IsEmpty,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, PartialEq)]
 pub(crate) enum Lookup {
     Element,
     ElementIfAny,

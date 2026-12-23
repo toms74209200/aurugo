@@ -144,7 +144,7 @@ pub(crate) fn function(
         let reason = Reason::Meaning { construct, name };
         Error { line, reason }
     })?;
-    for Key { line, ty } in inference.unknowns.keys() {
+    for Key { line, ty } in &inference.unknowns.keys {
         let ty = solution.ty(*ty);
         if let Some(name) = part_that_shares(items.declarations, &items.sharing, &ty) {
             let construct = "key of a HashMap";

@@ -531,25 +531,49 @@ fn contained(ty: &Type) -> Option<TypeId> {
 }
 
 fn ty(types: &HashMap<&str, TypeId>, written: &syntax::Type) -> Result<Type, Error> {
-    let named = match written {
-        syntax::Type::Value(named) | syntax::Type::Reference(named) => named,
-        syntax::Type::Slice { line, element } => {
-            let element = ty(types, element)?.inside();
-            let element = element.map_err(|TooManyParts| Error {
-                line: *line,
-                reason: Reason::Meaning {
-                    construct: "size of the type inside",
-                    name: "&[_]".to_string(),
-                },
-            });
-            return Ok(Type::Slice(element?));
-        }
-    };
-    let syntax::NamedType { name, arguments } = named;
-    let unsupported = |construct| {
+    let unsupported = |construct, name: &syntax::Name| {
+        let line = name.line;
         let name = name.text.clone();
         let reason = Reason::Meaning { construct, name };
-        let line = named.name.line;
+        Error { line, reason }
+    };
+    let too_large = "size of the type inside";
+    match written {
+        syntax::Type::Value(named) => {
+            let found = value_type(types, named)?;
+            found.ok_or_else(|| unsupported("type", &named.name))
+        }
+        syntax::Type::Reference(named) => match value_type(types, named)? {
+            None if named.name.text == "str" && named.arguments.is_empty() => Ok(Type::Str),
+            None | Some(Type::Bool | Type::Integer(_)) => {
+                Err(unsupported("reference to", &named.name))
+            }
+            Some(to) => {
+                let to = to.inside();
+                let to = to.map_err(|TooManyParts| unsupported(too_large, &named.name));
+                Ok(Type::Reference(to?))
+            }
+        },
+        syntax::Type::Slice { line, element } => {
+            let element = ty(types, element)?.inside();
+            let element = element.map_err(|TooManyParts| {
+                let (line, text) = (*line, "&[_]".to_string());
+                unsupported(too_large, &syntax::Name { line, text })
+            });
+            Ok(Type::Slice(element?))
+        }
+    }
+}
+
+fn value_type(
+    types: &HashMap<&str, TypeId>,
+    named: &syntax::NamedType,
+) -> Result<Option<Type>, Error> {
+    let syntax::NamedType { name, arguments } = named;
+    let unsupported = |construct| {
+        let line = name.line;
+        let name = name.text.clone();
+        let reason = Reason::Meaning { construct, name };
         Error { line, reason }
     };
     let inside = |ty: Type| {
@@ -558,7 +582,7 @@ fn ty(types: &HashMap<&str, TypeId>, written: &syntax::Type) -> Result<Type, Err
     };
     let argument = |written| inside(ty(types, written)?);
     let text = name.text.as_str();
-    let found = match (types.get(text), text, arguments.as_slice()) {
+    Ok(match (types.get(text), text, arguments.as_slice()) {
         (Some(id), _, []) => Some(Type::Defined(*id)),
         (None, "bool", []) => Some(Type::Bool),
         (None, "String", []) => Some(Type::String),
@@ -577,15 +601,7 @@ fn ty(types: &HashMap<&str, TypeId>, written: &syntax::Type) -> Result<Type, Err
             (Some(integer), []) => Some(Type::Integer(integer)),
             (Some(_), _) => return Err(unsupported("number of type arguments for")),
         },
-    };
-    let is_reference = matches!(written, syntax::Type::Reference(_));
-    match found {
-        Some(ty) if !is_reference => Ok(ty),
-        None if !is_reference => Err(unsupported("type")),
-        None if text == "str" && arguments.is_empty() => Ok(Type::Str),
-        None | Some(Type::Bool | Type::Integer(_)) => Err(unsupported("reference to")),
-        Some(to) => Ok(Type::Reference(inside(to)?)),
-    }
+    })
 }
 
 fn integer(name: &str) -> Option<Integer> {
@@ -2649,27 +2665,28 @@ mod tests {
     #[test]
     fn when_resolve_with_key_that_shares_then_returns_the_part_with_its_line() {
         let cases = [
-            ("fn f(\na: HashMap<Vec<u8>, u8>) {}", "Vec"),
-            ("fn f(\na: HashMap<&'static [u8], u8>) {}", "&[_]"),
-            ("fn f(\na: HashMap<HashMap<u8, u8>, u8>) {}", "HashMap"),
-            ("fn f(\na: HashMap<K, u8>) {}", "K"),
-            ("fn f(\na: HashMap<Option<&'static K>, u8>) {}", "K"),
-            ("fn f(\na: HashMap<Result<u8, Vec<u8>>, u8>) {}", "Vec"),
-            ("struct A {\na: Vec<HashMap<K, u8>> }", "K"),
-            ("enum A { B(u8,\nHashMap<u8, HashMap<K, u8>>) }", "K"),
+            ("fn f(\na: HashMap<Vec<u8>, u8>) {}", 2, "Vec"),
+            ("fn f(\na: HashMap<&'static [u8], u8>) {}", 2, "&[_]"),
+            ("fn f(\na: HashMap<HashMap<u8, u8>, u8>) {}", 2, "HashMap"),
+            ("fn f(\na: HashMap<K, u8>) {}", 2, "K"),
+            ("fn f(\na: HashMap<Option<&'static K>, u8>) {}", 2, "K"),
+            ("fn f(\na: HashMap<Result<u8, Vec<u8>>, u8>) {}", 2, "Vec"),
+            ("struct A {\na: Vec<HashMap<K, u8>> }", 2, "K"),
+            ("enum A { B(u8,\nHashMap<u8, HashMap<K, u8>>) }", 2, "K"),
             (
                 "fn f(k: K) { let mut a = HashMap::new();\na.insert(k, 1u8); }",
+                1,
                 "K",
             ),
         ];
-        for (source, name) in cases {
+        for (source, line, name) in cases {
             let source =
                 format!("use std::collections::HashMap; struct K {{ a: Vec<u8> }} {source}");
             let construct = "key of a HashMap";
             let name = name.to_string();
             let reason = Reason::Meaning { construct, name };
-            let error = resolve(&parse(&source).unwrap()).unwrap_err();
-            assert_eq!(error.reason, reason, "{source}");
+            let expected = Err(Error { line, reason });
+            assert_eq!(resolve(&parse(&source).unwrap()), expected, "{source}");
         }
     }
 

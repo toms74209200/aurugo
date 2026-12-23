@@ -577,8 +577,8 @@ mod tests {
     use crate::parse::parse;
     use crate::primitive::{Integer, Limit};
     use crate::program::{
-        Block, Control, Expr, Function, Kind, Let, LocalId, LoopForm, LoopId, Place, Statement,
-        Step, Storage, StoredField, Type, TypeId, Usage,
+        Block, Change, Control, Expr, Function, Kind, Let, LocalId, LoopForm, LoopId, Place,
+        Statement, Step, Storage, StoredField, Type, TypeId, Usage,
     };
     use crate::resolve::resolve;
     use std::rc::Rc;
@@ -1105,13 +1105,22 @@ mod tests {
 
     #[test]
     fn when_statement_with_unused_result_of_a_change_then_returns_only_the_change() {
-        let cases = [("m.insert(1, 2);", "Insert"), ("m.remove(&1);", "Remove")];
-        for (body, expected) in cases {
-            let source = format!("fn f(m: HashMap<u8, u8>) {{ {body} }}");
-            let program = resolve(&parse(&source).unwrap()).unwrap();
-            let statement = &program.functions[0].body.statements[0];
-            assert!(matches!(statement, Statement::Change { .. }), "{body}");
-            assert!(format!("{statement:?}").contains(expected), "{statement:?}");
-        }
+        let source = "fn f(m: HashMap<u8, u8>) { m.insert(1, 2); m.remove(&1); }";
+        let program = resolve(&parse(source).unwrap()).unwrap();
+        let statements = &program.functions[0].body.statements;
+        let are_changes = matches!(
+            statements.as_slice(),
+            [
+                Statement::Change {
+                    change: Change::Insert { .. },
+                    ..
+                },
+                Statement::Change {
+                    change: Change::Remove(_),
+                    ..
+                },
+            ]
+        );
+        assert!(are_changes, "{statements:?}");
     }
 }
