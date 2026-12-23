@@ -1220,7 +1220,8 @@ impl Generator {
                     _ => (format!("{from}.clone()"), "item".to_string()),
                 };
                 format!(
-                    "{{ let mut other{annotation} = Vec::new();                      for item in {from} {{ other.push({item}); }} other }}"
+                    "{{ let mut other{annotation} = Vec::new(); \
+                     for item in {from} {{ other.push({item}); }} other }}"
                 )
             }
             (Collection::Vec(element), _) => {
@@ -1265,7 +1266,8 @@ impl Generator {
         let operator = self.one_of(&["==", "!="]);
         let pattern = self.one_of(&["(_, item)", "(key, item)"]);
         format!(
-            "{{ let mut count = 0usize; for {pattern} in &{from} {{              if *item {operator} {other} {{ count += 1; }} }} count }}"
+            "{{ let mut count = 0usize; for {pattern} in &{from} {{ \
+             if *item {operator} {other} {{ count += 1; }} }} count }}"
         )
     }
 
