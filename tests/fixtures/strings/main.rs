@@ -19,6 +19,9 @@ fn main() {
     set_hook(Box::new(|_| ()));
     show("escapes", sample::escapes());
     show("invisible", sample::invisible());
+    show("blank", sample::blank());
+    show("joined_and_varied", sample::joined_and_varied());
+    show("marks_and_directions", sample::marks_and_directions());
     show("outside_ascii", sample::outside_ascii());
     show("raw", sample::raw());
     show("raw_with_quotes", sample::raw_with_quotes());

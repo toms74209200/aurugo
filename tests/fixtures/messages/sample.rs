@@ -13,6 +13,7 @@ pub fn plain(text: &str, number: i64, truth: bool) -> Vec<String> {
         format!(r"\n{text}\{{"),
         format!(r#""{text}""#),
         format!("値 {text}\u{301}\x7e"),
+        format!("\u{3000}{text}\u{fe0f}%\u{2800}{number}"),
         format!("{ }{0 }{truth }", owned),
         format!["{}", text],
         format! {"{}", text},
