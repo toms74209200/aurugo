@@ -12,9 +12,32 @@ const HELD: [Type; 4] = [
     Type::Collection(BYTES),
     Type::Struct(0),
 ];
-const FIELDS: [&str; 7] = ["a", "value", "r#type", "x_y", "len", "d", "string"];
-const NAMES: [&str; 12] = [
-    "a", "b", "c", "d", "x", "value", "value2", "len", "string", "variant", "panic", "isE1V1",
+const FIELDS: [&str; 9] = [
+    "a",
+    "value",
+    "r#type",
+    "x_y",
+    "len",
+    "d",
+    "string",
+    "é",
+    "大きさ",
+];
+const NAMES: [&str; 14] = [
+    "a",
+    "b",
+    "c",
+    "d",
+    "x",
+    "value",
+    "value2",
+    "len",
+    "string",
+    "variant",
+    "panic",
+    "isE1V1",
+    "é",
+    "大きさ",
 ];
 const LABELS: [&str; 3] = ["'a", "'go", "'value"];
 const NAME_OF_GO_METHOD: &str = "string";
@@ -2352,7 +2375,7 @@ fn main() -> Result<(), Error> {
             "fn same_s{id}(first: &{written}, second: &{written}) -> bool {{\n    first == second\n}}\n"
         );
         let reads = generator.structs[id].iter().map(|(name, ty)| {
-            let value = generator.copied(*ty, &format!("from.{name}"));
+            let value = generator.copied(*ty, &format!("from.{name}").replace('é', "e\u{301}"));
             let (name, ty) = (name.trim_start_matches("r#"), ty.in_rust());
             format!("fn read_s{id}_{name}(from: &{written}) -> {ty} {{\n    {value}\n}}\n")
         });
