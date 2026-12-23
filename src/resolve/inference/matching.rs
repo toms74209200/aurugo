@@ -296,9 +296,9 @@ impl Inference<'_> {
                 let written = |declared| match fields {
                     syntax::Fields::Named(written) => with_names(declared, written),
                     syntax::Fields::Tuple(written) => {
-                        in_order(line, &path.variant.text, declared, written)
+                        in_order(line, &path.variant.name.text, declared, written)
                     }
-                    syntax::Fields::Unit => in_order(line, &path.variant.text, declared, &[]),
+                    syntax::Fields::Unit => in_order(line, &path.variant.name.text, declared, &[]),
                 };
                 let case = match variant {
                     OpenVariant::Unit(name) => {

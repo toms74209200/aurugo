@@ -262,6 +262,7 @@ struct Conversion<'a> {
 
 struct Owner {
     ty: TypeId,
+    parameters: usize,
     arguments: Vec<Rc<Type>>,
     receiver: Option<(syntax::Receiver, Position)>,
 }
@@ -550,6 +551,7 @@ pub(crate) fn resolve(source: &syntax::File) -> Result<Program, Error> {
     let converting = conversions.iter().map(|conversion| {
         let owner = Owner {
             ty: conversion.into,
+            parameters: 0,
             arguments: Vec::new(),
             receiver: None,
         };
@@ -1005,18 +1007,21 @@ fn ty(types: Types<'_>, written: &syntax::Type) -> Result<Type, Error> {
     let too_large = "size of the type inside";
     match written {
         syntax::Type::Value(named) => {
-            let found = value_type(types, named)?;
+            let name = (named.name.line, named.name.text.as_str());
+            let found = value_type(types, name, &named.arguments)?;
             found.ok_or_else(|| unsupported("type", &named.name))
         }
-        syntax::Type::Reference(named) => match value_type(types, named)? {
-            None if named.name.text == "str" && named.arguments.is_empty() => Ok(Type::Str),
-            None => Err(unsupported("reference to", &named.name)),
-            Some(to) => {
-                let to = to.inside();
-                let to = to.map_err(|TooManyParts| unsupported(too_large, &named.name));
-                Ok(Type::Reference(to?))
+        syntax::Type::Reference(named) => {
+            match value_type(types, (named.name.line, &named.name.text), &named.arguments)? {
+                None if named.name.text == "str" && named.arguments.is_empty() => Ok(Type::Str),
+                None => Err(unsupported("reference to", &named.name)),
+                Some(to) => {
+                    let to = to.inside();
+                    let to = to.map_err(|TooManyParts| unsupported(too_large, &named.name));
+                    Ok(Type::Reference(to?))
+                }
             }
-        },
+        }
         syntax::Type::Slice { line, element } => {
             let element = ty(types, element)?.inside();
             let element = element.map_err(|TooManyParts| {
@@ -1030,11 +1035,13 @@ fn ty(types: Types<'_>, written: &syntax::Type) -> Result<Type, Error> {
     }
 }
 
-fn value_type(types: Types<'_>, named: &syntax::NamedType) -> Result<Option<Type>, Error> {
-    let syntax::NamedType { name, arguments } = named;
+fn value_type(
+    types: Types<'_>,
+    (line, text): (usize, &str),
+    arguments: &[syntax::Type],
+) -> Result<Option<Type>, Error> {
     let unsupported = |construct| {
-        let line = name.line;
-        let name = name.text.clone();
+        let name = text.to_string();
         let reason = Reason::Meaning { construct, name };
         Error { line, reason }
     };
@@ -1043,15 +1050,13 @@ fn value_type(types: Types<'_>, named: &syntax::NamedType) -> Result<Option<Type
         inside.map_err(|TooManyParts| unsupported("size of the type inside"))
     };
     let argument = |written| inside(ty(types, written)?);
-    let text = name.text.as_str();
-    if let (Some(id), []) = (types.parameter(text), arguments.as_slice()) {
+    if let (Some(id), []) = (types.parameter(text), arguments) {
         return Ok(Some(Type::Parameter(id)));
     }
-    if let (Some(Own { ty, arguments: own }), "Self", []) = (types.own, text, arguments.as_slice())
-    {
+    if let (Some(Own { ty, arguments: own }), "Self", []) = (types.own, text, arguments) {
         return Ok(Some(Type::Defined(ty, own.to_vec())));
     }
-    Ok(match (types.get(text), text, arguments.as_slice()) {
+    Ok(match (types.get(text), text, arguments) {
         (Some(id), _, arguments)
             if arguments.len() == types.definitions[id.0].generics.parameters.len() =>
         {

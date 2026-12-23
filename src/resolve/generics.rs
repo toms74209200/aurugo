@@ -496,6 +496,23 @@ mod tests {
                 "type argument that grows for",
                 "V",
             ),
+            (
+                "fn g() { less::<u8, u8>(1); }",
+                "number of type arguments for",
+                "less",
+            ),
+            (
+                "fn g() { None::<u8, u8>; }",
+                "number of type arguments for",
+                "Option",
+            ),
+            (
+                "fn g() { Option::None::<u8>; }",
+                "type arguments after",
+                "None",
+            ),
+            ("fn g() { U::<u8>::A; }", "type", "U"),
+            ("fn g() { less::<u8>; }", "function as a value", "less"),
             ("fn g() { none(); }", "type argument of", "N"),
             (
                 "struct N<T> { a: Vec<N<Vec<T>>>, b: T }",
@@ -595,11 +612,14 @@ mod tests {
             "P::g(a);",
             "let b: P<bool> = a;",
             "let b: P<bool> = P::new(1);",
+            "P::<bool>::new(1);",
+            "P::<u8>::h::<bool>(1);",
+            "P::<bool>::g(a);",
         ];
         for body in cases {
             let source = format!(
                 "struct P<T> {{ a: T }} impl P<u8> {{ fn g(self) {{}} }}
-                impl<T> P<T> {{ fn new(a: T) -> Self {{ P {{ a }} }} }}
+                impl<T> P<T> {{ fn new(a: T) -> Self {{ P {{ a }} }} fn h<U>(a: U) {{}} }}
                 fn f(a: P<u16>) {{\n{body} }}"
             );
             let reason = Reason::Types;

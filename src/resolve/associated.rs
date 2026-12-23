@@ -90,8 +90,10 @@ pub(super) fn functions<'a>(
             parameters: &parameters,
             ..types
         };
-        let Some(Type::Defined(ty, arguments)) = value_type(typed, &implementation.of)? else {
-            return Err(unsupported("impl block for", &implementation.of.name));
+        let syntax::NamedType { name, arguments } = &implementation.of;
+        let of = value_type(typed, (name.line, &name.text), arguments)?;
+        let Some(Type::Defined(ty, arguments)) = of else {
+            return Err(unsupported("impl block for", name));
         };
         let own = Some(Own {
             ty,
@@ -126,6 +128,7 @@ pub(super) fn functions<'a>(
             let position = declaration.receiver_position(&arguments, &parameters);
             let owner = Owner {
                 ty,
+                parameters: implementation.generics.parameters.len(),
                 arguments: arguments.clone(),
                 receiver: receiver.map(|receiver| (receiver, position)),
             };

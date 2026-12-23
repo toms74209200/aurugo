@@ -34,13 +34,13 @@ impl<'a> Inference<'a> {
     pub(super) fn method(
         &mut self,
         receiver: &syntax::Expr,
-        method: &syntax::Name,
+        method: &syntax::NamedType,
         arguments: &[syntax::Expr],
         expected: Option<Inferred>,
     ) -> Result<Evaluated, Error> {
-        let line = method.line;
+        let line = method.name.line;
         let unsupported = |construct| {
-            let name = method.text.clone();
+            let name = method.name.text.clone();
             let reason = Reason::Meaning { construct, name };
             Error { line, reason }
         };
@@ -52,7 +52,7 @@ impl<'a> Inference<'a> {
         let read_before = self.reads.len();
         let receiver = self.receiver(receiver)?;
         let (_, value) = self.unknowns.behind(receiver.ty);
-        let name = method.text.as_str();
+        let name = method.name.text.as_str();
         let of_traits = |traits: &[TraitId]| {
             let methods = traits.iter().map(|id| self.items.methods.get(&(*id, name)));
             methods.flatten().next().map(|declared| {
@@ -72,7 +72,7 @@ impl<'a> Inference<'a> {
             _ => None,
         };
         if let Some(written) = written {
-            return self.called_on(line, name, receiver, written, arguments);
+            return self.called_on(line, method, receiver, written, arguments);
         }
         if let ("into", [], Some(expected)) = (name, arguments, expected)
             && let Inferred::Value(Value::Defined(id, _)) = self.unknowns.found(expected)
@@ -83,7 +83,7 @@ impl<'a> Inference<'a> {
             let kind = Kind::Call(Call { callee, arguments });
             return Ok(Expr { ty: expected, kind }.into());
         }
-        let (returned, kind) = match (value, method.text.as_str(), arguments) {
+        let (returned, kind) = match (value, method.name.text.as_str(), arguments) {
             (Value::Open(_), _, _) => {
                 return Err(unsupported("method of a value without a known type"));
             }
@@ -205,7 +205,7 @@ impl<'a> Inference<'a> {
     pub(super) fn called_on(
         &mut self,
         line: usize,
-        rust_name: &str,
+        called: &syntax::NamedType,
         receiver: OpenExpr,
         ((passed, position), target): ((syntax::Receiver, Position), Target<'a>),
         arguments: &[syntax::Expr],
@@ -213,7 +213,8 @@ impl<'a> Inference<'a> {
         let signature = target.signature();
         let (_, of) = self.unknowns.behind(receiver.ty);
         let of = Some(Inferred::Value(of));
-        let (within, method) = self.invoked(line, target, of)?;
+        let (within, method) = self.invoked(line, called, (target, of))?;
+        let rust_name = called.name.text.as_str();
         let called = (signature, within);
         if passed == syntax::Receiver::Changing {
             let place = self.changed_inside(receiver).ok_or_else(|| {

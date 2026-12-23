@@ -653,8 +653,8 @@ fn pattern(input: Input<'_>) -> Parsed<'_, Pattern> {
         |(name, after)| match after {
             Some(AfterName::Variant(variant, fields)) => PatternForm::Variant {
                 path: Path {
-                    definition: name,
-                    variant,
+                    definition: name.into(),
+                    variant: variant.into(),
                 },
                 fields,
             },
@@ -759,34 +759,72 @@ fn with_name<'a>(values: impl Parser<'a, Fields<Expr, (Name, Expr)>>) -> impl Pa
         AfterPath::Elements(elements)
     });
     let after = either((elements, map(values, AfterPath::Fields)));
-    let parts = (either((name, own)), many(after_name), optional(after));
-    sequence(parts, |(name, mut more, after)| {
+    let arguments = map(type_arguments, Segment::Arguments);
+    let segment = either((arguments, map(name, Segment::Name)));
+    let segment = sequence((symbol("::"), segment), |(_, segment)| segment);
+    let parts = (either((name, own)), many(segment), optional(after));
+    sequence(parts, |(first, more, after)| {
+        let start = (Vec::new(), NamedType::from(first));
+        let (before, last) =
+            more.into_iter()
+                .fold(start, |(mut before, last), segment| match segment {
+                    Segment::Arguments(arguments) => (before, NamedType { arguments, ..last }),
+                    Segment::Name(name) => {
+                        before.push(last);
+                        (before, name.into())
+                    }
+                });
+        let before = before.into_iter().reduce(NamedType::followed_by);
         let fields = match after {
             Some(AfterPath::Fields(fields)) => fields,
             None => Fields::Unit,
             Some(AfterPath::Elements(elements)) => {
-                let name = Name::from((name, more)).text;
+                let named = match before {
+                    Some(before) => before.followed_by(last),
+                    None => last,
+                };
+                let name = named.name.text;
                 return Kind::Macro { name, elements };
             }
         };
-        if let Some(variant) = more.pop() {
-            let definition = (name, more).into();
+        if let Some(definition) = before {
             let path = Path {
                 definition,
-                variant,
+                variant: last,
             };
             return Kind::Variant { path, fields };
         }
-        let name = name.text;
         match fields {
-            Fields::Unit => Kind::Local(name),
+            Fields::Unit if last.arguments.is_empty() => Kind::Local(last.name.text),
+            Fields::Unit => Kind::Instance(last),
             Fields::Tuple(arguments) => Kind::Call {
-                function: name,
+                function: last,
                 arguments,
             },
-            Fields::Named(fields) => Kind::Struct { name, fields },
+            Fields::Named(fields) => Kind::Struct { name: last, fields },
         }
     })
+}
+
+enum Segment {
+    Name(Name),
+    Arguments(Vec<Type>),
+}
+
+impl NamedType {
+    fn followed_by(self, next: Self) -> Self {
+        NamedType {
+            name: (self.name, vec![next.name]).into(),
+            arguments: self.arguments.into_iter().chain(next.arguments).collect(),
+        }
+    }
+}
+
+impl From<Name> for NamedType {
+    fn from(name: Name) -> Self {
+        let arguments = Vec::new();
+        NamedType { name, arguments }
+    }
 }
 
 fn assignment(named: Rule<Kind>, input: Input<'_>) -> Parsed<'_, Expr> {
@@ -944,15 +982,26 @@ fn unary(named: Rule<Kind>, input: Input<'_>) -> Parsed<'_, Expr> {
 }
 
 enum Step {
-    Member(Name, Option<Vec<Expr>>),
+    Method(NamedType, Vec<Expr>),
+    Field(Name),
     Try(usize),
     Index(Expr),
 }
 
 fn step(input: Input<'_>) -> Parsed<'_, Step> {
+    let types = sequence((symbol("::"), type_arguments), |(_, types)| types);
+    let called = sequence((optional(types), arguments), |(types, arguments)| {
+        (types.unwrap_or_default(), arguments)
+    });
     let member = sequence(
-        (symbol("."), name, optional(arguments)),
-        |(_, name, arguments)| Step::Member(name, arguments),
+        (symbol("."), name, optional(called)),
+        |(_, name, called)| match called {
+            Some((types, values)) => {
+                let arguments = types;
+                Step::Method(NamedType { name, arguments }, values)
+            }
+            None => Step::Field(name),
+        },
     );
     let question = sequence((line, symbol("?")), |(line, ())| Step::Try(line));
     either((question, member))(input)
@@ -977,12 +1026,12 @@ fn member(receiver: Expr, step: Step) -> Expr {
     let line = receiver.line;
     let receiver = Box::new(receiver);
     let kind = match step {
-        Step::Member(method, Some(arguments)) => Kind::Method {
+        Step::Method(method, arguments) => Kind::Method {
             receiver,
             method,
             arguments,
         },
-        Step::Member(field, None) => Kind::Field { receiver, field },
+        Step::Field(field) => Kind::Field { receiver, field },
         Step::Try(line) => Kind::Try {
             operand: receiver,
             line,

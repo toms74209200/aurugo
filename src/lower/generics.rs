@@ -180,6 +180,20 @@ mod tests {
             ("two(a, 5);", "Two(a, 5)"),
             ("two(E::A, e);", "Two[E](EA{}, e)"),
             ("two(e, E::B(1));", "Two[E](e, EB{Field0: 1})"),
+            ("one::<u8>(a);", "One(a)"),
+            ("empty::<u8>();", "Empty[uint8]()"),
+            ("s.with::<u16>(1);", "s.With[uint16](1)"),
+            ("S::with::<u8>(&s, a);", "s.With(a)"),
+            ("let b = Vec::<u8>::new();", "var b []uint8 = []uint8{}"),
+            (
+                "let b = Option::<u8>::None;",
+                "var b Option[uint8] = None[uint8]()",
+            ),
+            ("let b = None::<u8>;", "var b Option[uint8] = None[uint8]()"),
+            (
+                "let b = Some::<u8>(1);",
+                "var b Option[uint8] = Some(uint8(1))",
+            ),
             ("one(vec![E::A]);", "One([]E{EA{}})"),
             (
                 "let b: Option<u8> = empty();",

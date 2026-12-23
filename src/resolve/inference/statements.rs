@@ -484,13 +484,13 @@ impl<'a> Inference<'a> {
     fn called_with(
         &mut self,
         line: usize,
-        rust_name: &str,
+        called: &syntax::NamedType,
         (target, of): (Target<'a>, Option<Inferred>),
         arguments: &[syntax::Expr],
     ) -> Result<Evaluated, Error> {
         let signature = target.signature();
-        let (within, function) = self.invoked(line, target, of)?;
-        let arguments = self.arguments(line, rust_name, (signature, within), arguments)?;
+        let (within, function) = self.invoked(line, called, (target, of))?;
+        let arguments = self.arguments(line, &called.name.text, (signature, within), arguments)?;
         let callee = Callee::Function(function);
         Ok(self.called(line, signature, within, Call { callee, arguments }))
     }
@@ -530,7 +530,7 @@ impl<'a> Inference<'a> {
             syntax::Kind::Call {
                 function,
                 arguments,
-            } if let Some(declared) = self.items.functions.get(function.as_str()) => {
+            } if let Some(declared) = self.items.functions.get(function.name.text.as_str()) => {
                 let target = (Target::Function(declared), None);
                 self.called_with(line, function, target, arguments)
             }
@@ -538,23 +538,31 @@ impl<'a> Inference<'a> {
                 if let Some((associated, arguments)) = self.associated(path, fields) =>
             {
                 let target = Target::Associated(associated);
-                let rust_name = &path.variant.text;
+                let called = &path.variant;
+                let syntax::NamedType {
+                    name,
+                    arguments: types,
+                } = &path.definition;
+                let written = self.written(line, &name.text, types)?;
                 match (associated.owner.receiver, arguments) {
                     (None, _) => {
-                        let written = path.definition.text.as_str();
-                        let slots = self.instance(line, (written, associated.owner.ty), None);
+                        let slots = self.instance(line, associated.owner.ty, written);
                         let of = Value::Defined(associated.owner.ty, slots);
                         let target = (target, Some(Inferred::Value(of)));
-                        self.called_with(line, rust_name, target, arguments)
+                        self.called_with(line, called, target, arguments)
                     }
                     (Some(passed), [receiver, arguments @ ..]) => {
                         let receiver = self.expr(receiver, None)?;
-                        let written = (passed, target);
-                        self.called_on(line, rust_name, receiver, written, arguments)
+                        if let Some(written) = written {
+                            let (_, of) = self.unknowns.behind(receiver.ty);
+                            self.same(line, Inferred::Value(of), written)?;
+                        }
+                        let target = (passed, target);
+                        self.called_on(line, called, receiver, target, arguments)
                     }
                     (Some(_), []) => {
                         let construct = "number of arguments for";
-                        let name = rust_name.clone();
+                        let name = called.name.text.clone();
                         let reason = Reason::Meaning { construct, name };
                         Err(Error { line, reason })
                     }

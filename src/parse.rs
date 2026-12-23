@@ -209,7 +209,6 @@ mod tests {
             ("enum E { A(T<u8) }", ")", ">"),
             ("enum E { A { a } }", "}", ":"),
             ("fn f() -> E { E:: }", "}", "a name"),
-            ("fn f() -> E { E::<u8>::A }", "<", "a name"),
             (
                 "fn f() -> u8 { if E::A { a: 1 } { 1 } else { 2 } }",
                 ":",
@@ -306,7 +305,12 @@ mod tests {
             ("fn f() -> u8 { match a { S(b => 1 } }", "=>", ")"),
             ("fn f() -> u8 { a b }", "b", "}"),
             ("fn f() -> u8 { return a b }", "b", "}"),
-            ("fn f() -> u8 { a == None::<u8> }", "<", "a name"),
+            (
+                "fn f() -> u8 { match a { E::<u8>::A => 1 } }",
+                "<",
+                "a name",
+            ),
+            ("fn f() -> u8 { a.b::<u8> }", "}", "("),
             ("fn f() -> u8 { match a { E::A::B => 1 } }", "::", "=>"),
             ("fn f() -> u8 { match a { b | => 1 } }", "=>", "a pattern"),
             ("fn f() -> u8 { match a { b 1 } }", "1", "=>"),
@@ -741,7 +745,7 @@ mod tests {
             let text = name.to_string();
             expr(Kind::Method {
                 receiver,
-                method: Name { line: 1, text },
+                method: Name { line: 1, text }.into(),
                 arguments,
             })
         };
@@ -832,12 +836,15 @@ mod tests {
         let method = |receiver, method: &str| {
             expr(Kind::Method {
                 receiver,
-                method: name(method),
+                method: name(method).into(),
                 arguments: vec![],
             })
         };
         let call = expr(Kind::Call {
-            function: "a".to_string(),
+            function: NamedType::from(Name {
+                line: 1,
+                text: "a".to_string(),
+            }),
             arguments: vec![],
         });
         let block = expr(Kind::Block(Block {
@@ -871,7 +878,7 @@ mod tests {
         let expr = |kind| Expr { line: 1, kind };
         let local = |name: &str| expr(Kind::Local(name.to_string()));
         let literal = |fields| {
-            let name = "S".to_string();
+            let name = name("S").into();
             expr(Kind::Struct { name, fields })
         };
         let field = Kind::Field {
@@ -915,7 +922,10 @@ mod tests {
         let kind = Kind::Local("b".to_string());
         let local = Expr { line: 4, kind };
         let expected = Kind::Struct {
-            name: "S".to_string(),
+            name: NamedType::from(Name {
+                line: 2,
+                text: "S".to_string(),
+            }),
             fields: vec![(name(3, "a"), one), (name(4, "b"), local)],
         };
         assert_eq!(
@@ -976,13 +986,19 @@ mod tests {
             Box::new(Expr {
                 line: 1,
                 kind: Kind::Struct {
-                    name: "S".to_string(),
+                    name: NamedType::from(Name {
+                        line: 1,
+                        text: "S".to_string(),
+                    }),
                     fields: vec![],
                 },
             })
         };
         let call = Kind::Call {
-            function: "g".to_string(),
+            function: NamedType::from(Name {
+                line: 1,
+                text: "g".to_string(),
+            }),
             arguments: vec![*literal()],
         };
         let block = Kind::Block(Block {
@@ -1026,10 +1042,10 @@ mod tests {
                     line: 2,
                     kind: Kind::Local("a".to_string()),
                 }),
-                method: Name {
+                method: NamedType::from(Name {
                     line: 3,
                     text: "b".to_string(),
-                },
+                }),
                 arguments: vec![],
             },
         });
@@ -1106,7 +1122,10 @@ mod tests {
             value: Some(Box::new(nine())),
         };
         let call = |arguments| Kind::Call {
-            function: "g".to_string(),
+            function: NamedType::from(Name {
+                line: 1,
+                text: "g".to_string(),
+            }),
             arguments,
         };
         let cases = [
@@ -1274,8 +1293,8 @@ mod tests {
         let local = |name: &str| expr(Kind::Local(name.to_string()));
         let variant = |fields| {
             let path = Path {
-                definition: name("E"),
-                variant: name("A"),
+                definition: name("E").into(),
+                variant: name("A").into(),
             };
             expr(Kind::Variant { path, fields })
         };
@@ -1308,8 +1327,8 @@ mod tests {
             text: text.to_string(),
         };
         let path = Path {
-            definition: name("E"),
-            variant: name("A"),
+            definition: name("E").into(),
+            variant: name("A").into(),
         };
         let kind = Kind::Variant {
             path,
@@ -1349,8 +1368,8 @@ mod tests {
         };
         let variant = |fields| PatternForm::Variant {
             path: Path {
-                definition: name("E"),
-                variant: name("A"),
+                definition: name("E").into(),
+                variant: name("A").into(),
             },
             fields,
         };
@@ -1698,13 +1717,77 @@ mod tests {
     }
 
     #[test]
+    fn when_parse_with_type_arguments_in_expression_then_returns_them_with_their_name() {
+        let plain = |text: &str| {
+            NamedType::from(Name {
+                line: 1,
+                text: text.to_string(),
+            })
+        };
+        let instance = |text: &str, arguments: &[&str]| NamedType {
+            arguments: arguments
+                .iter()
+                .map(|name| Type::Value(plain(name)))
+                .collect(),
+            ..plain(text)
+        };
+        let variant = |definition, variant| Kind::Variant {
+            path: Path {
+                definition,
+                variant,
+            },
+            fields: Fields::Tuple(vec![]),
+        };
+        let cases = [
+            (
+                "f::<u8, T>()",
+                Kind::Call {
+                    function: instance("f", &["u8", "T"]),
+                    arguments: vec![],
+                },
+            ),
+            ("f::<u8>", Kind::Instance(instance("f", &["u8"]))),
+            (
+                "S::<u8> {}",
+                Kind::Struct {
+                    name: instance("S", &["u8"]),
+                    fields: vec![],
+                },
+            ),
+            (
+                "a::S::<u8>::f()",
+                variant(instance("a::S", &["u8"]), plain("f")),
+            ),
+            ("S::f::<u8>()", variant(plain("S"), instance("f", &["u8"]))),
+            (
+                "a.f::<u8>()",
+                Kind::Method {
+                    receiver: Box::new(Expr {
+                        line: 1,
+                        kind: Kind::Local("a".to_string()),
+                    }),
+                    method: instance("f", &["u8"]),
+                    arguments: vec![],
+                },
+            ),
+        ];
+        for (written, expected) in cases {
+            let file = parse(&format!("fn f() {{ {written} }}")).unwrap();
+            let value = file.functions[0].body.value.as_ref().unwrap();
+            assert_eq!(value.kind, expected, "{written}");
+        }
+    }
+
+    #[test]
     fn when_parse_with_long_path_then_returns_all_but_the_last_name_as_its_definition() {
         let cases = [("a::b", "a", "b"), ("a::b::c::d", "a::b::c", "d")];
         for (written, definition, variant) in cases {
             let file = parse(&format!("fn f() {{ {written}() }}")).unwrap();
-            let [definition, variant] = [definition, variant].map(|text| Name {
-                line: 1,
-                text: text.to_string(),
+            let [definition, variant] = [definition, variant].map(|text| {
+                NamedType::from(Name {
+                    line: 1,
+                    text: text.to_string(),
+                })
             });
             let path = Path {
                 definition,

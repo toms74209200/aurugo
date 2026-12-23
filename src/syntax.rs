@@ -175,8 +175,8 @@ pub(crate) struct Expr {
 
 #[derive(Debug, PartialEq)]
 pub(crate) struct Path {
-    pub(crate) definition: Name,
-    pub(crate) variant: Name,
+    pub(crate) definition: NamedType,
+    pub(crate) variant: NamedType,
 }
 
 #[derive(Debug, PartialEq)]
@@ -188,6 +188,7 @@ pub(crate) enum Kind {
     },
     Text(String),
     Local(String),
+    Instance(NamedType),
     Borrow(Box<Expr>),
     Dereference(Box<Expr>),
     Not(Box<Expr>),
@@ -203,11 +204,11 @@ pub(crate) enum Kind {
         right: Box<Expr>,
     },
     Call {
-        function: String,
+        function: NamedType,
         arguments: Vec<Expr>,
     },
     Struct {
-        name: String,
+        name: NamedType,
         fields: Vec<(Name, Expr)>,
     },
     Variant {
@@ -220,7 +221,7 @@ pub(crate) enum Kind {
     },
     Method {
         receiver: Box<Expr>,
-        method: Name,
+        method: NamedType,
         arguments: Vec<Expr>,
     },
     Index {
