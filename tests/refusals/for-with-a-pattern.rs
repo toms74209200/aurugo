@@ -1,4 +1,8 @@
-fn f(a: u8) {
+struct Point {
+    x: u8,
+}
+
+fn f(a: Vec<Point>) {
     for
-        (b, c) in a {}
+        Point { x } in a {}
 }

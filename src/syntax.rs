@@ -9,6 +9,7 @@ pub(crate) struct Name {
 
 #[derive(Debug, PartialEq)]
 pub(crate) struct File {
+    pub(crate) uses: Vec<Name>,
     pub(crate) definitions: Vec<Definition>,
     pub(crate) functions: Vec<Function>,
 }
@@ -63,6 +64,16 @@ pub(crate) struct Parameter {
 pub(crate) enum Type {
     Value(NamedType),
     Reference(NamedType),
+    Slice { line: usize, element: Box<Type> },
+}
+
+impl Type {
+    pub(crate) fn line(&self) -> usize {
+        match self {
+            Type::Value(named) | Type::Reference(named) => named.name.line,
+            Type::Slice { line, .. } => *line,
+        }
+    }
 }
 
 #[derive(Debug, PartialEq)]
@@ -138,10 +149,18 @@ pub(crate) enum Kind {
         path: Path,
         fields: Fields<Expr, (Name, Expr)>,
     },
+    Macro {
+        name: String,
+        elements: Elements,
+    },
     Method {
         receiver: Box<Expr>,
         method: Name,
         arguments: Vec<Expr>,
+    },
+    Index {
+        receiver: Box<Expr>,
+        index: Box<Expr>,
     },
     Field {
         receiver: Box<Expr>,
@@ -189,12 +208,29 @@ pub(crate) enum Kind {
 pub(crate) enum LoopForm {
     Endless,
     While(Box<Expr>),
-    For {
-        variable: Option<Name>,
+    For { variables: Variables, over: Over },
+}
+
+#[derive(Debug, PartialEq)]
+pub(crate) enum Variables {
+    One(Option<Name>),
+    Pair(Option<Name>, Option<Name>),
+}
+
+#[derive(Debug, PartialEq)]
+pub(crate) enum Over {
+    Range {
         start: Box<Expr>,
         limit: Limit,
         end: Box<Expr>,
     },
+    Items(Box<Expr>),
+}
+
+#[derive(Debug, PartialEq)]
+pub(crate) enum Elements {
+    Listed(Vec<Expr>),
+    Repeated { value: Box<Expr>, count: Box<Expr> },
 }
 
 #[derive(Debug, PartialEq)]

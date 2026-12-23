@@ -129,7 +129,7 @@ enum Introduction {
     Declared,
 }
 
-impl Lowering<'_> {
+impl Lowering<'_, '_> {
     pub(super) fn matching(
         &mut self,
         subject: &Expr<Type>,
@@ -474,7 +474,7 @@ impl Lowering<'_> {
         let source = &self.locals[local.0];
         let name = self.scope.introduce(&source.name);
         self.names.insert(local, name.clone());
-        (name, ty(self.definitions, &source.ty))
+        (name, ty(self.support.definitions, &source.ty))
     }
 
     fn otherwise(
@@ -494,7 +494,7 @@ impl Lowering<'_> {
     }
 }
 
-fn joined(operator: Logical, operands: AtLeastOne<go::Expr>) -> go::Expr {
+pub(super) fn joined(operator: Logical, operands: AtLeastOne<go::Expr>) -> go::Expr {
     let AtLeastOne { first, more } = operands;
     match AtLeastOne::new(more) {
         None => first,

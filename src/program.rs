@@ -4,7 +4,7 @@ use std::rc::Rc;
 use crate::at_least_one::AtLeastOne;
 use crate::library::{Constructor, LibraryType};
 use crate::names::ExportedName;
-use crate::primitive::{Arithmetic, Integer, Limit, Operator, Sign};
+use crate::primitive::{Arithmetic, Derived, Integer, Limit, Operator, Sign};
 
 #[derive(Debug, PartialEq)]
 pub(crate) struct Program {
@@ -40,9 +40,15 @@ pub(crate) struct Definition {
 
 #[derive(Debug, PartialEq)]
 pub(crate) enum Content {
-    Struct(Vec<(StoredField, Type)>),
+    Struct {
+        fields: Vec<(StoredField, Type)>,
+        methods: Vec<Derived>,
+    },
     Units(Vec<ExportedName>),
-    Variants(Vec<(ExportedName, Vec<(ExportedName, Type)>)>),
+    Variants {
+        variants: Vec<(ExportedName, Vec<(ExportedName, Type)>)>,
+        methods: Vec<Derived>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -60,9 +66,9 @@ pub(crate) enum Storage {
 impl Content {
     fn any(&self, holds: &impl Fn(&Type) -> bool) -> bool {
         match self {
-            Content::Struct(fields) => fields.iter().any(|(_, ty)| holds(ty)),
+            Content::Struct { fields, .. } => fields.iter().any(|(_, ty)| holds(ty)),
             Content::Units(_) => false,
-            Content::Variants(variants) => {
+            Content::Variants { variants, .. } => {
                 let mut fields = variants.iter().flat_map(|(_, fields)| fields);
                 fields.any(|(_, ty)| holds(ty))
             }
@@ -71,11 +77,20 @@ impl Content {
 
     fn has_box(&self) -> bool {
         match self {
-            Content::Struct(fields) => {
+            Content::Struct { fields, .. } => {
                 let mut fields = fields.iter();
                 fields.any(|(field, _)| field.storage == Storage::Boxed)
             }
-            Content::Units(_) | Content::Variants(_) => false,
+            Content::Units(_) | Content::Variants { .. } => false,
+        }
+    }
+
+    pub(crate) fn has_method(&self, derived: Derived) -> bool {
+        match self {
+            Content::Struct { methods, .. } | Content::Variants { methods, .. } => {
+                methods.contains(&derived)
+            }
+            Content::Units(_) => false,
         }
     }
 }
@@ -107,6 +122,15 @@ pub(crate) enum Type {
     Reference(Rc<Type>),
     Option(Rc<Type>),
     Result(Rc<Type>, Rc<Type>),
+    Vec(Rc<Type>),
+    Slice(Rc<Type>),
+    HashMap(Rc<Type>, Rc<Type>),
+}
+
+#[derive(PartialEq, Eq, Hash)]
+pub(crate) enum Need {
+    Storage,
+    Definition(TypeId),
 }
 
 pub(crate) struct TooManyParts;
@@ -124,19 +148,45 @@ impl Type {
     fn has(&self, library: LibraryType) -> bool {
         match self {
             Type::Bool | Type::Integer(_) | Type::Str | Type::String | Type::Defined(_) => false,
-            Type::Reference(to) => to.has(library),
+            Type::Reference(inside) | Type::Vec(inside) | Type::Slice(inside) => {
+                inside.has(library)
+            }
             Type::Option(inside) => library == LibraryType::Option || inside.has(library),
             Type::Result(value, error) => {
                 library == LibraryType::Result || value.has(library) || error.has(library)
             }
+            Type::HashMap(key, value) => key.has(library) || value.has(library),
         }
     }
 
     fn parts(&self) -> usize {
         match self {
             Type::Bool | Type::Integer(_) | Type::Str | Type::String | Type::Defined(_) => 1,
-            Type::Reference(inside) | Type::Option(inside) => 1 + inside.parts(),
-            Type::Result(value, error) => 1 + value.parts() + error.parts(),
+            Type::Reference(inside)
+            | Type::Option(inside)
+            | Type::Vec(inside)
+            | Type::Slice(inside) => 1 + inside.parts(),
+            Type::Result(left, right) | Type::HashMap(left, right) => {
+                1 + left.parts() + right.parts()
+            }
+        }
+    }
+
+    pub(crate) fn needs(&self, derived: Derived) -> Vec<Need> {
+        match (self, derived) {
+            (Type::Bool | Type::Integer(_) | Type::Str | Type::String, _)
+            | (Type::Reference(_) | Type::Slice(_), Derived::Clone) => Vec::new(),
+            (Type::Defined(id), _) => vec![Need::Definition(*id)],
+            (Type::Reference(inside), Derived::Equality) | (Type::Option(inside), _) => {
+                inside.needs(derived)
+            }
+            (Type::Result(value, error), _) => {
+                let needs = [value, error].into_iter();
+                needs.flat_map(|inside| inside.needs(derived)).collect()
+            }
+            (Type::Vec(_) | Type::HashMap(..), _) | (Type::Slice(_), Derived::Equality) => {
+                vec![Need::Storage]
+            }
         }
     }
 }
@@ -149,6 +199,21 @@ pub(crate) enum StrMethod {
     Len,
     IsEmpty,
     ToString,
+}
+
+#[derive(Debug, PartialEq)]
+pub(crate) enum Size {
+    Len,
+    IsEmpty,
+}
+
+#[derive(Debug, PartialEq)]
+pub(crate) enum Lookup {
+    Element,
+    ElementIfAny,
+    Entry,
+    EntryIfAny,
+    HasEntry,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -184,13 +249,17 @@ pub(crate) enum Statement<T, I = Integer> {
     Control(Control<T, I>),
     Return(Option<Expr<T, I>>),
     Assign {
-        place: Place<T>,
+        place: Place<T, I>,
         value: Expr<T, I>,
     },
     Calculate {
-        place: Place<T>,
+        place: Place<T, I>,
         operator: Arithmetic,
         value: Expr<T, I>,
+    },
+    Change {
+        place: Place<T, I>,
+        change: Change<T, I>,
     },
     Break {
         target: LoopId,
@@ -203,9 +272,32 @@ pub(crate) enum Statement<T, I = Integer> {
 pub(crate) struct LoopId(pub(crate) usize);
 
 #[derive(Debug, PartialEq)]
-pub(crate) struct Place<T> {
+pub(crate) struct Place<T, I = Integer> {
     pub(crate) local: LocalId,
-    pub(crate) fields: Vec<(StoredField, T)>,
+    pub(crate) steps: Vec<Step<T, I>>,
+}
+
+#[derive(Debug, PartialEq)]
+pub(crate) enum Step<T, I = Integer> {
+    Field(StoredField, T),
+    Element(Expr<T, I>),
+}
+
+#[derive(Debug, PartialEq)]
+pub(crate) enum Change<T, I = Integer> {
+    Push(Expr<T, I>),
+    Insert { key: Expr<T, I>, value: Expr<T, I> },
+    Remove(Expr<T, I>),
+}
+
+#[derive(Debug, PartialEq)]
+pub(crate) enum Taking<T, I = Integer> {
+    Last,
+    Replaced {
+        key: Box<Expr<T, I>>,
+        value: Box<Expr<T, I>>,
+    },
+    Removed(Box<Expr<T, I>>),
 }
 
 #[derive(Debug, PartialEq)]
@@ -258,6 +350,26 @@ pub(crate) enum Kind<T, I = Integer> {
         method: StrMethod,
         receiver: Box<Expr<T, I>>,
     },
+    Clone(Box<Expr<T, I>>),
+    List(Vec<Expr<T, I>>),
+    Repeated {
+        value: Box<Expr<T, I>>,
+        count: Box<Expr<T, I>>,
+    },
+    EmptyMap,
+    Taking {
+        place: Place<T, I>,
+        taking: Taking<T, I>,
+    },
+    Size {
+        size: Size,
+        receiver: Box<Expr<T, I>>,
+    },
+    Lookup {
+        lookup: Lookup,
+        receiver: Box<Expr<T, I>>,
+        sought: Box<Expr<T, I>>,
+    },
     Field {
         receiver: Box<Expr<T, I>>,
         field: StoredField,
@@ -298,6 +410,19 @@ pub(crate) enum LoopForm<T, I = Integer> {
         start: Box<Expr<T, I>>,
         limit: Limit,
         end: Box<Expr<T, I>>,
+    },
+    Each {
+        parts: Parts,
+        items: Box<Expr<T, I>>,
+    },
+}
+
+#[derive(Debug, PartialEq)]
+pub(crate) enum Parts {
+    Element(Option<LocalId>),
+    Entry {
+        key: Option<LocalId>,
+        value: Option<LocalId>,
     },
 }
 
@@ -465,8 +590,16 @@ impl<T, I> Statement<T, I> {
                 value.iter().any(|value| value.any(holds))
             }
             Statement::Continue(_) => false,
-            Statement::Assign { value, .. } | Statement::Calculate { value, .. } => {
-                value.any(holds)
+            Statement::Assign { place, value } | Statement::Calculate { place, value, .. } => {
+                place.any(holds) || value.any(holds)
+            }
+            Statement::Change { place, change } => {
+                let mut values = match change {
+                    Change::Push(value) | Change::Remove(value) => vec![value],
+                    Change::Insert { key, value } => vec![key, value],
+                }
+                .into_iter();
+                place.any(holds) || values.any(|value| value.any(holds))
             }
         }
     }
@@ -503,8 +636,19 @@ impl<T, I> Statement<T, I> {
                 Statement::Break { target, value }
             }
             Statement::Continue(target) => Statement::Continue(target),
+            Statement::Change { place, change } => Statement::Change {
+                place: place.map(ty, integer, read),
+                change: match change {
+                    Change::Push(value) => Change::Push(value.map(ty, integer, read)),
+                    Change::Insert { key, value } => Change::Insert {
+                        key: key.map(ty, integer, read),
+                        value: value.map(ty, integer, read),
+                    },
+                    Change::Remove(key) => Change::Remove(key.map(ty, integer, read)),
+                },
+            },
             Statement::Assign { place, value } => Statement::Assign {
-                place: place.map(ty),
+                place: place.map(ty, integer, read),
                 value: value.map(ty, integer, read),
             },
             Statement::Calculate {
@@ -512,7 +656,7 @@ impl<T, I> Statement<T, I> {
                 operator,
                 value,
             } => Statement::Calculate {
-                place: place.map(ty),
+                place: place.map(ty, integer, read),
                 operator,
                 value: value.map(ty, integer, read),
             },
@@ -520,13 +664,27 @@ impl<T, I> Statement<T, I> {
     }
 }
 
-impl<T> Place<T> {
-    fn map<U>(self, ty: &impl Fn(T) -> U) -> Place<U> {
-        let fields = self.fields.into_iter();
-        let fields = fields.map(|(field, found)| (field, ty(found)));
+impl<T, I> Place<T, I> {
+    fn any(&self, holds: &impl Fn(&T) -> bool) -> bool {
+        self.steps.iter().any(|step| match step {
+            Step::Field(..) => false,
+            Step::Element(index) => index.any(holds),
+        })
+    }
+
+    fn map<U, J>(
+        self,
+        ty: &impl Fn(T) -> U,
+        integer: &impl Fn(I) -> J,
+        read: &HashSet<LocalId>,
+    ) -> Place<U, J> {
+        let steps = self.steps.into_iter().map(|step| match step {
+            Step::Field(field, found) => Step::Field(field, ty(found)),
+            Step::Element(index) => Step::Element(index.map(ty, integer, read)),
+        });
         Place {
             local: self.local,
-            fields: fields.collect(),
+            steps: steps.collect(),
         }
     }
 }
@@ -609,6 +767,7 @@ impl<T, I> LoopForm<T, I> {
             LoopForm::Endless => false,
             LoopForm::While(condition) => condition.any(holds),
             LoopForm::For { start, end, .. } => start.any(holds) || end.any(holds),
+            LoopForm::Each { items, .. } => items.any(holds),
         }
     }
 
@@ -634,6 +793,10 @@ impl<T, I> LoopForm<T, I> {
                 limit,
                 end: Box::new(end.map(ty, integer, read)),
             },
+            LoopForm::Each { parts, items } => LoopForm::Each {
+                parts,
+                items: Box::new(items.map(ty, integer, read)),
+            },
         }
     }
 }
@@ -645,22 +808,46 @@ impl<T, I> Expr<T, I> {
             | Kind::Integer { .. }
             | Kind::Text(_)
             | Kind::Local(_)
-            | Kind::Unit(_) => false,
+            | Kind::Unit(_)
+            | Kind::EmptyMap => false,
+            Kind::Taking { place, taking } => {
+                let values = match taking {
+                    Taking::Last => Vec::new(),
+                    Taking::Replaced { key, value } => vec![key, value],
+                    Taking::Removed(key) => vec![key],
+                };
+                place.any(holds) || values.into_iter().any(|value| value.any(holds))
+            }
             Kind::Borrow(operand)
+            | Kind::Clone(operand)
             | Kind::Dereference(operand)
             | Kind::Not(operand)
             | Kind::Negative(operand)
             | Kind::StrMethod {
                 receiver: operand, ..
             }
+            | Kind::Size {
+                receiver: operand, ..
+            }
             | Kind::Field {
                 receiver: operand, ..
             }
             | Kind::Try { operand, .. } => operand.any(holds),
-            Kind::Arithmetic { left, right, .. } | Kind::Binary { left, right, .. } => {
-                left.any(holds) || right.any(holds)
+            Kind::Arithmetic { left, right, .. }
+            | Kind::Binary { left, right, .. }
+            | Kind::Lookup {
+                receiver: left,
+                sought: right,
+                ..
             }
-            Kind::Call { arguments, .. } => arguments.iter().any(|value| value.any(holds)),
+            | Kind::Repeated {
+                value: left,
+                count: right,
+            } => left.any(holds) || right.any(holds),
+            Kind::Call {
+                arguments: values, ..
+            }
+            | Kind::List(values) => values.iter().any(|value| value.any(holds)),
             Kind::Struct { fields, .. } => fields.iter().any(|(_, value)| value.any(holds)),
             Kind::Constructed(constructed) => {
                 let payload = constructed.payload();
@@ -738,6 +925,41 @@ impl<T, I> Expr<T, I> {
             Kind::StrMethod { method, receiver } => Kind::StrMethod {
                 method,
                 receiver: Box::new(receiver.map(ty, integer, read)),
+            },
+            Kind::Clone(operand) => Kind::Clone(Box::new(operand.map(ty, integer, read))),
+            Kind::EmptyMap => Kind::EmptyMap,
+            Kind::Repeated { value, count } => Kind::Repeated {
+                value: Box::new(value.map(ty, integer, read)),
+                count: Box::new(count.map(ty, integer, read)),
+            },
+            Kind::Taking { place, taking } => Kind::Taking {
+                place: place.map(ty, integer, read),
+                taking: match taking {
+                    Taking::Last => Taking::Last,
+                    Taking::Replaced { key, value } => Taking::Replaced {
+                        key: Box::new(key.map(ty, integer, read)),
+                        value: Box::new(value.map(ty, integer, read)),
+                    },
+                    Taking::Removed(key) => Taking::Removed(Box::new(key.map(ty, integer, read))),
+                },
+            },
+            Kind::List(elements) => {
+                let elements = elements.into_iter();
+                let elements = elements.map(|element| element.map(ty, integer, read));
+                Kind::List(elements.collect())
+            }
+            Kind::Size { size, receiver } => Kind::Size {
+                size,
+                receiver: Box::new(receiver.map(ty, integer, read)),
+            },
+            Kind::Lookup {
+                lookup,
+                receiver,
+                sought,
+            } => Kind::Lookup {
+                lookup,
+                receiver: Box::new(receiver.map(ty, integer, read)),
+                sought: Box::new(sought.map(ty, integer, read)),
             },
             Kind::Field { receiver, field } => Kind::Field {
                 receiver: Box::new(receiver.map(ty, integer, read)),

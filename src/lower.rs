@@ -1,23 +1,30 @@
 mod changes;
+mod derived;
 mod loops;
 mod matching;
+mod places;
 mod statements;
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::HashMap;
 
 use crate::go;
 use crate::library::Constructor;
 use crate::lower::changes::{Changes, Moment};
+use crate::lower::derived::Support;
 use crate::lower::loops::{Enclosing, Innermost};
 use crate::lower::statements::Destination;
 use crate::names::{ExportedName, HelperName, LocalName, PackageName, Scope};
-use crate::primitive::{Arithmetic, Division, Equality, Integer, Operator};
+use crate::primitive::{Arithmetic, Derived, Division, Equality, Integer, Operator, Sign};
 use crate::program::{
-    Content, Definition, Expr, Failure, Function, Kind, Local, LocalId, Program, Storage,
-    StoredField, StrMethod, Type,
+    Content, Definition, Expr, Failure, Function, Kind, Local, LocalId, Lookup, Program, Size,
+    Storage, StoredField, StrMethod, Type,
 };
 
 pub(crate) fn lower(package: &PackageName, program: &Program) -> go::File {
+    let mut support = Support {
+        definitions: &program.definitions,
+        ..Support::default()
+    };
     let definitions = program.definitions.iter().map(|definition| {
         let fields = |fields: &[(ExportedName, Type)]| {
             let fields = fields.iter();
@@ -27,7 +34,7 @@ pub(crate) fn lower(package: &PackageName, program: &Program) -> go::File {
                 .collect()
         };
         let content = match &definition.content {
-            Content::Struct(fields) => {
+            Content::Struct { fields, .. } => {
                 let fields = fields.iter().map(|(stored, field)| {
                     let field = ty(&program.definitions, field);
                     let field = match stored.storage {
@@ -39,24 +46,31 @@ pub(crate) fn lower(package: &PackageName, program: &Program) -> go::File {
                 go::Content::Struct(fields.collect())
             }
             Content::Units(units) => go::Content::Constants(units.clone()),
-            Content::Variants(variants) => {
+            Content::Variants { variants, .. } => {
                 let variants = variants.iter();
                 let variants = variants.map(|(name, inside)| (name.clone(), fields(inside)));
                 go::Content::Interface(variants.collect())
             }
         };
         let name = definition.name.clone();
-        go::Definition { name, content }
+        let derived = support.methods(definition);
+        go::Definition {
+            name,
+            content,
+            derived,
+        }
     });
-    let lowered = program.functions.iter();
-    let lowered = lowered.map(|source| function(&program.definitions, source));
-    let (functions, helpers): (_, Vec<_>) = lowered.unzip();
+    let definitions = definitions.collect();
+    let functions = program.functions.iter();
+    let functions = functions.map(|source| function(&mut support, source));
+    let functions = functions.collect();
     go::File {
         package: package.clone(),
-        definitions: definitions.collect(),
+        definitions,
         functions,
         library: program.library(),
-        helpers: helpers.into_iter().flatten().collect(),
+        helpers: support.helpers,
+        packages: support.packages,
     }
 }
 
@@ -72,6 +86,13 @@ fn ty(definitions: &[Definition], written: &Type) -> go::Type {
             let [value, error] = [value, error].map(|inside| Box::new(ty(definitions, inside)));
             go::Type::Result(value, error)
         }
+        Type::Vec(element) | Type::Slice(element) => {
+            go::Type::Slice(Box::new(ty(definitions, element)))
+        }
+        Type::HashMap(key, value) => {
+            let [key, value] = [key, value].map(|inside| Box::new(ty(definitions, inside)));
+            go::Type::Map(key, value)
+        }
     }
 }
 
@@ -80,7 +101,14 @@ fn name_of_value(ty: &Type) -> &'static str {
         Type::Reference(to) => name_of_value(to),
         Type::Option(_) => "option",
         Type::Result(..) => "result",
-        Type::Bool | Type::Integer(_) | Type::Str | Type::String | Type::Defined(_) => "value",
+        Type::Bool
+        | Type::Integer(_)
+        | Type::Str
+        | Type::String
+        | Type::Defined(_)
+        | Type::Vec(_)
+        | Type::Slice(_)
+        | Type::HashMap(..) => "value",
     }
 }
 
@@ -117,7 +145,7 @@ fn converted(value: go::Expr, expected: go::Type) -> go::Expr {
     }
 }
 
-fn function(definitions: &[Definition], source: &Function) -> (go::Function, BTreeSet<HelperName>) {
+fn function(support: &mut Support<'_>, source: &Function) -> go::Function {
     let mut scope = Scope::default();
     let parameters = source.parameters.iter().map(|id| {
         let Local { name, ty, .. } = &source.locals[id.0];
@@ -127,35 +155,36 @@ fn function(definitions: &[Definition], source: &Function) -> (go::Function, BTr
     let names = parameters.iter().map(|(id, name, _)| (*id, name.clone()));
     let names = names.collect();
     let parameters = parameters.into_iter();
-    let parameters = parameters.map(|(_, name, found)| (name, ty(definitions, found)));
+    let parameters = parameters.map(|(_, name, found)| (name, ty(support.definitions, found)));
     let parameters = parameters.collect();
+    let result = source
+        .result
+        .as_ref()
+        .map(|result| ty(support.definitions, result));
 
     let mut lowering = Lowering {
-        definitions,
+        support,
         locals: &source.locals,
         names,
         scope,
-        helpers: BTreeSet::new(),
         changes: Changes::default(),
         loops: Vec::new(),
         innermost: Innermost::Loop,
         labels: Scope::default(),
     };
-    let function = go::Function {
+    go::Function {
         name: source.name.clone(),
         parameters,
-        result: source.result.as_ref().map(|result| ty(definitions, result)),
+        result,
         body: lowering.body(&source.body, &Destination::Return),
-    };
-    (function, lowering.helpers)
+    }
 }
 
-struct Lowering<'a> {
-    definitions: &'a [Definition],
+struct Lowering<'a, 'd> {
+    support: &'a mut Support<'d>,
     locals: &'a [Local<Type>],
     names: HashMap<LocalId, LocalName>,
     scope: Scope,
-    helpers: BTreeSet<HelperName>,
     changes: Changes,
     loops: Vec<Enclosing>,
     innermost: Innermost,
@@ -176,20 +205,36 @@ enum Form {
 
 fn form(source: &Expr<Type>) -> Form {
     let operands = match &source.kind {
-        Kind::Bool(_) | Kind::Integer { .. } | Kind::Text(_) | Kind::Local(_) | Kind::Unit(_) => {
-            Form::Expression
-        }
+        Kind::Bool(_)
+        | Kind::Integer { .. }
+        | Kind::Text(_)
+        | Kind::Local(_)
+        | Kind::Unit(_)
+        | Kind::EmptyMap => Form::Expression,
         Kind::Borrow(operand)
+        | Kind::Clone(operand)
         | Kind::Dereference(operand)
         | Kind::Not(operand)
         | Kind::Negative(operand)
         | Kind::StrMethod {
             receiver: operand, ..
         }
+        | Kind::Size {
+            receiver: operand, ..
+        }
         | Kind::Field {
             receiver: operand, ..
         } => form(operand),
-        Kind::Arithmetic { left, right, .. } => form(left).max(form(right)),
+        Kind::Arithmetic { left, right, .. }
+        | Kind::Lookup {
+            receiver: left,
+            sought: right,
+            ..
+        }
+        | Kind::Repeated {
+            value: left,
+            count: right,
+        } => form(left).max(form(right)),
         Kind::Binary {
             operator,
             left,
@@ -200,8 +245,11 @@ fn form(source: &Expr<Type>) -> Form {
             }
             (_, right) => form(left).max(right),
         },
-        Kind::Call { arguments, .. } => {
-            let forms = arguments.iter().map(form);
+        Kind::Call {
+            arguments: values, ..
+        }
+        | Kind::List(values) => {
+            let forms = values.iter().map(form);
             forms.max().unwrap_or(Form::Expression)
         }
         Kind::Struct { fields, .. } => {
@@ -212,13 +260,13 @@ fn form(source: &Expr<Type>) -> Form {
             let payload = constructed.payload();
             payload.map_or(Form::Expression, |payload| form(payload))
         }
-        Kind::Try { .. } => return Form::ExpressionAfterStatements,
+        Kind::Try { .. } | Kind::Taking { .. } => return Form::ExpressionAfterStatements,
         Kind::Control(_) => return Form::Statements,
     };
     operands.min(Form::ExpressionAfterStatements)
 }
 
-impl Lowering<'_> {
+impl Lowering<'_, '_> {
     fn variable(
         &mut self,
         rust_name: &str,
@@ -226,14 +274,14 @@ impl Lowering<'_> {
     ) -> (LocalName, Vec<go::Statement>) {
         match form(source) {
             Form::Expression | Form::ExpressionAfterStatements => {
-                let lifted = self.value(source);
+                let lifted = self.immediate(source);
                 self.stored(rust_name, &source.ty, lifted)
             }
             Form::Statements => {
                 let name = self.scope.introduce(rust_name);
                 let declare = go::Statement::Declare {
                     name: name.clone(),
-                    ty: ty(self.definitions, &source.ty),
+                    ty: ty(self.support.definitions, &source.ty),
                 };
                 let destination = Destination::Place(name.clone().into());
                 let delivered = self.deliver(source, &destination);
@@ -251,7 +299,7 @@ impl Lowering<'_> {
         let name = self.scope.introduce(rust_name);
         let var = go::Statement::Var {
             name: name.clone(),
-            ty: ty(self.definitions, stored),
+            ty: ty(self.support.definitions, stored),
             init: lifted.value,
         };
         (name, lifted.before.into_iter().chain([var]).collect())
@@ -283,6 +331,17 @@ impl Lowering<'_> {
         Lifted { before, value }
     }
 
+    fn before_call(&mut self, lifted: Lifted) -> Lifted {
+        if !lifted.value.has_index_outside_calls() {
+            return lifted;
+        }
+        self.support.helpers.insert(HelperName::ElementAt);
+        Lifted {
+            before: lifted.before,
+            value: lifted.value.with_calls_for_indexes(),
+        }
+    }
+
     fn operands(&mut self, sources: &[&Expr<Type>]) -> (Vec<go::Statement>, Vec<go::Expr>) {
         let last = sources
             .iter()
@@ -295,7 +354,14 @@ impl Lowering<'_> {
             (source, lifted, self.changes.now())
         });
         let lifted: Vec<_> = lifted.collect();
-        let kept = lifted.into_iter().map(|(source, lifted, read_at)| {
+        let mut values = lifted.iter().map(|(_, lifted, _)| &lifted.value);
+        let last_call = values.rposition(go::Expr::calls).unwrap_or(0);
+        let lifted = lifted.into_iter().enumerate();
+        let kept = lifted.map(|(index, (source, lifted, read_at))| {
+            let lifted = match index < last_call {
+                true => self.before_call(lifted),
+                false => lifted,
+            };
             let Lifted { before, value } = self.kept(&source.ty, lifted, read_at);
             (before, value)
         });
@@ -314,6 +380,10 @@ impl Lowering<'_> {
         };
         let read_at = self.changes.now();
         let right = self.value(right);
+        let lifted = match right.value.calls() {
+            true => self.before_call(lifted),
+            false => lifted,
+        };
         let left = self.kept(&left.ty, lifted, read_at);
         let before = left.before.into_iter().chain(right.before);
         (before.collect(), [left.value, right.value])
@@ -342,7 +412,7 @@ impl Lowering<'_> {
             (Arithmetic::Divide(Division::Quotient), ..) => HelperName::Div,
             (Arithmetic::Divide(Division::Remainder), ..) => HelperName::Rem,
         };
-        self.helpers.insert(helper);
+        self.support.helpers.insert(helper);
         go::Expr::Call {
             callee: go::Callee::Helper {
                 helper,
@@ -380,7 +450,7 @@ impl Lowering<'_> {
                     _ => None,
                 };
                 let helper = HelperName::Neg;
-                self.helpers.insert(helper);
+                self.support.helpers.insert(helper);
                 let (before, arguments) = self.operands(&[operand]);
                 let callee = go::Callee::Helper {
                     helper,
@@ -407,15 +477,41 @@ impl Lowering<'_> {
                 left,
                 right,
             } => {
-                let compared = ty(self.definitions, &left.ty);
-                if let (Operator::Logical(_), Form::ExpressionAfterStatements | Form::Statements) =
-                    (operator, form(right))
-                {
-                    return self.held(source);
+                if let Operator::Logical(_) = operator {
+                    if form(right) > Form::Expression {
+                        return self.held(source);
+                    }
+                    let Lifted { before, value } = self.value(left);
+                    let right = self.value(right);
+                    let before = before.into_iter().chain(right.before).collect();
+                    let value = go::Expr::Binary {
+                        operator: *operator,
+                        left: Box::new(value),
+                        right: Box::new(right.value),
+                    };
+                    return Lifted { before, value };
                 }
-                let (before, [left, right]) = self.pair(left, right);
+                let compared = &left.ty;
+                let (before, sides) = self.pair(left, right);
+                if let Operator::Equality(equality) = operator
+                    && let derived = Derived::Equality
+                    && let Some(by) = self.support.derivation(derived, compared)
+                {
+                    let equal = go::Expr::Call {
+                        callee: go::Callee::Derived { derived, by },
+                        arguments: sides.into(),
+                    };
+                    let value = match equality {
+                        Equality::Equal => equal,
+                        Equality::NotEqual => go::Expr::Not(Box::new(equal)),
+                    };
+                    return Lifted { before, value };
+                }
+                let [left, right] = sides;
                 let left = match right {
-                    go::Expr::Struct { .. } => converted(left, compared),
+                    go::Expr::Struct { .. } => {
+                        converted(left, ty(self.support.definitions, compared))
+                    }
                     _ => left,
                 };
                 let value = go::Expr::Binary {
@@ -454,14 +550,14 @@ impl Lowering<'_> {
             Kind::Constructed(constructed) => {
                 let payload = constructed.payload().map(|payload| {
                     let Lifted { before, value } = self.value(payload);
-                    let ty = ty(self.definitions, &payload.ty);
+                    let ty = ty(self.support.definitions, &payload.ty);
                     (before, converted(value, ty))
                 });
                 let (before, argument) = payload.unzip();
                 let missing = constructed.missing();
                 let callee = go::Callee::Constructor {
                     constructor: constructed.constructor(),
-                    type_argument: missing.map(|missing| ty(self.definitions, missing)),
+                    type_argument: missing.map(|missing| ty(self.support.definitions, missing)),
                 };
                 let arguments = argument.into_iter().collect();
                 let value = go::Expr::Call { callee, arguments };
@@ -492,6 +588,111 @@ impl Lowering<'_> {
                 };
                 Lifted { before, value }
             }
+            Kind::Clone(operand) => {
+                let Lifted { before, value } = self.value(operand);
+                let value = self.support.cloned(&source.ty, value);
+                Lifted { before, value }
+            }
+            Kind::EmptyMap => plain(go::Expr::Literal {
+                ty: ty(self.support.definitions, &source.ty),
+                values: Vec::new(),
+            }),
+            Kind::Repeated { value, count } => {
+                let element = &value.ty;
+                let (before, [value, count]) = self.pair(value, count);
+                let literal = go::Expr::Literal {
+                    ty: ty(self.support.definitions, &source.ty),
+                    values: vec![value],
+                };
+                let count = match self.index(count) {
+                    count @ go::Expr::Integer { .. } => count,
+                    count => go::Expr::Call {
+                        callee: go::Callee::Conversion(go::Type::Integer(Integer::Isize)),
+                        arguments: vec![count],
+                    },
+                };
+                self.support.packages.insert(go::Package::Slices);
+                let repeated = go::Expr::Call {
+                    callee: go::Callee::Repeat,
+                    arguments: vec![literal, count],
+                };
+                let value = match self.support.derivation(Derived::Clone, element) {
+                    None => repeated,
+                    Some(_) => self.support.cloned(&source.ty, repeated),
+                };
+                Lifted { before, value }
+            }
+            Kind::Taking { place, taking } => {
+                let taken = self.taken(place, taking);
+                let (name, before) =
+                    self.stored(name_of_value(&source.ty), &source.ty, taken.lifted);
+                Lifted {
+                    before: before.into_iter().chain(taken.after).collect(),
+                    value: go::Expr::Local(name),
+                }
+            }
+            Kind::List(elements) => {
+                let elements: Vec<_> = elements.iter().collect();
+                let (before, values) = self.operands(&elements);
+                let ty = ty(self.support.definitions, &source.ty);
+                let value = go::Expr::Literal { ty, values };
+                Lifted { before, value }
+            }
+            Kind::Size { size, receiver } => {
+                let Lifted { before, value } = self.value(receiver);
+                let callee = match ty(self.support.definitions, &receiver.ty) {
+                    go::Type::Map(..) => go::Callee::LenOfMap,
+                    _ => go::Callee::Len,
+                };
+                let length = go::Expr::Call {
+                    callee,
+                    arguments: vec![value],
+                };
+                let value = match size {
+                    Size::Len => go::Expr::Call {
+                        callee: go::Callee::Conversion(go::Type::Integer(Integer::Usize)),
+                        arguments: vec![length],
+                    },
+                    Size::IsEmpty => go::Expr::Binary {
+                        operator: Operator::Equality(Equality::Equal),
+                        left: Box::new(length),
+                        right: Box::new(go::Expr::Integer {
+                            sign: Sign::Positive,
+                            magnitude: 0,
+                        }),
+                    },
+                };
+                Lifted { before, value }
+            }
+            Kind::Lookup {
+                lookup,
+                receiver,
+                sought,
+            } => {
+                let ty = &sought.ty;
+                let (before, [receiver, sought]) = self.pair(receiver, sought);
+                let helper = match lookup {
+                    Lookup::Element => {
+                        let value = go::Expr::Index {
+                            receiver: Box::new(receiver),
+                            index: Box::new(self.index(sought)),
+                        };
+                        return Lifted { before, value };
+                    }
+                    Lookup::ElementIfAny => HelperName::GetElement,
+                    Lookup::Entry => HelperName::ValueAt,
+                    Lookup::EntryIfAny => HelperName::GetValue,
+                    Lookup::HasEntry => HelperName::HasKey,
+                };
+                self.support.helpers.insert(helper);
+                let callee = go::Callee::Helper {
+                    helper,
+                    type_argument: None,
+                };
+                let arguments = vec![receiver, self.generic(ty, sought)];
+                let value = go::Expr::Call { callee, arguments };
+                Lifted { before, value }
+            }
             Kind::Field { receiver, field } => {
                 let Lifted { before, value } = self.value(receiver);
                 let value = member(value, field);
@@ -516,7 +717,7 @@ impl Lowering<'_> {
                 };
                 let callee = go::Callee::Constructor {
                     constructor,
-                    type_argument: Some(ty(self.definitions, missing)),
+                    type_argument: Some(ty(self.support.definitions, missing)),
                 };
                 let arguments = error.into_iter().collect();
                 let returned = go::Expr::Call { callee, arguments };
@@ -534,6 +735,47 @@ impl Lowering<'_> {
         }
     }
 
+    fn immediate(&mut self, source: &Expr<Type>) -> Lifted {
+        let Kind::Taking { place, taking } = &source.kind else {
+            return self.value(source);
+        };
+        let taken = self.taken(place, taking);
+        if taken.after.is_empty() {
+            return taken.lifted;
+        }
+        let (name, before) = self.stored(name_of_value(&source.ty), &source.ty, taken.lifted);
+        Lifted {
+            before: before.into_iter().chain(taken.after).collect(),
+            value: go::Expr::Local(name),
+        }
+    }
+
+    fn generic(&self, expected: &Type, argument: go::Expr) -> go::Expr {
+        match argument {
+            go::Expr::Struct { .. } => converted(argument, ty(self.support.definitions, expected)),
+            _ => argument,
+        }
+    }
+
+    fn index(&mut self, index: go::Expr) -> go::Expr {
+        match index {
+            go::Expr::Integer { magnitude, .. }
+                if magnitude > Integer::Isize.largest_on_every_platform() =>
+            {
+                let helper = HelperName::Itself;
+                self.support.helpers.insert(helper);
+                go::Expr::Call {
+                    callee: go::Callee::Helper {
+                        helper,
+                        type_argument: Some(Integer::Usize),
+                    },
+                    arguments: vec![index],
+                }
+            }
+            index => index,
+        }
+    }
+
     fn held(&mut self, source: &Expr<Type>) -> Lifted {
         let (name, before) = self.variable(name_of_value(&source.ty), source);
         let value = go::Expr::Local(name);
@@ -543,14 +785,14 @@ impl Lowering<'_> {
 
 #[cfg(test)]
 mod tests {
-    use std::rc::Rc;
-
     use super::*;
     use crate::parse::parse;
     use crate::primitive::{Logical, Sign};
     use crate::program::{Block, Control, Let, Statement, TypeId, Usage};
     use crate::resolve::resolve;
+    use std::collections::BTreeSet;
     use std::hash::{BuildHasher, RandomState};
+    use std::rc::Rc;
 
     #[test]
     fn when_lower_with_signature_then_returns_parameters_with_go_names() {
@@ -600,6 +842,7 @@ mod tests {
             }],
             library: vec![],
             helpers: BTreeSet::new(),
+            packages: BTreeSet::new(),
         };
         assert_eq!(lower(&package, &program), expected);
     }
@@ -614,32 +857,38 @@ mod tests {
             definitions: vec![
                 Definition {
                     name: first.clone(),
-                    content: Content::Struct(vec![
-                        (
+                    content: Content::Struct {
+                        fields: vec![
+                            (
+                                StoredField {
+                                    name: a.clone(),
+                                    storage: Storage::Direct,
+                                },
+                                Type::Defined(id),
+                            ),
+                            (
+                                StoredField {
+                                    name: b.clone(),
+                                    storage: Storage::Direct,
+                                },
+                                Type::Reference(Rc::new(Type::Defined(id))),
+                            ),
+                        ],
+                        methods: vec![],
+                    },
+                },
+                Definition {
+                    name: second.clone(),
+                    content: Content::Struct {
+                        fields: vec![(
                             StoredField {
                                 name: a.clone(),
                                 storage: Storage::Direct,
                             },
-                            Type::Defined(id),
-                        ),
-                        (
-                            StoredField {
-                                name: b.clone(),
-                                storage: Storage::Direct,
-                            },
-                            Type::Reference(Rc::new(Type::Defined(id))),
-                        ),
-                    ]),
-                },
-                Definition {
-                    name: second.clone(),
-                    content: Content::Struct(vec![(
-                        StoredField {
-                            name: a.clone(),
-                            storage: Storage::Direct,
-                        },
-                        Type::Bool,
-                    )]),
+                            Type::Bool,
+                        )],
+                        methods: vec![],
+                    },
                 },
             ],
             functions: vec![],
@@ -651,10 +900,12 @@ mod tests {
                     (a.clone(), go::Type::Named(second.clone())),
                     (b, go::Type::Named(second.clone())),
                 ]),
+                derived: vec![],
             },
             go::Definition {
                 name: second,
                 content: go::Content::Struct(vec![(a, go::Type::Bool)]),
+                derived: vec![],
             },
         ];
         assert_eq!(lower(&package, &program).definitions, expected);
@@ -673,10 +924,13 @@ mod tests {
                 },
                 Definition {
                     name: second.clone(),
-                    content: Content::Variants(vec![
-                        (a.clone(), vec![]),
-                        (b.clone(), vec![(a.clone(), Type::Defined(TypeId(0)))]),
-                    ]),
+                    content: Content::Variants {
+                        variants: vec![
+                            (a.clone(), vec![]),
+                            (b.clone(), vec![(a.clone(), Type::Defined(TypeId(0)))]),
+                        ],
+                        methods: vec![],
+                    },
                 },
             ],
             functions: vec![],
@@ -685,6 +939,7 @@ mod tests {
             go::Definition {
                 name: first.clone(),
                 content: go::Content::Constants(vec![a.clone(), b.clone()]),
+                derived: vec![],
             },
             go::Definition {
                 name: second,
@@ -692,6 +947,7 @@ mod tests {
                     (a.clone(), vec![]),
                     (b, vec![(a, go::Type::Named(first))]),
                 ]),
+                derived: vec![],
             },
         ];
         assert_eq!(lower(&package, &program).definitions, expected);
@@ -703,11 +959,17 @@ mod tests {
         let definitions = [
             Definition {
                 name: name.clone(),
-                content: Content::Struct(vec![]),
+                content: Content::Struct {
+                    fields: vec![],
+                    methods: vec![],
+                },
             },
             Definition {
                 name: of_enum.clone(),
-                content: Content::Variants(vec![(name.clone(), vec![])]),
+                content: Content::Variants {
+                    variants: vec![(name.clone(), vec![])],
+                    methods: vec![],
+                },
             },
         ];
         let literal = || go::Expr::Struct {
@@ -736,8 +998,11 @@ mod tests {
                 })
             });
             let equal = Operator::Equality(Equality::Equal);
-            let (lowered, _) = function(
-                &definitions,
+            let lowered = function(
+                &mut Support {
+                    definitions: &definitions,
+                    ..Support::default()
+                },
                 &Function {
                     name: ExportedName::from("f"),
                     parameters: vec![],
@@ -872,29 +1137,32 @@ mod tests {
         let [name, first, second, third] = ["s", "c", "b", "a"].map(ExportedName::from);
         let definitions = [Definition {
             name: name.clone(),
-            content: Content::Struct(vec![
-                (
-                    StoredField {
-                        name: third.clone(),
-                        storage: Storage::Direct,
-                    },
-                    Type::Bool,
-                ),
-                (
-                    StoredField {
-                        name: second.clone(),
-                        storage: Storage::Direct,
-                    },
-                    Type::Bool,
-                ),
-                (
-                    StoredField {
-                        name: first.clone(),
-                        storage: Storage::Direct,
-                    },
-                    Type::Bool,
-                ),
-            ]),
+            content: Content::Struct {
+                fields: vec![
+                    (
+                        StoredField {
+                            name: third.clone(),
+                            storage: Storage::Direct,
+                        },
+                        Type::Bool,
+                    ),
+                    (
+                        StoredField {
+                            name: second.clone(),
+                            storage: Storage::Direct,
+                        },
+                        Type::Bool,
+                    ),
+                    (
+                        StoredField {
+                            name: first.clone(),
+                            storage: Storage::Direct,
+                        },
+                        Type::Bool,
+                    ),
+                ],
+                methods: vec![],
+            },
         }];
         let bool = |kind| Expr {
             ty: Type::Bool,
@@ -933,8 +1201,11 @@ mod tests {
                 call("h"),
             ),
         ];
-        let (lowered, _) = function(
-            &definitions,
+        let lowered = function(
+            &mut Support {
+                definitions: &definitions,
+                ..Support::default()
+            },
             &Function {
                 name: ExportedName::from("f"),
                 parameters: vec![],
@@ -970,7 +1241,7 @@ mod tests {
                 ty: go::Type::Bool,
             },
             go::Statement::Block(vec![go::Statement::Assign {
-                place: go::Subject::from(value2.clone()),
+                place: go::Target::from(value2.clone()),
                 value: called("g"),
             }]),
             go::Statement::Return(Some(go::Expr::Struct {
@@ -990,13 +1261,16 @@ mod tests {
         let [name, field] = ["s", "a"].map(ExportedName::from);
         let definitions = [Definition {
             name: name.clone(),
-            content: Content::Struct(vec![(
-                StoredField {
-                    name: field.clone(),
-                    storage: Storage::Direct,
-                },
-                Type::Bool,
-            )]),
+            content: Content::Struct {
+                fields: vec![(
+                    StoredField {
+                        name: field.clone(),
+                        storage: Storage::Direct,
+                    },
+                    Type::Bool,
+                )],
+                methods: vec![],
+            },
         }];
         let bool = |kind| Expr {
             ty: Type::Bool,
@@ -1025,8 +1299,11 @@ mod tests {
                 )],
             },
         };
-        let (lowered, _) = function(
-            &definitions,
+        let lowered = function(
+            &mut Support {
+                definitions: &definitions,
+                ..Support::default()
+            },
             &Function {
                 name: ExportedName::from("f"),
                 parameters: vec![],
@@ -1055,10 +1332,16 @@ mod tests {
         let name = ExportedName::from("s");
         let definitions = [Definition {
             name: name.clone(),
-            content: Content::Struct(vec![]),
+            content: Content::Struct {
+                fields: vec![],
+                methods: vec![],
+            },
         }];
-        let (lowered, _) = function(
-            &definitions,
+        let lowered = function(
+            &mut Support {
+                definitions: &definitions,
+                ..Support::default()
+            },
             &Function {
                 name: ExportedName::from("f"),
                 parameters: vec![],
@@ -1159,8 +1442,8 @@ mod tests {
             ),
         ];
         for (kind, expected) in cases {
-            let (lowered, _) = function(
-                &[],
+            let lowered = function(
+                &mut Support::default(),
                 &Function {
                     name: ExportedName::from("f"),
                     parameters: vec![LocalId(0)],
@@ -1195,8 +1478,8 @@ mod tests {
                 ))],
             ),
         ] {
-            let (lowered, _) = function(
-                &[],
+            let lowered = function(
+                &mut Support::default(),
                 &Function {
                     name: ExportedName::from("f"),
                     parameters: vec![],
@@ -1244,8 +1527,8 @@ mod tests {
             })],
             value: Some(Box::new(bool(Kind::Local(local)))),
         };
-        let (lowered, _) = function(
-            &[],
+        let lowered = function(
+            &mut Support::default(),
             &Function {
                 name: ExportedName::from("f"),
                 parameters: vec![first],
@@ -1368,8 +1651,8 @@ mod tests {
                     }),
                 },
             };
-            let (lowered, _) = function(
-                &[],
+            let lowered = function(
+                &mut Support::default(),
                 &Function {
                     name: ExportedName::from("f"),
                     parameters: vec![LocalId(0)],
@@ -1409,8 +1692,8 @@ mod tests {
             left: seven,
             right: two,
         };
-        let (lowered, _) = function(
-            &[],
+        let lowered = function(
+            &mut Support::default(),
             &Function {
                 name: ExportedName::from("f"),
                 parameters: vec![],
@@ -1475,8 +1758,9 @@ mod tests {
             (Kind::Negative(local()), vec![HelperName::Neg]),
         ];
         for (kind, expected) in cases {
-            let (_, helpers) = function(
-                &[],
+            let mut support = Support::default();
+            function(
+                &mut support,
                 &Function {
                     name: ExportedName::from("f"),
                     parameters: vec![LocalId(0)],
@@ -1495,7 +1779,7 @@ mod tests {
                     },
                 },
             );
-            assert_eq!(helpers, BTreeSet::from_iter(expected));
+            assert_eq!(support.helpers, BTreeSet::from_iter(expected));
         }
     }
 
@@ -1521,8 +1805,8 @@ mod tests {
                 ty: ty.clone(),
                 kind: operand,
             });
-            let (lowered, _) = function(
-                &[],
+            let lowered = function(
+                &mut Support::default(),
                 &Function {
                     name: ExportedName::from("f"),
                     parameters: vec![LocalId(0)],
@@ -1564,8 +1848,8 @@ mod tests {
             value: Some(Box::new(bool(Kind::Bool(value)))),
         };
         let [first, second] = [0, 1].map(LocalId);
-        let (lowered, _) = function(
-            &[],
+        let lowered = function(
+            &mut Support::default(),
             &Function {
                 name: ExportedName::from("f"),
                 parameters: vec![first],
@@ -1592,7 +1876,7 @@ mod tests {
         );
         let [a, b] = ["a", "b"].map(|name| Scope::default().introduce(name));
         let assign = |value| go::Statement::Assign {
-            place: go::Subject::from(b.clone()),
+            place: go::Target::from(b.clone()),
             value: go::Expr::Bool(value),
         };
         let expected = [
@@ -1689,8 +1973,8 @@ mod tests {
             ),
         ];
         for (kind, expected) in cases {
-            let (lowered, _) = function(
-                &[],
+            let lowered = function(
+                &mut Support::default(),
                 &Function {
                     name: ExportedName::from("f"),
                     parameters: vec![],
@@ -1716,7 +2000,7 @@ mod tests {
                 },
             );
             let assign = |sign| go::Statement::Assign {
-                place: go::Subject::from(value.clone()),
+                place: go::Target::from(value.clone()),
                 value: written(sign, 1),
             };
             let a = Scope::default().introduce("a");
@@ -1768,8 +2052,8 @@ mod tests {
             bool(branches),
             bool(called("g", vec![])),
         ];
-        let (lowered, _) = function(
-            &[],
+        let lowered = function(
+            &mut Support::default(),
             &Function {
                 name: ExportedName::from("f"),
                 parameters: vec![LocalId(0)],
@@ -1795,7 +2079,7 @@ mod tests {
         };
         let not = |operand| go::Expr::Not(Box::new(operand));
         let assign = |value| go::Statement::Assign {
-            place: go::Subject::from(value2.clone()),
+            place: go::Target::from(value2.clone()),
             value: go::Expr::Bool(value),
         };
         let expected = [
@@ -1855,8 +2139,8 @@ mod tests {
                 right: bool(Kind::Bool(true)),
             }),
         };
-        let (lowered, _) = function(
-            &[],
+        let lowered = function(
+            &mut Support::default(),
             &Function {
                 name: ExportedName::from("f"),
                 parameters: vec![],
@@ -1872,7 +2156,7 @@ mod tests {
         let value = Scope::default().introduce("value");
         let value2 = Scope::default().introduce("value2");
         let assign = |value| go::Statement::Assign {
-            place: go::Subject::from(value2.clone()),
+            place: go::Target::from(value2.clone()),
             value: go::Expr::Bool(value),
         };
         let expected = [
@@ -1944,7 +2228,7 @@ mod tests {
                 }
             };
             let assigned = branches(&|assigned| go::Statement::Assign {
-                place: go::Subject::from(value.clone()),
+                place: go::Target::from(value.clone()),
                 value: assigned,
             });
             let declare = go::Statement::Declare {
@@ -1963,8 +2247,8 @@ mod tests {
                 ),
             ];
             for (kind, expected) in cases {
-                let (lowered, _) = function(
-                    &[],
+                let lowered = function(
+                    &mut Support::default(),
                     &Function {
                         name: ExportedName::from("f"),
                         parameters: vec![first],
@@ -2005,8 +2289,8 @@ mod tests {
             })],
             value: Some(Box::new(bool(Kind::Local(second)))),
         }));
-        let (lowered, _) = function(
-            &[],
+        let lowered = function(
+            &mut Support::default(),
             &Function {
                 name: ExportedName::from("f"),
                 parameters: vec![first],
@@ -2043,7 +2327,7 @@ mod tests {
                     init: go::Expr::Local(a),
                 },
                 go::Statement::Assign {
-                    place: go::Subject::from(value.clone()),
+                    place: go::Target::from(value.clone()),
                     value: go::Expr::Local(a2),
                 },
             ]),
@@ -2115,8 +2399,8 @@ mod tests {
             ),
         ];
         for (ty, kind, expected) in cases {
-            let (lowered, _) = function(
-                &[],
+            let lowered = function(
+                &mut Support::default(),
                 &Function {
                     name: ExportedName::from("f"),
                     parameters: vec![LocalId(0)],
@@ -2162,8 +2446,8 @@ mod tests {
                 otherwise: branch("b"),
             }),
         });
-        let (lowered, _) = function(
-            &[],
+        let lowered = function(
+            &mut Support::default(),
             &Function {
                 name: ExportedName::from("f"),
                 parameters: vec![],
@@ -2183,7 +2467,7 @@ mod tests {
         );
         let value = Scope::default().introduce("value");
         let assign = |text: &str| go::Statement::Assign {
-            place: go::Subject::from(value.clone()),
+            place: go::Target::from(value.clone()),
             value: go::Expr::Text(text.to_string()),
         };
         let expected = [
@@ -2199,5 +2483,179 @@ mod tests {
             go::Statement::Return(Some(go::Expr::Local(value.clone()))),
         ];
         assert_eq!(lowered.body, expected);
+    }
+
+    #[test]
+    fn when_lower_with_lists_then_returns_literals_or_a_repetition() {
+        let cases = [
+            ("let b = vec![1u8, 2];", "var b []uint8 = []uint8{1, 2}
+                _ = b"),
+            ("let b: Vec<u8> = vec![];", "var b []uint8 = []uint8{}
+                _ = b"),
+            ("let b: Vec<Vec<u8>> = Vec::new();", "var b [][]uint8 = [][]uint8{}
+                _ = b"),
+            ("let b = vec![1u8; a];", "var b []uint8 = slices.Repeat([]uint8{1}, int(a))
+                _ = b"),
+            ("let b = vec![1u8; 2];", "var b []uint8 = slices.Repeat([]uint8{1}, 2)
+                _ = b"),
+            ("let b = vec![a; { a = 1; a }];", "var value2 uint = a
+                var value uint
+                {
+                a = 1
+                value = a
+                }
+                var b []uint = slices.Repeat([]uint{value2}, int(value))
+                _ = b"),
+            ("let b = vec![v; a];", "var b [][]uint8 = cloneSlices(slices.Clone[[]uint8])(slices.Repeat([][]uint8{v}, int(a)))
+                _ = b"),
+            ("let b = vec![Some(v), { a = 1; None }];", "var option Option[[]uint8]
+                {
+                a = 1
+                option = None[[]uint8]()
+                }
+                var b []Option[[]uint8] = []Option[[]uint8]{Some(v), option}
+                _ = b"),
+        ];
+        for (body, expected) in cases {
+            let source = format!("fn f(v: Vec<u8>, mut a: usize) {{ {body} }}");
+            let program = resolve(&parse(&source).unwrap()).unwrap();
+            let package = format!("p{}", RandomState::new().hash_one("package"));
+            let package: PackageName = package.parse().unwrap();
+            let file = lower(&package, &program).to_string();
+            let lines = file.lines().skip_while(|line| !line.starts_with("func F("));
+            let lines = lines.skip(1).take_while(|line| *line != "}");
+            let found: Vec<&str> = lines.map(str::trim).collect();
+            let expected: Vec<&str> = expected.lines().map(str::trim).collect();
+            assert_eq!(found, expected, "{body}");
+        }
+    }
+
+    #[test]
+    fn when_lower_with_index_then_returns_the_operation_of_go() {
+        let cases = [
+            ("v[a]", "return v[a]"),
+            ("v[0]", "return v[0]"),
+            ("v[4294967296]", "return v[itself[uint](4294967296)]"),
+            ("m[k][0]", "return valueAt(m, k)[0]"),
+            ("m[\"b\"][a + 1]", "return valueAt(m, \"b\")[add(a, 1)]"),
+            (
+                "m[&(k.to_string())][v.len() - 1]",
+                "return valueAt(m, k)[sub(uint(len(v)), 1)]",
+            ),
+        ];
+        for (body, expected) in cases {
+            let source = format!(
+                "use std::collections::HashMap; fn f(v: &[u8], m: &HashMap<String, Vec<u8>>, k: &str, a: usize) -> u8 {{ {body} }}"
+            );
+            let program = resolve(&parse(&source).unwrap()).unwrap();
+            let package = format!("p{}", RandomState::new().hash_one("package"));
+            let package: PackageName = package.parse().unwrap();
+            let file = lower(&package, &program).to_string();
+            let lines = file.lines().skip_while(|line| !line.starts_with("func F("));
+            let lines = lines.skip(1).take_while(|line| *line != "}");
+            let found: Vec<&str> = lines.map(str::trim).collect();
+            let expected: Vec<&str> = expected.lines().map(str::trim).collect();
+            assert_eq!(found, expected, "{body}");
+        }
+    }
+
+    #[test]
+    fn when_lower_with_lookup_then_returns_the_helper_for_it() {
+        let cases = [
+            (
+                "let b = v.get(a);",
+                "var b Option[uint8] = getElement(v, a)
+                _ = b",
+            ),
+            (
+                "let b = v.get(0);",
+                "var b Option[uint8] = getElement(v, 0)
+                _ = b",
+            ),
+            (
+                "let b = m.get(&k);",
+                "var b Option[uint8] = getValue(m, k)
+                _ = b",
+            ),
+            (
+                "let b = m.get(&E::B(1));",
+                "var b Option[uint8] = getValue(m, E(EB{Field0: 1}))
+                _ = b",
+            ),
+            (
+                "let b = m.contains_key(&E::A);",
+                "var b bool = hasKey(m, E(EA{}))
+                _ = b",
+            ),
+        ];
+        for (body, expected) in cases {
+            let source = format!(
+                "use std::collections::HashMap; #[derive(PartialEq, Eq, Hash)] enum E {{ A, B(u8) }} fn f(v: &[u8], m: &HashMap<E, u8>, k: E, a: usize) {{ {body} }}"
+            );
+            let program = resolve(&parse(&source).unwrap()).unwrap();
+            let package = format!("p{}", RandomState::new().hash_one("package"));
+            let package: PackageName = package.parse().unwrap();
+            let file = lower(&package, &program).to_string();
+            let lines = file.lines().skip_while(|line| !line.starts_with("func F("));
+            let lines = lines.skip(1).take_while(|line| *line != "}");
+            let found: Vec<&str> = lines.map(str::trim).collect();
+            let expected: Vec<&str> = expected.lines().map(str::trim).collect();
+            assert_eq!(found, expected, "{body}");
+        }
+    }
+
+    #[test]
+    fn when_lower_with_size_then_returns_len_for_each_collection() {
+        let cases = [
+            (
+                "let b = v.len();",
+                "var b uint = uint(len(v))
+                _ = b",
+            ),
+            (
+                "let b = s.len();",
+                "var b uint = uint(len(s))
+                _ = b",
+            ),
+            (
+                "let b = m.len();",
+                "var b uint = uint(len(m))
+                _ = b",
+            ),
+            (
+                "let b = v.is_empty();",
+                "var b bool = len(v) == 0
+                _ = b",
+            ),
+            (
+                "let b = !m.is_empty();",
+                "var b bool = !(len(m) == 0)
+                _ = b",
+            ),
+        ];
+        for (body, expected) in cases {
+            let source = format!(
+                "use std::collections::HashMap; fn f(v: &Vec<u8>, m: HashMap<u8, u8>, s: &[u8]) {{ {body} }}"
+            );
+            let program = resolve(&parse(&source).unwrap()).unwrap();
+            let package = format!("p{}", RandomState::new().hash_one("package"));
+            let package: PackageName = package.parse().unwrap();
+            let file = lower(&package, &program).to_string();
+            let lines = file.lines().skip_while(|line| !line.starts_with("func F("));
+            let lines = lines.skip(1).take_while(|line| *line != "}");
+            let found: Vec<&str> = lines.map(str::trim).collect();
+            let expected: Vec<&str> = expected.lines().map(str::trim).collect();
+            assert_eq!(found, expected, "{body}");
+        }
+    }
+
+    #[test]
+    fn when_lower_with_inequality_of_lists_then_returns_the_equality_negated() {
+        let source = "fn f(a: Vec<u8>, b: Vec<u8>) -> bool { a != b }";
+        let program = resolve(&parse(source).unwrap()).unwrap();
+        let package = format!("p{}", RandomState::new().hash_one("package"));
+        let package: PackageName = package.parse().unwrap();
+        let file = lower(&package, &program).to_string();
+        assert!(file.contains("return !slices.Equal(a, b)"), "{file}");
     }
 }

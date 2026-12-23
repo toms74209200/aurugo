@@ -1,7 +1,8 @@
 use crate::error::{Error, Reason};
 use crate::primitive::{Arithmetic, Division};
 use crate::program::{
-    Block, Control, Expr, Kind, Let, LocalId, LoopForm, LoopId, Place, Statement,
+    Block, Change, Control, Expr, Kind, Let, LocalId, Lookup, LoopForm, LoopId, Parts, Place,
+    Statement, Step, Taking,
 };
 use crate::resolve::inference::{Inference, OpenExpr, common};
 use crate::resolve::ty;
@@ -17,6 +18,28 @@ fn assigning(operator: Arithmetic) -> &'static str {
         Arithmetic::Multiply => "*=",
         Arithmetic::Divide(Division::Quotient) => "/=",
         Arithmetic::Divide(Division::Remainder) => "%=",
+    }
+}
+
+fn discarded(value: OpenExpr) -> OpenStatement {
+    let ty = value.ty;
+    match value.kind {
+        Kind::Taking {
+            place,
+            taking: Taking::Replaced { key, value },
+        } => {
+            let [key, value] = [*key, *value];
+            let change = Change::Insert { key, value };
+            Statement::Change { place, change }
+        }
+        Kind::Taking {
+            place,
+            taking: Taking::Removed(key),
+        } => {
+            let change = Change::Remove(*key);
+            Statement::Change { place, change }
+        }
+        kind => Statement::Evaluate(Expr { ty, kind }),
     }
 }
 
@@ -82,16 +105,34 @@ impl Evaluated {
     }
 }
 
-impl Place<Inferred> {
-    fn new(source: OpenExpr) -> Option<Self> {
+impl From<OpenStatement> for Evaluated {
+    fn from(statement: OpenStatement) -> Self {
+        Evaluated {
+            statements: vec![statement],
+            end: End::Unit,
+        }
+    }
+}
+
+impl Place<Inferred, Unknown> {
+    pub(super) fn new(source: OpenExpr) -> Option<Self> {
         match source.kind {
             Kind::Local(local) => Some(Place {
                 local,
-                fields: Vec::new(),
+                steps: Vec::new(),
             }),
             Kind::Field { receiver, field } => {
                 let mut place = Place::new(*receiver)?;
-                place.fields.push((field, source.ty));
+                place.steps.push(Step::Field(field, source.ty));
+                Some(place)
+            }
+            Kind::Lookup {
+                lookup: Lookup::Element,
+                receiver,
+                sought,
+            } => {
+                let mut place = Place::new(*receiver)?;
+                place.steps.push(Step::Element(*sought));
                 Some(place)
             }
             _ => None,
@@ -169,7 +210,7 @@ impl Inference<'_> {
             vec![Statement::Control(Control::Block(evaluated.into()))]
         } else {
             let value = match evaluated.end {
-                End::Value(value) => Some(Statement::Evaluate(value)),
+                End::Value(value) => Some(discarded(value)),
                 End::Unit | End::Never => None,
             };
             evaluated.statements.into_iter().chain(value).collect()
@@ -260,15 +301,28 @@ impl Inference<'_> {
                 LoopForm::While(Box::new(self.typed(condition, bool)?))
             }
             syntax::LoopForm::For {
-                variable,
-                start,
-                limit,
-                end,
+                variables,
+                over: syntax::Over::Items(items),
+            } => {
+                let line = items.line;
+                let items = self.expr(items, None)?;
+                self.loops.push(enclosing(End::Unit));
+                let parts = self.parts(line, items.ty, variables)?;
+                let items = Box::new(items);
+                LoopForm::Each { parts, items }
+            }
+            syntax::LoopForm::For {
+                variables,
+                over: syntax::Over::Range { start, limit, end },
             } => {
                 let (first, last) = (self.expr(start, None)?, self.expr(end, None)?);
                 self.coerce(end.line, last.ty, first.ty)?;
                 let behind = self.unknowns.behind(first.ty);
-                let (0, Value::Integer(_) | Value::OpenInteger(_)) = behind else {
+                let (
+                    (0, Value::Integer(_) | Value::OpenInteger(_)),
+                    syntax::Variables::One(variable),
+                ) = (behind, variables)
+                else {
                     let line = start.line;
                     let reason = Reason::Types;
                     return Err(Error { line, reason });
@@ -291,6 +345,50 @@ impl Inference<'_> {
         self.loops.truncate(depth);
         let body = body.statements;
         Ok(Evaluated::of(Control::Loop { label, form, body }, end))
+    }
+
+    fn parts(
+        &mut self,
+        line: usize,
+        items: Inferred,
+        variables: &syntax::Variables,
+    ) -> Result<Parts, Error> {
+        let (references, value) = self.unknowns.behind(items);
+        let part = |slot| match references {
+            0 => Inferred::Value(Value::Open(slot)),
+            _ => Inferred::Reference(slot),
+        };
+        let mut variable = |name: &Option<syntax::Name>, slot| {
+            let name = name.as_ref();
+            name.map(|name| self.introduced(name, part(slot)))
+        };
+        let (construct, of) = match (value, variables) {
+            (Value::Vec(element) | Value::Slice(element), syntax::Variables::One(name))
+                if references < 2 =>
+            {
+                return Ok(Parts::Element(variable(name, element)));
+            }
+            (Value::HashMap(key, value), syntax::Variables::Pair(first, second))
+                if references < 2 =>
+            {
+                return Ok(Parts::Entry {
+                    key: variable(first, key),
+                    value: variable(second, value),
+                });
+            }
+            (Value::Vec(_), _) if references < 2 => ("pattern of a loop over", "Vec"),
+            (Value::Slice(_), _) if references < 2 => ("pattern of a loop over", "&[_]"),
+            (Value::HashMap(..), _) if references < 2 => ("pattern of a loop over", "HashMap"),
+            (Value::Option(_), _) => ("loop over", "Option"),
+            (Value::Result(..), _) => ("loop over", "Result"),
+            _ => {
+                let reason = Reason::Types;
+                return Err(Error { line, reason });
+            }
+        };
+        let name = of.to_string();
+        let reason = Reason::Meaning { construct, name };
+        Err(Error { line, reason })
     }
 
     fn introduced(&mut self, name: &syntax::Name, ty: Inferred) -> LocalId {
@@ -327,14 +425,16 @@ impl Inference<'_> {
         &mut self,
         source: &syntax::Expr,
         operator: &str,
-    ) -> Result<(Place<Inferred>, Inferred), Error> {
+    ) -> Result<(Place<Inferred, Unknown>, Inferred), Error> {
         let line = source.line;
         let reason = || Reason::Meaning {
             construct: "target of the operator",
             name: operator.to_string(),
         };
         let receivers = std::iter::successors(Some(source), |part| match &part.kind {
-            syntax::Kind::Field { receiver, .. } => Some(receiver),
+            syntax::Kind::Field { receiver, .. } | syntax::Kind::Index { receiver, .. } => {
+                Some(receiver)
+            }
             _ => None,
         });
         let Some(syntax::Kind::Local(_)) = receivers.last().map(|root| &root.kind) else {
@@ -343,13 +443,20 @@ impl Inference<'_> {
         };
         let read_before = self.reads.len();
         let place = self.expr(source, None)?;
-        self.reads.truncate(read_before);
         let ty = place.ty;
         let place = Place::new(place).ok_or_else(|| Error {
             line,
             reason: reason(),
         })?;
+        self.assigned(&place, read_before);
         Ok((place, ty))
+    }
+
+    pub(super) fn assigned(&mut self, place: &Place<Inferred, Unknown>, read_before: usize) {
+        let mut steps = place.steps.iter();
+        if steps.all(|step| matches!(step, Step::Field(..))) {
+            self.reads.truncate(read_before);
+        }
     }
 
     pub(super) fn evaluated(
@@ -377,6 +484,11 @@ impl Inference<'_> {
                 };
                 Ok(Evaluated::of(control, end))
             }
+            syntax::Kind::Method {
+                receiver,
+                method,
+                arguments,
+            } => self.method(receiver, method, arguments),
             syntax::Kind::Match { subject, arms } => self.matching(subject, arms, expected),
             syntax::Kind::Block(block) => self.block(block, expected),
             syntax::Kind::Call {
@@ -465,10 +577,11 @@ mod tests {
     use crate::parse::parse;
     use crate::primitive::{Integer, Limit};
     use crate::program::{
-        Block, Control, Expr, Function, Kind, Let, LocalId, LoopForm, LoopId, Place, Statement,
-        Storage, StoredField, Type, TypeId, Usage,
+        Block, Change, Control, Expr, Function, Kind, Let, LocalId, LoopForm, LoopId, Place,
+        Statement, Step, Storage, StoredField, Type, TypeId, Usage,
     };
     use crate::resolve::resolve;
+    use std::rc::Rc;
 
     #[test]
     fn when_block_with_block_at_its_end_then_returns_both_as_one() {
@@ -607,9 +720,9 @@ mod tests {
         };
         let expected = Place {
             local: LocalId(0),
-            fields: vec![
-                (field("b"), Type::Defined(TypeId(1))),
-                (field("c"), Type::Integer(Integer::U8)),
+            steps: vec![
+                Step::Field(field("b"), Type::Defined(TypeId(1))),
+                Step::Field(field("c"), Type::Integer(Integer::U8)),
             ],
         };
         let found = &program.functions[0].body.statements[..];
@@ -935,5 +1048,79 @@ mod tests {
             let expected = Err(Error { line, reason });
             assert_eq!(resolve(&parse(source).unwrap()), expected, "{source}");
         }
+    }
+
+    #[test]
+    fn when_looping_with_collection_then_returns_the_types_of_its_parts() {
+        let byte = || Type::Integer(Integer::U8);
+        let reference = |to| Type::Reference(Rc::new(to));
+        let cases = [
+            ("b", "v", vec![byte()]),
+            ("b", "&v", vec![reference(byte())]),
+            ("b", "s", vec![reference(byte())]),
+            ("(b, c)", "m", vec![byte(), Type::Bool]),
+            (
+                "(b, c)",
+                "&m",
+                vec![reference(byte()), reference(Type::Bool)],
+            ),
+            ("(b, _)", "m", vec![byte()]),
+            ("(_, c)", "m", vec![Type::Bool]),
+        ];
+        for (variables, items, expected) in cases {
+            let source = format!(
+                "fn f(v: Vec<u8>, s: &[u8], m: HashMap<u8, bool>) {{ for {variables} in {items} {{}} }}"
+            );
+            let program = resolve(&parse(&source).unwrap()).unwrap();
+            let locals = &program.functions[0].locals[3..];
+            let found: Vec<Type> = locals.iter().map(|local| local.ty.clone()).collect();
+            assert_eq!(found, expected, "{variables} in {items}");
+        }
+    }
+
+    #[test]
+    fn when_looping_with_value_that_has_no_items_then_returns_its_line() {
+        for items in ["a", "b", "&t"] {
+            let source = format!("fn f(a: u8, b: &str, t: String) {{ for c in\n{items} {{}} }}");
+            let reason = Reason::Types;
+            let expected = Err(Error { line: 2, reason });
+            assert_eq!(resolve(&parse(&source).unwrap()), expected, "{items}");
+        }
+    }
+
+    #[test]
+    fn when_place_with_index_then_returns_the_locals_of_the_index_as_read() {
+        let cases = [
+            "v[a] = 1",
+            "v[{ let b = a; b }] += 1",
+            "w[a].clear()",
+            "w[a][0] = 1",
+        ];
+        for body in cases {
+            let source = format!("fn f(a: usize, v: Vec<u8>, w: Vec<Vec<u8>>) {{ {body} }}");
+            let program = resolve(&parse(&source).unwrap()).unwrap();
+            assert_eq!(program.functions[0].locals[0].usage, Usage::Read, "{body}");
+        }
+    }
+
+    #[test]
+    fn when_statement_with_unused_result_of_a_change_then_returns_only_the_change() {
+        let source = "fn f(m: HashMap<u8, u8>) { m.insert(1, 2); m.remove(&1); }";
+        let program = resolve(&parse(source).unwrap()).unwrap();
+        let statements = &program.functions[0].body.statements;
+        let are_changes = matches!(
+            statements.as_slice(),
+            [
+                Statement::Change {
+                    change: Change::Insert { .. },
+                    ..
+                },
+                Statement::Change {
+                    change: Change::Remove(_),
+                    ..
+                },
+            ]
+        );
+        assert!(are_changes, "{statements:?}");
     }
 }

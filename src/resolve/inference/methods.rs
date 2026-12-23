@@ -1,0 +1,363 @@
+use crate::error::{Error, Reason};
+use crate::primitive::Derived;
+use crate::program::{Change, Expr, Kind, Lookup, Place, Size, Statement, Taking};
+use crate::resolve::Inside;
+use crate::resolve::inference::statements::{End, Evaluated};
+use crate::resolve::inference::{Inference, Obligation, OpenExpr, str_method};
+use crate::resolve::unknowns::{Inferred, Mismatch, Origin, Slot, Value};
+use crate::syntax;
+
+pub(super) struct Sought {
+    line: usize,
+    found: Inferred,
+    expected: Inferred,
+}
+
+enum Returned {
+    Value(Value),
+    OptionOf(Inferred),
+}
+
+impl From<OpenExpr> for Evaluated {
+    fn from(value: OpenExpr) -> Self {
+        Evaluated {
+            statements: Vec::new(),
+            end: End::Value(value),
+        }
+    }
+}
+
+impl Inference<'_> {
+    pub(super) fn method(
+        &mut self,
+        receiver: &syntax::Expr,
+        method: &syntax::Name,
+        arguments: &[syntax::Expr],
+    ) -> Result<Evaluated, Error> {
+        let line = method.line;
+        let unsupported = |construct| {
+            let name = method.text.clone();
+            let reason = Reason::Meaning { construct, name };
+            Error { line, reason }
+        };
+        let changed = |receiver| {
+            let place = Place::new(receiver);
+            place.ok_or_else(|| unsupported("target of the method"))
+        };
+        let open = |slot| Inferred::Value(Value::Open(slot));
+        let read_before = self.reads.len();
+        let receiver = self.expr(receiver, None)?;
+        let (_, value) = self.unknowns.behind(receiver.ty);
+        let (returned, kind) = match (value, method.text.as_str(), arguments) {
+            (Value::Open(_), _, _) => {
+                return Err(unsupported("method of a value without a known type"));
+            }
+            (_, "clone", []) => return Ok(self.cloned(line, receiver).into()),
+            (Value::Str | Value::String, name, arguments) => {
+                let Some((method, result)) = str_method(name) else {
+                    return Err(unsupported("method of a string"));
+                };
+                if !arguments.is_empty() {
+                    return Err(unsupported("number of arguments for"));
+                }
+                let receiver = Box::new(receiver);
+                let kind = Kind::StrMethod { method, receiver };
+                (Returned::Value(result), kind)
+            }
+            (Value::Vec(element), "push", [pushed]) => {
+                let place = changed(receiver)?;
+                let change = Change::Push(self.typed(pushed, open(element))?);
+                return Ok(Statement::Change { place, change }.into());
+            }
+            (Value::Vec(_) | Value::HashMap(..), "clear", []) => {
+                let ty = receiver.ty;
+                let kind = match value {
+                    Value::HashMap(..) => Kind::EmptyMap,
+                    _ => Kind::List(Vec::new()),
+                };
+                let place = changed(receiver)?;
+                self.assigned(&place, read_before);
+                let value = Expr { ty, kind };
+                return Ok(Statement::Assign { place, value }.into());
+            }
+            (Value::Vec(element), "pop", []) => {
+                let place = changed(receiver)?;
+                let taking = Taking::Last;
+                let kind = Kind::Taking { place, taking };
+                (Returned::OptionOf(open(element)), kind)
+            }
+            (Value::HashMap(key, value), "insert", [new_key, new_value]) => {
+                let place = changed(receiver)?;
+                let taking = Taking::Replaced {
+                    key: Box::new(self.typed(new_key, open(key))?),
+                    value: Box::new(self.typed(new_value, open(value))?),
+                };
+                let kind = Kind::Taking { place, taking };
+                (Returned::OptionOf(open(value)), kind)
+            }
+            (Value::HashMap(key, value), "remove", [removed]) => {
+                let place = changed(receiver)?;
+                let taking = Taking::Removed(Box::new(self.key(removed, key)?));
+                let kind = Kind::Taking { place, taking };
+                (Returned::OptionOf(open(value)), kind)
+            }
+            (Value::Vec(_) | Value::Slice(_) | Value::HashMap(..), "len", []) => {
+                let (size, receiver) = (Size::Len, Box::new(receiver));
+                let kind = Kind::Size { size, receiver };
+                (Returned::Value(Value::USIZE), kind)
+            }
+            (Value::Vec(_) | Value::Slice(_) | Value::HashMap(..), "is_empty", []) => {
+                let (size, receiver) = (Size::IsEmpty, Box::new(receiver));
+                let kind = Kind::Size { size, receiver };
+                (Returned::Value(Value::Bool), kind)
+            }
+            (Value::Vec(element) | Value::Slice(element), "get", [index]) => {
+                let kind = Kind::Lookup {
+                    lookup: Lookup::ElementIfAny,
+                    receiver: Box::new(receiver),
+                    sought: Box::new(self.typed(index, Inferred::Value(Value::USIZE))?),
+                };
+                (Returned::OptionOf(Inferred::Reference(element)), kind)
+            }
+            (Value::HashMap(key, value), "get", [sought]) => {
+                let kind = Kind::Lookup {
+                    lookup: Lookup::EntryIfAny,
+                    receiver: Box::new(receiver),
+                    sought: Box::new(self.key(sought, key)?),
+                };
+                (Returned::OptionOf(Inferred::Reference(value)), kind)
+            }
+            (Value::HashMap(key, _), "contains_key", [sought]) => {
+                let kind = Kind::Lookup {
+                    lookup: Lookup::HasEntry,
+                    receiver: Box::new(receiver),
+                    sought: Box::new(self.key(sought, key)?),
+                };
+                (Returned::Value(Value::Bool), kind)
+            }
+            (Value::Vec(_), _, _) => return Err(unsupported("method of a Vec")),
+            (Value::Slice(_), _, _) => return Err(unsupported("method of a slice")),
+            (Value::HashMap(..), _, _) => return Err(unsupported("method of a HashMap")),
+            (Value::Defined(id), _, _) => {
+                let construct = match self.items.declarations[id.0].inside {
+                    Inside::Struct(_) => "method of a struct",
+                    Inside::Units(_) | Inside::Variants(_) => "method of an enum",
+                };
+                return Err(unsupported(construct));
+            }
+            (Value::Bool, _, _) => return Err(unsupported("method of a bool")),
+            (Value::Integer(_) | Value::OpenInteger(_), _, _) => {
+                return Err(unsupported("method of an integer"));
+            }
+            (Value::Option(_), _, _) => return Err(unsupported("method of an Option")),
+            (Value::Result(..), _, _) => return Err(unsupported("method of a Result")),
+        };
+        let value = match returned {
+            Returned::Value(value) => value,
+            Returned::OptionOf(inside) => {
+                let origin = Origin { line, of: "Option" };
+                Value::Option(self.unknowns.slot(origin, Some(inside)))
+            }
+        };
+        let ty = Inferred::Value(value);
+        Ok(Expr { ty, kind }.into())
+    }
+
+    fn cloned(&mut self, line: usize, receiver: OpenExpr) -> OpenExpr {
+        let ty = match self.unknowns.found(receiver.ty) {
+            Inferred::Reference(to) => Inferred::Value(Value::Open(to)),
+            ty @ Inferred::Value(_) => ty,
+        };
+        self.obligations.push(Obligation {
+            line,
+            derived: Derived::Clone,
+            ty,
+        });
+        let kind = Kind::Clone(Box::new(receiver));
+        Expr { ty, kind }
+    }
+
+    pub(super) fn key(&mut self, source: &syntax::Expr, key: Slot) -> Result<OpenExpr, Error> {
+        let line = source.line;
+        let ty = Inferred::Value(Value::Open(key));
+        let expr = match &source.kind {
+            syntax::Kind::Borrow(sought) => self.expr(sought, Some(ty))?,
+            _ => {
+                let expr = self.expr(source, None)?;
+                let (1.., _) = self.unknowns.behind(expr.ty) else {
+                    let reason = Reason::Types;
+                    return Err(Error { line, reason });
+                };
+                expr
+            }
+        };
+        let sought = Sought {
+            line,
+            found: expr.ty,
+            expected: ty,
+        };
+        match self.unknowns.behind(ty) {
+            (_, Value::Open(_)) => self.sought.push(sought),
+            _ => self.found_by(&sought)?,
+        }
+        Ok(expr)
+    }
+
+    pub(super) fn found_by(&mut self, sought: &Sought) -> Result<(), Error> {
+        let types = [sought.found, sought.expected].map(|ty| self.unknowns.behind(ty).1);
+        if let [Value::Str, Value::String] | [Value::String, Value::Str] = types {
+            return Ok(());
+        }
+        let [found, expected] = types.map(Inferred::Value);
+        let equated = self.unknowns.equate(found, expected);
+        equated.map_err(|Mismatch| Error {
+            line: sought.line,
+            reason: Reason::Types,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::error::{Error, Reason};
+    use crate::parse::parse;
+    use crate::resolve::resolve;
+
+    #[test]
+    fn when_method_with_collections_then_returns_a_value_of_its_type() {
+        let cases = [
+            ("v.len()", "usize"),
+            ("v.is_empty()", "bool"),
+            ("v.get(1)", "Option<&String>"),
+            ("v.pop()", "Option<String>"),
+            ("v.clone()", "Vec<String>"),
+            ("s.len()", "usize"),
+            ("s.is_empty()", "bool"),
+            ("s.get(1)", "Option<&String>"),
+            ("s.clone()", "&[String]"),
+            ("m.len()", "usize"),
+            ("m.is_empty()", "bool"),
+            ("m.get(\"a\")", "Option<&String>"),
+            ("m.get(&k)", "Option<&String>"),
+            ("m.get(k)", "Option<&String>"),
+            ("m.contains_key(&(k.to_string()))", "bool"),
+            ("m.insert(\"a\".to_string(), k.clone())", "Option<String>"),
+            ("m.remove(\"a\")", "Option<String>"),
+            ("m.clone()", "HashMap<String, String>"),
+            ("k.clone()", "String"),
+            ("1u8.clone()", "u8"),
+        ];
+        for (value, ty) in cases {
+            for (written, is_resolved) in [(ty, true), ("Option<Vec<bool>>", false)] {
+                let source = format!(
+                    "use std::collections::HashMap;
+                    fn f(v: Vec<String>, s: &[String], m: HashMap<String, String>, k: &String) -> {written} {{ {value} }}"
+                );
+                let program = resolve(&parse(&source).unwrap());
+                assert_eq!(
+                    program.is_ok(),
+                    is_resolved,
+                    "{value} as {written}: {program:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn when_method_with_changes_then_returns_nothing() {
+        let cases = [
+            "v.push(1)",
+            "v.clear()",
+            "m.clear()",
+            "w[0].push(1)",
+            "w[0].clear()",
+        ];
+        for value in cases {
+            let source = format!(
+                "use std::collections::HashMap;
+                fn f(v: Vec<u8>, w: Vec<Vec<u8>>, m: HashMap<u8, bool>) {{ {value} }}"
+            );
+            let program = resolve(&parse(&source).unwrap());
+            assert!(program.is_ok(), "{value}: {program:?}");
+        }
+    }
+
+    #[test]
+    fn when_method_with_types_known_later_then_returns_program() {
+        let cases = [
+            (
+                "&str",
+                "let mut a = Vec::new(); a.push(k); let b: &str = a[0]; b",
+            ),
+            (
+                "&str",
+                "let mut a = Vec::new(); a.push(Vec::new()); a[0].push(k); a[0][0]",
+            ),
+            ("Vec<bool>", "let a = Vec::new(); a"),
+            ("&str", "let a = vec![None, Some(k)]; k"),
+            (
+                "&str",
+                "let mut a = HashMap::new(); let b = a.get(k).clone(); a.insert(k.to_string(), 1u8); k",
+            ),
+            (
+                "&str",
+                "let mut a = HashMap::new(); let b = a.remove(&1); a.insert(1u8, k); k",
+            ),
+            (
+                "&str",
+                "let mut a = HashMap::new(); a.insert(1u8, Vec::new()); let mut b = Vec::new(); b.push(true); a.insert(2, b); k",
+            ),
+        ];
+        for (result, body) in cases {
+            let source =
+                format!("use std::collections::HashMap; fn f(k: &str) -> {result} {{ {body} }}");
+            let program = resolve(&parse(&source).unwrap());
+            assert!(program.is_ok(), "{body}: {program:?}");
+        }
+    }
+
+    #[test]
+    fn when_method_with_other_types_then_returns_the_line_of_the_argument() {
+        let cases = [
+            "v.push(\ntrue);",
+            "v.get(\ntrue);",
+            "m.insert(\ntrue, 1);",
+            "m.insert(1, \ntrue);",
+            "m.get(\n&true);",
+            "m.get(\n1);",
+            "m.remove(\n&true);",
+            "m.contains_key(\nv);",
+            "{ let mut a = HashMap::new(); a.get(\n&true); a.insert(1u8, 1u8); }",
+        ];
+        for body in cases {
+            let source = format!(
+                "use std::collections::HashMap; fn f(v: Vec<u8>, m: HashMap<u8, u8>) {{ {body} }}"
+            );
+            let reason = Reason::Types;
+            let expected = Err(Error { line: 2, reason });
+            assert_eq!(resolve(&parse(&source).unwrap()), expected, "{body}");
+        }
+    }
+
+    #[test]
+    fn when_changed_with_value_that_is_no_place_then_returns_the_method() {
+        let cases = [
+            ("v.clone().push(1);", "push"),
+            ("v.clone().pop();", "pop"),
+            ("v.clone().clear();", "clear"),
+            ("m.clone().insert(1, 1);", "insert"),
+            ("m.clone().remove(&1);", "remove"),
+            ("m.clone().clear();", "clear"),
+        ];
+        for (body, name) in cases {
+            let source = format!(
+                "use std::collections::HashMap; fn f(v: Vec<u8>, m: HashMap<u8, u8>) {{ {body} }}"
+            );
+            let construct = "target of the method";
+            let name = name.to_string();
+            let reason = Reason::Meaning { construct, name };
+            let expected = Err(Error { line: 1, reason });
+            assert_eq!(resolve(&parse(&source).unwrap()), expected, "{body}");
+        }
+    }
+}

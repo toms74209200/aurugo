@@ -22,7 +22,14 @@ pub(crate) enum Value {
     Defined(TypeId),
     Option(Slot),
     Result(Slot, Slot),
+    Vec(Slot),
+    Slice(Slot),
+    HashMap(Slot, Slot),
     Open(Slot),
+}
+
+impl Value {
+    pub(crate) const USIZE: Self = Value::Integer(Integer::Usize);
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -35,6 +42,12 @@ pub(crate) struct Slot(usize);
 pub(crate) struct Unknowns {
     findings: Vec<Finding>,
     slots: Vec<Argument>,
+    pub(crate) keys: Vec<Key>,
+}
+
+pub(crate) struct Key {
+    pub(crate) line: usize,
+    pub(crate) ty: Inferred,
 }
 
 #[derive(Clone, Copy)]
@@ -85,7 +98,7 @@ impl Unknowns {
         unknown
     }
 
-    fn slot(&mut self, origin: Origin, ty: Option<Inferred>) -> Slot {
+    pub(crate) fn slot(&mut self, origin: Origin, ty: Option<Inferred>) -> Slot {
         self.slots.push(Argument { origin, ty });
         Slot(self.slots.len() - 1)
     }
@@ -105,6 +118,25 @@ impl Unknowns {
             Some(Inferred::Value(Value::Option(inside))) => inside,
             _ => self.slot(origin, None),
         }
+    }
+
+    pub(crate) fn vec(&mut self, line: usize, expected: Option<Inferred>) -> Slot {
+        match expected.map(|ty| self.found(ty)) {
+            Some(Inferred::Value(Value::Vec(element))) => element,
+            _ => self.slot(Origin { line, of: "Vec" }, None),
+        }
+    }
+
+    pub(crate) fn hash_map(&mut self, line: usize, expected: Option<Inferred>) -> (Slot, Slot) {
+        if let Some(Inferred::Value(Value::HashMap(key, value))) = expected.map(|ty| self.found(ty))
+        {
+            return (key, value);
+        }
+        let of = "HashMap";
+        let [key, value] = [None, None].map(|ty| self.slot(Origin { line, of }, ty));
+        let ty = Inferred::Value(Value::Open(key));
+        self.keys.push(Key { line, ty });
+        (key, value)
     }
 
     pub(crate) fn result(&mut self, origin: Origin, expected: Option<Inferred>) -> (Slot, Slot) {
@@ -140,6 +172,24 @@ impl Unknowns {
                 });
                 Inferred::Value(Value::Result(value, error))
             }
+            Type::Vec(element) => {
+                let element = self.declared(line, element);
+                let origin = Origin { line, of: "Vec" };
+                Inferred::Value(Value::Vec(self.slot(origin, Some(element))))
+            }
+            Type::Slice(element) => {
+                let element = self.declared(line, element);
+                let origin = Origin { line, of: "&[_]" };
+                Inferred::Value(Value::Slice(self.slot(origin, Some(element))))
+            }
+            Type::HashMap(key, value) => {
+                let of = "HashMap";
+                let types = [key, value].map(|ty| Some(self.declared(line, ty)));
+                let [key, value] = types.map(|ty| self.slot(Origin { line, of }, ty));
+                let ty = Inferred::Value(Value::Open(key));
+                self.keys.push(Key { line, ty });
+                Inferred::Value(Value::HashMap(key, value))
+            }
         }
     }
 
@@ -164,7 +214,7 @@ impl Unknowns {
                 let (references, value) = self.behind(Inferred::Value(Value::Open(to)));
                 (references + 1, value)
             }
-            Inferred::Value(Value::Str) => (1, Value::Str),
+            Inferred::Value(value @ (Value::Str | Value::Slice(_))) => (1, value),
             Inferred::Value(value) => (0, value),
         }
     }
@@ -192,7 +242,9 @@ impl Unknowns {
             }
             (Inferred::Value(Value::Open(left)), Inferred::Value(Value::Open(right)))
             | (Inferred::Reference(left), Inferred::Reference(right))
-            | (Inferred::Value(Value::Option(left)), Inferred::Value(Value::Option(right))) => {
+            | (Inferred::Value(Value::Option(left)), Inferred::Value(Value::Option(right)))
+            | (Inferred::Value(Value::Vec(left)), Inferred::Value(Value::Vec(right)))
+            | (Inferred::Value(Value::Slice(left)), Inferred::Value(Value::Slice(right))) => {
                 self.link(left, right)
             }
             (Inferred::Value(Value::Open(open)), ty) | (ty, Inferred::Value(Value::Open(open))) => {
@@ -204,6 +256,13 @@ impl Unknowns {
             ) => {
                 self.link(value, other_value)?;
                 self.link(error, other_error)
+            }
+            (
+                Inferred::Value(Value::HashMap(key, value)),
+                Inferred::Value(Value::HashMap(other_key, other_value)),
+            ) => {
+                self.link(key, other_key)?;
+                self.link(value, other_value)
             }
             _ => Err(Mismatch),
         }
@@ -309,6 +368,9 @@ impl Inferred {
             Inferred::Value(Value::Result(value, error)) => {
                 Type::Result(slot(value)?, slot(error)?)
             }
+            Inferred::Value(Value::Vec(element)) => Type::Vec(slot(element)?),
+            Inferred::Value(Value::Slice(element)) => Type::Slice(slot(element)?),
+            Inferred::Value(Value::HashMap(key, value)) => Type::HashMap(slot(key)?, slot(value)?),
             Inferred::Value(Value::Open(found)) => slot(found)?.as_ref().clone(),
         })
     }
@@ -591,5 +653,55 @@ mod tests {
         let mut unknowns = Unknowns::default();
         unknowns.integer(literal, None);
         assert_eq!(unknowns.solve(), Err(Unsolved::Integer(literal)));
+    }
+
+    #[test]
+    fn when_equate_with_collections_then_returns_whether_all_arguments_are_equal() {
+        let line = RandomState::new().hash_one("line") as usize;
+        let [byte, bool] = [Type::Integer(Integer::U8), Type::Bool].map(Rc::new);
+        let map = |key: &Rc<Type>, value: &Rc<Type>| Type::HashMap(key.clone(), value.clone());
+        let cases = [
+            (Type::Vec(byte.clone()), Type::Vec(byte.clone()), Ok(())),
+            (
+                Type::Vec(byte.clone()),
+                Type::Vec(bool.clone()),
+                Err(Mismatch),
+            ),
+            (
+                Type::Vec(byte.clone()),
+                Type::Slice(byte.clone()),
+                Err(Mismatch),
+            ),
+            (Type::Slice(byte.clone()), Type::Slice(byte.clone()), Ok(())),
+            (
+                Type::Slice(byte.clone()),
+                Type::Slice(bool.clone()),
+                Err(Mismatch),
+            ),
+            (map(&byte, &bool), map(&byte, &bool), Ok(())),
+            (map(&byte, &bool), map(&byte, &byte), Err(Mismatch)),
+            (map(&byte, &bool), map(&bool, &bool), Err(Mismatch)),
+        ];
+        for (left, right, expected) in cases {
+            let mut unknowns = Unknowns::default();
+            let [first, second] = [&left, &right].map(|ty| unknowns.declared(line, ty));
+            assert_eq!(
+                unknowns.equate(first, second),
+                expected,
+                "{left:?} {right:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn when_collection_with_expected_type_then_returns_what_is_inside_it() {
+        let line = RandomState::new().hash_one("line") as usize;
+        let mut unknowns = Unknowns::default();
+        let element = unknowns.vec(line, None);
+        let vec = Inferred::Value(Value::Vec(element));
+        assert_eq!(unknowns.vec(line, Some(vec)), element);
+        let (key, value) = unknowns.hash_map(line, None);
+        let map = Inferred::Value(Value::HashMap(key, value));
+        assert_eq!(unknowns.hash_map(line, Some(map)), (key, value));
     }
 }

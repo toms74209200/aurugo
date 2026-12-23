@@ -1,6 +1,7 @@
 mod calls;
 mod sample;
 
+use std::collections::HashMap;
 use std::panic::{catch_unwind, set_hook};
 
 trait Show {
@@ -43,6 +44,23 @@ impl<T: Show, E: Show> Show for Result<T, E> {
     }
 }
 
+impl<T: Show> Show for Vec<T> {
+    fn show(&self) -> String {
+        let elements: Vec<String> = self.iter().map(Show::show).collect();
+        format!("[{}]", elements.join(" "))
+    }
+}
+
+impl<K: Show + Ord, V: Show> Show for HashMap<K, V> {
+    fn show(&self) -> String {
+        let mut entries: Vec<(&K, &V)> = self.iter().collect();
+        entries.sort_by_key(|(key, _)| *key);
+        let entries = entries.into_iter();
+        let entries = entries.map(|(key, value)| format!("{}:{}", key.show(), value.show()));
+        format!("map[{}]", entries.collect::<Vec<_>>().join(" "))
+    }
+}
+
 fn shown(name: &str, fields: &[String]) -> String {
     format!("{name}{{{}}}", fields.join(" "))
 }
@@ -63,20 +81,32 @@ fn show<T: Show>(functions: &[(u32, fn(u8, i8, bool, &'static str) -> T)]) {
             println!("f{number} {a} {b} {c} {d}");
             match catch_unwind(|| function(a, b, c, d)) {
                 Ok(value) => println!("= {}", value.show()),
-                Err(payload) => println!("stops: {}", go_message(payload.downcast_ref::<&str>())),
+                Err(payload) => {
+                    let text = payload.downcast_ref::<&str>().map(|text| text.to_string());
+                    let text = text.or(payload.downcast_ref::<String>().cloned());
+                    println!("stops: {}", go_message(text.as_deref()));
+                }
             }
         }
     }
 }
 
-fn go_message(message: Option<&&'static str>) -> &'static str {
-    match message {
-        Some(
-            &"attempt to divide by zero"
-            | &"attempt to calculate the remainder with a divisor of zero",
-        ) => "runtime error: integer divide by zero",
-        Some(message) => message,
-        None => "another panic",
+fn go_message(message: Option<&str>) -> String {
+    let message = message.unwrap_or("another panic");
+    let index = message.strip_prefix("index out of bounds: the len is ");
+    match (
+        message,
+        index.and_then(|index| index.split_once(" but the index is ")),
+    ) {
+        (
+            "attempt to divide by zero"
+            | "attempt to calculate the remainder with a divisor of zero",
+            _,
+        ) => "runtime error: integer divide by zero".to_string(),
+        (_, Some((length, index))) => {
+            format!("runtime error: index out of range [{index}] with length {length}")
+        }
+        _ => message.to_string(),
     }
 }
 

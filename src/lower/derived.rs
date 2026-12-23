@@ -1,0 +1,505 @@
+use std::collections::BTreeSet;
+
+use crate::at_least_one::AtLeastOne;
+use crate::go;
+use crate::lower::matching::joined;
+use crate::lower::{boxed, member, ty};
+use crate::names::{ExportedName, HelperName, LocalName, Scope};
+use crate::primitive::{Derived, Equality, Logical, Operator};
+use crate::program::{Content, Definition, Storage, StoredField, Type};
+
+#[derive(Default)]
+pub(super) struct Support<'a> {
+    pub(super) definitions: &'a [Definition],
+    pub(super) helpers: BTreeSet<HelperName>,
+    pub(super) packages: BTreeSet<go::Package>,
+}
+
+impl Support<'_> {
+    pub(super) fn derivation(&mut self, derived: Derived, of: &Type) -> Option<go::Derivation> {
+        let by = match (of, derived) {
+            (Type::Bool | Type::Integer(_) | Type::Str | Type::String, _)
+            | (Type::Reference(_) | Type::Slice(_), Derived::Clone) => return None,
+            (Type::Defined(id), _) => {
+                let definition = &self.definitions[id.0];
+                if !definition.content.has_method(derived) {
+                    return None;
+                }
+                go::Derivation::Method(definition.name.clone())
+            }
+            (Type::Reference(to), Derived::Equality) => return self.derivation(derived, to),
+            (Type::Option(value), _) => {
+                let value = self.derivation(derived, value)?;
+                go::Derivation::Parts(go::Whole::Option(Box::new(value)))
+            }
+            (Type::Result(value, error), _) => {
+                let found = [value, error].map(|part| self.derivation(derived, part).map(Box::new));
+                let parts = match found {
+                    [None, None] => return None,
+                    [Some(of_value), Some(of_error)] => go::OfResult::Both(of_value, of_error),
+                    [Some(of_value), None] => {
+                        go::OfResult::Value(of_value, ty(self.definitions, error))
+                    }
+                    [None, Some(of_error)] => {
+                        go::OfResult::Error(ty(self.definitions, value), of_error)
+                    }
+                };
+                if let go::OfResult::Value(..) | go::OfResult::Error(..) = parts {
+                    self.helpers.insert(match derived {
+                        Derived::Clone => HelperName::Itself,
+                        Derived::Equality => HelperName::Same,
+                    });
+                }
+                go::Derivation::Parts(go::Whole::Result(parts))
+            }
+            (Type::Vec(element), _) | (Type::Slice(element), Derived::Equality) => {
+                match self.derivation(derived, element) {
+                    Some(element) => go::Derivation::Parts(go::Whole::Slice(Box::new(element))),
+                    None => go::Derivation::Slice(ty(self.definitions, element)),
+                }
+            }
+            (Type::HashMap(key, value), _) => match self.derivation(derived, value) {
+                Some(value) => go::Derivation::Parts(go::Whole::Map {
+                    key: ty(self.definitions, key),
+                    value: Box::new(value),
+                }),
+                None => {
+                    let [key, value] = [key, value].map(|inside| ty(self.definitions, inside));
+                    go::Derivation::Map(key, value)
+                }
+            },
+        };
+        match &by {
+            go::Derivation::Method(_) => {}
+            go::Derivation::Slice(_) => {
+                self.packages.insert(go::Package::Slices);
+            }
+            go::Derivation::Map(..) => {
+                self.packages.insert(go::Package::Maps);
+            }
+            go::Derivation::Parts(whole) => {
+                self.helpers.insert(whole.helper(derived));
+            }
+        }
+        Some(by)
+    }
+
+    pub(super) fn cloned(&mut self, of: &Type, value: go::Expr) -> go::Expr {
+        match self.derivation(Derived::Clone, of) {
+            None => value,
+            Some(by) => go::Expr::Call {
+                callee: go::Callee::Derived {
+                    derived: Derived::Clone,
+                    by,
+                },
+                arguments: vec![value],
+            },
+        }
+    }
+
+    pub(super) fn methods(&mut self, definition: &Definition) -> Vec<go::Methods> {
+        let of = &definition.name;
+        match &definition.content {
+            Content::Struct { fields, methods } => {
+                let fields = fields.iter();
+                let fields: Vec<_> = fields.map(|(field, ty)| (field.clone(), ty)).collect();
+                let methods = methods.iter().map(|derived| match derived {
+                    Derived::Clone => go::Methods::Clone(vec![self.clone_method(of, &fields)]),
+                    Derived::Equality => {
+                        let mut scope = Scope::default();
+                        let [receiver, other] = ["a", "b"].map(|name| scope.introduce(name));
+                        let equal = self.equal_fields([&receiver, &other], &fields);
+                        let equal = AtLeastOne::new(equal);
+                        let equal = equal.map(|equal| joined(Logical::And, equal));
+                        let method = go::Method {
+                            of: of.clone(),
+                            receiver,
+                            body: vec![go::Statement::Return(equal)],
+                        };
+                        go::Methods::Equality(vec![go::EqualMethod { other, method }])
+                    }
+                });
+                methods.collect()
+            }
+            Content::Units(_) => Vec::new(),
+            Content::Variants { variants, methods } => {
+                let variants = variants.iter().map(|(name, fields)| {
+                    let fields = fields.iter().map(|(field, ty)| {
+                        let storage = Storage::Direct;
+                        let name = field.clone();
+                        (StoredField { name, storage }, ty)
+                    });
+                    (name, fields.collect::<Vec<_>>())
+                });
+                let variants: Vec<_> = variants.collect();
+                let methods = methods.iter().map(|derived| {
+                    let variants = variants.iter();
+                    match derived {
+                        Derived::Clone => {
+                            let methods =
+                                variants.map(|(name, fields)| self.clone_method(name, fields));
+                            go::Methods::Clone(methods.collect())
+                        }
+                        Derived::Equality => {
+                            let methods =
+                                variants.map(|(name, fields)| self.equal_variant(name, fields));
+                            go::Methods::Equality(methods.collect())
+                        }
+                    }
+                });
+                methods.collect()
+            }
+        }
+    }
+
+    fn clone_method(&mut self, of: &ExportedName, fields: &[(StoredField, &Type)]) -> go::Method {
+        let receiver = Scope::default().introduce("a");
+        let changes = fields.iter().filter_map(|(field, ty)| {
+            let derived = Derived::Clone;
+            let by = self.derivation(derived, ty)?;
+            let value = go::Expr::Call {
+                callee: go::Callee::Derived { derived, by },
+                arguments: vec![member(go::Expr::Local(receiver.clone()), field)],
+            };
+            Some(go::Statement::Assign {
+                place: go::Target::Field {
+                    of: Box::new(receiver.clone().into()),
+                    field: field.name.clone(),
+                },
+                value: match field.storage {
+                    Storage::Direct => value,
+                    Storage::Boxed => boxed(value),
+                },
+            })
+        });
+        let changes: Vec<_> = changes.collect();
+        let result = go::Statement::Return(Some(go::Expr::Local(receiver.clone())));
+        go::Method {
+            of: of.clone(),
+            receiver,
+            body: changes.into_iter().chain([result]).collect(),
+        }
+    }
+
+    fn equal_variant(
+        &mut self,
+        of: &ExportedName,
+        fields: &[(StoredField, &Type)],
+    ) -> go::EqualMethod {
+        let mut scope = Scope::default();
+        let [receiver, other, same] = ["a", "other", "b"].map(|name| scope.introduce(name));
+        let holds = scope.introduce(&format!("is{of}"));
+        let is_variant = go::Expr::Local(holds.clone());
+        let equal = self.equal_fields([&receiver, &same], fields);
+        let assert = go::Statement::Assert {
+            value: (!equal.is_empty()).then_some(same),
+            holds,
+            subject: other.clone().into(),
+            variant: of.clone(),
+        };
+        let equal = AtLeastOne {
+            first: is_variant,
+            more: equal,
+        };
+        let method = go::Method {
+            of: of.clone(),
+            receiver,
+            body: vec![
+                assert,
+                go::Statement::Return(Some(joined(Logical::And, equal))),
+            ],
+        };
+        go::EqualMethod { other, method }
+    }
+
+    fn equal_fields(
+        &mut self,
+        sides: [&LocalName; 2],
+        fields: &[(StoredField, &Type)],
+    ) -> Vec<go::Expr> {
+        let equal = fields.iter().map(|(field, ty)| {
+            let sides = sides.map(|side| go::Expr::Local(side.clone()));
+            let derived = Derived::Equality;
+            if let Some(by) = self.derivation(derived, ty) {
+                return go::Expr::Call {
+                    callee: go::Callee::Derived { derived, by },
+                    arguments: sides.map(|side| member(side, field)).into(),
+                };
+            }
+            let [left, right] = sides.map(|side| {
+                let place = go::Expr::Field {
+                    receiver: Box::new(side),
+                    field: go::Member::Exported(field.name.clone()),
+                };
+                Box::new(place)
+            });
+            go::Expr::Binary {
+                operator: Operator::Equality(Equality::Equal),
+                left,
+                right,
+            }
+        });
+        equal.collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::lower::lower;
+    use crate::names::PackageName;
+    use crate::parse::parse;
+    use crate::resolve::resolve;
+    use std::hash::{BuildHasher, RandomState};
+
+    #[test]
+    fn when_cloned_with_each_type_then_returns_a_copy_only_of_what_go_shares() {
+        let cases = [
+            ("u8", "var b uint8 = a
+                _ = b"),
+            ("&'static str", "var b string = a
+                _ = b"),
+            ("&String", "var b string = a
+                _ = b"),
+            ("U", "var b U = a
+                _ = b"),
+            ("Option<u8>", "var b Option[uint8] = a
+                _ = b"),
+            ("&Vec<u8>", "var b []uint8 = slices.Clone(a)
+                _ = b"),
+            ("Vec<U>", "var b []U = slices.Clone(a)
+                _ = b"),
+            ("&[u8]", "var b []uint8 = a
+                _ = b"),
+            ("Vec<Vec<u8>>", "var b [][]uint8 = cloneSlices(slices.Clone[[]uint8])(a)
+                _ = b"),
+            ("S", "var b S = a.clone()
+                _ = b"),
+            ("Option<S>", "var b Option[S] = cloneOptions(S.clone)(a)
+                _ = b"),
+            ("Vec<S>", "var b []S = cloneSlices(S.clone)(a)
+                _ = b"),
+            ("Result<u8, Vec<u8>>", "var b Result[uint8, []uint8] = cloneResults(itself[uint8], slices.Clone[[]uint8])(a)
+                _ = b"),
+            ("Result<Vec<u8>, u8>", "var b Result[[]uint8, uint8] = cloneResults(slices.Clone[[]uint8], itself[uint8])(a)
+                _ = b"),
+            ("HashMap<u8, bool>", "var b map[uint8]bool = maps.Clone(a)
+                _ = b"),
+            ("HashMap<u8, Vec<u8>>", "var b map[uint8][]uint8 = cloneMaps[uint8](slices.Clone[[]uint8])(a)
+                _ = b"),
+            ("HashMap<String, Option<Vec<u8>>>", "var b map[string]Option[[]uint8] = cloneMaps[string](cloneOptions(slices.Clone[[]uint8]))(a)
+                _ = b"),
+            ("Option<HashMap<u8, bool>>", "var b Option[map[uint8]bool] = cloneOptions(maps.Clone[map[uint8]bool])(a)
+                _ = b"),
+            ("Option<&'static Vec<u8>>", "var b Option[[]uint8] = a
+                _ = b"),
+        ];
+        for (body, expected) in cases {
+            let source = format!(
+                "use std::collections::HashMap; #[derive(Clone, PartialEq)] struct S {{ v: Vec<u8> }} #[derive(Clone, PartialEq)] enum U {{ A, B }} fn f(a: {body}) {{ let b = a.clone(); }}"
+            );
+            let program = resolve(&parse(&source).unwrap()).unwrap();
+            let package = format!("p{}", RandomState::new().hash_one("package"));
+            let package: PackageName = package.parse().unwrap();
+            let file = lower(&package, &program).to_string();
+            let lines = file.lines().skip_while(|line| !line.starts_with("func F("));
+            let lines = lines.skip(1).take_while(|line| *line != "}");
+            let found: Vec<&str> = lines.map(str::trim).collect();
+            let expected: Vec<&str> = expected.lines().map(str::trim).collect();
+            assert_eq!(found, expected, "{body}");
+        }
+    }
+
+    #[test]
+    fn when_equal_with_each_type_then_returns_the_operator_where_go_means_the_same() {
+        let cases = [
+            (
+                "u8",
+                "var c bool = a == b
+                _ = c",
+            ),
+            (
+                "U",
+                "var c bool = a == b
+                _ = c",
+            ),
+            (
+                "Option<U>",
+                "var c bool = a == b
+                _ = c",
+            ),
+            (
+                "&String",
+                "var c bool = a == b
+                _ = c",
+            ),
+            (
+                "Vec<u8>",
+                "var c bool = slices.Equal(a, b)
+                _ = c",
+            ),
+            (
+                "&[u8]",
+                "var c bool = slices.Equal(a, b)
+                _ = c",
+            ),
+            (
+                "Vec<Vec<u8>>",
+                "var c bool = equalSlices(slices.Equal[[]uint8])(a, b)
+                _ = c",
+            ),
+            (
+                "S",
+                "var c bool = a.equal(b)
+                _ = c",
+            ),
+            (
+                "&S",
+                "var c bool = a.equal(b)
+                _ = c",
+            ),
+            (
+                "Option<S>",
+                "var c bool = equalOptions(S.equal)(a, b)
+                _ = c",
+            ),
+            (
+                "Vec<S>",
+                "var c bool = equalSlices(S.equal)(a, b)
+                _ = c",
+            ),
+            (
+                "Result<u8, Vec<u8>>",
+                "var c bool = equalResults(same[uint8], slices.Equal[[]uint8])(a, b)
+                _ = c",
+            ),
+            (
+                "Result<&'static [u8], S>",
+                "var c bool = equalResults(slices.Equal[[]uint8], S.equal)(a, b)
+                _ = c",
+            ),
+            (
+                "HashMap<u8, bool>",
+                "var c bool = maps.Equal(a, b)
+                _ = c",
+            ),
+            (
+                "HashMap<u8, Vec<u8>>",
+                "var c bool = equalMaps[uint8](slices.Equal[[]uint8])(a, b)
+                _ = c",
+            ),
+            (
+                "HashMap<u8, HashMap<u8, bool>>",
+                "var c bool = equalMaps[uint8](maps.Equal[map[uint8]bool, map[uint8]bool])(a, b)
+                _ = c",
+            ),
+            (
+                "Option<&'static Vec<u8>>",
+                "var c bool = equalOptions(slices.Equal[[]uint8])(a, b)
+                _ = c",
+            ),
+        ];
+        for (body, expected) in cases {
+            let source = format!(
+                "use std::collections::HashMap; #[derive(Clone, PartialEq)] struct S {{ v: Vec<u8> }} #[derive(Clone, PartialEq)] enum U {{ A, B }} fn f(a: {body}, b: {body}) {{ let c = a == b; }}"
+            );
+            let program = resolve(&parse(&source).unwrap()).unwrap();
+            let package = format!("p{}", RandomState::new().hash_one("package"));
+            let package: PackageName = package.parse().unwrap();
+            let file = lower(&package, &program).to_string();
+            let lines = file.lines().skip_while(|line| !line.starts_with("func F("));
+            let lines = lines.skip(1).take_while(|line| *line != "}");
+            let found: Vec<&str> = lines.map(str::trim).collect();
+            let expected: Vec<&str> = expected.lines().map(str::trim).collect();
+            assert_eq!(found, expected, "{body}");
+        }
+    }
+
+    #[test]
+    fn when_methods_with_definitions_then_returns_them_only_where_go_shares_or_cannot_compare() {
+        let cases = [
+            (
+                "#[derive(Clone)] struct A { a: u8, s: S, p: P, m: HashMap<u8, u8> }",
+                "func (a A) clone() A {
+                a.S = a.S.clone()
+                a.M = maps.Clone(a.M)
+                return a
+                }",
+            ),
+            (
+                "#[derive(PartialEq)] struct A { a: u8, s: S, p: P, m: HashMap<u8, u8> }",
+                "func (a A) equal(b A) bool {
+                return a.A == b.A && a.S.equal(b.S) && a.P == b.P && maps.Equal(a.M, b.M)
+                }",
+            ),
+            (
+                "#[derive(Clone)] enum A { B, C(u8, S), D { v: Vec<A> } }",
+                "func (a AB) clone() A {
+                return a
+                }
+                func (a AC) clone() A {
+                a.Field1 = a.Field1.clone()
+                return a
+                }
+                func (a AD) clone() A {
+                a.V = cloneSlices(A.clone)(a.V)
+                return a
+                }",
+            ),
+            (
+                "#[derive(PartialEq)] enum A { B, C(u8, S), D { v: Vec<A> } }",
+                "func (a AB) equal(other A) bool {
+                _, isAB := other.(AB)
+                return isAB
+                }
+                func (a AC) equal(other A) bool {
+                b, isAC := other.(AC)
+                return isAC && a.Field0 == b.Field0 && a.Field1.equal(b.Field1)
+                }
+                func (a AD) equal(other A) bool {
+                b, isAD := other.(AD)
+                return isAD && equalSlices(A.equal)(a.V, b.V)
+                }",
+            ),
+            ("#[derive(Clone, PartialEq)] struct A { p: P }", ""),
+            ("#[derive(Clone)] struct A { s: &'static S }", ""),
+            (
+                "#[derive(Clone, PartialEq)] struct A { a: Option<&'static A>, v: Vec<u8> }",
+                "func (a A) clone() A {
+                a.V = slices.Clone(a.V)
+                return a
+                }
+                func (a A) equal(b A) bool {
+                return equalOptions(A.equal)(a.A.Get(), b.A.Get()) && slices.Equal(a.V, b.V)
+                }",
+            ),
+            (
+                "#[derive(Clone, PartialEq)] struct A { a: Option<&'static A> }",
+                "",
+            ),
+            (
+                "#[derive(Clone)] struct B { a: Option<&'static A>, v: Vec<u8> } #[derive(Clone)] struct A { b: B }",
+                "func (a A) clone() A {
+                a.B = NewBox(a.B.Get().clone())
+                return a
+                }",
+            ),
+            ("struct A { s: S }", ""),
+        ];
+        for (definition, expected) in cases {
+            let source = format!(
+                "use std::collections::HashMap; #[derive(Clone, PartialEq)] struct S {{ v: Vec<u8> }}
+                #[derive(Clone, PartialEq)] struct P {{ a: u8 }} {definition}"
+            );
+            let program = resolve(&parse(&source).unwrap()).unwrap();
+            let package = format!("p{}", RandomState::new().hash_one("package"));
+            let package: PackageName = package.parse().unwrap();
+            let file = lower(&package, &program).to_string();
+            let methods = file
+                .split("\n\n")
+                .filter(|part| part.starts_with("func (a A"));
+            let found: Vec<&str> = methods.flat_map(str::lines).map(str::trim).collect();
+            let expected: Vec<&str> = expected.lines().map(str::trim).collect();
+            assert_eq!(found, expected, "{definition}");
+        }
+    }
+}
