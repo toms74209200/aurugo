@@ -428,14 +428,34 @@ fn form(source: &Expr<Type>) -> Form {
             let forms = fields.iter().map(|(_, value)| form(value));
             forms.max().unwrap_or(Form::Expression)
         }
+        Kind::Update {
+            fields, kept, base, ..
+        } => {
+            let start = match kept.is_empty() {
+                true => Form::ExpressionAfterStatements,
+                false => form(base),
+            };
+            let forms = fields.iter().map(|(_, value)| form(value));
+            forms.fold(start, Form::max)
+        }
         Kind::Constructed(constructed) => {
             let payload = constructed.payload();
             payload.map_or(Form::Expression, |payload| form(payload))
         }
-        Kind::Try { .. } | Kind::Taking { .. } => return Form::ExpressionAfterStatements,
+        Kind::Try { .. } | Kind::Taking { .. } | Kind::Stored(_) => {
+            return Form::ExpressionAfterStatements;
+        }
         Kind::Control(_) => return Form::Statements,
     };
     operands.min(Form::ExpressionAfterStatements)
+}
+
+fn set(field: &StoredField, value: go::Expr) -> (ExportedName, go::Expr) {
+    let value = match field.storage {
+        Storage::Direct => value,
+        Storage::Boxed => boxed(value),
+    };
+    (field.name.clone(), value)
 }
 
 impl Lowering<'_, '_> {
@@ -719,6 +739,7 @@ impl Lowering<'_, '_> {
                 Lifted { before, value }
             }
             Kind::Control(_) | Kind::Taking { .. } => self.held(source),
+            Kind::Stored(value) => self.held(value),
             Kind::Call(call) => {
                 let called = self.call(call);
                 let (callee, arguments) = (called.callee, called.arguments);
@@ -731,14 +752,31 @@ impl Lowering<'_, '_> {
                 let values = fields.iter().map(|(_, value)| value);
                 let (before, values) = self.operands(values);
                 let fields = fields.iter().zip(values);
-                let fields = fields.map(|((field, _), value)| {
-                    let value = match field.storage {
-                        Storage::Direct => value,
-                        Storage::Boxed => boxed(value),
-                    };
-                    (field.name.clone(), value)
-                });
+                let fields = fields.map(|((field, _), value)| set(field, value));
                 let fields = fields.collect();
+                let item = item(self.support.named, &source.ty, name);
+                let value = go::Expr::Struct { item, fields };
+                Lifted { before, value }
+            }
+            Kind::Update {
+                name,
+                fields,
+                kept,
+                base,
+            } => {
+                let values = fields.iter().map(|(_, value)| value);
+                let (before, mut values) = self.operands(values.chain([&**base]));
+                let base = values.split_off(fields.len());
+                let given = fields.iter().zip(values);
+                let given = given.map(|((field, _), value)| set(field, value));
+                let from_base = base.iter().flat_map(|base| {
+                    let kept = kept.iter();
+                    kept.map(|field| set(field, member(base.clone(), field)))
+                });
+                let fields = given.chain(from_base).collect();
+                let unread = base.into_iter().filter(|_| kept.is_empty());
+                let unread = unread.map(go::Statement::Discard);
+                let before = before.into_iter().chain(unread).collect();
                 let item = item(self.support.named, &source.ty, name);
                 let value = go::Expr::Struct { item, fields };
                 Lifted { before, value }
@@ -3267,6 +3305,71 @@ mod tests {
             let expected: Vec<&str> = expected.lines().map(str::trim).collect();
             assert_eq!(found, expected, "{body}");
         }
+    }
+
+    #[test]
+    fn when_lower_with_struct_update_then_returns_a_literal_of_all_fields() {
+        let cases = [
+            ("S { a: b, ..s }", "return S{A: b, B: s.B}"),
+            ("S { ..s }", "return S{A: s.A, B: s.B}"),
+            (
+                "S { a: 1, b: 2, ..s }",
+                "_ = s
+                return S{A: 1, B: 2}",
+            ),
+            (
+                "S { a: 1, ..g(2) }",
+                "var value S = G(2)
+                return S{A: 1, B: value.B}",
+            ),
+            (
+                "S { a: h(1), ..g(2) }",
+                "var value uint8 = H(1)
+                var value2 S = G(2)
+                return S{A: value, B: value2.B}",
+            ),
+            (
+                "S { a: 1, b: 2, ..g(2) }",
+                "var value S = G(2)
+                _ = value
+                return S{A: 1, B: 2}",
+            ),
+            (
+                "k(h(1), S { a: 1, ..s })",
+                "return K(H(1), S{A: 1, B: s.B})",
+            ),
+            (
+                "k(h(1), S { a: 1, b: 2, ..s })",
+                "var value uint8 = H(1)
+                _ = s
+                return K(value, S{A: 1, B: 2})",
+            ),
+        ];
+        for (body, expected) in cases {
+            let source = format!(
+                "struct S {{ a: u8, b: u8 }} fn g(a: u8) -> S {{ S {{ a, b: a }} }} fn h(a: u8) -> u8 {{ a }} fn k(a: u8, s: S) -> S {{ s }} fn f(s: S, b: u8) -> S {{ {body} }}"
+            );
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
+            let package = format!("p{}", RandomState::new().hash_one("package"));
+            let package: PackageName = package.parse().unwrap();
+            let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
+            let lines = file.lines().skip_while(|line| !line.starts_with("func F("));
+            let lines = lines.skip(1).take_while(|line| *line != "}");
+            let found: Vec<&str> = lines.map(str::trim).collect();
+            let expected: Vec<&str> = expected.lines().map(str::trim).collect();
+            assert_eq!(found, expected, "{body}");
+        }
+    }
+
+    #[test]
+    fn when_lower_with_base_whose_field_is_boxed_then_returns_a_box_of_its_own() {
+        let source = "struct S<'a> { a: u8, b: Option<&'a S<'a>> } fn f<'a>(s: S<'a>) -> S<'a> { S { a: 1, ..s } }";
+        let program = resolve(&parse(0, source).unwrap().items.into()).unwrap();
+        let package = format!("p{}", RandomState::new().hash_one("package"));
+        let package: PackageName = package.parse().unwrap();
+        let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
+        let expected = "return S{A: 1, B: NewBox(s.B.Get())}";
+        assert!(file.contains(expected), "{file}");
     }
 
     #[test]

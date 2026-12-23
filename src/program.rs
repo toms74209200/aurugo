@@ -580,6 +580,13 @@ pub(crate) enum Kind<T, I = Integer> {
         name: ExportedName,
         fields: Vec<(StoredField, Expr<T, I>)>,
     },
+    Update {
+        name: ExportedName,
+        fields: Vec<(StoredField, Expr<T, I>)>,
+        kept: Vec<StoredField>,
+        base: Box<Expr<T, I>>,
+    },
+    Stored(Box<Expr<T, I>>),
     Constructed(Constructed<Box<Expr<T, I>>, T>),
     StrMethod {
         method: StrMethod,
@@ -1148,6 +1155,15 @@ impl<T, I> LoopForm<T, I> {
 }
 
 impl<T, I> Expr<T, I> {
+    pub(crate) fn is_place(&self) -> bool {
+        match &self.kind {
+            Kind::Local(_) => true,
+            Kind::Borrow(operand) | Kind::Dereference(operand) => operand.is_place(),
+            Kind::Field { receiver, .. } => receiver.is_place(),
+            _ => false,
+        }
+    }
+
     fn any(&self, holds: &impl Fn(&T) -> bool) -> bool {
         let inside = match &self.kind {
             Kind::Bool(_)
@@ -1167,6 +1183,7 @@ impl<T, I> Expr<T, I> {
             }
             Kind::Borrow(operand)
             | Kind::Clone(operand)
+            | Kind::Stored(operand)
             | Kind::Dereference(operand)
             | Kind::Not(operand)
             | Kind::Negative(operand)
@@ -1196,6 +1213,9 @@ impl<T, I> Expr<T, I> {
             Kind::Formatted(message) => message.any(holds),
             Kind::List(values) => values.iter().any(|value| value.any(holds)),
             Kind::Struct { fields, .. } => fields.iter().any(|(_, value)| value.any(holds)),
+            Kind::Update { fields, base, .. } => {
+                base.any(holds) || fields.iter().any(|(_, value)| value.any(holds))
+            }
             Kind::Constructed(constructed) => {
                 let payload = constructed.payload();
                 payload.is_some_and(|payload| payload.any(holds))
@@ -1257,6 +1277,21 @@ impl<T, I> Expr<T, I> {
                     .map(|(field, value)| (field, value.map(ty, integer, read)))
                     .collect(),
             },
+            Kind::Update {
+                name,
+                fields,
+                kept,
+                base,
+            } => Kind::Update {
+                name,
+                fields: fields
+                    .into_iter()
+                    .map(|(field, value)| (field, value.map(ty, integer, read)))
+                    .collect(),
+                kept,
+                base: Box::new(base.map(ty, integer, read)),
+            },
+            Kind::Stored(value) => Kind::Stored(Box::new(value.map(ty, integer, read))),
             Kind::Constructed(constructed) => Kind::Constructed(
                 constructed.map(|payload| Box::new(payload.map(ty, integer, read)), ty),
             ),

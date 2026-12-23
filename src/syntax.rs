@@ -317,6 +317,11 @@ pub(crate) enum Kind {
         path: Path,
         fields: Fields<Expr, (Name, Expr)>,
     },
+    Update {
+        path: Path,
+        fields: Vec<(Name, Expr)>,
+        base: Box<Expr>,
+    },
     Macro(Macro),
     Method {
         receiver: Box<Expr>,

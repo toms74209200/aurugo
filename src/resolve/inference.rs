@@ -59,6 +59,11 @@ enum Meant<'a> {
     Constructor(Constructor),
 }
 
+struct Given<'a> {
+    values: Vec<(StoredField, OpenExpr)>,
+    left: Vec<&'a OpenField>,
+}
+
 struct Obligation {
     line: usize,
     derived: Derived,
@@ -752,22 +757,22 @@ impl<'a> Inference<'a> {
         Ok(expr)
     }
 
-    fn fields(
+    fn fields<'d>(
         &mut self,
-        line: usize,
-        declared: &[OpenField],
+        declared: &'d [OpenField],
         source: &[(syntax::Name, syntax::Expr)],
-    ) -> Result<Vec<(StoredField, OpenExpr)>, Error> {
-        let unsupported = |line, construct, name: &str| {
-            let name = name.to_string();
-            let reason = Reason::Meaning { construct, name };
-            Error { line, reason }
-        };
+    ) -> Result<Given<'d>, Error> {
         let given = |fields: &[(syntax::Name, syntax::Expr)], name: &str| {
             fields.iter().any(|(field, _)| field.text == name)
         };
         let values = source.iter().enumerate().map(|(index, (name, value))| {
-            let unsupported = |construct| unsupported(name.line, construct, &name.text);
+            let unsupported = |construct| Error {
+                line: name.line,
+                reason: Reason::Meaning {
+                    construct,
+                    name: name.text.clone(),
+                },
+            };
             let mut declared = declared.iter();
             let field = declared.find(|field| field.rust_name == name.text);
             let field = field.ok_or_else(|| unsupported("field"))?;
@@ -778,11 +783,13 @@ impl<'a> Inference<'a> {
             Ok((field.stored.clone(), value))
         });
         let values = values.collect::<Result<_, _>>()?;
-        let mut declared = declared.iter();
-        match declared.find(|field| !given(source, &field.rust_name)) {
-            Some(missing) => Err(unsupported(line, "missing field", &missing.rust_name)),
-            None => Ok(values),
-        }
+        let left = declared
+            .iter()
+            .filter(|field| !given(source, &field.rust_name));
+        Ok(Given {
+            values,
+            left: left.collect(),
+        })
     }
 
     fn in_order(
@@ -814,7 +821,18 @@ impl<'a> Inference<'a> {
     ) -> Result<Vec<(StoredField, OpenExpr)>, Error> {
         let variant = &path.last.name.text;
         match values {
-            syntax::Fields::Named(values) => self.fields(line, declared, values),
+            syntax::Fields::Named(values) => {
+                let Given { values, left } = self.fields(declared, values)?;
+                match left.first() {
+                    None => Ok(values),
+                    Some(missing) => {
+                        let construct = "missing field";
+                        let name = missing.rust_name.clone();
+                        let reason = Reason::Meaning { construct, name };
+                        Err(Error { line, reason })
+                    }
+                }
+            }
             syntax::Fields::Tuple(values) => self.in_order(line, variant, declared, values),
             syntax::Fields::Unit => self.in_order(line, variant, declared, &[]),
         }
@@ -1131,6 +1149,41 @@ impl<'a> Inference<'a> {
         Ok(Expr { ty, kind })
     }
 
+    fn updated(
+        &mut self,
+        line: usize,
+        path: &syntax::Path,
+        fields: &[(syntax::Name, syntax::Expr)],
+        base: &syntax::Expr,
+        expected: Option<Inferred>,
+    ) -> Result<OpenExpr, Error> {
+        let built = self.built(line, (Namespace::Types, path), expected)?;
+        let Some((ty, OpenVariant::WithFields(name, declared))) = built else {
+            let construct = "struct";
+            let name = path.to_string();
+            let reason = Reason::Meaning { construct, name };
+            return Err(Error { line, reason });
+        };
+        let Given { values, left } = self.fields(&declared, fields)?;
+        let ty = Inferred::Value(ty);
+        let base = Box::new(self.typed(base, ty)?);
+        let base = match base.is_place() {
+            true => base,
+            false => {
+                let kind = Kind::Stored(base);
+                Box::new(Expr { ty, kind })
+            }
+        };
+        let kept = left.into_iter().map(|field| field.stored.clone());
+        let kind = Kind::Update {
+            name,
+            fields: values,
+            kept: kept.collect(),
+            base,
+        };
+        Ok(Expr { ty, kind })
+    }
+
     fn as_written(
         &mut self,
         source: &syntax::Expr,
@@ -1300,6 +1353,9 @@ impl<'a> Inference<'a> {
             }
             syntax::Kind::Path { path, fields } if self.called_function(path, fields).is_none() => {
                 self.by_path(line, path, fields, expected)
+            }
+            syntax::Kind::Update { path, fields, base } => {
+                self.updated(line, path, fields, base, expected)
             }
             syntax::Kind::Macro(syntax::Macro::Other(name)) => unsupported("macro", name),
             syntax::Kind::Macro(syntax::Macro::Format(message)) => Ok(Expr {
@@ -1517,6 +1573,8 @@ mod tests {
             ("a;", "name", "a"),
             ("S;", "function as a value", "S"),
             ("a::U;", "function as a value", "a::U"),
+            ("T { ..1 };", "struct", "T"),
+            ("a::V { ..1 };", "struct", "a::V"),
             ("match 1 { a::g => 1 };", "path", "a::g"),
             ("match 1 { a::g::h => 1 };", "path", "a::g::h"),
         ];

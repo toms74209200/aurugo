@@ -869,16 +869,20 @@ fn expr_before_block(input: Input<'_>) -> Parsed<'_, Expr> {
 type Rule<T> = for<'a> fn(Input<'a>) -> Parsed<'a, T>;
 
 fn named(input: Input<'_>) -> Parsed<'_, Kind> {
-    let values = either((map(values, Fields::Named), map(arguments, Fields::Tuple)));
+    let arguments = map(arguments, |values| AfterPath::Fields(Fields::Tuple(values)));
+    let values = either((values, arguments));
     with_name(values)(input)
 }
 
 fn named_before_block(input: Input<'_>) -> Parsed<'_, Kind> {
-    with_name(map(arguments, Fields::Tuple))(input)
+    with_name(map(arguments, |values| {
+        AfterPath::Fields(Fields::Tuple(values))
+    }))(input)
 }
 
 enum AfterPath {
     Fields(Fields<Expr, (Name, Expr)>),
+    Update(Vec<(Name, Expr)>, Box<Expr>),
     Macro(Macro),
 }
 
@@ -987,7 +991,7 @@ fn invocation<'a>(path: &Path, input: Input<'a>) -> Parsed<'a, Macro> {
     }
 }
 
-fn with_name<'a>(values: impl Parser<'a, Fields<Expr, (Name, Expr)>>) -> impl Parser<'a, Kind> {
+fn with_name<'a>(values: impl Parser<'a, AfterPath>) -> impl Parser<'a, Kind> {
     let arguments = map(type_arguments, AfterColons::Arguments);
     let segment = either((arguments, map(either((name, outer)), AfterColons::Name)));
     let segment = sequence((symbol("::"), segment), |(_, segment)| segment);
@@ -1007,7 +1011,6 @@ fn with_name<'a>(values: impl Parser<'a, Fields<Expr, (Name, Expr)>>) -> impl Pa
             },
         })
     });
-    let values = map(values, AfterPath::Fields);
     let with_after = dependent(path, move |path, input| {
         let invocation = |input| invocation(path, input);
         let invoked = sequence((symbol("!"), invocation), |(_, invoked)| {
@@ -1018,6 +1021,7 @@ fn with_name<'a>(values: impl Parser<'a, Fields<Expr, (Name, Expr)>>) -> impl Pa
     map(with_after, |(path, after)| match after {
         Some(AfterPath::Macro(invoked)) => Kind::Macro(invoked),
         Some(AfterPath::Fields(fields)) => Kind::Path { path, fields },
+        Some(AfterPath::Update(fields, base)) => Kind::Update { path, fields, base },
         None if path.of.is_none() && path.last.arguments.is_empty() => {
             Kind::Local(path.last.name.text)
         }
@@ -1283,7 +1287,7 @@ fn member(receiver: Expr, step: Step) -> Expr {
     Expr { line, kind }
 }
 
-fn values(input: Input<'_>) -> Parsed<'_, Vec<(Name, Expr)>> {
+fn values(input: Input<'_>) -> Parsed<'_, AfterPath> {
     let value = sequence((symbol(":"), expr), |(_, value)| value);
     let field = sequence((name, optional(value)), |(name, value)| {
         let variable = || Expr {
@@ -1296,8 +1300,20 @@ fn values(input: Input<'_>) -> Parsed<'_, Vec<(Name, Expr)>> {
     let at_position = sequence((position, symbol(":"), expr), |(name, _, value)| {
         (name, value)
     });
-    let field = either((field, at_position));
-    enclosed("{", separated(field, symbol(",")), "}")(input)
+    let end = either((symbol(","), ahead(symbol("}"))));
+    let field = sequence((either((field, at_position)), end), |(field, ())| {
+        ControlFlow::Continue(field)
+    });
+    let base = sequence((symbol(".."), expr, symbol("}")), |((), base, ())| {
+        ControlFlow::Break(Some(Box::new(base)))
+    });
+    let end = map(symbol("}"), |()| ControlFlow::Break(None));
+    let fields = nested(until_break(either((field, base, end))));
+    let values = sequence((symbol("{"), fields), |(_, (fields, base))| match base {
+        None => AfterPath::Fields(Fields::Named(fields)),
+        Some(base) => AfterPath::Update(fields, base),
+    });
+    values(input)
 }
 
 fn arguments(input: Input<'_>) -> Parsed<'_, Vec<Expr>> {

@@ -2538,6 +2538,8 @@ mod tests {
                 "a",
                 3,
             ),
+            ("S {\n a: 1,\n c: 2,\n ..g() }", "field", "c", 3),
+            ("S { a: 1,\n ..c }", "name", "c", 2),
             ("S {\n b: 1 }", "missing field", "a", 1),
             ("S {}", "missing field", "a", 1),
             ("T {}", "struct", "T", 1),
@@ -2557,6 +2559,89 @@ mod tests {
                 "{body}"
             );
         }
+    }
+
+    #[test]
+    fn when_library_with_type_in_a_field_or_the_base_of_an_update_then_returns_it() {
+        let cases = [
+            "S { a: Some(1) == None, ..s }",
+            "S { ..match Some(1) { _ => s } }",
+        ];
+        for body in cases {
+            let source = format!("struct S {{ a: bool }} fn f(s: S) -> S {{ {body} }}");
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
+            assert_eq!(program.library(), [LibraryType::Option], "{body}");
+        }
+    }
+
+    #[test]
+    fn when_resolve_with_struct_update_then_returns_the_fields_kept_from_the_base() {
+        let [a, b] = ["a", "b"].map(|name| StoredField {
+            name: ExportedName::from(name),
+            storage: Storage::Direct,
+        });
+        let cases = [
+            ("S { ..s }", vec![], vec![a.clone(), b.clone()]),
+            ("S { b: true, ..s }", vec![b.clone()], vec![a.clone()]),
+            ("S { b: true, a: true, ..s }", vec![b, a], vec![]),
+        ];
+        for (body, given, kept) in cases {
+            let source = format!("struct S {{ a: bool, b: bool }} fn f(s: S) -> S {{ {body} }}");
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
+            let ty = Type::Defined(TypeId(0), vec![]);
+            let fields = given.into_iter().map(|field| {
+                let kind = Kind::Bool(true);
+                let ty = Type::Bool;
+                (field, Expr { ty, kind })
+            });
+            let kind = Kind::Update {
+                name: ExportedName::from("S"),
+                fields: fields.collect(),
+                kept,
+                base: Box::new(Expr {
+                    ty: ty.clone(),
+                    kind: Kind::Local(LocalId(0)),
+                }),
+            };
+            let expected = Some(Box::new(Expr { ty, kind }));
+            assert_eq!(program.functions[0].body.value, expected, "{body}");
+        }
+    }
+
+    #[test]
+    fn when_resolve_with_base_then_returns_it_stored_unless_it_is_a_place() {
+        let cases = [
+            ("s", false),
+            ("*r", false),
+            ("t.s", false),
+            ("(*u).s", false),
+            ("g()", true),
+            ("S { a: 1, b: 2 }", true),
+            ("v[0]", true),
+            ("s.clone()", true),
+        ];
+        for (base, is_stored) in cases {
+            let source = format!(
+                "#[derive(Clone, Copy)] struct S {{ a: u8, b: u8 }} struct T {{ s: S }} fn g() -> S {{ S {{ a: 1, b: 2 }} }}
+                fn f(s: S, r: &S, t: T, u: &T, v: &[S]) -> S {{ S {{ a: 1, ..{base} }} }}"
+            );
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
+            let value = program.functions[1].body.value.as_ref().unwrap();
+            let is_expected = matches!(
+                &value.kind,
+                Kind::Update { base, .. } if matches!(base.kind, Kind::Stored(_)) == is_stored
+            );
+            assert!(is_expected, "{base}: {value:?}");
+        }
+    }
+
+    #[test]
+    fn when_resolve_with_base_of_generic_struct_then_returns_it_with_its_type() {
+        let source =
+            "struct S<T> { a: T, b: u8 } fn f(s: S<i64>) -> i64 { let t = S { b: 1, ..s }; t.a }";
+        let program = resolve(&parse(0, source).unwrap().items.into()).unwrap();
+        let locals = &program.functions[0].locals;
+        assert_eq!(locals[1].ty, locals[0].ty);
     }
 
     #[test]

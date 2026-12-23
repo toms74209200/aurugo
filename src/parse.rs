@@ -331,7 +331,8 @@ mod tests {
             ("fn f() { a.; }", ";", "a name"),
             ("fn f() { a.0(b); }", "(", "}"),
             ("fn f() { S { 0 } }", "}", ":"),
-            ("fn f() -> S { S { a: 1, ..b } }", "..", "}"),
+            ("fn f() { S { ..a, } }", ",", "}"),
+            ("fn f() { S { a ..b } }", "..", "}"),
             ("fn f() -> bool { a.b { c } }", "{", "}"),
             ("fn f() -> S { S { a = 1 } }", "=", "}"),
             ("fn f() -> S { S { a: } }", "}", "an expression"),
@@ -1457,6 +1458,35 @@ mod tests {
             let file = parse(0, &format!("fn f() -> u8 {{ {text} }}")).unwrap();
             let value = file.items.functions[0].item.body.value.as_deref();
             assert_eq!(value, Some(&expected), "{text}");
+        }
+    }
+
+    #[test]
+    fn when_parse_with_base_then_returns_it_apart_from_the_fields() {
+        let expr = |name: &str| Expr {
+            line: 1,
+            kind: Kind::Local(name.to_string()),
+        };
+        let name = |text: &str| Name {
+            line: 1,
+            text: text.to_string(),
+        };
+        let cases = [
+            ("S { ..a }", vec![]),
+            ("S { b: c, ..a }", vec![(name("b"), expr("c"))]),
+            ("S { b, 0: c, ..a }", {
+                vec![(name("b"), expr("b")), (name("0"), expr("c"))]
+            }),
+        ];
+        for (text, fields) in cases {
+            let file = parse(0, &format!("fn f() -> S {{ {text} }}")).unwrap();
+            let expected = Kind::Update {
+                path: name("S").into(),
+                fields,
+                base: Box::new(expr("a")),
+            };
+            let value = file.items.functions[0].item.body.value.as_ref();
+            assert_eq!(value.unwrap().kind, expected, "{text}");
         }
     }
 
