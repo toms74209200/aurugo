@@ -5,6 +5,12 @@ const SEED: u64 = 13;
 const FUNCTIONS: usize = 2000;
 const DEEPEST: u32 = 5;
 const STRUCTS: usize = 6;
+const HELD: [Type; 4] = [
+    Type::U8,
+    Type::String,
+    Type::Collection(BYTES),
+    Type::Struct(0),
+];
 const FIELDS: [&str; 7] = ["a", "value", "r#type", "x_y", "len", "d", "string"];
 const NAMES: [&str; 12] = [
     "a", "b", "c", "d", "x", "value", "value2", "len", "string", "variant", "panic", "isE1V1",
@@ -21,7 +27,8 @@ const OPTION_OF_BYTE: usize = ENUMS;
 const OPTION_OF_OPTION: usize = ENUMS + 1;
 const OPTION_OF_STRING: usize = ENUMS + 7;
 const RESULT_WITH_STRING: usize = ENUMS + 8;
-const LIBRARY: [Library; 16] = [
+const WAYS: usize = ENUMS + 16;
+const LIBRARY: [Library; 19] = [
     Library::Option(Type::U8),
     Library::Option(Type::Enum(OPTION_OF_BYTE)),
     Library::Option(Type::Enum(UNITS)),
@@ -38,6 +45,9 @@ const LIBRARY: [Library; 16] = [
     Library::Option(Type::Collection(BYTES)),
     Library::Result(Type::Collection(BYTES), Type::String),
     Library::Result(Type::U8, Type::Enum(DATA)),
+    Library::Way(Type::U8, Type::String),
+    Library::Way(Type::Collection(BYTES), Type::Bool),
+    Library::Way(Type::Struct(0), Type::Enum(UNITS)),
 ];
 const CONVERTED: [(Type, &str); 3] = [
     (Type::Str, "d"),
@@ -55,7 +65,9 @@ const COLLECTIONS: [Collection; 7] = [
     Collection::Vec(Type::Enum(DATA)),
 ];
 const _: () = assert!(
-    matches!(LIBRARY[OPTION_OF_BYTE - ENUMS], Library::Option(Type::U8))
+    matches!(LIBRARY[WAYS - ENUMS - 1], Library::Result(..))
+        && matches!(LIBRARY[WAYS - ENUMS], Library::Way(..))
+        && matches!(LIBRARY[OPTION_OF_BYTE - ENUMS], Library::Option(Type::U8))
         && matches!(
             LIBRARY[OPTION_OF_OPTION - ENUMS],
             Library::Option(Type::Enum(OPTION_OF_BYTE))
@@ -83,6 +95,129 @@ const TEXTS: [&str; 10] = [
     r#""\u{1_F600}\
         ""#,
 ];
+
+const WAY: &str = "\
+#[derive(Clone, Debug, PartialEq)]
+pub enum Way<T, U> {
+    V0,
+    V1(T),
+    V2 { value: U, len: T },
+}
+impl<T: Clone, U: Clone> Way<T, U> {
+    fn exchange(&mut self, other: Self) -> Way<T, U> {
+        let old = self.clone();
+        *self = other;
+        old
+    }
+    fn with(mut self, other: Self) -> Self {
+        self.exchange(other);
+        self
+    }
+}
+";
+
+const GENERIC: &str = "\
+use std::ops::Add;
+use std::ops::Mul;
+use std::ops::Sub;
+#[derive(Clone, Debug, PartialEq)]
+pub struct Held<T> {
+    pub value: T,
+    pub items: Vec<T>,
+}
+impl<T> Held<T> {
+    fn new(value: T) -> Self {
+        Held { value, items: Vec::new() }
+    }
+    fn exchange(&mut self, other: Self) -> Held<T>
+    where
+        T: Clone,
+    {
+        let old = self.clone();
+        *self = other;
+        old
+    }
+}
+impl<T: Clone + PartialEq> Held<T> {
+    fn with(mut self, other: Self) -> Self {
+        let mut old = self.exchange(other);
+        if old.value != self.value {
+            self.items.push(old.value.clone());
+        }
+        old.items.clear();
+        self
+    }
+    fn place_of(&self, sought: &T) -> usize {
+        for index in 0..self.items.len() {
+            if self.items[index] == *sought {
+                return index;
+            }
+        }
+        self.items.len()
+    }
+}
+fn choose<T>(which: bool, first: T, second: T) -> T {
+    if which { first } else { second }
+}
+fn same<T: PartialEq>(first: &T, second: &T) -> bool {
+    first == second
+}
+fn repeated<T: Clone>(value: T, count: usize) -> Vec<T> {
+    let mut held = Held::new(value);
+    let mut next = 0;
+    while next < count % 4 {
+        held.items.push(held.value.clone());
+        next += 1;
+    }
+    held.items
+}
+fn place_in<T: Clone + PartialEq>(items: &Vec<T>, sought: &T) -> usize {
+    let held = Held { value: sought.clone(), items: items.clone() };
+    let place = held.place_of(sought);
+    let one = Held::new(sought.clone()).with(held.clone());
+    if one == held { place } else { place + one.items.len() }
+}
+fn larger<T: PartialOrd>(first: T, second: T) -> T {
+    if first < second { second } else { first }
+}
+fn combined<T>(first: T, second: T) -> T
+where
+    T: Copy + Add<Output = T> + Sub<Output = T> + Mul<Output = T>,
+{
+    (first - second) * first + second
+}
+";
+
+const SHOWN_IN_RUST: &str = "\
+impl<T: Show> Show for Held<T> {
+    fn show(&self) -> String {
+        shown(\"\", &[self.value.show(), self.items.show()])
+    }
+}
+impl<T: Show, U: Show> Show for Way<T, U> {
+    fn show(&self) -> String {
+        match self {
+            Way::V0 => shown(\"WayV0\", &[]),
+            Way::V1(value) => shown(\"WayV1\", &[value.show()]),
+            Way::V2 { value, len } => shown(\"WayV2\", &[value.show(), len.show()]),
+        }
+    }
+}
+";
+
+const SHOWN_IN_GO: &str = "
+func (WayV0[T, U]) String() string { return \"WayV0{}\" }
+
+func (shown WayV1[T, U]) String() string {
+	type fields WayV1[T, U]
+	return fmt.Sprintf(\"WayV1%v\", fields(shown))
+}
+
+func (shown WayV2[T, U]) String() string {
+	type fields WayV2[T, U]
+	return fmt.Sprintf(\"WayV2%v\", fields(shown))
+}
+";
 
 #[derive(Clone, Copy, PartialEq)]
 enum Type {
@@ -118,6 +253,7 @@ impl Collection {
 enum Library {
     Option(Type),
     Result(Type, Type),
+    Way(Type, Type),
 }
 
 impl Library {
@@ -130,6 +266,14 @@ impl Library {
             Library::Option(some) => vec![Variant::Unit, Variant::Tuple(vec![some])],
             Library::Result(ok, err) => {
                 vec![Variant::Tuple(vec![ok]), Variant::Tuple(vec![err])]
+            }
+            Library::Way(first, second) => {
+                let fields = vec![("value", second), ("len", first)];
+                vec![
+                    Variant::Unit,
+                    Variant::Tuple(vec![first]),
+                    Variant::Named(fields),
+                ]
             }
         }
     }
@@ -148,7 +292,7 @@ impl Type {
     const INTEGERS: [Type; 4] = [Type::U8, Type::I8, Type::I64, Type::Usize];
 
     fn all() -> Vec<Type> {
-        let structs = (0..STRUCTS).map(Type::Struct);
+        let structs = (0..STRUCTS + HELD.len()).map(Type::Struct);
         let enums = (0..ENUMS + LIBRARY.len()).map(Type::Enum);
         let enums = enums.chain([Type::Chain]);
         let collections = (0..COLLECTIONS.len()).map(Type::Collection);
@@ -169,12 +313,18 @@ impl Type {
             Type::Usize => "usize".to_string(),
             Type::Str => "&'static str".to_string(),
             Type::String => "String".to_string(),
-            Type::Struct(id) => format!("S{id}"),
+            Type::Struct(id) => match id.checked_sub(STRUCTS) {
+                None => format!("S{id}"),
+                Some(held) => format!("Held<{}>", HELD[held].in_rust()),
+            },
             Type::Enum(id) => match Library::of(id) {
                 None => format!("E{id}"),
                 Some(Library::Option(some)) => format!("Option<{}>", some.in_rust()),
                 Some(Library::Result(ok, err)) => {
                     format!("Result<{}, {}>", ok.in_rust(), err.in_rust())
+                }
+                Some(Library::Way(first, second)) => {
+                    format!("Way<{}, {}>", first.in_rust(), second.in_rust())
                 }
             },
             Type::Collection(id) => match COLLECTIONS[id] {
@@ -196,12 +346,18 @@ impl Type {
             Type::I64 => "int64".to_string(),
             Type::Usize => "uint".to_string(),
             Type::Str | Type::String => "string".to_string(),
-            Type::Struct(id) => format!("sample.S{id}"),
+            Type::Struct(id) => match id.checked_sub(STRUCTS) {
+                None => format!("sample.S{id}"),
+                Some(held) => format!("sample.Held[{}]", HELD[held].in_go()),
+            },
             Type::Enum(id) => match Library::of(id) {
                 None => format!("sample.E{id}"),
                 Some(Library::Option(some)) => format!("sample.Option[{}]", some.in_go()),
                 Some(Library::Result(ok, err)) => {
                     format!("sample.Result[{}, {}]", ok.in_go(), err.in_go())
+                }
+                Some(Library::Way(first, second)) => {
+                    format!("sample.Way[{}, {}]", first.in_go(), second.in_go())
                 }
             },
             Type::Collection(id) => match COLLECTIONS[id] {
@@ -318,6 +474,7 @@ fn path(id: usize, index: usize) -> String {
         (Some(Library::Option(_)), _) => "Some".to_string(),
         (Some(Library::Result(..)), 0) => "Ok".to_string(),
         (Some(Library::Result(..)), _) => "Err".to_string(),
+        (Some(Library::Way(..)), _) => format!("Way::V{index}"),
     }
 }
 
@@ -754,7 +911,9 @@ impl Generator {
             let value = self.expr(ty, Literals::TypedByContext, scope, depth);
             format!("{name}: {value}")
         });
-        format!("S{id} {{ {} }}", fields.collect::<Vec<_>>().join(", "))
+        let fields = fields.collect::<Vec<_>>().join(", ");
+        let name = Type::Struct(id).in_rust().replacen('<', "::<", 1);
+        format!("{name} {{ {fields} }}")
     }
 
     fn field(&mut self, ty: Type, scope: &Scope, depth: u32) -> Option<String> {
@@ -784,7 +943,7 @@ impl Generator {
     fn comparison_of_definitions(&mut self, scope: &Scope, depth: u32) -> String {
         let scope = &while_borrowed(scope);
         let ty = match self.below(5) {
-            0 => Type::Struct(self.below(STRUCTS)),
+            0 => Type::Struct(self.below(self.structs.len())),
             1 | 2 => Type::Collection(self.below(COLLECTIONS.len())),
             _ => Type::Enum(self.below(self.enums.len())),
         };
@@ -797,7 +956,10 @@ impl Generator {
         let operator = self.one_of(&["==", "!="]);
         match self.below(3) {
             0 => format!("(&{left} {operator} &{right})"),
-            1 => format!("same_{}(&{left}, &{right})", ty.in_names()),
+            1 => match self.below(2) {
+                0 => format!("same_{}(&{left}, &{right})", ty.in_names()),
+                _ => format!("same::<{}>(&{left}, &{right})", ty.in_rust()),
+            },
             _ => format!("({left} {operator} {right})"),
         }
     }
@@ -981,7 +1143,7 @@ impl Generator {
         let options = LIBRARY.iter().enumerate();
         let options = options.filter(|(_, library)| match library {
             Library::Option(some) => COLLECTIONS.iter().any(|of| of.element() == *some),
-            Library::Result(..) => false,
+            Library::Result(..) | Library::Way(..) => false,
         });
         let options: Vec<usize> = options.map(|(index, _)| ENUMS + index).collect();
         let option = self.one_of(&options);
@@ -1140,6 +1302,62 @@ impl Generator {
         ))
     }
 
+    fn parted_in_generic_code(&mut self, scope: &Scope) -> String {
+        let of_bytes = |ty: &Type| *ty == Type::Collection(BYTES);
+        let held = STRUCTS + HELD.iter().position(of_bytes).unwrap_or_default();
+        let typed = Literals::TypedByContext;
+        let [first, second, third, change] = [(); 4].map(|()| self.leaf(Type::U8, typed, scope));
+        let bytes = format!("vec![{first}, {second}]");
+        let (start, copy, place, ty) = match self.below(5) {
+            0 => (
+                bytes,
+                "repeated(other, 3)",
+                "[1][0]",
+                Type::Collection(BYTES + 1),
+            ),
+            1 => (
+                format!("Held::<Vec<u8>> {{ value: {bytes}, items: vec![vec![{third}]] }}"),
+                "other.clone()",
+                self.one_of(&[".value[0]", ".items[0][0]"]),
+                Type::Struct(held),
+            ),
+            2 => (
+                format!("Held::<Vec<u8>> {{ value: {bytes}, items: vec![] }}"),
+                "other.clone().with(other.clone())",
+                ".value[1]",
+                Type::Struct(held),
+            ),
+            3 => (
+                format!("Held::<Vec<u8>> {{ value: {bytes}, items: vec![vec![{third}]] }}"),
+                "Held::<Vec<u8>>::new(vec![1]).with(other.clone())",
+                ".items[0][0]",
+                Type::Struct(held),
+            ),
+            _ => {
+                self.calls += 2;
+                let (last, name) = (self.calls, Type::Enum(WAYS + 1).in_names());
+                return format!(
+                    "{{ let other: Way<Vec<u8>, bool> = Way::V1({bytes}); \
+                     match other.clone() {{ \
+                     Way::V1(found) => {{ let mut found = found; found[0] = {change}; trace_c{BYTES}({}, found); }} \
+                     _ => {{}} }} trace_{name}({last}, other); }}",
+                    last - 1
+                );
+            }
+        };
+        self.calls += 2;
+        let (last, name) = (self.calls, ty.in_names());
+        let changed = format!(
+            "copied{place} = {change}; trace_{name}({}, copied); ",
+            last - 1
+        );
+        let kept = match ty {
+            Type::Struct(_) => format!("trace_{name}({last}, other); "),
+            _ => String::new(),
+        };
+        format!("{{ let other = {start}; let mut copied = {copy}; {changed}{kept}}}")
+    }
+
     fn element(&mut self, ty: Type, scope: &Scope, depth: u32) -> Option<String> {
         let sources = COLLECTIONS.iter().enumerate();
         let sources = sources.filter(|(_, collection)| collection.element() == ty);
@@ -1288,7 +1506,10 @@ impl Generator {
                 change.unwrap_or_else(|| self.assignment(scope, depth))
             }
             12 | 13 => {
-                let parted = self.parted(scope, depth);
+                let parted = match self.below(3) {
+                    0 => Some(self.parted_in_generic_code(scope)),
+                    _ => self.parted(scope, depth),
+                };
                 parted.unwrap_or_else(|| self.assignment(scope, depth))
             }
             4 => {
@@ -1491,6 +1712,11 @@ impl Generator {
         {
             return taken;
         }
+        if self.below(12) == 0
+            && let Some(called) = self.generic_call(ty, scope, depth.min(2))
+        {
+            return called;
+        }
         match (choice, ty) {
             (_, Type::Unit) => self.unit(scope, depth),
             (0..=2, _) => self.leaf(ty, literals, scope),
@@ -1512,11 +1738,17 @@ impl Generator {
                 format!("if {condition} {{ {then} }} else {{ {otherwise} }}")
             }
             (12, _) => {
-                let name = ty.in_names();
+                let written = ty.in_rust();
                 let which = self.expr(Type::Bool, typed, scope, depth);
                 let first = self.expr(ty, typed, scope, depth);
                 let second = self.expr(ty, typed, scope, depth);
-                format!("choose_{name}({which}, {first}, {second})")
+                match self.below(3) {
+                    0 => format!("choose_{}({which}, {first}, {second})", ty.in_names()),
+                    1 => format!("choose::<{written}>({which}, {first}, {second})"),
+                    _ => format!(
+                        "{{ let value: {written} = choose({which}, {first}, {second}); value }}"
+                    ),
+                }
             }
             (21.., _) => self.matching(ty, literals, scope, depth),
             (13.., Type::Str | Type::Chain) => self.leaf(ty, literals, scope),
@@ -1574,6 +1806,41 @@ impl Generator {
         }
     }
 
+    fn generic_call(&mut self, ty: Type, scope: &Scope, depth: u32) -> Option<String> {
+        let typed = Literals::TypedByContext;
+        let written = ty.in_rust();
+        match ty {
+            Type::Collection(id) => {
+                let Collection::Vec(element) = COLLECTIONS[id] else {
+                    return None;
+                };
+                let value = self.expr(element, Literals::WithSuffix, scope, depth);
+                let count = self.expr(Type::Usize, typed, scope, depth);
+                Some(format!("repeated({value}, {count})"))
+            }
+            Type::Usize if self.below(2) == 0 => {
+                let id = self.below(COLLECTIONS.len());
+                let Collection::Vec(element) = COLLECTIONS[id] else {
+                    return None;
+                };
+                let scope = &while_borrowed(scope);
+                let from = self.whole(id, scope, depth);
+                let sought = self.expr(element, typed, scope, depth);
+                let element = element.in_rust();
+                Some(format!("place_in::<{element}>(&{from}, &({sought}))"))
+            }
+            Type::U8 | Type::I8 | Type::I64 | Type::Usize | Type::Str | Type::String => {
+                let [first, second] = [(); 2].map(|()| self.expr(ty, typed, scope, depth));
+                let function = match Type::INTEGERS.contains(&ty) {
+                    true => self.one_of(&["larger", "combined"]),
+                    false => "larger",
+                };
+                Some(format!("{function}::<{written}>({first}, {second})"))
+            }
+            _ => None,
+        }
+    }
+
     fn method(&mut self, ty: Type, scope: &Scope, depth: u32) -> Option<String> {
         let typed = Literals::TypedByContext;
         let borrowed = while_borrowed(scope);
@@ -1586,11 +1853,12 @@ impl Generator {
                     _ => format!("{{ let value: E{DATA} = ({from}).into(); value }}"),
                 })
             }
-            (Type::Struct(_) | Type::Enum(..ENUMS), 1) => {
-                let [from, other] = [(); 2].map(|()| self.expr(ty, typed, scope, depth));
+            (Type::Struct(_) | Type::Enum(..ENUMS | WAYS..), 1) => {
+                let [from, other] = [Literals::WithSuffix, typed]
+                    .map(|literals| self.expr(ty, literals, scope, depth));
                 Some(format!("({from}).with({other})"))
             }
-            (Type::Struct(_) | Type::Enum(..ENUMS), _) => {
+            (Type::Struct(_) | Type::Enum(..ENUMS | WAYS..), _) => {
                 let Some((place, scope)) = self.receiver(ty, scope, depth) else {
                     let [first, next] = [(); 2].map(|()| self.expr(ty, typed, scope, depth));
                     let exchange = self.exchange(ty, "other", &next);
@@ -1905,6 +2173,14 @@ fn main() -> Result<(), Error> {
         let structure = generator.structure(id);
         generator.structs.push(structure);
     }
+    generator.structs.extend(HELD.map(|value| {
+        let of_value = |collection: &Collection| match collection {
+            Collection::Vec(element) => *element == value,
+            Collection::Map(..) => false,
+        };
+        let items = COLLECTIONS.iter().position(of_value).unwrap_or(BYTES);
+        vec![("value", value), ("items", Type::Collection(items))]
+    }));
     let random: String = (0..FUNCTIONS)
         .map(|number| generator.function(number))
         .collect();
@@ -1918,14 +2194,15 @@ fn main() -> Result<(), Error> {
         .to_string()
         + &methods
         + &generator.conversions();
-    let reads = (0..STRUCTS).map(|id| {
+    let reads = (0..generator.structs.len()).map(|id| {
+        let written = Type::Struct(id).in_rust();
         let equal = format!(
-            "fn same_s{id}(first: &S{id}, second: &S{id}) -> bool {{\n    first == second\n}}\n"
+            "fn same_s{id}(first: &{written}, second: &{written}) -> bool {{\n    first == second\n}}\n"
         );
         let reads = generator.structs[id].iter().map(|(name, ty)| {
             let value = generator.copied(*ty, &format!("from.{name}"));
             let (name, ty) = (name.trim_start_matches("r#"), ty.in_rust());
-            format!("fn read_s{id}_{name}(from: &S{id}) -> {ty} {{\n    {value}\n}}\n")
+            format!("fn read_s{id}_{name}(from: &{written}) -> {ty} {{\n    {value}\n}}\n")
         });
         equal + &reads.collect::<String>()
     });
@@ -1958,6 +2235,7 @@ fn main() -> Result<(), Error> {
         let variants: String = variants.collect();
         let name = format!("e{id}");
         let definition = match Library::of(id) {
+            Some(Library::Way(..)) if id == WAYS => WAY.to_string(),
             None => format!(
                 "#[derive({copy}Clone, Debug, PartialEq)]\npub enum E{id} {{\n{variants}}}\n"
             ),
@@ -1978,6 +2256,7 @@ fn main() -> Result<(), Error> {
     let sample = imports
         + &known.collect::<String>()
         + &collections.collect::<String>()
+        + GENERIC
         + &random
         + &structs
         + &enums
@@ -2014,7 +2293,7 @@ fn main() -> Result<(), Error> {
         )
     });
     let imports = "use crate::{Show, shown};\n".to_string();
-    let shown = imports + &shown.collect::<String>() + &of_enums;
+    let shown = imports + SHOWN_IN_RUST + &shown.collect::<String>() + &of_enums;
     std::fs::write(directory.join("shown.rs"), shown)?;
 
     let units = (0..generator.enums[UNITS].len())
@@ -2035,7 +2314,7 @@ fn main() -> Result<(), Error> {
         })
     });
     let in_go = format!(
-        "package sample\n\nimport \"fmt\"\n\n{units}{}",
+        "package sample\n\nimport \"fmt\"\n\n{units}{}{SHOWN_IN_GO}",
         variants.collect::<String>()
     );
     std::fs::write(directory.join("shown.go"), in_go)?;
