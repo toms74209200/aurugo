@@ -21,6 +21,9 @@ fn main() {
     println!("numbers [{}]", sample::numbers(i32::MIN, u64::MAX));
     println!("widths [{}]", sample::widths("a", -1, 65534).len());
     show("order", &sample::order(&[8, 9]));
+    show("order_of_operands", &sample::order_of_operands(4, 5));
+    println!("text_after_a_condition {}", sample::text_after_a_condition(true));
+    println!("text_after_a_condition {}", sample::text_after_a_condition(false));
     show("known_later", &sample::known_later(true));
     show("known_later", &sample::known_later(false));
     println!("added [{}]", sample::added(&["a".to_string(), "é".to_string()]));

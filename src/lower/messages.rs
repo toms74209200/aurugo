@@ -1,8 +1,8 @@
 use crate::go;
-use crate::lower::{Lifted, Lowering, converted, ty};
+use crate::lower::{Form, Lifted, Lowering, converted, form, ty};
 use crate::names::{HelperName, Package};
 use crate::primitive::{Alignment, Ending, Padding, Sign, Stream, Width};
-use crate::program::{ArgumentId, Message, Piece, Type};
+use crate::program::{ArgumentId, Expr, Kind, Message, Piece, Type};
 
 enum Shown {
     Text(go::Expr),
@@ -32,14 +32,34 @@ fn verb(ty: &Type) -> go::Verb {
     }
 }
 
-fn is_in_order(pieces: &[Piece], values: &[go::Expr]) -> bool {
-    let has_effect = |id: &ArgumentId| values[id.0].has_effect();
+fn is_in_order<V>(pieces: &[Piece], values: &[V], has_effect: impl Fn(&V) -> bool) -> bool {
+    let has_effect = |id: &ArgumentId| has_effect(&values[id.0]);
     let evaluated = (0..values.len()).map(ArgumentId).filter(has_effect);
     let mut evaluated = evaluated.peekable();
     let shown: Vec<Vec<ArgumentId>> = pieces.iter().map(Piece::arguments).collect();
     let has_width_to_check = shown.iter().any(|shown| shown.len() > 1);
     evaluated.peek().is_none()
         || !has_width_to_check && shown.into_iter().flatten().filter(has_effect).eq(evaluated)
+}
+
+fn may_have_effect(source: &Expr<Type>) -> bool {
+    match &source.kind {
+        Kind::Bool(_) | Kind::Integer { .. } | Kind::Text(_) | Kind::Local(_) => false,
+        Kind::Borrow(operand)
+        | Kind::Dereference(operand)
+        | Kind::Field {
+            receiver: operand, ..
+        } => may_have_effect(operand),
+        _ => true,
+    }
+}
+
+pub(super) fn form_of_message(source: &Message<Type>) -> Form {
+    let start = match is_in_order(&source.pieces, &source.arguments, may_have_effect) {
+        true => Form::Expression,
+        false => Form::ExpressionAfterStatements,
+    };
+    source.arguments.iter().map(form).fold(start, Form::max)
 }
 
 impl Lowering<'_, '_> {
@@ -97,7 +117,7 @@ impl Lowering<'_, '_> {
 
     fn format(&mut self, source: &Message<Type>) -> (Vec<go::Statement>, Vec<go::Format>) {
         let (before, values) = self.operands(&source.arguments);
-        let is_in_order = is_in_order(&source.pieces, &values);
+        let is_in_order = is_in_order(&source.pieces, &values, go::Expr::has_effect);
         let values = source.arguments.iter().zip(values);
         let values = values.map(|(argument, value)| {
             if is_in_order || !value.has_effect() {
@@ -420,6 +440,42 @@ mod tests {
         for (body, expected) in cases {
             let source = format!(
                 "struct S {{ a: u8 }} impl S {{ fn g(&mut self) -> u8 {{ self.a }} }} fn h() -> usize {{ 1 }} fn f(mut a: u8, mut s: S, v: Vec<u8>) {{ {body} }}"
+            );
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
+            let package = format!("p{}", RandomState::new().hash_one("package"));
+            let package: PackageName = package.parse().unwrap();
+            let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
+            let lines = file.lines().skip_while(|line| !line.starts_with("func F("));
+            let lines = lines.skip(1).take_while(|line| *line != "}");
+            let found: Vec<&str> = lines.map(str::trim).collect();
+            let expected: Vec<&str> = expected.lines().collect();
+            assert_eq!(found, expected, "{body}");
+        }
+    }
+
+    #[test]
+    fn when_text_with_call_before_it_then_returns_the_calls_in_the_order_written() {
+        let cases = [
+            (
+                r#"g(h(), format!("{} {}", h(), h()))"#,
+                "return G(H(), fmt.Sprintf(\"%d %d\", H(), H()))",
+            ),
+            (
+                r#"g(h(), format!("{1} {0}", h(), h()))"#,
+                "var value uint = H()\nvar value2 uint = H()\nvar value3 uint = H()\nreturn G(value, fmt.Sprintf(\"%d %d\", value3, value2))",
+            ),
+            (
+                r#"g(h(), format!("{:1$}", h(), a))"#,
+                "var value uint = H()\nvar value2 uint = H()\nreturn G(value, fmt.Sprintf(\"%*d\", checkedWidth(a), value2))",
+            ),
+            (
+                r#"g(h(), format!("{1} {0} {2}", a, &s.a, 1u8))"#,
+                "return G(H(), fmt.Sprintf(\"%d %d %d\", s.A, a, uint8(1)))",
+            ),
+        ];
+        for (body, expected) in cases {
+            let source = format!(
+                "struct S {{ a: u8 }} fn h() -> usize {{ 1 }} fn g(a: usize, b: String) -> String {{ b }} fn f(a: usize, s: S) -> String {{ {body} }}"
             );
             let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
             let package = format!("p{}", RandomState::new().hash_one("package"));

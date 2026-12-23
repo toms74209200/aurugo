@@ -15,14 +15,15 @@ use crate::lower::changes::{Changes, Moment};
 use crate::lower::derived::Support;
 use crate::lower::generics::Applied;
 use crate::lower::loops::{Enclosing, Innermost};
+use crate::lower::messages::form_of_message;
 use crate::lower::places::Taken;
 use crate::lower::statements::Destination;
 use crate::names::{ExportedName, HelperName, LocalName, Package, PackageName, Scope};
 use crate::primitive::{Ability, Arithmetic, Derived, Division, Equality, Integer, Operator, Sign};
 use crate::program::{
     Base, Call, Callee, Content, Definition, Expr, Failure, FieldPath, Function, Interface, Kind,
-    Local, LocalId, Lookup, Message, ParameterId, Passing, Position, Program, Receiver, Size,
-    Storage, StoredField, StrMethod, Type,
+    Local, LocalId, Lookup, ParameterId, Passing, Position, Program, Receiver, Size, Storage,
+    StoredField, StrMethod, Type,
 };
 
 pub(crate) fn lower(package: &PackageName, program: &Program) -> go::Output {
@@ -419,10 +420,8 @@ fn form(source: &Expr<Type>) -> Form {
             let forms = call.operands().into_iter().map(form);
             forms.max().unwrap_or(Form::Expression)
         }
-        Kind::Formatted(Message {
-            arguments: values, ..
-        })
-        | Kind::List(values) => {
+        Kind::Formatted(message) => form_of_message(message),
+        Kind::List(values) => {
             let forms = values.iter().map(form);
             forms.max().unwrap_or(Form::Expression)
         }
