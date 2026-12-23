@@ -21,7 +21,7 @@ const OPTION_OF_BYTE: usize = ENUMS;
 const OPTION_OF_OPTION: usize = ENUMS + 1;
 const OPTION_OF_STRING: usize = ENUMS + 7;
 const RESULT_WITH_STRING: usize = ENUMS + 8;
-const LIBRARY: [Library; 15] = [
+const LIBRARY: [Library; 16] = [
     Library::Option(Type::U8),
     Library::Option(Type::Enum(OPTION_OF_BYTE)),
     Library::Option(Type::Enum(UNITS)),
@@ -37,6 +37,12 @@ const LIBRARY: [Library; 15] = [
     Library::Result(Type::Enum(DATA), Type::Enum(OPTION_OF_BYTE)),
     Library::Option(Type::Collection(BYTES)),
     Library::Result(Type::Collection(BYTES), Type::String),
+    Library::Result(Type::U8, Type::Enum(DATA)),
+];
+const CONVERTED: [(Type, &str); 3] = [
+    (Type::Str, "d"),
+    (Type::String, "string"),
+    (Type::Enum(OPTION_OF_BYTE), "value"),
 ];
 const BYTES: usize = 0;
 const COLLECTIONS: [Collection; 7] = [
@@ -458,7 +464,9 @@ impl Generator {
             (ENUMS..ENUMS + LIBRARY.len()).filter(|id| match (Library::of(*id), result) {
                 (Some(Library::Option(some)), Library::Option(_)) => some == ty,
                 (Some(Library::Result(ok, err)), Library::Result(_, other)) => {
-                    ok == ty && err == other
+                    let is_converted =
+                        other == Type::Enum(DATA) && CONVERTED.iter().any(|(from, _)| *from == err);
+                    ok == ty && (err == other || is_converted)
                 }
                 _ => false,
             });
@@ -1458,6 +1466,11 @@ impl Generator {
             return value;
         }
         let choice = self.below(31);
+        if self.below(7) == 0
+            && let Some(called) = self.method(ty, scope, depth.min(2))
+        {
+            return called;
+        }
         if let 18 | 19 = choice
             && let Some(field) = self.field(ty, scope, depth)
         {
@@ -1561,6 +1574,191 @@ impl Generator {
         }
     }
 
+    fn method(&mut self, ty: Type, scope: &Scope, depth: u32) -> Option<String> {
+        let typed = Literals::TypedByContext;
+        let borrowed = while_borrowed(scope);
+        match (ty, self.below(3)) {
+            (Type::Enum(DATA), 0) => {
+                let (from, _) = self.one_of(&CONVERTED);
+                let from = self.expr(from, Literals::WithSuffix, scope, depth);
+                Some(match self.below(2) {
+                    0 => format!("E{DATA}::from({from})"),
+                    _ => format!("{{ let value: E{DATA} = ({from}).into(); value }}"),
+                })
+            }
+            (Type::Struct(_) | Type::Enum(..ENUMS), 1) => {
+                let [from, other] = [(); 2].map(|()| self.expr(ty, typed, scope, depth));
+                Some(format!("({from}).with({other})"))
+            }
+            (Type::Struct(_) | Type::Enum(..ENUMS), _) => {
+                let Some((place, scope)) = self.receiver(ty, scope, depth) else {
+                    let [first, next] = [(); 2].map(|()| self.expr(ty, typed, scope, depth));
+                    let exchange = self.exchange(ty, "other", &next);
+                    self.calls += 1;
+                    let (name, call) = (ty.in_names(), self.calls);
+                    return Some(format!(
+                        "{{ let mut other = {first}; let old = {exchange}; \
+                         trace_{name}({call}, other); old }}"
+                    ));
+                };
+                let other = self.expr(ty, typed, &scope, depth);
+                Some(self.exchange(ty, &place, &other))
+            }
+            (Type::U8, 0) => {
+                let receivers = implementing();
+                let of = self.one_of(&receivers);
+                let method = self.one_of(&["turn", "twice"]);
+                let Some((place, scope)) = self.receiver(of, scope, depth) else {
+                    let value = self.expr(of, typed, scope, depth);
+                    let [first, next] = [(); 2].map(|()| self.expr(ty, typed, scope, depth));
+                    return Some(format!(
+                        "{{ let mut other = {value}; \
+                         other.{method}({first}) / 3 + other.turn({next}) / 3 }}"
+                    ));
+                };
+                let by = self.expr(ty, typed, &scope, depth);
+                Some(format!("{place}.{method}({by})"))
+            }
+            (Type::U8, 1) => {
+                let boxed = (0..2).map(|_| {
+                    let of = self.boxed_type();
+                    let value = self.expr(of, typed, scope, depth);
+                    format!("Box::new({value})")
+                });
+                let boxed = boxed.collect::<Vec<_>>().join(", ");
+                let index = self.index(&borrowed, depth);
+                let [first, second] = [(); 2].map(|()| self.expr(ty, typed, scope, depth));
+                Some(format!(
+                    "{{ let mut boxes: Vec<Box<dyn Turn>> = vec![{boxed}]; \
+                     boxes[{index}].twice({first}) / 3 + boxes[0].turn({second}) / 3 }}"
+                ))
+            }
+            (Type::U8, _) => {
+                let of = self.boxed_type();
+                let value = self.expr(of, typed, scope, depth);
+                let places = self.places(scope, of);
+                let (start, value) = match places.first() {
+                    None => (String::new(), value),
+                    Some((_, place)) => {
+                        let start = format!("let other = {value}; ");
+                        (start, format!("{place}.exchange(other)"))
+                    }
+                };
+                let [first, second] = [(); 2].map(|()| self.expr(ty, typed, scope, depth));
+                Some(format!(
+                    "{{ {start}let mut boxed: Box<dyn Turn> = Box::new({value}); \
+                     boxed.turn({first}) / 3 + boxed.turn({second}) / 3 }}"
+                ))
+            }
+            (Type::Usize, 0) => {
+                let of = self.boxed_type();
+                let value = self.expr(of, typed, scope, depth);
+                Some(format!("len_of(&{value})"))
+            }
+            (Type::Usize, _) => {
+                let receivers = implementing();
+                let of = self.one_of(&receivers);
+                let value = self.expr(of, typed, scope, depth);
+                Some(match self.below(2) {
+                    0 => format!("({value}).len()"),
+                    _ => format!("{}::len(&{value})", of.in_rust()),
+                })
+            }
+            _ => None,
+        }
+    }
+
+    fn exchange(&mut self, ty: Type, place: &str, other: &str) -> String {
+        let read = self.copied(ty, place);
+        let (name, which) = (ty.in_names(), self.one_of(&["true", "false"]));
+        match self.below(3) {
+            0 => format!("{place}.exchange({other})"),
+            1 => format!("choose_{name}({which}, {read}, {place}.exchange({other}))"),
+            _ => format!("choose_{name}({which}, {place}.exchange({other}), {read})"),
+        }
+    }
+
+    fn boxed_type(&mut self) -> Type {
+        let unit = [Type::Enum(UNITS)];
+        let types = (0..STRUCTS).map(Type::Struct).chain(unit);
+        let types: Vec<Type> = types.collect();
+        self.one_of(&types)
+    }
+
+    fn receiver(&mut self, ty: Type, scope: &Scope, depth: u32) -> Option<(String, Scope)> {
+        let vectors = COLLECTIONS.iter().enumerate();
+        let vectors = vectors.filter(|(_, of)| matches!(of, Collection::Vec(of) if *of == ty));
+        let elements = vectors.flat_map(|(id, _)| self.places(scope, Type::Collection(id)));
+        let elements: Vec<(&str, String)> = elements.collect();
+        let borrowed = while_borrowed(scope);
+        if !elements.is_empty() && self.below(2) == 0 {
+            let (root, place) = elements[self.below(elements.len())].clone();
+            let scope = without(&borrowed, root);
+            let index = self.index(&scope, depth);
+            return Some((format!("{place}[{index}]"), scope));
+        }
+        let places = self.places(scope, ty);
+        if places.is_empty() {
+            return None;
+        }
+        let (_, place) = places[self.below(places.len())].clone();
+        Some((place, borrowed))
+    }
+
+    fn methods(&mut self, ty: Type) -> String {
+        let written = ty.in_rust();
+        let name = ty.in_names();
+        let typed = Literals::TypedByContext;
+        let scope = vec![("a", Type::U8, Access::ReadOnly)];
+        let [next, compared] = [&scope, &vec![]].map(|scope| self.leaf(ty, typed, scope));
+        let [same, other] = [(); 2].map(|()| self.leaf(Type::U8, typed, &scope));
+        let size = match ty {
+            Type::Struct(id) => {
+                let mut fields = self.structs[id].iter();
+                fields.find(|(_, ty)| matches!(ty, Type::Collection(_)))
+            }
+            _ => None,
+        };
+        let len = match size {
+            Some((field, _)) => format!("self.{field}.len()"),
+            None => format!("if *self == ({compared}) {{ 1 }} else {{ 2 }}"),
+        };
+        let twice = match self.below(2) {
+            0 => "",
+            _ => {
+                "    fn twice(&mut self, by: u8) -> u8 {\n        \
+                 let first = self.turn(by);\n        \
+                 self.turn(first) / 2 + first / 2\n    }\n"
+            }
+        };
+        format!(
+            "impl {written} {{\n    \
+             fn exchange(&mut self, other: Self) -> {written} {{\n        \
+             let old = self.clone();\n        *self = trace_{name}(1, other);\n        old\n    }}\n    \
+             fn with(mut self, other: Self) -> Self {{\n        \
+             self.exchange(other);\n        self\n    }}\n}}\n\
+             impl Turn for {written} {{\n    \
+             fn turn(&mut self, a: u8) -> u8 {{\n        \
+             let old = self.exchange({next});\n        \
+             if old == *self {{ trace_u8(2, {same}) }} else {{ trace_u8(3, {other}) }}\n    }}\n    \
+             fn len(&self) -> usize {{\n        {len}\n    }}\n{twice}}}\n"
+        )
+    }
+
+    fn conversions(&mut self) -> String {
+        let conversions = CONVERTED.into_iter().map(|(ty, name)| {
+            let scope = vec![(name, ty, Access::ReadOnly)];
+            let value = self.variant(DATA, &scope, 0);
+            let written = ty.in_rust();
+            format!(
+                "impl From<{written}> for E{DATA} {{\n    fn from({name}: {written}) -> Self {{\n        \
+                 trace_{}(4, {name}.clone());\n        {value}\n    }}\n}}\n",
+                ty.in_names()
+            )
+        });
+        conversions.collect()
+    }
+
     fn text(&mut self, scope: &Scope, depth: u32) -> String {
         let typed = Literals::TypedByContext;
         let strings = variables(scope, Type::String);
@@ -1643,6 +1841,11 @@ impl Generator {
     }
 }
 
+fn implementing() -> Vec<Type> {
+    let structs = (0..STRUCTS).map(Type::Struct);
+    structs.chain((0..ENUMS).map(Type::Enum)).collect()
+}
+
 fn innermost(scope: &Scope) -> impl Iterator<Item = &(&'static str, Type, Access)> {
     NAMES.iter().filter_map(|name| {
         let mut declared = scope.iter().rev();
@@ -1705,6 +1908,16 @@ fn main() -> Result<(), Error> {
     let random: String = (0..FUNCTIONS)
         .map(|number| generator.function(number))
         .collect();
+    let methods = implementing().into_iter();
+    let methods: String = methods.map(|ty| generator.methods(ty)).collect();
+    let methods = "trait Turn {\n    fn turn(&mut self, by: u8) -> u8;\n    \
+         fn len(&self) -> usize;\n    \
+         fn twice(&mut self, by: u8) -> u8 {\n        \
+         self.turn(by) / 2 + self.turn(by) / 2\n    }\n}\n\
+         fn len_of(turn: &dyn Turn) -> usize {\n    turn.len()\n}\n"
+        .to_string()
+        + &methods
+        + &generator.conversions();
     let reads = (0..STRUCTS).map(|id| {
         let equal = format!(
             "fn same_s{id}(first: &S{id}, second: &S{id}) -> bool {{\n    first == second\n}}\n"
@@ -1768,6 +1981,7 @@ fn main() -> Result<(), Error> {
         + &random
         + &structs
         + &enums
+        + &methods
         + &reads;
     std::fs::write(directory.join("sample.rs"), sample)?;
 
