@@ -115,9 +115,10 @@ expect "missing file" 1 "missing.rs: No such file or directory (os error 2)" mis
 
 expect "output directory below a file" 1 "supported.rs: Not a directory (os error 20)" supported.rs occupied/out
 expect "output file taken by a directory" 1 "supported.rs: Is a directory (os error 21)" supported.rs blocked
+[ "$(ls -A blocked)" = supported.go ] || fail "output file taken by a directory: files are left: $(ls -A blocked)"
 
 expect "supported file" 0 "" supported.rs new/nested
-[ -s new/nested/supported.go ] || fail "supported file: no Go file is written"
+[ "$(ls -A new/nested)" = supported.go ] || fail "supported file: the files are $(ls -A new/nested)"
 expect "file name with a dot" 0 "" supported.v1.rs new/nested
 [ -s new/nested/supported.v1.go ] || fail "file name with a dot: the Go file is not named after all of it"
 expect "file name outside Unicode" 0 "" $'a\xff.rs' new/nested

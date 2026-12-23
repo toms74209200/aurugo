@@ -1,7 +1,7 @@
 use std::ffi::OsString;
 use std::path::PathBuf;
 
-use crate::file_name::{GoFileName, NotAlwaysBuilt};
+use crate::file_name::{GoFileName, UnfitName};
 use crate::names::PackageName;
 
 #[derive(Debug, PartialEq)]
@@ -15,7 +15,7 @@ pub struct Args {
 #[derive(Debug, PartialEq)]
 pub enum Usage {
     Arguments,
-    FileName(NotAlwaysBuilt),
+    FileName(UnfitName),
 }
 
 impl std::fmt::Display for Usage {

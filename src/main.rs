@@ -1,9 +1,10 @@
 use std::error::Error;
 use std::ffi::OsString;
 use std::panic::resume_unwind;
+use std::path::Path;
 use std::process::ExitCode;
 
-use aurugo::Args;
+use aurugo::{Args, GoFileName};
 
 const STACK_SIZE: usize = 1 << 30;
 
@@ -35,7 +36,21 @@ fn main() -> ExitCode {
 
 fn run(args: &Args) -> Result<(), Box<dyn Error + Send + Sync>> {
     let source = std::fs::read_to_string(&args.input)?;
-    let go = aurugo::transpile(&args.package, &source)?;
+    let files = aurugo::transpile(&args.package, &args.file, &source)?;
     std::fs::create_dir_all(&args.outdir)?;
-    Ok(std::fs::write(args.outdir.join(&args.file), go)?)
+    let staging = args.outdir.join(format!(".aurugo-{}", std::process::id()));
+    std::fs::create_dir(&staging)?;
+    let written = replace(&args.outdir, &staging, &files);
+    std::fs::remove_dir_all(&staging)?;
+    Ok(written?)
+}
+
+fn replace(outdir: &Path, staging: &Path, files: &[(GoFileName, String)]) -> std::io::Result<()> {
+    for (name, go) in files {
+        std::fs::write(staging.join(name), go)?;
+    }
+    for (name, _) in files {
+        std::fs::rename(staging.join(name), outdir.join(name))?;
+    }
+    Ok(())
 }

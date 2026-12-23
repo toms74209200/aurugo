@@ -9,7 +9,7 @@ mod statements;
 use std::collections::HashMap;
 
 use crate::go;
-use crate::library::Constructor;
+use crate::library::{Constructor, Shared};
 use crate::lower::changes::{Changes, Moment};
 use crate::lower::derived::Support;
 use crate::lower::generics::Applied;
@@ -24,7 +24,7 @@ use crate::program::{
     StrMethod, Type,
 };
 
-pub(crate) fn lower(package: &PackageName, program: &Program) -> go::File {
+pub(crate) fn lower(package: &PackageName, program: &Program) -> go::Output {
     let named = Named {
         definitions: &program.definitions,
         traits: &program.traits,
@@ -111,18 +111,26 @@ pub(crate) fn lower(package: &PackageName, program: &Program) -> go::File {
     let functions: Vec<go::Function> = functions.collect();
     let type_parameters = definitions.iter().flat_map(|found| &found.type_parameters);
     let declared = functions.iter().flat_map(|found| &found.type_parameters);
-    let is_ordered =
-        |parameter: &go::TypeParameter| parameter.constraint.ability == Ability::Ordered;
-    if type_parameters.chain(declared).any(is_ordered) {
+    let abilities = type_parameters.chain(declared);
+    let abilities: Vec<Ability> = abilities
+        .map(|parameter| parameter.constraint.ability)
+        .collect();
+    if abilities.contains(&Ability::Ordered) {
         support.packages.insert(Package::Cmp);
     }
-    go::File {
-        package: package.clone(),
-        definitions,
-        functions,
-        library: program.library(),
-        helpers: support.helpers,
-        packages: support.packages,
+    let needs_integers = support.helpers.iter().any(|helper| helper.needs_integers());
+    let has_integers = needs_integers || abilities.contains(&Ability::Calculated);
+    let integer = has_integers.then_some(Shared::Integer);
+    let library = program.library().into_iter().map(Shared::Library);
+    let helpers = support.helpers.into_iter().map(Shared::Helper);
+    go::Output {
+        file: go::File {
+            package: package.clone(),
+            definitions,
+            functions,
+            packages: support.packages,
+        },
+        shared: integer.into_iter().chain(library).chain(helpers).collect(),
     }
 }
 
@@ -955,6 +963,7 @@ impl Lowering<'_, '_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::library::LibraryType;
     use crate::parse::parse;
     use crate::primitive::{Logical, Sign};
     use crate::program::{Block, Control, Invoked, Let, Statement, TypeId, Usage};
@@ -1015,11 +1024,9 @@ mod tests {
                 result: Some(go::Type::Bool),
                 body: vec![go::Statement::Return(Some(go::Expr::Bool(true)))],
             }],
-            library: vec![],
-            helpers: BTreeSet::new(),
             packages: BTreeSet::new(),
         };
-        assert_eq!(lower(&package, &program), expected);
+        assert_eq!(lower(&package, &program).file, expected);
     }
 
     #[test]
@@ -1088,7 +1095,7 @@ mod tests {
                 derived: vec![],
             },
         ];
-        assert_eq!(lower(&package, &program).definitions, expected);
+        assert_eq!(lower(&package, &program).file.definitions, expected);
     }
 
     #[test]
@@ -1138,7 +1145,7 @@ mod tests {
                 derived: vec![],
             },
         ];
-        assert_eq!(lower(&package, &program).definitions, expected);
+        assert_eq!(lower(&package, &program).file.definitions, expected);
     }
 
     #[test]
@@ -1221,7 +1228,7 @@ mod tests {
                 result: Some(go::Type::Bool),
                 body: vec![go::Statement::Return(Some(value))],
             };
-            assert_eq!(lower(&package, &program).functions, [expected]);
+            assert_eq!(lower(&package, &program).file.functions, [expected]);
         }
     }
 
@@ -1340,7 +1347,7 @@ mod tests {
                 fn f(s: S, r: &S, o: &dyn Area) -> u8 {{ {body} }}"
             );
             let program = resolve(&parse(&source).unwrap()).unwrap();
-            let file = lower(&package, &program).to_string();
+            let file = lower(&package, &program).file.to_string();
             let lines = file.lines().skip_while(|line| !line.starts_with("func F("));
             assert_eq!(lines.map(str::trim).nth(1), Some(expected), "{body}");
         }
@@ -1353,7 +1360,7 @@ mod tests {
         let package = format!("p{}", RandomState::new().hash_one("package"));
         let package: PackageName = package.parse().unwrap();
         let program = resolve(&parse(source).unwrap()).unwrap();
-        let file = lower(&package, &program).to_string();
+        let file = lower(&package, &program).file.to_string();
         let lines = file.lines().skip_while(|line| !line.starts_with("func F("));
         let lines: Vec<&str> = lines.skip(1).take(3).map(str::trim).collect();
         assert_eq!(
@@ -1371,21 +1378,42 @@ mod tests {
                 "trait T { fn f(&mut self, a: u8, b: Vec<u8>) -> bool { true } fn g(&self); }",
                 "type T interface {\n\tF(uint8, []uint8) bool\n\tG()\n}\n",
             ),
-            (
-                "trait T { fn f(&self, a: Option<u8>); }",
-                "\ntype Option[T any] struct {\n",
-            ),
-            (
-                "trait T { fn f(&self) -> Result<u8, u8>; }",
-                "\ntype Result[T, E any] struct {\n",
-            ),
         ];
         for (source, expected) in cases {
             let package = format!("p{}", RandomState::new().hash_one("package"));
             let package: PackageName = package.parse().unwrap();
             let program = resolve(&parse(source).unwrap()).unwrap();
-            let file = lower(&package, &program).to_string();
+            let file = lower(&package, &program).file.to_string();
             assert!(file.contains(expected), "{file}");
+        }
+    }
+
+    #[test]
+    fn when_lower_with_use_of_shared_declarations_then_returns_each_once() {
+        let [option, result] = [LibraryType::Option, LibraryType::Result].map(Shared::Library);
+        let [add, neg] = [HelperName::Add, HelperName::Neg].map(Shared::Helper);
+        let cases = [
+            ("trait T { fn f(&self); }", vec![]),
+            ("trait T { fn f(&self, a: Option<u8>); }", vec![option]),
+            ("trait T { fn f(&self) -> Result<u8, u8>; }", vec![result]),
+            (
+                "struct S<T> where T: Sub<Output = T> { a: T }",
+                vec![Shared::Integer],
+            ),
+            (
+                "fn f(a: i8) -> i8 { a + a + -a }",
+                vec![Shared::Integer, add, neg],
+            ),
+            ("fn f(a: Vec<Option<u8>>) { a.get(0); }", {
+                vec![option, Shared::Helper(HelperName::GetElement)]
+            }),
+        ];
+        for (source, expected) in cases {
+            let package = format!("p{}", RandomState::new().hash_one("package"));
+            let package: PackageName = package.parse().unwrap();
+            let program = resolve(&parse(source).unwrap()).unwrap();
+            let shared = lower(&package, &program).shared;
+            assert_eq!(shared, BTreeSet::from_iter(expected), "{source}");
         }
     }
 
@@ -1412,7 +1440,7 @@ mod tests {
                 "#[derive(PartialEq)] enum E {{ A(u8) }} fn f(a: Option<u8>) -> bool {{ {body} }}"
             );
             let program = resolve(&parse(&source).unwrap()).unwrap();
-            let file = lower(&package, &program).to_string();
+            let file = lower(&package, &program).file.to_string();
             let function = format!("func F(a Option[uint8]) bool {{\n\treturn {expected}\n}}\n");
             assert!(file.contains(&function), "{body}: {file}");
         }
@@ -1481,7 +1509,7 @@ mod tests {
             let package = format!("p{}", RandomState::new().hash_one("package"));
             let package: PackageName = package.parse().unwrap();
             let program = resolve(&parse(source).unwrap()).unwrap();
-            let file = lower(&package, &program).to_string();
+            let file = lower(&package, &program).file.to_string();
             let lines = file.lines().skip_while(|line| !line.starts_with("func F("));
             let lines = lines.skip(1).take_while(|line| *line != "}");
             let found: Vec<&str> = lines.map(str::trim).collect();
@@ -2972,7 +3000,7 @@ mod tests {
             let program = resolve(&parse(&source).unwrap()).unwrap();
             let package = format!("p{}", RandomState::new().hash_one("package"));
             let package: PackageName = package.parse().unwrap();
-            let file = lower(&package, &program).to_string();
+            let file = lower(&package, &program).file.to_string();
             let lines = file.lines().skip_while(|line| !line.starts_with("func F("));
             let lines = lines.skip(1).take_while(|line| *line != "}");
             let found: Vec<&str> = lines.map(str::trim).collect();
@@ -3001,7 +3029,7 @@ mod tests {
             let program = resolve(&parse(&source).unwrap()).unwrap();
             let package = format!("p{}", RandomState::new().hash_one("package"));
             let package: PackageName = package.parse().unwrap();
-            let file = lower(&package, &program).to_string();
+            let file = lower(&package, &program).file.to_string();
             let lines = file.lines().skip_while(|line| !line.starts_with("func F("));
             let lines = lines.skip(1).take_while(|line| *line != "}");
             let found: Vec<&str> = lines.map(str::trim).collect();
@@ -3046,7 +3074,7 @@ mod tests {
             let program = resolve(&parse(&source).unwrap()).unwrap();
             let package = format!("p{}", RandomState::new().hash_one("package"));
             let package: PackageName = package.parse().unwrap();
-            let file = lower(&package, &program).to_string();
+            let file = lower(&package, &program).file.to_string();
             let lines = file.lines().skip_while(|line| !line.starts_with("func F("));
             let lines = lines.skip(1).take_while(|line| *line != "}");
             let found: Vec<&str> = lines.map(str::trim).collect();
@@ -3091,7 +3119,7 @@ mod tests {
             let program = resolve(&parse(&source).unwrap()).unwrap();
             let package = format!("p{}", RandomState::new().hash_one("package"));
             let package: PackageName = package.parse().unwrap();
-            let file = lower(&package, &program).to_string();
+            let file = lower(&package, &program).file.to_string();
             let lines = file.lines().skip_while(|line| !line.starts_with("func F("));
             let lines = lines.skip(1).take_while(|line| *line != "}");
             let found: Vec<&str> = lines.map(str::trim).collect();
@@ -3106,7 +3134,7 @@ mod tests {
         let program = resolve(&parse(source).unwrap()).unwrap();
         let package = format!("p{}", RandomState::new().hash_one("package"));
         let package: PackageName = package.parse().unwrap();
-        let file = lower(&package, &program).to_string();
+        let file = lower(&package, &program).file.to_string();
         assert!(file.contains("return !slices.Equal(a, b)"), "{file}");
     }
 }

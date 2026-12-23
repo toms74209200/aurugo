@@ -1,8 +1,27 @@
-#[derive(Debug, Clone, Copy, PartialEq)]
+use crate::names::HelperName;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum LibraryType {
     Option,
     Result,
     Box,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum Shared {
+    Integer,
+    Library(LibraryType),
+    Helper(HelperName),
+}
+
+impl std::fmt::Display for Shared {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Shared::Integer => f.write_str("integer"),
+            Shared::Library(library) => f.write_str(library.name()),
+            Shared::Helper(helper) => helper.fmt(f),
+        }
+    }
 }
 
 impl LibraryType {

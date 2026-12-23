@@ -168,7 +168,7 @@ mod tests {
             let program = resolve(&parse(&source).unwrap()).unwrap();
             let package = format!("p{}", RandomState::new().hash_one("package"));
             let package: PackageName = package.parse().unwrap();
-            let file = lower(&package, &program).to_string();
+            let file = lower(&package, &program).file.to_string();
             assert!(file.contains(&format!("\nfunc {expected} {{\n")), "{file}");
         }
     }
@@ -179,7 +179,7 @@ mod tests {
         let program = resolve(&parse(source).unwrap()).unwrap();
         let package = format!("p{}", RandomState::new().hash_one("package"));
         let package: PackageName = package.parse().unwrap();
-        let file = lower(&package, &program).to_string();
+        let file = lower(&package, &program).file.to_string();
         let expected = "\nfunc F[T interface {\n\tA\n\tB\n}](a T) {\n";
         assert!(file.contains(expected), "{file}");
     }
@@ -229,7 +229,7 @@ mod tests {
             let program = resolve(&parse(&source).unwrap()).unwrap();
             let package = format!("p{}", RandomState::new().hash_one("package"));
             let package: PackageName = package.parse().unwrap();
-            let file = lower(&package, &program).to_string();
+            let file = lower(&package, &program).file.to_string();
             assert!(file.contains(&format!("\n\t{expected}\n")), "{file}");
         }
     }
@@ -304,7 +304,7 @@ mod tests {
             let program = resolve(&parse(&source).unwrap()).unwrap();
             let package = format!("p{}", RandomState::new().hash_one("package"));
             let package: PackageName = package.parse().unwrap();
-            let file = lower(&package, &program).to_string();
+            let file = lower(&package, &program).file.to_string();
             let expected = format!("\nfunc {signature} {{\n\treturn {value}\n}}\n");
             assert!(file.contains(&expected), "{file}");
         }
@@ -324,7 +324,7 @@ mod tests {
             ),
             (
                 "struct S<T> where T: Sub<Output = T> { a: T }",
-                "\ntype integer interface {",
+                "type S[T integer] struct {",
             ),
             ("struct S<T: A> { a: T } trait A {}", "type S[T A] struct {"),
             ("struct S<T> { a: Vec<S<T>>, b: T }", "\tA []S[T]\n"),
@@ -345,7 +345,7 @@ mod tests {
             let program = resolve(&parse(source).unwrap()).unwrap();
             let package = format!("p{}", RandomState::new().hash_one("package"));
             let package: PackageName = package.parse().unwrap();
-            let file = lower(&package, &program).to_string();
+            let file = lower(&package, &program).file.to_string();
             assert!(file.contains(expected), "{file}");
         }
     }
@@ -391,7 +391,7 @@ mod tests {
             let program = resolve(&parse(&source).unwrap()).unwrap();
             let package = format!("p{}", RandomState::new().hash_one("package"));
             let package: PackageName = package.parse().unwrap();
-            let file = lower(&package, &program).to_string();
+            let file = lower(&package, &program).file.to_string();
             assert!(file.contains(expected), "{file}");
         }
     }
@@ -461,7 +461,7 @@ mod tests {
             let program = resolve(&parse(&source).unwrap()).unwrap();
             let package = format!("p{}", RandomState::new().hash_one("package"));
             let package: PackageName = package.parse().unwrap();
-            let file = lower(&package, &program).to_string();
+            let file = lower(&package, &program).file.to_string();
             assert!(file.contains(&format!("\nfunc {expected}")), "{file}");
         }
     }
@@ -517,7 +517,7 @@ mod tests {
             let program = resolve(&parse(&source).unwrap()).unwrap();
             let package = format!("p{}", RandomState::new().hash_one("package"));
             let package: PackageName = package.parse().unwrap();
-            let file = lower(&package, &program).to_string();
+            let file = lower(&package, &program).file.to_string();
             assert!(
                 file.contains(&format!("{{\n\treturn {expected}\n}}\n")),
                 "{file}"
@@ -536,7 +536,7 @@ mod tests {
             let program = resolve(&parse(&source).unwrap()).unwrap();
             let package = format!("p{}", RandomState::new().hash_one("package"));
             let package: PackageName = package.parse().unwrap();
-            let file = lower(&package, &program).to_string();
+            let file = lower(&package, &program).file.to_string();
             assert!(file.contains(expected), "{file}");
         }
     }
