@@ -319,6 +319,16 @@ mod tests {
                 "A",
             ),
             ("mod a { pub struct A {} } use a::A as B;", "B", "A"),
+            (
+                "mod a { pub struct A {} pub struct B {} } use a::*; use a::B as A;",
+                "A",
+                "B",
+            ),
+            (
+                "mod a { pub struct A {} pub use self::A as S; } use a::*; struct S {}",
+                "S",
+                "S",
+            ),
             ("mod a { pub struct A {} } use a::*;", "A", "A"),
             (
                 "mod a { pub struct A {} } use a::{self as b, A};",

@@ -100,6 +100,23 @@ pub mod farm {
     }
 }
 
+pub mod stars {
+    pub use super::counting::inner::{one as chosen, one as other};
+}
+
+pub mod choice {
+    use super::counting::inner::deeper::two as chosen;
+    use super::stars::*;
+
+    fn other() -> u8 {
+        9
+    }
+
+    pub fn both() -> u8 {
+        chosen() * 10 + other()
+    }
+}
+
 pub fn squared_sum<T: Copy + Add<Output = T> + Times<Output = T>>(a: T, b: T) -> T {
     let sum = a + b;
     sum * sum
