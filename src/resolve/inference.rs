@@ -11,8 +11,8 @@ use crate::library::Constructor;
 use crate::names::ExportedName;
 use crate::primitive::{Ability, Arithmetic, Derived, Division, Integer, Operator, Sign};
 use crate::program::{
-    Block, Call, Callee, Constructed, Control, Expr, Failure, Function, FunctionId, Invoked, Kind,
-    Local, LocalId, Lookup, ParameterId, PassedFunctions, Passing, Receiver, Statement,
+    Base, Block, Call, Callee, Constructed, Control, Expr, Failure, Function, FunctionId, Invoked,
+    Kind, Local, LocalId, Lookup, ParameterId, PassedFunctions, Passing, Receiver, Statement,
     StoredField, StrMethod, Type, TypeId, TypeParameter, Usage,
 };
 use crate::resolve::generics::{BoundedParameter, Context, Node, Of};
@@ -1166,14 +1166,7 @@ impl<'a> Inference<'a> {
         };
         let Given { values, left } = self.fields(&declared, fields)?;
         let ty = Inferred::Value(ty);
-        let base = Box::new(self.typed(base, ty)?);
-        let base = match base.is_place() {
-            true => base,
-            false => {
-                let kind = Kind::Stored(base);
-                Box::new(Expr { ty, kind })
-            }
-        };
+        let base = Base::from(self.typed(base, ty)?);
         let kept = left.into_iter().map(|field| field.stored.clone());
         let kind = Kind::Update {
             name,

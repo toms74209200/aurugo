@@ -20,9 +20,9 @@ use crate::lower::statements::Destination;
 use crate::names::{ExportedName, HelperName, LocalName, Package, PackageName, Scope};
 use crate::primitive::{Ability, Arithmetic, Derived, Division, Equality, Integer, Operator, Sign};
 use crate::program::{
-    Call, Callee, Content, Definition, Expr, Failure, Function, Interface, Kind, Local, LocalId,
-    Lookup, Message, ParameterId, Passing, Position, Program, Receiver, Size, Storage, StoredField,
-    StrMethod, Type,
+    Base, Call, Callee, Content, Definition, Expr, Failure, FieldPath, Function, Interface, Kind,
+    Local, LocalId, Lookup, Message, ParameterId, Passing, Position, Program, Receiver, Size,
+    Storage, StoredField, StrMethod, Type,
 };
 
 pub(crate) fn lower(package: &PackageName, program: &Program) -> go::Output {
@@ -431,9 +431,9 @@ fn form(source: &Expr<Type>) -> Form {
         Kind::Update {
             fields, kept, base, ..
         } => {
-            let start = match kept.is_empty() {
-                true => Form::ExpressionAfterStatements,
-                false => form(base),
+            let start = match base {
+                Base::Place(_) if !kept.is_empty() => Form::Expression,
+                Base::Place(_) | Base::Value(_) => Form::ExpressionAfterStatements,
             };
             let forms = fields.iter().map(|(_, value)| form(value));
             forms.fold(start, Form::max)
@@ -442,9 +442,7 @@ fn form(source: &Expr<Type>) -> Form {
             let payload = constructed.payload();
             payload.map_or(Form::Expression, |payload| form(payload))
         }
-        Kind::Try { .. } | Kind::Taking { .. } | Kind::Stored(_) => {
-            return Form::ExpressionAfterStatements;
-        }
+        Kind::Try { .. } | Kind::Taking { .. } => return Form::ExpressionAfterStatements,
         Kind::Control(_) => return Form::Statements,
     };
     operands.min(Form::ExpressionAfterStatements)
@@ -563,6 +561,36 @@ impl Lowering<'_, '_> {
         });
         let (before, values): (Vec<_>, _) = kept.unzip();
         (before.into_iter().flatten().collect(), values)
+    }
+
+    fn updated(
+        &mut self,
+        fields: &[(StoredField, Expr<Type>)],
+        base: &Base<Type>,
+    ) -> (Vec<go::Statement>, Vec<go::Expr>, go::Expr) {
+        let sources = fields.iter().map(|(_, value)| value);
+        match base {
+            Base::Place(FieldPath { local, fields }) => {
+                let (before, values) = self.operands(sources);
+                let root = go::Expr::from(&self.root(*local));
+                (before, values, fields.iter().fold(root, member))
+            }
+            Base::Value(base) => {
+                let lifted = sources.map(|source| {
+                    let lifted = self.fixed(source);
+                    (&source.ty, lifted, self.changes.now())
+                });
+                let lifted: Vec<_> = lifted.collect();
+                let base = self.held(base);
+                let kept = lifted.into_iter().map(|(ty, lifted, read_at)| {
+                    let Lifted { before, value } = self.kept(ty, lifted, read_at);
+                    (before, value)
+                });
+                let (before, values): (Vec<_>, _) = kept.unzip();
+                let before = before.into_iter().flatten().chain(base.before);
+                (before.collect(), values, base.value)
+            }
+        }
     }
 
     fn call(&mut self, source: &Call<Type>) -> Called {
@@ -739,7 +767,6 @@ impl Lowering<'_, '_> {
                 Lifted { before, value }
             }
             Kind::Control(_) | Kind::Taking { .. } => self.held(source),
-            Kind::Stored(value) => self.held(value),
             Kind::Call(call) => {
                 let called = self.call(call);
                 let (callee, arguments) = (called.callee, called.arguments);
@@ -764,18 +791,13 @@ impl Lowering<'_, '_> {
                 kept,
                 base,
             } => {
-                let values = fields.iter().map(|(_, value)| value);
-                let (before, mut values) = self.operands(values.chain([&**base]));
-                let base = values.split_off(fields.len());
+                let (before, values, base) = self.updated(fields, base);
                 let given = fields.iter().zip(values);
                 let given = given.map(|((field, _), value)| set(field, value));
-                let from_base = base.iter().flat_map(|base| {
-                    let kept = kept.iter();
-                    kept.map(|field| set(field, member(base.clone(), field)))
-                });
+                let from_base = kept.iter();
+                let from_base = from_base.map(|field| set(field, member(base.clone(), field)));
                 let fields = given.chain(from_base).collect();
-                let unread = base.into_iter().filter(|_| kept.is_empty());
-                let unread = unread.map(go::Statement::Discard);
+                let unread = kept.is_empty().then_some(go::Statement::Discard(base));
                 let before = before.into_iter().chain(unread).collect();
                 let item = item(self.support.named, &source.ty, name);
                 let value = go::Expr::Struct { item, fields };

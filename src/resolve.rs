@@ -1275,8 +1275,8 @@ mod tests {
     use crate::parse::parse;
     use crate::primitive::{Arithmetic, Equality, Logical, Operator, Ordering, Sign};
     use crate::program::{
-        Block, Call, Callee, Constructed, Control, Expr, Failure, Kind, Let, Local, LocalId,
-        Statement, StrMethod, Usage,
+        Base, Block, Call, Callee, Constructed, Control, Expr, Failure, FieldPath, Kind, Let,
+        Local, LocalId, Statement, StrMethod, Usage,
     };
 
     #[test]
@@ -2598,9 +2598,9 @@ mod tests {
                 name: ExportedName::from("S"),
                 fields: fields.collect(),
                 kept,
-                base: Box::new(Expr {
-                    ty: ty.clone(),
-                    kind: Kind::Local(LocalId(0)),
+                base: Base::Place(FieldPath {
+                    local: LocalId(0),
+                    fields: vec![],
                 }),
             };
             let expected = Some(Box::new(Expr { ty, kind }));
@@ -2609,29 +2609,57 @@ mod tests {
     }
 
     #[test]
-    fn when_resolve_with_base_then_returns_it_stored_unless_it_is_a_place() {
+    fn when_resolve_with_base_that_is_a_place_then_returns_its_local_with_the_fields() {
         let cases = [
-            ("s", false),
-            ("*r", false),
-            ("t.s", false),
-            ("(*u).s", false),
-            ("g()", true),
-            ("S { a: 1, b: 2 }", true),
-            ("v[0]", true),
-            ("s.clone()", true),
+            ("s", 0, vec![]),
+            ("*r", 1, vec![]),
+            ("*&s", 0, vec![]),
+            ("t.s", 2, vec!["s"]),
+            ("(*u).t.s", 3, vec!["t", "s"]),
         ];
-        for (base, is_stored) in cases {
+        for (base, local, fields) in cases {
             let source = format!(
-                "#[derive(Clone, Copy)] struct S {{ a: u8, b: u8 }} struct T {{ s: S }} fn g() -> S {{ S {{ a: 1, b: 2 }} }}
-                fn f(s: S, r: &S, t: T, u: &T, v: &[S]) -> S {{ S {{ a: 1, ..{base} }} }}"
+                "struct S {{ a: u8 }} struct T {{ s: S }} struct U {{ t: T }}
+                fn f(s: S, r: &S, t: T, u: &U) -> S {{ S {{ ..{base} }} }}"
+            );
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
+            let fields = fields.into_iter().map(|name| StoredField {
+                name: ExportedName::from(name),
+                storage: Storage::Direct,
+            });
+            let expected = Base::Place(FieldPath {
+                local: LocalId(local),
+                fields: fields.collect(),
+            });
+            let value = program.functions[0].body.value.as_ref().unwrap();
+            let is_expected = matches!(&value.kind, Kind::Update { base, .. } if *base == expected);
+            assert!(is_expected, "{base}: {value:?}");
+        }
+    }
+
+    #[test]
+    fn when_resolve_with_base_that_is_no_place_then_returns_it_as_a_value() {
+        for base in [
+            "g()",
+            "R { a: 1 }",
+            "v[0].s",
+            "s.clone()",
+            "{ let b = 1; s }",
+        ] {
+            let source = format!(
+                "#[derive(Clone)] struct S {{ a: u8, s: R }} #[derive(Clone)] struct R {{ a: u8 }}
+                fn g() -> R {{ R {{ a: 1 }} }} fn f(s: R, v: &[S]) -> R {{ R {{ ..{base} }} }}"
             );
             let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
             let value = program.functions[1].body.value.as_ref().unwrap();
-            let is_expected = matches!(
+            let is_value = matches!(
                 &value.kind,
-                Kind::Update { base, .. } if matches!(base.kind, Kind::Stored(_)) == is_stored
+                Kind::Update {
+                    base: Base::Value(_),
+                    ..
+                }
             );
-            assert!(is_expected, "{base}: {value:?}");
+            assert!(is_value, "{base}: {value:?}");
         }
     }
 

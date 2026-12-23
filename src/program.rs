@@ -584,9 +584,8 @@ pub(crate) enum Kind<T, I = Integer> {
         name: ExportedName,
         fields: Vec<(StoredField, Expr<T, I>)>,
         kept: Vec<StoredField>,
-        base: Box<Expr<T, I>>,
+        base: Base<T, I>,
     },
-    Stored(Box<Expr<T, I>>),
     Constructed(Constructed<Box<Expr<T, I>>, T>),
     StrMethod {
         method: StrMethod,
@@ -626,6 +625,18 @@ pub(crate) enum Kind<T, I = Integer> {
         failure: Failure<T>,
     },
     Control(Control<T, I>),
+}
+
+#[derive(Debug, PartialEq)]
+pub(crate) struct FieldPath {
+    pub(crate) local: LocalId,
+    pub(crate) fields: Vec<StoredField>,
+}
+
+#[derive(Debug, PartialEq)]
+pub(crate) enum Base<T, I = Integer> {
+    Place(FieldPath),
+    Value(Box<Expr<T, I>>),
 }
 
 #[derive(Debug, PartialEq)]
@@ -1114,6 +1125,36 @@ impl<T, I> Control<T, I> {
     }
 }
 
+impl<T, I> From<Expr<T, I>> for Base<T, I> {
+    fn from(base: Expr<T, I>) -> Self {
+        match base.field_path() {
+            Some(path) => Base::Place(path),
+            None => Base::Value(Box::new(base)),
+        }
+    }
+}
+
+impl<T, I> Base<T, I> {
+    fn any(&self, holds: &impl Fn(&T) -> bool) -> bool {
+        match self {
+            Base::Place(_) => false,
+            Base::Value(value) => value.any(holds),
+        }
+    }
+
+    fn map<U, J>(
+        self,
+        ty: &impl Fn(T) -> U,
+        integer: &impl Fn(I) -> J,
+        read: &HashSet<LocalId>,
+    ) -> Base<U, J> {
+        match self {
+            Base::Place(path) => Base::Place(path),
+            Base::Value(value) => Base::Value(Box::new(value.map(ty, integer, read))),
+        }
+    }
+}
+
 impl<T, I> LoopForm<T, I> {
     fn any(&self, holds: &impl Fn(&T) -> bool) -> bool {
         match self {
@@ -1155,12 +1196,19 @@ impl<T, I> LoopForm<T, I> {
 }
 
 impl<T, I> Expr<T, I> {
-    pub(crate) fn is_place(&self) -> bool {
+    fn field_path(&self) -> Option<FieldPath> {
         match &self.kind {
-            Kind::Local(_) => true,
-            Kind::Borrow(operand) | Kind::Dereference(operand) => operand.is_place(),
-            Kind::Field { receiver, .. } => receiver.is_place(),
-            _ => false,
+            Kind::Local(local) => Some(FieldPath {
+                local: *local,
+                fields: Vec::new(),
+            }),
+            Kind::Borrow(operand) | Kind::Dereference(operand) => operand.field_path(),
+            Kind::Field { receiver, field } => {
+                let mut path = receiver.field_path()?;
+                path.fields.push(field.clone());
+                Some(path)
+            }
+            _ => None,
         }
     }
 
@@ -1183,7 +1231,6 @@ impl<T, I> Expr<T, I> {
             }
             Kind::Borrow(operand)
             | Kind::Clone(operand)
-            | Kind::Stored(operand)
             | Kind::Dereference(operand)
             | Kind::Not(operand)
             | Kind::Negative(operand)
@@ -1289,9 +1336,8 @@ impl<T, I> Expr<T, I> {
                     .map(|(field, value)| (field, value.map(ty, integer, read)))
                     .collect(),
                 kept,
-                base: Box::new(base.map(ty, integer, read)),
+                base: base.map(ty, integer, read),
             },
-            Kind::Stored(value) => Kind::Stored(Box::new(value.map(ty, integer, read))),
             Kind::Constructed(constructed) => Kind::Constructed(
                 constructed.map(|payload| Box::new(payload.map(ty, integer, read)), ty),
             ),
