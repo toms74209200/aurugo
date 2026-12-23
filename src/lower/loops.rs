@@ -11,7 +11,6 @@ pub(super) struct Enclosing {
     destination: Destination,
 }
 
-#[derive(Clone, Copy)]
 pub(super) enum Innermost {
     Loop,
     Switch,
