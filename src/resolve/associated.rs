@@ -319,13 +319,19 @@ fn words(ty: &syntax::Type) -> String {
 fn method(definitions: &[&syntax::Definition], rust_name: &str) -> ExportedName {
     let name = ExportedName::from(rust_name);
     let mut fields = definitions.iter().flat_map(|definition| {
-        let fields: &[syntax::Field] = match &definition.content {
-            syntax::Content::Struct(fields) => fields,
-            syntax::Content::Enum(_) => &[],
+        let fields: Vec<ExportedName> = match &definition.content {
+            syntax::Content::Struct(syntax::Fields::Named(fields)) => {
+                let names = fields.iter().map(|field| field.name.text.as_str());
+                names.map(ExportedName::from).collect()
+            }
+            syntax::Content::Struct(syntax::Fields::Tuple(types)) => {
+                (0..types.len()).map(ExportedName::unnamed).collect()
+            }
+            syntax::Content::Struct(syntax::Fields::Unit) | syntax::Content::Enum(_) => Vec::new(),
         };
-        fields.iter().map(|field| field.name.text.as_str())
+        fields
     });
-    match fields.any(|field| ExportedName::from(field) == name) {
+    match fields.any(|field| field == name) {
         true => name.getter(),
         false => name,
     }
@@ -356,6 +362,24 @@ mod tests {
                 Some(Position::BeforeName),
             ),
             ("struct S { b: u8 }", "fn b() {}", "SB", None),
+            (
+                "struct S(u8, u8);",
+                "fn field1(&self) {}",
+                "GetField1",
+                Some(Position::BeforeName),
+            ),
+            (
+                "struct S(u8, u8);",
+                "fn field2(&self) {}",
+                "Field2",
+                Some(Position::BeforeName),
+            ),
+            (
+                "struct S;",
+                "fn field0(&self) {}",
+                "Field0",
+                Some(Position::BeforeName),
+            ),
             (
                 "enum S { B }",
                 "fn f(self) {}",

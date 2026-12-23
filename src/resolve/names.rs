@@ -5,7 +5,7 @@ use crate::error::{Error, Reason};
 use crate::modules::{ModuleId, Modules};
 use crate::program::{TraitId, TypeId};
 use crate::resolve::{HASH_MAP, variants_of};
-use crate::syntax::{self, Imported, Visibility, Visible};
+use crate::syntax::{self, Content, Fields, Imported, Visibility, Visible};
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub(super) enum Namespace {
@@ -67,10 +67,22 @@ impl<'a> TryFrom<&'a Modules> for Names<'a> {
             definitions.map(move |definition| (module, definition))
         });
         let types = definitions.clone().zip((0..).map(TypeId));
-        let types = types.map(|((module, Visible { visibility, item }), id)| {
+        let types = types.flat_map(|((module, Visible { visibility, item }), id)| {
             let name = &item.name.text;
-            let item = NamedItem::Defined(id);
-            entry(module, Namespace::Types, name, *visibility, item)
+            let namespaces = match item.content {
+                Content::Struct(Fields::Unit | Fields::Tuple(_)) => &NAMESPACES[..],
+                Content::Struct(Fields::Named(_)) | Content::Enum(_) => &[Namespace::Types],
+            };
+            let namespaces = namespaces.iter();
+            namespaces.map(move |namespace| {
+                entry(
+                    module,
+                    *namespace,
+                    name,
+                    *visibility,
+                    NamedItem::Defined(id),
+                )
+            })
         });
         let traits = modules.items().flat_map(|(module, items)| {
             let traits = items.traits.iter();
@@ -479,6 +491,33 @@ mod tests {
             .map(|function| &function.locals[0].ty);
         let [a, b] = [0, 1].map(|id| Type::Defined(TypeId(id), vec![]));
         assert_eq!(types.collect::<Vec<_>>(), [&b, &a]);
+    }
+
+    #[test]
+    fn when_resolve_with_use_of_struct_without_named_fields_then_returns_its_values() {
+        let cases = [
+            ("use a::S;", "S(1)", 0),
+            ("use a::S as T;", "T(1)", 0),
+            ("use a::*;", "S(1)", 0),
+            ("", "a::S(1)", 0),
+            ("use a::U;", "U", 1),
+            ("use a::*;", "U", 1),
+            ("use a::U as T;", "T", 1),
+            ("", "a::U", 1),
+        ];
+        for (used, value, id) in cases {
+            let source = format!(
+                "{used} mod a {{ pub struct S(pub u8); pub struct U; }} fn f() {{ let b = {value}; }}"
+            );
+            let file = Path::new("a.rs");
+            let (_, modules) = load::<Refusal>(file, &source, &|_| Ok(None)).unwrap();
+            let program = resolve(&modules).unwrap();
+            let expected = Type::Defined(TypeId(id), vec![]);
+            assert_eq!(
+                program.functions[0].locals[0].ty, expected,
+                "{used} {value}"
+            );
+        }
     }
 
     #[test]

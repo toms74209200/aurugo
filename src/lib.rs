@@ -156,7 +156,7 @@ mod tests {
     fn when_transpile_with_unsupported_source_then_returns_its_place() {
         let args = Args::parse(&["src/a.rs".into(), "out/p".into()]).unwrap();
         let cases = [
-            ("\nstruct S;", "src/a.rs: line 2: unsupported: `;`"),
+            ("\nstruct S =", "src/a.rs: line 2: unsupported: `=`"),
             (
                 "\n\nfn f() -> f64 { a }",
                 "src/a.rs: line 3: unsupported: type `f64`",

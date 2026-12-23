@@ -5,6 +5,8 @@ const SEED: u64 = 5;
 const FUNCTIONS: usize = 2000;
 const MODULES: usize = 4;
 const DEEPEST: u32 = 5;
+const UNNAMED: usize = 1;
+const POSITIONS: [&str; 4] = ["0", "1", "2", "3"];
 const STRUCTS: usize = 6;
 const HELD: [Type; 4] = [
     Type::U8,
@@ -548,7 +550,10 @@ impl Generator {
             .chain(library)
             .chain(collections)
             .collect();
-        let names = self.shuffled(&FIELDS);
+        let names = match id {
+            UNNAMED => POSITIONS.to_vec(),
+            _ => self.shuffled(&FIELDS),
+        };
         let count = 2 + self.below(3);
         let fields = names.into_iter().take(count);
         fields.map(|name| (name, self.one_of(&types))).collect()
@@ -941,16 +946,37 @@ impl Generator {
 
     fn literal(&mut self, id: usize, scope: &Scope, depth: u32) -> String {
         let fields = self.structs[id].clone();
-        let fields = self.shuffled(&fields).into_iter().map(|(name, ty)| {
-            if self.is_copy(ty) && variables(scope, ty).contains(&name) {
-                return name.to_string();
-            }
-            let value = self.expr(ty, Literals::TypedByContext, scope, depth);
-            format!("{name}: {value}")
-        });
-        let fields = fields.collect::<Vec<_>>().join(", ");
         let name = Type::Struct(id).in_rust().replacen('<', "::<", 1);
-        format!("{name} {{ {fields} }}")
+        let typed = Literals::TypedByContext;
+        if id == UNNAMED && self.below(2) == 0 {
+            let values = fields
+                .iter()
+                .map(|(_, ty)| self.expr(*ty, typed, scope, depth));
+            return format!("{name}({})", values.collect::<Vec<_>>().join(", "));
+        }
+        let shuffled = self.shuffled(&fields);
+        let (given, base) = match self.below(3) {
+            0 => {
+                let (given, kept) = shuffled.split_at(self.below(fields.len() + 1));
+                let variables = variables(scope, Type::Struct(id));
+                let base =
+                    match variables.is_empty() || !kept.iter().all(|(_, ty)| self.is_copy(*ty)) {
+                        true => self.expr(Type::Struct(id), typed, scope, depth),
+                        false => self.one_of(&variables).to_string(),
+                    };
+                (given, format!("..{base}"))
+            }
+            _ => (&shuffled[..], String::new()),
+        };
+        let given = given.iter().map(|(name, ty)| {
+            if self.is_copy(*ty) && variables(scope, *ty).contains(name) {
+                return format!("{name}, ");
+            }
+            let value = self.expr(*ty, typed, scope, depth);
+            format!("{name}: {value}, ")
+        });
+        let given: String = given.collect();
+        format!("{name} {{ {given}{base} }}")
     }
 
     fn field(&mut self, ty: Type, scope: &Scope, depth: u32) -> Option<String> {
@@ -2503,10 +2529,16 @@ fn main() -> Result<(), Error> {
         let fields = generator.structs[id]
             .iter()
             .zip(["", "pub ", "pub(crate) "].iter().cycle());
-        let fields = fields
-            .map(|((name, ty), visibility)| format!("    {visibility}{name}: {},\n", ty.in_rust()));
+        let fields = fields.map(|((name, ty), visibility)| match id {
+            UNNAMED => format!("    {visibility}{},\n", ty.in_rust()),
+            _ => format!("    {visibility}{name}: {},\n", ty.in_rust()),
+        });
         let fields: String = fields.collect();
-        format!("#[derive({copy}Clone, Debug, PartialEq)]\npub struct S{id} {{\n{fields}}}\n")
+        let fields = match id {
+            UNNAMED => format!("(\n{fields});"),
+            _ => format!(" {{\n{fields}}}"),
+        };
+        format!("#[derive({copy}Clone, Debug, PartialEq)]\npub struct S{id}{fields}\n")
     });
     let structs: String = structs.collect();
     let enums = (0..generator.enums.len()).map(|id| {

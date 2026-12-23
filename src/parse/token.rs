@@ -96,6 +96,16 @@ pub(crate) fn integer(input: Input<'_>) -> Parsed<'_, (u128, Option<String>)> {
     integer(input)
 }
 
+pub(crate) fn position(input: Input<'_>) -> Parsed<'_, syntax::Name> {
+    let position = token("a position", |token| {
+        matches!(token.kind, Kind::Integer { .. }).then(|| syntax::Name {
+            line: token.line,
+            text: token.text.to_string(),
+        })
+    });
+    position(input)
+}
+
 pub(crate) fn string(input: Input<'_>) -> Parsed<'_, String> {
     let string = token("a string", |token| match &token.kind {
         Kind::Text(text) => Some(text.value.clone()),

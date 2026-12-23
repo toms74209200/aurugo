@@ -104,7 +104,7 @@ pub(crate) struct Definition {
 
 #[derive(Debug, PartialEq)]
 pub(crate) enum Content {
-    Struct(Vec<Field>),
+    Struct(Fields<Type, Field>),
     Enum(Vec<Variant>),
 }
 
@@ -316,6 +316,11 @@ pub(crate) enum Kind {
     Path {
         path: Path,
         fields: Fields<Expr, (Name, Expr)>,
+    },
+    Update {
+        path: Path,
+        fields: Vec<(Name, Expr)>,
+        base: Box<Expr>,
     },
     Macro(Macro),
     Method {

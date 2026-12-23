@@ -580,6 +580,12 @@ pub(crate) enum Kind<T, I = Integer> {
         name: ExportedName,
         fields: Vec<(StoredField, Expr<T, I>)>,
     },
+    Update {
+        name: ExportedName,
+        fields: Vec<(StoredField, Expr<T, I>)>,
+        kept: Vec<StoredField>,
+        base: Base<T, I>,
+    },
     Constructed(Constructed<Box<Expr<T, I>>, T>),
     StrMethod {
         method: StrMethod,
@@ -619,6 +625,18 @@ pub(crate) enum Kind<T, I = Integer> {
         failure: Failure<T>,
     },
     Control(Control<T, I>),
+}
+
+#[derive(Debug, PartialEq)]
+pub(crate) struct FieldPath {
+    pub(crate) local: LocalId,
+    pub(crate) fields: Vec<StoredField>,
+}
+
+#[derive(Debug, PartialEq)]
+pub(crate) enum Base<T, I = Integer> {
+    Place(FieldPath),
+    Value(Box<Expr<T, I>>),
 }
 
 #[derive(Debug, PartialEq)]
@@ -1107,6 +1125,36 @@ impl<T, I> Control<T, I> {
     }
 }
 
+impl<T, I> From<Expr<T, I>> for Base<T, I> {
+    fn from(base: Expr<T, I>) -> Self {
+        match base.field_path() {
+            Some(path) => Base::Place(path),
+            None => Base::Value(Box::new(base)),
+        }
+    }
+}
+
+impl<T, I> Base<T, I> {
+    fn any(&self, holds: &impl Fn(&T) -> bool) -> bool {
+        match self {
+            Base::Place(_) => false,
+            Base::Value(value) => value.any(holds),
+        }
+    }
+
+    fn map<U, J>(
+        self,
+        ty: &impl Fn(T) -> U,
+        integer: &impl Fn(I) -> J,
+        read: &HashSet<LocalId>,
+    ) -> Base<U, J> {
+        match self {
+            Base::Place(path) => Base::Place(path),
+            Base::Value(value) => Base::Value(Box::new(value.map(ty, integer, read))),
+        }
+    }
+}
+
 impl<T, I> LoopForm<T, I> {
     fn any(&self, holds: &impl Fn(&T) -> bool) -> bool {
         match self {
@@ -1148,6 +1196,22 @@ impl<T, I> LoopForm<T, I> {
 }
 
 impl<T, I> Expr<T, I> {
+    fn field_path(&self) -> Option<FieldPath> {
+        match &self.kind {
+            Kind::Local(local) => Some(FieldPath {
+                local: *local,
+                fields: Vec::new(),
+            }),
+            Kind::Borrow(operand) | Kind::Dereference(operand) => operand.field_path(),
+            Kind::Field { receiver, field } => {
+                let mut path = receiver.field_path()?;
+                path.fields.push(field.clone());
+                Some(path)
+            }
+            _ => None,
+        }
+    }
+
     fn any(&self, holds: &impl Fn(&T) -> bool) -> bool {
         let inside = match &self.kind {
             Kind::Bool(_)
@@ -1196,6 +1260,9 @@ impl<T, I> Expr<T, I> {
             Kind::Formatted(message) => message.any(holds),
             Kind::List(values) => values.iter().any(|value| value.any(holds)),
             Kind::Struct { fields, .. } => fields.iter().any(|(_, value)| value.any(holds)),
+            Kind::Update { fields, base, .. } => {
+                base.any(holds) || fields.iter().any(|(_, value)| value.any(holds))
+            }
             Kind::Constructed(constructed) => {
                 let payload = constructed.payload();
                 payload.is_some_and(|payload| payload.any(holds))
@@ -1256,6 +1323,20 @@ impl<T, I> Expr<T, I> {
                     .into_iter()
                     .map(|(field, value)| (field, value.map(ty, integer, read)))
                     .collect(),
+            },
+            Kind::Update {
+                name,
+                fields,
+                kept,
+                base,
+            } => Kind::Update {
+                name,
+                fields: fields
+                    .into_iter()
+                    .map(|(field, value)| (field, value.map(ty, integer, read)))
+                    .collect(),
+                kept,
+                base: base.map(ty, integer, read),
             },
             Kind::Constructed(constructed) => Kind::Constructed(
                 constructed.map(|payload| Box::new(payload.map(ty, integer, read)), ty),

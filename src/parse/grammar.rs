@@ -8,8 +8,8 @@ use crate::parse::combinator::{
 };
 use crate::parse::format::format;
 use crate::parse::token::{
-    enclosed, end, integer, keyword, label, lifetime, line, name, no_bracket, outer, own, string,
-    symbol, word,
+    enclosed, end, integer, keyword, label, lifetime, line, name, no_bracket, outer, own, position,
+    string, symbol, word,
 };
 use crate::primitive::{
     Arithmetic, Division, Ending, Equality, Limit, Logical, Operator, Ordering, Sign, Stream,
@@ -251,19 +251,22 @@ fn definition(input: Input<'_>) -> Parsed<'_, Definition> {
         generics: Generics::new(declared, conditions),
         content,
     };
-    let fields = map(expecting("named fields", named_fields), Content::Struct);
+    let tuple = (tuple_fields, optional(conditions), symbol(";"));
+    let tuple = sequence(tuple, |(fields, conditions, ())| {
+        (conditions, Fields::Tuple(fields))
+    });
+    let unit = map(symbol(";"), |()| Fields::Unit);
+    let other = either((map(named_fields, Fields::Named), unit));
+    let other = (optional(conditions), expecting("fields or ;", other));
+    let fields = either((tuple, sequence(other, identity)));
     let variants = enclosed("{", separated(variant, symbol(",")), "}");
     let variants = map(variants, Content::Enum);
     let definition = either((
         sequence(
-            (
-                keyword("struct"),
-                name,
-                optional(type_parameters),
-                optional(conditions),
-                fields,
-            ),
-            |(_, name, declared, conditions, content)| build(name, declared, conditions, content),
+            (keyword("struct"), name, optional(type_parameters), fields),
+            |(_, name, declared, (conditions, fields))| {
+                build(name, declared, conditions, Content::Struct(fields))
+            },
         ),
         sequence(
             (
@@ -358,13 +361,18 @@ fn conditions(input: Input<'_>) -> Parsed<'_, Vec<Bounded>> {
 }
 
 fn variant(input: Input<'_>) -> Parsed<'_, Variant> {
-    let types = enclosed("(", separated(ty, symbol(",")), ")");
-    let fields = either((map(types, Fields::Tuple), map(named_fields, Fields::Named)));
+    let tuple = map(tuple_fields, Fields::Tuple);
+    let fields = either((tuple, map(named_fields, Fields::Named)));
     let variant = sequence((name, optional(fields)), |(name, fields)| {
         let fields = fields.unwrap_or(Fields::Unit);
         Variant { name, fields }
     });
     variant(input)
+}
+
+fn tuple_fields(input: Input<'_>) -> Parsed<'_, Vec<Type>> {
+    let field = sequence((optional(visibility), ty), |(_, ty)| ty);
+    enclosed("(", separated(field, symbol(",")), ")")(input)
 }
 
 fn named_fields(input: Input<'_>) -> Parsed<'_, Vec<Field>> {
@@ -861,16 +869,20 @@ fn expr_before_block(input: Input<'_>) -> Parsed<'_, Expr> {
 type Rule<T> = for<'a> fn(Input<'a>) -> Parsed<'a, T>;
 
 fn named(input: Input<'_>) -> Parsed<'_, Kind> {
-    let values = either((map(values, Fields::Named), map(arguments, Fields::Tuple)));
+    let arguments = map(arguments, |values| AfterPath::Fields(Fields::Tuple(values)));
+    let values = either((values, arguments));
     with_name(values)(input)
 }
 
 fn named_before_block(input: Input<'_>) -> Parsed<'_, Kind> {
-    with_name(map(arguments, Fields::Tuple))(input)
+    with_name(map(arguments, |values| {
+        AfterPath::Fields(Fields::Tuple(values))
+    }))(input)
 }
 
 enum AfterPath {
     Fields(Fields<Expr, (Name, Expr)>),
+    Update(Vec<(Name, Expr)>, Box<Expr>),
     Macro(Macro),
 }
 
@@ -979,7 +991,7 @@ fn invocation<'a>(path: &Path, input: Input<'a>) -> Parsed<'a, Macro> {
     }
 }
 
-fn with_name<'a>(values: impl Parser<'a, Fields<Expr, (Name, Expr)>>) -> impl Parser<'a, Kind> {
+fn with_name<'a>(values: impl Parser<'a, AfterPath>) -> impl Parser<'a, Kind> {
     let arguments = map(type_arguments, AfterColons::Arguments);
     let segment = either((arguments, map(either((name, outer)), AfterColons::Name)));
     let segment = sequence((symbol("::"), segment), |(_, segment)| segment);
@@ -999,7 +1011,6 @@ fn with_name<'a>(values: impl Parser<'a, Fields<Expr, (Name, Expr)>>) -> impl Pa
             },
         })
     });
-    let values = map(values, AfterPath::Fields);
     let with_after = dependent(path, move |path, input| {
         let invocation = |input| invocation(path, input);
         let invoked = sequence((symbol("!"), invocation), |(_, invoked)| {
@@ -1010,6 +1021,7 @@ fn with_name<'a>(values: impl Parser<'a, Fields<Expr, (Name, Expr)>>) -> impl Pa
     map(with_after, |(path, after)| match after {
         Some(AfterPath::Macro(invoked)) => Kind::Macro(invoked),
         Some(AfterPath::Fields(fields)) => Kind::Path { path, fields },
+        Some(AfterPath::Update(fields, base)) => Kind::Update { path, fields, base },
         None if path.of.is_none() && path.last.arguments.is_empty() => {
             Kind::Local(path.last.name.text)
         }
@@ -1225,16 +1237,15 @@ fn step(input: Input<'_>) -> Parsed<'_, Step> {
     let called = sequence((optional(types), arguments), |(types, arguments)| {
         (types.unwrap_or_default(), arguments)
     });
-    let member = sequence(
-        (symbol("."), name, optional(called)),
-        |(_, name, called)| match called {
-            Some((types, values)) => {
-                let arguments = types;
-                Step::Method(Segment { name, arguments }, values)
-            }
-            None => Step::Field(name),
-        },
-    );
+    let named = sequence((name, optional(called)), |(name, called)| match called {
+        Some((types, values)) => {
+            let arguments = types;
+            Step::Method(Segment { name, arguments }, values)
+        }
+        None => Step::Field(name),
+    });
+    let member = expecting("a name", either((named, map(position, Step::Field))));
+    let member = sequence((symbol("."), member), |(_, member)| member);
     let question = sequence((line, symbol("?")), |(line, ())| Step::Try(line));
     either((question, member))(input)
 }
@@ -1276,7 +1287,7 @@ fn member(receiver: Expr, step: Step) -> Expr {
     Expr { line, kind }
 }
 
-fn values(input: Input<'_>) -> Parsed<'_, Vec<(Name, Expr)>> {
+fn values(input: Input<'_>) -> Parsed<'_, AfterPath> {
     let value = sequence((symbol(":"), expr), |(_, value)| value);
     let field = sequence((name, optional(value)), |(name, value)| {
         let variable = || Expr {
@@ -1286,7 +1297,23 @@ fn values(input: Input<'_>) -> Parsed<'_, Vec<(Name, Expr)>> {
         let value = value.unwrap_or_else(variable);
         (name, value)
     });
-    enclosed("{", separated(field, symbol(",")), "}")(input)
+    let at_position = sequence((position, symbol(":"), expr), |(name, _, value)| {
+        (name, value)
+    });
+    let end = either((symbol(","), ahead(symbol("}"))));
+    let field = sequence((either((field, at_position)), end), |(field, ())| {
+        ControlFlow::Continue(field)
+    });
+    let base = sequence((symbol(".."), expr, symbol("}")), |((), base, ())| {
+        ControlFlow::Break(Some(Box::new(base)))
+    });
+    let end = map(symbol("}"), |()| ControlFlow::Break(None));
+    let fields = nested(until_break(either((field, base, end))));
+    let values = sequence((symbol("{"), fields), |(_, (fields, base))| match base {
+        None => AfterPath::Fields(Fields::Named(fields)),
+        Some(base) => AfterPath::Update(fields, base),
+    });
+    values(input)
 }
 
 fn arguments(input: Input<'_>) -> Parsed<'_, Vec<Expr>> {

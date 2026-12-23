@@ -239,8 +239,10 @@ mod tests {
             ("impl A for &S {}", "&", "a name"),
             ("impl S { fn f(self: S) {} }", ":", ")"),
             ("impl S { fn f(a: u8, self) {} }", "self", ")"),
-            ("struct S;", ";", "named fields"),
-            ("struct S(u8);", "(", "named fields"),
+            ("struct S", "end of file", "fields or ;"),
+            ("struct S(u8) {}", "{", ";"),
+            ("struct S(a: u8);", ":", ")"),
+            ("struct S<T> where T: A (T);", "(", "fields or ;"),
             ("struct S { a }", "}", ":"),
             ("struct S { a: T<u8 }", "}", ">"),
             ("fn f() -> T<u8>::A { a }", "::", "{"),
@@ -326,10 +328,12 @@ mod tests {
             ),
             ("fn f() -> usize { { a }.len() - 1 }", "-", "}"),
             ("fn f() -> bool { a == b\"a\" }", "b\"a\"", "an expression"),
-            ("fn f() -> bool { a.0 }", "0", "a name"),
+            ("fn f() { a.; }", ";", "a name"),
+            ("fn f() { a.0(b); }", "(", "}"),
+            ("fn f() { S { 0 } }", "}", ":"),
+            ("fn f() { S { ..a, } }", ",", "}"),
+            ("fn f() { S { a ..b } }", "..", "}"),
             ("fn f() -> bool { a.b { c } }", "{", "}"),
-            ("fn f() -> S { S { a: 1, ..b } }", "..", "}"),
-            ("fn f() -> S { S { 0: 1 } }", "0", "}"),
             ("fn f() -> S { S { a = 1 } }", "=", "}"),
             ("fn f() -> S { S { a: } }", "}", "an expression"),
             (
@@ -1360,11 +1364,11 @@ mod tests {
                 line: 1,
                 text: "S".to_string(),
             },
-            content: Content::Struct(vec![
+            content: Content::Struct(Fields::Named(vec![
                 field(2, "b", "u8"),
                 field(3, "type", "String"),
                 field(4, "a", "S"),
-            ]),
+            ])),
         };
         let definitions = parse(0, source).unwrap().items.definitions;
         assert_eq!(definitions[0].item, expected);
@@ -1395,8 +1399,95 @@ mod tests {
         let file = parse(0, "struct S {}").unwrap();
         assert_eq!(
             file.items.definitions[0].item.content,
-            Content::Struct(vec![])
+            Content::Struct(Fields::Named(vec![]))
         );
+    }
+
+    #[test]
+    fn when_parse_with_struct_with_unnamed_fields_then_returns_their_types_in_order() {
+        let cases = [
+            ("struct S();", vec![]),
+            ("struct S(a, pub b);", vec!["a", "b"]),
+            ("struct S(pub(crate) b, a,);", vec!["b", "a"]),
+            ("struct S<T>(T) where T: A;", vec!["T"]),
+        ];
+        for (source, types) in cases {
+            let types = types.into_iter().map(|text| {
+                let line = 1;
+                let text = text.to_string();
+                Type::Value(Box::new(NamedType {
+                    name: (Name { line, text }, vec![]).into(),
+                    arguments: vec![],
+                }))
+            });
+            let definitions = parse(0, source).unwrap().items.definitions;
+            let expected = Content::Struct(Fields::Tuple(types.collect()));
+            assert_eq!(definitions[0].item.content, expected, "{source}");
+        }
+    }
+
+    #[test]
+    fn when_parse_with_unit_struct_then_returns_that_it_has_no_fields() {
+        let definitions = parse(0, "struct S;").unwrap().items.definitions;
+        assert_eq!(definitions[0].item.content, Content::Struct(Fields::Unit));
+    }
+
+    #[test]
+    fn when_parse_with_position_after_a_dot_then_returns_a_field_for_each() {
+        let cases = [
+            ("a.0", vec!["0"]),
+            ("a.0.1", vec!["0", "1"]),
+            ("a.1 .0.12", vec!["1", "0", "12"]),
+        ];
+        for (text, positions) in cases {
+            let local = Expr {
+                line: 1,
+                kind: Kind::Local("a".to_string()),
+            };
+            let positions = positions.into_iter();
+            let expected = positions.fold(local, |receiver, position| Expr {
+                line: 1,
+                kind: Kind::Field {
+                    receiver: Box::new(receiver),
+                    field: Name {
+                        line: 1,
+                        text: position.to_string(),
+                    },
+                },
+            });
+            let file = parse(0, &format!("fn f() -> u8 {{ {text} }}")).unwrap();
+            let value = file.items.functions[0].item.body.value.as_deref();
+            assert_eq!(value, Some(&expected), "{text}");
+        }
+    }
+
+    #[test]
+    fn when_parse_with_base_then_returns_it_apart_from_the_fields() {
+        let expr = |name: &str| Expr {
+            line: 1,
+            kind: Kind::Local(name.to_string()),
+        };
+        let name = |text: &str| Name {
+            line: 1,
+            text: text.to_string(),
+        };
+        let cases = [
+            ("S { ..a }", vec![]),
+            ("S { b: c, ..a }", vec![(name("b"), expr("c"))]),
+            ("S { b, 0: c, ..a }", {
+                vec![(name("b"), expr("b")), (name("0"), expr("c"))]
+            }),
+        ];
+        for (text, fields) in cases {
+            let file = parse(0, &format!("fn f() -> S {{ {text} }}")).unwrap();
+            let expected = Kind::Update {
+                path: name("S").into(),
+                fields,
+                base: Box::new(expr("a")),
+            };
+            let value = file.items.functions[0].item.body.value.as_ref();
+            assert_eq!(value.unwrap().kind, expected, "{text}");
+        }
     }
 
     #[test]
@@ -1463,6 +1554,9 @@ mod tests {
             }),
             ("E::A { b: c }", {
                 variant(Fields::Named(vec![(name("b"), local("c"))]))
+            }),
+            ("E::A { 0: c }", {
+                variant(Fields::Named(vec![(name("0"), local("c"))]))
             }),
             ("&E::A", expr(Kind::Borrow(Box::new(variant(Fields::Unit))))),
         ];
