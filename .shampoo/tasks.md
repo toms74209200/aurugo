@@ -11,6 +11,6 @@ The goal is aurugo as `docs/design.md` describes it.
 - A mistranslation, where the Go code compiles but behaves differently, comes before new coverage
 - The agent that runs the loop does not write the code: it gives each task to an agent of its own, and the review to another one
 - A task that needs a new structure is designed before it is implemented, by an agent that tries the risky parts in code first
-- The edit checks run on the working tree after every tool call of every agent, so a broken tree is counted again with each change to it. What they report is fixed before anything else is changed, and a wide change is made in steps that each pass them
+- The edit checks run on the working tree after every tool call of every agent, so each change to a broken tree counts as another failure of the checks. What they report is fixed before anything else is changed, and a wide change is made in steps that each pass them
 - An experiment that breaks the code, such as removing derives one by one, translating wrongly on purpose or comparing ways to fix a test, is done in a copy outside the working tree
 - What is learned about how to work goes into the policies, the rules or this file, where every agent reads it, not into the memory of one agent
