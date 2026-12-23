@@ -1982,6 +1982,11 @@ mod tests {
                 "Vec",
             ),
             (
+                "fn f(a: &[u8]) { for (b, c) in a {} }",
+                "pattern of a loop over",
+                "&[_]",
+            ),
+            (
                 "fn f(a: HashMap<u8, u8>) { for b in a {} }",
                 "pattern of a loop over",
                 "HashMap",

@@ -376,9 +376,8 @@ impl Inference<'_> {
                     value: variable(second, value),
                 });
             }
-            (Value::Vec(_) | Value::Slice(_), _) if references < 2 => {
-                ("pattern of a loop over", "Vec")
-            }
+            (Value::Vec(_), _) if references < 2 => ("pattern of a loop over", "Vec"),
+            (Value::Slice(_), _) if references < 2 => ("pattern of a loop over", "&[_]"),
             (Value::HashMap(..), _) if references < 2 => ("pattern of a loop over", "HashMap"),
             (Value::Option(_), _) => ("loop over", "Option"),
             (Value::Result(..), _) => ("loop over", "Result"),
