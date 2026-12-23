@@ -90,18 +90,19 @@ impl ExportedName {
         ExportedName(format!("{definition}{inside}"))
     }
 
-    pub(crate) fn free(
-        &self,
-        from: usize,
-        is_taken: &impl Fn(&ExportedName) -> bool,
-    ) -> (usize, ExportedName) {
-        let numbers = from..=from * 2;
-        let mut names = numbers.map(|number| match number {
-            1 => (number, self.clone()),
-            _ => (number, ExportedName(format!("{self}{number}"))),
-        });
-        let free = names.find(|(_, name)| !is_taken(name));
-        free.unwrap_or_else(|| self.free(from * 2 + 1, is_taken))
+    pub(crate) fn free(&self, is_taken: &impl Fn(&ExportedName) -> bool) -> ExportedName {
+        match is_taken(self) {
+            true => self.numbered(2, is_taken),
+            false => self.clone(),
+        }
+    }
+
+    fn numbered(&self, number: usize, is_taken: &impl Fn(&ExportedName) -> bool) -> ExportedName {
+        let name = ExportedName(format!("{self}{number}"));
+        match is_taken(&name) {
+            true => self.numbered(number + 1, is_taken),
+            false => name,
+        }
     }
 
     pub(crate) fn getter(&self) -> Self {
@@ -348,17 +349,23 @@ mod tests {
     }
 
     #[test]
-    fn when_free_with_taken_names_then_returns_the_next_number() {
+    fn when_free_with_taken_names_then_returns_the_first_free_name() {
         let base = format!("name_{}", RandomState::new().hash_one("base"));
         let base = ExportedName::from(base.as_str());
-        let named = |number: usize| ExportedName(format!("{base}{number}"));
-        for (count, from, number) in [(1, 1, 2), (3, 1, 4), (20, 1, 21), (20, 9, 21), (2, 7, 7)] {
-            let taken = (2..=count).map(named).chain([base.clone()]);
-            let taken: HashSet<ExportedName> = taken.collect();
-            let found = base.free(from, &|name| taken.contains(name));
-            assert_eq!(found, (number, named(number)), "{count} {from}");
+        let numbered = |number: usize| ExportedName(format!("{base}{number}"));
+        let cases = [
+            (vec![], base.clone()),
+            (vec![numbered(2)], base.clone()),
+            (vec![base.clone()], numbered(2)),
+            (vec![base.clone(), numbered(2), numbered(4)], numbered(3)),
+        ];
+        for (taken, expected) in cases {
+            assert_eq!(
+                base.free(&|name| taken.contains(name)),
+                expected,
+                "{taken:?}"
+            );
         }
-        assert_eq!(base.free(1, &|_| false), (1, base.clone()));
     }
 
     #[test]
