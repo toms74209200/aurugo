@@ -182,32 +182,29 @@ fn converted(value: go::Expr, expected: go::Type) -> go::Expr {
 
 fn function(support: &mut Support<'_>, source: &Function) -> go::Function {
     let mut scope = Scope::default();
-    let receiver = source.receiver.map(|receiver| receiver.local);
-    let parameters = receiver.iter().chain(&source.parameters);
-    let parameters = parameters.map(|id| {
-        let Local { name, ty, .. } = &source.locals[id.0];
-        (*id, scope.introduce(name), ty)
-    });
-    let parameters: Vec<(LocalId, LocalName, &Type)> = parameters.collect();
-    let names = parameters.iter().map(|(id, name, _)| (*id, name.clone()));
-    let names = names.collect();
-    let parameters = parameters.into_iter();
-    let parameters = parameters.map(|(_, name, found)| (name, ty(support.named, found)));
-    let parameters: Vec<(LocalName, go::Type)> = parameters.collect();
-    let (receiver, parameters) = match source.receiver {
-        None => (None, parameters),
-        Some(Receiver { local, passing }) => {
-            let (name, of) = parameters[0].clone();
-            let of = match passing {
-                Passing::Value => of,
-                Passing::Pointer => go::Type::Pointer(Box::new(of)),
-            };
-            let others = parameters[1..].iter().cloned();
-            match has_go_methods(support.named.definitions, &source.locals[local.0].ty) {
-                true => (Some((name, of)), others.collect()),
-                false => (None, [(name, of)].into_iter().chain(others).collect()),
-            }
+    let locals = source.receiver.iter().map(|receiver| receiver.local);
+    let locals = locals.chain(source.parameters.iter().copied());
+    let names = locals.map(|id| (id, scope.introduce(&source.locals[id.0].name)));
+    let names: HashMap<LocalId, LocalName> = names.collect();
+    let parameter = |id: &LocalId| {
+        let of = ty(support.named, &source.locals[id.0].ty);
+        (names[id].clone(), of)
+    };
+    let parameters = source.parameters.iter().map(parameter);
+    let receiver = source.receiver.map(|Receiver { local, passing }| {
+        let (name, of) = parameter(&local);
+        match passing {
+            Passing::Value => (name, of),
+            Passing::Pointer => (name, go::Type::Pointer(Box::new(of))),
         }
+    });
+    let definitions = support.named.definitions;
+    let is_go_method = source
+        .receiver
+        .is_some_and(|receiver| has_go_methods(definitions, &source.locals[receiver.local.0].ty));
+    let (receiver, parameters) = match is_go_method {
+        true => (receiver, parameters.collect()),
+        false => (None, receiver.into_iter().chain(parameters).collect()),
     };
     let result = source
         .result
