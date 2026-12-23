@@ -7,8 +7,7 @@ use crate::lower::{Called, Form, Lifted, Lowering, boxed, form, member, name_of_
 use crate::names::HelperName;
 use crate::primitive::{Arithmetic, Integer};
 use crate::program::{
-    Change, ChangingCall, Expr, Kind, LocalId, Place, Position, Step, Storage, StoredField, Taking,
-    Type,
+    Change, ChangingCall, Expr, LocalId, Place, Position, Step, Storage, StoredField, Taking, Type,
 };
 
 enum Evaluated<'a> {
@@ -61,7 +60,7 @@ impl Lowering<'_, '_> {
         let steps = self.evaluated(place, Form::Expression);
         let reached = self.reached(place, steps, Vec::new(), &[]);
         let mut steps = reached.steps.iter();
-        let is_in_place = steps.all(|step| step.is_in_place() && !self.moves(value, step));
+        let is_in_place = steps.all(Settled::is_in_place);
         let statements = if is_in_place && reached.before.is_empty() {
             let opened = self.opened(place, reached.steps);
             self.deliver(value, &Destination::Place(opened.target))
@@ -74,22 +73,6 @@ impl Lowering<'_, '_> {
         };
         self.changes.add(self.names[&place.local].clone());
         statements
-    }
-
-    fn moves(&self, value: &Expr<Type>, step: &Settled<'_>) -> bool {
-        match (&value.kind, step) {
-            (
-                Kind::Taking {
-                    place,
-                    taking: Taking::Call(_),
-                },
-                Settled::Element(index),
-            ) => {
-                let changed = go::Expr::from(&self.root(place.local));
-                index.any(&|part| *part == changed)
-            }
-            _ => false,
-        }
     }
 
     pub(super) fn calculate(
@@ -781,14 +764,184 @@ mod tests {
                 w[s.A] = value",
             ),
             ("w[a] = s.next(1);", "w[a] = s.Next(1)"),
+            (
+                "s.l[0] = s.next(1);",
+                "var value uint = s.Next(1)
+                s.L[0] = value",
+            ),
+            (
+                "w[s.a] = if a == 1 { s.next(1) } else { t.s.next(2) };",
+                "if a == 1 {
+                var value uint = s.Next(1)
+                w[s.A] = value
+                } else {
+                w[s.A] = t.S.Next(2)
+                }",
+            ),
+            (
+                "w[s.a] = match a { 1 => s.next(1), _ => 2 };",
+                "switch a {
+                case 1:
+                var value uint = s.Next(1)
+                w[s.A] = value
+                default:
+                w[s.A] = 2
+                }",
+            ),
+            (
+                "w[s.a] = { s.add(1); s.next(1) };",
+                "{
+                s.Add(1)
+                var value uint = s.Next(1)
+                w[s.A] = value
+                }",
+            ),
+            (
+                "w[s.a] = loop { break s.next(1); };",
+                "for {
+                var value uint = s.Next(1)
+                w[s.A] = value
+                break
+                }",
+            ),
+            (
+                "o[w.len()] = w.pop();",
+                "var option Option[uint] = popLast(&w)
+                o[uint(len(w))] = option",
+            ),
         ];
         for (body, expected) in cases {
             let source = format!(
-                "struct S {{ a: usize }} enum E {{ A(usize), B }} struct T {{ s: S, e: E }}
+                "struct S {{ a: usize, l: Vec<usize> }} enum E {{ A(usize), B }} struct T {{ s: S, e: E }}
                 impl S {{ fn add(&mut self, b: usize) {{ self.a = b; }} fn next(&mut self, b: usize) -> usize {{ b }} }}
                 impl E {{ fn next(&mut self) -> usize {{ 1 }} }}
                 fn c(a: usize) -> usize {{ a }}
-                fn f(mut s: S, mut e: E, mut t: T, mut v: Vec<S>, mut w: Vec<usize>, a: usize) {{ {body} }}"
+                fn g(a: usize, b: usize, c: usize) {{}}
+                fn f(mut s: S, mut e: E, mut t: T, mut v: Vec<S>, mut w: Vec<usize>, mut o: Vec<Option<usize>>, mut a: usize) {{ {body} }}"
+            );
+            let program = resolve(&parse(&source).unwrap()).unwrap();
+            let package = format!("p{}", RandomState::new().hash_one("package"));
+            let package: PackageName = package.parse().unwrap();
+            let file = lower(&package, &program).to_string();
+            let lines = file.lines().skip_while(|line| !line.starts_with("func F("));
+            let lines = lines.skip(1).take_while(|line| *line != "}");
+            let found: Vec<&str> = lines.map(str::trim).collect();
+            let expected: Vec<&str> = expected.lines().map(str::trim).collect();
+            assert_eq!(found, expected, "{body}");
+        }
+    }
+
+    #[test]
+    fn when_changing_with_reads_beside_it_then_returns_them_on_their_side_of_the_call() {
+        let cases = [
+            (
+                "s.a = c(s.next(1)) + s.a;",
+                "var value uint = s.Next(1)
+                s.A = add(C(value), s.A)",
+            ),
+            (
+                "g(s.a, s.next(1), s.l[0]);",
+                "var value2 uint = s.A
+                var value uint = s.Next(1)
+                G(value2, value, s.L[0])",
+            ),
+            (
+                "w = vec![s.l[0], s.next(1), s.a];",
+                "var value uint = s.L[0]
+                var value2 uint = s.Next(1)
+                w = []uint{value, value2, s.A}",
+            ),
+            (
+                "s = S { a: s.a, l: vec![s.next(1)] };",
+                "var value2 uint = s.A
+                var value uint = s.Next(1)
+                s = S{A: value2, L: []uint{value}}",
+            ),
+            (
+                "a = w[s.next(1)] + s.l[0];",
+                "var value uint = s.Next(1)
+                a = add(w[value], s.L[0])",
+            ),
+            (
+                "a = s.l[s.a] - s.next(1);",
+                "var value uint = s.L[s.A]
+                var value2 uint = s.Next(1)
+                a = sub(value, value2)",
+            ),
+            (
+                "if s.a == s.next(1) {}",
+                "var value2 uint = s.A
+                var value uint = s.Next(1)
+                if value2 == value {
+                }",
+            ),
+            (
+                "if s.a == 1 && s.next(1) == s.a {}",
+                "var value bool
+                if s.A == 1 {
+                var value2 uint = s.Next(1)
+                value = value2 == s.A
+                } else {
+                value = false
+                }
+                if value {
+                }",
+            ),
+            (
+                "while s.next(1) < s.a {}",
+                "for {
+                var value uint = s.Next(1)
+                if !(value < s.A) {
+                break
+                }
+                }",
+            ),
+            (
+                "match s.next(s.a) { 1 => a = s.a, _ => {} }",
+                "var value uint = s.Next(s.A)
+                switch value {
+                case 1:
+                a = s.A
+                default:
+                }",
+            ),
+            (
+                "for i in s.a..s.next(1) {}",
+                "var value2 uint = s.A
+                var value uint = s.Next(1)
+                for i := value2; i < value; i++ {
+                }",
+            ),
+            (
+                "w[s.next(1)] = s.a;",
+                "var value2 uint = s.A
+                var value uint = s.Next(1)
+                w[value] = value2",
+            ),
+            (
+                "s.l[s.a] += s.next(1);",
+                "var value uint = s.Next(1)
+                s.L[s.A] = add(s.L[s.A], value)",
+            ),
+            (
+                "w.push(s.a - s.next(2));",
+                "var value2 uint = s.A
+                var value uint = s.Next(2)
+                w = append(w, sub(value2, value))",
+            ),
+            (
+                "s.add(s.a + t.s.next(s.a));",
+                "var value uint = t.S.Next(s.A)
+                s.Add(add(s.A, value))",
+            ),
+        ];
+        for (body, expected) in cases {
+            let source = format!(
+                "struct S {{ a: usize, l: Vec<usize> }} struct T {{ s: S }}
+                impl S {{ fn add(&mut self, b: usize) {{ self.a = b; }} fn next(&mut self, b: usize) -> usize {{ b }} }}
+                fn c(a: usize) -> usize {{ a }}
+                fn g(a: usize, b: usize, c: usize) {{}}
+                fn f(mut s: S, mut t: T, mut w: Vec<usize>, mut a: usize) {{ {body} }}"
             );
             let program = resolve(&parse(&source).unwrap()).unwrap();
             let package = format!("p{}", RandomState::new().hash_one("package"));

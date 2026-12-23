@@ -11,6 +11,17 @@ pub(super) enum Destination {
 }
 
 impl Destination {
+    fn reads(&self, changed: &go::Target) -> bool {
+        match self {
+            Destination::Place(place) => {
+                let (place, changed) = (go::Expr::from(place), go::Expr::from(changed));
+                place.any(&|part| matches!(part, go::Expr::Index { .. }))
+                    && place.any(&|part| *part == changed)
+            }
+            Destination::Return | Destination::Discard => false,
+        }
+    }
+
     fn receive(&self, value: go::Expr, ty: go::Type) -> go::Statement {
         match self {
             Destination::Return => go::Statement::Return(Some(value)),
@@ -171,7 +182,14 @@ impl Lowering<'_, '_> {
                 self.value(source).before
             }
             _ => {
-                let Lifted { before, value } = self.immediate(source);
+                let lifted = self.immediate(source);
+                let (before, value) = match &source.kind {
+                    Kind::Taking { place, .. } if destination.reads(&self.root(place.local)) => {
+                        let (name, before) = self.local(&source.ty, lifted);
+                        (before, go::Expr::Local(name))
+                    }
+                    _ => (lifted.before, lifted.value),
+                };
                 let received = destination.receive(value, ty(self.support.named, &source.ty));
                 before.into_iter().chain([received]).collect()
             }
