@@ -3,7 +3,7 @@ use crate::lower::statements::Destination;
 use crate::lower::{Lifted, Lowering, converted};
 use crate::names::LocalName;
 use crate::primitive::{Limit, Sign};
-use crate::program::{Expr, Local, LocalId, LoopForm, LoopId, Statement, Type, Usage};
+use crate::program::{Expr, Local, LocalId, LoopForm, LoopId, Parts, Statement, Type, Usage};
 
 pub(super) struct Enclosing {
     label: String,
@@ -61,10 +61,10 @@ impl Lowering<'_, '_> {
                     body,
                 }]
             }
-            LoopForm::Each { element, items } => {
+            LoopForm::Each { parts, items } => {
                 let Lifted { before, value } = self.value(items);
                 let (label, (clause, body)) =
-                    self.turns(enclosing, |lowering| lowering.each(*element, value, body));
+                    self.turns(enclosing, |lowering| lowering.each(parts, value, body));
                 let turns = go::Statement::For {
                     label,
                     clause,
@@ -95,21 +95,29 @@ impl Lowering<'_, '_> {
 
     fn each(
         &mut self,
-        element: Option<LocalId>,
+        parts: &Parts,
         items: go::Expr,
         body: &[Statement<Type>],
     ) -> (go::Clause, Vec<go::Statement>) {
-        let element = element.map(|local| {
-            let Local { name, usage, .. } = &self.locals[local.0];
-            let name = self.scope.introduce(name);
-            self.names.insert(local, name.clone());
-            (name, *usage)
+        let (key, value) = match parts {
+            Parts::Element(element) => (&None, element),
+            Parts::Entry { key, value } => (key, value),
+        };
+        let locals = self.locals;
+        let [key, value] = [key, value].map(|part| {
+            part.map(|local| {
+                let Local { name, usage, .. } = &locals[local.0];
+                let name = self.scope.introduce(name);
+                self.names.insert(local, name.clone());
+                (name, *usage)
+            })
         });
         let started = self.changes.now();
         let inside = self.scope.enter();
         let body = self.statements(body);
         self.scope.leave(inside);
-        let element = element.and_then(|(name, usage)| {
+        let [key, value] = [key, value].map(|part| {
+            let (name, usage) = part?;
             let variable = go::Expr::Local(name.clone());
             match (usage, self.changes.reach(started, &variable)) {
                 (Usage::Read, _) => Some((name, None)),
@@ -117,9 +125,11 @@ impl Lowering<'_, '_> {
                 (Usage::NeverRead, false) => None,
             }
         });
-        let (value, discard) = element.unzip();
-        let clause = go::Clause::Each { value, items };
-        (clause, discard.flatten().into_iter().chain(body).collect())
+        let (key, discard_key) = key.unzip();
+        let (value, discard_value) = value.unzip();
+        let discards = [discard_key, discard_value].into_iter().flatten().flatten();
+        let clause = go::Clause::Each { key, value, items };
+        (clause, discards.chain(body).collect())
     }
 
     fn turns<T>(
@@ -751,6 +761,36 @@ mod tests {
                 }",
             ),
             (
+                "for (b, c) in &m { a = *b; }",
+                "for b := range m {
+                a = b
+                }",
+            ),
+            (
+                "for (_, c) in &m { a = c[0]; }",
+                "for _, c := range m {
+                a = c[0]
+                }",
+            ),
+            (
+                "for (b, mut c) in m { c.push(b); }",
+                "for b, c := range m {
+                c = append(c, b)
+                }",
+            ),
+            (
+                "for (mut b, c) in m { b = 1; }",
+                "for b := range m {
+                _ = b
+                b = 1
+                }",
+            ),
+            (
+                "for (_, _) in &m {}",
+                "for range m {
+                }",
+            ),
+            (
                 "'b: for c in &v { for d in &v { if *d == *c { continue 'b; } } break; }",
                 "b:
                 for _, c := range v {
@@ -775,7 +815,9 @@ mod tests {
             ),
         ];
         for (body, expected) in cases {
-            let source = format!("fn f(v: Vec<u8>, mut a: u8) {{ {body} }}");
+            let source = format!(
+                "use std::collections::HashMap; fn f(v: Vec<u8>, m: HashMap<u8, Vec<u8>>, mut a: u8) {{ {body} }}"
+            );
             let program = resolve(&parse(&source).unwrap()).unwrap();
             let package = format!("p{}", RandomState::new().hash_one("package"));
             let package: PackageName = package.parse().unwrap();

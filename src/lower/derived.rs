@@ -80,6 +80,13 @@ impl Support<'_> {
                     None => self.by_package(go::Package::Slices, of),
                 }
             }
+            (Type::HashMap(key, value), _) => match self.derivation(derived, value) {
+                Some(value) => {
+                    let whole = go::Whole::Map { key: self.ty(key) };
+                    self.by_parts(derived, whole, vec![value])
+                }
+                None => self.by_package(go::Package::Maps, of),
+            },
         };
         Some(go::Derivation { derived, by })
     }
@@ -294,12 +301,18 @@ mod tests {
                 _ = b"),
             ("Result<u8, Vec<u8>>", "var b Result[uint8, []uint8] = cloneResults(itself[uint8], slices.Clone[[]uint8])(a)
                 _ = b"),
+            ("HashMap<u8, bool>", "var b map[uint8]bool = maps.Clone(a)
+                _ = b"),
+            ("HashMap<u8, Vec<u8>>", "var b map[uint8][]uint8 = cloneMaps[uint8](slices.Clone[[]uint8])(a)
+                _ = b"),
+            ("HashMap<String, Option<Vec<u8>>>", "var b map[string]Option[[]uint8] = cloneMaps[string](cloneOptions(slices.Clone[[]uint8]))(a)
+                _ = b"),
             ("Option<&'static Vec<u8>>", "var b Option[[]uint8] = a
                 _ = b"),
         ];
         for (body, expected) in cases {
             let source = format!(
-                "#[derive(Clone, PartialEq)] struct S {{ v: Vec<u8> }} #[derive(Clone, PartialEq)] enum U {{ A, B }} fn f(a: {body}) {{ let b = a.clone(); }}"
+                "use std::collections::HashMap; #[derive(Clone, PartialEq)] struct S {{ v: Vec<u8> }} #[derive(Clone, PartialEq)] enum U {{ A, B }} fn f(a: {body}) {{ let b = a.clone(); }}"
             );
             let program = resolve(&parse(&source).unwrap()).unwrap();
             let package = format!("p{}", RandomState::new().hash_one("package"));
@@ -382,6 +395,21 @@ mod tests {
                 _ = c",
             ),
             (
+                "HashMap<u8, bool>",
+                "var c bool = maps.Equal(a, b)
+                _ = c",
+            ),
+            (
+                "HashMap<u8, Vec<u8>>",
+                "var c bool = equalMaps[uint8](slices.Equal[[]uint8])(a, b)
+                _ = c",
+            ),
+            (
+                "HashMap<u8, HashMap<u8, bool>>",
+                "var c bool = equalMaps[uint8](maps.Equal[map[uint8]bool, map[uint8]bool])(a, b)
+                _ = c",
+            ),
+            (
                 "Option<&'static Vec<u8>>",
                 "var c bool = equalOptions(slices.Equal[[]uint8])(a, b)
                 _ = c",
@@ -389,7 +417,7 @@ mod tests {
         ];
         for (body, expected) in cases {
             let source = format!(
-                "#[derive(Clone, PartialEq)] struct S {{ v: Vec<u8> }} #[derive(Clone, PartialEq)] enum U {{ A, B }} fn f(a: {body}, b: {body}) {{ let c = a == b; }}"
+                "use std::collections::HashMap; #[derive(Clone, PartialEq)] struct S {{ v: Vec<u8> }} #[derive(Clone, PartialEq)] enum U {{ A, B }} fn f(a: {body}, b: {body}) {{ let c = a == b; }}"
             );
             let program = resolve(&parse(&source).unwrap()).unwrap();
             let package = format!("p{}", RandomState::new().hash_one("package"));
@@ -407,16 +435,17 @@ mod tests {
     fn when_methods_with_definitions_then_returns_them_only_where_go_shares_or_cannot_compare() {
         let cases = [
             (
-                "#[derive(Clone)] struct A { a: u8, s: S, p: P }",
+                "#[derive(Clone)] struct A { a: u8, s: S, p: P, m: HashMap<u8, u8> }",
                 "func (a A) clone() A {
                 a.S = a.S.clone()
+                a.M = maps.Clone(a.M)
                 return a
                 }",
             ),
             (
-                "#[derive(PartialEq)] struct A { a: u8, s: S, p: P }",
+                "#[derive(PartialEq)] struct A { a: u8, s: S, p: P, m: HashMap<u8, u8> }",
                 "func (a A) equal(b A) bool {
-                return a.A == b.A && a.S.equal(b.S) && a.P == b.P
+                return a.A == b.A && a.S.equal(b.S) && a.P == b.P && maps.Equal(a.M, b.M)
                 }",
             ),
             (
@@ -475,7 +504,7 @@ mod tests {
         ];
         for (definition, expected) in cases {
             let source = format!(
-                "#[derive(Clone, PartialEq)] struct S {{ v: Vec<u8> }}
+                "use std::collections::HashMap; #[derive(Clone, PartialEq)] struct S {{ v: Vec<u8> }}
                 #[derive(Clone, PartialEq)] struct P {{ a: u8 }} {definition}"
             );
             let program = resolve(&parse(&source).unwrap()).unwrap();

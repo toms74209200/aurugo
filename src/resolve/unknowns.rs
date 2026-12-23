@@ -24,6 +24,7 @@ pub(crate) enum Value {
     Result(Slot, Slot),
     Vec(Slot),
     Slice(Slot),
+    HashMap(Slot, Slot),
     Open(Slot),
 }
 
@@ -41,6 +42,12 @@ pub(crate) struct Slot(usize);
 pub(crate) struct Unknowns {
     findings: Vec<Finding>,
     slots: Vec<Argument>,
+    keys: Vec<Key>,
+}
+
+pub(crate) struct Key {
+    pub(crate) line: usize,
+    pub(crate) ty: Inferred,
 }
 
 #[derive(Clone, Copy)]
@@ -120,6 +127,24 @@ impl Unknowns {
         }
     }
 
+    pub(crate) fn hash_map(&mut self, line: usize, expected: Option<Inferred>) -> (Slot, Slot) {
+        match expected.map(|ty| self.found(ty)) {
+            Some(Inferred::Value(Value::HashMap(key, value))) => (key, value),
+            _ => self.entry(line, [None, None]),
+        }
+    }
+
+    fn entry(&mut self, line: usize, types: [Option<Inferred>; 2]) -> (Slot, Slot) {
+        let origin = Origin {
+            line,
+            of: "HashMap",
+        };
+        let [key, value] = types.map(|ty| self.slot(origin, ty));
+        let ty = Inferred::Value(Value::Open(key));
+        self.keys.push(Key { line, ty });
+        (key, value)
+    }
+
     pub(crate) fn result(&mut self, origin: Origin, expected: Option<Inferred>) -> (Slot, Slot) {
         match expected.map(|ty| self.found(ty)) {
             Some(Inferred::Value(Value::Result(value, error))) => (value, error),
@@ -162,6 +187,11 @@ impl Unknowns {
                 let element = self.declared(line, element);
                 let origin = Origin { line, of: "&[_]" };
                 Inferred::Value(Value::Slice(self.slot(origin, Some(element))))
+            }
+            Type::HashMap(key, value) => {
+                let types = [key, value].map(|ty| Some(self.declared(line, ty)));
+                let (key, value) = self.entry(line, types);
+                Inferred::Value(Value::HashMap(key, value))
             }
         }
     }
@@ -230,6 +260,13 @@ impl Unknowns {
                 self.link(value, other_value)?;
                 self.link(error, other_error)
             }
+            (
+                Inferred::Value(Value::HashMap(key, value)),
+                Inferred::Value(Value::HashMap(other_key, other_value)),
+            ) => {
+                self.link(key, other_key)?;
+                self.link(value, other_value)
+            }
             _ => Err(Mismatch),
         }
     }
@@ -269,6 +306,10 @@ impl Unknowns {
             }
             Inferred::Value(_) => false,
         }
+    }
+
+    pub(crate) fn keys(&self) -> &[Key] {
+        &self.keys
     }
 
     pub(crate) fn solve(&self) -> Result<Solution, Unsolved> {
@@ -336,6 +377,7 @@ impl Inferred {
             }
             Inferred::Value(Value::Vec(element)) => Type::Vec(slot(element)?),
             Inferred::Value(Value::Slice(element)) => Type::Slice(slot(element)?),
+            Inferred::Value(Value::HashMap(key, value)) => Type::HashMap(slot(key)?, slot(value)?),
             Inferred::Value(Value::Open(found)) => slot(found)?.as_ref().clone(),
         })
     }
@@ -624,6 +666,7 @@ mod tests {
     fn when_equate_with_collections_then_returns_whether_all_arguments_are_equal() {
         let line = RandomState::new().hash_one("line") as usize;
         let [byte, bool] = [Type::Integer(Integer::U8), Type::Bool].map(Rc::new);
+        let map = |key: &Rc<Type>, value: &Rc<Type>| Type::HashMap(key.clone(), value.clone());
         let cases = [
             (Type::Vec(byte.clone()), Type::Vec(byte.clone()), Ok(())),
             (
@@ -642,6 +685,9 @@ mod tests {
                 Type::Slice(bool.clone()),
                 Err(Mismatch),
             ),
+            (map(&byte, &bool), map(&byte, &bool), Ok(())),
+            (map(&byte, &bool), map(&byte, &byte), Err(Mismatch)),
+            (map(&byte, &bool), map(&bool, &bool), Err(Mismatch)),
         ];
         for (left, right, expected) in cases {
             let mut unknowns = Unknowns::default();
@@ -661,5 +707,8 @@ mod tests {
         let element = unknowns.vec(line, None);
         let vec = Inferred::Value(Value::Vec(element));
         assert_eq!(unknowns.vec(line, Some(vec)), element);
+        let (key, value) = unknowns.hash_map(line, None);
+        let map = Inferred::Value(Value::HashMap(key, value));
+        assert_eq!(unknowns.hash_map(line, Some(map)), (key, value));
     }
 }

@@ -37,7 +37,7 @@ mod tests {
     use crate::syntax::{
         Arm, Block, Content, Definition, Elements, Expr, Field, Fields, Function, Kind, Let,
         Listed, LoopForm, Name, NamedType, Over, Parameter, Path, Pattern, PatternForm, Statement,
-        Type, Variant,
+        Type, Variables, Variant,
     };
 
     #[test]
@@ -136,8 +136,9 @@ mod tests {
             ("fn f(a: &mut u8) -> bool { true }", "mut", "a name"),
             ("fn f(a: &[u8; 1]) -> bool { true }", ";", "]"),
             ("fn f(a: [u8]) -> bool { true }", "[", "a name"),
-            ("use a;", "use", "a function, a struct or an enum"),
-            ("fn f() { for (a, b) in c {} }", "(", "a name"),
+            ("use a::{b, c};", "{", "a name"),
+            ("use a::*;", "*", "a name"),
+            ("use a as b;", "as", ";"),
             ("fn f() { a! { b } }", "{", "("),
             ("fn f() { a[] }", "]", "an expression"),
             ("fn f() { a[1..] }", "..", "]"),
@@ -157,6 +158,7 @@ mod tests {
             ("fn f() { while {} }", "}", "{"),
             ("fn f() { for 1 in a..b {} }", "1", "a name"),
             ("fn f() { for a b {} }", "b", "in"),
+            ("fn f() { for (a) in b {} }", ")", ","),
             ("fn f() { for a in b as c {} }", "as", "{"),
             ("fn f() { for a in b.. {} }", "{", "the end of the range"),
             ("fn f() { for a in S { a: 1 }..b {} }", ":", "}"),
@@ -402,7 +404,7 @@ mod tests {
                 Box::new(Expr { line: 1, kind })
             };
             let form = LoopForm::For {
-                variable,
+                variables: Variables::One(variable),
                 over: Over::Range {
                     start: bound("b"),
                     limit,
@@ -1478,6 +1480,24 @@ mod tests {
     }
 
     #[test]
+    fn when_parse_with_use_then_returns_its_path_with_its_line() {
+        let cases = [
+            ("use a;", "a", 1),
+            (
+                "\nuse std::collections::HashMap;",
+                "std::collections::HashMap",
+                2,
+            ),
+            ("pub use a::b;", "a::b", 1),
+        ];
+        for (source, path, line) in cases {
+            let text = path.to_string();
+            let file = parse(&format!("{source} struct S {{}}")).unwrap();
+            assert_eq!(file.uses, [Name { line, text }], "{source}");
+        }
+    }
+
+    #[test]
     fn when_parse_with_slice_then_returns_the_type_of_its_elements() {
         let byte = || {
             let line = 2;
@@ -1500,7 +1520,7 @@ mod tests {
 
     #[test]
     fn when_parse_with_type_after_a_path_then_returns_all_of_it_as_the_name() {
-        let cases = ["a::T", "std::string::String"];
+        let cases = ["a::T", "std::collections::HashMap"];
         for text in cases {
             let file = parse(&format!("fn f() -> {text} {{ a }}")).unwrap();
             let name = Name {
@@ -1601,18 +1621,25 @@ mod tests {
     }
 
     #[test]
-    fn when_parse_with_for_over_items_then_returns_its_variable() {
+    fn when_parse_with_for_over_items_then_returns_the_variables_of_its_pattern() {
         let name = |text: &str| {
             let line = 1;
             let text = text.to_string();
             Some(Name { line, text })
         };
-        let cases = [("a", name("a")), ("_", None)];
-        for (written, variable) in cases {
+        let cases = [
+            ("a", Variables::One(name("a"))),
+            ("_", Variables::One(None)),
+            ("(a, b)", Variables::Pair(name("a"), name("b"))),
+            ("(a, b,)", Variables::Pair(name("a"), name("b"))),
+            ("(mut a, _)", Variables::Pair(name("a"), None)),
+            ("(_, mut b)", Variables::Pair(None, name("b"))),
+        ];
+        for (written, variables) in cases {
             let file = parse(&format!("fn f() {{ for {written} in c {{}} }}")).unwrap();
             let kind = Kind::Local("c".to_string());
             let over = Over::Items(Box::new(Expr { line: 1, kind }));
-            let form = LoopForm::For { variable, over };
+            let form = LoopForm::For { variables, over };
             let body = Block {
                 statements: vec![],
                 value: None,

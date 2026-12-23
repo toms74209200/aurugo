@@ -87,6 +87,10 @@ fn ty(definitions: &[Definition], written: &Type) -> go::Type {
         Type::Vec(element) | Type::Slice(element) => {
             go::Type::Slice(Box::new(ty(definitions, element)))
         }
+        Type::HashMap(key, value) => {
+            let [key, value] = [key, value].map(|inside| Box::new(ty(definitions, inside)));
+            go::Type::Map(key, value)
+        }
     }
 }
 
@@ -101,7 +105,8 @@ fn name_of_value(ty: &Type) -> &'static str {
         | Type::String
         | Type::Defined(_)
         | Type::Vec(_)
-        | Type::Slice(_) => "value",
+        | Type::Slice(_)
+        | Type::HashMap(..) => "value",
     }
 }
 
@@ -195,9 +200,12 @@ enum Form {
 
 fn form(source: &Expr<Type>) -> Form {
     let operands = match &source.kind {
-        Kind::Bool(_) | Kind::Integer { .. } | Kind::Text(_) | Kind::Local(_) | Kind::Unit(_) => {
-            Form::Expression
-        }
+        Kind::Bool(_)
+        | Kind::Integer { .. }
+        | Kind::Text(_)
+        | Kind::Local(_)
+        | Kind::Unit(_)
+        | Kind::EmptyMap => Form::Expression,
         Kind::Borrow(operand)
         | Kind::Clone(operand)
         | Kind::Dereference(operand)
@@ -581,6 +589,10 @@ impl Lowering<'_, '_> {
                 let value = self.support.cloned(&source.ty, value);
                 Lifted { before, value }
             }
+            Kind::EmptyMap => plain(go::Expr::Literal {
+                ty: self.support.ty(&source.ty),
+                values: Vec::new(),
+            }),
             Kind::Repeated { value, count } => {
                 let element = &value.ty;
                 let (before, [value, count]) = self.pair(value, count);
@@ -619,8 +631,12 @@ impl Lowering<'_, '_> {
             }
             Kind::Size { size, receiver } => {
                 let Lifted { before, value } = self.value(receiver);
+                let callee = match self.support.ty(&receiver.ty) {
+                    go::Type::Map(..) => go::Callee::LenOfMap,
+                    _ => go::Callee::Len,
+                };
                 let length = go::Expr::Call {
-                    callee: go::Callee::Len,
+                    callee,
                     arguments: vec![value],
                 };
                 let value = match size {
@@ -644,6 +660,7 @@ impl Lowering<'_, '_> {
                 receiver,
                 sought,
             } => {
+                let ty = &sought.ty;
                 let (before, [receiver, sought]) = self.pair(receiver, sought);
                 let helper = match lookup {
                     Lookup::Element => {
@@ -654,8 +671,11 @@ impl Lowering<'_, '_> {
                         return Lifted { before, value };
                     }
                     Lookup::ElementIfAny => HelperName::GetElement,
+                    Lookup::Entry => HelperName::ValueAt,
+                    Lookup::EntryIfAny => HelperName::GetValue,
+                    Lookup::HasEntry => HelperName::HasKey,
                 };
-                let arguments = vec![receiver, sought];
+                let arguments = vec![receiver, self.generic(ty, sought)];
                 let value = self.support.helped(helper, arguments);
                 Lifted { before, value }
             }
@@ -717,6 +737,13 @@ impl Lowering<'_, '_> {
         Lifted {
             before: before.into_iter().chain(taken.after).collect(),
             value: go::Expr::Local(name),
+        }
+    }
+
+    fn generic(&self, ty: &Type, argument: go::Expr) -> go::Expr {
+        match argument {
+            go::Expr::Struct { .. } => converted(argument, self.support.ty(ty)),
+            _ => argument,
         }
     }
 
@@ -2487,9 +2514,17 @@ mod tests {
             ("v[a]", "return v[a]"),
             ("v[0]", "return v[0]"),
             ("v[4294967296]", "return v[itself[uint](4294967296)]"),
+            ("m[k][0]", "return valueAt(m, k)[0]"),
+            ("m[\"b\"][a + 1]", "return valueAt(m, \"b\")[add(a, 1)]"),
+            (
+                "m[&(k.to_string())][v.len() - 1]",
+                "return valueAt(m, k)[sub(uint(len(v)), 1)]",
+            ),
         ];
         for (body, expected) in cases {
-            let source = format!("fn f(v: &[u8], k: &str, a: usize) -> u8 {{ {body} }}");
+            let source = format!(
+                "use std::collections::HashMap; fn f(v: &[u8], m: &HashMap<String, Vec<u8>>, k: &str, a: usize) -> u8 {{ {body} }}"
+            );
             let program = resolve(&parse(&source).unwrap()).unwrap();
             let package = format!("p{}", RandomState::new().hash_one("package"));
             let package: PackageName = package.parse().unwrap();
@@ -2515,10 +2550,25 @@ mod tests {
                 "var b Option[uint8] = getElement(v, 0)
                 _ = b",
             ),
+            (
+                "let b = m.get(&k);",
+                "var b Option[uint8] = getValue(m, k)
+                _ = b",
+            ),
+            (
+                "let b = m.get(&E::B(1));",
+                "var b Option[uint8] = getValue(m, E(EB{Field0: 1}))
+                _ = b",
+            ),
+            (
+                "let b = m.contains_key(&E::A);",
+                "var b bool = hasKey(m, E(EA{}))
+                _ = b",
+            ),
         ];
         for (body, expected) in cases {
             let source = format!(
-                "#[derive(PartialEq, Eq, Hash)] enum E {{ A, B(u8) }} fn f(v: &[u8], k: E, a: usize) {{ {body} }}"
+                "use std::collections::HashMap; #[derive(PartialEq, Eq, Hash)] enum E {{ A, B(u8) }} fn f(v: &[u8], m: &HashMap<E, u8>, k: E, a: usize) {{ {body} }}"
             );
             let program = resolve(&parse(&source).unwrap()).unwrap();
             let package = format!("p{}", RandomState::new().hash_one("package"));
@@ -2546,13 +2596,25 @@ mod tests {
                 _ = b",
             ),
             (
+                "let b = m.len();",
+                "var b uint = uint(len(m))
+                _ = b",
+            ),
+            (
                 "let b = v.is_empty();",
                 "var b bool = len(v) == 0
                 _ = b",
             ),
+            (
+                "let b = !m.is_empty();",
+                "var b bool = !(len(m) == 0)
+                _ = b",
+            ),
         ];
         for (body, expected) in cases {
-            let source = format!("fn f(v: &Vec<u8>, s: &[u8]) {{ {body} }}");
+            let source = format!(
+                "use std::collections::HashMap; fn f(v: &Vec<u8>, m: HashMap<u8, u8>, s: &[u8]) {{ {body} }}"
+            );
             let program = resolve(&parse(&source).unwrap()).unwrap();
             let package = format!("p{}", RandomState::new().hash_one("package"));
             let package: PackageName = package.parse().unwrap();

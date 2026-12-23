@@ -140,18 +140,57 @@ impl Lowering<'_, '_> {
                 });
                 (reached.before, changed)
             }
+            Change::Insert { key, value } => {
+                let reached = self.reached(place, [key, value], Printed::Once, Self::both);
+                let [key, value] = reached.arguments;
+                let opened = self.opened(place, reached.steps);
+                let changed = opened.around(|map| {
+                    let place = map.element(key);
+                    go::Statement::Assign { place, value }
+                });
+                (reached.before, changed)
+            }
+            Change::Remove(key) => {
+                let reached = self.reached(place, [key], Printed::Once, Self::one);
+                let [key] = reached.arguments;
+                let opened = self.opened(place, reached.steps);
+                let changed = opened.around(|map| go::Statement::Call {
+                    callee: go::Callee::Delete,
+                    arguments: vec![list(&map), key],
+                });
+                (reached.before, changed)
+            }
         };
         self.changes.add(self.names[&place.local].clone());
         before.into_iter().chain(changed).collect()
     }
 
-    pub(super) fn taken(&mut self, place: &Place<Type>, taking: &Taking) -> Taken {
+    pub(super) fn taken(&mut self, place: &Place<Type>, taking: &Taking<Type>) -> Taken {
         let (before, opened, helper, arguments) = match taking {
             Taking::Last => {
                 let reached = self.reached(place, [], Printed::Once, Self::nothing);
                 let opened = self.opened(place, reached.steps);
                 let arguments = vec![go::Expr::Pointer(Box::new(list(&opened.target)))];
                 (reached.before, opened, HelperName::PopLast, arguments)
+            }
+            Taking::Replaced { key, value } => {
+                let types = [&key.ty, &value.ty];
+                let reached = self.reached(place, [key, value], Printed::Once, Self::both);
+                let [key, value] = reached.arguments;
+                let [key, value] = [(types[0], key), (types[1], value)]
+                    .map(|(ty, argument)| self.generic(ty, argument));
+                let opened = self.opened(place, reached.steps);
+                let arguments = vec![list(&opened.target), key, value];
+                (reached.before, opened, HelperName::InsertValue, arguments)
+            }
+            Taking::Removed(key) => {
+                let ty = &key.ty;
+                let reached = self.reached(place, [key], Printed::Once, Self::one);
+                let [key] = reached.arguments;
+                let key = self.generic(ty, key);
+                let opened = self.opened(place, reached.steps);
+                let arguments = vec![list(&opened.target), key];
+                (reached.before, opened, HelperName::RemoveKey, arguments)
             }
         };
         self.changes.add(self.names[&place.local].clone());
@@ -186,6 +225,10 @@ impl Lowering<'_, '_> {
     fn one(&mut self, [value]: [&Expr<Type>; 1]) -> (Vec<go::Statement>, [go::Expr; 1]) {
         let Lifted { before, value } = self.value(value);
         (before, [value])
+    }
+
+    fn both(&mut self, [first, second]: [&Expr<Type>; 2]) -> (Vec<go::Statement>, [go::Expr; 2]) {
+        self.pair(first, second)
     }
 
     fn reached<'a, const N: usize>(
@@ -509,18 +552,32 @@ mod tests {
                 }
                 v[value2] = append(v[value2], value)",
             ),
+            ("m.insert(a, 1);", "m[a] = 1"),
             (
-                "v[c(1)][c(a)] = c(3);",
-                "var value uint = C(3)
-                var index uint = C(1)
-                _ = v[index]
-                v[index][C(a)] = value",
+                "m.insert(a, { a = 1; a });",
+                "var value2 uint = a
+                var value uint
+                {
+                a = 1
+                value = a
+                }
+                m[value2] = value",
             ),
+            (
+                "n[c(1)].insert(c(a), c(3));",
+                "var index uint = C(1)
+                _ = n[index]
+                n[index][C(a)] = C(3)",
+            ),
+            ("m.remove(&a);", "delete(m, a)"),
+            ("m.remove(&c(1));", "delete(m, C(1))"),
+            ("n[a].remove(&1);", "delete(n[a], 1)"),
             ("v[a].clear();", "v[a] = []uint{}"),
+            ("m.clear();", "m = map[uint]uint{}"),
         ];
         for (body, expected) in cases {
             let source = format!(
-                "fn c(a: usize) -> usize {{ a }} fn f(mut v: Vec<Vec<usize>>, mut a: usize) {{ {body} }}"
+                "use std::collections::HashMap; fn c(a: usize) -> usize {{ a }} fn f(mut v: Vec<Vec<usize>>, mut m: HashMap<usize, usize>, mut n: Vec<HashMap<usize, usize>>, mut a: usize) {{ {body} }}"
             );
             let program = resolve(&parse(&source).unwrap()).unwrap();
             let package = format!("p{}", RandomState::new().hash_one("package"));
@@ -547,10 +604,36 @@ mod tests {
                 "var b Option[uint] = popLast(&v[C(a)])
                 _ = b",
             ),
+            (
+                "let b = m.insert(a, 1);",
+                "var b Option[uint] = insertValue(m, a, 1)
+                _ = b",
+            ),
+            (
+                "let b = m.insert(c(a), { a = 1; a });",
+                "var value uint = C(a)
+                var value2 uint
+                {
+                a = 1
+                value2 = a
+                }
+                var b Option[uint] = insertValue(m, value, value2)
+                _ = b",
+            ),
+            (
+                "let b = m.remove(&a);",
+                "var b Option[uint] = removeKey(m, a)
+                _ = b",
+            ),
+            (
+                "let b = e.insert(1, E::B(2));",
+                "var b Option[E] = insertValue(e, 1, E(EB{Field0: 2}))
+                _ = b",
+            ),
             ("v.pop();", "popLast(&v)"),
             (
-                "match v[a].pop() { Some(b) => a = b, None => a = 1 }",
-                "var option Option[uint] = popLast(&v[a])
+                "match m.remove(&1) { Some(b) => a = b, None => a = 1 }",
+                "var option Option[uint] = removeKey(m, 1)
                 if option.some {
                 var b uint = option.value
                 a = b
@@ -561,7 +644,7 @@ mod tests {
         ];
         for (body, expected) in cases {
             let source = format!(
-                "fn c(a: usize) -> usize {{ a }} enum E {{ A, B(u8) }} fn f(mut v: Vec<Vec<usize>>, mut a: usize) {{ {body} }}"
+                "use std::collections::HashMap; fn c(a: usize) -> usize {{ a }} enum E {{ A, B(u8) }} fn f(mut v: Vec<Vec<usize>>, mut m: HashMap<usize, usize>, mut e: HashMap<u8, E>, mut a: usize) {{ {body} }}"
             );
             let program = resolve(&parse(&source).unwrap()).unwrap();
             let package = format!("p{}", RandomState::new().hash_one("package"));
@@ -665,15 +748,24 @@ mod tests {
                 G(value2, value)",
             ),
             (
+                "g(m.len(), { m.remove(&1); a });",
+                "var value uint = uint(len(m))
+                var value2 uint
+                {
+                delete(m, 1)
+                value2 = a
+                }
+                G(value, value2)",
+            ),
+            (
                 "v[0] == c(1) && a == 1;",
                 "_ = elementAt(v, 0) == C(1) && a == 1",
             ),
-            ("g(c(v[0]), c(1));", "G(C(v[0]), C(1))"),
             ("vec![v[0], c(1)];", "_ = []uint{elementAt(v, 0), C(1)}"),
         ];
         for (body, expected) in cases {
             let source = format!(
-                "fn c(a: usize) -> usize {{ a }} fn g(a: usize, b: usize) -> bool {{ true }} fn f(mut v: Vec<usize>, mut a: usize) {{ {body} }}"
+                "use std::collections::HashMap; fn c(a: usize) -> usize {{ a }} fn g(a: usize, b: usize) -> bool {{ true }} fn f(mut v: Vec<usize>, mut m: HashMap<usize, usize>, mut a: usize) {{ {body} }}"
             );
             let program = resolve(&parse(&source).unwrap()).unwrap();
             let package = format!("p{}", RandomState::new().hash_one("package"));

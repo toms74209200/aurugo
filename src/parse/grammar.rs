@@ -13,16 +13,24 @@ use crate::primitive::{Arithmetic, Division, Equality, Limit, Logical, Operator,
 use crate::syntax::{
     Arm, Block, Content, Definition, Elements, Expr, Field, FieldPatterns, Fields, File, Function,
     Kind, Let, Listed, LoopForm, Name, NamedType, Over, Parameter, Path, Pattern, PatternForm,
-    Statement, Type, Variant,
+    Statement, Type, Variables, Variant,
 };
 
 enum Item {
+    Use(Name),
     Definition(Definition),
     Function(Function),
 }
 
 pub(crate) fn file(input: Input<'_>) -> Parsed<'_, File> {
+    let path = sequence((name, many(after_name)), |(first, more)| {
+        more.into_iter().fold(first, joined)
+    });
+    let used = sequence((keyword("use"), path, symbol(";")), |(_, path, _)| {
+        Item::Use(path)
+    });
     let kind = either((
+        used,
         map(definition, Item::Definition),
         map(function, Item::Function),
     ));
@@ -47,11 +55,13 @@ pub(crate) fn file(input: Input<'_>) -> Parsed<'_, File> {
     let end = expecting("a function, a struct or an enum", end);
     sequence((many(item), end), |(items, _)| {
         let file = File {
+            uses: Vec::new(),
             definitions: Vec::new(),
             functions: Vec::new(),
         };
         items.into_iter().fold(file, |mut file, item| {
             match item {
+                Item::Use(name) => file.uses.push(name),
                 Item::Definition(definition) => file.definitions.push(definition),
                 Item::Function(function) => file.functions.push(function),
             }
@@ -230,6 +240,9 @@ fn looping(input: Input<'_>) -> Parsed<'_, Kind> {
     let condition = map(nested(expr_before_block), Box::new);
     let named = sequence((optional(keyword("mut")), name), |(_, name)| Some(name));
     let variable = expecting("a name", either((map(keyword("_"), |()| None), named)));
+    let pair = (&variable, symbol(","), &variable, optional(symbol(",")));
+    let pair = sequence(pair, |(first, _, second, _)| Variables::Pair(first, second));
+    let variables = either((enclosed("(", pair, ")"), map(&variable, Variables::One)));
     let bound = map(
         nested(|input| operators(named_before_block, input)),
         Box::new,
@@ -252,8 +265,8 @@ fn looping(input: Input<'_>) -> Parsed<'_, Kind> {
             LoopForm::While(condition)
         }),
         sequence(
-            (keyword("for"), variable, keyword("in"), over),
-            |(_, variable, _, over)| LoopForm::For { variable, over },
+            (keyword("for"), variables, keyword("in"), over),
+            |(_, variables, _, over)| LoopForm::For { variables, over },
         ),
     ));
     let looping = sequence(

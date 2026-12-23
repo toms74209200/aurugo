@@ -124,6 +124,7 @@ pub(crate) enum Type {
     Result(Rc<Type>, Rc<Type>),
     Vec(Rc<Type>),
     Slice(Rc<Type>),
+    HashMap(Rc<Type>, Rc<Type>),
 }
 
 #[derive(Clone, PartialEq, Eq, Hash)]
@@ -154,6 +155,7 @@ impl Type {
             Type::Result(value, error) => {
                 library == LibraryType::Result || value.has(library) || error.has(library)
             }
+            Type::HashMap(key, value) => key.has(library) || value.has(library),
         }
     }
 
@@ -164,7 +166,9 @@ impl Type {
             | Type::Option(inside)
             | Type::Vec(inside)
             | Type::Slice(inside) => 1 + inside.parts(),
-            Type::Result(left, right) => 1 + left.parts() + right.parts(),
+            Type::Result(left, right) | Type::HashMap(left, right) => {
+                1 + left.parts() + right.parts()
+            }
         }
     }
 
@@ -180,7 +184,7 @@ impl Type {
                 let needs = [value, error].into_iter();
                 needs.flat_map(|inside| inside.needs(derived)).collect()
             }
-            (Type::Vec(_), _) | (Type::Slice(_), Derived::Equality) => {
+            (Type::Vec(_) | Type::HashMap(..), _) | (Type::Slice(_), Derived::Equality) => {
                 vec![Need::Storage]
             }
         }
@@ -207,6 +211,9 @@ pub(crate) enum Size {
 pub(crate) enum Lookup {
     Element,
     ElementIfAny,
+    Entry,
+    EntryIfAny,
+    HasEntry,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -279,11 +286,18 @@ pub(crate) enum Step<T, I = Integer> {
 #[derive(Debug, PartialEq)]
 pub(crate) enum Change<T, I = Integer> {
     Push(Expr<T, I>),
+    Insert { key: Expr<T, I>, value: Expr<T, I> },
+    Remove(Expr<T, I>),
 }
 
 #[derive(Debug, PartialEq)]
-pub(crate) enum Taking {
+pub(crate) enum Taking<T, I = Integer> {
     Last,
+    Replaced {
+        key: Box<Expr<T, I>>,
+        value: Box<Expr<T, I>>,
+    },
+    Removed(Box<Expr<T, I>>),
 }
 
 #[derive(Debug, PartialEq)]
@@ -342,9 +356,10 @@ pub(crate) enum Kind<T, I = Integer> {
         value: Box<Expr<T, I>>,
         count: Box<Expr<T, I>>,
     },
+    EmptyMap,
     Taking {
         place: Place<T, I>,
-        taking: Taking,
+        taking: Taking<T, I>,
     },
     Size {
         size: Size,
@@ -397,8 +412,17 @@ pub(crate) enum LoopForm<T, I = Integer> {
         end: Box<Expr<T, I>>,
     },
     Each {
-        element: Option<LocalId>,
+        parts: Parts,
         items: Box<Expr<T, I>>,
+    },
+}
+
+#[derive(Debug, PartialEq)]
+pub(crate) enum Parts {
+    Element(Option<LocalId>),
+    Entry {
+        key: Option<LocalId>,
+        value: Option<LocalId>,
     },
 }
 
@@ -570,8 +594,12 @@ impl<T, I> Statement<T, I> {
                 place.any(holds) || value.any(holds)
             }
             Statement::Change { place, change } => {
-                let Change::Push(value) = change;
-                place.any(holds) || value.any(holds)
+                let mut values = match change {
+                    Change::Push(value) | Change::Remove(value) => vec![value],
+                    Change::Insert { key, value } => vec![key, value],
+                }
+                .into_iter();
+                place.any(holds) || values.any(|value| value.any(holds))
             }
         }
     }
@@ -612,6 +640,11 @@ impl<T, I> Statement<T, I> {
                 place: place.map(ty, integer, read),
                 change: match change {
                     Change::Push(value) => Change::Push(value.map(ty, integer, read)),
+                    Change::Insert { key, value } => Change::Insert {
+                        key: key.map(ty, integer, read),
+                        value: value.map(ty, integer, read),
+                    },
+                    Change::Remove(key) => Change::Remove(key.map(ty, integer, read)),
                 },
             },
             Statement::Assign { place, value } => Statement::Assign {
@@ -760,8 +793,8 @@ impl<T, I> LoopForm<T, I> {
                 limit,
                 end: Box::new(end.map(ty, integer, read)),
             },
-            LoopForm::Each { element, items } => LoopForm::Each {
-                element,
+            LoopForm::Each { parts, items } => LoopForm::Each {
+                parts,
                 items: Box::new(items.map(ty, integer, read)),
             },
         }
@@ -775,8 +808,16 @@ impl<T, I> Expr<T, I> {
             | Kind::Integer { .. }
             | Kind::Text(_)
             | Kind::Local(_)
-            | Kind::Unit(_) => false,
-            Kind::Taking { place, .. } => place.any(holds),
+            | Kind::Unit(_)
+            | Kind::EmptyMap => false,
+            Kind::Taking { place, taking } => {
+                let values = match taking {
+                    Taking::Last => Vec::new(),
+                    Taking::Replaced { key, value } => vec![key, value],
+                    Taking::Removed(key) => vec![key],
+                };
+                place.any(holds) || values.into_iter().any(|value| value.any(holds))
+            }
             Kind::Borrow(operand)
             | Kind::Clone(operand)
             | Kind::Dereference(operand)
@@ -886,13 +927,21 @@ impl<T, I> Expr<T, I> {
                 receiver: Box::new(receiver.map(ty, integer, read)),
             },
             Kind::Clone(operand) => Kind::Clone(Box::new(operand.map(ty, integer, read))),
+            Kind::EmptyMap => Kind::EmptyMap,
             Kind::Repeated { value, count } => Kind::Repeated {
                 value: Box::new(value.map(ty, integer, read)),
                 count: Box::new(count.map(ty, integer, read)),
             },
             Kind::Taking { place, taking } => Kind::Taking {
                 place: place.map(ty, integer, read),
-                taking,
+                taking: match taking {
+                    Taking::Last => Taking::Last,
+                    Taking::Replaced { key, value } => Taking::Replaced {
+                        key: Box::new(key.map(ty, integer, read)),
+                        value: Box::new(value.map(ty, integer, read)),
+                    },
+                    Taking::Removed(key) => Taking::Removed(Box::new(key.map(ty, integer, read))),
+                },
             },
             Kind::List(elements) => {
                 let elements = elements.into_iter();

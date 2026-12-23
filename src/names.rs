@@ -126,13 +126,20 @@ helper_names!(
     Neg "neg",
     ElementAt "elementAt",
     GetElement "getElement",
+    ValueAt "valueAt",
+    GetValue "getValue",
+    HasKey "hasKey",
     PopLast "popLast",
+    InsertValue "insertValue",
+    RemoveKey "removeKey",
     Same "same",
     EqualSlices "equalSlices",
+    EqualMaps "equalMaps",
     EqualOptions "equalOptions",
     EqualResults "equalResults",
     Itself "itself",
     CloneSlices "cloneSlices",
+    CloneMaps "cloneMaps",
     CloneOptions "cloneOptions",
     CloneResults "cloneResults"
 );
@@ -148,13 +155,20 @@ impl HelperName {
             | HelperName::Neg => true,
             HelperName::ElementAt
             | HelperName::GetElement
+            | HelperName::ValueAt
+            | HelperName::GetValue
+            | HelperName::HasKey
             | HelperName::PopLast
+            | HelperName::InsertValue
+            | HelperName::RemoveKey
             | HelperName::Same
             | HelperName::EqualSlices
+            | HelperName::EqualMaps
             | HelperName::EqualOptions
             | HelperName::EqualResults
             | HelperName::Itself
             | HelperName::CloneSlices
+            | HelperName::CloneMaps
             | HelperName::CloneOptions
             | HelperName::CloneResults => false,
         }

@@ -9,6 +9,7 @@ pub(crate) struct Name {
 
 #[derive(Debug, PartialEq)]
 pub(crate) struct File {
+    pub(crate) uses: Vec<Name>,
     pub(crate) definitions: Vec<Definition>,
     pub(crate) functions: Vec<Function>,
 }
@@ -64,6 +65,15 @@ pub(crate) enum Type {
     Value(NamedType),
     Reference(NamedType),
     Slice { line: usize, element: Box<Type> },
+}
+
+impl Type {
+    pub(crate) fn line(&self) -> usize {
+        match self {
+            Type::Value(named) | Type::Reference(named) => named.name.line,
+            Type::Slice { line, .. } => *line,
+        }
+    }
 }
 
 #[derive(Debug, PartialEq)]
@@ -198,7 +208,13 @@ pub(crate) enum Kind {
 pub(crate) enum LoopForm {
     Endless,
     While(Box<Expr>),
-    For { variable: Option<Name>, over: Over },
+    For { variables: Variables, over: Over },
+}
+
+#[derive(Debug, PartialEq)]
+pub(crate) enum Variables {
+    One(Option<Name>),
+    Pair(Option<Name>, Option<Name>),
 }
 
 #[derive(Debug, PartialEq)]

@@ -11,6 +11,8 @@ use crate::program::{
 };
 use crate::syntax;
 
+const HASH_MAP: &str = "std::collections::HashMap";
+
 struct Items<'a> {
     types: HashMap<&'a str, TypeId>,
     declarations: &'a [Declaration<'a>],
@@ -59,6 +61,7 @@ enum Inside<'a> {
 }
 
 struct Field {
+    line: usize,
     rust_name: String,
     stored: StoredField,
     ty: Type,
@@ -77,6 +80,7 @@ struct Signature {
 }
 
 pub(crate) fn resolve(source: &syntax::File) -> Result<Program, Error> {
+    source.uses.iter().try_for_each(used)?;
     let written = source.definitions.iter().map(|definition| &definition.name);
     let types = (0..).map(TypeId);
     let types = written.clone().map(|name| name.text.as_str()).zip(types);
@@ -174,6 +178,19 @@ pub(crate) fn resolve(source: &syntax::File) -> Result<Program, Error> {
         when_cloned: sharing(&declarations, Derived::Clone),
         when_compared: sharing(&declarations, Derived::Equality),
     };
+    let mut fields = declarations.iter().flat_map(Declaration::fields);
+    fields.try_for_each(
+        |field| match key_that_shares(&declarations, &sharing, &field.ty) {
+            None => Ok(()),
+            Some(name) => Err(Error {
+                line: field.line,
+                reason: Reason::Meaning {
+                    construct: "key of a HashMap",
+                    name,
+                },
+            }),
+        },
+    )?;
     let variants = declarations.iter().zip(0..).flat_map(|(declaration, id)| {
         let variants: Vec<(&str, Variant<'_>)> = match &declaration.inside {
             Inside::Struct(_) => Vec::new(),
@@ -275,6 +292,19 @@ pub(crate) fn resolve(source: &syntax::File) -> Result<Program, Error> {
     Ok(program)
 }
 
+fn used(name: &syntax::Name) -> Result<(), Error> {
+    match name.text.as_str() {
+        HASH_MAP => Ok(()),
+        text => Err(Error {
+            line: name.line,
+            reason: Reason::Meaning {
+                construct: "use of",
+                name: text.to_string(),
+            },
+        }),
+    }
+}
+
 fn variants_of(definition: &syntax::Definition) -> &[syntax::Variant] {
     match &definition.content {
         syntax::Content::Struct(_) => &[],
@@ -293,6 +323,7 @@ fn named(types: &HashMap<&str, TypeId>, written: &[syntax::Field]) -> Result<Vec
     }
     let fields = written.iter().map(|field| {
         Ok(Field {
+            line: field.ty.line(),
             rust_name: field.name.text.clone(),
             stored: StoredField {
                 name: ExportedName::from(field.name.text.as_str()),
@@ -310,6 +341,7 @@ fn positional(
 ) -> Result<Vec<Field>, Error> {
     let fields = written.iter().enumerate().map(|(position, written)| {
         Ok(Field {
+            line: written.line(),
             rust_name: position.to_string(),
             stored: StoredField {
                 name: ExportedName::from(format!("field{position}").as_str()),
@@ -379,6 +411,43 @@ fn spread(
     })
 }
 
+fn key_that_shares(
+    declarations: &[Declaration<'_>],
+    sharing: &Sharing,
+    ty: &Type,
+) -> Option<String> {
+    let inside = |ty: &Type| key_that_shares(declarations, sharing, ty);
+    match ty {
+        Type::Bool | Type::Integer(_) | Type::Str | Type::String | Type::Defined(_) => None,
+        Type::Reference(to) | Type::Option(to) | Type::Vec(to) | Type::Slice(to) => inside(to),
+        Type::Result(value, error) => inside(value).or_else(|| inside(error)),
+        Type::HashMap(key, value) => {
+            let shares = part_that_shares(declarations, sharing, key);
+            shares.or_else(|| inside(value))
+        }
+    }
+}
+
+fn part_that_shares(
+    declarations: &[Declaration<'_>],
+    sharing: &Sharing,
+    ty: &Type,
+) -> Option<String> {
+    let inside = |ty: &Type| part_that_shares(declarations, sharing, ty);
+    match ty {
+        Type::Bool | Type::Integer(_) | Type::Str | Type::String => None,
+        Type::Defined(id) => {
+            let shares = sharing.when_compared.contains(id);
+            shares.then(|| declarations[id.0].rust_name.text.clone())
+        }
+        Type::Reference(to) | Type::Option(to) => inside(to),
+        Type::Result(value, error) => inside(value).or_else(|| inside(error)),
+        Type::Vec(_) => Some("Vec".to_string()),
+        Type::Slice(_) => Some("&[_]".to_string()),
+        Type::HashMap(..) => Some("HashMap".to_string()),
+    }
+}
+
 struct Closing {
     of: TypeId,
     field: usize,
@@ -440,7 +509,8 @@ fn defined(ty: &Type) -> Vec<TypeId> {
         | Type::Str
         | Type::String
         | Type::Vec(_)
-        | Type::Slice(_) => Vec::new(),
+        | Type::Slice(_)
+        | Type::HashMap(..) => Vec::new(),
     }
 }
 
@@ -455,7 +525,8 @@ fn contained(ty: &Type) -> Option<TypeId> {
         | Type::Option(_)
         | Type::Result(..)
         | Type::Vec(_)
-        | Type::Slice(_) => None,
+        | Type::Slice(_)
+        | Type::HashMap(..) => None,
     }
 }
 
@@ -493,8 +564,12 @@ fn ty(types: &HashMap<&str, TypeId>, written: &syntax::Type) -> Result<Type, Err
         (None, "String", []) => Some(Type::String),
         (None, "Option", [value]) => Some(Type::Option(argument(value)?)),
         (None, "Vec", [element]) => Some(Type::Vec(argument(element)?)),
+        (None, "HashMap" | HASH_MAP, [key, value]) => {
+            Some(Type::HashMap(argument(key)?, argument(value)?))
+        }
         (None, "Result", [value, error]) => Some(Type::Result(argument(value)?, argument(error)?)),
-        (Some(_), _, _) | (None, "bool" | "String" | "Option" | "Result" | "Vec", _) => {
+        (Some(_), _, _)
+        | (None, "bool" | "String" | "Option" | "Result" | "Vec" | "HashMap" | HASH_MAP, _) => {
             return Err(unsupported("number of type arguments for"));
         }
         (None, text, arguments) => match (integer(text), arguments) {
@@ -1844,14 +1919,25 @@ mod tests {
                 "reference to",
                 "a::Vec",
             ),
+            ("use a::Vec;", "use of", "a::Vec"),
             ("fn f() -> usize { a!() }", "macro", "a"),
             ("fn f() -> Vec<u8> { Vec::of(1) }", "path", "Vec::of"),
             ("fn f() -> Vec<u8> { Vec::new }", "path", "Vec::new"),
             ("fn f() -> Vec<u8> { Vec::new(1) }", "path", "Vec::new"),
             (
+                "fn f() -> bool { let a = HashMap::of(1); true }",
+                "path",
+                "HashMap::of",
+            ),
+            (
                 "fn f() -> usize { let a = Vec::new(); a.len() }",
                 "type argument of",
                 "Vec",
+            ),
+            (
+                "fn f() -> usize { let a = HashMap::new(); a.len() }",
+                "type argument of",
+                "HashMap",
             ),
             (
                 "fn f() -> usize { vec![1].len() }",
@@ -1863,6 +1949,11 @@ mod tests {
                 "number of type arguments for",
                 "Vec",
             ),
+            (
+                "fn f(a: HashMap<u8>) -> bool { true }",
+                "number of type arguments for",
+                "HashMap",
+            ),
             ("fn f(a: Vec<u8>) { a.sort(); }", "method of a Vec", "sort"),
             ("fn f(a: Vec<u8>) { a.push(); }", "method of a Vec", "push"),
             (
@@ -1871,10 +1962,30 @@ mod tests {
                 "first",
             ),
             ("fn f(a: &[u8]) { a.push(1); }", "method of a slice", "push"),
+            (
+                "fn f(a: HashMap<u8, u8>) { a.keys(); }",
+                "method of a HashMap",
+                "keys",
+            ),
             ("fn f(a: Vec<u8>) { a.b; }", "field of a Vec", "b"),
             ("fn f(a: &[u8]) { a.b; }", "field of a slice", "b"),
+            (
+                "fn f(a: HashMap<u8, u8>) { a.b; }",
+                "field of a HashMap",
+                "b",
+            ),
             ("fn f(a: Vec<u8>) { a < a; }", "ordering of", "Vec"),
             ("fn f(a: &[u8]) { a < a; }", "ordering of", "&[_]"),
+            (
+                "fn f(a: Vec<u8>) { for (b, c) in a {} }",
+                "pattern of a loop over",
+                "Vec",
+            ),
+            (
+                "fn f(a: HashMap<u8, u8>) { for b in a {} }",
+                "pattern of a loop over",
+                "HashMap",
+            ),
             (
                 "fn f(a: Option<u8>) { for b in a {} }",
                 "loop over",
@@ -2443,14 +2554,18 @@ mod tests {
     fn when_resolve_with_collections_then_returns_their_types() {
         let byte = Rc::new(Type::Integer(Integer::U8));
         let vec = Rc::new(Type::Vec(byte.clone()));
+        let map = Type::HashMap(Rc::new(Type::String), vec.clone());
         let cases = [
             ("Vec<u8>", Type::Vec(byte.clone())),
             ("&Vec<u8>", Type::Reference(vec.clone())),
             ("&[u8]", Type::Slice(byte)),
             ("&[Vec<u8>]", Type::Slice(vec)),
+            ("HashMap<String, Vec<u8>>", map.clone()),
+            ("std::collections::HashMap<String, Vec<u8>>", map),
         ];
         for (written, ty) in cases {
-            let source = format!("fn f(a: {written}) -> bool {{ true }}");
+            let source =
+                format!("use std::collections::HashMap; fn f(a: {written}) -> bool {{ true }}");
             let program = resolve(&parse(&source).unwrap()).unwrap();
             assert_eq!(program.functions[0].locals[0].ty, ty, "{written}");
         }
@@ -2458,7 +2573,7 @@ mod tests {
 
     #[test]
     fn when_resolve_with_own_types_named_as_collections_then_returns_them() {
-        for name in ["Vec", "Option"] {
+        for name in ["Vec", "HashMap"] {
             let source = format!("struct {name} {{ a: u8 }} fn f(a: {name}) -> bool {{ true }}");
             let program = resolve(&parse(&source).unwrap()).unwrap();
             let ty = &program.functions[0].locals[0].ty;
@@ -2467,10 +2582,20 @@ mod tests {
     }
 
     #[test]
+    fn when_resolve_with_full_path_beside_own_type_then_returns_the_type_of_the_path() {
+        let source = "struct HashMap { a: u8 }
+            fn f(a: std::collections::HashMap<u8, bool>) -> bool { true }";
+        let program = resolve(&parse(source).unwrap()).unwrap();
+        let [key, value] = [Type::Integer(Integer::U8), Type::Bool].map(Rc::new);
+        assert_eq!(program.functions[0].locals[0].ty, Type::HashMap(key, value));
+    }
+
+    #[test]
     fn when_resolve_with_definitions_that_share_then_returns_the_methods_go_needs() {
         let both = vec![Derived::Clone, Derived::Equality];
         let cases = [
             ("struct A { a: Vec<u8> }", both.clone()),
+            ("struct A { a: HashMap<u8, u8> }", both.clone()),
             ("struct A { b: B } struct B { a: Vec<u8> }", both.clone()),
             ("enum A { B(Option<B>) } enum B { C(Vec<A>) }", both),
             ("struct A { a: &'static [u8] }", vec![Derived::Equality]),
@@ -2484,7 +2609,8 @@ mod tests {
         for (definitions, expected) in cases {
             let derived = "#[derive(Clone, PartialEq)] ";
             let definitions = definitions.replace("struct", &format!("{derived}struct"));
-            let source = definitions.replace("enum", &format!("{derived}enum"));
+            let definitions = definitions.replace("enum", &format!("{derived}enum"));
+            let source = format!("use std::collections::HashMap; {definitions}");
             let program = resolve(&parse(&source).unwrap()).unwrap();
             let content = &program.definitions[0].content;
             let derives = [Derived::Clone, Derived::Equality].into_iter();
@@ -2494,10 +2620,64 @@ mod tests {
     }
 
     #[test]
+    fn when_resolve_with_key_that_can_be_one_in_go_then_returns_program() {
+        let cases = [
+            "bool",
+            "i8",
+            "&'static str",
+            "String",
+            "K",
+            "E",
+            "Option<K>",
+            "Result<u8, E>",
+        ];
+        for key in cases {
+            let source = format!(
+                "use std::collections::HashMap; struct K {{ a: String, k: Option<&'static K> }}
+                enum E {{ A, B(K) }} fn f(a: HashMap<{key}, u8>) {{}}"
+            );
+            let program = resolve(&parse(&source).unwrap());
+            assert!(program.is_ok(), "{key}: {program:?}");
+        }
+    }
+
+    #[test]
+    fn when_resolve_with_key_that_shares_then_returns_the_part_with_its_line() {
+        let cases = [
+            ("fn f(\na: HashMap<Vec<u8>, u8>) {}", "Vec"),
+            ("fn f(\na: HashMap<&'static [u8], u8>) {}", "&[_]"),
+            ("fn f(\na: HashMap<HashMap<u8, u8>, u8>) {}", "HashMap"),
+            ("fn f(\na: HashMap<K, u8>) {}", "K"),
+            ("fn f(\na: HashMap<Option<&'static K>, u8>) {}", "K"),
+            ("fn f(\na: HashMap<Result<u8, Vec<u8>>, u8>) {}", "Vec"),
+            ("struct A {\na: Vec<HashMap<K, u8>> }", "K"),
+            ("enum A { B(u8,\nHashMap<u8, HashMap<K, u8>>) }", "K"),
+            (
+                "fn f(k: K) { let mut a = HashMap::new();\na.insert(k, 1u8); }",
+                "K",
+            ),
+        ];
+        for (source, name) in cases {
+            let source =
+                format!("use std::collections::HashMap; struct K {{ a: Vec<u8> }} {source}");
+            let construct = "key of a HashMap";
+            let name = name.to_string();
+            let reason = Reason::Meaning { construct, name };
+            let error = resolve(&parse(&source).unwrap()).unwrap_err();
+            assert_eq!(error.reason, reason, "{source}");
+        }
+    }
+
+    #[test]
     fn when_resolve_with_type_without_derive_then_returns_its_name() {
         let cases = [
             ("a: &P", "let b = a.clone();", "clone of"),
             ("a: Vec<P>", "let b = a.clone();", "clone of"),
+            (
+                "a: Result<u8, HashMap<u8, P>>",
+                "let b = a.clone();",
+                "clone of",
+            ),
             ("a: P", "let b = vec![a; 2];", "clone of"),
             ("a: Vec<P>", "a == vec![];", "equality of"),
             ("a: &[P]", "a == a;", "equality of"),
@@ -2505,7 +2685,9 @@ mod tests {
             ("a: Result<P, u8>", "a == Err(1);", "equality of"),
         ];
         for (parameter, body, construct) in cases {
-            let source = format!("struct P {{ a: u8 }} fn f({parameter}) {{ {body} }}");
+            let source = format!(
+                "use std::collections::HashMap; struct P {{ a: u8 }} fn f({parameter}) {{ {body} }}"
+            );
             let name = "P".to_string();
             let reason = Reason::Meaning { construct, name };
             let expected = Err(Error { line: 1, reason });

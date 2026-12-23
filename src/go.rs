@@ -20,6 +20,7 @@ pub(crate) struct File {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum Package {
+    Maps,
     Slices,
 }
 
@@ -69,6 +70,7 @@ pub(crate) enum Type {
     Result(Box<Type>, Box<Type>),
     Box(Box<Type>),
     Slice(Box<Type>),
+    Map(Box<Type>, Box<Type>),
 }
 
 #[derive(Debug, PartialEq)]
@@ -138,6 +140,7 @@ pub(crate) enum Clause {
         count: Expr,
     },
     Each {
+        key: Option<LocalName>,
         value: Option<LocalName>,
         items: Expr,
     },
@@ -282,7 +285,9 @@ pub(crate) enum Callee {
         type_argument: Option<Integer>,
     },
     Len,
+    LenOfMap,
     Append,
+    Delete,
     Repeat,
     Derived(Derivation),
     Conversion(Type),
@@ -318,6 +323,7 @@ pub(crate) enum Whole {
     Option,
     Result,
     Slice,
+    Map { key: Type },
 }
 
 impl Whole {
@@ -329,6 +335,8 @@ impl Whole {
             (Whole::Result, Derived::Equality) => HelperName::EqualResults,
             (Whole::Slice, Derived::Clone) => HelperName::CloneSlices,
             (Whole::Slice, Derived::Equality) => HelperName::EqualSlices,
+            (Whole::Map { .. }, Derived::Clone) => HelperName::CloneMaps,
+            (Whole::Map { .. }, Derived::Equality) => HelperName::EqualMaps,
         }
     }
 }
@@ -351,8 +359,11 @@ impl Divisor {
 impl Display for File {
     fn fmt(&self, f: &mut Formatter<'_>) -> Result {
         writeln!(f, "package {}", self.package)?;
-        for package in &self.packages {
-            writeln!(f, "\nimport \"{package}\"")?;
+        let packages: Vec<String> = self.packages.iter().map(Package::to_string).collect();
+        match packages.as_slice() {
+            [] => {}
+            [package] => writeln!(f, "\nimport \"{package}\"")?,
+            packages => writeln!(f, "\nimport (\n\t\"{}\"\n)", packages.join("\"\n\t\""))?,
         }
         for definition in &self.definitions {
             let Definition {
@@ -546,11 +557,14 @@ impl Callee {
             Callee::Item(_)
             | Callee::Helper { .. }
             | Callee::Append
+            | Callee::Delete
             | Callee::Repeat
             | Callee::Derived(_) => true,
-            Callee::Len | Callee::Conversion(_) | Callee::Constructor { .. } | Callee::NewBox => {
-                false
-            }
+            Callee::Len
+            | Callee::LenOfMap
+            | Callee::Conversion(_)
+            | Callee::Constructor { .. }
+            | Callee::NewBox => false,
         }
     }
 }
@@ -567,8 +581,9 @@ impl Display for Callee {
                 helper,
                 type_argument: None,
             } => write!(f, "{helper}"),
-            Callee::Len => f.write_str("len"),
+            Callee::Len | Callee::LenOfMap => f.write_str("len"),
             Callee::Append => f.write_str("append"),
+            Callee::Delete => f.write_str("delete"),
             Callee::Repeat => write!(f, "{}.Repeat", Package::Slices),
             Callee::Derived(derivation) => write!(f, "{derivation}"),
             Callee::Conversion(ty) => write!(f, "{ty}"),
@@ -588,6 +603,7 @@ impl Display for Callee {
 impl Display for Package {
     fn fmt(&self, f: &mut Formatter<'_>) -> Result {
         f.write_str(match self {
+            Package::Maps => "maps",
             Package::Slices => "slices",
         })
     }
@@ -617,10 +633,17 @@ impl Display for Derivation {
             (DerivedBy::Nothing(ty), Derived::Equality) => write!(f, "{}[{ty}]", HelperName::Same),
             (DerivedBy::Method(name), _) => write!(f, "{name}.{derived}"),
             (DerivedBy::Package { package, ty }, _) => {
-                write!(f, "{}[{ty}]", of_package(*package, *derived))
+                let types = match (package, derived) {
+                    (Package::Maps, Derived::Equality) => format!("{ty}, {ty}"),
+                    _ => ty.to_string(),
+                };
+                write!(f, "{}[{types}]", of_package(*package, *derived))
             }
             (DerivedBy::Parts { whole, parts }, _) => {
                 write!(f, "{}", whole.helper(*derived))?;
+                if let Whole::Map { key } = whole {
+                    write!(f, "[{key}]")?;
+                }
                 let parts: Vec<String> = parts.iter().map(Derivation::to_string).collect();
                 write!(f, "({})", parts.join(", "))
             }
@@ -651,6 +674,7 @@ impl Display for Type {
                 return write!(f, "{}[{value}, {error}]", LibraryType::Result.name());
             }
             Type::Slice(element) => return write!(f, "[]{element}"),
+            Type::Map(key, value) => return write!(f, "map[{key}]{value}"),
             Type::Box(inside) => return write!(f, "{}[{inside}]", LibraryType::Box.name()),
         })
     }
@@ -816,9 +840,12 @@ impl Clause {
                 f.write_str("range ")?;
                 before_block(f, count)
             }
-            Clause::Each { value, items } => {
-                if let Some(value) = value {
-                    write!(f, "_, {value} := ")?;
+            Clause::Each { key, value, items } => {
+                match (key, value) {
+                    (None, None) => {}
+                    (Some(key), None) => write!(f, "{key} := ")?,
+                    (None, Some(value)) => write!(f, "_, {value} := ")?,
+                    (Some(key), Some(value)) => write!(f, "{key}, {value} := ")?,
                 }
                 f.write_str("range ")?;
                 before_block(f, items)
@@ -986,7 +1013,11 @@ impl Display for Expr {
 
 impl Expr {
     pub(crate) fn has_effect(&self) -> bool {
-        let reads = |part: &Expr| matches!(part, Expr::Index { .. });
+        let reads = |part: &Expr| match part {
+            Expr::Index { .. } => true,
+            Expr::Call { callee, .. } => *callee == Callee::LenOfMap,
+            _ => false,
+        };
         self.calls() || self.any(&reads)
     }
 
@@ -2315,13 +2346,20 @@ mod tests {
         let cases = [
             (HelperName::ElementAt, "elementAt"),
             (HelperName::GetElement, "getElement"),
+            (HelperName::ValueAt, "valueAt"),
+            (HelperName::GetValue, "getValue"),
+            (HelperName::HasKey, "hasKey"),
             (HelperName::PopLast, "popLast"),
+            (HelperName::InsertValue, "insertValue"),
+            (HelperName::RemoveKey, "removeKey"),
             (HelperName::Same, "same"),
             (HelperName::EqualSlices, "equalSlices"),
+            (HelperName::EqualMaps, "equalMaps"),
             (HelperName::EqualOptions, "equalOptions"),
             (HelperName::EqualResults, "equalResults"),
             (HelperName::Itself, "itself"),
             (HelperName::CloneSlices, "cloneSlices"),
+            (HelperName::CloneMaps, "cloneMaps"),
             (HelperName::CloneOptions, "cloneOptions"),
             (HelperName::CloneResults, "cloneResults"),
         ];

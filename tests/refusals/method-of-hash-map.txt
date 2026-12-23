@@ -1,0 +1,1 @@
+line 5: unsupported: method of a HashMap `entry`

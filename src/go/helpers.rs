@@ -76,6 +76,32 @@ impl HelperName {
 	return None[T]()
 }"#,
             ),
+            HelperName::ValueAt => (
+                "returns the value of a key, or panics if there is none.",
+                r#"[K comparable, V any](values map[K]V, key K) V {
+	value, found := values[key]
+	if !found {
+		panic("no entry found for key")
+	}
+	return value
+}"#,
+            ),
+            HelperName::GetValue => (
+                "returns the value of a key, or None if there is none.",
+                r#"[K comparable, V any](values map[K]V, key K) Option[V] {
+	if value, found := values[key]; found {
+		return Some(value)
+	}
+	return None[V]()
+}"#,
+            ),
+            HelperName::HasKey => (
+                "returns whether there is a value for the key.",
+                r#"[K comparable, V any](values map[K]V, key K) bool {
+	_, found := values[key]
+	return found
+}"#,
+            ),
             HelperName::PopLast => (
                 "removes the last value and returns it, or None if there is none.",
                 r#"[T any](values *[]T) Option[T] {
@@ -86,6 +112,28 @@ impl HelperName {
 	value := (*values)[last]
 	*values = (*values)[:last]
 	return Some(value)
+}"#,
+            ),
+            HelperName::InsertValue => (
+                "sets the value of a key and returns the one it had, or None.",
+                r#"[K comparable, V any](values map[K]V, key K, value V) Option[V] {
+	old, found := values[key]
+	values[key] = value
+	if found {
+		return Some(old)
+	}
+	return None[V]()
+}"#,
+            ),
+            HelperName::RemoveKey => (
+                "removes a key and returns the value it had, or None.",
+                r#"[K comparable, V any](values map[K]V, key K) Option[V] {
+	old, found := values[key]
+	delete(values, key)
+	if found {
+		return Some(old)
+	}
+	return None[V]()
 }"#,
             ),
             HelperName::Same => (
@@ -103,6 +151,22 @@ impl HelperName {
 		}
 		for i := range a {
 			if !equal(a[i], b[i]) {
+				return false
+			}
+		}
+		return true
+	}
+}"#,
+            ),
+            HelperName::EqualMaps => (
+                "returns a function that compares maps, and their values with equal.",
+                r#"[K comparable, V any](equal func(a, b V) bool) func(a, b map[K]V) bool {
+	return func(a, b map[K]V) bool {
+		if len(a) != len(b) {
+			return false
+		}
+		for key, value := range a {
+			if other, found := b[key]; !found || !equal(value, other) {
 				return false
 			}
 		}
@@ -149,6 +213,18 @@ impl HelperName {
 		cloned := make([]T, len(values))
 		for i, value := range values {
 			cloned[i] = clone(value)
+		}
+		return cloned
+	}
+}"#,
+            ),
+            HelperName::CloneMaps => (
+                "returns a function that copies a map, and its values with clone.",
+                r#"[K comparable, V any](clone func(value V) V) func(values map[K]V) map[K]V {
+	return func(values map[K]V) map[K]V {
+		cloned := make(map[K]V, len(values))
+		for key, value := range values {
+			cloned[key] = clone(value)
 		}
 		return cloned
 	}

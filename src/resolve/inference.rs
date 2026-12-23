@@ -12,11 +12,14 @@ use crate::program::{
     Block, Constructed, Control, Expr, Failure, Function, Kind, Local, LocalId, Lookup,
     StoredField, StrMethod, Type, Usage,
 };
+use crate::resolve::inference::methods::Sought;
 use crate::resolve::inference::statements::{Enclosing, End, Evaluated};
 use crate::resolve::unknowns::{
-    Inferred, Literal, Mismatch, Origin, Slot, Unknown, Unknowns, Unsolved, Value,
+    Inferred, Key, Literal, Mismatch, Origin, Slot, Unknown, Unknowns, Unsolved, Value,
 };
-use crate::resolve::{Declaration, Field, Inside, Items, Signature, Variant, integer};
+use crate::resolve::{
+    Declaration, Field, HASH_MAP, Inside, Items, Signature, Variant, integer, part_that_shares,
+};
 use crate::syntax;
 
 type OpenExpr = Expr<Inferred, Unknown>;
@@ -64,7 +67,9 @@ fn without_derive<'a>(
         }
         (Type::Reference(to) | Type::Slice(to), Derived::Equality)
         | (Type::Option(to) | Type::Vec(to), _) => inside(to),
-        (Type::Result(left, right), _) => inside(left).or_else(|| inside(right)),
+        (Type::Result(left, right) | Type::HashMap(left, right), _) => {
+            inside(left).or_else(|| inside(right))
+        }
         (Type::Reference(_) | Type::Slice(_), Derived::Clone)
         | (Type::Bool | Type::Integer(_) | Type::Str | Type::String, _) => None,
     }
@@ -86,6 +91,7 @@ struct Inference<'a> {
     visible: Vec<LocalId>,
     unknowns: Unknowns,
     obligations: Vec<Obligation>,
+    sought: Vec<Sought>,
     result: Option<Inferred>,
     loops: Vec<Enclosing>,
 }
@@ -114,6 +120,7 @@ pub(crate) fn function(
         visible: parameters.clone(),
         unknowns,
         obligations: Vec::new(),
+        sought: Vec::new(),
         result,
         loops: Vec::new(),
     };
@@ -121,6 +128,9 @@ pub(crate) fn function(
     let line = source.body.value.as_ref().map_or(line, |value| value.line);
     inference.returned(line, body.ty())?;
 
+    for sought in std::mem::take(&mut inference.sought) {
+        inference.found_by(&sought)?;
+    }
     let solution = inference.unknowns.solve().map_err(|unsolved| {
         let (line, construct, name) = match unsolved {
             Unsolved::Integer(Literal { line, magnitude }) => {
@@ -134,6 +144,17 @@ pub(crate) fn function(
         let reason = Reason::Meaning { construct, name };
         Error { line, reason }
     })?;
+    for Key { line, ty } in inference.unknowns.keys() {
+        let ty = solution.ty(*ty);
+        if let Some(name) = part_that_shares(items.declarations, &items.sharing, &ty) {
+            let construct = "key of a HashMap";
+            let reason = Reason::Meaning { construct, name };
+            return Err(Error {
+                line: *line,
+                reason,
+            });
+        }
+    }
     for Obligation { line, derived, ty } in inference.obligations {
         let missing = without_derive(items, derived, &solution.ty(ty));
         if let Some(Declaration { rust_name, .. }) = missing {
@@ -538,7 +559,8 @@ impl<'a> Inference<'a> {
                         | Value::Defined(_)
                         | Value::Option(_)
                         | Value::Result(..)
-                        | Value::Vec(_),
+                        | Value::Vec(_)
+                        | Value::HashMap(..),
                     ) => Ok(Expr {
                         ty: self.unknowns.reference(line, operand.ty),
                         kind: Kind::Borrow(Box::new(operand)),
@@ -581,6 +603,7 @@ impl<'a> Inference<'a> {
                     | Value::Result(..)
                     | Value::Vec(_)
                     | Value::Slice(_)
+                    | Value::HashMap(..)
                     | Value::Open(_) => mistyped(),
                 }
             }
@@ -675,7 +698,7 @@ impl<'a> Inference<'a> {
                     (Operator::Ordering(_), Value::Slice(_)) => {
                         return unsupported("ordering of", "&[_]");
                     }
-                    (Operator::Ordering(_), Value::Open(_)) => {
+                    (Operator::Ordering(_), Value::HashMap(..) | Value::Open(_)) => {
                         return mistyped();
                     }
                     (Operator::Equality(_), _) => self.obligations.push(Obligation {
@@ -740,15 +763,26 @@ impl<'a> Inference<'a> {
             }
             syntax::Kind::Variant { path, fields } => {
                 let definition = path.definition.text.as_str();
-                if let ("Vec", "new", syntax::Fields::Tuple(arguments)) =
-                    (definition, path.variant.text.as_str(), fields)
+                if let ("new", syntax::Fields::Tuple(arguments)) =
+                    (path.variant.text.as_str(), fields)
                     && arguments.is_empty()
                     && !self.items.types.contains_key(definition)
                 {
-                    let element = self.unknowns.vec(line, expected);
-                    let ty = Inferred::Value(Value::Vec(element));
-                    let kind = Kind::List(Vec::new());
-                    return Ok(Expr { ty, kind });
+                    match definition {
+                        "Vec" => {
+                            let element = self.unknowns.vec(line, expected);
+                            let ty = Inferred::Value(Value::Vec(element));
+                            let kind = Kind::List(Vec::new());
+                            return Ok(Expr { ty, kind });
+                        }
+                        "HashMap" | HASH_MAP => {
+                            let (key, value) = self.unknowns.hash_map(line, expected);
+                            let ty = Inferred::Value(Value::HashMap(key, value));
+                            let kind = Kind::EmptyMap;
+                            return Ok(Expr { ty, kind });
+                        }
+                        _ => {}
+                    }
                 }
                 let (ty, variant) = self.variant(path, expected)?;
                 let kind = match variant {
@@ -817,6 +851,7 @@ impl<'a> Inference<'a> {
                         let sought = self.typed(index, Inferred::Value(Value::USIZE))?;
                         (Lookup::Element, element, sought)
                     }
+                    Value::HashMap(key, value) => (Lookup::Entry, value, self.key(index, key)?),
                     _ => return mistyped(),
                 };
                 let sought = Box::new(sought);
@@ -855,6 +890,7 @@ impl<'a> Inference<'a> {
                     Value::Result(..) => "field of a Result",
                     Value::Vec(_) => "field of a Vec",
                     Value::Slice(_) => "field of a slice",
+                    Value::HashMap(..) => "field of a HashMap",
                     Value::Open(_) => "field of a value without a known type",
                 };
                 let name = field.text.clone();
