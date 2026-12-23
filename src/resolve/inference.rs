@@ -1,5 +1,6 @@
 mod matching;
 mod methods;
+mod postponed;
 mod statements;
 
 use std::collections::HashSet;
@@ -7,19 +8,18 @@ use std::collections::HashSet;
 use crate::error::{Error, Reason};
 use crate::library::Constructor;
 use crate::names::ExportedName;
-use crate::primitive::{Ability, Arithmetic, Derived, Integer, Operator, Sign};
+use crate::primitive::{Ability, Arithmetic, Derived, Division, Integer, Operator, Sign};
 use crate::program::{
     Block, Call, Callee, Constructed, Control, Expr, Failure, Function, FunctionId, Invoked, Kind,
     Local, LocalId, Lookup, ParameterId, PassedFunctions, Passing, Receiver, Statement,
     StoredField, StrMethod, Type, TypeId, TypeParameter, Usage,
 };
 use crate::resolve::generics::{BoundedParameter, Context, Node, Of};
-use crate::resolve::inference::methods::Sought;
+use crate::resolve::inference::postponed::{Assumed, Calculation, Compared, Comparison, Postponed};
 use crate::resolve::inference::statements::{Enclosing, End, Evaluated};
 use crate::resolve::names::{FreeFunction, NamedItem, Namespace};
 use crate::resolve::unknowns::{
-    Demand, Inferred, Literal, Mismatch, Origin, Slot, Slots, Unknown, Unknowns, Unsolved, Value,
-    Within,
+    Demand, Inferred, Mismatch, Origin, Slot, Slots, Unknown, Unknowns, Unsolved, Value, Within,
 };
 use crate::resolve::{
     CalledFunction, Conversion, Declaration, DeclaredFunction, Field, HASH_MAP, Inside, Items, Own,
@@ -112,6 +112,16 @@ fn without_derive(context: Context<'_>, derived: Derived, ty: &Type) -> Option<S
     }
 }
 
+fn symbol(operator: Arithmetic) -> &'static str {
+    match operator {
+        Arithmetic::Add => "+",
+        Arithmetic::Subtract => "-",
+        Arithmetic::Multiply => "*",
+        Arithmetic::Divide(Division::Quotient) => "/",
+        Arithmetic::Divide(Division::Remainder) => "%",
+    }
+}
+
 fn str_method(name: &str) -> Option<(StrMethod, Value)> {
     match name {
         "len" => Some((StrMethod::Len, Value::USIZE)),
@@ -131,7 +141,8 @@ struct Inference<'a> {
     visible: Vec<LocalId>,
     unknowns: Unknowns<'a>,
     obligations: Vec<Obligation>,
-    sought: Vec<Sought>,
+    postponed: Vec<Postponed>,
+    assumed: Vec<Assumed>,
     result: Option<Inferred>,
     loops: Vec<Enclosing>,
 }
@@ -213,7 +224,8 @@ pub(super) fn function<'a>(
         visible,
         unknowns,
         obligations: Vec::new(),
-        sought: Vec::new(),
+        postponed: Vec::new(),
+        assumed: Vec::new(),
         result,
         loops: Vec::new(),
     };
@@ -221,14 +233,16 @@ pub(super) fn function<'a>(
     let line = source.value.as_ref().map_or(line, |value| value.line);
     inference.returned(line, body.ty())?;
 
-    for sought in std::mem::take(&mut inference.sought) {
-        inference.found_by(&sought)?;
+    inference.settled()?;
+    for assumed in std::mem::take(&mut inference.assumed) {
+        inference.confirmed(assumed)?;
+    }
+    inference.settled()?;
+    if let Some(error) = inference.left_open() {
+        return Err(error);
     }
     let solution = inference.unknowns.solve().map_err(|unsolved| {
         let (line, construct, name) = match unsolved {
-            Unsolved::Integer(Literal { line, magnitude }) => {
-                (line, "type of the integer", magnitude.to_string())
-            }
             Unsolved::Argument(Origin { line, of }) => (line, "type argument of", of.to_string()),
             Unsolved::Size(Origin { line, of }) => {
                 (line, "size of the type inside", of.to_string())
@@ -641,33 +655,75 @@ impl<'a> Inference<'a> {
     fn calculated(
         &mut self,
         line: usize,
-        written: &str,
+        written: &'static str,
         (operator, left): (Arithmetic, Inferred),
-        right: &syntax::Expr,
+        source: &syntax::Expr,
     ) -> Result<(Inferred, OpenExpr), Error> {
-        let (_, value) = self.unknowns.behind(left);
+        let number = self.number(line, written, (operator, left))?;
+        let right = self.expr(source, None)?;
+        let (_, operand) = self.unknowns.behind(right.ty);
+        let ty = match (number, operand) {
+            (Value::Open(_), Value::Integer(_) | Value::OpenInteger(_) | Value::Parameter(_)) => {
+                Inferred::Value(operand)
+            }
+            (Value::Open(_), _) => self.unknowns.open(line),
+            (number, _) => Inferred::Value(number),
+        };
+        self.asked(Postponed::Calculation(Calculation {
+            line,
+            line_of_right: source.line,
+            written,
+            operator,
+            left,
+            right: right.ty,
+            ty,
+        }))?;
+        Ok((ty, right))
+    }
+
+    fn number(
+        &self,
+        line: usize,
+        written: &'static str,
+        (operator, operand): (Arithmetic, Inferred),
+    ) -> Result<Value, Error> {
+        let (_, value) = self.unknowns.behind(operand);
         let reason = match (operator, value) {
-            (_, Value::Integer(_) | Value::OpenInteger(_)) => None,
-            (_, Value::Parameter(id)) if self.ability(id) == Ability::Calculated => None,
-            (_, Value::Parameter(id)) => Some(Reason::Meaning {
+            (_, Value::Open(_) | Value::Integer(_) | Value::OpenInteger(_)) => return Ok(value),
+            (_, Value::Parameter(id)) if self.ability(id) == Ability::Calculated => {
+                return Ok(value);
+            }
+            (_, Value::Parameter(id)) => Reason::Meaning {
                 construct: "calculation with",
                 name: self.parameters[id.0].name.written().to_string(),
-            }),
-            (Arithmetic::Add, Value::String) => Some(Reason::Meaning {
+            },
+            (Arithmetic::Add, Value::String) => Reason::Meaning {
                 construct: "operator on a string",
                 name: written.to_string(),
-            }),
-            _ => Some(Reason::Types),
+            },
+            _ => Reason::Types,
         };
-        if let Some(reason) = reason {
-            return Err(Error { line, reason });
-        }
-        let line = right.line;
-        let right = self.expr(right, None)?;
-        let ty = Inferred::Value(value);
-        let (_, operand) = self.unknowns.behind(right.ty);
-        self.coerce(line, Inferred::Value(operand), ty)?;
-        Ok((ty, right))
+        Err(Error { line, reason })
+    }
+
+    fn compared(
+        &mut self,
+        line: usize,
+        by: Compared,
+        left: &syntax::Expr,
+        right: &syntax::Expr,
+    ) -> Result<(OpenExpr, OpenExpr), Error> {
+        let line_of_right = right.line;
+        let left = self.expr(left, None)?;
+        let right = self.expr(right, Some(left.ty))?;
+        self.asked(Postponed::Comparison(Comparison {
+            line,
+            line_of_right,
+            by,
+            left: left.ty,
+            right: right.ty,
+        }))?;
+        Ok((left, right))
     }
 
     fn ability(&self, id: ParameterId) -> Ability {
@@ -816,28 +872,38 @@ impl<'a> Inference<'a> {
     }
 
     fn same_error(&mut self, line: usize, found: Slot, expected: Slot) -> Result<(), Error> {
+        let (construct, name) = ("conversion of the error by", "?");
         let types = [found, expected].map(|slot| Inferred::Value(Value::Open(slot)));
         let [found, expected] = types.map(|ty| self.unknowns.found(ty));
-        let from_i32 = matches!(
-            (found, expected),
-            (
-                Inferred::Value(Value::OpenInteger(_)),
-                Inferred::Value(Value::Integer(Integer::I64)),
-            )
-        );
-        match (from_i32, self.unknowns.equate(found, expected)) {
-            (false, Ok(())) => Ok(()),
-            (true, _) | (_, Err(Mismatch)) => Err(Error {
+        if let (
+            Inferred::Value(Value::Open(_) | Value::OpenInteger(_)),
+            Inferred::Value(Value::Integer(Integer::I64)),
+        ) = (found, expected)
+        {
+            self.assumed.push(Assumed {
                 line,
-                reason: Reason::Meaning {
-                    construct: "conversion of the error by",
-                    name: "?".to_string(),
-                },
-            }),
+                found,
+                expected: Type::Integer(Integer::I64),
+                construct,
+                name,
+            });
+            return Ok(());
         }
+        let equated = self.unknowns.equate(found, expected);
+        equated.map_err(|Mismatch| {
+            let name = name.to_string();
+            let reason = Reason::Meaning { construct, name };
+            Error { line, reason }
+        })
     }
 
-    fn conversion(&mut self, line: usize, into: TypeId, found: Inferred) -> Option<ExportedName> {
+    fn conversion(
+        &mut self,
+        line: usize,
+        into: TypeId,
+        found: Inferred,
+        (construct, name): (&'static str, &'static str),
+    ) -> Option<ExportedName> {
         let conversions = self.items.conversions.get(&into)?;
         let fitting = |open_fits: fn(Integer) -> bool| {
             let conversions = conversions.iter().copied();
@@ -848,13 +914,24 @@ impl<'a> Inference<'a> {
         let every = fitting(|_| true);
         let of_default = fitting(|integer| integer == Integer::I32);
         let conversion = match (every.as_slice(), of_default.as_slice()) {
-            ([conversion], _) | (_, [conversion]) => conversion,
+            ([conversion], _) => {
+                let from = &conversion.from;
+                let from = self.unknowns.declared(line, from, Within::Function);
+                self.unknowns.equate(found, from).ok()?;
+                conversion
+            }
+            (_, [conversion]) => {
+                self.assumed.push(Assumed {
+                    line,
+                    found,
+                    expected: conversion.from.clone(),
+                    construct,
+                    name,
+                });
+                conversion
+            }
             _ => return None,
         };
-        let from = self
-            .unknowns
-            .declared(line, &conversion.from, Within::Function);
-        self.unknowns.equate(found, from).ok()?;
         Some(conversion.function.name.clone())
     }
 
@@ -900,6 +977,12 @@ impl<'a> Inference<'a> {
                 (references, found @ (Value::Defined(..) | Value::Parameter(_))),
                 (expected, Value::Object(object)),
             ] if references == expected => (found, object),
+            [(1.., Value::Open(_)), (_, Value::Object(object))] => {
+                let construct = "value without a known type as dyn";
+                let name = self.items.traits[object.0].source.name.text.clone();
+                let reason = Reason::Meaning { construct, name };
+                return Err(Error { line, reason });
+            }
             _ => return Ok(expr),
         };
         if let Value::Defined(id, _) = found
@@ -944,8 +1027,10 @@ impl<'a> Inference<'a> {
                     if self.items.conversions.contains_key(id) =>
                 {
                     let argument = self.expr(argument, None)?;
-                    let Some(name) = self.conversion(line, *id, argument.ty) else {
-                        return unsupported("type of the argument of", "from".to_string());
+                    let construct = "type of the argument of";
+                    let refused = (construct, "from");
+                    let Some(name) = self.conversion(line, *id, argument.ty, refused) else {
+                        return unsupported(construct, "from".to_string());
                     };
                     let ty = Type::Defined(*id, Vec::new());
                     let ty = self.unknowns.declared(line, &ty, Within::Function);
@@ -956,9 +1041,17 @@ impl<'a> Inference<'a> {
                 }
                 (NamedItem::Library(library), "new", [inside]) if library == "Box" => {
                     if let Some(expected) = expected
-                        && let Inferred::Value(Value::Object(_)) = self.unknowns.found(expected)
+                        && let Inferred::Value(Value::Object(object)) =
+                            self.unknowns.found(expected)
                     {
-                        return self.typed(inside, expected);
+                        let value = self.expr(inside, Some(expected))?;
+                        if let Value::Open(_) = self.unknowns.behind(value.ty).1 {
+                            let declared = &self.items.traits[object.0];
+                            let name = declared.source.name.text.clone();
+                            return unsupported("value without a known type as dyn", name);
+                        }
+                        self.coerce(inside.line, value.ty, expected)?;
+                        return Ok(value);
                     }
                 }
                 (NamedItem::Library(library), "new", []) if library == "Vec" => {
@@ -1050,7 +1143,7 @@ impl<'a> Inference<'a> {
                         None => return unsupported("type", suffix),
                     },
                 };
-                let ty = self.unknowns.integer(Literal { line, magnitude }, suffix);
+                let ty = self.unknowns.integer(suffix);
                 let sign = Sign::Positive;
                 Ok(Expr {
                     ty: Inferred::Value(Value::OpenInteger(ty)),
@@ -1092,16 +1185,14 @@ impl<'a> Inference<'a> {
                     _ => None,
                 };
                 let operand = self.expr(operand, expected)?;
-                match self.unknowns.behind(operand.ty) {
-                    (0, Value::Open(_)) => {
-                        unsupported("operator on a value without a known type", "&")
-                    }
-                    (0, _) => Ok(Expr {
-                        ty: self.unknowns.reference(line, operand.ty),
-                        kind: Kind::Borrow(Box::new(operand)),
-                    }),
-                    _ => unsupported("operator on a reference", "&"),
-                }
+                self.asked(Postponed::Borrow {
+                    line,
+                    operand: operand.ty,
+                })?;
+                Ok(Expr {
+                    ty: self.unknowns.reference(line, operand.ty),
+                    kind: Kind::Borrow(Box::new(operand)),
+                })
             }
             syntax::Kind::Dereference(operand) => {
                 let operand = self.expr(operand, None)?;
@@ -1159,7 +1250,8 @@ impl<'a> Inference<'a> {
                 right,
             } => {
                 let left = self.expr(left, None)?;
-                let (ty, right) = self.calculated(line, "+", (*operator, left.ty), right)?;
+                let (ty, right) =
+                    self.calculated(line, symbol(*operator), (*operator, left.ty), right)?;
                 let kind = Kind::Arithmetic {
                     operator: *operator,
                     left: Box::new(left),
@@ -1172,75 +1264,15 @@ impl<'a> Inference<'a> {
                 left,
                 right,
             } => {
-                let left = match operator {
-                    Operator::Logical(_) => self.typed(left, bool)?,
-                    Operator::Equality(_) | Operator::Ordering(_) => self.expr(left, None)?,
+                let (left, right) = match operator {
+                    Operator::Logical(_) => (self.typed(left, bool)?, self.typed(right, bool)?),
+                    Operator::Equality(_) => {
+                        self.compared(line, Compared::Equality, left, right)?
+                    }
+                    Operator::Ordering(_) => {
+                        self.compared(line, Compared::Ordering, left, right)?
+                    }
                 };
-                let line_of_right = right.line;
-                let right = self.expr(right, Some(left.ty))?;
-                let sides = [left.ty, right.ty].map(|ty| self.unknowns.behind(ty));
-                match (operator, sides) {
-                    (
-                        Operator::Equality(_),
-                        [(of_str, Value::Str), (of_string, Value::String)]
-                        | [(of_string, Value::String), (of_str, Value::Str)],
-                    ) if of_str == of_string || of_str == of_string + 1 => {}
-                    (
-                        Operator::Equality(_),
-                        [
-                            (of_slice, Value::Slice(first)),
-                            (of_vec, Value::Vec(second)),
-                        ]
-                        | [
-                            (of_vec, Value::Vec(first)),
-                            (of_slice, Value::Slice(second)),
-                        ],
-                    ) if of_slice == of_vec || of_slice == of_vec + 1 => {
-                        let [first, second] =
-                            [first, second].map(|slot| Inferred::Value(Value::Open(slot)));
-                        self.coerce(line_of_right, second, first)?;
-                    }
-                    _ => self.coerce(line_of_right, right.ty, left.ty)?,
-                }
-                let (_, compared) = self.unknowns.behind(left.ty);
-                match (operator, compared) {
-                    (Operator::Ordering(_), Value::Bool) => {
-                        return unsupported("ordering of", "bool");
-                    }
-                    (Operator::Ordering(_), Value::Defined(id, _)) => {
-                        let declaration = &self.items.declarations[id.0];
-                        return unsupported("ordering of", &declaration.rust_name.text);
-                    }
-                    (Operator::Ordering(_), Value::Parameter(id))
-                        if self.ability(id) < Ability::Ordered =>
-                    {
-                        return unsupported("ordering of", self.parameters[id.0].name.written());
-                    }
-                    (Operator::Ordering(_), Value::Option(_)) => {
-                        return unsupported("ordering of", "Option");
-                    }
-                    (Operator::Ordering(_), Value::Result(..)) => {
-                        return unsupported("ordering of", "Result");
-                    }
-                    (Operator::Ordering(_), Value::Vec(_)) => {
-                        return unsupported("ordering of", "Vec");
-                    }
-                    (Operator::Ordering(_), Value::Slice(_)) => {
-                        return unsupported("ordering of", "&[_]");
-                    }
-                    (
-                        Operator::Ordering(_),
-                        Value::HashMap(..) | Value::Object(_) | Value::Open(_),
-                    ) => {
-                        return mistyped();
-                    }
-                    (Operator::Equality(_), _) => self.obligations.push(Obligation {
-                        line,
-                        derived: Derived::Equality,
-                        ty: Inferred::Value(compared),
-                    }),
-                    _ => {}
-                }
                 let kind = Kind::Binary {
                     operator: *operator,
                     left: Box::new(left),
@@ -1360,7 +1392,8 @@ impl<'a> Inference<'a> {
                         let into = self.unknowns.found(Inferred::Value(Value::Open(expected)));
                         let by = match into {
                             Inferred::Value(Value::Defined(into, _)) => {
-                                self.conversion(*line, into, found)
+                                let refused = ("conversion of the error by", "?");
+                                self.conversion(*line, into, found, refused)
                             }
                             _ => None,
                         };
@@ -1670,6 +1703,66 @@ mod tests {
             let name = name.to_string();
             let reason = Reason::Meaning { construct, name };
             let expected = Err(Error { line, reason });
+            assert_eq!(
+                resolve(&parse(0, &source).unwrap().items.into()),
+                expected,
+                "{body}"
+            );
+        }
+    }
+
+    #[test]
+    fn when_conversion_with_integer_set_later_then_returns_program_only_for_the_type_assumed() {
+        let from = ("type of the argument of", "from");
+        let into = ("conversion by", "into");
+        let question_mark = ("conversion of the error by", "?");
+        let cases = [
+            ("let b = 1; let c =\nE::from(b); let d: i32 = b;", None),
+            ("let b = 1; let c =\nE::from(b); let d: u8 = b;", Some(from)),
+            ("let b = 1; let c: E =\nb.into(); let d: i32 = b;", None),
+            (
+                "let b = 1; let c: E =\nb.into(); let d: u8 = b;",
+                Some(into),
+            ),
+            ("let b = 1; let c = Err(b);\nc?; let d: i64 = b;", None),
+            (
+                "let b = 1; let c = Err(b);\nc?; let d: i32 = b;",
+                Some(question_mark),
+            ),
+            ("let b = 1; let c = Err(b);\nc?;", Some(question_mark)),
+            ("let mut c = Ok(a);\nc?; c = Err(1i64);", None),
+            ("let mut c = Ok(a);\nc?; c = Err(1);", Some(question_mark)),
+        ];
+        for (body, refused) in cases {
+            let body = body.replace("c?;", "let e: bool = c?;");
+            let source = format!(
+                "enum E {{ A }} impl From<u8> for E {{ fn from(a: u8) -> E {{ E::A }} }} impl From<i32> for E {{ fn from(a: i32) -> E {{ E::A }} }} fn f(a: bool) -> Result<bool, i64> {{ {body} Ok(a) }}"
+            );
+            let expected = refused.map(|(construct, name)| {
+                let name = name.to_string();
+                let reason = Reason::Meaning { construct, name };
+                Error { line: 2, reason }
+            });
+            let program = resolve(&parse(0, &source).unwrap().items.into());
+            assert_eq!(program.err(), expected, "{body}");
+        }
+    }
+
+    #[test]
+    fn when_as_expected_with_value_whose_type_is_open_then_returns_the_trait() {
+        let cases = [
+            "match b.get(0) { Some(c) => g(\nc), None => {} } b.push(a);",
+            "match b.pop() { Some(c) => h(\nBox::new(c)), None => {} } b.push(a);",
+            "match b.pop() { Some(c) => g(\n&c), None => {} } b.push(a);",
+        ];
+        for body in cases {
+            let source = format!(
+                "trait T {{}} struct S {{}} impl T for S {{}} fn g(a: &dyn T) {{}} fn h(a: Box<dyn T>) {{}} fn f(a: S) {{ let mut b = Vec::new(); {body} }}"
+            );
+            let construct = "value without a known type as dyn";
+            let name = "T".to_string();
+            let reason = Reason::Meaning { construct, name };
+            let expected = Err(Error { line: 2, reason });
             assert_eq!(
                 resolve(&parse(0, &source).unwrap().items.into()),
                 expected,

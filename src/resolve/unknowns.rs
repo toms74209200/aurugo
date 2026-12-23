@@ -90,7 +90,7 @@ pub(crate) struct Demand {
 
 #[derive(Clone, Copy)]
 enum Finding {
-    Nothing(Literal),
+    Open,
     SameAs(Unknown),
     Is(Integer),
 }
@@ -106,18 +106,11 @@ pub(crate) struct Origin<'a> {
     pub(crate) of: &'a str,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub(crate) struct Literal {
-    pub(crate) line: usize,
-    pub(crate) magnitude: u128,
-}
-
 #[derive(Debug, PartialEq)]
 pub(crate) struct Mismatch;
 
 #[derive(Debug, PartialEq)]
 pub(crate) enum Unsolved<'a> {
-    Integer(Literal),
     Argument(Origin<'a>),
     Size(Origin<'a>),
 }
@@ -129,9 +122,9 @@ pub(crate) struct Solution {
 }
 
 impl<'a> Unknowns<'a> {
-    pub(crate) fn integer(&mut self, literal: Literal, suffix: Option<Integer>) -> Unknown {
+    pub(crate) fn integer(&mut self, suffix: Option<Integer>) -> Unknown {
         let unknown = Unknown(self.findings.len());
-        let finding = suffix.map_or(Finding::Nothing(literal), Finding::Is);
+        let finding = suffix.map_or(Finding::Open, Finding::Is);
         self.findings.push(finding);
         unknown
     }
@@ -296,7 +289,7 @@ impl<'a> Unknowns<'a> {
                 argument.map_or(ty, |found| self.found(found))
             }
             Inferred::Value(Value::OpenInteger(unknown)) => match self.findings[unknown.0] {
-                Finding::Nothing(_) => ty,
+                Finding::Open => ty,
                 Finding::SameAs(other) => self.found(Inferred::Value(Value::OpenInteger(other))),
                 Finding::Is(integer) => Inferred::Value(Value::Integer(integer)),
             },
@@ -443,8 +436,15 @@ impl<'a> Unknowns<'a> {
     }
 
     pub(crate) fn solve(&self) -> Result<Solution, Unsolved<'a>> {
-        let integers = self.findings.iter().map(|finding| self.solved(*finding));
-        let integers: Vec<Integer> = integers.collect::<Result<_, _>>()?;
+        let start = Vec::with_capacity(self.findings.len());
+        let integers = self.findings.iter().fold(start, |mut integers, finding| {
+            integers.push(match finding {
+                Finding::Open => Integer::I32,
+                Finding::SameAs(older) => integers[older.0],
+                Finding::Is(integer) => *integer,
+            });
+            integers
+        });
         let mut known = HashMap::new();
         let slots = (0..self.slots.len()).map(Slot);
         let slots = slots.map(|slot| self.closed(&integers, &mut known, slot, Type::MOST_PARTS));
@@ -476,14 +476,6 @@ impl<'a> Unknowns<'a> {
         };
         known.insert(slot, Rc::clone(&ty));
         Ok(ty)
-    }
-
-    fn solved(&self, finding: Finding) -> Result<Integer, Unsolved<'a>> {
-        match finding {
-            Finding::Nothing(literal) => Err(Unsolved::Integer(literal)),
-            Finding::SameAs(other) => self.solved(self.findings[other.0]),
-            Finding::Is(integer) => Ok(integer),
-        }
     }
 }
 
@@ -553,26 +545,18 @@ mod tests {
 
     #[test]
     fn when_equate_with_integer_and_bool_then_returns_mismatch() {
-        let literal = Literal {
-            line: RandomState::new().hash_one("line") as usize,
-            magnitude: RandomState::new().hash_one("magnitude").into(),
-        };
         let mut unknowns = Unknowns::default();
-        let integer = Inferred::Value(Value::OpenInteger(unknowns.integer(literal, None)));
+        let integer = Inferred::Value(Value::OpenInteger(unknowns.integer(None)));
         let equated = unknowns.equate(integer, Inferred::Value(Value::Bool));
         assert_eq!(equated, Err(Mismatch));
     }
 
     #[test]
     fn when_solve_with_linked_integers_then_returns_one_type_for_all() {
-        let literal = Literal {
-            line: RandomState::new().hash_one("line") as usize,
-            magnitude: RandomState::new().hash_one("magnitude").into(),
-        };
         let known = Inferred::Value(Value::Integer(Integer::I64));
         let mut unknowns = Unknowns::default();
         let [first, second, third] =
-            [(); 3].map(|()| Inferred::Value(Value::OpenInteger(unknowns.integer(literal, None))));
+            [(); 3].map(|()| Inferred::Value(Value::OpenInteger(unknowns.integer(None))));
 
         for (left, right) in [(first, second), (second, third), (known, first)] {
             unknowns.equate(left, right).unwrap();
@@ -750,14 +734,10 @@ mod tests {
 
     #[test]
     fn when_behind_with_linked_integers_then_returns_their_known_type() {
-        let literal = Literal {
-            line: RandomState::new().hash_one("line") as usize,
-            magnitude: RandomState::new().hash_one("magnitude").into(),
-        };
         let known = Inferred::Value(Value::Integer(Integer::I64));
         let mut unknowns = Unknowns::default();
         let [first, second] =
-            [(); 2].map(|()| Inferred::Value(Value::OpenInteger(unknowns.integer(literal, None))));
+            [(); 2].map(|()| Inferred::Value(Value::OpenInteger(unknowns.integer(None))));
         unknowns.equate(first, second).unwrap();
         unknowns.equate(known, first).unwrap();
         let found = [first, second].map(|ty| unknowns.behind(ty));
@@ -766,36 +746,33 @@ mod tests {
 
     #[test]
     fn when_behind_with_open_integer_then_returns_it() {
-        let literal = Literal {
-            line: RandomState::new().hash_one("line") as usize,
-            magnitude: RandomState::new().hash_one("magnitude").into(),
-        };
         let mut unknowns = Unknowns::default();
-        let integer = Value::OpenInteger(unknowns.integer(literal, None));
+        let integer = Value::OpenInteger(unknowns.integer(None));
         assert_eq!(unknowns.behind(Inferred::Value(integer)), (0, integer));
     }
 
     #[test]
     fn when_solve_with_suffix_then_returns_its_type() {
-        let literal = Literal {
-            line: RandomState::new().hash_one("line") as usize,
-            magnitude: RandomState::new().hash_one("magnitude").into(),
-        };
         let mut unknowns = Unknowns::default();
-        let integer = unknowns.integer(literal, Some(Integer::U16));
+        let integer = unknowns.integer(Some(Integer::U16));
         let solution = unknowns.solve().unwrap();
         assert_eq!(solution.integer(integer), Integer::U16);
     }
 
     #[test]
-    fn when_solve_with_open_integer_then_returns_its_literal() {
-        let literal = Literal {
-            line: RandomState::new().hash_one("line") as usize,
-            magnitude: RandomState::new().hash_one("magnitude").into(),
-        };
+    fn when_solve_with_integers_left_open_then_returns_i32_for_each() {
+        let line = RandomState::new().hash_one("line") as usize;
         let mut unknowns = Unknowns::default();
-        unknowns.integer(literal, None);
-        assert_eq!(unknowns.solve(), Err(Unsolved::Integer(literal)));
+        let [alone, first, second] =
+            [(); 3].map(|()| Inferred::Value(Value::OpenInteger(unknowns.integer(None))));
+        unknowns.equate(second, first).unwrap();
+        let element = unknowns.vec(line, None);
+        let inside = Inferred::Value(Value::Open(element));
+        unknowns.equate(inside, second).unwrap();
+        let solution = unknowns.solve().unwrap();
+        for integer in [alone, first, second, inside] {
+            assert_eq!(solution.ty(integer), Type::Integer(Integer::I32));
+        }
     }
 
     #[test]

@@ -6,6 +6,7 @@ use crate::program::{
     Call, Callee, Change, ChangingCall, Expr, Invoked, Kind, Lookup, Position, Size, Statement,
     Taking, TraitId,
 };
+use crate::resolve::inference::postponed::Postponed;
 use crate::resolve::inference::statements::{End, Evaluated};
 use crate::resolve::inference::{Inference, Obligation, OpenExpr, str_method};
 use crate::resolve::unknowns::{Inferred, Mismatch, Origin, Slot, Value};
@@ -15,7 +16,7 @@ use crate::syntax;
 pub(super) struct Sought {
     line: usize,
     found: Inferred,
-    expected: Inferred,
+    pub(super) expected: Inferred,
 }
 
 enum Returned {
@@ -81,7 +82,7 @@ impl<'a> Inference<'a> {
         }
         if let ("into", [], Some(expected)) = (name, arguments, expected)
             && let Inferred::Value(Value::Defined(id, _)) = self.unknowns.found(expected)
-            && let Some(name) = self.conversion(line, id, receiver.ty)
+            && let Some(name) = self.conversion(line, id, receiver.ty, ("conversion by", "into"))
         {
             let callee = Callee::Function(Invoked::Plain(name));
             let arguments = vec![receiver];
@@ -300,15 +301,11 @@ impl<'a> Inference<'a> {
                 expr
             }
         };
-        let sought = Sought {
+        self.asked(Postponed::Key(Sought {
             line,
             found: expr.ty,
             expected: ty,
-        };
-        match self.unknowns.behind(ty) {
-            (_, Value::Open(_)) => self.sought.push(sought),
-            _ => self.found_by(&sought)?,
-        }
+        }))?;
         Ok(expr)
     }
 
