@@ -36,9 +36,10 @@ mod tests {
     };
     use crate::syntax::{
         Arm, Block, Bound, BoundArgument, Bounded, Content, Definition, Elements, Expr, Field,
-        Fields, Function, Generics, Kind, Let, Listed, LoopForm, Name, NamedType, Object, Over,
-        Parameter, ParameterType, Path, Pattern, PatternForm, QualifiedName, Receiver, Segment,
-        Signature, Statement, Type, Variables, Variant,
+        Fields, Function, Generics, Kind, Let, Listed, LoopForm, Module, ModuleItems, Name,
+        NamedType, Object, Over, Parameter, ParameterType, Path, Pattern, PatternForm,
+        QualifiedName, Receiver, Segment, Signature, Statement, Type, Variables, Variant,
+        Visibility, Visible,
     };
 
     #[test]
@@ -90,7 +91,12 @@ mod tests {
                 value: Some(Box::new(Expr { line: 3, kind: not })),
             },
         };
-        assert_eq!(parse(source).unwrap().functions, [expected]);
+        let visibility = Visibility::Crate;
+        let expected = Visible {
+            visibility,
+            item: expected,
+        };
+        assert_eq!(parse(source).unwrap().items.functions, [expected]);
     }
 
     #[test]
@@ -109,10 +115,8 @@ mod tests {
         for (parameters, receiver, others) in cases {
             let source = format!("impl S {{ pub fn f{parameters} {{}} }}");
             let file = parse(&source).unwrap();
-            let functions = file
-                .implementations
-                .iter()
-                .flat_map(|block| &block.functions);
+            let implementations = file.items.implementations.iter();
+            let functions = implementations.flat_map(|block| &block.functions);
             let found = functions.map(|found| (found.receiver, found.signature.parameters.len()));
             let found: Vec<_> = found.collect();
             assert_eq!(found, [(receiver, others)], "{source}");
@@ -165,9 +169,11 @@ mod tests {
             let source = format!("fn f() ->\n{written} {{}}");
             let result = parse(&source)
                 .unwrap()
+                .items
                 .functions
                 .pop()
                 .unwrap()
+                .item
                 .signature
                 .result;
             let result = result.unwrap();
@@ -180,12 +186,12 @@ mod tests {
     fn when_parse_with_trait_then_returns_which_functions_have_a_body() {
         let source = "pub trait A: b::B + C { fn f(&self); fn g(&mut self, a: u8) -> u8 { a } }
             impl A for S { type T = u8; fn f(&self) {} }";
-        let File {
+        let ModuleItems {
             traits,
             implementations,
             ..
-        } = parse(source).unwrap();
-        let found = traits.first().unwrap();
+        } = parse(source).unwrap().items;
+        let found = &traits[0].item;
         let supertraits = found.supertraits.iter().map(QualifiedName::to_string);
         assert_eq!(supertraits.collect::<Vec<_>>(), ["b::B", "C"]);
         let functions = found.functions.iter();
@@ -222,6 +228,11 @@ mod tests {
             ("#[derive(Debug)] #[repr(C)] struct S {}", "repr", "derive"),
             ("#[derive(a::B)] struct S {}", "::", ")"),
             ("#[derive] struct S {}", "]", "("),
+            (
+                "mod a { fn f() {} 1 }",
+                "1",
+                "a function, a struct, an enum, a trait, an impl block or a module",
+            ),
             ("impl S { const A: u8 = 1; }", "const", "a function"),
             ("trait A { type T; }", "type", "a function"),
             ("trait A { fn f(&self) }", "}", "{"),
@@ -246,7 +257,7 @@ mod tests {
             (
                 "const fn f() -> bool { true }",
                 "const",
-                "a function, a struct, an enum, a trait or an impl block",
+                "a function, a struct, an enum, a trait, an impl block or a module",
             ),
             (
                 "pub(in a) fn f() -> bool { true }",
@@ -329,8 +340,6 @@ mod tests {
             ("fn f() -> u8 { match a { (b) => 1 } }", "(", "a pattern"),
             ("fn f() -> u8 { match a { [b] => 1 } }", "[", "a pattern"),
             ("fn f() -> u8 { match a { 'b' => 1 } }", "'b'", "a pattern"),
-            ("fn f() -> u8 { match a { S { b } => 1 } }", "{", "=>"),
-            ("fn f() -> u8 { match a { S(b => 1 } }", "=>", ")"),
             ("fn f() -> u8 { a b }", "b", "}"),
             ("fn f() -> u8 { return a b }", "b", "}"),
             (
@@ -342,7 +351,6 @@ mod tests {
             ("fn f() -> impl A { a }", "impl", "a name"),
             ("fn f(a: Vec<impl A>) {}", "impl", ">"),
             ("fn f(a: impl ?Sized) {}", "?", ")"),
-            ("fn f() -> u8 { match a { E::A::B => 1 } }", "::", "=>"),
             ("fn f() -> u8 { match a { b | => 1 } }", "=>", "a pattern"),
             ("fn f() -> u8 { match a { b 1 } }", "1", "=>"),
             ("fn f() -> u8 { match a { b => { 1 } + 1 } }", "+", "}"),
@@ -407,7 +415,7 @@ mod tests {
             let file = parse(&format!("fn f() {{ {body} }}")).unwrap();
             let value = value.map(Box::new);
             let expected = Block { statements, value };
-            assert_eq!(file.functions[0].body, expected, "{body}");
+            assert_eq!(file.items.functions[0].item.body, expected, "{body}");
         }
     }
 
@@ -436,7 +444,7 @@ mod tests {
         for (text, kind) in cases {
             let file = parse(&format!("fn f() {{ {text} }}")).unwrap();
             let expected = Some(Box::new(expr(kind)));
-            assert_eq!(file.functions[0].body.value, expected, "{text}");
+            assert_eq!(file.items.functions[0].item.body.value, expected, "{text}");
         }
     }
 
@@ -465,7 +473,11 @@ mod tests {
         ];
         for (text, expected) in cases {
             let file = parse(&format!("fn f() {{ {text} }}")).unwrap();
-            assert_eq!(file.functions[0].body.value, Some(expected), "{text}");
+            assert_eq!(
+                file.items.functions[0].item.body.value,
+                Some(expected),
+                "{text}"
+            );
         }
     }
 
@@ -490,7 +502,10 @@ mod tests {
                 value,
             };
             let expected = Some(Box::new(Expr { line: 1, kind }));
-            assert_eq!(file.functions[0].body.value, expected, "{symbol}");
+            assert_eq!(
+                file.items.functions[0].item.body.value, expected,
+                "{symbol}"
+            );
         }
     }
 
@@ -517,7 +532,7 @@ mod tests {
             };
             let kind = Kind::Loop { label, form, body };
             let expected = Some(Box::new(Expr { line: 1, kind }));
-            assert_eq!(file.functions[0].body.value, expected, "{text}");
+            assert_eq!(file.items.functions[0].item.body.value, expected, "{text}");
         }
     }
 
@@ -553,7 +568,7 @@ mod tests {
             let label = None;
             let kind = Kind::Loop { label, form, body };
             let expected = Some(Box::new(Expr { line: 1, kind }));
-            assert_eq!(file.functions[0].body.value, expected, "{text}");
+            assert_eq!(file.items.functions[0].item.body.value, expected, "{text}");
         }
     }
 
@@ -581,7 +596,7 @@ mod tests {
         for (text, kind) in cases {
             let file = parse(&format!("fn f() {{ {text} }}")).unwrap();
             let expected = Some(Box::new(Expr { line: 1, kind }));
-            assert_eq!(file.functions[0].body.value, expected, "{text}");
+            assert_eq!(file.items.functions[0].item.body.value, expected, "{text}");
         }
     }
 
@@ -648,8 +663,8 @@ mod tests {
             ],
             conditions: vec![bounded("T", vec![bound("F", vec![])])],
         };
-        let functions = parse(source).unwrap().functions;
-        assert_eq!(functions[0].signature.generics, expected);
+        let functions = parse(source).unwrap().items.functions;
+        assert_eq!(functions[0].item.signature.generics, expected);
     }
 
     #[test]
@@ -670,7 +685,10 @@ mod tests {
             };
             let init = None;
             let expected = [Statement::Let(Let { name, ty, init })];
-            assert_eq!(file.functions[0].body.statements, expected, "{written}");
+            assert_eq!(
+                file.items.functions[0].item.body.statements, expected,
+                "{written}"
+            );
         }
     }
 
@@ -693,7 +711,10 @@ mod tests {
                 otherwise: empty(),
             },
         };
-        assert_eq!(file.functions[0].body.value, Some(Box::new(expected)));
+        assert_eq!(
+            file.items.functions[0].item.body.value,
+            Some(Box::new(expected))
+        );
     }
 
     #[test]
@@ -716,8 +737,8 @@ mod tests {
                 line: 2,
                 kind: Kind::Text("a\nb".to_string()),
             });
-            let functions = parse(&source).unwrap().functions;
-            assert_eq!(functions[0].body.value, Some(expected), "{source:?}");
+            let functions = parse(&source).unwrap().items.functions;
+            assert_eq!(functions[0].item.body.value, Some(expected), "{source:?}");
         }
     }
 
@@ -740,8 +761,13 @@ mod tests {
         for (written, expected) in cases {
             let functions = parse(&format!("fn f() -> {written} {{ a }}"))
                 .unwrap()
+                .items
                 .functions;
-            assert_eq!(functions[0].signature.result, Some(expected), "{written}");
+            assert_eq!(
+                functions[0].item.signature.result,
+                Some(expected),
+                "{written}"
+            );
         }
     }
 
@@ -774,8 +800,8 @@ mod tests {
         ];
         for (written, expected) in cases {
             let source = format!("fn f() -> bool {{ let a: {written}= b; c }}");
-            let functions = parse(&source).unwrap().functions;
-            let found = &functions[0].body.statements[0];
+            let functions = parse(&source).unwrap().items.functions;
+            let found = &functions[0].item.body.statements[0];
             let is_expected =
                 matches!(found, Statement::Let(Let { ty: Some(ty), .. }) if *ty == expected);
             assert!(is_expected, "{written}");
@@ -826,8 +852,9 @@ mod tests {
         for (text, expected) in cases {
             let functions = parse(&format!("fn f() -> bool {{ {text} }}"))
                 .unwrap()
+                .items
                 .functions;
-            assert_eq!(functions[0].body.value, Some(expected), "{text}");
+            assert_eq!(functions[0].item.body.value, Some(expected), "{text}");
         }
     }
 
@@ -862,7 +889,11 @@ mod tests {
         ];
         for (text, expected) in cases {
             let file = parse(&format!("fn f() -> bool {{ {text} }}")).unwrap();
-            assert_eq!(file.functions[0].body.value, Some(expected), "{text}");
+            assert_eq!(
+                file.items.functions[0].item.body.value,
+                Some(expected),
+                "{text}"
+            );
         }
     }
 
@@ -910,7 +941,11 @@ mod tests {
         ];
         for (text, expected) in cases {
             let file = parse(&format!("fn f() -> bool {{ {text} }}")).unwrap();
-            assert_eq!(file.functions[0].body.value, Some(expected), "{text}");
+            assert_eq!(
+                file.items.functions[0].item.body.value,
+                Some(expected),
+                "{text}"
+            );
         }
     }
 
@@ -947,7 +982,7 @@ mod tests {
         for (text, expected) in cases {
             let file = parse(&format!("fn f() -> bool {{ {text} }}")).unwrap();
             assert_eq!(
-                file.functions[0].body.value,
+                file.items.functions[0].item.body.value,
                 Some(Box::new(expected)),
                 "{text}"
             );
@@ -976,7 +1011,13 @@ mod tests {
             fields: Fields::Named(vec![(name(3, "a"), one), (name(4, "b"), local)]),
         };
         assert_eq!(
-            file.functions[0].body.value.as_ref().unwrap().kind,
+            file.items.functions[0]
+                .item
+                .body
+                .value
+                .as_ref()
+                .unwrap()
+                .kind,
             expected
         );
     }
@@ -1022,7 +1063,7 @@ mod tests {
                     value: Some(local("d")),
                 },
             };
-            let value = &file.unwrap().functions[0].body.value;
+            let value = &file.unwrap().items.functions[0].item.body.value;
             assert_eq!(value.as_ref().unwrap().kind, expected, "{text}");
         }
     }
@@ -1071,7 +1112,13 @@ mod tests {
             };
             let file = parse(&source).unwrap();
             assert_eq!(
-                file.functions[0].body.value.as_ref().unwrap().kind,
+                file.items.functions[0]
+                    .item
+                    .body
+                    .value
+                    .as_ref()
+                    .unwrap()
+                    .kind,
                 expected,
                 "{text}"
             );
@@ -1080,7 +1127,10 @@ mod tests {
 
     #[test]
     fn when_parse_with_method_on_its_own_line_then_returns_the_line_of_its_name() {
-        let functions = parse("fn f() -> bool {\na\n.b() }").unwrap().functions;
+        let functions = parse("fn f() -> bool {\na\n.b() }")
+            .unwrap()
+            .items
+            .functions;
         let expected = Box::new(Expr {
             line: 2,
             kind: Kind::Method {
@@ -1095,7 +1145,7 @@ mod tests {
                 arguments: vec![],
             },
         });
-        assert_eq!(functions[0].body.value, Some(expected));
+        assert_eq!(functions[0].item.body.value, Some(expected));
     }
 
     #[test]
@@ -1149,8 +1199,9 @@ mod tests {
         for (text, expected) in cases {
             let functions = parse(&format!("fn f() -> bool {{ {text} }}"))
                 .unwrap()
+                .items
                 .functions;
-            assert_eq!(functions[0].body.value, Some(expected), "{text}");
+            assert_eq!(functions[0].item.body.value, Some(expected), "{text}");
         }
     }
 
@@ -1207,9 +1258,10 @@ mod tests {
         for (text, kind) in cases {
             let functions = parse(&format!("fn f() -> bool {{ {text} }}"))
                 .unwrap()
+                .items
                 .functions;
             let expected = Box::new(Expr { line: 1, kind });
-            assert_eq!(functions[0].body.value, Some(expected), "{text}");
+            assert_eq!(functions[0].item.body.value, Some(expected), "{text}");
         }
     }
 
@@ -1232,7 +1284,7 @@ mod tests {
         };
         let source = "fn f() -> bool { if true { false } else if false { true } else { false } }";
         assert_eq!(
-            parse(source).unwrap().functions[0].body.value,
+            parse(source).unwrap().items.functions[0].item.body.value,
             Some(value(outer))
         );
     }
@@ -1265,7 +1317,8 @@ mod tests {
                 field(4, "a", "S"),
             ]),
         };
-        assert_eq!(parse(source).unwrap().definitions, [expected]);
+        let definitions = parse(source).unwrap().items.definitions;
+        assert_eq!(definitions[0].item, expected);
     }
 
     #[test]
@@ -1284,14 +1337,17 @@ mod tests {
         ];
         for (source, expected) in cases {
             let file = parse(source).unwrap();
-            assert_eq!(file.definitions[0].derives, expected, "{source}");
+            assert_eq!(file.items.definitions[0].item.derives, expected, "{source}");
         }
     }
 
     #[test]
     fn when_parse_with_struct_without_fields_then_returns_no_fields() {
         let file = parse("struct S {}").unwrap();
-        assert_eq!(file.definitions[0].content, Content::Struct(vec![]));
+        assert_eq!(
+            file.items.definitions[0].item.content,
+            Content::Struct(vec![])
+        );
     }
 
     #[test]
@@ -1329,7 +1385,8 @@ mod tests {
             name: name(1, "E"),
             content: Content::Enum(variants.into()),
         };
-        assert_eq!(parse(source).unwrap().definitions, [expected]);
+        let definitions = parse(source).unwrap().items.definitions;
+        assert_eq!(definitions[0].item, expected);
     }
 
     #[test]
@@ -1363,7 +1420,7 @@ mod tests {
         for (text, expected) in cases {
             let file = parse(&format!("fn f() -> bool {{ {text} }}")).unwrap();
             assert_eq!(
-                file.functions[0].body.value,
+                file.items.functions[0].item.body.value,
                 Some(Box::new(expected)),
                 "{text}"
             );
@@ -1373,7 +1430,13 @@ mod tests {
     #[test]
     fn when_parse_with_path_before_the_block_of_if_then_returns_it_without_fields() {
         let file = parse("fn f() -> u8 { if E::A { b } else { c } }").unwrap();
-        let value = &file.functions[0].body.value.as_ref().unwrap().kind;
+        let value = &file.items.functions[0]
+            .item
+            .body
+            .value
+            .as_ref()
+            .unwrap()
+            .kind;
         let name = |text: &str| Name {
             line: 1,
             text: text.to_string(),
@@ -1448,6 +1511,17 @@ mod tests {
                 }
             }),
             ("E::A", variant(Fields::Unit)),
+            ("a::E::A", {
+                let of = Some(NamedType {
+                    name: (name("a"), vec![name("E")]).into(),
+                    arguments: vec![],
+                });
+                let last = name("A").into();
+                PatternForm::Path {
+                    path: Path { of, last },
+                    fields: Fields::Unit,
+                }
+            }),
             ("E::A()", variant(Fields::Tuple(vec![]))),
             ("E::A(a, .., _ | b,)", {
                 variant(Fields::Tuple(vec![
@@ -1481,7 +1555,13 @@ mod tests {
                 }),
             };
             assert_eq!(
-                file.functions[0].body.value.as_ref().unwrap().kind,
+                file.items.functions[0]
+                    .item
+                    .body
+                    .value
+                    .as_ref()
+                    .unwrap()
+                    .kind,
                 expected,
                 "{text}"
             );
@@ -1540,7 +1620,13 @@ mod tests {
         };
         let file = parse(source).unwrap();
         assert_eq!(
-            file.functions[0].body.value.as_ref().unwrap().kind,
+            file.items.functions[0]
+                .item
+                .body
+                .value
+                .as_ref()
+                .unwrap()
+                .kind,
             expected
         );
     }
@@ -1548,13 +1634,11 @@ mod tests {
     #[test]
     fn when_parse_with_structs_between_functions_then_returns_each_kind_in_order() {
         let source = "struct A {} fn b() -> bool { true } struct C {} fn d() -> bool { true }";
-        let file = parse(source).unwrap();
-        let definitions = file.definitions.iter();
-        let definitions = definitions.map(|definition| &definition.name);
-        let functions = file
-            .functions
-            .iter()
-            .map(|function| &function.signature.name);
+        let items = parse(source).unwrap().items;
+        let definitions = items.definitions.iter();
+        let definitions = definitions.map(|definition| &definition.item.name);
+        let functions = items.functions.iter();
+        let functions = functions.map(|function| &function.item.signature.name);
         let names: Vec<_> = definitions
             .chain(functions)
             .map(|name| &name.text)
@@ -1563,25 +1647,95 @@ mod tests {
     }
 
     #[test]
-    fn when_parse_with_visibilities_then_returns_the_function() {
-        for visibility in ["", "pub", "pub(crate)", "pub(super)", "pub(self)"] {
-            let functions = parse(&format!("{visibility} fn f() -> bool {{ true }}"));
-            assert_eq!(
-                functions.map(|file| file.functions.len()),
-                Ok(1),
-                "{visibility}"
-            );
+    fn when_parse_with_visibility_then_returns_how_far_it_reaches() {
+        let cases = [
+            ("", Visibility::Module),
+            ("pub", Visibility::Crate),
+            ("pub(crate)", Visibility::Crate),
+            ("pub(super)", Visibility::Parent),
+            ("pub(self)", Visibility::Module),
+        ];
+        for (written, expected) in cases {
+            let items = [
+                "fn f() {}",
+                "struct S {}",
+                "trait T {}",
+                "use a;",
+                "mod a {}",
+            ];
+            let items = items.map(|item| format!("{written} {item}"));
+            let File { modules, items } = parse(&items.join("\n")).unwrap();
+            let found = [
+                items.functions[0].visibility,
+                items.definitions[0].visibility,
+                items.traits[0].visibility,
+                items.uses[0].visibility,
+                modules[0].visibility,
+            ];
+            assert_eq!(found, [expected; 5], "{written}");
         }
+    }
+
+    #[test]
+    fn when_parse_with_visibility_before_derived_struct_then_returns_it() {
+        let items = parse("#[derive(Clone)] pub struct S {}").unwrap().items;
+        assert_eq!(items.definitions[0].visibility, Visibility::Crate);
+    }
+
+    #[test]
+    fn when_parse_with_modules_then_returns_the_items_inside_each() {
+        let source = "fn f() {}\nmod a {\nfn g() {}\nmod b { fn h() {} } }\nmod c {}";
+        let file = |functions: &[(usize, &str)], modules| {
+            let functions = functions.iter().map(|&(line, name)| {
+                let signature = Signature {
+                    name: Name {
+                        line,
+                        text: name.to_string(),
+                    },
+                    generics: Generics::default(),
+                    parameters: vec![],
+                    result: None,
+                };
+                let body = Block {
+                    statements: vec![],
+                    value: None,
+                };
+                Visible {
+                    visibility: Visibility::Module,
+                    item: Function { signature, body },
+                }
+            });
+            let items = ModuleItems {
+                functions: functions.collect(),
+                ..ModuleItems::default()
+            };
+            File { modules, items }
+        };
+        let module = |line, name: &str, file| Visible {
+            visibility: Visibility::Module,
+            item: Module {
+                name: Name {
+                    line,
+                    text: name.to_string(),
+                },
+                file,
+            },
+        };
+        let b = module(4, "b", file(&[(4, "h")], vec![]));
+        let a = module(2, "a", file(&[(3, "g")], vec![b]));
+        let c = module(5, "c", file(&[], vec![]));
+        assert_eq!(parse(source), Ok(file(&[(1, "f")], vec![a, c])));
     }
 
     #[test]
     fn when_parse_with_many_functions_then_returns_all_of_them() {
         let functions = parse(&"fn f() -> bool { true }\n".repeat(10_000))
             .unwrap()
+            .items
             .functions;
         let lines = functions
             .iter()
-            .map(|function| function.signature.name.line);
+            .map(|function| function.item.signature.name.line);
         assert!(lines.eq(1..=10_000));
     }
 
@@ -1653,8 +1807,9 @@ mod tests {
         for (text, expected) in cases {
             let functions = parse(&format!("fn f() -> i8 {{ {text} }}"))
                 .unwrap()
+                .items
                 .functions;
-            assert_eq!(functions[0].body.value, Some(expected), "{text}");
+            assert_eq!(functions[0].item.body.value, Some(expected), "{text}");
         }
     }
 
@@ -1683,7 +1838,7 @@ mod tests {
             },
         };
         let file = parse("fn f() -> i8 { let a = { 1 } - 1; a }").unwrap();
-        let found = &file.functions[0].body.statements[0];
+        let found = &file.items.functions[0].item.body.statements[0];
         let is_expected =
             matches!(found, Statement::Let(Let { init: Some(init), .. }) if *init == difference);
         assert!(is_expected, "{found:?}");
@@ -1713,8 +1868,11 @@ mod tests {
                 right: one(),
             },
         };
-        let functions = parse("fn f() -> i8 { ({ 1 } - 1) }").unwrap().functions;
-        assert_eq!(functions[0].body.value, Some(Box::new(difference)));
+        let functions = parse("fn f() -> i8 { ({ 1 } - 1) }")
+            .unwrap()
+            .items
+            .functions;
+        assert_eq!(functions[0].item.body.value, Some(Box::new(difference)));
     }
 
     #[test]
@@ -1728,6 +1886,8 @@ mod tests {
                 2,
             ),
             ("pub use a::b;", &["a"], "b", 1),
+            ("use crate::b;", &["crate"], "b", 1),
+            ("use super::super::b;", &["super", "super"], "b", 1),
         ];
         for (source, qualifier, name, line) in cases {
             let expected = QualifiedName {
@@ -1736,7 +1896,7 @@ mod tests {
                 name: name.to_string(),
             };
             let file = parse(&format!("{source} struct S {{}}")).unwrap();
-            assert_eq!(file.uses, [expected], "{source}");
+            assert_eq!(file.items.uses[0].item, expected, "{source}");
         }
     }
 
@@ -1760,7 +1920,7 @@ mod tests {
         for (written, expected) in cases {
             let file = parse(&format!("fn f() -> {written} {{ a }}")).unwrap();
             assert_eq!(
-                file.functions[0].signature.result,
+                file.items.functions[0].item.signature.result,
                 Some(expected),
                 "{written}"
             );
@@ -1786,7 +1946,11 @@ mod tests {
             };
             let arguments = vec![];
             let expected = Type::Value(Box::new(NamedType { name, arguments }));
-            assert_eq!(file.functions[0].signature.result, Some(expected), "{text}");
+            assert_eq!(
+                file.items.functions[0].item.signature.result,
+                Some(expected),
+                "{text}"
+            );
         }
     }
 
@@ -1823,7 +1987,7 @@ mod tests {
         ];
         for (parameter, expected) in cases {
             let file = parse(&format!("fn f({parameter}) {{}}")).unwrap();
-            let parameters = &file.functions[0].signature.parameters;
+            let parameters = &file.items.functions[0].item.signature.parameters;
             assert_eq!(parameters[0].ty, expected, "{parameter}");
         }
     }
@@ -1891,7 +2055,7 @@ mod tests {
         ];
         for (written, expected) in cases {
             let file = parse(&format!("fn f() {{ {written} }}")).unwrap();
-            let value = file.functions[0].body.value.as_ref().unwrap();
+            let value = file.items.functions[0].item.body.value.as_ref().unwrap();
             assert_eq!(value.kind, expected, "{written}");
         }
     }
@@ -1905,6 +2069,8 @@ mod tests {
         let cases = [
             ("a::b", (name("a"), vec![]), "b"),
             ("a::b::c::d", (name("a"), vec![name("b"), name("c")]), "d"),
+            ("crate::b", (name("crate"), vec![]), "b"),
+            ("super::super::b", (name("super"), vec![name("super")]), "b"),
         ];
         for (written, of, last) in cases {
             let file = parse(&format!("fn f() {{ {written}() }}")).unwrap();
@@ -1919,7 +2085,10 @@ mod tests {
             let fields = Fields::Tuple(vec![]);
             let kind = Kind::Path { path, fields };
             let expected = Some(Box::new(Expr { line: 1, kind }));
-            assert_eq!(file.functions[0].body.value, expected, "{written}");
+            assert_eq!(
+                file.items.functions[0].item.body.value, expected,
+                "{written}"
+            );
         }
     }
 
@@ -1951,7 +2120,10 @@ mod tests {
             let name = name.to_string();
             let kind = Kind::Macro { name, elements };
             let expected = Some(Box::new(Expr { line: 1, kind }));
-            assert_eq!(file.functions[0].body.value, expected, "{written}");
+            assert_eq!(
+                file.items.functions[0].item.body.value, expected,
+                "{written}"
+            );
         }
     }
 
@@ -1986,7 +2158,10 @@ mod tests {
         for (written, kind) in cases {
             let file = parse(&format!("fn f() {{ {written} }}")).unwrap();
             let expected = Some(boxed(kind));
-            assert_eq!(file.functions[0].body.value, expected, "{written}");
+            assert_eq!(
+                file.items.functions[0].item.body.value, expected,
+                "{written}"
+            );
         }
     }
 
@@ -2017,7 +2192,10 @@ mod tests {
             let label = None;
             let kind = Kind::Loop { label, form, body };
             let expected = Some(Box::new(Expr { line: 1, kind }));
-            assert_eq!(file.functions[0].body.value, expected, "{written}");
+            assert_eq!(
+                file.items.functions[0].item.body.value, expected,
+                "{written}"
+            );
         }
     }
 }

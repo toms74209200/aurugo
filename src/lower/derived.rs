@@ -320,6 +320,7 @@ impl Support<'_> {
 #[cfg(test)]
 mod tests {
     use crate::lower::lower;
+    use crate::modules::ModuleId;
     use crate::names::PackageName;
     use crate::parse::parse;
     use crate::resolve::resolve;
@@ -371,10 +372,10 @@ mod tests {
             let source = format!(
                 "use std::collections::HashMap; #[derive(Clone, PartialEq)] struct S {{ v: Vec<u8> }} #[derive(Clone, PartialEq)] enum U {{ A, B }} fn f(a: {body}) {{ let b = a.clone(); }}"
             );
-            let program = resolve(&parse(&source).unwrap()).unwrap();
+            let program = resolve(&parse(&source).unwrap().into()).unwrap();
             let package = format!("p{}", RandomState::new().hash_one("package"));
             let package: PackageName = package.parse().unwrap();
-            let file = lower(&package, &program).file.to_string();
+            let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
             let lines = file.lines().skip_while(|line| !line.starts_with("func F("));
             let lines = lines.skip(1).take_while(|line| *line != "}");
             let found: Vec<&str> = lines.map(str::trim).collect();
@@ -476,10 +477,10 @@ mod tests {
             let source = format!(
                 "use std::collections::HashMap; #[derive(Clone, PartialEq)] struct S {{ v: Vec<u8> }} #[derive(Clone, PartialEq)] enum U {{ A, B }} fn f(a: {body}, b: {body}) {{ let c = a == b; }}"
             );
-            let program = resolve(&parse(&source).unwrap()).unwrap();
+            let program = resolve(&parse(&source).unwrap().into()).unwrap();
             let package = format!("p{}", RandomState::new().hash_one("package"));
             let package: PackageName = package.parse().unwrap();
-            let file = lower(&package, &program).file.to_string();
+            let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
             let lines = file.lines().skip_while(|line| !line.starts_with("func F("));
             let lines = lines.skip(1).take_while(|line| *line != "}");
             let found: Vec<&str> = lines.map(str::trim).collect();
@@ -564,10 +565,10 @@ mod tests {
                 "use std::collections::HashMap; #[derive(Clone, PartialEq)] struct S {{ v: Vec<u8> }}
                 #[derive(Clone, PartialEq)] struct P {{ a: u8 }} {definition}"
             );
-            let program = resolve(&parse(&source).unwrap()).unwrap();
+            let program = resolve(&parse(&source).unwrap().into()).unwrap();
             let package = format!("p{}", RandomState::new().hash_one("package"));
             let package: PackageName = package.parse().unwrap();
-            let file = lower(&package, &program).file.to_string();
+            let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
             let methods = file
                 .split("\n\n")
                 .filter(|part| part.starts_with("func (a A"));

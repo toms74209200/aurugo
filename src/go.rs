@@ -1,8 +1,9 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::{Display, Formatter, Result};
 
 use crate::at_least_one::AtLeastOne;
 use crate::library::{Constructor, LibraryType, NEW_BOX, Shared};
+use crate::modules::ModuleId;
 use crate::names::{ExportedName, HelperName, LocalName, Package, PackageName, Predeclared};
 use crate::primitive::{
     Ability, Derived, Division, Equality, Integer, Logical, Operator, Ordering, Sign,
@@ -16,8 +17,35 @@ pub(crate) struct File {
     pub(crate) packages: BTreeSet<Package>,
 }
 
+impl From<&PackageName> for File {
+    fn from(package: &PackageName) -> Self {
+        File {
+            package: package.clone(),
+            definitions: Vec::new(),
+            functions: Vec::new(),
+            packages: BTreeSet::new(),
+        }
+    }
+}
+
+pub(crate) enum Part {
+    Definition(Definition),
+    Function(Function),
+}
+
+impl File {
+    pub(crate) fn with(mut self, part: Part, packages: BTreeSet<Package>) -> Self {
+        self.packages.extend(packages);
+        match part {
+            Part::Definition(definition) => self.definitions.push(definition),
+            Part::Function(function) => self.functions.push(function),
+        }
+        self
+    }
+}
+
 pub(crate) struct Output {
-    pub(crate) file: File,
+    pub(crate) files: BTreeMap<ModuleId, File>,
     pub(crate) shared: BTreeSet<Shared>,
 }
 

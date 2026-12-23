@@ -4,7 +4,7 @@ use std::hash::Hash;
 use crate::error::{Error, Reason};
 use crate::primitive::{Ability, Derived};
 use crate::program::{Constraint, FunctionId, ParameterId, ParameterName, TraitId, Type, TypeId};
-use crate::resolve::names::Item;
+use crate::resolve::names::NamedItem;
 use crate::resolve::{Declaration, Inside, Sharing, Types, WrittenMethod, repeated};
 use crate::syntax;
 
@@ -68,7 +68,7 @@ fn meaning(types: Types<'_>, of: &ParameterName, bound: &syntax::Bound) -> Resul
         Err(Error { line, reason })
     };
     let item = types.item(name);
-    if let (Item::Trait(id), []) = (&item, arguments.as_slice()) {
+    if let (NamedItem::Trait(id), []) = (&item, arguments.as_slice()) {
         let mut methods = types.written_traits[id.0].methods.iter();
         let is_changing =
             |method: &WrittenMethod| method.source.receiver == Some(syntax::Receiver::Changing);
@@ -77,7 +77,7 @@ fn meaning(types: Types<'_>, of: &ParameterName, bound: &syntax::Bound) -> Resul
             false => Ok(Meaning::Trait(*id)),
         };
     }
-    let Item::Library(library) = item else {
+    let NamedItem::Library(library) = item else {
         return unsupported("bound");
     };
     let modules = ["std::ops::", "std::cmp::", "std::hash::", "std::fmt::"];
@@ -157,7 +157,7 @@ pub(super) fn parameters(
         let traits = bounds
             .iter()
             .filter_map(|bound| match types.item(&bound.name) {
-                Item::Trait(id) => Some((id, bound.name.line)),
+                NamedItem::Trait(id) => Some((id, bound.name.line)),
                 _ => None,
             });
         let traits: BTreeMap<TraitId, usize> = traits.collect();
@@ -499,7 +499,7 @@ mod tests {
             let types = "trait A { fn x(&self); } trait B { fn x(&self) -> u8; fn get_z(&self); }
                 trait C { fn z(&self); } struct Z { z: u8 } impl C for Z { fn z(&self) {} } trait D { fn getZ(&self); }";
             let line = types.lines().count() + 1;
-            let found = resolve(&parse(&format!("{types} {source}")).unwrap());
+            let found = resolve(&parse(&format!("{types} {source}")).unwrap().into());
             let construct = "second method of the bounds named in Go";
             let name = name.to_string();
             let reason = Reason::Meaning { construct, name };
@@ -662,7 +662,7 @@ mod tests {
             let line = before + 1;
             let expected = Err(Error { line, reason });
             let found = parse(&format!("{above}{source} {used}"));
-            assert_eq!(resolve(&found.unwrap()), expected, "{source}");
+            assert_eq!(resolve(&found.unwrap().into()), expected, "{source}");
         }
     }
 
@@ -687,7 +687,7 @@ mod tests {
                 fn key<T: Hash>(a: T) {} fn less<T: Ord>(a: T) {} fn sum<T: Add<Output = T>>(a: T) -> T { a }
                 fn of_a<T: A>(a: T) {}";
             let source = format!("{source} {used}");
-            let resolved = resolve(&parse(&source).unwrap());
+            let resolved = resolve(&parse(&source).unwrap().into());
             assert_eq!(resolved.err(), None, "{source}");
         }
     }
@@ -711,7 +711,11 @@ mod tests {
             );
             let reason = Reason::Types;
             let expected = Error { line: 4, reason };
-            assert_eq!(resolve(&parse(&source).unwrap()), Err(expected), "{body}");
+            assert_eq!(
+                resolve(&parse(&source).unwrap().into()),
+                Err(expected),
+                "{body}"
+            );
         }
     }
 }

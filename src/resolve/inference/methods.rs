@@ -367,7 +367,7 @@ mod tests {
                     "use std::collections::HashMap;
                     fn f(v: Vec<String>, s: &[String], m: HashMap<String, String>, k: &String) -> {written} {{ {value} }}"
                 );
-                let program = resolve(&parse(&source).unwrap());
+                let program = resolve(&parse(&source).unwrap().into());
                 assert_eq!(
                     program.is_ok(),
                     is_resolved,
@@ -389,7 +389,7 @@ mod tests {
         ];
         for (value, ty) in cases {
             let source = format!("fn f(a: &str, b: &String, c: String) -> {ty} {{ {value} }}");
-            let program = resolve(&parse(&source).unwrap());
+            let program = resolve(&parse(&source).unwrap().into());
             assert!(program.is_ok(), "{value}: {program:?}");
         }
     }
@@ -418,7 +418,7 @@ mod tests {
                 impl S {{ fn new() -> Self {{ S {{}} }} fn g(&self, a: u8) -> u8 {{ a }} fn nothing(&self) {{}} }}
                 fn f(s: S) -> u8 {{ {value} }}"
             );
-            let program = resolve(&parse(&source).unwrap());
+            let program = resolve(&parse(&source).unwrap().into());
             assert_eq!(program.is_ok(), is_resolved, "{value}: {program:?}");
         }
     }
@@ -445,7 +445,7 @@ mod tests {
                 impl S {{ fn new() -> Self {{ S {{ v: vec![] }} }} fn g(&mut self) {{ self.g(); }} }}
                 fn f(mut s: S, mut v: Vec<S>, m: HashMap<u8, S>, r: &S) {{ {body} }}"
             );
-            let program = resolve(&parse(&source).unwrap());
+            let program = resolve(&parse(&source).unwrap().into());
             assert_eq!(program.is_ok(), is_resolved, "{body}: {program:?}");
         }
     }
@@ -482,7 +482,11 @@ mod tests {
                 let reason = Reason::Meaning { construct, name };
                 Error { line: 4, reason }
             });
-            assert_eq!(resolve(&parse(&source).unwrap()).err(), expected, "{body}");
+            assert_eq!(
+                resolve(&parse(&source).unwrap().into()).err(),
+                expected,
+                "{body}"
+            );
         }
     }
 
@@ -502,7 +506,7 @@ mod tests {
                 line: 2,
                 reason: Reason::Types,
             });
-            assert_eq!(resolve(&parse(&source).unwrap()), expected, "{body}");
+            assert_eq!(resolve(&parse(&source).unwrap().into()), expected, "{body}");
         }
     }
 
@@ -535,7 +539,7 @@ mod tests {
             let name = name.to_string();
             let reason = Reason::Meaning { construct, name };
             let expected = Err(Error { line: 2, reason });
-            assert_eq!(resolve(&parse(&source).unwrap()), expected, "{body}");
+            assert_eq!(resolve(&parse(&source).unwrap().into()), expected, "{body}");
         }
     }
 
@@ -553,7 +557,7 @@ mod tests {
                 "use std::collections::HashMap;
                 fn f(v: Vec<u8>, w: Vec<Vec<u8>>, m: HashMap<u8, bool>) {{ {value} }}"
             );
-            let program = resolve(&parse(&source).unwrap());
+            let program = resolve(&parse(&source).unwrap().into());
             assert!(program.is_ok(), "{value}: {program:?}");
         }
     }
@@ -587,7 +591,7 @@ mod tests {
         for (result, body) in cases {
             let source =
                 format!("use std::collections::HashMap; fn f(k: &str) -> {result} {{ {body} }}");
-            let program = resolve(&parse(&source).unwrap());
+            let program = resolve(&parse(&source).unwrap().into());
             assert!(program.is_ok(), "{body}: {program:?}");
         }
     }
@@ -611,7 +615,7 @@ mod tests {
             );
             let reason = Reason::Types;
             let expected = Err(Error { line: 2, reason });
-            assert_eq!(resolve(&parse(&source).unwrap()), expected, "{body}");
+            assert_eq!(resolve(&parse(&source).unwrap().into()), expected, "{body}");
         }
     }
 
@@ -633,7 +637,7 @@ mod tests {
             let name = name.to_string();
             let reason = Reason::Meaning { construct, name };
             let expected = Err(Error { line: 1, reason });
-            assert_eq!(resolve(&parse(&source).unwrap()), expected, "{body}");
+            assert_eq!(resolve(&parse(&source).unwrap().into()), expected, "{body}");
         }
     }
 
@@ -699,7 +703,7 @@ mod tests {
             let source = format!(
                 "{definition} impl S {{ fn read(&self, a: bool) {{}} fn write(&mut self, a: bool) {{}} }} fn f(mut s: S, a: bool) {{ {body} }}"
             );
-            let program = resolve(&parse(&source).unwrap()).unwrap();
+            let program = resolve(&parse(&source).unwrap().into()).unwrap();
             let function = program.functions.last().unwrap();
             assert_eq!(function.body.statements, [expected], "{source}");
         }

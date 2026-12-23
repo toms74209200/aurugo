@@ -5,12 +5,15 @@ mod file_name;
 mod go;
 mod library;
 mod lower;
+mod modules;
 mod names;
 mod parse;
 mod primitive;
 mod program;
 mod resolve;
 mod syntax;
+
+use modules::Modules;
 
 pub use args::{Args, Usage};
 pub use error::{Error, Reason};
@@ -22,13 +25,19 @@ pub fn transpile(
     file: &GoFileName,
     source: &str,
 ) -> Result<Vec<(GoFileName, String)>, Error> {
-    let program = resolve::resolve(&parse::parse(source)?)?;
-    let output = lower::lower(package, &program);
+    let modules = Modules::from(parse::parse(source)?);
+    let names = modules.go_files(file)?;
+    let program = resolve::resolve(&modules)?;
+    let mut output = lower::lower(package, &program);
     let shared = output.shared.into_iter().map(|shared| {
         let text = go::SharedFile { package, shared }.to_string();
         (GoFileName::from(shared), text)
     });
-    let written = [(file.clone(), output.file.to_string())];
+    let written = names.into_iter().map(|(id, name)| {
+        let file = output.files.remove(&id);
+        let file = file.unwrap_or_else(|| go::File::from(package));
+        (name, file.to_string())
+    });
     Ok(shared.chain(written).collect())
 }
 
@@ -38,6 +47,7 @@ mod tests {
     use crate::library::{LibraryType, Shared};
     use crate::names::HelperName;
     use std::hash::{BuildHasher, RandomState};
+    use std::path::PathBuf;
 
     #[test]
     fn when_transpile_with_function_then_returns_go_package() {
@@ -76,6 +86,35 @@ mod tests {
         assert_eq!(files[..3], expected);
         assert_eq!(files[3].0, file);
         assert_eq!(files.len(), 4);
+    }
+
+    #[test]
+    fn when_transpile_with_modules_then_returns_a_file_for_each_with_its_imports() {
+        let package_name = format!("p{}", RandomState::new().hash_one("package"));
+        let package = package_name.parse::<PackageName>().unwrap();
+        let file = GoFileName::try_from("a".as_ref()).unwrap();
+
+        let source = "fn f() {} mod b { fn g(a: Vec<u8>) -> Vec<u8> { a.clone() } mod c {} }
+            mod d { fn h<T: Ord>(a: T) {} }";
+        let files = transpile(&package, &file, source).unwrap().into_iter();
+        let files = files.map(|(name, go)| (name.as_ref().to_path_buf(), go));
+        let expected = [
+            ("a.go", "\nfunc F() {\n}\n"),
+            (
+                "b.go",
+                "\nimport \"slices\"\n\nfunc G(a []uint8) []uint8 {\n\treturn slices.Clone(a)\n}\n",
+            ),
+            ("b.c.go", ""),
+            (
+                "d.go",
+                "\nimport \"cmp\"\n\nfunc H[T cmp.Ordered](a T) {\n}\n",
+            ),
+        ];
+        let expected = expected.map(|(name, go)| {
+            let go = format!("package {package_name}\n{go}");
+            (PathBuf::from(name), go)
+        });
+        assert_eq!(files.collect::<Vec<_>>(), expected);
     }
 
     #[test]

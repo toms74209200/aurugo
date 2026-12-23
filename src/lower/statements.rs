@@ -200,6 +200,7 @@ impl Lowering<'_, '_> {
 #[cfg(test)]
 mod tests {
     use crate::lower::lower;
+    use crate::modules::ModuleId;
     use crate::names::PackageName;
     use crate::parse::parse;
     use crate::resolve::resolve;
@@ -231,10 +232,10 @@ mod tests {
                 fn h(a: u8) {{}}
                 fn f(a: u8) {{ {statement} }}"
             );
-            let program = resolve(&parse(&source).unwrap()).unwrap();
+            let program = resolve(&parse(&source).unwrap().into()).unwrap();
             let package = format!("p{}", RandomState::new().hash_one("package"));
             let package: PackageName = package.parse().unwrap();
-            let file = lower(&package, &program).file.to_string();
+            let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
             let lines = file.lines().skip_while(|line| !line.starts_with("func F("));
             let lines = lines.skip(1).take_while(|line| *line != "}");
             let found: Vec<&str> = lines.map(str::trim).collect();
@@ -246,10 +247,10 @@ mod tests {
     #[test]
     fn when_statement_with_unused_question_mark_then_returns_only_its_check() {
         let source = "fn f(a: Option<u8>) -> Option<bool> { a?; Some(true) }";
-        let program = resolve(&parse(source).unwrap()).unwrap();
+        let program = resolve(&parse(source).unwrap().into()).unwrap();
         let package = format!("p{}", RandomState::new().hash_one("package"));
         let package: PackageName = package.parse().unwrap();
-        let file = lower(&package, &program).file.to_string();
+        let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
         let expected = "
 func F(a Option[uint8]) Option[bool] {
 	if !a.some {
@@ -275,10 +276,10 @@ func F(a Option[uint8]) Option[bool] {
         ];
         for (result, body, expected) in cases {
             let source = format!("fn g(a: u8) {{}} fn f(a: u8) {result} {{ {body} }}");
-            let program = resolve(&parse(&source).unwrap()).unwrap();
+            let program = resolve(&parse(&source).unwrap().into()).unwrap();
             let package = format!("p{}", RandomState::new().hash_one("package"));
             let package: PackageName = package.parse().unwrap();
-            let file = lower(&package, &program).file.to_string();
+            let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
             let lines = file.lines().skip_while(|line| !line.starts_with("func F("));
             let lines = lines.skip(1).take_while(|line| *line != "}");
             let found: Vec<&str> = lines.map(str::trim).collect();
@@ -296,10 +297,10 @@ func F(a Option[uint8]) Option[bool] {
         ];
         for (body, expected) in cases {
             let source = format!("fn g(a: bool) {{}} fn f(a: bool) {{ {body} }}");
-            let program = resolve(&parse(&source).unwrap()).unwrap();
+            let program = resolve(&parse(&source).unwrap().into()).unwrap();
             let package = format!("p{}", RandomState::new().hash_one("package"));
             let package: PackageName = package.parse().unwrap();
-            let file = lower(&package, &program).file.to_string();
+            let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
             let lines = file.lines().skip_while(|line| !line.starts_with("func F("));
             let lines = lines.skip(1).take_while(|line| *line != "}");
             let found: Vec<&str> = lines.map(str::trim).collect();
@@ -322,10 +323,10 @@ func F(a Option[uint8]) Option[bool] {
         ];
         for (body, expected) in cases {
             let source = format!("struct S {{ c: u8 }} fn f(a: u8, b: S) {{ {body} }}");
-            let program = resolve(&parse(&source).unwrap()).unwrap();
+            let program = resolve(&parse(&source).unwrap().into()).unwrap();
             let package = format!("p{}", RandomState::new().hash_one("package"));
             let package: PackageName = package.parse().unwrap();
-            let file = lower(&package, &program).file.to_string();
+            let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
             let lines = file.lines().skip_while(|line| !line.starts_with("func F("));
             let lines = lines.skip(1).take_while(|line| *line != "}");
             let found: Vec<&str> = lines.map(str::trim).collect();
@@ -371,10 +372,10 @@ func F(a Option[uint8]) Option[bool] {
                 struct A {{ b: B }}
                 fn f(a: A, b: B, c: u8) {{ {body} }}"
             );
-            let program = resolve(&parse(&source).unwrap()).unwrap();
+            let program = resolve(&parse(&source).unwrap().into()).unwrap();
             let package = format!("p{}", RandomState::new().hash_one("package"));
             let package: PackageName = package.parse().unwrap();
-            let file = lower(&package, &program).file.to_string();
+            let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
             let lines = file.lines().skip_while(|line| !line.starts_with("func F("));
             let lines = lines.skip(1).take_while(|line| *line != "}");
             let found: Vec<&str> = lines.map(str::trim).collect();
@@ -395,10 +396,10 @@ func F(a Option[uint8]) Option[bool] {
         ];
         for (body, last, is_saved) in cases {
             let source = format!("fn g(a: u8, b: u8) {{}} fn f(a: u8, b: u8) {{ {body} }}");
-            let program = resolve(&parse(&source).unwrap()).unwrap();
+            let program = resolve(&parse(&source).unwrap().into()).unwrap();
             let package = format!("p{}", RandomState::new().hash_one("package"));
             let package: PackageName = package.parse().unwrap();
-            let file = lower(&package, &program).file.to_string();
+            let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
             let lines = file.lines().skip_while(|line| !line.starts_with("func F("));
             let lines = lines.skip(1).take_while(|line| *line != "}");
             let found: Vec<&str> = lines.map(str::trim).collect();
@@ -437,10 +438,10 @@ func F(a Option[uint8]) Option[bool] {
                 struct D {{ e: E }}
                 fn f(a: u8, b: S, d: D) {{ {body} }}"
             );
-            let program = resolve(&parse(&source).unwrap()).unwrap();
+            let program = resolve(&parse(&source).unwrap().into()).unwrap();
             let package = format!("p{}", RandomState::new().hash_one("package"));
             let package: PackageName = package.parse().unwrap();
-            let file = lower(&package, &program).file.to_string();
+            let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
             let lines = file.lines().skip_while(|line| !line.starts_with("func F("));
             let lines = lines.skip(1).take_while(|line| *line != "}");
             let found: Vec<&str> = lines.map(str::trim).collect();
@@ -464,10 +465,10 @@ func F(a Option[uint8]) Option[bool] {
         ];
         for (body, expected) in cases {
             let source = format!("fn g(a: u8) {{}} fn f(a: u8) {{ {body} }}");
-            let program = resolve(&parse(&source).unwrap()).unwrap();
+            let program = resolve(&parse(&source).unwrap().into()).unwrap();
             let package = format!("p{}", RandomState::new().hash_one("package"));
             let package: PackageName = package.parse().unwrap();
-            let file = lower(&package, &program).file.to_string();
+            let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
             let lines = file.lines().skip_while(|line| !line.starts_with("func F("));
             let lines = lines.skip(1).take_while(|line| *line != "}");
             let found: Vec<&str> = lines.map(str::trim).collect();
@@ -479,10 +480,10 @@ func F(a Option[uint8]) Option[bool] {
     #[test]
     fn when_deliver_with_block_on_the_right_of_logical_then_returns_its_lets_in_the_branch() {
         let source = "fn f(a: bool) -> bool { a && { let b = a; b } }";
-        let program = resolve(&parse(source).unwrap()).unwrap();
+        let program = resolve(&parse(source).unwrap().into()).unwrap();
         let package = format!("p{}", RandomState::new().hash_one("package"));
         let package: PackageName = package.parse().unwrap();
-        let file = lower(&package, &program).file.to_string();
+        let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
         let expected = "
 	if a {
 		var b bool = a

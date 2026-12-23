@@ -31,13 +31,38 @@ impl std::fmt::Display for QualifiedName {
     }
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Debug, Default, PartialEq)]
 pub(crate) struct File {
-    pub(crate) uses: Vec<QualifiedName>,
-    pub(crate) definitions: Vec<Definition>,
-    pub(crate) traits: Vec<Trait>,
+    pub(crate) modules: Vec<Visible<Module>>,
+    pub(crate) items: ModuleItems,
+}
+
+#[derive(Debug, PartialEq)]
+pub(crate) struct Module {
+    pub(crate) name: Name,
+    pub(crate) file: File,
+}
+
+#[derive(Debug, Default, PartialEq)]
+pub(crate) struct ModuleItems {
+    pub(crate) uses: Vec<Visible<QualifiedName>>,
+    pub(crate) definitions: Vec<Visible<Definition>>,
+    pub(crate) traits: Vec<Visible<Trait>>,
     pub(crate) implementations: Vec<Implementation>,
-    pub(crate) functions: Vec<Function>,
+    pub(crate) functions: Vec<Visible<Function>>,
+}
+
+#[derive(Debug, PartialEq)]
+pub(crate) struct Visible<T> {
+    pub(crate) visibility: Visibility,
+    pub(crate) item: T,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum Visibility {
+    Module,
+    Parent,
+    Crate,
 }
 
 #[derive(Debug, PartialEq)]

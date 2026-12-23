@@ -7,18 +7,19 @@ use crate::parse::combinator::{
     sequence, token, until_break,
 };
 use crate::parse::token::{
-    enclosed, end, integer, keyword, label, lifetime, line, name, own, string, symbol, word,
+    enclosed, end, integer, keyword, label, lifetime, line, name, outer, own, string, symbol, word,
 };
 use crate::primitive::{Arithmetic, Division, Equality, Limit, Logical, Operator, Ordering, Sign};
 use crate::syntax::{
     Arm, AssociatedFunction, Block, Bound, BoundArgument, Bounded, Content, Definition, Elements,
-    Expr, Field, FieldPatterns, Fields, File, Function, Generics, Implementation, Kind, Let,
-    Listed, LoopForm, Name, NamedType, Object, Over, Parameter, ParameterType, Path, Pattern,
-    PatternForm, QualifiedName, Receiver, Segment, Signature, Statement, Trait, Type, Variables,
-    Variant,
+    Expr, Field, Fields, File, Function, Generics, Implementation, Kind, Let, Listed, LoopForm,
+    Module, Name, NamedType, Object, Over, Parameter, ParameterType, Path, Pattern, PatternForm,
+    QualifiedName, Receiver, Segment, Signature, Statement, Trait, Type, Variables, Variant,
+    Visibility, Visible,
 };
 
 enum Item {
+    Module(Module),
     Use(QualifiedName),
     Definition(Definition),
     Trait(Trait),
@@ -26,23 +27,29 @@ enum Item {
     Function(Function),
 }
 
+const AN_ITEM: &str = "a function, a struct, an enum, a trait, an impl block or a module";
+
 pub(crate) fn file(input: Input<'_>) -> Parsed<'_, File> {
-    let path = sequence((name, many(after_name)), QualifiedName::from);
-    let used = sequence((keyword("use"), path, symbol(";")), |(_, path, _)| {
-        Item::Use(path)
+    sequence((items, expecting(AN_ITEM, end)), |(file, _)| file)(input)
+}
+
+fn items(input: Input<'_>) -> Parsed<'_, File> {
+    let used = (keyword("use"), qualified_name, symbol(";"));
+    let used = sequence(used, |(_, path, _)| Item::Use(path));
+    let end = expecting(AN_ITEM, symbol("}"));
+    let module = (keyword("mod"), name, symbol("{"), nested(items), end);
+    let module = sequence(module, |(_, name, _, file, _)| {
+        Item::Module(Module { name, file })
     });
     let kind = either((
-        used,
+        either((module, used)),
         map(definition, Item::Definition),
         map(definition_of_trait, Item::Trait),
         map(implementation, Item::Implementation),
         map(function, Item::Function),
     ));
-    let kind = expecting(
-        "a function, a struct, an enum, a trait or an impl block",
-        kind,
-    );
-    let plain = sequence((optional(visibility), kind), |(_, item)| item);
+    let kind = expecting(AN_ITEM, kind);
+    let plain = (optional(visibility), kind);
     let derived = sequence(
         (
             derive,
@@ -50,42 +57,45 @@ pub(crate) fn file(input: Input<'_>) -> Parsed<'_, File> {
             optional(visibility),
             expecting("a struct or an enum", definition),
         ),
-        |(first, more, _, definition)| {
+        |(first, more, visibility, definition)| {
             let derives = std::iter::once(first).chain(more).flatten().collect();
-            Item::Definition(Definition {
+            let definition = Definition {
                 derives,
                 ..definition
-            })
+            };
+            (visibility, Item::Definition(definition))
         },
     );
-    let item = either((derived, plain));
-    let end = expecting(
-        "a function, a struct, an enum, a trait or an impl block",
-        end,
-    );
-    sequence((many(item), end), |(items, _)| {
-        let file = File {
-            uses: Vec::new(),
-            definitions: Vec::new(),
-            traits: Vec::new(),
-            implementations: Vec::new(),
-            functions: Vec::new(),
-        };
-        items.into_iter().fold(file, |mut file, item| {
-            match item {
-                Item::Use(name) => file.uses.push(name),
-                Item::Definition(definition) => file.definitions.push(definition),
-                Item::Trait(defined) => file.traits.push(defined),
-                Item::Implementation(implementation) => file.implementations.push(implementation),
-                Item::Function(function) => file.functions.push(function),
-            }
-            file
-        })
+    let item = either((derived, sequence(plain, identity)));
+    map(many(item), |items| {
+        items
+            .into_iter()
+            .fold(File::default(), |mut file, (visibility, item)| {
+                let visibility = visibility.unwrap_or(Visibility::Module);
+                let items = &mut file.items;
+                match item {
+                    Item::Module(item) => file.modules.push(Visible { visibility, item }),
+                    Item::Use(item) => items.uses.push(Visible { visibility, item }),
+                    Item::Definition(item) => {
+                        items.definitions.push(Visible { visibility, item });
+                    }
+                    Item::Trait(item) => items.traits.push(Visible { visibility, item }),
+                    Item::Implementation(item) => items.implementations.push(item),
+                    Item::Function(item) => items.functions.push(Visible { visibility, item }),
+                }
+                file
+            })
     })(input)
 }
 
 fn after_name(input: Input<'_>) -> Parsed<'_, Name> {
+    let name = either((name, outer));
     sequence((symbol("::"), name), |(_, name)| name)(input)
+}
+
+fn qualified_name(input: Input<'_>) -> Parsed<'_, QualifiedName> {
+    let parts = (either((name, own)), many(after_name));
+    sequence(parts, QualifiedName::from)(input)
 }
 
 impl From<(Name, Vec<Name>)> for QualifiedName {
@@ -113,12 +123,16 @@ fn derive(input: Input<'_>) -> Parsed<'_, Vec<Name>> {
     attribute(input)
 }
 
-fn visibility(input: Input<'_>) -> Parsed<'_, ()> {
-    let scope = either((keyword("crate"), keyword("super"), keyword("self")));
+fn visibility(input: Input<'_>) -> Parsed<'_, Visibility> {
+    let scope = either((
+        map(keyword("crate"), |()| Visibility::Crate),
+        map(keyword("super"), |()| Visibility::Parent),
+        map(keyword("self"), |()| Visibility::Module),
+    ));
     let scope = expecting("crate, super or self", scope);
     let visibility = sequence(
         (keyword("pub"), optional(enclosed("(", scope, ")"))),
-        |_| (),
+        |(_, scope)| scope.unwrap_or(Visibility::Crate),
     );
     visibility(input)
 }
@@ -160,10 +174,10 @@ fn definition(input: Input<'_>) -> Parsed<'_, Definition> {
 
 fn listed_bounds(input: Input<'_>) -> Parsed<'_, Vec<Bound>> {
     let arguments = enclosed("<", separated(argument, symbol(",")), ">");
-    let parts = (name, many(after_name), optional(arguments));
-    let bound = sequence(parts, |(first, more, arguments)| {
+    let parts = (qualified_name, optional(arguments));
+    let bound = sequence(parts, |(name, arguments)| {
         Some(Bound {
-            name: (first, more).into(),
+            name,
             arguments: arguments.unwrap_or_default(),
         })
     });
@@ -326,9 +340,9 @@ fn function(input: Input<'_>) -> Parsed<'_, Function> {
 }
 
 fn definition_of_trait(input: Input<'_>) -> Parsed<'_, Trait> {
-    let path = || sequence((name, many(after_name)), QualifiedName::from);
-    let another = sequence((symbol("+"), path()), |(_, name)| name);
-    let supertraits = sequence((symbol(":"), path(), many(another)), |(_, first, more)| {
+    let another = sequence((symbol("+"), qualified_name), |(_, name)| name);
+    let supertraits = (symbol(":"), qualified_name, many(another));
+    let supertraits = sequence(supertraits, |(_, first, more)| {
         std::iter::once(first).chain(more).collect::<Vec<_>>()
     });
     let body = either((map(symbol(";"), |()| None), map(block, Some)));
@@ -473,22 +487,17 @@ fn type_arguments(input: Input<'_>) -> Parsed<'_, Vec<Type>> {
 }
 
 fn named_type<'a, T>(build: impl Fn(NamedType) -> T) -> impl Parser<'a, T> {
-    let parts = (
-        either((name, own)),
-        many(after_name),
-        optional(type_arguments),
-    );
-    sequence(parts, move |(first, more, arguments)| {
+    let parts = (qualified_name, optional(type_arguments));
+    sequence(parts, move |(name, arguments)| {
         build(NamedType {
-            name: (first, more).into(),
+            name,
             arguments: arguments.unwrap_or_default(),
         })
     })
 }
 
 fn object(input: Input<'_>) -> Parsed<'_, Box<Object>> {
-    let another = sequence((name, many(after_name)), |name| Some(name.into()));
-    let another = either((map(lifetime, |()| None), another));
+    let another = either((map(lifetime, |()| None), map(qualified_name, Some)));
     let another = sequence((symbol("+"), another), |(_, another)| another);
     let parts = (keyword("dyn"), named_type(identity), many(another));
     sequence(parts, |(_, of, more)| {
@@ -646,11 +655,6 @@ fn alternatives(input: Input<'_>) -> Parsed<'_, AtLeastOne<Pattern>> {
     expecting("a pattern", alternatives)(input)
 }
 
-enum AfterName {
-    Variant(Name, FieldPatterns),
-    Fields(FieldPatterns),
-}
-
 fn pattern(input: Input<'_>) -> Parsed<'_, Pattern> {
     let integer = sequence(
         (optional(symbol("-")), integer),
@@ -681,39 +685,25 @@ fn pattern(input: Input<'_>) -> Parsed<'_, Pattern> {
     let with_name = either((map(rest(), |()| Listed::Rest), field));
     let with_names = separated(with_name, symbol(","));
     let fields = either((
-        map(&tuple, Fields::Tuple),
+        map(tuple, Fields::Tuple),
         map(enclosed("{", with_names, "}"), Fields::Named),
     ));
-    let variant = sequence(
-        (symbol("::"), name, optional(fields)),
-        |(_, variant, fields)| AfterName::Variant(variant, fields.unwrap_or(Fields::Unit)),
-    );
-    let after = either((
-        variant,
-        map(&tuple, |fields| AfterName::Fields(Fields::Tuple(fields))),
-    ));
-    let named = sequence(
-        (either((name, own)), optional(after)),
-        |(name, after)| match after {
-            Some(AfterName::Variant(variant, fields)) => {
-                let of = NamedType {
-                    name: (name, Vec::new()).into(),
-                    arguments: Vec::new(),
-                };
-                let path = Path {
-                    of: Some(of),
-                    last: variant.into(),
-                };
+    let parts = (either((name, own)), many(after_name), optional(fields));
+    let named = sequence(parts, |(first, more, fields)| {
+        let start = Path::from(first);
+        let more = more.into_iter();
+        let path = more.fold(start, |path, name| Path {
+            of: Some(path.into()),
+            last: name.into(),
+        });
+        match fields {
+            None if path.of.is_none() => PatternForm::Binding(path.last.name.text),
+            fields => {
+                let fields = fields.unwrap_or(Fields::Unit);
                 PatternForm::Path { path, fields }
             }
-            Some(AfterName::Fields(fields)) => {
-                let (of, last) = (None, name.into());
-                let path = Path { of, last };
-                PatternForm::Path { path, fields }
-            }
-            None => PatternForm::Binding(name.text),
-        },
-    );
+        }
+    });
     let form = either((
         map(keyword("_"), |()| PatternForm::Wildcard),
         map(keyword("true"), |()| PatternForm::Bool(true)),
@@ -809,12 +799,11 @@ fn with_name<'a>(values: impl Parser<'a, Fields<Expr, (Name, Expr)>>) -> impl Pa
     });
     let after = either((elements, map(values, AfterPath::Fields)));
     let arguments = map(type_arguments, AfterColons::Arguments);
-    let segment = either((arguments, map(name, AfterColons::Name)));
+    let segment = either((arguments, map(either((name, outer)), AfterColons::Name)));
     let segment = sequence((symbol("::"), segment), |(_, segment)| segment);
     let parts = (either((name, own)), many(segment), optional(after));
     sequence(parts, |(first, more, after)| {
-        let last = Segment::from(first);
-        let start = Path { of: None, last };
+        let start = Path::from(first);
         let path = more.into_iter().fold(start, |path, segment| match segment {
             AfterColons::Arguments(arguments) => {
                 let last = Segment {
@@ -867,6 +856,13 @@ impl From<Path> for NamedType {
             },
             arguments: of.arguments.into_iter().chain(arguments).collect(),
         }
+    }
+}
+
+impl From<Name> for Path {
+    fn from(name: Name) -> Self {
+        let last = name.into();
+        Path { of: None, last }
     }
 }
 

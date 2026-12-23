@@ -3,6 +3,7 @@ use std::rc::Rc;
 
 use crate::at_least_one::AtLeastOne;
 use crate::library::{Constructor, LibraryType};
+use crate::modules::ModuleId;
 use crate::names::ExportedName;
 use crate::primitive::{Ability, Arithmetic, Derived, Integer, Limit, Operator, Sign};
 
@@ -78,6 +79,7 @@ impl Program {
 
 #[derive(Debug, PartialEq)]
 pub(crate) struct Definition {
+    pub(crate) module: ModuleId,
     pub(crate) name: ExportedName,
     pub(crate) type_parameters: Vec<TypeParameter>,
     pub(crate) content: Content,
@@ -85,6 +87,7 @@ pub(crate) struct Definition {
 
 #[derive(Debug, PartialEq)]
 pub(crate) struct Interface {
+    pub(crate) module: ModuleId,
     pub(crate) name: ExportedName,
     pub(crate) methods: Vec<InterfaceMethod>,
 }
@@ -178,6 +181,7 @@ impl Content {
 
 #[derive(Debug, PartialEq)]
 pub(crate) struct Function {
+    pub(crate) module: ModuleId,
     pub(crate) name: ExportedName,
     pub(crate) type_parameters: Vec<TypeParameter>,
     pub(crate) receiver: Option<Receiver>,

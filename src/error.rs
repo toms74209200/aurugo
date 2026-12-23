@@ -1,3 +1,5 @@
+use crate::file_name::UnfitName;
+
 #[derive(Debug, PartialEq)]
 pub struct Error {
     pub line: usize,
@@ -15,6 +17,7 @@ pub enum Reason {
         name: String,
     },
     Types,
+    FileName(UnfitName),
 }
 
 impl std::fmt::Display for Error {
@@ -23,6 +26,7 @@ impl std::fmt::Display for Error {
         match &self.reason {
             Reason::Syntax { found, expected } => write!(f, "`{found}`, expected {expected}"),
             Reason::Meaning { construct, name } => write!(f, "{construct} `{name}`"),
+            Reason::FileName(unfit) => unfit.fmt(f),
             Reason::Types => f.write_str("a value of another type than expected here"),
         }
     }
@@ -33,6 +37,7 @@ impl std::error::Error for Error {}
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::file_name::GoFileName;
     use std::hash::{BuildHasher, RandomState};
 
     #[test]
@@ -41,6 +46,9 @@ mod tests {
         let line = random.hash_one("line") as usize;
         let found = format!("found_{}", random.hash_one("found"));
         let name = format!("name_{}", random.hash_one("name"));
+
+        let unfit = GoFileName::try_from("a_test".as_ref()).unwrap_err();
+        let unfit_text = unfit.to_string();
 
         let cases = [
             (
@@ -56,6 +64,10 @@ mod tests {
                     name: name.clone(),
                 },
                 format!("line {line}: unsupported: type `{name}`"),
+            ),
+            (
+                Reason::FileName(unfit),
+                format!("line {line}: unsupported: {unfit_text}"),
             ),
             (
                 Reason::Types,
