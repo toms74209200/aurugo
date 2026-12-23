@@ -35,9 +35,9 @@ mod tests {
         Arithmetic, Division, Equality, Limit, Logical, Operator, Ordering, Sign,
     };
     use crate::syntax::{
-        Arm, Block, Content, Definition, Elements, Expr, Field, Fields, Function, Kind, Let,
-        Listed, LoopForm, Name, NamedType, Over, Parameter, Path, Pattern, PatternForm, Receiver,
-        Signature, Statement, Type, Variables, Variant,
+        Argument, Arm, Block, Bound, Bounded, Content, Definition, Elements, Expr, Field, Fields,
+        Function, Generics, Kind, Let, Listed, LoopForm, Name, NamedType, Over, Parameter, Path,
+        Pattern, PatternForm, Receiver, Signature, Statement, Type, Variables, Variant,
     };
 
     #[test]
@@ -73,6 +73,7 @@ mod tests {
         let expected = Function {
             signature: Signature {
                 name: name(1, "f"),
+                generics: Generics::default(),
                 parameters: vec![Parameter {
                     name: name(1, "a"),
                     ty: Type::Value(named(1, "u8")),
@@ -228,7 +229,11 @@ mod tests {
                 "in",
                 "crate, super or self",
             ),
-            ("fn f<T>() -> bool { true }", "T", ">"),
+            ("fn f<T = u8>() {}", "=", ">"),
+            ("fn f<const N: usize>() {}", "const", ">"),
+            ("fn f<T: ?Sized>(a: &T) {}", "?", ">"),
+            ("fn f<T: Fn(u8)>(a: T) {}", "(", ">"),
+            ("fn f<T>() where Vec<T>: Clone {}", "<", "{"),
             ("fn f(&self) -> bool { true }", "&", ")"),
             ("fn f(mut mut a: u8) -> u8 { a }", "mut", "a name"),
             ("fn f(a: &mut u8) -> bool { true }", "mut", "a name"),
@@ -569,6 +574,42 @@ mod tests {
         for (with, without) in cases {
             assert_eq!(parse(with), parse(without), "{with}");
         }
+    }
+
+    #[test]
+    fn when_parse_with_type_parameters_then_returns_their_bounds() {
+        let name = |text: &str| Name {
+            line: 1,
+            text: text.to_string(),
+        };
+        let source = "fn f<'a, T: 'a + a::B + C<u8, D = E>, U>() where T: F, 'a: 'a {}";
+        let bound = |text: &str, arguments| Bound {
+            name: name(text),
+            arguments,
+        };
+        let value = |text: &str| {
+            Type::Value(NamedType {
+                name: name(text),
+                arguments: vec![],
+            })
+        };
+        let bounded = |text: &str, bounds| Bounded {
+            name: name(text),
+            bounds,
+        };
+        let arguments = vec![
+            Argument::Type(value("u8")),
+            Argument::Assigned(name("D"), value("E")),
+        ];
+        let expected = Generics {
+            parameters: vec![
+                bounded("T", vec![bound("a::B", vec![]), bound("C", arguments)]),
+                bounded("U", vec![]),
+            ],
+            conditions: vec![bounded("T", vec![bound("F", vec![])])],
+        };
+        let functions = parse(source).unwrap().functions;
+        assert_eq!(functions[0].signature.generics, expected);
     }
 
     #[test]

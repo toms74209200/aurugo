@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 
 use crate::at_least_one::AtLeastOne;
 use crate::go;
@@ -6,13 +6,14 @@ use crate::lower::matching::joined;
 use crate::lower::{Named, boxed, member, ty};
 use crate::names::{ExportedName, HelperName, LocalName, Package, Scope};
 use crate::primitive::{Derived, Equality, Logical, Operator};
-use crate::program::{Content, Definition, Storage, StoredField, Type};
+use crate::program::{Content, Definition, ParameterId, Storage, StoredField, Type};
 
 #[derive(Default)]
 pub(super) struct Support<'a> {
     pub(super) named: Named<'a>,
     pub(super) helpers: BTreeSet<HelperName>,
     pub(super) packages: BTreeSet<Package>,
+    pub(super) functions: HashMap<(ParameterId, Derived), LocalName>,
 }
 
 impl Support<'_> {
@@ -20,6 +21,10 @@ impl Support<'_> {
         let by = match (of, derived) {
             (Type::Bool | Type::Integer(_) | Type::Str | Type::String | Type::Object(_), _)
             | (Type::Reference(_) | Type::Slice(_), Derived::Clone) => return None,
+            (Type::Parameter(id), _) => {
+                let function = self.functions.get(&(*id, derived))?;
+                go::Derivation::Function(function.clone())
+            }
             (Type::Defined(id), _) => {
                 let definition = &self.named.definitions[id.0];
                 if !definition.content.has_method(derived) {
@@ -33,20 +38,13 @@ impl Support<'_> {
                 go::Derivation::Parts(go::Whole::Option(Box::new(value)))
             }
             (Type::Result(value, error), _) => {
-                let found = [value, error].map(|part| self.derivation(derived, part).map(Box::new));
-                let parts = match found {
-                    [None, None] => return None,
-                    [Some(of_value), Some(of_error)] => go::OfResult::Both(of_value, of_error),
-                    [Some(of_value), None] => go::OfResult::Value(of_value, ty(self.named, error)),
-                    [None, Some(of_error)] => go::OfResult::Error(ty(self.named, value), of_error),
-                };
-                if let go::OfResult::Value(..) | go::OfResult::Error(..) = parts {
-                    self.helpers.insert(match derived {
-                        Derived::Clone => HelperName::Itself,
-                        Derived::Equality => HelperName::Same,
-                    });
+                let parts = [value, error].map(|part| (part, self.derivation(derived, part)));
+                if let [(_, None), (_, None)] = parts {
+                    return None;
                 }
-                go::Derivation::Parts(go::Whole::Result(parts))
+                let [value, error] = parts
+                    .map(|(part, by)| Box::new(by.unwrap_or_else(|| self.plain(derived, part))));
+                go::Derivation::Parts(go::Whole::Result(value, error))
             }
             (Type::Vec(element), _) | (Type::Slice(element), Derived::Equality) => {
                 match self.derivation(derived, element) {
@@ -66,7 +64,7 @@ impl Support<'_> {
             },
         };
         match &by {
-            go::Derivation::Method(_) => {}
+            go::Derivation::Method(_) | go::Derivation::Function(_) | go::Derivation::Plain(_) => {}
             go::Derivation::Slice(_) => {
                 self.packages.insert(Package::Slices);
             }
@@ -78,6 +76,20 @@ impl Support<'_> {
             }
         }
         Some(by)
+    }
+
+    fn plain(&mut self, derived: Derived, of: &Type) -> go::Derivation {
+        self.helpers.insert(match derived {
+            Derived::Clone => HelperName::Itself,
+            Derived::Equality => HelperName::Same,
+        });
+        go::Derivation::Plain(ty(self.named, of))
+    }
+
+    pub(super) fn function(&mut self, derived: Derived, of: &Type) -> go::Expr {
+        let by = self.derivation(derived, of);
+        let by = by.unwrap_or_else(|| self.plain(derived, of));
+        go::Expr::Function { derived, by }
     }
 
     pub(super) fn cloned(&mut self, of: &Type, value: go::Expr) -> go::Expr {

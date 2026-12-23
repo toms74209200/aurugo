@@ -90,6 +90,12 @@ impl ExportedName {
         ExportedName(format!("{definition}{inside}"))
     }
 
+    pub(crate) fn unless_taken(self, is_taken: impl Fn(&Self) -> bool) -> Self {
+        let numbered = (2_usize..).map(|number| ExportedName(format!("{self}{number}")));
+        let mut names = std::iter::once(self.clone()).chain(numbered);
+        names.find(|name| !is_taken(name)).unwrap_or(self)
+    }
+
     pub(crate) fn getter(&self) -> Self {
         ExportedName(format!("Get{self}"))
     }
@@ -117,8 +123,10 @@ macro_rules! names_of_go {
 }
 
 names_of_go!(Predeclared {
+    Any "any",
     Append "append",
     Bool "bool",
+    Comparable "comparable",
     Delete "delete",
     False "false",
     Int "int",
@@ -141,6 +149,7 @@ names_of_go!(Predeclared {
 names_of_go!(
     #[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
     Package {
+        Cmp "cmp",
         Maps "maps",
         Slices "slices",
     }

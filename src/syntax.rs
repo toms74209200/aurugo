@@ -57,8 +57,33 @@ pub(crate) struct Function {
 #[derive(Debug, PartialEq)]
 pub(crate) struct Signature {
     pub(crate) name: Name,
+    pub(crate) generics: Generics,
     pub(crate) parameters: Vec<Parameter>,
     pub(crate) result: Option<Type>,
+}
+
+#[derive(Debug, Default, PartialEq)]
+pub(crate) struct Generics {
+    pub(crate) parameters: Vec<Bounded>,
+    pub(crate) conditions: Vec<Bounded>,
+}
+
+#[derive(Debug, PartialEq)]
+pub(crate) struct Bounded {
+    pub(crate) name: Name,
+    pub(crate) bounds: Vec<Bound>,
+}
+
+#[derive(Debug, PartialEq)]
+pub(crate) struct Bound {
+    pub(crate) name: Name,
+    pub(crate) arguments: Vec<Argument>,
+}
+
+#[derive(Debug, PartialEq)]
+pub(crate) enum Argument {
+    Type(Type),
+    Assigned(Name, Type),
 }
 
 #[derive(Debug, PartialEq)]

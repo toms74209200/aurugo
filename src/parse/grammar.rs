@@ -11,10 +11,10 @@ use crate::parse::token::{
 };
 use crate::primitive::{Arithmetic, Division, Equality, Limit, Logical, Operator, Ordering, Sign};
 use crate::syntax::{
-    Arm, AssociatedFunction, Block, Content, Definition, Elements, Expr, Field, FieldPatterns,
-    Fields, File, Function, Implementation, Kind, Let, Listed, LoopForm, Name, NamedType, Over,
-    Parameter, Path, Pattern, PatternForm, Receiver, Signature, Statement, Trait, Type, Variables,
-    Variant,
+    Argument, Arm, AssociatedFunction, Block, Bound, Bounded, Content, Definition, Elements, Expr,
+    Field, FieldPatterns, Fields, File, Function, Generics, Implementation, Kind, Let, Listed,
+    LoopForm, Name, NamedType, Over, Parameter, Path, Pattern, PatternForm, Receiver, Signature,
+    Statement, Trait, Type, Variables, Variant,
 };
 
 enum Item {
@@ -146,6 +146,59 @@ fn lifetimes(input: Input<'_>) -> Parsed<'_, ()> {
     map(enclosed("<", separated(declared, symbol(",")), ">"), |_| ())(input)
 }
 
+fn bounds(input: Input<'_>) -> Parsed<'_, Vec<Bound>> {
+    let arguments = enclosed("<", separated(argument, symbol(",")), ">");
+    let parts = (name, many(after_name), optional(arguments));
+    let bound = sequence(parts, |(first, more, arguments)| {
+        Some(Bound {
+            name: (first, more).into(),
+            arguments: arguments.unwrap_or_default(),
+        })
+    });
+    let bound = either((map(lifetime, |()| None), bound));
+    let bounds = sequence(
+        (symbol(":"), separated(bound, symbol("+"))),
+        |(_, bounds)| bounds.into_iter().flatten().collect(),
+    );
+    bounds(input)
+}
+
+fn argument(input: Input<'_>) -> Parsed<'_, Argument> {
+    match input.tokens {
+        [_, next, ..] if next.text == "=" => {
+            let assigned = sequence((name, symbol("="), ty), |(name, _, ty)| {
+                Argument::Assigned(name, ty)
+            });
+            assigned(input)
+        }
+        _ => map(ty, Argument::Type)(input),
+    }
+}
+
+fn bounded(input: Input<'_>) -> Parsed<'_, Option<Bounded>> {
+    let outlived = sequence((lifetime, optional(bounds)), |_| None);
+    let bounded = sequence((name, optional(bounds)), |(name, bounds)| {
+        let bounds = bounds.unwrap_or_default();
+        Some(Bounded { name, bounds })
+    });
+    either((outlived, bounded))(input)
+}
+
+fn type_parameters(input: Input<'_>) -> Parsed<'_, Vec<Bounded>> {
+    let parameters = enclosed("<", separated(bounded, symbol(",")), ">");
+    map(parameters, |parameters| {
+        parameters.into_iter().flatten().collect()
+    })(input)
+}
+
+fn conditions(input: Input<'_>) -> Parsed<'_, Vec<Bounded>> {
+    let conditions = (keyword("where"), separated(bounded, symbol(",")));
+    let conditions = sequence(conditions, |(_, conditions)| {
+        conditions.into_iter().flatten().collect()
+    });
+    conditions(input)
+}
+
 fn variant(input: Input<'_>) -> Parsed<'_, Variant> {
     let types = enclosed("(", separated(ty, symbol(",")), ")");
     let fields = either((map(types, Fields::Tuple), map(named_fields, Fields::Named)));
@@ -164,18 +217,45 @@ fn named_fields(input: Input<'_>) -> Parsed<'_, Vec<Field>> {
     enclosed("{", separated(field, symbol(",")), "}")(input)
 }
 
-fn head<'a, P>(parameters: impl Parser<'a, P>) -> impl Parser<'a, (Name, P, Option<Type>)> {
+struct Head<P> {
+    name: Name,
+    generics: Generics,
+    parameters: P,
+    result: Option<Type>,
+}
+
+impl From<Head<Vec<Parameter>>> for Signature {
+    fn from(head: Head<Vec<Parameter>>) -> Self {
+        Signature {
+            name: head.name,
+            generics: head.generics,
+            parameters: head.parameters,
+            result: head.result,
+        }
+    }
+}
+
+fn head<'a, P>(parameters: impl Parser<'a, P>) -> impl Parser<'a, Head<P>> {
     let result = sequence((symbol("->"), ty), |(_, result)| result);
     let parameters = enclosed("(", parameters, ")");
     sequence(
         (
             keyword("fn"),
             name,
-            optional(lifetimes),
+            optional(type_parameters),
             parameters,
             optional(result),
+            optional(conditions),
         ),
-        |(_, name, _, parameters, result)| (name, parameters, result),
+        |(_, name, declared, parameters, result, conditions)| Head {
+            name,
+            generics: Generics {
+                parameters: declared.unwrap_or_default(),
+                conditions: conditions.unwrap_or_default(),
+            },
+            parameters,
+            result,
+        },
     )
 }
 
@@ -186,17 +266,10 @@ fn parameter(input: Input<'_>) -> Parsed<'_, Parameter> {
 
 fn function(input: Input<'_>) -> Parsed<'_, Function> {
     let parameters = separated(parameter, symbol(","));
-    let function = sequence(
-        (head(parameters), block),
-        |((name, parameters, result), body)| {
-            let signature = Signature {
-                name,
-                parameters,
-                result,
-            };
-            Function { signature, body }
-        },
-    );
+    let function = sequence((head(parameters), block), |(head, body)| Function {
+        signature: head.into(),
+        body,
+    });
     function(input)
 }
 
@@ -300,22 +373,25 @@ fn associated_function<'a, B>(body: impl Parser<'a, B>) -> impl Parser<'a, Assoc
             }
         },
     );
-    sequence(
-        (head(optional(parameters)), body),
-        |((name, parameters, result), body)| {
-            let (receiver, parameters) = parameters.unwrap_or_default();
-            let signature = Signature {
+    sequence((head(optional(parameters)), body), |(head, body)| {
+        let Head {
+            name,
+            generics,
+            parameters,
+            result,
+        } = head;
+        let (receiver, parameters) = parameters.unwrap_or_default();
+        AssociatedFunction {
+            receiver,
+            signature: Signature {
                 name,
+                generics,
                 parameters,
                 result,
-            };
-            AssociatedFunction {
-                receiver,
-                signature,
-                body,
-            }
-        },
-    )
+            },
+            body,
+        }
+    })
 }
 
 fn ty(input: Input<'_>) -> Parsed<'_, Type> {

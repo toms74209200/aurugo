@@ -3,8 +3,8 @@ use std::convert::Infallible;
 use std::rc::Rc;
 
 use crate::library::LibraryType;
-use crate::primitive::Integer;
-use crate::program::{TooManyParts, TraitId, Type, TypeId};
+use crate::primitive::{Ability, Integer};
+use crate::program::{Constraint, ParameterId, TooManyParts, TraitId, Type, TypeId};
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) enum Inferred {
@@ -21,6 +21,7 @@ pub(crate) enum Value {
     String,
     Defined(TypeId),
     Object(TraitId),
+    Parameter(ParameterId),
     Option(Slot),
     Result(Slot, Slot),
     Vec(Slot),
@@ -39,16 +40,39 @@ pub(crate) struct Unknown(usize);
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub(crate) struct Slot(usize);
 
-#[derive(Default)]
-pub(crate) struct Unknowns {
-    findings: Vec<Finding>,
-    slots: Vec<Argument>,
-    pub(crate) keys: Vec<Key>,
+#[derive(Clone, Copy)]
+pub(crate) struct Slots {
+    first: usize,
+    count: usize,
 }
 
-pub(crate) struct Key {
+impl Slots {
+    fn at(self, ParameterId(index): ParameterId) -> Inferred {
+        Inferred::Value(Value::Open(Slot(self.first + index)))
+    }
+
+    pub(crate) fn types(self) -> impl Iterator<Item = Inferred> {
+        (0..self.count).map(move |index| self.at(ParameterId(index)))
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum Within {
+    Function,
+    Instance(Slots),
+}
+
+#[derive(Default)]
+pub(crate) struct Unknowns<'a> {
+    findings: Vec<Finding>,
+    slots: Vec<Argument<'a>>,
+    pub(crate) demands: Vec<Demand>,
+}
+
+pub(crate) struct Demand {
     pub(crate) line: usize,
     pub(crate) ty: Inferred,
+    pub(crate) constraint: Constraint,
 }
 
 #[derive(Clone, Copy)]
@@ -58,15 +82,15 @@ enum Finding {
     Is(Integer),
 }
 
-struct Argument {
-    origin: Origin,
+struct Argument<'a> {
+    origin: Origin<'a>,
     ty: Option<Inferred>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub(crate) struct Origin {
+pub(crate) struct Origin<'a> {
     pub(crate) line: usize,
-    pub(crate) of: &'static str,
+    pub(crate) of: &'a str,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -79,10 +103,10 @@ pub(crate) struct Literal {
 pub(crate) struct Mismatch;
 
 #[derive(Debug, PartialEq)]
-pub(crate) enum Unsolved {
+pub(crate) enum Unsolved<'a> {
     Integer(Literal),
-    Argument(Origin),
-    Size(Origin),
+    Argument(Origin<'a>),
+    Size(Origin<'a>),
 }
 
 #[derive(Debug, PartialEq)]
@@ -91,7 +115,7 @@ pub(crate) struct Solution {
     slots: Vec<Rc<Type>>,
 }
 
-impl Unknowns {
+impl<'a> Unknowns<'a> {
     pub(crate) fn integer(&mut self, literal: Literal, suffix: Option<Integer>) -> Unknown {
         let unknown = Unknown(self.findings.len());
         let finding = suffix.map_or(Finding::Nothing(literal), Finding::Is);
@@ -99,7 +123,7 @@ impl Unknowns {
         unknown
     }
 
-    pub(crate) fn slot(&mut self, origin: Origin, ty: Option<Inferred>) -> Slot {
+    pub(crate) fn slot(&mut self, origin: Origin<'a>, ty: Option<Inferred>) -> Slot {
         self.slots.push(Argument { origin, ty });
         Slot(self.slots.len() - 1)
     }
@@ -114,7 +138,7 @@ impl Unknowns {
         Inferred::Reference(self.slot(origin, Some(to)))
     }
 
-    pub(crate) fn option(&mut self, origin: Origin, expected: Option<Inferred>) -> Slot {
+    pub(crate) fn option(&mut self, origin: Origin<'a>, expected: Option<Inferred>) -> Slot {
         match expected.map(|ty| self.found(ty)) {
             Some(Inferred::Value(Value::Option(inside))) => inside,
             _ => self.slot(origin, None),
@@ -135,19 +159,51 @@ impl Unknowns {
         }
         let of = "HashMap";
         let [key, value] = [None, None].map(|ty| self.slot(Origin { line, of }, ty));
-        let ty = Inferred::Value(Value::Open(key));
-        self.keys.push(Key { line, ty });
+        self.key(line, key);
         (key, value)
     }
 
-    pub(crate) fn result(&mut self, origin: Origin, expected: Option<Inferred>) -> (Slot, Slot) {
+    fn key(&mut self, line: usize, key: Slot) {
+        self.demands.push(Demand {
+            line,
+            ty: Inferred::Value(Value::Open(key)),
+            constraint: Constraint {
+                ability: Ability::Comparable,
+                traits: Vec::new(),
+            },
+        });
+    }
+
+    pub(crate) fn instance(
+        &mut self,
+        line: usize,
+        parameters: impl IntoIterator<Item = (&'a str, &'a Constraint)>,
+    ) -> Slots {
+        let first = self.slots.len();
+        for (of, constraint) in parameters {
+            let ty = Inferred::Value(Value::Open(self.slot(Origin { line, of }, None)));
+            self.demands.push(Demand {
+                line,
+                ty,
+                constraint: constraint.clone(),
+            });
+        }
+        let count = self.slots.len() - first;
+        Slots { first, count }
+    }
+
+    pub(crate) fn result(
+        &mut self,
+        origin: Origin<'a>,
+        expected: Option<Inferred>,
+    ) -> (Slot, Slot) {
         match expected.map(|ty| self.found(ty)) {
             Some(Inferred::Value(Value::Result(value, error))) => (value, error),
             _ => (self.slot(origin, None), self.slot(origin, None)),
         }
     }
 
-    pub(crate) fn declared(&mut self, line: usize, ty: &Type) -> Inferred {
+    pub(crate) fn declared(&mut self, line: usize, ty: &Type, within: Within) -> Inferred {
         match ty {
             Type::Bool => Inferred::Value(Value::Bool),
             Type::Integer(integer) => Inferred::Value(Value::Integer(*integer)),
@@ -155,41 +211,44 @@ impl Unknowns {
             Type::String => Inferred::Value(Value::String),
             Type::Defined(id) => Inferred::Value(Value::Defined(*id)),
             Type::Object(id) => Inferred::Value(Value::Object(*id)),
+            Type::Parameter(id) => match within {
+                Within::Function => Inferred::Value(Value::Parameter(*id)),
+                Within::Instance(arguments) => arguments.at(*id),
+            },
             Type::Reference(to) => {
-                let to = self.declared(line, to);
+                let to = self.declared(line, to, within);
                 self.reference(line, to)
             }
             Type::Option(inside) => {
                 let of = LibraryType::Option.name();
                 let origin = Origin { line, of };
-                let inside = self.declared(line, inside);
+                let inside = self.declared(line, inside, within);
                 Inferred::Value(Value::Option(self.slot(origin, Some(inside))))
             }
             Type::Result(value, error) => {
                 let of = LibraryType::Result.name();
                 let origin = Origin { line, of };
                 let [value, error] = [value, error].map(|ty| {
-                    let ty = self.declared(line, ty);
+                    let ty = self.declared(line, ty, within);
                     self.slot(origin, Some(ty))
                 });
                 Inferred::Value(Value::Result(value, error))
             }
             Type::Vec(element) => {
-                let element = self.declared(line, element);
+                let element = self.declared(line, element, within);
                 let origin = Origin { line, of: "Vec" };
                 Inferred::Value(Value::Vec(self.slot(origin, Some(element))))
             }
             Type::Slice(element) => {
-                let element = self.declared(line, element);
+                let element = self.declared(line, element, within);
                 let origin = Origin { line, of: "&[_]" };
                 Inferred::Value(Value::Slice(self.slot(origin, Some(element))))
             }
             Type::HashMap(key, value) => {
                 let of = "HashMap";
-                let types = [key, value].map(|ty| Some(self.declared(line, ty)));
+                let types = [key, value].map(|ty| Some(self.declared(line, ty, within)));
                 let [key, value] = types.map(|ty| self.slot(Origin { line, of }, ty));
-                let ty = Inferred::Value(Value::Open(key));
-                self.keys.push(Key { line, ty });
+                self.key(line, key);
                 Inferred::Value(Value::HashMap(key, value))
             }
         }
@@ -338,7 +397,7 @@ impl Unknowns {
         }
     }
 
-    pub(crate) fn solve(&self) -> Result<Solution, Unsolved> {
+    pub(crate) fn solve(&self) -> Result<Solution, Unsolved<'a>> {
         let integers = self.findings.iter().map(|finding| self.solved(*finding));
         let integers: Vec<Integer> = integers.collect::<Result<_, _>>()?;
         let mut known = HashMap::new();
@@ -354,7 +413,7 @@ impl Unknowns {
         known: &mut HashMap<Slot, Rc<Type>>,
         slot: Slot,
         layers: usize,
-    ) -> Result<Rc<Type>, Unsolved> {
+    ) -> Result<Rc<Type>, Unsolved<'a>> {
         if let Some(ty) = known.get(&slot) {
             return Ok(Rc::clone(ty));
         }
@@ -374,7 +433,7 @@ impl Unknowns {
         Ok(ty)
     }
 
-    fn solved(&self, finding: Finding) -> Result<Integer, Unsolved> {
+    fn solved(&self, finding: Finding) -> Result<Integer, Unsolved<'a>> {
         match finding {
             Finding::Nothing(literal) => Err(Unsolved::Integer(literal)),
             Finding::SameAs(other) => self.solved(self.findings[other.0]),
@@ -398,6 +457,7 @@ impl Inferred {
             Inferred::Value(Value::String) => Type::String,
             Inferred::Value(Value::Defined(id)) => Type::Defined(id),
             Inferred::Value(Value::Object(id)) => Type::Object(id),
+            Inferred::Value(Value::Parameter(id)) => Type::Parameter(id),
             Inferred::Value(Value::Option(inside)) => Type::Option(slot(inside)?),
             Inferred::Value(Value::Result(value, error)) => {
                 Type::Result(slot(value)?, slot(error)?)
@@ -516,7 +576,7 @@ mod tests {
         let line = RandomState::new().hash_one("line") as usize;
         for (left, right, expected) in cases {
             let mut unknowns = Unknowns::default();
-            let types = [&left, &right].map(|ty| unknowns.declared(line, ty));
+            let types = [&left, &right].map(|ty| unknowns.declared(line, ty, Within::Function));
             let equated = unknowns.equate(types[0], types[1]);
             assert_eq!(equated, expected, "{left:?} {right:?}");
         }
@@ -534,7 +594,7 @@ mod tests {
             let [first, second, third] = order.map(|index| options[index]);
             unknowns.equate(first, second).unwrap();
             unknowns.equate(second, third).unwrap();
-            let known = unknowns.declared(line, &expected);
+            let known = unknowns.declared(line, &expected, Within::Function);
             unknowns.equate(third, known).unwrap();
             let solution = unknowns.solve().unwrap();
             for option in options {
@@ -548,7 +608,8 @@ mod tests {
         let line = RandomState::new().hash_one("line") as usize;
         let origin = Origin { line, of: "Some" };
         let mut unknowns = Unknowns::default();
-        let expected = unknowns.declared(line, &Type::Option(Rc::new(Type::Bool)));
+        let expected =
+            unknowns.declared(line, &Type::Option(Rc::new(Type::Bool)), Within::Function);
         let inside = unknowns.option(origin, Some(expected));
         assert_eq!(Inferred::Value(Value::Option(inside)), expected);
     }
@@ -634,7 +695,7 @@ mod tests {
             result,
         ] {
             let mut unknowns = Unknowns::default();
-            let declared = unknowns.declared(line, &ty);
+            let declared = unknowns.declared(line, &ty, Within::Function);
             assert_eq!(unknowns.solve().unwrap().ty(declared), ty);
         }
     }
@@ -718,7 +779,8 @@ mod tests {
         ];
         for (left, right, expected) in cases {
             let mut unknowns = Unknowns::default();
-            let [first, second] = [&left, &right].map(|ty| unknowns.declared(line, ty));
+            let [first, second] =
+                [&left, &right].map(|ty| unknowns.declared(line, ty, Within::Function));
             assert_eq!(
                 unknowns.equate(first, second),
                 expected,

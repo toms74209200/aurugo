@@ -2,6 +2,7 @@ use std::slice;
 
 use crate::go;
 use crate::lower::changes::Moment;
+use crate::lower::generics::Applied;
 use crate::lower::statements::Destination;
 use crate::lower::{Called, Form, Lifted, Lowering, boxed, form, member, name_of_value};
 use crate::names::HelperName;
@@ -245,26 +246,30 @@ impl Lowering<'_, '_> {
         let (before, arguments) = self.operands(&call.arguments);
         let reached = self.reached(place, steps, before, &arguments);
         let opened = self.opened(place, reached.steps);
-        let name = call.name.clone();
+        let Applied {
+            item: method,
+            functions,
+        } = self.applied(&call.method, &arguments);
         let target = go::Expr::from(&opened.target);
         let (callee, first) = match (call.position, &opened.target) {
             (Position::BeforeName, _) => {
                 let receiver = Box::new(target);
-                (go::Callee::Method { receiver, name }, None)
+                (go::Callee::Method { receiver, method }, None)
             }
             (Position::FirstParameter, go::Target::Pointee(pointer)) => {
                 let pointer = go::Expr::Local(pointer.clone());
-                (go::Callee::Item(name), Some(pointer))
+                (go::Callee::Item(method), Some(pointer))
             }
             (Position::FirstParameter, _) => {
                 let pointer = go::Expr::Pointer(Box::new(target));
-                (go::Callee::Item(name), Some(pointer))
+                (go::Callee::Item(method), Some(pointer))
             }
         };
+        let arguments = first.into_iter().chain(arguments).chain(functions);
         let called = Called {
             before: reached.before,
             callee,
-            arguments: first.into_iter().chain(arguments).collect(),
+            arguments: arguments.collect(),
         };
         (called, opened)
     }

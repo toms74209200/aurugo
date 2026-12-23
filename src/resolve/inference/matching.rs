@@ -483,6 +483,7 @@ mod tests {
     use super::*;
     use crate::parse::parse;
     use crate::primitive::Integer;
+    use crate::program::Invoked;
     use crate::program::{Call, Callee, Expr, Function, Kind, Type, TypeId, Usage};
     use crate::resolve::resolve;
     use std::rc::Rc;
@@ -763,7 +764,7 @@ mod tests {
                 value: Some(Box::new(Expr {
                     ty: Type::Integer(Integer::U8),
                     kind: Kind::Call(Call {
-                        callee: Callee::Function(ExportedName::from("g")),
+                        callee: Callee::Function(Invoked::Plain(ExportedName::from("g"))),
                         arguments: vec![local(1), local(2)],
                     }),
                 })),

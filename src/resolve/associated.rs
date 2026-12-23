@@ -2,10 +2,10 @@ use std::collections::{HashMap, HashSet};
 
 use crate::error::{Error, Reason};
 use crate::names::ExportedName;
-use crate::program::Position;
+use crate::program::{FunctionId, Position};
 use crate::resolve::{
-    Associated, Conversion, Declaration, DeclaredMethod, DeclaredTrait, Owner, Signature, Source,
-    Types, ty,
+    Associated, Conversion, Declaration, DeclaredFunction, DeclaredMethod, DeclaredTrait, Owner,
+    Signature, Source, Types, ty,
 };
 use crate::syntax;
 
@@ -36,6 +36,10 @@ pub(super) fn traits<'a>(
             let construct = "trait function without self";
             let receiver = function.receiver;
             let receiver = receiver.ok_or_else(|| unsupported(construct, &signature.name))?;
+            if let Some(parameter) = signature.generics.parameters.first() {
+                let construct = "type parameter of a trait function";
+                return Err(unsupported(construct, &parameter.name));
+            }
             let name = method(&implementing, &signature.name.text);
             Ok(DeclaredMethod {
                 source: Source { signature, body },
@@ -115,19 +119,23 @@ pub(super) fn functions<'a>(
                 (Some((_, Position::BeforeName)), Some(name)) => (*name).clone(),
                 (Some((_, Position::BeforeName)), None) => method(&[declaration], rust_name),
             };
-            let signature = Signature::new(types, name, source.signature)?;
-            let owner = Owner { ty, receiver };
-            Ok((source, Associated { owner, signature }))
+            Ok((types, Owner { ty, receiver }, name, source))
         });
         functions.collect::<Result<Vec<_>, _>>()
     });
     let functions = functions.collect::<Result<Vec<_>, _>>()?;
-    Ok(functions.into_iter().flatten().collect())
+    let functions = functions.into_iter().flatten().zip((0..).map(FunctionId));
+    let functions = functions.map(|((types, owner, name, source), id)| {
+        let function = DeclaredFunction::new(types, id, name, source.signature)?;
+        Ok((source, Associated { owner, function }))
+    });
+    functions.collect()
 }
 
 pub(super) fn conversions<'a>(
     types: Types<'_>,
     declarations: &[Declaration<'_>],
+    FunctionId(first): FunctionId,
     source: &'a syntax::File,
 ) -> Result<Vec<Conversion<'a>>, Error> {
     let implementations = source.implementations.iter();
@@ -135,30 +143,32 @@ pub(super) fn conversions<'a>(
         let from = converted(types, implementation)?;
         Some((from, implementation))
     });
-    let conversions = implementations.flat_map(|(from, implementation)| {
+    let functions = implementations.flat_map(|(from, implementation)| {
         let functions = implementation.functions.iter();
-        functions.map(move |function| {
-            let syntax::NamedType { name, arguments } = &implementation.of;
-            let into = types.get(&name.text).filter(|_| arguments.is_empty());
-            let into = into.ok_or_else(|| {
-                let construct = "impl block for";
-                let line = name.line;
-                let name = name.text.clone();
-                let reason = Reason::Meaning { construct, name };
-                Error { line, reason }
-            })?;
-            let own = Some(into);
-            let types = Types { own, ..types };
-            let (signature, body) = (&function.signature, &function.body);
-            let source = Source { signature, body };
-            let rust_name = &declarations[into.0].rust_name.text;
-            let name = ExportedName::inside(rust_name, &format!("from_{}", words(from)));
-            Ok(Conversion {
-                source,
-                from: ty(types, from)?,
-                into,
-                signature: Signature::new(types, name, signature)?,
-            })
+        functions.map(move |function| (from, implementation, function))
+    });
+    let conversions = functions.zip((first..).map(FunctionId));
+    let conversions = conversions.map(|((from, implementation, function), id)| {
+        let syntax::NamedType { name, arguments } = &implementation.of;
+        let into = types.get(&name.text).filter(|_| arguments.is_empty());
+        let into = into.ok_or_else(|| {
+            let construct = "impl block for";
+            let line = name.line;
+            let name = name.text.clone();
+            let reason = Reason::Meaning { construct, name };
+            Error { line, reason }
+        })?;
+        let own = Some(into);
+        let types = Types { own, ..types };
+        let (signature, body) = (&function.signature, &function.body);
+        let source = Source { signature, body };
+        let rust_name = &declarations[into.0].rust_name.text;
+        let name = ExportedName::inside(rust_name, &format!("from_{}", words(from)));
+        Ok(Conversion {
+            source,
+            from: ty(types, from)?,
+            into,
+            function: DeclaredFunction::new(types, id, name, signature)?,
         })
     });
     conversions.collect()
