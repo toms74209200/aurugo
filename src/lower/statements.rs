@@ -124,11 +124,11 @@ impl Lowering<'_, '_> {
                 otherwise,
             } => {
                 let Lifted { before, value } = self.value(condition);
-                let branches = go::Statement::If {
+                let branches = go::Statement::If(Box::new(go::If {
                     condition: value,
                     then: self.body(then, destination),
-                    otherwise: self.body(otherwise, destination),
-                };
+                    otherwise: self.body(otherwise, destination).into(),
+                }));
                 before.into_iter().chain([branches]).collect()
             }
             Control::Match {
@@ -171,11 +171,11 @@ impl Lowering<'_, '_> {
                     Logical::And => (right, skipped(false)),
                     Logical::Or => (skipped(true), right),
                 };
-                let branches = go::Statement::If {
+                let branches = go::Statement::If(Box::new(go::If {
                     condition: value,
                     then,
-                    otherwise,
-                };
+                    otherwise: otherwise.into(),
+                }));
                 before.into_iter().chain([branches]).collect()
             }
             Kind::Try { .. } if matches!(destination, Destination::Discard) => {
@@ -276,6 +276,95 @@ func F(a Option[uint8]) Option[bool] {
         ];
         for (result, body, expected) in cases {
             let source = format!("fn g(a: u8) {{}} fn f(a: u8) {result} {{ {body} }}");
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
+            let package = format!("p{}", RandomState::new().hash_one("package"));
+            let package: PackageName = package.parse().unwrap();
+            let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
+            let lines = file.lines().skip_while(|line| !line.starts_with("func F("));
+            let lines = lines.skip(1).take_while(|line| *line != "}");
+            let found: Vec<&str> = lines.map(str::trim).collect();
+            let expected: Vec<&str> = expected.lines().collect();
+            assert_eq!(found, expected, "{body}");
+        }
+    }
+
+    #[test]
+    fn when_statement_with_only_an_if_in_else_then_returns_else_if() {
+        let cases = [
+            (
+                "if a == 1 { g(1); } else if a == 2 { g(2); }",
+                "if a == 1 {\nG(1)\n} else if a == 2 {\nG(2)\n}",
+            ),
+            (
+                "if a == 1 { g(1); } else { if a == 2 { g(2); } }",
+                "if a == 1 {\nG(1)\n} else if a == 2 {\nG(2)\n}",
+            ),
+            (
+                "g(if a == 1 { 1 } else if a == 2 { 2 } else { a });",
+                "var value uint8\nif a == 1 {\nvalue = 1\n} else if a == 2 {\nvalue = 2\n} else {\nvalue = a\n}\nG(value)",
+            ),
+            (
+                "match b { Some(_) => {} None => if a == 1 { g(1); } }",
+                "if b.some {\n} else if a == 1 {\nG(1)\n}",
+            ),
+        ];
+        for (body, expected) in cases {
+            let source =
+                format!("fn g(a: u8) -> u8 {{ a }} fn f(a: u8, b: Option<u8>) {{ {body} }}");
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
+            let package = format!("p{}", RandomState::new().hash_one("package"));
+            let package: PackageName = package.parse().unwrap();
+            let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
+            let lines = file.lines().skip_while(|line| !line.starts_with("func F("));
+            let lines = lines.skip(1).take_while(|line| *line != "}");
+            let found: Vec<&str> = lines.map(str::trim).collect();
+            let expected: Vec<&str> = expected.lines().collect();
+            assert_eq!(found, expected, "{body}");
+        }
+    }
+
+    #[test]
+    fn when_statement_with_more_than_an_if_in_else_then_returns_a_block() {
+        let cases = [
+            (
+                "if a == 1 { g(1); } else { g(3); if a == 2 { g(2); } }",
+                "if a == 1 {\nG(1)\n} else {\nG(3)\nif a == 2 {\nG(2)\n}\n}",
+            ),
+            (
+                "if a == 1 { g(1); } else { if a == 2 { g(2); } g(3); }",
+                "if a == 1 {\nG(1)\n} else {\nif a == 2 {\nG(2)\n}\nG(3)\n}",
+            ),
+        ];
+        for (body, expected) in cases {
+            let source =
+                format!("fn g(a: u8) -> u8 {{ a }} fn f(a: u8, b: Option<u8>) {{ {body} }}");
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
+            let package = format!("p{}", RandomState::new().hash_one("package"));
+            let package: PackageName = package.parse().unwrap();
+            let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
+            let lines = file.lines().skip_while(|line| !line.starts_with("func F("));
+            let lines = lines.skip(1).take_while(|line| *line != "}");
+            let found: Vec<&str> = lines.map(str::trim).collect();
+            let expected: Vec<&str> = expected.lines().collect();
+            assert_eq!(found, expected, "{body}");
+        }
+    }
+
+    #[test]
+    fn when_statement_with_condition_that_needs_statements_in_else_then_returns_them_after_else() {
+        let cases = [
+            (
+                "if a == 1 { g(1); } else if { g(3); a == 2 } { g(2); }",
+                "if a == 1 {\nG(1)\n} else {\nvar value bool\n{\nG(3)\nvalue = a == 2\n}\nif value {\nG(2)\n}\n}",
+            ),
+            (
+                "if a == 1 { g(1); } else if a > 1 && { g(3); a == 2 } { g(2); }",
+                "if a == 1 {\nG(1)\n} else {\nvar value bool\nif a > 1 {\nG(3)\nvalue = a == 2\n} else {\nvalue = false\n}\nif value {\nG(2)\n}\n}",
+            ),
+        ];
+        for (body, expected) in cases {
+            let source =
+                format!("fn g(a: u8) -> u8 {{ a }} fn f(a: u8, b: Option<u8>) {{ {body} }}");
             let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
             let package = format!("p{}", RandomState::new().hash_one("package"));
             let package: PackageName = package.parse().unwrap();

@@ -45,11 +45,11 @@ impl Lowering<'_, '_> {
                     let clause = if before.is_empty() {
                         go::Clause::While(value)
                     } else {
-                        before.push(go::Statement::If {
+                        before.push(go::Statement::If(Box::new(go::If {
                             condition: go::Expr::Not(Box::new(value)),
                             then: vec![go::Statement::Break(None)],
-                            otherwise: Vec::new(),
-                        });
+                            otherwise: go::Else::Nothing,
+                        })));
                         go::Clause::Endless
                     };
                     let body = before.into_iter().chain(lowering.statements(body));
