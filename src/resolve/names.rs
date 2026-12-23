@@ -262,29 +262,27 @@ impl<'a> Names<'a> {
     }
 
     fn check(&self, used: &KnownUse<'_>) -> Result<(), Error> {
-        let path = used.item.path.segments();
-        let namespaces = NAMESPACES.into_iter();
-        let is_supported = match used.item.imported {
-            Imported::Everything => self.everything(used.module, &path).is_some(),
+        let KnownUse { module, item, .. } = *used;
+        let path = item.path.segments();
+        let found = match item.imported {
+            Imported::Everything => self.everything(module, &path).map(|_| ()),
             Imported::Named(_) | Imported::Nothing => {
-                let mut found =
-                    namespaces.filter_map(|namespace| self.found(used.module, namespace, &path));
-                found.next().is_some_and(|item| match item {
-                    NamedItem::Library(name) => is_known(&name),
+                let found = NAMESPACES.map(|namespace| self.found(module, namespace, &path));
+                let found = found.into_iter().flatten().next();
+                let found = found.filter(|item| match item {
+                    NamedItem::Library(name) => is_known(name),
                     _ => true,
-                })
+                });
+                found.map(|_| ())
             }
         };
-        match is_supported {
-            true => Ok(()),
-            false => Err(Error {
-                line: used.item.path.line,
-                reason: Reason::Meaning {
-                    construct: "use of",
-                    name: used.item.to_string(),
-                },
-            }),
-        }
+        found.ok_or_else(|| Error {
+            line: item.path.line,
+            reason: Reason::Meaning {
+                construct: "use of",
+                name: item.to_string(),
+            },
+        })
     }
 }
 
