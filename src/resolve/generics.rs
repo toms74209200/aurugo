@@ -3,7 +3,7 @@ use std::hash::Hash;
 
 use crate::error::{Error, Reason};
 use crate::primitive::{Ability, Derived};
-use crate::program::{Constraint, FunctionId, ParameterId, TraitId, Type};
+use crate::program::{Constraint, FunctionId, ParameterId, TraitId, Type, TypeId};
 use crate::resolve::{Declaration, Inside, Sharing, Types};
 use crate::syntax;
 
@@ -105,26 +105,24 @@ fn meaning(types: Types<'_>, of: &syntax::Name, bound: &syntax::Bound) -> Result
 
 pub(super) fn parameters(
     types: Types<'_>,
-    generics: &syntax::Generics,
+    generics: &[&syntax::Generics],
 ) -> Result<Vec<Parameter>, Error> {
-    let syntax::Generics {
-        parameters,
-        conditions,
-    } = generics;
+    let parameters = generics.iter().flat_map(|generics| &generics.parameters);
+    let conditions = generics.iter().flat_map(|generics| &generics.conditions);
     let known = |condition: &&syntax::Bounded| {
-        let mut parameters = parameters.iter();
+        let mut parameters = parameters.clone();
         parameters.any(|parameter| parameter.name.text == condition.name.text)
     };
-    if let Some(syntax::Bounded { name, .. }) = conditions.iter().find(|found| !known(found)) {
+    if let Some(syntax::Bounded { name, .. }) = conditions.clone().find(|found| !known(found)) {
         let construct = "condition for";
         let line = name.line;
         let name = name.text.clone();
         let reason = Reason::Meaning { construct, name };
         return Err(Error { line, reason });
     }
-    let parameters = parameters.iter().map(|declared| {
+    let parameters = parameters.clone().map(|declared| {
         let name = &declared.name;
-        let conditions = conditions.iter();
+        let conditions = conditions.clone();
         let conditions = conditions.filter(|condition| condition.name.text == name.text);
         let mut bounds = std::iter::once(declared)
             .chain(conditions)
@@ -142,28 +140,57 @@ pub(super) fn parameters(
     parameters.collect()
 }
 
-pub(super) fn raised<'a>(
+pub(super) fn raised(
     mut parameters: Vec<Parameter>,
-    types: impl IntoIterator<Item = &'a Type>,
+    compared: impl IntoIterator<Item = ParameterId>,
 ) -> Vec<Parameter> {
-    for id in types.into_iter().flat_map(in_keys) {
+    for id in compared {
         let ability = &mut parameters[id.0].constraint.ability;
         *ability = (*ability).max(Ability::Comparable);
     }
     parameters
 }
 
-fn in_keys(ty: &Type) -> Vec<ParameterId> {
-    match ty {
-        Type::HashMap(key, value) => key.mentioned().into_iter().chain(in_keys(value)).collect(),
-        ty => ty.inside_of().into_iter().flat_map(in_keys).collect(),
-    }
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub(super) enum Keyed {
+    Map,
+    By(TypeId, ParameterId),
+}
+
+pub(super) fn in_keys(ty: &Type) -> Vec<(Keyed, ParameterId)> {
+    let inside = ty.inside_of().into_iter().flat_map(in_keys);
+    let keys: Vec<(Keyed, &Type)> = match ty {
+        Type::HashMap(key, _) => vec![(Keyed::Map, key)],
+        Type::Defined(id, arguments) => {
+            let arguments = arguments.iter().zip((0..).map(ParameterId));
+            let arguments = arguments.map(|(ty, of)| (Keyed::By(*id, of), ty.as_ref()));
+            arguments.collect()
+        }
+        _ => Vec::new(),
+    };
+    let keys = keys.into_iter().flat_map(|(keyed, ty)| {
+        let mentioned = ty.mentioned().into_iter();
+        mentioned.map(move |parameter| (keyed.clone(), parameter))
+    });
+    keys.chain(inside).collect()
+}
+
+pub(super) fn compared_in(declarations: &[Declaration<'_>], ty: &Type) -> Vec<ParameterId> {
+    let keys = in_keys(ty).into_iter().filter(|(keyed, _)| match keyed {
+        Keyed::Map => true,
+        Keyed::By(id, ParameterId(of)) => {
+            let constraint = &declarations[id.0].parameters[*of].constraint;
+            constraint.ability >= Ability::Comparable
+        }
+    });
+    keys.map(|(_, parameter)| parameter).collect()
 }
 
 #[derive(Clone, Copy)]
 pub(super) struct Context<'a> {
     pub(super) declarations: &'a [Declaration<'a>],
     pub(super) sharing: &'a Sharing,
+    pub(super) by_functions: &'a HashSet<(TypeId, TraitId)>,
     pub(super) parameters: &'a [Parameter],
 }
 
@@ -186,7 +213,7 @@ impl Context<'_> {
             Type::Bool => "bool".to_string(),
             Type::Integer(_) => "integer".to_string(),
             Type::Str | Type::String => "String".to_string(),
-            Type::Defined(id) => self.declarations[id.0].rust_name.text.clone(),
+            Type::Defined(id, _) => self.declarations[id.0].rust_name.text.clone(),
             Type::Object(_) => "dyn".to_string(),
             Type::Parameter(id) => self.parameters[id.0].name.clone(),
             Type::Reference(to) => self.name(to),
@@ -218,14 +245,18 @@ impl Context<'_> {
             let mut traits = constraint.traits.iter();
             let implements = traits.all(|bound| match ty {
                 Type::Parameter(id) => self.parameters[id.0].constraint.traits.contains(bound),
-                Type::Defined(id) => match self.declarations[id.0].inside {
-                    Inside::Struct(_) | Inside::Units(_) => true,
-                    Inside::Variants(_) => false,
-                },
+                Type::Defined(id, _) => self.implements(*id, *bound),
                 _ => false,
             });
             unless(implements, "trait bound for")
         })
+    }
+
+    pub(super) fn implements(self, ty: TypeId, implemented: TraitId) -> bool {
+        match self.declarations[ty.0].inside {
+            Inside::Struct(_) | Inside::Units(_) => !self.by_functions.contains(&(ty, implemented)),
+            Inside::Variants(_) => false,
+        }
     }
 
     fn is_ordered(self, ty: &Type) -> bool {
@@ -246,16 +277,21 @@ impl Context<'_> {
     }
 
     pub(super) fn misfit_inside(self, ty: &Type) -> Option<Misfit> {
-        let key = match ty {
+        let misfit = match ty {
             Type::HashMap(key, _) => {
                 let ability = Ability::Comparable;
                 let traits = Vec::new();
                 self.misfit(&Constraint { ability, traits }, key)
             }
+            Type::Defined(id, arguments) => {
+                let parameters = &self.declarations[id.0].parameters;
+                let mut arguments = arguments.iter().zip(parameters);
+                arguments.find_map(|(ty, parameter)| self.misfit(&parameter.constraint, ty))
+            }
             _ => None,
         };
         let mut inside = ty.inside_of().into_iter();
-        key.or_else(|| inside.find_map(|ty| self.misfit_inside(ty)))
+        misfit.or_else(|| inside.find_map(|ty| self.misfit_inside(ty)))
     }
 
     fn part_that_shares(self, ty: &Type) -> Option<String> {
@@ -268,7 +304,7 @@ impl Context<'_> {
             | Type::Reference(_)
             | Type::Option(_)
             | Type::Result(..) => true,
-            Type::Defined(id) => !self.sharing.when_compared.contains(id),
+            Type::Defined(id, _) => !self.sharing.when_compared.contains(id),
             Type::Parameter(id) => self.parameters[id.0].constraint.ability > Ability::Any,
             Type::Vec(_) | Type::Slice(_) | Type::HashMap(..) => false,
         };
@@ -286,6 +322,14 @@ impl Context<'_> {
                 needs.then_some(*id).into_iter().collect()
             }
             (Type::Reference(_) | Type::Slice(_), Derived::Clone) => Vec::new(),
+            (Type::Defined(id, arguments), _) => {
+                let parameters = &self.declarations[id.0].parameters;
+                let arguments = arguments.iter().zip(parameters);
+                let arguments = arguments
+                    .filter(|(_, parameter)| parameter.needs_function(derived))
+                    .flat_map(|(ty, _)| self.with_functions(derived, ty));
+                arguments.collect()
+            }
             _ => {
                 let inside = ty.inside_of().into_iter();
                 let inside = inside.flat_map(|ty| self.with_functions(derived, ty));
@@ -316,7 +360,13 @@ pub(super) fn grouped<N: Eq + Hash>(edges: impl IntoIterator<Item = (N, N)>) -> 
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
-pub(super) struct Node(pub(super) FunctionId, pub(super) ParameterId);
+pub(crate) enum Of {
+    Type(TypeId),
+    Function(FunctionId),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub(super) struct Node(pub(super) Of, pub(super) ParameterId);
 
 pub(super) struct Passed {
     pub(super) line: usize,
@@ -324,19 +374,31 @@ pub(super) struct Passed {
     pub(super) from: Node,
     pub(super) to: Node,
     pub(super) is_inside: bool,
-    pub(super) with_functions: Vec<Derived>,
 }
 
-pub(super) fn growing<'a>(passed: impl Iterator<Item = &'a Passed> + Clone) -> Option<&'a Passed> {
-    let forth = grouped(passed.clone().map(|edge| (edge.from, edge.to)));
-    let back = grouped(passed.clone().map(|edge| (edge.to, edge.from)));
-    let nodes = passed.clone().map(|edge| edge.from);
+pub(super) fn mentions(ty: &Type) -> Vec<(TypeId, ParameterId, &Type)> {
+    let own = match ty {
+        Type::Defined(id, arguments) => {
+            let arguments = arguments.iter().zip((0..).map(ParameterId));
+            let arguments = arguments.map(|(ty, of)| (*id, of, ty.as_ref()));
+            arguments.collect()
+        }
+        _ => Vec::new(),
+    };
+    let inside = ty.inside_of().into_iter().flat_map(mentions);
+    own.into_iter().chain(inside).collect()
+}
+
+pub(super) fn growing(passed: &[Passed]) -> Option<&Passed> {
+    let forth = grouped(passed.iter().map(|edge| (edge.from, edge.to)));
+    let back = grouped(passed.iter().map(|edge| (edge.to, edge.from)));
+    let nodes = passed.iter().map(|edge| edge.from);
     let start = (HashSet::new(), Vec::new());
     let (_, left) = nodes.fold(start, |state, node| in_order_left(&forth, state, node));
     let groups = left.iter().rev().fold(HashMap::new(), |groups, node| {
         in_group(&back, groups, *node, *node)
     });
-    let mut growing = passed.filter(|edge| edge.is_inside);
+    let mut growing = passed.iter().filter(|edge| edge.is_inside);
     growing.find(|edge| groups.get(&edge.from) == groups.get(&edge.to))
 }
 
@@ -435,10 +497,59 @@ mod tests {
                 "V",
             ),
             ("fn g() { none(); }", "type argument of", "N"),
+            (
+                "struct N<T> { a: Vec<N<Vec<T>>>, b: T }",
+                "type argument that grows for",
+                "T",
+            ),
+            (
+                "impl<T> P<T> { fn g(self) -> P<Vec<T>> { P { a: vec![self.a] } } }",
+                "type argument that grows for",
+                "T",
+            ),
+            ("struct N { a: M<Vec<u8>> }", "key of a HashMap", "Vec"),
+            ("fn g(a: M<Vec<u8>>) {}", "key of a HashMap", "Vec"),
+            (
+                "struct N { a: HashMap<P<Vec<u8>>, u8> }",
+                "key of a HashMap",
+                "Vec",
+            ),
+            (
+                "fn g(a: P<u8>) -> Box<dyn F> { Box::new(a) }",
+                "dyn of the generic type",
+                "P",
+            ),
+            (
+                "fn g(a: P<u8>) { of_f(a); } fn of_f<T: F>(a: T) {}",
+                "trait bound for",
+                "P",
+            ),
+            (
+                "impl<T: Clone> D for P<T> { fn g(&self) { self.a.clone(); } }",
+                "clone in a trait function of",
+                "T",
+            ),
+            (
+                "impl<T: PartialEq> D for P<T> { fn g(&self) { self.a == self.a; } }",
+                "equality in a trait function of",
+                "T",
+            ),
+            (
+                "impl<T> From<Vec<T>> for S { fn from(a: Vec<T>) -> Self { S {} } }",
+                "type parameter of an impl of From",
+                "T",
+            ),
+            (
+                "impl From<u8> for P<u8> { fn from(a: u8) -> Self { P { a } } }",
+                "impl block for",
+                "P",
+            ),
         ];
         let before = usize::from(RandomState::new().hash_one("lines") as u8);
         for (source, construct, name) in cases {
-            let used = "trait A {} trait C { fn c(&mut self); } struct S {} enum E { A(u8) } impl A for E {}
+            let used = "trait D { fn g(&self); } trait F { fn f(&self); } struct P<T> { a: T } impl F for P<u8> { fn f(&self) {} }
+                struct M<K> { a: HashMap<K, u8> }
+                trait A {} trait C { fn c(&mut self); } struct S {} enum E { A(u8) } impl A for E {}
                 fn key<T: Hash>(a: T) {} fn less<T: Ord>(a: T) {} fn sum<T: Add<Output = T>>(a: T) {}
                 fn of_a<T: A>(a: T) {} fn none<N>() {}";
             let above = "\n".repeat(before);
@@ -454,6 +565,9 @@ mod tests {
     #[test]
     fn when_resolve_with_type_arguments_that_fit_then_returns_program() {
         let cases = [
+            "struct P<T> { a: T } impl<T> P<T> { fn g(self) -> P<T> { P { a: self.a } } }",
+            "struct M<K> { a: HashMap<K, u8> } fn g<T>(a: M<T>) { h(a); } fn h<T>(a: M<T>) {}",
+            "struct P<T> { a: T } fn g<T: Hash>(a: HashMap<P<T>, u8>) {}",
             "fn g<T: Copy>(a: T) { h(a, a); } fn h<T, U>(a: T, b: U) { h(b, a); }",
             "fn g<T>(a: T) { h(Some(a)); } fn h<T>(a: Option<T>) {}",
             "fn g(a: S, b: L, c: &dyn A) { of_a(a); of_a(b); }",
@@ -471,6 +585,26 @@ mod tests {
             let source = format!("{source} {used}");
             let resolved = resolve(&parse(&source).unwrap());
             assert_eq!(resolved.err(), None, "{source}");
+        }
+    }
+
+    #[test]
+    fn when_resolve_with_other_type_arguments_than_expected_then_returns_types_with_its_line() {
+        let cases = [
+            "a.g();",
+            "P::g(a);",
+            "let b: P<bool> = a;",
+            "let b: P<bool> = P::new(1);",
+        ];
+        for body in cases {
+            let source = format!(
+                "struct P<T> {{ a: T }} impl P<u8> {{ fn g(self) {{}} }}
+                impl<T> P<T> {{ fn new(a: T) -> Self {{ P {{ a }} }} }}
+                fn f(a: P<u16>) {{\n{body} }}"
+            );
+            let reason = Reason::Types;
+            let expected = Error { line: 4, reason };
+            assert_eq!(resolve(&parse(&source).unwrap()), Err(expected), "{body}");
         }
     }
 }

@@ -7,7 +7,7 @@ use crate::program::{
 use crate::resolve::inference::statements::{End, Evaluated};
 use crate::resolve::inference::{Inference, Obligation, OpenExpr, str_method};
 use crate::resolve::unknowns::{Inferred, Mismatch, Origin, Slot, Value};
-use crate::resolve::{Associated, Inside, Target};
+use crate::resolve::{Inside, Target};
 use crate::syntax;
 
 pub(super) struct Sought {
@@ -57,14 +57,14 @@ impl<'a> Inference<'a> {
             let methods = traits.iter().map(|id| self.items.methods.get(&(*id, name)));
             methods.flatten().next().map(|declared| {
                 let receiver = (declared.receiver, Position::BeforeName);
-                (receiver, Target::OfTrait(&declared.signature))
+                (receiver, Target::OfTrait(declared))
             })
         };
         let written = match value {
-            Value::Defined(id) => {
+            Value::Defined(id, _) => {
                 let associated = self.items.associated.get(&(id, name));
-                associated.and_then(|Associated { owner, function }| {
-                    Some((owner.receiver?, Target::Function(function)))
+                associated.and_then(|associated| {
+                    Some((associated.owner.receiver?, Target::Associated(associated)))
                 })
             }
             Value::Object(id) => of_traits(&[id]),
@@ -75,7 +75,7 @@ impl<'a> Inference<'a> {
             return self.called_on(line, name, receiver, written, arguments);
         }
         if let ("into", [], Some(expected)) = (name, arguments, expected)
-            && let Inferred::Value(Value::Defined(id)) = self.unknowns.found(expected)
+            && let Inferred::Value(Value::Defined(id, _)) = self.unknowns.found(expected)
             && let Some(name) = self.conversion(line, id, receiver.ty)
         {
             let callee = Callee::Function(Invoked::Plain(name));
@@ -173,7 +173,7 @@ impl<'a> Inference<'a> {
             (Value::Vec(_), _, _) => return Err(unsupported("method of a Vec")),
             (Value::Slice(_), _, _) => return Err(unsupported("method of a slice")),
             (Value::HashMap(..), _, _) => return Err(unsupported("method of a HashMap")),
-            (Value::Defined(id), _, _) => {
+            (Value::Defined(id, _), _, _) => {
                 let construct = match self.items.declarations[id.0].inside {
                     Inside::Struct(_) => "method of a struct",
                     Inside::Units(_) | Inside::Variants(_) => "method of an enum",
@@ -211,7 +211,9 @@ impl<'a> Inference<'a> {
         arguments: &[syntax::Expr],
     ) -> Result<Evaluated, Error> {
         let signature = target.signature();
-        let (within, method) = self.invoked(line, target);
+        let (_, of) = self.unknowns.behind(receiver.ty);
+        let of = Some(Inferred::Value(of));
+        let (within, method) = self.invoked(line, target, of)?;
         let called = (signature, within);
         if passed == syntax::Receiver::Changing {
             let place = self.changed_inside(receiver).ok_or_else(|| {
@@ -633,7 +635,7 @@ mod tests {
     fn when_called_on_with_each_position_then_returns_the_receiver_there() {
         let name = |name| Invoked::Plain(ExportedName::from(name));
         let receiver = || Expr {
-            ty: Type::Defined(TypeId(0)),
+            ty: Type::Defined(TypeId(0), Vec::new()),
             kind: Kind::Local(LocalId(0)),
         };
         let argument = || Expr {

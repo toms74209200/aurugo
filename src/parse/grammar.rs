@@ -118,9 +118,10 @@ fn visibility(input: Input<'_>) -> Parsed<'_, ()> {
 }
 
 fn definition(input: Input<'_>) -> Parsed<'_, Definition> {
-    let build = |name, content| Definition {
+    let build = |name, declared, conditions, content| Definition {
         derives: Vec::new(),
         name,
+        generics: Generics::new(declared, conditions),
         content,
     };
     let fields = map(expecting("named fields", named_fields), Content::Struct);
@@ -128,12 +129,24 @@ fn definition(input: Input<'_>) -> Parsed<'_, Definition> {
     let variants = map(variants, Content::Enum);
     let definition = either((
         sequence(
-            (keyword("struct"), name, optional(lifetimes), fields),
-            |(_, name, _, content)| build(name, content),
+            (
+                keyword("struct"),
+                name,
+                optional(type_parameters),
+                optional(conditions),
+                fields,
+            ),
+            |(_, name, declared, conditions, content)| build(name, declared, conditions, content),
         ),
         sequence(
-            (keyword("enum"), name, optional(lifetimes), variants),
-            |(_, name, _, content)| build(name, content),
+            (
+                keyword("enum"),
+                name,
+                optional(type_parameters),
+                optional(conditions),
+                variants,
+            ),
+            |(_, name, declared, conditions, content)| build(name, declared, conditions, content),
         ),
     ));
     definition(input)
@@ -189,6 +202,15 @@ fn type_parameters(input: Input<'_>) -> Parsed<'_, Vec<Bounded>> {
     map(parameters, |parameters| {
         parameters.into_iter().flatten().collect()
     })(input)
+}
+
+impl Generics {
+    fn new(declared: Option<Vec<Bounded>>, conditions: Option<Vec<Bounded>>) -> Self {
+        Generics {
+            parameters: declared.unwrap_or_default(),
+            conditions: conditions.unwrap_or_default(),
+        }
+    }
 }
 
 fn conditions(input: Input<'_>) -> Parsed<'_, Vec<Bounded>> {
@@ -249,10 +271,7 @@ fn head<'a, P>(parameters: impl Parser<'a, P>) -> impl Parser<'a, Head<P>> {
         ),
         |(_, name, declared, parameters, result, conditions)| Head {
             name,
-            generics: Generics {
-                parameters: declared.unwrap_or_default(),
-                conditions: conditions.unwrap_or_default(),
-            },
+            generics: Generics::new(declared, conditions),
             parameters,
             result,
         },
@@ -312,17 +331,19 @@ fn implementation(input: Input<'_>) -> Parsed<'_, Implementation> {
     let implementation = sequence(
         (
             keyword("impl"),
-            optional(lifetimes),
+            optional(type_parameters),
             named_type(identity),
             optional(target),
+            optional(conditions),
             members(function),
         ),
-        |(_, _, first, target, functions)| {
+        |(_, declared, first, target, conditions, functions)| {
             let (of, implemented) = match target {
                 None => (first, None),
                 Some(of) => (of, Some(first)),
             };
             Implementation {
+                generics: Generics::new(declared, conditions),
                 of,
                 implemented,
                 functions: functions.into_iter().flatten().collect(),

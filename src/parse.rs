@@ -194,7 +194,6 @@ mod tests {
             ("#[derive(a::B)] struct S {}", "::", ")"),
             ("#[derive] struct S {}", "]", "("),
             ("impl S { const A: u8 = 1; }", "const", "a function"),
-            ("impl<T> S {}", "T", ">"),
             ("trait A<T> {}", "T", ">"),
             ("trait A { type T; }", "type", "a function"),
             ("trait A { fn f(&self) }", "}", "{"),
@@ -203,11 +202,9 @@ mod tests {
             ("impl S { fn f(a: u8, self) {} }", "self", ")"),
             ("struct S;", ";", "named fields"),
             ("struct S(u8);", "(", "named fields"),
-            ("struct S<T> { a: T }", "T", ">"),
             ("struct S { a }", "}", ":"),
             ("struct S { a: T<u8 }", "}", ">"),
             ("fn f() -> T<u8>::A { a }", "::", "{"),
-            ("enum E<T> { A(T) }", "T", ">"),
             ("enum E { A = 1 }", "=", "}"),
             ("enum E { A(T<u8) }", ")", ">"),
             ("enum E { A { a } }", "}", ":"),
@@ -1188,6 +1185,7 @@ mod tests {
             Field { name, ty }
         };
         let expected = Definition {
+            generics: Generics::default(),
             derives: vec![],
             name: Name {
                 line: 1,
@@ -1258,6 +1256,7 @@ mod tests {
             fields,
         });
         let expected = Definition {
+            generics: Generics::default(),
             derives: vec![name(1, "C")],
             name: name(1, "E"),
             content: Content::Enum(variants.into()),

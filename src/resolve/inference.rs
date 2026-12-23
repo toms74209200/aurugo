@@ -10,18 +10,19 @@ use crate::names::ExportedName;
 use crate::primitive::{Ability, Arithmetic, Derived, Integer, Operator, Sign};
 use crate::program::{
     Block, Call, Callee, Constructed, Control, Expr, Failure, Function, FunctionId, Invoked, Kind,
-    Local, LocalId, Lookup, ParameterId, Passing, Position, Receiver, Statement, StoredField,
-    StrMethod, Type, TypeId, TypeParameter, Usage,
+    Local, LocalId, Lookup, ParameterId, Passing, Receiver, Statement, StoredField, StrMethod,
+    Type, TypeId, TypeParameter, Usage,
 };
-use crate::resolve::generics::{Context, Node, Parameter, Passed};
+use crate::resolve::generics::{Context, Node, Of, Parameter};
 use crate::resolve::inference::methods::Sought;
 use crate::resolve::inference::statements::{Enclosing, End, Evaluated};
 use crate::resolve::unknowns::{
-    Inferred, Literal, Mismatch, Origin, Slot, Slots, Unknown, Unknowns, Unsolved, Value, Within,
+    Demand, Inferred, Literal, Mismatch, Origin, Slot, Slots, Unknown, Unknowns, Unsolved, Value,
+    Within,
 };
 use crate::resolve::{
-    Associated, Conversion, Declaration, DeclaredFunction, Field, HASH_MAP, Inside, Items, Owner,
-    Signature, Source, Target, Types, Variant, integer,
+    Associated, Conversion, Declaration, DeclaredFunction, Field, HASH_MAP, Inside, Items, Own,
+    Owner, Signature, Source, Target, Types, Variant, integer,
 };
 use crate::syntax;
 
@@ -56,23 +57,37 @@ struct Obligation {
     ty: Inferred,
 }
 
-struct Invocation {
-    line: usize,
-    function: FunctionId,
-    type_arguments: Slots,
-}
-
 pub(crate) struct Resolved {
     pub(super) id: FunctionId,
     pub(super) function: Function,
+    pub(super) line: usize,
+    pub(super) is_of_interface: bool,
     pub(super) needed: Vec<(ParameterId, Derived)>,
-    pub(super) passed: Vec<Passed>,
+    pub(super) mentioned: Vec<Mentioned>,
+}
+
+pub(super) struct Mentioned {
+    pub(super) line: usize,
+    pub(super) parameter: ParameterId,
+    pub(super) by: Node,
+    pub(super) is_inside: bool,
+    pub(super) with_functions: Vec<Derived>,
+}
+
+impl Resolved {
+    pub(super) fn node(&self, parameter: ParameterId) -> Node {
+        let of_method = self.function.of().and_then(|(ty, parameters)| {
+            let index = parameters.iter().position(|of| *of == parameter)?;
+            Some(Node(Of::Type(ty), ParameterId(index)))
+        });
+        of_method.unwrap_or(Node(Of::Function(self.id), parameter))
+    }
 }
 
 fn without_derive(context: Context<'_>, derived: Derived, ty: &Type) -> Option<String> {
     let has = match (ty, derived) {
         (Type::Reference(_) | Type::Slice(_), Derived::Clone) => return None,
-        (Type::Defined(id), _) => context.declarations[id.0].derives.contains(&derived),
+        (Type::Defined(id, _), _) => context.declarations[id.0].derives.contains(&derived),
         (Type::Parameter(id), _) => context.parameters[id.0].has(derived),
         _ => true,
     };
@@ -102,7 +117,6 @@ struct Inference<'a> {
     visible: Vec<LocalId>,
     unknowns: Unknowns<'a>,
     obligations: Vec<Obligation>,
-    invocations: Vec<Invocation>,
     sought: Vec<Sought>,
     result: Option<Inferred>,
     loops: Vec<Enclosing>,
@@ -110,9 +124,10 @@ struct Inference<'a> {
 
 pub(crate) fn function(
     items: &Items<'_>,
-    owner: Option<Owner>,
+    owner: Option<&Owner>,
     DeclaredFunction {
         id,
+        name,
         parameters: type_parameters,
         signature,
     }: &DeclaredFunction,
@@ -133,13 +148,14 @@ pub(crate) fn function(
             },
         })
     });
-    let own = owner.and_then(|Owner { ty, receiver }| {
-        let ty = Inferred::Value(Value::Defined(ty));
-        let (receiver, _) = receiver?;
+    let own = owner.and_then(|owner| {
+        let (receiver, _) = owner.receiver?;
+        let line = written.name.line;
+        let ty = unknowns.declared(line, &owner.itself(), Within::Function);
         let ty = match receiver {
             syntax::Receiver::Value => ty,
             syntax::Receiver::Reference | syntax::Receiver::Changing => {
-                unknowns.reference(written.name.line, ty)
+                unknowns.reference(line, ty)
             }
         };
         Some(("self".to_string(), ty))
@@ -160,7 +176,10 @@ pub(crate) fn function(
     let mut inference = Inference {
         items,
         types: Types {
-            own: owner.map(|owner| owner.ty),
+            own: owner.map(|owner| Own {
+                ty: owner.ty,
+                arguments: &owner.arguments,
+            }),
             parameters: type_parameters,
             ..items.types
         },
@@ -178,7 +197,6 @@ pub(crate) fn function(
         visible,
         unknowns,
         obligations: Vec::new(),
-        invocations: Vec::new(),
         sought: Vec::new(),
         result,
         loops: Vec::new(),
@@ -203,15 +221,25 @@ pub(crate) fn function(
         let reason = Reason::Meaning { construct, name };
         Error { line, reason }
     })?;
-    let context = Context {
-        declarations: items.declarations,
-        sharing: &items.sharing,
-        parameters: type_parameters,
-    };
+    let context = inference.context();
     let misfit = inference.unknowns.demands.iter().find_map(|demand| {
         let ty = solution.ty(demand.ty);
         let misfit = context.misfit(&demand.constraint, &ty)?;
         Some(misfit.at(demand.line))
+    });
+    let mentions = inference.unknowns.mentions.iter();
+    let misfit = misfit.or_else(|| {
+        mentions.clone().find_map(|mention| {
+            let Of::Type(TypeId(of)) = mention.of else {
+                return None;
+            };
+            let parameters = &items.declarations[of].parameters;
+            let arguments = mention.type_arguments.types();
+            arguments.zip(parameters).find_map(|(argument, parameter)| {
+                let misfit = context.misfit(&parameter.constraint, &solution.ty(argument))?;
+                Some(misfit.at(mention.line))
+            })
+        })
     });
     if let Some(misfit) = misfit {
         return Err(misfit);
@@ -236,18 +264,17 @@ pub(crate) fn function(
     });
     let needed = needed.collect::<Result<Vec<_>, _>>()?.into_iter().flatten();
     let needed = needed.collect();
-    let passed = inference.invocations.iter().flat_map(|invocation| {
-        let arguments = invocation.type_arguments.types().enumerate();
+    let mentioned = mentions.flat_map(|mention| {
+        let arguments = mention.type_arguments.types().enumerate();
         arguments.flat_map(|(index, argument)| {
             let ty = solution.ty(argument);
             let derived = [Derived::Clone, Derived::Equality];
             let by_function =
                 derived.map(|derived| (derived, context.with_functions(derived, &ty)));
-            let passed = ty.mentioned().into_iter().map(|parameter| Passed {
-                line: invocation.line,
-                name: type_parameters[parameter.0].name.clone(),
-                from: Node(*id, parameter),
-                to: Node(invocation.function, ParameterId(index)),
+            let mentioned = ty.mentioned().into_iter().map(|parameter| Mentioned {
+                line: mention.line,
+                parameter,
+                by: Node(mention.of, ParameterId(index)),
                 is_inside: !matches!(ty, Type::Parameter(_)),
                 with_functions: by_function
                     .iter()
@@ -255,10 +282,10 @@ pub(crate) fn function(
                     .map(|(derived, _)| *derived)
                     .collect(),
             });
-            passed.collect::<Vec<_>>()
+            mentioned.collect::<Vec<_>>()
         })
     });
-    let passed = passed.collect();
+    let mentioned = mentioned.collect();
     let read: HashSet<LocalId> = inference.reads.into_iter().collect();
     let locals = (0..).map(LocalId).zip(inference.locals);
     let locals = locals.map(|(id, (name, ty))| Local {
@@ -270,14 +297,8 @@ pub(crate) fn function(
         },
     });
     let function = Function {
-        name: signature.name.clone(),
-        type_parameters: type_parameters
-            .iter()
-            .map(|parameter| TypeParameter {
-                name: parameter.name.clone(),
-                constraint: parameter.constraint.clone(),
-            })
-            .collect(),
+        name: name.clone(),
+        type_parameters: type_parameters.iter().map(TypeParameter::from).collect(),
         receiver,
         parameters,
         functions: Vec::new(),
@@ -292,17 +313,51 @@ pub(crate) fn function(
     Ok(Resolved {
         id: *id,
         function,
+        line: written.name.line,
+        is_of_interface: false,
         needed,
-        passed,
+        mentioned,
     })
 }
 
 impl<'a> Inference<'a> {
-    fn opened(&mut self, line: usize, fields: &[Field]) -> Vec<OpenField> {
+    fn context(&self) -> Context<'a> {
+        Context {
+            declarations: self.items.declarations,
+            sharing: &self.items.sharing,
+            by_functions: &self.items.by_functions,
+            parameters: self.parameters,
+        }
+    }
+
+    fn instance(
+        &mut self,
+        line: usize,
+        (name, id): (&str, TypeId),
+        expected: Option<Inferred>,
+    ) -> Slots {
+        let own = self.types.own.filter(|_| name == "Self");
+        let own = own.map(|Own { ty, arguments }| {
+            let own = Type::Defined(ty, arguments.to_vec());
+            self.unknowns.declared(line, &own, Within::Function)
+        });
+        if let Some(expected) = own.or(expected)
+            && let Inferred::Value(Value::Defined(found, slots)) = self.unknowns.found(expected)
+            && found == id
+        {
+            return slots;
+        }
+        let parameters = &self.items.declarations[id.0].parameters;
+        self.unknowns.instance(line, Of::Type(id), parameters)
+    }
+
+    fn opened(&mut self, line: usize, fields: &[Field], slots: Slots) -> Vec<OpenField> {
         let fields = fields.iter().map(|field| OpenField {
             rust_name: field.rust_name.clone(),
             stored: field.stored.clone(),
-            ty: self.unknowns.declared(line, &field.ty, Within::Function),
+            ty: self
+                .unknowns
+                .declared(line, &field.ty, Within::Instance(slots)),
         });
         fields.collect()
     }
@@ -361,13 +416,14 @@ impl<'a> Inference<'a> {
             let reason = Reason::Meaning { construct, name };
             return Err(Error { line, reason });
         };
+        let slots = self.instance(line, (definition, id), expected);
         let variant = match found {
             Variant::Unit(name) => OpenVariant::Unit(name.clone()),
             Variant::WithFields(name, fields) => {
-                OpenVariant::WithFields(name.clone(), self.opened(line, fields))
+                OpenVariant::WithFields(name.clone(), self.opened(line, fields, slots))
             }
         };
-        Ok((Value::Defined(id), variant))
+        Ok((Value::Defined(id, slots), variant))
     }
 
     fn associated<'s>(
@@ -386,32 +442,50 @@ impl<'a> Inference<'a> {
         Some((associated, arguments))
     }
 
-    fn invoked(&mut self, line: usize, target: Target<'a>) -> (Within, Invoked<Inferred>) {
-        let plain = |signature: &Signature| {
-            let name = signature.name.clone();
-            (Within::Function, Invoked::Plain(name))
-        };
-        let declared = match target {
-            Target::OfTrait(signature) => return plain(signature),
-            Target::Function(declared) if declared.parameters.is_empty() => {
-                return plain(&declared.signature);
+    fn invoked(
+        &mut self,
+        line: usize,
+        target: Target<'a>,
+        of: Option<Inferred>,
+    ) -> Result<(Within, Invoked<Inferred>), Error> {
+        let (declared, owner) = match target {
+            Target::OfTrait(method) => {
+                return Ok((Within::Function, Invoked::Plain(method.name.clone())));
             }
-            Target::Function(declared) => declared,
+            Target::Function(declared) => (declared, None),
+            Target::Associated(associated) => (&associated.function, Some(&associated.owner)),
         };
-        let parameters = declared.parameters.iter();
-        let parameters = parameters.map(|declared| (declared.name.as_str(), &declared.constraint));
-        let type_arguments = self.unknowns.instance(line, parameters);
         let function = declared.id;
-        self.invocations.push(Invocation {
-            line,
-            function,
-            type_arguments,
-        });
-        let invoked = Invoked::Generic {
-            function,
-            type_arguments: type_arguments.types().collect(),
+        let of_function = Of::Function(function);
+        let slots = self
+            .unknowns
+            .instance(line, of_function, &declared.parameters);
+        for (ty, parameter) in slots.types().zip(&declared.parameters) {
+            let constraint = parameter.constraint.clone();
+            self.unknowns.demands.push(Demand {
+                line,
+                ty,
+                constraint,
+            });
+        }
+        let within = Within::Instance(slots);
+        if let (Some(owner), Some(of)) = (owner, of) {
+            let own = self.unknowns.declared(line, &owner.itself(), within);
+            let equated = self.unknowns.equate(own, of);
+            equated.map_err(|Mismatch| Error {
+                line,
+                reason: Reason::Types,
+            })?;
+        }
+        let type_arguments: Vec<Inferred> = slots.types().collect();
+        let invoked = match type_arguments.is_empty() {
+            true => Invoked::Plain(declared.name.clone()),
+            false => Invoked::Generic {
+                function,
+                type_arguments,
+            },
         };
-        (Within::Instance(type_arguments), invoked)
+        Ok((within, invoked))
     }
 
     fn called(
@@ -682,7 +756,7 @@ impl<'a> Inference<'a> {
             .unknowns
             .declared(line, &conversion.from, Within::Function);
         self.unknowns.equate(found, from).ok()?;
-        Some(conversion.function.signature.name.clone())
+        Some(conversion.function.name.clone())
     }
 
     fn dereferenced(&self, line: usize, operand: OpenExpr) -> Result<OpenExpr, Error> {
@@ -724,16 +798,19 @@ impl<'a> Inference<'a> {
         let references = [expr.ty, expected].map(|ty| self.unknowns.behind(ty));
         let (found, object) = match references {
             [
-                (references, found @ (Value::Defined(_) | Value::Parameter(_))),
+                (references, found @ (Value::Defined(..) | Value::Parameter(_))),
                 (expected, Value::Object(object)),
             ] if references == expected => (found, object),
             _ => return Ok(expr),
         };
-        if let Value::Defined(id) = found
-            && let declaration = &self.items.declarations[id.0]
-            && declaration.receiver_position() == Position::FirstParameter
+        if let Value::Defined(id, _) = found
+            && !self.context().implements(id, object)
         {
-            let construct = "dyn of the enum";
+            let declaration = &self.items.declarations[id.0];
+            let construct = match declaration.inside {
+                Inside::Variants(_) => "dyn of the enum",
+                Inside::Struct(_) | Inside::Units(_) => "dyn of the generic type",
+            };
             let name = declaration.rust_name.text.clone();
             let reason = Reason::Meaning { construct, name };
             return Err(Error { line, reason });
@@ -838,7 +915,7 @@ impl<'a> Inference<'a> {
                     }
                     Value::Str
                     | Value::String
-                    | Value::Defined(_)
+                    | Value::Defined(..)
                     | Value::Object(_)
                     | Value::Parameter(_)
                     | Value::Option(_)
@@ -926,7 +1003,7 @@ impl<'a> Inference<'a> {
                     (Operator::Ordering(_), Value::Bool) => {
                         return unsupported("ordering of", "bool");
                     }
-                    (Operator::Ordering(_), Value::Defined(id)) => {
+                    (Operator::Ordering(_), Value::Defined(id, _)) => {
                         let declaration = &self.items.declarations[id.0];
                         return unsupported("ordering of", &declaration.rust_name.text);
                     }
@@ -976,8 +1053,11 @@ impl<'a> Inference<'a> {
                     None => unsupported("function", function),
                 }
             }
-            syntax::Kind::Struct { name, fields } => {
-                let id = self.types.get(name);
+            syntax::Kind::Struct {
+                name: written,
+                fields,
+            } => {
+                let id = self.types.get(written);
                 let found = id.map(|id| (id, &self.items.declarations[id.0]));
                 let Some((
                     id,
@@ -988,10 +1068,11 @@ impl<'a> Inference<'a> {
                     },
                 )) = found
                 else {
-                    return unsupported("struct", name);
+                    return unsupported("struct", written);
                 };
-                let ty = Inferred::Value(Value::Defined(id));
-                let declared = self.opened(line, declared);
+                let slots = self.instance(line, (written, id), expected);
+                let ty = Inferred::Value(Value::Defined(id, slots));
+                let declared = self.opened(line, declared, slots);
                 let fields = self.fields(line, &declared, fields)?;
                 let name = name.clone();
                 let kind = Kind::Struct { name, fields };
@@ -1009,7 +1090,8 @@ impl<'a> Inference<'a> {
                     let Some(name) = self.conversion(line, id, argument.ty) else {
                         return unsupported("type of the argument of", "from");
                     };
-                    let ty = Inferred::Value(Value::Defined(id));
+                    let ty = Type::Defined(id, Vec::new());
+                    let ty = self.unknowns.declared(line, &ty, Within::Function);
                     let callee = Callee::Function(Invoked::Plain(name));
                     let arguments = vec![argument];
                     let kind = Kind::Call(Call { callee, arguments });
@@ -1129,12 +1211,13 @@ impl<'a> Inference<'a> {
             syntax::Kind::Field { receiver, field } => {
                 let receiver = self.expr(receiver, None)?;
                 let construct = match self.unknowns.behind(receiver.ty).1 {
-                    Value::Defined(id) => match &self.items.declarations[id.0].inside {
+                    Value::Defined(id, slots) => match &self.items.declarations[id.0].inside {
                         Inside::Struct(declared) => {
                             let mut declared = declared.iter();
                             let found = declared.find(|found| found.rust_name == field.text);
                             if let Some(field) = found {
-                                let ty = self.unknowns.declared(line, &field.ty, Within::Function);
+                                let within = Within::Instance(slots);
+                                let ty = self.unknowns.declared(line, &field.ty, within);
                                 let receiver = Box::new(receiver);
                                 let kind = Kind::Field {
                                     receiver,
@@ -1185,7 +1268,7 @@ impl<'a> Inference<'a> {
                         let found = Inferred::Value(Value::Open(error));
                         let into = self.unknowns.found(Inferred::Value(Value::Open(expected)));
                         let by = match into {
-                            Inferred::Value(Value::Defined(into)) => {
+                            Inferred::Value(Value::Defined(into, _)) => {
                                 self.conversion(*line, into, found)
                             }
                             _ => None,
@@ -1253,7 +1336,8 @@ mod tests {
         let mut unknowns = Unknowns::default();
         let line = RandomState::new().hash_one("line") as usize;
         let id = TypeId(RandomState::new().hash_one(0) as usize);
-        let others = [Value::Integer(Integer::U8), Value::Defined(id)];
+        let slots = unknowns.instance(line, Of::Type(id), &[]);
+        let others = [Value::Integer(Integer::U8), Value::Defined(id, slots)];
         let others = others.map(|other| {
             let one = unknowns.reference(line, Inferred::Value(other));
             (one, unknowns.reference(line, one), one)

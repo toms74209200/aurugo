@@ -13,6 +13,22 @@ pub(crate) struct Program {
     pub(crate) functions: Vec<Function>,
 }
 
+impl Function {
+    pub(crate) fn of(&self) -> Option<(TypeId, Vec<ParameterId>)> {
+        let Receiver {
+            local, position, ..
+        } = self.receiver?;
+        let ty = match &self.locals[local.0].ty {
+            Type::Reference(to) => to,
+            ty => ty,
+        };
+        match (position, ty) {
+            (Position::BeforeName, Type::Defined(id, _)) => Some((*id, ty.mentioned())),
+            _ => None,
+        }
+    }
+}
+
 impl Program {
     pub(crate) fn names(&self) -> HashSet<ExportedName> {
         let definitions = self.definitions.iter().flat_map(|definition| {
@@ -63,6 +79,7 @@ impl Program {
 #[derive(Debug, PartialEq)]
 pub(crate) struct Definition {
     pub(crate) name: ExportedName,
+    pub(crate) type_parameters: Vec<TypeParameter>,
     pub(crate) content: Content,
 }
 
@@ -83,13 +100,34 @@ pub(crate) struct InterfaceMethod {
 pub(crate) enum Content {
     Struct {
         fields: Vec<(StoredField, Type)>,
-        methods: Vec<Derived>,
+        methods: Vec<DerivedMethod>,
     },
     Units(Vec<ExportedName>),
     Variants {
         variants: Vec<(ExportedName, Vec<(ExportedName, Type)>)>,
-        methods: Vec<Derived>,
+        methods: Vec<DerivedMethod>,
     },
+}
+
+#[derive(Debug, PartialEq)]
+pub(crate) struct DerivedMethod {
+    pub(crate) derived: Derived,
+    pub(crate) needed: Needed,
+}
+
+#[derive(Debug, PartialEq)]
+pub(crate) enum Needed {
+    Always(Vec<ParameterId>),
+    WithFunctions(AtLeastOne<ParameterId>),
+}
+
+impl Needed {
+    pub(crate) fn functions(&self) -> Vec<ParameterId> {
+        match self {
+            Needed::Always(functions) => functions.clone(),
+            Needed::WithFunctions(functions) => functions.iter().copied().collect(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -126,13 +164,12 @@ impl Content {
         }
     }
 
-    pub(crate) fn has_method(&self, derived: Derived) -> bool {
-        match self {
-            Content::Struct { methods, .. } | Content::Variants { methods, .. } => {
-                methods.contains(&derived)
-            }
-            Content::Units(_) => false,
-        }
+    pub(crate) fn method(&self, derived: Derived) -> Option<&DerivedMethod> {
+        let methods = match self {
+            Content::Struct { methods, .. } | Content::Variants { methods, .. } => &methods[..],
+            Content::Units(_) => &[],
+        };
+        methods.iter().find(|method| method.derived == derived)
     }
 }
 
@@ -193,7 +230,7 @@ pub(crate) enum Type {
     Integer(Integer),
     Str,
     String,
-    Defined(TypeId),
+    Defined(TypeId, Vec<Rc<Type>>),
     Object(TraitId),
     Parameter(ParameterId),
     Reference(Rc<Type>),
@@ -228,9 +265,9 @@ impl Type {
             | Type::Integer(_)
             | Type::Str
             | Type::String
-            | Type::Defined(_)
             | Type::Object(_)
             | Type::Parameter(_) => Vec::new(),
+            Type::Defined(_, arguments) => arguments.iter().map(Rc::as_ref).collect(),
             Type::Reference(inside)
             | Type::Option(inside)
             | Type::Vec(inside)
@@ -267,11 +304,15 @@ impl Type {
     pub(crate) fn needs(&self, derived: Derived) -> Vec<Need> {
         match (self, derived) {
             (Type::Reference(_) | Type::Slice(_), Derived::Clone) => Vec::new(),
-            (Type::Defined(id), _) => vec![Need::Definition(*id)],
             (Type::Vec(_) | Type::HashMap(..) | Type::Slice(_), _) => vec![Need::Storage],
             _ => {
+                let own = match self {
+                    Type::Defined(id, _) => Some(Need::Definition(*id)),
+                    _ => None,
+                };
                 let inside = self.inside_of().into_iter();
-                inside.flat_map(|ty| ty.needs(derived)).collect()
+                let inside = inside.flat_map(|ty| ty.needs(derived));
+                own.into_iter().chain(inside).collect()
             }
         }
     }
@@ -633,7 +674,7 @@ impl<P, M> Constructed<P, M> {
 
 #[derive(Debug, PartialEq)]
 pub(crate) struct Arm<T, I = Integer> {
-    pub(crate) cases: AtLeastOne<Case>,
+    pub(crate) cases: AtLeastOne<Case<T>>,
     pub(crate) body: Block<T, I>,
 }
 
@@ -652,40 +693,42 @@ pub(crate) enum Constant {
 }
 
 #[derive(Debug, PartialEq)]
-pub(crate) enum Case {
+pub(crate) enum Case<T> {
     Constant(Constant),
-    Constructed(Constructed<Box<Pattern>, ()>),
+    Constructed(Constructed<Box<Pattern<T>>, ()>),
     Variant {
+        of: T,
         name: ExportedName,
         bindings: Vec<(ExportedName, LocalId)>,
-        inside: Vec<(ExportedName, AtLeastOne<Case>)>,
+        inside: Vec<(ExportedName, AtLeastOne<Case<T>>)>,
     },
 }
 
 #[derive(Debug, PartialEq)]
-pub(crate) enum Pattern {
+pub(crate) enum Pattern<T> {
     Anything(Option<LocalId>),
-    Cases(AtLeastOne<Case>),
+    Cases(AtLeastOne<Case<T>>),
 }
 
-impl Case {
-    fn with_only(self, read: &HashSet<LocalId>) -> Self {
+impl<T> Case<T> {
+    fn map<U>(self, ty: &impl Fn(T) -> U, read: &HashSet<LocalId>) -> Case<U> {
         match self {
             Case::Constant(value) => Case::Constant(value),
             Case::Constructed(constructed) => {
-                let payload = |payload: Box<Pattern>| {
+                let payload = |payload: Box<Pattern<T>>| {
                     Box::new(match *payload {
                         Pattern::Anything(binding) => {
                             Pattern::Anything(binding.filter(|local| read.contains(local)))
                         }
                         Pattern::Cases(cases) => {
-                            Pattern::Cases(cases.map(|case| case.with_only(read)))
+                            Pattern::Cases(cases.map(|case| case.map(ty, read)))
                         }
                     })
                 };
                 Case::Constructed(constructed.map(payload, |()| ()))
             }
             Case::Variant {
+                of,
                 name,
                 bindings,
                 inside,
@@ -694,8 +737,9 @@ impl Case {
                 let bindings = bindings.filter(|(_, local)| read.contains(local));
                 let inside = inside.into_iter();
                 let inside =
-                    inside.map(|(name, cases)| (name, cases.map(|case| case.with_only(read))));
+                    inside.map(|(name, cases)| (name, cases.map(|case| case.map(ty, read))));
                 Case::Variant {
+                    of: ty(of),
                     name,
                     bindings: bindings.collect(),
                     inside: inside.collect(),
@@ -936,7 +980,7 @@ impl<T, I> Control<T, I> {
                 otherwise,
             } => {
                 let arms = arms.map(|Arm { cases, body }| Arm {
-                    cases: cases.map(|case| case.with_only(read)),
+                    cases: cases.map(|case| case.map(ty, read)),
                     body: body.map(ty, integer, read),
                 });
                 Control::Match {

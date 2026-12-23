@@ -5,6 +5,7 @@ use std::rc::Rc;
 use crate::library::LibraryType;
 use crate::primitive::{Ability, Integer};
 use crate::program::{Constraint, ParameterId, TooManyParts, TraitId, Type, TypeId};
+use crate::resolve::generics::{Of, Parameter};
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) enum Inferred {
@@ -19,7 +20,7 @@ pub(crate) enum Value {
     OpenInteger(Unknown),
     Str,
     String,
-    Defined(TypeId),
+    Defined(TypeId, Slots),
     Object(TraitId),
     Parameter(ParameterId),
     Option(Slot),
@@ -40,7 +41,7 @@ pub(crate) struct Unknown(usize);
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub(crate) struct Slot(usize);
 
-#[derive(Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct Slots {
     first: usize,
     count: usize,
@@ -51,8 +52,13 @@ impl Slots {
         Inferred::Value(Value::Open(Slot(self.first + index)))
     }
 
+    fn slots(self) -> impl Iterator<Item = Slot> {
+        (self.first..self.first + self.count).map(Slot)
+    }
+
     pub(crate) fn types(self) -> impl Iterator<Item = Inferred> {
-        (0..self.count).map(move |index| self.at(ParameterId(index)))
+        let slots = self.slots();
+        slots.map(|slot| Inferred::Value(Value::Open(slot)))
     }
 }
 
@@ -67,6 +73,13 @@ pub(crate) struct Unknowns<'a> {
     findings: Vec<Finding>,
     slots: Vec<Argument<'a>>,
     pub(crate) demands: Vec<Demand>,
+    pub(crate) mentions: Vec<Mention>,
+}
+
+pub(crate) struct Mention {
+    pub(crate) line: usize,
+    pub(crate) of: Of,
+    pub(crate) type_arguments: Slots,
 }
 
 pub(crate) struct Demand {
@@ -177,19 +190,32 @@ impl<'a> Unknowns<'a> {
     pub(crate) fn instance(
         &mut self,
         line: usize,
-        parameters: impl IntoIterator<Item = (&'a str, &'a Constraint)>,
+        instantiated: Of,
+        parameters: &'a [Parameter],
     ) -> Slots {
-        let first = self.slots.len();
-        for (of, constraint) in parameters {
-            let ty = Inferred::Value(Value::Open(self.slot(Origin { line, of }, None)));
-            self.demands.push(Demand {
+        let arguments = parameters.iter().map(|parameter| Argument {
+            origin: Origin {
                 line,
-                ty,
-                constraint: constraint.clone(),
+                of: &parameter.name,
+            },
+            ty: None,
+        });
+        self.arguments(line, instantiated, arguments.collect())
+    }
+
+    fn arguments(&mut self, line: usize, of: Of, arguments: Vec<Argument<'a>>) -> Slots {
+        let first = self.slots.len();
+        let count = arguments.len();
+        self.slots.extend(arguments);
+        let type_arguments = Slots { first, count };
+        if count > 0 {
+            self.mentions.push(Mention {
+                line,
+                of,
+                type_arguments,
             });
         }
-        let count = self.slots.len() - first;
-        Slots { first, count }
+        type_arguments
     }
 
     pub(crate) fn result(
@@ -209,7 +235,16 @@ impl<'a> Unknowns<'a> {
             Type::Integer(integer) => Inferred::Value(Value::Integer(*integer)),
             Type::Str => Inferred::Value(Value::Str),
             Type::String => Inferred::Value(Value::String),
-            Type::Defined(id) => Inferred::Value(Value::Defined(*id)),
+            Type::Defined(id, arguments) => {
+                let arguments = arguments.iter().map(|ty| self.declared(line, ty, within));
+                let arguments = arguments.map(|ty| Argument {
+                    origin: Origin { line, of: "<_>" },
+                    ty: Some(ty),
+                });
+                let arguments = arguments.collect();
+                let arguments = self.arguments(line, Of::Type(*id), arguments);
+                Inferred::Value(Value::Defined(*id, arguments))
+            }
             Type::Object(id) => Inferred::Value(Value::Object(*id)),
             Type::Parameter(id) => match within {
                 Within::Function => Inferred::Value(Value::Parameter(*id)),
@@ -297,7 +332,10 @@ impl<'a> Unknowns<'a> {
             | (Inferred::Value(Value::String), Type::String) => true,
             (Inferred::Value(Value::OpenInteger(_)), Type::Integer(integer)) => open_fits(*integer),
             (Inferred::Value(Value::Integer(found)), Type::Integer(integer)) => found == *integer,
-            (Inferred::Value(Value::Defined(found)), Type::Defined(id)) => found == *id,
+            (Inferred::Value(Value::Defined(found, slots)), Type::Defined(id, arguments)) => {
+                let mut arguments = slots.slots().zip(arguments);
+                found == *id && arguments.all(|(slot, ty)| inside(slot, ty))
+            }
             (Inferred::Value(Value::Object(found)), Type::Object(id)) => found == *id,
             (Inferred::Reference(found), Type::Reference(ty))
             | (Inferred::Value(Value::Option(found)), Type::Option(ty))
@@ -338,6 +376,13 @@ impl<'a> Unknowns<'a> {
             | (Inferred::Value(Value::Vec(left)), Inferred::Value(Value::Vec(right)))
             | (Inferred::Value(Value::Slice(left)), Inferred::Value(Value::Slice(right))) => {
                 self.link(left, right)
+            }
+            (
+                Inferred::Value(Value::Defined(left, slots)),
+                Inferred::Value(Value::Defined(right, others)),
+            ) if left == right => {
+                let mut arguments = slots.slots().zip(others.slots());
+                arguments.try_for_each(|(slot, other)| self.link(slot, other))
             }
             (Inferred::Value(Value::Open(open)), ty) | (ty, Inferred::Value(Value::Open(open))) => {
                 self.assign(open, ty)
@@ -455,7 +500,10 @@ impl Inferred {
             Inferred::Value(Value::OpenInteger(unknown)) => Type::Integer(integers[unknown.0]),
             Inferred::Value(Value::Str) => Type::Str,
             Inferred::Value(Value::String) => Type::String,
-            Inferred::Value(Value::Defined(id)) => Type::Defined(id),
+            Inferred::Value(Value::Defined(id, slots)) => {
+                let arguments = slots.slots().map(slot);
+                Type::Defined(id, arguments.collect::<Result<_, _>>()?)
+            }
             Inferred::Value(Value::Object(id)) => Type::Object(id),
             Inferred::Value(Value::Parameter(id)) => Type::Parameter(id),
             Inferred::Value(Value::Option(inside)) => Type::Option(slot(inside)?),

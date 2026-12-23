@@ -6,7 +6,7 @@ use crate::program::{
 };
 use crate::resolve::inference::{Inference, OpenExpr, common};
 use crate::resolve::unknowns::{Inferred, Unknown, Value, Within};
-use crate::resolve::{Associated, Target, ty};
+use crate::resolve::{Target, ty};
 use crate::syntax;
 
 type OpenStatement = Statement<Inferred, Unknown>;
@@ -485,11 +485,11 @@ impl<'a> Inference<'a> {
         &mut self,
         line: usize,
         rust_name: &str,
-        target: Target<'a>,
+        (target, of): (Target<'a>, Option<Inferred>),
         arguments: &[syntax::Expr],
     ) -> Result<Evaluated, Error> {
         let signature = target.signature();
-        let (within, function) = self.invoked(line, target);
+        let (within, function) = self.invoked(line, target, of)?;
         let arguments = self.arguments(line, rust_name, (signature, within), arguments)?;
         let callee = Callee::Function(function);
         Ok(self.called(line, signature, within, Call { callee, arguments }))
@@ -531,16 +531,22 @@ impl<'a> Inference<'a> {
                 function,
                 arguments,
             } if let Some(declared) = self.items.functions.get(function.as_str()) => {
-                self.called_with(line, function, Target::Function(declared), arguments)
+                let target = (Target::Function(declared), None);
+                self.called_with(line, function, target, arguments)
             }
             syntax::Kind::Variant { path, fields }
                 if let Some((associated, arguments)) = self.associated(path, fields) =>
             {
-                let Associated { owner, function } = associated;
-                let target = Target::Function(function);
+                let target = Target::Associated(associated);
                 let rust_name = &path.variant.text;
-                match (owner.receiver, arguments) {
-                    (None, _) => self.called_with(line, rust_name, target, arguments),
+                match (associated.owner.receiver, arguments) {
+                    (None, _) => {
+                        let written = path.definition.text.as_str();
+                        let slots = self.instance(line, (written, associated.owner.ty), None);
+                        let of = Value::Defined(associated.owner.ty, slots);
+                        let target = (target, Some(Inferred::Value(of)));
+                        self.called_with(line, rust_name, target, arguments)
+                    }
                     (Some(passed), [receiver, arguments @ ..]) => {
                         let receiver = self.expr(receiver, None)?;
                         let written = (passed, target);
@@ -772,7 +778,7 @@ mod tests {
         let expected = Place {
             local: LocalId(0),
             steps: vec![
-                Step::Field(field("b"), Type::Defined(TypeId(1))),
+                Step::Field(field("b"), Type::Defined(TypeId(1), Vec::new())),
                 Step::Field(field("c"), Type::Integer(Integer::U8)),
             ],
         };

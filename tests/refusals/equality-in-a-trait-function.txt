@@ -1,0 +1,1 @@
+line 11: unsupported: equality in a trait function of `T`

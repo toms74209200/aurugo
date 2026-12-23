@@ -20,6 +20,7 @@ pub(crate) struct File {
 pub(crate) struct Definition {
     pub(crate) derives: Vec<Name>,
     pub(crate) name: Name,
+    pub(crate) generics: Generics,
     pub(crate) content: Content,
 }
 
@@ -95,6 +96,7 @@ pub(crate) struct Trait {
 
 #[derive(Debug, PartialEq)]
 pub(crate) struct Implementation {
+    pub(crate) generics: Generics,
     pub(crate) of: NamedType,
     pub(crate) implemented: Option<NamedType>,
     pub(crate) functions: Vec<AssociatedFunction>,
