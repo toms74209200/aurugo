@@ -19,7 +19,7 @@ macro_rules! show_as_displayed {
     };
 }
 
-show_as_displayed!(bool u8 i8 i64 usize str String);
+show_as_displayed!(bool u8 i8 i32 i64 usize str String);
 
 impl<T: Show + ?Sized> Show for &T {
     fn show(&self) -> String {

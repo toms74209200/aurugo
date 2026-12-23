@@ -56,6 +56,7 @@ const CONVERTED: [(Type, &str); 3] = [
     (Type::Enum(OPTION_OF_BYTE), "value"),
 ];
 const BYTES: usize = 0;
+const OF_STRINGS: usize = 4;
 const COLLECTIONS: [Collection; 7] = [
     Collection::Vec(Type::U8),
     Collection::Vec(Type::Collection(BYTES)),
@@ -65,6 +66,10 @@ const COLLECTIONS: [Collection; 7] = [
     Collection::Vec(Type::Struct(0)),
     Collection::Vec(Type::Enum(DATA)),
 ];
+const _: () = assert!(matches!(
+    COLLECTIONS[OF_STRINGS],
+    Collection::Vec(Type::String)
+));
 const _: () = assert!(
     matches!(LIBRARY[WAYS - ENUMS - 1], Library::Result(..))
         && matches!(LIBRARY[WAYS - ENUMS], Library::Way(..))
@@ -96,6 +101,8 @@ const TEXTS: [&str; 10] = [
     r#""\u{1_F600}\
         ""#,
 ];
+
+const LIMITS: [i32; 8] = [i32::MIN, i32::MIN + 2, -1, 0, 1, 2, i32::MAX - 2, i32::MAX];
 
 const WAY: &str = "\
 #[derive(Clone, Debug, PartialEq)]
@@ -225,6 +232,7 @@ enum Type {
     Bool,
     U8,
     I8,
+    I32,
     I64,
     Usize,
     Str,
@@ -281,16 +289,17 @@ impl Library {
 }
 
 impl Type {
-    const BASIC: [Type; 7] = [
+    const BASIC: [Type; 8] = [
         Type::Bool,
         Type::U8,
         Type::I8,
+        Type::I32,
         Type::I64,
         Type::Usize,
         Type::Str,
         Type::String,
     ];
-    const INTEGERS: [Type; 4] = [Type::U8, Type::I8, Type::I64, Type::Usize];
+    const INTEGERS: [Type; 5] = [Type::U8, Type::I8, Type::I32, Type::I64, Type::Usize];
 
     fn all() -> Vec<Type> {
         let structs = (0..STRUCTS + HELD.len()).map(Type::Struct);
@@ -310,6 +319,7 @@ impl Type {
             Type::Bool => "bool".to_string(),
             Type::U8 => "u8".to_string(),
             Type::I8 => "i8".to_string(),
+            Type::I32 => "i32".to_string(),
             Type::I64 => "i64".to_string(),
             Type::Usize => "usize".to_string(),
             Type::Str => "&'static str".to_string(),
@@ -344,6 +354,7 @@ impl Type {
             Type::Bool => "bool".to_string(),
             Type::U8 => "uint8".to_string(),
             Type::I8 => "int8".to_string(),
+            Type::I32 => "int32".to_string(),
             Type::I64 => "int64".to_string(),
             Type::Usize => "uint".to_string(),
             Type::Str | Type::String => "string".to_string(),
@@ -715,7 +726,9 @@ impl Generator {
             let lets = references.map(|Binding { name, ty, .. }| {
                 let value = match (ty, self.below(3)) {
                     (Type::Bool, 0) => format!("!!{name}"),
-                    (Type::U8 | Type::I8 | Type::I64 | Type::Usize, 0) => format!("{name} - 0"),
+                    (Type::U8 | Type::I8 | Type::I32 | Type::I64 | Type::Usize, 0) => {
+                        format!("{name} - 0")
+                    }
                     (Type::I64, 1) => format!("0 + {name}"),
                     _ => self.copied_from_reference(*ty, name),
                 };
@@ -812,7 +825,7 @@ impl Generator {
                 (pattern, vec![Binding { name, ty, bound }], rest)
             }
             (_, Type::Str, _) => (self.one_of(&TEXTS).to_string(), vec![], names),
-            (_, Type::Bool | Type::U8 | Type::I8 | Type::I64 | Type::Usize, _) => {
+            (_, Type::Bool | Type::U8 | Type::I8 | Type::I32 | Type::I64 | Type::Usize, _) => {
                 let literals = self.one_of(&[Literals::WithSuffix, Literals::TypedByContext]);
                 let literals = match ty {
                     Type::Bool => Literals::TypedByContext,
@@ -1021,7 +1034,19 @@ impl Generator {
         let name = self.one_of(&NAMES);
         let ty = self.one_of(&Type::all());
         let written = ty.in_rust();
-        let text = match self.below(8) {
+        let text = match self.below(10) {
+            8 | 9 => {
+                let typed = Literals::TypedByContext;
+                let init = self.expr(ty, typed, &scope, depth);
+                if Type::INTEGERS.contains(&ty) && self.below(2) == 0 {
+                    scope.push((name, ty, Access::Assignable));
+                    return (format!("let mut {name} = {init}; "), scope);
+                }
+                scope.retain(|(other, _, _)| *other != name);
+                let condition = self.expr(Type::Bool, typed, &scope, depth);
+                let next = self.expr(ty, Literals::WithSuffix, &scope, depth);
+                format!("let mut {name} = {init}; if {condition} {{ {name} = {next} }} ")
+            }
             0 => {
                 scope.retain(|(other, _, _)| *other != name);
                 let condition = self.expr(Type::Bool, Literals::TypedByContext, &scope, depth);
@@ -1500,8 +1525,10 @@ impl Generator {
 
     fn unit(&mut self, scope: &Scope, depth: u32) -> String {
         let typed = Literals::TypedByContext;
-        match self.below(14) {
+        match self.below(16) {
             0..=3 => self.assignment(scope, depth),
+            14 => self.set_later(scope, depth.min(2)),
+            15 => self.left_open(),
             9..=11 => {
                 let change = self.change(scope, depth);
                 change.unwrap_or_else(|| self.assignment(scope, depth))
@@ -1532,6 +1559,89 @@ impl Generator {
             6 => self.matching(Type::Unit, typed, scope, depth),
             _ => self.looping(Type::Unit, typed, scope, depth),
         }
+    }
+
+    fn set_later(&mut self, scope: &Scope, depth: u32) -> String {
+        let is_reference = self.below(2) == 0;
+        let of_bytes = self.below(3) > 0;
+        let (id, element) = match of_bytes {
+            true => (BYTES, Type::U8),
+            false => (OF_STRINGS, Type::String),
+        };
+        let from = self.whole(id, scope, depth);
+        let next = match is_reference {
+            true => "item".to_string(),
+            false => self.copied_from_reference(element, "item"),
+        };
+        let uses = (0..1 + self.below(3)).map(|_| {
+            let literal = match of_bytes {
+                true => self.one_of(&["1", "2", "100"]),
+                false => self.one_of(&TEXTS[..4]),
+            };
+            let (first, second) = match (of_bytes, is_reference, self.below(5)) {
+                (true, _, 0..=2) => {
+                    let item = self.one_of(&["item", "*item", literal]);
+                    let operator = self.one_of(&["+", "-", "*", "/", "%"]);
+                    let sum = match self.below(2) {
+                        0 => format!("last {operator} {item}"),
+                        _ => format!("{item} {operator} last"),
+                    };
+                    let assigning = self.one_of(&["=", "+=", "-="]);
+                    return format!("found {assigning} {sum}; ");
+                }
+                (true, false, 3) => {
+                    let operator = self.one_of(&["+=", "-=", "*="]);
+                    return format!(
+                        "let mut other = last; other {operator} {literal}; found = other; "
+                    );
+                }
+                (_, true, _) => ("last", "item"),
+                (_, false, 4) => ("&last", "item"),
+                (false, _, 3) => ("last", literal),
+                (_, false, _) => ("last", "*item"),
+            };
+            let (first, second) = match self.below(2) {
+                0 => (first, second),
+                _ => (second, first),
+            };
+            let operator = match second == literal || first == literal {
+                true => self.one_of(&["==", "!="]),
+                false => self.one_of(&["==", "!=", "<", "<=", ">", ">="]),
+            };
+            format!("if {first} {operator} {second} {{ found += 1; }} ")
+        });
+        let uses: String = uses.collect();
+        self.calls += 1;
+        format!(
+            "{{ let mut before = None; let mut found = 0; for item in &{from} {{ \
+             match before {{ Some(last) => {{ {uses}}} None => {{}} }} before = Some({next}); }} \
+             trace_u8({}, found); }}",
+            self.calls
+        )
+    }
+
+    fn left_open(&mut self) -> String {
+        let [start, other] = [(); 2].map(|()| self.one_of(&LIMITS));
+        let [first, second] = [(); 2].map(|()| self.one_of(&["+ 1", "- 1", "- 2", "* 2", "/ -1"]));
+        let turns = 1 + self.below(3);
+        let value = match self.below(3) {
+            0 => format!(
+                "{{ let mut before = None; for _ in 0..{turns} {{ before = match before {{ \
+                 Some(last) => Some(last {first}), None => Some({start}) }}; }} \
+                 before != Some({other}) }}"
+            ),
+            1 => format!(
+                "{{ let mut held = Held::new({start}); held.items.push(held.value {first}); \
+                 held.value = held.items[0] {second}; held.value > {other} }}"
+            ),
+            _ => format!(
+                "{{ let mut found = HashMap::new(); found.insert(1, {start}); \
+                 let old = larger(found[&1], {other}); found.insert(2, old {first}); \
+                 repeated(found[&2] {second}, {turns}).len() > {turns} }}"
+            ),
+        };
+        self.calls += 1;
+        format!("{{ trace_bool({}, {value}); }}", self.calls)
     }
 
     fn nested_breaks(
@@ -1789,7 +1899,7 @@ impl Generator {
             (15, Type::Bool) => self.comparison_of_text(scope, depth),
             (16, Type::Bool) => format!("{}.is_empty()", self.text(scope, depth)),
             (14.., Type::Usize) => format!("{}.len()", self.text(scope, depth)),
-            (13, Type::I8 | Type::I64) => {
+            (13, Type::I8 | Type::I32 | Type::I64) => {
                 format!("-{}", self.expr(ty, literals, scope, depth))
             }
             (_, Type::Bool) => {
@@ -1798,7 +1908,7 @@ impl Generator {
                 let right = self.expr(ty, typed, scope, depth);
                 format!("({left} {operator} {right})")
             }
-            (_, Type::U8 | Type::I8 | Type::I64 | Type::Usize) => {
+            (_, Type::U8 | Type::I8 | Type::I32 | Type::I64 | Type::Usize) => {
                 let left = self.expr(ty, literals, scope, depth);
                 let operator = self.one_of(&["+", "-", "*", "/", "%"]);
                 let right = self.expr(ty, typed, scope, depth);
@@ -1830,7 +1940,13 @@ impl Generator {
                 let element = element.in_rust();
                 Some(format!("place_in::<{element}>(&{from}, &({sought}))"))
             }
-            Type::U8 | Type::I8 | Type::I64 | Type::Usize | Type::Str | Type::String => {
+            Type::U8
+            | Type::I8
+            | Type::I32
+            | Type::I64
+            | Type::Usize
+            | Type::Str
+            | Type::String => {
                 let [first, second] = [(); 2].map(|()| self.expr(ty, typed, scope, depth));
                 let function = match Type::INTEGERS.contains(&ty) {
                     true => self.one_of(&["larger", "combined"]),
@@ -2103,6 +2219,10 @@ impl Generator {
                 self.chain(depth)
             }
             Type::U8 | Type::Usize => format!("{}{suffix}", self.one_of(&[0, 1, 2, 3, 100])),
+            Type::I32 => {
+                let suffix = self.one_of(&["", "", &suffix]);
+                format!("{}{suffix}", self.one_of(&LIMITS))
+            }
             Type::I8 | Type::I64 => {
                 format!("{}{suffix}", self.one_of(&[-128, -2, -1, 0, 1, 2, 3, 100]))
             }
@@ -2135,7 +2255,7 @@ fn without(scope: &Scope, name: &str) -> Scope {
 fn while_borrowed(scope: &Scope) -> Scope {
     let variables = scope.iter().map(|(name, ty, access)| {
         let access = match ty {
-            Type::Bool | Type::U8 | Type::I8 | Type::I64 | Type::Usize => *access,
+            Type::Bool | Type::U8 | Type::I8 | Type::I32 | Type::I64 | Type::Usize => *access,
             _ => Access::ReadOnly,
         };
         (*name, *ty, access)
