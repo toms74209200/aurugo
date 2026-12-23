@@ -437,6 +437,7 @@ pub(crate) enum Statement<T, I = Integer> {
         message: Message<T, I>,
     },
     Panic(Message<T, I>),
+    Impossible,
 }
 
 #[derive(Debug, PartialEq)]
@@ -939,7 +940,7 @@ impl<T, I> Statement<T, I> {
             Statement::Return(value) | Statement::Break { value, .. } => {
                 value.iter().any(|value| value.any(holds))
             }
-            Statement::Continue(_) => false,
+            Statement::Continue(_) | Statement::Impossible => false,
             Statement::Print { message, .. } | Statement::Panic(message) => message.any(holds),
             Statement::Assign { place, value } | Statement::Calculate { place, value, .. } => {
                 place.any(holds) || value.any(holds)
@@ -991,6 +992,7 @@ impl<T, I> Statement<T, I> {
                 message: message.map(ty, integer, read),
             },
             Statement::Panic(message) => Statement::Panic(message.map(ty, integer, read)),
+            Statement::Impossible => Statement::Impossible,
             Statement::Change { place, change } => Statement::Change {
                 place: place.map(ty, integer, read),
                 change: match change {

@@ -22,7 +22,7 @@ fn assigning(operator: Arithmetic) -> &'static str {
     }
 }
 
-fn discarded(value: OpenExpr) -> OpenStatement {
+pub(super) fn discarded(value: OpenExpr) -> OpenStatement {
     let ty = value.ty;
     match value.kind {
         Kind::Taking {

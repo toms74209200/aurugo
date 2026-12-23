@@ -347,7 +347,7 @@ pub(crate) enum Kind {
     },
     Match {
         subject: Box<Expr>,
-        arms: Box<AtLeastOne<Arm>>,
+        arms: Vec<Arm>,
     },
     Block(Block),
     Return(Option<Box<Expr>>),

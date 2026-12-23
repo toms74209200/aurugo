@@ -791,9 +791,12 @@ fn matching(input: Input<'_>) -> Parsed<'_, Kind> {
         });
         arm(input)
     };
-    let arms = sequence((arm, many(arm)), |(first, more)| AtLeastOne { first, more });
+    let arms = sequence((arm, many(arm)), |(first, more)| {
+        [first].into_iter().chain(more).collect()
+    });
+    let arms = either((map(ahead(symbol("}")), |()| Vec::new()), arms));
+    let arms = enclosed("{", arms, "}");
     let subject = map(nested(expr_before_block), Box::new);
-    let arms = map(enclosed("{", arms, "}"), Box::new);
     let matching = sequence((keyword("match"), subject, arms), |(_, subject, arms)| {
         Kind::Match { subject, arms }
     });

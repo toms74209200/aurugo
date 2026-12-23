@@ -1,4 +1,5 @@
 use crate::go;
+use crate::lower::matching::impossible;
 use crate::lower::{Form, Lifted, Lowering, converted, form, ty};
 use crate::primitive::{Logical, Operator};
 use crate::program::{Block, Control, Expr, Kind, Let, Local, Statement, Type, Usage};
@@ -125,6 +126,7 @@ impl Lowering<'_, '_> {
                 let panic = go::Statement::Panic(value);
                 before.into_iter().chain([panic]).collect()
             }
+            Statement::Impossible => vec![impossible()],
             Statement::Return(None) => vec![go::Statement::Return(None)],
             Statement::Return(Some(value)) => self.deliver(value, &Destination::Return),
         }

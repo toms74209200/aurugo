@@ -349,7 +349,7 @@ mod tests {
                 "}",
             ),
             ("fn f() -> u8 { match S { a: 1 } { _ => 1 } }", ":", "=>"),
-            ("fn f() -> u8 { match a {} }", "}", "a pattern"),
+            ("fn f() -> u8 { match a { , } }", ",", "a pattern"),
             (
                 "fn f() -> u8 { match a { b if => 1 } }",
                 "=>",
@@ -1780,14 +1780,11 @@ mod tests {
             };
             let expected = Kind::Match {
                 subject: Box::new(local("c")),
-                arms: Box::new(AtLeastOne {
-                    first: Arm {
-                        alternatives: either(form, vec![]),
-                        guard: None,
-                        value: local("d"),
-                    },
-                    more: vec![],
-                }),
+                arms: vec![Arm {
+                    alternatives: either(form, vec![]),
+                    guard: None,
+                    value: local("d"),
+                }],
             };
             assert_eq!(
                 file.items.functions[0]
@@ -1801,6 +1798,17 @@ mod tests {
                 "{text}"
             );
         }
+    }
+
+    #[test]
+    fn when_parse_with_match_without_arms_then_returns_none() {
+        let file = parse(0, "fn f() { match a {} }").unwrap();
+        let kind = Kind::Local("a".to_string());
+        let subject = Box::new(Expr { line: 1, kind });
+        let arms = vec![];
+        let kind = Kind::Match { subject, arms };
+        let expected = Some(Box::new(Expr { line: 1, kind }));
+        assert_eq!(file.items.functions[0].item.body.value, expected);
     }
 
     #[test]
@@ -1846,13 +1854,11 @@ mod tests {
         };
         let expected = Kind::Match {
             subject: Box::new(local(1, "a")),
-            arms: Box::new(AtLeastOne {
-                first: arm(one, vec![binding(3, "b")], None, block(3, "c")),
-                more: vec![
-                    arm(binding(4, "d"), vec![], Some(local(4, "i")), field),
-                    arm(binding(4, "g"), vec![], None, local(4, "h")),
-                ],
-            }),
+            arms: vec![
+                arm(one, vec![binding(3, "b")], None, block(3, "c")),
+                arm(binding(4, "d"), vec![], Some(local(4, "i")), field),
+                arm(binding(4, "g"), vec![], None, local(4, "h")),
+            ],
         };
         let file = parse(0, source).unwrap();
         assert_eq!(

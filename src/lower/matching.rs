@@ -927,7 +927,7 @@ fn places(of: &go::Subject, bindings: &[Binding]) -> Vec<(LocalId, go::Expr)> {
     places.collect()
 }
 
-fn impossible() -> go::Statement {
+pub(super) fn impossible() -> go::Statement {
     go::Statement::Panic(go::Expr::Text("unreachable".to_string()))
 }
 
@@ -1550,6 +1550,27 @@ mod tests {
             let found: Vec<&str> = lines.map(str::trim).collect();
             let expected: Vec<&str> = expected.lines().map(str::trim).collect();
             assert_eq!(found, expected, "{body}");
+        }
+    }
+
+    #[test]
+    fn when_matching_with_no_arms_then_returns_the_subject_before_a_panic() {
+        let cases = [
+            ("match n {}", "_ = n"),
+            ("match g() {}", "G()"),
+            ("return match n {}", "_ = n"),
+        ];
+        for (body, evaluated) in cases {
+            let source = format!(
+                "enum N {{}} fn f(n: N) -> u8 {{ {body} }} fn g() -> N {{ panic!(\"a\") }}"
+            );
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
+            let package = format!("p{}", RandomState::new().hash_one("package"));
+            let package: PackageName = package.parse().unwrap();
+            let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
+            let expected =
+                format!("func F(n N) uint8 {{\n\t{evaluated}\n\tpanic(\"unreachable\")\n}}");
+            assert!(file.contains(&expected), "{file}");
         }
     }
 

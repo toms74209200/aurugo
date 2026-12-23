@@ -10,7 +10,7 @@ use crate::program::{
     Arm, Binding, Case, Constant, Constructed, Control, Inside, Kind, LastArm, Let, LocalId,
     Number, Pattern, Range, Statement, Storage, Tried,
 };
-use crate::resolve::inference::statements::Evaluated;
+use crate::resolve::inference::statements::{End, Evaluated, discarded};
 use crate::resolve::inference::{Inference, OpenExpr, OpenField, OpenVariant};
 use crate::resolve::integer;
 use crate::resolve::names::{NamedItem, Namespace};
@@ -348,15 +348,18 @@ impl Inference<'_> {
         &mut self,
         line: usize,
         subject: &syntax::Expr,
-        arms: &AtLeastOne<syntax::Arm>,
+        arms: &[syntax::Arm],
         expected: Option<Inferred>,
     ) -> Result<Evaluated, Error> {
         let subject = Box::new(self.expr(subject, None)?);
-        let first = self.arm(&arms.first, subject.ty, expected)?;
-        let more = arms
-            .more
-            .iter()
-            .map(|arm| self.arm(arm, subject.ty, expected));
+        let [first, more @ ..] = arms else {
+            return Ok(Evaluated {
+                statements: vec![discarded(*subject), Statement::Impossible],
+                end: End::Never,
+            });
+        };
+        let first = self.arm(first, subject.ty, expected)?;
+        let more = more.iter().map(|arm| self.arm(arm, subject.ty, expected));
         let more: Vec<WrittenArm> = more.collect::<Result<_, _>>()?;
         let end = more.iter().try_fold(first.body.ty(), |end, arm| {
             self.joined(arm.line, end, arm.body.ty())
