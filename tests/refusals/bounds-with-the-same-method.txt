@@ -1,0 +1,1 @@
+line 10: unsupported: second method of the bounds named in Go `Size`

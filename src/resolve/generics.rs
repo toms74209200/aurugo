@@ -1,10 +1,10 @@
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::hash::Hash;
 
 use crate::error::{Error, Reason};
 use crate::primitive::{Ability, Derived};
 use crate::program::{Constraint, FunctionId, ParameterId, ParameterName, TraitId, Type, TypeId};
-use crate::resolve::{Declaration, Inside, Sharing, Types, WrittenMethod};
+use crate::resolve::{Declaration, Inside, Sharing, Types, WrittenMethod, repeated};
 use crate::syntax;
 
 pub(super) struct BoundedParameter {
@@ -150,9 +150,28 @@ pub(super) fn parameters(
             is_compared: false,
             constraint: Constraint::default(),
         };
-        bounds.into_iter().try_fold(parameter, |parameter, bound| {
+        let traits = bounds.iter().filter_map(|bound| {
+            let id = types.traits.get(bound.name.text.as_str())?;
+            Some((*id, bound.name.line))
+        });
+        let traits: BTreeMap<TraitId, usize> = traits.collect();
+        let mut bounds = bounds.into_iter();
+        let parameter = bounds.try_fold(parameter, |parameter, bound| {
             Ok(parameter.with(meaning(types, &name, bound)?))
-        })
+        })?;
+        let methods = traits.into_iter().flat_map(|(id, line)| {
+            let methods = types.written_traits[id.0].methods.iter();
+            methods.map(move |method| (&method.name, line))
+        });
+        match repeated(methods) {
+            None => Ok(parameter),
+            Some((name, line)) => {
+                let construct = "second method of the bounds named in Go";
+                let name = name.to_string();
+                let reason = Reason::Meaning { construct, name };
+                Err(Error { line, reason })
+            }
+        }
     });
     parameters.collect()
 }
@@ -455,6 +474,32 @@ mod tests {
     use crate::parse::parse;
     use crate::resolve::resolve;
     use std::hash::{BuildHasher, RandomState};
+
+    #[test]
+    fn when_resolve_with_two_bounds_with_a_method_of_one_go_name_then_returns_the_line_of_the_later()
+     {
+        let cases = [
+            ("fn f<T: A +\nB>(a: T) {}", "X"),
+            ("fn f(a: impl A +\nB) {}", "X"),
+            ("fn f<T: A>(a: T) where T:\nB {}", "X"),
+            (
+                "struct S<T: A> { a: T } impl<T: A> S<T> { fn f(&self) where T:\nB {} }",
+                "X",
+            ),
+            ("fn f<T: B +\nC>(a: T) {}", "GetZ"),
+            ("fn f<T: C +\nD>(a: T) {}", "GetZ"),
+        ];
+        for (source, name) in cases {
+            let types = "trait A { fn x(&self); } trait B { fn x(&self) -> u8; fn get_z(&self); }
+                trait C { fn z(&self); } struct Z { z: u8 } impl C for Z { fn z(&self) {} } trait D { fn getZ(&self); }";
+            let line = types.lines().count() + 1;
+            let found = resolve(&parse(&format!("{types} {source}")).unwrap());
+            let construct = "second method of the bounds named in Go";
+            let name = name.to_string();
+            let reason = Reason::Meaning { construct, name };
+            assert_eq!(found, Err(Error { line, reason }), "{source}");
+        }
+    }
 
     #[test]
     fn when_resolve_with_unsupported_generics_then_returns_construct_with_its_line() {
