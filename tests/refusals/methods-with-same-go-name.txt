@@ -1,0 +1,1 @@
+line 10: unsupported: second field or method named in Go `IsLow`

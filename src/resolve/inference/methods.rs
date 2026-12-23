@@ -1,10 +1,10 @@
 use crate::error::{Error, Reason};
 use crate::primitive::Derived;
-use crate::program::{Change, Expr, Kind, Lookup, Place, Size, Statement, Taking};
-use crate::resolve::Inside;
+use crate::program::{Callee, Change, Expr, Kind, Lookup, Place, Size, Statement, Taking};
 use crate::resolve::inference::statements::{End, Evaluated};
 use crate::resolve::inference::{Inference, Obligation, OpenExpr, str_method};
 use crate::resolve::unknowns::{Inferred, Mismatch, Origin, Slot, Value};
+use crate::resolve::{Associated, Inside};
 use crate::syntax;
 
 pub(super) struct Sought {
@@ -48,6 +48,12 @@ impl Inference<'_> {
         let read_before = self.reads.len();
         let receiver = self.receiver(receiver)?;
         let (_, value) = self.unknowns.behind(receiver.ty);
+        if let Value::Defined(id) = value
+            && let Some(associated) = self.items.associated.get(&(id, method.text.as_str()))
+            && associated.owner.receiver.is_some()
+        {
+            return self.called_on(line, &method.text, receiver, associated, arguments);
+        }
         let (returned, kind) = match (value, method.text.as_str(), arguments) {
             (Value::Open(_), _, _) => {
                 return Err(unsupported("method of a value without a known type"));
@@ -161,6 +167,22 @@ impl Inference<'_> {
         };
         let ty = Inferred::Value(value);
         Ok(Expr { ty, kind }.into())
+    }
+
+    pub(super) fn called_on(
+        &mut self,
+        line: usize,
+        rust_name: &str,
+        receiver: OpenExpr,
+        associated: &Associated,
+        arguments: &[syntax::Expr],
+    ) -> Result<Evaluated, Error> {
+        let signature = &associated.signature;
+        let callee = Callee::Method {
+            receiver: Box::new(receiver),
+            name: signature.name.clone(),
+        };
+        self.called(line, rust_name, (callee, signature), arguments)
     }
 
     fn receiver(&mut self, source: &syntax::Expr) -> Result<OpenExpr, Error> {
@@ -288,6 +310,35 @@ mod tests {
             let source = format!("fn f(a: &str, b: &String, c: String) -> {ty} {{ {value} }}");
             let program = resolve(&parse(&source).unwrap());
             assert!(program.is_ok(), "{value}: {program:?}");
+        }
+    }
+
+    #[test]
+    fn when_method_with_own_function_then_returns_program_only_with_its_types() {
+        let cases = [
+            ("s.g(1)", true),
+            ("(&s).g(1)", true),
+            ("S::g(&s, 1)", true),
+            ("S::g(s, 1)", true),
+            ("S::new().g(1)", true),
+            ("s.g(true)", false),
+            ("s.g()", false),
+            ("s.new()", false),
+            ("S::g()", false),
+            ("S::g(&s)", false),
+            ("S::new(s)", false),
+            ("S::other()", false),
+            ("S::g", false),
+            ("s.nothing()", false),
+        ];
+        for (value, is_resolved) in cases {
+            let source = format!(
+                "struct S {{}}
+                impl S {{ fn new() -> Self {{ S {{}} }} fn g(&self, a: u8) -> u8 {{ a }} fn nothing(&self) {{}} }}
+                fn f(s: S) -> u8 {{ {value} }}"
+            );
+            let program = resolve(&parse(&source).unwrap());
+            assert_eq!(program.is_ok(), is_resolved, "{value}: {program:?}");
         }
     }
 

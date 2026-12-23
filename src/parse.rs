@@ -36,8 +36,8 @@ mod tests {
     };
     use crate::syntax::{
         Arm, Block, Content, Definition, Elements, Expr, Field, Fields, Function, Kind, Let,
-        Listed, LoopForm, Name, NamedType, Over, Parameter, Path, Pattern, PatternForm, Statement,
-        Type, Variables, Variant,
+        Listed, LoopForm, Name, NamedType, Over, Parameter, Path, Pattern, PatternForm, Receiver,
+        Statement, Type, Variables, Variant,
     };
 
     #[test]
@@ -90,6 +90,30 @@ mod tests {
     }
 
     #[test]
+    fn when_parse_with_impl_block_then_returns_the_receiver_of_each_function() {
+        let cases = [
+            ("()", None, 0),
+            ("(a: u8, mut b: u8)", None, 2),
+            ("(mut a: u8)", None, 1),
+            ("(self)", Some(Receiver::Value), 0),
+            ("(mut self, a: u8,)", Some(Receiver::Value), 1),
+            ("(&self,)", Some(Receiver::Reference), 0),
+            ("(&'a self, a: u8, b: u8)", Some(Receiver::Reference), 2),
+        ];
+        for (parameters, receiver, others) in cases {
+            let source = format!("impl S {{ pub fn f{parameters} {{}} }}");
+            let file = parse(&source).unwrap();
+            let functions = file
+                .implementations
+                .iter()
+                .flat_map(|block| &block.functions);
+            let found = functions.map(|found| (found.receiver, found.function.parameters.len()));
+            let found: Vec<_> = found.collect();
+            assert_eq!(found, [(receiver, others)], "{source}");
+        }
+    }
+
+    #[test]
     fn when_parse_with_unsupported_syntax_then_returns_what_it_found() {
         let cases = [
             ("#![allow(a)]", "!", "["),
@@ -101,6 +125,10 @@ mod tests {
             ("#[derive(Debug)] #[repr(C)] struct S {}", "repr", "derive"),
             ("#[derive(a::B)] struct S {}", "::", ")"),
             ("#[derive] struct S {}", "]", "("),
+            ("impl S { const A: u8 = 1; }", "const", "a function"),
+            ("impl<T> S {}", "<", "a name"),
+            ("impl S { fn f(self: S) {} }", ":", ")"),
+            ("impl S { fn f(a: u8, self) {} }", "self", ")"),
             ("struct S;", ";", "named fields"),
             ("struct S(u8);", "(", "named fields"),
             ("struct S<T> { a: T }", "<", "named fields"),
@@ -113,7 +141,6 @@ mod tests {
             ("enum E { A { a } }", "}", ":"),
             ("fn f() -> E { E:: }", "}", "a name"),
             ("fn f() -> E { E::<u8>::A }", "<", "a name"),
-            ("fn f() -> E { Self::A }", "Self", "an expression"),
             (
                 "fn f() -> u8 { if E::A { a: 1 } { 1 } else { 2 } }",
                 ":",
@@ -123,7 +150,7 @@ mod tests {
             (
                 "const fn f() -> bool { true }",
                 "const",
-                "a function, a struct or an enum",
+                "a function, a struct, an enum or an impl block",
             ),
             (
                 "pub(in a) fn f() -> bool { true }",

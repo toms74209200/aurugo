@@ -16,8 +16,8 @@ use crate::lower::statements::Destination;
 use crate::names::{ExportedName, HelperName, LocalName, PackageName, Scope};
 use crate::primitive::{Arithmetic, Derived, Division, Equality, Integer, Operator, Sign};
 use crate::program::{
-    Content, Definition, Expr, Failure, Function, Kind, Local, LocalId, Lookup, Program, Size,
-    Storage, StoredField, StrMethod, Type,
+    Call, Callee, Content, Definition, Expr, Failure, Function, Kind, Local, LocalId, Lookup,
+    Program, Size, Storage, StoredField, StrMethod, Type,
 };
 
 pub(crate) fn lower(package: &PackageName, program: &Program) -> go::File {
@@ -96,6 +96,14 @@ fn ty(definitions: &[Definition], written: &Type) -> go::Type {
     }
 }
 
+fn has_go_methods(definitions: &[Definition], ty: &Type) -> bool {
+    match ty {
+        Type::Reference(to) => has_go_methods(definitions, to),
+        Type::Defined(id) if let Content::Variants { .. } = definitions[id.0].content => false,
+        _ => true,
+    }
+}
+
 fn name_of_value(ty: &Type) -> &'static str {
     match ty {
         Type::Reference(to) => name_of_value(to),
@@ -147,7 +155,8 @@ fn converted(value: go::Expr, expected: go::Type) -> go::Expr {
 
 fn function(support: &mut Support<'_>, source: &Function) -> go::Function {
     let mut scope = Scope::default();
-    let parameters = source.parameters.iter().map(|id| {
+    let parameters = source.receiver.iter().chain(&source.parameters);
+    let parameters = parameters.map(|id| {
         let Local { name, ty, .. } = &source.locals[id.0];
         (*id, scope.introduce(name), ty)
     });
@@ -156,7 +165,13 @@ fn function(support: &mut Support<'_>, source: &Function) -> go::Function {
     let names = names.collect();
     let parameters = parameters.into_iter();
     let parameters = parameters.map(|(_, name, found)| (name, ty(support.definitions, found)));
-    let parameters = parameters.collect();
+    let parameters: Vec<(LocalName, go::Type)> = parameters.collect();
+    let is_go_method = source
+        .receiver
+        .is_some_and(|receiver| has_go_methods(support.definitions, &source.locals[receiver.0].ty));
+    let (receiver, parameters) = parameters.split_at(usize::from(is_go_method));
+    let receiver = receiver.first().cloned();
+    let parameters = parameters.to_vec();
     let result = source
         .result
         .as_ref()
@@ -174,6 +189,7 @@ fn function(support: &mut Support<'_>, source: &Function) -> go::Function {
     };
     go::Function {
         name: source.name.clone(),
+        receiver,
         parameters,
         result,
         body: lowering.body(&source.body, &Destination::Return),
@@ -245,10 +261,11 @@ fn form(source: &Expr<Type>) -> Form {
             }
             (_, right) => form(left).max(right),
         },
-        Kind::Call {
-            arguments: values, ..
+        Kind::Call(call) => {
+            let forms = call.operands().into_iter().map(form);
+            forms.max().unwrap_or(Form::Expression)
         }
-        | Kind::List(values) => {
+        Kind::List(values) => {
             let forms = values.iter().map(form);
             forms.max().unwrap_or(Form::Expression)
         }
@@ -342,7 +359,11 @@ impl Lowering<'_, '_> {
         }
     }
 
-    fn operands(&mut self, sources: &[&Expr<Type>]) -> (Vec<go::Statement>, Vec<go::Expr>) {
+    fn operands<'s>(
+        &mut self,
+        sources: impl IntoIterator<Item = &'s Expr<Type>>,
+    ) -> (Vec<go::Statement>, Vec<go::Expr>) {
+        let sources: Vec<_> = sources.into_iter().collect();
         let last = sources
             .iter()
             .rposition(|source| form(source) > Form::Expression);
@@ -367,6 +388,21 @@ impl Lowering<'_, '_> {
         });
         let (before, values): (Vec<_>, _) = kept.unzip();
         (before.into_iter().flatten().collect(), values)
+    }
+
+    fn call(&mut self, source: &Call<Type>) -> (Vec<go::Statement>, go::Callee, Vec<go::Expr>) {
+        let (before, mut operands) = self.operands(source.operands());
+        let callee = match &source.callee {
+            Callee::Method { receiver, name }
+                if has_go_methods(self.support.definitions, &receiver.ty) =>
+            {
+                let receiver = Box::new(operands.remove(0));
+                let name = name.clone();
+                go::Callee::Method { receiver, name }
+            }
+            Callee::Function(name) | Callee::Method { name, .. } => go::Callee::Item(name.clone()),
+        };
+        (before, callee, operands)
     }
 
     fn pair(
@@ -451,7 +487,7 @@ impl Lowering<'_, '_> {
                 };
                 let helper = HelperName::Neg;
                 self.support.helpers.insert(helper);
-                let (before, arguments) = self.operands(&[operand]);
+                let (before, arguments) = self.operands([&**operand]);
                 let callee = go::Callee::Helper {
                     helper,
                     type_argument,
@@ -521,19 +557,14 @@ impl Lowering<'_, '_> {
                 };
                 Lifted { before, value }
             }
-            Kind::Call {
-                function,
-                arguments,
-            } => {
-                let arguments: Vec<_> = arguments.iter().collect();
-                let (before, arguments) = self.operands(&arguments);
-                let callee = go::Callee::Item(function.clone());
+            Kind::Call(call) => {
+                let (before, callee, arguments) = self.call(call);
                 let value = go::Expr::Call { callee, arguments };
                 Lifted { before, value }
             }
             Kind::Struct { name, fields } => {
-                let values: Vec<_> = fields.iter().map(|(_, value)| value).collect();
-                let (before, values) = self.operands(&values);
+                let values = fields.iter().map(|(_, value)| value);
+                let (before, values) = self.operands(values);
                 let fields = fields.iter().zip(values);
                 let fields = fields.map(|((field, _), value)| {
                     let value = match field.storage {
@@ -632,8 +663,7 @@ impl Lowering<'_, '_> {
                 }
             }
             Kind::List(elements) => {
-                let elements: Vec<_> = elements.iter().collect();
-                let (before, values) = self.operands(&elements);
+                let (before, values) = self.operands(elements);
                 let ty = ty(self.support.definitions, &source.ty);
                 let value = go::Expr::Literal { ty, values };
                 Lifted { before, value }
@@ -802,6 +832,7 @@ mod tests {
             definitions: vec![],
             functions: vec![Function {
                 name: ExportedName::from("f"),
+                receiver: None,
                 parameters: vec![LocalId(0), LocalId(1)],
                 locals: vec![
                     Local {
@@ -830,6 +861,7 @@ mod tests {
             definitions: vec![],
             functions: vec![go::Function {
                 name: ExportedName::from("f"),
+                receiver: None,
                 parameters: vec![
                     (Scope::default().introduce("a"), go::Type::Bool),
                     (
@@ -954,6 +986,91 @@ mod tests {
     }
 
     #[test]
+    fn when_lower_with_method_then_returns_a_function_for_an_enum_with_fields() {
+        let package = format!("p{}", RandomState::new().hash_one("package"));
+        let package: PackageName = package.parse().unwrap();
+        let [of, name, field] = ["of", "name", "field"].map(ExportedName::from);
+        let of_struct = Content::Struct {
+            fields: vec![],
+            methods: vec![],
+        };
+        let of_enum = Content::Variants {
+            variants: vec![(field.clone(), vec![(field.clone(), Type::Bool)])],
+            methods: vec![],
+        };
+        let mut scope = Scope::default();
+        let [receiver, argument] = ["self", "a"].map(|name| scope.introduce(name));
+        let named = (receiver.clone(), go::Type::Named(of.clone()));
+        let flag = (argument.clone(), go::Type::Bool);
+        let [receiver, argument] = [receiver, argument].map(go::Expr::Local);
+        let method = go::Callee::Method {
+            receiver: Box::new(receiver.clone()),
+            name: name.clone(),
+        };
+        let function = go::Callee::Item(name.clone());
+        let cases = [
+            (
+                of_struct,
+                (Some(named.clone()), vec![flag.clone()]),
+                (method, vec![argument.clone()]),
+            ),
+            (
+                of_enum,
+                (None, vec![named, flag]),
+                (function, vec![receiver, argument]),
+            ),
+        ];
+        for (content, (receiver, parameters), (callee, arguments)) in cases {
+            let ty = Type::Reference(Rc::new(Type::Defined(TypeId(0))));
+            let [found_receiver, argument] = [(0, &ty), (1, &Type::Bool)].map(|(id, ty)| Expr {
+                ty: ty.clone(),
+                kind: Kind::Local(LocalId(id)),
+            });
+            let call = Call {
+                callee: Callee::Method {
+                    receiver: Box::new(found_receiver),
+                    name: name.clone(),
+                },
+                arguments: vec![argument],
+            };
+            let locals = [("self", ty), ("a", Type::Bool)].map(|(name, ty)| Local {
+                name: name.to_string(),
+                ty,
+                usage: Usage::Read,
+            });
+            let program = Program {
+                definitions: vec![Definition {
+                    name: of.clone(),
+                    content,
+                }],
+                functions: vec![Function {
+                    name: name.clone(),
+                    receiver: Some(LocalId(0)),
+                    parameters: vec![LocalId(1)],
+                    locals: locals.into(),
+                    result: Some(Type::Bool),
+                    body: Block {
+                        statements: vec![],
+                        value: Some(Box::new(Expr {
+                            ty: Type::Bool,
+                            kind: Kind::Call(call),
+                        })),
+                    },
+                }],
+            };
+            let value = go::Expr::Call { callee, arguments };
+            let expected = go::Function {
+                name: name.clone(),
+                receiver,
+                parameters,
+                result: Some(go::Type::Bool),
+                body: vec![go::Statement::Return(Some(value))],
+            };
+            assert_eq!(lower(&package, &program).functions, [expected]);
+        }
+    }
+
+    #[test]
     fn when_lower_with_comparison_of_literals_then_returns_the_enum_for_variants_only() {
         let [name, of_enum] = ["s", "e"].map(ExportedName::from);
         let definitions = [
@@ -1005,6 +1122,7 @@ mod tests {
                 },
                 &Function {
                     name: ExportedName::from("f"),
+                    receiver: None,
                     parameters: vec![],
                     locals: vec![],
                     result: Some(Type::Bool),
@@ -1169,10 +1287,10 @@ mod tests {
             kind,
         };
         let call = |function: &str| {
-            bool(Kind::Call {
-                function: ExportedName::from(function),
+            bool(Kind::Call(Call {
+                callee: Callee::Function(ExportedName::from(function)),
                 arguments: vec![],
-            })
+            }))
         };
         let block = bool(Kind::Control(Control::Block(Block {
             statements: vec![],
@@ -1208,6 +1326,7 @@ mod tests {
             },
             &Function {
                 name: ExportedName::from("f"),
+                receiver: None,
                 parameters: vec![],
                 locals: vec![],
                 result: Some(of_struct.clone()),
@@ -1277,10 +1396,10 @@ mod tests {
             kind,
         };
         let call = |function: &str, arguments| {
-            bool(Kind::Call {
-                function: ExportedName::from(function),
+            bool(Kind::Call(Call {
+                callee: Callee::Function(ExportedName::from(function)),
                 arguments,
-            })
+            }))
         };
         let block = bool(Kind::Control(Control::Block(Block {
             statements: vec![],
@@ -1306,6 +1425,7 @@ mod tests {
             },
             &Function {
                 name: ExportedName::from("f"),
+                receiver: None,
                 parameters: vec![],
                 locals: vec![],
                 result: Some(Type::Bool),
@@ -1344,6 +1464,7 @@ mod tests {
             },
             &Function {
                 name: ExportedName::from("f"),
+                receiver: None,
                 parameters: vec![],
                 locals: vec![],
                 result: Some(of_struct.clone()),
@@ -1431,10 +1552,10 @@ mod tests {
                 },
             ),
             (
-                Kind::Call {
-                    function: ExportedName::from("g"),
+                Kind::Call(Call {
+                    callee: Callee::Function(ExportedName::from("g")),
                     arguments: vec![bool(Kind::Bool(true)), bool(Kind::Bool(false))],
-                },
+                }),
                 go::Expr::Call {
                     callee: go::Callee::Item(ExportedName::from("g")),
                     arguments: vec![go::Expr::Bool(true), go::Expr::Bool(false)],
@@ -1446,6 +1567,7 @@ mod tests {
                 &mut Support::default(),
                 &Function {
                     name: ExportedName::from("f"),
+                    receiver: None,
                     parameters: vec![LocalId(0)],
                     locals: vec![Local {
                         name: "a".to_string(),
@@ -1482,6 +1604,7 @@ mod tests {
                 &mut Support::default(),
                 &Function {
                     name: ExportedName::from("f"),
+                    receiver: None,
                     parameters: vec![],
                     locals: vec![Local {
                         name: "a".to_string(),
@@ -1531,6 +1654,7 @@ mod tests {
             &mut Support::default(),
             &Function {
                 name: ExportedName::from("f"),
+                receiver: None,
                 parameters: vec![first],
                 locals: [first, second, third]
                     .map(|_| Local {
@@ -1655,6 +1779,7 @@ mod tests {
                 &mut Support::default(),
                 &Function {
                     name: ExportedName::from("f"),
+                    receiver: None,
                     parameters: vec![LocalId(0)],
                     locals: vec![Local {
                         name: "a".to_string(),
@@ -1696,6 +1821,7 @@ mod tests {
             &mut Support::default(),
             &Function {
                 name: ExportedName::from("f"),
+                receiver: None,
                 parameters: vec![],
                 locals: vec![],
                 result: Some(ty.clone()),
@@ -1763,6 +1889,7 @@ mod tests {
                 &mut support,
                 &Function {
                     name: ExportedName::from("f"),
+                    receiver: None,
                     parameters: vec![LocalId(0)],
                     locals: vec![Local {
                         name: "a".to_string(),
@@ -1809,6 +1936,7 @@ mod tests {
                 &mut Support::default(),
                 &Function {
                     name: ExportedName::from("f"),
+                    receiver: None,
                     parameters: vec![LocalId(0)],
                     locals: vec![Local {
                         name: "a".to_string(),
@@ -1852,6 +1980,7 @@ mod tests {
             &mut Support::default(),
             &Function {
                 name: ExportedName::from("f"),
+                receiver: None,
                 parameters: vec![first],
                 locals: ["a", "b"]
                     .map(|name| Local {
@@ -1962,10 +2091,10 @@ mod tests {
                 },
             ),
             (
-                Kind::Call {
-                    function: ExportedName::from("g"),
+                Kind::Call(Call {
+                    callee: Callee::Function(ExportedName::from("g")),
                     arguments: vec![*branches()],
-                },
+                }),
                 go::Expr::Call {
                     callee: go::Callee::Item(ExportedName::from("g")),
                     arguments: vec![lifted()],
@@ -1977,6 +2106,7 @@ mod tests {
                 &mut Support::default(),
                 &Function {
                     name: ExportedName::from("f"),
+                    receiver: None,
                     parameters: vec![],
                     locals: vec![Local {
                         name: "a".to_string(),
@@ -2032,9 +2162,11 @@ mod tests {
             kind,
         };
         let local = || Kind::Local(LocalId(0));
-        let called = |function: &str, arguments| Kind::Call {
-            function: ExportedName::from(function),
-            arguments,
+        let called = |function: &str, arguments| {
+            Kind::Call(Call {
+                callee: Callee::Function(ExportedName::from(function)),
+                arguments,
+            })
         };
         let not = |kind| bool(Kind::Not(Box::new(bool(kind))));
         let branch = |value| Block {
@@ -2056,6 +2188,7 @@ mod tests {
             &mut Support::default(),
             &Function {
                 name: ExportedName::from("f"),
+                receiver: None,
                 parameters: vec![LocalId(0)],
                 locals: vec![Local {
                     name: "a".to_string(),
@@ -2125,10 +2258,10 @@ mod tests {
         let operator = Operator::Equality(Equality::Equal);
         let comparison = Kind::Binary {
             operator,
-            left: bool(Kind::Call {
-                function: ExportedName::from("g"),
+            left: bool(Kind::Call(Call {
+                callee: Callee::Function(ExportedName::from("g")),
                 arguments: vec![],
-            }),
+            })),
             right: bool(Kind::Binary {
                 operator: Operator::Logical(Logical::And),
                 left: bool(Kind::Control(Control::If {
@@ -2143,6 +2276,7 @@ mod tests {
             &mut Support::default(),
             &Function {
                 name: ExportedName::from("f"),
+                receiver: None,
                 parameters: vec![],
                 locals: vec![],
                 result: Some(Type::Bool),
@@ -2251,6 +2385,7 @@ mod tests {
                     &mut Support::default(),
                     &Function {
                         name: ExportedName::from("f"),
+                        receiver: None,
                         parameters: vec![first],
                         locals: ["a", "b"]
                             .map(|name| Local {
@@ -2293,6 +2428,7 @@ mod tests {
             &mut Support::default(),
             &Function {
                 name: ExportedName::from("f"),
+                receiver: None,
                 parameters: vec![first],
                 locals: ["a", "a"]
                     .map(|name| Local {
@@ -2403,6 +2539,7 @@ mod tests {
                 &mut Support::default(),
                 &Function {
                     name: ExportedName::from("f"),
+                    receiver: None,
                     parameters: vec![LocalId(0)],
                     locals: vec![Local {
                         name: "a".to_string(),
@@ -2450,6 +2587,7 @@ mod tests {
             &mut Support::default(),
             &Function {
                 name: ExportedName::from("f"),
+                receiver: None,
                 parameters: vec![],
                 locals: vec![],
                 result: Some(Type::String),

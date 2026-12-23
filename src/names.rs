@@ -90,9 +90,13 @@ impl From<&str> for ExportedName {
 }
 
 impl ExportedName {
-    pub(crate) fn of_variant(definition: &str, variant: &str) -> Self {
-        let [definition, variant] = [definition, variant].map(ExportedName::from);
-        ExportedName(format!("{definition}{variant}"))
+    pub(crate) fn inside(definition: &str, inside: &str) -> Self {
+        let [definition, inside] = [definition, inside].map(ExportedName::from);
+        ExportedName(format!("{definition}{inside}"))
+    }
+
+    pub(crate) fn getter(&self) -> Self {
+        ExportedName(format!("Get{self}"))
     }
 }
 
@@ -291,8 +295,8 @@ mod tests {
     }
 
     #[test]
-    fn when_of_variant_with_rust_names_then_returns_the_enum_before_the_variant() {
-        let name = ExportedName::of_variant("line_kind", "Two_words");
+    fn when_inside_with_rust_names_then_returns_the_definition_first() {
+        let name = ExportedName::inside("line_kind", "Two_words");
         assert_eq!(name.to_string(), "LineKindTwoWords");
     }
 

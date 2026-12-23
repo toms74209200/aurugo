@@ -58,6 +58,7 @@ pub(crate) enum Content {
 #[derive(Debug, PartialEq)]
 pub(crate) struct Function {
     pub(crate) name: ExportedName,
+    pub(crate) receiver: Option<(LocalName, Type)>,
     pub(crate) parameters: Vec<(LocalName, Type)>,
     pub(crate) result: Option<Type>,
     pub(crate) body: Vec<Statement>,
@@ -271,6 +272,10 @@ pub(crate) enum Expr {
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Callee {
     Item(ExportedName),
+    Method {
+        receiver: Box<Expr>,
+        name: ExportedName,
+    },
     Helper {
         helper: HelperName,
         type_argument: Option<Integer>,
@@ -422,8 +427,17 @@ impl Display for File {
                 .map(|(name, ty)| format!("{name} {ty}"))
                 .collect();
             let parameters = parameters.join(", ");
-            let Function { name, result, .. } = function;
-            write!(f, "\nfunc {name}({parameters}) ")?;
+            let Function {
+                name,
+                receiver,
+                result,
+                ..
+            } = function;
+            f.write_str("\nfunc ")?;
+            if let Some((receiver, of)) = receiver {
+                write!(f, "({receiver} {of}) ")?;
+            }
+            write!(f, "{name}({parameters}) ")?;
             if let Some(result) = result {
                 write!(f, "{result} ")?;
             }
@@ -547,6 +561,7 @@ impl Callee {
     fn is_function(&self) -> bool {
         match self {
             Callee::Item(_)
+            | Callee::Method { .. }
             | Callee::Helper { .. }
             | Callee::Append
             | Callee::Delete
@@ -561,10 +576,14 @@ impl Callee {
     }
 }
 
-impl Display for Callee {
-    fn fmt(&self, f: &mut Formatter<'_>) -> Result {
+impl Callee {
+    fn write(&self, f: &mut Formatter<'_>, spacing: Spacing, place: Place) -> Result {
         match self {
             Callee::Item(name) => write!(f, "{name}"),
+            Callee::Method { receiver, name } => {
+                receiver.write(f, Precedence::Unary, spacing, place)?;
+                write!(f, ".{name}")
+            }
             Callee::Helper {
                 helper,
                 type_argument: Some(integer),
@@ -1228,7 +1247,8 @@ fn write_call(
             arguments
         }
         _ => {
-            write!(f, "{callee}(")?;
+            callee.write(f, spacing, place)?;
+            f.write_str("(")?;
             arguments
         }
     };
@@ -1654,20 +1674,59 @@ mod tests {
     }
 
     #[test]
+    fn when_display_with_method_of_a_literal_then_returns_parentheses_only_before_a_block() {
+        let name = ExportedName::from("s");
+        let callee = Callee::Method {
+            receiver: Box::new(Expr::Struct {
+                name: name.clone(),
+                fields: vec![],
+            }),
+            name,
+        };
+        let arguments = vec![];
+        let call = Expr::Call { callee, arguments };
+        assert_eq!(call.to_string(), "S{}.S()");
+        let statement = Statement::If {
+            condition: call,
+            then: vec![],
+            otherwise: vec![],
+        };
+        let function = Function {
+            name: ExportedName::from("f"),
+            receiver: Some((Scope::default().introduce("a"), Type::String)),
+            parameters: vec![],
+            result: None,
+            body: vec![statement],
+        };
+        let file = File {
+            package: "p".parse().unwrap(),
+            definitions: vec![],
+            functions: vec![function],
+            library: vec![],
+            helpers: BTreeSet::new(),
+            packages: BTreeSet::new(),
+        };
+        let expected = "package p\n\nfunc (a string) F() {\n\tif (S{}).S() {\n\t}\n}\n";
+        assert_eq!(file.to_string(), expected);
+    }
+
+    #[test]
     fn when_display_with_callee_of_the_library_then_returns_type_argument_in_brackets() {
         let callee = |constructor, type_argument| Callee::Constructor {
             constructor,
             type_argument,
         };
         let cases = [
-            (callee(Constructor::Some, None), "Some"),
-            (callee(Constructor::None, Some(Type::Bool)), "None[bool]"),
-            (callee(Constructor::Ok, Some(Type::String)), "Ok[string]"),
-            (callee(Constructor::Err, Some(Type::Bool)), "Err[bool]"),
-            (Callee::NewBox, "NewBox"),
+            (callee(Constructor::Some, None), "Some()"),
+            (callee(Constructor::None, Some(Type::Bool)), "None[bool]()"),
+            (callee(Constructor::Ok, Some(Type::String)), "Ok[string]()"),
+            (callee(Constructor::Err, Some(Type::Bool)), "Err[bool]()"),
+            (Callee::NewBox, "NewBox()"),
         ];
         for (callee, expected) in cases {
-            assert_eq!(callee.to_string(), expected);
+            let arguments = vec![];
+            let call = Expr::Call { callee, arguments };
+            assert_eq!(call.to_string(), expected);
         }
     }
 
@@ -1713,6 +1772,7 @@ mod tests {
             definitions: vec![],
             functions: vec![Function {
                 name: ExportedName::from("f"),
+                receiver: None,
                 parameters: vec![],
                 result: Some(Type::Bool),
                 body: vec![statement],
@@ -2071,6 +2131,7 @@ mod tests {
                 definitions: vec![],
                 functions: vec![Function {
                     name: ExportedName::from("f"),
+                    receiver: None,
                     parameters: vec![],
                     result: Some(Type::Bool),
                     body: vec![statement],
@@ -2162,6 +2223,7 @@ mod tests {
             functions: vec![
                 Function {
                     name: ExportedName::from("First"),
+                    receiver: None,
                     parameters: vec![
                         (Scope::default().introduce("a"), Type::Bool),
                         (Scope::default().introduce("b"), Type::Bool),
@@ -2171,6 +2233,7 @@ mod tests {
                 },
                 Function {
                     name: ExportedName::from("Second"),
+                    receiver: None,
                     parameters: vec![],
                     result: Some(Type::Bool),
                     body: vec![Statement::Return(Some(Expr::Bool(true)))],
@@ -2277,6 +2340,7 @@ mod tests {
                 definitions: vec![],
                 functions: vec![Function {
                     name: ExportedName::from("f"),
+                    receiver: None,
                     parameters: vec![],
                     result: Some(Type::Bool),
                     body: vec![Statement::If {
@@ -2622,6 +2686,7 @@ mod tests {
                 definitions: vec![],
                 functions: vec![Function {
                     name: ExportedName::from("f"),
+                    receiver: None,
                     parameters: vec![],
                     result: None,
                     body: vec![Statement::For {

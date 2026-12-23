@@ -1,12 +1,12 @@
 use crate::error::{Error, Reason};
 use crate::primitive::{Arithmetic, Division};
 use crate::program::{
-    Block, Change, Control, Expr, Kind, Let, LocalId, Lookup, LoopForm, LoopId, Parts, Place,
-    Statement, Step, Taking,
+    Block, Callee, Change, Control, Expr, Kind, Let, LocalId, Lookup, LoopForm, LoopId, Parts,
+    Place, Statement, Step, Taking,
 };
 use crate::resolve::inference::{Inference, OpenExpr, common};
-use crate::resolve::ty;
 use crate::resolve::unknowns::{Inferred, Unknown, Value};
+use crate::resolve::{Associated, ty};
 use crate::syntax;
 
 type OpenStatement = Statement<Inferred, Unknown>;
@@ -221,7 +221,7 @@ impl Inference<'_> {
     fn binding(&mut self, source: &syntax::Let) -> Result<Evaluated, Error> {
         let line = source.name.line;
         let written = source.ty.as_ref();
-        let written = written.map(|written| ty(&self.items.types, written));
+        let written = written.map(|written| ty(self.types, written));
         let written = written.transpose()?;
         let declared = written.map(|ty| self.unknowns.declared(line, &ty));
         let (init, ty) = match (&source.init, declared) {
@@ -494,17 +494,31 @@ impl Inference<'_> {
             syntax::Kind::Call {
                 function,
                 arguments,
-            } if let Some(signature) = self.items.functions.get(function.as_str())
-                && signature.result.is_none() =>
+            } if let Some(signature) = self.items.functions.get(function.as_str()) => {
+                let callee = Callee::Function(signature.name.clone());
+                self.called(line, function, (callee, signature), arguments)
+            }
+            syntax::Kind::Variant { path, fields }
+                if let Some((associated, arguments)) = self.associated(path, fields) =>
             {
-                let call = Statement::Call {
-                    function: signature.name.clone(),
-                    arguments: self.arguments(line, function, signature, arguments)?,
-                };
-                Ok(Evaluated {
-                    statements: vec![call],
-                    end: End::Unit,
-                })
+                let Associated { owner, signature } = associated;
+                let rust_name = &path.variant.text;
+                match (owner.receiver, arguments) {
+                    (None, _) => {
+                        let callee = Callee::Function(signature.name.clone());
+                        self.called(line, rust_name, (callee, signature), arguments)
+                    }
+                    (Some(_), [receiver, arguments @ ..]) => {
+                        let receiver = self.expr(receiver, None)?;
+                        self.called_on(line, rust_name, receiver, associated, arguments)
+                    }
+                    (Some(_), []) => {
+                        let construct = "number of arguments for";
+                        let name = rust_name.clone();
+                        let reason = Reason::Meaning { construct, name };
+                        Err(Error { line, reason })
+                    }
+                }
             }
             syntax::Kind::Return(value) => {
                 let line = value.as_ref().map_or(line, |value| value.line);
@@ -577,8 +591,8 @@ mod tests {
     use crate::parse::parse;
     use crate::primitive::{Integer, Limit};
     use crate::program::{
-        Block, Change, Control, Expr, Function, Kind, Let, LocalId, LoopForm, LoopId, Place,
-        Statement, Step, Storage, StoredField, Type, TypeId, Usage,
+        Block, Call, Callee, Change, Control, Expr, Function, Kind, Let, LocalId, LoopForm, LoopId,
+        Place, Statement, Step, Storage, StoredField, Type, TypeId, Usage,
     };
     use crate::resolve::resolve;
     use std::rc::Rc;
@@ -621,9 +635,11 @@ mod tests {
             })],
             value: None,
         });
-        let call = || Statement::Call {
-            function: ExportedName::from("g"),
-            arguments: vec![],
+        let call = || {
+            Statement::Call(Call {
+                callee: Callee::Function(ExportedName::from("g")),
+                arguments: vec![],
+            })
         };
         let expected = Block {
             statements: vec![Statement::Control(block), call(), call()],

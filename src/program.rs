@@ -98,6 +98,7 @@ impl Content {
 #[derive(Debug, PartialEq)]
 pub(crate) struct Function {
     pub(crate) name: ExportedName,
+    pub(crate) receiver: Option<LocalId>,
     pub(crate) parameters: Vec<LocalId>,
     pub(crate) locals: Vec<Local<Type>>,
     pub(crate) result: Option<Type>,
@@ -242,10 +243,7 @@ pub(crate) struct Block<T, I = Integer> {
 pub(crate) enum Statement<T, I = Integer> {
     Let(Let<T, I>),
     Evaluate(Expr<T, I>),
-    Call {
-        function: ExportedName,
-        arguments: Vec<Expr<T, I>>,
-    },
+    Call(Call<T, I>),
     Control(Control<T, I>),
     Return(Option<Expr<T, I>>),
     Assign {
@@ -266,6 +264,21 @@ pub(crate) enum Statement<T, I = Integer> {
         value: Option<Expr<T, I>>,
     },
     Continue(LoopId),
+}
+
+#[derive(Debug, PartialEq)]
+pub(crate) struct Call<T, I = Integer> {
+    pub(crate) callee: Callee<T, I>,
+    pub(crate) arguments: Vec<Expr<T, I>>,
+}
+
+#[derive(Debug, PartialEq)]
+pub(crate) enum Callee<T, I = Integer> {
+    Function(ExportedName),
+    Method {
+        receiver: Box<Expr<T, I>>,
+        name: ExportedName,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -336,10 +349,7 @@ pub(crate) enum Kind<T, I = Integer> {
         left: Box<Expr<T, I>>,
         right: Box<Expr<T, I>>,
     },
-    Call {
-        function: ExportedName,
-        arguments: Vec<Expr<T, I>>,
-    },
+    Call(Call<T, I>),
     Unit(ExportedName),
     Struct {
         name: ExportedName,
@@ -584,7 +594,7 @@ impl<T, I> Statement<T, I> {
         match self {
             Statement::Let(Let { init, .. }) => init.iter().any(|value| value.any(holds)),
             Statement::Evaluate(value) => value.any(holds),
-            Statement::Call { arguments, .. } => arguments.iter().any(|value| value.any(holds)),
+            Statement::Call(call) => call.any(holds),
             Statement::Control(control) => control.any(holds),
             Statement::Return(value) | Statement::Break { value, .. } => {
                 value.iter().any(|value| value.any(holds))
@@ -616,17 +626,7 @@ impl<T, I> Statement<T, I> {
                 Statement::Let(Let { local, init })
             }
             Statement::Evaluate(value) => Statement::Evaluate(value.map(ty, integer, read)),
-            Statement::Call {
-                function,
-                arguments,
-            } => {
-                let arguments = arguments.into_iter();
-                let arguments = arguments.map(|argument| argument.map(ty, integer, read));
-                Statement::Call {
-                    function,
-                    arguments: arguments.collect(),
-                }
-            }
+            Statement::Call(call) => Statement::Call(call.map(ty, integer, read)),
             Statement::Control(control) => Statement::Control(control.map(ty, integer, read)),
             Statement::Return(value) => {
                 Statement::Return(value.map(|value| value.map(ty, integer, read)))
@@ -660,6 +660,42 @@ impl<T, I> Statement<T, I> {
                 operator,
                 value: value.map(ty, integer, read),
             },
+        }
+    }
+}
+
+impl<T, I> Call<T, I> {
+    fn any(&self, holds: &impl Fn(&T) -> bool) -> bool {
+        self.operands()
+            .into_iter()
+            .any(|operand| operand.any(holds))
+    }
+
+    pub(crate) fn operands(&self) -> Vec<&Expr<T, I>> {
+        let receiver = match &self.callee {
+            Callee::Function(_) => None,
+            Callee::Method { receiver, .. } => Some(&**receiver),
+        };
+        receiver.into_iter().chain(&self.arguments).collect()
+    }
+
+    fn map<U, J>(
+        self,
+        ty: &impl Fn(T) -> U,
+        integer: &impl Fn(I) -> J,
+        read: &HashSet<LocalId>,
+    ) -> Call<U, J> {
+        let arguments = self.arguments.into_iter();
+        let arguments = arguments.map(|argument| argument.map(ty, integer, read));
+        Call {
+            callee: match self.callee {
+                Callee::Function(name) => Callee::Function(name),
+                Callee::Method { receiver, name } => Callee::Method {
+                    receiver: Box::new(receiver.map(ty, integer, read)),
+                    name,
+                },
+            },
+            arguments: arguments.collect(),
         }
     }
 }
@@ -844,10 +880,8 @@ impl<T, I> Expr<T, I> {
                 value: left,
                 count: right,
             } => left.any(holds) || right.any(holds),
-            Kind::Call {
-                arguments: values, ..
-            }
-            | Kind::List(values) => values.iter().any(|value| value.any(holds)),
+            Kind::Call(call) => call.any(holds),
+            Kind::List(values) => values.iter().any(|value| value.any(holds)),
             Kind::Struct { fields, .. } => fields.iter().any(|(_, value)| value.any(holds)),
             Kind::Constructed(constructed) => {
                 let payload = constructed.payload();
@@ -901,16 +935,7 @@ impl<T, I> Expr<T, I> {
                 left: Box::new(left.map(ty, integer, read)),
                 right: Box::new(right.map(ty, integer, read)),
             },
-            Kind::Call {
-                function,
-                arguments,
-            } => Kind::Call {
-                function,
-                arguments: arguments
-                    .into_iter()
-                    .map(|argument| argument.map(ty, integer, read))
-                    .collect(),
-            },
+            Kind::Call(call) => Kind::Call(call.map(ty, integer, read)),
             Kind::Unit(name) => Kind::Unit(name),
             Kind::Struct { name, fields } => Kind::Struct {
                 name,

@@ -11,6 +11,7 @@ pub(crate) struct Name {
 pub(crate) struct File {
     pub(crate) uses: Vec<Name>,
     pub(crate) definitions: Vec<Definition>,
+    pub(crate) implementations: Vec<Implementation>,
     pub(crate) functions: Vec<Function>,
 }
 
@@ -52,6 +53,24 @@ pub(crate) struct Function {
     pub(crate) parameters: Vec<Parameter>,
     pub(crate) result: Option<Type>,
     pub(crate) body: Block,
+}
+
+#[derive(Debug, PartialEq)]
+pub(crate) struct Implementation {
+    pub(crate) of: NamedType,
+    pub(crate) functions: Vec<AssociatedFunction>,
+}
+
+#[derive(Debug, PartialEq)]
+pub(crate) struct AssociatedFunction {
+    pub(crate) receiver: Option<Receiver>,
+    pub(crate) function: Function,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum Receiver {
+    Value,
+    Reference,
 }
 
 #[derive(Debug, PartialEq)]

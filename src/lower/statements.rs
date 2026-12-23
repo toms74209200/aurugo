@@ -23,7 +23,10 @@ impl Destination {
             },
             Destination::Discard => match value {
                 go::Expr::Call {
-                    callee: callee @ (go::Callee::Item(_) | go::Callee::Helper { .. }),
+                    callee:
+                        callee @ (go::Callee::Item(_)
+                        | go::Callee::Method { .. }
+                        | go::Callee::Helper { .. }),
                     arguments,
                 } => go::Statement::Call { callee, arguments },
                 value => go::Statement::Discard(converted(value, ty)),
@@ -81,13 +84,8 @@ impl Lowering<'_, '_> {
                 statements.into_iter().chain(discard).collect()
             }
             Statement::Evaluate(value) => self.deliver(value, &Destination::Discard),
-            Statement::Call {
-                function,
-                arguments,
-            } => {
-                let arguments: Vec<_> = arguments.iter().collect();
-                let (before, arguments) = self.operands(&arguments);
-                let callee = go::Callee::Item(function.clone());
+            Statement::Call(call) => {
+                let (before, callee, arguments) = self.call(call);
                 let call = go::Statement::Call { callee, arguments };
                 before.into_iter().chain([call]).collect()
             }
