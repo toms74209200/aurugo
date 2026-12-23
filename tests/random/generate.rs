@@ -1152,12 +1152,46 @@ impl Generator {
             return "{}".to_string();
         }
         let (place, ty) = places[self.below(places.len())].clone();
+        if ty == Type::String && self.below(2) == 0 {
+            return self.change_of_text(&place, scope, depth);
+        }
         let operator = match Type::INTEGERS.contains(&ty) {
             true => self.one_of(&["=", "=", "+=", "-=", "*=", "/=", "%="]),
             false => "=",
         };
         let value = self.expr(ty, Literals::TypedByContext, scope, depth);
         format!("{place} {operator} {value}")
+    }
+
+    fn change_of_text(&mut self, place: &str, scope: &Scope, depth: u32) -> String {
+        let form = self.below(5);
+        if form == 0 {
+            return format!("{place}.clear()");
+        }
+        let added = self.added_text(&while_borrowed(scope), depth);
+        match form {
+            1 | 2 => format!("{place}.push_str({added})"),
+            _ => format!("{place} += {added}"),
+        }
+    }
+
+    fn added_text(&mut self, scope: &Scope, depth: u32) -> String {
+        match self.below(3) {
+            0 => format!("&{}", self.displayed(scope, depth)),
+            _ => {
+                let text = self.expr(Type::Str, Literals::TypedByContext, scope, depth);
+                format!("({text})")
+            }
+        }
+    }
+
+    fn displayed(&mut self, scope: &Scope, depth: u32) -> String {
+        let ty = match self.below(4) {
+            0 => Type::Bool,
+            _ => self.one_of(&Type::INTEGERS),
+        };
+        let value = self.expr(ty, Literals::WithSuffix, scope, depth);
+        format!("({value}).to_string()")
     }
 
     fn places(&self, scope: &Scope, ty: Type) -> Vec<(&'static str, String)> {
@@ -1955,9 +1989,21 @@ impl Generator {
                 let right = self.expr(operand, typed, scope, depth);
                 format!("({left} {operator} {right})")
             }
-            (13.., Type::String) => {
-                format!("{}.to_string()", self.text(scope, depth))
-            }
+            (13.., Type::String) => match self.below(5) {
+                0 => format!("{}.to_string()", self.text(scope, depth)),
+                1 => {
+                    let (borrow, from) =
+                        self.one_of(&[("", Type::Str), ("", Type::String), ("&", Type::String)]);
+                    let text = self.expr(from, typed, scope, depth);
+                    format!("String::from({borrow}({text}))")
+                }
+                2 => self.displayed(scope, depth),
+                _ => {
+                    let text = self.expr(ty, typed, scope, depth);
+                    let added = self.added_text(scope, depth);
+                    format!("(({text}) + {added})")
+                }
+            },
             (15, Type::Bool) => self.comparison_of_text(scope, depth),
             (16, Type::Bool) => format!("{}.is_empty()", self.text(scope, depth)),
             (14.., Type::Usize) => format!("{}.len()", self.text(scope, depth)),
@@ -2254,7 +2300,10 @@ impl Generator {
             Type::Unit => self.assignment(scope, 0),
             Type::Bool => self.one_of(&["true", "false"]).to_string(),
             Type::Str => self.one_of(&TEXTS).to_string(),
-            Type::String => format!("{}.to_string()", self.one_of(&TEXTS)),
+            Type::String => match self.below(6) {
+                0 => "String::new()".to_string(),
+                _ => format!("{}.to_string()", self.one_of(&TEXTS)),
+            },
             Type::Struct(id) => self.literal(id, scope, 0),
             Type::Enum(id) => match literals {
                 Literals::WithSuffix => self.typed_variant(id, scope, 0),
