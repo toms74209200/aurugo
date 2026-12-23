@@ -5,7 +5,9 @@ use crate::at_least_one::AtLeastOne;
 use crate::library::{Constructor, LibraryType};
 use crate::modules::ModuleId;
 use crate::names::ExportedName;
-use crate::primitive::{Ability, Arithmetic, Derived, Integer, Limit, Operator, Sign};
+use crate::primitive::{
+    Ability, Arithmetic, Derived, Integer, Limit, Operator, Padding, Sign, Width,
+};
 
 #[derive(Debug, PartialEq)]
 pub(crate) struct Program {
@@ -426,6 +428,24 @@ pub(crate) enum Statement<T, I = Integer> {
 }
 
 #[derive(Debug, PartialEq)]
+pub(crate) struct Message<T, I = Integer> {
+    pub(crate) arguments: Vec<Expr<T, I>>,
+    pub(crate) pieces: Vec<Piece>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct ArgumentId(pub(crate) usize);
+
+#[derive(Debug, PartialEq)]
+pub(crate) enum Piece {
+    Text(String),
+    Argument {
+        id: ArgumentId,
+        padding: Option<Padding<ArgumentId>>,
+    },
+}
+
+#[derive(Debug, PartialEq)]
 pub(crate) struct Call<T, I = Integer> {
     pub(crate) callee: Callee<T, I>,
     pub(crate) arguments: Vec<Expr<T, I>>,
@@ -559,7 +579,7 @@ pub(crate) enum Kind<T, I = Integer> {
         method: StrMethod,
         receiver: Box<Expr<T, I>>,
     },
-    Formatted(Box<Expr<T, I>>),
+    Formatted(Message<T, I>),
     Clone(Box<Expr<T, I>>),
     Object {
         passing: Passing,
@@ -875,6 +895,43 @@ impl<T, I> Statement<T, I> {
     }
 }
 
+impl Piece {
+    pub(crate) fn arguments(&self) -> Vec<ArgumentId> {
+        match self {
+            Piece::Text(_) => Vec::new(),
+            Piece::Argument {
+                id,
+                padding:
+                    Some(Padding {
+                        width: Width::Argument(width),
+                        ..
+                    }),
+            } => vec![*id, *width],
+            Piece::Argument { id, .. } => vec![*id],
+        }
+    }
+}
+
+impl<T, I> Message<T, I> {
+    fn any(&self, holds: &impl Fn(&T) -> bool) -> bool {
+        self.arguments.iter().any(|argument| argument.any(holds))
+    }
+
+    fn map<U, J>(
+        self,
+        ty: &impl Fn(T) -> U,
+        integer: &impl Fn(I) -> J,
+        read: &HashSet<LocalId>,
+    ) -> Message<U, J> {
+        let arguments = self.arguments.into_iter();
+        let arguments = arguments.map(|argument| argument.map(ty, integer, read));
+        Message {
+            arguments: arguments.collect(),
+            pieces: self.pieces,
+        }
+    }
+}
+
 impl<T, I> Call<T, I> {
     fn any(&self, holds: &impl Fn(&T) -> bool) -> bool {
         let mut operands = self.operands().into_iter();
@@ -1092,7 +1149,6 @@ impl<T, I> Expr<T, I> {
                 inside || place.any(holds)
             }
             Kind::Borrow(operand)
-            | Kind::Formatted(operand)
             | Kind::Clone(operand)
             | Kind::Dereference(operand)
             | Kind::Not(operand)
@@ -1120,6 +1176,7 @@ impl<T, I> Expr<T, I> {
                 count: right,
             } => left.any(holds) || right.any(holds),
             Kind::Call(call) => call.any(holds),
+            Kind::Formatted(message) => message.any(holds),
             Kind::List(values) => values.iter().any(|value| value.any(holds)),
             Kind::Struct { fields, .. } => fields.iter().any(|(_, value)| value.any(holds)),
             Kind::Constructed(constructed) => {
@@ -1194,7 +1251,7 @@ impl<T, I> Expr<T, I> {
                 passing,
                 value: Box::new(value.map(ty, integer, read)),
             },
-            Kind::Formatted(operand) => Kind::Formatted(Box::new(operand.map(ty, integer, read))),
+            Kind::Formatted(message) => Kind::Formatted(message.map(ty, integer, read)),
             Kind::Clone(operand) => Kind::Clone(Box::new(operand.map(ty, integer, read))),
             Kind::EmptyMap => Kind::EmptyMap,
             Kind::Repeated { value, count } => Kind::Repeated {

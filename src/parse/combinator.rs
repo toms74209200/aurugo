@@ -30,6 +30,17 @@ pub(crate) trait Parser<'a, T>: Fn(Input<'a>) -> Parsed<'a, T> {}
 
 impl<'a, T, P> Parser<'a, T> for P where P: Fn(Input<'a>) -> Parsed<'a, T> {}
 
+impl Failure {
+    fn since(self, start: Input<'_>) -> Self {
+        match self {
+            Failure::Declined(unexpected) if unexpected.unread < start.tokens.len() => {
+                Failure::Refused(unexpected)
+            }
+            settled => settled,
+        }
+    }
+}
+
 impl<'a> Input<'a> {
     pub(crate) fn new(tokens: &'a [Token<'a>]) -> Self {
         Input {
@@ -85,13 +96,21 @@ pub(crate) fn sequence<'a, V, T>(
     build: impl Fn(V) -> T,
 ) -> impl Parser<'a, T> {
     move |input| {
-        let (values, rest) = parts.parse(input).map_err(|failure| match failure {
-            Failure::Declined(unexpected) if unexpected.unread < input.tokens.len() => {
-                Failure::Refused(unexpected)
-            }
-            settled => settled,
-        })?;
+        let parsed = parts.parse(input);
+        let (values, rest) = parsed.map_err(|failure| failure.since(input))?;
         Ok((build(values), rest))
+    }
+}
+
+pub(crate) fn dependent<'a, A, B>(
+    first: impl Parser<'a, A>,
+    next: impl Fn(&A, Input<'a>) -> Parsed<'a, B>,
+) -> impl Parser<'a, (A, B)> {
+    move |input| {
+        let (value, after) = first(input)?;
+        let parsed = next(&value, after);
+        let (more, rest) = parsed.map_err(|failure| failure.since(input))?;
+        Ok(((value, more), rest))
     }
 }
 
@@ -321,6 +340,36 @@ mod tests {
         for (source, expected) in cases {
             let tokens = lex(source);
             let pair = sequence((symbol("("), symbol(")")), identity);
+            let unread = pair(Input::new(&tokens)).map(|(_, rest)| rest.tokens.len());
+            assert_eq!(unread, expected, "{source}");
+        }
+    }
+
+    #[test]
+    fn when_dependent_with_first_value_then_returns_what_the_parser_made_of_it_reads() {
+        let cases = [
+            ("( ) ;", Ok(1)),
+            ("[ ] ;", Ok(1)),
+            (
+                "; )",
+                Err(Failure::Declined(Unexpected {
+                    unread: 2,
+                    expected: "[",
+                })),
+            ),
+            (
+                "( ]",
+                Err(Failure::Refused(Unexpected {
+                    unread: 1,
+                    expected: ")",
+                })),
+            ),
+        ];
+        for (source, expected) in cases {
+            let tokens = lex(source);
+            let opening = |opening, closing| map(symbol(opening), move |()| closing);
+            let opening = either((opening("(", ")"), opening("[", "]")));
+            let pair = dependent(opening, |closing, input| symbol(closing)(input));
             let unread = pair(Input::new(&tokens)).map(|(_, rest)| rest.tokens.len());
             assert_eq!(unread, expected, "{source}");
         }

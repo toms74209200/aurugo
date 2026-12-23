@@ -69,7 +69,7 @@ pub(crate) fn integer(input: Input<'_>) -> Parsed<'_, (u128, Option<String>)> {
 
 pub(crate) fn string(input: Input<'_>) -> Parsed<'_, String> {
     let string = token("a string", |token| match &token.kind {
-        Kind::Text(value) => Some(value.clone()),
+        Kind::Text(text) => Some(text.value.clone()),
         _ => None,
     });
     string(input)

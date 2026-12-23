@@ -3,20 +3,21 @@ use std::ops::ControlFlow;
 
 use crate::at_least_one::AtLeastOne;
 use crate::parse::combinator::{
-    Input, Parsed, Parser, ahead, chain, either, expecting, many, map, nested, optional, separated,
-    sequence, token, until_break,
+    Input, Parsed, Parser, ahead, chain, dependent, either, expecting, many, map, nested, optional,
+    separated, sequence, token, until_break,
 };
+use crate::parse::format::format;
 use crate::parse::token::{
     enclosed, end, integer, keyword, label, lifetime, line, name, no_bracket, outer, own, string,
     symbol, word,
 };
 use crate::primitive::{Arithmetic, Division, Equality, Limit, Logical, Operator, Ordering, Sign};
 use crate::syntax::{
-    Arm, AssociatedFunction, Block, Bound, BoundArgument, Bounded, Content, Definition, Elements,
-    Expr, Field, Fields, File, Function, Generics, Implementation, Imported, Kind, Let, Listed,
-    LoopForm, Module, ModuleBody, Name, NamedType, Object, Over, Parameter, ParameterType, Path,
-    Pattern, PatternForm, QualifiedName, Receiver, Segment, Signature, Statement, Trait, Type, Use,
-    Variables, Variant, Visibility, Visible,
+    Argument, Arm, AssociatedFunction, Block, Bound, BoundArgument, Bounded, Content, Definition,
+    Elements, Expr, Field, Fields, File, Function, Generics, Implementation, Imported, Kind, Let,
+    Listed, LoopForm, Macro, Message, Module, ModuleBody, Name, NamedType, Object, Over, Parameter,
+    ParameterType, Path, Pattern, PatternForm, QualifiedName, Receiver, Segment, Signature,
+    Statement, Trait, Type, Use, Variables, Variant, Visibility, Visible,
 };
 
 enum Item {
@@ -868,7 +869,7 @@ fn named_before_block(input: Input<'_>) -> Parsed<'_, Kind> {
 
 enum AfterPath {
     Fields(Fields<Expr, (Name, Expr)>),
-    Elements(Elements),
+    Macro(Macro),
 }
 
 fn elements(input: Input<'_>) -> Parsed<'_, Elements> {
@@ -896,19 +897,68 @@ enum AfterFirst {
     More(Vec<Expr>),
 }
 
-fn with_name<'a>(values: impl Parser<'a, Fields<Expr, (Name, Expr)>>) -> impl Parser<'a, Kind> {
-    let elements = either((enclosed("[", elements, "]"), enclosed("(", elements, ")")));
-    let elements = sequence((symbol("!"), elements), |(_, elements)| {
-        AfterPath::Elements(elements)
+fn delimited<'a, T>(inside: impl Parser<'a, T>) -> impl Parser<'a, T> {
+    move |input| {
+        let delimited = either((
+            enclosed("(", &inside, ")"),
+            enclosed("[", &inside, "]"),
+            enclosed("{", &inside, "}"),
+        ));
+        delimited(input)
+    }
+}
+
+impl From<Expr> for Argument {
+    fn from(Expr { line, kind }: Expr) -> Self {
+        let name = match &kind {
+            Kind::Assign { place, .. } if let Kind::Local(name) = &place.kind => Some(name.clone()),
+            _ => None,
+        };
+        let value = match (&name, kind) {
+            (Some(_), Kind::Assign { value, .. }) => *value,
+            (_, kind) => Expr { line, kind },
+        };
+        Argument { name, value }
+    }
+}
+
+fn message(input: Input<'_>) -> Parsed<'_, Message> {
+    let arguments = sequence(
+        (symbol(","), separated(expr, symbol(","))),
+        |(_, values)| values.into_iter().map(Argument::from).collect(),
+    );
+    let message = sequence((format, optional(arguments)), |(pieces, arguments)| {
+        Message {
+            pieces,
+            arguments: arguments.unwrap_or_default(),
+        }
     });
-    let after = either((elements, map(values, AfterPath::Fields)));
+    message(input)
+}
+
+fn invocation<'a>(path: &Path, input: Input<'a>) -> Parsed<'a, Macro> {
+    match path.segments()[..] {
+        ["vec"] => map(delimited(elements), Macro::Vec)(input),
+        ["format"] => map(delimited(message), Macro::Format)(input),
+        _ => {
+            let statement = sequence((enclosed("{", unread, "}"), unread), |_| ());
+            let other = either((
+                enclosed("(", unread, ")"),
+                enclosed("[", unread, "]"),
+                statement,
+            ));
+            map(other, |()| Macro::Other(path.to_string()))(input)
+        }
+    }
+}
+
+fn with_name<'a>(values: impl Parser<'a, Fields<Expr, (Name, Expr)>>) -> impl Parser<'a, Kind> {
     let arguments = map(type_arguments, AfterColons::Arguments);
     let segment = either((arguments, map(either((name, outer)), AfterColons::Name)));
     let segment = sequence((symbol("::"), segment), |(_, segment)| segment);
-    let parts = (either((name, own)), many(segment), optional(after));
-    sequence(parts, |(first, more, after)| {
+    let path = sequence((either((name, own)), many(segment)), |(first, more)| {
         let start = Path::from(first);
-        let path = more.into_iter().fold(start, |path, segment| match segment {
+        more.into_iter().fold(start, |path, segment| match segment {
             AfterColons::Arguments(arguments) => {
                 let last = Segment {
                     arguments,
@@ -920,20 +970,25 @@ fn with_name<'a>(values: impl Parser<'a, Fields<Expr, (Name, Expr)>>) -> impl Pa
                 last: name.into(),
                 of: Some(path.into()),
             },
+        })
+    });
+    let values = map(values, AfterPath::Fields);
+    let with_after = dependent(path, move |path, input| {
+        let invocation = |input| invocation(path, input);
+        let invoked = sequence((symbol("!"), invocation), |(_, invoked)| {
+            AfterPath::Macro(invoked)
         });
-        match after {
-            Some(AfterPath::Elements(elements)) => {
-                let name = path.to_string();
-                Kind::Macro { name, elements }
-            }
-            Some(AfterPath::Fields(fields)) => Kind::Path { path, fields },
-            None if path.of.is_none() && path.last.arguments.is_empty() => {
-                Kind::Local(path.last.name.text)
-            }
-            None => {
-                let fields = Fields::Unit;
-                Kind::Path { path, fields }
-            }
+        optional(either((invoked, &values)))(input)
+    });
+    map(with_after, |(path, after)| match after {
+        Some(AfterPath::Macro(invoked)) => Kind::Macro(invoked),
+        Some(AfterPath::Fields(fields)) => Kind::Path { path, fields },
+        None if path.of.is_none() && path.last.arguments.is_empty() => {
+            Kind::Local(path.last.name.text)
+        }
+        None => {
+            let fields = Fields::Unit;
+            Kind::Path { path, fields }
         }
     })
 }

@@ -1,4 +1,4 @@
-use crate::parse::lexer::{Kind, Word};
+use crate::parse::lexer::{Kind, Text, Word};
 use crate::spelling::Spelling;
 
 pub(crate) fn quoted(text: &str) -> Option<(Kind<'_>, &str)> {
@@ -31,20 +31,33 @@ fn string(text: &str) -> Option<(Kind<'_>, &str)> {
     let start = text.len() - body.len();
     let body = &body[..end];
     let value = match prefix {
-        "" => unescaped(body),
-        "r" => Some(body.to_string()),
+        "" => read(body, first_character),
+        "r" => read(body, first_raw_character),
         _ => None,
     };
     let whole = &text[..start + end + closing.len()];
     Some((value.map_or(Kind::Unknown, Kind::Text), whole))
 }
 
-fn unescaped(body: &str) -> Option<String> {
-    let read = std::iter::successors(first_character(body), |(_, rest)| first_character(rest));
-    let read: Vec<(Option<char>, &str)> = read.collect();
-    let unread = read.last().map_or(body, |(_, rest)| rest);
-    let characters = read.iter().filter_map(|(character, _)| *character);
-    unread.is_empty().then(|| characters.collect())
+type First = fn(&str) -> Option<(Option<char>, &str)>;
+
+fn read(body: &str, first: First) -> Option<Text> {
+    let read = std::iter::successors(first(body), |(_, rest)| first(rest));
+    let start = (Text::default(), body);
+    let (text, unread) = read.fold(start, |(mut text, unread), (character, rest)| {
+        let passed = &unread[..unread.len() - rest.len()];
+        text.value.extend(character);
+        let ends = passed.matches('\n').map(|_| text.value.len());
+        text.line_ends.extend(ends);
+        (text, rest)
+    });
+    unread.is_empty().then_some(text)
+}
+
+fn first_raw_character(text: &str) -> Option<(Option<char>, &str)> {
+    let mut characters = text.chars();
+    let first = characters.next()?;
+    Some((Some(first), characters.as_str()))
 }
 
 fn first_character(text: &str) -> Option<(Option<char>, &str)> {
@@ -118,7 +131,8 @@ mod tests {
             (r#""\\\n""#, "\\\n"),
         ];
         for (text, value) in cases {
-            let kind = Kind::Text(value.to_string());
+            let (value, line_ends) = (value.to_string(), Vec::new());
+            let kind = Kind::Text(Text { value, line_ends });
             assert_eq!(quoted(text), Some((kind, text)), "{text}");
         }
     }
@@ -126,22 +140,32 @@ mod tests {
     #[test]
     fn when_quoted_with_backslash_at_line_end_then_returns_text_without_the_indent() {
         let cases = [
-            ("\"a\\\n  b\"", "ab"),
-            ("\"a \\\n\n \t\r b\nc\"", "a b\nc"),
-            ("\"a\\\n\u{a0}b\"", "a\u{a0}b"),
-            ("\"a\\\n\"", "a"),
+            ("\"a\\\n  b\"", "ab", vec![1]),
+            ("\"a \\\n\n \t\r b\nc\"", "a b\nc", vec![2, 2, 4]),
+            ("\"a\\\n\u{a0}b\"", "a\u{a0}b", vec![1]),
+            ("\"a\\\n\"", "a", vec![1]),
         ];
-        for (text, value) in cases {
-            let kind = Kind::Text(value.to_string());
+        for (text, value, line_ends) in cases {
+            let value = value.to_string();
+            let kind = Kind::Text(Text { value, line_ends });
             assert_eq!(quoted(text), Some((kind, text)), "{text}");
         }
     }
 
     #[test]
     fn when_quoted_with_plain_characters_then_returns_them_as_written() {
-        for value in ["a\n  b\n", "// a", "/* a", "値 é e\u{301}", "'a", "r#b"] {
+        let cases = [
+            ("a\n  b\n", vec![2, 6]),
+            ("// a", vec![]),
+            ("/* a", vec![]),
+            ("値 é e\u{301}", vec![]),
+            ("'a", vec![]),
+            ("r#b", vec![]),
+        ];
+        for (value, line_ends) in cases {
             let text = format!("\"{value}\"");
-            let kind = Kind::Text(value.to_string());
+            let value = value.to_string();
+            let kind = Kind::Text(Text { value, line_ends });
             assert_eq!(quoted(&text), Some((kind, text.as_str())), "{text}");
         }
     }
@@ -149,13 +173,14 @@ mod tests {
     #[test]
     fn when_quoted_with_raw_string_then_returns_backslashes_as_written() {
         let cases = [
-            (r#"r"a\n\""#, r"a\n\"),
-            (r##"r#"a"b"#"##, r#"a"b"#),
-            (r###"r##"a"#b"##"###, r##"a"#b"##),
-            ("r\"a\nb\"", "a\nb"),
+            (r#"r"a\n\""#, r"a\n\", vec![]),
+            (r##"r#"a"b"#"##, r#"a"b"#, vec![]),
+            (r###"r##"a"#b"##"###, r##"a"#b"##, vec![]),
+            ("r\"a\nb\"", "a\nb", vec![2]),
         ];
-        for (text, value) in cases {
-            let kind = Kind::Text(value.to_string());
+        for (text, value, line_ends) in cases {
+            let value = value.to_string();
+            let kind = Kind::Text(Text { value, line_ends });
             assert_eq!(quoted(text), Some((kind, text)), "{text}");
         }
     }

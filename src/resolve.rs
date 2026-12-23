@@ -2170,6 +2170,8 @@ mod tests {
             "let b = 1; let c = b == a; let d = b == 1i8; 1",
             "let b = if true { a } else { 1i8 }; 1",
             "let b = { let c = 1i8; c } + a; 1",
+            "format!(\"{}\", Some(a)); 1",
+            "format!(\"{:1$}\", 1, a); 1",
         ];
         for body in cases {
             let source = format!("fn f(a: u8) -> u8 {{ {body} }}");
@@ -2647,6 +2649,17 @@ mod tests {
             ),
             ("use a::Vec;", "use of", "a::Vec"),
             ("fn f() -> usize { a!() }", "macro", "a"),
+            ("fn f() { a::println!() }", "macro", "a::println"),
+            ("fn f() { format!(\"{:?}\", 1); }", "format option", "?"),
+            ("fn f() { format!(\"{} {}\", 1); }", "missing argument", "1"),
+            (
+                "fn f(a: u8) { format!(\"{a} {}\"); }",
+                "missing argument",
+                "0",
+            ),
+            ("fn f() { format!(\"{}\", 1, 2); }", "unused argument", "1"),
+            ("fn f() { format!(\"\", a = 2); }", "unused argument", "a"),
+            ("fn f() { format!(\"{a}\"); }", "name", "a"),
             ("fn f() -> Vec<u8> { Vec::of(1) }", "path", "Vec::of"),
             ("fn f() -> Vec<u8> { Vec::new }", "path", "Vec::new"),
             ("fn f() -> Vec<u8> { Vec::new(1) }", "path", "Vec::new"),

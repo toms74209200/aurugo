@@ -1,4 +1,5 @@
 mod combinator;
+mod format;
 mod grammar;
 mod lexer;
 mod quoted;
@@ -47,11 +48,11 @@ mod tests {
         Arithmetic, Division, Equality, Limit, Logical, Operator, Ordering, Sign,
     };
     use crate::syntax::{
-        Arm, Block, Bound, BoundArgument, Bounded, Content, Definition, Elements, Expr, Field,
-        Fields, Function, Generics, Imported, Kind, Let, Listed, LoopForm, Module, ModuleBody,
-        ModuleItems, Name, NamedType, Object, Over, Parameter, ParameterType, Path, Pattern,
-        PatternForm, QualifiedName, Receiver, Segment, Signature, Statement, Type, Use, Variables,
-        Variant, Visibility, Visible,
+        Argument, Arm, Block, Bound, BoundArgument, Bounded, Content, Definition, Elements, Expr,
+        Field, Fields, Function, Generics, Imported, Kind, Let, Listed, LoopForm, Macro, Message,
+        Module, ModuleBody, ModuleItems, Name, NamedType, Object, Over, Parameter, ParameterType,
+        Path, Pattern, PatternForm, QualifiedName, Receiver, Segment, Signature, Statement, Type,
+        Use, Variables, Variant, Visibility, Visible,
     };
     use std::hash::{BuildHasher, RandomState};
 
@@ -303,7 +304,10 @@ mod tests {
             ("use a::{b c};", "c", "}"),
             ("use *;", "*", "a name"),
             ("use a as self;", "self", "_"),
-            ("fn f() { a! { b } }", "{", "("),
+            ("fn f() { a! b }", "b", "{"),
+            ("fn f() { format!() }", ")", "a format string"),
+            ("fn f() { format!(b) }", "b", "a format string"),
+            ("fn f() { format!(\"{b\") }", "\"{b\"", "a format string"),
             ("fn f() { a[] }", "]", "an expression"),
             ("fn f() { a[1..] }", "..", "]"),
             ("fn f() { if a { b } else { c } [0] }", "[", "an expression"),
@@ -2209,7 +2213,7 @@ mod tests {
     }
 
     #[test]
-    fn when_parse_with_macro_then_returns_its_elements() {
+    fn when_parse_with_vec_then_returns_its_elements() {
         let value = |text: &str| Expr {
             line: 1,
             kind: Kind::Local(text.to_string()),
@@ -2219,22 +2223,70 @@ mod tests {
             count: Box::new(value("b")),
         };
         let cases = [
-            ("vec![]", "vec", Elements::Listed(vec![])),
-            ("vec![a]", "vec", Elements::Listed(vec![value("a")])),
-            ("vec![a,]", "vec", Elements::Listed(vec![value("a")])),
+            ("vec![]", Elements::Listed(vec![])),
+            ("vec![a]", Elements::Listed(vec![value("a")])),
+            ("vec![a,]", Elements::Listed(vec![value("a")])),
             (
                 "vec![a, b, c]",
-                "vec",
                 Elements::Listed(vec![value("a"), value("b"), value("c")]),
             ),
-            ("vec![a; b]", "vec", repeated()),
-            ("vec!(a; b)", "vec", repeated()),
-            ("b::c!(a)", "b::c", Elements::Listed(vec![value("a")])),
+            ("vec![a; b]", repeated()),
+            ("vec!(a; b)", repeated()),
+            ("vec! { a; b }", repeated()),
         ];
-        for (written, name, elements) in cases {
+        for (written, elements) in cases {
             let file = parse(0, &format!("fn f() {{ {written} }}")).unwrap();
-            let name = name.to_string();
-            let kind = Kind::Macro { name, elements };
+            let kind = Kind::Macro(Macro::Vec(elements));
+            let expected = Some(Box::new(Expr { line: 1, kind }));
+            assert_eq!(
+                file.items.functions[0].item.body.value, expected,
+                "{written}"
+            );
+        }
+    }
+
+    #[test]
+    fn when_parse_with_arguments_of_a_message_then_returns_the_names_before_equals_signs() {
+        let value = |text: &str| Expr {
+            line: 1,
+            kind: Kind::Local(text.to_string()),
+        };
+        let file = parse(0, "fn f() { format!(\"\", a, b = c, *d = e,) }").unwrap();
+        let assigned = Expr {
+            line: 1,
+            kind: Kind::Assign {
+                place: Box::new(Expr {
+                    line: 1,
+                    kind: Kind::Dereference(Box::new(value("d"))),
+                }),
+                value: Box::new(value("e")),
+            },
+        };
+        let arguments = [
+            (None, value("a")),
+            (Some("b".to_string()), value("c")),
+            (None, assigned),
+        ];
+        let arguments = arguments.map(|(name, value)| Argument { name, value });
+        let kind = Kind::Macro(Macro::Format(Message {
+            pieces: vec![],
+            arguments: arguments.into(),
+        }));
+        let expected = Some(Box::new(Expr { line: 1, kind }));
+        assert_eq!(file.items.functions[0].item.body.value, expected);
+    }
+
+    #[test]
+    fn when_parse_with_other_macro_then_returns_its_name_whatever_is_inside() {
+        let cases = [
+            ("a!(b)", "a"),
+            ("a!(b => c, _ | d)", "a"),
+            ("a::b![{ ; }]", "a::b"),
+            ("a! { b => c }", "a"),
+        ];
+        for (written, name) in cases {
+            let file = parse(0, &format!("fn f() {{ {written} }}")).unwrap();
+            let kind = Kind::Macro(Macro::Other(name.to_string()));
             let expected = Some(Box::new(Expr { line: 1, kind }));
             assert_eq!(
                 file.items.functions[0].item.body.value, expected,
