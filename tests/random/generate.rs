@@ -1,7 +1,6 @@
 use std::io::Error;
-use std::path::PathBuf;
+use std::path::Path;
 
-const SEED: u64 = 5;
 const FUNCTIONS: usize = 2000;
 const MODULES: usize = 4;
 const DEEPEST: u32 = 5;
@@ -2674,8 +2673,12 @@ fn while_borrowed(scope: &Scope) -> Scope {
 }
 
 fn main() -> Result<(), Error> {
-    let directory = std::env::args_os().nth(1).map(PathBuf::from);
-    let directory = directory.ok_or(Error::other("usage: random_programs <directory>"))?;
+    let arguments: Vec<String> = std::env::args().skip(1).collect();
+    let [directory, seed] = arguments.as_slice() else {
+        return Err(Error::other("usage: random_programs <directory> <seed>"));
+    };
+    let directory = Path::new(directory);
+    let seed = seed.parse().map_err(Error::other)?;
 
     let types = Type::all();
     let known = types.iter().map(|ty| {
@@ -2689,7 +2692,7 @@ fn main() -> Result<(), Error> {
     let mut generator = Generator {
         structs: vec![],
         enums: vec![],
-        state: SEED,
+        state: seed,
         calls: 0,
         result: Type::Bool,
         loops: vec![],

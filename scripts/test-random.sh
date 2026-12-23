@@ -1,6 +1,8 @@
 #!/bin/bash
 set -u
 
+[ $# -le 1 ] || { echo "usage: test-random.sh [<seed>]" >&2; exit 2; }
+seed=${1:-5}
 root=$(git rev-parse --show-toplevel) || exit 2
 cd "$root" || exit 2
 for tool in cargo rustc go gofmt; do
@@ -10,7 +12,7 @@ cargo build --quiet || exit 2
 work=$(mktemp -d) || exit 2
 trap 'rm -rf "$work"' EXIT
 mkdir -p "$work/go/sample" || exit 2
-cargo run --quiet --example random_programs -- "$work" || exit 2
+cargo run --quiet --example random_programs -- "$work" "$seed" || exit 2
 
 if ! target/debug/aurugo "$work/sample.rs" "$work/go/sample"; then
 	echo "FAIL aurugo rejects a random program"
