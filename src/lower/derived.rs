@@ -151,7 +151,7 @@ impl Support<'_> {
         let parameters = self.named.parameters.iter().cloned();
         let parameters = parameters.map(|name| go::Type::Named(name.into()));
         let parameters: Vec<go::Type> = parameters.collect();
-        let item = |name: &ExportedName| go::Item {
+        let item = |name: &ExportedName| go::Instance {
             name: name.clone(),
             arguments: parameters.clone(),
         };
@@ -225,7 +225,7 @@ impl Support<'_> {
         self.taken(&mut Scope::default(), &functions)
     }
 
-    fn clone_method(&mut self, of: &go::Item, fields: &[(StoredField, &Type)]) -> go::Method {
+    fn clone_method(&mut self, of: &go::Instance, fields: &[(StoredField, &Type)]) -> go::Method {
         let receiver = Scope::default().introduce("a");
         let changes = fields.iter().filter_map(|(field, ty)| {
             let derived = Derived::Clone;
@@ -254,7 +254,11 @@ impl Support<'_> {
         }
     }
 
-    fn equal_variant(&mut self, of: &go::Item, fields: &[(StoredField, &Type)]) -> go::EqualMethod {
+    fn equal_variant(
+        &mut self,
+        of: &go::Instance,
+        fields: &[(StoredField, &Type)],
+    ) -> go::EqualMethod {
         let mut scope = Scope::default();
         let [receiver, other, same] = ["a", "other", "b"].map(|name| scope.introduce(name));
         let holds = scope.introduce(&format!("is{}", of.name));

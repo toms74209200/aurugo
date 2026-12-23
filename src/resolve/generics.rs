@@ -7,7 +7,7 @@ use crate::program::{Constraint, FunctionId, ParameterId, TraitId, Type, TypeId}
 use crate::resolve::{Declaration, Inside, Sharing, Types};
 use crate::syntax;
 
-pub(super) struct Parameter {
+pub(super) struct BoundedParameter {
     pub(super) name: String,
     pub(super) copying: Copying,
     pub(super) is_compared: bool,
@@ -21,7 +21,7 @@ pub(super) enum Copying {
     Always,
 }
 
-impl Parameter {
+impl BoundedParameter {
     pub(super) fn has(&self, derived: Derived) -> bool {
         match derived {
             Derived::Clone => self.copying > Copying::Never,
@@ -94,7 +94,7 @@ fn meaning(types: Types<'_>, of: &syntax::Name, bound: &syntax::Bound) -> Result
         ("Ord" | "PartialOrd", []) => Ok(Meaning::Ability(Ability::Ordered)),
         (
             "Add" | "Sub" | "Mul" | "Div" | "Rem" | "Neg",
-            [syntax::Argument::Assigned(output, ty)],
+            [syntax::BoundArgument::Assigned(output, ty)],
         ) if output.text == "Output" && is_own(ty) => Ok(Meaning::Ability(Ability::Calculated)),
         ("AddAssign" | "SubAssign" | "MulAssign" | "DivAssign" | "RemAssign", []) => {
             Ok(Meaning::Ability(Ability::Calculated))
@@ -106,7 +106,7 @@ fn meaning(types: Types<'_>, of: &syntax::Name, bound: &syntax::Bound) -> Result
 pub(super) fn parameters(
     types: Types<'_>,
     generics: &[&syntax::Generics],
-) -> Result<Vec<Parameter>, Error> {
+) -> Result<Vec<BoundedParameter>, Error> {
     let parameters = generics.iter().flat_map(|generics| &generics.parameters);
     let conditions = generics.iter().flat_map(|generics| &generics.conditions);
     let known = |condition: &&syntax::Bounded| {
@@ -127,7 +127,7 @@ pub(super) fn parameters(
         let mut bounds = std::iter::once(declared)
             .chain(conditions)
             .flat_map(|bounded| &bounded.bounds);
-        let parameter = Parameter {
+        let parameter = BoundedParameter {
             name: name.text.clone(),
             copying: Copying::Never,
             is_compared: false,
@@ -141,9 +141,9 @@ pub(super) fn parameters(
 }
 
 pub(super) fn raised(
-    mut parameters: Vec<Parameter>,
+    mut parameters: Vec<BoundedParameter>,
     compared: impl IntoIterator<Item = ParameterId>,
-) -> Vec<Parameter> {
+) -> Vec<BoundedParameter> {
     for id in compared {
         let ability = &mut parameters[id.0].constraint.ability;
         *ability = (*ability).max(Ability::Comparable);
@@ -191,7 +191,7 @@ pub(super) struct Context<'a> {
     pub(super) declarations: &'a [Declaration<'a>],
     pub(super) sharing: &'a Sharing,
     pub(super) by_functions: &'a HashSet<(TypeId, TraitId)>,
-    pub(super) parameters: &'a [Parameter],
+    pub(super) parameters: &'a [BoundedParameter],
 }
 
 pub(super) struct Misfit {

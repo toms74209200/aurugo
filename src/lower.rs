@@ -158,13 +158,13 @@ fn ty(named: Named<'_>, written: &Type) -> go::Type {
     }
 }
 
-fn item(named: Named<'_>, of: &Type, name: &ExportedName) -> go::Item {
+fn item(named: Named<'_>, of: &Type, name: &ExportedName) -> go::Instance {
     let arguments = match of {
         Type::Defined(_, arguments) => &arguments[..],
         _ => &[],
     };
     let arguments = arguments.iter();
-    go::Item {
+    go::Instance {
         name: name.clone(),
         arguments: arguments.map(|argument| ty(named, argument)).collect(),
     }

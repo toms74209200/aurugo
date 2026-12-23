@@ -13,7 +13,7 @@ use crate::program::{
     Local, LocalId, Lookup, ParameterId, Passing, Receiver, Statement, StoredField, StrMethod,
     Type, TypeId, TypeParameter, Usage,
 };
-use crate::resolve::generics::{Context, Node, Of, Parameter};
+use crate::resolve::generics::{BoundedParameter, Context, Node, Of};
 use crate::resolve::inference::methods::Sought;
 use crate::resolve::inference::statements::{Enclosing, End, Evaluated};
 use crate::resolve::unknowns::{
@@ -21,8 +21,8 @@ use crate::resolve::unknowns::{
     Within,
 };
 use crate::resolve::{
-    Associated, Conversion, Declaration, DeclaredFunction, Field, HASH_MAP, Inside, Items, Own,
-    Owner, Signature, Source, Target, Types, Variant, integer, ty, value_type,
+    Associated, CalledFunction, Conversion, Declaration, DeclaredFunction, Field, HASH_MAP, Inside,
+    Items, Own, Owner, Signature, Source, Types, Variant, integer, ty, value_type,
 };
 use crate::syntax;
 
@@ -110,7 +110,7 @@ fn str_method(name: &str) -> Option<(StrMethod, Value)> {
 struct Inference<'a> {
     items: &'a Items<'a>,
     types: Types<'a>,
-    parameters: &'a [Parameter],
+    parameters: &'a [BoundedParameter],
     changing: Option<LocalId>,
     locals: Vec<(String, Inferred)>,
     reads: Vec<LocalId>,
@@ -470,14 +470,16 @@ impl<'a> Inference<'a> {
         &mut self,
         line: usize,
         called: &syntax::NamedType,
-        (target, of): (Target<'a>, Option<Inferred>),
+        (target, of): (CalledFunction<'a>, Option<Inferred>),
     ) -> Result<(Within, Invoked<Inferred>), Error> {
         let (declared, owner) = match target {
-            Target::OfTrait(method) => {
+            CalledFunction::OfTrait(method) => {
                 return Ok((Within::Function, Invoked::Plain(method.name.clone())));
             }
-            Target::Function(declared) => (declared, None),
-            Target::Associated(associated) => (&associated.function, Some(&associated.owner)),
+            CalledFunction::Function(declared) => (declared, None),
+            CalledFunction::Associated(associated) => {
+                (&associated.function, Some(&associated.owner))
+            }
         };
         let function = declared.id;
         let of_function = Of::Function(function);

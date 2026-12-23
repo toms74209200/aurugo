@@ -5,7 +5,7 @@ use std::rc::Rc;
 use crate::library::LibraryType;
 use crate::primitive::{Ability, Integer};
 use crate::program::{Constraint, ParameterId, TooManyParts, TraitId, Type, TypeId};
-use crate::resolve::generics::{Of, Parameter};
+use crate::resolve::generics::{BoundedParameter, Of};
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) enum Inferred {
@@ -191,7 +191,7 @@ impl<'a> Unknowns<'a> {
         &mut self,
         line: usize,
         instantiated: Of,
-        parameters: &'a [Parameter],
+        parameters: &'a [BoundedParameter],
     ) -> Slots {
         let arguments = parameters.iter().map(|parameter| Argument {
             origin: Origin {

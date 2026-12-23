@@ -22,7 +22,7 @@ struct ArmOfConstants<'a> {
 }
 
 struct ArmOfVariants<'a> {
-    variants: AtLeastOne<go::Item>,
+    variants: AtLeastOne<go::Instance>,
     bindings: &'a [(ExportedName, LocalId)],
     body: &'a Block<Type>,
 }
@@ -66,7 +66,7 @@ impl<'a> Selection<'a> {
 
 struct Assertion {
     subject: go::Subject,
-    variant: go::Item,
+    variant: go::Instance,
     value: LocalName,
     usage: Usage,
     holds: LocalName,
@@ -389,7 +389,7 @@ impl Lowering<'_, '_> {
     fn asserted(
         &mut self,
         assertions: &mut Assertions,
-        variant: go::Item,
+        variant: go::Instance,
         subject: &go::Subject,
         usage: Usage,
     ) -> (LocalName, LocalName) {

@@ -40,7 +40,7 @@ pub(crate) enum Methods {
 
 #[derive(Debug, PartialEq)]
 pub(crate) struct Method {
-    pub(crate) of: Item,
+    pub(crate) of: Instance,
     pub(crate) receiver: LocalName,
     pub(crate) body: Vec<Statement>,
 }
@@ -89,15 +89,15 @@ pub(crate) struct Constraint {
 }
 
 #[derive(Debug, Clone, PartialEq)]
-pub(crate) struct Item {
+pub(crate) struct Instance {
     pub(crate) name: ExportedName,
     pub(crate) arguments: Vec<Type>,
 }
 
-impl From<ExportedName> for Item {
+impl From<ExportedName> for Instance {
     fn from(name: ExportedName) -> Self {
         let arguments = Vec::new();
-        Item { name, arguments }
+        Instance { name, arguments }
     }
 }
 
@@ -106,7 +106,7 @@ pub(crate) enum Type {
     Bool,
     Integer(Integer),
     String,
-    Named(Item),
+    Named(Instance),
     Option(Box<Type>),
     Result(Box<Type>, Box<Type>),
     Box(Box<Type>),
@@ -150,7 +150,7 @@ pub(crate) enum Statement {
     TypeSwitch {
         name: Option<LocalName>,
         subject: Expr,
-        cases: Vec<(AtLeastOne<Item>, Vec<Statement>)>,
+        cases: Vec<(AtLeastOne<Instance>, Vec<Statement>)>,
         otherwise: Vec<Statement>,
     },
     ConditionSwitch {
@@ -161,7 +161,7 @@ pub(crate) enum Statement {
         value: Option<LocalName>,
         holds: LocalName,
         subject: Subject,
-        variant: Item,
+        variant: Instance,
     },
     Panic,
     Block(Vec<Statement>),
@@ -292,7 +292,7 @@ pub(crate) enum Expr {
         arguments: Vec<Expr>,
     },
     Struct {
-        item: Item,
+        item: Instance,
         fields: Vec<(ExportedName, Expr)>,
     },
     Field {
@@ -317,10 +317,10 @@ pub(crate) enum Expr {
 
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Callee {
-    Item(Item),
+    Item(Instance),
     Method {
         receiver: Box<Expr>,
-        method: Item,
+        method: Instance,
     },
     Helper {
         helper: HelperName,
@@ -414,7 +414,7 @@ impl Display for File {
             let parameters = type_parameters.iter();
             let parameters = parameters.map(|parameter| parameter.name.clone().into());
             let parameters: Vec<Type> = parameters.map(Type::Named).collect();
-            let item = |name: &ExportedName| Item {
+            let item = |name: &ExportedName| Instance {
                 name: name.clone(),
                 arguments: parameters.clone(),
             };
@@ -686,7 +686,7 @@ impl Display for Constraint {
     }
 }
 
-impl Display for Item {
+impl Display for Instance {
     fn fmt(&self, f: &mut Formatter<'_>) -> Result {
         write!(f, "{}", self.name)?;
         if self.arguments.is_empty() {

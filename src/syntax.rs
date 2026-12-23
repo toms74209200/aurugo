@@ -78,11 +78,11 @@ pub(crate) struct Bounded {
 #[derive(Debug, PartialEq)]
 pub(crate) struct Bound {
     pub(crate) name: Name,
-    pub(crate) arguments: Vec<Argument>,
+    pub(crate) arguments: Vec<BoundArgument>,
 }
 
 #[derive(Debug, PartialEq)]
-pub(crate) enum Argument {
+pub(crate) enum BoundArgument {
     Type(Type),
     Assigned(Name, Type),
 }

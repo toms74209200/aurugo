@@ -6,7 +6,7 @@ use crate::names::ExportedName;
 use crate::program::{Invoked, ParameterId, Type, TypeParameter};
 
 pub(super) struct Applied {
-    pub(super) item: go::Item,
+    pub(super) item: go::Instance,
     pub(super) functions: Vec<go::Expr>,
 }
 
@@ -100,7 +100,7 @@ impl Lowering<'_, '_> {
             functions.map(|(id, derived)| self.support.function(*derived, &type_arguments[id.0]));
         Applied {
             functions: functions.collect(),
-            item: go::Item {
+            item: go::Instance {
                 name: function.name.clone(),
                 arguments: match is_inferred {
                     true => Vec::new(),

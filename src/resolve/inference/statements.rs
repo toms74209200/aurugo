@@ -6,7 +6,7 @@ use crate::program::{
 };
 use crate::resolve::inference::{Inference, OpenExpr, common};
 use crate::resolve::unknowns::{Inferred, Unknown, Value, Within};
-use crate::resolve::{Target, ty};
+use crate::resolve::{CalledFunction, ty};
 use crate::syntax;
 
 type OpenStatement = Statement<Inferred, Unknown>;
@@ -485,7 +485,7 @@ impl<'a> Inference<'a> {
         &mut self,
         line: usize,
         called: &syntax::NamedType,
-        (target, of): (Target<'a>, Option<Inferred>),
+        (target, of): (CalledFunction<'a>, Option<Inferred>),
         arguments: &[syntax::Expr],
     ) -> Result<Evaluated, Error> {
         let signature = target.signature();
@@ -531,13 +531,13 @@ impl<'a> Inference<'a> {
                 function,
                 arguments,
             } if let Some(declared) = self.items.functions.get(function.name.text.as_str()) => {
-                let target = (Target::Function(declared), None);
+                let target = (CalledFunction::Function(declared), None);
                 self.called_with(line, function, target, arguments)
             }
             syntax::Kind::Variant { path, fields }
                 if let Some((associated, arguments)) = self.associated(path, fields) =>
             {
-                let target = Target::Associated(associated);
+                let target = CalledFunction::Associated(associated);
                 let called = &path.variant;
                 let syntax::NamedType {
                     name,

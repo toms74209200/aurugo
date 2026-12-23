@@ -35,9 +35,9 @@ mod tests {
         Arithmetic, Division, Equality, Limit, Logical, Operator, Ordering, Sign,
     };
     use crate::syntax::{
-        Argument, Arm, Block, Bound, Bounded, Content, Definition, Elements, Expr, Field, Fields,
-        Function, Generics, Kind, Let, Listed, LoopForm, Name, NamedType, Over, Parameter, Path,
-        Pattern, PatternForm, Receiver, Signature, Statement, Type, Variables, Variant,
+        Arm, Block, Bound, BoundArgument, Bounded, Content, Definition, Elements, Expr, Field,
+        Fields, Function, Generics, Kind, Let, Listed, LoopForm, Name, NamedType, Over, Parameter,
+        Path, Pattern, PatternForm, Receiver, Signature, Statement, Type, Variables, Variant,
     };
 
     #[test]
@@ -602,8 +602,8 @@ mod tests {
             bounds,
         };
         let arguments = vec![
-            Argument::Type(value("u8")),
-            Argument::Assigned(name("D"), value("E")),
+            BoundArgument::Type(value("u8")),
+            BoundArgument::Assigned(name("D"), value("E")),
         ];
         let expected = Generics {
             parameters: vec![

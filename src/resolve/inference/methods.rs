@@ -7,7 +7,7 @@ use crate::program::{
 use crate::resolve::inference::statements::{End, Evaluated};
 use crate::resolve::inference::{Inference, Obligation, OpenExpr, str_method};
 use crate::resolve::unknowns::{Inferred, Mismatch, Origin, Slot, Value};
-use crate::resolve::{Inside, Target};
+use crate::resolve::{CalledFunction, Inside};
 use crate::syntax;
 
 pub(super) struct Sought {
@@ -57,14 +57,17 @@ impl<'a> Inference<'a> {
             let methods = traits.iter().map(|id| self.items.methods.get(&(*id, name)));
             methods.flatten().next().map(|declared| {
                 let receiver = (declared.receiver, Position::BeforeName);
-                (receiver, Target::OfTrait(declared))
+                (receiver, CalledFunction::OfTrait(declared))
             })
         };
         let written = match value {
             Value::Defined(id, _) => {
                 let associated = self.items.associated.get(&(id, name));
                 associated.and_then(|associated| {
-                    Some((associated.owner.receiver?, Target::Associated(associated)))
+                    Some((
+                        associated.owner.receiver?,
+                        CalledFunction::Associated(associated),
+                    ))
                 })
             }
             Value::Object(id) => of_traits(&[id]),
@@ -207,7 +210,7 @@ impl<'a> Inference<'a> {
         line: usize,
         called: &syntax::NamedType,
         receiver: OpenExpr,
-        ((passed, position), target): ((syntax::Receiver, Position), Target<'a>),
+        ((passed, position), target): ((syntax::Receiver, Position), CalledFunction<'a>),
         arguments: &[syntax::Expr],
     ) -> Result<Evaluated, Error> {
         let signature = target.signature();

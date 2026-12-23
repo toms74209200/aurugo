@@ -17,8 +17,8 @@ use crate::program::{
     Type, TypeId, TypeParameter,
 };
 use crate::resolve::generics::{
-    Context, Keyed, Node, Of, Parameter, Passed, compared_in, grouped, growing, in_keys, mentions,
-    raised, spread,
+    BoundedParameter, Context, Keyed, Node, Of, Passed, compared_in, grouped, growing, in_keys,
+    mentions, raised, spread,
 };
 use crate::resolve::inference::Resolved;
 use crate::syntax;
@@ -31,7 +31,7 @@ struct Types<'a> {
     definitions: &'a [syntax::Definition],
     traits: &'a HashMap<&'a str, TraitId>,
     written_traits: &'a [syntax::Trait],
-    parameters: &'a [Parameter],
+    parameters: &'a [BoundedParameter],
     own: Option<Own<'a>>,
 }
 
@@ -86,13 +86,17 @@ impl Sharing {
 struct Declaration<'a> {
     rust_name: &'a syntax::Name,
     name: ExportedName,
-    parameters: Vec<Parameter>,
+    parameters: Vec<BoundedParameter>,
     inside: Inside<'a>,
     derives: Vec<Derived>,
 }
 
 impl Declaration<'_> {
-    fn receiver_position(&self, arguments: &[Rc<Type>], parameters: &[Parameter]) -> Position {
+    fn receiver_position(
+        &self,
+        arguments: &[Rc<Type>],
+        parameters: &[BoundedParameter],
+    ) -> Position {
         let named = arguments.iter().zip(&self.parameters);
         let named = named.filter_map(|(argument, declared)| match argument.as_ref() {
             Type::Parameter(id) if parameters[id.0].constraint == declared.constraint => Some(*id),
@@ -145,23 +149,23 @@ struct Signature {
 struct DeclaredFunction {
     id: FunctionId,
     name: ExportedName,
-    parameters: Vec<Parameter>,
+    parameters: Vec<BoundedParameter>,
     signature: Signature,
 }
 
 #[derive(Clone, Copy)]
-enum Target<'a> {
+enum CalledFunction<'a> {
     Function(&'a DeclaredFunction),
     Associated(&'a Associated),
     OfTrait(&'a DeclaredMethod<'a>),
 }
 
-impl<'a> Target<'a> {
+impl<'a> CalledFunction<'a> {
     fn signature(self) -> &'a Signature {
         match self {
-            Target::Function(function) => &function.signature,
-            Target::Associated(associated) => &associated.function.signature,
-            Target::OfTrait(method) => &method.signature,
+            CalledFunction::Function(function) => &function.signature,
+            CalledFunction::Associated(associated) => &associated.function.signature,
+            CalledFunction::OfTrait(method) => &method.signature,
         }
     }
 }
@@ -182,7 +186,7 @@ impl Signature {
         declarations: &[Declaration<'_>],
         generics: &[&syntax::Generics],
         source: &syntax::Signature,
-    ) -> Result<(Vec<Parameter>, Self), Error> {
+    ) -> Result<(Vec<BoundedParameter>, Self), Error> {
         let parameters = generics::parameters(types, generics)?;
         let types = Types {
             parameters: &parameters,
@@ -749,8 +753,8 @@ fn derived(derives: &[syntax::Name]) -> Result<Vec<Derived>, Error> {
     known.filter_map(Result::transpose).collect()
 }
 
-impl From<&Parameter> for TypeParameter {
-    fn from(parameter: &Parameter) -> Self {
+impl From<&BoundedParameter> for TypeParameter {
+    fn from(parameter: &BoundedParameter) -> Self {
         TypeParameter {
             name: parameter.name.clone(),
             constraint: parameter.constraint.clone(),
