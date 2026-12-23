@@ -1,5 +1,5 @@
 use crate::at_least_one::AtLeastOne;
-use crate::primitive::{Arithmetic, Operator, Sign};
+use crate::primitive::{Arithmetic, Limit, Operator, Sign};
 
 #[derive(Debug, PartialEq)]
 pub(crate) struct Name {
@@ -189,6 +189,12 @@ pub(crate) enum Kind {
 pub(crate) enum LoopForm {
     Endless,
     While(Box<Expr>),
+    For {
+        variable: Option<Name>,
+        start: Box<Expr>,
+        limit: Limit,
+        end: Box<Expr>,
+    },
 }
 
 #[derive(Debug, PartialEq)]

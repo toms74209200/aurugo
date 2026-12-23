@@ -182,9 +182,7 @@ impl Inference<'_> {
             (None, Some(ty)) => (None, ty),
             (None, None) => (None, self.unknowns.open(line)),
         };
-        let local = LocalId(self.locals.len());
-        self.locals.push((source.name.text.clone(), ty));
-        self.visible.push(local);
+        let local = self.introduced(&source.name, ty);
         Ok(Evaluated {
             statements: vec![Statement::Let(Let { local, init })],
             end: End::Unit,
@@ -222,6 +220,73 @@ impl Inference<'_> {
                 Err(Error { line, reason })
             }
         }
+    }
+
+    fn looping(
+        &mut self,
+        line: usize,
+        label: Option<&syntax::Name>,
+        form: &syntax::LoopForm,
+        body: &syntax::Block,
+        expected: Option<Inferred>,
+    ) -> Result<Evaluated, Error> {
+        let label = label.map(|label| label.text.clone());
+        let depth = self.loops.len();
+        let outside = self.visible.len();
+        let enclosing = |end| Enclosing {
+            label: label.clone(),
+            expected,
+            end,
+        };
+        let form = match form {
+            syntax::LoopForm::Endless => {
+                self.loops.push(enclosing(End::Never));
+                LoopForm::Endless
+            }
+            syntax::LoopForm::While(condition) => {
+                self.loops.push(enclosing(End::Unit));
+                let bool = Inferred::Value(Value::Bool);
+                LoopForm::While(Box::new(self.typed(condition, bool)?))
+            }
+            syntax::LoopForm::For {
+                variable,
+                start,
+                limit,
+                end,
+            } => {
+                let (first, last) = (self.expr(start, None)?, self.expr(end, None)?);
+                self.coerce(end.line, last.ty, first.ty)?;
+                let behind = self.unknowns.behind(first.ty);
+                let (0, Value::Integer(_) | Value::OpenInteger(_)) = behind else {
+                    let line = start.line;
+                    let reason = Reason::Types;
+                    return Err(Error { line, reason });
+                };
+                self.loops.push(enclosing(End::Unit));
+                let variable = variable.as_ref();
+                LoopForm::For {
+                    variable: variable.map(|name| self.introduced(name, first.ty)),
+                    start: Box::new(first),
+                    limit: *limit,
+                    end: Box::new(last),
+                }
+            }
+        };
+        let line = body.value.as_ref().map_or(line, |value| value.line);
+        let body = self.block(body, None)?;
+        self.joined(line, body.ty(), End::Unit)?;
+        self.visible.truncate(outside);
+        let end = self.loops[depth].end;
+        self.loops.truncate(depth);
+        let body = body.statements;
+        Ok(Evaluated::of(Control::Loop { label, form, body }, end))
+    }
+
+    fn introduced(&mut self, name: &syntax::Name, ty: Inferred) -> LocalId {
+        let local = LocalId(self.locals.len());
+        self.locals.push((name.text.clone(), ty));
+        self.visible.push(local);
+        local
     }
 
     fn target(
@@ -349,30 +414,7 @@ impl Inference<'_> {
                 })
             }
             syntax::Kind::Loop { label, form, body } => {
-                let label = label.as_ref().map(|label| label.text.clone());
-                let depth = self.loops.len();
-                self.loops.push(Enclosing {
-                    label: label.clone(),
-                    expected,
-                    end: match form {
-                        syntax::LoopForm::Endless => End::Never,
-                        syntax::LoopForm::While(_) => End::Unit,
-                    },
-                });
-                let form = match form {
-                    syntax::LoopForm::Endless => LoopForm::Endless,
-                    syntax::LoopForm::While(condition) => {
-                        let bool = Inferred::Value(Value::Bool);
-                        LoopForm::While(Box::new(self.typed(condition, bool)?))
-                    }
-                };
-                let line = body.value.as_ref().map_or(line, |value| value.line);
-                let body = self.block(body, None)?;
-                self.joined(line, body.ty(), End::Unit)?;
-                let end = self.loops[depth].end;
-                self.loops.truncate(depth);
-                let body = body.statements;
-                Ok(Evaluated::of(Control::Loop { label, form, body }, end))
+                self.looping(line, label.as_ref(), form, body, expected)
             }
             syntax::Kind::Break { label, value } => {
                 let target = self.target(line, "break", label.as_ref())?;
@@ -404,10 +446,10 @@ mod tests {
     use crate::error::{Error, Reason};
     use crate::names::ExportedName;
     use crate::parse::parse;
-    use crate::primitive::Integer;
+    use crate::primitive::{Integer, Limit};
     use crate::program::{
-        Block, Control, Expr, Function, Kind, Let, LocalId, LoopId, Place, Statement, Storage,
-        StoredField, Type, TypeId, Usage,
+        Block, Control, Expr, Function, Kind, Let, LocalId, LoopForm, LoopId, Place, Statement,
+        Storage, StoredField, Type, TypeId, Usage,
     };
     use crate::resolve::resolve;
 
@@ -700,6 +742,73 @@ mod tests {
             let value = None;
             let left: Statement<Type> = Statement::Break { target, value };
             assert!(found.contains(&format!("{left:?}")), "{found}");
+        }
+    }
+
+    #[test]
+    fn when_looping_with_range_then_returns_the_type_of_both_ends_for_its_variable() {
+        let cases = [
+            ("a", "1", Integer::U8),
+            ("1", "a", Integer::U8),
+            ("1i64", "2", Integer::I64),
+        ];
+        for (start, end, expected) in cases {
+            let source = format!("fn f(a: u8) {{ for i in {start}..{end} {{}} }}");
+            let program = resolve(&parse(&source).unwrap()).unwrap();
+            let ty = &program.functions[0].locals[1].ty;
+            assert_eq!(*ty, Type::Integer(expected), "{source}");
+        }
+    }
+
+    #[test]
+    fn when_looping_with_range_then_returns_its_variable_for_the_body_only() {
+        let source = "fn f(a: u8) -> u8 { for a in a..a { a; } a }";
+        let program = resolve(&parse(source).unwrap()).unwrap();
+        let read = |local| Expr {
+            ty: Type::Integer(Integer::U8),
+            kind: Kind::Local(LocalId(local)),
+        };
+        let control = Control::Loop {
+            label: None,
+            form: LoopForm::For {
+                variable: Some(LocalId(1)),
+                start: Box::new(read(0)),
+                limit: Limit::Excluded,
+                end: Box::new(read(0)),
+            },
+            body: vec![Statement::Evaluate(read(1))],
+        };
+        let expected = Block {
+            statements: vec![Statement::Control(control)],
+            value: Some(Box::new(read(0))),
+        };
+        assert_eq!(program.functions[0].body, expected);
+    }
+
+    #[test]
+    fn when_looping_with_break_in_a_bound_then_returns_the_loop_around_it() {
+        let bound = "{ if true { break } 1u8 }";
+        let source = format!("fn f() {{ loop {{ for i in {bound}..2 {{}} }} }}");
+        let program = resolve(&parse(&source).unwrap()).unwrap();
+        let found = format!("{:?}", program.functions[0].body);
+        assert!(found.contains(&format!("{:?}", LoopId(0))), "{found}");
+    }
+
+    #[test]
+    fn when_looping_with_other_types_in_a_range_then_returns_the_line_of_the_bound() {
+        let cases = [
+            ("1u8..\n2u16", 2),
+            ("\ntrue..true", 2),
+            ("\nb..b", 2),
+            ("a..\ntrue", 2),
+        ];
+        for (range, line) in cases {
+            let source = format!(
+                "fn f(a: u8, b: &Option<u8>) {{ match b {{ Some(b) => for i in {range} {{}} None => {{}} }} }}"
+            );
+            let reason = Reason::Types;
+            let expected = Err(Error { line, reason });
+            assert_eq!(resolve(&parse(&source).unwrap()), expected, "{range}");
         }
     }
 

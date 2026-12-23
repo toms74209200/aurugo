@@ -31,7 +31,9 @@ pub(crate) fn parse(source: &str) -> Result<File, Error> {
 mod tests {
     use super::*;
     use crate::at_least_one::AtLeastOne;
-    use crate::primitive::{Arithmetic, Division, Equality, Logical, Operator, Ordering, Sign};
+    use crate::primitive::{
+        Arithmetic, Division, Equality, Limit, Logical, Operator, Ordering, Sign,
+    };
     use crate::syntax::{
         Arm, Block, Content, Definition, Expr, Field, Fields, Function, Kind, Let, Listed,
         LoopForm, Name, NamedType, Parameter, Path, Pattern, PatternForm, Statement, Type, Variant,
@@ -145,6 +147,11 @@ mod tests {
             ("fn f() { 'a: {} }", "{", "a loop"),
             ("fn f() { 'a loop {} }", "loop", ":"),
             ("fn f() { while {} }", "}", "{"),
+            ("fn f() { for 1 in a..b {} }", "1", "a name"),
+            ("fn f() { for a b {} }", "b", "in"),
+            ("fn f() { for a in b {} }", "{", ".."),
+            ("fn f() { for a in b.. {} }", "{", "the end of the range"),
+            ("fn f() { for a in S { a: 1 }..b {} }", "{", ".."),
             ("fn f() -> bool { if a { true } else }", "}", "{"),
             ("fn f() -> bool { a", "end of file", "}"),
             (
@@ -168,7 +175,7 @@ mod tests {
             ("fn f() -> u8 { match S { a: 1 } { _ => 1 } }", ":", "=>"),
             ("fn f() -> u8 { match a {} }", "}", "a pattern"),
             ("fn f() -> u8 { match a { b if c => 1 } }", "if", "=>"),
-            ("fn f() -> u8 { match a { 1..=2 => 1 } }", "..", "=>"),
+            ("fn f() -> u8 { match a { 1..=2 => 1 } }", "..=", "=>"),
             ("fn f() -> u8 { match a { ..2 => 1 } }", "..", "a pattern"),
             ("fn f() -> u8 { match a { b @ 1 => 1 } }", "@", "=>"),
             (
@@ -363,6 +370,40 @@ mod tests {
                 statements: vec![],
                 value: None,
             };
+            let kind = Kind::Loop { label, form, body };
+            let expected = Some(Box::new(Expr { line: 1, kind }));
+            assert_eq!(file.functions[0].body.value, expected, "{text}");
+        }
+    }
+
+    #[test]
+    fn when_parse_with_for_then_returns_its_variable_with_its_range() {
+        let name = |text: &str| Name {
+            line: 1,
+            text: text.to_string(),
+        };
+        let cases = [
+            ("for a in b..c {}", Some(name("a")), Limit::Excluded),
+            ("for _ in b..=c {}", None, Limit::Included),
+            ("for mut a in b..c {}", Some(name("a")), Limit::Excluded),
+        ];
+        for (text, variable, limit) in cases {
+            let file = parse(&format!("fn f() {{ {text} }}")).unwrap();
+            let bound = |name: &str| {
+                let kind = Kind::Local(name.to_string());
+                Box::new(Expr { line: 1, kind })
+            };
+            let form = LoopForm::For {
+                variable,
+                start: bound("b"),
+                limit,
+                end: bound("c"),
+            };
+            let body = Block {
+                statements: vec![],
+                value: None,
+            };
+            let label = None;
             let kind = Kind::Loop { label, form, body };
             let expected = Some(Box::new(Expr { line: 1, kind }));
             assert_eq!(file.functions[0].body.value, expected, "{text}");

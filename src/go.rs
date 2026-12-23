@@ -109,6 +109,29 @@ pub(crate) enum Statement {
 pub(crate) enum Clause {
     Endless,
     While(Expr),
+    Range {
+        variable: Option<LocalName>,
+        count: Expr,
+    },
+    Count {
+        counter: LocalName,
+        start: Expr,
+        end: CountEnd,
+        limit: CountLimit,
+    },
+}
+
+#[derive(Debug, PartialEq)]
+pub(crate) enum CountEnd {
+    InPlace(Expr),
+    Saved(LocalName, Expr),
+}
+
+#[derive(Debug, PartialEq)]
+pub(crate) enum CountLimit {
+    Excluded,
+    Included,
+    IncludedLargest { more: LocalName },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -594,14 +617,7 @@ impl Statement {
                     writeln!(f, "{}{label}:", &indent[1..])?;
                 }
                 write!(f, "{indent}for ")?;
-                match clause {
-                    Clause::Endless => {}
-                    Clause::While(condition) => {
-                        let place = Place::BeforeBlock;
-                        condition.write(f, Precedence::Lowest, Spacing::Wide, place)?;
-                        f.write_str(" ")?;
-                    }
-                }
+                clause.write(f)?;
                 f.write_str("{\n")?;
                 for statement in body {
                     statement.write(f, depth + 1)?;
@@ -612,6 +628,64 @@ impl Statement {
             Statement::Break(Some(label)) => writeln!(f, "{indent}break {label}"),
             Statement::Continue(None) => writeln!(f, "{indent}continue"),
             Statement::Continue(Some(label)) => writeln!(f, "{indent}continue {label}"),
+        }
+    }
+}
+
+impl Clause {
+    fn write(&self, f: &mut Formatter<'_>) -> Result {
+        let before_block = |f: &mut Formatter<'_>, expr: &Expr| {
+            expr.write(f, Precedence::Lowest, Spacing::Wide, Place::BeforeBlock)?;
+            f.write_str(" ")
+        };
+        match self {
+            Clause::Endless => Ok(()),
+            Clause::While(condition) => before_block(f, condition),
+            Clause::Range { variable, count } => {
+                if let Some(variable) = variable {
+                    write!(f, "{variable} := ")?;
+                }
+                f.write_str("range ")?;
+                before_block(f, count)
+            }
+            Clause::Count {
+                counter,
+                start,
+                end,
+                limit,
+            } => {
+                let (saved, end) = match end {
+                    CountEnd::InPlace(end) => (None, end.to_string()),
+                    CountEnd::Saved(name, value) => (Some((name, value)), name.to_string()),
+                };
+                let more = match limit {
+                    CountLimit::Excluded | CountLimit::Included => None,
+                    CountLimit::IncludedLargest { more } => Some((more, &Expr::Bool(true))),
+                };
+                let more_variables = || saved.into_iter().chain(more);
+                write!(f, "{counter}")?;
+                for (name, _) in more_variables() {
+                    write!(f, ", {name}")?;
+                }
+                f.write_str(" := ")?;
+                let spacing = match more_variables().next() {
+                    None => Spacing::Wide,
+                    Some(_) => Spacing::Tight,
+                };
+                start.write(f, Precedence::Lowest, spacing, Place::BeforeBlock)?;
+                for (_, value) in more_variables() {
+                    f.write_str(", ")?;
+                    value.write(f, Precedence::Lowest, Spacing::Tight, Place::BeforeBlock)?;
+                }
+                match limit {
+                    CountLimit::Excluded => write!(f, "; {counter} < {end}; {counter}++ "),
+                    CountLimit::Included => write!(f, "; {counter} <= {end}; {counter}++ "),
+                    CountLimit::IncludedLargest { more } => write!(
+                        f,
+                        "; {more} && {counter} <= {end}; {counter}, {more} = {counter}+1, {counter} < {end} "
+                    ),
+                }
+            }
         }
     }
 }
@@ -715,6 +789,15 @@ impl Expr {
                 return false;
             };
             matches!(callee, Callee::Item(_) | Callee::Helper { .. })
+        })
+    }
+
+    pub(crate) fn is_path(&self) -> bool {
+        !self.any(&|part| {
+            !matches!(
+                part,
+                Expr::Integer { .. } | Expr::Local(_) | Expr::Field { .. }
+            )
         })
     }
 
@@ -1809,6 +1892,99 @@ mod tests {
         ];
         for (expr, expected) in cases {
             assert_eq!(expr.has_effect(), expected, "{expr}");
+        }
+    }
+
+    #[test]
+    fn when_is_path_with_each_expression_then_returns_whether_reading_it_twice_is_plain() {
+        let local = || Expr::Local(Scope::default().introduce("a"));
+        let field = |receiver| Expr::Field {
+            receiver: Box::new(receiver),
+            field: Member::Value,
+        };
+        let one = Expr::Integer {
+            sign: Sign::Positive,
+            magnitude: 1,
+        };
+        let cases = [
+            (one, true),
+            (local(), true),
+            (field(field(local())), true),
+            (Expr::Unboxed(Box::new(local())), false),
+            (field(Expr::Unboxed(Box::new(local()))), false),
+        ];
+        for (expr, expected) in cases {
+            assert_eq!(expr.is_path(), expected, "{expr}");
+        }
+    }
+
+    #[test]
+    fn when_display_with_loops_then_returns_the_clause_of_each() {
+        let mut scope = Scope::default();
+        let [i, end, more] = ["i", "end", "more"].map(|name| scope.introduce(name));
+        let half = || Expr::Division {
+            operator: Division::Quotient,
+            dividend: Box::new(Expr::Local(i.clone())),
+            divisor: Divisor::new(Sign::Positive, 2).unwrap(),
+        };
+        let range = |variable| Clause::Range {
+            variable,
+            count: half(),
+        };
+        let count = |end, limit| Clause::Count {
+            counter: i.clone(),
+            start: half(),
+            end,
+            limit,
+        };
+        let in_place = || CountEnd::InPlace(Expr::Local(end.clone()));
+        let saved = || CountEnd::Saved(end.clone(), half());
+        let largest = || CountLimit::IncludedLargest { more: more.clone() };
+        let cases = [
+            (Clause::Endless, "for {"),
+            (Clause::While(half()), "for i / 2 {"),
+            (range(None), "for range i / 2 {"),
+            (range(Some(i.clone())), "for i := range i / 2 {"),
+            (
+                count(in_place(), CountLimit::Excluded),
+                "for i := i / 2; i < end; i++ {",
+            ),
+            (
+                count(in_place(), CountLimit::Included),
+                "for i := i / 2; i <= end; i++ {",
+            ),
+            (
+                count(saved(), CountLimit::Excluded),
+                "for i, end := i/2, i/2; i < end; i++ {",
+            ),
+            (
+                count(in_place(), largest()),
+                "for i, more := i/2, true; more && i <= end; i, more = i+1, i < end {",
+            ),
+            (
+                count(saved(), largest()),
+                "for i, end, more := i/2, i/2, true; more && i <= end; i, more = i+1, i < end {",
+            ),
+        ];
+        for (clause, expected) in cases {
+            let file = File {
+                package: "sample".parse().unwrap(),
+                definitions: vec![],
+                functions: vec![Function {
+                    name: ExportedName::from("f"),
+                    parameters: vec![],
+                    result: None,
+                    body: vec![Statement::For {
+                        label: None,
+                        clause,
+                        body: vec![],
+                    }],
+                }],
+                library: vec![],
+                helpers: BTreeSet::new(),
+            };
+            let expected = format!("package sample\n\nfunc F() {{\n\t{expected}\n\t}}\n}}\n");
+            assert_eq!(file.to_string(), expected);
         }
     }
 }

@@ -4,12 +4,12 @@ use std::ops::ControlFlow;
 use crate::at_least_one::AtLeastOne;
 use crate::parse::combinator::{
     Input, Parsed, Parser, ahead, chain, either, expecting, many, map, nested, optional, separated,
-    sequence, until_break,
+    sequence, token, until_break,
 };
 use crate::parse::token::{
     enclosed, end, integer, keyword, label, lifetime, line, name, string, symbol, word,
 };
-use crate::primitive::{Arithmetic, Division, Equality, Logical, Operator, Ordering, Sign};
+use crate::primitive::{Arithmetic, Division, Equality, Limit, Logical, Operator, Ordering, Sign};
 use crate::syntax::{
     Arm, Block, Content, Definition, Expr, Field, FieldPatterns, Fields, File, Function, Kind, Let,
     Listed, LoopForm, Name, NamedType, Parameter, Path, Pattern, PatternForm, Statement, Type,
@@ -206,11 +206,37 @@ fn with_block(input: Input<'_>) -> Parsed<'_, Kind> {
 fn looping(input: Input<'_>) -> Parsed<'_, Kind> {
     let label = sequence((label, symbol(":")), |(label, ())| label);
     let condition = map(nested(expr_before_block), Box::new);
+    let named = sequence((optional(keyword("mut")), name), |(_, name)| Some(name));
+    let variable = expecting("a name", either((map(keyword("_"), |()| None), named)));
+    let bound = map(
+        nested(|input| operators(named_before_block, input)),
+        Box::new,
+    );
+    let limit = either((
+        map(symbol(".."), |()| Limit::Excluded),
+        map(symbol("..="), |()| Limit::Included),
+    ));
+    let has_end = ahead(token("the end of the range", |next| {
+        (next.text != "{").then_some(())
+    }));
+    let range = sequence(
+        (&bound, expecting("..", limit), has_end, &bound),
+        |(start, limit, (), end)| (start, limit, end),
+    );
     let form = either((
         map(keyword("loop"), |()| LoopForm::Endless),
         sequence((keyword("while"), condition), |(_, condition)| {
             LoopForm::While(condition)
         }),
+        sequence(
+            (keyword("for"), variable, keyword("in"), range),
+            |(_, variable, _, (start, limit, end))| LoopForm::For {
+                variable,
+                start,
+                limit,
+                end,
+            },
+        ),
     ));
     let looping = sequence(
         (optional(label), expecting("a loop", form), block),

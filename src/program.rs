@@ -4,7 +4,7 @@ use std::rc::Rc;
 use crate::at_least_one::AtLeastOne;
 use crate::library::{Constructor, LibraryType};
 use crate::names::ExportedName;
-use crate::primitive::{Arithmetic, Integer, Operator, Sign};
+use crate::primitive::{Arithmetic, Integer, Limit, Operator, Sign};
 
 #[derive(Debug, PartialEq)]
 pub(crate) struct Program {
@@ -293,6 +293,12 @@ pub(crate) enum Control<T, I = Integer> {
 pub(crate) enum LoopForm<T, I = Integer> {
     Endless,
     While(Box<Expr<T, I>>),
+    For {
+        variable: Option<LocalId>,
+        start: Box<Expr<T, I>>,
+        limit: Limit,
+        end: Box<Expr<T, I>>,
+    },
 }
 
 #[derive(Debug, PartialEq)]
@@ -602,6 +608,7 @@ impl<T, I> LoopForm<T, I> {
         match self {
             LoopForm::Endless => false,
             LoopForm::While(condition) => condition.any(holds),
+            LoopForm::For { start, end, .. } => start.any(holds) || end.any(holds),
         }
     }
 
@@ -616,6 +623,17 @@ impl<T, I> LoopForm<T, I> {
             LoopForm::While(condition) => {
                 LoopForm::While(Box::new(condition.map(ty, integer, read)))
             }
+            LoopForm::For {
+                variable,
+                start,
+                limit,
+                end,
+            } => LoopForm::For {
+                variable,
+                start: Box::new(start.map(ty, integer, read)),
+                limit,
+                end: Box::new(end.map(ty, integer, read)),
+            },
         }
     }
 }
