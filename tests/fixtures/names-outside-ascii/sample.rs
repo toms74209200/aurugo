@@ -95,3 +95,11 @@ pub fn _数_é(数2: u8) -> u8 {
 pub fn first_of<'पंक्ति, 'é>(a: &'पंक्ति u8, b: &'é u8) -> &'पंक्ति u8 {
     a
 }
+
+pub fn in_other_order(ḹ: u8, ṝ: u8) -> u8 {
+    ḹ * 10 + ṝ
+}
+
+pub fn 𖵨(𖵪: u8) -> u8 {
+    𖵪 + 1
+}

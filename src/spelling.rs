@@ -1,4 +1,4 @@
-use crate::characters::{COMPOSED, LETTERS, RESPELLED};
+use crate::characters::{COMPOSED, LETTERS, RESPELLED, REWRITTEN};
 
 #[derive(Debug, PartialEq)]
 pub(crate) struct Spelling(String);
@@ -12,21 +12,27 @@ impl TryFrom<&str> for Spelling {
     fn try_from(word: &str) -> Result<Self, NotInGo> {
         let normal = match word.is_ascii() {
             true => word.to_string(),
-            false => word.chars().fold(String::new(), |mut before, next| {
-                let [respelled, normal] = RESPELLED.map(str::chars);
-                let known = respelled.zip(normal).find(|(other, _)| *other == next);
-                let next = known.map_or(next, |(_, normal)| normal);
-                let last = before.chars().next_back();
-                let next = match last.and_then(|last| composed(last, next)) {
-                    Some(letter) => {
-                        before.pop();
-                        letter
-                    }
-                    None => next,
-                };
-                before.push(next);
-                before
-            }),
+            false => {
+                let parts = REWRITTEN.into_iter();
+                let parts = parts.fold(word.to_string(), |word, (written, normal)| {
+                    word.replace(written, normal)
+                });
+                parts.chars().fold(String::new(), |mut before, next| {
+                    let [respelled, normal] = RESPELLED.map(str::chars);
+                    let known = respelled.zip(normal).find(|(other, _)| *other == next);
+                    let next = known.map_or(next, |(_, normal)| normal);
+                    let last = before.chars().next_back();
+                    let next = match last.and_then(|last| composed(last, next)) {
+                        Some(letter) => {
+                            before.pop();
+                            letter
+                        }
+                        None => next,
+                    };
+                    before.push(next);
+                    before
+                })
+            }
         };
         let is_in_go = |c| {
             let [first, last] = LETTERS.map(str::chars);
@@ -83,6 +89,7 @@ mod tests {
             "𝐀",
             "ᄀ",
             "한\u{11ab}",
+            "\u{16d68}",
         ] {
             let spelling = Spelling::try_from(word).unwrap();
             assert_eq!(spelling.to_string(), word);
@@ -98,6 +105,18 @@ mod tests {
             ("e\u{302}\u{323}", "ệ"),
             ("ê\u{323}", "ệ"),
             ("\u{3b1}\u{345}\u{313}", "ᾀ"),
+            ("l\u{304}\u{323}", "ḹ"),
+            ("L\u{304}\u{323}", "Ḹ"),
+            ("r\u{304}\u{323}", "ṝ"),
+            ("R\u{304}\u{323}", "Ṝ"),
+            ("e\u{340}", "è"),
+            ("e\u{341}", "é"),
+            ("\u{3b1}\u{343}", "ἀ"),
+            ("i\u{344}", "ḯ"),
+            ("\u{16d67}\u{16d67}", "\u{16d68}"),
+            ("\u{16d63}\u{16d68}", "\u{16d6a}"),
+            ("\u{16d69}\u{16d68}", "\u{16d6a}\u{16d67}"),
+            ("\u{16d67}\u{16d68}", "\u{16d68}\u{16d67}"),
             ("\u{1112}\u{1161}\u{11ab}", "한"),
             ("하\u{11ab}", "한"),
             ("\u{1100}\u{1161}", "가"),
@@ -131,6 +150,7 @@ mod tests {
             "٣",
             "की",
             "x\u{301}",
+            "\u{399}\u{342}\u{313}",
             "\u{301}",
             "\u{958}",
             "〇",

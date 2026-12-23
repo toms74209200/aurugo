@@ -17,6 +17,8 @@ fn main() {
         println!("sharp s {}", sample::ßa(number));
         println!("hidden {}", sample::_数_é(number));
         println!("multiple {}", sample::最初の倍数(&[4, 9, 6], number + 3));
+        println!("in other order {}", sample::in_other_order(number, 4));
+        println!("vowel {}", sample::𖵨(number));
         println!("first {}", sample::first_of(&number, &5));
         println!("larger {}", sample::長い方(&number, &5));
     }
