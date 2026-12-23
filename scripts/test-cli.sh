@@ -73,6 +73,10 @@ returns="$(repeat 'return a + { if a == 1 { ' 255)a$(repeat ' } else { 1 } }' 25
 printf 'fn returns(a: u8) -> u8 {\n    %s\n}\n' "$returns" >returns.rs || exit 2
 changes="$(repeat 'a += { ' 341)a$(repeat '; a }' 341)"
 printf 'fn changes(mut a: u8) -> u8 {\n    %s; a\n}\n' "$changes" >changes.rs || exit 2
+pushes="$(repeat 'v.push({ ' 340)$(repeat 'v[0] });' 340)"
+printf 'fn pushes(mut v: Vec<u8>) {\n    %s\n}\n' "$pushes" >pushes.rs || exit 2
+indexes="$(repeat 'v[' 511)0$(repeat ']' 511)"
+printf 'fn indexes(v: &[usize]) -> usize {\n    %s\n}\n' "$indexes" >indexes.rs || exit 2
 chain="enum Chain {
     End,
     Link(&'static Chain, u8),
@@ -125,6 +129,8 @@ expect "loops in conditions within the limit" 0 "" while-blocks.rs new/nested
 expect "values of breaks within the limit" 0 "" breaks.rs new/nested
 expect "values of returns within the limit" 0 "" returns.rs new/nested
 expect "changes in changes within the limit" 0 "" changes.rs new/nested
+expect "changes in arguments of changes within the limit" 0 "" pushes.rs new/nested
+expect "indexes in indexes within the limit" 0 "" indexes.rs new/nested
 expect "patterns with alternatives within the limit" 0 "" patterns.rs new/nested
 expect "patterns with a binding within the limit" 0 "" bindings.rs new/nested
 expect "pattern above the limit" 1 "deeper-pattern.rs: line 6: unsupported: \`_\`, expected less nesting" deeper-pattern.rs new/nested
@@ -132,7 +138,7 @@ expect "struct literals above the limit" 1 "conditions.rs: line 6: unsupported: 
 expect "expression above the limit" 1 "deeper.rs: line 5: unsupported: \`b\`, expected less nesting" deeper.rs new/nested
 
 quarter_of_stack=262144
-for source in tallest.rs sums.rs blocks.rs borrows.rs methods.rs literals.rs conditions.rs structs.rs deeper.rs arms.rs subjects.rs patterns.rs bindings.rs ranges.rs while-blocks.rs breaks.rs returns.rs changes.rs; do
+for source in tallest.rs sums.rs blocks.rs borrows.rs methods.rs literals.rs conditions.rs structs.rs deeper.rs arms.rs subjects.rs patterns.rs bindings.rs ranges.rs while-blocks.rs breaks.rs returns.rs changes.rs pushes.rs indexes.rs; do
 	peak=$(python3 -I -c '
 import resource, subprocess, sys
 subprocess.run(sys.argv[1:], stderr=subprocess.DEVNULL)
