@@ -648,8 +648,8 @@ pub(crate) enum Control<T, I = Integer> {
     },
     Match {
         subject: Box<Expr<T, I>>,
-        arms: Box<AtLeastOne<Arm<T, I>>>,
-        otherwise: Option<Otherwise<T, I>>,
+        arms: Vec<Arm<T, I>>,
+        last: LastArm<T, I>,
     },
     Block(Block<T, I>),
     Loop {
@@ -743,13 +743,22 @@ impl<P, M> Constructed<P, M> {
 
 #[derive(Debug, PartialEq)]
 pub(crate) struct Arm<T, I = Integer> {
-    pub(crate) cases: AtLeastOne<Case<T>>,
+    pub(crate) tried: Tried<T, I>,
     pub(crate) body: Block<T, I>,
 }
 
 #[derive(Debug, PartialEq)]
-pub(crate) struct Otherwise<T, I = Integer> {
-    pub(crate) binding: Option<LocalId>,
+pub(crate) enum Tried<T, I = Integer> {
+    Cases(AtLeastOne<Case<T>>),
+    Guarded {
+        pattern: Pattern<T>,
+        guard: Box<Expr<T, I>>,
+    },
+}
+
+#[derive(Debug, PartialEq)]
+pub(crate) struct LastArm<T, I = Integer> {
+    pub(crate) pattern: Pattern<T>,
     pub(crate) body: Block<T, I>,
 }
 
@@ -779,21 +788,30 @@ pub(crate) enum Pattern<T> {
     Cases(AtLeastOne<Case<T>>),
 }
 
+impl<T> Pattern<T> {
+    pub(crate) fn cases(&self) -> Vec<&Case<T>> {
+        match self {
+            Pattern::Anything(_) => Vec::new(),
+            Pattern::Cases(cases) => cases.iter().collect(),
+        }
+    }
+
+    fn map<U>(self, ty: &impl Fn(T) -> U, read: &HashSet<LocalId>) -> Pattern<U> {
+        match self {
+            Pattern::Anything(binding) => {
+                Pattern::Anything(binding.filter(|local| read.contains(local)))
+            }
+            Pattern::Cases(cases) => Pattern::Cases(cases.map(|case| case.map(ty, read))),
+        }
+    }
+}
+
 impl<T> Case<T> {
     fn map<U>(self, ty: &impl Fn(T) -> U, read: &HashSet<LocalId>) -> Case<U> {
         match self {
             Case::Constant(value) => Case::Constant(value),
             Case::Constructed(constructed) => {
-                let payload = |payload: Box<Pattern<T>>| {
-                    Box::new(match *payload {
-                        Pattern::Anything(binding) => {
-                            Pattern::Anything(binding.filter(|local| read.contains(local)))
-                        }
-                        Pattern::Cases(cases) => {
-                            Pattern::Cases(cases.map(|case| case.map(ty, read)))
-                        }
-                    })
-                };
+                let payload = |payload: Box<Pattern<T>>| Box::new(payload.map(ty, read));
                 Case::Constructed(constructed.map(payload, |()| ()))
             }
             Case::Variant {
@@ -1064,11 +1082,10 @@ impl<T, I> Control<T, I> {
             Control::Match {
                 subject,
                 arms,
-                otherwise,
+                last,
             } => {
-                let otherwise = otherwise.iter().map(|otherwise| &otherwise.body);
-                let mut bodies = arms.iter().map(|arm| &arm.body).chain(otherwise);
-                subject.any(holds) || bodies.any(|body| body.any(holds))
+                let mut arms = arms.iter();
+                subject.any(holds) || arms.any(|arm| arm.any(holds)) || last.body.any(holds)
             }
             Control::Block(block) => block.any(holds),
             Control::Loop { form, body, .. } => {
@@ -1096,19 +1113,16 @@ impl<T, I> Control<T, I> {
             Control::Match {
                 subject,
                 arms,
-                otherwise,
+                last: LastArm { pattern, body },
             } => {
-                let arms = arms.map(|Arm { cases, body }| Arm {
-                    cases: cases.map(|case| case.map(ty, read)),
-                    body: body.map(ty, integer, read),
-                });
+                let arms = arms.into_iter();
                 Control::Match {
                     subject: Box::new(subject.map(ty, integer, read)),
-                    arms: Box::new(arms),
-                    otherwise: otherwise.map(|Otherwise { binding, body }| Otherwise {
-                        binding: binding.filter(|local| read.contains(local)),
+                    arms: arms.map(|arm| arm.map(ty, integer, read)).collect(),
+                    last: LastArm {
+                        pattern: pattern.map(ty, read),
                         body: body.map(ty, integer, read),
-                    }),
+                    },
                 }
             }
             Control::Block(block) => Control::Block(block.map(ty, integer, read)),
@@ -1121,6 +1135,43 @@ impl<T, I> Control<T, I> {
                     body: body.collect(),
                 }
             }
+        }
+    }
+}
+
+impl<T, I> Tried<T, I> {
+    pub(crate) fn cases(&self) -> Vec<&Case<T>> {
+        match self {
+            Tried::Cases(cases) => cases.iter().collect(),
+            Tried::Guarded { pattern, .. } => pattern.cases(),
+        }
+    }
+}
+
+impl<T, I> Arm<T, I> {
+    fn any(&self, holds: &impl Fn(&T) -> bool) -> bool {
+        let is_in_guard = match &self.tried {
+            Tried::Cases(_) => false,
+            Tried::Guarded { guard, .. } => guard.any(holds),
+        };
+        is_in_guard || self.body.any(holds)
+    }
+
+    fn map<U, J>(
+        self,
+        ty: &impl Fn(T) -> U,
+        integer: &impl Fn(I) -> J,
+        read: &HashSet<LocalId>,
+    ) -> Arm<U, J> {
+        Arm {
+            tried: match self.tried {
+                Tried::Cases(cases) => Tried::Cases(cases.map(|case| case.map(ty, read))),
+                Tried::Guarded { pattern, guard } => Tried::Guarded {
+                    pattern: pattern.map(ty, read),
+                    guard: Box::new(guard.map(ty, integer, read)),
+                },
+            },
+            body: self.body.map(ty, integer, read),
         }
     }
 }

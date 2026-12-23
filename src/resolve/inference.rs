@@ -16,6 +16,7 @@ use crate::program::{
     StoredField, StrMethod, Type, TypeId, TypeParameter, Usage,
 };
 use crate::resolve::generics::{BoundedParameter, Context, Node, Of};
+use crate::resolve::inference::matching::Overlap;
 use crate::resolve::inference::postponed::{Assumed, Calculation, Compared, Comparison, Postponed};
 use crate::resolve::inference::statements::{Enclosing, End, Evaluated};
 use crate::resolve::names::{FreeFunction, NamedItem, Namespace};
@@ -144,6 +145,8 @@ struct Inference<'a> {
     changing: Option<LocalId>,
     locals: Vec<(String, Inferred)>,
     reads: Vec<LocalId>,
+    read_in_guards: Vec<LocalId>,
+    overlaps: Option<Vec<Overlap>>,
     visible: Vec<LocalId>,
     unknowns: Unknowns<'a>,
     obligations: Vec<Obligation>,
@@ -220,6 +223,8 @@ pub(super) fn function<'a>(
         },
         locals,
         reads: Vec::new(),
+        read_in_guards: Vec::new(),
+        overlaps: None,
         visible,
         unknowns,
         obligations: Vec::new(),
@@ -332,6 +337,7 @@ pub(super) fn function<'a>(
         },
     });
     let locals = locals.collect();
+    let read = read.into_iter().chain(inference.read_in_guards).collect();
     let body = Block::from(body).map(
         &|ty| solution.ty(ty),
         &|integer| solution.integer(integer),

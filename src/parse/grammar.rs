@@ -745,9 +745,12 @@ fn matching(input: Input<'_>) -> Parsed<'_, Kind> {
     let arm = |input| {
         let steps = map(optional(steps_after_block), Option::unwrap_or_default);
         let value = either((chain(whole, steps, member), expr));
-        let parts = (alternatives, symbol("=>"), value, optional(symbol(",")));
-        let arm = sequence(parts, |(alternatives, _, value, _)| Arm {
+        let guard = sequence((keyword("if"), nested(expr)), |(_, guard)| guard);
+        let end = optional(symbol(","));
+        let parts = (alternatives, optional(guard), symbol("=>"), value, end);
+        let arm = sequence(parts, |(alternatives, guard, _, value, _)| Arm {
             alternatives,
+            guard,
             value,
         });
         arm(input)

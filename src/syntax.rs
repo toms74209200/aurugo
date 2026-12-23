@@ -457,6 +457,7 @@ pub(crate) enum Elements {
 #[derive(Debug, PartialEq)]
 pub(crate) struct Arm {
     pub(crate) alternatives: AtLeastOne<Pattern>,
+    pub(crate) guard: Option<Expr>,
     pub(crate) value: Expr,
 }
 

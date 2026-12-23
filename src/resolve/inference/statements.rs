@@ -538,7 +538,7 @@ impl<'a> Inference<'a> {
                 method,
                 arguments,
             } => self.method(receiver, method, arguments, expected),
-            syntax::Kind::Match { subject, arms } => self.matching(subject, arms, expected),
+            syntax::Kind::Match { subject, arms } => self.matching(line, subject, arms, expected),
             syntax::Kind::Block(block) => self.block(block, expected),
             syntax::Kind::Path { path, fields }
                 if let Some((target, arguments)) = self.called_function(path, fields) =>

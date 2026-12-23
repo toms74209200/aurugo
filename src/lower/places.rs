@@ -243,6 +243,13 @@ impl Lowering<'_, '_> {
         }
     }
 
+    pub(super) fn value_of(&self, local: LocalId) -> go::Expr {
+        match self.matched.get(&local) {
+            Some(place) if !self.names.contains_key(&local) => place.clone(),
+            _ => go::Expr::from(&self.root(local)),
+        }
+    }
+
     pub(super) fn root(&self, local: LocalId) -> go::Target {
         let name = self.names[&local].clone();
         match self.pointer == Some(local) {

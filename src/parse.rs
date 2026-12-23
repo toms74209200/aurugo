@@ -343,7 +343,12 @@ mod tests {
             ),
             ("fn f() -> u8 { match S { a: 1 } { _ => 1 } }", ":", "=>"),
             ("fn f() -> u8 { match a {} }", "}", "a pattern"),
-            ("fn f() -> u8 { match a { b if c => 1 } }", "if", "=>"),
+            (
+                "fn f() -> u8 { match a { b if => 1 } }",
+                "=>",
+                "an expression",
+            ),
+            ("fn f() -> u8 { match a { b if c, => 1 } }", ",", "=>"),
             ("fn f() -> u8 { match a { 1..=2 => 1 } }", "..=", "=>"),
             ("fn f() -> u8 { match a { ..2 => 1 } }", "..", "a pattern"),
             ("fn f() -> u8 { match a { b @ 1 => 1 } }", "@", "=>"),
@@ -1692,6 +1697,7 @@ mod tests {
                 arms: Box::new(AtLeastOne {
                     first: Arm {
                         alternatives: either(form, vec![]),
+                        guard: None,
                         value: local("d"),
                     },
                     more: vec![],
@@ -1713,7 +1719,7 @@ mod tests {
 
     #[test]
     fn when_parse_with_arms_then_returns_each_with_its_alternatives_and_lines() {
-        let source = "fn f() -> u8 { match a\n{ | 1\n| b => { c }\nd => { e }.f, g => h } }";
+        let source = "fn f() -> u8 { match a\n{ | 1\n| b => { c }\nd if i => { e }.f, g => h } }";
         let local = |line, name: &str| Expr {
             line,
             kind: Kind::Local(name.to_string()),
@@ -1747,17 +1753,18 @@ mod tests {
                 },
             },
         };
-        let arm = |first, more, value| Arm {
+        let arm = |first, more, guard, value| Arm {
             alternatives: AtLeastOne { first, more },
+            guard,
             value,
         };
         let expected = Kind::Match {
             subject: Box::new(local(1, "a")),
             arms: Box::new(AtLeastOne {
-                first: arm(one, vec![binding(3, "b")], block(3, "c")),
+                first: arm(one, vec![binding(3, "b")], None, block(3, "c")),
                 more: vec![
-                    arm(binding(4, "d"), vec![], field),
-                    arm(binding(4, "g"), vec![], local(4, "h")),
+                    arm(binding(4, "d"), vec![], Some(local(4, "i")), field),
+                    arm(binding(4, "g"), vec![], None, local(4, "h")),
                 ],
             }),
         };

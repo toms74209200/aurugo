@@ -145,8 +145,8 @@ impl Lowering<'_, '_> {
             Control::Match {
                 subject,
                 arms,
-                otherwise,
-            } => self.matching(subject, arms, otherwise.as_ref(), destination),
+                last,
+            } => self.matching(subject, arms, last, destination),
             Control::Block(block) => vec![go::Statement::Block(self.body(block, destination))],
             Control::Loop { label, form, body } => {
                 self.looping(label.as_ref(), form, body, destination)
