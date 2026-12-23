@@ -315,6 +315,31 @@ mod tests {
     }
 
     #[test]
+    fn when_parse_with_compound_assignment_then_returns_its_operator() {
+        let cases = [
+            ("+=", Arithmetic::Add),
+            ("-=", Arithmetic::Subtract),
+            ("*=", Arithmetic::Multiply),
+            ("/=", Arithmetic::Divide(Division::Quotient)),
+            ("%=", Arithmetic::Divide(Division::Remainder)),
+        ];
+        for (symbol, operator) in cases {
+            let file = parse(&format!("fn f() {{ a {symbol} b }}")).unwrap();
+            let [place, value] = ["a", "b"].map(|text| {
+                let kind = Kind::Local(text.to_string());
+                Box::new(Expr { line: 1, kind })
+            });
+            let kind = Kind::Calculate {
+                place,
+                operator,
+                value,
+            };
+            let expected = Some(Box::new(Expr { line: 1, kind }));
+            assert_eq!(file.functions[0].body.value, expected, "{symbol}");
+        }
+    }
+
+    #[test]
     fn when_parse_with_mut_then_returns_the_same_as_without() {
         let source = "fn f(mut a: u8) { let mut b: u8 = a; }";
         assert_eq!(parse(source), parse(&source.replace("mut ", "")));

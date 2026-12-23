@@ -187,6 +187,11 @@ pub(crate) enum Statement<T, I = Integer> {
         place: Place<T>,
         value: Expr<T, I>,
     },
+    Calculate {
+        place: Place<T>,
+        operator: Arithmetic,
+        value: Expr<T, I>,
+    },
 }
 
 #[derive(Debug, PartialEq)]
@@ -432,7 +437,9 @@ impl<T, I> Statement<T, I> {
             Statement::Call { arguments, .. } => arguments.iter().any(|value| value.any(holds)),
             Statement::Control(control) => control.any(holds),
             Statement::Return(value) => value.iter().any(|value| value.any(holds)),
-            Statement::Assign { value, .. } => value.any(holds),
+            Statement::Assign { value, .. } | Statement::Calculate { value, .. } => {
+                value.any(holds)
+            }
         }
     }
 
@@ -463,18 +470,30 @@ impl<T, I> Statement<T, I> {
             Statement::Return(value) => {
                 Statement::Return(value.map(|value| value.map(ty, integer, read)))
             }
-            Statement::Assign {
-                place: Place { local, fields },
+            Statement::Assign { place, value } => Statement::Assign {
+                place: place.map(ty),
+                value: value.map(ty, integer, read),
+            },
+            Statement::Calculate {
+                place,
+                operator,
                 value,
-            } => {
-                let fields = fields.into_iter();
-                let fields = fields.map(|(field, found)| (field, ty(found)));
-                let fields = fields.collect();
-                Statement::Assign {
-                    place: Place { local, fields },
-                    value: value.map(ty, integer, read),
-                }
-            }
+            } => Statement::Calculate {
+                place: place.map(ty),
+                operator,
+                value: value.map(ty, integer, read),
+            },
+        }
+    }
+}
+
+impl<T> Place<T> {
+    fn map<U>(self, ty: &impl Fn(T) -> U) -> Place<U> {
+        let fields = self.fields.into_iter();
+        let fields = fields.map(|(field, found)| (field, ty(found)));
+        Place {
+            local: self.local,
+            fields: fields.collect(),
         }
     }
 }

@@ -371,16 +371,34 @@ fn with_name<'a>(values: impl Parser<'a, Fields<Expr, (Name, Expr)>>) -> impl Pa
 }
 
 fn assignment(named: Rule<Kind>, input: Input<'_>) -> Parsed<'_, Expr> {
+    let assigning = either((
+        map(symbol("="), |()| None),
+        map(symbol("+="), |()| Some(Arithmetic::Add)),
+        map(symbol("-="), |()| Some(Arithmetic::Subtract)),
+        map(symbol("*="), |()| Some(Arithmetic::Multiply)),
+        map(symbol("/="), |()| {
+            Some(Arithmetic::Divide(Division::Quotient))
+        }),
+        map(symbol("%="), |()| {
+            Some(Arithmetic::Divide(Division::Remainder))
+        }),
+    ));
     let value = nested(|input| assignment(named, input));
     let assigned = chain(
         |input| operators(named, input),
-        optional(sequence((symbol("="), value), |(_, value)| value)),
-        |place, value| Expr {
-            line: place.line,
-            kind: Kind::Assign {
-                place: Box::new(place),
-                value: Box::new(value),
-            },
+        optional(sequence((assigning, value), identity)),
+        |place, (operator, value)| {
+            let line = place.line;
+            let [place, value] = [place, value].map(Box::new);
+            let kind = match operator {
+                None => Kind::Assign { place, value },
+                Some(operator) => Kind::Calculate {
+                    place,
+                    operator,
+                    value,
+                },
+            };
+            Expr { line, kind }
         },
     );
     assigned(input)

@@ -204,15 +204,11 @@ impl Inference<'_> {
         }
     }
 
-    fn place(
-        &mut self,
-        source: &syntax::Expr,
-        operator: &str,
-    ) -> Result<(Place<Inferred>, Inferred), Error> {
+    fn place(&mut self, source: &syntax::Expr) -> Result<(Place<Inferred>, Inferred), Error> {
         let line = source.line;
         let reason = || Reason::Meaning {
             construct: "target of the operator",
-            name: operator.to_string(),
+            name: "=".to_string(),
         };
         let receivers = std::iter::successors(Some(source), |part| match &part.kind {
             syntax::Kind::Field { receiver, .. } => Some(receiver),
@@ -292,10 +288,27 @@ impl Inference<'_> {
                 Ok(Evaluated { end, ..returned })
             }
             syntax::Kind::Assign { place, value } => {
-                let (place, ty) = self.place(place, "=")?;
+                let (place, ty) = self.place(place)?;
                 let value = self.typed(value, ty)?;
                 Ok(Evaluated {
                     statements: vec![Statement::Assign { place, value }],
+                    end: End::Unit,
+                })
+            }
+            syntax::Kind::Calculate {
+                place,
+                operator,
+                value,
+            } => {
+                let (place, ty) = self.place(place)?;
+                let (_, value) = self.calculated(line, "+=", (*operator, ty), value)?;
+                let operator = *operator;
+                Ok(Evaluated {
+                    statements: vec![Statement::Calculate {
+                        place,
+                        operator,
+                        value,
+                    }],
                     end: End::Unit,
                 })
             }
@@ -523,6 +536,40 @@ mod tests {
             let error = resolve(&parse(&source).unwrap()).unwrap_err();
             let line = 1 + statement.matches('\n').count();
             assert_eq!(error.line, line, "{statement}");
+        }
+    }
+
+    #[test]
+    fn when_evaluated_with_compound_assignment_then_returns_the_type_of_both() {
+        for body in [
+            "let a = 1; a += b",
+            "let a = 2; b *= a",
+            "let a = 1; a -= a + b",
+        ] {
+            let source = format!("fn f(b: u8) {{ {body}; }}");
+            let program = resolve(&parse(&source).unwrap()).unwrap();
+            let ty = &program.functions[0].locals[1].ty;
+            assert_eq!(*ty, Type::Integer(Integer::U8), "{body}");
+        }
+    }
+
+    #[test]
+    fn when_evaluated_with_compound_assignment_of_other_type_then_returns_error() {
+        let string = Reason::Meaning {
+            construct: "operator on a string",
+            name: "+=".to_string(),
+        };
+        let cases = [
+            ("a: String", "a += \"b\"", string),
+            ("a: String", "a -= \"b\"", Reason::Types),
+            ("a: bool", "a += 1", Reason::Types),
+            ("a: u8", "a += true", Reason::Types),
+        ];
+        for (parameter, statement, reason) in cases {
+            let source = format!("fn f({parameter}) {{ {statement}; }}");
+            let line = 1;
+            let expected = Err(Error { line, reason });
+            assert_eq!(resolve(&parse(&source).unwrap()), expected, "{statement}");
         }
     }
 

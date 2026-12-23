@@ -1,8 +1,8 @@
 use crate::go;
-use crate::lower::{Form, Lifted, Lowering, boxed, converted, form, name_of_value, ty};
+use crate::lower::{Form, Lifted, Lowering, boxed, converted, form, member, name_of_value, ty};
 use crate::primitive::{Logical, Operator};
 use crate::program::{
-    Block, Control, Expr, Kind, Let, Local, Statement, Storage, StoredField, Type, Usage,
+    Block, Control, Expr, Kind, Let, Local, Place, Statement, Storage, StoredField, Type, Usage,
 };
 
 pub(super) enum Destination {
@@ -91,27 +91,45 @@ impl Lowering<'_> {
             }
             Statement::Control(control) => self.control(control, &Destination::Discard),
             Statement::Assign { place, value } => {
-                let variable = self.names[&place.local].clone();
                 let is_direct = |(field, _): &(StoredField, Type)| field.storage == Storage::Direct;
-                let statements = if place.fields.iter().all(is_direct) {
+                if place.fields.iter().all(is_direct) {
+                    let variable = self.names[&place.local].clone();
                     let fields = place.fields.iter();
                     let path = fields.map(|(field, _)| go::Member::Exported(field.name.clone()));
-                    let place = go::Subject {
-                        variable: variable.clone(),
-                        path: path.collect(),
-                    };
-                    self.deliver(value, &Destination::Place(place))
-                } else {
-                    let Lifted { before, value } = self.value(value);
-                    let stored = self.store(variable.clone().into(), &place.fields, value);
-                    before.into_iter().chain(stored).collect()
-                };
-                self.changes.add(variable);
-                statements
+                    let path = path.collect();
+                    let destination = Destination::Place(go::Subject { variable, path });
+                    let statements = self.deliver(value, &destination);
+                    self.changes.add(self.names[&place.local].clone());
+                    return statements;
+                }
+                let lifted = self.value(value);
+                self.changed(place, lifted)
+            }
+            Statement::Calculate {
+                place,
+                operator,
+                value,
+            } => {
+                let Lifted { before, value } = self.value(value);
+                let variable = go::Expr::Local(self.names[&place.local].clone());
+                let read = place
+                    .fields
+                    .iter()
+                    .fold(variable, |receiver, (field, _)| member(receiver, field));
+                let value = self.calculation(*operator, None, read, value);
+                self.changed(place, Lifted { before, value })
             }
             Statement::Return(None) => vec![go::Statement::Return(None)],
             Statement::Return(Some(value)) => self.deliver(value, &Destination::Return),
         }
+    }
+
+    fn changed(&mut self, place: &Place<Type>, lifted: Lifted) -> Vec<go::Statement> {
+        let Lifted { before, value } = lifted;
+        let variable = self.names[&place.local].clone();
+        self.changes.add(variable.clone());
+        let stored = self.store(variable.into(), &place.fields, value);
+        before.into_iter().chain(stored).collect()
     }
 
     fn store(
@@ -426,6 +444,43 @@ func F(a Option[uint8]) Option[bool] {
                 .chain(changed.lines())
                 .chain([last])
                 .collect();
+            assert_eq!(found, expected, "{body}");
+        }
+    }
+
+    #[test]
+    fn when_statement_with_compound_assignment_then_returns_calculation_after_the_value() {
+        let cases = [
+            ("a += b.c", "a = add(a, b.C)"),
+            ("a /= 2", "a = a / 2"),
+            ("a /= 0", "a = div(a, 0)"),
+            ("b.c -= a", "b.C = sub(b.C, a)"),
+            (
+                "a *= { a = 3; 2 }",
+                "var value uint8\n{\na = 3\nvalue = 2\n}\na = mul(a, value)",
+            ),
+            (
+                "d.e.f %= a",
+                "var value E = d.E.Get()
+                value.F = rem(d.E.Get().F, a)
+                d.E = NewBox(value)",
+            ),
+        ];
+        for (body, expected) in cases {
+            let source = format!(
+                "struct S {{ c: u8 }}
+                struct E {{ d: Option<&'static D>, f: u8 }}
+                struct D {{ e: E }}
+                fn f(a: u8, b: S, d: D) {{ {body} }}"
+            );
+            let program = resolve(&parse(&source).unwrap()).unwrap();
+            let package = format!("p{}", RandomState::new().hash_one("package"));
+            let package: PackageName = package.parse().unwrap();
+            let file = lower(&package, &program).to_string();
+            let lines = file.lines().skip_while(|line| !line.starts_with("func F("));
+            let lines = lines.skip(1).take_while(|line| *line != "}");
+            let found: Vec<&str> = lines.map(str::trim).collect();
+            let expected: Vec<&str> = expected.lines().map(str::trim).collect();
             assert_eq!(found, expected, "{body}");
         }
     }

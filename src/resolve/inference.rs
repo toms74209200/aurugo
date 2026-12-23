@@ -251,6 +251,33 @@ impl<'a> Inference<'a> {
         arguments.collect()
     }
 
+    fn calculated(
+        &mut self,
+        line: usize,
+        adding: &str,
+        (operator, left): (Arithmetic, Inferred),
+        right: &syntax::Expr,
+    ) -> Result<(Inferred, OpenExpr), Error> {
+        let (_, value) = self.unknowns.behind(left);
+        let reason = match (operator, value) {
+            (_, Value::Integer(_) | Value::OpenInteger(_)) => None,
+            (Arithmetic::Add, Value::String) => Some(Reason::Meaning {
+                construct: "operator on a string",
+                name: adding.to_string(),
+            }),
+            _ => Some(Reason::Types),
+        };
+        if let Some(reason) = reason {
+            return Err(Error { line, reason });
+        }
+        let line = right.line;
+        let right = self.expr(right, None)?;
+        let ty = Inferred::Value(value);
+        let (_, operand) = self.unknowns.behind(right.ty);
+        self.coerce(line, Inferred::Value(operand), ty)?;
+        Ok((ty, right))
+    }
+
     fn coerce(&mut self, line: usize, found: Inferred, expected: Inferred) -> Result<(), Error> {
         let (found, expected) = match [found, expected].map(|ty| self.unknowns.behind(ty)) {
             [(1.., Value::String), (_, Value::Str)] => return Ok(()),
@@ -544,19 +571,7 @@ impl<'a> Inference<'a> {
                 right,
             } => {
                 let left = self.expr(left, None)?;
-                let (_, value) = self.unknowns.behind(left.ty);
-                match (operator, value) {
-                    (Arithmetic::Add, Value::String) => {
-                        return unsupported("operator on a string", "+");
-                    }
-                    (_, Value::Integer(_) | Value::OpenInteger(_)) => {}
-                    _ => return mistyped(),
-                }
-                let line = right.line;
-                let right = self.expr(right, None)?;
-                let ty = Inferred::Value(value);
-                let (_, operand) = self.unknowns.behind(right.ty);
-                self.coerce(line, Inferred::Value(operand), ty)?;
+                let (ty, right) = self.calculated(line, "+", (*operator, left.ty), right)?;
                 let kind = Kind::Arithmetic {
                     operator: *operator,
                     left: Box::new(left),
@@ -803,7 +818,8 @@ impl<'a> Inference<'a> {
             | syntax::Kind::Match { .. }
             | syntax::Kind::Block(_)
             | syntax::Kind::Return(_)
-            | syntax::Kind::Assign { .. } => {
+            | syntax::Kind::Assign { .. }
+            | syntax::Kind::Calculate { .. } => {
                 let Evaluated { statements, end } = self.evaluated(source, expected)?;
                 let value = match end {
                     End::Value(value) => value,

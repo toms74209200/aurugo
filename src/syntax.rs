@@ -166,6 +166,11 @@ pub(crate) enum Kind {
         place: Box<Expr>,
         value: Box<Expr>,
     },
+    Calculate {
+        place: Box<Expr>,
+        operator: Arithmetic,
+        value: Box<Expr>,
+    },
 }
 
 #[derive(Debug, PartialEq)]

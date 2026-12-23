@@ -12,7 +12,7 @@ use crate::names::{ExportedName, HelperName, LocalName, PackageName, Scope};
 use crate::primitive::{Arithmetic, Division, Equality, Integer, Operator};
 use crate::program::{
     Content, Definition, Expr, Failure, Function, Kind, Local, LocalId, Program, Storage,
-    StrMethod, Type,
+    StoredField, StrMethod, Type,
 };
 
 pub(crate) fn lower(package: &PackageName, program: &Program) -> go::File {
@@ -86,6 +86,17 @@ fn boxed(value: go::Expr) -> go::Expr {
     go::Expr::Call {
         callee: go::Callee::NewBox,
         arguments: vec![value],
+    }
+}
+
+fn member(receiver: go::Expr, field: &StoredField) -> go::Expr {
+    let value = go::Expr::Field {
+        receiver: Box::new(receiver),
+        field: go::Member::Exported(field.name.clone()),
+    };
+    match field.storage {
+        Storage::Direct => value,
+        Storage::Boxed => go::Expr::Unboxed(Box::new(value)),
     }
 }
 
@@ -284,6 +295,55 @@ impl Lowering<'_> {
         (before.into_iter().flatten().collect(), values)
     }
 
+    fn pair(
+        &mut self,
+        left: &Expr<Type>,
+        right: &Expr<Type>,
+    ) -> (Vec<go::Statement>, [go::Expr; 2]) {
+        let lifted = match form(right) {
+            Form::Expression => self.value(left),
+            Form::ExpressionAfterStatements | Form::Statements => self.fixed(left),
+        };
+        let read_at = self.changes.now();
+        let right = self.value(right);
+        let left = self.kept(&left.ty, lifted, read_at);
+        let before = left.before.into_iter().chain(right.before);
+        (before.collect(), [left.value, right.value])
+    }
+
+    fn calculation(
+        &mut self,
+        operator: Arithmetic,
+        type_argument: Option<Integer>,
+        left: go::Expr,
+        right: go::Expr,
+    ) -> go::Expr {
+        let helper = match (operator, &right, type_argument) {
+            (Arithmetic::Divide(operator), go::Expr::Integer { sign, magnitude }, None)
+                if let Some(divisor) = go::Divisor::new(*sign, *magnitude) =>
+            {
+                return go::Expr::Division {
+                    operator,
+                    dividend: Box::new(left),
+                    divisor,
+                };
+            }
+            (Arithmetic::Add, ..) => HelperName::Add,
+            (Arithmetic::Subtract, ..) => HelperName::Sub,
+            (Arithmetic::Multiply, ..) => HelperName::Mul,
+            (Arithmetic::Divide(Division::Quotient), ..) => HelperName::Div,
+            (Arithmetic::Divide(Division::Remainder), ..) => HelperName::Rem,
+        };
+        self.helpers.insert(helper);
+        go::Expr::Call {
+            callee: go::Callee::Helper {
+                helper,
+                type_argument,
+            },
+            arguments: vec![left, right],
+        }
+    }
+
     fn value(&mut self, source: &Expr<Type>) -> Lifted {
         let plain = |value| Lifted {
             before: Vec::new(),
@@ -326,42 +386,12 @@ impl Lowering<'_> {
                 left,
                 right,
             } => {
-                let type_argument = match (operator, &left.kind, &right.kind) {
-                    (_, Kind::Integer { ty, .. }, Kind::Integer { .. }) => Some(*ty),
-                    (
-                        Arithmetic::Divide(operator),
-                        _,
-                        Kind::Integer {
-                            sign, magnitude, ..
-                        },
-                    ) => {
-                        if let Some(divisor) = go::Divisor::new(*sign, *magnitude) {
-                            let Lifted { before, value } = self.value(left);
-                            let value = go::Expr::Division {
-                                operator: *operator,
-                                dividend: Box::new(value),
-                                divisor,
-                            };
-                            return Lifted { before, value };
-                        }
-                        None
-                    }
+                let type_argument = match (&left.kind, &right.kind) {
+                    (Kind::Integer { ty, .. }, Kind::Integer { .. }) => Some(*ty),
                     _ => None,
                 };
-                let helper = match operator {
-                    Arithmetic::Add => HelperName::Add,
-                    Arithmetic::Subtract => HelperName::Sub,
-                    Arithmetic::Multiply => HelperName::Mul,
-                    Arithmetic::Divide(Division::Quotient) => HelperName::Div,
-                    Arithmetic::Divide(Division::Remainder) => HelperName::Rem,
-                };
-                self.helpers.insert(helper);
-                let (before, arguments) = self.operands(&[left, right]);
-                let callee = go::Callee::Helper {
-                    helper,
-                    type_argument,
-                };
-                let value = go::Expr::Call { callee, arguments };
+                let (before, [left, right]) = self.pair(left, right);
+                let value = self.calculation(*operator, type_argument, left, right);
                 Lifted { before, value }
             }
             Kind::Binary {
@@ -370,30 +400,22 @@ impl Lowering<'_> {
                 right,
             } => {
                 let compared = ty(self.definitions, &left.ty);
-                let lifted = match (operator, form(right)) {
-                    (_, Form::Expression) => self.value(left),
-                    (Operator::Logical(_), _) => return self.held(source),
-                    (Operator::Equality(_) | Operator::Ordering(_), _) => self.fixed(left),
-                };
-                let read_at = self.changes.now();
-                let right = self.value(right);
-                let left = self.kept(&left.ty, lifted, read_at);
-                let left = match right.value {
-                    go::Expr::Struct { .. } => {
-                        let value = converted(left.value, compared);
-                        Lifted { value, ..left }
-                    }
+                if let (Operator::Logical(_), Form::ExpressionAfterStatements | Form::Statements) =
+                    (operator, form(right))
+                {
+                    return self.held(source);
+                }
+                let (before, [left, right]) = self.pair(left, right);
+                let left = match right {
+                    go::Expr::Struct { .. } => converted(left, compared),
                     _ => left,
                 };
                 let value = go::Expr::Binary {
                     operator: *operator,
-                    left: Box::new(left.value),
-                    right: Box::new(right.value),
+                    left: Box::new(left),
+                    right: Box::new(right),
                 };
-                Lifted {
-                    before: left.before.into_iter().chain(right.before).collect(),
-                    value,
-                }
+                Lifted { before, value }
             }
             Kind::Call {
                 function,
@@ -464,14 +486,7 @@ impl Lowering<'_> {
             }
             Kind::Field { receiver, field } => {
                 let Lifted { before, value } = self.value(receiver);
-                let value = go::Expr::Field {
-                    receiver: Box::new(value),
-                    field: go::Member::Exported(field.name.clone()),
-                };
-                let value = match field.storage {
-                    Storage::Direct => value,
-                    Storage::Boxed => go::Expr::Unboxed(Box::new(value)),
-                };
+                let value = member(value, field);
                 Lifted { before, value }
             }
             Kind::Try { operand, failure } => {
@@ -525,7 +540,7 @@ mod tests {
     use super::*;
     use crate::parse::parse;
     use crate::primitive::{Logical, Sign};
-    use crate::program::{Block, Control, Let, Statement, StoredField, TypeId, Usage};
+    use crate::program::{Block, Control, Let, Statement, TypeId, Usage};
     use crate::resolve::resolve;
     use std::hash::{BuildHasher, RandomState};
 
