@@ -96,6 +96,10 @@ impl Counter {
 }'
 receivers="$(repeat 'c.add({ c.n + ' 255)c.n$(repeat ' })' 255)"
 printf '%s\nfn receivers(mut c: Counter) -> u8 {\n    %s\n}\n' "$counter" "$receivers" >receivers.rs || exit 2
+else_ifs="$(repeat ' else if a == b { b }' 1021)"
+printf 'fn ladder(a: u8, b: u8) -> u8 {\n    if a == 1 { a }%s else { 1 }\n}\n' "$else_ifs" >ladder.rs || exit 2
+else_ifs="$(repeat ' else if { let c = b; a == c } { b }' 1020)"
+printf 'fn blocks(a: u8, b: u8) -> u8 {\n    if a == 1 { a }%s else { 1 }\n}\n' "$else_ifs" >ladder-of-blocks.rs || exit 2
 printf 'struct S%d {\n    a: S%d,\n}\n' $(seq 1 20000 | awk '{ print $1, $1 + 1 }') >structs.rs || exit 2
 printf 'struct S20001 {}\n' >>structs.rs || exit 2
 printf 'not a directory\n' >occupied || exit 2
@@ -162,6 +166,9 @@ expect "changes in changes within the limit" 0 "" changes.rs new/nested
 expect "changes in arguments of changes within the limit" 0 "" pushes.rs new/nested
 expect "indexes in indexes within the limit" 0 "" indexes.rs new/nested
 expect "changing methods in arguments within the limit" 0 "" receivers.rs new/nested
+expect "long ladder within the limit" 0 "" ladder.rs new/nested
+! grep -q $'^\t\t\t' new/nested/ladder.go || fail "long ladder within the limit: its branches are indented one inside the other"
+expect "long ladder of blocks within the limit" 0 "" ladder-of-blocks.rs new/nested
 expect "patterns with alternatives within the limit" 0 "" patterns.rs new/nested
 expect "patterns with a binding within the limit" 0 "" bindings.rs new/nested
 expect "pattern above the limit" 1 "deeper-pattern.rs: line 6: unsupported: \`_\`, expected less nesting" deeper-pattern.rs new/nested
@@ -169,7 +176,7 @@ expect "struct literals above the limit" 1 "conditions.rs: line 6: unsupported: 
 expect "expression above the limit" 1 "deeper.rs: line 5: unsupported: \`b\`, expected less nesting" deeper.rs new/nested
 
 quarter_of_stack=262144
-for source in tallest.rs sums.rs blocks.rs borrows.rs methods.rs literals.rs conditions.rs structs.rs deeper.rs arms.rs subjects.rs patterns.rs bindings.rs ranges.rs while-blocks.rs breaks.rs returns.rs changes.rs pushes.rs indexes.rs receivers.rs; do
+for source in tallest.rs sums.rs blocks.rs borrows.rs methods.rs literals.rs conditions.rs structs.rs deeper.rs arms.rs subjects.rs patterns.rs bindings.rs ranges.rs while-blocks.rs breaks.rs returns.rs changes.rs pushes.rs indexes.rs receivers.rs ladder.rs ladder-of-blocks.rs; do
 	peak=$(python3 -I -c '
 import resource, subprocess, sys
 subprocess.run(sys.argv[1:], stderr=subprocess.DEVNULL)
