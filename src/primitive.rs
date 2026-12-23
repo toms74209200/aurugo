@@ -135,6 +135,18 @@ impl<A> Padding<A> {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum Stream {
+    Output,
+    Error,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum Ending {
+    Open,
+    Line,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

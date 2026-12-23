@@ -6,7 +6,7 @@ use crate::library::{Constructor, LibraryType};
 use crate::modules::ModuleId;
 use crate::names::ExportedName;
 use crate::primitive::{
-    Ability, Arithmetic, Derived, Integer, Limit, Operator, Padding, Sign, Width,
+    Ability, Arithmetic, Derived, Ending, Integer, Limit, Operator, Padding, Sign, Stream, Width,
 };
 
 #[derive(Debug, PartialEq)]
@@ -425,6 +425,11 @@ pub(crate) enum Statement<T, I = Integer> {
         value: Option<Expr<T, I>>,
     },
     Continue(LoopId),
+    Print {
+        stream: Stream,
+        ending: Ending,
+        message: Message<T, I>,
+    },
 }
 
 #[derive(Debug, PartialEq)]
@@ -828,6 +833,7 @@ impl<T, I> Statement<T, I> {
                 value.iter().any(|value| value.any(holds))
             }
             Statement::Continue(_) => false,
+            Statement::Print { message, .. } => message.any(holds),
             Statement::Assign { place, value } | Statement::Calculate { place, value, .. } => {
                 place.any(holds) || value.any(holds)
             }
@@ -864,6 +870,15 @@ impl<T, I> Statement<T, I> {
                 Statement::Break { target, value }
             }
             Statement::Continue(target) => Statement::Continue(target),
+            Statement::Print {
+                stream,
+                ending,
+                message,
+            } => Statement::Print {
+                stream,
+                ending,
+                message: message.map(ty, integer, read),
+            },
             Statement::Change { place, change } => Statement::Change {
                 place: place.map(ty, integer, read),
                 change: match change {

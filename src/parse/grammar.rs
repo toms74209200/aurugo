@@ -11,7 +11,9 @@ use crate::parse::token::{
     enclosed, end, integer, keyword, label, lifetime, line, name, no_bracket, outer, own, string,
     symbol, word,
 };
-use crate::primitive::{Arithmetic, Division, Equality, Limit, Logical, Operator, Ordering, Sign};
+use crate::primitive::{
+    Arithmetic, Division, Ending, Equality, Limit, Logical, Operator, Ordering, Sign, Stream,
+};
 use crate::syntax::{
     Argument, Arm, AssociatedFunction, Block, Bound, BoundArgument, Bounded, Content, Definition,
     Elements, Expr, Field, Fields, File, Function, Generics, Implementation, Imported, Kind, Let,
@@ -937,9 +939,24 @@ fn message(input: Input<'_>) -> Parsed<'_, Message> {
 }
 
 fn invocation<'a>(path: &Path, input: Input<'a>) -> Parsed<'a, Macro> {
+    let closing = ahead(either((symbol(")"), symbol("]"), symbol("}"))));
+    let empty = map(closing, |()| None);
+    let print = |stream, ending| {
+        let message = delimited(either((&empty, map(message, Some))));
+        let print = map(message, |message| Macro::Print {
+            stream,
+            ending,
+            message: message.unwrap_or_default(),
+        });
+        print(input)
+    };
     match path.segments()[..] {
         ["vec"] => map(delimited(elements), Macro::Vec)(input),
         ["format"] => map(delimited(message), Macro::Format)(input),
+        ["print"] => print(Stream::Output, Ending::Open),
+        ["println"] => print(Stream::Output, Ending::Line),
+        ["eprint"] => print(Stream::Error, Ending::Open),
+        ["eprintln"] => print(Stream::Error, Ending::Line),
         _ => {
             let statement = sequence((enclosed("{", unread, "}"), unread), |_| ());
             let other = either((

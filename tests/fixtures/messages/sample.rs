@@ -60,6 +60,7 @@ struct Counter {
 impl Counter {
     fn next(&mut self) -> usize {
         self.count += 1;
+        println!("next {}", self.count);
         self.count
     }
 }
@@ -86,7 +87,7 @@ pub fn known_later(which: bool) -> Vec<String> {
     for turn in 0..3 {
         match last {
             Some(before) => all.push(format!("{before:>4}{}", before)),
-            None => all.push(format!("none at {turn}")),
+            None => println!("none at {turn}"),
         }
         last = if which { Some("é") } else { None };
     }
@@ -112,10 +113,45 @@ pub fn over_lines(a: u8) -> String {
 }
 
 pub fn fmt(os: u8, print: u8) -> String {
+    println!("{os}");
+    eprintln!("{print}");
     let main = format(os);
     format!("{main}{os}{print}")
 }
 
 fn format(println: u8) -> u8 {
     println
+}
+
+pub fn printed(text: &str, number: i32) {
+    println!();
+    println!("");
+    println!("{text}");
+    println!("{number}");
+    println!("{} {}", number / 2, text);
+    println!("50% of {text}");
+    println!("50%d");
+    println!("ends with a line\n");
+    println!("{text:*^9}");
+    println!("{number:5}|");
+    print!("");
+    print!("a{{}}");
+    print!("{number}");
+    print!("{} {}\n", text, number);
+    print!("5%\n");
+    println!("{}", format!("{text}%") + "\n");
+    println! {"braces"};
+    if number > 0 { println!("positive") } else { print!("not positive\n") }
+    match number { 0 => println!("zero"), _ => {} }
+}
+
+pub fn printed_to_stderr(text: &str, number: i32) {
+    eprintln!();
+    eprintln!("a%");
+    eprintln!("{text}");
+    eprintln!("{}", number / 2);
+    eprint!("{text:>5} ");
+    eprint!("{number}");
+    eprint!("\n");
+    eprintln!("{number:<5}|{text}");
 }

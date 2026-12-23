@@ -6,6 +6,8 @@ fn main() {
         for number in [0, -7, 7, 1234567] {
             show("plain", &sample::plain(text, number.into(), number > 0));
             println!("texts [{}]", sample::texts(text, number > 0));
+            sample::printed(text, number);
+            sample::printed_to_stderr(text, number);
             for width in [0, 1, 3, 12] {
                 println!("widths [{}]", sample::widths(text, number, width));
             }

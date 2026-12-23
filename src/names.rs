@@ -166,6 +166,7 @@ names_of_go!(
         Cmp "cmp",
         Fmt "fmt",
         Maps "maps",
+        Os "os",
         Slices "slices",
     }
 );

@@ -45,7 +45,7 @@ mod tests {
     use super::*;
     use crate::at_least_one::AtLeastOne;
     use crate::primitive::{
-        Arithmetic, Division, Equality, Limit, Logical, Operator, Ordering, Sign,
+        Arithmetic, Division, Ending, Equality, Limit, Logical, Operator, Ordering, Sign, Stream,
     };
     use crate::syntax::{
         Argument, Arm, Block, Bound, BoundArgument, Bounded, Content, Definition, Elements, Expr,
@@ -305,6 +305,7 @@ mod tests {
             ("use *;", "*", "a name"),
             ("use a as self;", "self", "_"),
             ("fn f() { a! b }", "b", "{"),
+            ("fn f() { println!(b) }", "b", "a format string"),
             ("fn f() { format!() }", ")", "a format string"),
             ("fn f() { format!(b) }", "b", "a format string"),
             ("fn f() { format!(\"{b\") }", "\"{b\"", "a format string"),
@@ -2243,6 +2244,18 @@ mod tests {
                 "{written}"
             );
         }
+    }
+
+    #[test]
+    fn when_parse_with_print_without_message_then_returns_an_empty_one() {
+        let file = parse(0, "fn f() { println!() }").unwrap();
+        let kind = Kind::Macro(Macro::Print {
+            stream: Stream::Output,
+            ending: Ending::Line,
+            message: Message::default(),
+        });
+        let expected = Some(Box::new(Expr { line: 1, kind }));
+        assert_eq!(file.items.functions[0].item.body.value, expected);
     }
 
     #[test]

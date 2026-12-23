@@ -6,7 +6,8 @@ use crate::library::{Constructor, LibraryType, NEW_BOX, Shared};
 use crate::modules::ModuleId;
 use crate::names::{ExportedName, HelperName, LocalName, Package, PackageName, Predeclared};
 use crate::primitive::{
-    Ability, Derived, Division, Equality, Integer, Logical, Operator, Ordering, Sign, Width,
+    Ability, Derived, Division, Ending, Equality, Integer, Logical, Operator, Ordering, Sign,
+    Stream, Width,
 };
 
 #[derive(Debug, PartialEq)]
@@ -200,6 +201,10 @@ pub(crate) enum Statement {
         variant: Instance,
     },
     Panic,
+    Print {
+        stream: Stream,
+        printed: Printed,
+    },
     Block(Vec<Statement>),
     For {
         label: Option<LocalName>,
@@ -381,6 +386,12 @@ pub(crate) enum Expr {
         by: Derivation,
     },
     Formatted(Vec<Format>),
+}
+
+#[derive(Debug, PartialEq)]
+pub(crate) enum Printed {
+    Value(Option<Expr>, Ending),
+    Format(Vec<Format>),
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -1363,6 +1374,33 @@ impl Statement {
                 writeln!(f, "{indent}{value}, {holds} := {subject}.({variant})")
             }
             Statement::Panic => writeln!(f, "{indent}{}(\"unreachable\")", Predeclared::Panic),
+            Statement::Print { stream, printed } => {
+                let name = match (stream, printed) {
+                    (Stream::Output, Printed::Value(_, Ending::Open)) => "Print",
+                    (Stream::Output, Printed::Value(_, Ending::Line)) => "Println",
+                    (Stream::Output, Printed::Format(_)) => "Printf",
+                    (Stream::Error, Printed::Value(_, Ending::Open)) => "Fprint",
+                    (Stream::Error, Printed::Value(_, Ending::Line)) => "Fprintln",
+                    (Stream::Error, Printed::Format(_)) => "Fprintf",
+                };
+                write!(f, "{indent}{}.{name}(", Package::Fmt)?;
+                let (separator, spacing) = match stream {
+                    Stream::Output => ("", Spacing::Wide),
+                    Stream::Error => {
+                        write!(f, "{}.Stderr", Package::Os)?;
+                        (", ", Spacing::Tight)
+                    }
+                };
+                match printed {
+                    Printed::Value(None, _) => {}
+                    Printed::Value(Some(value), _) => {
+                        f.write_str(separator)?;
+                        value.write(f, Precedence::Lowest, spacing, Place::Anywhere)?;
+                    }
+                    Printed::Format(format) => write!(f, "{separator}{}", Arguments(format))?,
+                }
+                f.write_str(")\n")
+            }
             Statement::Block(inside) => {
                 writeln!(f, "{indent}{{")?;
                 for statement in inside {

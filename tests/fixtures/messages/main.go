@@ -13,6 +13,8 @@ func main() {
 		for _, number := range []int32{0, -7, 7, 1234567} {
 			show("plain", sample.Plain(text, int64(number), number > 0))
 			fmt.Printf("texts [%s]\n", sample.Texts(text, number > 0))
+			sample.Printed(text, number)
+			sample.PrintedToStderr(text, number)
 			for _, width := range []uint{0, 1, 3, 12} {
 				fmt.Printf("widths [%s]\n", sample.Widths(text, number, width))
 			}

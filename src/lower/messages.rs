@@ -1,7 +1,7 @@
 use crate::go;
 use crate::lower::{Lifted, Lowering, converted, ty};
 use crate::names::{HelperName, Package};
-use crate::primitive::{Alignment, Padding, Sign, Width};
+use crate::primitive::{Alignment, Ending, Padding, Sign, Stream, Width};
 use crate::program::{ArgumentId, Message, Piece, Type};
 
 enum Shown {
@@ -47,6 +47,39 @@ impl Lowering<'_, '_> {
         let (before, format) = self.format(source);
         let value = self.formatted(format);
         Lifted { before, value }
+    }
+
+    pub(super) fn print(
+        &mut self,
+        stream: Stream,
+        ending: Ending,
+        source: &Message<Type>,
+    ) -> Vec<go::Statement> {
+        let (before, format) = self.format(source);
+        let with_format = |mut format: Vec<go::Format>| {
+            if ending == Ending::Line {
+                format.push(go::Format::Text("\n".to_string()));
+            }
+            go::Printed::Format(format)
+        };
+        let is_mistaken =
+            |text: &str| text.contains('%') || ending == Ending::Line && text.ends_with('\n');
+        let printed = match Shown::from(format) {
+            Shown::Text(go::Expr::Text(text)) if text.is_empty() => {
+                go::Printed::Value(None, ending)
+            }
+            Shown::Text(go::Expr::Text(text)) if is_mistaken(&text) => {
+                with_format(vec![go::Format::Text(text)])
+            }
+            Shown::Text(value) | Shown::Value(value) => go::Printed::Value(Some(value), ending),
+            Shown::Format(format) => with_format(format),
+        };
+        self.support.packages.insert(Package::Fmt);
+        if stream == Stream::Error {
+            self.support.packages.insert(Package::Os);
+        }
+        let print = go::Statement::Print { stream, printed };
+        before.into_iter().chain([print]).collect()
     }
 
     fn formatted(&mut self, format: Vec<go::Format>) -> go::Expr {
@@ -271,40 +304,96 @@ mod tests {
     }
 
     #[test]
-    fn when_text_with_calls_then_returns_them_once_in_the_order_written() {
+    fn when_print_with_each_macro_then_returns_the_function_that_writes_the_same() {
+        let cases = [
+            ("println!()", "fmt.Println()"),
+            ("println!(\"\")", "fmt.Println()"),
+            ("println!(\"a\")", "fmt.Println(\"a\")"),
+            ("println!(\"{a}\")", "fmt.Println(a)"),
+            ("println!(\"{}\", a / 2)", "fmt.Println(a / 2)"),
+            ("println!(\"{a} {b}\")", "fmt.Printf(\"%d %v\\n\", a, b)"),
+            ("print!(\"\")", "fmt.Print()"),
+            ("print!(\"{c}\")", "fmt.Print(c)"),
+            ("print!(\"{a:5}\")", "fmt.Printf(\"%5d\", a)"),
+            ("eprintln!()", "fmt.Fprintln(os.Stderr)"),
+            ("eprintln!(\"{}\", a / 2)", "fmt.Fprintln(os.Stderr, a/2)"),
+            (
+                "eprintln!(\"{a:5}\")",
+                "fmt.Fprintf(os.Stderr, \"%5d\\n\", a)",
+            ),
+            ("eprint!(\"a\")", "fmt.Fprint(os.Stderr, \"a\")"),
+        ];
+        for (body, expected) in cases {
+            let source = format!("fn f(a: i32, b: bool, c: String, d: usize) {{ {body} }}");
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
+            let package = format!("p{}", RandomState::new().hash_one("package"));
+            let package: PackageName = package.parse().unwrap();
+            let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
+            let lines = file.lines().skip_while(|line| !line.starts_with("func F("));
+            let lines = lines.skip(1).take_while(|line| *line != "}");
+            let found: Vec<&str> = lines.map(str::trim).collect();
+            let expected: Vec<&str> = expected.lines().collect();
+            assert_eq!(found, expected, "{body}");
+        }
+    }
+
+    #[test]
+    fn when_print_with_text_that_go_vet_mistakes_then_returns_it_as_a_format() {
+        let cases = [
+            ("println!(\"5%\")", "fmt.Printf(\"5%%\\n\")"),
+            ("print!(\"5%\")", "fmt.Printf(\"5%%\")"),
+            ("println!(\"a\\n\")", "fmt.Printf(\"a\\n\\n\")"),
+            ("print!(\"a\\n\")", "fmt.Print(\"a\\n\")"),
+        ];
+        for (body, expected) in cases {
+            let source = format!("fn f(a: i32, b: bool, c: String, d: usize) {{ {body} }}");
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
+            let package = format!("p{}", RandomState::new().hash_one("package"));
+            let package: PackageName = package.parse().unwrap();
+            let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
+            let lines = file.lines().skip_while(|line| !line.starts_with("func F("));
+            let lines = lines.skip(1).take_while(|line| *line != "}");
+            let found: Vec<&str> = lines.map(str::trim).collect();
+            let expected: Vec<&str> = expected.lines().collect();
+            assert_eq!(found, expected, "{body}");
+        }
+    }
+
+    #[test]
+    fn when_print_with_calls_then_returns_them_once_in_the_order_written() {
         let cases = [
             (
-                r#"format!("{} {}", h(), h())"#,
-                "return fmt.Sprintf(\"%d %d\", H(), H())",
+                r#"println!("{} {}", h(), h())"#,
+                "fmt.Printf(\"%d %d\\n\", H(), H())",
             ),
             (
-                r#"format!("{1} {0} {a}", h(), h())"#,
-                "var value uint = H()\nvar value2 uint = H()\nreturn fmt.Sprintf(\"%d %d %d\", value2, value, a)",
+                r#"println!("{1} {0} {a}", h(), h())"#,
+                "var value uint = H()\nvar value2 uint = H()\nfmt.Printf(\"%d %d %d\\n\", value2, value, a)",
             ),
             (
-                r#"format!("{0} {0}", h())"#,
-                "var value uint = H()\nreturn fmt.Sprintf(\"%d %d\", value, value)",
+                r#"println!("{0} {0}", h())"#,
+                "var value uint = H()\nfmt.Printf(\"%d %d\\n\", value, value)",
             ),
             (
-                r#"format!("{:1$}", s.g(), h())"#,
-                "var value uint8 = s.G()\nvar value2 uint = H()\nreturn fmt.Sprintf(\"%*d\", checkedWidth(value2), value)",
+                r#"println!("{:1$}", s.g(), h())"#,
+                "var value uint8 = s.G()\nvar value2 uint = H()\nfmt.Printf(\"%*d\\n\", checkedWidth(value2), value)",
             ),
             (
-                r#"format!("{a} {}", { a += 1; a })"#,
-                "var value uint8\n{\na = add(a, 1)\nvalue = a\n}\nreturn fmt.Sprintf(\"%d %d\", a, value)",
+                r#"println!("{a} {}", { a += 1; a })"#,
+                "var value uint8\n{\na = add(a, 1)\nvalue = a\n}\nfmt.Printf(\"%d %d\\n\", a, value)",
             ),
             (
-                r#"format!("{} {}", v[0], format!("{a}!"))"#,
-                "return fmt.Sprintf(\"%d %s\", elementAt(v, 0), fmt.Sprintf(\"%d!\", a))",
+                r#"println!("{} {}", v[0], format!("{a}!"))"#,
+                "fmt.Printf(\"%d %s\\n\", elementAt(v, 0), fmt.Sprintf(\"%d!\", a))",
             ),
             (
-                r#"format!("{} {}", format!("{}!", v[0]), h())"#,
-                "return fmt.Sprintf(\"%s %d\", fmt.Sprintf(\"%d!\", v[0]), H())",
+                r#"println!("{} {}", format!("{}!", v[0]), h())"#,
+                "fmt.Printf(\"%s %d\\n\", fmt.Sprintf(\"%d!\", v[0]), H())",
             ),
         ];
         for (body, expected) in cases {
             let source = format!(
-                "struct S {{ a: u8 }} impl S {{ fn g(&mut self) -> u8 {{ self.a }} }} fn h() -> usize {{ 1 }} fn f(mut a: u8, mut s: S, v: Vec<u8>) -> String {{ {body} }}"
+                "struct S {{ a: u8 }} impl S {{ fn g(&mut self) -> u8 {{ self.a }} }} fn h() -> usize {{ 1 }} fn f(mut a: u8, mut s: S, v: Vec<u8>) {{ {body} }}"
             );
             let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
             let package = format!("p{}", RandomState::new().hash_one("package"));

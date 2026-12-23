@@ -1,5 +1,5 @@
 use crate::at_least_one::AtLeastOne;
-use crate::primitive::{Arithmetic, Limit, Operator, Padding, Sign};
+use crate::primitive::{Arithmetic, Ending, Limit, Operator, Padding, Sign, Stream};
 
 #[derive(Debug, PartialEq)]
 pub(crate) struct Name {
@@ -396,10 +396,15 @@ pub(crate) enum Over {
 pub(crate) enum Macro {
     Vec(Elements),
     Format(Message),
+    Print {
+        stream: Stream,
+        ending: Ending,
+        message: Message,
+    },
     Other(String),
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Debug, Default, PartialEq)]
 pub(crate) struct Message {
     pub(crate) pieces: Vec<Piece>,
     pub(crate) arguments: Vec<Argument>,
