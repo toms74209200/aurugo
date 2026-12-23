@@ -336,8 +336,7 @@ func F(a Option[uint8]) Option[bool] {
             ),
         ];
         for (body, expected) in cases {
-            let source =
-                format!("fn g(a: u8) -> u8 {{ a }} fn f(a: u8, b: Option<u8>) {{ {body} }}");
+            let source = format!("fn g(a: u8) -> u8 {{ a }} fn f(a: u8) {{ {body} }}");
             let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
             let package = format!("p{}", RandomState::new().hash_one("package"));
             let package: PackageName = package.parse().unwrap();
@@ -363,8 +362,7 @@ func F(a Option[uint8]) Option[bool] {
             ),
         ];
         for (body, expected) in cases {
-            let source =
-                format!("fn g(a: u8) -> u8 {{ a }} fn f(a: u8, b: Option<u8>) {{ {body} }}");
+            let source = format!("fn g(a: u8) -> u8 {{ a }} fn f(a: u8) {{ {body} }}");
             let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
             let package = format!("p{}", RandomState::new().hash_one("package"));
             let package: PackageName = package.parse().unwrap();
