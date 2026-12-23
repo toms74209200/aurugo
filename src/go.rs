@@ -294,7 +294,6 @@ pub(crate) enum Callee {
 
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Derivation {
-    Nothing(Type),
     Method(ExportedName),
     Slice(Type),
     Map(Type, Type),
@@ -304,9 +303,16 @@ pub(crate) enum Derivation {
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Whole {
     Option(Box<Derivation>),
-    Result(Box<[Derivation; 2]>),
+    Result(OfResult),
     Slice(Box<Derivation>),
     Map { key: Type, value: Box<Derivation> },
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum OfResult {
+    Value(Box<Derivation>, Type),
+    Error(Type, Box<Derivation>),
+    Both(Box<Derivation>, Box<Derivation>),
 }
 
 impl Whole {
@@ -870,8 +876,6 @@ fn of_package(package: Package, derived: Derived) -> String {
 impl Derivation {
     fn of_function(&self, derived: Derived) -> String {
         match (self, derived) {
-            (Derivation::Nothing(ty), Derived::Clone) => format!("{}[{ty}]", HelperName::Itself),
-            (Derivation::Nothing(ty), Derived::Equality) => format!("{}[{ty}]", HelperName::Same),
             (Derivation::Method(name), _) => format!("{name}.{derived}"),
             (Derivation::Slice(element), _) => {
                 format!("{}[[]{element}]", of_package(Package::Slices, derived))
@@ -891,8 +895,21 @@ impl Derivation {
                         format!("{helper}({})", value.of_function(derived))
                     }
                     Whole::Result(parts) => {
-                        let parts = parts.as_ref().each_ref();
-                        let [value, error] = parts.map(|part| part.of_function(derived));
+                        let plain = match derived {
+                            Derived::Clone => HelperName::Itself,
+                            Derived::Equality => HelperName::Same,
+                        };
+                        let (value, error) = match parts {
+                            OfResult::Value(value, error) => {
+                                (value.of_function(derived), format!("{plain}[{error}]"))
+                            }
+                            OfResult::Error(value, error) => {
+                                (format!("{plain}[{value}]"), error.of_function(derived))
+                            }
+                            OfResult::Both(value, error) => {
+                                (value.of_function(derived), error.of_function(derived))
+                            }
+                        };
                         format!("{helper}({value}, {error})")
                     }
                     Whole::Map { key, value } => {

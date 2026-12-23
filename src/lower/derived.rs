@@ -33,20 +33,24 @@ impl Support<'_> {
                 go::Derivation::Parts(go::Whole::Option(Box::new(value)))
             }
             (Type::Result(value, error), _) => {
-                let parts = [value, error].map(|part| (part, self.derivation(derived, part)));
-                if let [(_, None), (_, None)] = parts {
-                    return None;
+                let found = [value, error].map(|part| self.derivation(derived, part).map(Box::new));
+                let parts = match found {
+                    [None, None] => return None,
+                    [Some(of_value), Some(of_error)] => go::OfResult::Both(of_value, of_error),
+                    [Some(of_value), None] => {
+                        go::OfResult::Value(of_value, ty(self.definitions, error))
+                    }
+                    [None, Some(of_error)] => {
+                        go::OfResult::Error(ty(self.definitions, value), of_error)
+                    }
+                };
+                if let go::OfResult::Value(..) | go::OfResult::Error(..) = parts {
+                    self.helpers.insert(match derived {
+                        Derived::Clone => HelperName::Itself,
+                        Derived::Equality => HelperName::Same,
+                    });
                 }
-                let parts = parts.map(|(part, found)| {
-                    found.unwrap_or_else(|| {
-                        self.helpers.insert(match derived {
-                            Derived::Clone => HelperName::Itself,
-                            Derived::Equality => HelperName::Same,
-                        });
-                        go::Derivation::Nothing(ty(self.definitions, part))
-                    })
-                });
-                go::Derivation::Parts(go::Whole::Result(Box::new(parts)))
+                go::Derivation::Parts(go::Whole::Result(parts))
             }
             (Type::Vec(element), _) | (Type::Slice(element), Derived::Equality) => {
                 match self.derivation(derived, element) {
@@ -66,7 +70,7 @@ impl Support<'_> {
             },
         };
         match &by {
-            go::Derivation::Nothing(_) | go::Derivation::Method(_) => {}
+            go::Derivation::Method(_) => {}
             go::Derivation::Slice(_) => {
                 self.packages.insert(go::Package::Slices);
             }
@@ -275,6 +279,8 @@ mod tests {
             ("Vec<S>", "var b []S = cloneSlices(S.clone)(a)
                 _ = b"),
             ("Result<u8, Vec<u8>>", "var b Result[uint8, []uint8] = cloneResults(itself[uint8], slices.Clone[[]uint8])(a)
+                _ = b"),
+            ("Result<Vec<u8>, u8>", "var b Result[[]uint8, uint8] = cloneResults(slices.Clone[[]uint8], itself[uint8])(a)
                 _ = b"),
             ("HashMap<u8, bool>", "var b map[uint8]bool = maps.Clone(a)
                 _ = b"),
