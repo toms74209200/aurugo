@@ -405,7 +405,7 @@ pub(crate) struct Block<T, I = Integer> {
 pub(crate) enum Statement<T, I = Integer> {
     Let(Let<T, I>),
     Destructure {
-        bindings: Vec<Binding>,
+        pattern: Pattern<T>,
         value: Expr<T, I>,
     },
     Evaluate(Expr<T, I>),
@@ -966,8 +966,8 @@ impl<T, I> Statement<T, I> {
                 let init = init.map(|init| init.map(ty, integer, read));
                 Statement::Let(Let { local, init })
             }
-            Statement::Destructure { bindings, value } => Statement::Destructure {
-                bindings: needed(bindings, read),
+            Statement::Destructure { pattern, value } => Statement::Destructure {
+                pattern: pattern.map(ty, read),
                 value: value.map(ty, integer, read),
             },
             Statement::Evaluate(value) => Statement::Evaluate(value.map(ty, integer, read)),

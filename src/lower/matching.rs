@@ -101,6 +101,22 @@ struct Assertions {
     known: HashMap<(go::Subject, ExportedName), usize>,
 }
 
+impl Assertions {
+    fn asserted(self) -> Vec<go::Statement> {
+        let made = self.made.into_iter();
+        let made = made.map(|assertion| go::Statement::Assert {
+            value: match assertion.used {
+                Used::Value => Some(assertion.value),
+                Used::OnlyWhetherItHolds => None,
+            },
+            holds: assertion.holds,
+            subject: assertion.subject,
+            variant: assertion.variant,
+        });
+        made.collect()
+    }
+}
+
 struct Test {
     parts: AtLeastOne<Part>,
     bindings: Vec<(LocalId, go::Expr)>,
@@ -366,17 +382,8 @@ impl Lowering<'_, '_> {
                     }
                     (tested, _) => self.tried(&subject.ty, tested, end.as_ref(), destination),
                 };
-                let made = assertions.made.into_iter();
-                let made = made.map(|assertion| go::Statement::Assert {
-                    value: match assertion.used {
-                        Used::Value => Some(assertion.value),
-                        Used::OnlyWhetherItHolds => None,
-                    },
-                    holds: assertion.holds,
-                    subject: assertion.subject,
-                    variant: assertion.variant,
-                });
-                (before, made.chain(tried).collect())
+                let asserted = assertions.asserted().into_iter();
+                (before, asserted.chain(tried).collect())
             }
         };
         before.into_iter().chain(switch).collect()
@@ -384,18 +391,36 @@ impl Lowering<'_, '_> {
 
     pub(super) fn destructured(
         &mut self,
-        bindings: &[Binding],
+        pattern: &Pattern<Type>,
         value: &Expr<Type>,
     ) -> Vec<go::Statement> {
         let lifted = self.value(value);
         let (variable, before) = self.local(&value.ty, lifted);
         let whole = go::Subject::from(variable);
-        let places = places(&whole, bindings);
-        let bound = match places.is_empty() {
-            true => vec![go::Statement::Discard(whole.into())],
-            false => self.always(&places),
+        let mut assertions = Assertions::default();
+        let found = self.found(&mut assertions, pattern, &whole);
+        let bound = match &found {
+            Found::Anything(places) => self.always(places),
+            Found::Cases(tests) => {
+                let mut cases = pattern.cases().into_iter();
+                let check = cases.any(can_be_impossible).then(|| {
+                    let condition = joined(Logical::Or, tests.conditions());
+                    go::Statement::If(Box::new(go::If {
+                        condition: go::Expr::Not(Box::new(condition)),
+                        then: vec![impossible()],
+                        otherwise: go::Else::Nothing,
+                    }))
+                });
+                let bindings = self.alternatives(tests, Introduction::New);
+                check.into_iter().chain(bindings).collect()
+            }
         };
-        before.into_iter().chain(bound).collect()
+        let bound = match bound.is_empty() {
+            true => vec![go::Statement::Discard(whole.into())],
+            false => bound,
+        };
+        let asserted = assertions.asserted();
+        before.into_iter().chain(asserted).chain(bound).collect()
     }
 
     fn always(&mut self, places: &[(LocalId, go::Expr)]) -> Vec<go::Statement> {
@@ -1515,6 +1540,57 @@ mod tests {
                 struct N {{ n: Option<&'static N>, e: E }} struct M {{ h: Option<&'static H>, e: E }}
                 struct H(&'static M);
                 fn g(a: &S) -> &S {{ a }} fn f({parameter}) -> u8 {{ {body} }}"
+            );
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
+            let package = format!("p{}", RandomState::new().hash_one("package"));
+            let package: PackageName = package.parse().unwrap();
+            let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
+            let lines = file.lines().skip_while(|line| !line.starts_with("func F("));
+            let lines = lines.skip(1).take_while(|line| *line != "}");
+            let found: Vec<&str> = lines.map(str::trim).collect();
+            let expected: Vec<&str> = expected.lines().map(str::trim).collect();
+            assert_eq!(found, expected, "{body}");
+        }
+    }
+
+    #[test]
+    fn when_destructured_with_each_pattern_then_returns_the_check_that_go_needs() {
+        let cases = [
+            (
+                "let P { a, .. } = p; a",
+                "var a uint8 = p.A
+                return a",
+            ),
+            (
+                "let One::A(a) = one; a",
+                "asOneA, isOneA := one.(OneA)
+                if !isOneA {
+                panic(\"unreachable\")
+                }
+                var a uint8 = asOneA.Field0
+                return a",
+            ),
+            (
+                "let (Ok(a) | Err(a)) = r; a",
+                "var a uint8
+                switch {
+                case r.ok:
+                a = r.value
+                default:
+                a = r.err
+                }
+                return a",
+            ),
+            (
+                "let (Ok(_) | Err(_)) = r; 1",
+                "_ = r
+                return 1",
+            ),
+        ];
+        for (body, expected) in cases {
+            let source = format!(
+                "struct P {{ a: u8, b: u8 }} enum One {{ A(u8) }}
+                fn f(p: P, one: One, r: Result<u8, u8>) -> u8 {{ {body} }}"
             );
             let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
             let package = format!("p{}", RandomState::new().hash_one("package"));

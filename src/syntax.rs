@@ -197,7 +197,7 @@ pub(crate) enum Receiver {
 
 #[derive(Debug, PartialEq)]
 pub(crate) struct Parameter {
-    pub(crate) name: Name,
+    pub(crate) pattern: Pattern,
     pub(crate) ty: ParameterType,
 }
 
@@ -260,7 +260,7 @@ pub(crate) enum Statement {
 
 #[derive(Debug, PartialEq)]
 pub(crate) struct Let {
-    pub(crate) name: Name,
+    pub(crate) pattern: Box<Pattern>,
     pub(crate) ty: Option<Type>,
     pub(crate) init: Option<Expr>,
 }
@@ -383,8 +383,8 @@ pub(crate) enum LoopForm {
 
 #[derive(Debug, PartialEq)]
 pub(crate) enum Variables {
-    One(Option<Name>),
-    Pair(Option<Name>, Option<Name>),
+    One(Box<AtLeastOne<Pattern>>),
+    Pair(Box<AtLeastOne<Pattern>>, Box<AtLeastOne<Pattern>>),
 }
 
 #[derive(Debug, PartialEq)]
@@ -465,6 +465,15 @@ pub(crate) struct Arm {
 pub(crate) struct Pattern {
     pub(crate) line: usize,
     pub(crate) form: PatternForm,
+}
+
+impl Pattern {
+    pub(crate) fn name(&self) -> Option<&str> {
+        match &self.form {
+            PatternForm::Binding(name) | PatternForm::Captured { name, .. } => Some(name),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Debug, PartialEq)]

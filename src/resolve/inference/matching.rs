@@ -32,14 +32,14 @@ enum Presence {
 }
 
 #[derive(Clone, Copy)]
-struct Matched {
+pub(super) struct Matched {
     ty: Inferred,
     mode: Mode,
     presence: Presence,
 }
 
 impl Matched {
-    fn new(ty: Inferred) -> Self {
+    pub(super) fn new(ty: Inferred) -> Self {
         Matched {
             ty,
             mode: Mode::Owned,
@@ -82,7 +82,24 @@ impl Matched {
     }
 }
 
+pub(super) enum Whole {
+    Unnamed,
+    Named(LocalId),
+    TakenApart,
+}
+
 impl Pattern<Inferred> {
+    pub(super) fn whole(&self) -> Whole {
+        match self {
+            Pattern::Anything(bindings) => match &bindings[..] {
+                [] => Whole::Unnamed,
+                [Binding { path, local }] if path.is_empty() => Whole::Named(*local),
+                _ => Whole::TakenApart,
+            },
+            Pattern::Cases(_) => Whole::TakenApart,
+        }
+    }
+
     fn meets(&self, other: &Self) -> bool {
         match (self, other) {
             (Pattern::Anything(_), _) | (_, Pattern::Anything(_)) => true,
@@ -354,14 +371,11 @@ impl Inference<'_> {
         };
         self.reads.extend(last.reads);
         let pattern = match last.pattern {
-            Pattern::Anything(bindings) if arms.is_empty() => {
-                let whole = match &bindings[..] {
-                    [] => {
-                        self.locals.push(("value".to_string(), subject.ty));
-                        Some(LocalId(self.locals.len() - 1))
-                    }
-                    [Binding { path, local }] if path.is_empty() => Some(*local),
-                    _ => None,
+            pattern @ Pattern::Anything(_) if arms.is_empty() => {
+                let whole = match pattern.whole() {
+                    Whole::Unnamed => Some(self.hidden(subject.ty)),
+                    Whole::Named(local) => Some(local),
+                    Whole::TakenApart => None,
                 };
                 let value = *subject;
                 let bound = match whole {
@@ -369,7 +383,7 @@ impl Inference<'_> {
                         let init = Some(value);
                         Statement::Let(Let { local, init })
                     }
-                    None => Statement::Destructure { bindings, value },
+                    None => Statement::Destructure { pattern, value },
                 };
                 let statements = [bound].into_iter().chain(last.body.statements);
                 return Ok(Evaluated {
@@ -448,7 +462,7 @@ impl Inference<'_> {
         Ok(Box::new(guard))
     }
 
-    fn pattern(
+    pub(super) fn pattern(
         &mut self,
         alternatives: &AtLeastOne<syntax::Pattern>,
         matched: Matched,
@@ -494,7 +508,7 @@ impl Inference<'_> {
         })
     }
 
-    fn alternative(
+    pub(super) fn alternative(
         &mut self,
         source: &syntax::Pattern,
         matched: Matched,
@@ -1611,13 +1625,13 @@ mod tests {
         let source = "struct S(u8, u8); fn f(a: S) -> u8 { match a { S(b, _) => b } }";
         let program = resolve(&parse(0, source).unwrap().items.into()).unwrap();
         let expected = Statement::Destructure {
-            bindings: vec![Binding {
+            pattern: Pattern::Anything(vec![Binding {
                 path: vec![StoredField {
                     name: ExportedName::from("Field0"),
                     storage: Storage::Direct,
                 }],
                 local: LocalId(1),
-            }],
+            }]),
             value: Expr {
                 ty: Type::Defined(TypeId(0), vec![]),
                 kind: Kind::Local(LocalId(0)),

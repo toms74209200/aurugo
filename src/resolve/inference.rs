@@ -16,7 +16,7 @@ use crate::program::{
     StoredField, StrMethod, Type, TypeId, TypeParameter, Usage,
 };
 use crate::resolve::generics::{BoundedParameter, Context, Node, Of};
-use crate::resolve::inference::matching::Overlap;
+use crate::resolve::inference::matching::{Matched, Overlap};
 use crate::resolve::inference::postponed::{Assumed, Calculation, Compared, Comparison, Postponed};
 use crate::resolve::inference::statements::{Enclosing, End, Evaluated};
 use crate::resolve::names::{FreeFunction, NamedItem, Namespace};
@@ -237,11 +237,18 @@ pub(super) fn function<'a>(
         loops: Vec::new(),
     };
     let parameters = written.parameters.iter().zip(&signature.parameters);
-    let parameters = parameters.map(|(syntax::Parameter { name, .. }, ty)| {
-        let declared = inference.unknowns.declared(name.line, ty, Within::Function);
-        inference.introduced(name, declared)
+    let parameters = parameters.map(|(syntax::Parameter { pattern, .. }, ty)| {
+        let declared = inference
+            .unknowns
+            .declared(pattern.line, ty, Within::Function);
+        let outside = inference.visible.len();
+        let pattern = inference.alternative(pattern, Matched::new(declared), outside)?;
+        let (local, taken_apart) = inference.introduced(pattern, declared);
+        let local = local.unwrap_or_else(|| inference.hidden(declared));
+        Ok((local, taken_apart))
     });
-    let parameters = parameters.collect::<Result<_, _>>()?;
+    let parameters: Vec<_> = parameters.collect::<Result<_, _>>()?;
+    let (parameters, taken_apart): (_, Vec<_>) = parameters.into_iter().unzip();
     let body = inference.block(source, result)?;
     let line = source.value.as_ref().map_or(line, |value| value.line);
     inference.returned(line, body.ty())?;
@@ -344,6 +351,11 @@ pub(super) fn function<'a>(
     let locals = locals.collect();
     let used = read.into_iter().chain(changed);
     let used = used.chain(inference.read_in_guards).collect();
+    let taken_apart = taken_apart.into_iter().flatten();
+    let body = Evaluated {
+        statements: taken_apart.chain(body.statements).collect(),
+        end: body.end,
+    };
     let body = Block::from(body).map(
         &|ty| solution.ty(ty),
         &|integer| solution.integer(integer),

@@ -2,11 +2,12 @@ use crate::error::{Error, Reason};
 use crate::primitive::{Arithmetic, Division};
 use crate::program::{
     Block, Call, Callee, Change, Control, Expr, Kind, Let, LocalId, Lookup, LoopForm, LoopId,
-    Parts, Place, Statement, Step, Taking,
+    Parts, Pattern, Place, Statement, Step, Taking,
 };
+use crate::resolve::inference::matching::{Matched, Whole};
 use crate::resolve::inference::{Inference, OpenExpr, common};
 use crate::resolve::unknowns::{Inferred, Unknown, Value, Within};
-use crate::resolve::{CalledFunction, NamedItem, Namespace, ty};
+use crate::resolve::{CalledFunction, ty};
 use crate::syntax;
 
 type OpenStatement = Statement<Inferred, Unknown>;
@@ -195,7 +196,7 @@ impl<'a> Inference<'a> {
     }
 
     fn binding(&mut self, source: &syntax::Let) -> Result<Evaluated, Error> {
-        let line = source.name.line;
+        let line = source.pattern.line;
         let written = source.ty.as_ref();
         let written = written.map(|written| ty(self.types, written));
         let written = written.transpose()?;
@@ -210,11 +211,20 @@ impl<'a> Inference<'a> {
             (None, Some(ty)) => (None, ty),
             (None, None) => (None, self.unknowns.open(line)),
         };
-        let local = self.introduced(&source.name, ty)?;
-        Ok(Evaluated {
-            statements: vec![Statement::Let(Let { local, init })],
-            end: End::Unit,
-        })
+        let outside = self.visible.len();
+        let pattern = self.alternative(&source.pattern, Matched::new(ty), outside)?;
+        let statement = match (pattern.whole(), init) {
+            (Whole::Named(local), init) => Statement::Let(Let { local, init }),
+            (Whole::Unnamed, Some(init)) => discarded(init),
+            (Whole::TakenApart, Some(value)) => Statement::Destructure { pattern, value },
+            (Whole::Unnamed | Whole::TakenApart, None) => {
+                let construct = "pattern without a value after";
+                let name = "let".to_string();
+                let reason = Reason::Meaning { construct, name };
+                return Err(Error { line, reason });
+            }
+        };
+        Ok(statement.into())
     }
 
     pub(super) fn joined(
@@ -266,15 +276,16 @@ impl<'a> Inference<'a> {
             expected,
             end,
         };
-        let form = match form {
+        let (form, taken_apart) = match form {
             syntax::LoopForm::Endless => {
                 self.loops.push(enclosing(End::Never));
-                LoopForm::Endless
+                (LoopForm::Endless, Vec::new())
             }
             syntax::LoopForm::While(condition) => {
                 self.loops.push(enclosing(End::Unit));
                 let bool = Inferred::Value(Value::Bool);
-                LoopForm::While(Box::new(self.typed(condition, bool)?))
+                let condition = Box::new(self.typed(condition, bool)?);
+                (LoopForm::While(condition), Vec::new())
             }
             syntax::LoopForm::For {
                 variables,
@@ -283,9 +294,9 @@ impl<'a> Inference<'a> {
                 let line = items.line;
                 let items = self.expr(items, None)?;
                 self.loops.push(enclosing(End::Unit));
-                let parts = self.parts(line, items.ty, variables)?;
+                let (parts, taken_apart) = self.parts(line, items.ty, variables)?;
                 let items = Box::new(items);
-                LoopForm::Each { parts, items }
+                (LoopForm::Each { parts, items }, taken_apart)
             }
             syntax::LoopForm::For {
                 variables,
@@ -304,14 +315,15 @@ impl<'a> Inference<'a> {
                     return Err(Error { line, reason });
                 };
                 self.loops.push(enclosing(End::Unit));
-                let variable = variable.as_ref();
-                let variable = variable.map(|name| self.introduced(name, first.ty));
-                LoopForm::For {
-                    variable: variable.transpose()?,
+                let pattern = self.pattern(variable, Matched::new(first.ty), outside)?;
+                let (variable, taken_apart) = self.introduced(pattern, first.ty);
+                let form = LoopForm::For {
+                    variable,
                     start: Box::new(first),
                     limit: *limit,
                     end: Box::new(last),
-                }
+                };
+                (form, taken_apart.into_iter().collect())
             }
         };
         let line = body.value.as_ref().map_or(line, |value| value.line);
@@ -320,7 +332,7 @@ impl<'a> Inference<'a> {
         self.visible.truncate(outside);
         let end = self.loops[depth].end;
         self.loops.truncate(depth);
-        let body = body.statements;
+        let body = taken_apart.into_iter().chain(body.statements).collect();
         Ok(Evaluated::of(Control::Loop { label, form, body }, end))
     }
 
@@ -329,30 +341,31 @@ impl<'a> Inference<'a> {
         line: usize,
         items: Inferred,
         variables: &syntax::Variables,
-    ) -> Result<Parts, Error> {
+    ) -> Result<(Parts, Vec<OpenStatement>), Error> {
+        let outside = self.visible.len();
         let (references, value) = self.unknowns.behind(items);
         let part = |slot| match references {
             0 => Inferred::Value(Value::Open(slot)),
             _ => Inferred::Reference(slot),
         };
-        let mut variable = |name: &Option<syntax::Name>, slot| {
-            let name = name.as_ref();
-            let introduced = name.map(|name| self.introduced(name, part(slot)));
-            introduced.transpose()
+        let mut variable = |alternatives, slot| {
+            let pattern = self.pattern(alternatives, Matched::new(part(slot)), outside)?;
+            Ok(self.introduced(pattern, part(slot)))
         };
         let (construct, of) = match (value, variables) {
             (Value::Vec(element) | Value::Slice(element), syntax::Variables::One(name))
                 if references < 2 =>
             {
-                return Ok(Parts::Element(variable(name, element)?));
+                let (local, taken_apart) = variable(name, element)?;
+                return Ok((Parts::Element(local), taken_apart.into_iter().collect()));
             }
             (Value::HashMap(key, value), syntax::Variables::Pair(first, second))
                 if references < 2 =>
             {
-                return Ok(Parts::Entry {
-                    key: variable(first, key)?,
-                    value: variable(second, value)?,
-                });
+                let (key, first) = variable(first, key)?;
+                let (value, second) = variable(second, value)?;
+                let taken_apart = first.into_iter().chain(second);
+                return Ok((Parts::Entry { key, value }, taken_apart.collect()));
             }
             (Value::Vec(_), _) if references < 2 => ("pattern of a loop over", "Vec"),
             (Value::Slice(_), _) if references < 2 => ("pattern of a loop over", "&[_]"),
@@ -369,22 +382,28 @@ impl<'a> Inference<'a> {
         Err(Error { line, reason })
     }
 
+    pub(super) fn hidden(&mut self, ty: Inferred) -> LocalId {
+        let local = LocalId(self.locals.len());
+        self.locals.push(("value".to_string(), ty));
+        local
+    }
+
     pub(super) fn introduced(
         &mut self,
-        name: &syntax::Name,
+        pattern: Pattern<Inferred>,
         ty: Inferred,
-    ) -> Result<LocalId, Error> {
-        if let NamedItem::Defined(_) = self.types.named(Namespace::Values, &[&name.text]) {
-            let construct = "pattern";
-            let line = name.line;
-            let name = name.text.clone();
-            let reason = Reason::Meaning { construct, name };
-            return Err(Error { line, reason });
+    ) -> (Option<LocalId>, Option<OpenStatement>) {
+        match pattern.whole() {
+            Whole::Unnamed => (None, None),
+            Whole::Named(local) => (Some(local), None),
+            Whole::TakenApart => {
+                let local = self.hidden(ty);
+                self.reads.push(local);
+                let kind = Kind::Local(local);
+                let value = Expr { ty, kind };
+                (Some(local), Some(Statement::Destructure { pattern, value }))
+            }
         }
-        let local = LocalId(self.locals.len());
-        self.locals.push((name.text.clone(), ty));
-        self.visible.push(local);
-        Ok(local)
     }
 
     fn target(
@@ -896,31 +915,102 @@ mod tests {
     }
 
     #[test]
-    fn when_introduced_with_name_of_unit_struct_then_returns_the_pattern_with_its_line() {
+    fn when_introduced_with_name_of_unit_struct_then_returns_no_local_named_after_it() {
         let cases = [
             "fn f(\nS: S) {}",
             "fn f(a: S) { let\nS = a; }",
             "fn f(a: Vec<S>) { for\nS in a {} }",
             "fn f(a: HashMap<S, u8>) { for (\nS, b) in a {} }",
             "fn f(a: HashMap<u8, S>) { for (b,\nS) in a {} }",
-            "fn f() { for\nS in 0..1 {} }",
         ];
         for function in cases {
             let source = format!(
                 "use std::collections::HashMap; #[derive(PartialEq, Eq, Hash)] struct S; {function}"
             );
-            let expected = Error {
-                line: 2,
-                reason: Reason::Meaning {
-                    construct: "pattern",
-                    name: "S".to_string(),
-                },
-            };
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
+            let locals = &program.functions[0].locals;
+            assert!(locals.iter().all(|local| local.name != "S"), "{function}");
+        }
+    }
+
+    #[test]
+    fn when_introduced_with_pattern_of_another_type_then_returns_its_line() {
+        let cases = [
+            "fn f(\nS: u8) {}",
+            "fn f() { let\nS = 1; }",
+            "fn f() { for\nS in 0..1 {} }",
+            "fn f(a: Vec<u8>) { for\nS in a {} }",
+            "fn f(a: HashMap<u8, u8>) { for (b,\nS) in a {} }",
+        ];
+        for function in cases {
+            let source = format!("use std::collections::HashMap; struct S; {function}");
+            let line = 2;
+            let reason = Reason::Types;
             assert_eq!(
                 resolve(&parse(0, &source).unwrap().items.into()),
-                Err(expected),
+                Err(Error { line, reason }),
                 "{function}"
             );
+        }
+    }
+
+    #[test]
+    fn when_introduced_with_mut_then_returns_the_same_as_without() {
+        let source = "struct S { c: u8 } fn f(mut a: u8, d: &S) -> u8 {
+            let mut b: u8 = a; for mut e in 0..a { b += e; } let S { mut c } = S { c: b }; c
+        }";
+        let [with, without] = [source, &source.replace("mut ", "")]
+            .map(|source| resolve(&parse(0, source).unwrap().items.into()));
+        assert!(with.is_ok());
+        assert_eq!(with, without);
+    }
+
+    #[test]
+    fn when_introduced_with_parts_then_returns_them_at_the_start_of_the_body() {
+        let cases = [
+            ("fn f(S(a): S) -> u8 { a }", "value", 1),
+            ("fn f(S(_): S) -> u8 { 1 }", "value", 0),
+            ("fn f(a @ S(b): S) -> S { a }", "value", 1),
+            ("fn f(mut a: S) -> S { a }", "a", 0),
+            ("fn f(&(a): &u8) -> u8 { a }", "a", 0),
+        ];
+        for (function, name, statements) in cases {
+            let source = format!("struct S(u8); {function}");
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
+            let found = &program.functions[0];
+            let parameters = found.parameters.iter();
+            let names = parameters.map(|local| &found.locals[local.0].name[..]);
+            assert!(names.eq([name]), "{function}");
+            assert_eq!(found.body.statements.len(), statements, "{function}");
+        }
+    }
+
+    #[test]
+    fn when_binding_with_pattern_then_returns_the_statement_for_it() {
+        let cases = [
+            ("let a = b;", Some("Let")),
+            ("let _ = g();", Some("Evaluate")),
+            ("let S(..) = g();", Some("Evaluate")),
+            ("let S(a) = g();", Some("Destructure")),
+            ("let S(a);", None),
+        ];
+        for (statement, expected) in cases {
+            let source =
+                format!("struct S(u8); fn g() -> S {{ S(1) }} fn f(b: u8) {{\n{statement} }}");
+            let program = resolve(&parse(0, &source).unwrap().items.into());
+            let found = program.map(|program| {
+                let statement = format!("{:?}", program.functions[1].body.statements[0]);
+                let end_of_name = statement.find(|c: char| !c.is_alphabetic());
+                statement[..end_of_name.unwrap()].to_string()
+            });
+            let expected = expected.map(str::to_string).ok_or_else(|| Error {
+                line: 2,
+                reason: Reason::Meaning {
+                    construct: "pattern without a value after",
+                    name: "let".to_string(),
+                },
+            });
+            assert_eq!(found, expected, "{statement}");
         }
     }
 
