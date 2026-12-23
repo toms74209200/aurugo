@@ -6,4 +6,5 @@ fn main() {
     sample::statements();
     sample::of_library();
     sample::constants();
+    sample::nested_alternatives();
 }

@@ -100,6 +100,13 @@ impl Pattern<Inferred> {
         }
     }
 
+    fn first_binding(&self) -> Option<LocalId> {
+        match self {
+            Pattern::Anything(bindings) => bindings.first().map(|binding| binding.local),
+            Pattern::Cases(cases) => cases.iter().find_map(Case::first_binding),
+        }
+    }
+
     fn meets(&self, other: &Self) -> bool {
         match (self, other) {
             (Pattern::Anything(_), _) | (_, Pattern::Anything(_)) => true,
@@ -116,6 +123,17 @@ impl AtLeastOne<Case<Inferred>> {
 }
 
 impl Case<Inferred> {
+    fn first_binding(&self) -> Option<LocalId> {
+        match self {
+            Case::Constant(_) | Case::Range(_) => None,
+            Case::Constructed(constructed) => constructed.payload()?.first_binding(),
+            Case::Variant {
+                bindings, inside, ..
+            } => first_binding(bindings, inside),
+            Case::Parts { bindings, inside } => first_binding(bindings, inside.iter()),
+        }
+    }
+
     fn meets(&self, other: &Self) -> bool {
         match (self, other) {
             (Case::Constructed(constructed), Case::Constructed(other)) => {
@@ -148,6 +166,17 @@ impl Case<Inferred> {
             _ => true,
         }
     }
+}
+
+fn first_binding<'a>(
+    bindings: &[Binding],
+    inside: impl IntoIterator<Item = &'a Inside<Inferred>>,
+) -> Option<LocalId> {
+    let cases = inside
+        .into_iter()
+        .flat_map(|Inside { cases, .. }| cases.iter());
+    let bound = bindings.iter().map(|binding| binding.local);
+    bound.chain(cases.filter_map(Case::first_binding)).next()
 }
 
 fn meet_inside<'a>(
@@ -193,7 +222,7 @@ struct WrittenArm {
 
 pub(super) struct Overlap {
     line: usize,
-    has_bindings: bool,
+    binding: Option<LocalId>,
 }
 
 #[derive(Default)]
@@ -451,7 +480,7 @@ impl Inference<'_> {
         let guard = self.typed(source, Inferred::Value(Value::Bool))?;
         let mut overlaps = overlaps.iter();
         let is_same = is_same_each_time(&guard);
-        if let Some(overlap) = overlaps.find(|overlap| overlap.has_bindings || !is_same) {
+        if let Some(overlap) = overlaps.find(|overlap| overlap.binding.is_some() || !is_same) {
             let construct = "guard after alternatives that can match together";
             let name = "|".to_string();
             let reason = Reason::Meaning { construct, name };
@@ -471,7 +500,6 @@ impl Inference<'_> {
         matched: Matched,
         outside: usize,
     ) -> Result<Pattern<Inferred>, Error> {
-        let bound_before = self.visible.len();
         let first = self.alternative(&alternatives.first, matched, outside)?;
         let mut more = alternatives.more.iter();
         more.try_fold(first, |found, alternative| {
@@ -481,7 +509,7 @@ impl Inference<'_> {
             {
                 overlaps.push(Overlap {
                     line: alternative.line,
-                    has_bindings: self.visible.len() > bound_before,
+                    binding: next.first_binding(),
                 });
             }
             match (found, next) {
@@ -1439,10 +1467,18 @@ mod tests {
             ("i8", "-5..=-2\n| -3 if g()"),
             ("i8", "-1\n| -1..5 if g()"),
             ("E", "E::A(c, _)\n| E::A(_, c) if c == 1"),
+            ("N", "N::A(c) | N::B(S(c, _)\n| S(_, c)) if c == 1"),
+            ("N", "N::A(c) | N::B(S(c, 1)\n| S(1, c)) if c == 1"),
+            ("N", "N::A(c) | N::C(E::A(c, _)\n| E::A(_, c)) if c == 1"),
+            ("N", "N::A(c) | N::D(Some(c @ 1)\n| Some(c)) if c == 1"),
+            ("N", "N::A(c) | N::D(Some(c @ 1\n| c @ 1..)) if c == 1"),
+            ("N", "N::A(c) | N::D(d @ Some(c)\n| d @ Some(c)) if c == 1"),
+            ("N", "N::B(S(1, _)\n| S(_, 1)) | N::A(_) if g()"),
         ];
         for (ty, arm) in cases {
             let source = format!(
-                "struct S(u8, u8); enum E {{ A(u8, u8), B }} fn g() -> bool {{ true }}
+                "struct S(u8, u8); enum E {{ A(u8, u8), B }} fn g() -> bool {{ true }} \
+                 enum N {{ A(u8), B(S), C(E), D(Option<u8>) }}
                 fn f(a: {ty}, b: bool) -> bool {{ match a {{ {arm} => true, _ => false }} }}"
             );
             let expected = Error {
@@ -1457,6 +1493,30 @@ mod tests {
                 Err(expected),
                 "{arm}"
             );
+        }
+    }
+
+    #[test]
+    fn when_matching_with_nested_alternatives_that_bind_nothing_then_returns_the_guard() {
+        let cases = [
+            "N::A(c) | N::B(S(1 | 2, c)) if c == 1",
+            "N::A(c) | N::B(S(1 | 1, c)) if c == 1",
+            "N::A(c) | N::B(S(c @ (1 | _), _)) if c == 1",
+            "N::A(c) | N::B(S(c, 1) | S(c, 2)) if c == 1",
+        ];
+        for arm in cases {
+            let source = format!(
+                "struct S(u8, u8); enum N {{ A(u8), B(S) }}
+                fn f(a: N) -> bool {{ match a {{ {arm} => true, _ => false }} }}"
+            );
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
+            let found = &program.functions[0].body.value.as_ref().unwrap().kind;
+            let is_guarded = matches!(
+                found,
+                Kind::Control(Control::Match { arms, .. })
+                    if matches!(&arms[..], [Arm { tried: Tried::Guarded { .. }, .. }])
+            );
+            assert!(is_guarded, "{arm}: {found:?}");
         }
     }
 

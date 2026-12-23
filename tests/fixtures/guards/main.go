@@ -8,4 +8,5 @@ func main() {
 	sample.Statements()
 	sample.OfLibrary()
 	sample.Constants()
+	sample.NestedAlternatives()
 }

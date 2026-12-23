@@ -317,3 +317,42 @@ pub fn constants() {
         println!("{} {}", unread(&vec![], is_true), unread(&vec![1], is_true));
     }
 }
+
+pub struct Sides {
+    pub left: Option<u8>,
+    pub right: Option<u8>,
+}
+
+pub enum Nested {
+    One(u8),
+    Two(Sides),
+}
+
+fn of_nested(value: &Nested) -> u8 {
+    match value {
+        Nested::One(n)
+        | Nested::Two(
+            Sides { left: Some(n), right: None } | Sides { left: None, right: Some(n) },
+        ) if *n > 5 => *n,
+        Nested::One(n @ (0 | 1..)) | Nested::Two(Sides { left: Some(n @ (0..=3 | 2..)), .. })
+            if *n > 2 =>
+        {
+            10 + *n
+        }
+        Nested::One(n)
+        | Nested::Two(Sides { left: Some(n), .. } | Sides { right: Some(n), .. }) => 20 + *n,
+        _ => 0,
+    }
+}
+
+pub fn nested_alternatives() {
+    for n in 0..8 {
+        println!("{}", of_nested(&Nested::One(n)));
+        for side in vec![None, Some(1), Some(4), Some(7)] {
+            let sides = Sides { left: Some(n), right: side };
+            println!("{}", of_nested(&Nested::Two(sides)));
+            let sides = Sides { left: None, right: side };
+            println!("{}", of_nested(&Nested::Two(sides)));
+        }
+    }
+}
