@@ -274,3 +274,94 @@ pub fn converted_number(a: bool) -> bool {
         Failure::Number(number) => number == 2147483647,
     }
 }
+
+pub enum Attempt {
+    Failed(u8),
+    Done(i32),
+}
+
+impl From<Result<i32, u8>> for Attempt {
+    fn from(result: Result<i32, u8>) -> Self {
+        match result {
+            Ok(number) => Attempt::Done(number),
+            Err(byte) => Attempt::Failed(byte),
+        }
+    }
+}
+
+impl From<Result<u8, u8>> for Attempt {
+    fn from(result: Result<u8, u8>) -> Self {
+        match result {
+            Ok(byte) | Err(byte) => Attempt::Failed(byte),
+        }
+    }
+}
+
+pub fn set_by_a_later_calculation(turns: u8) -> bool {
+    let mut first = None;
+    let mut second = None;
+    let mut is_wide = false;
+    for _ in 0..turns {
+        match first {
+            Some(value) => {
+                let next = value + 1;
+                is_wide = next > 5;
+            }
+            None => {}
+        }
+        match second {
+            Some(value) => {
+                first = Some(value + value);
+            }
+            None => {}
+        }
+        second = Some(2147483647i64);
+    }
+    is_wide
+}
+
+pub fn set_through_later_calculations(a: u8) -> bool {
+    let mut first = None;
+    let mut second = None;
+    let mut third = None;
+    let mut is_same = false;
+    for _ in 0..4 {
+        match first {
+            Some(value) => {
+                let mut next = value;
+                next += 1;
+                is_same = value == next - 1 && *&value < next;
+            }
+            None => {}
+        }
+        match second {
+            Some(value) => first = Some(value * 2),
+            None => {}
+        }
+        match third {
+            Some(value) => second = Some(1 + value),
+            None => {}
+        }
+        third = Some(a);
+    }
+    is_same
+}
+
+pub fn set_after_the_default(a: u8) -> u8 {
+    let mut result = Ok(3);
+    let mut total = a;
+    for _ in 0..2 {
+        match result {
+            Ok(_) => {}
+            Err(value) => {
+                let twice = value + value;
+                total = twice / 2;
+            }
+        }
+        match Attempt::from(result) {
+            Attempt::Failed(byte) => total += byte,
+            Attempt::Done(number) => result = if number > 2 { Err(100) } else { Ok(4) },
+        }
+    }
+    total
+}

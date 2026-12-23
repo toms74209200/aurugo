@@ -16,7 +16,7 @@ use crate::syntax;
 pub(super) struct Sought {
     line: usize,
     found: Inferred,
-    expected: Inferred,
+    pub(super) expected: Inferred,
 }
 
 enum Returned {
@@ -301,15 +301,11 @@ impl<'a> Inference<'a> {
                 expr
             }
         };
-        let sought = Sought {
+        self.asked(Postponed::Key(Sought {
             line,
             found: expr.ty,
             expected: ty,
-        };
-        match self.unknowns.behind(ty) {
-            (_, Value::Open(_)) => self.postponed.push(Postponed::Key(sought)),
-            _ => self.found_by(&sought)?,
-        }
+        }))?;
         Ok(expr)
     }
 

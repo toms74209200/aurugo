@@ -8,7 +8,7 @@ use std::collections::HashSet;
 use crate::error::{Error, Reason};
 use crate::library::Constructor;
 use crate::names::ExportedName;
-use crate::primitive::{Ability, Arithmetic, Derived, Integer, Operator, Sign};
+use crate::primitive::{Ability, Arithmetic, Derived, Division, Integer, Operator, Sign};
 use crate::program::{
     Block, Call, Callee, Constructed, Control, Expr, Failure, Function, FunctionId, Invoked, Kind,
     Local, LocalId, Lookup, ParameterId, PassedFunctions, Passing, Receiver, Statement,
@@ -109,6 +109,16 @@ fn without_derive(context: Context<'_>, derived: Derived, ty: &Type) -> Option<S
     match has {
         true => inside.find_map(|ty| without_derive(context, derived, ty)),
         false => Some(context.name(ty)),
+    }
+}
+
+fn symbol(operator: Arithmetic) -> &'static str {
+    match operator {
+        Arithmetic::Add => "+",
+        Arithmetic::Subtract => "-",
+        Arithmetic::Multiply => "*",
+        Arithmetic::Divide(Division::Quotient) => "/",
+        Arithmetic::Divide(Division::Remainder) => "%",
     }
 }
 
@@ -223,11 +233,13 @@ pub(super) fn function<'a>(
     let line = source.value.as_ref().map_or(line, |value| value.line);
     inference.returned(line, body.ty())?;
 
-    for postponed in std::mem::take(&mut inference.postponed) {
-        inference.settled(postponed)?;
-    }
+    inference.settled()?;
     for assumed in std::mem::take(&mut inference.assumed) {
         inference.confirmed(assumed)?;
+    }
+    inference.settled()?;
+    if let Some(error) = inference.left_open() {
+        return Err(error);
     }
     let solution = inference.unknowns.solve().map_err(|unsolved| {
         let (line, construct, name) = match unsolved {
@@ -651,25 +663,21 @@ impl<'a> Inference<'a> {
         let right = self.expr(source, None)?;
         let (_, operand) = self.unknowns.behind(right.ty);
         let ty = match (number, operand) {
-            (Some(number), _) => number,
-            (None, Value::Integer(_) | Value::OpenInteger(_) | Value::Parameter(_)) => {
+            (Value::Open(_), Value::Integer(_) | Value::OpenInteger(_) | Value::Parameter(_)) => {
                 Inferred::Value(operand)
             }
-            (None, _) => self.unknowns.open(line),
+            (Value::Open(_), _) => self.unknowns.open(line),
+            (number, _) => Inferred::Value(number),
         };
-        if let (None, _) | (_, Value::Open(_)) = (number, operand) {
-            self.postponed.push(Postponed::Calculation(Calculation {
-                line,
-                line_of_right: source.line,
-                written,
-                operator,
-                left,
-                right: right.ty,
-                ty,
-            }));
-        } else {
-            self.same(source.line, Inferred::Value(operand), ty)?;
-        }
+        self.asked(Postponed::Calculation(Calculation {
+            line,
+            line_of_right: source.line,
+            written,
+            operator,
+            left,
+            right: right.ty,
+            ty,
+        }))?;
         Ok((ty, right))
     }
 
@@ -678,14 +686,12 @@ impl<'a> Inference<'a> {
         line: usize,
         written: &'static str,
         (operator, operand): (Arithmetic, Inferred),
-    ) -> Result<Option<Inferred>, Error> {
+    ) -> Result<Value, Error> {
         let (_, value) = self.unknowns.behind(operand);
-        let number = Some(Inferred::Value(value));
         let reason = match (operator, value) {
-            (_, Value::Open(_)) => return Ok(None),
-            (_, Value::Integer(_) | Value::OpenInteger(_)) => return Ok(number),
+            (_, Value::Open(_) | Value::Integer(_) | Value::OpenInteger(_)) => return Ok(value),
             (_, Value::Parameter(id)) if self.ability(id) == Ability::Calculated => {
-                return Ok(number);
+                return Ok(value);
             }
             (_, Value::Parameter(id)) => Reason::Meaning {
                 construct: "calculation with",
@@ -710,25 +716,13 @@ impl<'a> Inference<'a> {
         let line_of_right = right.line;
         let left = self.expr(left, None)?;
         let right = self.expr(right, Some(left.ty))?;
-        let comparison = Comparison {
+        self.asked(Postponed::Comparison(Comparison {
             line,
             line_of_right,
             by,
             left: left.ty,
             right: right.ty,
-        };
-        match [left.ty, right.ty].map(|ty| self.unknowns.behind(ty).1) {
-            [Value::Open(_), Value::Open(_)]
-            | [
-                Value::Open(_),
-                Value::Str | Value::String | Value::Vec(_) | Value::Slice(_),
-            ]
-            | [
-                Value::Str | Value::String | Value::Vec(_) | Value::Slice(_),
-                Value::Open(_),
-            ] => self.postponed.push(Postponed::Comparison(comparison)),
-            _ => self.comparison(comparison)?,
-        }
+        }))?;
         Ok((left, right))
     }
 
@@ -1191,19 +1185,14 @@ impl<'a> Inference<'a> {
                     _ => None,
                 };
                 let operand = self.expr(operand, expected)?;
-                match self.unknowns.behind(operand.ty) {
-                    (0, value) => {
-                        if let Value::Open(_) = value {
-                            let operand = operand.ty;
-                            self.postponed.push(Postponed::Borrow { line, operand });
-                        }
-                        Ok(Expr {
-                            ty: self.unknowns.reference(line, operand.ty),
-                            kind: Kind::Borrow(Box::new(operand)),
-                        })
-                    }
-                    _ => unsupported("operator on a reference", "&"),
-                }
+                self.asked(Postponed::Borrow {
+                    line,
+                    operand: operand.ty,
+                })?;
+                Ok(Expr {
+                    ty: self.unknowns.reference(line, operand.ty),
+                    kind: Kind::Borrow(Box::new(operand)),
+                })
             }
             syntax::Kind::Dereference(operand) => {
                 let operand = self.expr(operand, None)?;
@@ -1261,7 +1250,8 @@ impl<'a> Inference<'a> {
                 right,
             } => {
                 let left = self.expr(left, None)?;
-                let (ty, right) = self.calculated(line, "+", (*operator, left.ty), right)?;
+                let (ty, right) =
+                    self.calculated(line, symbol(*operator), (*operator, left.ty), right)?;
                 let kind = Kind::Arithmetic {
                     operator: *operator,
                     left: Box::new(left),

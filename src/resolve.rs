@@ -2835,8 +2835,8 @@ mod tests {
             ),
             (
                 "fn f(a: u8) -> bool { match None { Some(c) => c + 1 == a, _ => true } }",
-                "type argument of",
-                "None",
+                "operator on a value without a known type",
+                "+",
             ),
             (
                 "fn f(a: Option<u8>, b: Result<u8, u8>) -> bool { match None { Some(c) => c.d(), _ => true } }",

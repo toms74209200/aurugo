@@ -45,7 +45,11 @@ pub(super) struct Assumed {
 }
 
 impl Inference<'_> {
-    pub(super) fn settled(&mut self, postponed: Postponed) -> Result<(), Error> {
+    pub(super) fn asked(&mut self, postponed: Postponed) -> Result<(), Error> {
+        if self.is_waiting(&postponed) {
+            self.postponed.push(postponed);
+            return Ok(());
+        }
         match postponed {
             Postponed::Key(sought) => self.found_by(&sought),
             Postponed::Comparison(comparison) => self.comparison(comparison),
@@ -61,6 +65,54 @@ impl Inference<'_> {
                 }),
             },
         }
+    }
+
+    fn is_waiting(&self, postponed: &Postponed) -> bool {
+        let is_open = |ty| matches!(self.unknowns.behind(ty), (_, Value::Open(_)));
+        match postponed {
+            Postponed::Key(sought) => is_open(sought.expected),
+            Postponed::Comparison(Comparison {
+                by, left, right, ..
+            }) => match (by, [*left, *right].map(|ty| self.unknowns.behind(ty).1)) {
+                (_, [Value::Open(_), Value::Open(_)]) => true,
+                (Compared::Equality, [Value::Open(_), known] | [known, Value::Open(_)]) => {
+                    matches!(
+                        known,
+                        Value::Str | Value::String | Value::Vec(_) | Value::Slice(_)
+                    )
+                }
+                _ => false,
+            },
+            Postponed::Calculation(Calculation { left, right, .. }) => {
+                is_open(*left) || is_open(*right)
+            }
+            Postponed::Borrow { operand, .. } => is_open(*operand),
+        }
+    }
+
+    pub(super) fn settled(&mut self) -> Result<(), Error> {
+        let waiting = std::mem::take(&mut self.postponed);
+        let count = waiting.len();
+        for postponed in waiting {
+            self.asked(postponed)?;
+        }
+        if self.postponed.len() < count {
+            return self.settled();
+        }
+        Ok(())
+    }
+
+    pub(super) fn left_open(&self) -> Option<Error> {
+        self.postponed.iter().find_map(|postponed| match postponed {
+            Postponed::Calculation(Calculation { line, written, .. }) => Some(Error {
+                line: *line,
+                reason: Reason::Meaning {
+                    construct: "operator on a value without a known type",
+                    name: written.to_string(),
+                },
+            }),
+            Postponed::Key(_) | Postponed::Comparison(_) | Postponed::Borrow { .. } => None,
+        })
     }
 
     pub(super) fn confirmed(&mut self, assumed: Assumed) -> Result<(), Error> {
@@ -95,14 +147,13 @@ impl Inference<'_> {
             right,
             ty,
         } = calculation;
-        if let Some(number) = self.number(line, written, (operator, left))? {
-            self.same(line, number, ty)?;
-        }
+        let number = self.number(line, written, (operator, left))?;
+        self.same(line, Inferred::Value(number), ty)?;
         let (_, right) = self.unknowns.behind(right);
         self.same(line_of_right, Inferred::Value(right), ty)
     }
 
-    pub(super) fn comparison(&mut self, comparison: Comparison) -> Result<(), Error> {
+    fn comparison(&mut self, comparison: Comparison) -> Result<(), Error> {
         let Comparison {
             line,
             line_of_right,
@@ -223,6 +274,90 @@ mod tests {
             let mut locals = program.functions[0].locals.iter();
             let found = locals.find(|local| local.name == "c").unwrap();
             assert_eq!(found.ty, Type::Integer(Integer::U8), "{value}");
+        }
+    }
+
+    #[test]
+    fn when_settled_with_left_set_by_another_calculation_then_returns_its_type_in_any_order() {
+        let uses = [
+            "match a { Some(b) => { let c = b + 1; }, None => {} }",
+            "match d { Some(e) => { a = Some(e + e); }, None => {} }",
+            "d = Some(n);",
+        ];
+        for order in [
+            [0, 1, 2],
+            [0, 2, 1],
+            [1, 0, 2],
+            [1, 2, 0],
+            [2, 0, 1],
+            [2, 1, 0],
+        ] {
+            let uses = order.map(|index| uses[index]).join(" ");
+            let source = format!("fn f(n: i64) {{ let mut a = None; let mut d = None; {uses} }}");
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
+            let mut locals = program.functions[0].locals.iter();
+            let found = locals.find(|local| local.name == "c").unwrap();
+            assert_eq!(found.ty, Type::Integer(Integer::I64), "{uses}");
+        }
+    }
+
+    #[test]
+    fn when_settled_with_left_set_by_a_conversion_of_the_default_then_returns_its_type() {
+        let source = "enum E { A } impl From<Result<i32, u8>> for E { fn from(r: Result<i32, u8>) -> Self { E::A } }
+            impl From<Result<u8, u8>> for E { fn from(r: Result<u8, u8>) -> Self { E::A } }
+            fn f() { let r = Ok(1); match r { Ok(_) => {} Err(b) => { let c = b + b; } } E::from(r); }";
+        let program = resolve(&parse(0, source).unwrap().items.into()).unwrap();
+        let mut locals = program
+            .functions
+            .iter()
+            .flat_map(|function| &function.locals);
+        let found = locals.find(|local| local.name == "c").unwrap();
+        assert_eq!(found.ty, Type::Integer(Integer::U8));
+    }
+
+    #[test]
+    fn when_calculation_with_operand_that_nothing_sets_then_returns_its_operator_with_its_line() {
+        let cases = [
+            ("let c = b + 1;", "+"),
+            ("let c = b - 1;", "-"),
+            ("let c = b * 1;", "*"),
+            ("let c = b / 1;", "/"),
+            ("let c = b % 1;", "%"),
+            ("let c = n + b;", "+"),
+            ("let mut c = b; c += 1;", "+="),
+        ];
+        for (statement, operator) in cases {
+            let source = format!(
+                "fn f(n: u8) {{ match None {{ Some(b) => {{\n{statement} }}, None => {{}} }} }}"
+            );
+            let reason = Reason::Meaning {
+                construct: "operator on a value without a known type",
+                name: operator.to_string(),
+            };
+            assert_eq!(
+                resolve(&parse(0, &source).unwrap().items.into()),
+                Err(Error { line: 2, reason }),
+                "{statement}"
+            );
+        }
+    }
+
+    #[test]
+    fn when_comparison_with_a_side_that_nothing_sets_then_returns_program_only_for_one_type() {
+        let cases = [
+            ("w < b", true),
+            ("n == b", true),
+            ("w == b", false),
+            ("b == t", false),
+            ("b == v", false),
+            ("b < b", false),
+        ];
+        for (value, is_set) in cases {
+            let source = format!(
+                "fn f(n: u8, w: &str, t: String, v: Vec<u8>) {{ match None {{ Some(b) => {{ let c = {value}; }}, None => {{}} }} }}"
+            );
+            let program = resolve(&parse(0, &source).unwrap().items.into());
+            assert_eq!(program.is_ok(), is_set, "{value}: {program:?}");
         }
     }
 

@@ -43,6 +43,13 @@ fn main() {
         });
         show(&format!("borrowed {a}"), || sample::borrowed_values(a));
         show(&format!("numbers {a}"), || sample::borrowed_numbers(a));
+        show(&format!("later {a}"), || {
+            sample::set_by_a_later_calculation(a)
+        });
+        show(&format!("through {a}"), || {
+            sample::set_through_later_calculations(a)
+        });
+        show(&format!("default {a}"), || sample::set_after_the_default(a));
     }
     for words in ["", "a", "a a", "b b a b", "c b a a"] {
         let words: Vec<String> = words.split(' ').map(str::to_string).collect();

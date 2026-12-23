@@ -43,6 +43,9 @@ func main() {
 		show(fmt.Sprint("parameter ", a), func() uint8 { return sample.TypeParameterOfBytes(a) })
 		show(fmt.Sprint("borrowed ", a), func() uint8 { return sample.BorrowedValues(a) })
 		show(fmt.Sprint("numbers ", a), func() bool { return sample.BorrowedNumbers(a) })
+		show(fmt.Sprint("later ", a), func() bool { return sample.SetByALaterCalculation(a) })
+		show(fmt.Sprint("through ", a), func() bool { return sample.SetThroughLaterCalculations(a) })
+		show(fmt.Sprint("default ", a), func() uint8 { return sample.SetAfterTheDefault(a) })
 	}
 	for _, words := range []string{"", "a", "a a", "b b a b", "c b a a"} {
 		show("words "+words, func() uint { return sample.RepeatedWords(strings.Split(words, " ")) })
