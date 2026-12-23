@@ -1,4 +1,5 @@
 mod changes;
+mod loops;
 mod matching;
 mod statements;
 
@@ -7,6 +8,7 @@ use std::collections::{BTreeSet, HashMap};
 use crate::go;
 use crate::library::Constructor;
 use crate::lower::changes::{Changes, Moment};
+use crate::lower::loops::{Enclosing, Innermost};
 use crate::lower::statements::Destination;
 use crate::names::{ExportedName, HelperName, LocalName, PackageName, Scope};
 use crate::primitive::{Arithmetic, Division, Equality, Integer, Operator};
@@ -135,6 +137,9 @@ fn function(definitions: &[Definition], source: &Function) -> (go::Function, BTr
         scope,
         helpers: BTreeSet::new(),
         changes: Changes::default(),
+        loops: Vec::new(),
+        innermost: Innermost::Loop,
+        labels: Scope::default(),
     };
     let function = go::Function {
         name: source.name.clone(),
@@ -152,6 +157,9 @@ struct Lowering<'a> {
     scope: Scope,
     helpers: BTreeSet<HelperName>,
     changes: Changes,
+    loops: Vec<Enclosing>,
+    innermost: Innermost,
+    labels: Scope,
 }
 
 struct Lifted {

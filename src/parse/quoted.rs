@@ -94,7 +94,7 @@ fn character_or_lifetime(text: &str) -> Option<(Kind<'_>, &str)> {
     let name = after.find(|c: char| !c.is_alphanumeric() && c != '_');
     let name = name.unwrap_or(after.len());
     let kind = match (start, name) {
-        (1, 1..) => Kind::Lifetime,
+        (1, 1..) => Kind::Lifetime(&after[..name]),
         _ => Kind::Unknown,
     };
     Some((kind, &text[..start + name]))
@@ -223,7 +223,11 @@ mod tests {
     #[test]
     fn when_quoted_with_lifetimes_then_returns_lifetime() {
         for text in ["'static", "'_", "'a1"] {
-            assert_eq!(quoted(text), Some((Kind::Lifetime, text)), "{text}");
+            assert_eq!(
+                quoted(text),
+                Some((Kind::Lifetime(&text[1..]), text)),
+                "{text}"
+            );
         }
     }
 

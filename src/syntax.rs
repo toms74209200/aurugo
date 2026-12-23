@@ -171,6 +171,24 @@ pub(crate) enum Kind {
         operator: Arithmetic,
         value: Box<Expr>,
     },
+    Loop {
+        label: Option<Name>,
+        form: LoopForm,
+        body: Block,
+    },
+    Break {
+        label: Option<Name>,
+        value: Option<Box<Expr>>,
+    },
+    Continue {
+        label: Option<Name>,
+    },
+}
+
+#[derive(Debug, PartialEq)]
+pub(crate) enum LoopForm {
+    Endless,
+    While(Box<Expr>),
 }
 
 #[derive(Debug, PartialEq)]

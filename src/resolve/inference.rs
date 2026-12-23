@@ -11,7 +11,7 @@ use crate::program::{
     Block, Constructed, Control, Expr, Failure, Function, Kind, Local, LocalId, StoredField,
     StrMethod, Type, Usage,
 };
-use crate::resolve::inference::statements::{End, Evaluated};
+use crate::resolve::inference::statements::{Enclosing, End, Evaluated};
 use crate::resolve::unknowns::{
     Inferred, Literal, Mismatch, Origin, Slot, Unknown, Unknowns, Unsolved, Value,
 };
@@ -82,6 +82,7 @@ struct Inference<'a> {
     unknowns: Unknowns,
     comparisons: Vec<Comparison>,
     result: Option<Inferred>,
+    loops: Vec<Enclosing>,
 }
 
 pub(crate) fn function(
@@ -109,6 +110,7 @@ pub(crate) fn function(
         unknowns,
         comparisons: Vec::new(),
         result,
+        loops: Vec::new(),
     };
     let body = inference.block(&source.body, result)?;
     let line = source.body.value.as_ref().map_or(line, |value| value.line);
@@ -819,7 +821,10 @@ impl<'a> Inference<'a> {
             | syntax::Kind::Block(_)
             | syntax::Kind::Return(_)
             | syntax::Kind::Assign { .. }
-            | syntax::Kind::Calculate { .. } => {
+            | syntax::Kind::Calculate { .. }
+            | syntax::Kind::Loop { .. }
+            | syntax::Kind::Break { .. }
+            | syntax::Kind::Continue { .. } => {
                 let Evaluated { statements, end } = self.evaluated(source, expected)?;
                 let value = match end {
                     End::Value(value) => value,

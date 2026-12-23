@@ -5,6 +5,7 @@ use crate::program::{
     Block, Control, Expr, Kind, Let, Local, Place, Statement, Storage, StoredField, Type, Usage,
 };
 
+#[derive(Clone)]
 pub(super) enum Destination {
     Return,
     Place(go::Subject),
@@ -40,16 +41,19 @@ impl Lowering<'_> {
         destination: &Destination,
     ) -> Vec<go::Statement> {
         let outside = self.scope.enter();
-        let statements = source.statements.iter();
-        let statements: Vec<_> = statements
-            .flat_map(|statement| self.statement(statement))
-            .collect();
+        let statements = self.statements(&source.statements);
         let value = source.value.iter();
         let value: Vec<_> = value
             .flat_map(|value| self.deliver(value, destination))
             .collect();
         self.scope.leave(outside);
         statements.into_iter().chain(value).collect()
+    }
+
+    pub(super) fn statements(&mut self, source: &[Statement<Type>]) -> Vec<go::Statement> {
+        let statements = source.iter();
+        let statements = statements.flat_map(|statement| self.statement(statement));
+        statements.collect()
     }
 
     fn statement(&mut self, source: &Statement<Type>) -> Vec<go::Statement> {
@@ -119,6 +123,8 @@ impl Lowering<'_> {
                 let value = self.calculation(*operator, None, read, value);
                 self.changed(place, Lifted { before, value })
             }
+            Statement::Break { target, value } => self.left(*target, value.as_ref()),
+            Statement::Continue(target) => vec![self.continued(*target)],
             Statement::Return(None) => vec![go::Statement::Return(None)],
             Statement::Return(Some(value)) => self.deliver(value, &Destination::Return),
         }
@@ -183,6 +189,9 @@ impl Lowering<'_> {
                 otherwise,
             } => self.matching(subject, arms, otherwise.as_ref(), destination),
             Control::Block(block) => vec![go::Statement::Block(self.body(block, destination))],
+            Control::Loop { label, form, body } => {
+                self.looping(label.as_ref(), form, body, destination)
+            }
         }
     }
 

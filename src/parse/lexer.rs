@@ -15,7 +15,7 @@ pub(crate) enum Kind<'a> {
         suffix: Option<&'a str>,
     },
     Text(String),
-    Lifetime,
+    Lifetime(&'a str),
     Keyword,
     Symbol,
     Unknown,

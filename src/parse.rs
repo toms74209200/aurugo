@@ -33,8 +33,8 @@ mod tests {
     use crate::at_least_one::AtLeastOne;
     use crate::primitive::{Arithmetic, Division, Equality, Logical, Operator, Ordering, Sign};
     use crate::syntax::{
-        Arm, Block, Content, Definition, Expr, Field, Fields, Function, Kind, Let, Listed, Name,
-        NamedType, Parameter, Path, Pattern, PatternForm, Statement, Type, Variant,
+        Arm, Block, Content, Definition, Expr, Field, Fields, Function, Kind, Let, Listed,
+        LoopForm, Name, NamedType, Parameter, Path, Pattern, PatternForm, Statement, Type, Variant,
     };
 
     #[test]
@@ -141,7 +141,10 @@ mod tests {
             ("fn f() -> bool { a & b }", "&", "}"),
             ("fn f() -> bool { a == 1.0 }", "1.0", "an expression"),
             ("fn f() -> bool { a == | b }", "|", "an expression"),
-            ("fn f() -> bool { loop {} }", "loop", "an expression"),
+            ("fn f() -> bool { loop }", "}", "{"),
+            ("fn f() { 'a: {} }", "{", "a loop"),
+            ("fn f() { 'a loop {} }", "loop", ":"),
+            ("fn f() { while {} }", "}", "{"),
             ("fn f() -> bool { if a { true } else }", "}", "{"),
             ("fn f() -> bool { a", "end of file", "}"),
             (
@@ -336,6 +339,61 @@ mod tests {
             };
             let expected = Some(Box::new(Expr { line: 1, kind }));
             assert_eq!(file.functions[0].body.value, expected, "{symbol}");
+        }
+    }
+
+    #[test]
+    fn when_parse_with_loops_then_returns_the_form_of_each() {
+        let condition = Box::new(Expr {
+            line: 1,
+            kind: Kind::Local("a".to_string()),
+        });
+        let label = Name {
+            line: 1,
+            text: "b".to_string(),
+        };
+        let cases = [
+            ("loop {}", None, LoopForm::Endless),
+            ("'b: loop {}", Some(label), LoopForm::Endless),
+            ("while a {}", None, LoopForm::While(condition)),
+        ];
+        for (text, label, form) in cases {
+            let file = parse(&format!("fn f() {{ {text} }}")).unwrap();
+            let body = Block {
+                statements: vec![],
+                value: None,
+            };
+            let kind = Kind::Loop { label, form, body };
+            let expected = Some(Box::new(Expr { line: 1, kind }));
+            assert_eq!(file.functions[0].body.value, expected, "{text}");
+        }
+    }
+
+    #[test]
+    fn when_parse_with_break_or_continue_then_returns_its_label_with_its_value() {
+        let label = || {
+            Some(Name {
+                line: 1,
+                text: "a".to_string(),
+            })
+        };
+        let value = || {
+            let kind = Kind::Local("b".to_string());
+            Some(Box::new(Expr { line: 1, kind }))
+        };
+        let left = |label, value| Kind::Break { label, value };
+        let cases = [
+            ("break", left(None, None)),
+            ("break 'a", left(label(), None)),
+            ("break b", left(None, value())),
+            ("break 'a b", left(label(), value())),
+            ("continue", Kind::Continue { label: None }),
+            ("continue 'a", Kind::Continue { label: label() }),
+        ];
+        for (text, kind) in cases {
+            let file = parse(&format!("fn f() {{ {text} }}")).unwrap();
+            let expected = Some(Box::new(Expr { line: 1, kind }));
+            assert_eq!(file.functions[0].body.value, expected, "{text}");
         }
     }
 

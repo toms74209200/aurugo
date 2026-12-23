@@ -7,12 +7,13 @@ use crate::parse::combinator::{
     sequence, until_break,
 };
 use crate::parse::token::{
-    enclosed, end, integer, keyword, lifetime, line, name, string, symbol, word,
+    enclosed, end, integer, keyword, label, lifetime, line, name, string, symbol, word,
 };
 use crate::primitive::{Arithmetic, Division, Equality, Logical, Operator, Ordering, Sign};
 use crate::syntax::{
     Arm, Block, Content, Definition, Expr, Field, FieldPatterns, Fields, File, Function, Kind, Let,
-    Listed, Name, NamedType, Parameter, Path, Pattern, PatternForm, Statement, Type, Variant,
+    Listed, LoopForm, Name, NamedType, Parameter, Path, Pattern, PatternForm, Statement, Type,
+    Variant,
 };
 
 enum Item {
@@ -199,7 +200,23 @@ fn whole(input: Input<'_>) -> Parsed<'_, Expr> {
 }
 
 fn with_block(input: Input<'_>) -> Parsed<'_, Kind> {
-    either((condition, matching, map(block, Kind::Block)))(input)
+    either((condition, matching, looping, map(block, Kind::Block)))(input)
+}
+
+fn looping(input: Input<'_>) -> Parsed<'_, Kind> {
+    let label = sequence((label, symbol(":")), |(label, ())| label);
+    let condition = map(nested(expr_before_block), Box::new);
+    let form = either((
+        map(keyword("loop"), |()| LoopForm::Endless),
+        sequence((keyword("while"), condition), |(_, condition)| {
+            LoopForm::While(condition)
+        }),
+    ));
+    let looping = sequence(
+        (optional(label), expecting("a loop", form), block),
+        |(label, form, body)| Kind::Loop { label, form, body },
+    );
+    looping(input)
 }
 
 fn matching(input: Input<'_>) -> Parsed<'_, Kind> {
@@ -476,7 +493,22 @@ fn operators(named: Rule<Kind>, input: Input<'_>) -> Parsed<'_, Expr> {
 
 fn unary(named: Rule<Kind>, input: Input<'_>) -> Parsed<'_, Expr> {
     let operand = || nested(|input| unary(named, input));
-    let returned = optional(nested(|input| assignment(named, input)));
+    let value = || {
+        let value = optional(nested(|input| assignment(named, input)));
+        map(value, |value| value.map(Box::new))
+    };
+    let left = either((
+        sequence((keyword("return"), value()), |(_, value)| {
+            Kind::Return(value)
+        }),
+        sequence(
+            (keyword("break"), optional(label), value()),
+            |(_, label, value)| Kind::Break { label, value },
+        ),
+        sequence((keyword("continue"), optional(label)), |(_, label)| {
+            Kind::Continue { label }
+        }),
+    ));
     let prefixed = either((
         sequence((symbol("!"), operand()), |(_, operand)| {
             Kind::Not(Box::new(operand))
@@ -490,9 +522,7 @@ fn unary(named: Rule<Kind>, input: Input<'_>) -> Parsed<'_, Expr> {
         sequence((symbol("*"), operand()), |(_, operand)| {
             Kind::Dereference(Box::new(operand))
         }),
-        sequence((keyword("return"), returned), |(_, value)| {
-            Kind::Return(value.map(Box::new))
-        }),
+        left,
     ));
     let kind = either((
         map(keyword("true"), |()| Kind::Bool(true)),

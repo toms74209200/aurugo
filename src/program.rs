@@ -192,7 +192,15 @@ pub(crate) enum Statement<T, I = Integer> {
         operator: Arithmetic,
         value: Expr<T, I>,
     },
+    Break {
+        target: LoopId,
+        value: Option<Expr<T, I>>,
+    },
+    Continue(LoopId),
 }
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct LoopId(pub(crate) usize);
 
 #[derive(Debug, PartialEq)]
 pub(crate) struct Place<T> {
@@ -274,6 +282,17 @@ pub(crate) enum Control<T, I = Integer> {
         otherwise: Option<Otherwise<T, I>>,
     },
     Block(Block<T, I>),
+    Loop {
+        label: Option<String>,
+        form: LoopForm<T, I>,
+        body: Vec<Statement<T, I>>,
+    },
+}
+
+#[derive(Debug, PartialEq)]
+pub(crate) enum LoopForm<T, I = Integer> {
+    Endless,
+    While(Box<Expr<T, I>>),
 }
 
 #[derive(Debug, PartialEq)]
@@ -436,7 +455,10 @@ impl<T, I> Statement<T, I> {
             Statement::Evaluate(value) => value.any(holds),
             Statement::Call { arguments, .. } => arguments.iter().any(|value| value.any(holds)),
             Statement::Control(control) => control.any(holds),
-            Statement::Return(value) => value.iter().any(|value| value.any(holds)),
+            Statement::Return(value) | Statement::Break { value, .. } => {
+                value.iter().any(|value| value.any(holds))
+            }
+            Statement::Continue(_) => false,
             Statement::Assign { value, .. } | Statement::Calculate { value, .. } => {
                 value.any(holds)
             }
@@ -470,6 +492,11 @@ impl<T, I> Statement<T, I> {
             Statement::Return(value) => {
                 Statement::Return(value.map(|value| value.map(ty, integer, read)))
             }
+            Statement::Break { target, value } => {
+                let value = value.map(|value| value.map(ty, integer, read));
+                Statement::Break { target, value }
+            }
+            Statement::Continue(target) => Statement::Continue(target),
             Statement::Assign { place, value } => Statement::Assign {
                 place: place.map(ty),
                 value: value.map(ty, integer, read),
@@ -516,6 +543,9 @@ impl<T, I> Control<T, I> {
                 subject.any(holds) || bodies.any(|body| body.any(holds))
             }
             Control::Block(block) => block.any(holds),
+            Control::Loop { form, body, .. } => {
+                form.any(holds) || body.iter().any(|statement| statement.any(holds))
+            }
         }
     }
 
@@ -554,6 +584,38 @@ impl<T, I> Control<T, I> {
                 }
             }
             Control::Block(block) => Control::Block(block.map(ty, integer, read)),
+            Control::Loop { label, form, body } => {
+                let body = body.into_iter();
+                let body = body.map(|statement| statement.map(ty, integer, read));
+                Control::Loop {
+                    label,
+                    form: form.map(ty, integer, read),
+                    body: body.collect(),
+                }
+            }
+        }
+    }
+}
+
+impl<T, I> LoopForm<T, I> {
+    fn any(&self, holds: &impl Fn(&T) -> bool) -> bool {
+        match self {
+            LoopForm::Endless => false,
+            LoopForm::While(condition) => condition.any(holds),
+        }
+    }
+
+    fn map<U, J>(
+        self,
+        ty: &impl Fn(T) -> U,
+        integer: &impl Fn(I) -> J,
+        read: &HashSet<LocalId>,
+    ) -> LoopForm<U, J> {
+        match self {
+            LoopForm::Endless => LoopForm::Endless,
+            LoopForm::While(condition) => {
+                LoopForm::While(Box::new(condition.map(ty, integer, read)))
+            }
         }
     }
 }

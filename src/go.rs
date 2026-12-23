@@ -96,6 +96,19 @@ pub(crate) enum Statement {
     },
     Panic,
     Block(Vec<Statement>),
+    For {
+        label: Option<LocalName>,
+        clause: Clause,
+        body: Vec<Statement>,
+    },
+    Break(Option<LocalName>),
+    Continue(Option<LocalName>),
+}
+
+#[derive(Debug, PartialEq)]
+pub(crate) enum Clause {
+    Endless,
+    While(Expr),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -572,6 +585,33 @@ impl Statement {
                 }
                 writeln!(f, "{indent}}}")
             }
+            Statement::For {
+                label,
+                clause,
+                body,
+            } => {
+                if let Some(label) = label {
+                    writeln!(f, "{}{label}:", &indent[1..])?;
+                }
+                write!(f, "{indent}for ")?;
+                match clause {
+                    Clause::Endless => {}
+                    Clause::While(condition) => {
+                        let place = Place::BeforeBlock;
+                        condition.write(f, Precedence::Lowest, Spacing::Wide, place)?;
+                        f.write_str(" ")?;
+                    }
+                }
+                f.write_str("{\n")?;
+                for statement in body {
+                    statement.write(f, depth + 1)?;
+                }
+                writeln!(f, "{indent}}}")
+            }
+            Statement::Break(None) => writeln!(f, "{indent}break"),
+            Statement::Break(Some(label)) => writeln!(f, "{indent}break {label}"),
+            Statement::Continue(None) => writeln!(f, "{indent}continue"),
+            Statement::Continue(Some(label)) => writeln!(f, "{indent}continue {label}"),
         }
     }
 }

@@ -1,5 +1,7 @@
 use crate::error::{Error, Reason};
-use crate::program::{Block, Control, Expr, Kind, Let, LocalId, Place, Statement};
+use crate::program::{
+    Block, Control, Expr, Kind, Let, LocalId, LoopForm, LoopId, Place, Statement,
+};
 use crate::resolve::inference::{Inference, OpenExpr, common};
 use crate::resolve::ty;
 use crate::resolve::unknowns::{Inferred, Unknown, Value};
@@ -13,6 +15,12 @@ pub(super) enum End<V> {
     #[default]
     Unit,
     Never,
+}
+
+pub(super) struct Enclosing {
+    label: Option<String>,
+    expected: Option<Inferred>,
+    end: End<Inferred>,
 }
 
 #[derive(Default)]
@@ -39,6 +47,18 @@ impl Evaluated {
                 statements: vec![Statement::Control(control)],
                 end: End::Never,
             },
+        }
+    }
+
+    fn leaving(self, leave: impl FnOnce(Option<OpenExpr>) -> OpenStatement) -> Self {
+        let last = match self.end {
+            End::Value(value) => Some(leave(Some(value))),
+            End::Unit => Some(leave(None)),
+            End::Never => None,
+        };
+        Evaluated {
+            statements: self.statements.into_iter().chain(last).collect(),
+            end: End::Never,
         }
     }
 
@@ -204,6 +224,29 @@ impl Inference<'_> {
         }
     }
 
+    fn target(
+        &self,
+        line: usize,
+        keyword: &str,
+        label: Option<&syntax::Name>,
+    ) -> Result<LoopId, Error> {
+        let target = match label {
+            None => self.loops.len().checked_sub(1),
+            Some(label) => {
+                let mut loops = self.loops.iter();
+                loops.rposition(|enclosing| enclosing.label.as_ref() == Some(&label.text))
+            }
+        };
+        target.map(LoopId).ok_or_else(|| {
+            let (construct, name) = match label {
+                None => ("place of", keyword.to_string()),
+                Some(label) => ("label", format!("'{}", label.text)),
+            };
+            let reason = Reason::Meaning { construct, name };
+            Error { line, reason }
+        })
+    }
+
     fn place(&mut self, source: &syntax::Expr) -> Result<(Place<Inferred>, Inferred), Error> {
         let line = source.line;
         let reason = || Reason::Meaning {
@@ -273,19 +316,12 @@ impl Inference<'_> {
             }
             syntax::Kind::Return(value) => {
                 let line = value.as_ref().map_or(line, |value| value.line);
-                let mut returned = match value {
+                let returned = match value {
                     Some(value) => self.evaluated(value, self.result)?,
                     None => Evaluated::default(),
                 };
                 self.returned(line, returned.ty())?;
-                let last = match returned.end {
-                    End::Value(value) => Some(Statement::Return(Some(value))),
-                    End::Unit => Some(Statement::Return(None)),
-                    End::Never => None,
-                };
-                returned.statements.extend(last);
-                let end = End::Never;
-                Ok(Evaluated { end, ..returned })
+                Ok(returned.leaving(Statement::Return))
             }
             syntax::Kind::Assign { place, value } => {
                 let (place, ty) = self.place(place)?;
@@ -312,6 +348,49 @@ impl Inference<'_> {
                     end: End::Unit,
                 })
             }
+            syntax::Kind::Loop { label, form, body } => {
+                let label = label.as_ref().map(|label| label.text.clone());
+                let depth = self.loops.len();
+                self.loops.push(Enclosing {
+                    label: label.clone(),
+                    expected,
+                    end: match form {
+                        syntax::LoopForm::Endless => End::Never,
+                        syntax::LoopForm::While(_) => End::Unit,
+                    },
+                });
+                let form = match form {
+                    syntax::LoopForm::Endless => LoopForm::Endless,
+                    syntax::LoopForm::While(condition) => {
+                        let bool = Inferred::Value(Value::Bool);
+                        LoopForm::While(Box::new(self.typed(condition, bool)?))
+                    }
+                };
+                let line = body.value.as_ref().map_or(line, |value| value.line);
+                let body = self.block(body, None)?;
+                self.joined(line, body.ty(), End::Unit)?;
+                let end = self.loops[depth].end;
+                self.loops.truncate(depth);
+                let body = body.statements;
+                Ok(Evaluated::of(Control::Loop { label, form, body }, end))
+            }
+            syntax::Kind::Break { label, value } => {
+                let target = self.target(line, "break", label.as_ref())?;
+                let Enclosing { expected, end, .. } = self.loops[target.0];
+                let left = match value {
+                    Some(value) => self.evaluated(value, expected)?,
+                    None => Evaluated::default(),
+                };
+                self.loops[target.0].end = self.joined(line, end, left.ty())?;
+                Ok(left.leaving(|value| Statement::Break { target, value }))
+            }
+            syntax::Kind::Continue { label } => {
+                let target = self.target(line, "continue", label.as_ref())?;
+                Ok(Evaluated {
+                    statements: vec![Statement::Continue(target)],
+                    end: End::Never,
+                })
+            }
             _ => Ok(Evaluated {
                 statements: Vec::new(),
                 end: End::Value(self.expr(source, expected)?),
@@ -327,8 +406,8 @@ mod tests {
     use crate::parse::parse;
     use crate::primitive::Integer;
     use crate::program::{
-        Block, Control, Expr, Function, Kind, Let, LocalId, Place, Statement, Storage, StoredField,
-        Type, TypeId, Usage,
+        Block, Control, Expr, Function, Kind, Let, LocalId, LoopId, Place, Statement, Storage,
+        StoredField, Type, TypeId, Usage,
     };
     use crate::resolve::resolve;
 
@@ -570,6 +649,94 @@ mod tests {
             let line = 1;
             let expected = Err(Error { line, reason });
             assert_eq!(resolve(&parse(&source).unwrap()), expected, "{statement}");
+        }
+    }
+
+    #[test]
+    fn when_evaluated_with_loop_then_returns_the_type_of_its_breaks() {
+        let cases = [
+            "loop { break 1 }",
+            "loop { if a == 1 { break 2 } break a }",
+            "loop { while true { break } break 1 }",
+            "'c: loop { loop { break 'c 1 } }",
+            "loop { return true; break 1 }",
+        ];
+        for value in cases {
+            let source =
+                format!("fn g(a: u8) {{}} fn f(a: u8) -> bool {{ let b = {value}; g(b); true }}");
+            let program = resolve(&parse(&source).unwrap()).unwrap();
+            let ty = &program.functions[1].locals[1].ty;
+            assert_eq!(*ty, Type::Integer(Integer::U8), "{value}");
+        }
+    }
+
+    #[test]
+    fn when_evaluated_with_loop_without_break_then_returns_nothing_after_it() {
+        for (body, count) in [
+            ("loop {} a", 1),
+            ("loop { loop { break } } a", 1),
+            ("while true {} return a", 2),
+        ] {
+            let source = format!("fn f(a: u8) -> u8 {{ {body} }}");
+            let program = resolve(&parse(&source).unwrap()).unwrap();
+            let statements = &program.functions[0].body.statements;
+            assert_eq!(statements.len(), count, "{body}");
+        }
+    }
+
+    #[test]
+    fn when_target_with_labels_then_returns_the_innermost_loop_with_it() {
+        let cases = [
+            ("break", 1),
+            ("break 'a", 0),
+            ("break 'b", 1),
+            ("while true { break 'a }", 0),
+        ];
+        for (body, expected) in cases {
+            let source = format!("fn f() {{ 'a: loop {{ 'b: loop {{ {body} }} }} }}");
+            let program = resolve(&parse(&source).unwrap()).unwrap();
+            let found = format!("{:?}", program.functions[0].body);
+            let target = LoopId(expected);
+            let value = None;
+            let left: Statement<Type> = Statement::Break { target, value };
+            assert!(found.contains(&format!("{left:?}")), "{found}");
+        }
+    }
+
+    #[test]
+    fn when_target_with_no_such_loop_then_returns_error_with_the_label() {
+        let cases = [
+            ("break", "place of", "break"),
+            ("loop {} continue", "place of", "continue"),
+            ("loop { break 'a }", "label", "'a"),
+            ("'a: loop {} loop { continue 'a }", "label", "'a"),
+        ];
+        for (body, construct, name) in cases {
+            let name = name.to_string();
+            let expected = Error {
+                line: 1,
+                reason: Reason::Meaning { construct, name },
+            };
+            let source = format!("fn f() {{ {body} }}");
+            assert_eq!(resolve(&parse(&source).unwrap()), Err(expected), "{body}");
+        }
+    }
+
+    #[test]
+    fn when_evaluated_with_other_type_in_a_loop_then_returns_its_line() {
+        let cases = [
+            "while\n1 {}",
+            "while true { if true {\nbreak 1 } }",
+            "loop {\n1u8 }",
+            "loop { if true { break 1u8 }\nbreak true }",
+            "loop { if true { break }\nbreak true }",
+        ];
+        for body in cases {
+            let source = format!("fn f() {{ {body}; }}");
+            let line = 2;
+            let reason = Reason::Types;
+            let expected = Err(Error { line, reason });
+            assert_eq!(resolve(&parse(&source).unwrap()), expected, "{body}");
         }
     }
 
