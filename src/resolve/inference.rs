@@ -147,6 +147,7 @@ struct Inference<'a> {
     locals: Vec<(String, Inferred)>,
     reads: Vec<LocalId>,
     read_in_guards: Vec<LocalId>,
+    changes: Vec<LocalId>,
     overlaps: Option<Vec<Overlap>>,
     visible: Vec<LocalId>,
     unknowns: Unknowns<'a>,
@@ -225,6 +226,7 @@ pub(super) fn function<'a>(
         locals,
         reads: Vec::new(),
         read_in_guards: Vec::new(),
+        changes: Vec::new(),
         overlaps: None,
         visible,
         unknowns,
@@ -328,21 +330,24 @@ pub(super) fn function<'a>(
     });
     let mentioned = mentioned.collect();
     let read: HashSet<LocalId> = inference.reads.into_iter().collect();
+    let changed: HashSet<LocalId> = inference.changes.into_iter().collect();
     let locals = (0..).map(LocalId).zip(inference.locals);
     let locals = locals.map(|(id, (name, ty))| Local {
         name,
         ty: solution.ty(ty),
-        usage: match read.contains(&id) {
-            true => Usage::Read,
-            false => Usage::NeverRead,
+        usage: match (read.contains(&id), changed.contains(&id)) {
+            (true, _) => Usage::Read,
+            (false, true) => Usage::OnlyChanged,
+            (false, false) => Usage::NeverRead,
         },
     });
     let locals = locals.collect();
-    let read = read.into_iter().chain(inference.read_in_guards).collect();
+    let used = read.into_iter().chain(changed);
+    let used = used.chain(inference.read_in_guards).collect();
     let body = Block::from(body).map(
         &|ty| solution.ty(ty),
         &|integer| solution.integer(integer),
-        &read,
+        &used,
     );
     let build = move |functions| Function {
         module: *module,

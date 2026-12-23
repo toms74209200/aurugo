@@ -471,11 +471,28 @@ pub(crate) struct Pattern {
 pub(crate) enum PatternForm {
     Wildcard,
     Binding(String),
+    Captured {
+        capture: Capture,
+        name: String,
+        inside: Box<Pattern>,
+    },
+    Reference(Box<Pattern>),
+    Grouped(Box<AtLeastOne<Pattern>>),
     Bool(bool),
     Integer(Number),
     Range(Range),
     Text(String),
-    Path { path: Path, fields: FieldPatterns },
+    Path {
+        path: Path,
+        fields: FieldPatterns,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum Capture {
+    Itself,
+    Value,
+    Reference,
 }
 
 #[derive(Debug, PartialEq)]

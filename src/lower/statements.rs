@@ -90,7 +90,9 @@ impl Lowering<'_, '_> {
                 self.names.insert(*local, name.clone());
                 let discard = match usage {
                     Usage::Read => None,
-                    Usage::NeverRead => Some(go::Statement::Discard(go::Expr::Local(name))),
+                    Usage::OnlyChanged | Usage::NeverRead => {
+                        Some(go::Statement::Discard(go::Expr::Local(name)))
+                    }
                 };
                 statements.into_iter().chain(discard).collect()
             }

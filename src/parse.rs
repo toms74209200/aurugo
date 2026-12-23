@@ -34,11 +34,12 @@ mod tests {
         Arithmetic, Division, Ending, Equality, Limit, Logical, Operator, Ordering, Sign, Stream,
     };
     use crate::syntax::{
-        Argument, Arm, Block, Bound, BoundArgument, Bounded, Content, Definition, Elements, Expr,
-        Field, Fields, Function, Generics, Imported, Kind, Let, Listed, LoopForm, Macro, Message,
-        Module, ModuleBody, ModuleItems, Name, NamedType, Number, Object, Over, Parameter,
-        ParameterType, Path, Pattern, PatternForm, Piece, QualifiedName, Range, Receiver, Segment,
-        Signature, Statement, Type, Use, Variables, Variant, Visibility, Visible,
+        Argument, Arm, Block, Bound, BoundArgument, Bounded, Capture, Content, Definition,
+        Elements, Expr, Field, Fields, Function, Generics, Imported, Kind, Let, Listed, LoopForm,
+        Macro, Message, Module, ModuleBody, ModuleItems, Name, NamedType, Number, Object, Over,
+        Parameter, ParameterType, Path, Pattern, PatternForm, Piece, QualifiedName, Range,
+        Receiver, Segment, Signature, Statement, Type, Use, Variables, Variant, Visibility,
+        Visible,
     };
     use std::hash::{BuildHasher, RandomState};
 
@@ -356,19 +357,30 @@ mod tests {
             ("fn f() -> u8 { match a { b..=1 => 1 } }", "..=", "=>"),
             ("fn f() -> u8 { match a { 1..b => 1 } }", "b", "=>"),
             ("fn f() -> u8 { match a { S(..2 b) => 1 } }", "b", ")"),
-            ("fn f() -> u8 { match a { b @ 1 => 1 } }", "@", "=>"),
+            ("fn f() -> u8 { match a { b @ => 1 } }", "=>", "a pattern"),
+            ("fn f() -> u8 { match a { b::C @ 1 => 1 } }", "@", "=>"),
             (
-                "fn f() -> u8 { match a { ref b => 1 } }",
-                "ref",
-                "a pattern",
+                "fn f() -> u8 { match a { ref mut b => 1 } }",
+                "mut",
+                "a name",
             ),
             (
-                "fn f() -> u8 { match a { mut b => 1 } }",
+                "fn f() -> u8 { match a { mut ref b => 1 } }",
+                "ref",
+                "a name",
+            ),
+            (
+                "fn f() -> u8 { match a { &mut b => 1 } }",
                 "mut",
                 "a pattern",
             ),
-            ("fn f() -> u8 { match a { &b => 1 } }", "&", "a pattern"),
-            ("fn f() -> u8 { match a { (b) => 1 } }", "(", "a pattern"),
+            (
+                "fn f() -> u8 { match a { &&mut b => 1 } }",
+                "mut",
+                "a pattern",
+            ),
+            ("fn f() -> u8 { match a { (b, c) => 1 } }", ",", ")"),
+            ("fn f() -> u8 { match a { () => 1 } }", ")", "a pattern"),
             ("fn f() -> u8 { match a { [b] => 1 } }", "[", "a pattern"),
             ("fn f() -> u8 { match a { 'b' => 1 } }", "'b'", "a pattern"),
             ("fn f() -> u8 { match a { S(b => 1 } }", "=>", ")"),
@@ -1633,6 +1645,12 @@ mod tests {
             more,
         };
         let binding = |name: &str| PatternForm::Binding(name.to_string());
+        let boxed = |form| Box::new(pattern(form));
+        let captured = |capture, inside| PatternForm::Captured {
+            capture,
+            name: "a".to_string(),
+            inside: boxed(inside),
+        };
         let number = |sign, magnitude, suffix: Option<&str>| Number {
             sign,
             magnitude,
@@ -1673,6 +1691,30 @@ mod tests {
             }),
             ("..1", to(None, Limit::Excluded, one())),
             ("\"a\"", PatternForm::Text("a".to_string())),
+            ("(a | b)", {
+                let inside = either(binding("a"), vec![pattern(binding("b"))]);
+                PatternForm::Grouped(Box::new(inside))
+            }),
+            ("&a", PatternForm::Reference(boxed(binding("a")))),
+            ("&&1", {
+                let one = PatternForm::Integer(one());
+                PatternForm::Reference(boxed(PatternForm::Reference(boxed(one))))
+            }),
+            ("a @ 1", {
+                captured(Capture::Itself, PatternForm::Integer(one()))
+            }),
+            ("a @ (b)", {
+                let inside = Box::new(either(binding("b"), vec![]));
+                captured(Capture::Itself, PatternForm::Grouped(inside))
+            }),
+            ("mut a", captured(Capture::Value, PatternForm::Wildcard)),
+            ("ref a", {
+                captured(Capture::Reference, PatternForm::Wildcard)
+            }),
+            ("ref a @ mut a", {
+                let inside = captured(Capture::Value, PatternForm::Wildcard);
+                captured(Capture::Reference, inside)
+            }),
             ("A(a, ..)", {
                 let first = Listed::Field(either(binding("a"), vec![]));
                 let last = name("A").into();

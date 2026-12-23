@@ -410,12 +410,13 @@ impl<'a> Inference<'a> {
         })
     }
 
-    fn changed(&self, target: OpenExpr) -> Option<Place<Inferred, Unknown>> {
+    fn changed(&mut self, target: OpenExpr) -> Option<Place<Inferred, Unknown>> {
         match target.kind {
-            Kind::Local(local) => Some(Place {
-                local,
-                steps: Vec::new(),
-            }),
+            Kind::Local(local) => {
+                self.changes.push(local);
+                let steps = Vec::new();
+                Some(Place { local, steps })
+            }
             Kind::Dereference(operand) => self.changed_inside(*operand),
             Kind::Field { receiver, field } => {
                 let mut place = self.changed_inside(*receiver)?;
@@ -435,7 +436,7 @@ impl<'a> Inference<'a> {
         }
     }
 
-    pub(super) fn changed_inside(&self, target: OpenExpr) -> Option<Place<Inferred, Unknown>> {
+    pub(super) fn changed_inside(&mut self, target: OpenExpr) -> Option<Place<Inferred, Unknown>> {
         let is_receiver = matches!(target.kind, Kind::Local(local) if self.changing == Some(local));
         match self.unknowns.found(target.ty) {
             Inferred::Reference(_) if !is_receiver => None,
@@ -879,11 +880,11 @@ mod tests {
     }
 
     #[test]
-    fn when_place_with_local_then_returns_it_as_never_read_without_another_use() {
+    fn when_place_with_local_then_returns_it_as_only_changed_without_another_use() {
         let cases = [
-            ("a = b", [Usage::NeverRead, Usage::Read]),
+            ("a = b", [Usage::OnlyChanged, Usage::Read]),
             ("a = a", [Usage::Read, Usage::NeverRead]),
-            ("a = 1; b = a", [Usage::Read, Usage::NeverRead]),
+            ("a = 1; b = a", [Usage::Read, Usage::OnlyChanged]),
         ];
         for (body, expected) in cases {
             let source = format!("fn f(a: u8, b: u8) {{ {body} }}");

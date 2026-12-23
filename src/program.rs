@@ -391,6 +391,7 @@ pub(crate) struct Local<T> {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) enum Usage {
     Read,
+    OnlyChanged,
     NeverRead,
 }
 

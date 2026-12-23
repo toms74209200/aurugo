@@ -86,8 +86,13 @@ struct Assertion {
     subject: go::Subject,
     variant: go::Instance,
     value: LocalName,
-    usage: Usage,
+    used: Used,
     holds: LocalName,
+}
+
+enum Used {
+    OnlyWhetherItHolds,
+    Value,
 }
 
 #[derive(Default)]
@@ -289,7 +294,7 @@ impl Lowering<'_, '_> {
                 let (cases, otherwise) = self.switching(|lowering| {
                     let cases = arms.into_iter().map(|arm| {
                         let outside = lowering.scope.enter();
-                        let bindings = arm.bindings.iter().filter_map(|Binding { path, local }| {
+                        let bindings = arm.bindings.iter().flat_map(|Binding { path, local }| {
                             let variant = go::Subject::from(variant.clone());
                             let value = part(&variant, path).into();
                             lowering.bind(*local, value, Introduction::New)
@@ -363,9 +368,9 @@ impl Lowering<'_, '_> {
                 };
                 let made = assertions.made.into_iter();
                 let made = made.map(|assertion| go::Statement::Assert {
-                    value: match assertion.usage {
-                        Usage::Read => Some(assertion.value),
-                        Usage::NeverRead => None,
+                    value: match assertion.used {
+                        Used::Value => Some(assertion.value),
+                        Used::OnlyWhetherItHolds => None,
                     },
                     holds: assertion.holds,
                     subject: assertion.subject,
@@ -396,7 +401,7 @@ impl Lowering<'_, '_> {
     fn always(&mut self, places: &[(LocalId, go::Expr)]) -> Vec<go::Statement> {
         let bound = places
             .iter()
-            .filter_map(|(local, place)| self.bind(*local, place.clone(), Introduction::New));
+            .flat_map(|(local, place)| self.bind(*local, place.clone(), Introduction::New));
         bound.collect()
     }
 
@@ -513,9 +518,11 @@ impl Lowering<'_, '_> {
     }
 
     fn declarations(&mut self, locals: Vec<LocalId>) -> Vec<go::Statement> {
-        let declared = locals.into_iter().map(|local| {
+        let declared = locals.into_iter().flat_map(|local| {
             let (name, ty) = self.introduced(local);
-            go::Statement::Declare { name, ty }
+            let discard = discard(self.locals[local.0].usage, &name);
+            let declare = go::Statement::Declare { name, ty };
+            std::iter::once(declare).chain(discard)
         });
         declared.collect()
     }
@@ -667,11 +674,11 @@ impl Lowering<'_, '_> {
                 return Test { parts, bindings };
             }
         };
-        let usage = match bindings.is_empty() && inside.is_empty() {
-            true => Usage::NeverRead,
-            false => Usage::Read,
+        let used = match bindings.is_empty() && inside.is_empty() {
+            true => Used::OnlyWhetherItHolds,
+            false => Used::Value,
         };
-        let (value, holds) = self.asserted(assertions, variant, subject, usage);
+        let (value, holds) = self.asserted(assertions, variant, subject, used);
         let value = go::Subject::from(value);
         let inside = inside.iter();
         let inside = inside.map(|inside| self.inside(assertions, inside, &value));
@@ -746,7 +753,7 @@ impl Lowering<'_, '_> {
         assertions: &mut Assertions,
         variant: go::Instance,
         subject: &go::Subject,
-        usage: Usage,
+        used: Used,
     ) -> (LocalName, LocalName) {
         let next = assertions.made.len();
         let known = (subject.clone(), variant.name.clone());
@@ -755,14 +762,14 @@ impl Lowering<'_, '_> {
             assertions.made.push(Assertion {
                 subject: subject.clone(),
                 value: self.scope.introduce(&format!("as{}", variant.name)),
-                usage: Usage::NeverRead,
+                used: Used::OnlyWhetherItHolds,
                 holds: self.scope.introduce(&format!("is{}", variant.name)),
                 variant,
             });
         }
         let assertion = &mut assertions.made[index];
-        if usage == Usage::Read {
-            assertion.usage = usage;
+        if let Used::Value = used {
+            assertion.used = used;
         }
         (assertion.value.clone(), assertion.holds.clone())
     }
@@ -779,7 +786,7 @@ impl Lowering<'_, '_> {
         let mut bound = first.bound();
         let declared = match introduction {
             Introduction::New => {
-                bound.retain(|local| self.locals[local.0].usage == Usage::Read);
+                bound.retain(|local| self.locals[local.0].usage != Usage::NeverRead);
                 self.declarations(bound.clone())
             }
             Introduction::Declared => {
@@ -806,7 +813,7 @@ impl Lowering<'_, '_> {
     fn bindings(&mut self, test: &Test, introduction: Introduction) -> Vec<go::Statement> {
         let bindings = test.bindings.iter();
         let bindings =
-            bindings.filter_map(|(local, value)| self.bind(*local, value.clone(), introduction));
+            bindings.flat_map(|(local, value)| self.bind(*local, value.clone(), introduction));
         let bindings: Vec<_> = bindings.collect();
         let inside = test.inside();
         let inside = inside.flat_map(|tests| self.alternatives(tests, introduction));
@@ -818,17 +825,24 @@ impl Lowering<'_, '_> {
         local: LocalId,
         value: go::Expr,
         introduction: Introduction,
-    ) -> Option<go::Statement> {
+    ) -> Vec<go::Statement> {
         match (introduction, self.locals[local.0].usage) {
-            (Introduction::New, Usage::NeverRead) => None,
-            (Introduction::New, Usage::Read) => {
+            (Introduction::New, Usage::NeverRead) => Vec::new(),
+            (Introduction::New, usage) => {
                 let (name, ty) = self.introduced(local);
+                let discard = discard(usage, &name);
                 let init = value;
-                Some(go::Statement::Var { name, ty, init })
+                let bound = go::Statement::Var { name, ty, init };
+                std::iter::once(bound).chain(discard).collect()
             }
             (Introduction::Declared, _) => {
-                let place = self.names.get(&local)?.clone().into();
-                Some(go::Statement::Assign { place, value })
+                let place = self.names.get(&local).cloned();
+                let place = place.into_iter().map(go::Target::from);
+                let assign = place.map(|place| go::Statement::Assign {
+                    place,
+                    value: value.clone(),
+                });
+                assign.collect()
             }
         }
     }
@@ -852,11 +866,18 @@ impl Lowering<'_, '_> {
         let outside = self.scope.enter();
         let bindings = bindings
             .iter()
-            .filter_map(|binding| self.bind(binding.local, subject.clone(), Introduction::New));
+            .flat_map(|binding| self.bind(binding.local, subject.clone(), Introduction::New));
         let bindings: Vec<_> = bindings.collect();
         let body = self.body(body, destination);
         self.scope.leave(outside);
         bindings.into_iter().chain(body).collect()
+    }
+}
+
+fn discard(usage: Usage, name: &LocalName) -> Option<go::Statement> {
+    match usage {
+        Usage::Read | Usage::NeverRead => None,
+        Usage::OnlyChanged => Some(go::Statement::Discard(go::Expr::Local(name.clone()))),
     }
 }
 
@@ -1505,6 +1526,76 @@ mod tests {
             let expected: Vec<&str> = expected.lines().map(str::trim).collect();
             assert_eq!(found, expected, "{body}");
         }
+    }
+
+    #[test]
+    fn when_matching_with_binding_that_is_only_changed_then_returns_a_discard_after_it() {
+        let cases = [
+            (
+                "match a { Ok(mut b) => { b = 1; 1 } Err(_) => 2 }",
+                "if a.ok {
+                    var b uint8 = a.value
+                    _ = b
+                    b = 1
+                    return 1
+                } else {
+                    return 2
+                }",
+            ),
+            (
+                "match a { Ok(mut b) | Err(mut b) => { b = 1; 1 } }",
+                "{
+                    var b uint8
+                    _ = b
+                    switch {
+                    case a.ok:
+                        b = a.value
+                    default:
+                        b = a.err
+                    }
+                    b = 1
+                    return 1
+                }",
+            ),
+        ];
+        for (body, expected) in cases {
+            let source = format!("fn f(a: Result<u8, u8>) -> u8 {{ {body} }}");
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
+            let package = format!("p{}", RandomState::new().hash_one("package"));
+            let package: PackageName = package.parse().unwrap();
+            let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
+            let lines = file.lines().skip_while(|line| !line.starts_with("func F("));
+            let lines = lines.skip(1).take_while(|line| *line != "}");
+            let found: Vec<&str> = lines.map(str::trim).collect();
+            let expected: Vec<&str> = expected.lines().map(str::trim).collect();
+            assert_eq!(found, expected, "{body}");
+        }
+    }
+
+    #[test]
+    fn when_matching_with_name_before_pattern_then_returns_the_whole_value_in_it() {
+        let source = "enum E { A(u8), B, C } fn g(a: E) -> u8 { 1 }
+            fn f(a: E) -> u8 {
+                match a { b @ E::A(1) => 1, b @ (E::A(_) | E::B) => g(b), _ => 2 }
+            }";
+        let program = resolve(&parse(0, source).unwrap().items.into()).unwrap();
+        let package = format!("p{}", RandomState::new().hash_one("package"));
+        let package: PackageName = package.parse().unwrap();
+        let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
+        let expected = "
+	asEA, isEA := a.(EA)
+	_, isEB := a.(EB)
+	switch {
+	case isEA && asEA.Field0 == 1:
+		return 1
+	case isEA || isEB:
+		var b E = a
+		return G(b)
+	default:
+		return 2
+	}
+";
+        assert!(file.contains(expected), "{file}");
     }
 
     #[test]

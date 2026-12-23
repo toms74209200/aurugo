@@ -4,7 +4,7 @@ use std::ops::ControlFlow;
 use crate::at_least_one::AtLeastOne;
 use crate::parse::combinator::{
     Input, Parsed, Parser, ahead, chain, dependent, either, expecting, many, map, nested, optional,
-    separated, sequence, token, until_break,
+    refused, separated, sequence, token, until_break,
 };
 use crate::parse::format::format;
 use crate::parse::token::{
@@ -15,11 +15,12 @@ use crate::primitive::{
     Arithmetic, Division, Ending, Equality, Limit, Logical, Operator, Ordering, Sign, Stream,
 };
 use crate::syntax::{
-    Argument, Arm, AssociatedFunction, Block, Bound, BoundArgument, Bounded, Content, Definition,
-    Elements, Expr, Field, Fields, File, Function, Generics, Implementation, Imported, Kind, Let,
-    Listed, LoopForm, Macro, Message, Module, ModuleBody, Name, NamedType, Number, Object, Over,
-    Parameter, ParameterType, Path, Pattern, PatternForm, Piece, QualifiedName, Range, Receiver,
-    Segment, Signature, Statement, Trait, Type, Use, Variables, Variant, Visibility, Visible,
+    Argument, Arm, AssociatedFunction, Block, Bound, BoundArgument, Bounded, Capture, Content,
+    Definition, Elements, Expr, Field, FieldPatterns, Fields, File, Function, Generics,
+    Implementation, Imported, Kind, Let, Listed, LoopForm, Macro, Message, Module, ModuleBody,
+    Name, NamedType, Number, Object, Over, Parameter, ParameterType, Path, Pattern, PatternForm,
+    Piece, QualifiedName, Range, Receiver, Segment, Signature, Statement, Trait, Type, Use,
+    Variables, Variant, Visibility, Visible,
 };
 
 enum Item {
@@ -788,7 +789,20 @@ fn alternatives(input: Input<'_>) -> Parsed<'_, AtLeastOne<Pattern>> {
     expecting("a pattern", alternatives)(input)
 }
 
+enum AfterStart {
+    Captured(Box<Pattern>),
+    Path(Vec<Name>, Option<FieldPatterns>),
+}
+
 fn pattern(input: Input<'_>) -> Parsed<'_, Pattern> {
+    let behind = either((refused("a pattern", keyword("mut")), nested(pattern)));
+    let referred = sequence((symbol("&"), &behind), |(_, inside)| {
+        PatternForm::Reference(Box::new(inside))
+    });
+    let referred_twice = sequence((line, symbol("&&"), &behind), |(line, _, inside)| {
+        let form = PatternForm::Reference(Box::new(inside));
+        PatternForm::Reference(Box::new(Pattern { line, form }))
+    });
     let after = either((
         sequence((symbol("..="), number), |(_, end)| {
             (Limit::Included, Some(end))
@@ -854,8 +868,38 @@ fn pattern(input: Input<'_>) -> Parsed<'_, Pattern> {
         map(tuple, Fields::Tuple),
         map(enclosed("{", with_names, "}"), Fields::Named),
     ));
-    let parts = (either((name, own)), many(after_name), optional(fields));
-    let named = sequence(parts, |(first, more, fields)| {
+    let inside = || {
+        sequence((symbol("@"), nested(pattern)), |(_, inside)| {
+            Box::new(inside)
+        })
+    };
+    let captured = |keyword_of_capture, capture| {
+        let start = (line, keyword(keyword_of_capture), name, optional(inside()));
+        sequence(start, move |(line, _, name, inside)| {
+            let form = PatternForm::Wildcard;
+            PatternForm::Captured {
+                capture,
+                name: name.text,
+                inside: inside.unwrap_or_else(|| Box::new(Pattern { line, form })),
+            }
+        })
+    };
+    let parts = sequence((many(after_name), optional(fields)), identity);
+    let after = either((
+        map(inside(), AfterStart::Captured),
+        map(parts, |(more, fields)| AfterStart::Path(more, fields)),
+    ));
+    let named = sequence((either((name, own)), after), |(first, after)| {
+        let (more, fields) = match after {
+            AfterStart::Path(more, fields) => (more, fields),
+            AfterStart::Captured(inside) => {
+                return PatternForm::Captured {
+                    capture: Capture::Itself,
+                    name: first.text,
+                    inside,
+                };
+            }
+        };
         let start = Path::from(first);
         let more = more.into_iter();
         let path = more.fold(start, |path, name| Path {
@@ -871,11 +915,21 @@ fn pattern(input: Input<'_>) -> Parsed<'_, Pattern> {
         }
     });
     let form = either((
-        map(keyword("_"), |()| PatternForm::Wildcard),
-        map(keyword("true"), |()| PatternForm::Bool(true)),
-        map(keyword("false"), |()| PatternForm::Bool(false)),
+        either((
+            map(keyword("_"), |()| PatternForm::Wildcard),
+            map(keyword("true"), |()| PatternForm::Bool(true)),
+            map(keyword("false"), |()| PatternForm::Bool(false)),
+            map(string, PatternForm::Text),
+        )),
         either((numbers, without_start)),
-        map(string, PatternForm::Text),
+        either((
+            captured("mut", Capture::Value),
+            captured("ref", Capture::Reference),
+        )),
+        either((referred, referred_twice)),
+        map(enclosed("(", alternatives, ")"), |inside| {
+            PatternForm::Grouped(Box::new(inside))
+        }),
         named,
     ));
     let pattern = sequence((line, form), |(line, form)| Pattern { line, form });

@@ -21,6 +21,7 @@ use crate::syntax;
 enum Mode {
     Owned,
     Borrowed,
+    BehindUnsized,
 }
 
 #[derive(Clone, Copy)]
@@ -126,7 +127,8 @@ impl Case<Inferred> {
                 range.meets(&only)
             }
             (Case::Range(range), Case::Range(other)) => range.meets(other),
-            _ => self == other,
+            (Case::Constant(constant), Case::Constant(other)) if constant != other => false,
+            _ => true,
         }
     }
 }
@@ -508,6 +510,58 @@ impl Inference<'_> {
         let expected = behind.ty;
         let (value, case) = match &source.form {
             syntax::PatternForm::Wildcard => return Ok(Pattern::Anything(Vec::new())),
+            syntax::PatternForm::Grouped(alternatives) => {
+                return self.pattern(alternatives, matched, outside);
+            }
+            syntax::PatternForm::Reference(inside) => {
+                let (ty, mode) = match self.unknowns.found(matched.ty) {
+                    Inferred::Reference(slot) => (Inferred::Value(Value::Open(slot)), Mode::Owned),
+                    ty @ Inferred::Value(Value::Str | Value::Slice(_)) => (ty, Mode::BehindUnsized),
+                    Inferred::Value(_) => {
+                        let ty = self.unknowns.open(line);
+                        let reference = self.unknowns.reference(line, ty);
+                        self.same(line, matched.ty, reference)?;
+                        (ty, Mode::Owned)
+                    }
+                };
+                let behind = Matched {
+                    ty,
+                    mode,
+                    ..matched
+                };
+                return self.alternative(inside, behind, outside);
+            }
+            syntax::PatternForm::Captured {
+                capture,
+                name,
+                inside,
+            } => {
+                let ty = match (capture, matched.mode) {
+                    (_, Mode::BehindUnsized)
+                    | (syntax::Capture::Itself, Mode::Owned)
+                    | (syntax::Capture::Value, _) => matched.ty,
+                    (syntax::Capture::Itself, Mode::Borrowed) | (syntax::Capture::Reference, _) => {
+                        self.unknowns.reference(line, matched.ty)
+                    }
+                };
+                let path = Vec::new();
+                let local = self.bound(line, name, ty, outside)?;
+                let whole = Binding { path, local };
+                return Ok(match self.alternative(inside, matched, outside)? {
+                    Pattern::Anything(bindings) => {
+                        Pattern::Anything([whole].into_iter().chain(bindings).collect())
+                    }
+                    Pattern::Cases(cases) => {
+                        let path = Vec::new();
+                        let cases = Box::new(cases);
+                        let parts = Case::Parts {
+                            bindings: vec![whole],
+                            inside: only(Inside { path, cases }),
+                        };
+                        Pattern::Cases(only(parts))
+                    }
+                });
+            }
             syntax::PatternForm::Binding(name) => {
                 let is_case = match self.types.named(Namespace::Values, &[name]) {
                     NamedItem::Library(library) => Constructor::new(&library).is_some(),
@@ -522,7 +576,7 @@ impl Inference<'_> {
                     return self.alternative(&syntax::Pattern { line, form }, matched, outside);
                 }
                 let ty = match matched.mode {
-                    Mode::Owned => matched.ty,
+                    Mode::Owned | Mode::BehindUnsized => matched.ty,
                     Mode::Borrowed => self.unknowns.reference(line, matched.ty),
                 };
                 let path = Vec::new();
@@ -575,10 +629,7 @@ impl Inference<'_> {
                             self.fields_of(written(&declared)?, behind, outside)?;
                         return Ok(match AtLeastOne::new(inside) {
                             None => Pattern::Anything(bindings),
-                            Some(inside) => Pattern::Cases(AtLeastOne {
-                                first: Case::Parts { bindings, inside },
-                                more: Vec::new(),
-                            }),
+                            Some(inside) => Pattern::Cases(only(Case::Parts { bindings, inside })),
                         });
                     }
                     OpenVariant::WithFields(name, declared) => {
@@ -620,8 +671,7 @@ impl Inference<'_> {
             }
         };
         self.coerce(line, Inferred::Value(value), expected)?;
-        let more = Vec::new();
-        Ok(Pattern::Cases(AtLeastOne { first: case, more }))
+        Ok(Pattern::Cases(only(case)))
     }
 
     fn number(&mut self, line: usize, source: &syntax::Number) -> Result<(Value, Number), Error> {
@@ -736,6 +786,11 @@ impl Inference<'_> {
         self.visible.push(local);
         Ok(local)
     }
+}
+
+fn only<T>(first: T) -> AtLeastOne<T> {
+    let more = Vec::new();
+    AtLeastOne { first, more }
 }
 
 type Written<'a, T = OpenField> = Vec<(&'a T, &'a AtLeastOne<syntax::Pattern>)>;
@@ -1654,6 +1709,122 @@ mod tests {
     }
 
     #[test]
+    fn when_matching_with_name_before_pattern_then_returns_both_at_one_place() {
+        let integer = |magnitude| {
+            let sign = Sign::Positive;
+            Case::Constant(Constant::Integer(Number { sign, magnitude }))
+        };
+        let binding = |local| Binding {
+            path: vec![],
+            local: LocalId(local),
+        };
+        let named = |local, cases| Case::Parts {
+            bindings: vec![binding(local)],
+            inside: only(Inside {
+                path: vec![],
+                cases: Box::new(cases),
+            }),
+        };
+        let cases = [
+            ("b @ 1", Pattern::Cases(only(named(1, only(integer(1)))))),
+            ("b @ (1 | 2)", {
+                let first = integer(1);
+                let more = vec![integer(2)];
+                Pattern::Cases(only(named(1, AtLeastOne { first, more })))
+            }),
+            ("b @ 1 | b @ 2", {
+                let first = named(1, only(integer(1)));
+                let more = vec![named(1, only(integer(2)))];
+                Pattern::Cases(AtLeastOne { first, more })
+            }),
+            ("b @ c @ 1", {
+                Pattern::Cases(only(named(1, only(named(2, only(integer(1)))))))
+            }),
+            ("b @ _", Pattern::Anything(vec![binding(1)])),
+            ("b @ c", Pattern::Anything(vec![binding(1), binding(2)])),
+            ("mut b", Pattern::Anything(vec![binding(1)])),
+            ("(ref b)", Pattern::Anything(vec![binding(1)])),
+        ];
+        for (pattern, expected) in cases {
+            let body = match pattern.contains('c') {
+                true => "b == c",
+                false => "b == b",
+            };
+            let source = format!(
+                "fn f(a: u8) -> bool {{ match a {{ {pattern} if true => {body}, _ => false }} }}"
+            );
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
+            let found = &program.functions[0].body.value.as_ref().unwrap().kind;
+            let is_expected = matches!(
+                found,
+                Kind::Control(Control::Match { arms, .. })
+                    if matches!(&arms[0].tried, Tried::Guarded { pattern, .. } if *pattern == expected)
+            );
+            assert!(is_expected, "{pattern}: {found:?}");
+        }
+    }
+
+    #[test]
+    fn when_matching_with_each_capture_then_returns_the_type_of_its_name() {
+        let byte = Type::Integer(Integer::U8);
+        let of_struct = Type::Defined(TypeId(0), vec![]);
+        let borrowed = |ty: &Type| Type::Reference(Rc::new(ty.clone()));
+        let cases = [
+            ("S", "mut b", of_struct.clone()),
+            ("S", "ref b", borrowed(&of_struct)),
+            ("S", "b @ S(..)", of_struct.clone()),
+            ("&S", "b @ S(..)", borrowed(&of_struct)),
+            ("&S", "S(b @ 1, _)", borrowed(&byte)),
+            ("&S", "S(mut b, _)", byte.clone()),
+            ("&S", "S(ref b, _)", borrowed(&byte)),
+            ("&S", "&S(b, _)", byte.clone()),
+            ("&S", "&S(ref b, _)", borrowed(&byte)),
+            ("&S", "&S(_, b)", borrowed(&byte)),
+            ("&S", "&S(_, &b)", byte.clone()),
+            ("&S", "&(ref b)", borrowed(&of_struct)),
+            ("&S", "b @ &S(1, _)", borrowed(&of_struct)),
+            ("&str", "&ref b", Type::Str),
+            ("&str", "b @ &_", Type::Str),
+            ("&[u8]", "&ref b", Type::Slice(Rc::new(byte.clone()))),
+        ];
+        for (ty, pattern, expected) in cases {
+            let source = format!(
+                "struct S(u8, &'static u8);
+                fn f(a: {ty}) -> bool {{ match a {{ {pattern} => true, _ => false }} }}"
+            );
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
+            assert_eq!(
+                program.functions[0].locals[1].ty, expected,
+                "{ty} {pattern}"
+            );
+        }
+    }
+
+    #[test]
+    fn when_matching_with_reference_pattern_on_open_type_then_returns_the_type_of_its_later_use() {
+        let source = "fn f(a: &u8) -> bool {
+            match None { Some(&b) => Some(&b) == Some(a), _ => true }
+        }";
+        let program = resolve(&parse(0, source).unwrap().items.into()).unwrap();
+        let byte = Type::Integer(Integer::U8);
+        assert_eq!(program.functions[0].locals[1].ty, byte);
+    }
+
+    #[test]
+    fn when_matching_with_binding_that_is_only_changed_then_returns_it_as_such() {
+        let cases = [
+            ("mut b => { b = 1; 1 }", Usage::OnlyChanged),
+            ("mut b => { b = 1; b }", Usage::Read),
+            ("mut b => 1", Usage::NeverRead),
+        ];
+        for (arm, expected) in cases {
+            let source = format!("fn f(a: u8) -> u8 {{ match a {{ 0 => 0, {arm} }} }}");
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
+            assert_eq!(program.functions[0].locals[1].usage, expected, "{arm}");
+        }
+    }
+
+    #[test]
     fn when_matching_with_other_types_then_returns_the_line_of_the_first() {
         let cases = [
             ("true => 1,\n_ => 2", 2),
@@ -1664,6 +1835,7 @@ mod tests {
             ("0 => 1,\nE::A(_) => 2", 3),
             ("0u8 => 1,\n1i8 => 2", 3),
             ("0 => 1,\n1..2i8 => 2", 3),
+            ("0 => 1,\n&1 => 2", 3),
             ("0 => 1,\n1i8.. => 2", 3),
             ("0 => 1,\n1u8..=2i8 => 2", 3),
             ("0 => 1,\nNone => 2", 3),

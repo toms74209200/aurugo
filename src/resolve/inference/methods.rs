@@ -47,7 +47,7 @@ impl<'a> Inference<'a> {
             let reason = Reason::Meaning { construct, name };
             Error { line, reason }
         };
-        let changed = |inference: &Self, receiver| {
+        let changed = |inference: &mut Self, receiver| {
             let place = inference.changed_inside(receiver);
             place.ok_or_else(|| unsupported("target of the method"))
         };
