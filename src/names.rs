@@ -164,6 +164,7 @@ names_of_go!(
     #[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
     Package {
         Cmp "cmp",
+        Fmt "fmt",
         Maps "maps",
         Slices "slices",
     }
@@ -384,7 +385,7 @@ mod tests {
 
     #[test]
     fn when_introduce_with_names_in_scope_then_returns_free_name() {
-        let cases: [(&str, &[&str], &str); 16] = [
+        let cases: [(&str, &[&str], &str); 17] = [
             ("x", &[], "x"),
             ("x", &["x"], "x2"),
             ("x", &["x", "x"], "x3"),
@@ -396,6 +397,7 @@ mod tests {
             ("panic", &[], "panic_"),
             ("new", &[], "new_"),
             ("slices", &[], "slices_"),
+            ("fmt", &[], "fmt_"),
             ("add", &[], "add_"),
             ("Max", &[], "Max_"),
             ("合計", &["合計"], "合計2"),

@@ -2912,7 +2912,8 @@ mod tests {
             ),
             ("enum E { A } fn f() -> E { E::B }", "path", "E::B"),
             ("fn f() -> E { E::A }", "type", "E"),
-            ("fn f() -> String { String::new() }", "path", "String::new"),
+            ("fn f() -> String { String::new(1) }", "path", "String::new"),
+            ("fn f() -> String { Foo::bar() }", "path", "Foo::bar"),
             (
                 "enum E { A(u8) } fn f() -> E { E::A }",
                 "number of fields for",
@@ -3089,19 +3090,21 @@ mod tests {
                 "operator on a string",
                 "*",
             ),
-            (
-                "fn f(a: String) -> String { a + b }",
-                "operator on a string",
-                "+",
-            ),
+            ("fn f(a: String) -> String { a + b }", "name", "b"),
             (
                 "fn f(a: u8) -> u8 { a.pow(b) }",
                 "method of an integer",
                 "pow",
             ),
+            ("fn f() -> i32 { 1.pow(2) }", "method of an integer", "pow"),
             (
-                "fn f() -> String { 1.to_string() }",
-                "method of an integer",
+                "fn f<T>(a: T) -> String { a.to_string() }",
+                "method of a type parameter",
+                "to_string",
+            ),
+            (
+                "struct S {} fn f(a: S) -> String { a.to_string() }",
+                "method of a struct",
                 "to_string",
             ),
             (

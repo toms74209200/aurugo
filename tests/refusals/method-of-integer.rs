@@ -1,3 +1,3 @@
-fn text(a: u8) -> String {
-    a.to_string()
+fn square(a: u8) -> u8 {
+    a.pow(2)
 }

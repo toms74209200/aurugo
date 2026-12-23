@@ -78,12 +78,12 @@ impl Lowering<'_, '_> {
 
     pub(super) fn calculate(
         &mut self,
-        place: &Place<Type>,
+        (place, ty): (&Place<Type>, &Type),
         operator: Arithmetic,
         value: &Expr<Type>,
     ) -> Vec<go::Statement> {
-        let (before, reached, value) = match value.ty {
-            Type::Reference(_) => {
+        let (before, reached, value) = match (ty, &value.ty) {
+            (Type::String, _) | (_, Type::Reference(_)) => {
                 let steps = self.evaluated(place, form(value));
                 let Lifted { before, value } = self.value(value);
                 let reached = self.reached(place, steps, before, slice::from_ref(&value));
@@ -100,10 +100,21 @@ impl Lowering<'_, '_> {
                 (before, reached, value)
             }
         };
-        let read = self.read(place, &reached.steps);
-        let value = self.calculation(operator, None, read, value);
         self.changes.add(self.names[&place.local].clone());
-        let stored = self.store(place, reached.steps, value);
+        let stored = match ty {
+            Type::String => {
+                let opened = self.opened(place, reached.steps);
+                let place = opened.target;
+                let appended = go::Statement::Append { place, value };
+                let before = opened.before.into_iter().chain([appended]);
+                before.chain(opened.after).collect()
+            }
+            _ => {
+                let read = self.read(place, &reached.steps);
+                let value = self.calculation(operator, None, read, value);
+                self.store(place, reached.steps, value)
+            }
+        };
         let before = before.into_iter().chain(reached.before);
         before.chain(stored).collect()
     }
@@ -598,6 +609,56 @@ mod tests {
     }
 
     #[test]
+    fn when_calculate_with_string_then_returns_the_place_before_the_text() {
+        let cases = [
+            ("t += \"a\"", "t += \"a\""),
+            ("t += &t.clone()", "t += t"),
+            ("t += &(b.to_string() + b)", "t += b + b"),
+            ("v[0] += b", "v[0] += b"),
+            ("s.t.push_str(b)", "s.T += b"),
+            (
+                "v[c(a)] += d(b)",
+                "var index uint = C(a)
+                _ = v[index]
+                v[index] += D(b)",
+            ),
+            (
+                "v[a].push_str(if a == 0 { b } else { return })",
+                "_ = v[a]
+                var value string
+                if a == 0 {
+                value = b
+                } else {
+                return
+                }
+                v[a] += value",
+            ),
+            (
+                "s.e.t += b",
+                "var value E = s.E.Get()
+                value.T += b
+                s.E = NewBox(value)",
+            ),
+        ];
+        for (body, expected) in cases {
+            let source = format!(
+                "struct E {{ d: Option<&'static S>, t: String }} struct S {{ t: String, e: E }}
+                fn c(a: usize) -> usize {{ a }} fn d(b: &str) -> &str {{ b }}
+                fn f(mut t: String, mut v: Vec<String>, mut s: S, a: usize, b: &str) {{ {body} }}"
+            );
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
+            let package = format!("p{}", RandomState::new().hash_one("package"));
+            let package: PackageName = package.parse().unwrap();
+            let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
+            let lines = file.lines().skip_while(|line| !line.starts_with("func F("));
+            let lines = lines.skip(1).take_while(|line| *line != "}");
+            let found: Vec<&str> = lines.map(str::trim).collect();
+            let expected: Vec<&str> = expected.lines().map(str::trim).collect();
+            assert_eq!(found, expected, "{body}");
+        }
+    }
+
+    #[test]
     fn when_change_with_place_then_returns_the_statement_of_go() {
         let cases = [
             ("v[0].push(a);", "v[0] = append(v[0], a)"),
@@ -656,10 +717,11 @@ mod tests {
             ("n[a].remove(&1);", "delete(n[a], 1)"),
             ("v[a].clear();", "v[a] = []uint{}"),
             ("m.clear();", "m = map[uint]uint{}"),
+            ("t.clear();", "t = \"\""),
         ];
         for (body, expected) in cases {
             let source = format!(
-                "use std::collections::HashMap; fn c(a: usize) -> usize {{ a }} fn f(mut v: Vec<Vec<usize>>, mut m: HashMap<usize, usize>, mut n: Vec<HashMap<usize, usize>>, mut a: usize) {{ {body} }}"
+                "use std::collections::HashMap; fn c(a: usize) -> usize {{ a }} fn f(mut v: Vec<Vec<usize>>, mut m: HashMap<usize, usize>, mut n: Vec<HashMap<usize, usize>>, mut a: usize, mut t: String) {{ {body} }}"
             );
             let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
             let package = format!("p{}", RandomState::new().hash_one("package"));

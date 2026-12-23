@@ -105,9 +105,10 @@ impl Lowering<'_, '_> {
             Statement::Assign { place, value } => self.assign(place, value),
             Statement::Calculate {
                 place,
+                ty,
                 operator,
                 value,
-            } => self.calculate(place, *operator, value),
+            } => self.calculate((place, ty), *operator, value),
             Statement::Change { place, change } => self.change(place, change),
             Statement::Break { target, value } => self.left(*target, value.as_ref()),
             Statement::Continue(target) => vec![self.continued(*target)],

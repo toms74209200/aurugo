@@ -659,15 +659,15 @@ impl<'a> Inference<'a> {
         (operator, left): (Arithmetic, Inferred),
         source: &syntax::Expr,
     ) -> Result<(Inferred, OpenExpr), Error> {
-        let number = self.number(line, written, (operator, left))?;
+        let left_side = self.left_side(line, (operator, left))?;
         let right = self.expr(source, None)?;
         let (_, operand) = self.unknowns.behind(right.ty);
-        let ty = match (number, operand) {
+        let ty = match (left_side, operand) {
             (Value::Open(_), Value::Integer(_) | Value::OpenInteger(_) | Value::Parameter(_)) => {
                 Inferred::Value(operand)
             }
             (Value::Open(_), _) => self.unknowns.open(line),
-            (number, _) => Inferred::Value(number),
+            (left_side, _) => Inferred::Value(left_side),
         };
         self.asked(Postponed::Calculation(Calculation {
             line,
@@ -681,25 +681,21 @@ impl<'a> Inference<'a> {
         Ok((ty, right))
     }
 
-    fn number(
+    fn left_side(
         &self,
         line: usize,
-        written: &'static str,
         (operator, operand): (Arithmetic, Inferred),
     ) -> Result<Value, Error> {
         let (_, value) = self.unknowns.behind(operand);
         let reason = match (operator, value) {
-            (_, Value::Open(_) | Value::Integer(_) | Value::OpenInteger(_)) => return Ok(value),
+            (_, Value::Open(_) | Value::Integer(_) | Value::OpenInteger(_))
+            | (Arithmetic::Add, Value::String) => return Ok(value),
             (_, Value::Parameter(id)) if self.ability(id) == Ability::Calculated => {
                 return Ok(value);
             }
             (_, Value::Parameter(id)) => Reason::Meaning {
                 construct: "calculation with",
                 name: self.parameters[id.0].name.written().to_string(),
-            },
-            (Arithmetic::Add, Value::String) => Reason::Meaning {
-                construct: "operator on a string",
-                name: written.to_string(),
             },
             _ => Reason::Types,
         };
@@ -1068,6 +1064,21 @@ impl<'a> Inference<'a> {
                     let (key, value) = self.unknowns.hash_map(line, written.or(expected));
                     let ty = Inferred::Value(Value::HashMap(key, value));
                     let kind = Kind::EmptyMap;
+                    return Ok(Expr { ty, kind });
+                }
+                (NamedItem::Library(library), "new", []) if library == "String" => {
+                    let ty = Inferred::Value(Value::String);
+                    let kind = Kind::Text(String::new());
+                    return Ok(Expr { ty, kind });
+                }
+                (NamedItem::Library(library), "from", [text]) if library == "String" => {
+                    let receiver = Box::new(self.expr(text, None)?);
+                    let (_, Value::Str | Value::String) = self.unknowns.behind(receiver.ty) else {
+                        return unsupported("type of the argument of", "from".to_string());
+                    };
+                    let ty = Inferred::Value(Value::String);
+                    let method = StrMethod::ToString;
+                    let kind = Kind::StrMethod { method, receiver };
                     return Ok(Expr { ty, kind });
                 }
                 _ => {}
@@ -1593,6 +1604,48 @@ mod tests {
                     assert!(program.is_ok(), "{start}{value}{end}: {program:?}");
                 }
             }
+        }
+    }
+
+    #[test]
+    fn when_by_path_with_functions_of_string_then_returns_a_string() {
+        let cases = [
+            ("String::new()", "&str", false),
+            ("String::new()", "String", true),
+            ("String::from(\"a\")", "String", true),
+            ("String::from(a)", "String", true),
+            ("String::from(b)", "String", true),
+            ("String::from(c)", "String", true),
+            ("String::from(c)", "&str", false),
+        ];
+        for (value, ty, is_resolved) in cases {
+            let source = format!("fn f(a: &str, b: &String, c: String) -> {ty} {{ {value} }}");
+            let program = resolve(&parse(0, &source).unwrap().items.into());
+            assert_eq!(program.is_ok(), is_resolved, "{value} as {ty}: {program:?}");
+        }
+    }
+
+    #[test]
+    fn when_by_path_with_own_type_named_string_then_returns_the_call_of_its_function() {
+        let source = "struct String { a: u8 } impl String { fn new() -> String { String { a: 1 } } } fn f() -> String { String::new() }";
+        let program = resolve(&parse(0, source).unwrap().items.into()).unwrap();
+        let value = program.functions[1].body.value.as_ref().unwrap();
+        assert_eq!(value.ty, Type::Defined(TypeId(0), vec![]));
+    }
+
+    #[test]
+    fn when_by_path_with_text_of_another_type_then_returns_the_function_with_its_line() {
+        for argument in ["a", "true", "None"] {
+            let source = format!("fn f(a: u8) -> String {{\nString::from(\n{argument}) }}");
+            let construct = "type of the argument of";
+            let name = "from".to_string();
+            let reason = Reason::Meaning { construct, name };
+            let expected = Err(Error { line: 2, reason });
+            assert_eq!(
+                resolve(&parse(0, &source).unwrap().items.into()),
+                expected,
+                "{argument}"
+            );
         }
     }
 

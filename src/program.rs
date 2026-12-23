@@ -410,6 +410,7 @@ pub(crate) enum Statement<T, I = Integer> {
     },
     Calculate {
         place: Place<T, I>,
+        ty: T,
         operator: Arithmetic,
         value: Expr<T, I>,
     },
@@ -558,6 +559,7 @@ pub(crate) enum Kind<T, I = Integer> {
         method: StrMethod,
         receiver: Box<Expr<T, I>>,
     },
+    Formatted(Box<Expr<T, I>>),
     Clone(Box<Expr<T, I>>),
     Object {
         passing: Passing,
@@ -860,10 +862,12 @@ impl<T, I> Statement<T, I> {
             },
             Statement::Calculate {
                 place,
+                ty: calculated,
                 operator,
                 value,
             } => Statement::Calculate {
                 place: place.map(ty, integer, read),
+                ty: ty(calculated),
                 operator,
                 value: value.map(ty, integer, read),
             },
@@ -1088,6 +1092,7 @@ impl<T, I> Expr<T, I> {
                 inside || place.any(holds)
             }
             Kind::Borrow(operand)
+            | Kind::Formatted(operand)
             | Kind::Clone(operand)
             | Kind::Dereference(operand)
             | Kind::Not(operand)
@@ -1189,6 +1194,7 @@ impl<T, I> Expr<T, I> {
                 passing,
                 value: Box::new(value.map(ty, integer, read)),
             },
+            Kind::Formatted(operand) => Kind::Formatted(Box::new(operand.map(ty, integer, read))),
             Kind::Clone(operand) => Kind::Clone(Box::new(operand.map(ty, integer, read))),
             Kind::EmptyMap => Kind::EmptyMap,
             Kind::Repeated { value, count } => Kind::Repeated {

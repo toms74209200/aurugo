@@ -1,1 +1,1 @@
-line 2: unsupported: method of an integer `to_string`
+line 2: unsupported: method of an integer `pow`

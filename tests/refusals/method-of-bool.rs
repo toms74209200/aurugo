@@ -1,3 +1,3 @@
-fn text(a: bool) -> String {
-    a.to_string()
+fn one(a: bool) -> Option<u8> {
+    a.then_some(1)
 }

@@ -378,6 +378,7 @@ fn form(source: &Expr<Type>) -> Form {
         | Kind::Unit(_)
         | Kind::EmptyMap => Form::Expression,
         Kind::Borrow(operand)
+        | Kind::Formatted(operand)
         | Kind::Clone(operand)
         | Kind::Dereference(operand)
         | Kind::Not(operand)
@@ -658,7 +659,13 @@ impl Lowering<'_, '_> {
                 let literals = type_of_literal(left).zip(type_of_literal(right));
                 let type_argument = literals.map(|(ty, _)| ty);
                 let (before, [left, right]) = self.pair(left, right);
-                let value = self.calculation(*operator, type_argument, left, right);
+                let value = match source.ty {
+                    Type::String => go::Expr::Concatenated {
+                        left: Box::new(left),
+                        right: Box::new(right),
+                    },
+                    _ => self.calculation(*operator, type_argument, left, right),
+                };
                 Lifted { before, value }
             }
             Kind::Binary {
@@ -771,6 +778,15 @@ impl Lowering<'_, '_> {
                         right: Box::new(go::Expr::Text(String::new())),
                     },
                     StrMethod::ToString => value,
+                };
+                Lifted { before, value }
+            }
+            Kind::Formatted(operand) => {
+                let Lifted { before, value } = self.value(operand);
+                self.support.packages.insert(Package::Fmt);
+                let value = go::Expr::Call {
+                    callee: go::Callee::Sprint,
+                    arguments: vec![converted(value, ty(self.support.named, &operand.ty))],
                 };
                 Lifted { before, value }
             }
@@ -2958,6 +2974,70 @@ mod tests {
                 },
             );
             assert_eq!(lowered.body, [go::Statement::Return(Some(expected))]);
+        }
+    }
+
+    #[test]
+    fn when_lower_with_texts_after_a_string_then_returns_them_in_the_order_of_rust() {
+        let cases = [
+            ("a + b", "return a + b"),
+            ("a + \"x\" + &c", "return a + \"x\" + c"),
+            ("a + &(c + b)", "return a + c + b"),
+            (
+                "a + if b == \"\" { \"x\" } else { b }",
+                "var value string\nif b == \"\" {\nvalue = \"x\"\n} else {\nvalue = b\n}\nreturn a + value",
+            ),
+            (
+                "a.clone() + { a = c; b }",
+                "var value2 string = a\nvar value string\n{\na = c\nvalue = b\n}\nreturn value2 + value",
+            ),
+            (
+                "v[0].clone() + &f(a, b, c, v)",
+                "return elementAt(v, 0) + F(a, b, c, v)",
+            ),
+        ];
+        for (body, expected) in cases {
+            let source = format!(
+                "fn f(mut a: String, b: &str, c: String, v: Vec<String>) -> String {{ {body} }}"
+            );
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
+            let package = format!("p{}", RandomState::new().hash_one("package"));
+            let package: PackageName = package.parse().unwrap();
+            let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
+            let lines = file.lines().skip_while(|line| !line.starts_with("func F("));
+            let lines = lines.skip(1).take_while(|line| *line != "}");
+            let found: Vec<&str> = lines.map(str::trim).collect();
+            assert_eq!(found.join("\n"), expected, "{body}");
+        }
+    }
+
+    #[test]
+    fn when_lower_with_to_string_then_returns_its_type_only_around_a_literal() {
+        let cases = [
+            ("a.to_string()", "return fmt.Sprint(a)"),
+            ("b.to_string()", "return fmt.Sprint(b)"),
+            ("(&b).to_string()", "return fmt.Sprint(b)"),
+            ("(a / 2).to_string()", "return fmt.Sprint(a / 2)"),
+            ("(!b).to_string() + \"c\"", "return fmt.Sprint(!b) + \"c\""),
+            ("true.to_string()", "return fmt.Sprint(true)"),
+            ("1.to_string()", "return fmt.Sprint(int32(1))"),
+            ("(-128i8).to_string()", "return fmt.Sprint(int8(-128))"),
+            ("1isize.to_string()", "return fmt.Sprint(1)"),
+            ("a.to_string();\nc", "_ = fmt.Sprint(a)\nreturn c"),
+        ];
+        for (body, expected) in cases {
+            let source = format!("fn f(a: u8, b: bool, c: String) -> String {{ {body} }}");
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
+            let package = format!("p{}", RandomState::new().hash_one("package"));
+            let package: PackageName = package.parse().unwrap();
+            let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
+            let before = format!(
+                "package {package}\n\nimport \"fmt\"\n\nfunc F(a uint8, b bool, c string) string {{"
+            );
+            let lines = file.strip_prefix(&before).unwrap().lines();
+            let lines = lines.skip(1).take_while(|line| *line != "}");
+            let found: Vec<&str> = lines.map(str::trim).collect();
+            assert_eq!(found.join("\n"), expected, "{body}");
         }
     }
 
