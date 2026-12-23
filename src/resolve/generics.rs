@@ -496,12 +496,7 @@ mod tests {
             let types = "trait A { fn x(&self); } trait B { fn x(&self) -> u8; fn get_z(&self); }
                 trait C { fn z(&self); } struct Z { z: u8 } impl C for Z { fn z(&self) {} } trait D { fn getZ(&self); }";
             let line = types.lines().count() + 1;
-            let found = resolve(
-                &parse(0, &format!("{types} {source}"))
-                    .unwrap()
-                    .try_into()
-                    .unwrap(),
-            );
+            let found = resolve(&parse(0, &format!("{types} {source}")).unwrap().items.into());
             let construct = "second method of the bounds named in Go";
             let name = name.to_string();
             let reason = Reason::Clash {
@@ -668,11 +663,7 @@ mod tests {
             let line = before + 1;
             let expected = Err(Error { line, reason });
             let found = parse(0, &format!("{above}{source} {used}"));
-            assert_eq!(
-                resolve(&found.unwrap().try_into().unwrap()),
-                expected,
-                "{source}"
-            );
+            assert_eq!(resolve(&found.unwrap().items.into()), expected, "{source}");
         }
     }
 
@@ -697,7 +688,7 @@ mod tests {
                 fn key<T: Hash>(a: T) {} fn less<T: Ord>(a: T) {} fn sum<T: Add<Output = T>>(a: T) -> T { a }
                 fn of_a<T: A>(a: T) {}";
             let source = format!("{source} {used}");
-            let resolved = resolve(&parse(0, &source).unwrap().try_into().unwrap());
+            let resolved = resolve(&parse(0, &source).unwrap().items.into());
             assert_eq!(resolved.err(), None, "{source}");
         }
     }
@@ -722,7 +713,7 @@ mod tests {
             let reason = Reason::Types;
             let expected = Error { line: 4, reason };
             assert_eq!(
-                resolve(&parse(0, &source).unwrap().try_into().unwrap()),
+                resolve(&parse(0, &source).unwrap().items.into()),
                 Err(expected),
                 "{body}"
             );

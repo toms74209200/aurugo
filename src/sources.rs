@@ -1,8 +1,9 @@
 use std::path::{Path, PathBuf};
 
 use crate::error::{Error, Reason};
+use crate::modules::{InnerModule, ModuleId, Modules};
 use crate::parse::parse;
-use crate::syntax::{File, Module, ModuleBody, Visible};
+use crate::syntax::{File, Module, ModuleBody, Name, Visible};
 
 #[derive(Debug, Default)]
 pub(crate) struct Sources {
@@ -70,75 +71,64 @@ pub(crate) fn load<E: From<Refusal>>(
     path: &Path,
     source: &str,
     read: &impl Fn(&Path) -> Result<Option<String>, E>,
-) -> Result<(Sources, File), E> {
+) -> Result<(Sources, Modules), E> {
+    let (sources, File { modules, items }) = parsed(Sources::default(), path, source)?;
     let directory = path.parent().unwrap_or(Path::new(""));
-    file(Sources::default(), path, directory, source, read)
+    let start = (sources, Modules::from(items));
+    complete(start, (ModuleId::ROOT, directory), modules, read)
 }
 
-fn file<E: From<Refusal>>(
-    sources: Sources,
-    path: &Path,
-    directory: &Path,
-    source: &str,
-    read: &impl Fn(&Path) -> Result<Option<String>, E>,
-) -> Result<(Sources, File), E> {
+fn parsed(sources: Sources, path: &Path, source: &str) -> Result<(Sources, File), Refusal> {
     let lines_before = sources.lines;
     let sources = sources.with(path, source);
     match parse(lines_before, source) {
-        Ok(file) => complete(sources, directory, file, read),
-        Err(error) => Err(Refusal { sources, error }.into()),
+        Ok(file) => Ok((sources, file)),
+        Err(error) => Err(Refusal { sources, error }),
     }
 }
 
 fn complete<E: From<Refusal>>(
-    sources: Sources,
-    directory: &Path,
-    File { modules, items }: File,
+    start: (Sources, Modules),
+    (parent, directory): (ModuleId, &Path),
+    modules: Vec<Visible<Module>>,
     read: &impl Fn(&Path) -> Result<Option<String>, E>,
-) -> Result<(Sources, File), E> {
-    let start = (sources, Vec::new());
+) -> Result<(Sources, Modules), E> {
     let mut modules = modules.into_iter();
-    let (sources, modules) = modules.try_fold(start, |(sources, mut modules), module| {
-        let Visible { visibility, item } = module;
+    modules.try_fold(start, |(sources, known), Visible { visibility, item }| {
         let Module { name, body } = item;
-        let inner = directory.join(&name.text);
-        let (sources, body) = match body {
-            ModuleBody::Here(file) => {
-                let (sources, file) = complete(sources, &inner, file, read)?;
-                (sources, ModuleBody::Here(file))
-            }
+        let Name { line, text: name } = name;
+        let inner = directory.join(&name);
+        let (sources, File { modules, items }) = match body {
+            ModuleBody::Here(file) => (sources, file),
             ModuleBody::Elsewhere => {
                 let beside = inner.with_extension("rs");
                 let within = inner.join("mod.rs");
+                let refused = |construct| {
+                    let name = name.clone();
+                    let reason = Reason::Meaning { construct, name };
+                    Error { line, reason }
+                };
                 let found = match (read(&beside)?, read(&within)?) {
-                    (None, None) => None,
-                    (Some(source), None) => Some((beside, source)),
-                    (None, Some(source)) => Some((within, source)),
-                    (Some(_), Some(_)) => {
-                        let error = Error {
-                            line: name.line,
-                            reason: Reason::Meaning {
-                                construct: "module with two files",
-                                name: name.text,
-                            },
-                        };
-                        return Err(Refusal { sources, error }.into());
-                    }
+                    (Some(source), None) => Ok((beside, source)),
+                    (None, Some(source)) => Ok((within, source)),
+                    (None, None) => Err(refused("module without a file")),
+                    (Some(_), Some(_)) => Err(refused("module with two files")),
                 };
                 match found {
-                    None => (sources, ModuleBody::Elsewhere),
-                    Some((path, source)) => {
-                        let (sources, file) = file(sources, &path, &inner, &source, read)?;
-                        (sources, ModuleBody::Here(file))
-                    }
+                    Ok((path, source)) => parsed(sources, &path, &source)?,
+                    Err(error) => return Err(Refusal { sources, error }.into()),
                 }
             }
         };
-        let item = Module { name, body };
-        modules.push(Visible { visibility, item });
-        Ok::<_, E>((sources, modules))
-    })?;
-    Ok((sources, File { modules, items }))
+        let (known, id) = known.with(InnerModule {
+            parent,
+            name,
+            line,
+            visibility,
+            items,
+        });
+        complete((sources, known), (id, &inner), modules, read)
+    })
 }
 
 #[cfg(test)]
@@ -171,16 +161,26 @@ mod tests {
                 let source = files.get(path.to_str().unwrap());
                 Ok(source.map(|source| source.to_string()))
             };
-            let (_, file) = load::<Refusal>(Path::new(path), source, &read).unwrap();
-            assert!(format!("{file:?}").contains("found"), "{expected}");
+            let (_, modules) = load::<Refusal>(Path::new(path), source, &read).unwrap();
+            let functions = modules.items().flat_map(|(_, items)| &items.functions);
+            let names = functions.map(|function| function.item.signature.name.text.as_str());
+            assert_eq!(names.collect::<Vec<_>>(), ["found"], "{expected}");
         }
     }
 
     #[test]
-    fn when_load_with_no_file_of_a_module_then_returns_it_as_elsewhere() {
-        let path = Path::new("a.rs");
-        let (_, file) = load::<Refusal>(path, "mod b;", &|_| Ok(None)).unwrap();
-        assert_eq!(file.modules[0].item.body, ModuleBody::Elsewhere);
+    fn when_load_with_no_file_of_a_module_then_returns_it_with_its_line() {
+        for (source, line) in [("mod a;", 1), ("mod b {}\nmod c {\nmod a; }", 3)] {
+            let expected = Error {
+                line,
+                reason: Reason::Meaning {
+                    construct: "module without a file",
+                    name: "a".to_string(),
+                },
+            };
+            let refusal = load::<Refusal>(Path::new("d.rs"), source, &|_| Ok(None)).err();
+            assert_eq!(refusal.unwrap().error, expected, "{source}");
+        }
     }
 
     #[test]
@@ -212,7 +212,9 @@ mod tests {
                 let source = files.get(path.to_str().unwrap());
                 Ok(source.map(|source| source.to_string()))
             };
-            let refusal = load::<Refusal>(Path::new("a.rs"), source, &read).unwrap_err();
+            let refusal = load::<Refusal>(Path::new("a.rs"), source, &read)
+                .err()
+                .unwrap();
             let found = refusal.to_string();
             assert!(found.starts_with(&format!("{expected}: ")), "{found}");
         }
@@ -221,7 +223,7 @@ mod tests {
     #[test]
     fn when_load_with_unreadable_file_then_returns_its_error() {
         let read = |path: &Path| Err(Box::<dyn std::error::Error>::from(path.to_str().unwrap()));
-        let error = load(Path::new("a.rs"), "mod b;", &read).unwrap_err();
+        let error = load(Path::new("a.rs"), "mod b;", &read).err().unwrap();
         assert_eq!(error.to_string(), "b.rs");
     }
 

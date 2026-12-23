@@ -1391,7 +1391,7 @@ mod tests {
                 fn g(b: Box<dyn Count>) -> u8 {{ 1 }} fn i(b: Option<Box<dyn Count>>) -> u8 {{ 1 }}
                 fn f(s: S, r: &S, o: &dyn Area) -> u8 {{ {body} }}"
             );
-            let program = resolve(&parse(0, &source).unwrap().try_into().unwrap()).unwrap();
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
             let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
             let lines = file.lines().skip_while(|line| !line.starts_with("func F("));
             assert_eq!(lines.map(str::trim).nth(1), Some(expected), "{body}");
@@ -1404,7 +1404,7 @@ mod tests {
             fn f(a: Result<bool, u8>) -> Result<bool, E> { Ok(a?) }";
         let package = format!("p{}", RandomState::new().hash_one("package"));
         let package: PackageName = package.parse().unwrap();
-        let program = resolve(&parse(0, source).unwrap().try_into().unwrap()).unwrap();
+        let program = resolve(&parse(0, source).unwrap().items.into()).unwrap();
         let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
         let lines = file.lines().skip_while(|line| !line.starts_with("func F("));
         let lines: Vec<&str> = lines.skip(1).take(3).map(str::trim).collect();
@@ -1427,7 +1427,7 @@ mod tests {
         for (source, expected) in cases {
             let package = format!("p{}", RandomState::new().hash_one("package"));
             let package: PackageName = package.parse().unwrap();
-            let program = resolve(&parse(0, source).unwrap().try_into().unwrap()).unwrap();
+            let program = resolve(&parse(0, source).unwrap().items.into()).unwrap();
             let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
             assert!(file.contains(expected), "{file}");
         }
@@ -1456,7 +1456,7 @@ mod tests {
         for (source, expected) in cases {
             let package = format!("p{}", RandomState::new().hash_one("package"));
             let package: PackageName = package.parse().unwrap();
-            let program = resolve(&parse(0, source).unwrap().try_into().unwrap()).unwrap();
+            let program = resolve(&parse(0, source).unwrap().items.into()).unwrap();
             let shared = lower(&package, &program).shared;
             assert_eq!(shared, BTreeSet::from_iter(expected), "{source}");
         }
@@ -1484,7 +1484,7 @@ mod tests {
             let source = format!(
                 "#[derive(PartialEq)] enum E {{ A(u8) }} fn f(a: Option<u8>) -> bool {{ {body} }}"
             );
-            let program = resolve(&parse(0, &source).unwrap().try_into().unwrap()).unwrap();
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
             let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
             let function = format!("func F(a Option[uint8]) bool {{\n\treturn {expected}\n}}\n");
             assert!(file.contains(&function), "{body}: {file}");
@@ -1553,7 +1553,7 @@ mod tests {
         for (source, expected) in cases {
             let package = format!("p{}", RandomState::new().hash_one("package"));
             let package: PackageName = package.parse().unwrap();
-            let program = resolve(&parse(0, source).unwrap().try_into().unwrap()).unwrap();
+            let program = resolve(&parse(0, source).unwrap().items.into()).unwrap();
             let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
             let lines = file.lines().skip_while(|line| !line.starts_with("func F("));
             let lines = lines.skip(1).take_while(|line| *line != "}");
@@ -2214,7 +2214,7 @@ mod tests {
         let calculations = ["&4 + &3", "&4 + 3", "*&4 + 3", "-&4", "(&4).clone() + 3"];
         for calculation in calculations {
             let source = format!("fn f() -> i8 {{ {calculation} }}");
-            let program = resolve(&parse(0, &source).unwrap().try_into().unwrap()).unwrap();
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
             let lowered = function(&mut Support::default(), &program.functions[0]);
             let is_typed = matches!(
                 &lowered.body[..],
@@ -3063,7 +3063,7 @@ mod tests {
         ];
         for (body, expected) in cases {
             let source = format!("fn f(v: Vec<u8>, mut a: usize) {{ {body} }}");
-            let program = resolve(&parse(0, &source).unwrap().try_into().unwrap()).unwrap();
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
             let package = format!("p{}", RandomState::new().hash_one("package"));
             let package: PackageName = package.parse().unwrap();
             let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
@@ -3092,7 +3092,7 @@ mod tests {
             let source = format!(
                 "use std::collections::HashMap; fn f(v: &[u8], m: &HashMap<String, Vec<u8>>, k: &str, a: usize) -> u8 {{ {body} }}"
             );
-            let program = resolve(&parse(0, &source).unwrap().try_into().unwrap()).unwrap();
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
             let package = format!("p{}", RandomState::new().hash_one("package"));
             let package: PackageName = package.parse().unwrap();
             let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
@@ -3137,7 +3137,7 @@ mod tests {
             let source = format!(
                 "use std::collections::HashMap; #[derive(PartialEq, Eq, Hash)] enum E {{ A, B(u8) }} fn f(v: &[u8], m: &HashMap<E, u8>, k: E, a: usize) {{ {body} }}"
             );
-            let program = resolve(&parse(0, &source).unwrap().try_into().unwrap()).unwrap();
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
             let package = format!("p{}", RandomState::new().hash_one("package"));
             let package: PackageName = package.parse().unwrap();
             let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
@@ -3182,7 +3182,7 @@ mod tests {
             let source = format!(
                 "use std::collections::HashMap; fn f(v: &Vec<u8>, m: HashMap<u8, u8>, s: &[u8]) {{ {body} }}"
             );
-            let program = resolve(&parse(0, &source).unwrap().try_into().unwrap()).unwrap();
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
             let package = format!("p{}", RandomState::new().hash_one("package"));
             let package: PackageName = package.parse().unwrap();
             let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
@@ -3197,7 +3197,7 @@ mod tests {
     #[test]
     fn when_lower_with_inequality_of_lists_then_returns_the_equality_negated() {
         let source = "fn f(a: Vec<u8>, b: Vec<u8>) -> bool { a != b }";
-        let program = resolve(&parse(0, source).unwrap().try_into().unwrap()).unwrap();
+        let program = resolve(&parse(0, source).unwrap().items.into()).unwrap();
         let package = format!("p{}", RandomState::new().hash_one("package"));
         let package: PackageName = package.parse().unwrap();
         let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();

@@ -2,7 +2,7 @@ use std::ffi::OsStr;
 
 use crate::error::{Error, Reason};
 use crate::file_name::GoFileName;
-use crate::syntax::{File, Module, ModuleBody, ModuleItems, Visibility, Visible};
+use crate::syntax::{ModuleItems, Visibility};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(crate) struct ModuleId(usize);
@@ -21,48 +21,21 @@ pub(crate) struct InnerModule {
     pub(crate) name: String,
     pub(crate) line: usize,
     pub(crate) visibility: Visibility,
-    items: ModuleItems,
+    pub(crate) items: ModuleItems,
 }
 
-impl TryFrom<File> for Modules {
-    type Error = Error;
-
-    fn try_from(File { modules, items }: File) -> Result<Self, Error> {
-        let start = Modules {
-            root: items,
-            inside: Vec::new(),
-        };
-        let mut modules = modules.into_iter();
-        modules.try_fold(start, |known, module| known.with(ModuleId::ROOT, module))
+impl From<ModuleItems> for Modules {
+    fn from(root: ModuleItems) -> Self {
+        let inside = Vec::new();
+        Modules { root, inside }
     }
 }
 
 impl Modules {
-    fn with(mut self, parent: ModuleId, module: Visible<Module>) -> Result<Self, Error> {
-        let Visible { visibility, item } = module;
-        let Module { name, body } = item;
-        let File { modules, items } = match body {
-            ModuleBody::Here(file) => file,
-            ModuleBody::Elsewhere => {
-                return Err(Error {
-                    line: name.line,
-                    reason: Reason::Meaning {
-                        construct: "module without a file",
-                        name: name.text,
-                    },
-                });
-            }
-        };
-        self.inside.push(InnerModule {
-            parent,
-            name: name.text,
-            line: name.line,
-            visibility,
-            items,
-        });
+    pub(crate) fn with(mut self, module: InnerModule) -> (Self, ModuleId) {
+        self.inside.push(module);
         let id = ModuleId(self.inside.len());
-        let mut modules = modules.into_iter();
-        modules.try_fold(self, |known, module| known.with(id, module))
+        (self, id)
     }
 
     pub(crate) fn items(&self) -> impl Iterator<Item = (ModuleId, &ModuleItems)> + Clone {
@@ -108,12 +81,14 @@ impl Modules {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::parse::parse;
+    use crate::sources::{Refusal, load};
+    use std::path::Path;
 
     #[test]
     fn when_go_files_with_modules_then_returns_a_name_from_their_path() {
         let source = "mod b { mod c { mod d {} } mod b_c {} } mod linux {}";
-        let modules = Modules::try_from(parse(0, source).unwrap()).unwrap();
+        let path = Path::new("a.rs");
+        let (_, modules) = load::<Refusal>(path, source, &|_| Ok(None)).unwrap();
         let root = GoFileName::try_from(OsStr::new("a")).unwrap();
         let names = ["a", "b", "b.c", "b.c.d", "b.b_c", "linux"];
         let names = names.map(|stem| GoFileName::try_from(OsStr::new(stem)).unwrap());
@@ -137,25 +112,12 @@ mod tests {
             ),
         ];
         for (source, reason) in cases {
-            let modules = Modules::try_from(parse(0, &format!("\n{source}")).unwrap()).unwrap();
+            let path = Path::new("a.rs");
+            let source = format!("\n{source}");
+            let (_, modules) = load::<Refusal>(path, &source, &|_| Ok(None)).unwrap();
             let root = GoFileName::try_from(OsStr::new("a")).unwrap();
             let expected = Error { line: 2, reason };
             assert_eq!(modules.go_files(&root), Err(expected), "{source}");
-        }
-    }
-
-    #[test]
-    fn when_try_from_with_module_elsewhere_then_returns_it_with_its_line() {
-        for (source, line) in [("mod a;", 1), ("mod b {}\nmod c {\nmod a; }", 3)] {
-            let expected = Error {
-                line,
-                reason: Reason::Meaning {
-                    construct: "module without a file",
-                    name: "a".to_string(),
-                },
-            };
-            let error = Modules::try_from(parse(0, source).unwrap()).err();
-            assert_eq!(error, Some(expected), "{source}");
         }
     }
 }

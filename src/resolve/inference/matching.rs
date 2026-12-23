@@ -562,7 +562,7 @@ mod tests {
                 "enum U {{ A, B() }} enum E {{ A, B(i8, i8, i8), C {{ c: U, d: &'static E }} }}
                 fn f(a: {ty}) -> bool {{ match a {{ {pattern} => true, _ => false }} }}"
             );
-            let program = resolve(&parse(0, &source).unwrap().try_into().unwrap()).unwrap();
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
             let found = &program.functions[0].body.value.as_ref().unwrap().kind;
             let is_expected = matches!(
                 found,
@@ -614,7 +614,7 @@ mod tests {
         for (ty, pattern, expected) in cases {
             let source =
                 format!("fn f(a: {ty}) -> bool {{ match a {{ {pattern} => true, _ => false }} }}");
-            let program = resolve(&parse(0, &source).unwrap().try_into().unwrap()).unwrap();
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
             let found = &program.functions[0].body.value.as_ref().unwrap().kind;
             let is_expected = matches!(
                 found,
@@ -641,7 +641,7 @@ mod tests {
         for (ty, pattern, expected) in cases {
             let source =
                 format!("fn f(a: {ty}) -> bool {{ match a {{ {pattern} => true, _ => false }} }}");
-            let program = resolve(&parse(0, &source).unwrap().try_into().unwrap()).unwrap();
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
             assert_eq!(program.functions[0].locals[1].ty, expected, "{pattern}");
         }
     }
@@ -650,7 +650,7 @@ mod tests {
     fn when_matching_with_value_of_open_type_then_returns_the_type_of_its_later_use() {
         let source =
             "fn f(a: u8) -> bool { match None { Some(b) => Some(b) == Some(a), _ => true } }";
-        let program = resolve(&parse(0, source).unwrap().try_into().unwrap()).unwrap();
+        let program = resolve(&parse(0, source).unwrap().items.into()).unwrap();
         assert_eq!(
             program.functions[0].locals[1].ty,
             Type::Integer(Integer::U8)
@@ -681,7 +681,7 @@ mod tests {
                 "enum E {{ A(u8, &'static E), B {{ b: bool }}, C(String) }}
                 fn f(a: {ty}) -> bool {{ match a {{ {pattern} => true, _ => false }} }}"
             );
-            let program = resolve(&parse(0, &source).unwrap().try_into().unwrap()).unwrap();
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
             assert_eq!(
                 program.functions[0].locals[1].ty, expected,
                 "{ty} {pattern}"
@@ -709,7 +709,7 @@ mod tests {
                 fn f(a: &E, c: String) -> bool {{ match a {{ E::A(b) => {body}, E::B => false }} }}"
             );
             assert!(
-                resolve(&parse(0, &source).unwrap().try_into().unwrap()).is_ok(),
+                resolve(&parse(0, &source).unwrap().items.into()).is_ok(),
                 "{body}"
             );
         }
@@ -736,7 +736,7 @@ mod tests {
                 "enum E {{ A(i8, bool) }}
                 fn f(a: &E) -> bool {{ match a {{ E::A(b, c) => {{ let d = {body}; true }} }} }}"
             );
-            let program = resolve(&parse(0, &source).unwrap().try_into().unwrap()).unwrap();
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
             assert_eq!(program.functions[0].locals[3].ty, expected, "{body}");
         }
     }
@@ -746,7 +746,7 @@ mod tests {
         let source = "enum E { A(u8, u8), B { b: u8, c: u8 } }
             fn g(a: u8, b: u8) -> u8 { a }
             fn f(a: E) -> u8 { match a { E::A(b, c) | E::B { c, b } => g(b, c) } }";
-        let program = resolve(&parse(0, source).unwrap().try_into().unwrap()).unwrap();
+        let program = resolve(&parse(0, source).unwrap().items.into()).unwrap();
         let Function { locals, body, .. } = &program.functions[1];
         let local = |local| Expr {
             ty: Type::Integer(Integer::U8),
@@ -790,7 +790,7 @@ mod tests {
             fn f(a: E) -> u8 {
                 match a { E::A(b, c) => b, E::B(E::A(d, e)) => *e, other => 1 }
             }";
-        let program = resolve(&parse(0, source).unwrap().try_into().unwrap()).unwrap();
+        let program = resolve(&parse(0, source).unwrap().items.into()).unwrap();
         let variant = |name, field, local, inside| Case::Variant {
             of: Type::Defined(TypeId(0), vec![]),
             name: ExportedName::from(name),
@@ -824,7 +824,7 @@ mod tests {
     #[test]
     fn when_matching_with_binding_named_as_local_then_returns_the_local_after_the_arm() {
         let source = "fn f(a: u8, b: u8) -> u8 { let c = match b { 0 => 1, a => a }; a }";
-        let program = resolve(&parse(0, source).unwrap().try_into().unwrap()).unwrap();
+        let program = resolve(&parse(0, source).unwrap().items.into()).unwrap();
         let Block { statements, value } = &program.functions[0].body;
         let local = |local| {
             Some(Box::new(Expr {
@@ -866,7 +866,7 @@ mod tests {
         for (ty, arms, expected) in cases {
             let source =
                 format!("enum E {{ A, B(u8) }} fn f(a: {ty}) -> u8 {{ match a {{ {arms} }} }}");
-            let program = resolve(&parse(0, &source).unwrap().try_into().unwrap()).unwrap();
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
             let expected = expected.into_iter().map(|magnitude| Kind::Integer {
                 ty: Integer::U8,
                 sign: Sign::Positive,
@@ -885,7 +885,7 @@ mod tests {
     #[test]
     fn when_matching_with_alternative_of_earlier_arm_then_returns_it_once() {
         let source = "fn f(a: u8) -> u8 { match a { 0 | 1 => 0, 1 | 2 | 2 => 1, _ => 2 } }";
-        let program = resolve(&parse(0, source).unwrap().try_into().unwrap()).unwrap();
+        let program = resolve(&parse(0, source).unwrap().items.into()).unwrap();
         let two = Case::Constant(Constant::Integer {
             sign: Sign::Positive,
             magnitude: 2,
@@ -907,7 +907,7 @@ mod tests {
         ];
         for (arms, expected) in cases {
             let source = format!("fn f(a: u8, b: u8) -> u8 {{ match a {{ {arms} }} }}");
-            let program = resolve(&parse(0, &source).unwrap().try_into().unwrap()).unwrap();
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
             assert_eq!(program.functions[0].locals[1].usage, expected, "{arms}");
         }
     }
@@ -917,7 +917,7 @@ mod tests {
         let cases = [("b", "b"), ("_", "value")];
         for (pattern, name) in cases {
             let source = format!("fn f(a: u8) -> bool {{ match a {{ {pattern} => true }} }}");
-            let program = resolve(&parse(0, &source).unwrap().try_into().unwrap()).unwrap();
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
             let Function { locals, body, .. } = &program.functions[0];
             let expected = Block {
                 statements: vec![Statement::Let(Let {
@@ -940,7 +940,7 @@ mod tests {
     #[test]
     fn when_matching_with_integers_as_values_then_returns_one_type_for_all_arms() {
         let source = "fn f(a: u8) -> u8 { let b = match a { 1 => 2, _ => match a { _ => 3 } }; b }";
-        let program = resolve(&parse(0, source).unwrap().try_into().unwrap()).unwrap();
+        let program = resolve(&parse(0, source).unwrap().items.into()).unwrap();
         let locals = program.functions[0].locals.iter();
         let types: Vec<&Type> = locals.map(|local| &local.ty).collect();
         assert_eq!(types, [&Type::Integer(Integer::U8); 3]);
@@ -966,7 +966,7 @@ mod tests {
             let reason = Reason::Types;
             let expected = Error { line, reason };
             assert_eq!(
-                resolve(&parse(0, &source).unwrap().try_into().unwrap()),
+                resolve(&parse(0, &source).unwrap().items.into()),
                 Err(expected),
                 "{arms}"
             );

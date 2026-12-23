@@ -17,7 +17,6 @@ mod syntax;
 
 use error::Error;
 use modules::Modules;
-use syntax::File;
 
 pub use args::{Args, Usage};
 pub use clean_up::after_clean_up;
@@ -32,19 +31,18 @@ pub fn transpile<E: From<Refusal>>(
     source: &str,
     read: impl Fn(&Path) -> Result<Option<String>, E>,
 ) -> Result<Vec<(GoFileName, String)>, E> {
-    let (sources, file) = sources::load(&args.input, source, &read)?;
-    let translated = translated(&args.package, &args.file, file);
+    let (sources, modules) = sources::load(&args.input, source, &read)?;
+    let translated = translated(&args.package, &args.file, &modules);
     translated.map_err(|error| Refusal { sources, error }.into())
 }
 
 fn translated(
     package: &PackageName,
     file: &GoFileName,
-    source: File,
+    modules: &Modules,
 ) -> Result<Vec<(GoFileName, String)>, Error> {
-    let modules = Modules::try_from(source)?;
     let names = modules.go_files(file)?;
-    let program = resolve::resolve(&modules)?;
+    let program = resolve::resolve(modules)?;
     let mut output = lower::lower(package, &program);
     let shared = output.shared.into_iter().map(|shared| {
         let text = go::SharedFile { package, shared }.to_string();

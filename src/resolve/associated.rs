@@ -372,7 +372,7 @@ mod tests {
         ];
         for (definition, function, name, position) in cases {
             let source = format!("{definition} impl S {{ {function} }}");
-            let program = resolve(&parse(0, &source).unwrap().try_into().unwrap()).unwrap();
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
             let functions = program.functions.iter();
             let functions = functions.map(|function| (&function.name, function.receiver));
             let functions: Vec<_> = functions.collect();
@@ -422,7 +422,7 @@ mod tests {
             };
             let expected = Err(Error { line: 2, reason });
             assert_eq!(
-                resolve(&parse(0, &source).unwrap().try_into().unwrap()),
+                resolve(&parse(0, &source).unwrap().items.into()),
                 expected,
                 "{source}"
             );
@@ -454,7 +454,7 @@ mod tests {
                 true => source.replacen("impl T for S {}", "", 1),
                 false => source,
             };
-            let program = resolve(&parse(0, &source).unwrap().try_into().unwrap()).unwrap();
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
             let names = program
                 .functions
                 .iter()
@@ -493,7 +493,7 @@ mod tests {
             let reason = Reason::Meaning { construct, name };
             let expected = Err(Error { line: 2, reason });
             assert_eq!(
-                resolve(&parse(0, &source).unwrap().try_into().unwrap()),
+                resolve(&parse(0, &source).unwrap().items.into()),
                 expected,
                 "{source}"
             );
@@ -504,7 +504,7 @@ mod tests {
     fn when_functions_with_same_go_name_on_two_types_then_returns_program() {
         let source = "struct S {} enum E { A } impl S { fn f(&self) {} } impl E { fn f(&self) {} }
             fn f() {}";
-        assert!(resolve(&parse(0, source).unwrap().try_into().unwrap()).is_ok());
+        assert!(resolve(&parse(0, source).unwrap().items.into()).is_ok());
     }
 
     #[test]
@@ -525,7 +525,7 @@ mod tests {
             let reason = Reason::Meaning { construct, name };
             let expected = Err(Error { line: 2, reason });
             assert_eq!(
-                resolve(&parse(0, &source).unwrap().try_into().unwrap()),
+                resolve(&parse(0, &source).unwrap().items.into()),
                 expected,
                 "{source}"
             );

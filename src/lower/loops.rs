@@ -310,7 +310,7 @@ mod tests {
             let source = format!(
                 "fn g(a: u8) -> Option<u8> {{ g(a) }} fn f(a: u8) -> Option<u8> {{ {body} }}"
             );
-            let program = resolve(&parse(0, &source).unwrap().try_into().unwrap()).unwrap();
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
             let package = format!("p{}", RandomState::new().hash_one("package"));
             let package: PackageName = package.parse().unwrap();
             let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
@@ -351,7 +351,7 @@ mod tests {
         ];
         for (body, expected) in cases {
             let source = format!("fn f(a: u8) -> u8 {{ {body} }}");
-            let program = resolve(&parse(0, &source).unwrap().try_into().unwrap()).unwrap();
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
             let package = format!("p{}", RandomState::new().hash_one("package"));
             let package: PackageName = package.parse().unwrap();
             let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
@@ -422,7 +422,7 @@ mod tests {
         ];
         for (body, expected) in cases {
             let source = format!("fn f(a: u8, b: Option<u8>) {{ {body} }}");
-            let program = resolve(&parse(0, &source).unwrap().try_into().unwrap()).unwrap();
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
             let package = format!("p{}", RandomState::new().hash_one("package"));
             let package: PackageName = package.parse().unwrap();
             let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
@@ -493,7 +493,7 @@ mod tests {
         ];
         for (body, expected) in cases {
             let source = format!("fn f(a: bool) {{ {body} }}");
-            let program = resolve(&parse(0, &source).unwrap().try_into().unwrap()).unwrap();
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
             let package = format!("p{}", RandomState::new().hash_one("package"));
             let package: PackageName = package.parse().unwrap();
             let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
@@ -546,7 +546,7 @@ mod tests {
         ];
         for (body, expected) in cases {
             let source = format!("fn g(a: u8) -> u8 {{ a }} fn f(a: u8, mut b: u8) {{ {body} }}");
-            let program = resolve(&parse(0, &source).unwrap().try_into().unwrap()).unwrap();
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
             let package = format!("p{}", RandomState::new().hash_one("package"));
             let package: PackageName = package.parse().unwrap();
             let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
@@ -584,7 +584,7 @@ mod tests {
         ];
         for (body, expected) in cases {
             let source = format!("fn g(a: u8) -> u8 {{ a }} fn f(a: u8, mut b: u8) {{ {body} }}");
-            let program = resolve(&parse(0, &source).unwrap().try_into().unwrap()).unwrap();
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
             let package = format!("p{}", RandomState::new().hash_one("package"));
             let package: PackageName = package.parse().unwrap();
             let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
@@ -622,7 +622,7 @@ mod tests {
         ];
         for (body, expected) in cases {
             let source = format!("fn g(a: u8) -> u8 {{ a }} fn f(a: u8, mut b: u8) {{ {body} }}");
-            let program = resolve(&parse(0, &source).unwrap().try_into().unwrap()).unwrap();
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
             let package = format!("p{}", RandomState::new().hash_one("package"));
             let package: PackageName = package.parse().unwrap();
             let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
@@ -669,7 +669,7 @@ mod tests {
         ];
         for (body, expected) in cases {
             let source = format!("fn g(a: u8) -> u8 {{ a }} fn f(a: u8, mut b: u8) {{ {body} }}");
-            let program = resolve(&parse(0, &source).unwrap().try_into().unwrap()).unwrap();
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
             let package = format!("p{}", RandomState::new().hash_one("package"));
             let package: PackageName = package.parse().unwrap();
             let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
@@ -711,7 +711,7 @@ mod tests {
         ];
         for (body, expected) in cases {
             let source = format!("fn g(a: u8) -> u8 {{ a }} fn f(a: u8, mut b: u8) {{ {body} }}");
-            let program = resolve(&parse(0, &source).unwrap().try_into().unwrap()).unwrap();
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
             let package = format!("p{}", RandomState::new().hash_one("package"));
             let package: PackageName = package.parse().unwrap();
             let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
@@ -819,7 +819,7 @@ mod tests {
             let source = format!(
                 "use std::collections::HashMap; fn f(v: Vec<u8>, m: HashMap<u8, Vec<u8>>, mut a: u8) {{ {body} }}"
             );
-            let program = resolve(&parse(0, &source).unwrap().try_into().unwrap()).unwrap();
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
             let package = format!("p{}", RandomState::new().hash_one("package"));
             let package: PackageName = package.parse().unwrap();
             let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();

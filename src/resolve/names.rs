@@ -289,11 +289,11 @@ impl<'a> Names<'a> {
 #[cfg(test)]
 mod tests {
     use crate::error::{Error, Reason};
-    use crate::modules::Modules;
     use crate::names::ExportedName;
-    use crate::parse::parse;
     use crate::program::{TraitId, Type, TypeId};
     use crate::resolve::resolve;
+    use crate::sources::{Refusal, load};
+    use std::path::Path;
 
     #[test]
     fn when_resolve_with_path_to_struct_then_returns_the_one_it_names() {
@@ -357,7 +357,8 @@ mod tests {
         ];
         for (source, path, expected) in cases {
             let source = format!("{source} fn f(a: {path}) {{}}");
-            let modules = Modules::try_from(parse(0, &source).unwrap()).unwrap();
+            let file = Path::new("a.rs");
+            let (_, modules) = load::<Refusal>(file, &source, &|_| Ok(None)).unwrap();
             let program = resolve(&modules).unwrap();
             let mut names = program.definitions.iter().map(|found| &found.name);
             let id = names.position(|name| *name == ExportedName::from(expected));
@@ -382,7 +383,8 @@ mod tests {
                 "struct S {{}}
                 mod a {{ struct A {{}} mod b {{ pub struct B {{}} }} fn f(a: {path}) {{}} }}"
             );
-            let modules = Modules::try_from(parse(0, &source).unwrap()).unwrap();
+            let file = Path::new("a.rs");
+            let (_, modules) = load::<Refusal>(file, &source, &|_| Ok(None)).unwrap();
             let program = resolve(&modules).unwrap();
             let mut names = program.definitions.iter().map(|found| &found.name);
             let id = names.position(|name| *name == ExportedName::from(expected));
@@ -416,7 +418,8 @@ mod tests {
                     name: path.to_string(),
                 },
             };
-            let modules = Modules::try_from(parse(0, &source).unwrap()).unwrap();
+            let file = Path::new("a.rs");
+            let (_, modules) = load::<Refusal>(file, &source, &|_| Ok(None)).unwrap();
             assert_eq!(resolve(&modules), Err(expected), "{source}");
         }
     }
@@ -442,7 +445,8 @@ mod tests {
                     name: path.split(" as ").next().unwrap().to_string(),
                 },
             };
-            let modules = Modules::try_from(parse(0, &source).unwrap()).unwrap();
+            let file = Path::new("a.rs");
+            let (_, modules) = load::<Refusal>(file, &source, &|_| Ok(None)).unwrap();
             assert_eq!(resolve(&modules), Err(expected), "{source}");
         }
     }
@@ -457,7 +461,8 @@ mod tests {
                 name: "super::b::A".to_string(),
             },
         };
-        let modules = Modules::try_from(parse(0, source).unwrap()).unwrap();
+        let file = Path::new("a.rs");
+        let (_, modules) = load::<Refusal>(file, source, &|_| Ok(None)).unwrap();
         assert_eq!(resolve(&modules), Err(expected));
     }
 
@@ -465,7 +470,9 @@ mod tests {
     fn when_resolve_with_two_modules_that_use_everything_of_each_other_then_returns_program() {
         let source = "mod a { pub use super::b::*; pub struct A {} pub fn f(b: B) {} }
             mod b { pub use super::a::*; pub struct B {} pub fn g(a: A) {} }";
-        let program = resolve(&Modules::try_from(parse(0, source).unwrap()).unwrap()).unwrap();
+        let file = Path::new("a.rs");
+        let (_, modules) = load::<Refusal>(file, source, &|_| Ok(None)).unwrap();
+        let program = resolve(&modules).unwrap();
         let types = program
             .functions
             .iter()
@@ -484,16 +491,17 @@ mod tests {
                 name: "B".to_string(),
             },
         };
-        assert_eq!(
-            resolve(&Modules::try_from(parse(0, source).unwrap()).unwrap()),
-            Err(expected)
-        );
+        let file = Path::new("a.rs");
+        let (_, modules) = load::<Refusal>(file, source, &|_| Ok(None)).unwrap();
+        assert_eq!(resolve(&modules), Err(expected));
     }
 
     #[test]
     fn when_resolve_with_trait_of_other_module_then_returns_it() {
         let source = "mod a { pub trait T {} } use a::T; fn f(a: Box<dyn T>, b: &dyn a::T) {}";
-        let program = resolve(&Modules::try_from(parse(0, source).unwrap()).unwrap()).unwrap();
+        let file = Path::new("a.rs");
+        let (_, modules) = load::<Refusal>(file, source, &|_| Ok(None)).unwrap();
+        let program = resolve(&modules).unwrap();
         let object = || Type::Object(TraitId(0));
         let locals = program.functions[0].locals.iter();
         let types: Vec<&Type> = locals.map(|local| &local.ty).collect();

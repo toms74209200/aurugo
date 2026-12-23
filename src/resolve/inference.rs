@@ -1420,6 +1420,8 @@ mod tests {
     use crate::primitive::Integer;
     use crate::program::{Let, TypeId};
     use crate::resolve::resolve;
+    use crate::sources::{Refusal, load};
+    use std::path::Path;
 
     #[test]
     fn when_resolve_with_items_of_modules_then_returns_the_same_as_with_their_whole_path() {
@@ -1442,7 +1444,9 @@ mod tests {
         for (short, whole) in cases {
             let [short, whole] = [short, whole].map(|body| {
                 let source = format!("{items} fn f(e: E, n: u8) {{ {body} }}");
-                let program = resolve(&parse(0, &source).unwrap().try_into().unwrap()).unwrap();
+                let file = Path::new("a.rs");
+                let (_, modules) = load::<Refusal>(file, &source, &|_| Ok(None)).unwrap();
+                let program = resolve(&modules).unwrap();
                 program.functions.into_iter().next_back().unwrap().body
             });
             assert_eq!(short, whole);
@@ -1471,11 +1475,9 @@ mod tests {
                     name: name.to_string(),
                 },
             };
-            assert_eq!(
-                resolve(&parse(0, &source).unwrap().try_into().unwrap()),
-                Err(expected),
-                "{body}"
-            );
+            let file = Path::new("a.rs");
+            let (_, modules) = load::<Refusal>(file, &source, &|_| Ok(None)).unwrap();
+            assert_eq!(resolve(&modules), Err(expected), "{body}");
         }
     }
 
@@ -1554,7 +1556,7 @@ mod tests {
                             }} }}
                         }}"
                     );
-                    let program = resolve(&parse(0, &source).unwrap().try_into().unwrap());
+                    let program = resolve(&parse(0, &source).unwrap().items.into());
                     assert!(program.is_ok(), "{start}{value}{end}: {program:?}");
                 }
             }
@@ -1599,7 +1601,7 @@ mod tests {
                 impl From<HashMap<u8, bool>> for E {{ fn from(a: HashMap<u8, bool>) -> Self {{ E::A }} }}
                 impl From<&dyn T> for E {{ fn from(a: &dyn T) -> Self {{ E::A }} }}"
             );
-            let program = resolve(&parse(0, &source).unwrap().try_into().unwrap()).unwrap();
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
             let body = &program.functions.last().unwrap().body;
             let body = format!("{body:?}");
             let expected = format!("Function(Plain(ExportedName({name:?})))");
@@ -1620,7 +1622,7 @@ mod tests {
                 impl From<bool> for E {{ fn from(a: bool) -> E {{ E::A }} }}
                 fn f(a: Result<u8, {error}>) -> Result<bool, E> {{ let b = a?; Ok(true) }}"
             );
-            let program = resolve(&parse(0, &source).unwrap().try_into().unwrap()).unwrap();
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
             let expected = match by {
                 None => Failure::Err(Type::Bool),
                 Some(by) => Failure::Converted {
@@ -1669,7 +1671,7 @@ mod tests {
             let reason = Reason::Meaning { construct, name };
             let expected = Err(Error { line, reason });
             assert_eq!(
-                resolve(&parse(0, &source).unwrap().try_into().unwrap()),
+                resolve(&parse(0, &source).unwrap().items.into()),
                 expected,
                 "{body}"
             );
@@ -1699,7 +1701,7 @@ mod tests {
                 "fn g(s: &[u8]) -> bool {{ true }} fn h(v: &Vec<u8>) -> bool {{ true }}
                 fn f(v: &Vec<u8>, w: Vec<u8>, s: &[u8], b: bool) -> bool {{ {value} }}"
             );
-            let program = resolve(&parse(0, &source).unwrap().try_into().unwrap());
+            let program = resolve(&parse(0, &source).unwrap().items.into());
             assert_eq!(program.is_ok(), is_resolved, "{value}: {program:?}");
         }
     }
@@ -1711,7 +1713,7 @@ mod tests {
             let reason = Reason::Types;
             let expected = Err(Error { line: 2, reason });
             assert_eq!(
-                resolve(&parse(0, &source).unwrap().try_into().unwrap()),
+                resolve(&parse(0, &source).unwrap().items.into()),
                 expected,
                 "{value}"
             );

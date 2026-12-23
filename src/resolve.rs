@@ -1315,7 +1315,7 @@ mod tests {
                 },
             };
             let functions = vec![expected];
-            let program = resolve(&parse(0, &source).unwrap().try_into().unwrap());
+            let program = resolve(&parse(0, &source).unwrap().items.into());
             assert_eq!(
                 program,
                 Ok(Program {
@@ -1341,7 +1341,7 @@ mod tests {
         ];
         for (written, ty) in cases {
             let source = format!("fn f(a: {written}) -> bool {{ true }}");
-            let program = resolve(&parse(0, &source).unwrap().try_into().unwrap()).unwrap();
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
             assert_eq!(program.functions[0].locals[0].ty, ty, "{written}");
         }
     }
@@ -1383,7 +1383,7 @@ mod tests {
             ),
         ];
         for (source, expected) in cases {
-            let program = resolve(&parse(0, source).unwrap().try_into().unwrap()).unwrap();
+            let program = resolve(&parse(0, source).unwrap().items.into()).unwrap();
             assert_eq!(program.library(), expected, "{source}");
         }
     }
@@ -1444,7 +1444,7 @@ mod tests {
         ];
         for (written, text, ty, constructed) in cases {
             let source = format!("fn f() -> {written} {{ {text} }}");
-            let program = resolve(&parse(0, &source).unwrap().try_into().unwrap()).unwrap();
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
             let expected = Expr {
                 ty: ty.clone(),
                 kind: Kind::Constructed(constructed),
@@ -1476,7 +1476,7 @@ mod tests {
         ];
         for (written, result, ty, failure) in cases {
             let source = format!("fn f(a: {written}) -> {result} {{ let b = a?; f(a) }}");
-            let program = resolve(&parse(0, &source).unwrap().try_into().unwrap()).unwrap();
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
             let kind = Kind::Local(LocalId(0));
             let operand = Box::new(Expr { ty, kind });
             let expected = Expr {
@@ -1515,7 +1515,7 @@ mod tests {
             ),
         ];
         for (source, expected) in cases {
-            let program = resolve(&parse(0, source).unwrap().try_into().unwrap()).unwrap();
+            let program = resolve(&parse(0, source).unwrap().items.into()).unwrap();
             let boxed = program.definitions.iter().flat_map(|definition| {
                 let fields = match &definition.content {
                     Content::Struct { fields, .. } => &fields[..],
@@ -1533,7 +1533,7 @@ mod tests {
     #[test]
     fn when_resolve_with_boxed_field_then_returns_it_as_boxed_where_it_is_read_or_set() {
         let source = "struct S { a: Option<&'static S> } fn f(s: S) -> S { S { a: s.a } }";
-        let program = resolve(&parse(0, source).unwrap().try_into().unwrap()).unwrap();
+        let program = resolve(&parse(0, source).unwrap().items.into()).unwrap();
         let stored = || StoredField {
             name: ExportedName::from("a"),
             storage: Storage::Boxed,
@@ -1580,7 +1580,7 @@ mod tests {
                     name: "?".to_string(),
                 },
             };
-            let error = resolve(&parse(0, &source).unwrap().try_into().unwrap()).err();
+            let error = resolve(&parse(0, &source).unwrap().items.into()).err();
             let expected = (!is_resolved).then_some(refused);
             assert_eq!(error, expected, "{source}");
         }
@@ -1590,7 +1590,7 @@ mod tests {
     fn when_resolve_with_question_mark_on_integer_then_returns_program_unless_rust_converts_it() {
         for (integer, is_resolved) in [("i32", true), ("u8", true), ("i64", false)] {
             let source = format!("fn f() -> Result<u8, {integer}> {{ Err(1)? }}");
-            let program = resolve(&parse(0, &source).unwrap().try_into().unwrap());
+            let program = resolve(&parse(0, &source).unwrap().items.into());
             assert_eq!(program.is_ok(), is_resolved, "{integer}: {program:?}");
         }
     }
@@ -1609,7 +1609,7 @@ mod tests {
             let reason = Reason::Types;
             let expected = Error { line: 3, reason };
             assert_eq!(
-                resolve(&parse(0, &source).unwrap().try_into().unwrap()),
+                resolve(&parse(0, &source).unwrap().items.into()),
                 Err(expected),
                 "{source}"
             );
@@ -1632,7 +1632,7 @@ mod tests {
         ];
         for (body, written) in cases {
             let source = format!("fn f(a: {written}) -> bool {{ {body} }}");
-            let program = resolve(&parse(0, &source).unwrap().try_into().unwrap());
+            let program = resolve(&parse(0, &source).unwrap().items.into());
             assert!(program.is_ok(), "{body}: {program:?}");
         }
     }
@@ -1662,13 +1662,13 @@ mod tests {
             )
         };
         for body in accepted {
-            let program = resolve(&parse(0, &source(body)).unwrap().try_into().unwrap());
+            let program = resolve(&parse(0, &source(body)).unwrap().items.into());
             assert!(program.is_ok(), "{body}: {program:?}");
         }
         for body in ["Some(a) == b", "let c = Some(a); g(c)"] {
             let reason = Reason::Types;
             let expected = Error { line: 6, reason };
-            let program = resolve(&parse(0, &source(body)).unwrap().try_into().unwrap());
+            let program = resolve(&parse(0, &source(body)).unwrap().items.into());
             assert_eq!(program, Err(expected), "{body}");
         }
     }
@@ -1682,7 +1682,7 @@ mod tests {
             "fn Some(a: u8) -> bool { true } fn f() -> bool { Some(1) }",
             "enum Option { Some, None } fn f() -> Result<u8, u8> { Ok(1) }",
         ] {
-            let program = resolve(&parse(0, source).unwrap().try_into().unwrap());
+            let program = resolve(&parse(0, source).unwrap().items.into());
             assert!(program.is_ok(), "{source}: {program:?}");
         }
     }
@@ -1702,7 +1702,7 @@ mod tests {
                         name: name.to_string(),
                     },
                 };
-                let error = resolve(&parse(0, &source).unwrap().try_into().unwrap()).err();
+                let error = resolve(&parse(0, &source).unwrap().items.into()).err();
                 assert_eq!(error, (!is_resolved).then_some(expected), "{name} {layers}");
             }
         }
@@ -1711,7 +1711,7 @@ mod tests {
     #[test]
     fn when_resolve_with_structs_then_returns_their_fields_with_types() {
         let source = "struct S { b_c: Inner, a: &'static Inner, r#type: u8 } struct Inner {}";
-        let program = resolve(&parse(0, source).unwrap().try_into().unwrap()).unwrap();
+        let program = resolve(&parse(0, source).unwrap().items.into()).unwrap();
         let inner = TypeId(1);
         let expected = [
             Definition {
@@ -1761,7 +1761,7 @@ mod tests {
     #[test]
     fn when_resolve_with_enum_then_returns_its_variants_with_named_fields() {
         let source = "enum E { A, B(u8, F), C { b_c: bool } } enum F { A, B(), C {} } enum G {}";
-        let program = resolve(&parse(0, source).unwrap().try_into().unwrap()).unwrap();
+        let program = resolve(&parse(0, source).unwrap().items.into()).unwrap();
         let name = |text: &str| ExportedName::from(text);
         let variants = vec![
             (name("EA"), vec![]),
@@ -1798,7 +1798,7 @@ mod tests {
             "enum E { A, B(&'static S) } struct S { e: E }",
         ] {
             assert!(
-                resolve(&parse(0, source).unwrap().try_into().unwrap()).is_ok(),
+                resolve(&parse(0, source).unwrap().items.into()).is_ok(),
                 "{source}"
             );
         }
@@ -1851,7 +1851,7 @@ mod tests {
                 "enum E {{ A, B(u8, u8), C {{ a: u8, b: u8 }} }} enum G {{ A, B() }}
                 fn f() -> bool {{ let b = {text}; true }}"
             );
-            let program = resolve(&parse(0, &source).unwrap().try_into().unwrap()).unwrap();
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
             let expected = Expr { ty, kind };
             let found = &program.functions[0].body.statements[0];
             let is_expected =
@@ -1872,7 +1872,7 @@ mod tests {
         ];
         for (name, written, ty) in cases {
             let source = format!("fn f(a: {written}) -> {written} {{ a }} struct {name} {{}}");
-            let program = resolve(&parse(0, &source).unwrap().try_into().unwrap()).unwrap();
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
             assert_eq!(program.functions[0].result, Some(ty), "{source}");
         }
     }
@@ -1903,7 +1903,7 @@ mod tests {
                 },
             };
             assert_eq!(
-                resolve(&parse(0, source).unwrap().try_into().unwrap()),
+                resolve(&parse(0, source).unwrap().items.into()),
                 Err(expected),
                 "{source}"
             );
@@ -1913,7 +1913,7 @@ mod tests {
     #[test]
     fn when_resolve_with_struct_in_many_places_then_returns_program() {
         let source = "struct A { b: B, c: C, d: B } struct B { c: C } struct C { a: String }";
-        assert!(resolve(&parse(0, source).unwrap().try_into().unwrap()).is_ok());
+        assert!(resolve(&parse(0, source).unwrap().items.into()).is_ok());
     }
 
     #[test]
@@ -1922,7 +1922,7 @@ mod tests {
             "\nstruct IsLow {}\nfn is_low() -> bool { true }",
             "\nfn is_low() -> bool { true }\nstruct IsLow {}",
         ] {
-            let error = resolve(&parse(0, source).unwrap().try_into().unwrap()).unwrap_err();
+            let error = resolve(&parse(0, source).unwrap().items.into()).unwrap_err();
             assert_eq!(error.line, 3, "{source}");
         }
     }
@@ -1980,7 +1980,7 @@ mod tests {
         ];
         for (body, operator, ty, (left, right)) in cases {
             let source = format!("fn f() -> bool {{ {body} }}");
-            let program = resolve(&parse(0, &source).unwrap().try_into().unwrap()).unwrap();
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
             let expected = Box::new(Expr {
                 ty: Type::Bool,
                 kind: Kind::Binary {
@@ -1999,7 +1999,7 @@ mod tests {
     #[test]
     fn when_resolve_with_let_of_integer_then_returns_type_from_its_later_use() {
         let source = "fn f(a: i64) -> bool { let b = 1; let c = b; a == c }";
-        let program = resolve(&parse(0, source).unwrap().try_into().unwrap()).unwrap();
+        let program = resolve(&parse(0, source).unwrap().items.into()).unwrap();
         let locals = program.functions[0].locals.iter();
         let types: Vec<&Type> = locals.map(|local| &local.ty).collect();
         assert_eq!(types, [&Type::Integer(Integer::I64); 3]);
@@ -2008,7 +2008,7 @@ mod tests {
     #[test]
     fn when_resolve_with_literal_in_let_then_returns_it_with_the_type_of_its_later_use() {
         let source = "fn f(a: i64) -> bool { let b = 1; a == b }";
-        let program = resolve(&parse(0, source).unwrap().try_into().unwrap()).unwrap();
+        let program = resolve(&parse(0, source).unwrap().items.into()).unwrap();
         let init = Expr {
             ty: Type::Integer(Integer::I64),
             kind: Kind::Integer {
@@ -2026,7 +2026,7 @@ mod tests {
     #[test]
     fn when_resolve_with_call_then_returns_go_name_with_typed_arguments() {
         let source = "fn is_low(a: u8, b: bool) -> bool { !is_low(1, b) }";
-        let functions = resolve(&parse(0, source).unwrap().try_into().unwrap())
+        let functions = resolve(&parse(0, source).unwrap().items.into())
             .unwrap()
             .functions;
         let call = Kind::Call(Call {
@@ -2059,7 +2059,7 @@ mod tests {
     #[test]
     fn when_resolve_with_shadowed_local_then_returns_innermost() {
         let source = "fn f(a: bool) -> bool { let a = a; if a { let a = false; a } else { a } }";
-        let functions = resolve(&parse(0, source).unwrap().try_into().unwrap())
+        let functions = resolve(&parse(0, source).unwrap().items.into())
             .unwrap()
             .functions;
         let local = |id| Expr {
@@ -2099,7 +2099,7 @@ mod tests {
     #[test]
     fn when_resolve_with_locals_then_returns_whether_each_is_read() {
         let source = "fn f(a: u8, b: u8) -> bool { let c = a; let d = c; let c = d; true }";
-        let functions = resolve(&parse(0, source).unwrap().try_into().unwrap())
+        let functions = resolve(&parse(0, source).unwrap().items.into())
             .unwrap()
             .functions;
         let usages: Vec<_> = functions[0]
@@ -2149,7 +2149,7 @@ mod tests {
                 reason: Reason::Types,
             };
             assert_eq!(
-                resolve(&parse(0, &source).unwrap().try_into().unwrap()),
+                resolve(&parse(0, &source).unwrap().items.into()),
                 Err(expected),
                 "{body}"
             );
@@ -2191,7 +2191,7 @@ mod tests {
                 reason: Reason::Types,
             };
             assert_eq!(
-                resolve(&parse(0, &source).unwrap().try_into().unwrap()),
+                resolve(&parse(0, &source).unwrap().items.into()),
                 Err(expected),
                 "{body}"
             );
@@ -2220,7 +2220,7 @@ mod tests {
         ];
         for ((symbol, operator), (left, left_type), (right, right_type)) in cases {
             let source = format!("fn f(a: {left}, b: {right}) -> bool {{ a {symbol} b }}");
-            let program = resolve(&parse(0, &source).unwrap().try_into().unwrap()).unwrap();
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
             let local = |id, ty| {
                 let kind = Kind::Local(LocalId(id));
                 Box::new(Expr { ty, kind })
@@ -2252,7 +2252,7 @@ mod tests {
                 "fn f(a: &String, b: String) -> &str {{ {body} }} fn g(a: &str) -> &str {{ a }}"
             );
             assert!(
-                resolve(&parse(0, &source).unwrap().try_into().unwrap()).is_ok(),
+                resolve(&parse(0, &source).unwrap().items.into()).is_ok(),
                 "{body}"
             );
         }
@@ -2273,7 +2273,7 @@ mod tests {
         ];
         for (binding, ty) in cases {
             let source = format!("fn f(a: &String, c: String) -> bool {{ {binding} true }}");
-            let program = resolve(&parse(0, &source).unwrap().try_into().unwrap()).unwrap();
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
             assert_eq!(program.functions[0].locals[2].ty, ty, "{binding}");
         }
     }
@@ -2290,7 +2290,7 @@ mod tests {
         for (written, of) in [("&str", str), ("String", Type::String), ("&String", string)] {
             for (name, method, ty) in methods.clone() {
                 let source = format!("fn f(a: {written}) -> bool {{ let b = a.{name}(); true }}");
-                let program = resolve(&parse(0, &source).unwrap().try_into().unwrap()).unwrap();
+                let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
                 let receiver = Box::new(Expr {
                     ty: of.clone(),
                     kind: Kind::Local(LocalId(0)),
@@ -2342,7 +2342,7 @@ mod tests {
                 reason: Reason::Types,
             };
             assert_eq!(
-                resolve(&parse(0, &source).unwrap().try_into().unwrap()),
+                resolve(&parse(0, &source).unwrap().items.into()),
                 Err(expected),
                 "{body}"
             );
@@ -2353,7 +2353,7 @@ mod tests {
     fn when_resolve_with_each_derive_of_rust_then_returns_program() {
         let source = "#[derive(Clone, Copy, Debug, Default, Eq, Hash, Ord, PartialEq, PartialOrd)]
             struct S {}";
-        assert!(resolve(&parse(0, source).unwrap().try_into().unwrap()).is_ok());
+        assert!(resolve(&parse(0, source).unwrap().items.into()).is_ok());
     }
 
     #[test]
@@ -2369,7 +2369,7 @@ mod tests {
             let source = format!(
                 "#[derive(PartialEq)] struct S {{}} fn f(a: {written}) -> bool {{ a {symbol} a }}"
             );
-            let program = resolve(&parse(0, &source).unwrap().try_into().unwrap()).unwrap();
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
             let [left, right] = [(); 2].map(|()| {
                 let kind = Kind::Local(LocalId(0));
                 Box::new(Expr {
@@ -2410,7 +2410,7 @@ mod tests {
                     "struct S {{ r#type: u8, a: T }} struct T {{}}
                     fn f(s: {written}) -> bool {{ let b = s.{text}; true }}"
                 );
-                let program = resolve(&parse(0, &source).unwrap().try_into().unwrap()).unwrap();
+                let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
                 let receiver = Box::new(Expr {
                     ty: of.clone(),
                     kind: Kind::Local(LocalId(0)),
@@ -2434,7 +2434,7 @@ mod tests {
     #[test]
     fn when_resolve_with_literal_next_to_field_then_returns_it_with_the_type_of_the_field() {
         let source = "struct S { a: i64 } fn f(s: S) -> bool { let b = 1; s.a == b }";
-        let program = resolve(&parse(0, source).unwrap().try_into().unwrap()).unwrap();
+        let program = resolve(&parse(0, source).unwrap().items.into()).unwrap();
         let ty = &program.functions[0].locals[1].ty;
         assert_eq!(*ty, Type::Integer(Integer::I64));
     }
@@ -2442,7 +2442,7 @@ mod tests {
     #[test]
     fn when_resolve_with_field_of_local_then_returns_the_local_as_read() {
         let source = "struct S { a: bool } fn f(s: S) -> bool { s.a }";
-        let program = resolve(&parse(0, source).unwrap().try_into().unwrap()).unwrap();
+        let program = resolve(&parse(0, source).unwrap().items.into()).unwrap();
         assert_eq!(program.functions[0].locals[0].usage, Usage::Read);
     }
 
@@ -2450,7 +2450,7 @@ mod tests {
     fn when_resolve_with_struct_literal_then_returns_typed_values_in_the_order_written() {
         let source =
             "struct S { a: i64, r#type: T } struct T {} fn f() -> S { S { r#type: T {}, a: 1 } }";
-        let program = resolve(&parse(0, source).unwrap().try_into().unwrap()).unwrap();
+        let program = resolve(&parse(0, source).unwrap().items.into()).unwrap();
         let inner = Expr {
             ty: Type::Defined(TypeId(1), Vec::new()),
             kind: Kind::Struct {
@@ -2515,7 +2515,7 @@ mod tests {
                 reason: Reason::Meaning { construct, name },
             };
             assert_eq!(
-                resolve(&parse(0, &source).unwrap().try_into().unwrap()),
+                resolve(&parse(0, &source).unwrap().items.into()),
                 Err(expected),
                 "{body}"
             );
@@ -2526,14 +2526,14 @@ mod tests {
     fn when_resolve_with_field_from_reference_to_string_where_str_is_expected_then_returns_program()
     {
         let source = "struct S { a: &'static str } fn f(a: &'static String) -> S { S { a } }";
-        assert!(resolve(&parse(0, source).unwrap().try_into().unwrap()).is_ok());
+        assert!(resolve(&parse(0, source).unwrap().items.into()).is_ok());
     }
 
     #[test]
     fn when_resolve_with_local_as_value_of_field_then_returns_the_local_as_read() {
         for body in ["S { a: b }", "S { a }"] {
             let source = format!("struct S {{ a: u8 }} fn f(a: u8, b: u8) -> S {{ {body} }}");
-            let program = resolve(&parse(0, &source).unwrap().try_into().unwrap()).unwrap();
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
             let locals = program.functions[0].locals.iter();
             let read = locals.filter(|local| local.usage == Usage::Read);
             assert_eq!(read.count(), 1, "{body}");
@@ -2543,7 +2543,7 @@ mod tests {
     #[test]
     fn when_resolve_with_borrow_of_struct_then_returns_reference_to_it() {
         let source = "struct S {} fn f(a: S) -> bool { let b = &a; true }";
-        let program = resolve(&parse(0, source).unwrap().try_into().unwrap()).unwrap();
+        let program = resolve(&parse(0, source).unwrap().items.into()).unwrap();
         let operand = Box::new(Expr {
             ty: Type::Defined(TypeId(0), Vec::new()),
             kind: Kind::Local(LocalId(0)),
@@ -2566,7 +2566,7 @@ mod tests {
         ];
         for (written, ty) in cases {
             let source = format!("struct S {{}} fn f(a: {written}) -> bool {{ let b = *a; true }}");
-            let program = resolve(&parse(0, &source).unwrap().try_into().unwrap()).unwrap();
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
             let operand = Box::new(Expr {
                 ty: Type::Reference(Rc::new(ty.clone())),
                 kind: Kind::Local(LocalId(0)),
@@ -2585,8 +2585,8 @@ mod tests {
         let program = resolve(
             &parse(0, "fn f(a: String) -> &String { &a }")
                 .unwrap()
-                .try_into()
-                .unwrap(),
+                .items
+                .into(),
         )
         .unwrap();
         let operand = Box::new(Expr {
@@ -3127,7 +3127,7 @@ mod tests {
                 reason: Reason::Meaning { construct, name },
             };
             assert_eq!(
-                resolve(&parse(0, source).unwrap().try_into().unwrap()),
+                resolve(&parse(0, source).unwrap().items.into()),
                 Err(expected),
                 "{source}"
             );
@@ -3181,7 +3181,7 @@ mod tests {
                 },
             };
             assert_eq!(
-                resolve(&parse(0, source).unwrap().try_into().unwrap()),
+                resolve(&parse(0, source).unwrap().items.into()),
                 Err(expected),
                 "{source}"
             );
@@ -3205,7 +3205,7 @@ mod tests {
         };
         for (body, left, right) in [("a * 3", local(), three()), ("3 * a", three(), local())] {
             let source = format!("fn f(a: i64) -> bool {{ let b = {body}; b == a }}");
-            let program = resolve(&parse(0, &source).unwrap().try_into().unwrap()).unwrap();
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
             let expected = Expr {
                 ty: ty.clone(),
                 kind: Kind::Arithmetic {
@@ -3231,7 +3231,7 @@ mod tests {
         let cases = [("-(-128)", lowest), ("-a", Kind::Local(LocalId(0)))];
         for (body, operand) in cases {
             let source = format!("fn f(a: i8) -> i8 {{ {body} }}");
-            let program = resolve(&parse(0, &source).unwrap().try_into().unwrap()).unwrap();
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
             let operand = Box::new(Expr {
                 ty: ty.clone(),
                 kind: operand,
@@ -3269,7 +3269,7 @@ mod tests {
             kind: Kind::Bool(value),
         };
         let source = "fn f(a: i64) -> bool { let b = if true { 1 } else { 2 }; a == b }";
-        let program = resolve(&parse(0, source).unwrap().try_into().unwrap()).unwrap();
+        let program = resolve(&parse(0, source).unwrap().items.into()).unwrap();
         let kind = Kind::Control(Control::If {
             condition: Box::new(bool(true)),
             then: block(1),
@@ -3301,7 +3301,7 @@ mod tests {
         for (written, ty) in cases {
             let source =
                 format!("use std::collections::HashMap; fn f(a: {written}) -> bool {{ true }}");
-            let program = resolve(&parse(0, &source).unwrap().try_into().unwrap()).unwrap();
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
             assert_eq!(program.functions[0].locals[0].ty, ty, "{written}");
         }
     }
@@ -3310,7 +3310,7 @@ mod tests {
     fn when_resolve_with_own_types_named_as_collections_then_returns_them() {
         for name in ["Vec", "HashMap"] {
             let source = format!("struct {name} {{ a: u8 }} fn f(a: {name}) -> bool {{ true }}");
-            let program = resolve(&parse(0, &source).unwrap().try_into().unwrap()).unwrap();
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
             let ty = &program.functions[0].locals[0].ty;
             assert_eq!(*ty, Type::Defined(TypeId(0), Vec::new()), "{name}");
         }
@@ -3320,7 +3320,7 @@ mod tests {
     fn when_resolve_with_full_path_beside_own_type_then_returns_the_type_of_the_path() {
         let source = "struct HashMap { a: u8 }
             fn f(a: std::collections::HashMap<u8, bool>) -> bool { true }";
-        let program = resolve(&parse(0, source).unwrap().try_into().unwrap()).unwrap();
+        let program = resolve(&parse(0, source).unwrap().items.into()).unwrap();
         let [key, value] = [Type::Integer(Integer::U8), Type::Bool].map(Rc::new);
         assert_eq!(program.functions[0].locals[0].ty, Type::HashMap(key, value));
     }
@@ -3346,7 +3346,7 @@ mod tests {
             let definitions = definitions.replace("struct", &format!("{derived}struct"));
             let definitions = definitions.replace("enum", &format!("{derived}enum"));
             let source = format!("use std::collections::HashMap; {definitions}");
-            let program = resolve(&parse(0, &source).unwrap().try_into().unwrap()).unwrap();
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
             let content = &program.definitions[0].content;
             let derives = [Derived::Clone, Derived::Equality].into_iter();
             let methods = derives.filter(|derived| content.method(*derived).is_some());
@@ -3371,7 +3371,7 @@ mod tests {
                 "use std::collections::HashMap; struct K {{ a: String, k: Option<&'static K> }}
                 enum E {{ A, B(K) }} fn f(a: HashMap<{key}, u8>) {{}}"
             );
-            let program = resolve(&parse(0, &source).unwrap().try_into().unwrap());
+            let program = resolve(&parse(0, &source).unwrap().items.into());
             assert!(program.is_ok(), "{key}: {program:?}");
         }
     }
@@ -3401,7 +3401,7 @@ mod tests {
             let reason = Reason::Meaning { construct, name };
             let expected = Err(Error { line, reason });
             assert_eq!(
-                resolve(&parse(0, &source).unwrap().try_into().unwrap()),
+                resolve(&parse(0, &source).unwrap().items.into()),
                 expected,
                 "{source}"
             );
@@ -3432,7 +3432,7 @@ mod tests {
             let reason = Reason::Meaning { construct, name };
             let expected = Err(Error { line: 1, reason });
             assert_eq!(
-                resolve(&parse(0, &source).unwrap().try_into().unwrap()),
+                resolve(&parse(0, &source).unwrap().items.into()),
                 expected,
                 "{source}"
             );
@@ -3444,7 +3444,7 @@ mod tests {
         let cases = [("&[P]", "a.clone()"), ("Option<&'static P>", "a.clone()")];
         for (ty, value) in cases {
             let source = format!("struct P {{ a: u8 }} fn f(a: {ty}) -> {ty} {{ {value} }}");
-            let program = resolve(&parse(0, &source).unwrap().try_into().unwrap());
+            let program = resolve(&parse(0, &source).unwrap().items.into());
             assert!(program.is_ok(), "{ty}: {program:?}");
         }
     }
