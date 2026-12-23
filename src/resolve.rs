@@ -2912,7 +2912,8 @@ mod tests {
             ),
             ("enum E { A } fn f() -> E { E::B }", "path", "E::B"),
             ("fn f() -> E { E::A }", "type", "E"),
-            ("fn f() -> String { String::new() }", "path", "String::new"),
+            ("fn f() -> String { String::new(1) }", "path", "String::new"),
+            ("fn f() -> String { Foo::bar() }", "path", "Foo::bar"),
             (
                 "enum E { A(u8) } fn f() -> E { E::A }",
                 "number of fields for",

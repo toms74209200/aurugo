@@ -1070,6 +1070,21 @@ impl<'a> Inference<'a> {
                     let kind = Kind::EmptyMap;
                     return Ok(Expr { ty, kind });
                 }
+                (NamedItem::Library(library), "new", []) if library == "String" => {
+                    let ty = Inferred::Value(Value::String);
+                    let kind = Kind::Text(String::new());
+                    return Ok(Expr { ty, kind });
+                }
+                (NamedItem::Library(library), "from", [text]) if library == "String" => {
+                    let receiver = Box::new(self.expr(text, None)?);
+                    let (_, Value::Str | Value::String) = self.unknowns.behind(receiver.ty) else {
+                        return unsupported("type of the argument of", "from".to_string());
+                    };
+                    let ty = Inferred::Value(Value::String);
+                    let method = StrMethod::ToString;
+                    let kind = Kind::StrMethod { method, receiver };
+                    return Ok(Expr { ty, kind });
+                }
                 _ => {}
             }
         }
@@ -1593,6 +1608,48 @@ mod tests {
                     assert!(program.is_ok(), "{start}{value}{end}: {program:?}");
                 }
             }
+        }
+    }
+
+    #[test]
+    fn when_by_path_with_functions_of_string_then_returns_a_string() {
+        let cases = [
+            ("String::new()", "&str", false),
+            ("String::new()", "String", true),
+            ("String::from(\"a\")", "String", true),
+            ("String::from(a)", "String", true),
+            ("String::from(b)", "String", true),
+            ("String::from(c)", "String", true),
+            ("String::from(c)", "&str", false),
+        ];
+        for (value, ty, is_resolved) in cases {
+            let source = format!("fn f(a: &str, b: &String, c: String) -> {ty} {{ {value} }}");
+            let program = resolve(&parse(0, &source).unwrap().items.into());
+            assert_eq!(program.is_ok(), is_resolved, "{value} as {ty}: {program:?}");
+        }
+    }
+
+    #[test]
+    fn when_by_path_with_own_type_named_string_then_returns_the_call_of_its_function() {
+        let source = "struct String { a: u8 } impl String { fn new() -> String { String { a: 1 } } } fn f() -> String { String::new() }";
+        let program = resolve(&parse(0, source).unwrap().items.into()).unwrap();
+        let value = program.functions[1].body.value.as_ref().unwrap();
+        assert_eq!(value.ty, Type::Defined(TypeId(0), vec![]));
+    }
+
+    #[test]
+    fn when_by_path_with_text_of_another_type_then_returns_the_function_with_its_line() {
+        for argument in ["a", "true", "None"] {
+            let source = format!("fn f(a: u8) -> String {{\nString::from(\n{argument}) }}");
+            let construct = "type of the argument of";
+            let name = "from".to_string();
+            let reason = Reason::Meaning { construct, name };
+            let expected = Err(Error { line: 2, reason });
+            assert_eq!(
+                resolve(&parse(0, &source).unwrap().items.into()),
+                expected,
+                "{argument}"
+            );
         }
     }
 

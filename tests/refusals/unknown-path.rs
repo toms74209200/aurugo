@@ -1,3 +1,3 @@
 fn empty() -> String {
-    String::new()
+    Foo::bar()
 }
