@@ -6,6 +6,18 @@ pub fn invisible() -> &'static str {
     "\u{85}\u{a0}\u{ad}\u{200b}\u{2028}\u{feff}\u{e0001}\u{10FFFF}"
 }
 
+pub fn blank() -> &'static str {
+    "a　b\u{3164}c\u{2800}d\u{34f}e\u{13441}f\u{1d159}"
+}
+
+pub fn joined_and_varied() -> &'static str {
+    "❤️ 葛󠄀 👨‍👩‍👧 क्‍ष"
+}
+
+pub fn marks_and_directions() -> &'static str {
+    "\u{301}a שלום \u{600}١٢"
+}
+
 pub fn outside_ascii() -> &'static str {
     "値 é e\u{301} नमस्ते 😀"
 }

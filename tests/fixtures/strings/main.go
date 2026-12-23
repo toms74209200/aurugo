@@ -23,6 +23,9 @@ func attempt[T any](what string, calculate func() T) {
 func main() {
 	show("escapes", sample.Escapes())
 	show("invisible", sample.Invisible())
+	show("blank", sample.Blank())
+	show("joined_and_varied", sample.JoinedAndVaried())
+	show("marks_and_directions", sample.MarksAndDirections())
 	show("outside_ascii", sample.OutsideAscii())
 	show("raw", sample.Raw())
 	show("raw_with_quotes", sample.RawWithQuotes())

@@ -78,6 +78,28 @@ func main() {
 		}
 	}
 
+	blankWithoutProperty := []rune{'\u2800', '\U00013441', '\U00013442', '\U0001d159'}
+	from, to := []rune{}, []rune{}
+	for r := range rune(unicode.MaxRune + 1) {
+		isInvisible := unicode.In(r, unicode.White_Space, unicode.Cc, unicode.Cf,
+			unicode.Other_Default_Ignorable_Code_Point, unicode.Variation_Selector)
+		isVisibleFormat := unicode.Is(unicode.Prepended_Concatenation_Mark, r)
+		if r == ' ' || isVisibleFormat || !isInvisible && !slices.Contains(blankWithoutProperty, r) {
+			continue
+		}
+		if len(to) > 0 && to[len(to)-1] == r-1 {
+			to[len(to)-1] = r
+		} else {
+			from, to = append(from, r), append(to, r)
+		}
+	}
+
+	fmt.Print("use std::ops::RangeInclusive;\n\n")
+	fmt.Printf("pub(super) const INVISIBLE: [RangeInclusive<char>; %d] = [\n", len(from))
+	for at := range from {
+		fmt.Printf("'\\u{%x}'..='\\u{%x}',\n", from[at], to[at])
+	}
+	fmt.Print("];\n\n")
 	fmt.Printf("pub(super) const LETTERS: [&str; 2] = [%s, %s];\n\n", quoted(first), quoted(last))
 	fmt.Printf("pub(super) const RESPELLED: [&str; 2] = [%s, %s];\n\n", quoted(respelled), quoted(normal))
 	fmt.Printf("pub(super) const REWRITTEN: [(&str, &str); %d] = [\n", len(rewritten))
