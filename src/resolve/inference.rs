@@ -256,7 +256,7 @@ impl<'a> Inference<'a> {
     fn calculated(
         &mut self,
         line: usize,
-        adding: &str,
+        written: &str,
         (operator, left): (Arithmetic, Inferred),
         right: &syntax::Expr,
     ) -> Result<(Inferred, OpenExpr), Error> {
@@ -265,7 +265,7 @@ impl<'a> Inference<'a> {
             (_, Value::Integer(_) | Value::OpenInteger(_)) => None,
             (Arithmetic::Add, Value::String) => Some(Reason::Meaning {
                 construct: "operator on a string",
-                name: adding.to_string(),
+                name: written.to_string(),
             }),
             _ => Some(Reason::Types),
         };

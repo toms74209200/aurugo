@@ -1,4 +1,5 @@
 use crate::error::{Error, Reason};
+use crate::primitive::{Arithmetic, Division};
 use crate::program::{
     Block, Control, Expr, Kind, Let, LocalId, LoopForm, LoopId, Place, Statement,
 };
@@ -8,6 +9,16 @@ use crate::resolve::unknowns::{Inferred, Unknown, Value};
 use crate::syntax;
 
 type OpenStatement = Statement<Inferred, Unknown>;
+
+fn assigning(operator: Arithmetic) -> &'static str {
+    match operator {
+        Arithmetic::Add => "+=",
+        Arithmetic::Subtract => "-=",
+        Arithmetic::Multiply => "*=",
+        Arithmetic::Divide(Division::Quotient) => "/=",
+        Arithmetic::Divide(Division::Remainder) => "%=",
+    }
+}
 
 #[derive(Clone, Copy, Default)]
 pub(super) enum End<V> {
@@ -312,11 +323,15 @@ impl Inference<'_> {
         })
     }
 
-    fn place(&mut self, source: &syntax::Expr) -> Result<(Place<Inferred>, Inferred), Error> {
+    fn place(
+        &mut self,
+        source: &syntax::Expr,
+        operator: &str,
+    ) -> Result<(Place<Inferred>, Inferred), Error> {
         let line = source.line;
         let reason = || Reason::Meaning {
             construct: "target of the operator",
-            name: "=".to_string(),
+            name: operator.to_string(),
         };
         let receivers = std::iter::successors(Some(source), |part| match &part.kind {
             syntax::Kind::Field { receiver, .. } => Some(receiver),
@@ -389,7 +404,7 @@ impl Inference<'_> {
                 Ok(returned.leaving(Statement::Return))
             }
             syntax::Kind::Assign { place, value } => {
-                let (place, ty) = self.place(place)?;
+                let (place, ty) = self.place(place, "=")?;
                 let value = self.typed(value, ty)?;
                 Ok(Evaluated {
                     statements: vec![Statement::Assign { place, value }],
@@ -401,8 +416,9 @@ impl Inference<'_> {
                 operator,
                 value,
             } => {
-                let (place, ty) = self.place(place)?;
-                let (_, value) = self.calculated(line, "+=", (*operator, ty), value)?;
+                let written = assigning(*operator);
+                let (place, ty) = self.place(place, written)?;
+                let (_, value) = self.calculated(line, written, (*operator, ty), value)?;
                 let operator = *operator;
                 Ok(Evaluated {
                     statements: vec![Statement::Calculate {
@@ -423,6 +439,7 @@ impl Inference<'_> {
                     Some(value) => self.evaluated(value, expected)?,
                     None => Evaluated::default(),
                 };
+                let line = value.as_ref().map_or(line, |value| value.line);
                 self.loops[target.0].end = self.joined(line, end, left.ty())?;
                 Ok(left.leaving(|value| Statement::Break { target, value }))
             }
@@ -615,6 +632,34 @@ mod tests {
             };
             assert_eq!(resolve(&parse(&source).unwrap()), Err(expected), "{place}");
         }
+    }
+
+    #[test]
+    fn when_place_with_each_operator_then_returns_error_with_the_one_written() {
+        for operator in ["=", "+=", "-=", "*=", "/=", "%="] {
+            let source = format!("fn g() -> u8 {{ 1 }} fn f() {{\ng() {operator} 1; }}");
+            let expected = Error {
+                line: 2,
+                reason: Reason::Meaning {
+                    construct: "target of the operator",
+                    name: operator.to_string(),
+                },
+            };
+            assert_eq!(
+                resolve(&parse(&source).unwrap()),
+                Err(expected),
+                "{operator}"
+            );
+        }
+    }
+
+    #[test]
+    fn when_evaluated_with_break_of_other_type_then_returns_the_line_of_its_value() {
+        let source = "fn f() { let a = loop { if true { break 1u8 } break\ntrue }; }";
+        let line = 2;
+        let reason = Reason::Types;
+        let expected = Err(Error { line, reason });
+        assert_eq!(resolve(&parse(source).unwrap()), expected);
     }
 
     #[test]
