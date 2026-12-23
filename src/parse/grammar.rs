@@ -150,12 +150,6 @@ enum End {
     Block,
 }
 
-enum Part {
-    Statement(Statement),
-    Value(Expr),
-    Nothing,
-}
-
 fn block(input: Input<'_>) -> Parsed<'_, Block> {
     let ty = sequence((symbol(":"), ty), |(_, ty)| ty);
     let init = sequence((symbol("="), expr), |(_, init)| init);
@@ -168,9 +162,7 @@ fn block(input: Input<'_>) -> Parsed<'_, Block> {
             optional(init),
             symbol(";"),
         ),
-        |(_, _, name, ty, init, _)| {
-            ControlFlow::Continue(Part::Statement(Statement::Let(Let { name, ty, init })))
-        },
+        |(_, _, name, ty, init, _)| ControlFlow::Continue(Statement::Let(Let { name, ty, init })),
     );
     let end = either((
         map(symbol(";"), |()| End::Statement),
@@ -178,8 +170,8 @@ fn block(input: Input<'_>) -> Parsed<'_, Block> {
     ));
     let end = expecting("}", end);
     let ended = |(expr, end)| match end {
-        End::Statement => ControlFlow::Continue(Part::Statement(Statement::Expression(expr))),
-        End::Block => ControlFlow::Break(Part::Value(expr)),
+        End::Statement => ControlFlow::Continue(Statement::Expression(expr)),
+        End::Block => ControlFlow::Break(Some(Box::new(expr))),
     };
     let members = sequence((step, many(step), ahead(&end)), |(first, more, ())| {
         std::iter::once(first).chain(more).collect()
@@ -188,27 +180,17 @@ fn block(input: Input<'_>) -> Parsed<'_, Block> {
     let whole = sequence(
         (chain(whole, steps, member), optional(&end)),
         |(expr, end)| match end {
-            None => ControlFlow::Continue(Part::Statement(Statement::Unit(expr))),
+            None => ControlFlow::Continue(Statement::Unit(expr)),
             Some(end) => ended((expr, end)),
         },
     );
     let value = sequence((expr, &end), ended);
-    let empty = map(symbol("}"), |()| ControlFlow::Break(Part::Nothing));
+    let empty = map(symbol("}"), |()| ControlFlow::Break(None));
     let item = expecting("an expression", either((empty, binding, whole, value)));
-    let parts = nested(until_break(item));
-    let block = sequence((symbol("{"), parts), |(_, parts)| {
-        let empty = Block {
-            statements: Vec::new(),
-            value: None,
-        };
-        parts.into_iter().fold(empty, |mut block, part| {
-            match part {
-                Part::Statement(statement) => block.statements.push(statement),
-                Part::Value(value) => block.value = Some(Box::new(value)),
-                Part::Nothing => {}
-            }
-            block
-        })
+    let items = nested(until_break(item));
+    let block = sequence((symbol("{"), items), |(_, (statements, value))| Block {
+        statements,
+        value,
     });
     block(input)
 }
