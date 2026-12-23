@@ -1,5 +1,5 @@
 #!/bin/bash
-set -u
+set -um
 
 [ $# -le 1 ] || { echo "usage: test-random.sh [<seed>]" >&2; exit 2; }
 seed=${1:-5}
@@ -8,38 +8,82 @@ cd "$root" || exit 2
 for tool in cargo rustc go gofmt; do
 	command -v "$tool" >/dev/null || { echo "test-random: $tool not found" >&2; exit 2; }
 done
-cargo build --quiet || exit 2
+cargo build --quiet --bin aurugo --example random_programs || exit 2
+
+results_of_rust() {
+	cp -r "$1/source" "$1/rust" || return 2
+	cp tests/random/run.rs "$1/rust/" || return 2
+	sed -i 's/^    traced$/    crate::traced(call, traced)/' "$1/rust/sample.rs" || return 2
+	cat "$1/source/shown.rs" >>"$1/rust/sample.rs" || return 2
+	rustc --edition 2024 --cap-lints allow -C overflow-checks=on -o "$1/rust/run" "$1/rust/run.rs" || return 2
+	"$1/rust/run" >"$1/expected.txt" || return 2
+	grep -q '^  call ' "$1/expected.txt" || { echo "test-random: the Rust program shows no calls"; return 2; }
+}
+
+results_of_go() {
+	mkdir -p "$1/go/sample" || return 2
+	if ! target/debug/aurugo "$1/source/sample.rs" "$1/go/sample"; then
+		echo "FAIL aurugo rejects a random program"
+		return 1
+	fi
+	if ! unformatted=$(gofmt -d "$1/go/sample" 2>&1) || [ -n "$unformatted" ]; then
+		echo "FAIL gofmt rejects or changes the output"
+		echo "$unformatted"
+		return 1
+	fi
+	cp tests/random/run.go "$1/source/calls.go" "$1/go/" || return 2
+	cp tests/random/trace.go "$1/source/shown.go" "$1/go/sample/" || return 2
+	printf 'module fixture\n\ngo 1.27\n' >"$1/go/go.mod" || return 2
+	sed -i 's/^\treturn traced$/\treturn Traced(call, traced)/' "$1/go/sample/sample.go" || return 2
+	if ! (cd "$1/go" && go run . >"$1/actual.txt"); then
+		echo "FAIL the Go program does not build or run"
+		return 1
+	fi
+}
+
+compare() {
+	mkdir -p "$1/source" || return 2
+	target/debug/examples/random_programs "$1/source" "$2" || return 2
+	results_of_rust "$1" &
+	rust=$!
+	results_of_go "$1" &
+	go=$!
+	wait "$rust"
+	rust=$?
+	wait "$go"
+	go=$?
+	[ "$rust" -eq 0 ] || return "$rust"
+	[ "$go" -eq 0 ] || return "$go"
+	if ! diff -U 5 "$1/expected.txt" "$1/actual.txt"; then
+		echo "FAIL Go gives other results or another order of calls than rustc"
+		return 1
+	fi
+}
+
+stop() {
+	for program in $(jobs -pr); do
+		kill -- "-$program"
+	done
+	wait
+	rm -rf "$work"
+}
+
 work=$(mktemp -d) || exit 2
-trap 'rm -rf "$work"' EXIT
-mkdir -p "$work/go/sample" || exit 2
-cargo run --quiet --example random_programs -- "$work" "$seed" || exit 2
-
-if ! target/debug/aurugo "$work/sample.rs" "$work/go/sample"; then
-	echo "FAIL aurugo rejects a random program"
-	exit 1
-fi
-if ! unformatted=$(gofmt -d "$work/go/sample" 2>&1) || [ -n "$unformatted" ]; then
-	echo "FAIL gofmt rejects or changes the output"
-	echo "$unformatted"
-	exit 1
-fi
-
-cp tests/random/run.rs "$work/" || exit 2
-sed -i 's/^    traced$/    crate::traced(call, traced)/' "$work/sample.rs" || exit 2
-cat "$work/shown.rs" >>"$work/sample.rs" || exit 2
-rustc --edition 2024 --cap-lints allow -C overflow-checks=on -o "$work/rust" "$work/run.rs" || exit 2
-"$work/rust" >"$work/expected.txt" || exit 2
-grep -q '^  call ' "$work/expected.txt" || { echo "test-random: the Rust program shows no calls" >&2; exit 2; }
-
-cp tests/random/run.go "$work/calls.go" "$work/go/" || exit 2
-cp tests/random/trace.go "$work/shown.go" "$work/go/sample/" || exit 2
-printf 'module fixture\n\ngo 1.27\n' >"$work/go/go.mod" || exit 2
-sed -i 's/^\treturn traced$/\treturn Traced(call, traced)/' "$work/go/sample/sample.go" || exit 2
-if ! (cd "$work/go" && go run . >"$work/actual.txt"); then
-	echo "FAIL the Go program does not build or run"
-	exit 1
-fi
-if ! diff -U 5 "$work/expected.txt" "$work/actual.txt"; then
-	echo "FAIL Go gives other results or another order of calls than rustc"
-	exit 1
-fi
+programs=()
+trap stop EXIT
+trap 'exit 2' INT TERM
+for part in 0 1 2 3; do
+	compare "$work/$part" "$seed$part" >"$work/$part.txt" 2>&1 &
+	programs+=($!)
+done
+result=0
+for part in 0 1 2 3; do
+	wait "${programs[$part]}"
+	status=$?
+	[ "$status" -eq 0 ] && continue
+	echo "test-random: the program of seed $seed$part, one of the four of seed $seed:"
+	cat "$work/$part.txt" || exit 2
+	[ "$status" -eq 1 ] || status=2
+	[ "$result" -ge "$status" ] || result=$status
+done
+exit $result
