@@ -16,6 +16,7 @@ func main() {
 		show("changed_alone "+a, sample.ChangedAlone(a))
 		fmt.Printf("read_while_changed %s %q\n", a, sample.ReadWhileChanged(a))
 		fmt.Printf("names_of_go %s %q\n", a, sample.NamesOfGo(a))
+		fmt.Println("own_type", a, sample.OwnType(a))
 		for _, which := range []bool{false, true} {
 			show(fmt.Sprintf("set_later %s %t", a, which), sample.SetLater(a, which))
 		}

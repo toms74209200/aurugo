@@ -11,6 +11,7 @@ fn main() {
         println!("changed_alone {a} {:?}", sample::changed_alone(a));
         println!("read_while_changed {a} {:?}", sample::read_while_changed(a));
         println!("names_of_go {a} {:?}", sample::names_of_go(a));
+        println!("own_type {a} {}", sample::own_type(a));
         for which in [false, true] {
             println!("set_later {a} {which} {:?}", sample::set_later(a, which));
         }

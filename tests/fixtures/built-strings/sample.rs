@@ -273,3 +273,23 @@ pub fn numbered(fmt: &str, count: u32) -> String {
     }
     text + "/" + &turn.to_string()
 }
+
+mod own {
+    pub struct String {
+        pub length: usize,
+    }
+
+    impl String {
+        pub fn from(text: &str) -> String {
+            String { length: text.len() }
+        }
+    }
+
+    pub fn length(text: &str) -> usize {
+        String::from(text).length
+    }
+}
+
+pub fn own_type(text: &str) -> usize {
+    own::length(text) + own::String::from("ab").length + String::from(text).len() * 10
+}
