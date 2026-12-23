@@ -51,8 +51,8 @@ mod tests {
         Argument, Arm, Block, Bound, BoundArgument, Bounded, Content, Definition, Elements, Expr,
         Field, Fields, Function, Generics, Imported, Kind, Let, Listed, LoopForm, Macro, Message,
         Module, ModuleBody, ModuleItems, Name, NamedType, Object, Over, Parameter, ParameterType,
-        Path, Pattern, PatternForm, QualifiedName, Receiver, Segment, Signature, Statement, Type,
-        Use, Variables, Variant, Visibility, Visible,
+        Path, Pattern, PatternForm, Piece, QualifiedName, Receiver, Segment, Signature, Statement,
+        Type, Use, Variables, Variant, Visibility, Visible,
     };
     use std::hash::{BuildHasher, RandomState};
 
@@ -2254,6 +2254,17 @@ mod tests {
             ending: Ending::Line,
             message: Message::default(),
         });
+        let expected = Some(Box::new(Expr { line: 1, kind }));
+        assert_eq!(file.items.functions[0].item.body.value, expected);
+    }
+
+    #[test]
+    fn when_parse_with_panic_without_message_then_returns_the_text_of_rust() {
+        let file = parse(0, "fn f() { panic!() }").unwrap();
+        let kind = Kind::Macro(Macro::Panic(Message {
+            pieces: vec![Piece::Text("explicit panic".to_string())],
+            arguments: vec![],
+        }));
         let expected = Some(Box::new(Expr { line: 1, kind }));
         assert_eq!(file.items.functions[0].item.body.value, expected);
     }

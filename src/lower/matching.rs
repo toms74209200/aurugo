@@ -491,7 +491,9 @@ impl Lowering<'_, '_> {
         destination: &Destination,
     ) -> Vec<go::Statement> {
         let Some(Otherwise { binding, body }) = otherwise else {
-            return vec![go::Statement::Panic];
+            return vec![go::Statement::Panic(go::Expr::Text(
+                "unreachable".to_string(),
+            ))];
         };
         let outside = self.scope.enter();
         let binding = binding.map(|local| self.bind(local, subject.clone(), Introduction::New));

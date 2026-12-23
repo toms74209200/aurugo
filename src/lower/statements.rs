@@ -117,6 +117,11 @@ impl Lowering<'_, '_> {
                 ending,
                 message,
             } => self.print(*stream, *ending, message),
+            Statement::Panic(message) => {
+                let Lifted { before, value } = self.text(message);
+                let panic = go::Statement::Panic(value);
+                before.into_iter().chain([panic]).collect()
+            }
             Statement::Return(None) => vec![go::Statement::Return(None)],
             Statement::Return(Some(value)) => self.deliver(value, &Destination::Return),
         }

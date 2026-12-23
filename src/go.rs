@@ -200,7 +200,7 @@ pub(crate) enum Statement {
         subject: Subject,
         variant: Instance,
     },
-    Panic,
+    Panic(Expr),
     Print {
         stream: Stream,
         printed: Printed,
@@ -1373,7 +1373,7 @@ impl Statement {
                 let value = value.as_ref().map_or("_".to_string(), LocalName::to_string);
                 writeln!(f, "{indent}{value}, {holds} := {subject}.({variant})")
             }
-            Statement::Panic => writeln!(f, "{indent}{}(\"unreachable\")", Predeclared::Panic),
+            Statement::Panic(value) => writeln!(f, "{indent}{}({value})", Predeclared::Panic),
             Statement::Print { stream, printed } => {
                 let name = match (stream, printed) {
                     (Stream::Output, Printed::Value(_, Ending::Open)) => "Print",
@@ -2548,7 +2548,7 @@ mod tests {
                 (either(local(&a), vec![local(&b)]), returned(true)),
                 (either(Expr::Bool(true), vec![]), returned(false)),
             ],
-            otherwise: vec![Statement::Panic],
+            otherwise: vec![Statement::Panic(Expr::Text("unreachable".to_string()))],
         };
         let on_types = |name| Statement::TypeSwitch {
             name,
@@ -2685,14 +2685,32 @@ mod tests {
         let cases = [
             (vec![], Else::Nothing),
             (vec![Statement::If(branches())], Else::If(branches())),
-            (vec![Statement::Panic], block(Statement::Panic, vec![])),
             (
-                vec![Statement::If(branches()), Statement::Panic],
-                block(Statement::If(branches()), vec![Statement::Panic]),
+                vec![Statement::Panic(Expr::Text("unreachable".to_string()))],
+                block(
+                    Statement::Panic(Expr::Text("unreachable".to_string())),
+                    vec![],
+                ),
             ),
             (
-                vec![Statement::Panic, Statement::If(branches())],
-                block(Statement::Panic, vec![Statement::If(branches())]),
+                vec![
+                    Statement::If(branches()),
+                    Statement::Panic(Expr::Text("unreachable".to_string())),
+                ],
+                block(
+                    Statement::If(branches()),
+                    vec![Statement::Panic(Expr::Text("unreachable".to_string()))],
+                ),
+            ),
+            (
+                vec![
+                    Statement::Panic(Expr::Text("unreachable".to_string())),
+                    Statement::If(branches()),
+                ],
+                block(
+                    Statement::Panic(Expr::Text("unreachable".to_string())),
+                    vec![Statement::If(branches())],
+                ),
             ),
         ];
         for (statements, expected) in cases {

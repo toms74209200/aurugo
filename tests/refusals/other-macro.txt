@@ -1,1 +1,1 @@
-line 2: unsupported: macro `panic`
+line 2: unsupported: macro `assert_eq`

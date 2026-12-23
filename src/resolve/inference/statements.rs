@@ -624,6 +624,10 @@ impl<'a> Inference<'a> {
                 };
                 Ok(print.into())
             }
+            syntax::Kind::Macro(syntax::Macro::Panic(message)) => Ok(Evaluated {
+                statements: vec![Statement::Panic(self.message(message)?)],
+                end: End::Never,
+            }),
             syntax::Kind::Continue { label } => {
                 let target = self.target(line, "continue", label.as_ref())?;
                 Ok(Evaluated {

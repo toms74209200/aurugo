@@ -360,6 +360,32 @@ mod tests {
     }
 
     #[test]
+    fn when_statement_with_panic_then_returns_its_text_as_the_value() {
+        let cases = [
+            ("panic!()", "panic(\"explicit panic\")"),
+            ("panic!(\"5%\")", "panic(\"5%\")"),
+            ("panic!(\"{c}\")", "panic(c)"),
+            ("panic!(\"a {a}\")", "panic(fmt.Sprintf(\"a %d\", a))"),
+            (
+                "panic!(\"{}\", { let e = a; e })",
+                "var value int32\n{\nvar e int32 = a\nvalue = e\n}\npanic(fmt.Sprint(value))",
+            ),
+        ];
+        for (body, expected) in cases {
+            let source = format!("fn f(a: i32, b: bool, c: String, d: usize) {{ {body} }}");
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
+            let package = format!("p{}", RandomState::new().hash_one("package"));
+            let package: PackageName = package.parse().unwrap();
+            let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
+            let lines = file.lines().skip_while(|line| !line.starts_with("func F("));
+            let lines = lines.skip(1).take_while(|line| *line != "}");
+            let found: Vec<&str> = lines.map(str::trim).collect();
+            let expected: Vec<&str> = expected.lines().collect();
+            assert_eq!(found, expected, "{body}");
+        }
+    }
+
+    #[test]
     fn when_print_with_calls_then_returns_them_once_in_the_order_written() {
         let cases = [
             (

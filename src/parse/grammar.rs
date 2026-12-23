@@ -18,7 +18,7 @@ use crate::syntax::{
     Argument, Arm, AssociatedFunction, Block, Bound, BoundArgument, Bounded, Content, Definition,
     Elements, Expr, Field, Fields, File, Function, Generics, Implementation, Imported, Kind, Let,
     Listed, LoopForm, Macro, Message, Module, ModuleBody, Name, NamedType, Object, Over, Parameter,
-    ParameterType, Path, Pattern, PatternForm, QualifiedName, Receiver, Segment, Signature,
+    ParameterType, Path, Pattern, PatternForm, Piece, QualifiedName, Receiver, Segment, Signature,
     Statement, Trait, Type, Use, Variables, Variant, Visibility, Visible,
 };
 
@@ -957,6 +957,16 @@ fn invocation<'a>(path: &Path, input: Input<'a>) -> Parsed<'a, Macro> {
         ["println"] => print(Stream::Output, Ending::Line),
         ["eprint"] => print(Stream::Error, Ending::Open),
         ["eprintln"] => print(Stream::Error, Ending::Line),
+        ["panic"] => {
+            let explicit = || Message {
+                pieces: vec![Piece::Text("explicit panic".to_string())],
+                arguments: Vec::new(),
+            };
+            let message = delimited(either((&empty, map(message, Some))));
+            map(message, |message| {
+                Macro::Panic(message.unwrap_or_else(explicit))
+            })(input)
+        }
         _ => {
             let statement = sequence((enclosed("{", unread, "}"), unread), |_| ());
             let other = either((

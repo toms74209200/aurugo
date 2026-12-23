@@ -1430,7 +1430,7 @@ impl<'a> Inference<'a> {
                 Ok(Expr { ty, kind })
             }
             syntax::Kind::Path { .. }
-            | syntax::Kind::Macro(syntax::Macro::Print { .. })
+            | syntax::Kind::Macro(syntax::Macro::Print { .. } | syntax::Macro::Panic(_))
             | syntax::Kind::If { .. }
             | syntax::Kind::Match { .. }
             | syntax::Kind::Method { .. }

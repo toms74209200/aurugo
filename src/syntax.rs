@@ -401,6 +401,7 @@ pub(crate) enum Macro {
         ending: Ending,
         message: Message,
     },
+    Panic(Message),
     Other(String),
 }
 
