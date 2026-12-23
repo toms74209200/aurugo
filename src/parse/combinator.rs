@@ -1,6 +1,7 @@
 use std::convert::identity;
 use std::ops::ControlFlow;
 
+use crate::error::Error;
 use crate::parse::lexer::Token;
 
 const TALLEST_TREE: usize = 1024;
@@ -16,6 +17,7 @@ pub(crate) struct Input<'a> {
 pub(crate) enum Failure {
     Declined(Unexpected),
     Refused(Unexpected),
+    Inside(Error),
 }
 
 #[derive(Debug, PartialEq)]
@@ -64,6 +66,14 @@ pub(crate) fn token<'a, T>(
                 expected,
             })),
         }
+    }
+}
+
+pub(crate) fn checked<'a, T>(parser: impl Parser<'a, Result<T, Error>>) -> impl Parser<'a, T> {
+    move |input| {
+        let (checked, rest) = parser(input)?;
+        let value = checked.map_err(Failure::Inside)?;
+        Ok((value, rest))
     }
 }
 
@@ -291,6 +301,7 @@ pub(crate) fn nested<'a, T>(parser: impl Parser<'a, T>) -> impl Parser<'a, T> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::error::Reason;
     use crate::parse::lexer::lex;
     use crate::parse::token::symbol;
 
@@ -316,6 +327,22 @@ mod tests {
             });
             assert_eq!(parsed, expected, "{source}");
         }
+    }
+
+    #[test]
+    fn when_checked_with_error_then_returns_it_past_every_alternative() {
+        let error = || Error {
+            line: 7,
+            reason: Reason::Types,
+        };
+        let tokens = lex("( )");
+        let inside = checked(map(symbol("("), |()| Err::<(), _>(error())));
+        let parser = optional(sequence(
+            (either((&inside, symbol("("))), symbol(")")),
+            |_| (),
+        ));
+        let parsed = parser(Input::new(&tokens)).map(|(value, _)| value);
+        assert_eq!(parsed, Err(Failure::Inside(error())));
     }
 
     #[test]

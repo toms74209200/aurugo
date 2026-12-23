@@ -1,1 +1,1 @@
-line 2: unsupported: `"{a"`, expected a format string
+line 2: unsupported: `end of format string`, expected }

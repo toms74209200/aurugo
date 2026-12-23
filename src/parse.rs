@@ -5,10 +5,10 @@ mod lexer;
 mod quoted;
 mod token;
 
-use crate::error::{Error, Reason};
+use crate::error::Error;
 use crate::syntax::File;
-use combinator::{Failure, Input};
-use lexer::{Kind, Token};
+use combinator::Input;
+use lexer::Token;
 
 pub(crate) fn parse(lines_before: usize, source: &str) -> Result<File, Error> {
     let source = source.replace("\r\n", "\n");
@@ -17,33 +17,18 @@ pub(crate) fn parse(lines_before: usize, source: &str) -> Result<File, Error> {
         Token { line, ..token }
     });
     let tokens: Vec<Token<'_>> = tokens.collect();
-    let unexpected = match grammar::file(Input::new(&tokens)) {
-        Ok((file, _)) => return Ok(file),
-        Err(Failure::Declined(unexpected) | Failure::Refused(unexpected)) => unexpected,
-    };
-
-    let found = tokens.get(tokens.len() - unexpected.unread);
-    let line = found
-        .or(tokens.last())
-        .map_or(lines_before + 1, |token| token.line);
-    let expected = match found.map(|token| &token.kind) {
-        Some(Kind::NotInGo | Kind::Lifetime(Err(_))) => {
-            "a name of letters and digits that Go allows"
-        }
-        _ => unexpected.expected,
-    };
-    let found = found.map_or(Some("end of file"), |token| token.text.lines().next());
-    let found = found.unwrap_or_default().to_string();
-    Err(Error {
-        line,
-        reason: Reason::Syntax { found, expected },
-    })
+    let parsed = grammar::file(Input::new(&tokens));
+    let end = (lines_before + 1, "end of file");
+    parsed
+        .map(|(file, _)| file)
+        .map_err(|failure| failure.among(&tokens, end))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::at_least_one::AtLeastOne;
+    use crate::error::Reason;
     use crate::primitive::{
         Arithmetic, Division, Ending, Equality, Limit, Logical, Operator, Ordering, Sign, Stream,
     };
@@ -308,7 +293,7 @@ mod tests {
             ("fn f() { println!(b) }", "b", "a format string"),
             ("fn f() { format!() }", ")", "a format string"),
             ("fn f() { format!(b) }", "b", "a format string"),
-            ("fn f() { format!(\"{b\") }", "\"{b\"", "a format string"),
+            ("fn f() { format!(\"{b\") }", "end of format string", "}"),
             ("fn f() { a[] }", "]", "an expression"),
             ("fn f() { a[1..] }", "..", "]"),
             ("fn f() { if a { b } else { c } [0] }", "[", "an expression"),

@@ -1,4 +1,6 @@
-use crate::parse::combinator::{Input, Parsed, either, many, map, optional, sequence, token};
+use crate::parse::combinator::{
+    Input, Parsed, checked, either, expecting, many, map, optional, sequence, token,
+};
 use crate::parse::lexer::{Kind, lex_format};
 use crate::parse::token::{end, line, name, symbol};
 use crate::primitive::{Alignment, Padding, Width};
@@ -8,12 +10,13 @@ pub(crate) fn format(input: Input<'_>) -> Parsed<'_, Vec<Piece>> {
     let format = token("a format string", |token| match &token.kind {
         Kind::Text(text) => {
             let tokens = lex_format(token.line, text);
-            let pieces = pieces(Input::new(&tokens));
-            pieces.ok().map(|(pieces, _)| pieces)
+            let pieces = pieces(Input::new(&tokens)).map(|(pieces, _)| pieces);
+            let end = (token.line, "end of format string");
+            Some(pieces.map_err(|failure| failure.among(&tokens, end)))
         }
         _ => None,
     });
-    format(input)
+    checked(format)(input)
 }
 
 enum Read {
@@ -28,7 +31,10 @@ enum Read {
 fn pieces(input: Input<'_>) -> Parsed<'_, Vec<Piece>> {
     let brace = |brace| map(symbol(brace), move |()| Read::Text(brace.to_string()));
     let opened = sequence(
-        (symbol("{"), either((brace("{"), placeholder))),
+        (
+            symbol("{"),
+            either((brace("{"), expecting("}", placeholder))),
+        ),
         |(_, read)| read,
     );
     let closed = sequence((symbol("}"), brace("}")), |(_, read)| read);
@@ -175,6 +181,8 @@ fn form(input: Input<'_>) -> Parsed<'_, PlaceholderForm> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::error::{Error, Reason};
+    use crate::parse::combinator::Failure;
     use crate::parse::lexer::lex;
 
     #[test]
@@ -312,14 +320,46 @@ mod tests {
     }
 
     #[test]
-    fn when_format_with_braces_that_rust_refuses_then_returns_none() {
+    fn when_format_with_wrong_braces_then_returns_what_is_there_instead_of_the_right_one() {
+        let end = "end of format string";
         let cases = [
-            "{", "}", "{a", "a}", "{ a}", "{a b}", "{:<5", "{-1}", "{{}", "{70000}",
+            (r#""{""#, 1, end),
+            (r#""}""#, 1, end),
+            (r#""{a""#, 1, end),
+            (r#""a}""#, 1, end),
+            (r#""{:<5""#, 1, end),
+            (r#""{ a}""#, 1, "a"),
+            (r#""{a b}""#, 1, "b"),
+            (r#""{-1}""#, 1, "-"),
+            (r#""{{}b""#, 1, "b"),
+            (r#""{70000}""#, 1, "70000"),
+            ("\"one\ntwo {a}\nthree {a b}\"", 3, "b"),
+            ("r\"one\n\\{a b}\"", 2, "b"),
+            ("\"one \\\n  two \\\n  {a b}\"", 3, "b"),
+            ("\"one\n}\ntwo\"", 2, "end of line"),
         ];
-        for text in cases {
-            let source = format!("\"{text}\"");
-            let tokens = lex(&source);
-            assert!(format(Input::new(&tokens)).is_err(), "{text}");
+        for (source, line, found) in cases {
+            let tokens = lex(source);
+            let found = found.to_string();
+            let expected = "}";
+            let reason = Reason::Syntax { found, expected };
+            assert_eq!(
+                format(Input::new(&tokens)).map(|(pieces, _)| pieces),
+                Err(Failure::Inside(Error { line, reason })),
+                "{source}"
+            );
         }
+    }
+
+    #[test]
+    fn when_format_with_name_that_go_does_not_allow_then_returns_what_go_allows() {
+        let tokens = lex("\"{की}\"");
+        let reason = Reason::Syntax {
+            found: "की".to_string(),
+            expected: "a name of letters and digits that Go allows",
+        };
+        let expected = Err(Failure::Inside(Error { line: 1, reason }));
+        let found = format(Input::new(&tokens)).map(|(pieces, _)| pieces);
+        assert_eq!(found, expected);
     }
 }

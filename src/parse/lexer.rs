@@ -85,6 +85,7 @@ pub(crate) fn lex_format(line: usize, text: &Text) -> Vec<Token<'_>> {
         let kind = match (integer(text), Spelling::try_from(text)) {
             (Some(integer), _) => integer,
             (None, Ok(name)) => Kind::Name(name),
+            (None, Err(NotInGo)) if text == word => Kind::NotInGo,
             (None, Err(NotInGo)) => Kind::Symbol,
         };
         let line = line + line_ends.partition_point(|end| *end <= start);

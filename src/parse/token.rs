@@ -1,8 +1,39 @@
+use crate::error::{Error, Reason};
 use crate::parse::combinator::{
     Failure, Input, Parsed, Parser, Unexpected, nested, sequence, token,
 };
-use crate::parse::lexer::Kind;
+use crate::parse::lexer::{Kind, Token};
 use crate::syntax;
+
+impl Failure {
+    pub(crate) fn among(self, tokens: &[Token<'_>], end: (usize, &str)) -> Error {
+        let unexpected = match self {
+            Failure::Declined(unexpected) | Failure::Refused(unexpected) => unexpected,
+            Failure::Inside(error) => return error,
+        };
+        let (line_of_end, end) = end;
+        let found = tokens.get(tokens.len() - unexpected.unread);
+        let line = found
+            .or(tokens.last())
+            .map_or(line_of_end, |token| token.line);
+        let expected = match found.map(|token| &token.kind) {
+            Some(Kind::NotInGo | Kind::Lifetime(Err(_))) => {
+                "a name of letters and digits that Go allows"
+            }
+            _ => unexpected.expected,
+        };
+        let found = match found.map(|token| token.text.lines().next().unwrap_or_default()) {
+            None => end,
+            Some("") => "end of line",
+            Some(text) => text,
+        };
+        let found = found.to_string();
+        Error {
+            line,
+            reason: Reason::Syntax { found, expected },
+        }
+    }
+}
 
 pub(crate) fn symbol<'a>(symbol: &'static str) -> impl Parser<'a, ()> {
     token(symbol, move |token| {
