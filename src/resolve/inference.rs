@@ -15,8 +15,7 @@ use crate::program::{
     StoredField, StrMethod, Type, TypeId, TypeParameter, Usage,
 };
 use crate::resolve::generics::{BoundedParameter, Context, Node, Of};
-use crate::resolve::inference::methods::Sought;
-use crate::resolve::inference::postponed::Assumed;
+use crate::resolve::inference::postponed::{Assumed, Calculation, Compared, Comparison, Postponed};
 use crate::resolve::inference::statements::{Enclosing, End, Evaluated};
 use crate::resolve::names::{FreeFunction, NamedItem, Namespace};
 use crate::resolve::unknowns::{
@@ -132,7 +131,7 @@ struct Inference<'a> {
     visible: Vec<LocalId>,
     unknowns: Unknowns<'a>,
     obligations: Vec<Obligation>,
-    sought: Vec<Sought>,
+    postponed: Vec<Postponed>,
     assumed: Vec<Assumed>,
     result: Option<Inferred>,
     loops: Vec<Enclosing>,
@@ -215,7 +214,7 @@ pub(super) fn function<'a>(
         visible,
         unknowns,
         obligations: Vec::new(),
-        sought: Vec::new(),
+        postponed: Vec::new(),
         assumed: Vec::new(),
         result,
         loops: Vec::new(),
@@ -224,8 +223,8 @@ pub(super) fn function<'a>(
     let line = source.value.as_ref().map_or(line, |value| value.line);
     inference.returned(line, body.ty())?;
 
-    for sought in std::mem::take(&mut inference.sought) {
-        inference.found_by(&sought)?;
+    for postponed in std::mem::take(&mut inference.postponed) {
+        inference.settled(postponed)?;
     }
     for assumed in std::mem::take(&mut inference.assumed) {
         inference.confirmed(assumed)?;
@@ -644,33 +643,93 @@ impl<'a> Inference<'a> {
     fn calculated(
         &mut self,
         line: usize,
-        written: &str,
+        written: &'static str,
         (operator, left): (Arithmetic, Inferred),
-        right: &syntax::Expr,
+        source: &syntax::Expr,
     ) -> Result<(Inferred, OpenExpr), Error> {
-        let (_, value) = self.unknowns.behind(left);
+        let number = self.number(line, written, (operator, left))?;
+        let right = self.expr(source, None)?;
+        let (_, operand) = self.unknowns.behind(right.ty);
+        let ty = match (number, operand) {
+            (Some(number), _) => number,
+            (None, Value::Integer(_) | Value::OpenInteger(_) | Value::Parameter(_)) => {
+                Inferred::Value(operand)
+            }
+            (None, _) => self.unknowns.open(line),
+        };
+        if let (None, _) | (_, Value::Open(_)) = (number, operand) {
+            self.postponed.push(Postponed::Calculation(Calculation {
+                line,
+                line_of_right: source.line,
+                written,
+                operator,
+                left,
+                right: right.ty,
+                ty,
+            }));
+        } else {
+            self.same(source.line, Inferred::Value(operand), ty)?;
+        }
+        Ok((ty, right))
+    }
+
+    fn number(
+        &self,
+        line: usize,
+        written: &'static str,
+        (operator, operand): (Arithmetic, Inferred),
+    ) -> Result<Option<Inferred>, Error> {
+        let (_, value) = self.unknowns.behind(operand);
+        let number = Some(Inferred::Value(value));
         let reason = match (operator, value) {
-            (_, Value::Integer(_) | Value::OpenInteger(_)) => None,
-            (_, Value::Parameter(id)) if self.ability(id) == Ability::Calculated => None,
-            (_, Value::Parameter(id)) => Some(Reason::Meaning {
+            (_, Value::Open(_)) => return Ok(None),
+            (_, Value::Integer(_) | Value::OpenInteger(_)) => return Ok(number),
+            (_, Value::Parameter(id)) if self.ability(id) == Ability::Calculated => {
+                return Ok(number);
+            }
+            (_, Value::Parameter(id)) => Reason::Meaning {
                 construct: "calculation with",
                 name: self.parameters[id.0].name.written().to_string(),
-            }),
-            (Arithmetic::Add, Value::String) => Some(Reason::Meaning {
+            },
+            (Arithmetic::Add, Value::String) => Reason::Meaning {
                 construct: "operator on a string",
                 name: written.to_string(),
-            }),
-            _ => Some(Reason::Types),
+            },
+            _ => Reason::Types,
         };
-        if let Some(reason) = reason {
-            return Err(Error { line, reason });
+        Err(Error { line, reason })
+    }
+
+    fn compared(
+        &mut self,
+        line: usize,
+        by: Compared,
+        left: &syntax::Expr,
+        right: &syntax::Expr,
+    ) -> Result<(OpenExpr, OpenExpr), Error> {
+        let line_of_right = right.line;
+        let left = self.expr(left, None)?;
+        let right = self.expr(right, Some(left.ty))?;
+        let comparison = Comparison {
+            line,
+            line_of_right,
+            by,
+            left: left.ty,
+            right: right.ty,
+        };
+        match [left.ty, right.ty].map(|ty| self.unknowns.behind(ty).1) {
+            [Value::Open(_), Value::Open(_)]
+            | [
+                Value::Open(_),
+                Value::Str | Value::String | Value::Vec(_) | Value::Slice(_),
+            ]
+            | [
+                Value::Str | Value::String | Value::Vec(_) | Value::Slice(_),
+                Value::Open(_),
+            ] => self.postponed.push(Postponed::Comparison(comparison)),
+            _ => self.comparison(comparison)?,
         }
-        let line = right.line;
-        let right = self.expr(right, None)?;
-        let ty = Inferred::Value(value);
-        let (_, operand) = self.unknowns.behind(right.ty);
-        self.coerce(line, Inferred::Value(operand), ty)?;
-        Ok((ty, right))
+        Ok((left, right))
     }
 
     fn ability(&self, id: ParameterId) -> Ability {
@@ -1133,13 +1192,16 @@ impl<'a> Inference<'a> {
                 };
                 let operand = self.expr(operand, expected)?;
                 match self.unknowns.behind(operand.ty) {
-                    (0, Value::Open(_)) => {
-                        unsupported("operator on a value without a known type", "&")
+                    (0, value) => {
+                        if let Value::Open(_) = value {
+                            let operand = operand.ty;
+                            self.postponed.push(Postponed::Borrow { line, operand });
+                        }
+                        Ok(Expr {
+                            ty: self.unknowns.reference(line, operand.ty),
+                            kind: Kind::Borrow(Box::new(operand)),
+                        })
                     }
-                    (0, _) => Ok(Expr {
-                        ty: self.unknowns.reference(line, operand.ty),
-                        kind: Kind::Borrow(Box::new(operand)),
-                    }),
                     _ => unsupported("operator on a reference", "&"),
                 }
             }
@@ -1212,75 +1274,15 @@ impl<'a> Inference<'a> {
                 left,
                 right,
             } => {
-                let left = match operator {
-                    Operator::Logical(_) => self.typed(left, bool)?,
-                    Operator::Equality(_) | Operator::Ordering(_) => self.expr(left, None)?,
+                let (left, right) = match operator {
+                    Operator::Logical(_) => (self.typed(left, bool)?, self.typed(right, bool)?),
+                    Operator::Equality(_) => {
+                        self.compared(line, Compared::Equality, left, right)?
+                    }
+                    Operator::Ordering(_) => {
+                        self.compared(line, Compared::Ordering, left, right)?
+                    }
                 };
-                let line_of_right = right.line;
-                let right = self.expr(right, Some(left.ty))?;
-                let sides = [left.ty, right.ty].map(|ty| self.unknowns.behind(ty));
-                match (operator, sides) {
-                    (
-                        Operator::Equality(_),
-                        [(of_str, Value::Str), (of_string, Value::String)]
-                        | [(of_string, Value::String), (of_str, Value::Str)],
-                    ) if of_str == of_string || of_str == of_string + 1 => {}
-                    (
-                        Operator::Equality(_),
-                        [
-                            (of_slice, Value::Slice(first)),
-                            (of_vec, Value::Vec(second)),
-                        ]
-                        | [
-                            (of_vec, Value::Vec(first)),
-                            (of_slice, Value::Slice(second)),
-                        ],
-                    ) if of_slice == of_vec || of_slice == of_vec + 1 => {
-                        let [first, second] =
-                            [first, second].map(|slot| Inferred::Value(Value::Open(slot)));
-                        self.coerce(line_of_right, second, first)?;
-                    }
-                    _ => self.coerce(line_of_right, right.ty, left.ty)?,
-                }
-                let (_, compared) = self.unknowns.behind(left.ty);
-                match (operator, compared) {
-                    (Operator::Ordering(_), Value::Bool) => {
-                        return unsupported("ordering of", "bool");
-                    }
-                    (Operator::Ordering(_), Value::Defined(id, _)) => {
-                        let declaration = &self.items.declarations[id.0];
-                        return unsupported("ordering of", &declaration.rust_name.text);
-                    }
-                    (Operator::Ordering(_), Value::Parameter(id))
-                        if self.ability(id) < Ability::Ordered =>
-                    {
-                        return unsupported("ordering of", self.parameters[id.0].name.written());
-                    }
-                    (Operator::Ordering(_), Value::Option(_)) => {
-                        return unsupported("ordering of", "Option");
-                    }
-                    (Operator::Ordering(_), Value::Result(..)) => {
-                        return unsupported("ordering of", "Result");
-                    }
-                    (Operator::Ordering(_), Value::Vec(_)) => {
-                        return unsupported("ordering of", "Vec");
-                    }
-                    (Operator::Ordering(_), Value::Slice(_)) => {
-                        return unsupported("ordering of", "&[_]");
-                    }
-                    (
-                        Operator::Ordering(_),
-                        Value::HashMap(..) | Value::Object(_) | Value::Open(_),
-                    ) => {
-                        return mistyped();
-                    }
-                    (Operator::Equality(_), _) => self.obligations.push(Obligation {
-                        line,
-                        derived: Derived::Equality,
-                        ty: Inferred::Value(compared),
-                    }),
-                    _ => {}
-                }
                 let kind = Kind::Binary {
                     operator: *operator,
                     left: Box::new(left),
@@ -1761,6 +1763,7 @@ mod tests {
         let cases = [
             "match b.get(0) { Some(c) => g(\nc), None => {} } b.push(a);",
             "match b.pop() { Some(c) => h(\nBox::new(c)), None => {} } b.push(a);",
+            "match b.pop() { Some(c) => g(\n&c), None => {} } b.push(a);",
         ];
         for body in cases {
             let source = format!(

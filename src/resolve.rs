@@ -2165,7 +2165,6 @@ mod tests {
             "Some(1)",
             "let b = !Some(a); 1",
             "let b = Some(true) == Some(a); 1",
-            "match None { Some(b) => { let c = b < b; 1 }, None => 1 }",
             "let b = a == true; 1",
             "let b = 1 == true; 1",
             "let b = 1; let c = b == a; let d = b == 1i8; 1",
@@ -2830,9 +2829,14 @@ mod tests {
                 "None",
             ),
             (
-                "fn f(a: Option<u8>, b: Result<u8, u8>) -> bool { match None { Some(c) => (&c) == a, _ => true } }",
-                "operator on a value without a known type",
-                "&",
+                "fn f(a: Option<u8>, b: Result<u8, u8>) -> bool { match None { Some(c) => c < c, _ => true } }",
+                "type argument of",
+                "None",
+            ),
+            (
+                "fn f(a: u8) -> bool { match None { Some(c) => c + 1 == a, _ => true } }",
+                "type argument of",
+                "None",
             ),
             (
                 "fn f(a: Option<u8>, b: Result<u8, u8>) -> bool { match None { Some(c) => c.d(), _ => true } }",

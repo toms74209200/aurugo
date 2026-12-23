@@ -6,6 +6,7 @@ use crate::program::{
     Call, Callee, Change, ChangingCall, Expr, Invoked, Kind, Lookup, Position, Size, Statement,
     Taking, TraitId,
 };
+use crate::resolve::inference::postponed::Postponed;
 use crate::resolve::inference::statements::{End, Evaluated};
 use crate::resolve::inference::{Inference, Obligation, OpenExpr, str_method};
 use crate::resolve::unknowns::{Inferred, Mismatch, Origin, Slot, Value};
@@ -306,7 +307,7 @@ impl<'a> Inference<'a> {
             expected: ty,
         };
         match self.unknowns.behind(ty) {
-            (_, Value::Open(_)) => self.sought.push(sought),
+            (_, Value::Open(_)) => self.postponed.push(Postponed::Key(sought)),
             _ => self.found_by(&sought)?,
         }
         Ok(expr)
