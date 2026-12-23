@@ -3,14 +3,14 @@ use std::collections::BTreeSet;
 use crate::at_least_one::AtLeastOne;
 use crate::go;
 use crate::lower::matching::joined;
-use crate::lower::{boxed, member, ty};
+use crate::lower::{Named, boxed, member, ty};
 use crate::names::{ExportedName, HelperName, LocalName, Scope};
 use crate::primitive::{Derived, Equality, Logical, Operator};
 use crate::program::{Content, Definition, Storage, StoredField, Type};
 
 #[derive(Default)]
 pub(super) struct Support<'a> {
-    pub(super) definitions: &'a [Definition],
+    pub(super) named: Named<'a>,
     pub(super) helpers: BTreeSet<HelperName>,
     pub(super) packages: BTreeSet<go::Package>,
 }
@@ -18,10 +18,10 @@ pub(super) struct Support<'a> {
 impl Support<'_> {
     pub(super) fn derivation(&mut self, derived: Derived, of: &Type) -> Option<go::Derivation> {
         let by = match (of, derived) {
-            (Type::Bool | Type::Integer(_) | Type::Str | Type::String, _)
+            (Type::Bool | Type::Integer(_) | Type::Str | Type::String | Type::Object(_), _)
             | (Type::Reference(_) | Type::Slice(_), Derived::Clone) => return None,
             (Type::Defined(id), _) => {
-                let definition = &self.definitions[id.0];
+                let definition = &self.named.definitions[id.0];
                 if !definition.content.has_method(derived) {
                     return None;
                 }
@@ -37,12 +37,8 @@ impl Support<'_> {
                 let parts = match found {
                     [None, None] => return None,
                     [Some(of_value), Some(of_error)] => go::OfResult::Both(of_value, of_error),
-                    [Some(of_value), None] => {
-                        go::OfResult::Value(of_value, ty(self.definitions, error))
-                    }
-                    [None, Some(of_error)] => {
-                        go::OfResult::Error(ty(self.definitions, value), of_error)
-                    }
+                    [Some(of_value), None] => go::OfResult::Value(of_value, ty(self.named, error)),
+                    [None, Some(of_error)] => go::OfResult::Error(ty(self.named, value), of_error),
                 };
                 if let go::OfResult::Value(..) | go::OfResult::Error(..) = parts {
                     self.helpers.insert(match derived {
@@ -55,16 +51,16 @@ impl Support<'_> {
             (Type::Vec(element), _) | (Type::Slice(element), Derived::Equality) => {
                 match self.derivation(derived, element) {
                     Some(element) => go::Derivation::Parts(go::Whole::Slice(Box::new(element))),
-                    None => go::Derivation::Slice(ty(self.definitions, element)),
+                    None => go::Derivation::Slice(ty(self.named, element)),
                 }
             }
             (Type::HashMap(key, value), _) => match self.derivation(derived, value) {
                 Some(value) => go::Derivation::Parts(go::Whole::Map {
-                    key: ty(self.definitions, key),
+                    key: ty(self.named, key),
                     value: Box::new(value),
                 }),
                 None => {
-                    let [key, value] = [key, value].map(|inside| ty(self.definitions, inside));
+                    let [key, value] = [key, value].map(|inside| ty(self.named, inside));
                     go::Derivation::Map(key, value)
                 }
             },

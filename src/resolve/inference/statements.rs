@@ -515,9 +515,10 @@ impl Inference<'_> {
                         let callee = Callee::Function(signature.name.clone());
                         self.called(line, rust_name, (callee, signature), arguments)
                     }
-                    (Some(_), [receiver, arguments @ ..]) => {
+                    (Some(passed), [receiver, arguments @ ..]) => {
                         let receiver = self.expr(receiver, None)?;
-                        self.called_on(line, rust_name, receiver, associated, arguments)
+                        let written = (passed, signature);
+                        self.called_on(line, rust_name, receiver, written, arguments)
                     }
                     (Some(_), []) => {
                         let construct = "number of arguments for";

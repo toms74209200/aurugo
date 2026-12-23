@@ -71,7 +71,7 @@ impl Lowering<'_, '_> {
                         let name = self.scope.introduce(name);
                         let declare = go::Statement::Declare {
                             name: name.clone(),
-                            ty: ty(self.support.definitions, declared),
+                            ty: ty(self.support.named, declared),
                         };
                         (name, vec![declare])
                     }
@@ -173,7 +173,7 @@ impl Lowering<'_, '_> {
             }
             _ => {
                 let Lifted { before, value } = self.immediate(source);
-                let received = destination.receive(value, ty(self.support.definitions, &source.ty));
+                let received = destination.receive(value, ty(self.support.named, &source.ty));
                 before.into_iter().chain([received]).collect()
             }
         }

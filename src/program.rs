@@ -152,6 +152,7 @@ pub(crate) enum Type {
     Str,
     String,
     Defined(TypeId),
+    Object(TraitId),
     Reference(Rc<Type>),
     Option(Rc<Type>),
     Result(Rc<Type>, Rc<Type>),
@@ -180,7 +181,12 @@ impl Type {
 
     fn has(&self, library: LibraryType) -> bool {
         match self {
-            Type::Bool | Type::Integer(_) | Type::Str | Type::String | Type::Defined(_) => false,
+            Type::Bool
+            | Type::Integer(_)
+            | Type::Str
+            | Type::String
+            | Type::Defined(_)
+            | Type::Object(_) => false,
             Type::Reference(inside) | Type::Vec(inside) | Type::Slice(inside) => {
                 inside.has(library)
             }
@@ -194,7 +200,12 @@ impl Type {
 
     fn parts(&self) -> usize {
         match self {
-            Type::Bool | Type::Integer(_) | Type::Str | Type::String | Type::Defined(_) => 1,
+            Type::Bool
+            | Type::Integer(_)
+            | Type::Str
+            | Type::String
+            | Type::Defined(_)
+            | Type::Object(_) => 1,
             Type::Reference(inside)
             | Type::Option(inside)
             | Type::Vec(inside)
@@ -207,7 +218,7 @@ impl Type {
 
     pub(crate) fn needs(&self, derived: Derived) -> Vec<Need> {
         match (self, derived) {
-            (Type::Bool | Type::Integer(_) | Type::Str | Type::String, _)
+            (Type::Bool | Type::Integer(_) | Type::Str | Type::String | Type::Object(_), _)
             | (Type::Reference(_) | Type::Slice(_), Derived::Clone) => Vec::new(),
             (Type::Defined(id), _) => vec![Need::Definition(*id)],
             (Type::Reference(inside), Derived::Equality) | (Type::Option(inside), _) => {
@@ -226,6 +237,9 @@ impl Type {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) struct TypeId(pub(crate) usize);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) struct TraitId(pub(crate) usize);
 
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum StrMethod {
@@ -398,6 +412,10 @@ pub(crate) enum Kind<T, I = Integer> {
         receiver: Box<Expr<T, I>>,
     },
     Clone(Box<Expr<T, I>>),
+    Object {
+        passing: Passing,
+        value: Box<Expr<T, I>>,
+    },
     List(Vec<Expr<T, I>>),
     Repeated {
         value: Box<Expr<T, I>>,
@@ -907,6 +925,7 @@ impl<T, I> Expr<T, I> {
             | Kind::Dereference(operand)
             | Kind::Not(operand)
             | Kind::Negative(operand)
+            | Kind::Object { value: operand, .. }
             | Kind::StrMethod {
                 receiver: operand, ..
             }
@@ -998,6 +1017,10 @@ impl<T, I> Expr<T, I> {
             Kind::StrMethod { method, receiver } => Kind::StrMethod {
                 method,
                 receiver: Box::new(receiver.map(ty, integer, read)),
+            },
+            Kind::Object { passing, value } => Kind::Object {
+                passing,
+                value: Box::new(value.map(ty, integer, read)),
             },
             Kind::Clone(operand) => Kind::Clone(Box::new(operand.map(ty, integer, read))),
             Kind::EmptyMap => Kind::EmptyMap,

@@ -118,6 +118,38 @@ mod tests {
     }
 
     #[test]
+    fn when_parse_with_dyn_then_returns_the_name_of_the_trait() {
+        let name = |text: &str| Name {
+            line: 2,
+            text: text.to_string(),
+        };
+        let boxed = |object| {
+            let name = name("Box");
+            let arguments = vec![object];
+            Type::Value(NamedType { name, arguments })
+        };
+        let cases = [
+            ("&dyn T", Type::ReferenceToObject(name("T"))),
+            ("&'a dyn m::T", Type::ReferenceToObject(name("m::T"))),
+            ("Box<dyn T>", boxed(Type::Object(name("T")))),
+            ("Box<&dyn T>", boxed(Type::ReferenceToObject(name("T")))),
+        ];
+        for (written, expected) in cases {
+            let source = format!("fn f() ->\n{written} {{}}");
+            let result = parse(&source)
+                .unwrap()
+                .functions
+                .pop()
+                .unwrap()
+                .signature
+                .result;
+            let result = result.unwrap();
+            assert_eq!(result.line(), 2, "{written}");
+            assert_eq!(result, expected, "{written}");
+        }
+    }
+
+    #[test]
     fn when_parse_with_trait_then_returns_which_functions_have_a_body() {
         let source = "pub trait A: b::B + C { fn f(&self); fn g(&mut self, a: u8) -> u8 { a } }
             impl A for S { type T = u8; fn f(&self) {} }";

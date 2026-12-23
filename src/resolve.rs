@@ -4,13 +4,14 @@ mod unknowns;
 
 use std::collections::{HashMap, HashSet};
 use std::hash::Hash;
+use std::rc::Rc;
 
 use crate::error::{Error, Reason};
 use crate::names::ExportedName;
 use crate::primitive::{Derived, Integer};
 use crate::program::{
-    Content, Definition, Function, Interface, InterfaceMethod, Need, Program, Storage, StoredField,
-    TooManyParts, Type, TypeId,
+    Content, Definition, Function, Interface, InterfaceMethod, Need, Passing, Program, Storage,
+    StoredField, TooManyParts, TraitId, Type, TypeId,
 };
 use crate::syntax;
 
@@ -19,6 +20,7 @@ const HASH_MAP: &str = "std::collections::HashMap";
 #[derive(Clone, Copy)]
 struct Types<'a> {
     defined: &'a HashMap<&'a str, TypeId>,
+    traits: &'a HashMap<&'a str, TraitId>,
     own: Option<TypeId>,
 }
 
@@ -32,11 +34,13 @@ impl Types<'_> {
 }
 
 struct Items<'a> {
-    types: &'a HashMap<&'a str, TypeId>,
+    types: Types<'a>,
     declarations: &'a [Declaration<'a>],
     variants: HashMap<(TypeId, &'a str), Variant<'a>>,
     functions: HashMap<&'a str, &'a Signature>,
     associated: HashMap<(TypeId, &'a str), &'a Associated>,
+    traits: &'a [DeclaredTrait<'a>],
+    methods: HashMap<(TraitId, &'a str), &'a DeclaredMethod<'a>>,
     sharing: Sharing,
 }
 
@@ -138,6 +142,16 @@ struct DeclaredMethod<'a> {
     signature: Signature,
 }
 
+impl DeclaredTrait<'_> {
+    fn passing(&self) -> Passing {
+        let mut methods = self.methods.iter();
+        match methods.any(|method| method.receiver == syntax::Receiver::Changing) {
+            true => Passing::Pointer,
+            false => Passing::Value,
+        }
+    }
+}
+
 impl From<DeclaredTrait<'_>> for Interface {
     fn from(DeclaredTrait { source, methods }: DeclaredTrait<'_>) -> Self {
         let methods = methods.into_iter().map(|DeclaredMethod { signature, .. }| {
@@ -176,8 +190,14 @@ pub(crate) fn resolve(source: &syntax::File) -> Result<Program, Error> {
     let types = (0..).map(TypeId);
     let types = written.clone().map(|name| name.text.as_str()).zip(types);
     let ids: HashMap<&str, TypeId> = types.collect();
+    let trait_names = source
+        .traits
+        .iter()
+        .map(|defined| defined.name.text.as_str());
+    let traits: HashMap<&str, TraitId> = trait_names.zip((0..).map(TraitId)).collect();
     let types = Types {
         defined: &ids,
+        traits: &traits,
         own: None,
     };
     let written = written.chain(
@@ -355,8 +375,17 @@ pub(crate) fn resolve(source: &syntax::File) -> Result<Program, Error> {
 
     let rust_names = source.functions.iter();
     let rust_names = rust_names.map(|function| function.signature.name.text.as_str());
+    let methods = traits
+        .iter()
+        .zip((0..).map(TraitId))
+        .flat_map(|(declared, id)| {
+            let methods = declared.methods.iter();
+            methods.map(move |method| ((id, method.source.signature.name.text.as_str()), method))
+        });
     let items = Items {
-        types: &ids,
+        types,
+        traits: &traits,
+        methods: methods.collect(),
         declarations: &declarations,
         variants,
         functions: rust_names.zip(&signatures).collect(),
@@ -559,7 +588,12 @@ fn key_that_shares(
 ) -> Option<String> {
     let inside = |ty: &Type| key_that_shares(declarations, sharing, ty);
     match ty {
-        Type::Bool | Type::Integer(_) | Type::Str | Type::String | Type::Defined(_) => None,
+        Type::Bool
+        | Type::Integer(_)
+        | Type::Str
+        | Type::String
+        | Type::Defined(_)
+        | Type::Object(_) => None,
         Type::Reference(to) | Type::Option(to) | Type::Vec(to) | Type::Slice(to) => inside(to),
         Type::Result(value, error) => inside(value).or_else(|| inside(error)),
         Type::HashMap(key, value) => {
@@ -576,7 +610,7 @@ fn part_that_shares(
 ) -> Option<String> {
     let inside = |ty: &Type| part_that_shares(declarations, sharing, ty);
     match ty {
-        Type::Bool | Type::Integer(_) | Type::Str | Type::String => None,
+        Type::Bool | Type::Integer(_) | Type::Str | Type::String | Type::Object(_) => None,
         Type::Defined(id) => {
             let shares = sharing.when_compared.contains(id);
             shares.then(|| declarations[id.0].rust_name.text.clone())
@@ -649,6 +683,7 @@ fn defined(ty: &Type) -> Vec<TypeId> {
         | Type::Integer(_)
         | Type::Str
         | Type::String
+        | Type::Object(_)
         | Type::Vec(_)
         | Type::Slice(_)
         | Type::HashMap(..) => Vec::new(),
@@ -663,6 +698,7 @@ fn contained(ty: &Type) -> Option<TypeId> {
         | Type::Integer(_)
         | Type::Str
         | Type::String
+        | Type::Object(_)
         | Type::Option(_)
         | Type::Result(..)
         | Type::Vec(_)
@@ -677,6 +713,11 @@ fn ty(types: Types<'_>, written: &syntax::Type) -> Result<Type, Error> {
         let name = name.text.clone();
         let reason = Reason::Meaning { construct, name };
         Error { line, reason }
+    };
+    let object = |name: &syntax::Name| {
+        let id = types.traits.get(name.text.as_str());
+        let id = id.ok_or_else(|| unsupported("dyn of", name))?;
+        Ok(Type::Object(*id))
     };
     let too_large = "size of the type inside";
     match written {
@@ -703,6 +744,8 @@ fn ty(types: Types<'_>, written: &syntax::Type) -> Result<Type, Error> {
             });
             Ok(Type::Slice(element?))
         }
+        syntax::Type::Object(name) => object(name),
+        syntax::Type::ReferenceToObject(name) => Ok(Type::Reference(Rc::new(object(name)?))),
     }
 }
 
@@ -724,6 +767,7 @@ fn value_type(types: Types<'_>, named: &syntax::NamedType) -> Result<Option<Type
         (Some(id), _, []) => Some(Type::Defined(id)),
         (None, "bool", []) => Some(Type::Bool),
         (None, "String", []) => Some(Type::String),
+        (None, "Box", [object @ syntax::Type::Object(_)]) => Some(ty(types, object)?),
         (None, "Option", [value]) => Some(Type::Option(argument(value)?)),
         (None, "Vec", [element]) => Some(Type::Vec(argument(element)?)),
         (None, "HashMap" | HASH_MAP, [key, value]) => {

@@ -242,7 +242,7 @@ impl Lowering<'_, '_> {
         let reached = self.reached(place, steps, before, &arguments);
         let opened = self.opened(place, reached.steps);
         self.changes.add(self.names[&place.local].clone());
-        let callee = if has_go_methods(self.support.definitions, of) {
+        let callee = if has_go_methods(self.support.named.definitions, of) {
             let receiver = Box::new(go::Expr::from(&opened.target));
             go::Callee::Method { receiver, name }
         } else {

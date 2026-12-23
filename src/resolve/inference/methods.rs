@@ -4,7 +4,7 @@ use crate::program::{Callee, Change, Expr, Kind, Lookup, Size, Statement, Taking
 use crate::resolve::inference::statements::{End, Evaluated};
 use crate::resolve::inference::{Inference, Obligation, OpenExpr, str_method};
 use crate::resolve::unknowns::{Inferred, Mismatch, Origin, Slot, Value};
-use crate::resolve::{Associated, Inside};
+use crate::resolve::{Associated, Inside, Signature};
 use crate::syntax;
 
 pub(super) struct Sought {
@@ -48,11 +48,21 @@ impl Inference<'_> {
         let read_before = self.reads.len();
         let receiver = self.receiver(receiver)?;
         let (_, value) = self.unknowns.behind(receiver.ty);
-        if let Value::Defined(id) = value
-            && let Some(associated) = self.items.associated.get(&(id, method.text.as_str()))
-            && associated.owner.receiver.is_some()
-        {
-            return self.called_on(line, &method.text, receiver, associated, arguments);
+        let name = method.text.as_str();
+        let written = match value {
+            Value::Defined(id) => {
+                let associated = self.items.associated.get(&(id, name));
+                associated
+                    .and_then(|Associated { owner, signature }| Some((owner.receiver?, signature)))
+            }
+            Value::Object(id) => {
+                let declared = self.items.methods.get(&(id, name));
+                declared.map(|declared| (declared.receiver, &declared.signature))
+            }
+            _ => None,
+        };
+        if let Some(written) = written {
+            return self.called_on(line, name, receiver, written, arguments);
         }
         let (returned, kind) = match (value, method.text.as_str(), arguments) {
             (Value::Open(_), _, _) => {
@@ -151,6 +161,7 @@ impl Inference<'_> {
                 };
                 return Err(unsupported(construct));
             }
+            (Value::Object(_), _, _) => return Err(unsupported("method of a dyn value")),
             (Value::Bool, _, _) => return Err(unsupported("method of a bool")),
             (Value::Integer(_) | Value::OpenInteger(_), _, _) => {
                 return Err(unsupported("method of an integer"));
@@ -174,13 +185,12 @@ impl Inference<'_> {
         line: usize,
         rust_name: &str,
         receiver: OpenExpr,
-        associated: &Associated,
+        (passed, signature): (syntax::Receiver, &Signature),
         arguments: &[syntax::Expr],
     ) -> Result<Evaluated, Error> {
-        let signature = &associated.signature;
         let name = signature.name.clone();
-        let callee = match associated.owner.receiver {
-            Some(syntax::Receiver::Changing) => {
+        let callee = match passed {
+            syntax::Receiver::Changing => {
                 let of = receiver.ty;
                 let place = self.changed_inside(receiver).ok_or_else(|| {
                     let construct = "target of the method";
@@ -190,7 +200,7 @@ impl Inference<'_> {
                 })?;
                 Callee::Changing { place, of, name }
             }
-            _ => Callee::Method {
+            syntax::Receiver::Value | syntax::Receiver::Reference => Callee::Method {
                 receiver: Box::new(receiver),
                 name,
             },
@@ -379,6 +389,62 @@ mod tests {
             );
             let program = resolve(&parse(&source).unwrap());
             assert_eq!(program.is_ok(), is_resolved, "{body}: {program:?}");
+        }
+    }
+
+    #[test]
+    fn when_method_with_dyn_receiver_then_returns_program_only_for_methods_of_the_trait() {
+        let cases = [
+            ("b.g()", None),
+            ("b.h()", None),
+            ("(*b).g()", None),
+            ("s.b.h()", None),
+            ("m.g()", Some(("method of a dyn value", "g"))),
+            ("b.clear()", Some(("method of a dyn value", "clear"))),
+            ("r.h()", Some(("target of the method", "h"))),
+            ("b.g", Some(("field of a dyn value", "g"))),
+            ("let c: Box<dyn T> = b; c.g()", None),
+            ("let c: &dyn T = r; c.g()", None),
+            ("let c: &dyn T = &*b; c.g()", None),
+            ("let c: &dyn T = &s; c.g()", None),
+            (
+                "let c: Box<dyn T> = Box::new(E::A(1))",
+                Some(("dyn of the enum", "E")),
+            ),
+            ("let c = Box::new(s)", Some(("path", "Box::new"))),
+        ];
+        for (body, refused) in cases {
+            let source = format!(
+                "trait T {{ fn g(&self); fn h(&mut self); }} trait M {{}} enum E {{ A(u8) }} struct S {{ b: Box<dyn T> }}
+                impl T for S {{ fn g(&self) {{}} fn h(&mut self) {{}} }} impl T for E {{ fn g(&self) {{}} fn h(&mut self) {{}} }}
+                fn f(mut b: Box<dyn T>, m: &dyn M, r: &dyn T, mut s: S) {{\n{body}; }}"
+            );
+            let expected = refused.map(|(construct, name)| {
+                let name = name.to_string();
+                let reason = Reason::Meaning { construct, name };
+                Error { line: 4, reason }
+            });
+            assert_eq!(resolve(&parse(&source).unwrap()).err(), expected, "{body}");
+        }
+    }
+
+    #[test]
+    fn when_method_with_dyn_value_of_other_type_then_returns_types() {
+        let cases = [
+            "let c: &dyn T = s;",
+            "let c: Box<dyn T> = Box::new(1);",
+            "let c = !b;",
+            "let c = b < b;",
+        ];
+        for body in cases {
+            let source = format!(
+                "trait T {{}} struct S {{}} impl T for S {{}} fn f(b: Box<dyn T>, s: S) {{\n{body} }}"
+            );
+            let expected = Err(Error {
+                line: 2,
+                reason: Reason::Types,
+            });
+            assert_eq!(resolve(&parse(&source).unwrap()), expected, "{body}");
         }
     }
 

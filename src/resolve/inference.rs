@@ -72,7 +72,7 @@ fn without_derive<'a>(
             inside(left).or_else(|| inside(right))
         }
         (Type::Reference(_) | Type::Slice(_), Derived::Clone)
-        | (Type::Bool | Type::Integer(_) | Type::Str | Type::String, _) => None,
+        | (Type::Bool | Type::Integer(_) | Type::Str | Type::String | Type::Object(_), _) => None,
     }
 }
 
@@ -144,8 +144,8 @@ pub(crate) fn function(
     let mut inference = Inference {
         items,
         types: Types {
-            defined: items.types,
             own: owner.map(|owner| owner.ty),
+            ..items.types
         },
         changing: match receiver {
             Some(Receiver {
@@ -570,6 +570,7 @@ impl<'a> Inference<'a> {
                     kind: Kind::Dereference(Box::new(operand)),
                 });
             }
+            Inferred::Value(Value::Object(_)) => return Ok(operand),
             Inferred::Value(Value::Str) => Reason::Meaning {
                 construct: "operator on a string",
                 name: "*".to_string(),
@@ -580,6 +581,45 @@ impl<'a> Inference<'a> {
     }
 
     fn expr(
+        &mut self,
+        source: &syntax::Expr,
+        expected: Option<Inferred>,
+    ) -> Result<OpenExpr, Error> {
+        let expr = self.as_written(source, expected);
+        match expected {
+            Some(expected) => self.as_expected(source.line, expr?, expected),
+            None => expr,
+        }
+    }
+
+    fn as_expected(
+        &self,
+        line: usize,
+        expr: OpenExpr,
+        expected: Inferred,
+    ) -> Result<OpenExpr, Error> {
+        let references = [expr.ty, expected].map(|ty| self.unknowns.behind(ty));
+        let (id, object) = match references {
+            [
+                (found, Value::Defined(id)),
+                (expected, Value::Object(object)),
+            ] if found == expected => (id, object),
+            _ => return Ok(expr),
+        };
+        let declaration = &self.items.declarations[id.0];
+        if !declaration.has_go_methods() {
+            let construct = "dyn of the enum";
+            let name = declaration.rust_name.text.clone();
+            let reason = Reason::Meaning { construct, name };
+            return Err(Error { line, reason });
+        }
+        let passing = self.items.traits[object.0].passing();
+        let value = Box::new(expr);
+        let kind = Kind::Object { passing, value };
+        Ok(Expr { ty: expected, kind })
+    }
+
+    fn as_written(
         &mut self,
         source: &syntax::Expr,
         expected: Option<Inferred>,
@@ -651,6 +691,7 @@ impl<'a> Inference<'a> {
                         0,
                         Value::String
                         | Value::Defined(_)
+                        | Value::Object(_)
                         | Value::Option(_)
                         | Value::Result(..)
                         | Value::Vec(_)
@@ -686,6 +727,7 @@ impl<'a> Inference<'a> {
                     Value::Str
                     | Value::String
                     | Value::Defined(_)
+                    | Value::Object(_)
                     | Value::Option(_)
                     | Value::Result(..)
                     | Value::Vec(_)
@@ -785,7 +827,10 @@ impl<'a> Inference<'a> {
                     (Operator::Ordering(_), Value::Slice(_)) => {
                         return unsupported("ordering of", "&[_]");
                     }
-                    (Operator::Ordering(_), Value::HashMap(..) | Value::Open(_)) => {
+                    (
+                        Operator::Ordering(_),
+                        Value::HashMap(..) | Value::Object(_) | Value::Open(_),
+                    ) => {
                         return mistyped();
                     }
                     (Operator::Equality(_), _) => self.obligations.push(Obligation {
@@ -834,6 +879,17 @@ impl<'a> Inference<'a> {
             }
             syntax::Kind::Variant { path, fields } if self.associated(path, fields).is_none() => {
                 let definition = path.definition.text.as_str();
+                if let ("Box", None, "new", syntax::Fields::Tuple(arguments)) = (
+                    definition,
+                    self.types.get(definition),
+                    path.variant.text.as_str(),
+                    fields,
+                ) && let [inside] = &arguments[..]
+                    && let Some(expected) = expected
+                    && let Inferred::Value(Value::Object(_)) = self.unknowns.found(expected)
+                {
+                    return self.typed(inside, expected);
+                }
                 if let ("new", syntax::Fields::Tuple(arguments)) =
                     (path.variant.text.as_str(), fields)
                     && arguments.is_empty()
@@ -954,6 +1010,7 @@ impl<'a> Inference<'a> {
                         }
                         Inside::Units(_) | Inside::Variants(_) => "field of an enum",
                     },
+                    Value::Object(_) => "field of a dyn value",
                     Value::Bool => "field of a bool",
                     Value::Integer(_) | Value::OpenInteger(_) => "field of an integer",
                     Value::Str | Value::String => "field of a string",

@@ -307,6 +307,7 @@ pub(crate) enum Callee {
         type_argument: Option<Type>,
     },
     NewBox,
+    New,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -599,7 +600,8 @@ impl Callee {
             | Callee::LenOfMap
             | Callee::Conversion(_)
             | Callee::Constructor { .. }
-            | Callee::NewBox => false,
+            | Callee::NewBox
+            | Callee::New => false,
         }
     }
 }
@@ -635,6 +637,7 @@ impl Callee {
                 type_argument: None,
             } => f.write_str(constructor.name()),
             Callee::NewBox => f.write_str(NEW_BOX),
+            Callee::New => f.write_str("new"),
         }
     }
 }
@@ -1817,6 +1820,7 @@ mod tests {
             (callee(Constructor::Ok, Some(Type::String)), "Ok[string]()"),
             (callee(Constructor::Err, Some(Type::Bool)), "Err[bool]()"),
             (Callee::NewBox, "NewBox()"),
+            (Callee::New, "new()"),
         ];
         for (callee, expected) in cases {
             let arguments = vec![];

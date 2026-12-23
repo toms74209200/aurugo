@@ -17,19 +17,23 @@ use crate::lower::statements::Destination;
 use crate::names::{ExportedName, HelperName, LocalName, PackageName, Scope};
 use crate::primitive::{Arithmetic, Derived, Division, Equality, Integer, Operator, Sign};
 use crate::program::{
-    Call, Callee, Content, Definition, Expr, Failure, Function, Kind, Local, LocalId, Lookup,
-    Passing, Program, Receiver, Size, Storage, StoredField, StrMethod, Type,
+    Call, Callee, Content, Definition, Expr, Failure, Function, Interface, Kind, Local, LocalId,
+    Lookup, Passing, Program, Receiver, Size, Storage, StoredField, StrMethod, Type,
 };
 
 pub(crate) fn lower(package: &PackageName, program: &Program) -> go::File {
-    let mut support = Support {
+    let named = Named {
         definitions: &program.definitions,
+        traits: &program.traits,
+    };
+    let mut support = Support {
+        named,
         ..Support::default()
     };
     let definitions = program.definitions.iter().map(|definition| {
         let fields = |fields: &[(ExportedName, Type)]| {
             let fields = fields.iter();
-            let lowered = |field| ty(&program.definitions, field);
+            let lowered = |field| ty(named, field);
             fields
                 .map(|(name, field)| (name.clone(), lowered(field)))
                 .collect()
@@ -37,7 +41,7 @@ pub(crate) fn lower(package: &PackageName, program: &Program) -> go::File {
         let content = match &definition.content {
             Content::Struct { fields, .. } => {
                 let fields = fields.iter().map(|(stored, field)| {
-                    let field = ty(&program.definitions, field);
+                    let field = ty(named, field);
                     let field = match stored.storage {
                         Storage::Direct => field,
                         Storage::Boxed => go::Type::Box(Box::new(field)),
@@ -67,10 +71,8 @@ pub(crate) fn lower(package: &PackageName, program: &Program) -> go::File {
             let result = method.result.as_ref();
             go::InterfaceMethod {
                 name: method.name.clone(),
-                parameters: parameters
-                    .map(|parameter| ty(&program.definitions, parameter))
-                    .collect(),
-                result: result.map(|result| ty(&program.definitions, result)),
+                parameters: parameters.map(|parameter| ty(named, parameter)).collect(),
+                result: result.map(|result| ty(named, result)),
             }
         });
         go::Definition {
@@ -93,23 +95,28 @@ pub(crate) fn lower(package: &PackageName, program: &Program) -> go::File {
     }
 }
 
-fn ty(definitions: &[Definition], written: &Type) -> go::Type {
+#[derive(Clone, Copy, Default)]
+struct Named<'a> {
+    definitions: &'a [Definition],
+    traits: &'a [Interface],
+}
+
+fn ty(named: Named<'_>, written: &Type) -> go::Type {
     match written {
         Type::Bool => go::Type::Bool,
         Type::Integer(integer) => go::Type::Integer(*integer),
         Type::Str | Type::String => go::Type::String,
-        Type::Defined(id) => go::Type::Named(definitions[id.0].name.clone()),
-        Type::Reference(to) => ty(definitions, to),
-        Type::Option(value) => go::Type::Option(Box::new(ty(definitions, value))),
+        Type::Defined(id) => go::Type::Named(named.definitions[id.0].name.clone()),
+        Type::Object(id) => go::Type::Named(named.traits[id.0].name.clone()),
+        Type::Reference(to) => ty(named, to),
+        Type::Option(value) => go::Type::Option(Box::new(ty(named, value))),
         Type::Result(value, error) => {
-            let [value, error] = [value, error].map(|inside| Box::new(ty(definitions, inside)));
+            let [value, error] = [value, error].map(|inside| Box::new(ty(named, inside)));
             go::Type::Result(value, error)
         }
-        Type::Vec(element) | Type::Slice(element) => {
-            go::Type::Slice(Box::new(ty(definitions, element)))
-        }
+        Type::Vec(element) | Type::Slice(element) => go::Type::Slice(Box::new(ty(named, element))),
         Type::HashMap(key, value) => {
-            let [key, value] = [key, value].map(|inside| Box::new(ty(definitions, inside)));
+            let [key, value] = [key, value].map(|inside| Box::new(ty(named, inside)));
             go::Type::Map(key, value)
         }
     }
@@ -133,6 +140,7 @@ fn name_of_value(ty: &Type) -> &'static str {
         | Type::Str
         | Type::String
         | Type::Defined(_)
+        | Type::Object(_)
         | Type::Vec(_)
         | Type::Slice(_)
         | Type::HashMap(..) => "value",
@@ -184,7 +192,7 @@ fn function(support: &mut Support<'_>, source: &Function) -> go::Function {
     let names = parameters.iter().map(|(id, name, _)| (*id, name.clone()));
     let names = names.collect();
     let parameters = parameters.into_iter();
-    let parameters = parameters.map(|(_, name, found)| (name, ty(support.definitions, found)));
+    let parameters = parameters.map(|(_, name, found)| (name, ty(support.named, found)));
     let parameters: Vec<(LocalName, go::Type)> = parameters.collect();
     let (receiver, parameters) = match source.receiver {
         None => (None, parameters),
@@ -195,7 +203,7 @@ fn function(support: &mut Support<'_>, source: &Function) -> go::Function {
                 Passing::Pointer => go::Type::Pointer(Box::new(of)),
             };
             let others = parameters[1..].iter().cloned();
-            match has_go_methods(support.definitions, &source.locals[local.0].ty) {
+            match has_go_methods(support.named.definitions, &source.locals[local.0].ty) {
                 true => (Some((name, of)), others.collect()),
                 false => (None, [(name, of)].into_iter().chain(others).collect()),
             }
@@ -204,7 +212,7 @@ fn function(support: &mut Support<'_>, source: &Function) -> go::Function {
     let result = source
         .result
         .as_ref()
-        .map(|result| ty(support.definitions, result));
+        .map(|result| ty(support.named, result));
 
     let mut lowering = Lowering {
         support,
@@ -276,6 +284,7 @@ fn form(source: &Expr<Type>) -> Form {
         | Kind::Dereference(operand)
         | Kind::Not(operand)
         | Kind::Negative(operand)
+        | Kind::Object { value: operand, .. }
         | Kind::StrMethod {
             receiver: operand, ..
         }
@@ -346,7 +355,7 @@ impl Lowering<'_, '_> {
                 let name = self.scope.introduce(rust_name);
                 let declare = go::Statement::Declare {
                     name: name.clone(),
-                    ty: ty(self.support.definitions, &source.ty),
+                    ty: ty(self.support.named, &source.ty),
                 };
                 let destination = Destination::Place(name.clone().into());
                 let delivered = self.deliver(source, &destination);
@@ -364,7 +373,7 @@ impl Lowering<'_, '_> {
         let name = self.scope.introduce(rust_name);
         let var = go::Statement::Var {
             name: name.clone(),
-            ty: ty(self.support.definitions, stored),
+            ty: ty(self.support.named, stored),
             init: lifted.value,
         };
         (name, lifted.before.into_iter().chain([var]).collect())
@@ -448,7 +457,7 @@ impl Lowering<'_, '_> {
         };
         let (before, mut arguments) = self.operands(source.operands());
         let callee = match receiver {
-            Some(receiver) if has_go_methods(self.support.definitions, &receiver.ty) => {
+            Some(receiver) if has_go_methods(self.support.named.definitions, &receiver.ty) => {
                 let receiver = Box::new(arguments.remove(0));
                 go::Callee::Method { receiver, name }
             }
@@ -623,9 +632,7 @@ impl Lowering<'_, '_> {
                 }
                 let [left, right] = sides;
                 let left = match right {
-                    go::Expr::Struct { .. } => {
-                        converted(left, ty(self.support.definitions, compared))
-                    }
+                    go::Expr::Struct { .. } => converted(left, ty(self.support.named, compared)),
                     _ => left,
                 };
                 let value = go::Expr::Binary {
@@ -668,14 +675,14 @@ impl Lowering<'_, '_> {
             Kind::Constructed(constructed) => {
                 let payload = constructed.payload().map(|payload| {
                     let Lifted { before, value } = self.value(payload);
-                    let ty = ty(self.support.definitions, &payload.ty);
+                    let ty = ty(self.support.named, &payload.ty);
                     (before, converted(value, ty))
                 });
                 let (before, argument) = payload.unzip();
                 let missing = constructed.missing();
                 let callee = go::Callee::Constructor {
                     constructor: constructed.constructor(),
-                    type_argument: missing.map(|missing| ty(self.support.definitions, missing)),
+                    type_argument: missing.map(|missing| ty(self.support.named, missing)),
                 };
                 let arguments = argument.into_iter().collect();
                 let value = go::Expr::Call { callee, arguments };
@@ -711,15 +718,30 @@ impl Lowering<'_, '_> {
                 let value = self.support.cloned(&source.ty, value);
                 Lifted { before, value }
             }
+            Kind::Object { passing, value } => {
+                let Lifted { before, value } = self.value(value);
+                let argument = match passing {
+                    Passing::Value => value,
+                    Passing::Pointer => go::Expr::Call {
+                        callee: go::Callee::New,
+                        arguments: vec![value],
+                    },
+                };
+                let value = go::Expr::Call {
+                    callee: go::Callee::Conversion(ty(self.support.named, &source.ty)),
+                    arguments: vec![argument],
+                };
+                Lifted { before, value }
+            }
             Kind::EmptyMap => plain(go::Expr::Literal {
-                ty: ty(self.support.definitions, &source.ty),
+                ty: ty(self.support.named, &source.ty),
                 values: Vec::new(),
             }),
             Kind::Repeated { value, count } => {
                 let element = &value.ty;
                 let (before, [value, count]) = self.pair(value, count);
                 let literal = go::Expr::Literal {
-                    ty: ty(self.support.definitions, &source.ty),
+                    ty: ty(self.support.named, &source.ty),
                     values: vec![value],
                 };
                 let count = match self.index(count) {
@@ -742,13 +764,13 @@ impl Lowering<'_, '_> {
             }
             Kind::List(elements) => {
                 let (before, values) = self.operands(elements);
-                let ty = ty(self.support.definitions, &source.ty);
+                let ty = ty(self.support.named, &source.ty);
                 let value = go::Expr::Literal { ty, values };
                 Lifted { before, value }
             }
             Kind::Size { size, receiver } => {
                 let Lifted { before, value } = self.value(receiver);
-                let callee = match ty(self.support.definitions, &receiver.ty) {
+                let callee = match ty(self.support.named, &receiver.ty) {
                     go::Type::Map(..) => go::Callee::LenOfMap,
                     _ => go::Callee::Len,
                 };
@@ -825,7 +847,7 @@ impl Lowering<'_, '_> {
                 };
                 let callee = go::Callee::Constructor {
                     constructor,
-                    type_argument: Some(ty(self.support.definitions, missing)),
+                    type_argument: Some(ty(self.support.named, missing)),
                 };
                 let arguments = error.into_iter().collect();
                 let returned = go::Expr::Call { callee, arguments };
@@ -858,7 +880,7 @@ impl Lowering<'_, '_> {
 
     fn generic(&self, expected: &Type, argument: go::Expr) -> go::Expr {
         match argument {
-            go::Expr::Struct { .. } => converted(argument, ty(self.support.definitions, expected)),
+            go::Expr::Struct { .. } => converted(argument, ty(self.support.named, expected)),
             _ => argument,
         }
     }
@@ -1206,7 +1228,10 @@ mod tests {
             let equal = Operator::Equality(Equality::Equal);
             let lowered = function(
                 &mut Support {
-                    definitions: &definitions,
+                    named: Named {
+                        definitions: &definitions,
+                        traits: &[],
+                    },
                     ..Support::default()
                 },
                 &Function {
@@ -1234,6 +1259,41 @@ mod tests {
                 right: Box::new(literal()),
             };
             assert_eq!(lowered.body, [go::Statement::Return(Some(expected))]);
+        }
+    }
+
+    #[test]
+    fn when_lower_with_dyn_value_then_returns_a_pointer_only_for_methods_that_change_it() {
+        let cases = [
+            ("a(&s)", "return A(Area(s))"),
+            ("a(r)", "return A(Area(r))"),
+            ("a(&U::B)", "return A(Area(UB))"),
+            ("a(&S { b: 1 })", "return A(Area(S{B: 1}))"),
+            ("a(o)", "return A(o)"),
+            ("a(&*o)", "return A(o)"),
+            ("c(&s)", "return C(Count(new(s)))"),
+            ("c(&U::B)", "return C(Count(new(UB)))"),
+            ("g(Box::new(s))", "return G(Count(new(s)))"),
+            ("i(Some(Box::new(s)))", "return I(Some(Count(new(s))))"),
+            ("o.area()", "return o.Area()"),
+            ("(*o).area()", "return o.Area()"),
+        ];
+        for (body, expected) in cases {
+            let package = format!("p{}", RandomState::new().hash_one("package"));
+            let package: PackageName = package.parse().unwrap();
+            let source = format!(
+                "trait Area {{ fn area(&self) -> u8; }} trait Count {{ fn count(&mut self); }}
+                struct S {{ b: u8 }} enum U {{ B }}
+                impl Area for S {{ fn area(&self) -> u8 {{ 1 }} }} impl Count for S {{ fn count(&mut self) {{}} }}
+                impl Area for U {{ fn area(&self) -> u8 {{ 1 }} }} impl Count for U {{ fn count(&mut self) {{}} }}
+                fn a(b: &dyn Area) -> u8 {{ 1 }} fn c(b: &dyn Count) -> u8 {{ 1 }}
+                fn g(b: Box<dyn Count>) -> u8 {{ 1 }} fn i(b: Option<Box<dyn Count>>) -> u8 {{ 1 }}
+                fn f(s: S, r: &S, o: &dyn Area) -> u8 {{ {body} }}"
+            );
+            let program = resolve(&parse(&source).unwrap()).unwrap();
+            let file = lower(&package, &program).to_string();
+            let lines = file.lines().skip_while(|line| !line.starts_with("func F("));
+            assert_eq!(lines.map(str::trim).nth(1), Some(expected), "{body}");
         }
     }
 
@@ -1437,7 +1497,10 @@ mod tests {
         ];
         let lowered = function(
             &mut Support {
-                definitions: &definitions,
+                named: Named {
+                    definitions: &definitions,
+                    traits: &[],
+                },
                 ..Support::default()
             },
             &Function {
@@ -1536,7 +1599,10 @@ mod tests {
         };
         let lowered = function(
             &mut Support {
-                definitions: &definitions,
+                named: Named {
+                    definitions: &definitions,
+                    traits: &[],
+                },
                 ..Support::default()
             },
             &Function {
@@ -1575,7 +1641,10 @@ mod tests {
         }];
         let lowered = function(
             &mut Support {
-                definitions: &definitions,
+                named: Named {
+                    definitions: &definitions,
+                    traits: &[],
+                },
                 ..Support::default()
             },
             &Function {
@@ -2605,7 +2674,7 @@ mod tests {
             (Type::Reference(Rc::new(Type::String)), go::Type::String),
         ];
         for (ty, expected) in cases {
-            assert_eq!(super::ty(&[], &ty), expected);
+            assert_eq!(super::ty(super::Named::default(), &ty), expected);
         }
     }
 

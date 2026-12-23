@@ -100,6 +100,8 @@ pub(crate) enum Type {
     Value(NamedType),
     Reference(NamedType),
     Slice { line: usize, element: Box<Type> },
+    Object(Name),
+    ReferenceToObject(Name),
 }
 
 impl Type {
@@ -107,6 +109,7 @@ impl Type {
         match self {
             Type::Value(named) | Type::Reference(named) => named.name.line,
             Type::Slice { line, .. } => *line,
+            Type::Object(name) | Type::ReferenceToObject(name) => name.line,
         }
     }
 }

@@ -247,6 +247,9 @@ mod tests {
             ("impl\nT for S {}", "impl of", "T"),
             ("trait T {} impl\nT<u8> for S {}", "impl of", "T"),
             ("trait T {} impl T for\nu8 {}", "impl block for", "u8"),
+            ("fn f(\na: &dyn T) {}", "dyn of", "T"),
+            ("fn f(\na: Box<dyn T>) {}", "dyn of", "T"),
+            ("trait T {} fn f(\na: Rc<dyn T>) {}", "type", "Rc"),
             ("trait T {}\nstruct T {}", "second item named in Go", "T"),
         ];
         for (items, construct, name) in cases {

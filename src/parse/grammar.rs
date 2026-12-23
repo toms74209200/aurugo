@@ -210,11 +210,11 @@ fn implementation(input: Input<'_>) -> Parsed<'_, Implementation> {
             Some,
         ),
     ));
-    let target = sequence((keyword("for"), named_type), |(_, of)| of);
+    let target = sequence((keyword("for"), named_type(identity)), |(_, of)| of);
     let implementation = sequence(
         (
             keyword("impl"),
-            named_type,
+            named_type(identity),
             optional(target),
             members(function),
         ),
@@ -293,17 +293,30 @@ fn associated_function<'a, B>(body: impl Parser<'a, B>) -> impl Parser<'a, Assoc
 }
 
 fn ty(input: Input<'_>) -> Parsed<'_, Type> {
-    either((reference, map(named_type, Type::Value)))(input)
+    either((
+        reference,
+        map(object, Type::Object),
+        named_type(Type::Value),
+    ))(input)
 }
 
-fn named_type(input: Input<'_>) -> Parsed<'_, NamedType> {
+fn named_type<'a, T>(build: impl Fn(NamedType) -> T) -> impl Parser<'a, T> {
     let arguments = enclosed("<", separated(ty, symbol(",")), ">");
     let parts = (either((name, own)), many(after_name), optional(arguments));
-    let named = sequence(parts, |(first, more, arguments)| NamedType {
-        name: (first, more).into(),
-        arguments: arguments.unwrap_or_default(),
-    });
-    named(input)
+    sequence(parts, move |(first, more, arguments)| {
+        build(NamedType {
+            name: (first, more).into(),
+            arguments: arguments.unwrap_or_default(),
+        })
+    })
+}
+
+fn object(input: Input<'_>) -> Parsed<'_, Name> {
+    let object = sequence(
+        (keyword("dyn"), name, many(after_name)),
+        |(_, first, more)| (first, more).into(),
+    );
+    object(input)
 }
 
 fn reference(input: Input<'_>) -> Parsed<'_, Type> {
@@ -311,7 +324,11 @@ fn reference(input: Input<'_>) -> Parsed<'_, Type> {
         let element = Box::new(element);
         Type::Slice { line, element }
     });
-    let referred = either((slice, map(named_type, Type::Reference)));
+    let referred = either((
+        slice,
+        map(object, Type::ReferenceToObject),
+        named_type(Type::Reference),
+    ));
     let referred = expecting("a name", referred);
     let parts = (symbol("&"), optional(lifetime), referred);
     let reference = sequence(parts, |(_, _, referred)| referred);

@@ -4,7 +4,7 @@ use std::rc::Rc;
 
 use crate::library::LibraryType;
 use crate::primitive::Integer;
-use crate::program::{TooManyParts, Type, TypeId};
+use crate::program::{TooManyParts, TraitId, Type, TypeId};
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) enum Inferred {
@@ -20,6 +20,7 @@ pub(crate) enum Value {
     Str,
     String,
     Defined(TypeId),
+    Object(TraitId),
     Option(Slot),
     Result(Slot, Slot),
     Vec(Slot),
@@ -153,6 +154,7 @@ impl Unknowns {
             Type::Str => Inferred::Value(Value::Str),
             Type::String => Inferred::Value(Value::String),
             Type::Defined(id) => Inferred::Value(Value::Defined(*id)),
+            Type::Object(id) => Inferred::Value(Value::Object(*id)),
             Type::Reference(to) => {
                 let to = self.declared(line, to);
                 self.reference(line, to)
@@ -364,6 +366,7 @@ impl Inferred {
             Inferred::Value(Value::Str) => Type::Str,
             Inferred::Value(Value::String) => Type::String,
             Inferred::Value(Value::Defined(id)) => Type::Defined(id),
+            Inferred::Value(Value::Object(id)) => Type::Object(id),
             Inferred::Value(Value::Option(inside)) => Type::Option(slot(inside)?),
             Inferred::Value(Value::Result(value, error)) => {
                 Type::Result(slot(value)?, slot(error)?)
