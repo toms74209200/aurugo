@@ -191,15 +191,14 @@ impl Inference<'_> {
                 expr
             }
         };
-        let is_open = matches!(self.unknowns.behind(ty), (_, Value::Open(_)));
         let sought = Sought {
             line,
             found: expr.ty,
             expected: ty,
         };
-        match is_open {
-            true => self.sought.push(sought),
-            false => self.found_by(&sought)?,
+        match self.unknowns.behind(ty) {
+            (_, Value::Open(_)) => self.sought.push(sought),
+            _ => self.found_by(&sought)?,
         }
         Ok(expr)
     }
