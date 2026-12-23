@@ -4,7 +4,7 @@ use std::hash::Hash;
 use crate::error::{Error, Reason};
 use crate::primitive::{Ability, Derived};
 use crate::program::{Constraint, FunctionId, ParameterId, ParameterName, TraitId, Type, TypeId};
-use crate::resolve::{Declaration, Inside, Sharing, Types};
+use crate::resolve::{Declaration, Inside, Sharing, Types, WrittenMethod};
 use crate::syntax;
 
 pub(super) struct BoundedParameter {
@@ -68,10 +68,9 @@ fn meaning(types: Types<'_>, of: &ParameterName, bound: &syntax::Bound) -> Resul
     };
     let text = name.text.as_str();
     if let (Some(id), []) = (types.traits.get(text), arguments.as_slice()) {
-        let mut methods = types.written_traits[id.0].functions.iter();
-        let is_changing = |function: &syntax::AssociatedFunction<_>| {
-            function.receiver == Some(syntax::Receiver::Changing)
-        };
+        let mut methods = types.written_traits[id.0].methods.iter();
+        let is_changing =
+            |method: &WrittenMethod| method.source.receiver == Some(syntax::Receiver::Changing);
         return match methods.any(is_changing) {
             true => unsupported("bound on a trait with `&mut self`"),
             false => Ok(Meaning::Trait(*id)),
@@ -474,6 +473,13 @@ mod tests {
                 "trait D { fn g<T>(&self, a: T); }",
                 "type parameter of a trait function",
                 "T",
+            ),
+            ("trait D<T> {}", "generic trait", "D"),
+            ("fn g(a: &dyn A<u8>) {}", "dyn of the generic trait", "A"),
+            (
+                "fn g(a: Box<dyn A + m::Send>) {}",
+                "dyn of several traits",
+                "A + m::Send",
             ),
             (
                 "trait D { fn g(&self, a: &impl A); }",

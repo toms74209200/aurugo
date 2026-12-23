@@ -1,1 +1,1 @@
-line 3: unsupported: `Send`, expected a lifetime
+line 3: unsupported: dyn of several traits `Area + Send`

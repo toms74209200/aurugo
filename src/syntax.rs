@@ -90,6 +90,7 @@ pub(crate) enum BoundArgument {
 #[derive(Debug, PartialEq)]
 pub(crate) struct Trait {
     pub(crate) name: Name,
+    pub(crate) generics: Generics,
     pub(crate) supertraits: Vec<Name>,
     pub(crate) functions: Vec<AssociatedFunction<Option<Block>>>,
 }
@@ -134,8 +135,14 @@ pub(crate) enum Type {
     Value(NamedType),
     Reference(NamedType),
     Slice { line: usize, element: Box<Type> },
-    Object(Name),
-    ReferenceToObject(Name),
+    Object(Box<Object>),
+    ReferenceToObject(Box<Object>),
+}
+
+#[derive(Debug, PartialEq)]
+pub(crate) struct Object {
+    pub(crate) of: NamedType,
+    pub(crate) more: Vec<Name>,
 }
 
 impl Type {
@@ -143,7 +150,7 @@ impl Type {
         match self {
             Type::Value(named) | Type::Reference(named) => named.name.line,
             Type::Slice { line, .. } => *line,
-            Type::Object(name) | Type::ReferenceToObject(name) => name.line,
+            Type::Object(object) | Type::ReferenceToObject(object) => object.of.name.line,
         }
     }
 }

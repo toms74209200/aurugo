@@ -36,9 +36,9 @@ mod tests {
     };
     use crate::syntax::{
         Arm, Block, Bound, BoundArgument, Bounded, Content, Definition, Elements, Expr, Field,
-        Fields, Function, Generics, Kind, Let, Listed, LoopForm, Name, NamedType, Over, Parameter,
-        ParameterType, Path, Pattern, PatternForm, Receiver, Signature, Statement, Type, Variables,
-        Variant,
+        Fields, Function, Generics, Kind, Let, Listed, LoopForm, Name, NamedType, Object, Over,
+        Parameter, ParameterType, Path, Pattern, PatternForm, Receiver, Signature, Statement, Type,
+        Variables, Variant,
     };
 
     #[test]
@@ -120,10 +120,16 @@ mod tests {
     }
 
     #[test]
-    fn when_parse_with_dyn_then_returns_the_name_of_the_trait() {
+    fn when_parse_with_dyn_then_returns_the_names_of_its_traits() {
         let name = |text: &str| Name {
             line: 2,
             text: text.to_string(),
+        };
+        let object = |of: &str, more: &[&str]| {
+            Box::new(Object {
+                of: name(of).into(),
+                more: more.iter().map(|other| name(other)).collect(),
+            })
         };
         let boxed = |object| {
             let name = name("Box");
@@ -131,10 +137,17 @@ mod tests {
             Type::Value(NamedType { name, arguments })
         };
         let cases = [
-            ("&dyn T", Type::ReferenceToObject(name("T"))),
-            ("&'a dyn m::T", Type::ReferenceToObject(name("m::T"))),
-            ("Box<dyn T>", boxed(Type::Object(name("T")))),
-            ("Box<&dyn T>", boxed(Type::ReferenceToObject(name("T")))),
+            ("&dyn T", Type::ReferenceToObject(object("T", &[]))),
+            ("&'a dyn m::T", Type::ReferenceToObject(object("m::T", &[]))),
+            ("Box<dyn T>", boxed(Type::Object(object("T", &[])))),
+            (
+                "Box<dyn T + 'a + m::U + V>",
+                boxed(Type::Object(object("T", &["m::U", "V"]))),
+            ),
+            (
+                "Box<&dyn T>",
+                boxed(Type::ReferenceToObject(object("T", &[]))),
+            ),
         ];
         for (written, expected) in cases {
             let source = format!("fn f() ->\n{written} {{}}");
@@ -195,7 +208,6 @@ mod tests {
             ("#[derive(a::B)] struct S {}", "::", ")"),
             ("#[derive] struct S {}", "]", "("),
             ("impl S { const A: u8 = 1; }", "const", "a function"),
-            ("trait A<T> {}", "T", ">"),
             ("trait A { type T; }", "type", "a function"),
             ("trait A { fn f(&self) }", "}", "{"),
             ("impl A for &S {}", "&", "a name"),

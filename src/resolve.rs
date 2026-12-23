@@ -29,7 +29,7 @@ struct Types<'a> {
     defined: &'a HashMap<&'a str, TypeId>,
     definitions: &'a [syntax::Definition],
     traits: &'a HashMap<&'a str, TraitId>,
-    written_traits: &'a [syntax::Trait],
+    written_traits: &'a [WrittenTrait<'a>],
     parameters: &'a [BoundedParameter],
     own: Option<Own<'a>>,
 }
@@ -231,6 +231,16 @@ struct Source<'a, Body = syntax::Block> {
     body: &'a Body,
 }
 
+struct WrittenTrait<'a> {
+    source: &'a syntax::Trait,
+    methods: Vec<WrittenMethod<'a>>,
+}
+
+struct WrittenMethod<'a> {
+    source: &'a syntax::AssociatedFunction<Option<syntax::Block>>,
+    name: ExportedName,
+}
+
 struct DeclaredTrait<'a> {
     source: &'a syntax::Trait,
     methods: Vec<DeclaredMethod<'a>>,
@@ -310,11 +320,12 @@ pub(crate) fn resolve(source: &syntax::File) -> Result<Program, Error> {
         .iter()
         .map(|defined| defined.name.text.as_str());
     let traits: HashMap<&str, TraitId> = trait_names.zip((0..).map(TraitId)).collect();
+    let written_traits = associated::written(&ids, source)?;
     let types = Types {
         defined: &ids,
         definitions: &source.definitions,
         traits: &traits,
-        written_traits: &source.traits,
+        written_traits: &written_traits,
         parameters: &[],
         own: None,
     };
@@ -427,7 +438,7 @@ pub(crate) fn resolve(source: &syntax::File) -> Result<Program, Error> {
         when_cloned: sharing(&declarations, Derived::Clone),
         when_compared: sharing(&declarations, Derived::Equality),
     };
-    let traits = associated::traits(types, &declarations, source)?;
+    let traits = associated::traits(types)?;
     let associated = associated::functions(types, &declarations, &traits, source)?;
     let by_functions = associated.iter().filter_map(|(_, associated)| {
         let Associated { owner, .. } = associated;
@@ -1032,7 +1043,20 @@ fn ty(types: Types<'_>, written: &syntax::Type) -> Result<Type, Error> {
         let reason = Reason::Meaning { construct, name };
         Error { line, reason }
     };
-    let object = |name: &syntax::Name| {
+    let object = |syntax::Object { of, more }: &syntax::Object| {
+        let name = &of.name;
+        if !more.is_empty() {
+            let traits = std::iter::once(name).chain(more);
+            let traits: Vec<&str> = traits.map(|name| name.text.as_str()).collect();
+            let (line, text) = (name.line, traits.join(" + "));
+            return Err(unsupported(
+                "dyn of several traits",
+                &syntax::Name { line, text },
+            ));
+        }
+        if !of.arguments.is_empty() {
+            return Err(unsupported("dyn of the generic trait", name));
+        }
         let id = types.traits.get(name.text.as_str());
         let id = id.ok_or_else(|| unsupported("dyn of", name))?;
         Ok(Type::Object(*id))
@@ -1063,8 +1087,8 @@ fn ty(types: Types<'_>, written: &syntax::Type) -> Result<Type, Error> {
             });
             Ok(Type::Slice(element?))
         }
-        syntax::Type::Object(name) => object(name),
-        syntax::Type::ReferenceToObject(name) => Ok(Type::Reference(Rc::new(object(name)?))),
+        syntax::Type::Object(written) => object(written),
+        syntax::Type::ReferenceToObject(written) => Ok(Type::Reference(Rc::new(object(written)?))),
     }
 }
 

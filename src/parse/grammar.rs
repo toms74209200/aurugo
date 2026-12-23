@@ -13,8 +13,8 @@ use crate::primitive::{Arithmetic, Division, Equality, Limit, Logical, Operator,
 use crate::syntax::{
     Arm, AssociatedFunction, Block, Bound, BoundArgument, Bounded, Content, Definition, Elements,
     Expr, Field, FieldPatterns, Fields, File, Function, Generics, Implementation, Kind, Let,
-    Listed, LoopForm, Name, NamedType, Over, Parameter, ParameterType, Path, Pattern, PatternForm,
-    Receiver, Signature, Statement, Trait, Type, Variables, Variant,
+    Listed, LoopForm, Name, NamedType, Object, Over, Parameter, ParameterType, Path, Pattern,
+    PatternForm, Receiver, Signature, Statement, Trait, Type, Variables, Variant,
 };
 
 enum Item {
@@ -152,13 +152,6 @@ fn definition(input: Input<'_>) -> Parsed<'_, Definition> {
     definition(input)
 }
 
-fn lifetimes(input: Input<'_>) -> Parsed<'_, ()> {
-    let outlived = sequence((symbol(":"), separated(lifetime, symbol("+"))), |(_, _)| ());
-    let declared = sequence((lifetime, optional(outlived)), |(_, _)| ());
-    let declared = expecting("a lifetime", declared);
-    map(enclosed("<", separated(declared, symbol(",")), ">"), |_| ())(input)
-}
-
 fn listed_bounds(input: Input<'_>) -> Parsed<'_, Vec<Bound>> {
     let arguments = enclosed("<", separated(argument, symbol(",")), ">");
     let parts = (name, many(after_name), optional(arguments));
@@ -200,7 +193,7 @@ fn argument(input: Input<'_>) -> Parsed<'_, BoundArgument> {
     either((
         named,
         map(reference, BoundArgument::Type),
-        map(object, |name| BoundArgument::Type(Type::Object(name))),
+        map(object, |object| BoundArgument::Type(Type::Object(object))),
     ))(input)
 }
 
@@ -307,7 +300,7 @@ fn parameter_type(input: Input<'_>) -> Parsed<'_, ParameterType> {
     either((
         sequence(parts, |(_, _, to)| to),
         map(implementor, ParameterType::Implementor),
-        map(object, |name| ParameterType::Type(Type::Object(name))),
+        map(object, |object| ParameterType::Type(Type::Object(object))),
         named_type(|named| ParameterType::Type(Type::Value(named))),
     ))(input)
 }
@@ -337,15 +330,20 @@ fn definition_of_trait(input: Input<'_>) -> Parsed<'_, Trait> {
     let parts = (
         keyword("trait"),
         name,
-        optional(lifetimes),
+        optional(type_parameters),
         optional(supertraits),
+        optional(conditions),
         functions,
     );
-    let definition = sequence(parts, |(_, name, _, supertraits, functions)| Trait {
-        name,
-        supertraits: supertraits.unwrap_or_default(),
-        functions,
-    });
+    let definition = sequence(
+        parts,
+        |(_, name, declared, supertraits, conditions, functions)| Trait {
+            name,
+            generics: Generics::new(declared, conditions),
+            supertraits: supertraits.unwrap_or_default(),
+            functions,
+        },
+    );
     definition(input)
 }
 
@@ -482,16 +480,15 @@ fn named_type<'a, T>(build: impl Fn(NamedType) -> T) -> impl Parser<'a, T> {
     })
 }
 
-fn object(input: Input<'_>) -> Parsed<'_, Name> {
-    let lifetime = sequence((symbol("+"), lifetime), |(_, _)| ());
-    let parts = (
-        keyword("dyn"),
-        name,
-        many(after_name),
-        optional(lifetimes),
-        many(lifetime),
-    );
-    sequence(parts, |(_, first, more, _, _)| (first, more).into())(input)
+fn object(input: Input<'_>) -> Parsed<'_, Box<Object>> {
+    let another = sequence((name, many(after_name)), |name| Some(name.into()));
+    let another = either((map(lifetime, |()| None), another));
+    let another = sequence((symbol("+"), another), |(_, another)| another);
+    let parts = (keyword("dyn"), named_type(identity), many(another));
+    sequence(parts, |(_, of, more)| {
+        let more = more.into_iter().flatten().collect();
+        Box::new(Object { of, more })
+    })(input)
 }
 
 fn slice(input: Input<'_>) -> Parsed<'_, Type> {

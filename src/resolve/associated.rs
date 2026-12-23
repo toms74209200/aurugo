@@ -2,54 +2,80 @@ use std::collections::{HashMap, HashSet};
 
 use crate::error::{Error, Reason};
 use crate::names::ExportedName;
-use crate::program::{FunctionId, Position, Type};
+use crate::program::{FunctionId, Position, Type, TypeId};
 use crate::resolve::{
-    Associated, Conversion, Declaration, DeclaredFunction, DeclaredMethod, DeclaredTrait, Inside,
-    Own, Owner, Signature, Source, Types, generics, ty, value_type,
+    Associated, Conversion, Declaration, DeclaredFunction, DeclaredMethod, DeclaredTrait, Own,
+    Owner, Signature, Source, Types, WrittenMethod, WrittenTrait, generics, ty, value_type,
 };
 use crate::syntax;
 
-pub(super) fn traits<'a>(
-    types: Types<'_>,
-    declarations: &[Declaration<'_>],
+pub(super) fn written<'a>(
+    defined: &HashMap<&str, TypeId>,
     source: &'a syntax::File,
-) -> Result<Vec<DeclaredTrait<'a>>, Error> {
+) -> Result<Vec<WrittenTrait<'a>>, Error> {
     let traits = source.traits.iter().map(|source_of_trait| {
         let unsupported = |construct, name: &syntax::Name| {
             let line = name.line;
             let name = name.text.clone();
             let reason = Reason::Meaning { construct, name };
-            Error { line, reason }
+            Err(Error { line, reason })
         };
+        if source_of_trait.generics != syntax::Generics::default() {
+            return unsupported("generic trait", &source_of_trait.name);
+        }
         if let Some(name) = source_of_trait.supertraits.first() {
-            return Err(unsupported("supertrait", name));
+            return unsupported("supertrait", name);
         }
         let implementations = source.implementations.iter().filter(|implementation| {
             let implemented = implementation.implemented.as_ref();
             implemented.is_some_and(|named| named.name.text == source_of_trait.name.text)
         });
-        let implementing = implementations.filter_map(|found| types.get(&found.of.name.text));
-        let implementing = implementing.map(|ty| &declarations[ty.0]);
+        let implementing =
+            implementations.filter_map(|found| defined.get(found.of.name.text.as_str()));
+        let implementing = implementing.map(|ty| &source.definitions[ty.0]);
         let implementing: Vec<_> = implementing.collect();
         let methods = source_of_trait.functions.iter().map(|function| {
-            let (signature, body) = (&function.signature, &function.body);
-            let construct = "trait function without self";
-            let receiver = function.receiver;
-            let receiver = receiver.ok_or_else(|| unsupported(construct, &signature.name))?;
-            if let Some(parameter) = signature.generics.parameters.first() {
-                let construct = "type parameter of a trait function";
-                return Err(unsupported(construct, &parameter.name));
-            }
-            let name = method(&implementing, &signature.name.text);
-            Ok(DeclaredMethod {
-                source: Source { signature, body },
-                receiver,
-                name,
-                signature: Signature::new(types, signature)?,
-            })
+            let name = method(&implementing, &function.signature.name.text);
+            let source = function;
+            WrittenMethod { source, name }
         });
-        Ok(DeclaredTrait {
+        Ok(WrittenTrait {
             source: source_of_trait,
+            methods: methods.collect(),
+        })
+    });
+    traits.collect()
+}
+
+pub(super) fn traits<'a>(types: Types<'a>) -> Result<Vec<DeclaredTrait<'a>>, Error> {
+    let traits = types.written_traits.iter().map(|written| {
+        let methods = written
+            .methods
+            .iter()
+            .map(|WrittenMethod { source, name }| {
+                let (signature, body) = (&source.signature, &source.body);
+                let unsupported = |construct, name: &syntax::Name| {
+                    let line = name.line;
+                    let name = name.text.clone();
+                    let reason = Reason::Meaning { construct, name };
+                    Error { line, reason }
+                };
+                let construct = "trait function without self";
+                let receiver = source.receiver;
+                let receiver = receiver.ok_or_else(|| unsupported(construct, &signature.name))?;
+                if let Some(parameter) = signature.generics.parameters.first() {
+                    let construct = "type parameter of a trait function";
+                    return Err(unsupported(construct, &parameter.name));
+                }
+                Ok(DeclaredMethod {
+                    source: Source { signature, body },
+                    receiver,
+                    name: name.clone(),
+                    signature: Signature::new(types, signature)?,
+                })
+            });
+        Ok(DeclaredTrait {
+            source: written.source,
             methods: methods.collect::<Result<_, _>>()?,
         })
     });
@@ -137,7 +163,9 @@ pub(super) fn functions<'a>(
                     ExportedName::inside(&declaration.rust_name.text, rust_name)
                 }
                 (Some((_, Position::BeforeName)), Some(name)) => (*name).clone(),
-                (Some((_, Position::BeforeName)), None) => method(&[declaration], rust_name),
+                (Some((_, Position::BeforeName)), None) => {
+                    method(&[&types.definitions[ty.0]], rust_name)
+                }
             };
             let implemented = implementation.implemented.as_ref();
             let implemented =
@@ -250,20 +278,22 @@ fn words(ty: &syntax::Type) -> String {
             words.collect::<Vec<_>>().join("_")
         }
         syntax::Type::Slice { element, .. } => format!("slice_{}", words(element)),
-        syntax::Type::Object(name) | syntax::Type::ReferenceToObject(name) => last(name),
+        syntax::Type::Object(object) | syntax::Type::ReferenceToObject(object) => {
+            last(&object.of.name)
+        }
     }
 }
 
-fn method(declarations: &[&Declaration<'_>], rust_name: &str) -> ExportedName {
+fn method(definitions: &[&syntax::Definition], rust_name: &str) -> ExportedName {
     let name = ExportedName::from(rust_name);
-    let declarations = declarations.iter();
-    let mut declarations =
-        declarations.filter(|declaration| !matches!(declaration.inside, Inside::Variants(_)));
-    let is_field = declarations.any(|declaration| {
-        let fields = declaration.fields();
-        fields.iter().any(|field| field.stored.name == name)
+    let mut fields = definitions.iter().flat_map(|definition| {
+        let fields: &[syntax::Field] = match &definition.content {
+            syntax::Content::Struct(fields) => fields,
+            syntax::Content::Enum(_) => &[],
+        };
+        fields.iter().map(|field| field.name.text.as_str())
     });
-    match is_field {
+    match fields.any(|field| ExportedName::from(field) == name) {
         true => name.getter(),
         false => name,
     }

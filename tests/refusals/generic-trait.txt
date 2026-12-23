@@ -1,1 +1,1 @@
-line 1: unsupported: `T`, expected >
+line 1: unsupported: generic trait `Holds`
