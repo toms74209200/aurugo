@@ -171,7 +171,7 @@ impl Lowering<'_, '_> {
         let is_changed = self.changes.reach(started, &go::Expr::Local(name.clone()));
         let discard =
             (is_changed && !is_read).then(|| go::Statement::Discard(go::Expr::Local(name.clone())));
-        let ty = ty(self.support.definitions, counted);
+        let ty = ty(self.support.named, counted);
         let from_zero = matches!(start, go::Expr::Integer { magnitude: 0, .. });
         if let (Limit::Excluded, true) = (limit, from_zero) {
             let clause = go::Clause::Range {

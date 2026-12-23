@@ -11,6 +11,8 @@ pub(crate) struct Name {
 pub(crate) struct File {
     pub(crate) uses: Vec<Name>,
     pub(crate) definitions: Vec<Definition>,
+    pub(crate) traits: Vec<Trait>,
+    pub(crate) implementations: Vec<Implementation>,
     pub(crate) functions: Vec<Function>,
 }
 
@@ -48,10 +50,43 @@ pub(crate) struct Field {
 
 #[derive(Debug, PartialEq)]
 pub(crate) struct Function {
+    pub(crate) signature: Signature,
+    pub(crate) body: Block,
+}
+
+#[derive(Debug, PartialEq)]
+pub(crate) struct Signature {
     pub(crate) name: Name,
     pub(crate) parameters: Vec<Parameter>,
     pub(crate) result: Option<Type>,
-    pub(crate) body: Block,
+}
+
+#[derive(Debug, PartialEq)]
+pub(crate) struct Trait {
+    pub(crate) name: Name,
+    pub(crate) supertraits: Vec<Name>,
+    pub(crate) functions: Vec<AssociatedFunction<Option<Block>>>,
+}
+
+#[derive(Debug, PartialEq)]
+pub(crate) struct Implementation {
+    pub(crate) of: NamedType,
+    pub(crate) implemented: Option<NamedType>,
+    pub(crate) functions: Vec<AssociatedFunction>,
+}
+
+#[derive(Debug, PartialEq)]
+pub(crate) struct AssociatedFunction<Body = Block> {
+    pub(crate) receiver: Option<Receiver>,
+    pub(crate) signature: Signature,
+    pub(crate) body: Body,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum Receiver {
+    Value,
+    Reference,
+    Changing,
 }
 
 #[derive(Debug, PartialEq)]
@@ -65,6 +100,8 @@ pub(crate) enum Type {
     Value(NamedType),
     Reference(NamedType),
     Slice { line: usize, element: Box<Type> },
+    Object(Name),
+    ReferenceToObject(Name),
 }
 
 impl Type {
@@ -72,6 +109,7 @@ impl Type {
         match self {
             Type::Value(named) | Type::Reference(named) => named.name.line,
             Type::Slice { line, .. } => *line,
+            Type::Object(name) | Type::ReferenceToObject(name) => name.line,
         }
     }
 }

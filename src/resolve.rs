@@ -1,23 +1,47 @@
+mod associated;
 mod inference;
 mod unknowns;
 
 use std::collections::{HashMap, HashSet};
+use std::hash::Hash;
+use std::rc::Rc;
 
 use crate::error::{Error, Reason};
 use crate::names::ExportedName;
 use crate::primitive::{Derived, Integer};
 use crate::program::{
-    Content, Definition, Function, Need, Program, Storage, StoredField, TooManyParts, Type, TypeId,
+    Content, Definition, Function, Interface, InterfaceMethod, Need, Passing, Position, Program,
+    Storage, StoredField, TooManyParts, TraitId, Type, TypeId,
 };
 use crate::syntax;
 
 const HASH_MAP: &str = "std::collections::HashMap";
 
+#[derive(Clone, Copy)]
+struct Types<'a> {
+    defined: &'a HashMap<&'a str, TypeId>,
+    traits: &'a HashMap<&'a str, TraitId>,
+    own: Option<TypeId>,
+}
+
+impl Types<'_> {
+    fn get(&self, name: &str) -> Option<TypeId> {
+        match name {
+            "Self" => self.own,
+            _ => self.defined.get(name).copied(),
+        }
+    }
+}
+
 struct Items<'a> {
-    types: HashMap<&'a str, TypeId>,
+    types: Types<'a>,
     declarations: &'a [Declaration<'a>],
-    variants: HashMap<(&'a str, &'a str), (TypeId, Variant<'a>)>,
+    variants: HashMap<(TypeId, &'a str), Variant<'a>>,
     functions: HashMap<&'a str, &'a Signature>,
+    associated: HashMap<(TypeId, &'a str), &'a Associated>,
+    conversions: HashMap<TypeId, Vec<&'a Conversion<'a>>>,
+    traits: &'a [DeclaredTrait<'a>],
+    methods: HashMap<(TraitId, &'a str), &'a DeclaredMethod<'a>>,
     sharing: Sharing,
 }
 
@@ -43,6 +67,13 @@ struct Declaration<'a> {
 }
 
 impl Declaration<'_> {
+    fn receiver_position(&self) -> Position {
+        match self.inside {
+            Inside::Struct(_) | Inside::Units(_) => Position::BeforeName,
+            Inside::Variants(_) => Position::FirstParameter,
+        }
+    }
+
     fn fields(&self) -> Vec<&Field> {
         match &self.inside {
             Inside::Struct(fields) => fields.iter().collect(),
@@ -79,37 +110,135 @@ struct Signature {
     result: Option<Type>,
 }
 
+impl Signature {
+    fn new(
+        types: Types<'_>,
+        name: ExportedName,
+        source: &syntax::Signature,
+    ) -> Result<Self, Error> {
+        let parameters = source.parameters.iter();
+        let parameters = parameters.map(|parameter| ty(types, &parameter.ty));
+        let result = source.result.as_ref();
+        Ok(Signature {
+            name,
+            parameters: parameters.collect::<Result<_, _>>()?,
+            result: result.map(|result| ty(types, result)).transpose()?,
+        })
+    }
+}
+
+struct Source<'a, Body = syntax::Block> {
+    signature: &'a syntax::Signature,
+    body: &'a Body,
+}
+
+struct DeclaredTrait<'a> {
+    source: &'a syntax::Trait,
+    methods: Vec<DeclaredMethod<'a>>,
+}
+
+struct DeclaredMethod<'a> {
+    source: Source<'a, Option<syntax::Block>>,
+    receiver: syntax::Receiver,
+    signature: Signature,
+}
+
+impl DeclaredTrait<'_> {
+    fn passing(&self) -> Passing {
+        let mut methods = self.methods.iter();
+        match methods.any(|method| method.receiver == syntax::Receiver::Changing) {
+            true => Passing::Pointer,
+            false => Passing::Value,
+        }
+    }
+}
+
+impl From<DeclaredTrait<'_>> for Interface {
+    fn from(DeclaredTrait { source, methods }: DeclaredTrait<'_>) -> Self {
+        let methods = methods.into_iter().map(|DeclaredMethod { signature, .. }| {
+            let Signature {
+                name,
+                parameters,
+                result,
+            } = signature;
+            InterfaceMethod {
+                name,
+                parameters,
+                result,
+            }
+        });
+        Self {
+            name: ExportedName::from(source.name.text.as_str()),
+            methods: methods.collect(),
+        }
+    }
+}
+
+struct Associated {
+    owner: Owner,
+    signature: Signature,
+}
+
+struct Conversion<'a> {
+    source: Source<'a>,
+    from: Type,
+    into: TypeId,
+    signature: Signature,
+}
+
+#[derive(Clone, Copy)]
+struct Owner {
+    ty: TypeId,
+    receiver: Option<(syntax::Receiver, Position)>,
+}
+
 pub(crate) fn resolve(source: &syntax::File) -> Result<Program, Error> {
     source.uses.iter().try_for_each(used)?;
     let written = source.definitions.iter().map(|definition| &definition.name);
     let types = (0..).map(TypeId);
     let types = written.clone().map(|name| name.text.as_str()).zip(types);
-    let types: HashMap<&str, TypeId> = types.collect();
-    let written = written.chain(source.functions.iter().map(|function| &function.name));
+    let ids: HashMap<&str, TypeId> = types.collect();
+    let trait_names = source
+        .traits
+        .iter()
+        .map(|defined| defined.name.text.as_str());
+    let traits: HashMap<&str, TraitId> = trait_names.zip((0..).map(TraitId)).collect();
+    let types = Types {
+        defined: &ids,
+        traits: &traits,
+        own: None,
+    };
+    let written = written.chain(
+        source
+            .functions
+            .iter()
+            .map(|function| &function.signature.name),
+    );
+    let written = written.chain(source.traits.iter().map(|defined| &defined.name));
     let written = written.map(|name| (ExportedName::from(name.text.as_str()), name.line));
     let variants = source.definitions.iter().flat_map(|definition| {
         let variants = variants_of(definition).iter().map(|variant| &variant.name);
         variants.map(|variant| {
-            let name = ExportedName::of_variant(&definition.name.text, &variant.text);
+            let name = ExportedName::inside(&definition.name.text, &variant.text);
             (name, variant.line)
         })
     });
-    let names: Vec<(ExportedName, usize)> = written.chain(variants).collect();
+    let names = written.chain(variants);
 
     let declarations = source.definitions.iter();
     let declarations = declarations
         .map(|definition| {
             let derives = derived(&definition.derives)?;
             let inside = match &definition.content {
-                syntax::Content::Struct(written) => Inside::Struct(named(&types, written)?),
+                syntax::Content::Struct(written) => Inside::Struct(named(types, written)?),
                 syntax::Content::Enum(variants) => {
                     let variants = variants.iter().map(|variant| {
                         let rust_name = variant.name.text.as_str();
-                        let name = ExportedName::of_variant(&definition.name.text, rust_name);
+                        let name = ExportedName::inside(&definition.name.text, rust_name);
                         let fields = match &variant.fields {
                             syntax::Fields::Unit => Vec::new(),
-                            syntax::Fields::Tuple(written) => positional(&types, written)?,
-                            syntax::Fields::Named(written) => named(&types, written)?,
+                            syntax::Fields::Tuple(written) => positional(types, written)?,
+                            syntax::Fields::Named(written) => named(types, written)?,
                         };
                         Ok((rust_name, name, fields))
                     });
@@ -209,38 +338,110 @@ pub(crate) fn resolve(source: &syntax::File) -> Result<Program, Error> {
                     .collect()
             }
         };
-        let of_enum = declaration.rust_name.text.as_str();
         let variants = variants.into_iter();
-        variants.map(move |(rust_name, variant)| ((of_enum, rust_name), (TypeId(id), variant)))
+        variants.map(move |(rust_name, variant)| ((TypeId(id), rust_name), variant))
     });
     let variants = variants.collect();
+
+    let traits = associated::traits(types, &declarations, source)?;
+    let associated = associated::functions(types, &declarations, &traits, source)?;
+    let conversions = associated::conversions(types, &declarations, source)?;
+    let names = names.map(|(name, line)| ((None, name), line));
+    let fields = declarations.iter().zip(0..).flat_map(|(declaration, id)| {
+        let fields = match &declaration.inside {
+            Inside::Struct(fields) => &fields[..],
+            Inside::Units(_) | Inside::Variants(_) => &[],
+        };
+        let fields = fields.iter();
+        fields.map(move |field| ((Some(TypeId(id)), field.stored.name.clone()), field.line))
+    });
+    let converting = conversions.iter().map(|conversion| {
+        let name = conversion.signature.name.clone();
+        ((None, name), conversion.source.signature.name.line)
+    });
+    let functions = associated.iter().map(|(source, associated)| {
+        let Associated { owner, signature } = associated;
+        let of = match owner.receiver {
+            Some((_, Position::BeforeName)) => Some(owner.ty),
+            Some((_, Position::FirstParameter)) | None => None,
+        };
+        ((of, signature.name.clone()), source.signature.name.line)
+    });
+    let names = names.chain(fields).chain(functions).chain(converting);
+    let names: Vec<((Option<TypeId>, ExportedName), usize)> = names.collect();
+    let clash = |((of, name), line): ((Option<TypeId>, ExportedName), usize)| {
+        let construct = match of {
+            None => "second item named in Go",
+            Some(_) => "second field or method named in Go",
+        };
+        let name = name.to_string();
+        let reason = Reason::Meaning { construct, name };
+        Error { line, reason }
+    };
 
     let signatures = source.functions.iter();
     let signatures = signatures
         .map(|function| {
-            let parameters = function.parameters.iter();
-            let parameters = parameters.map(|parameter| ty(&types, &parameter.ty));
-            let result = function.result.as_ref();
-            Ok(Signature {
-                name: ExportedName::from(function.name.text.as_str()),
-                parameters: parameters.collect::<Result<_, _>>()?,
-                result: result.map(|result| ty(&types, result)).transpose()?,
-            })
+            let written = &function.signature;
+            let name = ExportedName::from(written.name.text.as_str());
+            Signature::new(types, name, written)
         })
         .collect::<Result<Vec<_>, _>>()?;
 
     let rust_names = source.functions.iter();
-    let rust_names = rust_names.map(|function| function.name.text.as_str());
+    let rust_names = rust_names.map(|function| function.signature.name.text.as_str());
+    let methods = traits
+        .iter()
+        .zip((0..).map(TraitId))
+        .flat_map(|(declared, id)| {
+            let methods = declared.methods.iter();
+            methods.map(move |method| ((id, method.source.signature.name.text.as_str()), method))
+        });
+    let by_result = conversions
+        .iter()
+        .fold(HashMap::new(), |mut by_result, conversion| {
+            let conversions = by_result.entry(conversion.into).or_insert_with(Vec::new);
+            conversions.push(conversion);
+            by_result
+        });
     let items = Items {
         types,
+        conversions: by_result,
+        traits: &traits,
+        methods: methods.collect(),
         declarations: &declarations,
         variants,
         functions: rust_names.zip(&signatures).collect(),
+        associated: associated
+            .iter()
+            .map(|(source, associated)| {
+                let name = source.signature.name.text.as_str();
+                ((associated.owner.ty, name), associated)
+            })
+            .collect(),
         sharing,
     };
     let functions = source.functions.iter().zip(&signatures);
-    let functions =
-        functions.map(|(function, signature)| inference::function(&items, signature, function));
+    let functions = functions.map(|(function, signature)| {
+        let source = Source {
+            signature: &function.signature,
+            body: &function.body,
+        };
+        inference::function(&items, None, signature, &source)
+    });
+    let converting = conversions.iter().map(|conversion| {
+        let owner = Owner {
+            ty: conversion.into,
+            receiver: None,
+        };
+        let signature = &conversion.signature;
+        inference::function(&items, Some(owner), signature, &conversion.source)
+    });
+    let associated = associated.iter().map(|(source, associated)| {
+        let Associated { owner, signature } = associated;
+        inference::function(&items, Some(*owner), signature, source)
+    });
+    let functions = associated.chain(converting).chain(functions);
     let functions: Vec<Function> = functions.collect::<Result<_, _>>()?;
     let sharing = items.sharing;
     let definitions = declarations.into_iter().zip(0..);
@@ -249,8 +450,9 @@ pub(crate) fn resolve(source: &syntax::File) -> Result<Program, Error> {
             let fields = fields.into_iter();
             fields.map(|field| (field.stored.name, field.ty)).collect()
         };
-        let mut methods = declaration.derives;
-        methods.retain(|derived| sharing.of(*derived).contains(&TypeId(id)));
+        let methods = declaration.derives.into_iter();
+        let methods = methods.filter(|derived| sharing.of(*derived).contains(&TypeId(id)));
+        let methods = methods.collect();
         let content = match declaration.inside {
             Inside::Struct(fields) => {
                 let fields = fields.into_iter();
@@ -274,6 +476,7 @@ pub(crate) fn resolve(source: &syntax::File) -> Result<Program, Error> {
     });
     let program = Program {
         definitions: definitions.collect(),
+        traits: traits.into_iter().map(Interface::from).collect(),
         functions,
     };
     let reserved = program.library().into_iter().flat_map(|library| {
@@ -281,15 +484,14 @@ pub(crate) fn resolve(source: &syntax::File) -> Result<Program, Error> {
         [library.name()].into_iter().chain(functions)
     });
     let reserved: Vec<ExportedName> = reserved.map(ExportedName::from).collect();
-    let clash = names.iter().find(|(name, _)| reserved.contains(name));
-    let clash = clash.cloned().or_else(|| repeated(names));
-    if let Some((name, line)) = clash {
-        let construct = "second item named in Go";
-        let name = name.to_string();
-        let reason = Reason::Meaning { construct, name };
-        return Err(Error { line, reason });
+    let is_reserved = |((of, name), _): &&((Option<TypeId>, ExportedName), usize)| {
+        of.is_none() && reserved.contains(name)
+    };
+    let reserved = names.iter().find(is_reserved).cloned();
+    match reserved.or_else(|| repeated(names)) {
+        Some(name) => Err(clash(name)),
+        None => Ok(program),
     }
-    Ok(program)
 }
 
 fn used(name: &syntax::Name) -> Result<(), Error> {
@@ -312,7 +514,7 @@ fn variants_of(definition: &syntax::Definition) -> &[syntax::Variant] {
     }
 }
 
-fn named(types: &HashMap<&str, TypeId>, written: &[syntax::Field]) -> Result<Vec<Field>, Error> {
+fn named(types: Types<'_>, written: &[syntax::Field]) -> Result<Vec<Field>, Error> {
     let names = written.iter().map(|field| &field.name);
     let names = names.map(|name| (ExportedName::from(name.text.as_str()), name.line));
     if let Some((name, line)) = repeated(names) {
@@ -335,10 +537,7 @@ fn named(types: &HashMap<&str, TypeId>, written: &[syntax::Field]) -> Result<Vec
     fields.collect()
 }
 
-fn positional(
-    types: &HashMap<&str, TypeId>,
-    written: &[syntax::Type],
-) -> Result<Vec<Field>, Error> {
+fn positional(types: Types<'_>, written: &[syntax::Type]) -> Result<Vec<Field>, Error> {
     let fields = written.iter().enumerate().map(|(position, written)| {
         Ok(Field {
             line: written.line(),
@@ -353,9 +552,9 @@ fn positional(
     fields.collect()
 }
 
-fn repeated(
-    names: impl IntoIterator<Item = (ExportedName, usize)>,
-) -> Option<(ExportedName, usize)> {
+fn repeated<Name: Eq + Hash>(
+    names: impl IntoIterator<Item = (Name, usize)>,
+) -> Option<(Name, usize)> {
     let mut names = names.into_iter();
     let taken = names.try_fold(HashMap::new(), |mut taken, (name, line)| {
         match taken.get(&name).copied() {
@@ -418,7 +617,12 @@ fn key_that_shares(
 ) -> Option<String> {
     let inside = |ty: &Type| key_that_shares(declarations, sharing, ty);
     match ty {
-        Type::Bool | Type::Integer(_) | Type::Str | Type::String | Type::Defined(_) => None,
+        Type::Bool
+        | Type::Integer(_)
+        | Type::Str
+        | Type::String
+        | Type::Defined(_)
+        | Type::Object(_) => None,
         Type::Reference(to) | Type::Option(to) | Type::Vec(to) | Type::Slice(to) => inside(to),
         Type::Result(value, error) => inside(value).or_else(|| inside(error)),
         Type::HashMap(key, value) => {
@@ -435,7 +639,7 @@ fn part_that_shares(
 ) -> Option<String> {
     let inside = |ty: &Type| part_that_shares(declarations, sharing, ty);
     match ty {
-        Type::Bool | Type::Integer(_) | Type::Str | Type::String => None,
+        Type::Bool | Type::Integer(_) | Type::Str | Type::String | Type::Object(_) => None,
         Type::Defined(id) => {
             let shares = sharing.when_compared.contains(id);
             shares.then(|| declarations[id.0].rust_name.text.clone())
@@ -508,6 +712,7 @@ fn defined(ty: &Type) -> Vec<TypeId> {
         | Type::Integer(_)
         | Type::Str
         | Type::String
+        | Type::Object(_)
         | Type::Vec(_)
         | Type::Slice(_)
         | Type::HashMap(..) => Vec::new(),
@@ -522,6 +727,7 @@ fn contained(ty: &Type) -> Option<TypeId> {
         | Type::Integer(_)
         | Type::Str
         | Type::String
+        | Type::Object(_)
         | Type::Option(_)
         | Type::Result(..)
         | Type::Vec(_)
@@ -530,12 +736,17 @@ fn contained(ty: &Type) -> Option<TypeId> {
     }
 }
 
-fn ty(types: &HashMap<&str, TypeId>, written: &syntax::Type) -> Result<Type, Error> {
+fn ty(types: Types<'_>, written: &syntax::Type) -> Result<Type, Error> {
     let unsupported = |construct, name: &syntax::Name| {
         let line = name.line;
         let name = name.text.clone();
         let reason = Reason::Meaning { construct, name };
         Error { line, reason }
+    };
+    let object = |name: &syntax::Name| {
+        let id = types.traits.get(name.text.as_str());
+        let id = id.ok_or_else(|| unsupported("dyn of", name))?;
+        Ok(Type::Object(*id))
     };
     let too_large = "size of the type inside";
     match written {
@@ -562,13 +773,12 @@ fn ty(types: &HashMap<&str, TypeId>, written: &syntax::Type) -> Result<Type, Err
             });
             Ok(Type::Slice(element?))
         }
+        syntax::Type::Object(name) => object(name),
+        syntax::Type::ReferenceToObject(name) => Ok(Type::Reference(Rc::new(object(name)?))),
     }
 }
 
-fn value_type(
-    types: &HashMap<&str, TypeId>,
-    named: &syntax::NamedType,
-) -> Result<Option<Type>, Error> {
+fn value_type(types: Types<'_>, named: &syntax::NamedType) -> Result<Option<Type>, Error> {
     let syntax::NamedType { name, arguments } = named;
     let unsupported = |construct| {
         let line = name.line;
@@ -583,9 +793,10 @@ fn value_type(
     let argument = |written| inside(ty(types, written)?);
     let text = name.text.as_str();
     Ok(match (types.get(text), text, arguments.as_slice()) {
-        (Some(id), _, []) => Some(Type::Defined(*id)),
+        (Some(id), _, []) => Some(Type::Defined(id)),
         (None, "bool", []) => Some(Type::Bool),
         (None, "String", []) => Some(Type::String),
+        (None, "Box", [object @ syntax::Type::Object(_)]) => Some(ty(types, object)?),
         (None, "Option", [value]) => Some(Type::Option(argument(value)?)),
         (None, "Vec", [element]) => Some(Type::Vec(argument(element)?)),
         (None, "HashMap" | HASH_MAP, [key, value]) => {
@@ -629,8 +840,8 @@ mod tests {
     use crate::parse::parse;
     use crate::primitive::{Arithmetic, Equality, Logical, Operator, Ordering, Sign};
     use crate::program::{
-        Block, Constructed, Control, Expr, Failure, Kind, Let, Local, LocalId, Statement,
-        StrMethod, Usage,
+        Block, Call, Callee, Constructed, Control, Expr, Failure, Kind, Let, Local, LocalId,
+        Statement, StrMethod, Usage,
     };
 
     #[test]
@@ -655,6 +866,7 @@ mod tests {
             let source = format!("fn f(a: {written}) -> {written} {{ a }}");
             let expected = Function {
                 name: ExportedName::from("f"),
+                receiver: None,
                 parameters: vec![LocalId(0)],
                 locals: vec![Local {
                     name: "a".to_string(),
@@ -676,6 +888,7 @@ mod tests {
                 program,
                 Ok(Program {
                     definitions: vec![],
+                    traits: vec![],
                     functions,
                 }),
                 "{written}"
@@ -1362,8 +1575,8 @@ mod tests {
     fn when_resolve_with_call_then_returns_go_name_with_typed_arguments() {
         let source = "fn is_low(a: u8, b: bool) -> bool { !is_low(1, b) }";
         let functions = resolve(&parse(source).unwrap()).unwrap().functions;
-        let call = Kind::Call {
-            function: ExportedName::from("is_low"),
+        let call = Kind::Call(Call {
+            callee: Callee::Function(ExportedName::from("is_low")),
             arguments: vec![
                 Expr {
                     ty: Type::Integer(Integer::U8),
@@ -1378,7 +1591,7 @@ mod tests {
                     kind: Kind::Local(LocalId(1)),
                 },
             ],
-        };
+        });
         let expected = Box::new(Expr {
             ty: Type::Bool,
             kind: Kind::Not(Box::new(Expr {

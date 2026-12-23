@@ -1,0 +1,1 @@
+line 20: unsupported: second field or method named in Go `Go`

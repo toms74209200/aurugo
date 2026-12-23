@@ -9,8 +9,8 @@ use crate::library::Constructor;
 use crate::names::ExportedName;
 use crate::primitive::{Arithmetic, Derived, Integer, Operator, Sign};
 use crate::program::{
-    Block, Constructed, Control, Expr, Failure, Function, Kind, Local, LocalId, Lookup,
-    StoredField, StrMethod, Type, Usage,
+    Block, Call, Callee, Constructed, Control, Expr, Failure, Function, Kind, Local, LocalId,
+    Lookup, Passing, Position, Receiver, Statement, StoredField, StrMethod, Type, TypeId, Usage,
 };
 use crate::resolve::inference::methods::Sought;
 use crate::resolve::inference::statements::{Enclosing, End, Evaluated};
@@ -18,7 +18,8 @@ use crate::resolve::unknowns::{
     Inferred, Key, Literal, Mismatch, Origin, Slot, Unknown, Unknowns, Unsolved, Value,
 };
 use crate::resolve::{
-    Declaration, Field, HASH_MAP, Inside, Items, Signature, Variant, integer, part_that_shares,
+    Associated, Conversion, Declaration, Field, HASH_MAP, Inside, Items, Owner, Signature, Source,
+    Types, Variant, integer, part_that_shares,
 };
 use crate::syntax;
 
@@ -71,7 +72,7 @@ fn without_derive<'a>(
             inside(left).or_else(|| inside(right))
         }
         (Type::Reference(_) | Type::Slice(_), Derived::Clone)
-        | (Type::Bool | Type::Integer(_) | Type::Str | Type::String, _) => None,
+        | (Type::Bool | Type::Integer(_) | Type::Str | Type::String | Type::Object(_), _) => None,
     }
 }
 
@@ -86,6 +87,8 @@ fn str_method(name: &str) -> Option<(StrMethod, Value)> {
 
 struct Inference<'a> {
     items: &'a Items<'a>,
+    types: Types<'a>,
+    changing: Option<LocalId>,
     locals: Vec<(String, Inferred)>,
     reads: Vec<LocalId>,
     visible: Vec<LocalId>,
@@ -98,34 +101,74 @@ struct Inference<'a> {
 
 pub(crate) fn function(
     items: &Items<'_>,
+    owner: Option<Owner>,
     signature: &Signature,
-    source: &syntax::Function,
+    Source {
+        signature: written,
+        body: source,
+    }: &Source<'_>,
 ) -> Result<Function, Error> {
     let mut unknowns = Unknowns::default();
-    let parameters = source.parameters.iter().zip(&signature.parameters);
+    let receiver = owner.and_then(|owner| {
+        let (receiver, position) = owner.receiver?;
+        Some(Receiver {
+            local: LocalId(0),
+            position,
+            passing: match receiver {
+                syntax::Receiver::Value | syntax::Receiver::Reference => Passing::Value,
+                syntax::Receiver::Changing => Passing::Pointer,
+            },
+        })
+    });
+    let own = owner.and_then(|Owner { ty, receiver }| {
+        let ty = Inferred::Value(Value::Defined(ty));
+        let (receiver, _) = receiver?;
+        let ty = match receiver {
+            syntax::Receiver::Value => ty,
+            syntax::Receiver::Reference | syntax::Receiver::Changing => {
+                unknowns.reference(written.name.line, ty)
+            }
+        };
+        Some(("self".to_string(), ty))
+    });
+    let parameters = written.parameters.iter().zip(&signature.parameters);
     let locals = parameters.map(|(syntax::Parameter { name, .. }, ty)| {
         let ty = unknowns.declared(name.line, ty);
         (name.text.clone(), ty)
     });
-    let locals: Vec<(String, Inferred)> = locals.collect();
-    let parameters: Vec<LocalId> = (0..locals.len()).map(LocalId).collect();
+    let locals = locals.collect::<Vec<_>>().into_iter();
+    let locals: Vec<(String, Inferred)> = own.into_iter().chain(locals).collect();
+    let visible: Vec<LocalId> = (0..locals.len()).map(LocalId).collect();
+    let parameters = visible[usize::from(receiver.is_some())..].to_vec();
 
-    let line = source.name.line;
+    let line = written.name.line;
     let result = signature.result.as_ref();
     let result = result.map(|ty| unknowns.declared(line, ty));
     let mut inference = Inference {
         items,
+        types: Types {
+            own: owner.map(|owner| owner.ty),
+            ..items.types
+        },
+        changing: match receiver {
+            Some(Receiver {
+                local,
+                passing: Passing::Pointer,
+                ..
+            }) => Some(local),
+            _ => None,
+        },
         locals,
         reads: Vec::new(),
-        visible: parameters.clone(),
+        visible,
         unknowns,
         obligations: Vec::new(),
         sought: Vec::new(),
         result,
         loops: Vec::new(),
     };
-    let body = inference.block(&source.body, result)?;
-    let line = source.body.value.as_ref().map_or(line, |value| value.line);
+    let body = inference.block(source, result)?;
+    let line = source.value.as_ref().map_or(line, |value| value.line);
     inference.returned(line, body.ty())?;
 
     for sought in std::mem::take(&mut inference.sought) {
@@ -179,6 +222,7 @@ pub(crate) fn function(
     });
     Ok(Function {
         name: signature.name.clone(),
+        receiver,
         parameters,
         locals: locals.collect(),
         result: signature.result.clone(),
@@ -239,14 +283,16 @@ impl<'a> Inference<'a> {
         } = path;
         let line = definition.line;
         let (definition, variant) = (definition.text.as_str(), variant.text.as_str());
-        if !self.items.types.contains_key(definition)
+        let ty = self.types.get(definition);
+        if ty.is_none()
             && let Some(constructor) = Constructor::new(variant)
             && constructor.library().name() == definition
         {
             let (ty, constructed) = self.constructed(line, constructor, expected);
             return Ok((ty, OpenVariant::Constructed(constructed)));
         }
-        let Some((id, found)) = self.items.variants.get(&(definition, variant)).copied() else {
+        let found = ty.and_then(|id| Some((id, *self.items.variants.get(&(id, variant))?)));
+        let Some((id, found)) = found else {
             let construct = "path";
             let name = format!("{definition}::{variant}");
             let reason = Reason::Meaning { construct, name };
@@ -259,6 +305,38 @@ impl<'a> Inference<'a> {
             }
         };
         Ok((Value::Defined(id), variant))
+    }
+
+    fn associated<'s>(
+        &self,
+        path: &syntax::Path,
+        fields: &'s syntax::Fields<syntax::Expr, (syntax::Name, syntax::Expr)>,
+    ) -> Option<(&'a Associated, &'s [syntax::Expr])> {
+        let syntax::Fields::Tuple(arguments) = fields else {
+            return None;
+        };
+        let ty = self.types.get(&path.definition.text)?;
+        let associated = self
+            .items
+            .associated
+            .get(&(ty, path.variant.text.as_str()))?;
+        Some((associated, arguments))
+    }
+
+    fn called(
+        &mut self,
+        line: usize,
+        signature: &Signature,
+        call: Call<Inferred, Unknown>,
+    ) -> Evaluated {
+        match &signature.result {
+            None => Statement::Call(call).into(),
+            Some(result) => {
+                let ty = self.unknowns.declared(line, result);
+                let kind = Kind::Call(call);
+                Expr { ty, kind }.into()
+            }
+        }
     }
 
     fn arguments(
@@ -485,7 +563,83 @@ impl<'a> Inference<'a> {
         }
     }
 
+    fn conversion(&mut self, line: usize, into: TypeId, found: Inferred) -> Option<ExportedName> {
+        let conversions = self.items.conversions.get(&into)?;
+        let fitting = |open_fits: fn(Integer) -> bool| {
+            let conversions = conversions.iter().copied();
+            let conversions = conversions
+                .filter(|conversion| self.unknowns.fits(found, &conversion.from, &open_fits));
+            conversions.collect::<Vec<&Conversion<'_>>>()
+        };
+        let every = fitting(|_| true);
+        let of_default = fitting(|integer| integer == Integer::I32);
+        let conversion = match (every.as_slice(), of_default.as_slice()) {
+            ([conversion], _) | (_, [conversion]) => conversion,
+            _ => return None,
+        };
+        let from = self.unknowns.declared(line, &conversion.from);
+        self.unknowns.equate(found, from).ok()?;
+        Some(conversion.signature.name.clone())
+    }
+
+    fn dereferenced(&self, line: usize, operand: OpenExpr) -> Result<OpenExpr, Error> {
+        let reason = match self.unknowns.found(operand.ty) {
+            Inferred::Reference(to) => {
+                return Ok(Expr {
+                    ty: Inferred::Value(Value::Open(to)),
+                    kind: Kind::Dereference(Box::new(operand)),
+                });
+            }
+            Inferred::Value(Value::Object(_)) => return Ok(operand),
+            Inferred::Value(Value::Str) => Reason::Meaning {
+                construct: "operator on a string",
+                name: "*".to_string(),
+            },
+            Inferred::Value(_) => Reason::Types,
+        };
+        Err(Error { line, reason })
+    }
+
     fn expr(
+        &mut self,
+        source: &syntax::Expr,
+        expected: Option<Inferred>,
+    ) -> Result<OpenExpr, Error> {
+        let expr = self.as_written(source, expected)?;
+        self.as_expected(source.line, expr, expected)
+    }
+
+    fn as_expected(
+        &self,
+        line: usize,
+        expr: OpenExpr,
+        expected: Option<Inferred>,
+    ) -> Result<OpenExpr, Error> {
+        let Some(expected) = expected else {
+            return Ok(expr);
+        };
+        let references = [expr.ty, expected].map(|ty| self.unknowns.behind(ty));
+        let (id, object) = match references {
+            [
+                (found, Value::Defined(id)),
+                (expected, Value::Object(object)),
+            ] if found == expected => (id, object),
+            _ => return Ok(expr),
+        };
+        let declaration = &self.items.declarations[id.0];
+        if declaration.receiver_position() == Position::FirstParameter {
+            let construct = "dyn of the enum";
+            let name = declaration.rust_name.text.clone();
+            let reason = Reason::Meaning { construct, name };
+            return Err(Error { line, reason });
+        }
+        let passing = self.items.traits[object.0].passing();
+        let value = Box::new(expr);
+        let kind = Kind::Object { passing, value };
+        Ok(Expr { ty: expected, kind })
+    }
+
+    fn as_written(
         &mut self,
         source: &syntax::Expr,
         expected: Option<Inferred>,
@@ -557,6 +711,7 @@ impl<'a> Inference<'a> {
                         0,
                         Value::String
                         | Value::Defined(_)
+                        | Value::Object(_)
                         | Value::Option(_)
                         | Value::Result(..)
                         | Value::Vec(_)
@@ -577,14 +732,7 @@ impl<'a> Inference<'a> {
             }
             syntax::Kind::Dereference(operand) => {
                 let operand = self.expr(operand, None)?;
-                match self.unknowns.found(operand.ty) {
-                    Inferred::Reference(to) => Ok(Expr {
-                        ty: Inferred::Value(Value::Open(to)),
-                        kind: Kind::Dereference(Box::new(operand)),
-                    }),
-                    Inferred::Value(Value::Str) => unsupported("operator on a string", "*"),
-                    Inferred::Value(_) => mistyped(),
-                }
+                self.dereferenced(line, operand)
             }
             syntax::Kind::Not(operand) => {
                 let operand = self.expr(operand, None)?;
@@ -599,6 +747,7 @@ impl<'a> Inference<'a> {
                     Value::Str
                     | Value::String
                     | Value::Defined(_)
+                    | Value::Object(_)
                     | Value::Option(_)
                     | Value::Result(..)
                     | Value::Vec(_)
@@ -698,7 +847,10 @@ impl<'a> Inference<'a> {
                     (Operator::Ordering(_), Value::Slice(_)) => {
                         return unsupported("ordering of", "&[_]");
                     }
-                    (Operator::Ordering(_), Value::HashMap(..) | Value::Open(_)) => {
+                    (
+                        Operator::Ordering(_),
+                        Value::HashMap(..) | Value::Object(_) | Value::Open(_),
+                    ) => {
                         return mistyped();
                     }
                     (Operator::Equality(_), _) => self.obligations.push(Obligation {
@@ -718,31 +870,15 @@ impl<'a> Inference<'a> {
             syntax::Kind::Call {
                 function,
                 arguments,
-            } => {
-                let Some(signature) = self.items.functions.get(function.as_str()) else {
-                    return match Constructor::new(function) {
-                        Some(constructor) => {
-                            self.constructor(line, constructor, arguments, expected)
-                        }
-                        None => unsupported("function", function),
-                    };
-                };
-                let Some(result) = &signature.result else {
-                    return unsupported("value of type", "()");
-                };
-                let arguments = self.arguments(line, function, signature, arguments)?;
-                let function = signature.name.clone();
-                Ok(Expr {
-                    ty: self.unknowns.declared(line, result),
-                    kind: Kind::Call {
-                        function,
-                        arguments,
-                    },
-                })
+            } if !self.items.functions.contains_key(function.as_str()) => {
+                match Constructor::new(function) {
+                    Some(constructor) => self.constructor(line, constructor, arguments, expected),
+                    None => unsupported("function", function),
+                }
             }
             syntax::Kind::Struct { name, fields } => {
-                let id = self.items.types.get(name.as_str());
-                let found = id.map(|id| (*id, &self.items.declarations[id.0]));
+                let id = self.types.get(name);
+                let found = id.map(|id| (id, &self.items.declarations[id.0]));
                 let Some((
                     id,
                     Declaration {
@@ -761,12 +897,39 @@ impl<'a> Inference<'a> {
                 let kind = Kind::Struct { name, fields };
                 Ok(Expr { ty, kind })
             }
-            syntax::Kind::Variant { path, fields } => {
+            syntax::Kind::Variant { path, fields } if self.associated(path, fields).is_none() => {
                 let definition = path.definition.text.as_str();
+                if let ("from", syntax::Fields::Tuple(arguments)) =
+                    (path.variant.text.as_str(), fields)
+                    && let [argument] = &arguments[..]
+                    && let Some(id) = self.types.get(definition)
+                    && self.items.conversions.contains_key(&id)
+                {
+                    let argument = self.expr(argument, None)?;
+                    let Some(name) = self.conversion(line, id, argument.ty) else {
+                        return unsupported("type of the argument of", "from");
+                    };
+                    let ty = Inferred::Value(Value::Defined(id));
+                    let callee = Callee::Function(name);
+                    let arguments = vec![argument];
+                    let kind = Kind::Call(Call { callee, arguments });
+                    return Ok(Expr { ty, kind });
+                }
+                if let ("Box", None, "new", syntax::Fields::Tuple(arguments)) = (
+                    definition,
+                    self.types.get(definition),
+                    path.variant.text.as_str(),
+                    fields,
+                ) && let [inside] = &arguments[..]
+                    && let Some(expected) = expected
+                    && let Inferred::Value(Value::Object(_)) = self.unknowns.found(expected)
+                {
+                    return self.typed(inside, expected);
+                }
                 if let ("new", syntax::Fields::Tuple(arguments)) =
                     (path.variant.text.as_str(), fields)
                     && arguments.is_empty()
-                    && !self.items.types.contains_key(definition)
+                    && self.types.get(definition).is_none()
                 {
                     match definition {
                         "Vec" => {
@@ -883,6 +1046,7 @@ impl<'a> Inference<'a> {
                         }
                         Inside::Units(_) | Inside::Variants(_) => "field of an enum",
                     },
+                    Value::Object(_) => "field of a dyn value",
                     Value::Bool => "field of a bool",
                     Value::Integer(_) | Value::OpenInteger(_) => "field of an integer",
                     Value::Str | Value::String => "field of a string",
@@ -916,9 +1080,22 @@ impl<'a> Inference<'a> {
                         Inferred::Value(Value::Result(value, error)),
                         Some(Inferred::Value(Value::Result(missing, expected))),
                     ) => {
-                        self.same_error(*line, error, expected)?;
                         let missing = Inferred::Value(Value::Open(missing));
-                        (value, Failure::Err(missing))
+                        let found = Inferred::Value(Value::Open(error));
+                        let into = self.unknowns.found(Inferred::Value(Value::Open(expected)));
+                        let by = match into {
+                            Inferred::Value(Value::Defined(into)) => {
+                                self.conversion(*line, into, found)
+                            }
+                            _ => None,
+                        };
+                        match by {
+                            Some(by) => (value, Failure::Converted { missing, by }),
+                            None => {
+                                self.same_error(*line, error, expected)?;
+                                (value, Failure::Err(missing))
+                            }
+                        }
                     }
                     _ => {
                         let line = *line;
@@ -930,7 +1107,9 @@ impl<'a> Inference<'a> {
                 let kind = Kind::Try { operand, failure };
                 Ok(Expr { ty, kind })
             }
-            syntax::Kind::If { .. }
+            syntax::Kind::Call { .. }
+            | syntax::Kind::Variant { .. }
+            | syntax::Kind::If { .. }
             | syntax::Kind::Match { .. }
             | syntax::Kind::Method { .. }
             | syntax::Kind::Block(_)
@@ -965,7 +1144,7 @@ mod tests {
     use super::*;
     use crate::parse::parse;
     use crate::primitive::Integer;
-    use crate::program::TypeId;
+    use crate::program::{Let, TypeId};
     use crate::resolve::resolve;
 
     #[test]
@@ -1046,6 +1225,117 @@ mod tests {
                     assert!(program.is_ok(), "{start}{value}{end}: {program:?}");
                 }
             }
+        }
+    }
+
+    #[test]
+    fn when_conversion_with_argument_then_returns_the_function_rust_chooses() {
+        let cases = [
+            ("E::from(a)", "EFromU8"),
+            ("E::from(1)", "EFromI32"),
+            ("E::from(1u8)", "EFromU8"),
+            ("E::from(\"\")", "EFromStr"),
+            ("E::from(\"\".to_string())", "EFromString"),
+            ("E::from(Some(1))", "EFromOptionU8"),
+            ("E::from(None)", "EFromOptionU8"),
+            ("E::from(vec![1])", "EFromVecU8"),
+            ("E::from(w)", "EFromSliceU8"),
+            ("E::from(&s)", "EFromS"),
+            ("E::from(true)", "EFromBool"),
+            ("E::from(r)", "EFromResultU8Bool"),
+            ("E::from(m)", "EFromHashMapU8Bool"),
+            ("E::from(o)", "EFromT"),
+            ("a.into()", "EFromU8"),
+            ("2.into()", "EFromI32"),
+            ("{ if true { return a.into(); } E::A }", "EFromU8"),
+        ];
+        for (body, name) in cases {
+            let source = format!(
+                "use std::collections::HashMap; enum E {{ A }} struct S {{}} trait T {{}}
+                fn f(a: u8, s: S, w: &[u8], r: Result<u8, bool>, m: HashMap<u8, bool>, o: &dyn T) -> E {{ {body} }}
+                impl From<u8> for E {{ fn from(a: u8) -> E {{ E::A }} }}
+                impl From<i32> for E {{ fn from(a: i32) -> Self {{ E::A }} }}
+                impl From<&str> for E {{ fn from(a: &str) -> Self {{ E::A }} }}
+                impl From<String> for E {{ fn from(a: String) -> Self {{ E::A }} }}
+                impl From<Option<u8>> for E {{ fn from(a: Option<u8>) -> Self {{ E::A }} }}
+                impl From<Vec<u8>> for E {{ fn from(a: Vec<u8>) -> Self {{ E::A }} }}
+                impl From<&[u8]> for E {{ fn from(a: &[u8]) -> Self {{ E::A }} }}
+                impl From<&S> for E {{ fn from(a: &S) -> Self {{ E::A }} }}
+                impl From<bool> for E {{ fn from(a: bool) -> Self {{ E::A }} }}
+                impl From<Result<u8, bool>> for E {{ fn from(a: Result<u8, bool>) -> Self {{ E::A }} }}
+                impl From<HashMap<u8, bool>> for E {{ fn from(a: HashMap<u8, bool>) -> Self {{ E::A }} }}
+                impl From<&dyn T> for E {{ fn from(a: &dyn T) -> Self {{ E::A }} }}"
+            );
+            let program = resolve(&parse(&source).unwrap()).unwrap();
+            let body = &program.functions.last().unwrap().body;
+            let body = format!("{body:?}");
+            let expected = format!("Function(ExportedName({name:?}))");
+            assert!(body.contains(&expected), "{body}");
+        }
+    }
+
+    #[test]
+    fn when_conversion_with_question_mark_then_returns_it_only_for_another_error() {
+        let cases = [
+            ("u8", Some("EFromU8")),
+            ("bool", Some("EFromBool")),
+            ("E", None),
+        ];
+        for (error, by) in cases {
+            let source = format!(
+                "enum E {{ A }} impl From<u8> for E {{ fn from(a: u8) -> E {{ E::A }} }}
+                impl From<bool> for E {{ fn from(a: bool) -> E {{ E::A }} }}
+                fn f(a: Result<u8, {error}>) -> Result<bool, E> {{ let b = a?; Ok(true) }}"
+            );
+            let program = resolve(&parse(&source).unwrap()).unwrap();
+            let expected = match by {
+                None => Failure::Err(Type::Bool),
+                Some(by) => Failure::Converted {
+                    missing: Type::Bool,
+                    by: ExportedName::from(by),
+                },
+            };
+            let statement = &program.functions[2].body.statements[0];
+            let is_expected = matches!(
+                statement,
+                Statement::Let(Let {
+                    init: Some(Expr {
+                        kind: Kind::Try { failure, .. },
+                        ..
+                    }),
+                    ..
+                }) if *failure == expected
+            );
+            assert!(is_expected, "{error}: {statement:?}");
+        }
+    }
+
+    #[test]
+    fn when_conversion_with_unsupported_form_then_returns_it_with_its_line() {
+        let cases = [
+            ("E::from(\nNone)", "type of the argument of", "from"),
+            ("let e = \na.into(); e", "method of an integer", "into"),
+            (
+                "let e: S = \na.into(); E::A",
+                "method of an integer",
+                "into",
+            ),
+            ("E::from(\ntrue)", "type of the argument of", "from"),
+            ("\nE::from(a, a)", "path", "E::from"),
+            ("\nS::from(a)", "path", "S::from"),
+        ];
+        for (body, construct, name) in cases {
+            let source = format!(
+                "enum E {{ A }} struct S {{}} impl From<u8> for E {{ fn from(a: u8) -> E {{ E::A }} }} impl From<Option<u8>> for E {{ fn from(a: Option<u8>) -> E {{ E::A }} }} impl From<Option<bool>> for E {{ fn from(a: Option<bool>) -> E {{ E::A }} }} fn f(a: u8) -> E {{ {body} }}"
+            );
+            let line = match construct == "type of the argument of" {
+                true => 1,
+                false => 2,
+            };
+            let name = name.to_string();
+            let reason = Reason::Meaning { construct, name };
+            let expected = Err(Error { line, reason });
+            assert_eq!(resolve(&parse(&source).unwrap()), expected, "{body}");
         }
     }
 

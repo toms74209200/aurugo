@@ -9,6 +9,7 @@ use crate::primitive::{Arithmetic, Derived, Integer, Limit, Operator, Sign};
 #[derive(Debug, PartialEq)]
 pub(crate) struct Program {
     pub(crate) definitions: Vec<Definition>,
+    pub(crate) traits: Vec<Interface>,
     pub(crate) functions: Vec<Function>,
 }
 
@@ -24,6 +25,12 @@ impl Program {
                 LibraryType::Box => contents.any(Content::has_box),
                 LibraryType::Option | LibraryType::Result => {
                     contents.any(|content| content.any(&has))
+                        || self
+                            .traits
+                            .iter()
+                            .flat_map(|defined| &defined.methods)
+                            .flat_map(|method| method.parameters.iter().chain(&method.result))
+                            .any(has)
                         || self.functions.iter().any(|function| function.any(&has))
                 }
             }
@@ -36,6 +43,19 @@ impl Program {
 pub(crate) struct Definition {
     pub(crate) name: ExportedName,
     pub(crate) content: Content,
+}
+
+#[derive(Debug, PartialEq)]
+pub(crate) struct Interface {
+    pub(crate) name: ExportedName,
+    pub(crate) methods: Vec<InterfaceMethod>,
+}
+
+#[derive(Debug, PartialEq)]
+pub(crate) struct InterfaceMethod {
+    pub(crate) name: ExportedName,
+    pub(crate) parameters: Vec<Type>,
+    pub(crate) result: Option<Type>,
 }
 
 #[derive(Debug, PartialEq)]
@@ -98,10 +118,30 @@ impl Content {
 #[derive(Debug, PartialEq)]
 pub(crate) struct Function {
     pub(crate) name: ExportedName,
+    pub(crate) receiver: Option<Receiver>,
     pub(crate) parameters: Vec<LocalId>,
     pub(crate) locals: Vec<Local<Type>>,
     pub(crate) result: Option<Type>,
     pub(crate) body: Block<Type>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Receiver {
+    pub(crate) local: LocalId,
+    pub(crate) passing: Passing,
+    pub(crate) position: Position,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum Position {
+    BeforeName,
+    FirstParameter,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum Passing {
+    Value,
+    Pointer,
 }
 
 impl Function {
@@ -119,6 +159,7 @@ pub(crate) enum Type {
     Str,
     String,
     Defined(TypeId),
+    Object(TraitId),
     Reference(Rc<Type>),
     Option(Rc<Type>),
     Result(Rc<Type>, Rc<Type>),
@@ -147,7 +188,12 @@ impl Type {
 
     fn has(&self, library: LibraryType) -> bool {
         match self {
-            Type::Bool | Type::Integer(_) | Type::Str | Type::String | Type::Defined(_) => false,
+            Type::Bool
+            | Type::Integer(_)
+            | Type::Str
+            | Type::String
+            | Type::Defined(_)
+            | Type::Object(_) => false,
             Type::Reference(inside) | Type::Vec(inside) | Type::Slice(inside) => {
                 inside.has(library)
             }
@@ -161,7 +207,12 @@ impl Type {
 
     fn parts(&self) -> usize {
         match self {
-            Type::Bool | Type::Integer(_) | Type::Str | Type::String | Type::Defined(_) => 1,
+            Type::Bool
+            | Type::Integer(_)
+            | Type::Str
+            | Type::String
+            | Type::Defined(_)
+            | Type::Object(_) => 1,
             Type::Reference(inside)
             | Type::Option(inside)
             | Type::Vec(inside)
@@ -174,7 +225,7 @@ impl Type {
 
     pub(crate) fn needs(&self, derived: Derived) -> Vec<Need> {
         match (self, derived) {
-            (Type::Bool | Type::Integer(_) | Type::Str | Type::String, _)
+            (Type::Bool | Type::Integer(_) | Type::Str | Type::String | Type::Object(_), _)
             | (Type::Reference(_) | Type::Slice(_), Derived::Clone) => Vec::new(),
             (Type::Defined(id), _) => vec![Need::Definition(*id)],
             (Type::Reference(inside), Derived::Equality) | (Type::Option(inside), _) => {
@@ -193,6 +244,9 @@ impl Type {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) struct TypeId(pub(crate) usize);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) struct TraitId(pub(crate) usize);
 
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum StrMethod {
@@ -242,10 +296,7 @@ pub(crate) struct Block<T, I = Integer> {
 pub(crate) enum Statement<T, I = Integer> {
     Let(Let<T, I>),
     Evaluate(Expr<T, I>),
-    Call {
-        function: ExportedName,
-        arguments: Vec<Expr<T, I>>,
-    },
+    Call(Call<T, I>),
     Control(Control<T, I>),
     Return(Option<Expr<T, I>>),
     Assign {
@@ -268,6 +319,28 @@ pub(crate) enum Statement<T, I = Integer> {
     Continue(LoopId),
 }
 
+#[derive(Debug, PartialEq)]
+pub(crate) struct Call<T, I = Integer> {
+    pub(crate) callee: Callee<T, I>,
+    pub(crate) arguments: Vec<Expr<T, I>>,
+}
+
+#[derive(Debug, PartialEq)]
+pub(crate) enum Callee<T, I = Integer> {
+    Function(ExportedName),
+    Method {
+        receiver: Box<Expr<T, I>>,
+        name: ExportedName,
+    },
+}
+
+#[derive(Debug, PartialEq)]
+pub(crate) struct ChangingCall<T, I = Integer> {
+    pub(crate) position: Position,
+    pub(crate) name: ExportedName,
+    pub(crate) arguments: Vec<Expr<T, I>>,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct LoopId(pub(crate) usize);
 
@@ -288,6 +361,7 @@ pub(crate) enum Change<T, I = Integer> {
     Push(Expr<T, I>),
     Insert { key: Expr<T, I>, value: Expr<T, I> },
     Remove(Expr<T, I>),
+    Call(ChangingCall<T, I>),
 }
 
 #[derive(Debug, PartialEq)]
@@ -298,6 +372,7 @@ pub(crate) enum Taking<T, I = Integer> {
         value: Box<Expr<T, I>>,
     },
     Removed(Box<Expr<T, I>>),
+    Call(ChangingCall<T, I>),
 }
 
 #[derive(Debug, PartialEq)]
@@ -336,10 +411,7 @@ pub(crate) enum Kind<T, I = Integer> {
         left: Box<Expr<T, I>>,
         right: Box<Expr<T, I>>,
     },
-    Call {
-        function: ExportedName,
-        arguments: Vec<Expr<T, I>>,
-    },
+    Call(Call<T, I>),
     Unit(ExportedName),
     Struct {
         name: ExportedName,
@@ -351,6 +423,10 @@ pub(crate) enum Kind<T, I = Integer> {
         receiver: Box<Expr<T, I>>,
     },
     Clone(Box<Expr<T, I>>),
+    Object {
+        passing: Passing,
+        value: Box<Expr<T, I>>,
+    },
     List(Vec<Expr<T, I>>),
     Repeated {
         value: Box<Expr<T, I>>,
@@ -430,6 +506,7 @@ pub(crate) enum Parts {
 pub(crate) enum Failure<T> {
     None(T),
     Err(T),
+    Converted { missing: T, by: ExportedName },
 }
 
 #[derive(Debug, PartialEq)]
@@ -584,7 +661,7 @@ impl<T, I> Statement<T, I> {
         match self {
             Statement::Let(Let { init, .. }) => init.iter().any(|value| value.any(holds)),
             Statement::Evaluate(value) => value.any(holds),
-            Statement::Call { arguments, .. } => arguments.iter().any(|value| value.any(holds)),
+            Statement::Call(call) => call.any(holds),
             Statement::Control(control) => control.any(holds),
             Statement::Return(value) | Statement::Break { value, .. } => {
                 value.iter().any(|value| value.any(holds))
@@ -597,6 +674,7 @@ impl<T, I> Statement<T, I> {
                 let mut values = match change {
                     Change::Push(value) | Change::Remove(value) => vec![value],
                     Change::Insert { key, value } => vec![key, value],
+                    Change::Call(call) => call.arguments.iter().collect(),
                 }
                 .into_iter();
                 place.any(holds) || values.any(|value| value.any(holds))
@@ -616,17 +694,7 @@ impl<T, I> Statement<T, I> {
                 Statement::Let(Let { local, init })
             }
             Statement::Evaluate(value) => Statement::Evaluate(value.map(ty, integer, read)),
-            Statement::Call {
-                function,
-                arguments,
-            } => {
-                let arguments = arguments.into_iter();
-                let arguments = arguments.map(|argument| argument.map(ty, integer, read));
-                Statement::Call {
-                    function,
-                    arguments: arguments.collect(),
-                }
-            }
+            Statement::Call(call) => Statement::Call(call.map(ty, integer, read)),
             Statement::Control(control) => Statement::Control(control.map(ty, integer, read)),
             Statement::Return(value) => {
                 Statement::Return(value.map(|value| value.map(ty, integer, read)))
@@ -645,6 +713,7 @@ impl<T, I> Statement<T, I> {
                         value: value.map(ty, integer, read),
                     },
                     Change::Remove(key) => Change::Remove(key.map(ty, integer, read)),
+                    Change::Call(call) => Change::Call(call.map(ty, integer, read)),
                 },
             },
             Statement::Assign { place, value } => Statement::Assign {
@@ -660,6 +729,58 @@ impl<T, I> Statement<T, I> {
                 operator,
                 value: value.map(ty, integer, read),
             },
+        }
+    }
+}
+
+impl<T, I> Call<T, I> {
+    fn any(&self, holds: &impl Fn(&T) -> bool) -> bool {
+        let mut operands = self.operands().into_iter();
+        operands.any(|operand| operand.any(holds))
+    }
+
+    pub(crate) fn operands(&self) -> Vec<&Expr<T, I>> {
+        let receiver = match &self.callee {
+            Callee::Function(_) => None,
+            Callee::Method { receiver, .. } => Some(&**receiver),
+        };
+        receiver.into_iter().chain(&self.arguments).collect()
+    }
+
+    fn map<U, J>(
+        self,
+        ty: &impl Fn(T) -> U,
+        integer: &impl Fn(I) -> J,
+        read: &HashSet<LocalId>,
+    ) -> Call<U, J> {
+        let arguments = self.arguments.into_iter();
+        let arguments = arguments.map(|argument| argument.map(ty, integer, read));
+        Call {
+            callee: match self.callee {
+                Callee::Function(name) => Callee::Function(name),
+                Callee::Method { receiver, name } => Callee::Method {
+                    receiver: Box::new(receiver.map(ty, integer, read)),
+                    name,
+                },
+            },
+            arguments: arguments.collect(),
+        }
+    }
+}
+
+impl<T, I> ChangingCall<T, I> {
+    fn map<U, J>(
+        self,
+        ty: &impl Fn(T) -> U,
+        integer: &impl Fn(I) -> J,
+        read: &HashSet<LocalId>,
+    ) -> ChangingCall<U, J> {
+        let arguments = self.arguments.into_iter();
+        let arguments = arguments.map(|argument| argument.map(ty, integer, read));
+        ChangingCall {
+            position: self.position,
+            name: self.name,
+            arguments: arguments.collect(),
         }
     }
 }
@@ -813,8 +934,9 @@ impl<T, I> Expr<T, I> {
             Kind::Taking { place, taking } => {
                 let values = match taking {
                     Taking::Last => Vec::new(),
-                    Taking::Replaced { key, value } => vec![key, value],
-                    Taking::Removed(key) => vec![key],
+                    Taking::Replaced { key, value } => vec![&**key, value],
+                    Taking::Removed(key) => vec![&**key],
+                    Taking::Call(call) => call.arguments.iter().collect(),
                 };
                 place.any(holds) || values.into_iter().any(|value| value.any(holds))
             }
@@ -823,6 +945,7 @@ impl<T, I> Expr<T, I> {
             | Kind::Dereference(operand)
             | Kind::Not(operand)
             | Kind::Negative(operand)
+            | Kind::Object { value: operand, .. }
             | Kind::StrMethod {
                 receiver: operand, ..
             }
@@ -844,10 +967,8 @@ impl<T, I> Expr<T, I> {
                 value: left,
                 count: right,
             } => left.any(holds) || right.any(holds),
-            Kind::Call {
-                arguments: values, ..
-            }
-            | Kind::List(values) => values.iter().any(|value| value.any(holds)),
+            Kind::Call(call) => call.any(holds),
+            Kind::List(values) => values.iter().any(|value| value.any(holds)),
             Kind::Struct { fields, .. } => fields.iter().any(|(_, value)| value.any(holds)),
             Kind::Constructed(constructed) => {
                 let payload = constructed.payload();
@@ -901,16 +1022,7 @@ impl<T, I> Expr<T, I> {
                 left: Box::new(left.map(ty, integer, read)),
                 right: Box::new(right.map(ty, integer, read)),
             },
-            Kind::Call {
-                function,
-                arguments,
-            } => Kind::Call {
-                function,
-                arguments: arguments
-                    .into_iter()
-                    .map(|argument| argument.map(ty, integer, read))
-                    .collect(),
-            },
+            Kind::Call(call) => Kind::Call(call.map(ty, integer, read)),
             Kind::Unit(name) => Kind::Unit(name),
             Kind::Struct { name, fields } => Kind::Struct {
                 name,
@@ -925,6 +1037,10 @@ impl<T, I> Expr<T, I> {
             Kind::StrMethod { method, receiver } => Kind::StrMethod {
                 method,
                 receiver: Box::new(receiver.map(ty, integer, read)),
+            },
+            Kind::Object { passing, value } => Kind::Object {
+                passing,
+                value: Box::new(value.map(ty, integer, read)),
             },
             Kind::Clone(operand) => Kind::Clone(Box::new(operand.map(ty, integer, read))),
             Kind::EmptyMap => Kind::EmptyMap,
@@ -941,6 +1057,7 @@ impl<T, I> Expr<T, I> {
                         value: Box::new(value.map(ty, integer, read)),
                     },
                     Taking::Removed(key) => Taking::Removed(Box::new(key.map(ty, integer, read))),
+                    Taking::Call(call) => Taking::Call(call.map(ty, integer, read)),
                 },
             },
             Kind::List(elements) => {
@@ -970,6 +1087,10 @@ impl<T, I> Expr<T, I> {
                 failure: match failure {
                     Failure::None(value) => Failure::None(ty(value)),
                     Failure::Err(value) => Failure::Err(ty(value)),
+                    Failure::Converted { missing, by } => Failure::Converted {
+                        missing: ty(missing),
+                        by,
+                    },
                 },
             },
             Kind::Control(control) => Kind::Control(control.map(ty, integer, read)),

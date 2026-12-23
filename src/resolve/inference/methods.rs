@@ -1,10 +1,12 @@
 use crate::error::{Error, Reason};
 use crate::primitive::Derived;
-use crate::program::{Change, Expr, Kind, Lookup, Place, Size, Statement, Taking};
-use crate::resolve::Inside;
+use crate::program::{
+    Call, Callee, Change, ChangingCall, Expr, Kind, Lookup, Position, Size, Statement, Taking,
+};
 use crate::resolve::inference::statements::{End, Evaluated};
 use crate::resolve::inference::{Inference, Obligation, OpenExpr, str_method};
 use crate::resolve::unknowns::{Inferred, Mismatch, Origin, Slot, Value};
+use crate::resolve::{Associated, DeclaredMethod, Inside, Signature};
 use crate::syntax;
 
 pub(super) struct Sought {
@@ -33,6 +35,7 @@ impl Inference<'_> {
         receiver: &syntax::Expr,
         method: &syntax::Name,
         arguments: &[syntax::Expr],
+        expected: Option<Inferred>,
     ) -> Result<Evaluated, Error> {
         let line = method.line;
         let unsupported = |construct| {
@@ -40,14 +43,45 @@ impl Inference<'_> {
             let reason = Reason::Meaning { construct, name };
             Error { line, reason }
         };
-        let changed = |receiver| {
-            let place = Place::new(receiver);
+        let changed = |inference: &Self, receiver| {
+            let place = inference.changed_inside(receiver);
             place.ok_or_else(|| unsupported("target of the method"))
         };
         let open = |slot| Inferred::Value(Value::Open(slot));
         let read_before = self.reads.len();
-        let receiver = self.expr(receiver, None)?;
+        let receiver = self.receiver(receiver)?;
         let (_, value) = self.unknowns.behind(receiver.ty);
+        let name = method.text.as_str();
+        let written = match value {
+            Value::Defined(id) => {
+                let associated = self.items.associated.get(&(id, name));
+                associated
+                    .and_then(|Associated { owner, signature }| Some((owner.receiver?, signature)))
+            }
+            Value::Object(id) => {
+                let declared = self.items.methods.get(&(id, name));
+                declared.map(
+                    |DeclaredMethod {
+                         receiver,
+                         signature,
+                         ..
+                     }| { ((*receiver, Position::BeforeName), signature) },
+                )
+            }
+            _ => None,
+        };
+        if let Some(written) = written {
+            return self.called_on(line, name, receiver, written, arguments);
+        }
+        if let ("into", [], Some(expected)) = (name, arguments, expected)
+            && let Inferred::Value(Value::Defined(id)) = self.unknowns.found(expected)
+            && let Some(name) = self.conversion(line, id, receiver.ty)
+        {
+            let callee = Callee::Function(name);
+            let arguments = vec![receiver];
+            let kind = Kind::Call(Call { callee, arguments });
+            return Ok(Expr { ty: expected, kind }.into());
+        }
         let (returned, kind) = match (value, method.text.as_str(), arguments) {
             (Value::Open(_), _, _) => {
                 return Err(unsupported("method of a value without a known type"));
@@ -65,7 +99,7 @@ impl Inference<'_> {
                 (Returned::Value(result), kind)
             }
             (Value::Vec(element), "push", [pushed]) => {
-                let place = changed(receiver)?;
+                let place = changed(self, receiver)?;
                 let change = Change::Push(self.typed(pushed, open(element))?);
                 return Ok(Statement::Change { place, change }.into());
             }
@@ -75,19 +109,19 @@ impl Inference<'_> {
                     Value::HashMap(..) => Kind::EmptyMap,
                     _ => Kind::List(Vec::new()),
                 };
-                let place = changed(receiver)?;
+                let place = changed(self, receiver)?;
                 self.assigned(&place, read_before);
                 let value = Expr { ty, kind };
                 return Ok(Statement::Assign { place, value }.into());
             }
             (Value::Vec(element), "pop", []) => {
-                let place = changed(receiver)?;
+                let place = changed(self, receiver)?;
                 let taking = Taking::Last;
                 let kind = Kind::Taking { place, taking };
                 (Returned::OptionOf(open(element)), kind)
             }
             (Value::HashMap(key, value), "insert", [new_key, new_value]) => {
-                let place = changed(receiver)?;
+                let place = changed(self, receiver)?;
                 let taking = Taking::Replaced {
                     key: Box::new(self.typed(new_key, open(key))?),
                     value: Box::new(self.typed(new_value, open(value))?),
@@ -96,7 +130,7 @@ impl Inference<'_> {
                 (Returned::OptionOf(open(value)), kind)
             }
             (Value::HashMap(key, value), "remove", [removed]) => {
-                let place = changed(receiver)?;
+                let place = changed(self, receiver)?;
                 let taking = Taking::Removed(Box::new(self.key(removed, key)?));
                 let kind = Kind::Taking { place, taking };
                 (Returned::OptionOf(open(value)), kind)
@@ -145,6 +179,7 @@ impl Inference<'_> {
                 };
                 return Err(unsupported(construct));
             }
+            (Value::Object(_), _, _) => return Err(unsupported("method of a dyn value")),
             (Value::Bool, _, _) => return Err(unsupported("method of a bool")),
             (Value::Integer(_) | Value::OpenInteger(_), _, _) => {
                 return Err(unsupported("method of an integer"));
@@ -161,6 +196,66 @@ impl Inference<'_> {
         };
         let ty = Inferred::Value(value);
         Ok(Expr { ty, kind }.into())
+    }
+
+    pub(super) fn called_on(
+        &mut self,
+        line: usize,
+        rust_name: &str,
+        receiver: OpenExpr,
+        ((passed, position), signature): ((syntax::Receiver, Position), &Signature),
+        arguments: &[syntax::Expr],
+    ) -> Result<Evaluated, Error> {
+        let name = signature.name.clone();
+        if passed == syntax::Receiver::Changing {
+            let place = self.changed_inside(receiver).ok_or_else(|| {
+                let construct = "target of the method";
+                let name = rust_name.to_string();
+                let reason = Reason::Meaning { construct, name };
+                Error { line, reason }
+            })?;
+            let call = ChangingCall {
+                position,
+                name,
+                arguments: self.arguments(line, rust_name, signature, arguments)?,
+            };
+            return Ok(match &signature.result {
+                None => {
+                    let change = Change::Call(call);
+                    Statement::Change { place, change }.into()
+                }
+                Some(result) => {
+                    let ty = self.unknowns.declared(line, result);
+                    let taking = Taking::Call(call);
+                    let kind = Kind::Taking { place, taking };
+                    Expr { ty, kind }.into()
+                }
+            });
+        }
+        let arguments = self.arguments(line, rust_name, signature, arguments)?;
+        let call = match position {
+            Position::BeforeName => {
+                let receiver = Box::new(receiver);
+                let callee = Callee::Method { receiver, name };
+                Call { callee, arguments }
+            }
+            Position::FirstParameter => Call {
+                callee: Callee::Function(name),
+                arguments: std::iter::once(receiver).chain(arguments).collect(),
+            },
+        };
+        Ok(self.called(line, signature, call))
+    }
+
+    fn receiver(&mut self, source: &syntax::Expr) -> Result<OpenExpr, Error> {
+        let syntax::Kind::Dereference(operand) = &source.kind else {
+            return self.expr(source, None);
+        };
+        let operand = self.expr(operand, None)?;
+        match self.unknowns.found(operand.ty) {
+            Inferred::Value(Value::Str | Value::String) => Ok(operand),
+            _ => self.dereferenced(source.line, operand),
+        }
     }
 
     fn cloned(&mut self, line: usize, receiver: OpenExpr) -> OpenExpr {
@@ -220,7 +315,12 @@ impl Inference<'_> {
 #[cfg(test)]
 mod tests {
     use crate::error::{Error, Reason};
+    use crate::names::ExportedName;
     use crate::parse::parse;
+    use crate::program::{
+        Call, Callee, Change, ChangingCall, Expr, Kind, LocalId, Place, Position, Statement, Type,
+        TypeId,
+    };
     use crate::resolve::resolve;
 
     #[test]
@@ -260,6 +360,168 @@ mod tests {
                     "{value} as {written}: {program:?}"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn when_method_with_dereferenced_text_then_returns_a_value_of_its_type() {
+        let cases = [
+            ("(*a).len()", "usize"),
+            ("(*a).is_empty()", "bool"),
+            ("(*a).to_string()", "String"),
+            ("(*b).len()", "usize"),
+            ("(**b).len()", "usize"),
+            ("(*c).len()", "usize"),
+        ];
+        for (value, ty) in cases {
+            let source = format!("fn f(a: &str, b: &String, c: String) -> {ty} {{ {value} }}");
+            let program = resolve(&parse(&source).unwrap());
+            assert!(program.is_ok(), "{value}: {program:?}");
+        }
+    }
+
+    #[test]
+    fn when_method_with_own_function_then_returns_program_only_with_its_types() {
+        let cases = [
+            ("s.g(1)", true),
+            ("(&s).g(1)", true),
+            ("S::g(&s, 1)", true),
+            ("S::g(s, 1)", true),
+            ("S::new().g(1)", true),
+            ("s.g(true)", false),
+            ("s.g()", false),
+            ("s.new()", false),
+            ("S::g()", false),
+            ("S::g(&s)", false),
+            ("S::new(s)", false),
+            ("S::other()", false),
+            ("S::g", false),
+            ("s.nothing()", false),
+        ];
+        for (value, is_resolved) in cases {
+            let source = format!(
+                "struct S {{}}
+                impl S {{ fn new() -> Self {{ S {{}} }} fn g(&self, a: u8) -> u8 {{ a }} fn nothing(&self) {{}} }}
+                fn f(s: S) -> u8 {{ {value} }}"
+            );
+            let program = resolve(&parse(&source).unwrap());
+            assert_eq!(program.is_ok(), is_resolved, "{value}: {program:?}");
+        }
+    }
+
+    #[test]
+    fn when_method_with_changing_receiver_then_returns_program_only_for_a_place() {
+        let cases = [
+            ("s.g();", true),
+            ("v[0].g();", true),
+            ("s.v[0].g();", true),
+            ("let mut a = s; a.g();", true),
+            ("S::new().g();", false),
+            ("m.get(&1).g();", false),
+            ("r.g();", false),
+            ("r.v[0].g();", false),
+            ("(*r).g();", false),
+            ("match v.pop() { Some(a) => a.g(), None => {} }", true),
+            ("for a in r.v { a.g(); }", true),
+        ];
+        for (body, is_resolved) in cases {
+            let source = format!(
+                "use std::collections::HashMap;
+                struct S {{ v: Vec<S> }}
+                impl S {{ fn new() -> Self {{ S {{ v: vec![] }} }} fn g(&mut self) {{ self.g(); }} }}
+                fn f(mut s: S, mut v: Vec<S>, m: HashMap<u8, S>, r: &S) {{ {body} }}"
+            );
+            let program = resolve(&parse(&source).unwrap());
+            assert_eq!(program.is_ok(), is_resolved, "{body}: {program:?}");
+        }
+    }
+
+    #[test]
+    fn when_method_with_dyn_receiver_then_returns_program_only_for_methods_of_the_trait() {
+        let cases = [
+            ("b.g()", None),
+            ("b.h()", None),
+            ("(*b).g()", None),
+            ("s.b.h()", None),
+            ("m.g()", Some(("method of a dyn value", "g"))),
+            ("b.clear()", Some(("method of a dyn value", "clear"))),
+            ("r.h()", Some(("target of the method", "h"))),
+            ("b.g", Some(("field of a dyn value", "g"))),
+            ("let c: Box<dyn T> = b; c.g()", None),
+            ("let c: &dyn T = r; c.g()", None),
+            ("let c: &dyn T = &*b; c.g()", None),
+            ("let c: &dyn T = &s; c.g()", None),
+            (
+                "let c: Box<dyn T> = Box::new(E::A(1))",
+                Some(("dyn of the enum", "E")),
+            ),
+            ("let c = Box::new(s)", Some(("path", "Box::new"))),
+        ];
+        for (body, refused) in cases {
+            let source = format!(
+                "trait T {{ fn g(&self); fn h(&mut self); }} trait M {{}} enum E {{ A(u8) }} struct S {{ b: Box<dyn T> }}
+                impl T for S {{ fn g(&self) {{}} fn h(&mut self) {{}} }} impl T for E {{ fn g(&self) {{}} fn h(&mut self) {{}} }}
+                fn f(mut b: Box<dyn T>, m: &dyn M, r: &dyn T, mut s: S) {{\n{body}; }}"
+            );
+            let expected = refused.map(|(construct, name)| {
+                let name = name.to_string();
+                let reason = Reason::Meaning { construct, name };
+                Error { line: 4, reason }
+            });
+            assert_eq!(resolve(&parse(&source).unwrap()).err(), expected, "{body}");
+        }
+    }
+
+    #[test]
+    fn when_method_with_dyn_value_of_other_type_then_returns_types() {
+        let cases = [
+            "let c: &dyn T = s;",
+            "let c: Box<dyn T> = Box::new(1);",
+            "let c = !b;",
+            "let c = b < b;",
+        ];
+        for body in cases {
+            let source = format!(
+                "trait T {{}} struct S {{}} impl T for S {{}} fn f(b: Box<dyn T>, s: S) {{\n{body} }}"
+            );
+            let expected = Err(Error {
+                line: 2,
+                reason: Reason::Types,
+            });
+            assert_eq!(resolve(&parse(&source).unwrap()), expected, "{body}");
+        }
+    }
+
+    #[test]
+    fn when_method_with_change_behind_a_binding_then_returns_what_cannot_change() {
+        let method = "target of the method";
+        let operator = "target of the operator";
+        let cases = [
+            ("let a = self;\na.g();", method, "g"),
+            ("let a = self;\na.v.push(1);", method, "push"),
+            ("let a = self;\na.n = 1;", operator, "="),
+            ("let a = self;\n*a = S::B;", operator, "="),
+            (
+                "match self { S::B => {}, S::A(a) =>\n*a = 1, }",
+                operator,
+                "=",
+            ),
+            (
+                "match self { S::B => {}, S::A(a) =>\n*a += 1, }",
+                operator,
+                "+=",
+            ),
+        ];
+        for (body, construct, name) in cases {
+            let definition = match body.contains("S::") || body.contains("g()") {
+                true => "enum S { A(u8), B }",
+                false => "struct S { n: u8, v: Vec<u8> }",
+            };
+            let source = format!("{definition} impl S {{ fn g(&mut self) {{ {body} }} }}");
+            let name = name.to_string();
+            let reason = Reason::Meaning { construct, name };
+            let expected = Err(Error { line: 2, reason });
+            assert_eq!(resolve(&parse(&source).unwrap()), expected, "{body}");
         }
     }
 
@@ -358,6 +620,74 @@ mod tests {
             let reason = Reason::Meaning { construct, name };
             let expected = Err(Error { line: 1, reason });
             assert_eq!(resolve(&parse(&source).unwrap()), expected, "{body}");
+        }
+    }
+
+    #[test]
+    fn when_called_on_with_each_position_then_returns_the_receiver_there() {
+        let name = ExportedName::from;
+        let receiver = || Expr {
+            ty: Type::Defined(TypeId(0)),
+            kind: Kind::Local(LocalId(0)),
+        };
+        let argument = || Expr {
+            ty: Type::Bool,
+            kind: Kind::Local(LocalId(1)),
+        };
+        let place = || Place {
+            local: LocalId(0),
+            steps: vec![],
+        };
+        let changing = |position, go_name| {
+            let call = ChangingCall {
+                position,
+                name: name(go_name),
+                arguments: vec![argument()],
+            };
+            let change = Change::Call(call);
+            Statement::Change {
+                place: place(),
+                change,
+            }
+        };
+        let cases = [
+            (
+                "struct S {}",
+                "s.read(a);",
+                Statement::Call(Call {
+                    callee: Callee::Method {
+                        receiver: Box::new(receiver()),
+                        name: name("Read"),
+                    },
+                    arguments: vec![argument()],
+                }),
+            ),
+            (
+                "enum S { A(u8) }",
+                "s.read(a);",
+                Statement::Call(Call {
+                    callee: Callee::Function(name("SRead")),
+                    arguments: vec![receiver(), argument()],
+                }),
+            ),
+            (
+                "struct S {}",
+                "s.write(a);",
+                changing(Position::BeforeName, "Write"),
+            ),
+            (
+                "enum S { A(u8) }",
+                "s.write(a);",
+                changing(Position::FirstParameter, "SWrite"),
+            ),
+        ];
+        for (definition, body, expected) in cases {
+            let source = format!(
+                "{definition} impl S {{ fn read(&self, a: bool) {{}} fn write(&mut self, a: bool) {{}} }} fn f(mut s: S, a: bool) {{ {body} }}"
+            );
+            let program = resolve(&parse(&source).unwrap()).unwrap();
+            let function = program.functions.last().unwrap();
+            assert_eq!(function.body.statements, [expected], "{source}");
         }
     }
 }

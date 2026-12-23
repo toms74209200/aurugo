@@ -3,10 +3,12 @@ use std::slice;
 use crate::go;
 use crate::lower::changes::Moment;
 use crate::lower::statements::Destination;
-use crate::lower::{Form, Lifted, Lowering, boxed, form, member, name_of_value};
+use crate::lower::{Called, Form, Lifted, Lowering, boxed, form, member, name_of_value};
 use crate::names::HelperName;
 use crate::primitive::{Arithmetic, Integer};
-use crate::program::{Change, Expr, Place, Step, Storage, StoredField, Taking, Type};
+use crate::program::{
+    Change, ChangingCall, Expr, LocalId, Place, Position, Step, Storage, StoredField, Taking, Type,
+};
 
 enum Evaluated<'a> {
     Field(&'a StoredField, &'a Type),
@@ -57,7 +59,8 @@ impl Lowering<'_, '_> {
         let started = self.changes.now();
         let steps = self.evaluated(place, Form::Expression);
         let reached = self.reached(place, steps, Vec::new(), &[]);
-        let is_in_place = reached.steps.iter().all(Settled::is_in_place);
+        let mut steps = reached.steps.iter();
+        let is_in_place = steps.all(Settled::is_in_place);
         let statements = if is_in_place && reached.before.is_empty() {
             let opened = self.opened(place, reached.steps);
             self.deliver(value, &Destination::Place(opened.target))
@@ -147,6 +150,12 @@ impl Lowering<'_, '_> {
                 };
                 (reached.before, opened, changed)
             }
+            Change::Call(call) => {
+                let (called, opened) = self.changing(place, call);
+                let (callee, arguments) = (called.callee, called.arguments);
+                let changed = go::Statement::Call { callee, arguments };
+                (called.before, opened, changed)
+            }
         };
         self.changes.add(self.names[&place.local].clone());
         let before = before.into_iter().chain(opened.before);
@@ -154,14 +163,24 @@ impl Lowering<'_, '_> {
     }
 
     pub(super) fn taken(&mut self, place: &Place<Type>, taking: &Taking<Type>) -> Taken {
-        let (before, opened, helper, arguments) = match taking {
+        let of_go = |helper| go::Callee::Helper {
+            helper,
+            type_argument: None,
+        };
+        let (before, opened, callee, arguments) = match taking {
             Taking::Last => {
                 let steps = self.evaluated(place, Form::Expression);
                 let reached = self.reached(place, steps, Vec::new(), &[]);
                 let opened = self.opened(place, reached.steps);
                 let target = Box::new(go::Expr::from(&opened.target));
                 let arguments = vec![go::Expr::Pointer(target)];
-                (reached.before, opened, HelperName::PopLast, arguments)
+                self.support.helpers.insert(HelperName::PopLast);
+                (
+                    reached.before,
+                    opened,
+                    of_go(HelperName::PopLast),
+                    arguments,
+                )
             }
             Taking::Replaced { key, value } => {
                 let types = [&key.ty, &value.ty];
@@ -173,7 +192,13 @@ impl Lowering<'_, '_> {
                     .map(|(ty, argument)| self.generic(ty, argument));
                 let opened = self.opened(place, reached.steps);
                 let arguments = vec![go::Expr::from(&opened.target), key, value];
-                (reached.before, opened, HelperName::InsertValue, arguments)
+                self.support.helpers.insert(HelperName::InsertValue);
+                (
+                    reached.before,
+                    opened,
+                    of_go(HelperName::InsertValue),
+                    arguments,
+                )
             }
             Taking::Removed(key) => {
                 let ty = &key.ty;
@@ -183,15 +208,20 @@ impl Lowering<'_, '_> {
                 let key = self.generic(ty, key);
                 let opened = self.opened(place, reached.steps);
                 let arguments = vec![go::Expr::from(&opened.target), key];
-                (reached.before, opened, HelperName::RemoveKey, arguments)
+                self.support.helpers.insert(HelperName::RemoveKey);
+                (
+                    reached.before,
+                    opened,
+                    of_go(HelperName::RemoveKey),
+                    arguments,
+                )
+            }
+            Taking::Call(call) => {
+                let (called, opened) = self.changing(place, call);
+                (called.before, opened, called.callee, called.arguments)
             }
         };
         self.changes.add(self.names[&place.local].clone());
-        self.support.helpers.insert(helper);
-        let callee = go::Callee::Helper {
-            helper,
-            type_argument: None,
-        };
         Taken {
             lifted: Lifted {
                 before: before.into_iter().chain(opened.before).collect(),
@@ -199,6 +229,44 @@ impl Lowering<'_, '_> {
             },
             after: opened.after,
         }
+    }
+
+    pub(super) fn root(&self, local: LocalId) -> go::Target {
+        let name = self.names[&local].clone();
+        match self.pointer == Some(local) {
+            true => go::Target::Pointee(name),
+            false => go::Target::Variable(name),
+        }
+    }
+
+    fn changing(&mut self, place: &Place<Type>, call: &ChangingCall<Type>) -> (Called, Opened) {
+        let next = call.arguments.iter().map(form).max();
+        let steps = self.evaluated(place, next.unwrap_or(Form::Expression));
+        let (before, arguments) = self.operands(&call.arguments);
+        let reached = self.reached(place, steps, before, &arguments);
+        let opened = self.opened(place, reached.steps);
+        let name = call.name.clone();
+        let target = go::Expr::from(&opened.target);
+        let (callee, first) = match (call.position, &opened.target) {
+            (Position::BeforeName, _) => {
+                let receiver = Box::new(target);
+                (go::Callee::Method { receiver, name }, None)
+            }
+            (Position::FirstParameter, go::Target::Pointee(pointer)) => {
+                let pointer = go::Expr::Local(pointer.clone());
+                (go::Callee::Item(name), Some(pointer))
+            }
+            (Position::FirstParameter, _) => {
+                let pointer = go::Expr::Pointer(Box::new(target));
+                (go::Callee::Item(name), Some(pointer))
+            }
+        };
+        let called = Called {
+            before: reached.before,
+            callee,
+            arguments: first.into_iter().chain(arguments).collect(),
+        };
+        (called, opened)
     }
 
     fn before_place(
@@ -307,7 +375,7 @@ impl Lowering<'_, '_> {
     }
 
     fn read(&self, place: &Place<Type>, steps: &[Settled<'_>]) -> go::Expr {
-        let root = go::Expr::Local(self.names[&place.local].clone());
+        let root = go::Expr::from(&self.root(place.local));
         steps.iter().fold(root, |receiver, step| match step {
             Settled::Field(field, _) => member(receiver, field),
             Settled::Element(index) => go::Expr::Index {
@@ -320,7 +388,7 @@ impl Lowering<'_, '_> {
     fn opened(&mut self, place: &Place<Type>, steps: Vec<Settled<'_>>) -> Opened {
         let start = Opened {
             before: Vec::new(),
-            target: self.names[&place.local].clone().into(),
+            target: self.root(place.local),
             after: Vec::new(),
         };
         steps.into_iter().fold(start, |mut opened, step| {
@@ -663,6 +731,286 @@ mod tests {
             let found: Vec<&str> = lines.map(str::trim).collect();
             let expected: Vec<&str> = expected.lines().map(str::trim).collect();
             assert_eq!(found, expected, "{body}");
+        }
+    }
+
+    #[test]
+    fn when_changing_with_place_then_returns_the_call_through_a_pointer() {
+        let cases = [
+            ("s.add(1);", "s.Add(1)"),
+            ("s.next(1);", "s.Next(1)"),
+            ("let b = s.next(1);", "var b uint = s.Next(1)\n_ = b"),
+            ("s.a = s.next(1);", "s.A = s.Next(1)"),
+            ("v[a].add(1);", "v[a].Add(1)"),
+            (
+                "v[a].add(c(1));",
+                "_ = v[a]
+                v[a].Add(C(1))",
+            ),
+            (
+                "t.s.add(t.e.next());",
+                "var value uint = ENext(&t.E)\nt.S.Add(value)",
+            ),
+            ("e.next();", "ENext(&e)"),
+            (
+                "s.a = s.a + s.next(s.a);",
+                "var value2 uint = s.A
+                var value uint = s.Next(s.A)
+                s.A = add(value2, value)",
+            ),
+            (
+                "w[s.a] = s.next(1);",
+                "var value uint = s.Next(1)
+                w[s.A] = value",
+            ),
+            ("w[a] = s.next(1);", "w[a] = s.Next(1)"),
+            (
+                "s.l[0] = s.next(1);",
+                "var value uint = s.Next(1)
+                s.L[0] = value",
+            ),
+            (
+                "w[s.a] = if a == 1 { s.next(1) } else { t.s.next(2) };",
+                "if a == 1 {
+                var value uint = s.Next(1)
+                w[s.A] = value
+                } else {
+                w[s.A] = t.S.Next(2)
+                }",
+            ),
+            (
+                "w[s.a] = match a { 1 => s.next(1), _ => 2 };",
+                "switch a {
+                case 1:
+                var value uint = s.Next(1)
+                w[s.A] = value
+                default:
+                w[s.A] = 2
+                }",
+            ),
+            (
+                "w[s.a] = { s.add(1); s.next(1) };",
+                "{
+                s.Add(1)
+                var value uint = s.Next(1)
+                w[s.A] = value
+                }",
+            ),
+            (
+                "w[s.a] = loop { break s.next(1); };",
+                "for {
+                var value uint = s.Next(1)
+                w[s.A] = value
+                break
+                }",
+            ),
+            (
+                "o[w.len()] = w.pop();",
+                "var option Option[uint] = popLast(&w)
+                o[uint(len(w))] = option",
+            ),
+        ];
+        for (body, expected) in cases {
+            let source = format!(
+                "struct S {{ a: usize, l: Vec<usize> }} enum E {{ A(usize), B }} struct T {{ s: S, e: E }}
+                impl S {{ fn add(&mut self, b: usize) {{ self.a = b; }} fn next(&mut self, b: usize) -> usize {{ b }} }}
+                impl E {{ fn next(&mut self) -> usize {{ 1 }} }}
+                fn c(a: usize) -> usize {{ a }}
+                fn g(a: usize, b: usize, c: usize) {{}}
+                fn f(mut s: S, mut e: E, mut t: T, mut v: Vec<S>, mut w: Vec<usize>, mut o: Vec<Option<usize>>, mut a: usize) {{ {body} }}"
+            );
+            let program = resolve(&parse(&source).unwrap()).unwrap();
+            let package = format!("p{}", RandomState::new().hash_one("package"));
+            let package: PackageName = package.parse().unwrap();
+            let file = lower(&package, &program).to_string();
+            let lines = file.lines().skip_while(|line| !line.starts_with("func F("));
+            let lines = lines.skip(1).take_while(|line| *line != "}");
+            let found: Vec<&str> = lines.map(str::trim).collect();
+            let expected: Vec<&str> = expected.lines().map(str::trim).collect();
+            assert_eq!(found, expected, "{body}");
+        }
+    }
+
+    #[test]
+    fn when_changing_with_reads_beside_it_then_returns_them_on_their_side_of_the_call() {
+        let cases = [
+            (
+                "s.a = c(s.next(1)) + s.a;",
+                "var value uint = s.Next(1)
+                s.A = add(C(value), s.A)",
+            ),
+            (
+                "g(s.a, s.next(1), s.l[0]);",
+                "var value2 uint = s.A
+                var value uint = s.Next(1)
+                G(value2, value, s.L[0])",
+            ),
+            (
+                "w = vec![s.l[0], s.next(1), s.a];",
+                "var value uint = s.L[0]
+                var value2 uint = s.Next(1)
+                w = []uint{value, value2, s.A}",
+            ),
+            (
+                "s = S { a: s.a, l: vec![s.next(1)] };",
+                "var value2 uint = s.A
+                var value uint = s.Next(1)
+                s = S{A: value2, L: []uint{value}}",
+            ),
+            (
+                "a = w[s.next(1)] + s.l[0];",
+                "var value uint = s.Next(1)
+                a = add(w[value], s.L[0])",
+            ),
+            (
+                "a = s.l[s.a] - s.next(1);",
+                "var value uint = s.L[s.A]
+                var value2 uint = s.Next(1)
+                a = sub(value, value2)",
+            ),
+            (
+                "if s.a == s.next(1) {}",
+                "var value2 uint = s.A
+                var value uint = s.Next(1)
+                if value2 == value {
+                }",
+            ),
+            (
+                "if s.a == 1 && s.next(1) == s.a {}",
+                "var value bool
+                if s.A == 1 {
+                var value2 uint = s.Next(1)
+                value = value2 == s.A
+                } else {
+                value = false
+                }
+                if value {
+                }",
+            ),
+            (
+                "while s.next(1) < s.a {}",
+                "for {
+                var value uint = s.Next(1)
+                if !(value < s.A) {
+                break
+                }
+                }",
+            ),
+            (
+                "match s.next(s.a) { 1 => a = s.a, _ => {} }",
+                "var value uint = s.Next(s.A)
+                switch value {
+                case 1:
+                a = s.A
+                default:
+                }",
+            ),
+            (
+                "for i in s.a..s.next(1) {}",
+                "var value2 uint = s.A
+                var value uint = s.Next(1)
+                for i := value2; i < value; i++ {
+                }",
+            ),
+            (
+                "w[s.next(1)] = s.a;",
+                "var value2 uint = s.A
+                var value uint = s.Next(1)
+                w[value] = value2",
+            ),
+            (
+                "s.l[s.a] += s.next(1);",
+                "var value uint = s.Next(1)
+                s.L[s.A] = add(s.L[s.A], value)",
+            ),
+            (
+                "w.push(s.a - s.next(2));",
+                "var value2 uint = s.A
+                var value uint = s.Next(2)
+                w = append(w, sub(value2, value))",
+            ),
+            (
+                "s.add(s.a + t.s.next(s.a));",
+                "var value uint = t.S.Next(s.A)
+                s.Add(add(s.A, value))",
+            ),
+        ];
+        for (body, expected) in cases {
+            let source = format!(
+                "struct S {{ a: usize, l: Vec<usize> }} struct T {{ s: S }}
+                impl S {{ fn add(&mut self, b: usize) {{ self.a = b; }} fn next(&mut self, b: usize) -> usize {{ b }} }}
+                fn c(a: usize) -> usize {{ a }}
+                fn g(a: usize, b: usize, c: usize) {{}}
+                fn f(mut s: S, mut t: T, mut w: Vec<usize>, mut a: usize) {{ {body} }}"
+            );
+            let program = resolve(&parse(&source).unwrap()).unwrap();
+            let package = format!("p{}", RandomState::new().hash_one("package"));
+            let package: PackageName = package.parse().unwrap();
+            let file = lower(&package, &program).to_string();
+            let lines = file.lines().skip_while(|line| !line.starts_with("func F("));
+            let lines = lines.skip(1).take_while(|line| *line != "}");
+            let found: Vec<&str> = lines.map(str::trim).collect();
+            let expected: Vec<&str> = expected.lines().map(str::trim).collect();
+            assert_eq!(found, expected, "{body}");
+        }
+    }
+
+    #[test]
+    fn when_changing_with_own_receiver_then_returns_the_pointer_itself() {
+        let cases = [
+            (
+                "struct S { a: u8 }",
+                "self.a = 1",
+                "func (self *S) F() {",
+                "self.A = 1",
+            ),
+            (
+                "struct S { a: u8 }",
+                "self.f()",
+                "func (self *S) F() {",
+                "self.F()",
+            ),
+            (
+                "struct S { a: u8 }",
+                "(*self).f()",
+                "func (self *S) F() {",
+                "self.F()",
+            ),
+            (
+                "struct S { a: u8 }",
+                "g(self)",
+                "func (self *S) F() {",
+                "G(*self)",
+            ),
+            (
+                "enum S { A }",
+                "*self = S::A",
+                "func (self *S) F() {",
+                "*self = SA",
+            ),
+            (
+                "enum S { A(u8) }",
+                "self.f()",
+                "func SF(self *S) {",
+                "SF(self)",
+            ),
+            (
+                "enum S { A(u8) }",
+                "*self = S::A(1)",
+                "func SF(self *S) {",
+                "*self = SA{Field0: 1}",
+            ),
+        ];
+        for (definition, body, head, expected) in cases {
+            let source =
+                format!("{definition} impl S {{ fn f(&mut self) {{ {body}; }} }} fn g(s: &S) {{}}");
+            let program = resolve(&parse(&source).unwrap()).unwrap();
+            let package = format!("p{}", RandomState::new().hash_one("package"));
+            let package: PackageName = package.parse().unwrap();
+            let file = lower(&package, &program).to_string();
+            let lines = file.lines().skip_while(|line| *line != head).skip(1);
+            let lines = lines.take_while(|line| *line != "}").map(str::trim);
+            assert_eq!(lines.collect::<Vec<_>>(), [expected], "{source}");
         }
     }
 

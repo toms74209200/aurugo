@@ -11,6 +11,17 @@ pub(super) enum Destination {
 }
 
 impl Destination {
+    fn reads(&self, changed: &go::Target) -> bool {
+        match self {
+            Destination::Place(place) => {
+                let (place, changed) = (go::Expr::from(place), go::Expr::from(changed));
+                place.any(&|part| matches!(part, go::Expr::Index { .. }))
+                    && place.any(&|part| *part == changed)
+            }
+            Destination::Return | Destination::Discard => false,
+        }
+    }
+
     fn receive(&self, value: go::Expr, ty: go::Type) -> go::Statement {
         match self {
             Destination::Return => go::Statement::Return(Some(value)),
@@ -23,7 +34,10 @@ impl Destination {
             },
             Destination::Discard => match value {
                 go::Expr::Call {
-                    callee: callee @ (go::Callee::Item(_) | go::Callee::Helper { .. }),
+                    callee:
+                        callee @ (go::Callee::Item(_)
+                        | go::Callee::Method { .. }
+                        | go::Callee::Helper { .. }),
                     arguments,
                 } => go::Statement::Call { callee, arguments },
                 value => go::Statement::Discard(converted(value, ty)),
@@ -68,7 +82,7 @@ impl Lowering<'_, '_> {
                         let name = self.scope.introduce(name);
                         let declare = go::Statement::Declare {
                             name: name.clone(),
-                            ty: ty(self.support.definitions, declared),
+                            ty: ty(self.support.named, declared),
                         };
                         (name, vec![declare])
                     }
@@ -81,15 +95,11 @@ impl Lowering<'_, '_> {
                 statements.into_iter().chain(discard).collect()
             }
             Statement::Evaluate(value) => self.deliver(value, &Destination::Discard),
-            Statement::Call {
-                function,
-                arguments,
-            } => {
-                let arguments: Vec<_> = arguments.iter().collect();
-                let (before, arguments) = self.operands(&arguments);
-                let callee = go::Callee::Item(function.clone());
+            Statement::Call(call) => {
+                let called = self.call(call);
+                let (callee, arguments) = (called.callee, called.arguments);
                 let call = go::Statement::Call { callee, arguments };
-                before.into_iter().chain([call]).collect()
+                called.before.into_iter().chain([call]).collect()
             }
             Statement::Control(control) => self.control(control, &Destination::Discard),
             Statement::Assign { place, value } => self.assign(place, value),
@@ -172,8 +182,15 @@ impl Lowering<'_, '_> {
                 self.value(source).before
             }
             _ => {
-                let Lifted { before, value } = self.immediate(source);
-                let received = destination.receive(value, ty(self.support.definitions, &source.ty));
+                let lifted = self.immediate(source);
+                let (before, value) = match &source.kind {
+                    Kind::Taking { place, .. } if destination.reads(&self.root(place.local)) => {
+                        let (name, before) = self.local(&source.ty, lifted);
+                        (before, go::Expr::Local(name))
+                    }
+                    _ => (lifted.before, lifted.value),
+                };
+                let received = destination.receive(value, ty(self.support.named, &source.ty));
                 before.into_iter().chain([received]).collect()
             }
         }

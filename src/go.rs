@@ -3,7 +3,7 @@ use std::fmt::{Display, Formatter, Result};
 
 use crate::at_least_one::AtLeastOne;
 use crate::library::{Constructor, LibraryType, NEW_BOX};
-use crate::names::{ExportedName, HelperName, LocalName, PackageName};
+use crate::names::{ExportedName, HelperName, LocalName, Package, PackageName, Predeclared};
 use crate::primitive::{Derived, Division, Equality, Integer, Logical, Operator, Ordering, Sign};
 
 #[derive(Debug, PartialEq)]
@@ -14,12 +14,6 @@ pub(crate) struct File {
     pub(crate) library: Vec<LibraryType>,
     pub(crate) helpers: BTreeSet<HelperName>,
     pub(crate) packages: BTreeSet<Package>,
-}
-
-#[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub(crate) enum Package {
-    Maps,
-    Slices,
 }
 
 #[derive(Debug, PartialEq)]
@@ -53,11 +47,20 @@ pub(crate) enum Content {
     Struct(Vec<(ExportedName, Type)>),
     Constants(Vec<ExportedName>),
     Interface(Vec<(ExportedName, Vec<(ExportedName, Type)>)>),
+    Methods(Vec<InterfaceMethod>),
+}
+
+#[derive(Debug, PartialEq)]
+pub(crate) struct InterfaceMethod {
+    pub(crate) name: ExportedName,
+    pub(crate) parameters: Vec<Type>,
+    pub(crate) result: Option<Type>,
 }
 
 #[derive(Debug, PartialEq)]
 pub(crate) struct Function {
     pub(crate) name: ExportedName,
+    pub(crate) receiver: Option<(LocalName, Type)>,
     pub(crate) parameters: Vec<(LocalName, Type)>,
     pub(crate) result: Option<Type>,
     pub(crate) body: Vec<Statement>,
@@ -74,6 +77,7 @@ pub(crate) enum Type {
     Box(Box<Type>),
     Slice(Box<Type>),
     Map(Box<Type>, Box<Type>),
+    Pointer(Box<Type>),
 }
 
 #[derive(Debug, PartialEq)]
@@ -171,6 +175,7 @@ pub(crate) enum CountLimit {
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Target {
     Variable(LocalName),
+    Pointee(LocalName),
     Field {
         of: Box<Target>,
         field: ExportedName,
@@ -191,6 +196,7 @@ impl From<&Target> for Expr {
     fn from(target: &Target) -> Self {
         match target {
             Target::Variable(name) => Expr::Local(name.clone()),
+            Target::Pointee(name) => Expr::Pointee(name.clone()),
             Target::Field { of, field } => Expr::Field {
                 receiver: Box::new(Expr::from(of.as_ref())),
                 field: Member::Exported(field.clone()),
@@ -227,6 +233,7 @@ pub(crate) enum Expr {
     },
     Text(String),
     Local(LocalName),
+    Pointee(LocalName),
     Constant(ExportedName),
     Not(Box<Expr>),
     Binary {
@@ -271,6 +278,10 @@ pub(crate) enum Expr {
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Callee {
     Item(ExportedName),
+    Method {
+        receiver: Box<Expr>,
+        name: ExportedName,
+    },
     Helper {
         helper: HelperName,
         type_argument: Option<Integer>,
@@ -290,6 +301,7 @@ pub(crate) enum Callee {
         type_argument: Option<Type>,
     },
     NewBox,
+    New,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -372,6 +384,22 @@ impl Display for File {
                         f.write_str(")\n")?;
                     }
                 }
+                Content::Methods(methods) if methods.is_empty() => {
+                    writeln!(f, "\ntype {name} interface{{}}")?;
+                }
+                Content::Methods(methods) => {
+                    writeln!(f, "\ntype {name} interface {{")?;
+                    for method in methods {
+                        let parameters = method.parameters.iter().map(Type::to_string);
+                        let parameters: Vec<String> = parameters.collect();
+                        write!(f, "\t{}({})", method.name, parameters.join(", "))?;
+                        if let Some(result) = &method.result {
+                            write!(f, " {result}")?;
+                        }
+                        f.write_str("\n")?;
+                    }
+                    f.write_str("}\n")?;
+                }
                 Content::Interface(variants) => {
                     writeln!(f, "\ntype {name} interface {{\n\tis{name}()")?;
                     for methods in derived {
@@ -422,8 +450,17 @@ impl Display for File {
                 .map(|(name, ty)| format!("{name} {ty}"))
                 .collect();
             let parameters = parameters.join(", ");
-            let Function { name, result, .. } = function;
-            write!(f, "\nfunc {name}({parameters}) ")?;
+            let Function {
+                name,
+                receiver,
+                result,
+                ..
+            } = function;
+            f.write_str("\nfunc ")?;
+            if let Some((receiver, of)) = receiver {
+                write!(f, "({receiver} {of}) ")?;
+            }
+            write!(f, "{name}({parameters}) ")?;
             if let Some(result) = result {
                 write!(f, "{result} ")?;
             }
@@ -547,6 +584,7 @@ impl Callee {
     fn is_function(&self) -> bool {
         match self {
             Callee::Item(_)
+            | Callee::Method { .. }
             | Callee::Helper { .. }
             | Callee::Append
             | Callee::Delete
@@ -556,15 +594,20 @@ impl Callee {
             | Callee::LenOfMap
             | Callee::Conversion(_)
             | Callee::Constructor { .. }
-            | Callee::NewBox => false,
+            | Callee::NewBox
+            | Callee::New => false,
         }
     }
 }
 
-impl Display for Callee {
-    fn fmt(&self, f: &mut Formatter<'_>) -> Result {
+impl Callee {
+    fn write(&self, f: &mut Formatter<'_>, spacing: Spacing, place: Place) -> Result {
         match self {
             Callee::Item(name) => write!(f, "{name}"),
+            Callee::Method { receiver, name } => {
+                receiver.write_before_dot(f, spacing, place)?;
+                write!(f, ".{name}")
+            }
             Callee::Helper {
                 helper,
                 type_argument: Some(integer),
@@ -573,9 +616,9 @@ impl Display for Callee {
                 helper,
                 type_argument: None,
             } => write!(f, "{helper}"),
-            Callee::Len | Callee::LenOfMap => f.write_str("len"),
-            Callee::Append => f.write_str("append"),
-            Callee::Delete => f.write_str("delete"),
+            Callee::Len | Callee::LenOfMap => write!(f, "{}", Predeclared::Len),
+            Callee::Append => write!(f, "{}", Predeclared::Append),
+            Callee::Delete => write!(f, "{}", Predeclared::Delete),
             Callee::Repeat => write!(f, "{}.Repeat", Package::Slices),
             Callee::Derived { derived, by } => f.write_str(&by.of_function(*derived)),
             Callee::Conversion(ty) => write!(f, "{ty}"),
@@ -588,16 +631,8 @@ impl Display for Callee {
                 type_argument: None,
             } => f.write_str(constructor.name()),
             Callee::NewBox => f.write_str(NEW_BOX),
+            Callee::New => write!(f, "{}", Predeclared::New),
         }
-    }
-}
-
-impl Display for Package {
-    fn fmt(&self, f: &mut Formatter<'_>) -> Result {
-        f.write_str(match self {
-            Package::Maps => "maps",
-            Package::Slices => "slices",
-        })
     }
 }
 
@@ -923,19 +958,19 @@ impl Derivation {
 
 impl Display for Type {
     fn fmt(&self, f: &mut Formatter<'_>) -> Result {
-        f.write_str(match self {
-            Type::Bool => "bool",
-            Type::Integer(Integer::I8) => "int8",
-            Type::Integer(Integer::I16) => "int16",
-            Type::Integer(Integer::I32) => "int32",
-            Type::Integer(Integer::I64) => "int64",
-            Type::Integer(Integer::Isize) => "int",
-            Type::Integer(Integer::U8) => "uint8",
-            Type::Integer(Integer::U16) => "uint16",
-            Type::Integer(Integer::U32) => "uint32",
-            Type::Integer(Integer::U64) => "uint64",
-            Type::Integer(Integer::Usize) => "uint",
-            Type::String => "string",
+        let predeclared = match self {
+            Type::Bool => Predeclared::Bool,
+            Type::Integer(Integer::I8) => Predeclared::Int8,
+            Type::Integer(Integer::I16) => Predeclared::Int16,
+            Type::Integer(Integer::I32) => Predeclared::Int32,
+            Type::Integer(Integer::I64) => Predeclared::Int64,
+            Type::Integer(Integer::Isize) => Predeclared::Int,
+            Type::Integer(Integer::U8) => Predeclared::Uint8,
+            Type::Integer(Integer::U16) => Predeclared::Uint16,
+            Type::Integer(Integer::U32) => Predeclared::Uint32,
+            Type::Integer(Integer::U64) => Predeclared::Uint64,
+            Type::Integer(Integer::Usize) => Predeclared::Uint,
+            Type::String => Predeclared::String,
             Type::Named(name) => return write!(f, "{name}"),
             Type::Option(value) => {
                 return write!(f, "{}[{value}]", LibraryType::Option.name());
@@ -945,8 +980,10 @@ impl Display for Type {
             }
             Type::Slice(element) => return write!(f, "[]{element}"),
             Type::Map(key, value) => return write!(f, "map[{key}]{value}"),
+            Type::Pointer(to) => return write!(f, "*{to}"),
             Type::Box(inside) => return write!(f, "{}[{inside}]", LibraryType::Box.name()),
-        })
+        };
+        write!(f, "{predeclared}")
     }
 }
 
@@ -1045,7 +1082,7 @@ impl Statement {
                 if let Some(name) = name {
                     write!(f, "{name} := ")?;
                 }
-                subject.write(f, Precedence::Unary, Spacing::Wide, Place::BeforeBlock)?;
+                subject.write(f, Precedence::Primary, Spacing::Wide, Place::BeforeBlock)?;
                 f.write_str(".(type)")?;
                 write_cases(f, depth, cases, otherwise)
             }
@@ -1062,7 +1099,7 @@ impl Statement {
                 let value = value.as_ref().map_or("_".to_string(), LocalName::to_string);
                 writeln!(f, "{indent}{value}, {holds} := {subject}.({variant})")
             }
-            Statement::Panic => writeln!(f, "{indent}panic(\"unreachable\")"),
+            Statement::Panic => writeln!(f, "{indent}{}(\"unreachable\")", Predeclared::Panic),
             Statement::Block(inside) => {
                 writeln!(f, "{indent}{{")?;
                 for statement in inside {
@@ -1203,7 +1240,7 @@ fn write_call(
             },
             [receiver, others @ ..],
         ) => {
-            receiver.write(f, Precedence::Unary, spacing, place)?;
+            receiver.write(f, Precedence::Primary, spacing, place)?;
             write!(f, ".{derived}(")?;
             others
         }
@@ -1228,7 +1265,8 @@ fn write_call(
             arguments
         }
         _ => {
-            write!(f, "{callee}(")?;
+            callee.write(f, spacing, place)?;
+            f.write_str("(")?;
             arguments
         }
     };
@@ -1248,6 +1286,7 @@ enum Precedence {
     And,
     Comparison,
     Unary,
+    Primary,
 }
 
 fn notation(operator: Operator) -> (Precedence, Precedence, &'static str) {
@@ -1338,6 +1377,7 @@ impl Expr {
             | Expr::Integer { .. }
             | Expr::Text(_)
             | Expr::Local(_)
+            | Expr::Pointee(_)
             | Expr::Constant(_)
             | Expr::Pointer(_)
             | Expr::Call { .. } => self,
@@ -1392,7 +1432,7 @@ impl Expr {
         !self.any(&|part| {
             !matches!(
                 part,
-                Expr::Integer { .. } | Expr::Local(_) | Expr::Field { .. }
+                Expr::Integer { .. } | Expr::Local(_) | Expr::Pointee(_) | Expr::Field { .. }
             )
         })
     }
@@ -1408,6 +1448,7 @@ impl Expr {
             | Expr::Integer { .. }
             | Expr::Text(_)
             | Expr::Local(_)
+            | Expr::Pointee(_)
             | Expr::Constant(_) => Vec::new(),
             Expr::Not(inside) | Expr::Unboxed(inside) | Expr::Pointer(inside) => vec![inside],
             Expr::Binary { left, right, .. } => vec![left, right],
@@ -1425,6 +1466,13 @@ impl Expr {
         }
     }
 
+    fn write_before_dot(&self, f: &mut Formatter<'_>, spacing: Spacing, place: Place) -> Result {
+        match self {
+            Expr::Pointee(pointer) => write!(f, "{pointer}"),
+            _ => self.write(f, Precedence::Primary, spacing, place),
+        }
+    }
+
     fn write(
         &self,
         f: &mut Formatter<'_>,
@@ -1433,7 +1481,8 @@ impl Expr {
         place: Place,
     ) -> Result {
         match self {
-            Expr::Bool(value) => write!(f, "{value}"),
+            Expr::Bool(true) => write!(f, "{}", Predeclared::True),
+            Expr::Bool(false) => write!(f, "{}", Predeclared::False),
             Expr::Integer {
                 sign: Sign::Positive,
                 magnitude,
@@ -1473,6 +1522,8 @@ impl Expr {
                 f.write_str("\"")
             }
             Expr::Local(name) => write!(f, "{name}"),
+            Expr::Pointee(pointer) if context == Precedence::Primary => write!(f, "(*{pointer})"),
+            Expr::Pointee(pointer) => write!(f, "*{pointer}"),
             Expr::Constant(name) => write!(f, "{name}"),
             Expr::Not(operand) => {
                 f.write_str("!")?;
@@ -1543,7 +1594,7 @@ impl Expr {
                 f.write_str("}")
             }
             Expr::Field { receiver, field } => {
-                receiver.write(f, Precedence::Unary, spacing, place)?;
+                receiver.write_before_dot(f, spacing, place)?;
                 write!(f, ".{field}")
             }
             Expr::Literal { ty, values } => {
@@ -1654,20 +1705,114 @@ mod tests {
     }
 
     #[test]
+    fn when_display_with_method_of_a_literal_then_returns_parentheses_only_before_a_block() {
+        let name = ExportedName::from("s");
+        let callee = Callee::Method {
+            receiver: Box::new(Expr::Struct {
+                name: name.clone(),
+                fields: vec![],
+            }),
+            name,
+        };
+        let arguments = vec![];
+        let call = Expr::Call { callee, arguments };
+        assert_eq!(call.to_string(), "S{}.S()");
+        let statement = Statement::If {
+            condition: call,
+            then: vec![],
+            otherwise: vec![],
+        };
+        let function = Function {
+            name: ExportedName::from("f"),
+            receiver: Some((Scope::default().introduce("a"), Type::String)),
+            parameters: vec![],
+            result: None,
+            body: vec![statement],
+        };
+        let file = File {
+            package: "p".parse().unwrap(),
+            definitions: vec![],
+            functions: vec![function],
+            library: vec![],
+            helpers: BTreeSet::new(),
+            packages: BTreeSet::new(),
+        };
+        let expected = "package p\n\nfunc (a string) F() {\n\tif (S{}).S() {\n\t}\n}\n";
+        assert_eq!(file.to_string(), expected);
+    }
+
+    #[test]
+    fn when_display_with_pointee_then_returns_the_star_only_where_go_needs_it() {
+        let mut scope = Scope::default();
+        let pointee = || Box::new(Expr::Pointee(Scope::default().introduce("a")));
+        let name = ExportedName::from("s");
+        let method = Callee::Method {
+            receiver: pointee(),
+            name: name.clone(),
+        };
+        let clone = Callee::Derived {
+            derived: Derived::Clone,
+            by: Derivation::Method(name.clone()),
+        };
+        let cases = [
+            (*pointee(), "*a"),
+            (
+                Expr::Field {
+                    receiver: pointee(),
+                    field: Member::Exported(name),
+                },
+                "a.S",
+            ),
+            (
+                Expr::Call {
+                    callee: method,
+                    arguments: vec![*pointee()],
+                },
+                "a.S(*a)",
+            ),
+            (
+                Expr::Call {
+                    callee: clone,
+                    arguments: vec![*pointee()],
+                },
+                "(*a).clone()",
+            ),
+            (
+                Expr::Binary {
+                    operator: Operator::Equality(Equality::Equal),
+                    left: pointee(),
+                    right: Box::new(Expr::Local(scope.introduce("b"))),
+                },
+                "*a == b",
+            ),
+        ];
+        for (expr, expected) in cases {
+            assert_eq!(expr.to_string(), expected);
+            assert_eq!(expr.clone().with_calls_for_indexes(), expr);
+            assert!(expr.is_path() == (expected == "a.S" || expected == "*a"));
+        }
+        let pointer = Type::Pointer(Box::new(Type::Bool));
+        assert_eq!(pointer.to_string(), "*bool");
+    }
+
+    #[test]
     fn when_display_with_callee_of_the_library_then_returns_type_argument_in_brackets() {
         let callee = |constructor, type_argument| Callee::Constructor {
             constructor,
             type_argument,
         };
         let cases = [
-            (callee(Constructor::Some, None), "Some"),
-            (callee(Constructor::None, Some(Type::Bool)), "None[bool]"),
-            (callee(Constructor::Ok, Some(Type::String)), "Ok[string]"),
-            (callee(Constructor::Err, Some(Type::Bool)), "Err[bool]"),
-            (Callee::NewBox, "NewBox"),
+            (callee(Constructor::Some, None), "Some()"),
+            (callee(Constructor::None, Some(Type::Bool)), "None[bool]()"),
+            (callee(Constructor::Ok, Some(Type::String)), "Ok[string]()"),
+            (callee(Constructor::Err, Some(Type::Bool)), "Err[bool]()"),
+            (Callee::NewBox, "NewBox()"),
+            (Callee::New, "new()"),
         ];
         for (callee, expected) in cases {
-            assert_eq!(callee.to_string(), expected);
+            let arguments = vec![];
+            let call = Expr::Call { callee, arguments };
+            assert_eq!(call.to_string(), expected);
         }
     }
 
@@ -1713,6 +1858,7 @@ mod tests {
             definitions: vec![],
             functions: vec![Function {
                 name: ExportedName::from("f"),
+                receiver: None,
                 parameters: vec![],
                 result: Some(Type::Bool),
                 body: vec![statement],
@@ -2071,6 +2217,7 @@ mod tests {
                 definitions: vec![],
                 functions: vec![Function {
                     name: ExportedName::from("f"),
+                    receiver: None,
                     parameters: vec![],
                     result: Some(Type::Bool),
                     body: vec![statement],
@@ -2162,6 +2309,7 @@ mod tests {
             functions: vec![
                 Function {
                     name: ExportedName::from("First"),
+                    receiver: None,
                     parameters: vec![
                         (Scope::default().introduce("a"), Type::Bool),
                         (Scope::default().introduce("b"), Type::Bool),
@@ -2171,6 +2319,7 @@ mod tests {
                 },
                 Function {
                     name: ExportedName::from("Second"),
+                    receiver: None,
                     parameters: vec![],
                     result: Some(Type::Bool),
                     body: vec![Statement::Return(Some(Expr::Bool(true)))],
@@ -2277,6 +2426,7 @@ mod tests {
                 definitions: vec![],
                 functions: vec![Function {
                     name: ExportedName::from("f"),
+                    receiver: None,
                     parameters: vec![],
                     result: Some(Type::Bool),
                     body: vec![Statement::If {
@@ -2622,6 +2772,7 @@ mod tests {
                 definitions: vec![],
                 functions: vec![Function {
                     name: ExportedName::from("f"),
+                    receiver: None,
                     parameters: vec![],
                     result: None,
                     body: vec![Statement::For {

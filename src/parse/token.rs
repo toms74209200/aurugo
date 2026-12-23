@@ -33,6 +33,17 @@ pub(crate) fn name(input: Input<'_>) -> Parsed<'_, syntax::Name> {
     name(input)
 }
 
+pub(crate) fn own(input: Input<'_>) -> Parsed<'_, syntax::Name> {
+    let own = token("a name", |token| {
+        let is_own = token.kind == Kind::Keyword && ["Self", "self"].contains(&token.text);
+        is_own.then(|| syntax::Name {
+            line: token.line,
+            text: token.text.to_string(),
+        })
+    });
+    own(input)
+}
+
 pub(crate) fn integer(input: Input<'_>) -> Parsed<'_, (u128, Option<String>)> {
     let integer = token("an integer", |token| match &token.kind {
         Kind::Integer { magnitude, suffix } => Some((*magnitude, suffix.map(str::to_string))),

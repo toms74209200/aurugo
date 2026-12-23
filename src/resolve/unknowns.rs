@@ -4,7 +4,7 @@ use std::rc::Rc;
 
 use crate::library::LibraryType;
 use crate::primitive::Integer;
-use crate::program::{TooManyParts, Type, TypeId};
+use crate::program::{TooManyParts, TraitId, Type, TypeId};
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) enum Inferred {
@@ -20,6 +20,7 @@ pub(crate) enum Value {
     Str,
     String,
     Defined(TypeId),
+    Object(TraitId),
     Option(Slot),
     Result(Slot, Slot),
     Vec(Slot),
@@ -153,6 +154,7 @@ impl Unknowns {
             Type::Str => Inferred::Value(Value::Str),
             Type::String => Inferred::Value(Value::String),
             Type::Defined(id) => Inferred::Value(Value::Defined(*id)),
+            Type::Object(id) => Inferred::Value(Value::Object(*id)),
             Type::Reference(to) => {
                 let to = self.declared(line, to);
                 self.reference(line, to)
@@ -216,6 +218,37 @@ impl Unknowns {
             }
             Inferred::Value(value @ (Value::Str | Value::Slice(_))) => (1, value),
             Inferred::Value(value) => (0, value),
+        }
+    }
+
+    pub(crate) fn fits(
+        &self,
+        found: Inferred,
+        ty: &Type,
+        open_fits: &impl Fn(Integer) -> bool,
+    ) -> bool {
+        let inside = |slot, ty: &Type| {
+            let found = Inferred::Value(Value::Open(slot));
+            self.fits(found, ty, open_fits)
+        };
+        match (self.found(found), ty) {
+            (Inferred::Value(Value::Open(_)), _)
+            | (Inferred::Value(Value::Bool), Type::Bool)
+            | (Inferred::Value(Value::Str), Type::Str)
+            | (Inferred::Value(Value::String), Type::String) => true,
+            (Inferred::Value(Value::OpenInteger(_)), Type::Integer(integer)) => open_fits(*integer),
+            (Inferred::Value(Value::Integer(found)), Type::Integer(integer)) => found == *integer,
+            (Inferred::Value(Value::Defined(found)), Type::Defined(id)) => found == *id,
+            (Inferred::Value(Value::Object(found)), Type::Object(id)) => found == *id,
+            (Inferred::Reference(found), Type::Reference(ty))
+            | (Inferred::Value(Value::Option(found)), Type::Option(ty))
+            | (Inferred::Value(Value::Vec(found)), Type::Vec(ty))
+            | (Inferred::Value(Value::Slice(found)), Type::Slice(ty)) => inside(found, ty),
+            (Inferred::Value(Value::Result(first, second)), Type::Result(left, right))
+            | (Inferred::Value(Value::HashMap(first, second)), Type::HashMap(left, right)) => {
+                inside(first, left) && inside(second, right)
+            }
+            _ => false,
         }
     }
 
@@ -364,6 +397,7 @@ impl Inferred {
             Inferred::Value(Value::Str) => Type::Str,
             Inferred::Value(Value::String) => Type::String,
             Inferred::Value(Value::Defined(id)) => Type::Defined(id),
+            Inferred::Value(Value::Object(id)) => Type::Object(id),
             Inferred::Value(Value::Option(inside)) => Type::Option(slot(inside)?),
             Inferred::Value(Value::Result(value, error)) => {
                 Type::Result(slot(value)?, slot(error)?)

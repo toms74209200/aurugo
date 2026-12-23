@@ -1,12 +1,12 @@
 use crate::error::{Error, Reason};
 use crate::primitive::{Arithmetic, Division};
 use crate::program::{
-    Block, Change, Control, Expr, Kind, Let, LocalId, Lookup, LoopForm, LoopId, Parts, Place,
-    Statement, Step, Taking,
+    Block, Call, Callee, Change, Control, Expr, Kind, Let, LocalId, Lookup, LoopForm, LoopId,
+    Parts, Place, Statement, Step, Taking,
 };
 use crate::resolve::inference::{Inference, OpenExpr, common};
-use crate::resolve::ty;
 use crate::resolve::unknowns::{Inferred, Unknown, Value};
+use crate::resolve::{Associated, ty};
 use crate::syntax;
 
 type OpenStatement = Statement<Inferred, Unknown>;
@@ -114,32 +114,6 @@ impl From<OpenStatement> for Evaluated {
     }
 }
 
-impl Place<Inferred, Unknown> {
-    pub(super) fn new(source: OpenExpr) -> Option<Self> {
-        match source.kind {
-            Kind::Local(local) => Some(Place {
-                local,
-                steps: Vec::new(),
-            }),
-            Kind::Field { receiver, field } => {
-                let mut place = Place::new(*receiver)?;
-                place.steps.push(Step::Field(field, source.ty));
-                Some(place)
-            }
-            Kind::Lookup {
-                lookup: Lookup::Element,
-                receiver,
-                sought,
-            } => {
-                let mut place = Place::new(*receiver)?;
-                place.steps.push(Step::Element(*sought));
-                Some(place)
-            }
-            _ => None,
-        }
-    }
-}
-
 impl From<Evaluated> for Block<Inferred, Unknown> {
     fn from(evaluated: Evaluated) -> Self {
         let value = match evaluated.end {
@@ -221,7 +195,7 @@ impl Inference<'_> {
     fn binding(&mut self, source: &syntax::Let) -> Result<Evaluated, Error> {
         let line = source.name.line;
         let written = source.ty.as_ref();
-        let written = written.map(|written| ty(&self.items.types, written));
+        let written = written.map(|written| ty(self.types, written));
         let written = written.transpose()?;
         let declared = written.map(|ty| self.unknowns.declared(line, &ty));
         let (init, ty) = match (&source.init, declared) {
@@ -421,6 +395,39 @@ impl Inference<'_> {
         })
     }
 
+    fn changed(&self, target: OpenExpr) -> Option<Place<Inferred, Unknown>> {
+        match target.kind {
+            Kind::Local(local) => Some(Place {
+                local,
+                steps: Vec::new(),
+            }),
+            Kind::Dereference(operand) => self.changed_inside(*operand),
+            Kind::Field { receiver, field } => {
+                let mut place = self.changed_inside(*receiver)?;
+                place.steps.push(Step::Field(field, target.ty));
+                Some(place)
+            }
+            Kind::Lookup {
+                lookup: Lookup::Element,
+                receiver,
+                sought,
+            } => {
+                let mut place = self.changed_inside(*receiver)?;
+                place.steps.push(Step::Element(*sought));
+                Some(place)
+            }
+            _ => None,
+        }
+    }
+
+    pub(super) fn changed_inside(&self, target: OpenExpr) -> Option<Place<Inferred, Unknown>> {
+        let is_receiver = matches!(target.kind, Kind::Local(local) if self.changing == Some(local));
+        match self.unknowns.found(target.ty) {
+            Inferred::Reference(_) if !is_receiver => None,
+            _ => self.changed(target),
+        }
+    }
+
     fn place(
         &mut self,
         source: &syntax::Expr,
@@ -432,9 +439,9 @@ impl Inference<'_> {
             name: operator.to_string(),
         };
         let receivers = std::iter::successors(Some(source), |part| match &part.kind {
-            syntax::Kind::Field { receiver, .. } | syntax::Kind::Index { receiver, .. } => {
-                Some(receiver)
-            }
+            syntax::Kind::Field { receiver, .. }
+            | syntax::Kind::Index { receiver, .. }
+            | syntax::Kind::Dereference(receiver) => Some(receiver),
             _ => None,
         });
         let Some(syntax::Kind::Local(_)) = receivers.last().map(|root| &root.kind) else {
@@ -444,7 +451,7 @@ impl Inference<'_> {
         let read_before = self.reads.len();
         let place = self.expr(source, None)?;
         let ty = place.ty;
-        let place = Place::new(place).ok_or_else(|| Error {
+        let place = self.changed(place).ok_or_else(|| Error {
             line,
             reason: reason(),
         })?;
@@ -460,6 +467,21 @@ impl Inference<'_> {
     }
 
     pub(super) fn evaluated(
+        &mut self,
+        source: &syntax::Expr,
+        expected: Option<Inferred>,
+    ) -> Result<Evaluated, Error> {
+        let evaluated = self.evaluated_as_written(source, expected)?;
+        Ok(Evaluated {
+            statements: evaluated.statements,
+            end: match evaluated.end {
+                End::Value(value) => End::Value(self.as_expected(source.line, value, expected)?),
+                end => end,
+            },
+        })
+    }
+
+    fn evaluated_as_written(
         &mut self,
         source: &syntax::Expr,
         expected: Option<Inferred>,
@@ -488,23 +510,40 @@ impl Inference<'_> {
                 receiver,
                 method,
                 arguments,
-            } => self.method(receiver, method, arguments),
+            } => self.method(receiver, method, arguments, expected),
             syntax::Kind::Match { subject, arms } => self.matching(subject, arms, expected),
             syntax::Kind::Block(block) => self.block(block, expected),
             syntax::Kind::Call {
                 function,
                 arguments,
-            } if let Some(signature) = self.items.functions.get(function.as_str())
-                && signature.result.is_none() =>
+            } if let Some(signature) = self.items.functions.get(function.as_str()) => {
+                let arguments = self.arguments(line, function, signature, arguments)?;
+                let callee = Callee::Function(signature.name.clone());
+                Ok(self.called(line, signature, Call { callee, arguments }))
+            }
+            syntax::Kind::Variant { path, fields }
+                if let Some((associated, arguments)) = self.associated(path, fields) =>
             {
-                let call = Statement::Call {
-                    function: signature.name.clone(),
-                    arguments: self.arguments(line, function, signature, arguments)?,
-                };
-                Ok(Evaluated {
-                    statements: vec![call],
-                    end: End::Unit,
-                })
+                let Associated { owner, signature } = associated;
+                let rust_name = &path.variant.text;
+                match (owner.receiver, arguments) {
+                    (None, _) => {
+                        let arguments = self.arguments(line, rust_name, signature, arguments)?;
+                        let callee = Callee::Function(signature.name.clone());
+                        Ok(self.called(line, signature, Call { callee, arguments }))
+                    }
+                    (Some(passed), [receiver, arguments @ ..]) => {
+                        let receiver = self.expr(receiver, None)?;
+                        let written = (passed, signature);
+                        self.called_on(line, rust_name, receiver, written, arguments)
+                    }
+                    (Some(_), []) => {
+                        let construct = "number of arguments for";
+                        let name = rust_name.clone();
+                        let reason = Reason::Meaning { construct, name };
+                        Err(Error { line, reason })
+                    }
+                }
             }
             syntax::Kind::Return(value) => {
                 let line = value.as_ref().map_or(line, |value| value.line);
@@ -577,8 +616,8 @@ mod tests {
     use crate::parse::parse;
     use crate::primitive::{Integer, Limit};
     use crate::program::{
-        Block, Change, Control, Expr, Function, Kind, Let, LocalId, LoopForm, LoopId, Place,
-        Statement, Step, Storage, StoredField, Type, TypeId, Usage,
+        Block, Call, Callee, Change, Control, Expr, Function, Kind, Let, LocalId, LoopForm, LoopId,
+        Place, Statement, Step, Storage, StoredField, Type, TypeId, Usage,
     };
     use crate::resolve::resolve;
     use std::rc::Rc;
@@ -621,9 +660,11 @@ mod tests {
             })],
             value: None,
         });
-        let call = || Statement::Call {
-            function: ExportedName::from("g"),
-            arguments: vec![],
+        let call = || {
+            Statement::Call(Call {
+                callee: Callee::Function(ExportedName::from("g")),
+                arguments: vec![],
+            })
         };
         let expected = Block {
             statements: vec![Statement::Control(block), call(), call()],

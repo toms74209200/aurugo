@@ -474,7 +474,7 @@ impl Lowering<'_, '_> {
         let source = &self.locals[local.0];
         let name = self.scope.introduce(&source.name);
         self.names.insert(local, name.clone());
-        (name, ty(self.support.definitions, &source.ty))
+        (name, ty(self.support.named, &source.ty))
     }
 
     fn otherwise(
