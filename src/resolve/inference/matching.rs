@@ -5,10 +5,10 @@ use crate::at_least_one::AtLeastOne;
 use crate::error::{Error, Reason};
 use crate::library::Constructor;
 use crate::names::ExportedName;
-use crate::primitive::Sign;
+use crate::primitive::{Limit, Sign};
 use crate::program::{
-    Arm, Case, Constant, Constructed, Control, Kind, LastArm, Let, LocalId, Pattern, Statement,
-    Tried,
+    Arm, Case, Constant, Constructed, Control, Kind, LastArm, Let, LocalId, Number, Pattern, Range,
+    Statement, Tried,
 };
 use crate::resolve::inference::statements::Evaluated;
 use crate::resolve::inference::{Inference, OpenExpr, OpenField, OpenVariant};
@@ -82,8 +82,41 @@ impl Case<Inferred> {
                         others.all(|(_, others)| cases.meet(others))
                     })
             }
+            (Case::Constant(Constant::Integer(number)), Case::Range(range))
+            | (Case::Range(range), Case::Constant(Constant::Integer(number))) => {
+                let only = Range::To {
+                    start: Some(*number),
+                    limit: Limit::Included,
+                    end: *number,
+                };
+                range.meets(&only)
+            }
+            (Case::Range(range), Case::Range(other)) => range.meets(other),
             _ => self == other,
         }
+    }
+}
+
+impl Range {
+    fn start(&self) -> Option<Number> {
+        match self {
+            Range::From(start) => Some(*start),
+            Range::To { start, .. } => *start,
+        }
+    }
+
+    fn reaches(&self, start: Option<Number>) -> bool {
+        match (self, start) {
+            (Range::From(_), _) | (_, None) => true,
+            (Range::To { limit, end, .. }, Some(start)) => match limit {
+                Limit::Included => start <= *end,
+                Limit::Excluded => start < *end,
+            },
+        }
+    }
+
+    fn meets(&self, other: &Self) -> bool {
+        self.reaches(other.start()) && other.reaches(self.start())
     }
 }
 
@@ -111,6 +144,7 @@ impl Covered {
     fn has(&self, case: &Case<Inferred>) -> bool {
         match case {
             Case::Constant(value) => self.constants.contains(value),
+            Case::Range(_) => false,
             Case::Constructed(constructed) => {
                 self.constructors.contains(&constructed.constructor())
             }
@@ -126,7 +160,7 @@ impl Covered {
             Case::Variant { name, inside, .. } if inside.is_empty() => {
                 self.variants.insert(name.clone());
             }
-            Case::Variant { .. } => {}
+            Case::Variant { .. } | Case::Range(_) => {}
             Case::Constructed(constructed) => match constructed.payload().map(Box::as_ref) {
                 None | Some(Pattern::Anything(_)) => {
                     self.constructors.insert(constructed.constructor());
@@ -424,26 +458,13 @@ impl Inference<'_> {
             syntax::PatternForm::Bool(value) => {
                 (Value::Bool, Case::Constant(Constant::Bool(*value)))
             }
-            syntax::PatternForm::Integer {
-                sign,
-                magnitude,
-                suffix,
-            } => {
-                let suffix = match suffix {
-                    None => None,
-                    Some(suffix) => match integer(suffix) {
-                        Some(integer) => Some(integer),
-                        None => return unsupported("type", suffix),
-                    },
-                };
-                let magnitude = *magnitude;
-                let sign = match magnitude {
-                    0 => Sign::Positive,
-                    _ => *sign,
-                };
-                let ty = self.unknowns.integer(suffix);
-                let value = Constant::Integer { sign, magnitude };
-                (Value::OpenInteger(ty), Case::Constant(value))
+            syntax::PatternForm::Integer(number) => {
+                let (ty, number) = self.number(line, number)?;
+                (ty, Case::Constant(Constant::Integer(number)))
+            }
+            syntax::PatternForm::Range(range) => {
+                let (ty, range) = self.range(line, range)?;
+                (ty, Case::Range(range))
             }
             syntax::PatternForm::Text(value) => {
                 let value = Constant::Text(value.clone());
@@ -501,6 +522,42 @@ impl Inference<'_> {
         self.coerce(line, Inferred::Value(value), expected)?;
         let more = Vec::new();
         Ok(Pattern::Cases(AtLeastOne { first: case, more }))
+    }
+
+    fn number(&mut self, line: usize, source: &syntax::Number) -> Result<(Value, Number), Error> {
+        let suffix = source.suffix.as_ref().map(|suffix| {
+            integer(suffix).ok_or_else(|| {
+                let construct = "type";
+                let name = suffix.clone();
+                let reason = Reason::Meaning { construct, name };
+                Error { line, reason }
+            })
+        });
+        let ty = self.unknowns.integer(suffix.transpose()?);
+        let magnitude = source.magnitude;
+        let sign = match magnitude {
+            0 => Sign::Positive,
+            _ => source.sign,
+        };
+        Ok((Value::OpenInteger(ty), Number { sign, magnitude }))
+    }
+
+    fn range(&mut self, line: usize, source: &syntax::Range) -> Result<(Value, Range), Error> {
+        let (start, limit, end) = match source {
+            syntax::Range::From(start) => {
+                let (ty, start) = self.number(line, start)?;
+                return Ok((ty, Range::From(start)));
+            }
+            syntax::Range::To { start, limit, end } => (start, *limit, end),
+        };
+        let (ty, end) = self.number(line, end)?;
+        let start = start.as_ref().map(|start| {
+            let (of_start, start) = self.number(line, start)?;
+            self.coerce(line, Inferred::Value(of_start), Inferred::Value(ty))?;
+            Ok(start)
+        });
+        let start = start.transpose()?;
+        Ok((ty, Range::To { start, limit, end }))
     }
 
     fn construction_pattern(
@@ -650,7 +707,13 @@ mod tests {
     #[test]
     fn when_matching_with_each_pattern_then_returns_the_cases_it_covers() {
         let name = |text: &str| ExportedName::from(text);
-        let integer = |sign, magnitude| Case::Constant(Constant::Integer { sign, magnitude });
+        let integer =
+            |sign, magnitude| Case::Constant(Constant::Integer(Number { sign, magnitude }));
+        let at = |magnitude| Number {
+            sign: Sign::Positive,
+            magnitude,
+        };
+        let to = |start, limit, end| Case::Range(Range::To { start, limit, end });
         let bool = |value| Case::Constant(Constant::Bool(value));
         let text = |value: &str| Case::Constant(Constant::Text(value.to_string()));
         let unit = |text| Case::Constant(Constant::Unit(name(text)));
@@ -676,6 +739,10 @@ mod tests {
             ("i8", "-1i8", only(integer(Sign::Negative, 1))),
             ("i8", "-0", only(integer(Sign::Positive, 0))),
             ("i8", "1 | 2", either(one(), two())),
+            ("i8", "1..=2", only(to(Some(at(1)), Limit::Included, at(2)))),
+            ("i8", "-0..2", only(to(Some(at(0)), Limit::Excluded, at(2)))),
+            ("i8", "..=2i8", only(to(None, Limit::Included, at(2)))),
+            ("&i8", "1..", only(Case::Range(Range::From(at(1))))),
             ("bool", "true", only(bool(true))),
             ("&str", "\"a\"", only(text("a"))),
             ("U", "U::A", only(unit("UA"))),
@@ -733,7 +800,7 @@ mod tests {
         let one = || {
             let sign = Sign::Positive;
             let magnitude = 1;
-            let first = Case::Constant(Constant::Integer { sign, magnitude });
+            let first = Case::Constant(Constant::Integer(Number { sign, magnitude }));
             let more = vec![];
             Box::new(Pattern::Cases(AtLeastOne { first, more }))
         };
@@ -1042,10 +1109,10 @@ mod tests {
     fn when_matching_with_alternative_of_earlier_arm_then_returns_it_once() {
         let source = "fn f(a: u8) -> u8 { match a { 0 | 1 => 0, 1 | 2 | 2 => 1, _ => 2 } }";
         let program = resolve(&parse(0, source).unwrap().items.into()).unwrap();
-        let two = Case::Constant(Constant::Integer {
+        let two = Case::Constant(Constant::Integer(Number {
             sign: Sign::Positive,
             magnitude: 2,
-        });
+        }));
         assert!(matches!(
             &program.functions[0].body.value.as_ref().unwrap().kind,
             Kind::Control(Control::Match { arms, .. }) if arms[1].tried.cases() == [&two]
@@ -1131,6 +1198,9 @@ mod tests {
             ("E", "E::A(1 | 2, 2 | 3) if g()"),
             ("E", "E::A(c, 1 | _) if c == 1"),
             ("E", "E::B | E::A(..) if g()"),
+            ("u8", "0 | 1..=3 | 4..6 | 6.. if g()"),
+            ("u8", "..2 | 2 if g()"),
+            ("i8", "..=-3 | -2..=-1 | 0 if g()"),
         ];
         for (ty, arm) in cases {
             let source = format!(
@@ -1151,6 +1221,13 @@ mod tests {
             ("Option<u8>", "None\n| None if g()"),
             ("Option<u8>", "Some(1\n| 1) if g()"),
             ("E", "E::A(1, _)\n| E::A(_, 1) if g()"),
+            ("u8", "1..=3\n| 3 if g()"),
+            ("u8", "3\n| 3.. if g()"),
+            ("u8", "..=3\n| 3.. if g()"),
+            ("u8", "1..\n| 3.. if g()"),
+            ("u8", "..1\n| ..=9 if g()"),
+            ("i8", "-5..=-2\n| -3 if g()"),
+            ("i8", "-1\n| -1..5 if g()"),
             ("E", "E::A(c, _)\n| E::A(_, c) if c == 1"),
         ];
         for (ty, arm) in cases {
@@ -1285,6 +1362,9 @@ mod tests {
             ("0 => 1,\n\"a\" => 2", 3),
             ("0 => 1,\nE::A(_) => 2", 3),
             ("0u8 => 1,\n1i8 => 2", 3),
+            ("0 => 1,\n1..2i8 => 2", 3),
+            ("0 => 1,\n1i8.. => 2", 3),
+            ("0 => 1,\n1u8..=2i8 => 2", 3),
             ("0 => 1,\nNone => 2", 3),
             ("0 => 1,\nOk(_) => 2", 3),
         ];

@@ -36,9 +36,9 @@ mod tests {
     use crate::syntax::{
         Argument, Arm, Block, Bound, BoundArgument, Bounded, Content, Definition, Elements, Expr,
         Field, Fields, Function, Generics, Imported, Kind, Let, Listed, LoopForm, Macro, Message,
-        Module, ModuleBody, ModuleItems, Name, NamedType, Object, Over, Parameter, ParameterType,
-        Path, Pattern, PatternForm, Piece, QualifiedName, Receiver, Segment, Signature, Statement,
-        Type, Use, Variables, Variant, Visibility, Visible,
+        Module, ModuleBody, ModuleItems, Name, NamedType, Number, Object, Over, Parameter,
+        ParameterType, Path, Pattern, PatternForm, Piece, QualifiedName, Range, Receiver, Segment,
+        Signature, Statement, Type, Use, Variables, Variant, Visibility, Visible,
     };
     use std::hash::{BuildHasher, RandomState};
 
@@ -349,8 +349,13 @@ mod tests {
                 "an expression",
             ),
             ("fn f() -> u8 { match a { b if c, => 1 } }", ",", "=>"),
-            ("fn f() -> u8 { match a { 1..=2 => 1 } }", "..=", "=>"),
-            ("fn f() -> u8 { match a { ..2 => 1 } }", "..", "a pattern"),
+            ("fn f() -> u8 { match a { 1..=b => 1 } }", "b", "an integer"),
+            ("fn f() -> u8 { match a { ..=b => 1 } }", "b", "an integer"),
+            ("fn f() -> u8 { match a { 1..= => 1 } }", "=>", "an integer"),
+            ("fn f() -> u8 { match a { .. => 1 } }", "=>", "an integer"),
+            ("fn f() -> u8 { match a { b..=1 => 1 } }", "..=", "=>"),
+            ("fn f() -> u8 { match a { 1..b => 1 } }", "b", "=>"),
+            ("fn f() -> u8 { match a { S(..2 b) => 1 } }", "b", ")"),
             ("fn f() -> u8 { match a { b @ 1 => 1 } }", "@", "=>"),
             (
                 "fn f() -> u8 { match a { ref b => 1 } }",
@@ -1627,11 +1632,13 @@ mod tests {
             more,
         };
         let binding = |name: &str| PatternForm::Binding(name.to_string());
-        let integer = |sign, suffix: Option<&str>| PatternForm::Integer {
+        let number = |sign, magnitude, suffix: Option<&str>| Number {
             sign,
-            magnitude: 1,
+            magnitude,
             suffix: suffix.map(str::to_string),
         };
+        let one = || number(Sign::Positive, 1, None);
+        let to = |start, limit, end| PatternForm::Range(Range::To { start, limit, end });
         let variant = |fields| PatternForm::Path {
             path: Path {
                 of: Some(NamedType {
@@ -1647,8 +1654,23 @@ mod tests {
             ("a", binding("a")),
             ("true", PatternForm::Bool(true)),
             ("false", PatternForm::Bool(false)),
-            ("1", integer(Sign::Positive, None)),
-            ("-1i8", integer(Sign::Negative, Some("i8"))),
+            ("1", PatternForm::Integer(one())),
+            ("-1i8", {
+                PatternForm::Integer(number(Sign::Negative, 1, Some("i8")))
+            }),
+            ("1..=2u8", {
+                let end = number(Sign::Positive, 2, Some("u8"));
+                to(Some(one()), Limit::Included, end)
+            }),
+            ("-3..1", {
+                let start = number(Sign::Negative, 3, None);
+                to(Some(start), Limit::Excluded, one())
+            }),
+            ("1..", PatternForm::Range(Range::From(one()))),
+            ("..=-3", {
+                to(None, Limit::Included, number(Sign::Negative, 3, None))
+            }),
+            ("..1", to(None, Limit::Excluded, one())),
             ("\"a\"", PatternForm::Text("a".to_string())),
             ("A(a, ..)", {
                 let first = Listed::Field(either(binding("a"), vec![]));
@@ -1676,6 +1698,16 @@ mod tests {
                     Listed::Field(either(binding("a"), vec![])),
                     Listed::Rest,
                     Listed::Field(either(PatternForm::Wildcard, vec![pattern(binding("b"))])),
+                ]))
+            }),
+            ("E::A(..1 | a, 1.., ..=1, ..)", {
+                let below = to(None, Limit::Excluded, one());
+                let up_to = to(None, Limit::Included, one());
+                variant(Fields::Tuple(vec![
+                    Listed::Field(either(below, vec![pattern(binding("a"))])),
+                    Listed::Field(either(PatternForm::Range(Range::From(one())), vec![])),
+                    Listed::Field(either(up_to, vec![])),
+                    Listed::Rest,
                 ]))
             }),
             ("E::A { a, b: | _, .. }", {
@@ -1730,11 +1762,11 @@ mod tests {
         };
         let one = Pattern {
             line: 2,
-            form: PatternForm::Integer {
+            form: PatternForm::Integer(Number {
                 sign: Sign::Positive,
                 magnitude: 1,
                 suffix: None,
-            },
+            }),
         };
         let block = |line, name| Expr {
             line,

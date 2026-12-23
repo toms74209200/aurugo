@@ -5,9 +5,10 @@ use crate::go;
 use crate::lower::statements::Destination;
 use crate::lower::{Form, Lifted, Lowering, Named, form, item, name_of_value, ty};
 use crate::names::{ExportedName, LocalName};
-use crate::primitive::{Equality, Logical, Operator};
+use crate::primitive::{Equality, Limit, Logical, Operator, Ordering};
 use crate::program::{
-    Arm, Block, Case, Constant, Constructed, Expr, LastArm, LocalId, Pattern, Tried, Type, Usage,
+    Arm, Block, Case, Constant, Constructed, Expr, LastArm, LocalId, Number, Pattern, Range, Tried,
+    Type, Usage,
 };
 
 enum Selection<'a> {
@@ -50,7 +51,7 @@ impl<'a> Selection<'a> {
         let constants = arms.borrowed().try_map(|(cases, body)| {
             let constants = cases.borrowed().try_map(|case| match case {
                 Case::Constant(value) => Some(expression(value)),
-                Case::Constructed(_) | Case::Variant { .. } => None,
+                Case::Range(_) | Case::Constructed(_) | Case::Variant { .. } => None,
             })?;
             Some(ArmOfConstants { constants, body })
         });
@@ -96,9 +97,25 @@ struct Assertions {
 }
 
 struct Test {
-    condition: go::Expr,
+    parts: AtLeastOne<Part>,
     bindings: Vec<(LocalId, go::Expr)>,
-    inside: Vec<AtLeastOne<Test>>,
+}
+
+enum Part {
+    Condition(go::Expr),
+    Inside(Box<AtLeastOne<Test>>),
+}
+
+impl Part {
+    fn conditions(&self) -> AtLeastOne<go::Expr> {
+        match self {
+            Part::Condition(condition) => AtLeastOne {
+                first: condition.clone(),
+                more: Vec::new(),
+            },
+            Part::Inside(tests) => tests.conjunction(),
+        }
+    }
 }
 
 impl Test {
@@ -107,21 +124,28 @@ impl Test {
     }
 
     fn conditions(&self) -> AtLeastOne<go::Expr> {
-        let more = self.inside.iter().flat_map(AtLeastOne::conjunction);
-        let first = self.condition.clone();
-        let more = more.collect();
-        AtLeastOne { first, more }
+        let conditions = self.parts.borrowed().map(Part::conditions);
+        let more = conditions.more.into_iter();
+        more.fold(conditions.first, AtLeastOne::followed_by)
+    }
+
+    fn inside(&self) -> impl Iterator<Item = &AtLeastOne<Test>> {
+        self.parts.iter().filter_map(|part| match part {
+            Part::Condition(_) => None,
+            Part::Inside(tests) => Some(tests.as_ref()),
+        })
     }
 
     fn bound(&self) -> Vec<LocalId> {
         let bindings = self.bindings.iter().map(|(local, _)| *local);
-        let inside = self.inside.iter();
-        let inside = inside.flat_map(|alternatives| alternatives.first.bound());
+        let inside = self
+            .inside()
+            .flat_map(|alternatives| alternatives.first.bound());
         bindings.chain(inside).collect()
     }
 
     fn places(&self) -> Vec<&(LocalId, go::Expr)> {
-        let inside = self.inside.iter().flat_map(AtLeastOne::iter);
+        let inside = self.inside().flat_map(AtLeastOne::iter);
         let inside = inside.flat_map(Test::places);
         self.bindings.iter().chain(inside).collect()
     }
@@ -204,7 +228,7 @@ fn conjuncts(condition: go::Expr) -> AtLeastOne<go::Expr> {
 fn can_be_impossible(case: &Case<Type>) -> bool {
     match case {
         Case::Constant(Constant::Unit(_)) | Case::Variant { .. } => true,
-        Case::Constant(_) => false,
+        Case::Constant(_) | Case::Range(_) => false,
         Case::Constructed(constructed) => {
             let mut inside = constructed
                 .payload()
@@ -576,22 +600,40 @@ impl Lowering<'_, '_> {
         case: &Case<Type>,
         subject: &go::Subject,
     ) -> Test {
-        let constant = |condition| Test {
-            condition,
+        let compared = |operator, value| go::Expr::Binary {
+            operator,
+            left: Box::new(subject.clone().into()),
+            right: Box::new(value),
+        };
+        let conditions = |first, more| Test {
+            parts: AtLeastOne { first, more }.map(Part::Condition),
             bindings: Vec::new(),
-            inside: Vec::new(),
         };
         let (variant, bindings, inside) = match case {
-            Case::Constant(Constant::Bool(true)) => return constant(subject.clone().into()),
-            Case::Constant(Constant::Bool(false)) => {
-                return constant(go::Expr::Not(Box::new(subject.clone().into())));
-            }
             Case::Constant(value) => {
-                return constant(go::Expr::Binary {
-                    operator: Operator::Equality(Equality::Equal),
-                    left: Box::new(subject.clone().into()),
-                    right: Box::new(expression(value)),
-                });
+                let condition = match value {
+                    Constant::Bool(true) => subject.clone().into(),
+                    Constant::Bool(false) => go::Expr::Not(Box::new(subject.clone().into())),
+                    value => compared(Operator::Equality(Equality::Equal), expression(value)),
+                };
+                return conditions(condition, Vec::new());
+            }
+            Case::Range(range) => {
+                let from =
+                    |start| compared(Operator::Ordering(Ordering::GreaterEqual), number(start));
+                let (start, limit, end) = match range {
+                    Range::From(start) => return conditions(from(start), Vec::new()),
+                    Range::To { start, limit, end } => (start, limit, end),
+                };
+                let ordering = match limit {
+                    Limit::Included => Ordering::LessEqual,
+                    Limit::Excluded => Ordering::Less,
+                };
+                let end = compared(Operator::Ordering(ordering), number(end));
+                return match start {
+                    None => conditions(end, Vec::new()),
+                    Some(start) => conditions(from(start), vec![end]),
+                };
             }
             Case::Constructed(constructed) => {
                 return self.constructed(assertions, constructed, subject);
@@ -616,12 +658,14 @@ impl Lowering<'_, '_> {
         let bindings = bindings.map(|(name, local)| (*local, field(name).into()));
         let inside = inside.iter().map(|(name, cases)| {
             let subject = field(name);
-            self.tests(assertions, cases, &subject)
+            Part::Inside(Box::new(self.tests(assertions, cases, &subject)))
         });
         Test {
-            condition: go::Expr::Local(holds),
+            parts: AtLeastOne {
+                first: Part::Condition(go::Expr::Local(holds)),
+                more: inside.collect(),
+            },
             bindings: bindings.collect(),
-            inside: inside.collect(),
         }
     }
 
@@ -659,13 +703,13 @@ impl Lowering<'_, '_> {
         let (bindings, inside) = match found {
             None => (Vec::new(), Vec::new()),
             Some(Found::Anything(binding)) => (binding.into_iter().collect(), Vec::new()),
-            Some(Found::Cases(tests)) => (Vec::new(), vec![tests]),
+            Some(Found::Cases(tests)) => (Vec::new(), vec![Part::Inside(Box::new(tests))]),
         };
-        Test {
-            condition,
-            bindings,
-            inside,
-        }
+        let parts = AtLeastOne {
+            first: Part::Condition(condition),
+            more: inside,
+        };
+        Test { parts, bindings }
     }
 
     fn asserted(
@@ -735,7 +779,7 @@ impl Lowering<'_, '_> {
         let bindings =
             bindings.filter_map(|(local, value)| self.bind(*local, value.clone(), introduction));
         let bindings: Vec<_> = bindings.collect();
-        let inside = test.inside.iter();
+        let inside = test.inside();
         let inside = inside.flat_map(|tests| self.alternatives(tests, introduction));
         bindings.into_iter().chain(inside).collect()
     }
@@ -801,13 +845,17 @@ pub(super) fn joined(operator: Logical, operands: AtLeastOne<go::Expr>) -> go::E
     }
 }
 
+fn number(value: &Number) -> go::Expr {
+    go::Expr::Integer {
+        sign: value.sign,
+        magnitude: value.magnitude,
+    }
+}
+
 fn expression(value: &Constant) -> go::Expr {
     match value {
         Constant::Bool(value) => go::Expr::Bool(*value),
-        Constant::Integer { sign, magnitude } => go::Expr::Integer {
-            sign: *sign,
-            magnitude: *magnitude,
-        },
+        Constant::Integer(value) => number(value),
         Constant::Text(value) => go::Expr::Text(value.clone()),
         Constant::Unit(name) => go::Expr::Constant(name.clone()),
     }
@@ -1319,6 +1367,28 @@ mod tests {
             let found: Vec<&str> = lines.map(str::trim).collect();
             let expected: Vec<&str> = expected.lines().map(str::trim).collect();
             assert_eq!(found, expected, "{body}");
+        }
+    }
+
+    #[test]
+    fn when_matching_with_each_range_then_returns_its_comparisons() {
+        let cases = [
+            ("1..=5", "a >= 1 && a <= 5"),
+            ("-1..5", "a >= -1 && a < 5"),
+            ("..=5", "a <= 5"),
+            ("..5", "a < 5"),
+            ("5..", "a >= 5"),
+            ("1 | 3..=4 | 7..", "a == 1, a >= 3 && a <= 4, a >= 7"),
+        ];
+        for (pattern, expected) in cases {
+            let source =
+                format!("fn f(a: i8) -> bool {{ match a {{ {pattern} => true, _ => false }} }}");
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
+            let package = format!("p{}", RandomState::new().hash_one("package"));
+            let package: PackageName = package.parse().unwrap();
+            let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
+            let expected = format!("\tswitch {{\n\tcase {expected}:\n");
+            assert!(file.contains(&expected), "{pattern}: {file}");
         }
     }
 

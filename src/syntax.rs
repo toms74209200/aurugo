@@ -472,15 +472,26 @@ pub(crate) enum PatternForm {
     Wildcard,
     Binding(String),
     Bool(bool),
-    Integer {
-        sign: Sign,
-        magnitude: u128,
-        suffix: Option<String>,
-    },
+    Integer(Number),
+    Range(Range),
     Text(String),
-    Path {
-        path: Path,
-        fields: FieldPatterns,
+    Path { path: Path, fields: FieldPatterns },
+}
+
+#[derive(Debug, PartialEq)]
+pub(crate) struct Number {
+    pub(crate) sign: Sign,
+    pub(crate) magnitude: u128,
+    pub(crate) suffix: Option<String>,
+}
+
+#[derive(Debug, PartialEq)]
+pub(crate) enum Range {
+    From(Number),
+    To {
+        start: Option<Number>,
+        limit: Limit,
+        end: Number,
     },
 }
 

@@ -17,9 +17,9 @@ use crate::primitive::{
 use crate::syntax::{
     Argument, Arm, AssociatedFunction, Block, Bound, BoundArgument, Bounded, Content, Definition,
     Elements, Expr, Field, Fields, File, Function, Generics, Implementation, Imported, Kind, Let,
-    Listed, LoopForm, Macro, Message, Module, ModuleBody, Name, NamedType, Object, Over, Parameter,
-    ParameterType, Path, Pattern, PatternForm, Piece, QualifiedName, Receiver, Segment, Signature,
-    Statement, Trait, Type, Use, Variables, Variant, Visibility, Visible,
+    Listed, LoopForm, Macro, Message, Module, ModuleBody, Name, NamedType, Number, Object, Over,
+    Parameter, ParameterType, Path, Pattern, PatternForm, Piece, QualifiedName, Range, Receiver,
+    Segment, Signature, Statement, Trait, Type, Use, Variables, Variant, Visibility, Visible,
 };
 
 enum Item {
@@ -764,8 +764,23 @@ fn matching(input: Input<'_>) -> Parsed<'_, Kind> {
     matching(input)
 }
 
+fn number(input: Input<'_>) -> Parsed<'_, Number> {
+    let number = sequence(
+        (optional(symbol("-")), integer),
+        |(minus, (magnitude, suffix))| Number {
+            sign: minus.map_or(Sign::Positive, |()| Sign::Negative),
+            magnitude,
+            suffix,
+        },
+    );
+    number(input)
+}
+
+fn another(input: Input<'_>) -> Parsed<'_, Pattern> {
+    sequence((symbol("|"), pattern), |(_, pattern)| pattern)(input)
+}
+
 fn alternatives(input: Input<'_>) -> Parsed<'_, AtLeastOne<Pattern>> {
-    let another = sequence((symbol("|"), pattern), |(_, pattern)| pattern);
     let alternatives = sequence(
         (optional(symbol("|")), pattern, many(another)),
         |(_, first, more)| AtLeastOne { first, more },
@@ -774,19 +789,51 @@ fn alternatives(input: Input<'_>) -> Parsed<'_, AtLeastOne<Pattern>> {
 }
 
 fn pattern(input: Input<'_>) -> Parsed<'_, Pattern> {
-    let integer = sequence(
-        (optional(symbol("-")), integer),
-        |(minus, (magnitude, suffix))| PatternForm::Integer {
-            sign: minus.map_or(Sign::Positive, |()| Sign::Negative),
-            magnitude,
-            suffix,
+    let after = either((
+        sequence((symbol("..="), number), |(_, end)| {
+            (Limit::Included, Some(end))
+        }),
+        sequence((symbol(".."), optional(number)), |(_, end)| {
+            (Limit::Excluded, end)
+        }),
+    ));
+    let numbers = sequence((number, optional(after)), |(start, after)| match after {
+        None => PatternForm::Integer(start),
+        Some((_, None)) => PatternForm::Range(Range::From(start)),
+        Some((limit, Some(end))) => {
+            let start = Some(start);
+            PatternForm::Range(Range::To { start, limit, end })
+        }
+    });
+    let below = |limit, end| {
+        let start = None;
+        PatternForm::Range(Range::To { start, limit, end })
+    };
+    let without_start = either((
+        sequence((symbol("..="), number), |(_, end)| {
+            below(Limit::Included, end)
+        }),
+        sequence((symbol(".."), number), |(_, end)| {
+            below(Limit::Excluded, end)
+        }),
+    ));
+    let rest = || symbol("..");
+    let below_or_rest = sequence(
+        (
+            line,
+            rest(),
+            optional(sequence((number, many(another)), identity)),
+        ),
+        |(line, (), end)| match end {
+            None => Listed::Rest,
+            Some((end, more)) => {
+                let form = below(Limit::Excluded, end);
+                let first = Pattern { line, form };
+                Listed::Field(AtLeastOne { first, more })
+            }
         },
     );
-    let rest = || symbol("..");
-    let position = either((
-        map(rest(), |()| Listed::Rest),
-        map(alternatives, Listed::Field),
-    ));
+    let position = either((below_or_rest, map(alternatives, Listed::Field)));
     let tuple = enclosed("(", separated(position, symbol(",")), ")");
     let inside = sequence((symbol(":"), alternatives), |(_, inside)| inside);
     let field = sequence((name, optional(inside)), |(name, inside)| {
@@ -826,7 +873,7 @@ fn pattern(input: Input<'_>) -> Parsed<'_, Pattern> {
         map(keyword("_"), |()| PatternForm::Wildcard),
         map(keyword("true"), |()| PatternForm::Bool(true)),
         map(keyword("false"), |()| PatternForm::Bool(false)),
-        integer,
+        either((numbers, without_start)),
         map(string, PatternForm::Text),
         named,
     ));

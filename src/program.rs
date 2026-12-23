@@ -1,3 +1,4 @@
+use std::cmp::Ordering;
 use std::collections::{BTreeSet, HashSet};
 use std::rc::Rc;
 
@@ -765,14 +766,48 @@ pub(crate) struct LastArm<T, I = Integer> {
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) enum Constant {
     Bool(bool),
-    Integer { sign: Sign, magnitude: u128 },
+    Integer(Number),
     Text(String),
     Unit(ExportedName),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) struct Number {
+    pub(crate) sign: Sign,
+    pub(crate) magnitude: u128,
+}
+
+impl Ord for Number {
+    fn cmp(&self, other: &Self) -> Ordering {
+        match (self.sign, other.sign) {
+            (Sign::Positive, Sign::Positive) => self.magnitude.cmp(&other.magnitude),
+            (Sign::Positive, Sign::Negative) => Ordering::Greater,
+            (Sign::Negative, Sign::Positive) => Ordering::Less,
+            (Sign::Negative, Sign::Negative) => other.magnitude.cmp(&self.magnitude),
+        }
+    }
+}
+
+impl PartialOrd for Number {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+#[derive(Debug, PartialEq)]
+pub(crate) enum Range {
+    From(Number),
+    To {
+        start: Option<Number>,
+        limit: Limit,
+        end: Number,
+    },
 }
 
 #[derive(Debug, PartialEq)]
 pub(crate) enum Case<T> {
     Constant(Constant),
+    Range(Range),
     Constructed(Constructed<Box<Pattern<T>>, ()>),
     Variant {
         of: T,
@@ -810,6 +845,7 @@ impl<T> Case<T> {
     fn map<U>(self, ty: &impl Fn(T) -> U, read: &HashSet<LocalId>) -> Case<U> {
         match self {
             Case::Constant(value) => Case::Constant(value),
+            Case::Range(range) => Case::Range(range),
             Case::Constructed(constructed) => {
                 let payload = |payload: Box<Pattern<T>>| Box::new(payload.map(ty, read));
                 Case::Constructed(constructed.map(payload, |()| ()))
