@@ -19,11 +19,15 @@ for fixture in tests/fixtures/*/; do
 	rustc --edition 2024 -A warnings -C overflow-checks=on -o "$dir/expected" "$fixture/main.rs" || exit 2
 	"$dir/expected" >"$dir/expected.txt" || exit 2
 	[ -s "$dir/expected.txt" ] || { echo "test-behavior: $name prints nothing" >&2; exit 2; }
-	if ! target/debug/aurugo "$fixture/sample.rs" "$dir/sample"; then
-		echo "FAIL $name: aurugo rejects the fixture"
-		result=1
-		continue
-	fi
+	roots=("$fixture/sample.rs")
+	[ -e "$fixture/sample.rs" ] || roots=("$fixture"/part_*.rs)
+	for source in "${roots[@]}" "${roots[0]}"; do
+		if ! target/debug/aurugo "$source" "$dir/sample"; then
+			echo "FAIL $name: aurugo rejects the fixture"
+			result=1
+			continue 2
+		fi
+	done
 	if ! unformatted=$(gofmt -d "$dir/sample" 2>&1) || [ -n "$unformatted" ]; then
 		echo "FAIL $name: gofmt rejects or changes the output"
 		echo "$unformatted"

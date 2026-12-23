@@ -1,6 +1,10 @@
 use std::ffi::{OsStr, OsString};
 use std::path::Path;
 
+use crate::library::Shared;
+
+const SHARED: &str = "aurugo-";
+
 const SYSTEMS: [&str; 18] = [
     "aix",
     "android",
@@ -49,24 +53,25 @@ const ARCHITECTURES: [&str; 24] = [
     "wasm",
 ];
 
-#[derive(Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct GoFileName(OsString);
 
 #[derive(Debug, PartialEq)]
-pub struct NotAlwaysBuilt {
+pub struct UnfitName {
     stem: String,
     reason: Reason,
 }
 
 #[derive(Debug, PartialEq)]
 enum Reason {
+    Shared,
     Start,
     Test,
     Platform(String),
 }
 
 impl TryFrom<&OsStr> for GoFileName {
-    type Error = NotAlwaysBuilt;
+    type Error = UnfitName;
 
     fn try_from(stem: &OsStr) -> Result<Self, Self::Error> {
         let text = stem.to_string_lossy();
@@ -77,7 +82,9 @@ impl TryFrom<&OsStr> for GoFileName {
             .last()
             .filter(|word| SYSTEMS.contains(word) || ARCHITECTURES.contains(word));
 
-        let reason = if !text.starts_with(|c: char| c.is_ascii_alphanumeric() || !c.is_ascii()) {
+        let reason = if text.starts_with(SHARED) {
+            Reason::Shared
+        } else if !text.starts_with(|c: char| c.is_ascii_alphanumeric() || !c.is_ascii()) {
             Reason::Start
         } else if text.ends_with("_test") {
             Reason::Test
@@ -86,10 +93,16 @@ impl TryFrom<&OsStr> for GoFileName {
         } else {
             return Ok(GoFileName([stem, OsStr::new(".go")].into_iter().collect()));
         };
-        Err(NotAlwaysBuilt {
+        Err(UnfitName {
             stem: text.to_string(),
             reason,
         })
+    }
+}
+
+impl From<Shared> for GoFileName {
+    fn from(shared: Shared) -> Self {
+        GoFileName(format!("{SHARED}{shared}.go").into())
     }
 }
 
@@ -99,13 +112,18 @@ impl AsRef<Path> for GoFileName {
     }
 }
 
-impl std::fmt::Display for NotAlwaysBuilt {
+impl std::fmt::Display for UnfitName {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "Go does not always build `{}.go`: its name ", self.stem)?;
+        let file = format!("{}.go", self.stem);
+        let not_always = format!("Go does not always build `{file}`: its name");
         match &self.reason {
-            Reason::Start => f.write_str("does not start with a letter or a digit"),
-            Reason::Test => f.write_str("ends in `_test`"),
-            Reason::Platform(platform) => write!(f, "limits it to `{platform}`"),
+            Reason::Shared => write!(
+                f,
+                "`{file}` cannot be told from the files that aurugo adds to a package: its name starts with `{SHARED}`"
+            ),
+            Reason::Start => write!(f, "{not_always} does not start with a letter or a digit"),
+            Reason::Test => write!(f, "{not_always} ends in `_test`"),
+            Reason::Platform(platform) => write!(f, "{not_always} limits it to `{platform}`"),
         }
     }
 }
@@ -113,6 +131,8 @@ impl std::fmt::Display for NotAlwaysBuilt {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::library::LibraryType;
+    use crate::names::HelperName;
 
     #[test]
     fn when_try_from_with_stem_that_go_builds_then_returns_it_with_the_extension() {
@@ -127,6 +147,7 @@ mod tests {
             ("shape_windows_2", "shape_windows_2.go"),
             ("shape_test.v1", "shape_test.v1.go"),
             ("shape.v1_windows", "shape.v1_windows.go"),
+            ("aurugo", "aurugo.go"),
         ];
         for (stem, file) in cases {
             let name = GoFileName::try_from(OsStr::new(stem)).unwrap();
@@ -135,7 +156,7 @@ mod tests {
     }
 
     #[test]
-    fn when_try_from_with_stem_that_go_leaves_out_then_returns_the_reason() {
+    fn when_try_from_with_unfit_stem_then_returns_the_reason() {
         let platform = |name: &str| Reason::Platform(name.to_string());
         let cases = [
             ("", Reason::Start),
@@ -150,9 +171,10 @@ mod tests {
             ("windows_arm64", platform("arm64")),
             ("shape_windows.v1", platform("windows")),
             ("shape_windows_test.v1", platform("windows")),
+            ("aurugo-add", Reason::Shared),
         ];
         for (stem, reason) in cases {
-            let expected = NotAlwaysBuilt {
+            let expected = UnfitName {
                 stem: stem.to_string(),
                 reason,
             };
@@ -163,22 +185,41 @@ mod tests {
     #[test]
     fn when_display_with_each_reason_then_returns_the_file_with_the_reason() {
         let cases = [
-            (Reason::Start, "does not start with a letter or a digit"),
-            (Reason::Test, "ends in `_test`"),
+            (
+                Reason::Shared,
+                "`shape.go` cannot be told from the files that aurugo adds to a package: its name starts with `aurugo-`",
+            ),
+            (
+                Reason::Start,
+                "Go does not always build `shape.go`: its name does not start with a letter or a digit",
+            ),
+            (
+                Reason::Test,
+                "Go does not always build `shape.go`: its name ends in `_test`",
+            ),
             (
                 Reason::Platform("windows".to_string()),
-                "limits it to `windows`",
+                "Go does not always build `shape.go`: its name limits it to `windows`",
             ),
         ];
         for (reason, expected) in cases {
-            let error = NotAlwaysBuilt {
+            let error = UnfitName {
                 stem: "shape".to_string(),
                 reason,
             };
-            assert_eq!(
-                error.to_string(),
-                format!("Go does not always build `shape.go`: its name {expected}")
-            );
+            assert_eq!(error.to_string(), expected);
+        }
+    }
+
+    #[test]
+    fn when_from_with_each_shared_declaration_then_returns_a_file_that_go_builds() {
+        let cases = [
+            (Shared::Integer, "aurugo-integer.go"),
+            (Shared::Library(LibraryType::Option), "aurugo-Option.go"),
+            (Shared::Helper(HelperName::ElementAt), "aurugo-elementAt.go"),
+        ];
+        for (shared, file) in cases {
+            assert_eq!(GoFileName::from(shared).as_ref(), Path::new(file));
         }
     }
 }

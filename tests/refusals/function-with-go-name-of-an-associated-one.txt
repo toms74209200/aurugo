@@ -1,1 +1,1 @@
-line 11: unsupported: second item named in Go `PointNew`
+line 11: unsupported: second item named in Go `PointNew`; the first is in tests/refusals/function-with-go-name-of-an-associated-one.rs: line 6

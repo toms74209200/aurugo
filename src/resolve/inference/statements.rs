@@ -484,7 +484,7 @@ impl<'a> Inference<'a> {
     fn called_with(
         &mut self,
         line: usize,
-        called: &syntax::NamedType,
+        called: &syntax::Segment,
         (target, of): (CalledFunction<'a>, Option<Inferred>),
         arguments: &[syntax::Expr],
     ) -> Result<Evaluated, Error> {
@@ -527,23 +527,15 @@ impl<'a> Inference<'a> {
             } => self.method(receiver, method, arguments, expected),
             syntax::Kind::Match { subject, arms } => self.matching(subject, arms, expected),
             syntax::Kind::Block(block) => self.block(block, expected),
-            syntax::Kind::Call {
-                function,
-                arguments,
-            } if let Some(declared) = self.items.functions.get(function.name.text.as_str()) => {
-                let target = (CalledFunction::Function(declared), None);
-                self.called_with(line, function, target, arguments)
-            }
-            syntax::Kind::Variant { path, fields }
-                if let Some((associated, arguments)) = self.associated(path, fields) =>
+            syntax::Kind::Path { path, fields }
+                if let Some((target, arguments)) = self.called_function(path, fields) =>
             {
-                let target = CalledFunction::Associated(associated);
-                let called = &path.variant;
-                let syntax::NamedType {
-                    name,
-                    arguments: types,
-                } = &path.definition;
-                let written = self.written(line, &name.text, types)?;
+                let called = &path.last;
+                let (Some(of), CalledFunction::Associated(associated)) = (&path.of, target) else {
+                    return self.called_with(line, called, (target, None), arguments);
+                };
+                let item = self.types.item(&of.name);
+                let written = self.written((&item, &of.name), &of.arguments)?;
                 match (associated.owner.receiver, arguments) {
                     (None, _) => {
                         let slots = self.instance(line, associated.owner.ty, written);
@@ -649,7 +641,7 @@ mod tests {
     #[test]
     fn when_block_with_block_at_its_end_then_returns_both_as_one() {
         let source = "fn f(a: u8) -> u8 { let b = a; { let c = b; { c } } }";
-        let program = resolve(&parse(source).unwrap()).unwrap();
+        let program = resolve(&parse(0, source).unwrap().items.into()).unwrap();
         let read = |local| Expr {
             ty: Type::Integer(Integer::U8),
             kind: Kind::Local(LocalId(local)),
@@ -671,7 +663,7 @@ mod tests {
     #[test]
     fn when_statement_with_block_then_returns_a_block_only_around_a_let() {
         let source = "fn g() {} fn f(a: u8) { { let b = a; } { g(); { g() } } }";
-        let program = resolve(&parse(source).unwrap()).unwrap();
+        let program = resolve(&parse(0, source).unwrap().items.into()).unwrap();
         let init = Expr {
             ty: Type::Integer(Integer::U8),
             kind: Kind::Local(LocalId(0)),
@@ -709,7 +701,7 @@ mod tests {
         ];
         for body in cases {
             let source = format!("fn g(a: u8) {{}} fn f(a: u8, b: u8) -> u8 {{ {body} }}");
-            let program = resolve(&parse(&source).unwrap()).unwrap();
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
             let Function { body: found, .. } = &program.functions[1];
             assert_eq!((found.statements.len(), &found.value), (1, &None), "{body}");
         }
@@ -718,7 +710,7 @@ mod tests {
     #[test]
     fn when_block_with_local_read_only_after_return_then_returns_it_as_never_read() {
         let source = "fn f(a: u8, b: u8) -> u8 { return a; b }";
-        let program = resolve(&parse(source).unwrap()).unwrap();
+        let program = resolve(&parse(0, source).unwrap().items.into()).unwrap();
         let locals = program.functions[0].locals.iter();
         let usages: Vec<&Usage> = locals.map(|local| &local.usage).collect();
         assert_eq!(usages, [&Usage::Read, &Usage::NeverRead]);
@@ -735,7 +727,7 @@ mod tests {
         for value in cases {
             let source =
                 format!("fn g(a: u8) {{}} fn f(a: bool) -> bool {{ let b = {value}; g(b); a }}");
-            let program = resolve(&parse(&source).unwrap()).unwrap();
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
             let ty = &program.functions[1].locals[1].ty;
             assert_eq!(*ty, Type::Integer(Integer::U8), "{value}");
         }
@@ -752,7 +744,11 @@ mod tests {
             let line = 2;
             let reason = Reason::Types;
             let expected = Err(Error { line, reason });
-            assert_eq!(resolve(&parse(source).unwrap()), expected, "{source}");
+            assert_eq!(
+                resolve(&parse(0, source).unwrap().items.into()),
+                expected,
+                "{source}"
+            );
         }
     }
 
@@ -771,14 +767,18 @@ mod tests {
                     name: "!".to_string(),
                 },
             };
-            assert_eq!(resolve(&parse(&source).unwrap()), Err(expected), "{value}");
+            assert_eq!(
+                resolve(&parse(0, &source).unwrap().items.into()),
+                Err(expected),
+                "{value}"
+            );
         }
     }
 
     #[test]
     fn when_place_with_fields_then_returns_each_with_its_type() {
         let source = "struct A { b: B } struct B { c: u8 } fn f(a: A) { a.b.c = 1; }";
-        let program = resolve(&parse(source).unwrap()).unwrap();
+        let program = resolve(&parse(0, source).unwrap().items.into()).unwrap();
         let field = |name| StoredField {
             name: ExportedName::from(name),
             storage: Storage::Direct,
@@ -808,7 +808,11 @@ mod tests {
                     name: "=".to_string(),
                 },
             };
-            assert_eq!(resolve(&parse(&source).unwrap()), Err(expected), "{place}");
+            assert_eq!(
+                resolve(&parse(0, &source).unwrap().items.into()),
+                Err(expected),
+                "{place}"
+            );
         }
     }
 
@@ -824,7 +828,7 @@ mod tests {
                 },
             };
             assert_eq!(
-                resolve(&parse(&source).unwrap()),
+                resolve(&parse(0, &source).unwrap().items.into()),
                 Err(expected),
                 "{operator}"
             );
@@ -837,7 +841,7 @@ mod tests {
         let line = 2;
         let reason = Reason::Types;
         let expected = Err(Error { line, reason });
-        assert_eq!(resolve(&parse(source).unwrap()), expected);
+        assert_eq!(resolve(&parse(0, source).unwrap().items.into()), expected);
     }
 
     #[test]
@@ -849,7 +853,7 @@ mod tests {
         ];
         for (body, expected) in cases {
             let source = format!("fn f(a: u8, b: u8) {{ {body} }}");
-            let program = resolve(&parse(&source).unwrap()).unwrap();
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
             let locals = program.functions[0].locals.iter();
             let usages = locals.map(|local| &local.usage);
             assert!(usages.eq(&expected), "{body}");
@@ -867,7 +871,7 @@ mod tests {
         ];
         for body in cases {
             let source = format!("fn f(b: u8) {{ {body} }}");
-            let program = resolve(&parse(&source).unwrap()).unwrap();
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
             let ty = &program.functions[0].locals[1].ty;
             assert_eq!(*ty, Type::Integer(Integer::U8), "{body}");
         }
@@ -877,7 +881,7 @@ mod tests {
     fn when_evaluated_with_assignment_of_other_type_then_returns_the_line_of_the_value() {
         for statement in ["a =\n true", "a = 1 +\n true", "a = return", "a = a = 1"] {
             let source = format!("fn f(a: u8) {{ {statement}; }}");
-            let error = resolve(&parse(&source).unwrap()).unwrap_err();
+            let error = resolve(&parse(0, &source).unwrap().items.into()).unwrap_err();
             let line = 1 + statement.matches('\n').count();
             assert_eq!(error.line, line, "{statement}");
         }
@@ -891,7 +895,7 @@ mod tests {
             "let a = 1; a -= a + b",
         ] {
             let source = format!("fn f(b: u8) {{ {body}; }}");
-            let program = resolve(&parse(&source).unwrap()).unwrap();
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
             let ty = &program.functions[0].locals[1].ty;
             assert_eq!(*ty, Type::Integer(Integer::U8), "{body}");
         }
@@ -913,7 +917,11 @@ mod tests {
             let source = format!("fn f({parameter}) {{ {statement}; }}");
             let line = 1;
             let expected = Err(Error { line, reason });
-            assert_eq!(resolve(&parse(&source).unwrap()), expected, "{statement}");
+            assert_eq!(
+                resolve(&parse(0, &source).unwrap().items.into()),
+                expected,
+                "{statement}"
+            );
         }
     }
 
@@ -932,7 +940,7 @@ mod tests {
         for value in cases {
             let source =
                 format!("fn g(a: u8) {{}} fn f(a: u8) -> bool {{ let b = {value}; g(b); true }}");
-            let program = resolve(&parse(&source).unwrap()).unwrap();
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
             let ty = &program.functions[1].locals[1].ty;
             assert_eq!(*ty, Type::Integer(Integer::U8), "{value}");
         }
@@ -946,7 +954,7 @@ mod tests {
             ("while true {} return a", 2),
         ] {
             let source = format!("fn f(a: u8) -> u8 {{ {body} }}");
-            let program = resolve(&parse(&source).unwrap()).unwrap();
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
             let statements = &program.functions[0].body.statements;
             assert_eq!(statements.len(), count, "{body}");
         }
@@ -962,7 +970,7 @@ mod tests {
         ];
         for (body, expected) in cases {
             let source = format!("fn f() {{ 'a: loop {{ 'b: loop {{ {body} }} }} }}");
-            let program = resolve(&parse(&source).unwrap()).unwrap();
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
             let found = format!("{:?}", program.functions[0].body);
             let target = LoopId(expected);
             let value = None;
@@ -980,7 +988,7 @@ mod tests {
         ];
         for (start, end, expected) in cases {
             let source = format!("fn f(a: u8) {{ for i in {start}..{end} {{}} }}");
-            let program = resolve(&parse(&source).unwrap()).unwrap();
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
             let ty = &program.functions[0].locals[1].ty;
             assert_eq!(*ty, Type::Integer(expected), "{source}");
         }
@@ -989,7 +997,7 @@ mod tests {
     #[test]
     fn when_looping_with_range_then_returns_its_variable_for_the_body_only() {
         let source = "fn f(a: u8) -> u8 { for a in a..a { a; } a }";
-        let program = resolve(&parse(source).unwrap()).unwrap();
+        let program = resolve(&parse(0, source).unwrap().items.into()).unwrap();
         let read = |local| Expr {
             ty: Type::Integer(Integer::U8),
             kind: Kind::Local(LocalId(local)),
@@ -1015,7 +1023,7 @@ mod tests {
     fn when_looping_with_break_in_a_bound_then_returns_the_loop_around_it() {
         let bound = "{ if true { break } 1u8 }";
         let source = format!("fn f() {{ loop {{ for i in {bound}..2 {{}} }} }}");
-        let program = resolve(&parse(&source).unwrap()).unwrap();
+        let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
         let found = format!("{:?}", program.functions[0].body);
         assert!(found.contains(&format!("{:?}", LoopId(0))), "{found}");
     }
@@ -1034,7 +1042,11 @@ mod tests {
             );
             let reason = Reason::Types;
             let expected = Err(Error { line, reason });
-            assert_eq!(resolve(&parse(&source).unwrap()), expected, "{range}");
+            assert_eq!(
+                resolve(&parse(0, &source).unwrap().items.into()),
+                expected,
+                "{range}"
+            );
         }
     }
 
@@ -1053,7 +1065,11 @@ mod tests {
                 reason: Reason::Meaning { construct, name },
             };
             let source = format!("fn f() {{ {body} }}");
-            assert_eq!(resolve(&parse(&source).unwrap()), Err(expected), "{body}");
+            assert_eq!(
+                resolve(&parse(0, &source).unwrap().items.into()),
+                Err(expected),
+                "{body}"
+            );
         }
     }
 
@@ -1072,7 +1088,11 @@ mod tests {
             let line = 2;
             let reason = Reason::Types;
             let expected = Err(Error { line, reason });
-            assert_eq!(resolve(&parse(&source).unwrap()), expected, "{body}");
+            assert_eq!(
+                resolve(&parse(0, &source).unwrap().items.into()),
+                expected,
+                "{body}"
+            );
         }
     }
 
@@ -1093,7 +1113,11 @@ mod tests {
                     name: "()".to_string(),
                 },
             };
-            assert_eq!(resolve(&parse(&source).unwrap()), Err(expected), "{body}");
+            assert_eq!(
+                resolve(&parse(0, &source).unwrap().items.into()),
+                Err(expected),
+                "{body}"
+            );
         }
     }
 
@@ -1111,7 +1135,11 @@ mod tests {
             let line = 1 + source.matches("\n ").count();
             let reason = Reason::Types;
             let expected = Err(Error { line, reason });
-            assert_eq!(resolve(&parse(source).unwrap()), expected, "{source}");
+            assert_eq!(
+                resolve(&parse(0, source).unwrap().items.into()),
+                expected,
+                "{source}"
+            );
         }
     }
 
@@ -1136,7 +1164,7 @@ mod tests {
             let source = format!(
                 "fn f(v: Vec<u8>, s: &[u8], m: HashMap<u8, bool>) {{ for {variables} in {items} {{}} }}"
             );
-            let program = resolve(&parse(&source).unwrap()).unwrap();
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
             let locals = &program.functions[0].locals[3..];
             let found: Vec<Type> = locals.iter().map(|local| local.ty.clone()).collect();
             assert_eq!(found, expected, "{variables} in {items}");
@@ -1149,7 +1177,11 @@ mod tests {
             let source = format!("fn f(a: u8, b: &str, t: String) {{ for c in\n{items} {{}} }}");
             let reason = Reason::Types;
             let expected = Err(Error { line: 2, reason });
-            assert_eq!(resolve(&parse(&source).unwrap()), expected, "{items}");
+            assert_eq!(
+                resolve(&parse(0, &source).unwrap().items.into()),
+                expected,
+                "{items}"
+            );
         }
     }
 
@@ -1163,7 +1195,7 @@ mod tests {
         ];
         for body in cases {
             let source = format!("fn f(a: usize, v: Vec<u8>, w: Vec<Vec<u8>>) {{ {body} }}");
-            let program = resolve(&parse(&source).unwrap()).unwrap();
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
             assert_eq!(program.functions[0].locals[0].usage, Usage::Read, "{body}");
         }
     }
@@ -1171,7 +1203,7 @@ mod tests {
     #[test]
     fn when_statement_with_unused_result_of_a_change_then_returns_only_the_change() {
         let source = "fn f(m: HashMap<u8, u8>) { m.insert(1, 2); m.remove(&1); }";
-        let program = resolve(&parse(source).unwrap()).unwrap();
+        let program = resolve(&parse(0, source).unwrap().items.into()).unwrap();
         let statements = &program.functions[0].body.statements;
         let are_changes = matches!(
             statements.as_slice(),

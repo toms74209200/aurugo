@@ -1,1 +1,1 @@
-line 4: unsupported: second item named in Go `ShapeLongLine`
+line 4: unsupported: second item named in Go `ShapeLongLine`; the first is in tests/refusals/variants-with-same-go-name.rs: line 2

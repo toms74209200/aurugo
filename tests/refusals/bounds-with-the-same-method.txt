@@ -1,1 +1,1 @@
-line 10: unsupported: second method of the bounds named in Go `Size`
+line 10: unsupported: second method of the bounds named in Go `Size`; the first is in tests/refusals/bounds-with-the-same-method.rs: line 10

@@ -528,6 +528,7 @@ fn expression(value: &Constant) -> go::Expr {
 #[cfg(test)]
 mod tests {
     use crate::lower::lower;
+    use crate::modules::ModuleId;
     use crate::names::PackageName;
     use crate::parse::parse;
     use crate::resolve::resolve;
@@ -640,10 +641,10 @@ mod tests {
                 enum E {{ A, B(u8, U), C {{ d: u8 }}, D(u8), F(bool, &'static E) }}
                 fn f({parameter}) -> u8 {{ {body} }}"
             );
-            let program = resolve(&parse(&source).unwrap()).unwrap();
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
             let package = format!("p{}", RandomState::new().hash_one("package"));
             let package: PackageName = package.parse().unwrap();
-            let file = lower(&package, &program).to_string();
+            let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
             let lines = file.lines().skip_while(|line| !line.starts_with("func F("));
             let lines = lines.skip(1).take_while(|line| *line != "}");
             let found: Vec<&str> = lines.map(str::trim).collect();
@@ -751,8 +752,8 @@ mod tests {
                 "enum E {{ A(u8), B(u8) }} fn f({parameter}) -> u8 {{ {body} }}
                 fn g(a: &Option<u8>) -> &Option<u8> {{ a }}"
             );
-            let program = resolve(&parse(&source).unwrap()).unwrap();
-            let file = lower(&package, &program).to_string();
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
+            let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
             let lines = file.lines().skip_while(|line| !line.starts_with("func F("));
             let lines = lines.skip(1).take_while(|line| *line != "}");
             let found: Vec<&str> = lines.map(str::trim).collect();
@@ -815,10 +816,10 @@ mod tests {
                 fn g(a: u8, b: u8) -> u8 {{ a }}
                 fn f(a: &E) -> u8 {{ match a {{ {arms} }} }}"
             );
-            let program = resolve(&parse(&source).unwrap()).unwrap();
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
             let package = format!("p{}", RandomState::new().hash_one("package"));
             let package: PackageName = package.parse().unwrap();
-            let file = lower(&package, &program).to_string();
+            let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
             let lines = file
                 .lines()
                 .skip_while(|line| !line.starts_with("\tcase isE"));
@@ -871,10 +872,10 @@ mod tests {
                 "enum E {{ A(u8), B }} fn g(a: u8) -> u8 {{ a }} fn h(a: u8) -> E {{ E::A(a) }}
                 fn f(a: u8) -> u8 {{ {body} }}"
             );
-            let program = resolve(&parse(&source).unwrap()).unwrap();
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
             let package = format!("p{}", RandomState::new().hash_one("package"));
             let package: PackageName = package.parse().unwrap();
-            let file = lower(&package, &program).to_string();
+            let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
             let lines = file.lines().skip_while(|line| !line.starts_with("func F("));
             let lines = lines.skip(1).take_while(|line| !line.starts_with("\tcase"));
             let found: Vec<&str> = lines.map(str::trim).collect();
@@ -885,10 +886,10 @@ mod tests {
     #[test]
     fn when_matching_with_let_then_returns_switch_that_assigns_the_variable() {
         let source = "fn f(a: u8) -> u8 { let b = match a { 0 => 1, c => c }; b + a }";
-        let program = resolve(&parse(source).unwrap()).unwrap();
+        let program = resolve(&parse(0, source).unwrap().items.into()).unwrap();
         let package = format!("p{}", RandomState::new().hash_one("package"));
         let package: PackageName = package.parse().unwrap();
-        let file = lower(&package, &program).to_string();
+        let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
         let expected = "
 	var b uint8
 	switch a {
@@ -909,10 +910,10 @@ mod tests {
             fn f(a: E) -> u8 {
                 match a { E::A(variant) => variant, _ => { let variant = 1; variant } }
             }";
-        let program = resolve(&parse(source).unwrap()).unwrap();
+        let program = resolve(&parse(0, source).unwrap().items.into()).unwrap();
         let package = format!("p{}", RandomState::new().hash_one("package"));
         let package: PackageName = package.parse().unwrap();
-        let file = lower(&package, &program).to_string();
+        let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
         let expected = "
 	switch variant := a.(type) {
 	case EA:
@@ -935,10 +936,10 @@ mod tests {
                     E::B(_) => 2,
                 }
             }";
-        let program = resolve(&parse(source).unwrap()).unwrap();
+        let program = resolve(&parse(0, source).unwrap().items.into()).unwrap();
         let package = format!("p{}", RandomState::new().hash_one("package"));
         let package: PackageName = package.parse().unwrap();
-        let file = lower(&package, &program).to_string();
+        let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
         let expected = "
 	switch variant2 := a.(type) {
 	case EA:

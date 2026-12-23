@@ -6,10 +6,10 @@ mod matching;
 mod places;
 mod statements;
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use crate::go;
-use crate::library::Constructor;
+use crate::library::{Constructor, Shared};
 use crate::lower::changes::{Changes, Moment};
 use crate::lower::derived::Support;
 use crate::lower::generics::Applied;
@@ -24,7 +24,7 @@ use crate::program::{
     StrMethod, Type,
 };
 
-pub(crate) fn lower(package: &PackageName, program: &Program) -> go::File {
+pub(crate) fn lower(package: &PackageName, program: &Program) -> go::Output {
     let named = Named {
         definitions: &program.definitions,
         traits: &program.traits,
@@ -75,12 +75,15 @@ pub(crate) fn lower(package: &PackageName, program: &Program) -> go::File {
         let type_parameters = generics::declared(named, &definition.type_parameters);
         let name = definition.name.clone();
         let derived = support.methods(definition);
-        go::Definition {
+        let lowered = go::Definition {
             name,
             type_parameters,
             content,
             derived,
-        }
+        };
+        support.packages.extend(ordered(&lowered.type_parameters));
+        let packages = std::mem::take(&mut support.packages);
+        (definition.module, lowered, packages)
     });
     let traits = program.traits.iter().map(|defined| {
         let methods = defined.methods.iter().map(|method| {
@@ -92,38 +95,69 @@ pub(crate) fn lower(package: &PackageName, program: &Program) -> go::File {
                 result: result.map(|result| ty(named, result)),
             }
         });
-        go::Definition {
+        let lowered = go::Definition {
             name: defined.name.clone(),
             type_parameters: Vec::new(),
             content: go::Content::Methods(methods.collect()),
             derived: Vec::new(),
-        }
+        };
+        (defined.module, lowered, BTreeSet::new())
     });
-    let definitions: Vec<go::Definition> = definitions.chain(traits).collect();
+    let definitions: Vec<_> = definitions.chain(traits).collect();
     let names = program.functions.iter();
     let names = names.map(|source| generics::names(&taken, &source.type_parameters));
     let names: Vec<Vec<ExportedName>> = names.collect();
     let functions = program.functions.iter().zip(&names);
     let functions = functions.map(|(source, parameters)| {
         support.named.parameters = parameters;
-        function(&mut support, source)
+        let lowered = function(&mut support, source);
+        support.packages.extend(ordered(&lowered.type_parameters));
+        let packages = std::mem::take(&mut support.packages);
+        (source.module, lowered, packages)
     });
-    let functions: Vec<go::Function> = functions.collect();
-    let type_parameters = definitions.iter().flat_map(|found| &found.type_parameters);
-    let declared = functions.iter().flat_map(|found| &found.type_parameters);
-    let is_ordered =
-        |parameter: &go::TypeParameter| parameter.constraint.ability == Ability::Ordered;
-    if type_parameters.chain(declared).any(is_ordered) {
-        support.packages.insert(Package::Cmp);
+    let functions: Vec<_> = functions.collect();
+    let parameters = definitions.iter();
+    let parameters = parameters.flat_map(|(_, definition, _)| &definition.type_parameters);
+    let declared = functions.iter();
+    let declared = declared.flat_map(|(_, function, _)| &function.type_parameters);
+    let parameters = parameters.chain(declared);
+    let abilities: Vec<Ability> = parameters
+        .map(|parameter| parameter.constraint.ability)
+        .collect();
+    let has_integers = abilities.contains(&Ability::Calculated)
+        || support.helpers.iter().any(|helper| helper.needs_integers());
+    let integer = has_integers.then_some(Shared::Integer);
+    let library = program.library().into_iter().map(Shared::Library);
+    let helpers = support.helpers.into_iter().map(Shared::Helper);
+    let definitions = definitions.into_iter();
+    let definitions = definitions
+        .map(|(module, definition, packages)| (module, go::Part::Definition(definition), packages));
+    let functions = functions.into_iter();
+    let functions = functions
+        .map(|(module, function, packages)| (module, go::Part::Function(function), packages));
+    let declared = definitions.chain(functions);
+    let files = declared.fold(
+        BTreeMap::new(),
+        |mut files, (module, declared, packages)| {
+            let file = files.remove(&module);
+            let file = file.unwrap_or_else(|| go::File::from(package));
+            files.insert(module, file.with(declared, packages));
+            files
+        },
+    );
+    go::Output {
+        files,
+        shared: integer.into_iter().chain(library).chain(helpers).collect(),
     }
-    go::File {
-        package: package.clone(),
-        definitions,
-        functions,
-        library: program.library(),
-        helpers: support.helpers,
-        packages: support.packages,
-    }
+}
+
+fn ordered(parameters: &[go::TypeParameter]) -> Option<Package> {
+    let mut abilities = parameters
+        .iter()
+        .map(|parameter| parameter.constraint.ability);
+    abilities
+        .any(|ability| ability == Ability::Ordered)
+        .then_some(Package::Cmp)
 }
 
 #[derive(Clone, Copy, Default)]
@@ -955,11 +989,12 @@ impl Lowering<'_, '_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::library::LibraryType;
+    use crate::modules::ModuleId;
     use crate::parse::parse;
     use crate::primitive::{Logical, Sign};
     use crate::program::{Block, Control, Invoked, Let, Statement, TypeId, Usage};
     use crate::resolve::resolve;
-    use std::collections::BTreeSet;
     use std::hash::{BuildHasher, RandomState};
     use std::rc::Rc;
 
@@ -971,6 +1006,7 @@ mod tests {
             definitions: vec![],
             traits: vec![],
             functions: vec![Function {
+                module: ModuleId::ROOT,
                 name: ExportedName::from("f"),
                 type_parameters: vec![],
                 functions: BTreeSet::new(),
@@ -1015,11 +1051,9 @@ mod tests {
                 result: Some(go::Type::Bool),
                 body: vec![go::Statement::Return(Some(go::Expr::Bool(true)))],
             }],
-            library: vec![],
-            helpers: BTreeSet::new(),
             packages: BTreeSet::new(),
         };
-        assert_eq!(lower(&package, &program), expected);
+        assert_eq!(lower(&package, &program).files[&ModuleId::ROOT], expected);
     }
 
     #[test]
@@ -1031,6 +1065,7 @@ mod tests {
         let program = Program {
             definitions: vec![
                 Definition {
+                    module: ModuleId::ROOT,
                     type_parameters: Vec::new(),
                     name: first.clone(),
                     content: Content::Struct {
@@ -1054,6 +1089,7 @@ mod tests {
                     },
                 },
                 Definition {
+                    module: ModuleId::ROOT,
                     type_parameters: Vec::new(),
                     name: second.clone(),
                     content: Content::Struct {
@@ -1088,7 +1124,10 @@ mod tests {
                 derived: vec![],
             },
         ];
-        assert_eq!(lower(&package, &program).definitions, expected);
+        assert_eq!(
+            lower(&package, &program).files[&ModuleId::ROOT].definitions,
+            expected
+        );
     }
 
     #[test]
@@ -1099,11 +1138,13 @@ mod tests {
         let program = Program {
             definitions: vec![
                 Definition {
+                    module: ModuleId::ROOT,
                     type_parameters: Vec::new(),
                     name: first.clone(),
                     content: Content::Units(vec![a.clone(), b.clone()]),
                 },
                 Definition {
+                    module: ModuleId::ROOT,
                     type_parameters: Vec::new(),
                     name: second.clone(),
                     content: Content::Variants {
@@ -1138,7 +1179,10 @@ mod tests {
                 derived: vec![],
             },
         ];
-        assert_eq!(lower(&package, &program).definitions, expected);
+        assert_eq!(
+            lower(&package, &program).files[&ModuleId::ROOT].definitions,
+            expected
+        );
     }
 
     #[test]
@@ -1183,12 +1227,14 @@ mod tests {
             });
             let program = Program {
                 definitions: vec![Definition {
+                    module: ModuleId::ROOT,
                     type_parameters: Vec::new(),
                     name: of.clone(),
                     content: Content::Units(vec![]),
                 }],
                 traits: vec![],
                 functions: vec![Function {
+                    module: ModuleId::ROOT,
                     name: name.clone(),
                     type_parameters: vec![],
                     functions: BTreeSet::new(),
@@ -1221,7 +1267,10 @@ mod tests {
                 result: Some(go::Type::Bool),
                 body: vec![go::Statement::Return(Some(value))],
             };
-            assert_eq!(lower(&package, &program).functions, [expected]);
+            assert_eq!(
+                lower(&package, &program).files[&ModuleId::ROOT].functions,
+                [expected]
+            );
         }
     }
 
@@ -1230,6 +1279,7 @@ mod tests {
         let [name, of_enum] = ["s", "e"].map(ExportedName::from);
         let definitions = [
             Definition {
+                module: ModuleId::ROOT,
                 type_parameters: Vec::new(),
                 name: name.clone(),
                 content: Content::Struct {
@@ -1238,6 +1288,7 @@ mod tests {
                 },
             },
             Definition {
+                module: ModuleId::ROOT,
                 type_parameters: Vec::new(),
                 name: of_enum.clone(),
                 content: Content::Variants {
@@ -1282,6 +1333,7 @@ mod tests {
                     ..Support::default()
                 },
                 &Function {
+                    module: ModuleId::ROOT,
                     name: ExportedName::from("f"),
                     type_parameters: vec![],
                     functions: BTreeSet::new(),
@@ -1339,8 +1391,8 @@ mod tests {
                 fn g(b: Box<dyn Count>) -> u8 {{ 1 }} fn i(b: Option<Box<dyn Count>>) -> u8 {{ 1 }}
                 fn f(s: S, r: &S, o: &dyn Area) -> u8 {{ {body} }}"
             );
-            let program = resolve(&parse(&source).unwrap()).unwrap();
-            let file = lower(&package, &program).to_string();
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
+            let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
             let lines = file.lines().skip_while(|line| !line.starts_with("func F("));
             assert_eq!(lines.map(str::trim).nth(1), Some(expected), "{body}");
         }
@@ -1352,8 +1404,8 @@ mod tests {
             fn f(a: Result<bool, u8>) -> Result<bool, E> { Ok(a?) }";
         let package = format!("p{}", RandomState::new().hash_one("package"));
         let package: PackageName = package.parse().unwrap();
-        let program = resolve(&parse(source).unwrap()).unwrap();
-        let file = lower(&package, &program).to_string();
+        let program = resolve(&parse(0, source).unwrap().items.into()).unwrap();
+        let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
         let lines = file.lines().skip_while(|line| !line.starts_with("func F("));
         let lines: Vec<&str> = lines.skip(1).take(3).map(str::trim).collect();
         assert_eq!(
@@ -1371,21 +1423,42 @@ mod tests {
                 "trait T { fn f(&mut self, a: u8, b: Vec<u8>) -> bool { true } fn g(&self); }",
                 "type T interface {\n\tF(uint8, []uint8) bool\n\tG()\n}\n",
             ),
-            (
-                "trait T { fn f(&self, a: Option<u8>); }",
-                "\ntype Option[T any] struct {\n",
-            ),
-            (
-                "trait T { fn f(&self) -> Result<u8, u8>; }",
-                "\ntype Result[T, E any] struct {\n",
-            ),
         ];
         for (source, expected) in cases {
             let package = format!("p{}", RandomState::new().hash_one("package"));
             let package: PackageName = package.parse().unwrap();
-            let program = resolve(&parse(source).unwrap()).unwrap();
-            let file = lower(&package, &program).to_string();
+            let program = resolve(&parse(0, source).unwrap().items.into()).unwrap();
+            let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
             assert!(file.contains(expected), "{file}");
+        }
+    }
+
+    #[test]
+    fn when_lower_with_use_of_shared_declarations_then_returns_each_once() {
+        let [option, result] = [LibraryType::Option, LibraryType::Result].map(Shared::Library);
+        let [add, neg] = [HelperName::Add, HelperName::Neg].map(Shared::Helper);
+        let cases = [
+            ("trait T { fn f(&self); }", vec![]),
+            ("trait T { fn f(&self, a: Option<u8>); }", vec![option]),
+            ("trait T { fn f(&self) -> Result<u8, u8>; }", vec![result]),
+            (
+                "struct S<T> where T: Sub<Output = T> { a: T }",
+                vec![Shared::Integer],
+            ),
+            (
+                "fn f(a: i8) -> i8 { a + a + -a }",
+                vec![Shared::Integer, add, neg],
+            ),
+            ("fn f(a: Vec<Option<u8>>) { a.get(0); }", {
+                vec![option, Shared::Helper(HelperName::GetElement)]
+            }),
+        ];
+        for (source, expected) in cases {
+            let package = format!("p{}", RandomState::new().hash_one("package"));
+            let package: PackageName = package.parse().unwrap();
+            let program = resolve(&parse(0, source).unwrap().items.into()).unwrap();
+            let shared = lower(&package, &program).shared;
+            assert_eq!(shared, BTreeSet::from_iter(expected), "{source}");
         }
     }
 
@@ -1411,8 +1484,8 @@ mod tests {
             let source = format!(
                 "#[derive(PartialEq)] enum E {{ A(u8) }} fn f(a: Option<u8>) -> bool {{ {body} }}"
             );
-            let program = resolve(&parse(&source).unwrap()).unwrap();
-            let file = lower(&package, &program).to_string();
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
+            let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
             let function = format!("func F(a Option[uint8]) bool {{\n\treturn {expected}\n}}\n");
             assert!(file.contains(&function), "{body}: {file}");
         }
@@ -1480,8 +1553,8 @@ mod tests {
         for (source, expected) in cases {
             let package = format!("p{}", RandomState::new().hash_one("package"));
             let package: PackageName = package.parse().unwrap();
-            let program = resolve(&parse(source).unwrap()).unwrap();
-            let file = lower(&package, &program).to_string();
+            let program = resolve(&parse(0, source).unwrap().items.into()).unwrap();
+            let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
             let lines = file.lines().skip_while(|line| !line.starts_with("func F("));
             let lines = lines.skip(1).take_while(|line| *line != "}");
             let found: Vec<&str> = lines.map(str::trim).collect();
@@ -1495,6 +1568,7 @@ mod tests {
         let of_struct = Type::Defined(TypeId(0), Vec::new());
         let [name, first, second, third] = ["s", "c", "b", "a"].map(ExportedName::from);
         let definitions = [Definition {
+            module: ModuleId::ROOT,
             type_parameters: Vec::new(),
             name: name.clone(),
             content: Content::Struct {
@@ -1571,6 +1645,7 @@ mod tests {
                 ..Support::default()
             },
             &Function {
+                module: ModuleId::ROOT,
                 name: ExportedName::from("f"),
                 type_parameters: vec![],
                 functions: BTreeSet::new(),
@@ -1627,6 +1702,7 @@ mod tests {
     fn when_lower_with_block_in_struct_literal_then_returns_the_call_before_it_stored() {
         let [name, field] = ["s", "a"].map(ExportedName::from);
         let definitions = [Definition {
+            module: ModuleId::ROOT,
             type_parameters: Vec::new(),
             name: name.clone(),
             content: Content::Struct {
@@ -1677,6 +1753,7 @@ mod tests {
                 ..Support::default()
             },
             &Function {
+                module: ModuleId::ROOT,
                 name: ExportedName::from("f"),
                 type_parameters: vec![],
                 functions: BTreeSet::new(),
@@ -1706,6 +1783,7 @@ mod tests {
         let of_struct = Type::Defined(TypeId(0), Vec::new());
         let name = ExportedName::from("s");
         let definitions = [Definition {
+            module: ModuleId::ROOT,
             type_parameters: Vec::new(),
             name: name.clone(),
             content: Content::Struct {
@@ -1723,6 +1801,7 @@ mod tests {
                 ..Support::default()
             },
             &Function {
+                module: ModuleId::ROOT,
                 name: ExportedName::from("f"),
                 type_parameters: vec![],
                 functions: BTreeSet::new(),
@@ -1828,6 +1907,7 @@ mod tests {
             let lowered = function(
                 &mut Support::default(),
                 &Function {
+                    module: ModuleId::ROOT,
                     name: ExportedName::from("f"),
                     type_parameters: vec![],
                     functions: BTreeSet::new(),
@@ -1867,6 +1947,7 @@ mod tests {
             let lowered = function(
                 &mut Support::default(),
                 &Function {
+                    module: ModuleId::ROOT,
                     name: ExportedName::from("f"),
                     type_parameters: vec![],
                     functions: BTreeSet::new(),
@@ -1919,6 +2000,7 @@ mod tests {
         let lowered = function(
             &mut Support::default(),
             &Function {
+                module: ModuleId::ROOT,
                 name: ExportedName::from("f"),
                 type_parameters: vec![],
                 functions: BTreeSet::new(),
@@ -2046,6 +2128,7 @@ mod tests {
             let lowered = function(
                 &mut Support::default(),
                 &Function {
+                    module: ModuleId::ROOT,
                     name: ExportedName::from("f"),
                     type_parameters: vec![],
                     functions: BTreeSet::new(),
@@ -2090,6 +2173,7 @@ mod tests {
         let lowered = function(
             &mut Support::default(),
             &Function {
+                module: ModuleId::ROOT,
                 name: ExportedName::from("f"),
                 type_parameters: vec![],
                 functions: BTreeSet::new(),
@@ -2130,7 +2214,7 @@ mod tests {
         let calculations = ["&4 + &3", "&4 + 3", "*&4 + 3", "-&4", "(&4).clone() + 3"];
         for calculation in calculations {
             let source = format!("fn f() -> i8 {{ {calculation} }}");
-            let program = resolve(&parse(&source).unwrap()).unwrap();
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
             let lowered = function(&mut Support::default(), &program.functions[0]);
             let is_typed = matches!(
                 &lowered.body[..],
@@ -2181,6 +2265,7 @@ mod tests {
             function(
                 &mut support,
                 &Function {
+                    module: ModuleId::ROOT,
                     name: ExportedName::from("f"),
                     type_parameters: vec![],
                     functions: BTreeSet::new(),
@@ -2230,6 +2315,7 @@ mod tests {
             let lowered = function(
                 &mut Support::default(),
                 &Function {
+                    module: ModuleId::ROOT,
                     name: ExportedName::from("f"),
                     type_parameters: vec![],
                     functions: BTreeSet::new(),
@@ -2276,6 +2362,7 @@ mod tests {
         let lowered = function(
             &mut Support::default(),
             &Function {
+                module: ModuleId::ROOT,
                 name: ExportedName::from("f"),
                 type_parameters: vec![],
                 functions: BTreeSet::new(),
@@ -2404,6 +2491,7 @@ mod tests {
             let lowered = function(
                 &mut Support::default(),
                 &Function {
+                    module: ModuleId::ROOT,
                     name: ExportedName::from("f"),
                     type_parameters: vec![],
                     functions: BTreeSet::new(),
@@ -2488,6 +2576,7 @@ mod tests {
         let lowered = function(
             &mut Support::default(),
             &Function {
+                module: ModuleId::ROOT,
                 name: ExportedName::from("f"),
                 type_parameters: vec![],
                 functions: BTreeSet::new(),
@@ -2578,6 +2667,7 @@ mod tests {
         let lowered = function(
             &mut Support::default(),
             &Function {
+                module: ModuleId::ROOT,
                 name: ExportedName::from("f"),
                 type_parameters: vec![],
                 functions: BTreeSet::new(),
@@ -2689,6 +2779,7 @@ mod tests {
                 let lowered = function(
                     &mut Support::default(),
                     &Function {
+                        module: ModuleId::ROOT,
                         name: ExportedName::from("f"),
                         type_parameters: vec![],
                         functions: BTreeSet::new(),
@@ -2734,6 +2825,7 @@ mod tests {
         let lowered = function(
             &mut Support::default(),
             &Function {
+                module: ModuleId::ROOT,
                 name: ExportedName::from("f"),
                 type_parameters: vec![],
                 functions: BTreeSet::new(),
@@ -2847,6 +2939,7 @@ mod tests {
             let lowered = function(
                 &mut Support::default(),
                 &Function {
+                    module: ModuleId::ROOT,
                     name: ExportedName::from("f"),
                     type_parameters: vec![],
                     functions: BTreeSet::new(),
@@ -2897,6 +2990,7 @@ mod tests {
         let lowered = function(
             &mut Support::default(),
             &Function {
+                module: ModuleId::ROOT,
                 name: ExportedName::from("f"),
                 type_parameters: vec![],
                 functions: BTreeSet::new(),
@@ -2969,10 +3063,10 @@ mod tests {
         ];
         for (body, expected) in cases {
             let source = format!("fn f(v: Vec<u8>, mut a: usize) {{ {body} }}");
-            let program = resolve(&parse(&source).unwrap()).unwrap();
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
             let package = format!("p{}", RandomState::new().hash_one("package"));
             let package: PackageName = package.parse().unwrap();
-            let file = lower(&package, &program).to_string();
+            let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
             let lines = file.lines().skip_while(|line| !line.starts_with("func F("));
             let lines = lines.skip(1).take_while(|line| *line != "}");
             let found: Vec<&str> = lines.map(str::trim).collect();
@@ -2998,10 +3092,10 @@ mod tests {
             let source = format!(
                 "use std::collections::HashMap; fn f(v: &[u8], m: &HashMap<String, Vec<u8>>, k: &str, a: usize) -> u8 {{ {body} }}"
             );
-            let program = resolve(&parse(&source).unwrap()).unwrap();
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
             let package = format!("p{}", RandomState::new().hash_one("package"));
             let package: PackageName = package.parse().unwrap();
-            let file = lower(&package, &program).to_string();
+            let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
             let lines = file.lines().skip_while(|line| !line.starts_with("func F("));
             let lines = lines.skip(1).take_while(|line| *line != "}");
             let found: Vec<&str> = lines.map(str::trim).collect();
@@ -3043,10 +3137,10 @@ mod tests {
             let source = format!(
                 "use std::collections::HashMap; #[derive(PartialEq, Eq, Hash)] enum E {{ A, B(u8) }} fn f(v: &[u8], m: &HashMap<E, u8>, k: E, a: usize) {{ {body} }}"
             );
-            let program = resolve(&parse(&source).unwrap()).unwrap();
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
             let package = format!("p{}", RandomState::new().hash_one("package"));
             let package: PackageName = package.parse().unwrap();
-            let file = lower(&package, &program).to_string();
+            let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
             let lines = file.lines().skip_while(|line| !line.starts_with("func F("));
             let lines = lines.skip(1).take_while(|line| *line != "}");
             let found: Vec<&str> = lines.map(str::trim).collect();
@@ -3088,10 +3182,10 @@ mod tests {
             let source = format!(
                 "use std::collections::HashMap; fn f(v: &Vec<u8>, m: HashMap<u8, u8>, s: &[u8]) {{ {body} }}"
             );
-            let program = resolve(&parse(&source).unwrap()).unwrap();
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
             let package = format!("p{}", RandomState::new().hash_one("package"));
             let package: PackageName = package.parse().unwrap();
-            let file = lower(&package, &program).to_string();
+            let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
             let lines = file.lines().skip_while(|line| !line.starts_with("func F("));
             let lines = lines.skip(1).take_while(|line| *line != "}");
             let found: Vec<&str> = lines.map(str::trim).collect();
@@ -3103,10 +3197,10 @@ mod tests {
     #[test]
     fn when_lower_with_inequality_of_lists_then_returns_the_equality_negated() {
         let source = "fn f(a: Vec<u8>, b: Vec<u8>) -> bool { a != b }";
-        let program = resolve(&parse(source).unwrap()).unwrap();
+        let program = resolve(&parse(0, source).unwrap().items.into()).unwrap();
         let package = format!("p{}", RandomState::new().hash_one("package"));
         let package: PackageName = package.parse().unwrap();
-        let file = lower(&package, &program).to_string();
+        let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
         assert!(file.contains("return !slices.Equal(a, b)"), "{file}");
     }
 }

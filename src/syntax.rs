@@ -8,12 +8,90 @@ pub(crate) struct Name {
 }
 
 #[derive(Debug, PartialEq)]
+pub(crate) struct QualifiedName {
+    pub(crate) line: usize,
+    pub(crate) qualifier: Vec<String>,
+    pub(crate) name: String,
+}
+
+impl QualifiedName {
+    pub(crate) fn is_own(&self) -> bool {
+        self.segments() == ["Self"]
+    }
+
+    pub(crate) fn segments(&self) -> Vec<&str> {
+        let segments = self.qualifier.iter().chain([&self.name]);
+        segments.map(String::as_str).collect()
+    }
+}
+
+impl std::fmt::Display for QualifiedName {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.segments().join("::"))
+    }
+}
+
+#[derive(Debug, Default, PartialEq)]
 pub(crate) struct File {
-    pub(crate) uses: Vec<Name>,
-    pub(crate) definitions: Vec<Definition>,
-    pub(crate) traits: Vec<Trait>,
+    pub(crate) modules: Vec<Visible<Module>>,
+    pub(crate) items: ModuleItems,
+}
+
+#[derive(Debug, PartialEq)]
+pub(crate) struct Module {
+    pub(crate) name: Name,
+    pub(crate) body: ModuleBody,
+}
+
+#[derive(Debug, PartialEq)]
+pub(crate) enum ModuleBody {
+    Here(File),
+    Elsewhere,
+}
+
+#[derive(Debug, PartialEq)]
+pub(crate) struct Use {
+    pub(crate) path: QualifiedName,
+    pub(crate) imported: Imported,
+}
+
+#[derive(Debug, PartialEq)]
+pub(crate) enum Imported {
+    Named(String),
+    Nothing,
+    Everything,
+}
+
+impl std::fmt::Display for Use {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.path.fmt(f)?;
+        match self.imported {
+            Imported::Named(_) | Imported::Nothing => Ok(()),
+            Imported::Everything => f.write_str("::*"),
+        }
+    }
+}
+
+#[derive(Debug, Default, PartialEq)]
+pub(crate) struct ModuleItems {
+    pub(crate) uses: Vec<Visible<Use>>,
+    pub(crate) definitions: Vec<Visible<Definition>>,
+    pub(crate) traits: Vec<Visible<Trait>>,
     pub(crate) implementations: Vec<Implementation>,
-    pub(crate) functions: Vec<Function>,
+    pub(crate) functions: Vec<Visible<Function>>,
+}
+
+#[derive(Debug, PartialEq)]
+pub(crate) struct Visible<T> {
+    pub(crate) visibility: Visibility,
+    pub(crate) item: T,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum Visibility {
+    Module,
+    Parent,
+    Crate,
 }
 
 #[derive(Debug, PartialEq)]
@@ -77,7 +155,7 @@ pub(crate) struct Bounded {
 
 #[derive(Debug, PartialEq)]
 pub(crate) struct Bound {
-    pub(crate) name: Name,
+    pub(crate) name: QualifiedName,
     pub(crate) arguments: Vec<BoundArgument>,
 }
 
@@ -91,7 +169,7 @@ pub(crate) enum BoundArgument {
 pub(crate) struct Trait {
     pub(crate) name: Name,
     pub(crate) generics: Generics,
-    pub(crate) supertraits: Vec<Name>,
+    pub(crate) supertraits: Vec<QualifiedName>,
     pub(crate) functions: Vec<AssociatedFunction<Option<Block>>>,
 }
 
@@ -132,8 +210,8 @@ pub(crate) enum ParameterType {
 
 #[derive(Debug, PartialEq)]
 pub(crate) enum Type {
-    Value(NamedType),
-    Reference(NamedType),
+    Value(Box<NamedType>),
+    Reference(Box<NamedType>),
     Slice { line: usize, element: Box<Type> },
     Object(Box<Object>),
     ReferenceToObject(Box<Object>),
@@ -142,7 +220,7 @@ pub(crate) enum Type {
 #[derive(Debug, PartialEq)]
 pub(crate) struct Object {
     pub(crate) of: NamedType,
-    pub(crate) more: Vec<Name>,
+    pub(crate) more: Vec<QualifiedName>,
 }
 
 impl Type {
@@ -157,6 +235,12 @@ impl Type {
 
 #[derive(Debug, PartialEq)]
 pub(crate) struct NamedType {
+    pub(crate) name: QualifiedName,
+    pub(crate) arguments: Vec<Type>,
+}
+
+#[derive(Debug, PartialEq)]
+pub(crate) struct Segment {
     pub(crate) name: Name,
     pub(crate) arguments: Vec<Type>,
 }
@@ -189,8 +273,21 @@ pub(crate) struct Expr {
 
 #[derive(Debug, PartialEq)]
 pub(crate) struct Path {
-    pub(crate) definition: NamedType,
-    pub(crate) variant: NamedType,
+    pub(crate) of: Option<NamedType>,
+    pub(crate) last: Segment,
+}
+
+impl Path {
+    pub(crate) fn segments(&self) -> Vec<&str> {
+        let of = self.of.iter().flat_map(|of| of.name.segments());
+        of.chain([self.last.name.text.as_str()]).collect()
+    }
+}
+
+impl std::fmt::Display for Path {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.segments().join("::"))
+    }
 }
 
 #[derive(Debug, PartialEq)]
@@ -202,7 +299,6 @@ pub(crate) enum Kind {
     },
     Text(String),
     Local(String),
-    Instance(NamedType),
     Borrow(Box<Expr>),
     Dereference(Box<Expr>),
     Not(Box<Expr>),
@@ -217,15 +313,7 @@ pub(crate) enum Kind {
         left: Box<Expr>,
         right: Box<Expr>,
     },
-    Call {
-        function: NamedType,
-        arguments: Vec<Expr>,
-    },
-    Struct {
-        name: NamedType,
-        fields: Vec<(Name, Expr)>,
-    },
-    Variant {
+    Path {
         path: Path,
         fields: Fields<Expr, (Name, Expr)>,
     },
@@ -235,7 +323,7 @@ pub(crate) enum Kind {
     },
     Method {
         receiver: Box<Expr>,
-        method: NamedType,
+        method: Segment,
         arguments: Vec<Expr>,
     },
     Index {
@@ -336,11 +424,7 @@ pub(crate) enum PatternForm {
         suffix: Option<String>,
     },
     Text(String),
-    Tuple {
-        name: String,
-        fields: Vec<Listed<AtLeastOne<Pattern>>>,
-    },
-    Variant {
+    Path {
         path: Path,
         fields: FieldPatterns,
     },

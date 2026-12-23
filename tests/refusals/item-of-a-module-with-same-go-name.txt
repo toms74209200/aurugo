@@ -1,0 +1,1 @@
+line 5: unsupported: second item named in Go `Area`; the first is in tests/refusals/item-of-a-module-with-same-go-name.rs: line 2

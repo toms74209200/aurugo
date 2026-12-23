@@ -33,15 +33,30 @@ pub(crate) fn name(input: Input<'_>) -> Parsed<'_, syntax::Name> {
     name(input)
 }
 
-pub(crate) fn own(input: Input<'_>) -> Parsed<'_, syntax::Name> {
-    let own = token("a name", |token| {
-        let is_own = token.kind == Kind::Keyword && ["Self", "self"].contains(&token.text);
-        is_own.then(|| syntax::Name {
+fn keyword_as_name<'a>(keywords: &'static [&'static str]) -> impl Parser<'a, syntax::Name> {
+    token("a name", |token| {
+        let is_name = token.kind == Kind::Keyword && keywords.contains(&token.text);
+        is_name.then(|| syntax::Name {
             line: token.line,
             text: token.text.to_string(),
         })
+    })
+}
+
+pub(crate) fn own(input: Input<'_>) -> Parsed<'_, syntax::Name> {
+    keyword_as_name(&["Self", "self", "crate", "super"])(input)
+}
+
+pub(crate) fn outer(input: Input<'_>) -> Parsed<'_, syntax::Name> {
+    keyword_as_name(&["super"])(input)
+}
+
+pub(crate) fn no_bracket(input: Input<'_>) -> Parsed<'_, ()> {
+    let no_bracket = token("no bracket", |token| {
+        let is_bracket = ["(", ")", "[", "]", "{", "}"].contains(&token.text);
+        (token.kind != Kind::Symbol || !is_bracket).then_some(())
     });
-    own(input)
+    no_bracket(input)
 }
 
 pub(crate) fn integer(input: Input<'_>) -> Parsed<'_, (u128, Option<String>)> {

@@ -11,6 +11,7 @@ use crate::program::{
 use crate::resolve::inference::statements::Evaluated;
 use crate::resolve::inference::{Inference, OpenField, OpenVariant};
 use crate::resolve::integer;
+use crate::resolve::names::{NamedItem, Namespace};
 use crate::resolve::unknowns::{Inferred, Literal, Slot, Unknown, Unknowns, Value};
 use crate::syntax;
 
@@ -244,25 +245,29 @@ impl Inference<'_> {
         let (Matched::Owned(expected) | Matched::Borrowed(expected)) = behind;
         let (value, case) = match &source.form {
             syntax::PatternForm::Wildcard => return Ok(Pattern::Anything(None)),
-            syntax::PatternForm::Binding(name) => match Constructor::new(name) {
-                Some(constructor) => {
-                    self.constructor_pattern(line, constructor, &[], behind, outside)?
+            syntax::PatternForm::Binding(name) => {
+                let is_case = match self.types.named(Namespace::Values, &[name]) {
+                    NamedItem::Library(library) => Constructor::new(&library).is_some(),
+                    NamedItem::Variant(..) => true,
+                    NamedItem::Module(_)
+                    | NamedItem::Defined(_)
+                    | NamedItem::Trait(_)
+                    | NamedItem::Function(_) => false,
+                };
+                if is_case {
+                    let text = name.clone();
+                    let path = syntax::Path::from(syntax::Name { line, text });
+                    let fields = syntax::Fields::Unit;
+                    let form = syntax::PatternForm::Path { path, fields };
+                    return self.alternative(&syntax::Pattern { line, form }, matched, outside);
                 }
-                None => {
-                    let ty = match matched {
-                        Matched::Owned(ty) => ty,
-                        Matched::Borrowed(ty) => self.unknowns.reference(line, ty),
-                    };
-                    let local = self.bound(line, name, ty, outside)?;
-                    return Ok(Pattern::Anything(Some(local)));
-                }
-            },
-            syntax::PatternForm::Tuple { name, fields } => match Constructor::new(name) {
-                Some(constructor) => {
-                    self.constructor_pattern(line, constructor, fields, behind, outside)?
-                }
-                None => return unsupported("pattern", name),
-            },
+                let ty = match matched {
+                    Matched::Owned(ty) => ty,
+                    Matched::Borrowed(ty) => self.unknowns.reference(line, ty),
+                };
+                let local = self.bound(line, name, ty, outside)?;
+                return Ok(Pattern::Anything(Some(local)));
+            }
             syntax::PatternForm::Bool(value) => {
                 (Value::Bool, Case::Constant(Constant::Bool(*value)))
             }
@@ -291,14 +296,21 @@ impl Inference<'_> {
                 let value = Constant::Text(value.clone());
                 (Value::Str, Case::Constant(value))
             }
-            syntax::PatternForm::Variant { path, fields } => {
-                let (ty, variant) = self.variant(path, Some(expected))?;
+            syntax::PatternForm::Path { path, fields } => {
+                let meant = (Namespace::Values, path);
+                let Some((ty, variant)) = self.built(line, meant, Some(expected))? else {
+                    let construct = match path.of {
+                        Some(_) => "path",
+                        None => "pattern",
+                    };
+                    return unsupported(construct, &path.to_string());
+                };
                 let written = |declared| match fields {
                     syntax::Fields::Named(written) => with_names(declared, written),
                     syntax::Fields::Tuple(written) => {
-                        in_order(line, &path.variant.name.text, declared, written)
+                        in_order(line, &path.last.name.text, declared, written)
                     }
-                    syntax::Fields::Unit => in_order(line, &path.variant.name.text, declared, &[]),
+                    syntax::Fields::Unit => in_order(line, &path.last.name.text, declared, &[]),
                 };
                 let case = match variant {
                     OpenVariant::Unit(name) => {
@@ -333,20 +345,6 @@ impl Inference<'_> {
         self.coerce(line, Inferred::Value(value), expected)?;
         let more = Vec::new();
         Ok(Pattern::Cases(AtLeastOne { first: case, more }))
-    }
-
-    fn constructor_pattern(
-        &mut self,
-        line: usize,
-        constructor: Constructor,
-        written: &[syntax::Listed<AtLeastOne<syntax::Pattern>>],
-        behind: Matched,
-        outside: usize,
-    ) -> Result<(Value, Case<Inferred>), Error> {
-        let (Matched::Owned(expected) | Matched::Borrowed(expected)) = behind;
-        let (ty, constructed) = self.constructed(line, constructor, Some(expected));
-        let case = self.construction_pattern(line, constructed, written, behind, outside)?;
-        Ok((ty, case))
     }
 
     fn construction_pattern(
@@ -564,7 +562,7 @@ mod tests {
                 "enum U {{ A, B() }} enum E {{ A, B(i8, i8, i8), C {{ c: U, d: &'static E }} }}
                 fn f(a: {ty}) -> bool {{ match a {{ {pattern} => true, _ => false }} }}"
             );
-            let program = resolve(&parse(&source).unwrap()).unwrap();
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
             let found = &program.functions[0].body.value.as_ref().unwrap().kind;
             let is_expected = matches!(
                 found,
@@ -616,7 +614,7 @@ mod tests {
         for (ty, pattern, expected) in cases {
             let source =
                 format!("fn f(a: {ty}) -> bool {{ match a {{ {pattern} => true, _ => false }} }}");
-            let program = resolve(&parse(&source).unwrap()).unwrap();
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
             let found = &program.functions[0].body.value.as_ref().unwrap().kind;
             let is_expected = matches!(
                 found,
@@ -643,7 +641,7 @@ mod tests {
         for (ty, pattern, expected) in cases {
             let source =
                 format!("fn f(a: {ty}) -> bool {{ match a {{ {pattern} => true, _ => false }} }}");
-            let program = resolve(&parse(&source).unwrap()).unwrap();
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
             assert_eq!(program.functions[0].locals[1].ty, expected, "{pattern}");
         }
     }
@@ -652,7 +650,7 @@ mod tests {
     fn when_matching_with_value_of_open_type_then_returns_the_type_of_its_later_use() {
         let source =
             "fn f(a: u8) -> bool { match None { Some(b) => Some(b) == Some(a), _ => true } }";
-        let program = resolve(&parse(source).unwrap()).unwrap();
+        let program = resolve(&parse(0, source).unwrap().items.into()).unwrap();
         assert_eq!(
             program.functions[0].locals[1].ty,
             Type::Integer(Integer::U8)
@@ -683,7 +681,7 @@ mod tests {
                 "enum E {{ A(u8, &'static E), B {{ b: bool }}, C(String) }}
                 fn f(a: {ty}) -> bool {{ match a {{ {pattern} => true, _ => false }} }}"
             );
-            let program = resolve(&parse(&source).unwrap()).unwrap();
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
             assert_eq!(
                 program.functions[0].locals[1].ty, expected,
                 "{ty} {pattern}"
@@ -710,7 +708,10 @@ mod tests {
                 fn g(a: &E) -> bool {{ true }} fn h(a: &str) -> bool {{ true }}
                 fn f(a: &E, c: String) -> bool {{ match a {{ E::A(b) => {body}, E::B => false }} }}"
             );
-            assert!(resolve(&parse(&source).unwrap()).is_ok(), "{body}");
+            assert!(
+                resolve(&parse(0, &source).unwrap().items.into()).is_ok(),
+                "{body}"
+            );
         }
     }
 
@@ -735,7 +736,7 @@ mod tests {
                 "enum E {{ A(i8, bool) }}
                 fn f(a: &E) -> bool {{ match a {{ E::A(b, c) => {{ let d = {body}; true }} }} }}"
             );
-            let program = resolve(&parse(&source).unwrap()).unwrap();
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
             assert_eq!(program.functions[0].locals[3].ty, expected, "{body}");
         }
     }
@@ -745,7 +746,7 @@ mod tests {
         let source = "enum E { A(u8, u8), B { b: u8, c: u8 } }
             fn g(a: u8, b: u8) -> u8 { a }
             fn f(a: E) -> u8 { match a { E::A(b, c) | E::B { c, b } => g(b, c) } }";
-        let program = resolve(&parse(source).unwrap()).unwrap();
+        let program = resolve(&parse(0, source).unwrap().items.into()).unwrap();
         let Function { locals, body, .. } = &program.functions[1];
         let local = |local| Expr {
             ty: Type::Integer(Integer::U8),
@@ -789,7 +790,7 @@ mod tests {
             fn f(a: E) -> u8 {
                 match a { E::A(b, c) => b, E::B(E::A(d, e)) => *e, other => 1 }
             }";
-        let program = resolve(&parse(source).unwrap()).unwrap();
+        let program = resolve(&parse(0, source).unwrap().items.into()).unwrap();
         let variant = |name, field, local, inside| Case::Variant {
             of: Type::Defined(TypeId(0), vec![]),
             name: ExportedName::from(name),
@@ -823,7 +824,7 @@ mod tests {
     #[test]
     fn when_matching_with_binding_named_as_local_then_returns_the_local_after_the_arm() {
         let source = "fn f(a: u8, b: u8) -> u8 { let c = match b { 0 => 1, a => a }; a }";
-        let program = resolve(&parse(source).unwrap()).unwrap();
+        let program = resolve(&parse(0, source).unwrap().items.into()).unwrap();
         let Block { statements, value } = &program.functions[0].body;
         let local = |local| {
             Some(Box::new(Expr {
@@ -865,7 +866,7 @@ mod tests {
         for (ty, arms, expected) in cases {
             let source =
                 format!("enum E {{ A, B(u8) }} fn f(a: {ty}) -> u8 {{ match a {{ {arms} }} }}");
-            let program = resolve(&parse(&source).unwrap()).unwrap();
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
             let expected = expected.into_iter().map(|magnitude| Kind::Integer {
                 ty: Integer::U8,
                 sign: Sign::Positive,
@@ -884,7 +885,7 @@ mod tests {
     #[test]
     fn when_matching_with_alternative_of_earlier_arm_then_returns_it_once() {
         let source = "fn f(a: u8) -> u8 { match a { 0 | 1 => 0, 1 | 2 | 2 => 1, _ => 2 } }";
-        let program = resolve(&parse(source).unwrap()).unwrap();
+        let program = resolve(&parse(0, source).unwrap().items.into()).unwrap();
         let two = Case::Constant(Constant::Integer {
             sign: Sign::Positive,
             magnitude: 2,
@@ -906,7 +907,7 @@ mod tests {
         ];
         for (arms, expected) in cases {
             let source = format!("fn f(a: u8, b: u8) -> u8 {{ match a {{ {arms} }} }}");
-            let program = resolve(&parse(&source).unwrap()).unwrap();
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
             assert_eq!(program.functions[0].locals[1].usage, expected, "{arms}");
         }
     }
@@ -916,7 +917,7 @@ mod tests {
         let cases = [("b", "b"), ("_", "value")];
         for (pattern, name) in cases {
             let source = format!("fn f(a: u8) -> bool {{ match a {{ {pattern} => true }} }}");
-            let program = resolve(&parse(&source).unwrap()).unwrap();
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
             let Function { locals, body, .. } = &program.functions[0];
             let expected = Block {
                 statements: vec![Statement::Let(Let {
@@ -939,7 +940,7 @@ mod tests {
     #[test]
     fn when_matching_with_integers_as_values_then_returns_one_type_for_all_arms() {
         let source = "fn f(a: u8) -> u8 { let b = match a { 1 => 2, _ => match a { _ => 3 } }; b }";
-        let program = resolve(&parse(source).unwrap()).unwrap();
+        let program = resolve(&parse(0, source).unwrap().items.into()).unwrap();
         let locals = program.functions[0].locals.iter();
         let types: Vec<&Type> = locals.map(|local| &local.ty).collect();
         assert_eq!(types, [&Type::Integer(Integer::U8); 3]);
@@ -964,7 +965,11 @@ mod tests {
             );
             let reason = Reason::Types;
             let expected = Error { line, reason };
-            assert_eq!(resolve(&parse(&source).unwrap()), Err(expected), "{arms}");
+            assert_eq!(
+                resolve(&parse(0, &source).unwrap().items.into()),
+                Err(expected),
+                "{arms}"
+            );
         }
     }
 }

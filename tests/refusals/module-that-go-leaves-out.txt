@@ -1,0 +1,1 @@
+line 5: unsupported: Go does not always build `shape_windows.go`: its name limits it to `windows`

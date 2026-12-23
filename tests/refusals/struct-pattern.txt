@@ -1,1 +1,1 @@
-line 7: unsupported: `{`, expected =>
+line 7: unsupported: pattern `S`

@@ -1,8 +1,9 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::{Display, Formatter, Result};
 
 use crate::at_least_one::AtLeastOne;
-use crate::library::{Constructor, LibraryType, NEW_BOX};
+use crate::library::{Constructor, LibraryType, NEW_BOX, Shared};
+use crate::modules::ModuleId;
 use crate::names::{ExportedName, HelperName, LocalName, Package, PackageName, Predeclared};
 use crate::primitive::{
     Ability, Derived, Division, Equality, Integer, Logical, Operator, Ordering, Sign,
@@ -13,9 +14,44 @@ pub(crate) struct File {
     pub(crate) package: PackageName,
     pub(crate) definitions: Vec<Definition>,
     pub(crate) functions: Vec<Function>,
-    pub(crate) library: Vec<LibraryType>,
-    pub(crate) helpers: BTreeSet<HelperName>,
     pub(crate) packages: BTreeSet<Package>,
+}
+
+impl From<&PackageName> for File {
+    fn from(package: &PackageName) -> Self {
+        File {
+            package: package.clone(),
+            definitions: Vec::new(),
+            functions: Vec::new(),
+            packages: BTreeSet::new(),
+        }
+    }
+}
+
+pub(crate) enum Part {
+    Definition(Definition),
+    Function(Function),
+}
+
+impl File {
+    pub(crate) fn with(mut self, part: Part, packages: BTreeSet<Package>) -> Self {
+        self.packages.extend(packages);
+        match part {
+            Part::Definition(definition) => self.definitions.push(definition),
+            Part::Function(function) => self.functions.push(function),
+        }
+        self
+    }
+}
+
+pub(crate) struct Output {
+    pub(crate) files: BTreeMap<ModuleId, File>,
+    pub(crate) shared: BTreeSet<Shared>,
+}
+
+pub(crate) struct SharedFile<'a> {
+    pub(crate) package: &'a PackageName,
+    pub(crate) shared: Shared,
 }
 
 #[derive(Debug, PartialEq)]
@@ -544,31 +580,23 @@ impl Display for File {
             }
             f.write_str("}\n")?;
         }
-        for library in &self.library {
-            let text = match library {
-                LibraryType::Option => OPTION,
-                LibraryType::Result => RESULT,
-                LibraryType::Box => BOX,
-            };
-            f.write_str(text)?;
-        }
-        let type_parameters = self.definitions.iter();
-        let type_parameters = type_parameters.flat_map(|found| &found.type_parameters);
-        let declared = self.functions.iter();
-        let declared = declared.flat_map(|function| &function.type_parameters);
-        let mut type_parameters = type_parameters.chain(declared);
-        let is_calculated =
-            |parameter: &TypeParameter| parameter.constraint.ability == Ability::Calculated;
-        if type_parameters.any(is_calculated)
-            || self.helpers.iter().any(|helper| helper.needs_integers())
-        {
-            f.write_str(INTEGER_CONSTRAINT)?;
-        }
-        for helper in &self.helpers {
-            let (result, definition) = helper.definition();
-            write!(f, "\n// {helper} {result}\nfunc {helper}{definition}\n")?;
-        }
         Ok(())
+    }
+}
+
+impl Display for SharedFile<'_> {
+    fn fmt(&self, f: &mut Formatter<'_>) -> Result {
+        writeln!(f, "package {}", self.package)?;
+        match self.shared {
+            Shared::Integer => f.write_str(INTEGER_CONSTRAINT),
+            Shared::Library(LibraryType::Option) => f.write_str(OPTION),
+            Shared::Library(LibraryType::Result) => f.write_str(RESULT),
+            Shared::Library(LibraryType::Box) => f.write_str(BOX),
+            Shared::Helper(helper) => {
+                let (result, definition) = helper.definition();
+                writeln!(f, "\n// {helper} {result}\nfunc {helper}{definition}")
+            }
+        }
     }
 }
 
@@ -637,8 +665,6 @@ func (b Box[T]) Get() T {
 }
 ";
 
-const INTEGER: &str = "integer";
-
 const INTEGER_CONSTRAINT: &str = "
 type integer interface {
 	int | int8 | int16 | int32 | int64 | uint | uint8 | uint16 | uint32 | uint64
@@ -674,7 +700,7 @@ impl Display for Constraint {
             Ability::Any => None,
             Ability::Comparable => Some(Predeclared::Comparable.to_string()),
             Ability::Ordered => Some(format!("{}.Ordered", Package::Cmp)),
-            Ability::Calculated => Some(INTEGER.to_string()),
+            Ability::Calculated => Some(Shared::Integer.to_string()),
         };
         let traits = self.traits.iter().map(ExportedName::to_string);
         let constraints: Vec<String> = ability.into_iter().chain(traits).collect();
@@ -1840,8 +1866,6 @@ mod tests {
                 },
             ],
             functions: vec![],
-            library: vec![],
-            helpers: BTreeSet::new(),
             packages: BTreeSet::new(),
         };
         let expected = [
@@ -1904,8 +1928,6 @@ mod tests {
             package: "p".parse().unwrap(),
             definitions: vec![],
             functions: vec![function],
-            library: vec![],
-            helpers: BTreeSet::new(),
             packages: BTreeSet::new(),
         };
         let expected = "package p\n\nfunc (a string) F() {\n\tif (S{}).S() {\n\t}\n}\n";
@@ -1992,25 +2014,19 @@ mod tests {
 
     #[test]
     fn when_display_with_each_library_type_then_returns_a_definition_of_its_names() {
-        for (library, is_used) in LibraryType::ALL
-            .map(|library| [(library, true), (library, false)])
-            .concat()
-        {
+        for library in LibraryType::ALL {
             let package = format!("p{}", RandomState::new().hash_one("package"));
-            let file = File {
-                package: package.parse().unwrap(),
-                definitions: vec![],
-                functions: vec![],
-                library: is_used.then_some(library).into_iter().collect(),
-                helpers: BTreeSet::new(),
-                packages: BTreeSet::new(),
+            let file = SharedFile {
+                package: &package.parse().unwrap(),
+                shared: Shared::Library(library),
             };
             let text = file.to_string();
+            assert!(text.starts_with(&format!("package {package}\n\n")));
             let functions = library.functions().into_iter();
             let functions = functions.map(|name| format!("\nfunc {name}["));
             let names = functions.chain([format!("\ntype {}[", library.name())]);
             for name in names {
-                assert_eq!(text.contains(&name), is_used, "{name}");
+                assert!(text.contains(&name), "{name}");
             }
         }
     }
@@ -2038,8 +2054,6 @@ mod tests {
                 result: Some(Type::Bool),
                 body: vec![statement],
             }],
-            library: vec![],
-            helpers: BTreeSet::new(),
             packages: BTreeSet::new(),
         };
         let body = "\tif a.Get() {\n\t\treturn a.value.err.some.ok\n\t}\n";
@@ -2064,8 +2078,6 @@ mod tests {
             package: package.parse().unwrap(),
             definitions: definitions.into(),
             functions: vec![],
-            library: vec![],
-            helpers: BTreeSet::new(),
             packages: BTreeSet::new(),
         };
         let expected = [
@@ -2098,8 +2110,6 @@ mod tests {
                 derived: vec![],
             }],
             functions: vec![],
-            library: vec![],
-            helpers: BTreeSet::new(),
             packages: BTreeSet::new(),
         };
         let expected = [
@@ -2400,8 +2410,6 @@ mod tests {
                     result: Some(Type::Bool),
                     body: vec![statement],
                 }],
-                library: vec![],
-                helpers: BTreeSet::new(),
                 packages: BTreeSet::new(),
             };
             let body: String = expected.iter().map(|line| format!("\t{line}\n")).collect();
@@ -2505,8 +2513,6 @@ mod tests {
                     body: vec![Statement::Return(Some(Expr::Bool(true)))],
                 },
             ],
-            library: vec![],
-            helpers: BTreeSet::new(),
             packages: BTreeSet::new(),
         };
         let expected = [
@@ -2616,8 +2622,6 @@ mod tests {
                         otherwise: vec![],
                     }],
                 }],
-                library: vec![],
-                helpers: BTreeSet::new(),
                 packages: BTreeSet::new(),
             };
             let text = file.to_string();
@@ -2715,13 +2719,9 @@ mod tests {
         ];
         for (helper, name) in cases {
             let package = format!("p{}", RandomState::new().hash_one("package"));
-            let file = File {
-                package: package.parse().unwrap(),
-                definitions: vec![],
-                functions: vec![],
-                library: vec![],
-                helpers: BTreeSet::from([helper]),
-                packages: BTreeSet::new(),
+            let file = SharedFile {
+                package: &package.parse().unwrap(),
+                shared: Shared::Helper(helper),
             };
             let text = file.to_string();
             let functions = text.lines().filter(|line| line.starts_with("func "));
@@ -2733,18 +2733,14 @@ mod tests {
     }
 
     #[test]
-    fn when_display_with_helpers_then_returns_one_constraint_for_all() {
+    fn when_display_with_integer_then_returns_its_constraint() {
         let package = format!("p{}", RandomState::new().hash_one("package"));
-        let file = File {
-            package: package.parse().unwrap(),
-            definitions: vec![],
-            functions: vec![],
-            library: vec![],
-            helpers: BTreeSet::from([HelperName::Add, HelperName::Neg]),
-            packages: BTreeSet::new(),
+        let file = SharedFile {
+            package: &package.parse().unwrap(),
+            shared: Shared::Integer,
         };
-        let text = file.to_string();
-        assert_eq!(text.matches("\ntype integer interface {\n").count(), 1);
+        let expected = format!("package {package}\n\ntype integer interface {{\n");
+        assert!(file.to_string().starts_with(&expected));
     }
 
     #[test]
@@ -2963,8 +2959,6 @@ mod tests {
                         body: vec![],
                     }],
                 }],
-                library: vec![],
-                helpers: BTreeSet::new(),
                 packages: BTreeSet::new(),
             };
             let expected = format!("package sample\n\nfunc F() {{\n\t{expected}\n\t}}\n}}\n");

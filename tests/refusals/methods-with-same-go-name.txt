@@ -1,1 +1,1 @@
-line 10: unsupported: second field or method named in Go `IsLow`
+line 10: unsupported: second field or method named in Go `IsLow`; the first is in tests/refusals/methods-with-same-go-name.rs: line 6

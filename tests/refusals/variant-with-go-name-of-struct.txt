@@ -1,1 +1,1 @@
-line 4: unsupported: second item named in Go `ShapeDot`
+line 4: unsupported: second item named in Go `ShapeDot`; the first is in tests/refusals/variant-with-go-name-of-struct.rs: line 1
