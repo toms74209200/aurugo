@@ -348,7 +348,7 @@ pub fn set_through_later_calculations(a: u8) -> bool {
 }
 
 pub fn set_after_the_default(a: u8) -> u8 {
-    let mut result = Ok(3);
+    let mut result = Ok(2147483647);
     let mut total = a;
     for _ in 0..2 {
         match result {
@@ -360,7 +360,10 @@ pub fn set_after_the_default(a: u8) -> u8 {
         }
         match Attempt::from(result) {
             Attempt::Failed(byte) => total += byte,
-            Attempt::Done(number) => result = if number > 2 { Err(100) } else { Ok(4) },
+            Attempt::Done(number) => {
+                total += 1;
+                result = Ok(number - 2147483647);
+            }
         }
     }
     total

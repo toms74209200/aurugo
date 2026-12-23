@@ -3,10 +3,11 @@ fn next(turns: u8) -> u8 {
     for _ in 0..turns {
         match before {
             Some(last) => {
-                before = Some(last - 1);
+                let next = last - 1;
             }
             None => {}
         }
+        before = None;
     }
     turns
 }
