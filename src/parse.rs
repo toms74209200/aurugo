@@ -193,8 +193,8 @@ mod tests {
             ("#[derive(a::B)] struct S {}", "::", ")"),
             ("#[derive] struct S {}", "]", "("),
             ("impl S { const A: u8 = 1; }", "const", "a function"),
-            ("impl<T> S {}", "<", "a name"),
-            ("trait A<T> {}", "<", "{"),
+            ("impl<T> S {}", "T", ">"),
+            ("trait A<T> {}", "T", ">"),
             ("trait A { type T; }", "type", "a function"),
             ("trait A { fn f(&self) }", "}", "{"),
             ("impl A for &S {}", "&", "a name"),
@@ -202,11 +202,11 @@ mod tests {
             ("impl S { fn f(a: u8, self) {} }", "self", ")"),
             ("struct S;", ";", "named fields"),
             ("struct S(u8);", "(", "named fields"),
-            ("struct S<T> { a: T }", "<", "named fields"),
+            ("struct S<T> { a: T }", "T", ">"),
             ("struct S { a }", "}", ":"),
             ("struct S { a: T<u8 }", "}", ">"),
             ("fn f() -> T<u8>::A { a }", "::", "{"),
-            ("enum E<T> { A(T) }", "<", "{"),
+            ("enum E<T> { A(T) }", "T", ">"),
             ("enum E { A = 1 }", "=", "}"),
             ("enum E { A(T<u8) }", ")", ">"),
             ("enum E { A { a } }", "}", ":"),
@@ -228,7 +228,7 @@ mod tests {
                 "in",
                 "crate, super or self",
             ),
-            ("fn f<T>() -> bool { true }", "<", "("),
+            ("fn f<T>() -> bool { true }", "T", ">"),
             ("fn f(&self) -> bool { true }", "&", ")"),
             ("fn f(mut mut a: u8) -> u8 { a }", "mut", "a name"),
             ("fn f(a: &mut u8) -> bool { true }", "mut", "a name"),
@@ -552,6 +552,23 @@ mod tests {
     fn when_parse_with_mut_then_returns_the_same_as_without() {
         let source = "fn f(mut a: u8) { let mut b: u8 = a; }";
         assert_eq!(parse(source), parse(&source.replace("mut ", "")));
+    }
+
+    #[test]
+    fn when_parse_with_lifetimes_then_returns_the_same_as_without() {
+        let cases = [
+            ("fn f<'a>(a: &'a A) {}", "fn f(a: &A) {}"),
+            ("fn f<'a, 'b: 'a + 'a,>() {}", "fn f() {}"),
+            ("struct S<'a> { a: T<'a> }", "struct S { a: T }"),
+            ("enum E<'a> { A(T<'a, 'a, u8>) }", "enum E { A(T<u8>) }"),
+            ("impl<'a> S<'a> {}", "impl S {}"),
+            ("impl T<'_> for S<'_> {}", "impl T for S {}"),
+            ("trait T<'a> {}", "trait T {}"),
+            ("fn f(a: B<dyn T<'_> + 'static>) {}", "fn f(a: B<dyn T>) {}"),
+        ];
+        for (with, without) in cases {
+            assert_eq!(parse(with), parse(without), "{with}");
+        }
     }
 
     #[test]

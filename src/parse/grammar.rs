@@ -118,7 +118,7 @@ fn visibility(input: Input<'_>) -> Parsed<'_, ()> {
 }
 
 fn definition(input: Input<'_>) -> Parsed<'_, Definition> {
-    let build = |(_, name, content)| Definition {
+    let build = |name, content| Definition {
         derives: Vec::new(),
         name,
         content,
@@ -127,10 +127,23 @@ fn definition(input: Input<'_>) -> Parsed<'_, Definition> {
     let variants = enclosed("{", separated(variant, symbol(",")), "}");
     let variants = map(variants, Content::Enum);
     let definition = either((
-        sequence((keyword("struct"), name, fields), build),
-        sequence((keyword("enum"), name, variants), build),
+        sequence(
+            (keyword("struct"), name, optional(lifetimes), fields),
+            |(_, name, _, content)| build(name, content),
+        ),
+        sequence(
+            (keyword("enum"), name, optional(lifetimes), variants),
+            |(_, name, _, content)| build(name, content),
+        ),
     ));
     definition(input)
+}
+
+fn lifetimes(input: Input<'_>) -> Parsed<'_, ()> {
+    let outlived = sequence((symbol(":"), separated(lifetime, symbol("+"))), |(_, _)| ());
+    let declared = sequence((lifetime, optional(outlived)), |(_, _)| ());
+    let declared = expecting("a lifetime", declared);
+    map(enclosed("<", separated(declared, symbol(",")), ">"), |_| ())(input)
 }
 
 fn variant(input: Input<'_>) -> Parsed<'_, Variant> {
@@ -155,8 +168,14 @@ fn head<'a, P>(parameters: impl Parser<'a, P>) -> impl Parser<'a, (Name, P, Opti
     let result = sequence((symbol("->"), ty), |(_, result)| result);
     let parameters = enclosed("(", parameters, ")");
     sequence(
-        (keyword("fn"), name, parameters, optional(result)),
-        |(_, name, parameters, result)| (name, parameters, result),
+        (
+            keyword("fn"),
+            name,
+            optional(lifetimes),
+            parameters,
+            optional(result),
+        ),
+        |(_, name, _, parameters, result)| (name, parameters, result),
     )
 }
 
@@ -189,8 +208,14 @@ fn definition_of_trait(input: Input<'_>) -> Parsed<'_, Trait> {
     });
     let body = either((map(symbol(";"), |()| None), map(block, Some)));
     let functions = members(associated_function(body));
-    let parts = (keyword("trait"), name, optional(supertraits), functions);
-    let definition = sequence(parts, |(_, name, supertraits, functions)| Trait {
+    let parts = (
+        keyword("trait"),
+        name,
+        optional(lifetimes),
+        optional(supertraits),
+        functions,
+    );
+    let definition = sequence(parts, |(_, name, _, supertraits, functions)| Trait {
         name,
         supertraits: supertraits.unwrap_or_default(),
         functions,
@@ -214,11 +239,12 @@ fn implementation(input: Input<'_>) -> Parsed<'_, Implementation> {
     let implementation = sequence(
         (
             keyword("impl"),
+            optional(lifetimes),
             named_type(identity),
             optional(target),
             members(function),
         ),
-        |(_, first, target, functions)| {
+        |(_, _, first, target, functions)| {
             let (of, implemented) = match target {
                 None => (first, None),
                 Some(of) => (of, Some(first)),
@@ -300,9 +326,22 @@ fn ty(input: Input<'_>) -> Parsed<'_, Type> {
     ))(input)
 }
 
+fn borrow(input: Input<'_>) -> Parsed<'_, ()> {
+    sequence((lifetime, optional(symbol(","))), |(_, _)| ())(input)
+}
+
+fn type_arguments(input: Input<'_>) -> Parsed<'_, Vec<Type>> {
+    let types = nested(separated(ty, symbol(",")));
+    let parts = (symbol("<"), many(borrow), types, symbol(">"));
+    sequence(parts, |(_, _, types, _)| types)(input)
+}
+
 fn named_type<'a, T>(build: impl Fn(NamedType) -> T) -> impl Parser<'a, T> {
-    let arguments = enclosed("<", separated(ty, symbol(",")), ">");
-    let parts = (either((name, own)), many(after_name), optional(arguments));
+    let parts = (
+        either((name, own)),
+        many(after_name),
+        optional(type_arguments),
+    );
     sequence(parts, move |(first, more, arguments)| {
         build(NamedType {
             name: (first, more).into(),
@@ -312,18 +351,27 @@ fn named_type<'a, T>(build: impl Fn(NamedType) -> T) -> impl Parser<'a, T> {
 }
 
 fn object(input: Input<'_>) -> Parsed<'_, Name> {
-    let object = sequence(
-        (keyword("dyn"), name, many(after_name)),
-        |(_, first, more)| (first, more).into(),
+    let lifetime = sequence((symbol("+"), lifetime), |(_, _)| ());
+    let parts = (
+        keyword("dyn"),
+        name,
+        many(after_name),
+        optional(lifetimes),
+        many(lifetime),
     );
-    object(input)
+    sequence(parts, |(_, first, more, _, _)| (first, more).into())(input)
 }
 
-fn reference(input: Input<'_>) -> Parsed<'_, Type> {
-    let slice = sequence((line, enclosed("[", ty, "]")), |(line, element)| {
+fn slice(input: Input<'_>) -> Parsed<'_, Type> {
+    let parts = (line, symbol("["), nested(ty), symbol("]"));
+    let slice = sequence(parts, |(line, _, element, _)| {
         let element = Box::new(element);
         Type::Slice { line, element }
     });
+    slice(input)
+}
+
+fn reference(input: Input<'_>) -> Parsed<'_, Type> {
     let referred = either((
         slice,
         map(object, Type::ReferenceToObject),
@@ -331,8 +379,7 @@ fn reference(input: Input<'_>) -> Parsed<'_, Type> {
     ));
     let referred = expecting("a name", referred);
     let parts = (symbol("&"), optional(lifetime), referred);
-    let reference = sequence(parts, |(_, _, referred)| referred);
-    reference(input)
+    sequence(parts, |(_, _, referred)| referred)(input)
 }
 
 enum End {
