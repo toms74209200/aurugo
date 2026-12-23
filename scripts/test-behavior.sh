@@ -17,7 +17,7 @@ for fixture in tests/fixtures/*/; do
 	cp "$fixture/main.go" "$dir/" || exit 2
 	printf 'module fixture\n\ngo 1.27\n' >"$dir/go.mod" || exit 2
 	rustc --edition 2024 -A warnings -C overflow-checks=on -o "$dir/expected" "$fixture/main.rs" || exit 2
-	"$dir/expected" >"$dir/expected.txt" || exit 2
+	"$dir/expected" >"$dir/expected.txt" 2>"$dir/expected_errors.txt" || exit 2
 	[ -s "$dir/expected.txt" ] || { echo "test-behavior: $name prints nothing" >&2; exit 2; }
 	roots=("$fixture/sample.rs")
 	[ -e "$fixture/sample.rs" ] || roots=("$fixture"/part_*.rs)
@@ -33,11 +33,15 @@ for fixture in tests/fixtures/*/; do
 		echo "$unformatted"
 		result=1
 	fi
-	if ! (cd "$dir" && go run . >actual.txt); then
+	if ! (cd "$dir" && go run . >actual.txt 2>actual_errors.txt); then
 		echo "FAIL $name: the Go program does not build or run"
+		cat "$dir/actual_errors.txt"
 		result=1
 	elif ! diff -u "$dir/expected.txt" "$dir/actual.txt"; then
 		echo "FAIL $name: Go gives other results than rustc"
+		result=1
+	elif ! diff -u "$dir/expected_errors.txt" "$dir/actual_errors.txt"; then
+		echo "FAIL $name: Go writes other errors than rustc"
 		result=1
 	fi
 done
