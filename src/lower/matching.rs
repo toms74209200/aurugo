@@ -127,7 +127,7 @@ fn can_be_impossible(case: &Case<Type>) -> bool {
 #[derive(Clone, Copy)]
 enum Introduction {
     New,
-    Visible,
+    Declared,
 }
 
 impl Lowering<'_, '_> {
@@ -426,7 +426,7 @@ impl Lowering<'_, '_> {
             return Vec::new();
         }
         let declared: Vec<go::Statement> = match introduction {
-            Introduction::Visible => Vec::new(),
+            Introduction::Declared => Vec::new(),
             Introduction::New => {
                 let declared = bound.into_iter().map(|local| {
                     let (name, ty) = self.introduced(local);
@@ -438,12 +438,12 @@ impl Lowering<'_, '_> {
         let cases = std::iter::once(first).chain(middle).map(|test| {
             let first = test.condition();
             let more = Vec::new();
-            let bindings = self.bindings(test, Introduction::Visible);
+            let bindings = self.bindings(test, Introduction::Declared);
             (AtLeastOne { first, more }, bindings)
         });
         let switch = go::Statement::ConditionSwitch {
             cases: cases.collect(),
-            otherwise: self.bindings(last, Introduction::Visible),
+            otherwise: self.bindings(last, Introduction::Declared),
         };
         declared.into_iter().chain([switch]).collect()
     }
@@ -470,7 +470,7 @@ impl Lowering<'_, '_> {
                 let init = value;
                 go::Statement::Var { name, ty, init }
             }
-            Introduction::Visible => {
+            Introduction::Declared => {
                 let place = self.names[&local].clone().into();
                 go::Statement::Assign { place, value }
             }

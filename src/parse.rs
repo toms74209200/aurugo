@@ -361,6 +361,7 @@ mod tests {
             ("fn f() -> u8 { match a { (b) => 1 } }", "(", "a pattern"),
             ("fn f() -> u8 { match a { [b] => 1 } }", "[", "a pattern"),
             ("fn f() -> u8 { match a { 'b' => 1 } }", "'b'", "a pattern"),
+            ("fn f() -> u8 { match a { S(b => 1 } }", "=>", ")"),
             ("fn f() -> u8 { a b }", "b", "}"),
             ("fn f() -> u8 { return a b }", "b", "}"),
             (
