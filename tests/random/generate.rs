@@ -2,7 +2,7 @@ use std::io::Error;
 use std::path::PathBuf;
 
 const SEED: u64 = 5;
-const FUNCTIONS: usize = 1700;
+const FUNCTIONS: usize = 2000;
 const MODULES: usize = 4;
 const DEEPEST: u32 = 5;
 const UNNAMED: usize = 1;
