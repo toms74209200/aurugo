@@ -372,6 +372,7 @@ mod tests {
             ("fn f() -> u8 { match a { [b] => 1 } }", "[", "a pattern"),
             ("fn f() -> u8 { match a { 'b' => 1 } }", "'b'", "a pattern"),
             ("fn f() -> u8 { match a { S(b => 1 } }", "=>", ")"),
+            ("fn f() -> u8 { match a { S { 0 } => 1 } }", "}", ":"),
             ("fn f() -> u8 { a b }", "b", "}"),
             ("fn f() -> u8 { return a b }", "b", "}"),
             (
@@ -1709,6 +1710,12 @@ mod tests {
                     Listed::Field(either(up_to, vec![])),
                     Listed::Rest,
                 ]))
+            }),
+            ("E::A { 0: a, }", {
+                variant(Fields::Named(vec![Listed::Field((
+                    name("0"),
+                    either(binding("a"), vec![]),
+                ))]))
             }),
             ("E::A { a, b: | _, .. }", {
                 variant(Fields::Named(vec![

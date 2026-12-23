@@ -49,6 +49,7 @@ struct OpenField {
 }
 
 enum OpenVariant {
+    Struct(ExportedName, Vec<OpenField>),
     Unit(ExportedName),
     WithFields(ExportedName, Vec<OpenField>),
     Constructed(Constructed<Slot, Slot>),
@@ -518,23 +519,30 @@ impl<'a> Inference<'a> {
             return Ok(None);
         };
         let expected = written.or(expected);
-        let (id, name, fields) = match meant {
+        let instance = |inference: &mut Self, id, fields| {
+            let slots = inference.instance(line, id, expected);
+            let fields = inference.opened(line, fields, slots);
+            (Value::Defined(id, slots), fields)
+        };
+        Ok(Some(match meant {
             Meant::Constructor(constructor) => {
                 let (ty, constructed) = self.constructed(line, constructor, expected);
-                return Ok(Some((ty, OpenVariant::Constructed(constructed))));
+                (ty, OpenVariant::Constructed(constructed))
             }
             Meant::Variant(id, Variant::Unit(name)) => {
                 let slots = self.instance(line, id, expected);
                 let variant = OpenVariant::Unit(name.clone());
-                return Ok(Some((Value::Defined(id, slots), variant)));
+                (Value::Defined(id, slots), variant)
             }
-            Meant::Variant(id, Variant::WithFields(name, fields))
-            | Meant::Struct(id, name, fields) => (id, name, fields),
-        };
-        let slots = self.instance(line, id, expected);
-        let fields = self.opened(line, fields, slots);
-        let variant = OpenVariant::WithFields(name.clone(), fields);
-        Ok(Some((Value::Defined(id, slots), variant)))
+            Meant::Variant(id, Variant::WithFields(name, fields)) => {
+                let (ty, fields) = instance(self, id, fields);
+                (ty, OpenVariant::WithFields(name.clone(), fields))
+            }
+            Meant::Struct(id, name, fields) => {
+                let (ty, fields) = instance(self, id, fields);
+                (ty, OpenVariant::Struct(name.clone(), fields))
+            }
+        }))
     }
 
     fn called_function<'s>(
@@ -1129,7 +1137,7 @@ impl<'a> Inference<'a> {
                 self.given(line, path, &[], fields)?;
                 Kind::Unit(name)
             }
-            OpenVariant::WithFields(name, declared) => {
+            OpenVariant::Struct(name, declared) | OpenVariant::WithFields(name, declared) => {
                 let fields = self.given(line, path, &declared, fields)?;
                 Kind::Struct { name, fields }
             }
@@ -1164,7 +1172,7 @@ impl<'a> Inference<'a> {
         expected: Option<Inferred>,
     ) -> Result<OpenExpr, Error> {
         let built = self.built(line, (Namespace::Types, path), expected)?;
-        let Some((ty, OpenVariant::WithFields(name, declared))) = built else {
+        let Some((ty, OpenVariant::Struct(name, declared))) = built else {
             let construct = "struct";
             let name = path.to_string();
             let reason = Reason::Meaning { construct, name };

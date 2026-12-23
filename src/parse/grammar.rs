@@ -833,10 +833,11 @@ fn pattern(input: Input<'_>) -> Parsed<'_, Pattern> {
             }
         },
     );
-    let position = either((below_or_rest, map(alternatives, Listed::Field)));
-    let tuple = enclosed("(", separated(position, symbol(",")), ")");
-    let inside = sequence((symbol(":"), alternatives), |(_, inside)| inside);
-    let field = sequence((name, optional(inside)), |(name, inside)| {
+    let listed = either((below_or_rest, map(alternatives, Listed::Field)));
+    let tuple = enclosed("(", separated(listed, symbol(",")), ")");
+    let inside = || sequence((symbol(":"), alternatives), |(_, inside)| inside);
+    let at_position = sequence((position, inside()), Listed::Field);
+    let field = sequence((name, optional(inside())), |(name, inside)| {
         let binding = || AtLeastOne {
             first: Pattern {
                 line: name.line,
@@ -847,7 +848,7 @@ fn pattern(input: Input<'_>) -> Parsed<'_, Pattern> {
         let inside = inside.unwrap_or_else(binding);
         Listed::Field((name, inside))
     });
-    let with_name = either((map(rest(), |()| Listed::Rest), field));
+    let with_name = either((map(rest(), |()| Listed::Rest), field, at_position));
     let with_names = separated(with_name, symbol(","));
     let fields = either((
         map(tuple, Fields::Tuple),

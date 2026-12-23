@@ -967,7 +967,7 @@ impl Lowering<'_, '_> {
                 let (variable, before) = self.local(&operand.ty, lifted);
                 let member = |member| {
                     let variable = variable.clone();
-                    let path = vec![member];
+                    let path = vec![go::Access::Member(member)];
                     go::Expr::from(go::Subject { variable, path })
                 };
                 let (succeeded, constructor, missing, error) = match failure {

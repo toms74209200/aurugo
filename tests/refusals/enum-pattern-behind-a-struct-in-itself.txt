@@ -1,0 +1,1 @@
+line 16: unsupported: pattern of an enum behind a struct that contains itself `Step::Run`

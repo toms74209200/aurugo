@@ -317,7 +317,13 @@ impl From<&Target> for Expr {
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) struct Subject {
     pub(crate) variable: LocalName,
-    pub(crate) path: Vec<Member>,
+    pub(crate) path: Vec<Access>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) enum Access {
+    Member(Member),
+    Unboxed,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -1289,8 +1295,11 @@ impl Display for Member {
 impl Display for Subject {
     fn fmt(&self, f: &mut Formatter<'_>) -> Result {
         write!(f, "{}", self.variable)?;
-        for member in &self.path {
-            write!(f, ".{member}")?;
+        for access in &self.path {
+            match access {
+                Access::Member(member) => write!(f, ".{member}")?,
+                Access::Unboxed => f.write_str(".Get()")?,
+            }
         }
         Ok(())
     }
@@ -1307,9 +1316,12 @@ impl From<Subject> for Expr {
     fn from(subject: Subject) -> Self {
         let variable = Expr::Local(subject.variable);
         let path = subject.path.into_iter();
-        path.fold(variable, |receiver, field| Expr::Field {
-            receiver: Box::new(receiver),
-            field,
+        path.fold(variable, |receiver, access| {
+            let receiver = Box::new(receiver);
+            match access {
+                Access::Member(field) => Expr::Field { receiver, field },
+                Access::Unboxed => Expr::Unboxed(receiver),
+            }
         })
     }
 }
@@ -2265,7 +2277,9 @@ mod tests {
             condition: Expr::Unboxed(Box::new(Expr::Local(variable.clone()))),
             then: vec![Statement::Return(Some(Expr::from(Subject {
                 variable,
-                path: vec![Member::Value, Member::Error, Member::IsSome, Member::IsOk],
+                path: [Member::Value, Member::Error, Member::IsSome, Member::IsOk]
+                    .map(Access::Member)
+                    .into(),
             })))],
             otherwise: Else::Nothing,
         }));
@@ -2624,7 +2638,7 @@ mod tests {
                     Some(a.clone()),
                     Subject {
                         variable: a.clone(),
-                        path: vec![Member::Exported(second.clone())],
+                        path: vec![Access::Member(Member::Exported(second.clone()))],
                     },
                 ),
                 &["a, b := a.Second.(First)"],

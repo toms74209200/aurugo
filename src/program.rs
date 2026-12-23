@@ -403,6 +403,10 @@ pub(crate) struct Block<T, I = Integer> {
 #[derive(Debug, PartialEq)]
 pub(crate) enum Statement<T, I = Integer> {
     Let(Let<T, I>),
+    Destructure {
+        bindings: Vec<Binding>,
+        value: Expr<T, I>,
+    },
     Evaluate(Expr<T, I>),
     Call(Call<T, I>),
     Control(Control<T, I>),
@@ -812,15 +816,46 @@ pub(crate) enum Case<T> {
     Variant {
         of: T,
         name: ExportedName,
-        bindings: Vec<(ExportedName, LocalId)>,
-        inside: Vec<(ExportedName, AtLeastOne<Case<T>>)>,
+        bindings: Vec<Binding>,
+        inside: Vec<Inside<T>>,
     },
+    Parts {
+        bindings: Vec<Binding>,
+        inside: AtLeastOne<Inside<T>>,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Binding {
+    pub(crate) path: Vec<StoredField>,
+    pub(crate) local: LocalId,
+}
+
+#[derive(Debug, PartialEq)]
+pub(crate) struct Inside<T> {
+    pub(crate) path: Vec<StoredField>,
+    pub(crate) cases: Box<AtLeastOne<Case<T>>>,
 }
 
 #[derive(Debug, PartialEq)]
 pub(crate) enum Pattern<T> {
-    Anything(Option<LocalId>),
+    Anything(Vec<Binding>),
     Cases(AtLeastOne<Case<T>>),
+}
+
+fn needed(bindings: Vec<Binding>, read: &HashSet<LocalId>) -> Vec<Binding> {
+    let bindings = bindings.into_iter();
+    let needed = bindings.filter(|binding| read.contains(&binding.local));
+    needed.collect()
+}
+
+impl<T> Inside<T> {
+    fn map<U>(self, ty: &impl Fn(T) -> U, read: &HashSet<LocalId>) -> Inside<U> {
+        Inside {
+            path: self.path,
+            cases: Box::new(self.cases.map(|case| case.map(ty, read))),
+        }
+    }
 }
 
 impl<T> Pattern<T> {
@@ -833,9 +868,7 @@ impl<T> Pattern<T> {
 
     fn map<U>(self, ty: &impl Fn(T) -> U, read: &HashSet<LocalId>) -> Pattern<U> {
         match self {
-            Pattern::Anything(binding) => {
-                Pattern::Anything(binding.filter(|local| read.contains(local)))
-            }
+            Pattern::Anything(bindings) => Pattern::Anything(needed(bindings, read)),
             Pattern::Cases(cases) => Pattern::Cases(cases.map(|case| case.map(ty, read))),
         }
     }
@@ -856,18 +889,18 @@ impl<T> Case<T> {
                 bindings,
                 inside,
             } => {
-                let bindings = bindings.into_iter();
-                let bindings = bindings.filter(|(_, local)| read.contains(local));
-                let inside = inside.into_iter();
-                let inside =
-                    inside.map(|(name, cases)| (name, cases.map(|case| case.map(ty, read))));
+                let inside = inside.into_iter().map(|inside| inside.map(ty, read));
                 Case::Variant {
                     of: ty(of),
                     name,
-                    bindings: bindings.collect(),
+                    bindings: needed(bindings, read),
                     inside: inside.collect(),
                 }
             }
+            Case::Parts { bindings, inside } => Case::Parts {
+                bindings: needed(bindings, read),
+                inside: inside.map(|inside| inside.map(ty, read)),
+            },
         }
     }
 }
@@ -899,7 +932,7 @@ impl<T, I> Statement<T, I> {
     fn any(&self, holds: &impl Fn(&T) -> bool) -> bool {
         match self {
             Statement::Let(Let { init, .. }) => init.iter().any(|value| value.any(holds)),
-            Statement::Evaluate(value) => value.any(holds),
+            Statement::Evaluate(value) | Statement::Destructure { value, .. } => value.any(holds),
             Statement::Call(call) => call.any(holds),
             Statement::Control(control) => control.any(holds),
             Statement::Return(value) | Statement::Break { value, .. } => {
@@ -932,6 +965,10 @@ impl<T, I> Statement<T, I> {
                 let init = init.map(|init| init.map(ty, integer, read));
                 Statement::Let(Let { local, init })
             }
+            Statement::Destructure { bindings, value } => Statement::Destructure {
+                bindings: needed(bindings, read),
+                value: value.map(ty, integer, read),
+            },
             Statement::Evaluate(value) => Statement::Evaluate(value.map(ty, integer, read)),
             Statement::Call(call) => Statement::Call(call.map(ty, integer, read)),
             Statement::Control(control) => Statement::Control(control.map(ty, integer, read)),

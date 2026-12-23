@@ -179,7 +179,9 @@ impl<'a> Inference<'a> {
             End::Never => End::Never,
             End::Value(_) | End::Unit => End::Unit,
         };
-        let is_let = |statement: &OpenStatement| matches!(statement, Statement::Let(_));
+        let is_let = |statement: &OpenStatement| {
+            matches!(statement, Statement::Let(_) | Statement::Destructure { .. })
+        };
         let statements = if evaluated.statements.iter().any(is_let) {
             vec![Statement::Control(Control::Block(evaluated.into()))]
         } else {
