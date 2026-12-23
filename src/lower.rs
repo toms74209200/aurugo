@@ -919,11 +919,11 @@ impl Lowering<'_, '_> {
                 };
                 let arguments = error.into_iter().collect();
                 let returned = go::Expr::Call { callee, arguments };
-                let check = go::Statement::If {
+                let check = go::Statement::If(Box::new(go::If {
                     condition: go::Expr::Not(Box::new(member(succeeded))),
                     then: vec![go::Statement::Return(Some(returned))],
-                    otherwise: Vec::new(),
-                };
+                    otherwise: go::Else::Nothing,
+                }));
                 Lifted {
                     before: before.into_iter().chain([check]).collect(),
                     value: member(go::Member::Value),
@@ -2034,11 +2034,11 @@ mod tests {
                 go::Statement::Return(Some(go::Expr::Local(inner.clone()))),
             ]
         });
-        let expected = go::Statement::If {
+        let expected = go::Statement::If(Box::new(go::If {
             condition: go::Expr::Local(outer),
             then,
-            otherwise,
-        };
+            otherwise: otherwise.into(),
+        }));
         assert_eq!(lowered.body, [expected]);
     }
 
@@ -2399,11 +2399,11 @@ mod tests {
                 name: b.clone(),
                 ty: go::Type::Bool,
             },
-            go::Statement::If {
+            go::Statement::If(Box::new(go::If {
                 condition: go::Expr::Local(a),
                 then: vec![assign(true)],
-                otherwise: vec![assign(false)],
-            },
+                otherwise: vec![assign(false)].into(),
+            })),
             go::Statement::Return(Some(go::Expr::Local(b.clone()))),
         ];
         assert_eq!(lowered.body, expected);
@@ -2528,11 +2528,11 @@ mod tests {
                     name: value.clone(),
                     ty: go::Type::Integer(Integer::I8),
                 },
-                go::Statement::If {
+                go::Statement::If(Box::new(go::If {
                     condition: go::Expr::Bool(true),
                     then: vec![assign(positive)],
-                    otherwise: vec![assign(negative)],
-                },
+                    otherwise: vec![assign(negative)].into(),
+                })),
                 go::Statement::Var {
                     name: a.clone(),
                     ty: go::Type::Integer(Integer::I8),
@@ -2617,11 +2617,11 @@ mod tests {
                 name: value2.clone(),
                 ty: go::Type::Bool,
             },
-            go::Statement::If {
+            go::Statement::If(Box::new(go::If {
                 condition: go::Expr::Local(a.clone()),
                 then: vec![assign(true)],
-                otherwise: vec![assign(false)],
-            },
+                otherwise: vec![assign(false)].into(),
+            })),
             go::Statement::Return(Some(called(
                 "h",
                 vec![
@@ -2701,11 +2701,11 @@ mod tests {
                 name: value2.clone(),
                 ty: go::Type::Bool,
             },
-            go::Statement::If {
+            go::Statement::If(Box::new(go::If {
                 condition: go::Expr::Bool(true),
                 then: vec![assign(true)],
-                otherwise: vec![assign(false)],
-            },
+                otherwise: vec![assign(false)].into(),
+            })),
             go::Statement::Return(Some(go::Expr::Binary {
                 operator,
                 left: Box::new(go::Expr::Local(value)),
@@ -2750,11 +2750,11 @@ mod tests {
                     Logical::And => (right, vec![receive(go::Expr::Bool(false))]),
                     Logical::Or => (vec![receive(go::Expr::Bool(true))], right),
                 };
-                go::Statement::If {
+                go::Statement::If(Box::new(go::If {
                     condition: go::Expr::Local(a.clone()),
                     then,
-                    otherwise,
-                }
+                    otherwise: otherwise.into(),
+                }))
             };
             let assigned = branches(&|assigned| go::Statement::Assign {
                 place: go::Target::from(value.clone()),
@@ -2868,11 +2868,11 @@ mod tests {
                     value: go::Expr::Local(a2),
                 },
             ]),
-            go::Statement::If {
+            go::Statement::If(Box::new(go::If {
                 condition: go::Expr::Local(value),
                 then: vec![go::Statement::Return(Some(go::Expr::Bool(true)))],
-                otherwise: vec![go::Statement::Return(Some(go::Expr::Bool(false)))],
-            },
+                otherwise: vec![go::Statement::Return(Some(go::Expr::Bool(false)))].into(),
+            })),
         ];
         assert_eq!(lowered.body, expected);
     }
@@ -3020,11 +3020,11 @@ mod tests {
                 name: value.clone(),
                 ty: go::Type::String,
             },
-            go::Statement::If {
+            go::Statement::If(Box::new(go::If {
                 condition: go::Expr::Bool(true),
                 then: vec![assign("a")],
-                otherwise: vec![assign("b")],
-            },
+                otherwise: vec![assign("b")].into(),
+            })),
             go::Statement::Return(Some(go::Expr::Local(value.clone()))),
         ];
         assert_eq!(lowered.body, expected);

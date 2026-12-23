@@ -1571,18 +1571,29 @@ impl Generator {
             5 => {
                 let condition = self.expr(Type::Bool, typed, scope, depth);
                 let then = self.body(Type::Unit, typed, scope, depth, Ending::MayLeave);
+                let more = self.else_ifs(Type::Unit, scope, depth);
                 match self.below(2) {
-                    0 => format!("if {condition} {{ {then} }}"),
+                    0 => format!("if {condition} {{ {then} }}{more}"),
                     _ => {
                         let ending = Ending::WithValue;
                         let otherwise = self.body(Type::Unit, typed, scope, depth, ending);
-                        format!("if {condition} {{ {then} }} else {{ {otherwise} }}")
+                        format!("if {condition} {{ {then} }}{more} else {{ {otherwise} }}")
                     }
                 }
             }
             6 => self.matching(Type::Unit, typed, scope, depth),
             _ => self.looping(Type::Unit, typed, scope, depth),
         }
+    }
+
+    fn else_ifs(&mut self, ty: Type, scope: &Scope, depth: u32) -> String {
+        let (typed, depth) = (Literals::TypedByContext, depth.min(2));
+        let branches = (0..self.below(4).saturating_sub(1)).map(|_| {
+            let condition = self.expr(Type::Bool, typed, scope, depth);
+            let then = self.body(ty, typed, scope, depth, Ending::MayLeave);
+            format!(" else if {condition} {{ {then} }}")
+        });
+        branches.collect()
     }
 
     fn set_later(&mut self, scope: &Scope, depth: u32) -> String {
@@ -1895,8 +1906,9 @@ impl Generator {
             (9..=11, _) => {
                 let condition = self.expr(Type::Bool, typed, scope, depth);
                 let then = self.body(ty, literals, scope, depth, Ending::WithValue);
+                let more = self.else_ifs(ty, scope, depth);
                 let otherwise = self.body(ty, typed, scope, depth, Ending::MayLeave);
-                format!("if {condition} {{ {then} }} else {{ {otherwise} }}")
+                format!("if {condition} {{ {then} }}{more} else {{ {otherwise} }}")
             }
             (12, _) => {
                 let written = ty.in_rust();

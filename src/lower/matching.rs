@@ -219,11 +219,11 @@ impl Lowering<'_, '_> {
                         let discard = (!is_read).then_some(discard).into_iter();
                         go::Statement::Block(discard.chain(rest(self)).collect())
                     }
-                    ([(tests, body)], true) => go::Statement::If {
+                    ([(tests, body)], true) => go::Statement::If(Box::new(go::If {
                         condition: joined(Logical::Or, tests.borrowed().map(Test::condition)),
                         then: self.arm(tests, body, destination),
-                        otherwise: rest(self),
-                    },
+                        otherwise: rest(self).into(),
+                    })),
                     _ => self.switching(|lowering| {
                         let cases = tested.iter().map(|(tests, body)| {
                             let conditions = tests.borrowed().map(Test::condition);

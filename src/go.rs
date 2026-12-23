@@ -173,11 +173,7 @@ pub(crate) enum Statement {
         arguments: Vec<Expr>,
     },
     Return(Option<Expr>),
-    If {
-        condition: Expr,
-        then: Vec<Statement>,
-        otherwise: Vec<Statement>,
-    },
+    If(Box<If>),
     Switch {
         subject: Expr,
         cases: Vec<(AtLeastOne<Expr>, Vec<Statement>)>,
@@ -208,6 +204,33 @@ pub(crate) enum Statement {
     },
     Break(Option<LocalName>),
     Continue(Option<LocalName>),
+}
+
+#[derive(Debug, PartialEq)]
+pub(crate) struct If {
+    pub(crate) condition: Expr,
+    pub(crate) then: Vec<Statement>,
+    pub(crate) otherwise: Else,
+}
+
+#[derive(Debug, PartialEq)]
+pub(crate) enum Else {
+    Nothing,
+    If(Box<If>),
+    Block(Box<AtLeastOne<Statement>>),
+}
+
+impl From<Vec<Statement>> for Else {
+    fn from(statements: Vec<Statement>) -> Self {
+        match AtLeastOne::new(statements) {
+            None => Else::Nothing,
+            Some(AtLeastOne {
+                first: Statement::If(only),
+                more,
+            }) if more.is_empty() => Else::If(only),
+            Some(statements) => Else::Block(Box::new(statements)),
+        }
+    }
 }
 
 #[derive(Debug, PartialEq)]
@@ -1223,24 +1246,9 @@ impl Statement {
             }
             Statement::Return(None) => writeln!(f, "{indent}return"),
             Statement::Return(Some(value)) => writeln!(f, "{indent}return {value}"),
-            Statement::If {
-                condition,
-                then,
-                otherwise,
-            } => {
-                write!(f, "{indent}if ")?;
-                condition.write(f, Precedence::Lowest, Spacing::Wide, Place::BeforeBlock)?;
-                f.write_str(" {\n")?;
-                for statement in then {
-                    statement.write(f, depth + 1)?;
-                }
-                if !otherwise.is_empty() {
-                    writeln!(f, "{indent}}} else {{")?;
-                }
-                for statement in otherwise {
-                    statement.write(f, depth + 1)?;
-                }
-                writeln!(f, "{indent}}}")
+            Statement::If(branches) => {
+                f.write_str(&indent)?;
+                branches.write(f, depth)
             }
             Statement::Switch {
                 subject,
@@ -1306,6 +1314,34 @@ impl Statement {
             Statement::Break(Some(label)) => writeln!(f, "{indent}break {label}"),
             Statement::Continue(None) => writeln!(f, "{indent}continue"),
             Statement::Continue(Some(label)) => writeln!(f, "{indent}continue {label}"),
+        }
+    }
+}
+
+impl If {
+    fn write(&self, f: &mut Formatter<'_>, depth: usize) -> Result {
+        let indent = "\t".repeat(depth);
+        let condition = &self.condition;
+        f.write_str("if ")?;
+        condition.write(f, Precedence::Lowest, Spacing::Wide, Place::BeforeBlock)?;
+        f.write_str(" {\n")?;
+        for statement in &self.then {
+            statement.write(f, depth + 1)?;
+        }
+        write!(f, "{indent}}}")?;
+        match &self.otherwise {
+            Else::Nothing => f.write_str("\n"),
+            Else::If(next) => {
+                f.write_str(" else ")?;
+                next.write(f, depth)
+            }
+            Else::Block(statements) => {
+                f.write_str(" else {\n")?;
+                for statement in statements.iter() {
+                    statement.write(f, depth + 1)?;
+                }
+                writeln!(f, "{indent}}}")
+            }
         }
     }
 }
@@ -1913,11 +1949,11 @@ mod tests {
         let arguments = vec![];
         let call = Expr::Call { callee, arguments };
         assert_eq!(call.to_string(), "S{}.S()");
-        let statement = Statement::If {
+        let statement = Statement::If(Box::new(If {
             condition: call,
             then: vec![],
-            otherwise: vec![],
-        };
+            otherwise: Else::Nothing,
+        }));
         let function = Function {
             name: ExportedName::from("f"),
             type_parameters: vec![],
@@ -2036,14 +2072,14 @@ mod tests {
     #[test]
     fn when_display_with_if_without_otherwise_then_returns_no_else() {
         let variable = Scope::default().introduce("a");
-        let statement = Statement::If {
+        let statement = Statement::If(Box::new(If {
             condition: Expr::Unboxed(Box::new(Expr::Local(variable.clone()))),
             then: vec![Statement::Return(Some(Expr::from(Subject {
                 variable,
                 path: vec![Member::Value, Member::Error, Member::IsSome, Member::IsOk],
             })))],
-            otherwise: vec![],
-        };
+            otherwise: Else::Nothing,
+        }));
         let package = format!("p{}", RandomState::new().hash_one("package"));
         let file = File {
             package: package.parse().unwrap(),
@@ -2438,6 +2474,76 @@ mod tests {
     }
 
     #[test]
+    fn when_else_with_statements_then_returns_an_if_only_where_it_is_alone() {
+        let branches = || {
+            Box::new(If {
+                condition: Expr::Local(Scope::default().introduce("a")),
+                then: vec![Statement::Return(None)],
+                otherwise: Else::Nothing,
+            })
+        };
+        let block = |first, more| Else::Block(Box::new(AtLeastOne { first, more }));
+        let cases = [
+            (vec![], Else::Nothing),
+            (vec![Statement::If(branches())], Else::If(branches())),
+            (vec![Statement::Panic], block(Statement::Panic, vec![])),
+            (
+                vec![Statement::If(branches()), Statement::Panic],
+                block(Statement::If(branches()), vec![Statement::Panic]),
+            ),
+            (
+                vec![Statement::Panic, Statement::If(branches())],
+                block(Statement::Panic, vec![Statement::If(branches())]),
+            ),
+        ];
+        for (statements, expected) in cases {
+            assert_eq!(Else::from(statements), expected);
+        }
+    }
+
+    #[test]
+    fn when_display_with_ladder_then_returns_every_branch_at_one_indent() {
+        let package = format!("p{}", RandomState::new().hash_one("package"));
+        let branch = |name, otherwise| {
+            Box::new(If {
+                condition: Expr::Local(Scope::default().introduce(name)),
+                then: vec![Statement::Return(None)],
+                otherwise,
+            })
+        };
+        let ladder = branch(
+            "a",
+            Else::If(branch("b", Else::If(branch("c", Else::Nothing)))),
+        );
+        let file = File {
+            package: package.parse().unwrap(),
+            definitions: vec![],
+            functions: vec![Function {
+                name: ExportedName::from("f"),
+                type_parameters: vec![],
+                receiver: None,
+                parameters: vec![],
+                result: None,
+                body: vec![Statement::If(ladder)],
+            }],
+            packages: BTreeSet::new(),
+        };
+        let expected = "
+func F() {
+	if a {
+		return
+	} else if b {
+		return
+	} else if c {
+		return
+	}
+}
+";
+        let text = file.to_string();
+        assert!(text.ends_with(expected), "{text}");
+    }
+
+    #[test]
     fn when_display_with_call_then_returns_arguments_between_commas() {
         let random = RandomState::new().hash_one("local");
         let local = Scope::default().introduce(&format!("local{random}"));
@@ -2465,12 +2571,12 @@ mod tests {
     #[test]
     fn when_display_with_file_then_returns_each_statement_at_its_indent() {
         let package = format!("p{}", RandomState::new().hash_one("package"));
-        let inner = Statement::If {
+        let inner = Statement::If(Box::new(If {
             condition: Expr::Local(Scope::default().introduce("a")),
             then: vec![Statement::Return(Some(Expr::Bool(true)))],
-            otherwise: vec![Statement::Return(Some(Expr::Bool(false)))],
-        };
-        let outer = Statement::If {
+            otherwise: vec![Statement::Return(Some(Expr::Bool(false)))].into(),
+        }));
+        let outer = Statement::If(Box::new(If {
             condition: Expr::Local(Scope::default().introduce("b")),
             then: vec![inner],
             otherwise: vec![
@@ -2489,8 +2595,9 @@ mod tests {
                     value: Expr::Bool(false),
                 }]),
                 Statement::Return(Some(Expr::Bool(true))),
-            ],
-        };
+            ]
+            .into(),
+        }));
         let file = File {
             package: package.parse().unwrap(),
             definitions: vec![],
@@ -2618,11 +2725,11 @@ mod tests {
                     receiver: None,
                     parameters: vec![],
                     result: Some(Type::Bool),
-                    body: vec![Statement::If {
+                    body: vec![Statement::If(Box::new(If {
                         condition,
                         then: vec![],
-                        otherwise: vec![],
-                    }],
+                        otherwise: Else::Nothing,
+                    }))],
                 }],
                 packages: BTreeSet::new(),
             };
