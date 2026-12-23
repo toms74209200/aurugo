@@ -3090,11 +3090,7 @@ mod tests {
                 "operator on a string",
                 "*",
             ),
-            (
-                "fn f(a: String) -> String { a + b }",
-                "operator on a string",
-                "+",
-            ),
+            ("fn f(a: String) -> String { a + b }", "name", "b"),
             (
                 "fn f(a: u8) -> u8 { a.pow(b) }",
                 "method of an integer",

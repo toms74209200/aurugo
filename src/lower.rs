@@ -658,7 +658,13 @@ impl Lowering<'_, '_> {
                 let literals = type_of_literal(left).zip(type_of_literal(right));
                 let type_argument = literals.map(|(ty, _)| ty);
                 let (before, [left, right]) = self.pair(left, right);
-                let value = self.calculation(*operator, type_argument, left, right);
+                let value = match source.ty {
+                    Type::String => go::Expr::Concatenated {
+                        left: Box::new(left),
+                        right: Box::new(right),
+                    },
+                    _ => self.calculation(*operator, type_argument, left, right),
+                };
                 Lifted { before, value }
             }
             Kind::Binary {
@@ -2958,6 +2964,40 @@ mod tests {
                 },
             );
             assert_eq!(lowered.body, [go::Statement::Return(Some(expected))]);
+        }
+    }
+
+    #[test]
+    fn when_lower_with_texts_after_a_string_then_returns_them_in_the_order_of_rust() {
+        let cases = [
+            ("a + b", "return a + b"),
+            ("a + \"x\" + &c", "return a + \"x\" + c"),
+            ("a + &(c + b)", "return a + c + b"),
+            (
+                "a + if b == \"\" { \"x\" } else { b }",
+                "var value string\nif b == \"\" {\nvalue = \"x\"\n} else {\nvalue = b\n}\nreturn a + value",
+            ),
+            (
+                "a.clone() + { a = c; b }",
+                "var value2 string = a\nvar value string\n{\na = c\nvalue = b\n}\nreturn value2 + value",
+            ),
+            (
+                "v[0].clone() + &f(a, b, c, v)",
+                "return elementAt(v, 0) + F(a, b, c, v)",
+            ),
+        ];
+        for (body, expected) in cases {
+            let source = format!(
+                "fn f(mut a: String, b: &str, c: String, v: Vec<String>) -> String {{ {body} }}"
+            );
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
+            let package = format!("p{}", RandomState::new().hash_one("package"));
+            let package: PackageName = package.parse().unwrap();
+            let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
+            let lines = file.lines().skip_while(|line| !line.starts_with("func F("));
+            let lines = lines.skip(1).take_while(|line| *line != "}");
+            let found: Vec<&str> = lines.map(str::trim).collect();
+            assert_eq!(found.join("\n"), expected, "{body}");
         }
     }
 

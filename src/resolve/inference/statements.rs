@@ -589,6 +589,7 @@ impl<'a> Inference<'a> {
                 Ok(Evaluated {
                     statements: vec![Statement::Calculate {
                         place,
+                        ty,
                         operator,
                         value,
                     }],
@@ -902,13 +903,30 @@ mod tests {
     }
 
     #[test]
-    fn when_evaluated_with_compound_assignment_of_other_type_then_returns_error() {
-        let string = Reason::Meaning {
-            construct: "operator on a string",
-            name: "+=".to_string(),
-        };
+    fn when_evaluated_with_text_after_a_string_then_returns_the_same_as_push_str() {
         let cases = [
-            ("a: String", "a += \"b\"", string),
+            ("a += \"b\"", "a.push_str(\"b\")"),
+            ("a += &a.clone()", "a.push_str(&a.clone())"),
+            ("s.t += &a", "s.t.push_str(&a)"),
+            ("v[0] += b", "v[0].push_str(b)"),
+        ];
+        for (operator, method) in cases {
+            let [operator, method] = [operator, method].map(|body| {
+                let source = format!(
+                    "struct S {{ t: String }} fn f(a: String, b: &str, s: S, v: Vec<String>) {{ {body} }}"
+                );
+                let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
+                program.functions.into_iter().next().unwrap().body
+            });
+            assert_eq!(operator, method);
+        }
+    }
+
+    #[test]
+    fn when_evaluated_with_compound_assignment_of_other_type_then_returns_error() {
+        let cases = [
+            ("a: String", "a += 1", Reason::Types),
+            ("a: String", "a += a", Reason::Types),
             ("a: String", "a -= \"b\"", Reason::Types),
             ("a: bool", "a += 1", Reason::Types),
             ("a: u8", "a += true", Reason::Types),

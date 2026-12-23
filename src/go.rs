@@ -167,6 +167,10 @@ pub(crate) enum Statement {
         place: Target,
         value: Expr,
     },
+    Append {
+        place: Target,
+        value: Expr,
+    },
     Discard(Expr),
     Call {
         callee: Callee,
@@ -340,6 +344,10 @@ pub(crate) enum Expr {
         operator: Logical,
         first: Box<Expr>,
         more: Box<AtLeastOne<Expr>>,
+    },
+    Concatenated {
+        left: Box<Expr>,
+        right: Box<Expr>,
     },
     Division {
         operator: Division,
@@ -1238,6 +1246,9 @@ impl Statement {
             Statement::Assign { place, value } => {
                 writeln!(f, "{indent}{} = {value}", Expr::from(place))
             }
+            Statement::Append { place, value } => {
+                writeln!(f, "{indent}{} += {value}", Expr::from(place))
+            }
             Statement::Discard(value) => writeln!(f, "{indent}_ = {value}"),
             Statement::Call { callee, arguments } => {
                 f.write_str(&indent)?;
@@ -1629,6 +1640,10 @@ impl Expr {
                 first: changed(first),
                 more: Box::new(more.map(Expr::with_calls_for_indexes)),
             },
+            Expr::Concatenated { left, right } => Expr::Concatenated {
+                left: changed(left),
+                right: changed(right),
+            },
             Expr::Division {
                 operator,
                 dividend,
@@ -1680,7 +1695,9 @@ impl Expr {
             | Expr::Constant(_)
             | Expr::Function { .. } => Vec::new(),
             Expr::Not(inside) | Expr::Unboxed(inside) | Expr::Pointer(inside) => vec![inside],
-            Expr::Binary { left, right, .. } => vec![left, right],
+            Expr::Binary { left, right, .. } | Expr::Concatenated { left, right } => {
+                vec![left, right]
+            }
             Expr::Joined { first, more, .. } => {
                 std::iter::once(&**first).chain(more.iter()).collect()
             }
@@ -1789,6 +1806,19 @@ impl Expr {
                     operand.write(f, tighter, Spacing::Tight, place)?;
                 }
                 Ok(())
+            }
+            Expr::Concatenated { left, right } => {
+                let around = |operand: &Expr| match operand {
+                    Expr::Concatenated { .. } => spacing,
+                    _ => Spacing::Tight,
+                };
+                let symbol = match spacing {
+                    Spacing::Wide => " + ",
+                    Spacing::Tight => "+",
+                };
+                left.write(f, Precedence::Unary, around(left), place)?;
+                f.write_str(symbol)?;
+                right.write(f, Precedence::Unary, around(right), place)
             }
             Expr::Division {
                 operator,
@@ -2881,6 +2911,37 @@ func F() {
     }
 
     #[test]
+    fn when_display_with_concatenation_then_returns_the_spaces_of_gofmt() {
+        let joined = |left, right| Expr::Concatenated {
+            left: Box::new(left),
+            right: Box::new(right),
+        };
+        let local = |name| Expr::Local(Scope::default().introduce(name));
+        let two = || joined(local("a"), local("b"));
+        let called = |arguments| Expr::Call {
+            callee: Callee::Item(ExportedName::from("F").into()),
+            arguments,
+        };
+        let equal = |left, right| Expr::Binary {
+            operator: Operator::Equality(Equality::Equal),
+            left: Box::new(left),
+            right: Box::new(right),
+        };
+        let cases = [
+            (two(), "a + b"),
+            (joined(two(), local("c")), "a + b + c"),
+            (joined(local("c"), two()), "c + a + b"),
+            (equal(two(), two()), "a+b == a+b"),
+            (called(vec![two()]), "F(a + b)"),
+            (called(vec![two(), joined(two(), two())]), "F(a+b, a+b+a+b)"),
+            (joined(called(vec![two()]), local("c")), "F(a+b) + c"),
+        ];
+        for (expr, expected) in cases {
+            assert_eq!(expr.to_string(), expected);
+        }
+    }
+
+    #[test]
     fn when_has_effect_with_each_expression_then_returns_whether_a_function_call_is_inside() {
         let plain = || Expr::Local(Scope::default().introduce("a"));
         let call = || Expr::Call {
@@ -2907,6 +2968,10 @@ func F() {
             operator: Division::Quotient,
             dividend: Box::new(dividend),
             divisor: Divisor::new(Sign::Positive, 2).unwrap(),
+        };
+        let concatenated = |left, right| Expr::Concatenated {
+            left: Box::new(left),
+            right: Box::new(right),
         };
         let one = Expr::Integer {
             sign: Sign::Positive,
@@ -2958,6 +3023,9 @@ func F() {
             (binary(plain(), call()), true),
             (divided(plain()), false),
             (divided(call()), true),
+            (concatenated(plain(), plain()), false),
+            (concatenated(call(), plain()), true),
+            (concatenated(plain(), call()), true),
             (call(), true),
             (Expr::Text("a".to_string()), false),
             (length(plain()), false),
@@ -3132,6 +3200,13 @@ func F() {
                     divisor: Divisor::new(Sign::Positive, 2).unwrap(),
                 },
                 "elementAt(a, b) / 2",
+            ),
+            (
+                Expr::Concatenated {
+                    left: boxed(),
+                    right: boxed(),
+                },
+                "elementAt(a, b) + elementAt(a, b)",
             ),
             (
                 Expr::Struct {

@@ -410,6 +410,7 @@ pub(crate) enum Statement<T, I = Integer> {
     },
     Calculate {
         place: Place<T, I>,
+        ty: T,
         operator: Arithmetic,
         value: Expr<T, I>,
     },
@@ -860,10 +861,12 @@ impl<T, I> Statement<T, I> {
             },
             Statement::Calculate {
                 place,
+                ty: calculated,
                 operator,
                 value,
             } => Statement::Calculate {
                 place: place.map(ty, integer, read),
+                ty: ty(calculated),
                 operator,
                 value: value.map(ty, integer, read),
             },

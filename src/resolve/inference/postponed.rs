@@ -84,7 +84,11 @@ impl Inference<'_> {
                 _ => false,
             },
             Postponed::Calculation(Calculation { left, right, .. }) => {
-                is_open(*left) || is_open(*right)
+                match self.unknowns.behind(*left) {
+                    (_, Value::Open(_)) => true,
+                    (_, Value::String) => false,
+                    _ => is_open(*right),
+                }
             }
             Postponed::Borrow { operand, .. } => is_open(*operand),
         }
@@ -141,16 +145,21 @@ impl Inference<'_> {
         let Calculation {
             line,
             line_of_right,
-            written,
             operator,
             left,
             right,
             ty,
+            ..
         } = calculation;
-        let number = self.number(line, written, (operator, left))?;
-        self.same(line, Inferred::Value(number), ty)?;
-        let (_, right) = self.unknowns.behind(right);
-        self.same(line_of_right, Inferred::Value(right), ty)
+        let left_side = self.left_side(line, (operator, left))?;
+        self.same(line, Inferred::Value(left_side), ty)?;
+        match left_side {
+            Value::String => self.coerce(line_of_right, right, Inferred::Value(Value::Str)),
+            _ => {
+                let (_, right) = self.unknowns.behind(right);
+                self.same(line_of_right, Inferred::Value(right), ty)
+            }
+        }
     }
 
     fn comparison(&mut self, comparison: Comparison) -> Result<(), Error> {
@@ -251,6 +260,9 @@ mod tests {
             ("w == b", "vec![n]"),
             ("&b", "n"),
             ("&b == &n", "n"),
+            ("b + s", "t"),
+            ("b + &t", "t"),
+            ("{ let mut d = b; d += s; d }", "t"),
             ("*&b", "n"),
         ];
         for (value, later) in cases {
@@ -275,6 +287,35 @@ mod tests {
             let found = locals.find(|local| local.name == "c").unwrap();
             assert_eq!(found.ty, Type::Integer(Integer::U8), "{value}");
         }
+    }
+
+    #[test]
+    fn when_calculation_with_string_on_the_left_then_returns_a_string() {
+        let cases = [
+            ("b + s", "t.clone()"),
+            ("b + &t", "t.clone()"),
+            ("t + b", "s"),
+            ("t + s + b", "s"),
+        ];
+        for (value, later) in cases {
+            let source = format!(
+                "fn f(s: &str, t: String) {{ let mut a = None;
+                match a {{ Some(b) => {{ let c = {value}; }}, None => {{}} }} a = Some({later}); }}"
+            );
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
+            let mut locals = program.functions[0].locals.iter();
+            let found = locals.find(|local| local.name == "c").unwrap();
+            assert_eq!(found.ty, Type::String, "{value}");
+        }
+    }
+
+    #[test]
+    fn when_calculation_with_string_and_a_value_that_nothing_sets_then_returns_text_for_it() {
+        let source = "fn f(t: String) -> usize { match None { Some(b) => { let c = t + b; b.len() }, None => 0 } }";
+        let program = resolve(&parse(0, source).unwrap().items.into()).unwrap();
+        let mut locals = program.functions[0].locals.iter();
+        let found = locals.find(|local| local.name == "b").unwrap();
+        assert_eq!(found.ty, Type::Str);
     }
 
     #[test]
@@ -368,7 +409,7 @@ mod tests {
             Reason::Meaning { construct, name }
         };
         let cases = [
-            ("b + s", "t", refused("operator on a string", "+")),
+            ("b + 1", "t", Reason::Types),
             ("b - s", "t", Reason::Types),
             ("b + 1", "true", Reason::Types),
             ("n + b", "true", Reason::Types),

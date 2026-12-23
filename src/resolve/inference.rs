@@ -659,15 +659,15 @@ impl<'a> Inference<'a> {
         (operator, left): (Arithmetic, Inferred),
         source: &syntax::Expr,
     ) -> Result<(Inferred, OpenExpr), Error> {
-        let number = self.number(line, written, (operator, left))?;
+        let left_side = self.left_side(line, (operator, left))?;
         let right = self.expr(source, None)?;
         let (_, operand) = self.unknowns.behind(right.ty);
-        let ty = match (number, operand) {
+        let ty = match (left_side, operand) {
             (Value::Open(_), Value::Integer(_) | Value::OpenInteger(_) | Value::Parameter(_)) => {
                 Inferred::Value(operand)
             }
             (Value::Open(_), _) => self.unknowns.open(line),
-            (number, _) => Inferred::Value(number),
+            (left_side, _) => Inferred::Value(left_side),
         };
         self.asked(Postponed::Calculation(Calculation {
             line,
@@ -681,25 +681,21 @@ impl<'a> Inference<'a> {
         Ok((ty, right))
     }
 
-    fn number(
+    fn left_side(
         &self,
         line: usize,
-        written: &'static str,
         (operator, operand): (Arithmetic, Inferred),
     ) -> Result<Value, Error> {
         let (_, value) = self.unknowns.behind(operand);
         let reason = match (operator, value) {
-            (_, Value::Open(_) | Value::Integer(_) | Value::OpenInteger(_)) => return Ok(value),
+            (_, Value::Open(_) | Value::Integer(_) | Value::OpenInteger(_))
+            | (Arithmetic::Add, Value::String) => return Ok(value),
             (_, Value::Parameter(id)) if self.ability(id) == Ability::Calculated => {
                 return Ok(value);
             }
             (_, Value::Parameter(id)) => Reason::Meaning {
                 construct: "calculation with",
                 name: self.parameters[id.0].name.written().to_string(),
-            },
-            (Arithmetic::Add, Value::String) => Reason::Meaning {
-                construct: "operator on a string",
-                name: written.to_string(),
             },
             _ => Reason::Types,
         };

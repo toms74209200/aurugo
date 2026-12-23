@@ -1,7 +1,7 @@
 use std::collections::BTreeSet;
 
 use crate::error::{Error, Reason};
-use crate::primitive::Derived;
+use crate::primitive::{Arithmetic, Derived};
 use crate::program::{
     Call, Callee, Change, ChangingCall, Expr, Invoked, Kind, Lookup, Position, Size, Statement,
     Taking, TraitId,
@@ -94,6 +94,28 @@ impl<'a> Inference<'a> {
                 return Err(unsupported("method of a value without a known type"));
             }
             (_, "clone", []) => return Ok(self.cloned(line, receiver).into()),
+            (Value::String, "push_str", [text]) => {
+                let place = changed(self, receiver)?;
+                let change = Statement::Calculate {
+                    place,
+                    ty: Inferred::Value(value),
+                    operator: Arithmetic::Add,
+                    value: self.typed(text, Inferred::Value(Value::Str))?,
+                };
+                return Ok(change.into());
+            }
+            (Value::Vec(_) | Value::HashMap(..) | Value::String, "clear", []) => {
+                let ty = receiver.ty;
+                let kind = match value {
+                    Value::HashMap(..) => Kind::EmptyMap,
+                    Value::String => Kind::Text(String::new()),
+                    _ => Kind::List(Vec::new()),
+                };
+                let place = changed(self, receiver)?;
+                self.assigned(&place, read_before);
+                let value = Expr { ty, kind };
+                return Ok(Statement::Assign { place, value }.into());
+            }
             (Value::Str | Value::String, name, arguments) => {
                 let Some((method, result)) = str_method(name) else {
                     return Err(unsupported("method of a string"));
@@ -109,17 +131,6 @@ impl<'a> Inference<'a> {
                 let place = changed(self, receiver)?;
                 let change = Change::Push(self.typed(pushed, open(element))?);
                 return Ok(Statement::Change { place, change }.into());
-            }
-            (Value::Vec(_) | Value::HashMap(..), "clear", []) => {
-                let ty = receiver.ty;
-                let kind = match value {
-                    Value::HashMap(..) => Kind::EmptyMap,
-                    _ => Kind::List(Vec::new()),
-                };
-                let place = changed(self, receiver)?;
-                self.assigned(&place, read_before);
-                let value = Expr { ty, kind };
-                return Ok(Statement::Assign { place, value }.into());
             }
             (Value::Vec(element), "pop", []) => {
                 let place = changed(self, receiver)?;
@@ -556,11 +567,14 @@ mod tests {
             "m.clear()",
             "w[0].push(1)",
             "w[0].clear()",
+            "t.push_str(\"a\")",
+            "t.push_str(&t.clone())",
+            "t.clear()",
         ];
         for value in cases {
             let source = format!(
                 "use std::collections::HashMap;
-                fn f(v: Vec<u8>, w: Vec<Vec<u8>>, m: HashMap<u8, bool>) {{ {value} }}"
+                fn f(v: Vec<u8>, w: Vec<Vec<u8>>, m: HashMap<u8, bool>, t: String) {{ {value} }}"
             );
             let program = resolve(&parse(0, &source).unwrap().items.into());
             assert!(program.is_ok(), "{value}: {program:?}");
@@ -605,6 +619,8 @@ mod tests {
     fn when_method_with_other_types_then_returns_the_line_of_the_argument() {
         let cases = [
             "v.push(\ntrue);",
+            "t.push_str(\n1);",
+            "t.push_str(\nt);",
             "v.get(\ntrue);",
             "m.insert(\ntrue, 1);",
             "m.insert(1, \ntrue);",
@@ -616,7 +632,7 @@ mod tests {
         ];
         for body in cases {
             let source = format!(
-                "use std::collections::HashMap; fn f(v: Vec<u8>, m: HashMap<u8, u8>) {{ {body} }}"
+                "use std::collections::HashMap; fn f(v: Vec<u8>, m: HashMap<u8, u8>, t: String) {{ {body} }}"
             );
             let reason = Reason::Types;
             let expected = Err(Error { line: 2, reason });
@@ -637,10 +653,13 @@ mod tests {
             ("m.clone().insert(1, 1);", "insert"),
             ("m.clone().remove(&1);", "remove"),
             ("m.clone().clear();", "clear"),
+            ("t.clone().push_str(\"a\");", "push_str"),
+            ("t.clone().clear();", "clear"),
+            ("r.push_str(\"a\");", "push_str"),
         ];
         for (body, name) in cases {
             let source = format!(
-                "use std::collections::HashMap; fn f(v: Vec<u8>, m: HashMap<u8, u8>) {{ {body} }}"
+                "use std::collections::HashMap; fn f(v: Vec<u8>, m: HashMap<u8, u8>, t: String, r: &String) {{ {body} }}"
             );
             let construct = "target of the method";
             let name = name.to_string();
