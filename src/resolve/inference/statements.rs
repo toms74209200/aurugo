@@ -434,12 +434,12 @@ impl Inference<'_> {
             }
             syntax::Kind::Break { label, value } => {
                 let target = self.target(line, "break", label.as_ref())?;
-                let Enclosing { expected, end, .. } = self.loops[target.0];
                 let left = match value {
-                    Some(value) => self.evaluated(value, expected)?,
+                    Some(value) => self.evaluated(value, self.loops[target.0].expected)?,
                     None => Evaluated::default(),
                 };
                 let line = value.as_ref().map_or(line, |value| value.line);
+                let end = self.loops[target.0].end;
                 self.loops[target.0].end = self.joined(line, end, left.ty())?;
                 Ok(left.leaving(|value| Statement::Break { target, value }))
             }
@@ -747,6 +747,9 @@ mod tests {
             "loop { while true { break } break 1 }",
             "'c: loop { loop { break 'c 1 } }",
             "loop { return true; break 1 }",
+            "loop { break { if a == 1 { break 2; } a } }",
+            "loop { break { if a == 1 { break a; } return true } }",
+            "'c: loop { loop { break { if a == 1 { break 'c 1; } } } }",
         ];
         for value in cases {
             let source =
@@ -884,6 +887,7 @@ mod tests {
             "loop {\n1u8 }",
             "loop { if true { break 1u8 }\nbreak true }",
             "loop { if true { break }\nbreak true }",
+            "loop { break\n{ if true { break true; } 1u8 } }",
         ];
         for body in cases {
             let source = format!("fn f() {{ {body}; }}");

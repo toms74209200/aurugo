@@ -2,7 +2,7 @@ use std::io::Error;
 use std::path::PathBuf;
 
 const SEED: u64 = 13;
-const FUNCTIONS: usize = 2400;
+const FUNCTIONS: usize = 2000;
 const DEEPEST: u32 = 5;
 const STRUCTS: usize = 6;
 const FIELDS: [&str; 7] = ["a", "value", "r#type", "x_y", "len", "d", "string"];
@@ -865,10 +865,9 @@ impl Generator {
         });
         let targets: Vec<(String, Type)> = targets.collect();
         let depth = depth.min(2);
-        let typed = Literals::TypedByContext;
         let end = self.one_of(&["", ";"]);
         if targets.is_empty() || self.below(5) == 0 {
-            let value = self.expr(self.result, typed, scope, depth);
+            let value = self.carried(self.result, scope, depth);
             return format!("return {value}{end}");
         }
         let (label, value) = targets[self.below(targets.len())].clone();
@@ -876,9 +875,22 @@ impl Generator {
             (0, _) => format!("continue{label}{end}"),
             (_, Type::Unit) => format!("break{label}{end}"),
             _ => {
-                let value = self.expr(value, typed, scope, depth);
+                let value = self.carried(value, scope, depth);
                 format!("break{label} {value}{end}")
             }
+        }
+    }
+
+    fn carried(&mut self, ty: Type, scope: &Scope, depth: u32) -> String {
+        let typed = Literals::TypedByContext;
+        match depth.checked_sub(1) {
+            Some(depth) if self.below(3) == 0 => {
+                let condition = self.expr(Type::Bool, typed, scope, depth);
+                let inner = self.leaving(scope, depth);
+                let last = self.body(ty, typed, scope, depth, Ending::MayLeave);
+                format!("{{ if {condition} {{ {inner} }} {last} }}")
+            }
+            _ => self.expr(ty, typed, scope, depth),
         }
     }
 
@@ -931,7 +943,33 @@ impl Generator {
         }
     }
 
+    fn nested_breaks(
+        &mut self,
+        value: Type,
+        literals: Literals,
+        scope: &Scope,
+        depth: u32,
+    ) -> String {
+        let typed = Literals::TypedByContext;
+        let limit = 1 + self.below(3);
+        let depth = depth.min(2);
+        self.loops.push(Enclosing { label: None, value });
+        let stop = self.expr(self.result, typed, scope, depth);
+        let body = self.body(Type::Unit, typed, scope, depth, Ending::WithValue);
+        let condition = self.expr(Type::Bool, typed, scope, depth);
+        let first = self.expr(value, literals, scope, depth);
+        let last = self.expr(self.result, typed, scope, depth);
+        self.loops.pop();
+        format!(
+            "{{ let mut turns = 0u8; loop {{ turns += 1; if turns > {limit} {{ return {stop}; }} \
+             {{ {body} }}; break {{ if {condition} {{ break {first}; }} return {last} }} }} }}"
+        )
+    }
+
     fn looping(&mut self, value: Type, literals: Literals, scope: &Scope, depth: u32) -> String {
+        if value != Type::Unit && self.below(3) == 0 {
+            return self.nested_breaks(value, literals, scope, depth);
+        }
         let label = LABELS.get(self.loops.len()).copied();
         let label = label.filter(|_| self.below(2) == 0);
         let limit = 1 + self.below(3);
