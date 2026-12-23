@@ -21,7 +21,7 @@ const OPTION_OF_BYTE: usize = ENUMS;
 const OPTION_OF_OPTION: usize = ENUMS + 1;
 const OPTION_OF_STRING: usize = ENUMS + 7;
 const RESULT_WITH_STRING: usize = ENUMS + 8;
-const LIBRARY: [Library; 13] = [
+const LIBRARY: [Library; 15] = [
     Library::Option(Type::U8),
     Library::Option(Type::Enum(OPTION_OF_BYTE)),
     Library::Option(Type::Enum(UNITS)),
@@ -35,6 +35,18 @@ const LIBRARY: [Library; 13] = [
     Library::Option(Type::Enum(RESULT_WITH_STRING)),
     Library::Option(Type::Struct(0)),
     Library::Result(Type::Enum(DATA), Type::Enum(OPTION_OF_BYTE)),
+    Library::Option(Type::Collection(BYTES)),
+    Library::Result(Type::Collection(BYTES), Type::String),
+];
+const BYTES: usize = 0;
+const COLLECTIONS: [Collection; 7] = [
+    Collection::Vec(Type::U8),
+    Collection::Vec(Type::Collection(BYTES)),
+    Collection::Map(Type::U8, Type::Collection(BYTES)),
+    Collection::Map(Type::String, Type::U8),
+    Collection::Vec(Type::String),
+    Collection::Vec(Type::Struct(0)),
+    Collection::Vec(Type::Enum(DATA)),
 ];
 const _: () = assert!(
     matches!(LIBRARY[OPTION_OF_BYTE - ENUMS], Library::Option(Type::U8))
@@ -77,8 +89,23 @@ enum Type {
     String,
     Struct(usize),
     Enum(usize),
+    Collection(usize),
     Chain,
     Unit,
+}
+
+#[derive(Clone, Copy)]
+enum Collection {
+    Vec(Type),
+    Map(Type, Type),
+}
+
+impl Collection {
+    fn element(self) -> Type {
+        match self {
+            Collection::Vec(element) | Collection::Map(_, element) => element,
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -118,10 +145,12 @@ impl Type {
         let structs = (0..STRUCTS).map(Type::Struct);
         let enums = (0..ENUMS + LIBRARY.len()).map(Type::Enum);
         let enums = enums.chain([Type::Chain]);
+        let collections = (0..COLLECTIONS.len()).map(Type::Collection);
         Type::BASIC
             .into_iter()
             .chain(structs)
             .chain(enums)
+            .chain(collections)
             .collect()
     }
 
@@ -140,6 +169,12 @@ impl Type {
                 Some(Library::Option(some)) => format!("Option<{}>", some.in_rust()),
                 Some(Library::Result(ok, err)) => {
                     format!("Result<{}, {}>", ok.in_rust(), err.in_rust())
+                }
+            },
+            Type::Collection(id) => match COLLECTIONS[id] {
+                Collection::Vec(element) => format!("Vec<{}>", element.in_rust()),
+                Collection::Map(key, value) => {
+                    format!("HashMap<{}, {}>", key.in_rust(), value.in_rust())
                 }
             },
             Type::Chain => format!("&'static E{CHAIN}"),
@@ -163,6 +198,10 @@ impl Type {
                     format!("sample.Result[{}, {}]", ok.in_go(), err.in_go())
                 }
             },
+            Type::Collection(id) => match COLLECTIONS[id] {
+                Collection::Vec(element) => format!("[]{}", element.in_go()),
+                Collection::Map(key, value) => format!("map[{}]{}", key.in_go(), value.in_go()),
+            },
             Type::Chain => format!("sample.E{CHAIN}"),
             Type::Unit => String::new(),
         }
@@ -174,6 +213,7 @@ impl Type {
             Type::String => "owned".to_string(),
             Type::Struct(id) => format!("s{id}"),
             Type::Enum(id) => format!("e{id}"),
+            Type::Collection(id) => format!("c{id}"),
             Type::Chain => "chain".to_string(),
             _ => self.in_rust(),
         }
@@ -302,11 +342,13 @@ impl Generator {
         let inner = (0..id / 2).map(Type::Struct);
         let inner = inner.chain([UNITS, DATA].map(Type::Enum));
         let library = (ENUMS..=RESULT_WITH_STRING).map(Type::Enum);
+        let collections = (0..COLLECTIONS.len()).map(Type::Collection);
         let types: Vec<Type> = Type::BASIC
             .into_iter()
             .chain(inner.clone())
             .chain(inner)
             .chain(library)
+            .chain(collections)
             .collect();
         let names = self.shuffled(&FIELDS);
         let count = 2 + self.below(3);
@@ -323,7 +365,9 @@ impl Generator {
             }
             DATA => {
                 let inner = [UNITS, OPTION_OF_OPTION, RESULT_WITH_STRING].map(Type::Enum);
-                Type::BASIC.into_iter().chain(inner).collect()
+                let collections = [BYTES, BYTES + 1].map(Type::Collection);
+                let types = Type::BASIC.into_iter().chain(inner);
+                types.chain(collections).collect()
             }
             WITH_STRUCTS => {
                 let inner = [Type::Enum(UNITS), Type::Enum(DATA), Type::Chain];
@@ -361,7 +405,7 @@ impl Generator {
 
     fn is_copy(&self, ty: Type) -> bool {
         match ty {
-            Type::String => false,
+            Type::String | Type::Collection(_) => false,
             Type::Struct(id) => self.structs[id].iter().all(|(_, ty)| self.is_copy(*ty)),
             Type::Enum(id) => {
                 let types = self.enums[id].iter().flat_map(Variant::types);
@@ -372,45 +416,17 @@ impl Generator {
     }
 
     fn copied(&self, ty: Type, place: &str) -> String {
-        match ty {
-            Type::String => format!("{place}.to_string()"),
-            Type::Struct(id) if !self.is_copy(ty) => {
-                let fields = self.structs[id].iter().map(|(name, ty)| {
-                    format!("{name}: {}", self.copied(*ty, &format!("{place}.{name}")))
-                });
-                format!("S{id} {{ {} }}", fields.collect::<Vec<_>>().join(", "))
-            }
-            Type::Enum(id) if !self.is_copy(ty) => format!("copied_e{id}(&{place})"),
-            _ => place.to_string(),
+        match self.is_copy(ty) {
+            true => place.to_string(),
+            false => format!("{place}.clone()"),
         }
     }
 
     fn copied_from_reference(&self, ty: Type, name: &str) -> String {
-        match ty {
-            Type::Enum(id) if !self.is_copy(ty) => format!("copied_e{id}({name})"),
-            _ if self.is_copy(ty) => format!("*{name}"),
-            _ => self.copied(ty, name),
+        match self.is_copy(ty) {
+            true => format!("*{name}"),
+            false => format!("{name}.clone()"),
         }
-    }
-
-    fn copy_of_enum(&self, id: usize) -> String {
-        let arms = self.enums[id].iter().enumerate().map(|(index, variant)| {
-            let types = variant.types();
-            let names: Vec<String> = types
-                .iter()
-                .zip(NAMES)
-                .map(|(_, name)| name.into())
-                .collect();
-            let values = types.iter().zip(&names);
-            let values = values.map(|(ty, name)| self.copied_from_reference(*ty, name));
-            let values: Vec<String> = values.collect();
-            let (pattern, value) = (variant.with(&names), variant.with(&values));
-            let path = path(id, index);
-            format!("        {path}{pattern} => {path}{value},\n")
-        });
-        let arms: String = arms.collect();
-        let ty = Type::Enum(id).in_rust();
-        format!("fn copied_e{id}(from: &{ty}) -> {ty} {{\n    match from {{\n{arms}    }}\n}}\n")
     }
 
     fn typed_variant(&mut self, id: usize, scope: &Scope, depth: u32) -> String {
@@ -484,7 +500,9 @@ impl Generator {
         };
         let subject = self.expr(matched, Literals::WithSuffix, scope, depth);
         let (borrow, bound) = match matched {
-            Type::String | Type::Struct(_) | Type::Enum(_) if self.below(2) == 0 => {
+            Type::String | Type::Struct(_) | Type::Enum(_) | Type::Collection(_)
+                if self.below(2) == 0 =>
+            {
                 ("&", Bound::Reference)
             }
             _ => ("", Bound::Value),
@@ -757,12 +775,17 @@ impl Generator {
 
     fn comparison_of_definitions(&mut self, scope: &Scope, depth: u32) -> String {
         let scope = &while_borrowed(scope);
-        let ty = match self.below(3) {
+        let ty = match self.below(5) {
             0 => Type::Struct(self.below(STRUCTS)),
+            1 | 2 => Type::Collection(self.below(COLLECTIONS.len())),
             _ => Type::Enum(self.below(self.enums.len())),
         };
-        let [left, right] = [Literals::WithSuffix, Literals::TypedByContext]
-            .map(|literals| self.expr(ty, literals, scope, depth));
+        let right = match ty {
+            Type::Collection(_) => Literals::WithSuffix,
+            _ => Literals::TypedByContext,
+        };
+        let [left, right] =
+            [Literals::WithSuffix, right].map(|literals| self.expr(ty, literals, scope, depth));
         let operator = self.one_of(&["==", "!="]);
         match self.below(3) {
             0 => format!("(&{left} {operator} &{right})"),
@@ -918,10 +941,346 @@ impl Generator {
         format!("{place} {operator} {value}")
     }
 
+    fn places(&self, scope: &Scope, ty: Type) -> Vec<(&'static str, String)> {
+        let assignable = innermost(scope).filter(|(_, _, access)| *access == Access::Assignable);
+        let places = assignable.flat_map(|(name, whole, _)| {
+            let fields = match whole {
+                Type::Struct(id) => self.structs[*id].clone(),
+                _ => vec![],
+            };
+            let fields = fields.into_iter();
+            let fields = fields.map(move |(field, ty)| (format!("{name}.{field}"), ty));
+            let places = [(name.to_string(), *whole)].into_iter().chain(fields);
+            let places = places.filter(move |(_, other)| *other == ty);
+            places.map(|(place, _)| (*name, place))
+        });
+        places.collect()
+    }
+
+    fn index(&mut self, scope: &Scope, depth: u32) -> String {
+        let scope = &while_borrowed(scope);
+        match self.below(4) {
+            0 => self.expr(Type::Usize, Literals::TypedByContext, scope, depth),
+            1 => "0".to_string(),
+            _ => {
+                let index = self.expr(Type::Usize, Literals::WithSuffix, scope, depth);
+                format!("({index}) % 2")
+            }
+        }
+    }
+
+    fn change(&mut self, scope: &Scope, depth: u32) -> Option<String> {
+        let options = LIBRARY.iter().enumerate();
+        let options = options.filter(|(_, library)| match library {
+            Library::Option(some) => COLLECTIONS.iter().any(|of| of.element() == *some),
+            Library::Result(..) => false,
+        });
+        let options: Vec<usize> = options.map(|(index, _)| ENUMS + index).collect();
+        let option = self.one_of(&options);
+        if let Some(taken) = self.taken(option, scope, depth) {
+            self.calls += 1;
+            let (name, call) = (Type::Enum(option).in_names(), self.calls);
+            return Some(format!("{{ trace_{name}({call}, {taken}); }}"));
+        }
+        let ids: Vec<usize> = (0..COLLECTIONS.len()).collect();
+        let places = ids.iter().flat_map(|id| {
+            let places = self.places(scope, Type::Collection(*id)).into_iter();
+            places.map(move |(root, place)| (*id, root, place))
+        });
+        let places: Vec<(usize, &str, String)> = places.collect();
+        if places.is_empty() {
+            return None;
+        }
+        let (id, root, place) = places[self.below(places.len())].clone();
+        let change = self.change_of(id, root, &place, scope, depth.min(2));
+        Some(format!("{{ {change}; }}"))
+    }
+
+    fn around_change(&mut self, ty: Type, scope: &Scope, depth: u32) -> Option<String> {
+        let id = match ty {
+            Type::U8 => BYTES,
+            _ => self.below(COLLECTIONS.len()),
+        };
+        let places = self.places(scope, Type::Collection(id));
+        if places.is_empty() {
+            return None;
+        }
+        let (root, place) = places[self.below(places.len())].clone();
+        let change = self.change_of(id, root, &place, scope, depth.min(2));
+        let read = match ty {
+            Type::U8 => format!("{place}[0]"),
+            _ => format!("{place}.len()"),
+        };
+        self.calls += 1;
+        let (name, call) = (ty.in_names(), self.calls);
+        Some(format!(
+            "trace_{name}({call}, {read} + {{ {change}; {read} / 3 }})"
+        ))
+    }
+
+    fn change_of(
+        &mut self,
+        id: usize,
+        root: &str,
+        place: &str,
+        scope: &Scope,
+        depth: u32,
+    ) -> String {
+        let typed = Literals::TypedByContext;
+        let element = COLLECTIONS[id].element();
+        let borrowed = while_borrowed(scope);
+        if element == Type::Collection(BYTES) && self.below(2) == 0 {
+            let place = match COLLECTIONS[id] {
+                Collection::Vec(_) => {
+                    format!("{place}[{}]", self.index(&without(scope, root), depth))
+                }
+                Collection::Map(..) => return self.change_of_map(id, place, &borrowed, depth),
+            };
+            let without = without(&borrowed, root);
+            return self.change_of(BYTES, root, &place, &without, depth);
+        }
+        match (COLLECTIONS[id], self.below(8)) {
+            (_, 0) => format!("{place}.clear()"),
+            (Collection::Vec(_), 1 | 2) => format!("{place}.pop()"),
+            (Collection::Vec(_), 3 | 4) => {
+                let operator = match element {
+                    Type::U8 => self.one_of(&["=", "=", "+=", "-="]),
+                    _ => "=",
+                };
+                let index = self.index(&without(scope, root), depth);
+                let value = self.expr(element, typed, scope, depth);
+                format!("{place}[{index}] {operator} {value}")
+            }
+            (Collection::Vec(_), _) => {
+                let value = self.expr(element, typed, &borrowed, depth);
+                format!("{place}.push({value})")
+            }
+            (Collection::Map(..), _) => self.change_of_map(id, place, &borrowed, depth),
+        }
+    }
+
+    fn change_of_map(&mut self, id: usize, place: &str, scope: &Scope, depth: u32) -> String {
+        let typed = Literals::TypedByContext;
+        let Collection::Map(key, value) = COLLECTIONS[id] else {
+            return format!("{place}.clear()");
+        };
+        let key = self.key(key, scope, depth);
+        match self.below(3) {
+            0 => format!("{place}.remove(&{key})"),
+            _ => {
+                let value = self.expr(value, typed, scope, depth);
+                format!("{place}.insert({key}, {value})")
+            }
+        }
+    }
+
+    fn key(&mut self, ty: Type, scope: &Scope, depth: u32) -> String {
+        match self.below(3) {
+            0 => format!(
+                "({})",
+                self.expr(ty, Literals::TypedByContext, scope, depth)
+            ),
+            _ => match ty {
+                Type::String => format!("{}.to_string()", self.one_of(&TEXTS[..3])),
+                _ => self.one_of(&["0", "1", "2"]).to_string(),
+            },
+        }
+    }
+
+    fn parted(&mut self, scope: &Scope, depth: u32) -> Option<String> {
+        let ids: Vec<usize> = (0..COLLECTIONS.len()).collect();
+        let structs = &self.structs;
+        let whole = innermost(scope).filter(|(_, _, access)| *access == Access::Assignable);
+        let whole = whole.flat_map(|(name, ty, _)| {
+            ids.iter().flat_map(move |id| match ty {
+                Type::Struct(of) => {
+                    let fields = structs[*of].iter();
+                    let fields = fields.filter(|(_, ty)| *ty == Type::Collection(*id));
+                    let fields = fields.map(|(field, _)| (*id, *name, *ty, format!(".{field}")));
+                    fields.collect::<Vec<_>>()
+                }
+                _ if *ty == Type::Collection(*id) => vec![(*id, *name, *ty, String::new())],
+                _ => vec![],
+            })
+        });
+        let whole: Vec<(usize, &str, Type, String)> = whole.collect();
+        if whole.is_empty() {
+            return None;
+        }
+        let (id, name, ty, field) = whole[self.below(whole.len())].clone();
+        let start = match self.below(3) {
+            0 => {
+                let next = self.leaf(ty, Literals::TypedByContext, &without(scope, name));
+                format!("let mut other = {name}; {name} = {next}; ")
+            }
+            _ => format!("let mut other = {name}.clone(); "),
+        };
+        let changes = (0..2 + self.below(3)).map(|_| {
+            let (root, scope) = match self.below(2) {
+                0 => (name, scope.clone()),
+                _ => ("other", without(scope, "other")),
+            };
+            let change = self.change_of(id, root, &format!("{root}{field}"), &scope, depth.min(1));
+            format!("{change}; ")
+        });
+        let changes: String = changes.collect();
+        self.calls += 2;
+        let (last, trace) = (self.calls, ty.in_names());
+        Some(format!(
+            "{{ {start}{changes}trace_{trace}({}, {name}.clone()); trace_{trace}({last}, other); }}",
+            last - 1
+        ))
+    }
+
+    fn element(&mut self, ty: Type, scope: &Scope, depth: u32) -> Option<String> {
+        let sources = COLLECTIONS.iter().enumerate();
+        let sources = sources.filter(|(_, collection)| collection.element() == ty);
+        let sources: Vec<usize> = sources.map(|(id, _)| id).collect();
+        if sources.is_empty() {
+            return None;
+        }
+        let id = self.one_of(&sources);
+        let from = self.whole(id, scope, depth);
+        let scope = &while_borrowed(scope);
+        let (place, argument) = match COLLECTIONS[id] {
+            Collection::Vec(_) => {
+                let index = self.index(scope, depth);
+                (format!("{from}[{index}]"), index)
+            }
+            Collection::Map(key, _) => {
+                let key = self.key(key, scope, depth);
+                (format!("{from}[&{key}]"), format!("&{key}"))
+            }
+        };
+        Some(match self.below(2) {
+            0 => self.copied(ty, &place),
+            _ => {
+                let found = self.copied_from_reference(ty, "found");
+                let other = self.leaf(ty, Literals::TypedByContext, scope);
+                format!(
+                    "(match {from}.get({argument}) {{ Some(found) => {found}, None => {other} }})"
+                )
+            }
+        })
+    }
+
+    fn whole(&mut self, id: usize, scope: &Scope, depth: u32) -> String {
+        let ty = Type::Collection(id);
+        let variables = variables(scope, ty);
+        match variables.is_empty() || self.below(4) == 0 {
+            true => format!("({})", self.expr(ty, Literals::WithSuffix, scope, depth)),
+            false => self.one_of(&variables).to_string(),
+        }
+    }
+
+    fn taken(&mut self, id: usize, scope: &Scope, depth: u32) -> Option<String> {
+        let Some(Library::Option(some)) = Library::of(id) else {
+            return None;
+        };
+        let places = COLLECTIONS.iter().enumerate();
+        let places = places.filter(|(_, collection)| collection.element() == some);
+        let places = places.flat_map(|(id, _)| {
+            let places = self.places(scope, Type::Collection(id)).into_iter();
+            places.map(move |(_, place)| (id, place))
+        });
+        let places: Vec<(usize, String)> = places.collect();
+        if places.is_empty() {
+            return None;
+        }
+        let (id, place) = places[self.below(places.len())].clone();
+        Some(match COLLECTIONS[id] {
+            Collection::Vec(_) => format!("{place}.pop()"),
+            Collection::Map(..) => {
+                self.change_of_map(id, &place, &while_borrowed(scope), depth.min(2))
+            }
+        })
+    }
+
+    fn collection(&mut self, id: usize, scope: &Scope, depth: u32) -> String {
+        let typed = Literals::TypedByContext;
+        let depth = depth.min(2);
+        let annotation = match self.below(2) {
+            0 => String::new(),
+            _ => format!(": {}", Type::Collection(id).in_rust()),
+        };
+        match (COLLECTIONS[id], self.below(6)) {
+            (Collection::Vec(_), 0) => "Vec::new()".to_string(),
+            (Collection::Map(..), 0) => "HashMap::new()".to_string(),
+            (Collection::Vec(element), 1) => {
+                let value = self.expr(element, typed, scope, depth);
+                let count = self.expr(Type::Usize, Literals::WithSuffix, scope, depth);
+                format!("vec![{value}; ({count}) % 4]")
+            }
+            (Collection::Vec(element), 2) => {
+                let scope = without(scope, "other");
+                let from = self.whole(id, &scope, depth);
+                let item = self.copied_from_reference(element, "item");
+                let (from, item) = match self.below(2) {
+                    0 => (format!("&{from}"), item),
+                    _ => (format!("{from}.clone()"), "item".to_string()),
+                };
+                format!(
+                    "{{ let mut other{annotation} = Vec::new();                      for item in {from} {{ other.push({item}); }} other }}"
+                )
+            }
+            (Collection::Vec(element), _) => {
+                let count = 1 + self.below(3);
+                let values = (0..count).map(|_| self.expr(element, typed, scope, depth));
+                format!("vec![{}]", values.collect::<Vec<_>>().join(", "))
+            }
+            (Collection::Map(..), 1) => {
+                let from = self.whole(id, scope, depth);
+                format!(
+                    "{{ let mut other{annotation} = HashMap::new(); \
+                     for (key, value) in {from}.clone() {{ other.insert(key, value); }} other }}"
+                )
+            }
+            (Collection::Map(key, value), _) => {
+                let scope = &without(scope, "other");
+                let entries = (0..1 + self.below(3)).map(|_| {
+                    let key = self.key(key, scope, depth);
+                    let value = self.expr(value, typed, scope, depth);
+                    format!("other.insert({key}, {value}); ")
+                });
+                let entries: String = entries.collect();
+                format!("{{ let mut other{annotation} = HashMap::new(); {entries}other }}")
+            }
+        }
+    }
+
+    fn typed_collection(&mut self, id: usize, scope: &Scope, depth: u32) -> String {
+        let value = self.collection(id, scope, depth);
+        let ty = Type::Collection(id).in_rust();
+        format!("{{ let value: {ty} = {value}; value }}")
+    }
+
+    fn counted(&mut self, scope: &Scope, depth: u32) -> String {
+        let id = self.below(COLLECTIONS.len());
+        let from = self.whole(id, scope, depth);
+        let Collection::Map(_, value) = COLLECTIONS[id] else {
+            return format!("{from}.len()");
+        };
+        let scope = &without(scope, "item");
+        let other = self.leaf(value, Literals::TypedByContext, scope);
+        let operator = self.one_of(&["==", "!="]);
+        let pattern = self.one_of(&["(_, item)", "(key, item)"]);
+        format!(
+            "{{ let mut count = 0usize; for {pattern} in &{from} {{              if *item {operator} {other} {{ count += 1; }} }} count }}"
+        )
+    }
+
     fn unit(&mut self, scope: &Scope, depth: u32) -> String {
         let typed = Literals::TypedByContext;
-        match self.below(9) {
+        match self.below(14) {
             0..=3 => self.assignment(scope, depth),
+            9..=11 => {
+                let change = self.change(scope, depth);
+                change.unwrap_or_else(|| self.assignment(scope, depth))
+            }
+            12 | 13 => {
+                let parted = self.parted(scope, depth);
+                parted.unwrap_or_else(|| self.assignment(scope, depth))
+            }
             4 => {
                 let body = self.body(Type::Unit, typed, scope, depth, Ending::WithValue);
                 format!("{{ {body} }}")
@@ -974,7 +1333,7 @@ impl Generator {
         let label = label.filter(|_| self.below(2) == 0);
         let limit = 1 + self.below(3);
         let form = match value {
-            Type::Unit => self.below(3),
+            Type::Unit => self.below(4),
             _ => 0,
         };
         let outside = std::mem::take(&mut self.loops);
@@ -996,6 +1355,7 @@ impl Generator {
                 };
                 (head, String::new(), None)
             }
+            2 => return self.loop_over_elements(label, scope, depth, outside),
             _ => {
                 let ty = self.one_of(&Type::INTEGERS);
                 let operator = self.one_of(&["..", "..="]);
@@ -1046,6 +1406,45 @@ impl Generator {
         format!("{{ let mut turns = 0u8; {label}{head} {{ turns += 1; {stop} {body} }} }}")
     }
 
+    fn loop_over_elements(
+        &mut self,
+        label: Option<&'static str>,
+        scope: &Scope,
+        depth: u32,
+        outside: Vec<Enclosing>,
+    ) -> String {
+        let vectors = COLLECTIONS.iter().enumerate();
+        let vectors = vectors.filter_map(|(id, collection)| match collection {
+            Collection::Vec(element) => Some((id, *element)),
+            Collection::Map(..) => None,
+        });
+        let vectors: Vec<(usize, Type)> = vectors.collect();
+        let (id, element) = self.one_of(&vectors);
+        let from = self.whole(id, scope, depth.min(2));
+        self.loops = outside;
+        let name = self.one_of(&NAMES);
+        let (head, start, scope) = match self.below(2) {
+            0 => {
+                let value = self.copied_from_reference(element, name);
+                let start = format!("let mut {name} = {value};");
+                (format!("{name} in &{from}"), start, while_borrowed(scope))
+            }
+            _ => {
+                let head = format!("mut {name} in {from}.clone()");
+                (head, String::new(), scope.clone())
+            }
+        };
+        let variable = [(name, element, Access::Assignable)];
+        let scope: Scope = scope.into_iter().chain(variable).collect();
+        let value = Type::Unit;
+        self.loops.push(Enclosing { label, value });
+        let typed = Literals::TypedByContext;
+        let body = self.body(Type::Unit, typed, &scope, depth, Ending::MayLeave);
+        self.loops.pop();
+        let label = label.map(|label| format!("{label}: ")).unwrap_or_default();
+        format!("{{ {label}for {head} {{ {start} {body} }} }}")
+    }
+
     fn expr(&mut self, ty: Type, literals: Literals, scope: &Scope, depth: u32) -> String {
         let Some(depth) = depth.checked_sub(1) else {
             return self.leaf(ty, literals, scope);
@@ -1056,11 +1455,26 @@ impl Generator {
         {
             return value;
         }
-        let choice = self.below(27);
+        let choice = self.below(31);
         if let 18 | 19 = choice
             && let Some(field) = self.field(ty, scope, depth)
         {
             return field;
+        }
+        if let 27..=30 = choice
+            && let Some(element) = self.element(ty, scope, depth)
+        {
+            return element;
+        }
+        if let (13..=17, Type::U8 | Type::Usize) = (choice, ty)
+            && let Some(sum) = self.around_change(ty, scope, depth)
+        {
+            return sum;
+        }
+        if let (13..=16, Type::Enum(id)) = (choice, ty)
+            && let Some(taken) = self.taken(id, scope, depth)
+        {
+            return taken;
         }
         match (choice, ty) {
             (_, Type::Unit) => self.unit(scope, depth),
@@ -1096,6 +1510,22 @@ impl Generator {
                 Literals::WithSuffix => self.typed_variant(id, scope, depth.min(2)),
                 Literals::TypedByContext => self.variant(id, scope, depth.min(2)),
             },
+            (13.., Type::Collection(id)) => match literals {
+                Literals::WithSuffix => self.typed_collection(id, scope, depth),
+                Literals::TypedByContext => self.collection(id, scope, depth),
+            },
+            (18, Type::Usize) => self.counted(scope, depth),
+            (19, Type::Bool) => {
+                let id = self.below(COLLECTIONS.len());
+                let from = self.whole(id, scope, depth);
+                match COLLECTIONS[id] {
+                    Collection::Vec(_) => format!("{from}.is_empty()"),
+                    Collection::Map(key, _) => {
+                        let key = self.key(key, &while_borrowed(scope), depth);
+                        format!("{from}.contains_key(&{key})")
+                    }
+                }
+            }
             (20, Type::Bool) => self.comparison_of_definitions(scope, depth),
             (13, Type::Bool) => format!("!{}", self.expr(ty, typed, scope, depth)),
             (14, Type::Bool) => {
@@ -1183,6 +1613,22 @@ impl Generator {
                 Literals::WithSuffix => self.typed_variant(id, scope, 0),
                 Literals::TypedByContext => self.variant(id, scope, 0),
             },
+            Type::Collection(id) => {
+                let count = self.below(3);
+                let literal = match COLLECTIONS[id] {
+                    Collection::Vec(element) if Type::BASIC.contains(&element) => {
+                        let typed = Literals::TypedByContext;
+                        let values = (0..count).map(|_| self.leaf(element, typed, scope));
+                        format!("vec![{}]", values.collect::<Vec<_>>().join(", "))
+                    }
+                    Collection::Vec(_) => "vec![]".to_string(),
+                    Collection::Map(..) => "HashMap::new()".to_string(),
+                };
+                match literals {
+                    Literals::TypedByContext => literal,
+                    Literals::WithSuffix => format!("{{ let value: {suffix} = {literal}; value }}"),
+                }
+            }
             Type::Chain => {
                 let depth = self.below(4) as u32;
                 self.chain(depth)
@@ -1205,6 +1651,11 @@ fn innermost(scope: &Scope) -> impl Iterator<Item = &(&'static str, Type, Access
 fn variables(scope: &Scope, ty: Type) -> Vec<&'static str> {
     let of_type = innermost(scope).filter(|(_, other, _)| *other == ty);
     of_type.map(|(name, _, _)| *name).collect()
+}
+
+fn without(scope: &Scope, name: &str) -> Scope {
+    let others = scope.iter().filter(|(other, _, _)| *other != name);
+    others.copied().collect()
 }
 
 fn while_borrowed(scope: &Scope) -> Scope {
@@ -1266,7 +1717,7 @@ fn main() -> Result<(), Error> {
     let reads: String = reads.collect();
     let structs = (0..STRUCTS).rev().map(|id| {
         let copy = match generator.is_copy(Type::Struct(id)) {
-            true => "Clone, Copy, ",
+            true => "Copy, ",
             false => "",
         };
         let fields = generator.structs[id]
@@ -1275,12 +1726,12 @@ fn main() -> Result<(), Error> {
         let fields = fields
             .map(|((name, ty), visibility)| format!("    {visibility}{name}: {},\n", ty.in_rust()));
         let fields: String = fields.collect();
-        format!("#[derive({copy}Debug, PartialEq)]\npub struct S{id} {{\n{fields}}}\n")
+        format!("#[derive({copy}Clone, Debug, PartialEq)]\npub struct S{id} {{\n{fields}}}\n")
     });
     let structs: String = structs.collect();
     let enums = (0..generator.enums.len()).map(|id| {
         let copy = match generator.is_copy(Type::Enum(id)) {
-            true => "Clone, Copy, ",
+            true => "Copy, ",
             false => "",
         };
         let variants = generator.enums[id].iter().enumerate();
@@ -1291,23 +1742,31 @@ fn main() -> Result<(), Error> {
         });
         let variants: String = variants.collect();
         let name = format!("e{id}");
-        let copied = match generator.is_copy(Type::Enum(id)) {
-            true => String::new(),
-            false => generator.copy_of_enum(id),
-        };
         let definition = match Library::of(id) {
-            None => format!("#[derive({copy}Debug, PartialEq)]\npub enum E{id} {{\n{variants}}}\n"),
+            None => format!(
+                "#[derive({copy}Clone, Debug, PartialEq)]\npub enum E{id} {{\n{variants}}}\n"
+            ),
             Some(_) => String::new(),
         };
         let ty = Type::Enum(id).in_rust();
         format!(
             "{definition}\
-             fn same_{name}(first: &{ty}, second: &{ty}) -> bool {{\n    first == second\n}}\n\
-             {copied}"
+             fn same_{name}(first: &{ty}, second: &{ty}) -> bool {{\n    first == second\n}}\n"
         )
     });
     let enums: String = enums.collect();
-    let sample = known.collect::<String>() + &random + &structs + &enums + &reads;
+    let collections = (0..COLLECTIONS.len()).map(|id| {
+        let ty = Type::Collection(id).in_rust();
+        format!("fn same_c{id}(first: &{ty}, second: &{ty}) -> bool {{\n    first == second\n}}\n")
+    });
+    let imports = "use std::collections::HashMap;\n".to_string();
+    let sample = imports
+        + &known.collect::<String>()
+        + &collections.collect::<String>()
+        + &random
+        + &structs
+        + &enums
+        + &reads;
     std::fs::write(directory.join("sample.rs"), sample)?;
 
     let of_enums = (0..ENUMS).map(|id| {
