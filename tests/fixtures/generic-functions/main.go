@@ -2,6 +2,8 @@ package main
 
 import (
 	"fmt"
+	"math"
+	"slices"
 
 	"fixture/sample"
 )
@@ -29,6 +31,65 @@ func attempt[T any](calculate func() T) {
 func equal[T comparable](a, b T) bool { return a == b }
 
 func itself[T any](value T) T { return value }
+
+func atLimits[T comparable](values []T, calculations []func(a, b T) T, orders []func(a, b T) []bool, changed func(values []T, by T) []T) {
+	for _, a := range values {
+		for _, b := range values {
+			for _, calculate := range calculations {
+				attempt(func() T { return calculate(a, b) })
+			}
+		}
+	}
+	for _, a := range values {
+		for _, b := range values {
+			equalities := [][]bool{
+				sample.Equality(a, b, equal),
+				sample.PartialEquality(a, b, equal),
+				sample.EqualityOfKeys(a, b),
+			}
+			for _, order := range orders {
+				fmt.Println(digits(order(a, b)))
+			}
+			for _, found := range equalities {
+				fmt.Println(digits(found))
+			}
+			attempt(func() T { return changed([]T{a, b}, b)[0] })
+		}
+	}
+}
+
+func digits(found []bool) string {
+	digits := ""
+	for _, holds := range found {
+		if holds {
+			digits += "1"
+		} else {
+			digits += "0"
+		}
+	}
+	return digits
+}
+
+func calculations[T int8 | uint8 | int64 | uint]() []func(a, b T) T {
+	return []func(a, b T) T{
+		sample.Added[T],
+		sample.AddedInPlace[T],
+		sample.Subtracted[T],
+		sample.SubtractedInPlace[T],
+		sample.Multiplied[T],
+		sample.MultipliedInPlace[T],
+		sample.Divided[T],
+		sample.DividedInPlace[T],
+		sample.Remaining[T],
+		sample.RemainingInPlace[T],
+		sample.Distance[T],
+	}
+}
+
+func inEveryOrder[T int8 | uint8 | int64 | uint](values []T) {
+	orders := []func(a, b T) []bool{sample.PartialOrder[T], sample.Order[T]}
+	atLimits(values, calculations[T](), orders, sample.Changed[T])
+}
 
 func main() {
 	fmt.Println(sample.Largest([]uint32{3, 9, 2}, 5))
@@ -73,4 +134,21 @@ func main() {
 	}
 	fmt.Println(sample.Boxed(sample.FlatLine).Area())
 	fmt.Println(sample.Methods(sample.Member{Name: "a", Scores: []uint8{1}}) + sample.Methods(sample.Member{Name: "b"}))
+	inEveryOrder([]int8{math.MinInt8, -127, -1, 0, 1, 2, math.MaxInt8})
+	inEveryOrder([]uint8{0, 1, 2, 16, 254, math.MaxUint8})
+	inEveryOrder([]int64{math.MinInt64, -1, 0, 3, math.MaxInt64})
+	inEveryOrder([]uint{0, 1, 3, math.MaxUint})
+	for _, value := range []int8{math.MinInt8, -127, 0, math.MaxInt8} {
+		attempt(func() int8 { return sample.Negated(value) })
+	}
+	for _, value := range []int64{math.MinInt64, -7, math.MaxInt64} {
+		attempt(func() int64 { return sample.Negated(value) })
+	}
+	for _, pair := range [][2]string{{"", "a"}, {"a", "a"}, {"b", "ab"}} {
+		a, b := pair[0], pair[1]
+		fmt.Println(slices.Contains(sample.PartialOrder(a, b)[:4], false), sample.Equality(a, b, equal)[0])
+		fmt.Println(sample.Order(a, b)[0], sample.Order(a, b)[3])
+	}
+	fmt.Println(sample.NameOfAFlat())
+	fmt.Println(sample.BoxedBoth(3).Area())
 }

@@ -2,6 +2,8 @@ mod sample;
 
 use sample::{Area, Flat, Member, Square, Token};
 use std::collections::HashMap;
+use std::fmt::Debug;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 
 fn show(token: &Token) -> String {
     match token {
@@ -13,6 +15,58 @@ fn show(token: &Token) -> String {
 
 fn member(name: &str, scores: Vec<u8>) -> Member {
     Member { name: name.to_string(), scores }
+}
+
+fn attempt<T: Debug>(calculate: impl FnOnce() -> T) {
+    match catch_unwind(AssertUnwindSafe(calculate)) {
+        Ok(value) => println!("{value:?}"),
+        Err(_) => println!("stops"),
+    }
+}
+
+fn at_limits<T: Copy + Debug>(values: &[T], calculations: &[fn(T, T) -> T]) {
+    for a in values {
+        for b in values {
+            for calculate in calculations {
+                attempt(|| calculate(*a, *b));
+            }
+        }
+    }
+}
+
+macro_rules! at_limits {
+    ($values:expr) => {
+        at_limits(
+            $values,
+            &[
+                sample::added,
+                sample::added_in_place,
+                sample::subtracted,
+                sample::subtracted_in_place,
+                sample::multiplied,
+                sample::multiplied_in_place,
+                sample::divided,
+                sample::divided_in_place,
+                sample::remaining,
+                sample::remaining_in_place,
+                sample::distance,
+            ],
+        );
+        for a in $values {
+            for b in $values {
+                let orders = [sample::partial_order(*a, *b), sample::order(a, b)];
+                let equalities = [
+                    sample::equality(*a, *b),
+                    sample::partial_equality(a, b),
+                    sample::equality_of_keys(*a, *b),
+                ];
+                for found in orders.iter().chain(&equalities) {
+                    println!("{}", found.iter().map(|holds| u8::from(*holds).to_string()).collect::<String>());
+                }
+                attempt(|| sample::changed(vec![*a, *b], *b)[0]);
+            }
+        }
+    };
 }
 
 fn main() {
@@ -61,4 +115,20 @@ fn main() {
     }
     println!("{}", sample::boxed(Flat::Line).area());
     println!("{}", sample::methods(member("a", vec![1])) + sample::methods(member("b", vec![])));
+    at_limits!(&[i8::MIN, -127, -1, 0, 1, 2, i8::MAX]);
+    at_limits!(&[u8::MIN, 1, 2, 16, 254, u8::MAX]);
+    at_limits!(&[i64::MIN, -1, 0, 3, i64::MAX]);
+    at_limits!(&[usize::MIN, 1, 3, usize::MAX]);
+    for value in [i8::MIN, -127, 0, i8::MAX] {
+        attempt(|| sample::negated(value));
+    }
+    for value in [i64::MIN, -7, i64::MAX] {
+        attempt(|| sample::negated(value));
+    }
+    for (a, b) in [("", "a"), ("a", "a"), ("b", "ab")] {
+        println!("{:?} {:?}", sample::partial_order(a, b)[..4].contains(&false), sample::equality(a, b)[0]);
+        println!("{} {}", sample::order(&a.to_string(), &b.to_string())[0], sample::order(&a, &b)[3]);
+    }
+    println!("{}", sample::name_of_a_flat());
+    println!("{}", sample::boxed_both(3).area());
 }

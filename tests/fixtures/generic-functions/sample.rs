@@ -2,6 +2,14 @@ use std::collections::HashMap;
 use std::fmt::Debug;
 use std::hash::Hash;
 use std::ops::Add;
+use std::ops::AddAssign;
+use std::ops::Div;
+use std::ops::DivAssign;
+use std::ops::Mul;
+use std::ops::MulAssign;
+use std::ops::Rem;
+use std::ops::RemAssign;
+use std::ops::Sub;
 use std::ops::SubAssign;
 
 #[derive(Clone, PartialEq)]
@@ -45,7 +53,7 @@ impl Named for Square {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Flat {
     Line,
     Point,
@@ -270,4 +278,119 @@ pub fn methods(mut member: Member) -> usize {
     let same = member.put(&1u8, &1);
     let empty: Vec<u8> = Member::only(&Vec::new());
     found.len() + numbers.len() + length * 10 + same * 100 + empty.len() + Token::End.or(1usize, 0)
+}
+
+pub fn added<T: Add<Output = T>>(a: T, b: T) -> T {
+    a + b
+}
+
+pub fn added_in_place<T: AddAssign>(mut a: T, b: T) -> T {
+    a += b;
+    a
+}
+
+pub fn subtracted<T: Sub<Output = T>>(a: T, b: T) -> T {
+    a - b
+}
+
+pub fn subtracted_in_place<T: SubAssign>(mut a: T, b: T) -> T {
+    a -= b;
+    a
+}
+
+pub fn multiplied<T: Mul<Output = T>>(a: T, b: T) -> T {
+    a * b
+}
+
+pub fn multiplied_in_place<T: MulAssign>(mut a: T, b: T) -> T {
+    a *= b;
+    a
+}
+
+pub fn divided<T: Div<Output = T>>(a: T, b: T) -> T {
+    a / b
+}
+
+pub fn divided_in_place<T: DivAssign>(mut a: T, b: T) -> T {
+    a /= b;
+    a
+}
+
+pub fn remaining<T: Rem<Output = T>>(a: T, b: T) -> T {
+    a % b
+}
+
+pub fn remaining_in_place<T: RemAssign>(mut a: T, b: T) -> T {
+    a %= b;
+    a
+}
+
+pub fn negated<T: std::ops::Neg<Output = T>>(a: T) -> T {
+    -a
+}
+
+pub fn distance<T>(a: T, b: T) -> T
+where
+    T: Sub<Output = T> + PartialOrd,
+{
+    if a < b { b - a } else { a - b }
+}
+
+pub fn changed<T: AddAssign + MulAssign + Copy>(mut values: Vec<T>, by: T) -> Vec<T> {
+    values[0] += by;
+    values[1] *= by;
+    values
+}
+
+pub fn partial_order<T: PartialOrd>(a: T, b: T) -> Vec<bool> {
+    vec![a < b, a <= b, a > b, a >= b, a == b, a != b]
+}
+
+pub fn order<T: Send + Ord + Sync>(a: &T, b: &T) -> Vec<bool> {
+    vec![a < b, a <= b, a > b, a >= b, a == b, a != b]
+}
+
+pub fn equality<T: Eq + Sized>(a: T, b: T) -> Vec<bool> {
+    vec![a == b, a != b]
+}
+
+pub fn partial_equality<T: PartialEq + Debug>(a: &T, b: &T) -> Vec<bool> {
+    vec![a == b, a != b]
+}
+
+pub fn equality_of_keys<T: Eq + Hash>(a: T, b: T) -> Vec<bool> {
+    vec![a == b, a != b]
+}
+
+pub fn named_keys<T: Hash + Eq + Named + Area + Copy>(value: &T, other: &T) -> String {
+    let mut names = HashMap::new();
+    names.insert(*value, value.name());
+    names.insert(*other, other.name());
+    names[value].clone()
+}
+
+pub fn name_of_a_flat() -> String {
+    named_keys(&Flat::Line, &Flat::Point)
+}
+
+pub fn larger_area<T: Ord + Area>(a: &T, b: &T) -> u32 {
+    if a < b { b.area() } else { a.area() }
+}
+
+pub fn area_of_the_sum<T: Add<Output = T> + Area>(a: T, b: T) -> u32 {
+    (a + b).area()
+}
+
+pub struct Both<T: Area + Named> {
+    pub inside: T,
+}
+
+impl<T: Named + Area> Area for Both<T> {
+    fn area(&self) -> u32 {
+        self.inside.area() + 1
+    }
+}
+
+pub fn boxed_both(side: u32) -> Box<dyn Area> {
+    Box::new(Both { inside: Square { side } })
 }
