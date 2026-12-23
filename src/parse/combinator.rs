@@ -169,36 +169,33 @@ fn repeat<'a, T>(
     parser: impl Parser<'a, T>,
     goes_on: impl Fn(&T) -> bool,
 ) -> impl Parser<'a, Vec<T>> {
-    let next = optional(parser);
-    move |input| {
-        let steps = std::iter::successors(Some(next(input)), |step| match step {
-            Ok((Some(value), rest)) if goes_on(value) => Some(next(*rest)),
-            _ => None,
-        });
-        let steps = steps.collect::<Result<Vec<_>, Failure>>()?;
-        let rest = steps.last().map_or(input, |(_, rest)| *rest);
-        let values = steps.into_iter().filter_map(|(value, _)| value).collect();
-        Ok((values, rest))
-    }
+    let step = map(optional(parser), move |value| match value {
+        Some(value) if goes_on(&value) => ControlFlow::Continue(Some(value)),
+        last => ControlFlow::Break(last),
+    });
+    map(until_break(step), |values| {
+        values.into_iter().flatten().collect()
+    })
 }
 
 pub(crate) fn many<'a, T>(parser: impl Parser<'a, T>) -> impl Parser<'a, Vec<T>> {
     repeat(parser, |_| true)
 }
 
-pub(crate) fn until_break<'a, T, B>(
-    parser: impl Parser<'a, ControlFlow<B, T>>,
-) -> impl Parser<'a, (Vec<T>, B)> {
-    move |mut input| {
-        let mut values = Vec::new();
-        loop {
-            let (step, rest) = parser(input)?;
-            input = rest;
-            match step {
-                ControlFlow::Continue(value) => values.push(value),
-                ControlFlow::Break(last) => return Ok(((values, last), input)),
-            }
-        }
+pub(crate) fn until_break<'a, T>(
+    parser: impl Parser<'a, ControlFlow<T, T>>,
+) -> impl Parser<'a, Vec<T>> {
+    move |input| {
+        let steps = std::iter::successors(Some(parser(input)), |step| match step {
+            Ok((ControlFlow::Continue(_), rest)) => Some(parser(*rest)),
+            _ => None,
+        });
+        let steps = steps.collect::<Result<Vec<_>, Failure>>()?;
+        let rest = steps.last().map_or(input, |(_, rest)| *rest);
+        let values = steps.into_iter().map(|(step, _)| match step {
+            ControlFlow::Continue(value) | ControlFlow::Break(value) => value,
+        });
+        Ok((values.collect(), rest))
     }
 }
 
@@ -426,14 +423,14 @@ mod tests {
     }
 
     #[test]
-    fn when_until_break_with_steps_then_returns_the_values_before_the_break() {
+    fn when_until_break_with_steps_then_returns_the_values_up_to_the_break() {
         let declined = Failure::Declined(Unexpected {
             unread: 1,
             expected: ")",
         });
         let cases = [
-            (")", Ok((0, 0))),
-            ("( ( ) (", Ok((2, 1))),
+            (")", Ok((1, 0))),
+            ("( ( ) (", Ok((3, 1))),
             ("( ;", Err(declined)),
         ];
         for (source, expected) in cases {
@@ -443,7 +440,7 @@ mod tests {
                 map(symbol(")"), ControlFlow::Break),
             ));
             let parsed = until_break(step)(Input::new(&tokens));
-            let parsed = parsed.map(|((values, ()), rest)| (values.len(), rest.tokens.len()));
+            let parsed = parsed.map(|(values, rest)| (values.len(), rest.tokens.len()));
             assert_eq!(parsed, expected, "{source}");
         }
     }
