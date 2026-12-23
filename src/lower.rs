@@ -973,7 +973,7 @@ mod tests {
             functions: vec![Function {
                 name: ExportedName::from("f"),
                 type_parameters: vec![],
-                functions: vec![],
+                functions: BTreeSet::new(),
                 receiver: None,
                 parameters: vec![LocalId(0), LocalId(1)],
                 locals: vec![
@@ -1191,7 +1191,7 @@ mod tests {
                 functions: vec![Function {
                     name: name.clone(),
                     type_parameters: vec![],
-                    functions: vec![],
+                    functions: BTreeSet::new(),
                     receiver: Some(Receiver {
                         local: LocalId(0),
                         passing: Passing::Value,
@@ -1284,7 +1284,7 @@ mod tests {
                 &Function {
                     name: ExportedName::from("f"),
                     type_parameters: vec![],
-                    functions: vec![],
+                    functions: BTreeSet::new(),
                     receiver: None,
                     parameters: vec![],
                     locals: vec![],
@@ -1573,7 +1573,7 @@ mod tests {
             &Function {
                 name: ExportedName::from("f"),
                 type_parameters: vec![],
-                functions: vec![],
+                functions: BTreeSet::new(),
                 receiver: None,
                 parameters: vec![],
                 locals: vec![],
@@ -1679,7 +1679,7 @@ mod tests {
             &Function {
                 name: ExportedName::from("f"),
                 type_parameters: vec![],
-                functions: vec![],
+                functions: BTreeSet::new(),
                 receiver: None,
                 parameters: vec![],
                 locals: vec![],
@@ -1725,7 +1725,7 @@ mod tests {
             &Function {
                 name: ExportedName::from("f"),
                 type_parameters: vec![],
-                functions: vec![],
+                functions: BTreeSet::new(),
                 receiver: None,
                 parameters: vec![],
                 locals: vec![],
@@ -1830,7 +1830,7 @@ mod tests {
                 &Function {
                     name: ExportedName::from("f"),
                     type_parameters: vec![],
-                    functions: vec![],
+                    functions: BTreeSet::new(),
                     receiver: None,
                     parameters: vec![LocalId(0)],
                     locals: vec![Local {
@@ -1869,7 +1869,7 @@ mod tests {
                 &Function {
                     name: ExportedName::from("f"),
                     type_parameters: vec![],
-                    functions: vec![],
+                    functions: BTreeSet::new(),
                     receiver: None,
                     parameters: vec![],
                     locals: vec![Local {
@@ -1921,7 +1921,7 @@ mod tests {
             &Function {
                 name: ExportedName::from("f"),
                 type_parameters: vec![],
-                functions: vec![],
+                functions: BTreeSet::new(),
                 receiver: None,
                 parameters: vec![first],
                 locals: [first, second, third]
@@ -2048,7 +2048,7 @@ mod tests {
                 &Function {
                     name: ExportedName::from("f"),
                     type_parameters: vec![],
-                    functions: vec![],
+                    functions: BTreeSet::new(),
                     receiver: None,
                     parameters: vec![LocalId(0)],
                     locals: vec![Local {
@@ -2092,7 +2092,7 @@ mod tests {
             &Function {
                 name: ExportedName::from("f"),
                 type_parameters: vec![],
-                functions: vec![],
+                functions: BTreeSet::new(),
                 receiver: None,
                 parameters: vec![],
                 locals: vec![],
@@ -2183,7 +2183,7 @@ mod tests {
                 &Function {
                     name: ExportedName::from("f"),
                     type_parameters: vec![],
-                    functions: vec![],
+                    functions: BTreeSet::new(),
                     receiver: None,
                     parameters: vec![LocalId(0)],
                     locals: vec![Local {
@@ -2232,7 +2232,7 @@ mod tests {
                 &Function {
                     name: ExportedName::from("f"),
                     type_parameters: vec![],
-                    functions: vec![],
+                    functions: BTreeSet::new(),
                     receiver: None,
                     parameters: vec![LocalId(0)],
                     locals: vec![Local {
@@ -2278,7 +2278,7 @@ mod tests {
             &Function {
                 name: ExportedName::from("f"),
                 type_parameters: vec![],
-                functions: vec![],
+                functions: BTreeSet::new(),
                 receiver: None,
                 parameters: vec![first],
                 locals: ["a", "b"]
@@ -2406,7 +2406,7 @@ mod tests {
                 &Function {
                     name: ExportedName::from("f"),
                     type_parameters: vec![],
-                    functions: vec![],
+                    functions: BTreeSet::new(),
                     receiver: None,
                     parameters: vec![],
                     locals: vec![Local {
@@ -2490,7 +2490,7 @@ mod tests {
             &Function {
                 name: ExportedName::from("f"),
                 type_parameters: vec![],
-                functions: vec![],
+                functions: BTreeSet::new(),
                 receiver: None,
                 parameters: vec![LocalId(0)],
                 locals: vec![Local {
@@ -2580,7 +2580,7 @@ mod tests {
             &Function {
                 name: ExportedName::from("f"),
                 type_parameters: vec![],
-                functions: vec![],
+                functions: BTreeSet::new(),
                 receiver: None,
                 parameters: vec![],
                 locals: vec![],
@@ -2691,7 +2691,7 @@ mod tests {
                     &Function {
                         name: ExportedName::from("f"),
                         type_parameters: vec![],
-                        functions: vec![],
+                        functions: BTreeSet::new(),
                         receiver: None,
                         parameters: vec![first],
                         locals: ["a", "b"]
@@ -2736,7 +2736,7 @@ mod tests {
             &Function {
                 name: ExportedName::from("f"),
                 type_parameters: vec![],
-                functions: vec![],
+                functions: BTreeSet::new(),
                 receiver: None,
                 parameters: vec![first],
                 locals: ["a", "a"]
@@ -2849,7 +2849,7 @@ mod tests {
                 &Function {
                     name: ExportedName::from("f"),
                     type_parameters: vec![],
-                    functions: vec![],
+                    functions: BTreeSet::new(),
                     receiver: None,
                     parameters: vec![LocalId(0)],
                     locals: vec![Local {
@@ -2899,7 +2899,7 @@ mod tests {
             &Function {
                 name: ExportedName::from("f"),
                 type_parameters: vec![],
-                functions: vec![],
+                functions: BTreeSet::new(),
                 receiver: None,
                 parameters: vec![],
                 locals: vec![],

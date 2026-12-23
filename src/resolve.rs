@@ -3,11 +3,10 @@ mod generics;
 mod inference;
 mod unknowns;
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::hash::Hash;
 use std::rc::Rc;
 
-use crate::at_least_one::AtLeastOne;
 use crate::error::{Error, Reason};
 use crate::names::ExportedName;
 use crate::primitive::{Ability, Derived, Integer};
@@ -199,7 +198,7 @@ impl Signature {
         let written = signature.parameters.iter().chain(&signature.result);
         let compared = written.chain(&own);
         let compared = compared.flat_map(|ty| compared_in(declarations, ty));
-        let compared: Vec<ParameterId> = compared.collect();
+        let compared: HashSet<ParameterId> = compared.collect();
         Ok((raised(parameters, compared), signature))
     }
 }
@@ -591,13 +590,13 @@ pub(crate) fn resolve(source: &syntax::File) -> Result<Program, Error> {
         let methods = declaration.derives.iter().filter_map(|derived| {
             let fields = declaration.fields().into_iter();
             let used = fields.flat_map(|field| context.with_functions(*derived, &field.ty));
-            let used: HashSet<ParameterId> = used.collect();
-            let functions = (0..declaration.parameters.len()).map(ParameterId);
-            let functions = functions.filter(|id| used.contains(id));
-            let functions: Vec<ParameterId> = functions.collect();
+            let functions: BTreeSet<ParameterId> = used.collect();
             let needed = match sharing.of(*derived).contains(&TypeId(id)) {
                 true => Needed::Always(functions),
-                false => Needed::WithFunctions(AtLeastOne::new(functions)?),
+                false => Needed::WithFunctions {
+                    first: functions.first().copied()?,
+                    more: functions.into_iter().skip(1).collect(),
+                },
             };
             Some(DerivedMethod {
                 derived: *derived,
@@ -866,7 +865,7 @@ fn with_functions(
         });
         let functions = functions
             .filter(|(parameter, derived)| known.contains(&(Node(of, *parameter), *derived)));
-        let functions: Vec<(ParameterId, Derived)> = functions.collect();
+        let functions: BTreeSet<(ParameterId, Derived)> = functions.collect();
         let is_method = function
             .receiver
             .is_some_and(|receiver| receiver.position == Position::BeforeName);
@@ -1141,7 +1140,7 @@ mod tests {
             let expected = Function {
                 name: ExportedName::from("f"),
                 type_parameters: vec![],
-                functions: vec![],
+                functions: BTreeSet::new(),
                 receiver: None,
                 parameters: vec![LocalId(0)],
                 locals: vec![Local {

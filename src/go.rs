@@ -85,7 +85,7 @@ pub(crate) struct TypeParameter {
 #[derive(Debug, PartialEq)]
 pub(crate) struct Constraint {
     pub(crate) ability: Ability,
-    pub(crate) traits: Vec<ExportedName>,
+    pub(crate) traits: BTreeSet<ExportedName>,
 }
 
 #[derive(Debug, Clone, PartialEq)]

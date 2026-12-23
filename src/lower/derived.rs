@@ -38,7 +38,7 @@ impl Support<'_> {
                         (argument, self.derivation(derived, argument))
                     });
                 let functions: Vec<_> = functions.collect();
-                if matches!(method.needed, Needed::WithFunctions(_))
+                if matches!(method.needed, Needed::WithFunctions { .. })
                     && functions.iter().all(|(_, by)| by.is_none())
                 {
                     return None;
@@ -129,7 +129,7 @@ impl Support<'_> {
     pub(super) fn taken(
         &mut self,
         scope: &mut Scope,
-        functions: &[(ParameterId, Derived)],
+        functions: &BTreeSet<(ParameterId, Derived)>,
     ) -> Vec<(LocalName, go::Type)> {
         let functions = functions.iter().map(|(id, derived)| {
             let of = &self.named.parameters[id.0];
@@ -221,7 +221,7 @@ impl Support<'_> {
             .functions()
             .into_iter()
             .map(|id| (id, method.derived));
-        let functions: Vec<(ParameterId, Derived)> = functions.collect();
+        let functions: BTreeSet<(ParameterId, Derived)> = functions.collect();
         self.taken(&mut Scope::default(), &functions)
     }
 

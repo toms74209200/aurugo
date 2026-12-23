@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 use std::rc::Rc;
 
 use crate::at_least_one::AtLeastOne;
@@ -117,15 +117,18 @@ pub(crate) struct DerivedMethod {
 
 #[derive(Debug, PartialEq)]
 pub(crate) enum Needed {
-    Always(Vec<ParameterId>),
-    WithFunctions(AtLeastOne<ParameterId>),
+    Always(BTreeSet<ParameterId>),
+    WithFunctions {
+        first: ParameterId,
+        more: BTreeSet<ParameterId>,
+    },
 }
 
 impl Needed {
-    pub(crate) fn functions(&self) -> Vec<ParameterId> {
+    pub(crate) fn functions(&self) -> BTreeSet<ParameterId> {
         match self {
             Needed::Always(functions) => functions.clone(),
-            Needed::WithFunctions(functions) => functions.iter().copied().collect(),
+            Needed::WithFunctions { first, more } => more.iter().chain([first]).copied().collect(),
         }
     }
 }
@@ -179,7 +182,7 @@ pub(crate) struct Function {
     pub(crate) type_parameters: Vec<TypeParameter>,
     pub(crate) receiver: Option<Receiver>,
     pub(crate) parameters: Vec<LocalId>,
-    pub(crate) functions: Vec<(ParameterId, Derived)>,
+    pub(crate) functions: BTreeSet<(ParameterId, Derived)>,
     pub(crate) locals: Vec<Local<Type>>,
     pub(crate) result: Option<Type>,
     pub(crate) body: Block<Type>,
@@ -194,7 +197,7 @@ pub(crate) struct TypeParameter {
 #[derive(Debug, Clone, Default, PartialEq)]
 pub(crate) struct Constraint {
     pub(crate) ability: Ability,
-    pub(crate) traits: Vec<TraitId>,
+    pub(crate) traits: BTreeSet<TraitId>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -321,13 +324,13 @@ impl Type {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) struct TypeId(pub(crate) usize);
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(crate) struct TraitId(pub(crate) usize);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) struct FunctionId(pub(crate) usize);
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(crate) struct ParameterId(pub(crate) usize);
 
 #[derive(Debug, Clone, PartialEq)]

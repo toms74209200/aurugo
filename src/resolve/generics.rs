@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::hash::Hash;
 
 use crate::error::{Error, Reason};
@@ -44,8 +44,7 @@ impl BoundedParameter {
                 self.is_compared |= ability == Ability::Ordered;
                 self.constraint.ability = self.constraint.ability.max(ability);
             }
-            Meaning::Trait(bound) if self.constraint.traits.contains(&bound) => {}
-            Meaning::Trait(bound) => self.constraint.traits.push(bound),
+            Meaning::Trait(bound) => self.constraint.traits.extend([bound]),
         }
         self
     }
@@ -175,7 +174,7 @@ pub(super) fn in_keys(ty: &Type) -> Vec<(Keyed, ParameterId)> {
     keys.chain(inside).collect()
 }
 
-pub(super) fn compared_in(declarations: &[Declaration<'_>], ty: &Type) -> Vec<ParameterId> {
+pub(super) fn compared_in(declarations: &[Declaration<'_>], ty: &Type) -> HashSet<ParameterId> {
     let keys = in_keys(ty).into_iter().filter(|(keyed, _)| match keyed {
         Keyed::Map => true,
         Keyed::By(id, ParameterId(of)) => {
@@ -280,7 +279,7 @@ impl Context<'_> {
         let misfit = match ty {
             Type::HashMap(key, _) => {
                 let ability = Ability::Comparable;
-                let traits = Vec::new();
+                let traits = BTreeSet::new();
                 self.misfit(&Constraint { ability, traits }, key)
             }
             Type::Defined(id, arguments) => {
@@ -315,13 +314,13 @@ impl Context<'_> {
         }
     }
 
-    pub(super) fn with_functions(self, derived: Derived, ty: &Type) -> Vec<ParameterId> {
+    pub(super) fn with_functions(self, derived: Derived, ty: &Type) -> HashSet<ParameterId> {
         match (ty, derived) {
             (Type::Parameter(id), _) => {
                 let needs = self.parameters[id.0].needs_function(derived);
                 needs.then_some(*id).into_iter().collect()
             }
-            (Type::Reference(_) | Type::Slice(_), Derived::Clone) => Vec::new(),
+            (Type::Reference(_) | Type::Slice(_), Derived::Clone) => HashSet::new(),
             (Type::Defined(id, arguments), _) => {
                 let parameters = &self.declarations[id.0].parameters;
                 let arguments = arguments.iter().zip(parameters);

@@ -2,7 +2,7 @@ mod matching;
 mod methods;
 mod statements;
 
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 
 use crate::error::{Error, Reason};
 use crate::library::Constructor;
@@ -62,7 +62,7 @@ pub(crate) struct Resolved {
     pub(super) function: Function,
     pub(super) line: usize,
     pub(super) is_of_interface: bool,
-    pub(super) needed: Vec<(ParameterId, Derived)>,
+    pub(super) needed: HashSet<(ParameterId, Derived)>,
     pub(super) mentioned: Vec<Mentioned>,
 }
 
@@ -71,7 +71,7 @@ pub(super) struct Mentioned {
     pub(super) parameter: ParameterId,
     pub(super) by: Node,
     pub(super) is_inside: bool,
-    pub(super) with_functions: Vec<Derived>,
+    pub(super) with_functions: HashSet<Derived>,
 }
 
 impl Resolved {
@@ -301,7 +301,7 @@ pub(crate) fn function(
         type_parameters: type_parameters.iter().map(TypeParameter::from).collect(),
         receiver,
         parameters,
-        functions: Vec::new(),
+        functions: BTreeSet::new(),
         locals: locals.collect(),
         result: signature.result.clone(),
         body: Block::from(body).map(

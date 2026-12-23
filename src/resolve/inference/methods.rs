@@ -1,3 +1,5 @@
+use std::collections::BTreeSet;
+
 use crate::error::{Error, Reason};
 use crate::primitive::Derived;
 use crate::program::{
@@ -53,7 +55,7 @@ impl<'a> Inference<'a> {
         let receiver = self.receiver(receiver)?;
         let (_, value) = self.unknowns.behind(receiver.ty);
         let name = method.name.text.as_str();
-        let of_traits = |traits: &[TraitId]| {
+        let of_traits = |traits: &BTreeSet<TraitId>| {
             let methods = traits.iter().map(|id| self.items.methods.get(&(*id, name)));
             methods.flatten().next().map(|declared| {
                 let receiver = (declared.receiver, Position::BeforeName);
@@ -70,7 +72,7 @@ impl<'a> Inference<'a> {
                     ))
                 })
             }
-            Value::Object(id) => of_traits(&[id]),
+            Value::Object(id) => of_traits(&BTreeSet::from([id])),
             Value::Parameter(id) => of_traits(&self.parameters[id.0].constraint.traits),
             _ => None,
         };

@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::convert::Infallible;
 use std::rc::Rc;
 
@@ -182,7 +182,7 @@ impl<'a> Unknowns<'a> {
             ty: Inferred::Value(Value::Open(key)),
             constraint: Constraint {
                 ability: Ability::Comparable,
-                traits: Vec::new(),
+                traits: BTreeSet::new(),
             },
         });
     }

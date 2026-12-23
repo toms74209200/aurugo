@@ -438,6 +438,10 @@ mod tests {
                 "(self P[T, U]) F() P[T, U] {\n\treturn P[T, U]{A: self.A, B: self.B}\n",
             ),
             ("impl<T> M<T> { fn f(self) {} }", "(self M[T]) F() {"),
+            (
+                "impl<T: C + A + C> Q<T> { fn f(self) {} }",
+                "(self Q[T]) F() {",
+            ),
             ("impl<T> E<T> { fn f(self) {} }", "EF[T any](self E[T]) {"),
             (
                 "impl<T> A for P<T, T> { fn a(&self) {} }",
@@ -445,7 +449,7 @@ mod tests {
             ),
         ];
         for (source, expected) in cases {
-            let types = "struct P<A, B> { a: A, b: B } struct M<T> { a: HashMap<T, u8> } enum E<T> { A(T) } trait A { fn a(&self); }";
+            let types = "struct P<A, B> { a: A, b: B } struct M<T> { a: HashMap<T, u8> } enum E<T> { A(T) } trait A { fn a(&self); } trait C {} struct Q<T: A + C> { a: T }";
             let source = format!("{types} {source}");
             let program = resolve(&parse(&source).unwrap()).unwrap();
             let package = format!("p{}", RandomState::new().hash_one("package"));
