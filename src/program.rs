@@ -129,6 +129,13 @@ pub(crate) struct Function {
 pub(crate) struct Receiver {
     pub(crate) local: LocalId,
     pub(crate) passing: Passing,
+    pub(crate) position: Position,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum Position {
+    BeforeName,
+    FirstParameter,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -325,11 +332,13 @@ pub(crate) enum Callee<T, I = Integer> {
         receiver: Box<Expr<T, I>>,
         name: ExportedName,
     },
-    Changing {
-        place: Place<T, I>,
-        of: T,
-        name: ExportedName,
-    },
+}
+
+#[derive(Debug, PartialEq)]
+pub(crate) struct ChangingCall<T, I = Integer> {
+    pub(crate) position: Position,
+    pub(crate) name: ExportedName,
+    pub(crate) arguments: Vec<Expr<T, I>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -352,6 +361,7 @@ pub(crate) enum Change<T, I = Integer> {
     Push(Expr<T, I>),
     Insert { key: Expr<T, I>, value: Expr<T, I> },
     Remove(Expr<T, I>),
+    Call(ChangingCall<T, I>),
 }
 
 #[derive(Debug, PartialEq)]
@@ -362,6 +372,7 @@ pub(crate) enum Taking<T, I = Integer> {
         value: Box<Expr<T, I>>,
     },
     Removed(Box<Expr<T, I>>),
+    Call(ChangingCall<T, I>),
 }
 
 #[derive(Debug, PartialEq)]
@@ -663,6 +674,7 @@ impl<T, I> Statement<T, I> {
                 let mut values = match change {
                     Change::Push(value) | Change::Remove(value) => vec![value],
                     Change::Insert { key, value } => vec![key, value],
+                    Change::Call(call) => call.arguments.iter().collect(),
                 }
                 .into_iter();
                 place.any(holds) || values.any(|value| value.any(holds))
@@ -701,6 +713,7 @@ impl<T, I> Statement<T, I> {
                         value: value.map(ty, integer, read),
                     },
                     Change::Remove(key) => Change::Remove(key.map(ty, integer, read)),
+                    Change::Call(call) => Change::Call(call.map(ty, integer, read)),
                 },
             },
             Statement::Assign { place, value } => Statement::Assign {
@@ -722,20 +735,13 @@ impl<T, I> Statement<T, I> {
 
 impl<T, I> Call<T, I> {
     fn any(&self, holds: &impl Fn(&T) -> bool) -> bool {
-        let in_place = match &self.callee {
-            Callee::Function(_) | Callee::Method { .. } => false,
-            Callee::Changing { place, .. } => place.any(holds),
-        };
-        in_place
-            || self
-                .operands()
-                .into_iter()
-                .any(|operand| operand.any(holds))
+        let mut operands = self.operands().into_iter();
+        operands.any(|operand| operand.any(holds))
     }
 
     pub(crate) fn operands(&self) -> Vec<&Expr<T, I>> {
         let receiver = match &self.callee {
-            Callee::Function(_) | Callee::Changing { .. } => None,
+            Callee::Function(_) => None,
             Callee::Method { receiver, .. } => Some(&**receiver),
         };
         receiver.into_iter().chain(&self.arguments).collect()
@@ -756,12 +762,24 @@ impl<T, I> Call<T, I> {
                     receiver: Box::new(receiver.map(ty, integer, read)),
                     name,
                 },
-                Callee::Changing { place, of, name } => Callee::Changing {
-                    place: place.map(ty, integer, read),
-                    of: ty(of),
-                    name,
-                },
             },
+            arguments: arguments.collect(),
+        }
+    }
+}
+
+impl<T, I> ChangingCall<T, I> {
+    fn map<U, J>(
+        self,
+        ty: &impl Fn(T) -> U,
+        integer: &impl Fn(I) -> J,
+        read: &HashSet<LocalId>,
+    ) -> ChangingCall<U, J> {
+        let arguments = self.arguments.into_iter();
+        let arguments = arguments.map(|argument| argument.map(ty, integer, read));
+        ChangingCall {
+            position: self.position,
+            name: self.name,
             arguments: arguments.collect(),
         }
     }
@@ -916,8 +934,9 @@ impl<T, I> Expr<T, I> {
             Kind::Taking { place, taking } => {
                 let values = match taking {
                     Taking::Last => Vec::new(),
-                    Taking::Replaced { key, value } => vec![key, value],
-                    Taking::Removed(key) => vec![key],
+                    Taking::Replaced { key, value } => vec![&**key, value],
+                    Taking::Removed(key) => vec![&**key],
+                    Taking::Call(call) => call.arguments.iter().collect(),
                 };
                 place.any(holds) || values.into_iter().any(|value| value.any(holds))
             }
@@ -1038,6 +1057,7 @@ impl<T, I> Expr<T, I> {
                         value: Box::new(value.map(ty, integer, read)),
                     },
                     Taking::Removed(key) => Taking::Removed(Box::new(key.map(ty, integer, read))),
+                    Taking::Call(call) => Taking::Call(call.map(ty, integer, read)),
                 },
             },
             Kind::List(elements) => {

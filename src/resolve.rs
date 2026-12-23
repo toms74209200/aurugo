@@ -10,8 +10,8 @@ use crate::error::{Error, Reason};
 use crate::names::ExportedName;
 use crate::primitive::{Derived, Integer};
 use crate::program::{
-    Content, Definition, Function, Interface, InterfaceMethod, Need, Passing, Program, Storage,
-    StoredField, TooManyParts, TraitId, Type, TypeId,
+    Content, Definition, Function, Interface, InterfaceMethod, Need, Passing, Position, Program,
+    Storage, StoredField, TooManyParts, TraitId, Type, TypeId,
 };
 use crate::syntax;
 
@@ -67,10 +67,10 @@ struct Declaration<'a> {
 }
 
 impl Declaration<'_> {
-    fn has_go_methods(&self) -> bool {
+    fn receiver_position(&self) -> Position {
         match self.inside {
-            Inside::Struct(_) | Inside::Units(_) => true,
-            Inside::Variants(_) => false,
+            Inside::Struct(_) | Inside::Units(_) => Position::BeforeName,
+            Inside::Variants(_) => Position::FirstParameter,
         }
     }
 
@@ -182,7 +182,7 @@ struct Associated {
 #[derive(Clone, Copy)]
 struct Owner {
     ty: TypeId,
-    receiver: Option<syntax::Receiver>,
+    receiver: Option<(syntax::Receiver, Position)>,
 }
 
 pub(crate) fn resolve(source: &syntax::File) -> Result<Program, Error> {
@@ -351,8 +351,10 @@ pub(crate) fn resolve(source: &syntax::File) -> Result<Program, Error> {
     let functions = associated.iter().chain(&conversions);
     let functions = functions.map(|(source, associated)| {
         let Associated { owner, signature } = associated;
-        let is_go_method = owner.receiver.is_some() && declarations[owner.ty.0].has_go_methods();
-        let of = is_go_method.then_some(owner.ty);
+        let of = match owner.receiver {
+            Some((_, Position::BeforeName)) => Some(owner.ty),
+            Some((_, Position::FirstParameter)) | None => None,
+        };
         ((of, signature.name.clone()), source.signature.name.line)
     });
     let names = names.chain(fields).chain(functions);

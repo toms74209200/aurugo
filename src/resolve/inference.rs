@@ -10,7 +10,7 @@ use crate::names::ExportedName;
 use crate::primitive::{Arithmetic, Derived, Integer, Operator, Sign};
 use crate::program::{
     Block, Call, Callee, Constructed, Control, Expr, Failure, Function, Kind, Local, LocalId,
-    Lookup, Passing, Receiver, Statement, StoredField, StrMethod, Type, TypeId, Usage,
+    Lookup, Passing, Position, Receiver, Statement, StoredField, StrMethod, Type, TypeId, Usage,
 };
 use crate::resolve::inference::methods::Sought;
 use crate::resolve::inference::statements::{Enclosing, End, Evaluated};
@@ -110,9 +110,11 @@ pub(crate) fn function(
 ) -> Result<Function, Error> {
     let mut unknowns = Unknowns::default();
     let receiver = owner.and_then(|owner| {
+        let (receiver, position) = owner.receiver?;
         Some(Receiver {
             local: LocalId(0),
-            passing: match owner.receiver? {
+            position,
+            passing: match receiver {
                 syntax::Receiver::Value | syntax::Receiver::Reference => Passing::Value,
                 syntax::Receiver::Changing => Passing::Pointer,
             },
@@ -120,7 +122,8 @@ pub(crate) fn function(
     });
     let own = owner.and_then(|Owner { ty, receiver }| {
         let ty = Inferred::Value(Value::Defined(ty));
-        let ty = match receiver? {
+        let (receiver, _) = receiver?;
+        let ty = match receiver {
             syntax::Receiver::Value => ty,
             syntax::Receiver::Reference | syntax::Receiver::Changing => {
                 unknowns.reference(written.name.line, ty)
@@ -151,6 +154,7 @@ pub(crate) fn function(
             Some(Receiver {
                 local,
                 passing: Passing::Pointer,
+                ..
             }) => Some(local),
             _ => None,
         },
@@ -322,20 +326,17 @@ impl<'a> Inference<'a> {
     fn called(
         &mut self,
         line: usize,
-        rust_name: &str,
-        (callee, signature): (Callee<Inferred, Unknown>, &Signature),
-        arguments: &[syntax::Expr],
-    ) -> Result<Evaluated, Error> {
-        let arguments = self.arguments(line, rust_name, signature, arguments)?;
-        let call = Call { callee, arguments };
-        Ok(match &signature.result {
+        signature: &Signature,
+        call: Call<Inferred, Unknown>,
+    ) -> Evaluated {
+        match &signature.result {
             None => Statement::Call(call).into(),
             Some(result) => {
                 let ty = self.unknowns.declared(line, result);
                 let kind = Kind::Call(call);
                 Expr { ty, kind }.into()
             }
-        })
+        }
     }
 
     fn arguments(
@@ -631,7 +632,7 @@ impl<'a> Inference<'a> {
             _ => return Ok(expr),
         };
         let declaration = &self.items.declarations[id.0];
-        if !declaration.has_go_methods() {
+        if declaration.receiver_position() == Position::FirstParameter {
             let construct = "dyn of the enum";
             let name = declaration.rust_name.text.clone();
             let reason = Reason::Meaning { construct, name };

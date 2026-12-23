@@ -2,6 +2,7 @@ use std::collections::{HashMap, HashSet};
 
 use crate::error::{Error, Reason};
 use crate::names::ExportedName;
+use crate::program::Position;
 use crate::resolve::{
     Associated, Declaration, DeclaredMethod, DeclaredTrait, Owner, Signature, Source, Types,
 };
@@ -105,11 +106,13 @@ pub(super) fn functions<'a>(
         });
         let functions = written.chain(provided).map(|(receiver, source)| {
             let rust_name = source.signature.name.text.as_str();
-            let is_go_method = receiver.is_some() && declaration.has_go_methods();
-            let name = match (is_go_method, names.get(rust_name)) {
-                (false, _) => ExportedName::inside(&declaration.rust_name.text, rust_name),
-                (true, Some(name)) => (*name).clone(),
-                (true, None) => method(&[declaration], rust_name),
+            let receiver = receiver.map(|receiver| (receiver, declaration.receiver_position()));
+            let name = match (receiver, names.get(rust_name)) {
+                (None | Some((_, Position::FirstParameter)), _) => {
+                    ExportedName::inside(&declaration.rust_name.text, rust_name)
+                }
+                (Some((_, Position::BeforeName)), Some(name)) => (*name).clone(),
+                (Some((_, Position::BeforeName)), None) => method(&[declaration], rust_name),
             };
             let signature = Signature::new(types, name, source.signature)?;
             let owner = Owner { ty, receiver };
@@ -150,7 +153,7 @@ pub(super) fn conversions<'a>(
             let rust_name = &declarations[ty.0].rust_name.text;
             let name = ExportedName::inside(rust_name, &format!("from_{from}"));
             let signature = Signature::new(types, name, signature)?;
-            let receiver = function.receiver;
+            let receiver = None;
             let owner = Owner { ty, receiver };
             Ok((source, Associated { owner, signature }))
         })
@@ -189,7 +192,8 @@ fn words(ty: &syntax::Type) -> String {
 fn method(declarations: &[&Declaration<'_>], rust_name: &str) -> ExportedName {
     let name = ExportedName::from(rust_name);
     let declarations = declarations.iter();
-    let mut declarations = declarations.filter(|declaration| declaration.has_go_methods());
+    let mut declarations =
+        declarations.filter(|declaration| declaration.receiver_position() == Position::BeforeName);
     let is_field = declarations.any(|declaration| {
         let fields = declaration.fields();
         fields.iter().any(|field| field.stored.name == name)
@@ -205,31 +209,51 @@ mod tests {
     use crate::error::{Error, Reason};
     use crate::names::ExportedName;
     use crate::parse::parse;
-    use crate::program::{LocalId, Passing, Receiver};
+    use crate::program::{LocalId, Passing, Position, Receiver};
     use crate::resolve::resolve;
 
     #[test]
     fn when_functions_with_each_kind_of_type_then_returns_their_go_names() {
         let cases = [
-            ("struct S { b: u8 }", "fn f() {}", "SF", false),
-            ("struct S { b: u8 }", "fn f(&self) {}", "F", true),
-            ("struct S { b: u8 }", "fn b(&self) {}", "GetB", true),
-            ("struct S { b: u8 }", "fn b() {}", "SB", false),
-            ("enum S { B }", "fn f(self) {}", "F", true),
-            ("enum S { B }", "fn f() {}", "SF", false),
-            ("enum S { B(u8) }", "fn f(self) {}", "SF", true),
+            ("struct S { b: u8 }", "fn f() {}", "SF", None),
+            (
+                "struct S { b: u8 }",
+                "fn f(&self) {}",
+                "F",
+                Some(Position::BeforeName),
+            ),
+            (
+                "struct S { b: u8 }",
+                "fn b(&self) {}",
+                "GetB",
+                Some(Position::BeforeName),
+            ),
+            ("struct S { b: u8 }", "fn b() {}", "SB", None),
+            (
+                "enum S { B }",
+                "fn f(self) {}",
+                "F",
+                Some(Position::BeforeName),
+            ),
+            ("enum S { B }", "fn f() {}", "SF", None),
+            (
+                "enum S { B(u8) }",
+                "fn f(self) {}",
+                "SF",
+                Some(Position::FirstParameter),
+            ),
         ];
-        for (definition, function, name, has_receiver) in cases {
+        for (definition, function, name, position) in cases {
             let source = format!("{definition} impl S {{ {function} }}");
             let program = resolve(&parse(&source).unwrap()).unwrap();
             let functions = program.functions.iter();
             let functions = functions.map(|function| (&function.name, function.receiver));
             let functions: Vec<_> = functions.collect();
-            let receiver = Receiver {
+            let receiver = position.map(|position| Receiver {
                 local: LocalId(0),
                 passing: Passing::Value,
-            };
-            let receiver = has_receiver.then_some(receiver);
+                position,
+            });
             let expected = [(&ExportedName::from(name), receiver)];
             assert_eq!(functions, expected, "{source}");
         }

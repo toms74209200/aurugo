@@ -1,8 +1,8 @@
 use crate::error::{Error, Reason};
 use crate::primitive::{Arithmetic, Division};
 use crate::program::{
-    Block, Callee, Change, Control, Expr, Kind, Let, LocalId, Lookup, LoopForm, LoopId, Parts,
-    Place, Statement, Step, Taking,
+    Block, Call, Callee, Change, Control, Expr, Kind, Let, LocalId, Lookup, LoopForm, LoopId,
+    Parts, Place, Statement, Step, Taking,
 };
 use crate::resolve::inference::{Inference, OpenExpr, common};
 use crate::resolve::unknowns::{Inferred, Unknown, Value};
@@ -517,8 +517,9 @@ impl Inference<'_> {
                 function,
                 arguments,
             } if let Some(signature) = self.items.functions.get(function.as_str()) => {
+                let arguments = self.arguments(line, function, signature, arguments)?;
                 let callee = Callee::Function(signature.name.clone());
-                self.called(line, function, (callee, signature), arguments)
+                Ok(self.called(line, signature, Call { callee, arguments }))
             }
             syntax::Kind::Variant { path, fields }
                 if let Some((associated, arguments)) = self.associated(path, fields) =>
@@ -527,8 +528,9 @@ impl Inference<'_> {
                 let rust_name = &path.variant.text;
                 match (owner.receiver, arguments) {
                     (None, _) => {
+                        let arguments = self.arguments(line, rust_name, signature, arguments)?;
                         let callee = Callee::Function(signature.name.clone());
-                        self.called(line, rust_name, (callee, signature), arguments)
+                        Ok(self.called(line, signature, Call { callee, arguments }))
                     }
                     (Some(passed), [receiver, arguments @ ..]) => {
                         let receiver = self.expr(receiver, None)?;

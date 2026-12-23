@@ -1,10 +1,12 @@
 use crate::error::{Error, Reason};
 use crate::primitive::Derived;
-use crate::program::{Call, Callee, Change, Expr, Kind, Lookup, Size, Statement, Taking};
+use crate::program::{
+    Call, Callee, Change, ChangingCall, Expr, Kind, Lookup, Position, Size, Statement, Taking,
+};
 use crate::resolve::inference::statements::{End, Evaluated};
 use crate::resolve::inference::{Inference, Obligation, OpenExpr, str_method};
 use crate::resolve::unknowns::{Inferred, Mismatch, Origin, Slot, Value};
-use crate::resolve::{Associated, Inside, Signature};
+use crate::resolve::{Associated, DeclaredMethod, Inside, Signature};
 use crate::syntax;
 
 pub(super) struct Sought {
@@ -58,7 +60,13 @@ impl Inference<'_> {
             }
             Value::Object(id) => {
                 let declared = self.items.methods.get(&(id, name));
-                declared.map(|declared| (declared.receiver, &declared.signature))
+                declared.map(
+                    |DeclaredMethod {
+                         receiver,
+                         signature,
+                         ..
+                     }| { ((*receiver, Position::BeforeName), signature) },
+                )
             }
             _ => None,
         };
@@ -195,27 +203,48 @@ impl Inference<'_> {
         line: usize,
         rust_name: &str,
         receiver: OpenExpr,
-        (passed, signature): (syntax::Receiver, &Signature),
+        ((passed, position), signature): ((syntax::Receiver, Position), &Signature),
         arguments: &[syntax::Expr],
     ) -> Result<Evaluated, Error> {
         let name = signature.name.clone();
-        let callee = match passed {
-            syntax::Receiver::Changing => {
-                let of = receiver.ty;
-                let place = self.changed_inside(receiver).ok_or_else(|| {
-                    let construct = "target of the method";
-                    let name = rust_name.to_string();
-                    let reason = Reason::Meaning { construct, name };
-                    Error { line, reason }
-                })?;
-                Callee::Changing { place, of, name }
-            }
-            syntax::Receiver::Value | syntax::Receiver::Reference => Callee::Method {
-                receiver: Box::new(receiver),
+        if passed == syntax::Receiver::Changing {
+            let place = self.changed_inside(receiver).ok_or_else(|| {
+                let construct = "target of the method";
+                let name = rust_name.to_string();
+                let reason = Reason::Meaning { construct, name };
+                Error { line, reason }
+            })?;
+            let call = ChangingCall {
+                position,
                 name,
+                arguments: self.arguments(line, rust_name, signature, arguments)?,
+            };
+            return Ok(match &signature.result {
+                None => {
+                    let change = Change::Call(call);
+                    Statement::Change { place, change }.into()
+                }
+                Some(result) => {
+                    let ty = self.unknowns.declared(line, result);
+                    let taking = Taking::Call(call);
+                    let kind = Kind::Taking { place, taking };
+                    Expr { ty, kind }.into()
+                }
+            });
+        }
+        let arguments = self.arguments(line, rust_name, signature, arguments)?;
+        let call = match position {
+            Position::BeforeName => {
+                let receiver = Box::new(receiver);
+                let callee = Callee::Method { receiver, name };
+                Call { callee, arguments }
+            }
+            Position::FirstParameter => Call {
+                callee: Callee::Function(name),
+                arguments: std::iter::once(receiver).chain(arguments).collect(),
             },
         };
-        self.called(line, rust_name, (callee, signature), arguments)
+        Ok(self.called(line, signature, call))
     }
 
     fn receiver(&mut self, source: &syntax::Expr) -> Result<OpenExpr, Error> {
@@ -286,7 +315,12 @@ impl Inference<'_> {
 #[cfg(test)]
 mod tests {
     use crate::error::{Error, Reason};
+    use crate::names::ExportedName;
     use crate::parse::parse;
+    use crate::program::{
+        Call, Callee, Change, ChangingCall, Expr, Kind, LocalId, Place, Position, Statement, Type,
+        TypeId,
+    };
     use crate::resolve::resolve;
 
     #[test]
@@ -586,6 +620,74 @@ mod tests {
             let reason = Reason::Meaning { construct, name };
             let expected = Err(Error { line: 1, reason });
             assert_eq!(resolve(&parse(&source).unwrap()), expected, "{body}");
+        }
+    }
+
+    #[test]
+    fn when_called_on_with_each_position_then_returns_the_receiver_there() {
+        let name = ExportedName::from;
+        let receiver = || Expr {
+            ty: Type::Defined(TypeId(0)),
+            kind: Kind::Local(LocalId(0)),
+        };
+        let argument = || Expr {
+            ty: Type::Bool,
+            kind: Kind::Local(LocalId(1)),
+        };
+        let place = || Place {
+            local: LocalId(0),
+            steps: vec![],
+        };
+        let changing = |position, go_name| {
+            let call = ChangingCall {
+                position,
+                name: name(go_name),
+                arguments: vec![argument()],
+            };
+            let change = Change::Call(call);
+            Statement::Change {
+                place: place(),
+                change,
+            }
+        };
+        let cases = [
+            (
+                "struct S {}",
+                "s.read(a);",
+                Statement::Call(Call {
+                    callee: Callee::Method {
+                        receiver: Box::new(receiver()),
+                        name: name("Read"),
+                    },
+                    arguments: vec![argument()],
+                }),
+            ),
+            (
+                "enum S { A(u8) }",
+                "s.read(a);",
+                Statement::Call(Call {
+                    callee: Callee::Function(name("SRead")),
+                    arguments: vec![receiver(), argument()],
+                }),
+            ),
+            (
+                "struct S {}",
+                "s.write(a);",
+                changing(Position::BeforeName, "Write"),
+            ),
+            (
+                "enum S { A(u8) }",
+                "s.write(a);",
+                changing(Position::FirstParameter, "SWrite"),
+            ),
+        ];
+        for (definition, body, expected) in cases {
+            let source = format!(
+                "{definition} impl S {{ fn read(&self, a: bool) {{}} fn write(&mut self, a: bool) {{}} }} fn f(mut s: S, a: bool) {{ {body} }}"
+            );
+            let program = resolve(&parse(&source).unwrap()).unwrap();
+            let function = program.functions.last().unwrap();
+            assert_eq!(function.body.statements, [expected], "{source}");
         }
     }
 }

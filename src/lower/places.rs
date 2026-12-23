@@ -3,13 +3,12 @@ use std::slice;
 use crate::go;
 use crate::lower::changes::Moment;
 use crate::lower::statements::Destination;
-use crate::lower::{
-    Called, Form, Lifted, Lowering, boxed, form, has_go_methods, member, name_of_value,
-};
-use crate::names::{ExportedName, HelperName};
+use crate::lower::{Called, Form, Lifted, Lowering, boxed, form, member, name_of_value};
+use crate::names::HelperName;
 use crate::primitive::{Arithmetic, Integer};
 use crate::program::{
-    Call, Callee, Change, Expr, Kind, LocalId, Place, Step, Storage, StoredField, Taking, Type,
+    Change, ChangingCall, Expr, Kind, LocalId, Place, Position, Step, Storage, StoredField, Taking,
+    Type,
 };
 
 enum Evaluated<'a> {
@@ -80,10 +79,10 @@ impl Lowering<'_, '_> {
     fn moves(&self, value: &Expr<Type>, step: &Settled<'_>) -> bool {
         match (&value.kind, step) {
             (
-                Kind::Call(Call {
-                    callee: Callee::Changing { place, .. },
-                    ..
-                }),
+                Kind::Taking {
+                    place,
+                    taking: Taking::Call(_),
+                },
                 Settled::Element(index),
             ) => {
                 let changed = go::Expr::from(&self.root(place.local));
@@ -168,6 +167,12 @@ impl Lowering<'_, '_> {
                 };
                 (reached.before, opened, changed)
             }
+            Change::Call(call) => {
+                let (called, opened) = self.changing(place, call);
+                let (callee, arguments) = (called.callee, called.arguments);
+                let changed = go::Statement::Call { callee, arguments };
+                (called.before, opened, changed)
+            }
         };
         self.changes.add(self.names[&place.local].clone());
         let before = before.into_iter().chain(opened.before);
@@ -175,14 +180,24 @@ impl Lowering<'_, '_> {
     }
 
     pub(super) fn taken(&mut self, place: &Place<Type>, taking: &Taking<Type>) -> Taken {
-        let (before, opened, helper, arguments) = match taking {
+        let of_go = |helper| go::Callee::Helper {
+            helper,
+            type_argument: None,
+        };
+        let (before, opened, callee, arguments) = match taking {
             Taking::Last => {
                 let steps = self.evaluated(place, Form::Expression);
                 let reached = self.reached(place, steps, Vec::new(), &[]);
                 let opened = self.opened(place, reached.steps);
                 let target = Box::new(go::Expr::from(&opened.target));
                 let arguments = vec![go::Expr::Pointer(target)];
-                (reached.before, opened, HelperName::PopLast, arguments)
+                self.support.helpers.insert(HelperName::PopLast);
+                (
+                    reached.before,
+                    opened,
+                    of_go(HelperName::PopLast),
+                    arguments,
+                )
             }
             Taking::Replaced { key, value } => {
                 let types = [&key.ty, &value.ty];
@@ -194,7 +209,13 @@ impl Lowering<'_, '_> {
                     .map(|(ty, argument)| self.generic(ty, argument));
                 let opened = self.opened(place, reached.steps);
                 let arguments = vec![go::Expr::from(&opened.target), key, value];
-                (reached.before, opened, HelperName::InsertValue, arguments)
+                self.support.helpers.insert(HelperName::InsertValue);
+                (
+                    reached.before,
+                    opened,
+                    of_go(HelperName::InsertValue),
+                    arguments,
+                )
             }
             Taking::Removed(key) => {
                 let ty = &key.ty;
@@ -204,15 +225,20 @@ impl Lowering<'_, '_> {
                 let key = self.generic(ty, key);
                 let opened = self.opened(place, reached.steps);
                 let arguments = vec![go::Expr::from(&opened.target), key];
-                (reached.before, opened, HelperName::RemoveKey, arguments)
+                self.support.helpers.insert(HelperName::RemoveKey);
+                (
+                    reached.before,
+                    opened,
+                    of_go(HelperName::RemoveKey),
+                    arguments,
+                )
+            }
+            Taking::Call(call) => {
+                let (called, opened) = self.changing(place, call);
+                (called.before, opened, called.callee, called.arguments)
             }
         };
         self.changes.add(self.names[&place.local].clone());
-        self.support.helpers.insert(helper);
-        let callee = go::Callee::Helper {
-            helper,
-            type_argument: None,
-        };
         Taken {
             lifted: Lifted {
                 before: before.into_iter().chain(opened.before).collect(),
@@ -230,37 +256,34 @@ impl Lowering<'_, '_> {
         }
     }
 
-    pub(super) fn changing(
-        &mut self,
-        place: &Place<Type>,
-        name: ExportedName,
-        (of, arguments): (&Type, &[Expr<Type>]),
-    ) -> Called {
-        let next = arguments.iter().map(form).max();
+    fn changing(&mut self, place: &Place<Type>, call: &ChangingCall<Type>) -> (Called, Opened) {
+        let next = call.arguments.iter().map(form).max();
         let steps = self.evaluated(place, next.unwrap_or(Form::Expression));
-        let (before, mut arguments) = self.operands(arguments);
+        let (before, arguments) = self.operands(&call.arguments);
         let reached = self.reached(place, steps, before, &arguments);
         let opened = self.opened(place, reached.steps);
-        self.changes.add(self.names[&place.local].clone());
-        let callee = if has_go_methods(self.support.named.definitions, of) {
-            let receiver = Box::new(go::Expr::from(&opened.target));
-            go::Callee::Method { receiver, name }
-        } else {
-            arguments.insert(
-                0,
-                match opened.target {
-                    go::Target::Pointee(pointer) => go::Expr::Local(pointer),
-                    target => go::Expr::Pointer(Box::new(go::Expr::from(&target))),
-                },
-            );
-            go::Callee::Item(name)
+        let name = call.name.clone();
+        let target = go::Expr::from(&opened.target);
+        let (callee, first) = match (call.position, &opened.target) {
+            (Position::BeforeName, _) => {
+                let receiver = Box::new(target);
+                (go::Callee::Method { receiver, name }, None)
+            }
+            (Position::FirstParameter, go::Target::Pointee(pointer)) => {
+                let pointer = go::Expr::Local(pointer.clone());
+                (go::Callee::Item(name), Some(pointer))
+            }
+            (Position::FirstParameter, _) => {
+                let pointer = go::Expr::Pointer(Box::new(target));
+                (go::Callee::Item(name), Some(pointer))
+            }
         };
-        Called {
-            before: reached.before.into_iter().chain(opened.before).collect(),
+        let called = Called {
+            before: reached.before,
             callee,
-            arguments,
-            after: opened.after,
-        }
+            arguments: first.into_iter().chain(arguments).collect(),
+        };
+        (called, opened)
     }
 
     fn before_place(
