@@ -152,7 +152,11 @@ pub(super) fn functions<'a>(
             let (parameters, signature) =
                 Signature::generic(types, declarations, &generics, source.signature)?;
             let position = declaration.receiver_position(&arguments, &parameters);
+            let implemented = implementation.implemented.as_ref();
+            let implemented =
+                implemented.and_then(|named| types.traits.get(named.name.text.as_str()));
             let owner = Owner {
+                implemented: implemented.copied(),
                 ty,
                 parameters: implementation.generics.parameters.len(),
                 arguments: arguments.clone(),
@@ -167,28 +171,21 @@ pub(super) fn functions<'a>(
                     method(&[&types.definitions[ty.0]], rust_name)
                 }
             };
-            let implemented = implementation.implemented.as_ref();
-            let implemented =
-                implemented.and_then(|named| types.traits.get(named.name.text.as_str()));
             let function = move |id| DeclaredFunction {
                 id,
                 name,
                 parameters,
                 signature,
             };
-            Ok((source, implemented.copied(), owner, function))
+            Ok((source, owner, function))
         });
         functions.collect::<Result<Vec<_>, _>>()
     });
     let functions = functions.collect::<Result<Vec<_>, _>>()?;
     let functions = functions.into_iter().flatten().zip((0..).map(FunctionId));
-    let functions = functions.map(|((source, implemented, owner, function), id)| {
+    let functions = functions.map(|((source, owner, function), id)| {
         let function = function(id);
-        let associated = Associated {
-            implemented,
-            owner,
-            function,
-        };
+        let associated = Associated { owner, function };
         (source, associated)
     });
     Ok(functions.collect())

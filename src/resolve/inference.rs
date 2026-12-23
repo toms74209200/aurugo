@@ -2,7 +2,7 @@ mod matching;
 mod methods;
 mod statements;
 
-use std::collections::{BTreeSet, HashSet};
+use std::collections::HashSet;
 
 use crate::error::{Error, Reason};
 use crate::library::Constructor;
@@ -10,8 +10,8 @@ use crate::names::ExportedName;
 use crate::primitive::{Ability, Arithmetic, Derived, Integer, Operator, Sign};
 use crate::program::{
     Block, Call, Callee, Constructed, Control, Expr, Failure, Function, FunctionId, Invoked, Kind,
-    Local, LocalId, Lookup, ParameterId, Passing, Receiver, Statement, StoredField, StrMethod,
-    Type, TypeId, TypeParameter, Usage,
+    Local, LocalId, Lookup, ParameterId, PassedFunctions, Passing, Receiver, Statement,
+    StoredField, StrMethod, Type, TypeId, TypeParameter, Usage,
 };
 use crate::resolve::generics::{BoundedParameter, Context, Node, Of};
 use crate::resolve::inference::methods::Sought;
@@ -57,11 +57,18 @@ struct Obligation {
     ty: Inferred,
 }
 
-pub(crate) struct Resolved {
-    pub(super) id: FunctionId,
-    pub(super) function: Function,
-    pub(super) line: usize,
+pub(super) struct Method {
+    pub(super) of: TypeId,
+    pub(super) parameters: Vec<ParameterId>,
     pub(super) is_of_interface: bool,
+}
+
+pub(crate) struct Resolved<'a, Build> {
+    pub(super) id: FunctionId,
+    pub(super) line: usize,
+    pub(super) parameters: &'a [BoundedParameter],
+    pub(super) method: Option<Method>,
+    pub(super) build: Build,
     pub(super) needed: HashSet<(ParameterId, Derived)>,
     pub(super) mentioned: Vec<Mentioned>,
 }
@@ -74,11 +81,11 @@ pub(super) struct Mentioned {
     pub(super) with_functions: HashSet<Derived>,
 }
 
-impl Resolved {
+impl<Build> Resolved<'_, Build> {
     pub(super) fn node(&self, parameter: ParameterId) -> Node {
-        let of_method = self.function.of().and_then(|(ty, parameters)| {
-            let index = parameters.iter().position(|of| *of == parameter)?;
-            Some(Node(Of::Type(ty), ParameterId(index)))
+        let of_method = self.method.as_ref().and_then(|method| {
+            let index = method.parameters.iter().position(|of| *of == parameter)?;
+            Some(Node(Of::Type(method.of), ParameterId(index)))
         });
         of_method.unwrap_or(Node(Of::Function(self.id), parameter))
     }
@@ -122,7 +129,7 @@ struct Inference<'a> {
     loops: Vec<Enclosing>,
 }
 
-pub(crate) fn function(
+pub(super) fn function<'a>(
     items: &Items<'_>,
     owner: Option<&Owner>,
     DeclaredFunction {
@@ -130,12 +137,12 @@ pub(crate) fn function(
         name,
         parameters: type_parameters,
         signature,
-    }: &DeclaredFunction,
+    }: &'a DeclaredFunction,
     Source {
         signature: written,
         body: source,
     }: &Source<'_>,
-) -> Result<Resolved, Error> {
+) -> Result<Resolved<'a, impl FnOnce(PassedFunctions) -> Function + use<'a>>, Error> {
     let mut unknowns = Unknowns::default();
     let receiver = owner.and_then(|owner| {
         let (receiver, position) = owner.receiver?;
@@ -296,25 +303,28 @@ pub(crate) fn function(
             false => Usage::NeverRead,
         },
     });
-    let function = Function {
+    let locals = locals.collect();
+    let body = Block::from(body).map(
+        &|ty| solution.ty(ty),
+        &|integer| solution.integer(integer),
+        &read,
+    );
+    let build = move |functions| Function {
         name: name.clone(),
         type_parameters: type_parameters.iter().map(TypeParameter::from).collect(),
         receiver,
         parameters,
-        functions: BTreeSet::new(),
-        locals: locals.collect(),
+        functions,
+        locals,
         result: signature.result.clone(),
-        body: Block::from(body).map(
-            &|ty| solution.ty(ty),
-            &|integer| solution.integer(integer),
-            &read,
-        ),
+        body,
     };
     Ok(Resolved {
         id: *id,
-        function,
         line: written.name.line,
-        is_of_interface: false,
+        parameters: type_parameters,
+        method: owner.and_then(Owner::of_method),
+        build,
         needed,
         mentioned,
     })

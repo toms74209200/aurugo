@@ -182,11 +182,13 @@ pub(crate) struct Function {
     pub(crate) type_parameters: Vec<TypeParameter>,
     pub(crate) receiver: Option<Receiver>,
     pub(crate) parameters: Vec<LocalId>,
-    pub(crate) functions: BTreeSet<(ParameterId, Derived)>,
+    pub(crate) functions: PassedFunctions,
     pub(crate) locals: Vec<Local<Type>>,
     pub(crate) result: Option<Type>,
     pub(crate) body: Block<Type>,
 }
+
+pub(crate) type PassedFunctions = BTreeSet<(ParameterId, Derived)>;
 
 #[derive(Debug, PartialEq)]
 pub(crate) struct TypeParameter {

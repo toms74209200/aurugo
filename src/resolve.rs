@@ -12,14 +12,14 @@ use crate::names::ExportedName;
 use crate::primitive::{Ability, Derived, Integer};
 use crate::program::{
     Content, Definition, DerivedMethod, Function, FunctionId, Interface, InterfaceMethod, Need,
-    Needed, ParameterId, ParameterName, Passing, Position, Program, Storage, StoredField,
-    TooManyParts, TraitId, Type, TypeId, TypeParameter,
+    Needed, ParameterId, ParameterName, PassedFunctions, Passing, Position, Program, Storage,
+    StoredField, TooManyParts, TraitId, Type, TypeId, TypeParameter,
 };
 use crate::resolve::generics::{
     BoundedParameter, Context, Keyed, Node, Of, Passed, compared_in, grouped, growing, in_keys,
     mentions, raised, spread,
 };
-use crate::resolve::inference::Resolved;
+use crate::resolve::inference::{Method, Resolved};
 use crate::syntax;
 
 const HASH_MAP: &str = "std::collections::HashMap";
@@ -284,7 +284,6 @@ impl From<DeclaredTrait<'_>> for Interface {
 }
 
 struct Associated {
-    implemented: Option<TraitId>,
     owner: Owner,
     function: DeclaredFunction,
 }
@@ -297,6 +296,7 @@ struct Conversion<'a> {
 }
 
 struct Owner {
+    implemented: Option<TraitId>,
     ty: TypeId,
     parameters: usize,
     arguments: Vec<Rc<Type>>,
@@ -306,6 +306,16 @@ struct Owner {
 impl Owner {
     fn itself(&self) -> Type {
         Type::Defined(self.ty, self.arguments.clone())
+    }
+
+    fn of_method(&self) -> Option<Method> {
+        let (_, position) = self.receiver?;
+        let arguments = self.arguments.iter();
+        (position == Position::BeforeName).then(|| Method {
+            of: self.ty,
+            parameters: arguments.flat_map(|ty| ty.mentioned()).collect(),
+            is_of_interface: self.implemented.is_some(),
+        })
     }
 }
 
@@ -443,7 +453,7 @@ pub(crate) fn resolve(source: &syntax::File) -> Result<Program, Error> {
     let by_functions = associated.iter().filter_map(|(_, associated)| {
         let Associated { owner, .. } = associated;
         match owner.receiver? {
-            (_, Position::FirstParameter) => Some((owner.ty, associated.implemented?)),
+            (_, Position::FirstParameter) => Some((owner.ty, owner.implemented?)),
             (_, Position::BeforeName) => None,
         }
     });
@@ -587,6 +597,7 @@ pub(crate) fn resolve(source: &syntax::File) -> Result<Program, Error> {
     });
     let converting = conversions.iter().map(|conversion| {
         let owner = Owner {
+            implemented: None,
             ty: conversion.into,
             parameters: 0,
             arguments: Vec::new(),
@@ -596,16 +607,8 @@ pub(crate) fn resolve(source: &syntax::File) -> Result<Program, Error> {
         inference::function(&items, Some(&owner), function, &conversion.source)
     });
     let associated = associated.iter().map(|(source, associated)| {
-        let Associated {
-            owner,
-            function,
-            implemented,
-        } = associated;
-        let resolved = inference::function(&items, Some(owner), function, source)?;
-        Ok(Resolved {
-            is_of_interface: implemented.is_some(),
-            ..resolved
-        })
+        let Associated { owner, function } = associated;
+        inference::function(&items, Some(owner), function, source)
     });
     let functions = associated.chain(converting).chain(functions);
     let functions = with_functions(&declarations, functions.collect::<Result<_, _>>()?)?;
@@ -855,7 +858,7 @@ fn grown(Passed { line, name, .. }: &Passed) -> Error {
 
 fn with_functions(
     declarations: &[Declaration<'_>],
-    resolved: Vec<Resolved>,
+    resolved: Vec<Resolved<'_, impl FnOnce(PassedFunctions) -> Function>>,
 ) -> Result<Vec<Function>, Error> {
     let node = |Node(of, parameter)| match of {
         Of::Type(_) => Node(of, parameter),
@@ -865,7 +868,7 @@ fn with_functions(
         let mentioned = resolved.mentioned.iter();
         mentioned.map(|mentioned| Passed {
             line: mentioned.line,
-            name: resolved.function.type_parameters[mentioned.parameter.0]
+            name: resolved.parameters[mentioned.parameter.0]
                 .name
                 .written()
                 .to_string(),
@@ -895,24 +898,18 @@ fn with_functions(
     let known = needed.fold(HashSet::new(), |known, need| spread(&callers, known, need));
     let functions = resolved.into_iter().map(|resolved| {
         let of = Of::Function(resolved.id);
-        let function = resolved.function;
-        let parameters = (0..function.type_parameters.len()).map(ParameterId);
+        let parameters = (0..resolved.parameters.len()).map(ParameterId);
         let functions = parameters.flat_map(|parameter| {
             let derived = [Derived::Clone, Derived::Equality].into_iter();
             derived.map(move |derived| (parameter, derived))
         });
         let functions = functions
             .filter(|(parameter, derived)| known.contains(&(Node(of, *parameter), *derived)));
-        let functions: BTreeSet<(ParameterId, Derived)> = functions.collect();
-        let is_method = function
-            .receiver
-            .is_some_and(|receiver| receiver.position == Position::BeforeName);
+        let functions: PassedFunctions = functions.collect();
+        let is_of_interface = resolved.method.is_some_and(|method| method.is_of_interface);
         match functions.first() {
-            Some((parameter, derived)) if resolved.is_of_interface && is_method => {
-                let name = function.type_parameters[parameter.0]
-                    .name
-                    .written()
-                    .to_string();
+            Some((parameter, derived)) if is_of_interface => {
+                let name = resolved.parameters[parameter.0].name.written().to_string();
                 let construct = match derived {
                     Derived::Clone => "clone in a trait function of",
                     Derived::Equality => "equality in a trait function of",
@@ -921,10 +918,7 @@ fn with_functions(
                 let line = resolved.line;
                 Err(Error { line, reason })
             }
-            _ => Ok(Function {
-                functions,
-                ..function
-            }),
+            _ => Ok((resolved.build)(functions)),
         }
     });
     functions.collect()

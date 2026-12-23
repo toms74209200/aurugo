@@ -7,7 +7,8 @@ use crate::lower::{Named, boxed, member, ty};
 use crate::names::{ExportedName, HelperName, LocalName, Package, Scope};
 use crate::primitive::{Derived, Equality, Logical, Operator};
 use crate::program::{
-    Content, Definition, DerivedMethod, Needed, ParameterId, Storage, StoredField, Type,
+    Content, Definition, DerivedMethod, Needed, ParameterId, PassedFunctions, Storage, StoredField,
+    Type,
 };
 
 #[derive(Default)]
@@ -129,7 +130,7 @@ impl Support<'_> {
     pub(super) fn taken(
         &mut self,
         scope: &mut Scope,
-        functions: &BTreeSet<(ParameterId, Derived)>,
+        functions: &PassedFunctions,
     ) -> Vec<(LocalName, go::Type)> {
         let functions = functions.iter().map(|(id, derived)| {
             let of = &self.named.parameters[id.0];
@@ -221,7 +222,7 @@ impl Support<'_> {
             .functions()
             .into_iter()
             .map(|id| (id, method.derived));
-        let functions: BTreeSet<(ParameterId, Derived)> = functions.collect();
+        let functions: PassedFunctions = functions.collect();
         self.taken(&mut Scope::default(), &functions)
     }
 
