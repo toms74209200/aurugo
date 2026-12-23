@@ -12,7 +12,6 @@ use crate::library::Constructor;
 use crate::lower::changes::{Changes, Moment};
 use crate::lower::derived::Support;
 use crate::lower::loops::{Enclosing, Innermost};
-use crate::lower::places::Taken;
 use crate::lower::statements::Destination;
 use crate::names::{ExportedName, HelperName, LocalName, PackageName, Scope};
 use crate::primitive::{Arithmetic, Derived, Division, Equality, Integer, Operator, Sign};
@@ -22,7 +21,10 @@ use crate::program::{
 };
 
 pub(crate) fn lower(package: &PackageName, program: &Program) -> go::File {
-    let mut support = Support::from(&program.definitions[..]);
+    let mut support = Support {
+        definitions: &program.definitions,
+        ..Support::default()
+    };
     let definitions = program.definitions.iter().map(|definition| {
         let fields = |fields: &[(ExportedName, Type)]| {
             let fields = fields.iter();
@@ -153,9 +155,12 @@ fn function(support: &mut Support<'_>, source: &Function) -> go::Function {
     let names = parameters.iter().map(|(id, name, _)| (*id, name.clone()));
     let names = names.collect();
     let parameters = parameters.into_iter();
-    let parameters = parameters.map(|(_, name, found)| (name, support.ty(found)));
+    let parameters = parameters.map(|(_, name, found)| (name, ty(support.definitions, found)));
     let parameters = parameters.collect();
-    let result = source.result.as_ref().map(|result| support.ty(result));
+    let result = source
+        .result
+        .as_ref()
+        .map(|result| ty(support.definitions, result));
 
     let mut lowering = Lowering {
         support,
@@ -276,7 +281,7 @@ impl Lowering<'_, '_> {
                 let name = self.scope.introduce(rust_name);
                 let declare = go::Statement::Declare {
                     name: name.clone(),
-                    ty: self.support.ty(&source.ty),
+                    ty: ty(self.support.definitions, &source.ty),
                 };
                 let destination = Destination::Place(name.clone().into());
                 let delivered = self.deliver(source, &destination);
@@ -294,7 +299,7 @@ impl Lowering<'_, '_> {
         let name = self.scope.introduce(rust_name);
         let var = go::Statement::Var {
             name: name.clone(),
-            ty: self.support.ty(stored),
+            ty: ty(self.support.definitions, stored),
             init: lifted.value,
         };
         (name, lifted.before.into_iter().chain([var]).collect())
@@ -309,14 +314,10 @@ impl Lowering<'_, '_> {
 
     fn fixed(&mut self, source: &Expr<Type>) -> Lifted {
         let lifted = self.value(source);
-        match lifted.value.has_effect() {
-            true => self.saved(&source.ty, lifted),
-            false => lifted,
+        if !lifted.value.has_effect() {
+            return lifted;
         }
-    }
-
-    fn saved(&mut self, ty: &Type, lifted: Lifted) -> Lifted {
-        let (name, before) = self.local(ty, lifted);
+        let (name, before) = self.local(&source.ty, lifted);
         let value = go::Expr::Local(name);
         Lifted { before, value }
     }
@@ -493,10 +494,11 @@ impl Lowering<'_, '_> {
                 let compared = &left.ty;
                 let (before, sides) = self.pair(left, right);
                 if let Operator::Equality(equality) = operator
-                    && let Some(derivation) = self.support.derivation(Derived::Equality, compared)
+                    && let derived = Derived::Equality
+                    && let Some(by) = self.support.derivation(derived, compared)
                 {
                     let equal = go::Expr::Call {
-                        callee: go::Callee::Derived(derivation),
+                        callee: go::Callee::Derived { derived, by },
                         arguments: sides.into(),
                     };
                     let value = match equality {
@@ -507,7 +509,9 @@ impl Lowering<'_, '_> {
                 }
                 let [left, right] = sides;
                 let left = match right {
-                    go::Expr::Struct { .. } => converted(left, self.support.ty(compared)),
+                    go::Expr::Struct { .. } => {
+                        converted(left, ty(self.support.definitions, compared))
+                    }
                     _ => left,
                 };
                 let value = go::Expr::Binary {
@@ -546,14 +550,14 @@ impl Lowering<'_, '_> {
             Kind::Constructed(constructed) => {
                 let payload = constructed.payload().map(|payload| {
                     let Lifted { before, value } = self.value(payload);
-                    let ty = self.support.ty(&payload.ty);
+                    let ty = ty(self.support.definitions, &payload.ty);
                     (before, converted(value, ty))
                 });
                 let (before, argument) = payload.unzip();
                 let missing = constructed.missing();
                 let callee = go::Callee::Constructor {
                     constructor: constructed.constructor(),
-                    type_argument: missing.map(|missing| self.support.ty(missing)),
+                    type_argument: missing.map(|missing| ty(self.support.definitions, missing)),
                 };
                 let arguments = argument.into_iter().collect();
                 let value = go::Expr::Call { callee, arguments };
@@ -590,14 +594,14 @@ impl Lowering<'_, '_> {
                 Lifted { before, value }
             }
             Kind::EmptyMap => plain(go::Expr::Literal {
-                ty: self.support.ty(&source.ty),
+                ty: ty(self.support.definitions, &source.ty),
                 values: Vec::new(),
             }),
             Kind::Repeated { value, count } => {
                 let element = &value.ty;
                 let (before, [value, count]) = self.pair(value, count);
                 let literal = go::Expr::Literal {
-                    ty: self.support.ty(&source.ty),
+                    ty: ty(self.support.definitions, &source.ty),
                     values: vec![value],
                 };
                 let count = match self.index(count) {
@@ -620,18 +624,23 @@ impl Lowering<'_, '_> {
             }
             Kind::Taking { place, taking } => {
                 let taken = self.taken(place, taking);
-                self.after_taking(&source.ty, taken)
+                let (name, before) =
+                    self.stored(name_of_value(&source.ty), &source.ty, taken.lifted);
+                Lifted {
+                    before: before.into_iter().chain(taken.after).collect(),
+                    value: go::Expr::Local(name),
+                }
             }
             Kind::List(elements) => {
                 let elements: Vec<_> = elements.iter().collect();
                 let (before, values) = self.operands(&elements);
-                let ty = self.support.ty(&source.ty);
+                let ty = ty(self.support.definitions, &source.ty);
                 let value = go::Expr::Literal { ty, values };
                 Lifted { before, value }
             }
             Kind::Size { size, receiver } => {
                 let Lifted { before, value } = self.value(receiver);
-                let callee = match self.support.ty(&receiver.ty) {
+                let callee = match ty(self.support.definitions, &receiver.ty) {
                     go::Type::Map(..) => go::Callee::LenOfMap,
                     _ => go::Callee::Len,
                 };
@@ -675,8 +684,13 @@ impl Lowering<'_, '_> {
                     Lookup::EntryIfAny => HelperName::GetValue,
                     Lookup::HasEntry => HelperName::HasKey,
                 };
+                self.support.helpers.insert(helper);
+                let callee = go::Callee::Helper {
+                    helper,
+                    type_argument: None,
+                };
                 let arguments = vec![receiver, self.generic(ty, sought)];
-                let value = self.support.helped(helper, arguments);
+                let value = go::Expr::Call { callee, arguments };
                 Lifted { before, value }
             }
             Kind::Field { receiver, field } => {
@@ -703,7 +717,7 @@ impl Lowering<'_, '_> {
                 };
                 let callee = go::Callee::Constructor {
                     constructor,
-                    type_argument: Some(self.support.ty(missing)),
+                    type_argument: Some(ty(self.support.definitions, missing)),
                 };
                 let arguments = error.into_iter().collect();
                 let returned = go::Expr::Call { callee, arguments };
@@ -726,23 +740,19 @@ impl Lowering<'_, '_> {
             return self.value(source);
         };
         let taken = self.taken(place, taking);
-        match taken.after.is_empty() {
-            true => taken.lifted,
-            false => self.after_taking(&source.ty, taken),
+        if taken.after.is_empty() {
+            return taken.lifted;
         }
-    }
-
-    fn after_taking(&mut self, ty: &Type, taken: Taken) -> Lifted {
-        let (name, before) = self.stored(name_of_value(ty), ty, taken.lifted);
+        let (name, before) = self.stored(name_of_value(&source.ty), &source.ty, taken.lifted);
         Lifted {
             before: before.into_iter().chain(taken.after).collect(),
             value: go::Expr::Local(name),
         }
     }
 
-    fn generic(&self, ty: &Type, argument: go::Expr) -> go::Expr {
+    fn generic(&self, expected: &Type, argument: go::Expr) -> go::Expr {
         match argument {
-            go::Expr::Struct { .. } => converted(argument, self.support.ty(ty)),
+            go::Expr::Struct { .. } => converted(argument, ty(self.support.definitions, expected)),
             _ => argument,
         }
     }
@@ -989,7 +999,10 @@ mod tests {
             });
             let equal = Operator::Equality(Equality::Equal);
             let lowered = function(
-                &mut Support::from(&definitions[..]),
+                &mut Support {
+                    definitions: &definitions,
+                    ..Support::default()
+                },
                 &Function {
                     name: ExportedName::from("f"),
                     parameters: vec![],
@@ -1189,7 +1202,10 @@ mod tests {
             ),
         ];
         let lowered = function(
-            &mut Support::from(&definitions[..]),
+            &mut Support {
+                definitions: &definitions,
+                ..Support::default()
+            },
             &Function {
                 name: ExportedName::from("f"),
                 parameters: vec![],
@@ -1284,7 +1300,10 @@ mod tests {
             },
         };
         let lowered = function(
-            &mut Support::from(&definitions[..]),
+            &mut Support {
+                definitions: &definitions,
+                ..Support::default()
+            },
             &Function {
                 name: ExportedName::from("f"),
                 parameters: vec![],
@@ -1319,7 +1338,10 @@ mod tests {
             },
         }];
         let lowered = function(
-            &mut Support::from(&definitions[..]),
+            &mut Support {
+                definitions: &definitions,
+                ..Support::default()
+            },
             &Function {
                 name: ExportedName::from("f"),
                 parameters: vec![],
@@ -1421,7 +1443,7 @@ mod tests {
         ];
         for (kind, expected) in cases {
             let lowered = function(
-                &mut Support::from(&[][..]),
+                &mut Support::default(),
                 &Function {
                     name: ExportedName::from("f"),
                     parameters: vec![LocalId(0)],
@@ -1457,7 +1479,7 @@ mod tests {
             ),
         ] {
             let lowered = function(
-                &mut Support::from(&[][..]),
+                &mut Support::default(),
                 &Function {
                     name: ExportedName::from("f"),
                     parameters: vec![],
@@ -1506,7 +1528,7 @@ mod tests {
             value: Some(Box::new(bool(Kind::Local(local)))),
         };
         let lowered = function(
-            &mut Support::from(&[][..]),
+            &mut Support::default(),
             &Function {
                 name: ExportedName::from("f"),
                 parameters: vec![first],
@@ -1630,7 +1652,7 @@ mod tests {
                 },
             };
             let lowered = function(
-                &mut Support::from(&[][..]),
+                &mut Support::default(),
                 &Function {
                     name: ExportedName::from("f"),
                     parameters: vec![LocalId(0)],
@@ -1671,7 +1693,7 @@ mod tests {
             right: two,
         };
         let lowered = function(
-            &mut Support::from(&[][..]),
+            &mut Support::default(),
             &Function {
                 name: ExportedName::from("f"),
                 parameters: vec![],
@@ -1736,7 +1758,7 @@ mod tests {
             (Kind::Negative(local()), vec![HelperName::Neg]),
         ];
         for (kind, expected) in cases {
-            let mut support = Support::from(&[][..]);
+            let mut support = Support::default();
             function(
                 &mut support,
                 &Function {
@@ -1784,7 +1806,7 @@ mod tests {
                 kind: operand,
             });
             let lowered = function(
-                &mut Support::from(&[][..]),
+                &mut Support::default(),
                 &Function {
                     name: ExportedName::from("f"),
                     parameters: vec![LocalId(0)],
@@ -1827,7 +1849,7 @@ mod tests {
         };
         let [first, second] = [0, 1].map(LocalId);
         let lowered = function(
-            &mut Support::from(&[][..]),
+            &mut Support::default(),
             &Function {
                 name: ExportedName::from("f"),
                 parameters: vec![first],
@@ -1952,7 +1974,7 @@ mod tests {
         ];
         for (kind, expected) in cases {
             let lowered = function(
-                &mut Support::from(&[][..]),
+                &mut Support::default(),
                 &Function {
                     name: ExportedName::from("f"),
                     parameters: vec![],
@@ -2031,7 +2053,7 @@ mod tests {
             bool(called("g", vec![])),
         ];
         let lowered = function(
-            &mut Support::from(&[][..]),
+            &mut Support::default(),
             &Function {
                 name: ExportedName::from("f"),
                 parameters: vec![LocalId(0)],
@@ -2118,7 +2140,7 @@ mod tests {
             }),
         };
         let lowered = function(
-            &mut Support::from(&[][..]),
+            &mut Support::default(),
             &Function {
                 name: ExportedName::from("f"),
                 parameters: vec![],
@@ -2226,7 +2248,7 @@ mod tests {
             ];
             for (kind, expected) in cases {
                 let lowered = function(
-                    &mut Support::from(&[][..]),
+                    &mut Support::default(),
                     &Function {
                         name: ExportedName::from("f"),
                         parameters: vec![first],
@@ -2268,7 +2290,7 @@ mod tests {
             value: Some(Box::new(bool(Kind::Local(second)))),
         }));
         let lowered = function(
-            &mut Support::from(&[][..]),
+            &mut Support::default(),
             &Function {
                 name: ExportedName::from("f"),
                 parameters: vec![first],
@@ -2378,7 +2400,7 @@ mod tests {
         ];
         for (ty, kind, expected) in cases {
             let lowered = function(
-                &mut Support::from(&[][..]),
+                &mut Support::default(),
                 &Function {
                     name: ExportedName::from("f"),
                     parameters: vec![LocalId(0)],
@@ -2425,7 +2447,7 @@ mod tests {
             }),
         });
         let lowered = function(
-            &mut Support::from(&[][..]),
+            &mut Support::default(),
             &Function {
                 name: ExportedName::from("f"),
                 parameters: vec![],

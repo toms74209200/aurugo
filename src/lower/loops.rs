@@ -1,6 +1,6 @@
 use crate::go;
 use crate::lower::statements::Destination;
-use crate::lower::{Lifted, Lowering, converted};
+use crate::lower::{Lifted, Lowering, converted, ty};
 use crate::names::LocalName;
 use crate::primitive::{Limit, Sign};
 use crate::program::{Expr, Local, LocalId, LoopForm, LoopId, Parts, Statement, Type, Usage};
@@ -171,7 +171,7 @@ impl Lowering<'_, '_> {
         let is_changed = self.changes.reach(started, &go::Expr::Local(name.clone()));
         let discard =
             (is_changed && !is_read).then(|| go::Statement::Discard(go::Expr::Local(name.clone())));
-        let ty = self.support.ty(counted);
+        let ty = ty(self.support.definitions, counted);
         let from_zero = matches!(start, go::Expr::Integer { magnitude: 0, .. });
         if let (Limit::Excluded, true) = (limit, from_zero) {
             let clause = go::Clause::Range {

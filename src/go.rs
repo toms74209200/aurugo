@@ -16,7 +16,7 @@ pub(crate) struct File {
     pub(crate) packages: BTreeSet<Package>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum Package {
     Maps,
     Slices,
@@ -30,17 +30,22 @@ pub(crate) struct Definition {
 }
 
 #[derive(Debug, PartialEq)]
-pub(crate) struct Methods {
-    pub(crate) derived: Derived,
-    pub(crate) methods: Vec<Method>,
+pub(crate) enum Methods {
+    Clone(Vec<Method>),
+    Equality(Vec<EqualMethod>),
 }
 
 #[derive(Debug, PartialEq)]
 pub(crate) struct Method {
     pub(crate) of: ExportedName,
     pub(crate) receiver: LocalName,
-    pub(crate) other: Option<LocalName>,
     pub(crate) body: Vec<Statement>,
+}
+
+#[derive(Debug, PartialEq)]
+pub(crate) struct EqualMethod {
+    pub(crate) other: LocalName,
+    pub(crate) method: Method,
 }
 
 #[derive(Debug, PartialEq)]
@@ -176,35 +181,23 @@ pub(crate) enum Target {
     },
 }
 
-impl Target {
-    pub(crate) fn field(self, field: ExportedName) -> Self {
-        let of = Box::new(self);
-        Target::Field { of, field }
-    }
-
-    pub(crate) fn element(self, index: Expr) -> Self {
-        let of = Box::new(self);
-        Target::Element { of, index }
-    }
-}
-
 impl From<LocalName> for Target {
     fn from(variable: LocalName) -> Self {
         Target::Variable(variable)
     }
 }
 
-impl From<Target> for Expr {
-    fn from(target: Target) -> Self {
+impl From<&Target> for Expr {
+    fn from(target: &Target) -> Self {
         match target {
-            Target::Variable(name) => Expr::Local(name),
+            Target::Variable(name) => Expr::Local(name.clone()),
             Target::Field { of, field } => Expr::Field {
-                receiver: Box::new(Expr::from(*of)),
-                field: Member::Exported(field),
+                receiver: Box::new(Expr::from(of.as_ref())),
+                field: Member::Exported(field.clone()),
             },
             Target::Element { of, index } => Expr::Index {
-                receiver: Box::new(Expr::from(*of)),
-                index: Box::new(index),
+                receiver: Box::new(Expr::from(of.as_ref())),
+                index: Box::new(index.clone()),
             },
         }
     }
@@ -287,7 +280,10 @@ pub(crate) enum Callee {
     Append,
     Delete,
     Repeat,
-    Derived(Derivation),
+    Derived {
+        derived: Derived,
+        by: Derivation,
+    },
     Conversion(Type),
     Constructor {
         constructor: Constructor,
@@ -297,42 +293,31 @@ pub(crate) enum Callee {
 }
 
 #[derive(Debug, Clone, PartialEq)]
-pub(crate) struct Derivation {
-    pub(crate) derived: Derived,
-    pub(crate) by: DerivedBy,
-}
-
-#[derive(Debug, Clone, PartialEq)]
-pub(crate) enum DerivedBy {
+pub(crate) enum Derivation {
     Nothing(Type),
     Method(ExportedName),
-    Package {
-        package: Package,
-        ty: Type,
-    },
-    Parts {
-        whole: Whole,
-        parts: Vec<Derivation>,
-    },
+    Slice(Type),
+    Map(Type, Type),
+    Parts(Whole),
 }
 
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Whole {
-    Option,
-    Result,
-    Slice,
-    Map { key: Type },
+    Option(Box<Derivation>),
+    Result(Box<[Derivation; 2]>),
+    Slice(Box<Derivation>),
+    Map { key: Type, value: Box<Derivation> },
 }
 
 impl Whole {
     pub(crate) fn helper(&self, derived: Derived) -> HelperName {
         match (self, derived) {
-            (Whole::Option, Derived::Clone) => HelperName::CloneOptions,
-            (Whole::Option, Derived::Equality) => HelperName::EqualOptions,
-            (Whole::Result, Derived::Clone) => HelperName::CloneResults,
-            (Whole::Result, Derived::Equality) => HelperName::EqualResults,
-            (Whole::Slice, Derived::Clone) => HelperName::CloneSlices,
-            (Whole::Slice, Derived::Equality) => HelperName::EqualSlices,
+            (Whole::Option(_), Derived::Clone) => HelperName::CloneOptions,
+            (Whole::Option(_), Derived::Equality) => HelperName::EqualOptions,
+            (Whole::Result(_), Derived::Clone) => HelperName::CloneResults,
+            (Whole::Result(_), Derived::Equality) => HelperName::EqualResults,
+            (Whole::Slice(_), Derived::Clone) => HelperName::CloneSlices,
+            (Whole::Slice(_), Derived::Equality) => HelperName::EqualSlices,
             (Whole::Map { .. }, Derived::Clone) => HelperName::CloneMaps,
             (Whole::Map { .. }, Derived::Equality) => HelperName::EqualMaps,
         }
@@ -383,10 +368,10 @@ impl Display for File {
                 }
                 Content::Interface(variants) => {
                     writeln!(f, "\ntype {name} interface {{\n\tis{name}()")?;
-                    for Methods { derived, .. } in derived {
-                        match derived {
-                            Derived::Clone => writeln!(f, "\tclone() {name}")?,
-                            Derived::Equality => writeln!(f, "\tequal({name}) bool")?,
+                    for methods in derived {
+                        match methods {
+                            Methods::Clone(_) => writeln!(f, "\tclone() {name}")?,
+                            Methods::Equality(_) => writeln!(f, "\tequal({name}) bool")?,
                         }
                     }
                     f.write_str("}\n")?;
@@ -399,21 +384,24 @@ impl Display for File {
                     }
                 }
             }
-            for Methods { derived, methods } in derived {
-                for method in methods {
-                    let Method {
-                        of,
-                        receiver,
-                        other,
-                        body,
-                    } = method;
-                    let other = other.iter().map(|other| format!("{other} {name}"));
-                    let other: String = other.collect();
-                    let result = match derived {
-                        Derived::Clone => name.to_string(),
-                        Derived::Equality => Type::Bool.to_string(),
-                    };
-                    writeln!(f, "\nfunc ({receiver} {of}) {derived}({other}) {result} {{")?;
+            for methods in derived {
+                let methods: Vec<(&Method, String)> = match methods {
+                    Methods::Clone(methods) => {
+                        let methods = methods.iter();
+                        let signature = format!("clone() {name}");
+                        let methods = methods.map(|method| (method, signature.clone()));
+                        methods.collect()
+                    }
+                    Methods::Equality(methods) => {
+                        let methods = methods.iter().map(|EqualMethod { other, method }| {
+                            (method, format!("equal({other} {name}) bool"))
+                        });
+                        methods.collect()
+                    }
+                };
+                for (method, signature) in methods {
+                    let Method { of, receiver, body } = method;
+                    writeln!(f, "\nfunc ({receiver} {of}) {signature} {{")?;
                     for statement in body {
                         statement.write(f, 1)?;
                     }
@@ -557,7 +545,7 @@ impl Callee {
             | Callee::Append
             | Callee::Delete
             | Callee::Repeat
-            | Callee::Derived(_) => true,
+            | Callee::Derived { .. } => true,
             Callee::Len
             | Callee::LenOfMap
             | Callee::Conversion(_)
@@ -583,7 +571,7 @@ impl Display for Callee {
             Callee::Append => f.write_str("append"),
             Callee::Delete => f.write_str("delete"),
             Callee::Repeat => write!(f, "{}.Repeat", Package::Slices),
-            Callee::Derived(derivation) => write!(f, "{derivation}"),
+            Callee::Derived { derived, by } => f.write_str(&by.of_function(*derived)),
             Callee::Conversion(ty) => write!(f, "{ty}"),
             Callee::Constructor {
                 constructor,
@@ -879,27 +867,38 @@ fn of_package(package: Package, derived: Derived) -> String {
     }
 }
 
-impl Display for Derivation {
-    fn fmt(&self, f: &mut Formatter<'_>) -> Result {
-        let Derivation { derived, by } = self;
-        match (by, derived) {
-            (DerivedBy::Nothing(ty), Derived::Clone) => write!(f, "{}[{ty}]", HelperName::Itself),
-            (DerivedBy::Nothing(ty), Derived::Equality) => write!(f, "{}[{ty}]", HelperName::Same),
-            (DerivedBy::Method(name), _) => write!(f, "{name}.{derived}"),
-            (DerivedBy::Package { package, ty }, _) => {
-                let types = match (package, derived) {
-                    (Package::Maps, Derived::Equality) => format!("{ty}, {ty}"),
-                    _ => ty.to_string(),
-                };
-                write!(f, "{}[{types}]", of_package(*package, *derived))
+impl Derivation {
+    fn of_function(&self, derived: Derived) -> String {
+        match (self, derived) {
+            (Derivation::Nothing(ty), Derived::Clone) => format!("{}[{ty}]", HelperName::Itself),
+            (Derivation::Nothing(ty), Derived::Equality) => format!("{}[{ty}]", HelperName::Same),
+            (Derivation::Method(name), _) => format!("{name}.{derived}"),
+            (Derivation::Slice(element), _) => {
+                format!("{}[[]{element}]", of_package(Package::Slices, derived))
             }
-            (DerivedBy::Parts { whole, parts }, _) => {
-                write!(f, "{}", whole.helper(*derived))?;
-                if let Whole::Map { key } = whole {
-                    write!(f, "[{key}]")?;
+            (Derivation::Map(key, value), Derived::Clone) => {
+                let function = of_package(Package::Maps, derived);
+                format!("{function}[map[{key}]{value}]")
+            }
+            (Derivation::Map(key, value), Derived::Equality) => {
+                let function = of_package(Package::Maps, derived);
+                format!("{function}[map[{key}]{value}, map[{key}]{value}]")
+            }
+            (Derivation::Parts(whole), _) => {
+                let helper = whole.helper(derived);
+                match whole {
+                    Whole::Option(value) | Whole::Slice(value) => {
+                        format!("{helper}({})", value.of_function(derived))
+                    }
+                    Whole::Result(parts) => {
+                        let parts = parts.as_ref().each_ref();
+                        let [value, error] = parts.map(|part| part.of_function(derived));
+                        format!("{helper}({value}, {error})")
+                    }
+                    Whole::Map { key, value } => {
+                        format!("{helper}[{key}]({})", value.of_function(derived))
+                    }
                 }
-                let parts: Vec<String> = parts.iter().map(Derivation::to_string).collect();
-                write!(f, "({})", parts.join(", "))
             }
         }
     }
@@ -981,7 +980,7 @@ impl Statement {
             Statement::Var { name, ty, init } => writeln!(f, "{indent}var {name} {ty} = {init}"),
             Statement::Declare { name, ty } => writeln!(f, "{indent}var {name} {ty}"),
             Statement::Assign { place, value } => {
-                writeln!(f, "{indent}{} = {value}", Expr::from(place.clone()))
+                writeln!(f, "{indent}{} = {value}", Expr::from(place))
             }
             Statement::Discard(value) => writeln!(f, "{indent}_ = {value}"),
             Statement::Call { callee, arguments } => {
@@ -1181,10 +1180,10 @@ fn write_call(
     };
     let arguments = match (callee, arguments) {
         (
-            Callee::Derived(Derivation {
+            Callee::Derived {
                 derived,
-                by: DerivedBy::Method(_),
-            }),
+                by: Derivation::Method(_),
+            },
             [receiver, others @ ..],
         ) => {
             receiver.write(f, Precedence::Unary, spacing, place)?;
@@ -1192,13 +1191,23 @@ fn write_call(
             others
         }
         (
-            Callee::Derived(Derivation {
+            Callee::Derived {
                 derived,
-                by: DerivedBy::Package { package, .. },
-            }),
+                by: Derivation::Slice(_),
+            },
             arguments,
         ) => {
-            write!(f, "{}(", of_package(*package, *derived))?;
+            write!(f, "{}(", of_package(Package::Slices, *derived))?;
+            arguments
+        }
+        (
+            Callee::Derived {
+                derived,
+                by: Derivation::Map(..),
+            },
+            arguments,
+        ) => {
+            write!(f, "{}(", of_package(Package::Maps, *derived))?;
             arguments
         }
         _ => {

@@ -1,3 +1,5 @@
+use std::slice;
+
 use crate::go;
 use crate::lower::changes::Moment;
 use crate::lower::statements::Destination;
@@ -5,12 +7,6 @@ use crate::lower::{Form, Lifted, Lowering, boxed, form, member, name_of_value};
 use crate::names::HelperName;
 use crate::primitive::{Arithmetic, Integer};
 use crate::program::{Change, Expr, Place, Step, Storage, StoredField, Taking, Type};
-
-#[derive(Clone, Copy)]
-enum Printed {
-    Once,
-    Twice,
-}
 
 enum Evaluated<'a> {
     Field(&'a StoredField, &'a Type),
@@ -40,11 +36,9 @@ impl Settled<'_> {
     }
 }
 
-struct Reached<'a, const N: usize> {
+struct Reached<'a> {
     before: Vec<go::Statement>,
-    read: go::Expr,
     steps: Vec<Settled<'a>>,
-    arguments: [go::Expr; N],
 }
 
 struct Opened {
@@ -53,27 +47,16 @@ struct Opened {
     after: Vec<go::Statement>,
 }
 
-impl Opened {
-    fn around(self, change: impl FnOnce(go::Target) -> go::Statement) -> Vec<go::Statement> {
-        let changed = [change(self.target)];
-        let statements = self.before.into_iter().chain(changed);
-        statements.chain(self.after).collect()
-    }
-}
-
 pub(super) struct Taken {
     pub(super) lifted: Lifted,
     pub(super) after: Vec<go::Statement>,
 }
 
-fn list(target: &go::Target) -> go::Expr {
-    go::Expr::from(target.clone())
-}
-
 impl Lowering<'_, '_> {
     pub(super) fn assign(&mut self, place: &Place<Type>, value: &Expr<Type>) -> Vec<go::Statement> {
         let started = self.changes.now();
-        let reached = self.reached(place, [], Printed::Once, Self::nothing);
+        let steps = self.evaluated(place, Form::Expression);
+        let reached = self.reached(place, steps, Vec::new(), &[]);
         let is_in_place = reached.steps.iter().all(Settled::is_in_place);
         let statements = if is_in_place && reached.before.is_empty() {
             let opened = self.opened(place, reached.steps);
@@ -95,31 +78,30 @@ impl Lowering<'_, '_> {
         operator: Arithmetic,
         value: &Expr<Type>,
     ) -> Vec<go::Statement> {
-        let Reached {
-            before,
-            read,
-            steps,
-            arguments: [value],
-        } = match value.ty {
-            Type::Reference(_) => self.reached(place, [value], Printed::Twice, Self::one),
+        let (before, reached, value) = match value.ty {
+            Type::Reference(_) => {
+                let steps = self.evaluated(place, form(value));
+                let Lifted { before, value } = self.value(value);
+                let reached = self.reached(place, steps, before, slice::from_ref(&value));
+                (Vec::new(), self.without_calls(reached), value)
+            }
             _ => {
                 let lifted = self.value(value);
                 let read_at = self.changes.now();
-                let reached = self.reached(place, [], Printed::Twice, Self::nothing);
+                let steps = self.evaluated(place, Form::Expression);
+                let reached = self.reached(place, steps, Vec::new(), &[]);
+                let reached = self.without_calls(reached);
                 let Lifted { before, value } =
                     self.before_place(&reached, &value.ty, lifted, read_at);
-                Reached {
-                    before: before.into_iter().chain(reached.before).collect(),
-                    read: reached.read,
-                    steps: reached.steps,
-                    arguments: [value],
-                }
+                (before, reached, value)
             }
         };
+        let read = self.read(place, &reached.steps);
         let value = self.calculation(operator, None, read, value);
         self.changes.add(self.names[&place.local].clone());
-        let stored = self.store(place, steps, value);
-        before.into_iter().chain(stored).collect()
+        let stored = self.store(place, reached.steps, value);
+        let before = before.into_iter().chain(reached.before);
+        before.chain(stored).collect()
     }
 
     pub(super) fn change(
@@ -127,77 +109,93 @@ impl Lowering<'_, '_> {
         place: &Place<Type>,
         change: &Change<Type>,
     ) -> Vec<go::Statement> {
-        let (before, changed) = match change {
+        let (before, opened, changed) = match change {
             Change::Push(value) => {
-                let reached = self.reached(place, [value], Printed::Twice, Self::one);
-                let [value] = reached.arguments;
+                let steps = self.evaluated(place, form(value));
+                let Lifted { before, value } = self.value(value);
+                let reached = self.reached(place, steps, before, slice::from_ref(&value));
+                let reached = self.without_calls(reached);
                 let opened = self.opened(place, reached.steps);
-                let changed = opened.around(|place| {
-                    let callee = go::Callee::Append;
-                    let arguments = vec![list(&place), value];
-                    let value = go::Expr::Call { callee, arguments };
-                    go::Statement::Assign { place, value }
-                });
-                (reached.before, changed)
+                let changed = go::Statement::Assign {
+                    place: opened.target.clone(),
+                    value: go::Expr::Call {
+                        callee: go::Callee::Append,
+                        arguments: vec![go::Expr::from(&opened.target), value],
+                    },
+                };
+                (reached.before, opened, changed)
             }
             Change::Insert { key, value } => {
-                let reached = self.reached(place, [key, value], Printed::Once, Self::both);
-                let [key, value] = reached.arguments;
+                let steps = self.evaluated(place, form(key).max(form(value)));
+                let (before, arguments) = self.pair(key, value);
+                let reached = self.reached(place, steps, before, &arguments);
+                let [index, value] = arguments;
                 let opened = self.opened(place, reached.steps);
-                let changed = opened.around(|map| {
-                    let place = map.element(key);
-                    go::Statement::Assign { place, value }
-                });
-                (reached.before, changed)
+                let of = Box::new(opened.target.clone());
+                let place = go::Target::Element { of, index };
+                let changed = go::Statement::Assign { place, value };
+                (reached.before, opened, changed)
             }
             Change::Remove(key) => {
-                let reached = self.reached(place, [key], Printed::Once, Self::one);
-                let [key] = reached.arguments;
+                let steps = self.evaluated(place, form(key));
+                let Lifted { before, value: key } = self.value(key);
+                let reached = self.reached(place, steps, before, slice::from_ref(&key));
                 let opened = self.opened(place, reached.steps);
-                let changed = opened.around(|map| go::Statement::Call {
+                let changed = go::Statement::Call {
                     callee: go::Callee::Delete,
-                    arguments: vec![list(&map), key],
-                });
-                (reached.before, changed)
+                    arguments: vec![go::Expr::from(&opened.target), key],
+                };
+                (reached.before, opened, changed)
             }
         };
         self.changes.add(self.names[&place.local].clone());
-        before.into_iter().chain(changed).collect()
+        let before = before.into_iter().chain(opened.before);
+        before.chain([changed]).chain(opened.after).collect()
     }
 
     pub(super) fn taken(&mut self, place: &Place<Type>, taking: &Taking<Type>) -> Taken {
         let (before, opened, helper, arguments) = match taking {
             Taking::Last => {
-                let reached = self.reached(place, [], Printed::Once, Self::nothing);
+                let steps = self.evaluated(place, Form::Expression);
+                let reached = self.reached(place, steps, Vec::new(), &[]);
                 let opened = self.opened(place, reached.steps);
-                let arguments = vec![go::Expr::Pointer(Box::new(list(&opened.target)))];
+                let target = Box::new(go::Expr::from(&opened.target));
+                let arguments = vec![go::Expr::Pointer(target)];
                 (reached.before, opened, HelperName::PopLast, arguments)
             }
             Taking::Replaced { key, value } => {
                 let types = [&key.ty, &value.ty];
-                let reached = self.reached(place, [key, value], Printed::Once, Self::both);
-                let [key, value] = reached.arguments;
+                let steps = self.evaluated(place, form(key).max(form(value)));
+                let (before, arguments) = self.pair(key, value);
+                let reached = self.reached(place, steps, before, &arguments);
+                let [key, value] = arguments;
                 let [key, value] = [(types[0], key), (types[1], value)]
                     .map(|(ty, argument)| self.generic(ty, argument));
                 let opened = self.opened(place, reached.steps);
-                let arguments = vec![list(&opened.target), key, value];
+                let arguments = vec![go::Expr::from(&opened.target), key, value];
                 (reached.before, opened, HelperName::InsertValue, arguments)
             }
             Taking::Removed(key) => {
                 let ty = &key.ty;
-                let reached = self.reached(place, [key], Printed::Once, Self::one);
-                let [key] = reached.arguments;
+                let steps = self.evaluated(place, form(key));
+                let Lifted { before, value: key } = self.value(key);
+                let reached = self.reached(place, steps, before, slice::from_ref(&key));
                 let key = self.generic(ty, key);
                 let opened = self.opened(place, reached.steps);
-                let arguments = vec![list(&opened.target), key];
+                let arguments = vec![go::Expr::from(&opened.target), key];
                 (reached.before, opened, HelperName::RemoveKey, arguments)
             }
         };
         self.changes.add(self.names[&place.local].clone());
+        self.support.helpers.insert(helper);
+        let callee = go::Callee::Helper {
+            helper,
+            type_argument: None,
+        };
         Taken {
             lifted: Lifted {
                 before: before.into_iter().chain(opened.before).collect(),
-                value: self.support.helped(helper, arguments),
+                value: go::Expr::Call { callee, arguments },
             },
             after: opened.after,
         }
@@ -205,7 +203,7 @@ impl Lowering<'_, '_> {
 
     fn before_place(
         &mut self,
-        reached: &Reached<'_, 0>,
+        reached: &Reached<'_>,
         ty: &Type,
         value: Lifted,
         read_at: Moment,
@@ -213,105 +211,110 @@ impl Lowering<'_, '_> {
         let mut steps = reached.steps.iter();
         let has_index = steps.any(|step| matches!(step, Settled::Element(_)));
         match has_index && value.value.has_effect() {
-            true => self.saved(ty, value),
+            true => {
+                let (name, before) = self.local(ty, value);
+                let value = go::Expr::Local(name);
+                Lifted { before, value }
+            }
             false => self.kept(ty, value, read_at),
         }
     }
 
-    fn nothing(&mut self, []: [&Expr<Type>; 0]) -> (Vec<go::Statement>, [go::Expr; 0]) {
-        (Vec::new(), [])
-    }
-
-    fn one(&mut self, [value]: [&Expr<Type>; 1]) -> (Vec<go::Statement>, [go::Expr; 1]) {
-        let Lifted { before, value } = self.value(value);
-        (before, [value])
-    }
-
-    fn both(&mut self, [first, second]: [&Expr<Type>; 2]) -> (Vec<go::Statement>, [go::Expr; 2]) {
-        self.pair(first, second)
-    }
-
-    fn reached<'a, const N: usize>(
-        &mut self,
-        place: &'a Place<Type>,
-        arguments: [&Expr<Type>; N],
-        printed: Printed,
-        evaluate: impl FnOnce(&mut Self, [&Expr<Type>; N]) -> (Vec<go::Statement>, [go::Expr; N]),
-    ) -> Reached<'a, N> {
-        let is_lifted = |value: &Expr<Type>| form(value) > Form::Expression;
-        let lifted_step =
-            |step: &Step<Type>| matches!(step, Step::Element(index) if is_lifted(index));
-        let last_lifted = match arguments.iter().any(|value| is_lifted(value)) {
+    fn evaluated<'a>(&mut self, place: &'a Place<Type>, next: Form) -> Vec<Evaluated<'a>> {
+        let is_lifted = |step: &Step<Type>| matches!(step, Step::Element(index) if form(index) > Form::Expression);
+        let last_lifted = match next > Form::Expression {
             true => Some(place.steps.len()),
-            false => place.steps.iter().rposition(lifted_step),
+            false => place.steps.iter().rposition(is_lifted),
         };
-        let steps = place
-            .steps
-            .iter()
-            .enumerate()
-            .map(|(position, step)| match step {
-                Step::Field(field, ty) => Evaluated::Field(field, ty),
-                Step::Element(index) => Evaluated::Element {
-                    index: match last_lifted {
-                        Some(last) if position < last => self.fixed(index),
-                        _ => self.value(index),
-                    },
-                    read_at: self.changes.now(),
+        let steps = place.steps.iter().enumerate();
+        let steps = steps.map(|(position, step)| match step {
+            Step::Field(field, ty) => Evaluated::Field(field, ty),
+            Step::Element(index) => Evaluated::Element {
+                index: match last_lifted {
+                    Some(last) if position < last => self.fixed(index),
+                    _ => self.value(index),
                 },
-            });
-        let steps: Vec<_> = steps.collect();
-        let (before_arguments, arguments) = evaluate(self, arguments);
-        let calls = !before_arguments.is_empty() || arguments.iter().any(go::Expr::calls);
-        let last_call = match calls {
+                read_at: self.changes.now(),
+            },
+        });
+        steps.collect()
+    }
+
+    fn reached<'a>(
+        &mut self,
+        place: &Place<Type>,
+        steps: Vec<Evaluated<'a>>,
+        before_next: Vec<go::Statement>,
+        next: &[go::Expr],
+    ) -> Reached<'a> {
+        let last_call = match !before_next.is_empty() || next.iter().any(go::Expr::calls) {
             true => Some(steps.len()),
             false => steps.iter().rposition(Evaluated::calls),
         };
         let start = Reached {
             before: Vec::new(),
-            read: go::Expr::Local(self.names[&place.local].clone()),
             steps: Vec::new(),
-            arguments,
         };
         let steps = steps.into_iter().enumerate();
         let reached = steps.fold(start, |mut reached, (position, step)| {
             let is_before_call = last_call.is_some_and(|last| position < last);
             match step {
-                Evaluated::Field(field, ty) => {
-                    reached.read = member(reached.read, field);
-                    reached.steps.push(Settled::Field(field, ty));
-                }
+                Evaluated::Field(field, ty) => reached.steps.push(Settled::Field(field, ty)),
                 Evaluated::Element { index, read_at } => {
                     let usize = Type::Integer(Integer::Usize);
                     let index = self.kept(&usize, index, read_at);
-                    let is_saved = match (is_before_call, printed) {
-                        (true, _) => index.value.has_effect(),
-                        (false, Printed::Twice) => index.value.calls(),
-                        (false, Printed::Once) => false,
-                    };
-                    let (more, index) = match is_saved {
+                    let (more, index) = match is_before_call && index.value.has_effect() {
                         true => {
                             let (name, before) = self.stored("index", &usize, index);
                             (before, go::Expr::Local(name))
                         }
                         false => (index.before, self.index(index.value)),
                     };
-                    reached.read = go::Expr::Index {
-                        receiver: Box::new(reached.read),
-                        index: Box::new(index.clone()),
-                    };
                     reached.steps.push(Settled::Element(index));
-                    let check =
-                        is_before_call.then(|| go::Statement::Discard(reached.read.clone()));
+                    let check = is_before_call
+                        .then(|| go::Statement::Discard(self.read(place, &reached.steps)));
                     reached.before.extend(more.into_iter().chain(check));
                 }
             }
             reached
         });
-        let before = reached.before.into_iter().chain(before_arguments);
         Reached {
-            before: before.collect(),
-            ..reached
+            before: reached.before.into_iter().chain(before_next).collect(),
+            steps: reached.steps,
         }
+    }
+
+    fn without_calls<'a>(&mut self, reached: Reached<'a>) -> Reached<'a> {
+        let start = Reached {
+            before: reached.before,
+            steps: Vec::new(),
+        };
+        let steps = reached.steps.into_iter();
+        steps.fold(start, |mut reached, step| {
+            let step = match step {
+                Settled::Element(value) if value.calls() => {
+                    let before = Vec::new();
+                    let usize = Type::Integer(Integer::Usize);
+                    let (name, before) = self.stored("index", &usize, Lifted { before, value });
+                    reached.before.extend(before);
+                    Settled::Element(go::Expr::Local(name))
+                }
+                step => step,
+            };
+            reached.steps.push(step);
+            reached
+        })
+    }
+
+    fn read(&self, place: &Place<Type>, steps: &[Settled<'_>]) -> go::Expr {
+        let root = go::Expr::Local(self.names[&place.local].clone());
+        steps.iter().fold(root, |receiver, step| match step {
+            Settled::Field(field, _) => member(receiver, field),
+            Settled::Element(index) => go::Expr::Index {
+                receiver: Box::new(receiver),
+                index: Box::new(index.clone()),
+            },
+        })
     }
 
     fn opened(&mut self, place: &Place<Type>, steps: Vec<Settled<'_>>) -> Opened {
@@ -323,12 +326,16 @@ impl Lowering<'_, '_> {
         steps.into_iter().fold(start, |mut opened, step| {
             let (field, ty) = match step {
                 Settled::Element(index) => {
-                    opened.target = opened.target.element(index);
-                    return opened;
+                    let of = Box::new(opened.target);
+                    let target = go::Target::Element { of, index };
+                    return Opened { target, ..opened };
                 }
                 Settled::Field(field, ty) => (field, ty),
             };
-            let place = opened.target.field(field.name.clone());
+            let place = go::Target::Field {
+                of: Box::new(opened.target),
+                field: field.name.clone(),
+            };
             match field.storage {
                 Storage::Direct => Opened {
                     target: place,
@@ -337,7 +344,7 @@ impl Lowering<'_, '_> {
                 Storage::Boxed => {
                     let lifted = Lifted {
                         before: Vec::new(),
-                        value: go::Expr::Unboxed(Box::new(list(&place))),
+                        value: go::Expr::Unboxed(Box::new(go::Expr::from(&place))),
                     };
                     let (name, opening) = self.stored(name_of_value(ty), ty, lifted);
                     let value = boxed(go::Expr::Local(name.clone()));
@@ -362,16 +369,17 @@ impl Lowering<'_, '_> {
         let into_box =
             steps.pop_if(|step| !matches!(step, Settled::Element(_)) && !step.is_in_place());
         let opened = self.opened(place, steps);
-        opened.around(|target| match into_box {
-            Some(Settled::Field(field, _)) => go::Statement::Assign {
-                place: target.field(field.name.clone()),
-                value: boxed(value),
-            },
-            _ => go::Statement::Assign {
-                place: target,
-                value,
-            },
-        })
+        let (place, value) = match into_box {
+            Some(Settled::Field(field, _)) => {
+                let of = Box::new(opened.target);
+                let field = field.name.clone();
+                (go::Target::Field { of, field }, boxed(value))
+            }
+            _ => (opened.target, value),
+        };
+        let stored = go::Statement::Assign { place, value };
+        let before = opened.before.into_iter().chain([stored]);
+        before.chain(opened.after).collect()
     }
 }
 

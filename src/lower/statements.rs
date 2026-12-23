@@ -1,5 +1,5 @@
 use crate::go;
-use crate::lower::{Form, Lifted, Lowering, converted, form};
+use crate::lower::{Form, Lifted, Lowering, converted, form, ty};
 use crate::primitive::{Logical, Operator};
 use crate::program::{Block, Control, Expr, Kind, Let, Local, Statement, Type, Usage};
 
@@ -14,7 +14,7 @@ impl Destination {
     fn receive(&self, value: go::Expr, ty: go::Type) -> go::Statement {
         match self {
             Destination::Return => go::Statement::Return(Some(value)),
-            Destination::Place(place) if value == place.clone().into() => {
+            Destination::Place(place) if value == go::Expr::from(place) => {
                 go::Statement::Discard(value)
             }
             Destination::Place(place) => go::Statement::Assign {
@@ -68,7 +68,7 @@ impl Lowering<'_, '_> {
                         let name = self.scope.introduce(name);
                         let declare = go::Statement::Declare {
                             name: name.clone(),
-                            ty: self.support.ty(declared),
+                            ty: ty(self.support.definitions, declared),
                         };
                         (name, vec![declare])
                     }
@@ -173,7 +173,7 @@ impl Lowering<'_, '_> {
             }
             _ => {
                 let Lifted { before, value } = self.immediate(source);
-                let received = destination.receive(value, self.support.ty(&source.ty));
+                let received = destination.receive(value, ty(self.support.definitions, &source.ty));
                 before.into_iter().chain([received]).collect()
             }
         }
