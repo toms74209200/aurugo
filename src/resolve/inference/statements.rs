@@ -484,7 +484,7 @@ impl<'a> Inference<'a> {
     fn called_with(
         &mut self,
         line: usize,
-        called: &syntax::NamedType,
+        called: &syntax::Segment,
         (target, of): (CalledFunction<'a>, Option<Inferred>),
         arguments: &[syntax::Expr],
     ) -> Result<Evaluated, Error> {
@@ -527,23 +527,15 @@ impl<'a> Inference<'a> {
             } => self.method(receiver, method, arguments, expected),
             syntax::Kind::Match { subject, arms } => self.matching(subject, arms, expected),
             syntax::Kind::Block(block) => self.block(block, expected),
-            syntax::Kind::Call {
-                function,
-                arguments,
-            } if let Some(declared) = self.items.functions.get(function.name.text.as_str()) => {
-                let target = (CalledFunction::Function(declared), None);
-                self.called_with(line, function, target, arguments)
-            }
-            syntax::Kind::Variant { path, fields }
-                if let Some((associated, arguments)) = self.associated(path, fields) =>
+            syntax::Kind::Path { path, fields }
+                if let Some((target, arguments)) = self.called_function(path, fields) =>
             {
-                let target = CalledFunction::Associated(associated);
-                let called = &path.variant;
-                let syntax::NamedType {
-                    name,
-                    arguments: types,
-                } = &path.definition;
-                let written = self.written(line, &name.text, types)?;
+                let called = &path.last;
+                let (Some(of), CalledFunction::Associated(associated)) = (&path.of, target) else {
+                    return self.called_with(line, called, (target, None), arguments);
+                };
+                let item = self.types.item(&of.name);
+                let written = self.written((&item, &of.name), &of.arguments)?;
                 match (associated.owner.receiver, arguments) {
                     (None, _) => {
                         let slots = self.instance(line, associated.owner.ty, written);

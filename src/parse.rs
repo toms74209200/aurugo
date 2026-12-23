@@ -37,8 +37,8 @@ mod tests {
     use crate::syntax::{
         Arm, Block, Bound, BoundArgument, Bounded, Content, Definition, Elements, Expr, Field,
         Fields, Function, Generics, Kind, Let, Listed, LoopForm, Name, NamedType, Object, Over,
-        Parameter, ParameterType, Path, Pattern, PatternForm, Receiver, Signature, Statement, Type,
-        Variables, Variant,
+        Parameter, ParameterType, Path, Pattern, PatternForm, QualifiedName, Receiver, Segment,
+        Signature, Statement, Type, Variables, Variant,
     };
 
     #[test]
@@ -49,7 +49,7 @@ mod tests {
             text: text.to_string(),
         };
         let named = |line, text: &str| NamedType {
-            name: name(line, text),
+            name: (name(line, text), vec![]).into(),
             arguments: Vec::new(),
         };
         let local = |text: &str| {
@@ -77,14 +77,14 @@ mod tests {
                 generics: Generics::default(),
                 parameters: vec![Parameter {
                     name: name(1, "a"),
-                    ty: ParameterType::Type(Type::Value(named(1, "u8"))),
+                    ty: ParameterType::Type(Type::Value(Box::new(named(1, "u8")))),
                 }],
-                result: Some(Type::Value(named(1, "bool"))),
+                result: Some(Type::Value(Box::new(named(1, "bool")))),
             },
             body: Block {
                 statements: vec![Statement::Let(Let {
                     name: name(2, "b"),
-                    ty: Some(Type::Value(named(2, "u8"))),
+                    ty: Some(Type::Value(Box::new(named(2, "u8")))),
                     init: Some(Expr { line: 2, kind: one }),
                 })],
                 value: Some(Box::new(Expr { line: 3, kind: not })),
@@ -121,32 +121,44 @@ mod tests {
 
     #[test]
     fn when_parse_with_dyn_then_returns_the_names_of_its_traits() {
-        let name = |text: &str| Name {
+        let name = |qualifier: &[&str], name: &str| QualifiedName {
             line: 2,
-            text: text.to_string(),
+            qualifier: qualifier.iter().map(|module| module.to_string()).collect(),
+            name: name.to_string(),
         };
-        let object = |of: &str, more: &[&str]| {
-            Box::new(Object {
-                of: name(of).into(),
-                more: more.iter().map(|other| name(other)).collect(),
-            })
+        let object = |name, more| {
+            let arguments = vec![];
+            let of = NamedType { name, arguments };
+            Box::new(Object { of, more })
         };
         let boxed = |object| {
-            let name = name("Box");
+            let name = name(&[], "Box");
             let arguments = vec![object];
-            Type::Value(NamedType { name, arguments })
+            Type::Value(Box::new(NamedType { name, arguments }))
         };
         let cases = [
-            ("&dyn T", Type::ReferenceToObject(object("T", &[]))),
-            ("&'a dyn m::T", Type::ReferenceToObject(object("m::T", &[]))),
-            ("Box<dyn T>", boxed(Type::Object(object("T", &[])))),
+            (
+                "&dyn T",
+                Type::ReferenceToObject(object(name(&[], "T"), vec![])),
+            ),
+            (
+                "&'a dyn m::T",
+                Type::ReferenceToObject(object(name(&["m"], "T"), vec![])),
+            ),
+            (
+                "Box<dyn T>",
+                boxed(Type::Object(object(name(&[], "T"), vec![]))),
+            ),
             (
                 "Box<dyn T + 'a + m::U + V>",
-                boxed(Type::Object(object("T", &["m::U", "V"]))),
+                boxed(Type::Object(object(
+                    name(&[], "T"),
+                    vec![name(&["m"], "U"), name(&[], "V")],
+                ))),
             ),
             (
                 "Box<&dyn T>",
-                boxed(Type::ReferenceToObject(object("T", &[]))),
+                boxed(Type::ReferenceToObject(object(name(&[], "T"), vec![]))),
             ),
         ];
         for (written, expected) in cases {
@@ -174,7 +186,7 @@ mod tests {
             ..
         } = parse(source).unwrap();
         let found = traits.first().unwrap();
-        let supertraits = found.supertraits.iter().map(|name| name.text.as_str());
+        let supertraits = found.supertraits.iter().map(QualifiedName::to_string);
         assert_eq!(supertraits.collect::<Vec<_>>(), ["b::B", "C"]);
         let functions = found.functions.iter();
         let functions = functions.map(|function| (function.receiver, function.body.is_some()));
@@ -185,14 +197,17 @@ mod tests {
         assert_eq!(functions.collect::<Vec<_>>(), expected);
         let implemented = implementations.iter().map(|found| {
             let implemented = found.implemented.as_ref();
-            let implemented = implemented.map(|named| named.name.text.as_str());
+            let implemented = implemented.map(|named| named.name.to_string());
             (
                 implemented,
-                found.of.name.text.as_str(),
+                found.of.name.to_string(),
                 found.functions.len(),
             )
         });
-        assert_eq!(implemented.collect::<Vec<_>>(), [(Some("A"), "S", 1)]);
+        assert_eq!(
+            implemented.collect::<Vec<_>>(),
+            [(Some("A".to_string()), "S".to_string(), 1)]
+        );
     }
 
     #[test]
@@ -601,14 +616,18 @@ mod tests {
         };
         let source = "fn f<'a, T: 'a + a::B + C<u8, D = E, &G>, U>() where T: F, 'a: 'a {}";
         let bound = |text: &str, arguments| Bound {
-            name: name(text),
+            name: (name(text), vec![]).into(),
             arguments,
         };
         let value = |text: &str| {
-            Type::Value(NamedType {
-                name: name(text),
+            Type::Value(Box::new(NamedType {
+                name: (name(text), vec![]).into(),
                 arguments: vec![],
-            })
+            }))
+        };
+        let of_module = Bound {
+            name: (name("a"), vec![name("B")]).into(),
+            arguments: vec![],
         };
         let bounded = |text: &str, bounds| Bounded {
             name: name(text),
@@ -617,14 +636,14 @@ mod tests {
         let arguments = vec![
             BoundArgument::Type(value("u8")),
             BoundArgument::Assigned(name("D"), value("E")),
-            BoundArgument::Type(Type::Reference(NamedType {
-                name: name("G"),
+            BoundArgument::Type(Type::Reference(Box::new(NamedType {
+                name: (name("G"), vec![]).into(),
                 arguments: vec![],
-            })),
+            }))),
         ];
         let expected = Generics {
             parameters: vec![
-                bounded("T", vec![bound("a::B", vec![]), bound("C", arguments)]),
+                bounded("T", vec![of_module, bound("C", arguments)]),
                 bounded("U", vec![]),
             ],
             conditions: vec![bounded("T", vec![bound("F", vec![])])],
@@ -636,13 +655,14 @@ mod tests {
     #[test]
     fn when_parse_with_let_without_value_then_returns_its_type_alone() {
         let named = NamedType {
-            name: Name {
+            name: QualifiedName {
                 line: 1,
-                text: "u8".to_string(),
+                qualifier: vec![],
+                name: "u8".to_string(),
             },
             arguments: vec![],
         };
-        for (written, ty) in [("", None), (": u8", Some(Type::Value(named)))] {
+        for (written, ty) in [("", None), (": u8", Some(Type::Value(Box::new(named))))] {
             let file = parse(&format!("fn f() {{ let a{written}; }}")).unwrap();
             let name = Name {
                 line: 1,
@@ -704,17 +724,18 @@ mod tests {
     #[test]
     fn when_parse_with_types_then_returns_references_apart_from_values() {
         let named = |text: &str| NamedType {
-            name: Name {
+            name: QualifiedName {
                 line: 1,
-                text: text.to_string(),
+                qualifier: vec![],
+                name: text.to_string(),
             },
             arguments: Vec::new(),
         };
         let cases = [
-            ("String", Type::Value(named("String"))),
-            ("&str", Type::Reference(named("str"))),
-            ("&'static str", Type::Reference(named("str"))),
-            ("&'_ String", Type::Reference(named("String"))),
+            ("String", Type::Value(Box::new(named("String")))),
+            ("&str", Type::Reference(Box::new(named("str")))),
+            ("&'static str", Type::Reference(Box::new(named("str")))),
+            ("&'_ String", Type::Reference(Box::new(named("String")))),
         ];
         for (written, expected) in cases {
             let functions = parse(&format!("fn f() -> {written} {{ a }}"))
@@ -727,24 +748,28 @@ mod tests {
     #[test]
     fn when_parse_with_type_arguments_then_returns_them_inside_the_type() {
         let named = |text: &str, arguments| NamedType {
-            name: Name {
+            name: QualifiedName {
                 line: 1,
-                text: text.to_string(),
+                qualifier: vec![],
+                name: text.to_string(),
             },
             arguments,
         };
-        let byte = || Type::Value(named("u8", vec![]));
-        let inner = || Type::Value(named("T", vec![byte()]));
+        let byte = || Type::Value(Box::new(named("u8", vec![])));
+        let inner = || Type::Value(Box::new(named("T", vec![byte()])));
         let cases = [
-            ("T<>", Type::Value(named("T", vec![]))),
-            ("&T<u8>", Type::Reference(named("T", vec![byte()]))),
-            ("T<T<u8>>", Type::Value(named("T", vec![inner()]))),
+            ("T<>", Type::Value(Box::new(named("T", vec![])))),
+            (
+                "&T<u8>",
+                Type::Reference(Box::new(named("T", vec![byte()]))),
+            ),
+            ("T<T<u8>>", Type::Value(Box::new(named("T", vec![inner()])))),
             (
                 "U<T<u8>, &'a u8,>",
-                Type::Value(named(
+                Type::Value(Box::new(named(
                     "U",
-                    vec![inner(), Type::Reference(named("u8", vec![]))],
-                )),
+                    vec![inner(), Type::Reference(Box::new(named("u8", vec![])))],
+                ))),
             ),
         ];
         for (written, expected) in cases {
@@ -860,12 +885,12 @@ mod tests {
                 arguments: vec![],
             })
         };
-        let call = expr(Kind::Call {
-            function: NamedType::from(Name {
-                line: 1,
-                text: "a".to_string(),
-            }),
-            arguments: vec![],
+        let call = expr(Kind::Path {
+            path: Path {
+                of: None,
+                last: name("a").into(),
+            },
+            fields: Fields::Tuple(vec![]),
         });
         let block = expr(Kind::Block(Block {
             statements: vec![],
@@ -898,8 +923,10 @@ mod tests {
         let expr = |kind| Expr { line: 1, kind };
         let local = |name: &str| expr(Kind::Local(name.to_string()));
         let literal = |fields| {
-            let name = name("S").into();
-            expr(Kind::Struct { name, fields })
+            let last = name("S").into();
+            let path = Path { of: None, last };
+            let fields = Fields::Named(fields);
+            expr(Kind::Path { path, fields })
         };
         let field = Kind::Field {
             receiver: Box::new(literal(vec![])),
@@ -941,12 +968,12 @@ mod tests {
         let one = Expr { line: 3, kind: one };
         let kind = Kind::Local("b".to_string());
         let local = Expr { line: 4, kind };
-        let expected = Kind::Struct {
-            name: NamedType::from(Name {
-                line: 2,
-                text: "S".to_string(),
-            }),
-            fields: vec![(name(3, "a"), one), (name(4, "b"), local)],
+        let expected = Kind::Path {
+            path: Path {
+                of: None,
+                last: name(2, "S").into(),
+            },
+            fields: Fields::Named(vec![(name(3, "a"), one), (name(4, "b"), local)]),
         };
         assert_eq!(
             file.functions[0].body.value.as_ref().unwrap().kind,
@@ -1002,24 +1029,23 @@ mod tests {
 
     #[test]
     fn when_parse_with_struct_literal_in_brackets_before_a_block_then_returns_it_as_condition() {
+        let path = |text: &str| {
+            let text = text.to_string();
+            let last = Segment::from(Name { line: 1, text });
+            Path { of: None, last }
+        };
         let literal = || {
             Box::new(Expr {
                 line: 1,
-                kind: Kind::Struct {
-                    name: NamedType::from(Name {
-                        line: 1,
-                        text: "S".to_string(),
-                    }),
-                    fields: vec![],
+                kind: Kind::Path {
+                    path: path("S"),
+                    fields: Fields::Named(vec![]),
                 },
             })
         };
-        let call = Kind::Call {
-            function: NamedType::from(Name {
-                line: 1,
-                text: "g".to_string(),
-            }),
-            arguments: vec![*literal()],
+        let call = Kind::Path {
+            path: path("g"),
+            fields: Fields::Tuple(vec![*literal()]),
         };
         let block = Kind::Block(Block {
             statements: vec![],
@@ -1062,7 +1088,7 @@ mod tests {
                     line: 2,
                     kind: Kind::Local("a".to_string()),
                 }),
-                method: NamedType::from(Name {
+                method: Segment::from(Name {
                     line: 3,
                     text: "b".to_string(),
                 }),
@@ -1141,12 +1167,15 @@ mod tests {
             statements: vec![],
             value: Some(Box::new(nine())),
         };
-        let call = |arguments| Kind::Call {
-            function: NamedType::from(Name {
-                line: 1,
-                text: "g".to_string(),
-            }),
-            arguments,
+        let call = |arguments| Kind::Path {
+            path: Path {
+                of: None,
+                last: Segment::from(Name {
+                    line: 1,
+                    text: "g".to_string(),
+                }),
+            },
+            fields: Fields::Tuple(arguments),
         };
         let cases = [
             ("true", Kind::Bool(true)),
@@ -1217,10 +1246,10 @@ mod tests {
                 text: text.to_string(),
             });
             let arguments = Vec::new();
-            let ty = Type::Value(NamedType {
-                name: ty,
+            let ty = Type::Value(Box::new(NamedType {
+                name: (ty, vec![]).into(),
                 arguments,
-            });
+            }));
             Field { name, ty }
         };
         let expected = Definition {
@@ -1273,10 +1302,10 @@ mod tests {
             text: text.to_string(),
         };
         let named = |line, text: &str| NamedType {
-            name: name(line, text),
+            name: (name(line, text), vec![]).into(),
             arguments: Vec::new(),
         };
-        let byte = |line| Type::Value(named(line, "u8"));
+        let byte = |line| Type::Value(Box::new(named(line, "u8")));
         let field = Field {
             name: name(4, "a"),
             ty: byte(4),
@@ -1284,7 +1313,7 @@ mod tests {
         let variants = [
             (2, "A", Fields::Unit),
             (3, "B", {
-                Fields::Tuple(vec![byte(3), Type::Reference(named(3, "str"))])
+                Fields::Tuple(vec![byte(3), Type::Reference(Box::new(named(3, "str")))])
             }),
             (4, "C", Fields::Named(vec![field])),
             (5, "D", Fields::Tuple(vec![])),
@@ -1313,10 +1342,13 @@ mod tests {
         let local = |name: &str| expr(Kind::Local(name.to_string()));
         let variant = |fields| {
             let path = Path {
-                definition: name("E").into(),
-                variant: name("A").into(),
+                of: Some(NamedType {
+                    name: (name("E"), vec![]).into(),
+                    arguments: vec![],
+                }),
+                last: name("A").into(),
             };
-            expr(Kind::Variant { path, fields })
+            expr(Kind::Path { path, fields })
         };
         let cases = [
             ("E::A", variant(Fields::Unit)),
@@ -1347,10 +1379,13 @@ mod tests {
             text: text.to_string(),
         };
         let path = Path {
-            definition: name("E").into(),
-            variant: name("A").into(),
+            of: Some(NamedType {
+                name: (name("E"), vec![]).into(),
+                arguments: vec![],
+            }),
+            last: name("A").into(),
         };
-        let kind = Kind::Variant {
+        let kind = Kind::Path {
             path,
             fields: Fields::Unit,
         };
@@ -1386,10 +1421,13 @@ mod tests {
             magnitude: 1,
             suffix: suffix.map(str::to_string),
         };
-        let variant = |fields| PatternForm::Variant {
+        let variant = |fields| PatternForm::Path {
             path: Path {
-                definition: name("E").into(),
-                variant: name("A").into(),
+                of: Some(NamedType {
+                    name: (name("E"), vec![]).into(),
+                    arguments: vec![],
+                }),
+                last: name("A").into(),
             },
             fields,
         };
@@ -1403,9 +1441,10 @@ mod tests {
             ("\"a\"", PatternForm::Text("a".to_string())),
             ("A(a, ..)", {
                 let first = Listed::Field(either(binding("a"), vec![]));
-                PatternForm::Tuple {
-                    name: "A".to_string(),
-                    fields: vec![first, Listed::Rest],
+                let last = name("A").into();
+                PatternForm::Path {
+                    path: Path { of: None, last },
+                    fields: Fields::Tuple(vec![first, Listed::Rest]),
                 }
             }),
             ("E::A", variant(Fields::Unit)),
@@ -1681,29 +1720,36 @@ mod tests {
     #[test]
     fn when_parse_with_use_then_returns_its_path_with_its_line() {
         let cases = [
-            ("use a;", "a", 1),
+            ("use a;", &[][..], "a", 1),
             (
                 "\nuse std::collections::HashMap;",
-                "std::collections::HashMap",
+                &["std", "collections"],
+                "HashMap",
                 2,
             ),
-            ("pub use a::b;", "a::b", 1),
+            ("pub use a::b;", &["a"], "b", 1),
         ];
-        for (source, path, line) in cases {
-            let text = path.to_string();
+        for (source, qualifier, name, line) in cases {
+            let expected = QualifiedName {
+                line,
+                qualifier: qualifier.iter().map(|module| module.to_string()).collect(),
+                name: name.to_string(),
+            };
             let file = parse(&format!("{source} struct S {{}}")).unwrap();
-            assert_eq!(file.uses, [Name { line, text }], "{source}");
+            assert_eq!(file.uses, [expected], "{source}");
         }
     }
 
     #[test]
     fn when_parse_with_slice_then_returns_the_type_of_its_elements() {
         let byte = || {
-            let line = 2;
-            let text = "u8".to_string();
-            let name = Name { line, text };
+            let name = QualifiedName {
+                line: 2,
+                qualifier: vec![],
+                name: "u8".to_string(),
+            };
             let arguments = vec![];
-            Box::new(Type::Value(NamedType { name, arguments }))
+            Box::new(Type::Value(Box::new(NamedType { name, arguments })))
         };
         let slice = |line, element| Type::Slice { line, element };
         let cases = [
@@ -1723,26 +1769,35 @@ mod tests {
 
     #[test]
     fn when_parse_with_type_after_a_path_then_returns_all_of_it_as_the_name() {
-        let cases = ["a::T", "std::collections::HashMap"];
-        for text in cases {
+        let cases = [
+            ("a::T", &["a"][..], "T"),
+            (
+                "std::collections::HashMap",
+                &["std", "collections"],
+                "HashMap",
+            ),
+        ];
+        for (text, qualifier, name) in cases {
             let file = parse(&format!("fn f() -> {text} {{ a }}")).unwrap();
-            let name = Name {
+            let name = QualifiedName {
                 line: 1,
-                text: text.to_string(),
+                qualifier: qualifier.iter().map(|module| module.to_string()).collect(),
+                name: name.to_string(),
             };
             let arguments = vec![];
-            let expected = Type::Value(NamedType { name, arguments });
+            let expected = Type::Value(Box::new(NamedType { name, arguments }));
             assert_eq!(file.functions[0].signature.result, Some(expected), "{text}");
         }
     }
 
     #[test]
     fn when_parse_with_impl_parameter_then_returns_its_bounds() {
-        let bounds = |names: &[&str]| -> Vec<Bound> {
-            let bounds = names.iter().map(|name| Bound {
-                name: Name {
+        let bounds = |names: &[(&[&str], &str)]| -> Vec<Bound> {
+            let bounds = names.iter().map(|(qualifier, name)| Bound {
+                name: QualifiedName {
                     line: 1,
-                    text: name.to_string(),
+                    qualifier: qualifier.iter().map(|module| module.to_string()).collect(),
+                    name: name.to_string(),
                 },
                 arguments: vec![],
             });
@@ -1751,19 +1806,19 @@ mod tests {
         let cases = [
             (
                 "a: impl A + 'static + B",
-                ParameterType::Implementor(bounds(&["A", "B"])),
+                ParameterType::Implementor(bounds(&[(&[], "A"), (&[], "B")])),
             ),
             (
                 "mut a: impl b::A",
-                ParameterType::Implementor(bounds(&["b::A"])),
+                ParameterType::Implementor(bounds(&[(&["b"], "A")])),
             ),
             (
                 "a: &impl A",
-                ParameterType::ReferenceToImplementor(bounds(&["A"])),
+                ParameterType::ReferenceToImplementor(bounds(&[(&[], "A")])),
             ),
             (
                 "a: &'a impl A",
-                ParameterType::ReferenceToImplementor(bounds(&["A"])),
+                ParameterType::ReferenceToImplementor(bounds(&[(&[], "A")])),
             ),
         ];
         for (parameter, expected) in cases {
@@ -1775,47 +1830,53 @@ mod tests {
 
     #[test]
     fn when_parse_with_type_arguments_in_expression_then_returns_them_with_their_name() {
-        let plain = |text: &str| {
-            NamedType::from(Name {
-                line: 1,
-                text: text.to_string(),
-            })
+        let name = |text: &str| Name {
+            line: 1,
+            text: text.to_string(),
         };
-        let instance = |text: &str, arguments: &[&str]| NamedType {
-            arguments: arguments
-                .iter()
-                .map(|name| Type::Value(plain(name)))
-                .collect(),
-            ..plain(text)
+        let types = |types: &[&str]| -> Vec<Type> {
+            let types = types.iter().map(|ty| {
+                Type::Value(Box::new(NamedType {
+                    name: (name(ty), vec![]).into(),
+                    arguments: vec![],
+                }))
+            });
+            types.collect()
         };
-        let variant = |definition, variant| Kind::Variant {
-            path: Path {
-                definition,
-                variant,
-            },
-            fields: Fields::Tuple(vec![]),
+        let segment = |text: &str, arguments: &[&str]| Segment {
+            name: name(text),
+            arguments: types(arguments),
+        };
+        let path = |of, last, fields| {
+            let path = Path { of, last };
+            Kind::Path { path, fields }
+        };
+        let of_module = NamedType {
+            name: (name("a"), vec![name("S")]).into(),
+            arguments: types(&["u8"]),
+        };
+        let of = NamedType {
+            name: (name("S"), vec![]).into(),
+            arguments: vec![],
         };
         let cases = [
             (
                 "f::<u8, T>()",
-                Kind::Call {
-                    function: instance("f", &["u8", "T"]),
-                    arguments: vec![],
-                },
+                path(None, segment("f", &["u8", "T"]), Fields::Tuple(vec![])),
             ),
-            ("f::<u8>", Kind::Instance(instance("f", &["u8"]))),
+            ("f::<u8>", path(None, segment("f", &["u8"]), Fields::Unit)),
             (
                 "S::<u8> {}",
-                Kind::Struct {
-                    name: instance("S", &["u8"]),
-                    fields: vec![],
-                },
+                path(None, segment("S", &["u8"]), Fields::Named(vec![])),
             ),
             (
                 "a::S::<u8>::f()",
-                variant(instance("a::S", &["u8"]), plain("f")),
+                path(Some(of_module), segment("f", &[]), Fields::Tuple(vec![])),
             ),
-            ("S::f::<u8>()", variant(plain("S"), instance("f", &["u8"]))),
+            (
+                "S::f::<u8>()",
+                path(Some(of), segment("f", &["u8"]), Fields::Tuple(vec![])),
+            ),
             (
                 "a.f::<u8>()",
                 Kind::Method {
@@ -1823,7 +1884,7 @@ mod tests {
                         line: 1,
                         kind: Kind::Local("a".to_string()),
                     }),
-                    method: instance("f", &["u8"]),
+                    method: segment("f", &["u8"]),
                     arguments: vec![],
                 },
             ),
@@ -1837,21 +1898,26 @@ mod tests {
 
     #[test]
     fn when_parse_with_long_path_then_returns_all_but_the_last_name_as_its_definition() {
-        let cases = [("a::b", "a", "b"), ("a::b::c::d", "a::b::c", "d")];
-        for (written, definition, variant) in cases {
+        let name = |text: &str| Name {
+            line: 1,
+            text: text.to_string(),
+        };
+        let cases = [
+            ("a::b", (name("a"), vec![]), "b"),
+            ("a::b::c::d", (name("a"), vec![name("b"), name("c")]), "d"),
+        ];
+        for (written, of, last) in cases {
             let file = parse(&format!("fn f() {{ {written}() }}")).unwrap();
-            let [definition, variant] = [definition, variant].map(|text| {
-                NamedType::from(Name {
-                    line: 1,
-                    text: text.to_string(),
-                })
-            });
+            let of = NamedType {
+                name: of.into(),
+                arguments: vec![],
+            };
             let path = Path {
-                definition,
-                variant,
+                of: Some(of),
+                last: name(last).into(),
             };
             let fields = Fields::Tuple(vec![]);
-            let kind = Kind::Variant { path, fields };
+            let kind = Kind::Path { path, fields };
             let expected = Some(Box::new(Expr { line: 1, kind }));
             assert_eq!(file.functions[0].body.value, expected, "{written}");
         }

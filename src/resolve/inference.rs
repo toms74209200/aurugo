@@ -16,13 +16,14 @@ use crate::program::{
 use crate::resolve::generics::{BoundedParameter, Context, Node, Of};
 use crate::resolve::inference::methods::Sought;
 use crate::resolve::inference::statements::{Enclosing, End, Evaluated};
+use crate::resolve::names::{FreeFunction, Item, Namespace};
 use crate::resolve::unknowns::{
     Demand, Inferred, Literal, Mismatch, Origin, Slot, Slots, Unknown, Unknowns, Unsolved, Value,
     Within,
 };
 use crate::resolve::{
-    Associated, CalledFunction, Conversion, Declaration, DeclaredFunction, Field, HASH_MAP, Inside,
-    Items, Own, Owner, Signature, Source, Types, Variant, integer, ty, value_type,
+    CalledFunction, Conversion, Declaration, DeclaredFunction, Field, HASH_MAP, Inside, Items, Own,
+    Owner, Signature, Source, Types, Variant, integer, ty, type_of_item,
 };
 use crate::syntax;
 
@@ -49,6 +50,13 @@ enum OpenVariant {
     Unit(ExportedName),
     WithFields(ExportedName, Vec<OpenField>),
     Constructed(Constructed<Slot, Slot>),
+}
+
+#[derive(Clone, Copy)]
+enum Meant<'a> {
+    Struct(TypeId, &'a ExportedName, &'a [Field]),
+    Variant(TypeId, Variant<'a>),
+    Constructor(Constructor),
 }
 
 struct Obligation {
@@ -342,22 +350,22 @@ impl<'a> Inference<'a> {
 
     fn written(
         &mut self,
-        line: usize,
-        name: &str,
+        (item, name): (&Item, &syntax::QualifiedName),
         arguments: &[syntax::Type],
     ) -> Result<Option<Inferred>, Error> {
-        let is_own = name == "Self" && self.types.own.is_some();
-        if arguments.is_empty() && !is_own {
-            return Ok(None);
-        }
-        let Some(ty) = value_type(self.types, (line, name), arguments)? else {
+        let line = name.line;
+        let ty = match self.types.own {
+            Some(own) if name.is_own() => Some(Type::Defined(own.ty, own.arguments.to_vec())),
+            _ if arguments.is_empty() => return Ok(None),
+            _ => type_of_item(self.types, item, name, arguments)?,
+        };
+        let ty = ty.ok_or_else(|| {
             let construct = "type";
             let name = name.to_string();
             let reason = Reason::Meaning { construct, name };
-            return Err(Error { line, reason });
-        };
-        let ty = self.unknowns.declared(line, &ty, Within::Function);
-        Ok(Some(ty))
+            Error { line, reason }
+        })?;
+        Ok(Some(self.unknowns.declared(line, &ty, Within::Function)))
     }
 
     fn instance(&mut self, line: usize, id: TypeId, expected: Option<Inferred>) -> Slots {
@@ -410,62 +418,121 @@ impl<'a> Inference<'a> {
         }
     }
 
-    fn variant(
-        &mut self,
-        path: &syntax::Path,
-        expected: Option<Inferred>,
-    ) -> Result<(Value, OpenVariant), Error> {
-        let syntax::Path {
-            definition,
-            variant,
-        } = path;
-        let line = definition.name.line;
-        if !variant.arguments.is_empty() {
-            let construct = "type arguments after";
-            let name = variant.name.text.clone();
-            let reason = Reason::Meaning { construct, name };
-            return Err(Error { line, reason });
+    fn item(&self, namespace: Namespace, name: &str) -> Item {
+        match (namespace, self.types.own) {
+            (Namespace::Types, Some(own)) if name == "Self" => Item::Defined(own.ty),
+            _ => self.types.names.item(namespace, &[name]),
         }
-        let (definition, variant) = (definition.name.text.as_str(), variant.name.text.as_str());
-        let ty = self.types.get(definition);
-        if ty.is_none()
-            && let Some(constructor) = Constructor::new(variant)
-            && constructor.library().name() == definition
-        {
-            let (ty, constructed) = self.constructed(line, constructor, expected);
-            return Ok((ty, OpenVariant::Constructed(constructed)));
-        }
-        let found = ty.and_then(|id| Some((id, *self.items.variants.get(&(id, variant))?)));
-        let Some((id, found)) = found else {
-            let construct = "path";
-            let name = format!("{definition}::{variant}");
-            let reason = Reason::Meaning { construct, name };
-            return Err(Error { line, reason });
-        };
-        let slots = self.instance(line, id, expected);
-        let variant = match found {
-            Variant::Unit(name) => OpenVariant::Unit(name.clone()),
-            Variant::WithFields(name, fields) => {
-                OpenVariant::WithFields(name.clone(), self.opened(line, fields, slots))
-            }
-        };
-        Ok((Value::Defined(id, slots), variant))
     }
 
-    fn associated<'s>(
+    fn built(
+        &mut self,
+        line: usize,
+        (namespace, path): (Namespace, &syntax::Path),
+        expected: Option<Inferred>,
+    ) -> Result<Option<(Value, OpenVariant)>, Error> {
+        let last = path.last.name.text.as_str();
+        let (written, meant) = match &path.of {
+            None => {
+                let name = |name: &str| syntax::QualifiedName {
+                    line,
+                    qualifier: Vec::new(),
+                    name: name.to_string(),
+                };
+                let item = self.item(namespace, last);
+                let meant = match &item {
+                    Item::Defined(id) => {
+                        let Declaration { name, inside, .. } = &self.items.declarations[id.0];
+                        match inside {
+                            Inside::Struct(fields) => Some(Meant::Struct(*id, name, fields)),
+                            Inside::Units(_) | Inside::Variants(_) => None,
+                        }
+                    }
+                    Item::Library(name) => Constructor::new(name).map(Meant::Constructor),
+                    Item::Trait(_) | Item::Function(_) => None,
+                };
+                let (of, name) = match meant {
+                    None => return Ok(None),
+                    Some(Meant::Constructor(constructor)) => {
+                        let library = constructor.library().name();
+                        (Item::Library(library.to_string()), name(library))
+                    }
+                    Some(Meant::Struct(..) | Meant::Variant(..)) => (item, name(last)),
+                };
+                let written = self.written((&of, &name), &path.last.arguments)?;
+                (written, meant)
+            }
+            Some(of) => {
+                let item = self.types.item(&of.name);
+                let meant = match (&item, Constructor::new(last)) {
+                    (Item::Defined(id), _) => {
+                        let variant = self.items.variants.get(&(*id, last));
+                        variant.map(|variant| Meant::Variant(*id, *variant))
+                    }
+                    (Item::Library(name), Some(constructor))
+                        if constructor.library().name() == name =>
+                    {
+                        Some(Meant::Constructor(constructor))
+                    }
+                    _ => None,
+                };
+                let written = self.written((&item, &of.name), &of.arguments)?;
+                if !path.last.arguments.is_empty() {
+                    let construct = "type arguments after";
+                    let name = last.to_string();
+                    let reason = Reason::Meaning { construct, name };
+                    return Err(Error { line, reason });
+                }
+                (written, meant)
+            }
+        };
+        let Some(meant) = meant else {
+            return Ok(None);
+        };
+        let expected = written.or(expected);
+        let (id, name, fields) = match meant {
+            Meant::Constructor(constructor) => {
+                let (ty, constructed) = self.constructed(line, constructor, expected);
+                return Ok(Some((ty, OpenVariant::Constructed(constructed))));
+            }
+            Meant::Variant(id, Variant::Unit(name)) => {
+                let slots = self.instance(line, id, expected);
+                let variant = OpenVariant::Unit(name.clone());
+                return Ok(Some((Value::Defined(id, slots), variant)));
+            }
+            Meant::Variant(id, Variant::WithFields(name, fields))
+            | Meant::Struct(id, name, fields) => (id, name, fields),
+        };
+        let slots = self.instance(line, id, expected);
+        let fields = self.opened(line, fields, slots);
+        let variant = OpenVariant::WithFields(name.clone(), fields);
+        Ok(Some((Value::Defined(id, slots), variant)))
+    }
+
+    fn called_function<'s>(
         &self,
         path: &syntax::Path,
         fields: &'s syntax::Fields<syntax::Expr, (syntax::Name, syntax::Expr)>,
-    ) -> Option<(&'a Associated, &'s [syntax::Expr])> {
+    ) -> Option<(CalledFunction<'a>, &'s [syntax::Expr])> {
         let syntax::Fields::Tuple(arguments) = fields else {
             return None;
         };
-        let ty = self.types.get(&path.definition.name.text)?;
-        let associated = self
-            .items
-            .associated
-            .get(&(ty, path.variant.name.text.as_str()))?;
-        Some((associated, arguments))
+        let last = path.last.name.text.as_str();
+        let called = match &path.of {
+            None => match self.item(Namespace::Values, last) {
+                Item::Function(FreeFunction(index)) => {
+                    CalledFunction::Function(&self.items.functions[index])
+                }
+                _ => return None,
+            },
+            Some(of) => {
+                let Item::Defined(ty) = self.types.item(&of.name) else {
+                    return None;
+                };
+                CalledFunction::Associated(self.items.associated.get(&(ty, last))?)
+            }
+        };
+        Some((called, arguments))
     }
 
     fn same(&mut self, line: usize, found: Inferred, expected: Inferred) -> Result<(), Error> {
@@ -479,7 +546,7 @@ impl<'a> Inference<'a> {
     fn invoked(
         &mut self,
         line: usize,
-        called: &syntax::NamedType,
+        called: &syntax::Segment,
         (target, of): (CalledFunction<'a>, Option<Inferred>),
     ) -> Result<(Within, Invoked<Inferred>), Error> {
         let (declared, owner) = match target {
@@ -695,25 +762,12 @@ impl<'a> Inference<'a> {
         declared: &[OpenField],
         values: &syntax::Fields<syntax::Expr, (syntax::Name, syntax::Expr)>,
     ) -> Result<Vec<(StoredField, OpenExpr)>, Error> {
-        let variant = &path.variant.name.text;
+        let variant = &path.last.name.text;
         match values {
             syntax::Fields::Named(values) => self.fields(line, declared, values),
             syntax::Fields::Tuple(values) => self.in_order(line, variant, declared, values),
             syntax::Fields::Unit => self.in_order(line, variant, declared, &[]),
         }
-    }
-
-    fn constructor(
-        &mut self,
-        line: usize,
-        constructor: Constructor,
-        values: &[syntax::Expr],
-        expected: Option<Inferred>,
-    ) -> Result<OpenExpr, Error> {
-        let (ty, constructed) = self.constructed(line, constructor, expected);
-        let kind = self.construction(line, constructed, values)?;
-        let ty = Inferred::Value(ty);
-        Ok(Expr { ty, kind })
     }
 
     fn construction(
@@ -868,6 +922,105 @@ impl<'a> Inference<'a> {
         Ok(Expr { ty: expected, kind })
     }
 
+    fn by_path(
+        &mut self,
+        line: usize,
+        path: &syntax::Path,
+        fields: &syntax::Fields<syntax::Expr, (syntax::Name, syntax::Expr)>,
+        expected: Option<Inferred>,
+    ) -> Result<OpenExpr, Error> {
+        let unsupported = |construct, name: String| {
+            let reason = Reason::Meaning { construct, name };
+            Err(Error { line, reason })
+        };
+        if let (Some(of), syntax::Fields::Tuple(arguments)) = (&path.of, fields) {
+            let last = path.last.name.text.as_str();
+            let item = self.types.item(&of.name);
+            match (&item, last, arguments.as_slice()) {
+                (Item::Defined(id), "from", [argument])
+                    if self.items.conversions.contains_key(id) =>
+                {
+                    let argument = self.expr(argument, None)?;
+                    let Some(name) = self.conversion(line, *id, argument.ty) else {
+                        return unsupported("type of the argument of", "from".to_string());
+                    };
+                    let ty = Type::Defined(*id, Vec::new());
+                    let ty = self.unknowns.declared(line, &ty, Within::Function);
+                    let callee = Callee::Function(Invoked::Plain(name));
+                    let arguments = vec![argument];
+                    let kind = Kind::Call(Call { callee, arguments });
+                    return Ok(Expr { ty, kind });
+                }
+                (Item::Library(library), "new", [inside]) if library == "Box" => {
+                    if let Some(expected) = expected
+                        && let Inferred::Value(Value::Object(_)) = self.unknowns.found(expected)
+                    {
+                        return self.typed(inside, expected);
+                    }
+                }
+                (Item::Library(library), "new", []) if library == "Vec" => {
+                    let written = self.written((&item, &of.name), &of.arguments)?;
+                    let element = self.unknowns.vec(line, written.or(expected));
+                    let ty = Inferred::Value(Value::Vec(element));
+                    let kind = Kind::List(Vec::new());
+                    return Ok(Expr { ty, kind });
+                }
+                (Item::Library(library), "new", [])
+                    if ["HashMap", HASH_MAP].contains(&library.as_str()) =>
+                {
+                    let written = self.written((&item, &of.name), &of.arguments)?;
+                    let (key, value) = self.unknowns.hash_map(line, written.or(expected));
+                    let ty = Inferred::Value(Value::HashMap(key, value));
+                    let kind = Kind::EmptyMap;
+                    return Ok(Expr { ty, kind });
+                }
+                _ => {}
+            }
+        }
+        let namespace = match fields {
+            syntax::Fields::Named(_) => Namespace::Types,
+            syntax::Fields::Unit | syntax::Fields::Tuple(_) => Namespace::Values,
+        };
+        let Some((ty, variant)) = self.built(line, (namespace, path), expected)? else {
+            let construct = match (&path.of, fields) {
+                (Some(_), _) => "path",
+                (None, syntax::Fields::Unit) => "function as a value",
+                (None, syntax::Fields::Tuple(_)) => "function",
+                (None, syntax::Fields::Named(_)) => "struct",
+            };
+            return unsupported(construct, path.to_string());
+        };
+        let kind = match variant {
+            OpenVariant::Unit(name) => {
+                self.given(line, path, &[], fields)?;
+                Kind::Unit(name)
+            }
+            OpenVariant::WithFields(name, declared) => {
+                let fields = self.given(line, path, &declared, fields)?;
+                Kind::Struct { name, fields }
+            }
+            OpenVariant::Constructed(constructed) => {
+                let values = match fields {
+                    syntax::Fields::Unit => &[][..],
+                    syntax::Fields::Tuple(values) => values,
+                    syntax::Fields::Named(values) => match values.first() {
+                        None => &[],
+                        Some((name, _)) => {
+                            let line = name.line;
+                            let construct = "field";
+                            let name = name.text.clone();
+                            let reason = Reason::Meaning { construct, name };
+                            return Err(Error { line, reason });
+                        }
+                    },
+                };
+                self.construction(line, constructed, values)?
+            }
+        };
+        let ty = Inferred::Value(ty);
+        Ok(Expr { ty, kind })
+    }
+
     fn as_written(
         &mut self,
         source: &syntax::Expr,
@@ -914,14 +1067,20 @@ impl<'a> Inference<'a> {
                 kind: Kind::Text(value.clone()),
             }),
             syntax::Kind::Local(name) => {
-                if !self.items.functions.contains_key(name.as_str())
-                    && let Some(constructor) = Constructor::new(name)
-                {
-                    return self.constructor(line, constructor, &[], expected);
-                }
                 let mut visible = self.visible.iter().rev();
                 let Some(id) = visible.find(|id| &self.locals[id.0].0 == name) else {
-                    return unsupported("name", name);
+                    let item = self.item(Namespace::Values, name);
+                    return match item {
+                        Item::Library(library)
+                            if let Some(constructor) = Constructor::new(&library) =>
+                        {
+                            let (ty, constructed) = self.constructed(line, constructor, expected);
+                            let kind = self.construction(line, constructed, &[])?;
+                            let ty = Inferred::Value(ty);
+                            Ok(Expr { ty, kind })
+                        }
+                        _ => unsupported("name", name),
+                    };
                 };
                 self.reads.push(*id);
                 Ok(Expr {
@@ -929,14 +1088,6 @@ impl<'a> Inference<'a> {
                     kind: Kind::Local(*id),
                 })
             }
-            syntax::Kind::Instance(named) => match Constructor::new(&named.name.text) {
-                Some(constructor) => {
-                    let expected =
-                        self.written(line, constructor.library().name(), &named.arguments)?;
-                    self.constructor(line, constructor, &[], expected)
-                }
-                None => unsupported("function as a value", &named.name.text),
-            },
             syntax::Kind::Borrow(operand) => {
                 let expected = match expected.map(|ty| self.unknowns.found(ty)) {
                     Some(Inferred::Reference(to)) => Some(Inferred::Value(Value::Open(to))),
@@ -1099,135 +1250,8 @@ impl<'a> Inference<'a> {
                 };
                 Ok(Expr { ty: bool, kind })
             }
-            syntax::Kind::Call {
-                function,
-                arguments,
-            } if !self
-                .items
-                .functions
-                .contains_key(function.name.text.as_str()) =>
-            {
-                match Constructor::new(&function.name.text) {
-                    Some(constructor) => {
-                        let expected = self
-                            .written(line, constructor.library().name(), &function.arguments)?
-                            .or(expected);
-                        self.constructor(line, constructor, arguments, expected)
-                    }
-                    None => unsupported("function", &function.name.text),
-                }
-            }
-            syntax::Kind::Struct {
-                name: written,
-                fields,
-            } => {
-                let id = self.types.get(&written.name.text);
-                let found = id.map(|id| (id, &self.items.declarations[id.0]));
-                let Some((
-                    id,
-                    Declaration {
-                        name,
-                        inside: Inside::Struct(declared),
-                        ..
-                    },
-                )) = found
-                else {
-                    return unsupported("struct", &written.name.text);
-                };
-                let expected = self
-                    .written(line, &written.name.text, &written.arguments)?
-                    .or(expected);
-                let slots = self.instance(line, id, expected);
-                let ty = Inferred::Value(Value::Defined(id, slots));
-                let declared = self.opened(line, declared, slots);
-                let fields = self.fields(line, &declared, fields)?;
-                let name = name.clone();
-                let kind = Kind::Struct { name, fields };
-                Ok(Expr { ty, kind })
-            }
-            syntax::Kind::Variant { path, fields } if self.associated(path, fields).is_none() => {
-                let definition = path.definition.name.text.as_str();
-                let types = &path.definition.arguments;
-                let expected = self.written(line, definition, types)?.or(expected);
-                if let ("from", syntax::Fields::Tuple(arguments)) =
-                    (path.variant.name.text.as_str(), fields)
-                    && let [argument] = &arguments[..]
-                    && let Some(id) = self.types.get(definition)
-                    && self.items.conversions.contains_key(&id)
-                {
-                    let argument = self.expr(argument, None)?;
-                    let Some(name) = self.conversion(line, id, argument.ty) else {
-                        return unsupported("type of the argument of", "from");
-                    };
-                    let ty = Type::Defined(id, Vec::new());
-                    let ty = self.unknowns.declared(line, &ty, Within::Function);
-                    let callee = Callee::Function(Invoked::Plain(name));
-                    let arguments = vec![argument];
-                    let kind = Kind::Call(Call { callee, arguments });
-                    return Ok(Expr { ty, kind });
-                }
-                if let ("Box", None, "new", syntax::Fields::Tuple(arguments)) = (
-                    definition,
-                    self.types.get(definition),
-                    path.variant.name.text.as_str(),
-                    fields,
-                ) && let [inside] = &arguments[..]
-                    && let Some(expected) = expected
-                    && let Inferred::Value(Value::Object(_)) = self.unknowns.found(expected)
-                {
-                    return self.typed(inside, expected);
-                }
-                if let ("new", syntax::Fields::Tuple(arguments)) =
-                    (path.variant.name.text.as_str(), fields)
-                    && arguments.is_empty()
-                    && self.types.get(definition).is_none()
-                {
-                    match definition {
-                        "Vec" => {
-                            let element = self.unknowns.vec(line, expected);
-                            let ty = Inferred::Value(Value::Vec(element));
-                            let kind = Kind::List(Vec::new());
-                            return Ok(Expr { ty, kind });
-                        }
-                        "HashMap" | HASH_MAP => {
-                            let (key, value) = self.unknowns.hash_map(line, expected);
-                            let ty = Inferred::Value(Value::HashMap(key, value));
-                            let kind = Kind::EmptyMap;
-                            return Ok(Expr { ty, kind });
-                        }
-                        _ => {}
-                    }
-                }
-                let (ty, variant) = self.variant(path, expected)?;
-                let kind = match variant {
-                    OpenVariant::Unit(name) => {
-                        self.given(line, path, &[], fields)?;
-                        Kind::Unit(name)
-                    }
-                    OpenVariant::WithFields(name, declared) => {
-                        let fields = self.given(line, path, &declared, fields)?;
-                        Kind::Struct { name, fields }
-                    }
-                    OpenVariant::Constructed(constructed) => {
-                        let values = match fields {
-                            syntax::Fields::Unit => &[][..],
-                            syntax::Fields::Tuple(values) => values,
-                            syntax::Fields::Named(values) => match values.first() {
-                                None => &[],
-                                Some((name, _)) => {
-                                    let line = name.line;
-                                    let construct = "field";
-                                    let name = name.text.clone();
-                                    let reason = Reason::Meaning { construct, name };
-                                    return Err(Error { line, reason });
-                                }
-                            },
-                        };
-                        self.construction(line, constructed, values)?
-                    }
-                };
-                let ty = Inferred::Value(ty);
-                Ok(Expr { ty, kind })
+            syntax::Kind::Path { path, fields } if self.called_function(path, fields).is_none() => {
+                self.by_path(line, path, fields, expected)
             }
             syntax::Kind::Macro { name, elements } => {
                 if name != "vec" {
@@ -1360,8 +1384,7 @@ impl<'a> Inference<'a> {
                 let kind = Kind::Try { operand, failure };
                 Ok(Expr { ty, kind })
             }
-            syntax::Kind::Call { .. }
-            | syntax::Kind::Variant { .. }
+            syntax::Kind::Path { .. }
             | syntax::Kind::If { .. }
             | syntax::Kind::Match { .. }
             | syntax::Kind::Method { .. }

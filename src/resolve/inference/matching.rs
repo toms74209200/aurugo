@@ -11,6 +11,7 @@ use crate::program::{
 use crate::resolve::inference::statements::Evaluated;
 use crate::resolve::inference::{Inference, OpenField, OpenVariant};
 use crate::resolve::integer;
+use crate::resolve::names::Namespace;
 use crate::resolve::unknowns::{Inferred, Literal, Slot, Unknown, Unknowns, Value};
 use crate::syntax;
 
@@ -246,7 +247,10 @@ impl Inference<'_> {
             syntax::PatternForm::Wildcard => return Ok(Pattern::Anything(None)),
             syntax::PatternForm::Binding(name) => match Constructor::new(name) {
                 Some(constructor) => {
-                    self.constructor_pattern(line, constructor, &[], behind, outside)?
+                    let (ty, constructed) = self.constructed(line, constructor, Some(expected));
+                    let case =
+                        self.construction_pattern(line, constructed, &[], behind, outside)?;
+                    (ty, case)
                 }
                 None => {
                     let ty = match matched {
@@ -256,12 +260,6 @@ impl Inference<'_> {
                     let local = self.bound(line, name, ty, outside)?;
                     return Ok(Pattern::Anything(Some(local)));
                 }
-            },
-            syntax::PatternForm::Tuple { name, fields } => match Constructor::new(name) {
-                Some(constructor) => {
-                    self.constructor_pattern(line, constructor, fields, behind, outside)?
-                }
-                None => return unsupported("pattern", name),
             },
             syntax::PatternForm::Bool(value) => {
                 (Value::Bool, Case::Constant(Constant::Bool(*value)))
@@ -291,14 +289,21 @@ impl Inference<'_> {
                 let value = Constant::Text(value.clone());
                 (Value::Str, Case::Constant(value))
             }
-            syntax::PatternForm::Variant { path, fields } => {
-                let (ty, variant) = self.variant(path, Some(expected))?;
+            syntax::PatternForm::Path { path, fields } => {
+                let meant = (Namespace::Values, path);
+                let Some((ty, variant)) = self.built(line, meant, Some(expected))? else {
+                    let construct = match path.of {
+                        Some(_) => "path",
+                        None => "pattern",
+                    };
+                    return unsupported(construct, &path.to_string());
+                };
                 let written = |declared| match fields {
                     syntax::Fields::Named(written) => with_names(declared, written),
                     syntax::Fields::Tuple(written) => {
-                        in_order(line, &path.variant.name.text, declared, written)
+                        in_order(line, &path.last.name.text, declared, written)
                     }
-                    syntax::Fields::Unit => in_order(line, &path.variant.name.text, declared, &[]),
+                    syntax::Fields::Unit => in_order(line, &path.last.name.text, declared, &[]),
                 };
                 let case = match variant {
                     OpenVariant::Unit(name) => {
@@ -333,20 +338,6 @@ impl Inference<'_> {
         self.coerce(line, Inferred::Value(value), expected)?;
         let more = Vec::new();
         Ok(Pattern::Cases(AtLeastOne { first: case, more }))
-    }
-
-    fn constructor_pattern(
-        &mut self,
-        line: usize,
-        constructor: Constructor,
-        written: &[syntax::Listed<AtLeastOne<syntax::Pattern>>],
-        behind: Matched,
-        outside: usize,
-    ) -> Result<(Value, Case<Inferred>), Error> {
-        let (Matched::Owned(expected) | Matched::Borrowed(expected)) = behind;
-        let (ty, constructed) = self.constructed(line, constructor, Some(expected));
-        let case = self.construction_pattern(line, constructed, written, behind, outside)?;
-        Ok((ty, case))
     }
 
     fn construction_pattern(

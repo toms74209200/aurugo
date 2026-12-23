@@ -1,6 +1,7 @@
 mod associated;
 mod generics;
 mod inference;
+mod names;
 mod unknowns;
 
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -20,15 +21,15 @@ use crate::resolve::generics::{
     mentions, raised, spread,
 };
 use crate::resolve::inference::{Resolved, TypedMethod};
+use crate::resolve::names::{Item, Names, Namespace};
 use crate::syntax;
 
 const HASH_MAP: &str = "std::collections::HashMap";
 
 #[derive(Clone, Copy)]
 struct Types<'a> {
-    defined: &'a HashMap<&'a str, TypeId>,
+    names: &'a Names<'a>,
     definitions: &'a [syntax::Definition],
-    traits: &'a HashMap<&'a str, TraitId>,
     written_traits: &'a [WrittenTrait<'a>],
     parameters: &'a [BoundedParameter],
     own: Option<Own<'a>>,
@@ -41,18 +42,18 @@ struct Own<'a> {
 }
 
 impl Types<'_> {
-    fn get(&self, name: &str) -> Option<TypeId> {
-        match name {
-            "Self" => self.own.map(|own| own.ty),
-            _ => self.defined.get(name).copied(),
+    fn item(&self, name: &syntax::QualifiedName) -> Item {
+        match self.own {
+            Some(own) if name.is_own() => Item::Defined(own.ty),
+            _ => self.names.item(Namespace::Types, &name.segments()),
         }
     }
 
-    fn parameter(&self, name: &str) -> Option<ParameterId> {
+    fn parameter(&self, name: &syntax::QualifiedName) -> Option<ParameterId> {
         let mut parameters = self.parameters.iter();
-        let found = parameters.position(
-            |parameter| matches!(&parameter.name, ParameterName::Named(other) if other == name),
-        );
+        let found = parameters.position(|parameter| {
+            matches!(&parameter.name, ParameterName::Named(other) if name.segments() == [other])
+        });
         found.map(ParameterId)
     }
 
@@ -76,7 +77,7 @@ struct Items<'a> {
     types: Types<'a>,
     declarations: &'a [Declaration<'a>],
     variants: HashMap<(TypeId, &'a str), Variant<'a>>,
-    functions: HashMap<&'a str, &'a DeclaredFunction>,
+    functions: &'a [DeclaredFunction],
     associated: HashMap<(TypeId, &'a str), &'a Associated>,
     conversions: HashMap<TypeId, Vec<&'a Conversion<'a>>>,
     traits: &'a [DeclaredTrait<'a>],
@@ -322,19 +323,11 @@ impl Owner {
 pub(crate) fn resolve(source: &syntax::File) -> Result<Program, Error> {
     source.uses.iter().try_for_each(used)?;
     let written = source.definitions.iter().map(|definition| &definition.name);
-    let types = (0..).map(TypeId);
-    let types = written.clone().map(|name| name.text.as_str()).zip(types);
-    let ids: HashMap<&str, TypeId> = types.collect();
-    let trait_names = source
-        .traits
-        .iter()
-        .map(|defined| defined.name.text.as_str());
-    let traits: HashMap<&str, TraitId> = trait_names.zip((0..).map(TraitId)).collect();
-    let written_traits = associated::written(&ids, source)?;
+    let known = Names::from(source);
+    let written_traits = associated::written(&known, source)?;
     let types = Types {
-        defined: &ids,
+        names: &known,
         definitions: &source.definitions,
-        traits: &traits,
         written_traits: &written_traits,
         parameters: &[],
         own: None,
@@ -553,8 +546,6 @@ pub(crate) fn resolve(source: &syntax::File) -> Result<Program, Error> {
         })
         .collect::<Result<Vec<_>, _>>()?;
 
-    let rust_names = source.functions.iter();
-    let rust_names = rust_names.map(|function| function.signature.name.text.as_str());
     let methods = traits
         .iter()
         .zip((0..).map(TraitId))
@@ -576,7 +567,7 @@ pub(crate) fn resolve(source: &syntax::File) -> Result<Program, Error> {
         methods: methods.collect(),
         declarations: &declarations,
         variants,
-        functions: rust_names.zip(&declared).collect(),
+        functions: &declared,
         associated: associated
             .iter()
             .map(|(source, associated)| {
@@ -692,10 +683,10 @@ pub(crate) fn resolve(source: &syntax::File) -> Result<Program, Error> {
     }
 }
 
-fn used(name: &syntax::Name) -> Result<(), Error> {
+fn used(name: &syntax::QualifiedName) -> Result<(), Error> {
     let operators = ["Add", "Sub", "Mul", "Div", "Rem", "Neg"].into_iter();
     let mut operators = operators.flat_map(|name| [name.to_string(), format!("{name}Assign")]);
-    match name.text.as_str() {
+    match name.to_string().as_str() {
         HASH_MAP | "std::fmt::Debug" | "std::hash::Hash" => Ok(()),
         text if let Some(name) = text.strip_prefix("std::ops::")
             && operators.any(|operator| operator == name) =>
@@ -1031,9 +1022,9 @@ fn contained(ty: &Type) -> Option<TypeId> {
 }
 
 fn ty(types: Types<'_>, written: &syntax::Type) -> Result<Type, Error> {
-    let unsupported = |construct, name: &syntax::Name| {
+    let unsupported = |construct, name: &syntax::QualifiedName| {
         let line = name.line;
-        let name = name.text.clone();
+        let name = name.to_string();
         let reason = Reason::Meaning { construct, name };
         Error { line, reason }
     };
@@ -1041,43 +1032,42 @@ fn ty(types: Types<'_>, written: &syntax::Type) -> Result<Type, Error> {
         let name = &of.name;
         if !more.is_empty() {
             let traits = std::iter::once(name).chain(more);
-            let traits: Vec<&str> = traits.map(|name| name.text.as_str()).collect();
-            let (line, text) = (name.line, traits.join(" + "));
-            return Err(unsupported(
-                "dyn of several traits",
-                &syntax::Name { line, text },
-            ));
+            let traits: Vec<String> = traits.map(|name| name.to_string()).collect();
+            let construct = "dyn of several traits";
+            let (line, name) = (name.line, traits.join(" + "));
+            let reason = Reason::Meaning { construct, name };
+            return Err(Error { line, reason });
         }
         if !of.arguments.is_empty() {
             return Err(unsupported("dyn of the generic trait", name));
         }
-        let id = types.traits.get(name.text.as_str());
-        let id = id.ok_or_else(|| unsupported("dyn of", name))?;
-        Ok(Type::Object(*id))
+        match types.item(name) {
+            Item::Trait(id) => Ok(Type::Object(id)),
+            _ => Err(unsupported("dyn of", name)),
+        }
     };
     let too_large = "size of the type inside";
     match written {
         syntax::Type::Value(named) => {
-            let name = (named.name.line, named.name.text.as_str());
-            let found = value_type(types, name, &named.arguments)?;
+            let found = value_type(types, &named.name, &named.arguments)?;
             found.ok_or_else(|| unsupported("type", &named.name))
         }
-        syntax::Type::Reference(named) => {
-            match value_type(types, (named.name.line, &named.name.text), &named.arguments)? {
-                None if named.name.text == "str" && named.arguments.is_empty() => Ok(Type::Str),
-                None => Err(unsupported("reference to", &named.name)),
-                Some(to) => {
-                    let to = to.inside();
-                    let to = to.map_err(|TooManyParts| unsupported(too_large, &named.name));
-                    Ok(Type::Reference(to?))
-                }
+        syntax::Type::Reference(named) => match value_type(types, &named.name, &named.arguments)? {
+            None if named.name.segments() == ["str"] && named.arguments.is_empty() => Ok(Type::Str),
+            None => Err(unsupported("reference to", &named.name)),
+            Some(to) => {
+                let to = to.inside();
+                let to = to.map_err(|TooManyParts| unsupported(too_large, &named.name));
+                Ok(Type::Reference(to?))
             }
-        }
+        },
         syntax::Type::Slice { line, element } => {
             let element = ty(types, element)?.inside();
             let element = element.map_err(|TooManyParts| {
-                let (line, text) = (*line, "&[_]".to_string());
-                unsupported(too_large, &syntax::Name { line, text })
+                let (line, construct) = (*line, too_large);
+                let name = "&[_]".to_string();
+                let reason = Reason::Meaning { construct, name };
+                Error { line, reason }
             });
             Ok(Type::Slice(element?))
         }
@@ -1088,11 +1078,27 @@ fn ty(types: Types<'_>, written: &syntax::Type) -> Result<Type, Error> {
 
 fn value_type(
     types: Types<'_>,
-    (line, text): (usize, &str),
+    name: &syntax::QualifiedName,
+    arguments: &[syntax::Type],
+) -> Result<Option<Type>, Error> {
+    match (types.parameter(name), types.own, arguments) {
+        (Some(id), _, []) => Ok(Some(Type::Parameter(id))),
+        (_, Some(own), []) if name.is_own() => {
+            Ok(Some(Type::Defined(own.ty, own.arguments.to_vec())))
+        }
+        _ => type_of_item(types, &types.item(name), name, arguments),
+    }
+}
+
+fn type_of_item(
+    types: Types<'_>,
+    item: &Item,
+    name: &syntax::QualifiedName,
     arguments: &[syntax::Type],
 ) -> Result<Option<Type>, Error> {
     let unsupported = |construct| {
-        let name = text.to_string();
+        let line = name.line;
+        let name = name.to_string();
         let reason = Reason::Meaning { construct, name };
         Error { line, reason }
     };
@@ -1101,38 +1107,42 @@ fn value_type(
         inside.map_err(|TooManyParts| unsupported("size of the type inside"))
     };
     let argument = |written| inside(ty(types, written)?);
-    if let (Some(id), []) = (types.parameter(text), arguments) {
-        return Ok(Some(Type::Parameter(id)));
-    }
-    if let (Some(Own { ty, arguments: own }), "Self", []) = (types.own, text, arguments) {
-        return Ok(Some(Type::Defined(ty, own.to_vec())));
-    }
-    Ok(match (types.get(text), text, arguments) {
-        (Some(id), _, arguments)
+    let library = match item {
+        Item::Library(library) => library.as_str(),
+        Item::Defined(id)
             if arguments.len() == types.definitions[id.0].generics.parameters.len() =>
         {
             let arguments = arguments.iter().map(argument);
-            Some(Type::Defined(id, arguments.collect::<Result<_, _>>()?))
+            let arguments = arguments.collect::<Result<_, _>>();
+            return arguments.map(|arguments| Some(Type::Defined(*id, arguments)));
         }
-        (None, "bool", []) => Some(Type::Bool),
-        (None, "String", []) => Some(Type::String),
-        (None, "Box", [object @ syntax::Type::Object(_)]) => Some(ty(types, object)?),
-        (None, "Option", [value]) => Some(Type::Option(argument(value)?)),
-        (None, "Vec", [element]) => Some(Type::Vec(argument(element)?)),
-        (None, "HashMap" | HASH_MAP, [key, value]) => {
-            Some(Type::HashMap(argument(key)?, argument(value)?))
+        Item::Defined(_) => return Err(unsupported("number of type arguments for")),
+        Item::Trait(_) | Item::Function(_) => return Ok(None),
+    };
+    let found = match (library, integer(library), arguments) {
+        ("bool", _, []) => Type::Bool,
+        ("String", _, []) => Type::String,
+        (_, Some(integer), []) => Type::Integer(integer),
+        ("Box", _, [object @ syntax::Type::Object(_)]) => return ty(types, object).map(Some),
+        ("Option" | "Vec", _, [inside]) => {
+            let inside = argument(inside)?;
+            match library {
+                "Option" => Type::Option(inside),
+                _ => Type::Vec(inside),
+            }
         }
-        (None, "Result", [value, error]) => Some(Type::Result(argument(value)?, argument(error)?)),
-        (Some(_), _, _)
-        | (None, "bool" | "String" | "Option" | "Result" | "Vec" | "HashMap" | HASH_MAP, _) => {
-            return Err(unsupported("number of type arguments for"));
+        ("HashMap" | HASH_MAP | "Result", _, [first, second]) => {
+            let (first, second) = (argument(first)?, argument(second)?);
+            match library {
+                "Result" => Type::Result(first, second),
+                _ => Type::HashMap(first, second),
+            }
         }
-        (None, text, arguments) => match (integer(text), arguments) {
-            (None, _) => None,
-            (Some(integer), []) => Some(Type::Integer(integer)),
-            (Some(_), _) => return Err(unsupported("number of type arguments for")),
-        },
-    })
+        ("bool" | "String" | "Option" | "Result" | "Vec" | "HashMap" | HASH_MAP, _, _)
+        | (_, Some(_), _) => return Err(unsupported("number of type arguments for")),
+        _ => return Ok(None),
+    };
+    Ok(Some(found))
 }
 
 fn integer(name: &str) -> Option<Integer> {

@@ -36,7 +36,7 @@ impl<'a> Inference<'a> {
     pub(super) fn method(
         &mut self,
         receiver: &syntax::Expr,
-        method: &syntax::NamedType,
+        method: &syntax::Segment,
         arguments: &[syntax::Expr],
         expected: Option<Inferred>,
     ) -> Result<Evaluated, Error> {
@@ -210,7 +210,7 @@ impl<'a> Inference<'a> {
     pub(super) fn called_on(
         &mut self,
         line: usize,
-        called: &syntax::NamedType,
+        called: &syntax::Segment,
         receiver: OpenExpr,
         ((passed, position), target): ((syntax::Receiver, Position), CalledFunction<'a>),
         arguments: &[syntax::Expr],

@@ -2,7 +2,8 @@ use std::collections::{HashMap, HashSet};
 
 use crate::error::{Error, Reason};
 use crate::names::ExportedName;
-use crate::program::{FunctionId, Position, Type, TypeId};
+use crate::program::{FunctionId, Position, TraitId, Type};
+use crate::resolve::names::{Item, Names, Namespace};
 use crate::resolve::{
     Associated, Conversion, Declaration, DeclaredFunction, DeclaredMethod, DeclaredTrait, Own,
     Owner, Signature, Source, Types, WrittenMethod, WrittenTrait, generics, ty, value_type,
@@ -10,30 +11,37 @@ use crate::resolve::{
 use crate::syntax;
 
 pub(super) fn written<'a>(
-    defined: &HashMap<&str, TypeId>,
+    names: &Names<'_>,
     source: &'a syntax::File,
 ) -> Result<Vec<WrittenTrait<'a>>, Error> {
-    let traits = source.traits.iter().map(|source_of_trait| {
-        let unsupported = |construct, name: &syntax::Name| {
-            let line = name.line;
-            let name = name.text.clone();
+    let implementing = source.implementations.iter().filter_map(|implementation| {
+        let item = |named: &syntax::NamedType| names.item(Namespace::Types, &named.name.segments());
+        let implemented = item(implementation.implemented.as_ref()?);
+        match (implemented, item(&implementation.of)) {
+            (Item::Trait(implemented), Item::Defined(id)) => {
+                Some((implemented, &source.definitions[id.0]))
+            }
+            _ => None,
+        }
+    });
+    let implementing: Vec<(TraitId, &syntax::Definition)> = implementing.collect();
+    let traits = source.traits.iter().zip((0..).map(TraitId));
+    let traits = traits.map(|(source_of_trait, id)| {
+        let unsupported = |construct, line, name| {
             let reason = Reason::Meaning { construct, name };
             Err(Error { line, reason })
         };
         if source_of_trait.generics != syntax::Generics::default() {
-            return unsupported("generic trait", &source_of_trait.name);
+            let name = &source_of_trait.name;
+            return unsupported("generic trait", name.line, name.text.clone());
         }
         if let Some(name) = source_of_trait.supertraits.first() {
-            return unsupported("supertrait", name);
+            return unsupported("supertrait", name.line, name.to_string());
         }
-        let implementations = source.implementations.iter().filter(|implementation| {
-            let implemented = implementation.implemented.as_ref();
-            implemented.is_some_and(|named| named.name.text == source_of_trait.name.text)
-        });
-        let implementing =
-            implementations.filter_map(|found| defined.get(found.of.name.text.as_str()));
-        let implementing = implementing.map(|ty| &source.definitions[ty.0]);
-        let implementing: Vec<_> = implementing.collect();
+        let implementing = implementing
+            .iter()
+            .filter(|(implemented, _)| *implemented == id);
+        let implementing: Vec<_> = implementing.map(|(_, definition)| *definition).collect();
         let methods = source_of_trait.functions.iter().map(|function| {
             let name = method(&implementing, &function.signature.name.text);
             let source = function;
@@ -88,36 +96,34 @@ pub(super) fn functions<'a>(
     traits: &[DeclaredTrait<'a>],
     source: &'a syntax::File,
 ) -> Result<Vec<(Source<'a>, Associated)>, Error> {
-    let traits = traits.iter();
-    let traits = traits.map(|declared| (declared.source.name.text.as_str(), declared));
-    let traits: HashMap<&str, &DeclaredTrait<'a>> = traits.collect();
     let implementations = source.implementations.iter();
     let implementations =
         implementations.filter(|implementation| converted(types, implementation).is_none());
     let functions = implementations.map(|implementation| {
-        let unsupported = |construct, name: &syntax::Name| {
+        let unsupported = |construct, name: &syntax::QualifiedName| {
             let line = name.line;
-            let name = name.text.clone();
+            let name = name.to_string();
             let reason = Reason::Meaning { construct, name };
             Error { line, reason }
         };
         let implemented = implementation.implemented.as_ref();
         let implemented = implemented.map(|syntax::NamedType { name, arguments }| {
-            let found = traits.get(name.text.as_str());
-            let found = found.filter(|_| arguments.is_empty());
-            found.ok_or_else(|| unsupported("impl of", name))
+            match (types.item(name), arguments.as_slice()) {
+                (Item::Trait(id), []) => Ok(id),
+                _ => Err(unsupported("impl of", name)),
+            }
         });
         let implemented = implemented.transpose()?;
         let methods = implemented
             .into_iter()
-            .flat_map(|declared| &declared.methods);
+            .flat_map(|TraitId(id)| &traits[id].methods);
         let parameters = generics::parameters(types, &[&implementation.generics], &[])?;
         let typed = Types {
             parameters: &parameters,
             ..types
         };
         let syntax::NamedType { name, arguments } = &implementation.of;
-        let of = value_type(typed, (name.line, &name.text), arguments)?;
+        let of = value_type(typed, name, arguments)?;
         let Some(Type::Defined(ty, arguments)) = of else {
             return Err(unsupported("impl block for", name));
         };
@@ -152,11 +158,8 @@ pub(super) fn functions<'a>(
             let (parameters, signature) =
                 Signature::generic(types, declarations, &generics, source.signature)?;
             let position = declaration.receiver_position(&arguments, &parameters);
-            let implemented = implementation.implemented.as_ref();
-            let implemented =
-                implemented.and_then(|named| types.traits.get(named.name.text.as_str()));
             let owner = Owner {
-                implemented: implemented.copied(),
+                implemented,
                 ty,
                 parameters: implementation.generics.parameters.len(),
                 arguments: arguments.clone(),
@@ -216,14 +219,13 @@ pub(super) fn conversions<'a>(
             return Err(Error { line, reason });
         }
         let syntax::NamedType { name, arguments } = &implementation.of;
-        let into = types.get(&name.text).filter(|_| arguments.is_empty());
-        let into = into.ok_or_else(|| {
+        let (Item::Defined(into), []) = (types.item(name), arguments.as_slice()) else {
             let construct = "impl block for";
             let line = name.line;
-            let name = name.text.clone();
+            let name = name.to_string();
             let reason = Reason::Meaning { construct, name };
-            Error { line, reason }
-        })?;
+            return Err(Error { line, reason });
+        };
         let own = Some(Own {
             ty: into,
             arguments: &[],
@@ -256,27 +258,26 @@ fn converted<'a>(
     implementation: &'a syntax::Implementation,
 ) -> Option<&'a syntax::Type> {
     let syntax::NamedType { name, arguments } = implementation.implemented.as_ref()?;
-    match (name.text.as_str(), arguments.as_slice()) {
-        ("From", _) if types.traits.contains_key("From") => None,
-        ("From" | "std::convert::From", [from]) => Some(from),
+    match (types.item(name), arguments.as_slice()) {
+        (Item::Library(name), [from])
+            if ["From", "std::convert::From"].contains(&name.as_str()) =>
+        {
+            Some(from)
+        }
         _ => None,
     }
 }
 
 fn words(ty: &syntax::Type) -> String {
-    let last = |name: &syntax::Name| {
-        let parts = name.text.rsplit("::");
-        parts.take(1).collect::<String>()
-    };
     match ty {
         syntax::Type::Value(named) | syntax::Type::Reference(named) => {
             let arguments = named.arguments.iter().map(words);
-            let words = std::iter::once(last(&named.name)).chain(arguments);
+            let words = std::iter::once(named.name.name.clone()).chain(arguments);
             words.collect::<Vec<_>>().join("_")
         }
         syntax::Type::Slice { element, .. } => format!("slice_{}", words(element)),
         syntax::Type::Object(object) | syntax::Type::ReferenceToObject(object) => {
-            last(&object.of.name)
+            object.of.name.name.clone()
         }
     }
 }
@@ -441,6 +442,7 @@ mod tests {
             ("fn f(\na: &dyn T) {}", "dyn of", "T"),
             ("fn f(\na: Box<dyn T>) {}", "dyn of", "T"),
             ("trait T {} fn f(\na: Rc<dyn T>) {}", "type", "Rc"),
+            ("trait T {} fn f(\na: T) {}", "type", "T"),
             ("trait T {}\nstruct T {}", "second item named in Go", "T"),
         ];
         for (items, construct, name) in cases {
