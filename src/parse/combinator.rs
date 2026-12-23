@@ -277,11 +277,15 @@ mod tests {
 
     #[test]
     fn when_token_with_reader_then_returns_value_or_declines() {
-        let cases = [("a ;", Ok(("a", 1))), ("", Err(0)), ("; a", Err(2))];
+        let cases = [
+            ("a ;", Ok(("a".to_string(), 1))),
+            ("", Err(0)),
+            ("; a", Err(2)),
+        ];
         for (source, expected) in cases {
             let tokens = lex(source);
             let name = token("a name", |token| match &token.kind {
-                crate::parse::lexer::Kind::Name(name) => Some(*name),
+                crate::parse::lexer::Kind::Name(name) => Some(name.to_string()),
                 _ => None,
             });
             let parsed = name(Input::new(&tokens)).map(|(name, rest)| (name, rest.tokens.len()));

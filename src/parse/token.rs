@@ -18,7 +18,7 @@ pub(crate) fn keyword<'a>(keyword: &'static str) -> impl Parser<'a, ()> {
 
 pub(crate) fn word<'a>(word: &'static str) -> impl Parser<'a, ()> {
     token(word, move |token| {
-        (token.kind == Kind::Name(word) && token.text == word).then_some(())
+        (matches!(token.kind, Kind::Name(_)) && token.text == word).then_some(())
     })
 }
 
@@ -84,7 +84,7 @@ pub(crate) fn lifetime(input: Input<'_>) -> Parsed<'_, ()> {
 
 pub(crate) fn label(input: Input<'_>) -> Parsed<'_, syntax::Name> {
     let label = token("a label", |token| match &token.kind {
-        Kind::Lifetime(text) if text.is_ascii() => Some(syntax::Name {
+        Kind::Lifetime(text) => Some(syntax::Name {
             line: token.line,
             text: text.to_string(),
         }),
@@ -217,7 +217,11 @@ mod tests {
 
     #[test]
     fn when_label_with_tokens_then_returns_its_name_without_the_apostrophe() {
-        for (source, expected) in [("'a1: loop", Some("a1")), ("'é: loop", None), ("a", None)] {
+        for (source, expected) in [
+            ("'a1: loop", Some("a1")),
+            ("'é: loop", Some("é")),
+            ("a", None),
+        ] {
             let tokens = lex(source);
             let label = label(Input::new(&tokens)).ok().map(|(label, _)| label.text);
             assert_eq!(label.as_deref(), expected, "{source}");

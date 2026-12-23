@@ -56,4 +56,9 @@ for platform in $platforms; do
 	target/debug/aurugo "$work/a_$platform.rs" "$work/refused" 2>/dev/null
 	[ $? -eq 2 ] || { echo "FAIL a_$platform.rs: aurugo accepts a file that Go builds only for $platform"; result=1; }
 done
+scripts/characters.sh >"$work/characters.rs" || exit 2
+if ! diff "$work/characters.rs" src/characters.rs >/dev/null; then
+	echo "FAIL characters: src/characters.rs differs from what scripts/characters.sh makes of the tables of Go"
+	result=1
+fi
 exit $result
