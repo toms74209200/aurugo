@@ -2,6 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::{Display, Formatter, Result};
 
 use crate::at_least_one::AtLeastOne;
+use crate::characters::INVISIBLE;
 use crate::library::{Constructor, LibraryType, NEW_BOX, Shared};
 use crate::modules::ModuleId;
 use crate::names::{ExportedName, HelperName, LocalName, Package, PackageName, Predeclared};
@@ -1678,22 +1679,11 @@ fn write_escaped(f: &mut Formatter<'_>, text: &str) -> Result {
             '\n' => f.write_str("\\n")?,
             '\r' => f.write_str("\\r")?,
             '\t' => f.write_str("\\t")?,
-            '\0'..' '
-            | '\u{7f}'..='\u{9f}'
-            | '\u{a0}'
-            | '\u{ad}'
-            | '\u{61c}'
-            | '\u{1680}'
-            | '\u{180e}'
-            | '\u{2000}'..='\u{200f}'
-            | '\u{2028}'..='\u{202f}'
-            | '\u{205f}'..='\u{206f}'
-            | '\u{feff}'
-            | '\u{fff9}'..='\u{fffb}' => {
-                write!(f, "\\u{:04x}", u32::from(character))?;
-            }
-            '\u{e0000}'..='\u{e0fff}' => {
-                write!(f, "\\U{:08x}", u32::from(character))?;
+            character if INVISIBLE.iter().any(|range| range.contains(&character)) => {
+                match u32::from(character) {
+                    code @ ..=0xffff => write!(f, "\\u{code:04x}")?,
+                    code => write!(f, "\\U{code:08x}")?,
+                }
             }
             visible => write!(f, "{visible}")?,
         }
@@ -2409,6 +2399,12 @@ mod tests {
                 r#""\u00a0\ufeff\u202e\u200d""#,
             ),
             ("\u{e0001}", r#""\U000e0001""#),
+            ("a\u{3000}b\u{3164}\u{2800}", r#""a\u3000b\u3164\u2800""#),
+            (
+                "❤\u{fe0f} 葛\u{e0100} 👨\u{200d}👩",
+                r#""❤\ufe0f 葛\U000e0100 👨\u200d👩""#,
+            ),
+            ("\u{600}١٢ שלום", "\"\u{600}١٢ שלום\""),
             ("%d ${a} `", r#""%d ${a} `""#),
         ];
         for (value, expected) in cases {
