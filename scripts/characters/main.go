@@ -84,7 +84,7 @@ func main() {
 	for _, written := range slices.Sorted(maps.Keys(rewritten)) {
 		fmt.Printf("(\"%s\", \"%s\"),\n", escaped(written), escaped(rewritten[written]))
 	}
-	fmt.Println("];\n")
+	fmt.Print("];\n\n")
 	fmt.Printf("pub(super) const COMPOSED: [(char, [&str; 2]); %d] = [\n", len(before))
 	for _, mark := range slices.Sorted(maps.Keys(before)) {
 		fmt.Printf("('\\u{%x}', [%s, %s]),\n", mark, quoted(before[mark]), quoted(after[mark]))
