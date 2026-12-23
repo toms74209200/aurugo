@@ -37,7 +37,7 @@ mod tests {
     use crate::syntax::{
         Arm, Block, Content, Definition, Elements, Expr, Field, Fields, Function, Kind, Let,
         Listed, LoopForm, Name, NamedType, Over, Parameter, Path, Pattern, PatternForm, Receiver,
-        Statement, Type, Variables, Variant,
+        Signature, Statement, Type, Variables, Variant,
     };
 
     #[test]
@@ -71,12 +71,14 @@ mod tests {
             suffix: None,
         };
         let expected = Function {
-            name: name(1, "f"),
-            parameters: vec![Parameter {
-                name: name(1, "a"),
-                ty: Type::Value(named(1, "u8")),
-            }],
-            result: Some(Type::Value(named(1, "bool"))),
+            signature: Signature {
+                name: name(1, "f"),
+                parameters: vec![Parameter {
+                    name: name(1, "a"),
+                    ty: Type::Value(named(1, "u8")),
+                }],
+                result: Some(Type::Value(named(1, "bool"))),
+            },
             body: Block {
                 statements: vec![Statement::Let(Let {
                     name: name(2, "b"),
@@ -109,10 +111,41 @@ mod tests {
                 .implementations
                 .iter()
                 .flat_map(|block| &block.functions);
-            let found = functions.map(|found| (found.receiver, found.function.parameters.len()));
+            let found = functions.map(|found| (found.receiver, found.signature.parameters.len()));
             let found: Vec<_> = found.collect();
             assert_eq!(found, [(receiver, others)], "{source}");
         }
+    }
+
+    #[test]
+    fn when_parse_with_trait_then_returns_which_functions_have_a_body() {
+        let source = "pub trait A: b::B + C { fn f(&self); fn g(&mut self, a: u8) -> u8 { a } }
+            impl A for S { type T = u8; fn f(&self) {} }";
+        let File {
+            traits,
+            implementations,
+            ..
+        } = parse(source).unwrap();
+        let found = traits.first().unwrap();
+        let supertraits = found.supertraits.iter().map(|name| name.text.as_str());
+        assert_eq!(supertraits.collect::<Vec<_>>(), ["b::B", "C"]);
+        let functions = found.functions.iter();
+        let functions = functions.map(|function| (function.receiver, function.body.is_some()));
+        let expected = [
+            (Some(Receiver::Reference), false),
+            (Some(Receiver::Changing), true),
+        ];
+        assert_eq!(functions.collect::<Vec<_>>(), expected);
+        let implemented = implementations.iter().map(|found| {
+            let implemented = found.implemented.as_ref();
+            let implemented = implemented.map(|named| named.name.text.as_str());
+            (
+                implemented,
+                found.of.name.text.as_str(),
+                found.functions.len(),
+            )
+        });
+        assert_eq!(implemented.collect::<Vec<_>>(), [(Some("A"), "S", 1)]);
     }
 
     #[test]
@@ -129,6 +162,10 @@ mod tests {
             ("#[derive] struct S {}", "]", "("),
             ("impl S { const A: u8 = 1; }", "const", "a function"),
             ("impl<T> S {}", "<", "a name"),
+            ("trait A<T> {}", "<", "{"),
+            ("trait A { type T; }", "type", "a function"),
+            ("trait A { fn f(&self) }", "}", "{"),
+            ("impl A for &S {}", "&", "a name"),
             ("impl S { fn f(self: S) {} }", ":", ")"),
             ("impl S { fn f(a: u8, self) {} }", "self", ")"),
             ("struct S;", ";", "named fields"),
@@ -152,7 +189,7 @@ mod tests {
             (
                 "const fn f() -> bool { true }",
                 "const",
-                "a function, a struct, an enum or an impl block",
+                "a function, a struct, an enum, a trait or an impl block",
             ),
             (
                 "pub(in a) fn f() -> bool { true }",
@@ -572,7 +609,7 @@ mod tests {
             let functions = parse(&format!("fn f() -> {written} {{ a }}"))
                 .unwrap()
                 .functions;
-            assert_eq!(functions[0].result, Some(expected), "{written}");
+            assert_eq!(functions[0].signature.result, Some(expected), "{written}");
         }
     }
 
@@ -1347,7 +1384,10 @@ mod tests {
         let file = parse(source).unwrap();
         let definitions = file.definitions.iter();
         let definitions = definitions.map(|definition| &definition.name);
-        let functions = file.functions.iter().map(|function| &function.name);
+        let functions = file
+            .functions
+            .iter()
+            .map(|function| &function.signature.name);
         let names: Vec<_> = definitions
             .chain(functions)
             .map(|name| &name.text)
@@ -1372,7 +1412,9 @@ mod tests {
         let functions = parse(&"fn f() -> bool { true }\n".repeat(10_000))
             .unwrap()
             .functions;
-        let lines = functions.iter().map(|function| function.name.line);
+        let lines = functions
+            .iter()
+            .map(|function| function.signature.name.line);
         assert!(lines.eq(1..=10_000));
     }
 
@@ -1543,7 +1585,11 @@ mod tests {
         ];
         for (written, expected) in cases {
             let file = parse(&format!("fn f() -> {written} {{ a }}")).unwrap();
-            assert_eq!(file.functions[0].result, Some(expected), "{written}");
+            assert_eq!(
+                file.functions[0].signature.result,
+                Some(expected),
+                "{written}"
+            );
         }
     }
 
@@ -1558,7 +1604,7 @@ mod tests {
             };
             let arguments = vec![];
             let expected = Type::Value(NamedType { name, arguments });
-            assert_eq!(file.functions[0].result, Some(expected), "{text}");
+            assert_eq!(file.functions[0].signature.result, Some(expected), "{text}");
         }
     }
 

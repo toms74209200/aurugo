@@ -53,6 +53,14 @@ pub(crate) enum Content {
     Struct(Vec<(ExportedName, Type)>),
     Constants(Vec<ExportedName>),
     Interface(Vec<(ExportedName, Vec<(ExportedName, Type)>)>),
+    Methods(Vec<InterfaceMethod>),
+}
+
+#[derive(Debug, PartialEq)]
+pub(crate) struct InterfaceMethod {
+    pub(crate) name: ExportedName,
+    pub(crate) parameters: Vec<Type>,
+    pub(crate) result: Option<Type>,
 }
 
 #[derive(Debug, PartialEq)]
@@ -380,6 +388,22 @@ impl Display for File {
                         }
                         f.write_str(")\n")?;
                     }
+                }
+                Content::Methods(methods) if methods.is_empty() => {
+                    writeln!(f, "\ntype {name} interface{{}}")?;
+                }
+                Content::Methods(methods) => {
+                    writeln!(f, "\ntype {name} interface {{")?;
+                    for method in methods {
+                        let parameters = method.parameters.iter().map(Type::to_string);
+                        let parameters: Vec<String> = parameters.collect();
+                        write!(f, "\t{}({})", method.name, parameters.join(", "))?;
+                        if let Some(result) = &method.result {
+                            write!(f, " {result}")?;
+                        }
+                        f.write_str("\n")?;
+                    }
+                    f.write_str("}\n")?;
                 }
                 Content::Interface(variants) => {
                     writeln!(f, "\ntype {name} interface {{\n\tis{name}()")?;

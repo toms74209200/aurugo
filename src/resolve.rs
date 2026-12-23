@@ -9,7 +9,8 @@ use crate::error::{Error, Reason};
 use crate::names::ExportedName;
 use crate::primitive::{Derived, Integer};
 use crate::program::{
-    Content, Definition, Function, Need, Program, Storage, StoredField, TooManyParts, Type, TypeId,
+    Content, Definition, Function, Interface, InterfaceMethod, Need, Program, Storage, StoredField,
+    TooManyParts, Type, TypeId,
 };
 use crate::syntax;
 
@@ -105,7 +106,11 @@ struct Signature {
 }
 
 impl Signature {
-    fn new(types: Types<'_>, name: ExportedName, source: &syntax::Function) -> Result<Self, Error> {
+    fn new(
+        types: Types<'_>,
+        name: ExportedName,
+        source: &syntax::Signature,
+    ) -> Result<Self, Error> {
         let parameters = source.parameters.iter();
         let parameters = parameters.map(|parameter| ty(types, &parameter.ty));
         let result = source.result.as_ref();
@@ -114,6 +119,43 @@ impl Signature {
             parameters: parameters.collect::<Result<_, _>>()?,
             result: result.map(|result| ty(types, result)).transpose()?,
         })
+    }
+}
+
+struct Source<'a, Body = syntax::Block> {
+    signature: &'a syntax::Signature,
+    body: &'a Body,
+}
+
+struct DeclaredTrait<'a> {
+    source: &'a syntax::Trait,
+    methods: Vec<DeclaredMethod<'a>>,
+}
+
+struct DeclaredMethod<'a> {
+    source: Source<'a, Option<syntax::Block>>,
+    receiver: syntax::Receiver,
+    signature: Signature,
+}
+
+impl From<DeclaredTrait<'_>> for Interface {
+    fn from(DeclaredTrait { source, methods }: DeclaredTrait<'_>) -> Self {
+        let methods = methods.into_iter().map(|DeclaredMethod { signature, .. }| {
+            let Signature {
+                name,
+                parameters,
+                result,
+            } = signature;
+            InterfaceMethod {
+                name,
+                parameters,
+                result,
+            }
+        });
+        Self {
+            name: ExportedName::from(source.name.text.as_str()),
+            methods: methods.collect(),
+        }
     }
 }
 
@@ -138,7 +180,13 @@ pub(crate) fn resolve(source: &syntax::File) -> Result<Program, Error> {
         defined: &ids,
         own: None,
     };
-    let written = written.chain(source.functions.iter().map(|function| &function.name));
+    let written = written.chain(
+        source
+            .functions
+            .iter()
+            .map(|function| &function.signature.name),
+    );
+    let written = written.chain(source.traits.iter().map(|defined| &defined.name));
     let written = written.map(|name| (ExportedName::from(name.text.as_str()), name.line));
     let variants = source.definitions.iter().flat_map(|definition| {
         let variants = variants_of(definition).iter().map(|variant| &variant.name);
@@ -267,7 +315,8 @@ pub(crate) fn resolve(source: &syntax::File) -> Result<Program, Error> {
     });
     let variants = variants.collect();
 
-    let associated = associated::functions(types, &declarations, &source.implementations)?;
+    let traits = associated::traits(types, &declarations, source)?;
+    let associated = associated::functions(types, &declarations, &traits, source)?;
     let names = names.map(|(name, line)| ((None, name), line));
     let fields = declarations.iter().zip(0..).flat_map(|(declaration, id)| {
         let fields = match &declaration.inside {
@@ -281,21 +330,31 @@ pub(crate) fn resolve(source: &syntax::File) -> Result<Program, Error> {
         let Associated { owner, signature } = associated;
         let is_go_method = owner.receiver.is_some() && declarations[owner.ty.0].has_go_methods();
         let of = is_go_method.then_some(owner.ty);
-        ((of, signature.name.clone()), source.name.line)
+        ((of, signature.name.clone()), source.signature.name.line)
     });
     let names = names.chain(fields).chain(functions);
     let names: Vec<((Option<TypeId>, ExportedName), usize)> = names.collect();
+    let clash = |((of, name), line): ((Option<TypeId>, ExportedName), usize)| {
+        let construct = match of {
+            None => "second item named in Go",
+            Some(_) => "second field or method named in Go",
+        };
+        let name = name.to_string();
+        let reason = Reason::Meaning { construct, name };
+        Error { line, reason }
+    };
 
     let signatures = source.functions.iter();
     let signatures = signatures
         .map(|function| {
-            let name = ExportedName::from(function.name.text.as_str());
-            Signature::new(types, name, function)
+            let written = &function.signature;
+            let name = ExportedName::from(written.name.text.as_str());
+            Signature::new(types, name, written)
         })
         .collect::<Result<Vec<_>, _>>()?;
 
     let rust_names = source.functions.iter();
-    let rust_names = rust_names.map(|function| function.name.text.as_str());
+    let rust_names = rust_names.map(|function| function.signature.name.text.as_str());
     let items = Items {
         types: &ids,
         declarations: &declarations,
@@ -304,15 +363,20 @@ pub(crate) fn resolve(source: &syntax::File) -> Result<Program, Error> {
         associated: associated
             .iter()
             .map(|(source, associated)| {
-                let name = source.name.text.as_str();
+                let name = source.signature.name.text.as_str();
                 ((associated.owner.ty, name), associated)
             })
             .collect(),
         sharing,
     };
     let functions = source.functions.iter().zip(&signatures);
-    let functions =
-        functions.map(|(source, signature)| inference::function(&items, None, signature, source));
+    let functions = functions.map(|(function, signature)| {
+        let source = Source {
+            signature: &function.signature,
+            body: &function.body,
+        };
+        inference::function(&items, None, signature, &source)
+    });
     let functions = associated
         .iter()
         .map(|(source, associated)| {
@@ -328,8 +392,9 @@ pub(crate) fn resolve(source: &syntax::File) -> Result<Program, Error> {
             let fields = fields.into_iter();
             fields.map(|field| (field.stored.name, field.ty)).collect()
         };
-        let mut methods = declaration.derives;
-        methods.retain(|derived| sharing.of(*derived).contains(&TypeId(id)));
+        let methods = declaration.derives.into_iter();
+        let methods = methods.filter(|derived| sharing.of(*derived).contains(&TypeId(id)));
+        let methods = methods.collect();
         let content = match declaration.inside {
             Inside::Struct(fields) => {
                 let fields = fields.into_iter();
@@ -353,6 +418,7 @@ pub(crate) fn resolve(source: &syntax::File) -> Result<Program, Error> {
     });
     let program = Program {
         definitions: definitions.collect(),
+        traits: traits.into_iter().map(Interface::from).collect(),
         functions,
     };
     let reserved = program.library().into_iter().flat_map(|library| {
@@ -360,20 +426,14 @@ pub(crate) fn resolve(source: &syntax::File) -> Result<Program, Error> {
         [library.name()].into_iter().chain(functions)
     });
     let reserved: Vec<ExportedName> = reserved.map(ExportedName::from).collect();
-    let clash = names
-        .iter()
-        .find(|((of, name), _)| of.is_none() && reserved.contains(name));
-    let clash = clash.cloned().or_else(|| repeated(names));
-    if let Some(((of, name), line)) = clash {
-        let construct = match of {
-            None => "second item named in Go",
-            Some(_) => "second field or method named in Go",
-        };
-        let name = name.to_string();
-        let reason = Reason::Meaning { construct, name };
-        return Err(Error { line, reason });
+    let is_reserved = |((of, name), _): &&((Option<TypeId>, ExportedName), usize)| {
+        of.is_none() && reserved.contains(name)
+    };
+    let reserved = names.iter().find(is_reserved).cloned();
+    match reserved.or_else(|| repeated(names)) {
+        Some(name) => Err(clash(name)),
+        None => Ok(program),
     }
-    Ok(program)
 }
 
 fn used(name: &syntax::Name) -> Result<(), Error> {
@@ -755,6 +815,7 @@ mod tests {
                 program,
                 Ok(Program {
                     definitions: vec![],
+                    traits: vec![],
                     functions,
                 }),
                 "{written}"

@@ -61,7 +61,25 @@ pub(crate) fn lower(package: &PackageName, program: &Program) -> go::File {
             derived,
         }
     });
-    let definitions = definitions.collect();
+    let traits = program.traits.iter().map(|defined| {
+        let methods = defined.methods.iter().map(|method| {
+            let parameters = method.parameters.iter();
+            let result = method.result.as_ref();
+            go::InterfaceMethod {
+                name: method.name.clone(),
+                parameters: parameters
+                    .map(|parameter| ty(&program.definitions, parameter))
+                    .collect(),
+                result: result.map(|result| ty(&program.definitions, result)),
+            }
+        });
+        go::Definition {
+            name: defined.name.clone(),
+            content: go::Content::Methods(methods.collect()),
+            derived: Vec::new(),
+        }
+    });
+    let definitions = definitions.chain(traits).collect();
     let functions = program.functions.iter();
     let functions = functions.map(|source| function(&mut support, source));
     let functions = functions.collect();
@@ -894,6 +912,7 @@ mod tests {
         let package: PackageName = package.parse().unwrap();
         let program = Program {
             definitions: vec![],
+            traits: vec![],
             functions: vec![Function {
                 name: ExportedName::from("f"),
                 receiver: None,
@@ -987,6 +1006,7 @@ mod tests {
                     },
                 },
             ],
+            traits: vec![],
             functions: vec![],
         };
         let expected = [
@@ -1029,6 +1049,7 @@ mod tests {
                     },
                 },
             ],
+            traits: vec![],
             functions: vec![],
         };
         let expected = [
@@ -1107,6 +1128,7 @@ mod tests {
                     name: of.clone(),
                     content,
                 }],
+                traits: vec![],
                 functions: vec![Function {
                     name: name.clone(),
                     receiver: Some(Receiver {
@@ -1212,6 +1234,33 @@ mod tests {
                 right: Box::new(literal()),
             };
             assert_eq!(lowered.body, [go::Statement::Return(Some(expected))]);
+        }
+    }
+
+    #[test]
+    fn when_lower_with_trait_then_returns_an_interface_of_its_methods() {
+        let cases = [
+            ("trait T {}", "type T interface{}\n"),
+            ("trait T { fn f(&self); }", "type T interface {\n\tF()\n}\n"),
+            (
+                "trait T { fn f(&mut self, a: u8, b: Vec<u8>) -> bool { true } fn g(&self); }",
+                "type T interface {\n\tF(uint8, []uint8) bool\n\tG()\n}\n",
+            ),
+            (
+                "trait T { fn f(&self, a: Option<u8>); }",
+                "\ntype Option[T any] struct {\n",
+            ),
+            (
+                "trait T { fn f(&self) -> Result<u8, u8>; }",
+                "\ntype Result[T, E any] struct {\n",
+            ),
+        ];
+        for (source, expected) in cases {
+            let package = format!("p{}", RandomState::new().hash_one("package"));
+            let package: PackageName = package.parse().unwrap();
+            let program = resolve(&parse(source).unwrap()).unwrap();
+            let file = lower(&package, &program).to_string();
+            assert!(file.contains(expected), "{file}");
         }
     }
 

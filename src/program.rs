@@ -9,6 +9,7 @@ use crate::primitive::{Arithmetic, Derived, Integer, Limit, Operator, Sign};
 #[derive(Debug, PartialEq)]
 pub(crate) struct Program {
     pub(crate) definitions: Vec<Definition>,
+    pub(crate) traits: Vec<Interface>,
     pub(crate) functions: Vec<Function>,
 }
 
@@ -24,6 +25,12 @@ impl Program {
                 LibraryType::Box => contents.any(Content::has_box),
                 LibraryType::Option | LibraryType::Result => {
                     contents.any(|content| content.any(&has))
+                        || self
+                            .traits
+                            .iter()
+                            .flat_map(|defined| &defined.methods)
+                            .flat_map(|method| method.parameters.iter().chain(&method.result))
+                            .any(has)
                         || self.functions.iter().any(|function| function.any(&has))
                 }
             }
@@ -36,6 +43,19 @@ impl Program {
 pub(crate) struct Definition {
     pub(crate) name: ExportedName,
     pub(crate) content: Content,
+}
+
+#[derive(Debug, PartialEq)]
+pub(crate) struct Interface {
+    pub(crate) name: ExportedName,
+    pub(crate) methods: Vec<InterfaceMethod>,
+}
+
+#[derive(Debug, PartialEq)]
+pub(crate) struct InterfaceMethod {
+    pub(crate) name: ExportedName,
+    pub(crate) parameters: Vec<Type>,
+    pub(crate) result: Option<Type>,
 }
 
 #[derive(Debug, PartialEq)]

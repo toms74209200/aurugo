@@ -18,8 +18,8 @@ use crate::resolve::unknowns::{
     Inferred, Key, Literal, Mismatch, Origin, Slot, Unknown, Unknowns, Unsolved, Value,
 };
 use crate::resolve::{
-    Associated, Declaration, Field, HASH_MAP, Inside, Items, Owner, Signature, Types, Variant,
-    integer, part_that_shares,
+    Associated, Declaration, Field, HASH_MAP, Inside, Items, Owner, Signature, Source, Types,
+    Variant, integer, part_that_shares,
 };
 use crate::syntax;
 
@@ -103,7 +103,10 @@ pub(crate) fn function(
     items: &Items<'_>,
     owner: Option<Owner>,
     signature: &Signature,
-    source: &syntax::Function,
+    Source {
+        signature: written,
+        body: source,
+    }: &Source<'_>,
 ) -> Result<Function, Error> {
     let mut unknowns = Unknowns::default();
     let receiver = owner.and_then(|owner| {
@@ -120,12 +123,12 @@ pub(crate) fn function(
         let ty = match receiver? {
             syntax::Receiver::Value => ty,
             syntax::Receiver::Reference | syntax::Receiver::Changing => {
-                unknowns.reference(source.name.line, ty)
+                unknowns.reference(written.name.line, ty)
             }
         };
         Some(("self".to_string(), ty))
     });
-    let parameters = source.parameters.iter().zip(&signature.parameters);
+    let parameters = written.parameters.iter().zip(&signature.parameters);
     let locals = parameters.map(|(syntax::Parameter { name, .. }, ty)| {
         let ty = unknowns.declared(name.line, ty);
         (name.text.clone(), ty)
@@ -135,7 +138,7 @@ pub(crate) fn function(
     let visible: Vec<LocalId> = (0..locals.len()).map(LocalId).collect();
     let parameters = visible[usize::from(receiver.is_some())..].to_vec();
 
-    let line = source.name.line;
+    let line = written.name.line;
     let result = signature.result.as_ref();
     let result = result.map(|ty| unknowns.declared(line, ty));
     let mut inference = Inference {
@@ -160,8 +163,8 @@ pub(crate) fn function(
         result,
         loops: Vec::new(),
     };
-    let body = inference.block(&source.body, result)?;
-    let line = source.body.value.as_ref().map_or(line, |value| value.line);
+    let body = inference.block(source, result)?;
+    let line = source.value.as_ref().map_or(line, |value| value.line);
     inference.returned(line, body.ty())?;
 
     for sought in std::mem::take(&mut inference.sought) {

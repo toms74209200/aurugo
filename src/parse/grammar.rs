@@ -13,12 +13,14 @@ use crate::primitive::{Arithmetic, Division, Equality, Limit, Logical, Operator,
 use crate::syntax::{
     Arm, AssociatedFunction, Block, Content, Definition, Elements, Expr, Field, FieldPatterns,
     Fields, File, Function, Implementation, Kind, Let, Listed, LoopForm, Name, NamedType, Over,
-    Parameter, Path, Pattern, PatternForm, Receiver, Statement, Type, Variables, Variant,
+    Parameter, Path, Pattern, PatternForm, Receiver, Signature, Statement, Trait, Type, Variables,
+    Variant,
 };
 
 enum Item {
     Use(Name),
     Definition(Definition),
+    Trait(Trait),
     Implementation(Implementation),
     Function(Function),
 }
@@ -31,10 +33,14 @@ pub(crate) fn file(input: Input<'_>) -> Parsed<'_, File> {
     let kind = either((
         used,
         map(definition, Item::Definition),
+        map(definition_of_trait, Item::Trait),
         map(implementation, Item::Implementation),
         map(function, Item::Function),
     ));
-    let kind = expecting("a function, a struct, an enum or an impl block", kind);
+    let kind = expecting(
+        "a function, a struct, an enum, a trait or an impl block",
+        kind,
+    );
     let plain = sequence((optional(visibility), kind), |(_, item)| item);
     let derived = sequence(
         (
@@ -52,11 +58,15 @@ pub(crate) fn file(input: Input<'_>) -> Parsed<'_, File> {
         },
     );
     let item = either((derived, plain));
-    let end = expecting("a function, a struct, an enum or an impl block", end);
+    let end = expecting(
+        "a function, a struct, an enum, a trait or an impl block",
+        end,
+    );
     sequence((many(item), end), |(items, _)| {
         let file = File {
             uses: Vec::new(),
             definitions: Vec::new(),
+            traits: Vec::new(),
             implementations: Vec::new(),
             functions: Vec::new(),
         };
@@ -64,6 +74,7 @@ pub(crate) fn file(input: Input<'_>) -> Parsed<'_, File> {
             match item {
                 Item::Use(name) => file.uses.push(name),
                 Item::Definition(definition) => file.definitions.push(definition),
+                Item::Trait(defined) => file.traits.push(defined),
                 Item::Implementation(implementation) => file.implementations.push(implementation),
                 Item::Function(function) => file.functions.push(function),
             }
@@ -140,7 +151,7 @@ fn named_fields(input: Input<'_>) -> Parsed<'_, Vec<Field>> {
     enclosed("{", separated(field, symbol(",")), "}")(input)
 }
 
-fn signature<'a, P>(parameters: impl Parser<'a, P>) -> impl Parser<'a, (Name, P, Option<Type>)> {
+fn head<'a, P>(parameters: impl Parser<'a, P>) -> impl Parser<'a, (Name, P, Option<Type>)> {
     let result = sequence((symbol("->"), ty), |(_, result)| result);
     let parameters = enclosed("(", parameters, ")");
     sequence(
@@ -157,32 +168,77 @@ fn parameter(input: Input<'_>) -> Parsed<'_, Parameter> {
 fn function(input: Input<'_>) -> Parsed<'_, Function> {
     let parameters = separated(parameter, symbol(","));
     let function = sequence(
-        (signature(parameters), block),
-        |((name, parameters, result), body)| Function {
-            name,
-            parameters,
-            result,
-            body,
+        (head(parameters), block),
+        |((name, parameters, result), body)| {
+            let signature = Signature {
+                name,
+                parameters,
+                result,
+            };
+            Function { signature, body }
         },
     );
     function(input)
 }
 
+fn definition_of_trait(input: Input<'_>) -> Parsed<'_, Trait> {
+    let path = || sequence((name, many(after_name)), Name::from);
+    let another = sequence((symbol("+"), path()), |(_, name)| name);
+    let supertraits = sequence((symbol(":"), path(), many(another)), |(_, first, more)| {
+        std::iter::once(first).chain(more).collect::<Vec<_>>()
+    });
+    let body = either((map(symbol(";"), |()| None), map(block, Some)));
+    let functions = members(associated_function(body));
+    let parts = (keyword("trait"), name, optional(supertraits), functions);
+    let definition = sequence(parts, |(_, name, supertraits, functions)| Trait {
+        name,
+        supertraits: supertraits.unwrap_or_default(),
+        functions,
+    });
+    definition(input)
+}
+
 fn implementation(input: Input<'_>) -> Parsed<'_, Implementation> {
-    let function = sequence(
-        (optional(visibility), associated_function),
-        |(_, function)| function,
-    );
-    let end = expecting("a function", symbol("}"));
-    let functions = sequence(
-        (symbol("{"), nested(many(function)), end),
-        |(_, functions, _)| functions,
-    );
+    let assigned = (keyword("type"), name, symbol("="), ty, symbol(";"));
+    let function = either((
+        sequence(assigned, |_| None),
+        map(
+            sequence(
+                (optional(visibility), associated_function(block)),
+                |(_, function)| function,
+            ),
+            Some,
+        ),
+    ));
+    let target = sequence((keyword("for"), named_type), |(_, of)| of);
     let implementation = sequence(
-        (keyword("impl"), named_type, functions),
-        |(_, of, functions)| Implementation { of, functions },
+        (
+            keyword("impl"),
+            named_type,
+            optional(target),
+            members(function),
+        ),
+        |(_, first, target, functions)| {
+            let (of, implemented) = match target {
+                None => (first, None),
+                Some(of) => (of, Some(first)),
+            };
+            Implementation {
+                of,
+                implemented,
+                functions: functions.into_iter().flatten().collect(),
+            }
+        },
     );
     implementation(input)
+}
+
+fn members<'a, T>(member: impl Parser<'a, T>) -> impl Parser<'a, Vec<T>> {
+    let end = expecting("a function", symbol("}"));
+    sequence(
+        (symbol("{"), nested(many(member)), end),
+        |(_, members, _)| members,
+    )
 }
 
 enum First {
@@ -190,7 +246,7 @@ enum First {
     Parameter(Parameter),
 }
 
-fn associated_function(input: Input<'_>) -> Parsed<'_, AssociatedFunction> {
+fn associated_function<'a, B>(body: impl Parser<'a, B>) -> impl Parser<'a, AssociatedFunction<B>> {
     let changing = optional(keyword("mut"));
     let borrowed = (symbol("&"), optional(lifetime), changing, keyword("self"));
     let borrowed = sequence(borrowed, |(_, _, changing, _)| {
@@ -218,20 +274,22 @@ fn associated_function(input: Input<'_>) -> Parsed<'_, AssociatedFunction> {
             }
         },
     );
-    let associated = sequence(
-        (signature(optional(parameters)), block),
+    sequence(
+        (head(optional(parameters)), body),
         |((name, parameters, result), body)| {
             let (receiver, parameters) = parameters.unwrap_or_default();
-            let function = Function {
+            let signature = Signature {
                 name,
                 parameters,
                 result,
-                body,
             };
-            AssociatedFunction { receiver, function }
+            AssociatedFunction {
+                receiver,
+                signature,
+                body,
+            }
         },
-    );
-    associated(input)
+    )
 }
 
 fn ty(input: Input<'_>) -> Parsed<'_, Type> {
@@ -720,7 +778,7 @@ fn unary(named: Rule<Kind>, input: Input<'_>) -> Parsed<'_, Expr> {
     ));
     let prefixed = sequence((line, prefixed), |(line, kind)| Expr { line, kind });
     let located = sequence((line, kind), |(line, kind)| Expr { line, kind });
-    let value = members(either((enclosed("(", expr, ")"), located)));
+    let value = with_members(either((enclosed("(", expr, ")"), located)));
     expecting("an expression", either((prefixed, value)))(input)
 }
 
@@ -750,7 +808,7 @@ fn steps_after_block(input: Input<'_>) -> Parsed<'_, Vec<Step>> {
     steps(input)
 }
 
-fn members<'a>(receiver: impl Parser<'a, Expr>) -> impl Parser<'a, Expr> {
+fn with_members<'a>(receiver: impl Parser<'a, Expr>) -> impl Parser<'a, Expr> {
     chain(receiver, many(either((step, index))), member)
 }
 
