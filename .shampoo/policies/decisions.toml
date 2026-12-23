@@ -2,7 +2,6 @@ text = '''
 A design choice is settled by the first of these that answers it, without
 asking: the task issue, docs/design.md, earlier answers to `shampoo ask`
 issues, the policies. Ask a human for a choice that none of them settles and
-that changes what the generated Go does or the command line, or that adds a
-dependency. Any other choice is the agent's, also how the generated Go is
+that changes what the generated Go does or the command line. Any other choice is the agent's, also how the generated Go is
 written: it does what the Go that aurugo already generates does in like cases,
 or else takes the simplest alternative, and gives the reason in the PR body.'''
