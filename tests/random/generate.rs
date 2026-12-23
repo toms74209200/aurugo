@@ -1525,10 +1525,11 @@ impl Generator {
 
     fn unit(&mut self, scope: &Scope, depth: u32) -> String {
         let typed = Literals::TypedByContext;
-        match self.below(16) {
+        match self.below(17) {
             0..=3 => self.assignment(scope, depth),
             14 => self.set_later(scope, depth.min(2)),
             15 => self.left_open(),
+            16 => self.set_by_calculations(),
             9..=11 => {
                 let change = self.change(scope, depth);
                 change.unwrap_or_else(|| self.assignment(scope, depth))
@@ -1616,6 +1617,32 @@ impl Generator {
             "{{ let mut before = None; let mut found = 0; for item in &{from} {{ \
              match before {{ Some(last) => {{ {uses}}} None => {{}} }} before = Some({next}); }} \
              trace_u8({}, found); }}",
+            self.calls
+        )
+    }
+
+    fn set_by_calculations(&mut self) -> String {
+        let ty = self.one_of(&Type::INTEGERS).in_rust();
+        let mut links = vec![format!("third = Some({}{ty});", self.one_of(&[1, 2, 100]))];
+        for (from, used) in [
+            ("third", "second = Some"),
+            ("second", "first = Some"),
+            ("first", ""),
+        ] {
+            let operator = self.one_of(&["+", "-", "*", "/", "%"]);
+            let right = self.one_of(&["last", "1", "2", "100"]);
+            let used = match used {
+                "" => format!("let next = last {operator} {right}; found = next > 5;"),
+                _ => format!("{used}(last {operator} {right});"),
+            };
+            let link = format!("match {from} {{ Some(last) => {{ {used} }} None => {{}} }}");
+            links.insert(self.below(links.len() + 1), link);
+        }
+        self.calls += 1;
+        format!(
+            "{{ let mut first = None; let mut second = None; let mut third = None; \
+             let mut found = false; for _ in 0..4 {{ {} }} trace_bool({}, found); }}",
+            links.join(" "),
             self.calls
         )
     }
