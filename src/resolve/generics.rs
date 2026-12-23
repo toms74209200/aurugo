@@ -3,12 +3,12 @@ use std::hash::Hash;
 
 use crate::error::{Error, Reason};
 use crate::primitive::{Ability, Derived};
-use crate::program::{Constraint, FunctionId, ParameterId, TraitId, Type, TypeId};
+use crate::program::{Constraint, FunctionId, ParameterId, ParameterName, TraitId, Type, TypeId};
 use crate::resolve::{Declaration, Inside, Sharing, Types};
 use crate::syntax;
 
 pub(super) struct BoundedParameter {
-    pub(super) name: String,
+    pub(super) name: ParameterName,
     pub(super) copying: Copying,
     pub(super) is_compared: bool,
     pub(super) constraint: Constraint,
@@ -58,7 +58,7 @@ enum Meaning {
     Trait(TraitId),
 }
 
-fn meaning(types: Types<'_>, of: &syntax::Name, bound: &syntax::Bound) -> Result<Meaning, Error> {
+fn meaning(types: Types<'_>, of: &ParameterName, bound: &syntax::Bound) -> Result<Meaning, Error> {
     let syntax::Bound { name, arguments } = bound;
     let unsupported = |construct| {
         let line = name.line;
@@ -81,7 +81,9 @@ fn meaning(types: Types<'_>, of: &syntax::Name, bound: &syntax::Bound) -> Result
     let mut modules = modules.into_iter();
     let known = modules.find_map(|module| text.strip_prefix(module));
     let is_own = |ty: &syntax::Type| match ty {
-        syntax::Type::Value(named) => named.name.text == of.text && named.arguments.is_empty(),
+        syntax::Type::Value(syntax::NamedType { name, arguments }) => {
+            arguments.is_empty() && *of == ParameterName::Named(name.text.clone())
+        }
         _ => false,
     };
     match (known.unwrap_or(text), arguments.as_slice()) {
@@ -105,12 +107,13 @@ fn meaning(types: Types<'_>, of: &syntax::Name, bound: &syntax::Bound) -> Result
 pub(super) fn parameters(
     types: Types<'_>,
     generics: &[&syntax::Generics],
+    parameters: &[syntax::Parameter],
 ) -> Result<Vec<BoundedParameter>, Error> {
-    let parameters = generics.iter().flat_map(|generics| &generics.parameters);
+    let named = generics.iter().flat_map(|generics| &generics.parameters);
     let conditions = generics.iter().flat_map(|generics| &generics.conditions);
     let known = |condition: &&syntax::Bounded| {
-        let mut parameters = parameters.clone();
-        parameters.any(|parameter| parameter.name.text == condition.name.text)
+        let mut named = named.clone();
+        named.any(|parameter| parameter.name.text == condition.name.text)
     };
     if let Some(syntax::Bounded { name, .. }) = conditions.clone().find(|found| !known(found)) {
         let construct = "condition for";
@@ -119,21 +122,37 @@ pub(super) fn parameters(
         let reason = Reason::Meaning { construct, name };
         return Err(Error { line, reason });
     }
-    let parameters = parameters.clone().map(|declared| {
-        let name = &declared.name;
+    let named = named.clone().map(|declared| {
+        let name = &declared.name.text;
         let conditions = conditions.clone();
-        let conditions = conditions.filter(|condition| condition.name.text == name.text);
-        let mut bounds = std::iter::once(declared)
-            .chain(conditions)
-            .flat_map(|bounded| &bounded.bounds);
+        let conditions = conditions.filter(|condition| condition.name.text == *name);
+        let bounds = std::iter::once(declared).chain(conditions);
+        let bounds = bounds.flat_map(|bounded| &bounded.bounds);
+        (ParameterName::Named(name.clone()), bounds.collect())
+    });
+    let implementors = parameters.iter().filter_map(|parameter| {
+        let (syntax::ParameterType::Implementor(bounds)
+        | syntax::ParameterType::ReferenceToImplementor(bounds)) = &parameter.ty
+        else {
+            return None;
+        };
+        let names = bounds.iter().map(|bound| bound.name.text.as_str());
+        let name = ParameterName::Implementor {
+            parameter: parameter.name.text.clone(),
+            written: format!("impl {}", names.collect::<Vec<_>>().join(" + ")),
+        };
+        Some((name, bounds.iter().collect()))
+    });
+    let parameters = named.chain(implementors);
+    let parameters = parameters.map(|(name, bounds): (_, Vec<&syntax::Bound>)| {
         let parameter = BoundedParameter {
-            name: name.text.clone(),
+            name: name.clone(),
             copying: Copying::Never,
             is_compared: false,
             constraint: Constraint::default(),
         };
-        bounds.try_fold(parameter, |parameter, bound| {
-            Ok(parameter.with(meaning(types, name, bound)?))
+        bounds.into_iter().try_fold(parameter, |parameter, bound| {
+            Ok(parameter.with(meaning(types, &name, bound)?))
         })
     });
     parameters.collect()
@@ -214,7 +233,7 @@ impl Context<'_> {
             Type::Str | Type::String => "String".to_string(),
             Type::Defined(id, _) => self.declarations[id.0].rust_name.text.clone(),
             Type::Object(_) => "dyn".to_string(),
-            Type::Parameter(id) => self.parameters[id.0].name.clone(),
+            Type::Parameter(id) => self.parameters[id.0].name.written().to_string(),
             Type::Reference(to) => self.name(to),
             Type::Option(_) => "Option".to_string(),
             Type::Result(..) => "Result".to_string(),
@@ -455,6 +474,17 @@ mod tests {
                 "trait D { fn g<T>(&self, a: T); }",
                 "type parameter of a trait function",
                 "T",
+            ),
+            (
+                "trait D { fn g(&self, a: &impl A); }",
+                "`impl` parameter of a trait function",
+                "a",
+            ),
+            ("fn g(a: impl Add<Output = S>) {}", "bound", "Add"),
+            (
+                "fn g(a: impl Sized) { g(Some(a)); }",
+                "type argument that grows for",
+                "impl Sized",
             ),
             ("fn g<T>(a: &T) { a.clone(); }", "clone of", "T"),
             ("fn g<T>(a: Vec<T>) -> bool { a == a }", "equality of", "T"),

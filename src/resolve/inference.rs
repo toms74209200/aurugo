@@ -576,7 +576,7 @@ impl<'a> Inference<'a> {
             (_, Value::Parameter(id)) if self.ability(id) == Ability::Calculated => None,
             (_, Value::Parameter(id)) => Some(Reason::Meaning {
                 construct: "calculation with",
-                name: self.parameters[id.0].name.clone(),
+                name: self.parameters[id.0].name.written().to_string(),
             }),
             (Arithmetic::Add, Value::String) => Some(Reason::Meaning {
                 construct: "operator on a string",
@@ -1055,7 +1055,7 @@ impl<'a> Inference<'a> {
                     (Operator::Ordering(_), Value::Parameter(id))
                         if self.ability(id) < Ability::Ordered =>
                     {
-                        return unsupported("ordering of", &self.parameters[id.0].name);
+                        return unsupported("ordering of", self.parameters[id.0].name.written());
                     }
                     (Operator::Ordering(_), Value::Option(_)) => {
                         return unsupported("ordering of", "Option");

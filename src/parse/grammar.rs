@@ -13,8 +13,8 @@ use crate::primitive::{Arithmetic, Division, Equality, Limit, Logical, Operator,
 use crate::syntax::{
     Arm, AssociatedFunction, Block, Bound, BoundArgument, Bounded, Content, Definition, Elements,
     Expr, Field, FieldPatterns, Fields, File, Function, Generics, Implementation, Kind, Let,
-    Listed, LoopForm, Name, NamedType, Over, Parameter, Path, Pattern, PatternForm, Receiver,
-    Signature, Statement, Trait, Type, Variables, Variant,
+    Listed, LoopForm, Name, NamedType, Over, Parameter, ParameterType, Path, Pattern, PatternForm,
+    Receiver, Signature, Statement, Trait, Type, Variables, Variant,
 };
 
 enum Item {
@@ -178,16 +178,30 @@ fn bounds(input: Input<'_>) -> Parsed<'_, Vec<Bound>> {
     sequence((symbol(":"), listed_bounds), |(_, bounds)| bounds)(input)
 }
 
+enum ArgumentRest {
+    Assigned(Type),
+    Path(Vec<Name>, Vec<Type>),
+}
+
 fn argument(input: Input<'_>) -> Parsed<'_, BoundArgument> {
-    match input.tokens {
-        [_, next, ..] if next.text == "=" => {
-            let assigned = sequence((name, symbol("="), ty), |(name, _, ty)| {
-                BoundArgument::Assigned(name, ty)
-            });
-            assigned(input)
+    let assigned = sequence((symbol("="), ty), |(_, ty)| ArgumentRest::Assigned(ty));
+    let path = sequence(
+        (many(after_name), optional(type_arguments)),
+        |(more, arguments)| ArgumentRest::Path(more, arguments.unwrap_or_default()),
+    );
+    let named = (either((name, own)), either((assigned, path)));
+    let named = sequence(named, |(first, after)| match after {
+        ArgumentRest::Assigned(ty) => BoundArgument::Assigned(first, ty),
+        ArgumentRest::Path(more, arguments) => {
+            let name = (first, more).into();
+            BoundArgument::Type(Type::Value(NamedType { name, arguments }))
         }
-        _ => map(ty, BoundArgument::Type)(input),
-    }
+    });
+    either((
+        named,
+        map(reference, BoundArgument::Type),
+        map(object, |name| BoundArgument::Type(Type::Object(name))),
+    ))(input)
 }
 
 fn bounded(input: Input<'_>) -> Parsed<'_, Option<Bounded>> {
@@ -248,22 +262,12 @@ struct Head<P> {
     result: Option<Type>,
 }
 
-impl From<Head<Vec<WithBound>>> for Signature {
-    fn from(head: Head<Vec<WithBound>>) -> Self {
-        let (anonymous, parameters): (Vec<Option<Bounded>>, Vec<Parameter>) =
-            head.parameters.into_iter().unzip();
-        let Generics {
-            parameters: named,
-            conditions,
-        } = head.generics;
-        let anonymous = anonymous.into_iter().flatten();
+impl From<Head<Vec<Parameter>>> for Signature {
+    fn from(head: Head<Vec<Parameter>>) -> Self {
         Signature {
             name: head.name,
-            generics: Generics {
-                parameters: named.into_iter().chain(anonymous).collect(),
-                conditions,
-            },
-            parameters,
+            generics: head.generics,
+            parameters: head.parameters,
             result: head.result,
         }
     }
@@ -290,56 +294,27 @@ fn head<'a, P>(parameters: impl Parser<'a, P>) -> impl Parser<'a, Head<P>> {
     )
 }
 
-type WithBound = (Option<Bounded>, Parameter);
-
-enum ParameterType {
-    Type(Type),
-    Implementor(Vec<Bound>, fn(NamedType) -> Type),
+fn implementor(input: Input<'_>) -> Parsed<'_, Vec<Bound>> {
+    sequence((keyword("impl"), listed_bounds), |(_, bounds)| bounds)(input)
 }
 
 fn parameter_type(input: Input<'_>) -> Parsed<'_, ParameterType> {
-    let implementor = || sequence((keyword("impl"), listed_bounds), |(_, bounds)| bounds);
-    match input.tokens {
-        [first, second, ..] if first.text == "&" && second.text == "impl" => {
-            let referred = sequence((symbol("&"), implementor()), |(_, bounds)| {
-                ParameterType::Implementor(bounds, Type::Reference)
-            });
-            referred(input)
-        }
-        _ => {
-            let owned = map(implementor(), |bounds| {
-                ParameterType::Implementor(bounds, Type::Value)
-            });
-            either((owned, map(ty, ParameterType::Type)))(input)
-        }
-    }
+    let to = either((
+        map(implementor, ParameterType::ReferenceToImplementor),
+        map(referred, ParameterType::Type),
+    ));
+    let parts = (symbol("&"), optional(lifetime), to);
+    either((
+        sequence(parts, |(_, _, to)| to),
+        map(implementor, ParameterType::Implementor),
+        map(object, |name| ParameterType::Type(Type::Object(name))),
+        named_type(|named| ParameterType::Type(Type::Value(named))),
+    ))(input)
 }
 
-impl ParameterType {
-    fn declared(self, name: Name) -> WithBound {
-        match self {
-            ParameterType::Type(ty) => (None, Parameter { name, ty }),
-            ParameterType::Implementor(bounds, ty) => {
-                let written = bounds.iter().map(|bound| bound.name.text.as_str());
-                let written = written.collect::<Vec<_>>().join(" + ");
-                let anonymous = || Name {
-                    line: name.line,
-                    text: format!("{}: impl {written}", name.text),
-                };
-                let ty = ty(anonymous().into());
-                let bounded = Bounded {
-                    name: anonymous(),
-                    bounds,
-                };
-                (Some(bounded), Parameter { name, ty })
-            }
-        }
-    }
-}
-
-fn parameter(input: Input<'_>) -> Parsed<'_, WithBound> {
+fn parameter(input: Input<'_>) -> Parsed<'_, Parameter> {
     let parts = (optional(keyword("mut")), name, symbol(":"), parameter_type);
-    sequence(parts, |(_, name, _, ty)| ty.declared(name))(input)
+    sequence(parts, |(_, name, _, ty)| Parameter { name, ty })(input)
 }
 
 fn function(input: Input<'_>) -> Parsed<'_, Function> {
@@ -422,7 +397,7 @@ fn members<'a, T>(member: impl Parser<'a, T>) -> impl Parser<'a, Vec<T>> {
 
 enum First {
     Receiver(Receiver),
-    Parameter(WithBound),
+    Parameter(Parameter),
 }
 
 fn associated_function<'a, B>(body: impl Parser<'a, B>) -> impl Parser<'a, AssociatedFunction<B>> {
@@ -433,7 +408,7 @@ fn associated_function<'a, B>(body: impl Parser<'a, B>) -> impl Parser<'a, Assoc
     });
     let owned = map(keyword("self"), |()| First::Receiver(Receiver::Value));
     let named = sequence((name, symbol(":"), parameter_type), |(name, _, ty)| {
-        First::Parameter(ty.declared(name))
+        First::Parameter(Parameter { name, ty })
     });
     let owned = sequence(
         (optional(keyword("mut")), either((owned, named))),
@@ -528,13 +503,16 @@ fn slice(input: Input<'_>) -> Parsed<'_, Type> {
     slice(input)
 }
 
-fn reference(input: Input<'_>) -> Parsed<'_, Type> {
+fn referred(input: Input<'_>) -> Parsed<'_, Type> {
     let referred = either((
         slice,
         map(object, Type::ReferenceToObject),
         named_type(Type::Reference),
     ));
-    let referred = expecting("a name", referred);
+    expecting("a name", referred)(input)
+}
+
+fn reference(input: Input<'_>) -> Parsed<'_, Type> {
     let parts = (symbol("&"), optional(lifetime), referred);
     sequence(parts, |(_, _, referred)| referred)(input)
 }

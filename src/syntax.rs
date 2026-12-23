@@ -119,7 +119,14 @@ pub(crate) enum Receiver {
 #[derive(Debug, PartialEq)]
 pub(crate) struct Parameter {
     pub(crate) name: Name,
-    pub(crate) ty: Type,
+    pub(crate) ty: ParameterType,
+}
+
+#[derive(Debug, PartialEq)]
+pub(crate) enum ParameterType {
+    Type(Type),
+    Implementor(Vec<Bound>),
+    ReferenceToImplementor(Vec<Bound>),
 }
 
 #[derive(Debug, PartialEq)]

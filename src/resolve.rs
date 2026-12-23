@@ -12,8 +12,8 @@ use crate::names::ExportedName;
 use crate::primitive::{Ability, Derived, Integer};
 use crate::program::{
     Content, Definition, DerivedMethod, Function, FunctionId, Interface, InterfaceMethod, Need,
-    Needed, ParameterId, Passing, Position, Program, Storage, StoredField, TooManyParts, TraitId,
-    Type, TypeId, TypeParameter,
+    Needed, ParameterId, ParameterName, Passing, Position, Program, Storage, StoredField,
+    TooManyParts, TraitId, Type, TypeId, TypeParameter,
 };
 use crate::resolve::generics::{
     BoundedParameter, Context, Keyed, Node, Of, Passed, compared_in, grouped, growing, in_keys,
@@ -50,8 +50,25 @@ impl Types<'_> {
 
     fn parameter(&self, name: &str) -> Option<ParameterId> {
         let mut parameters = self.parameters.iter();
-        let found = parameters.position(|parameter| parameter.name == name);
+        let found = parameters.position(
+            |parameter| matches!(&parameter.name, ParameterName::Named(other) if other == name),
+        );
         found.map(ParameterId)
+    }
+
+    fn implementor(&self, of: &syntax::Name) -> Result<Type, Error> {
+        let mut parameters = self.parameters.iter();
+        let found = parameters.position(|declared| {
+            matches!(&declared.name, ParameterName::Implementor { parameter, .. } if *parameter == of.text)
+        });
+        let found = found.ok_or_else(|| Error {
+            line: of.line,
+            reason: Reason::Meaning {
+                construct: "`impl` parameter of a trait function",
+                name: of.text.clone(),
+            },
+        });
+        Ok(Type::Parameter(ParameterId(found?)))
     }
 }
 
@@ -172,7 +189,13 @@ impl<'a> CalledFunction<'a> {
 impl Signature {
     fn new(types: Types<'_>, source: &syntax::Signature) -> Result<Self, Error> {
         let parameters = source.parameters.iter();
-        let parameters = parameters.map(|parameter| ty(types, &parameter.ty));
+        let parameters = parameters.map(|parameter| match &parameter.ty {
+            syntax::ParameterType::Type(written) => ty(types, written),
+            syntax::ParameterType::Implementor(_) => types.implementor(&parameter.name),
+            syntax::ParameterType::ReferenceToImplementor(_) => Ok(Type::Reference(Rc::new(
+                types.implementor(&parameter.name)?,
+            ))),
+        });
         let result = source.result.as_ref();
         Ok(Signature {
             parameters: parameters.collect::<Result<_, _>>()?,
@@ -186,7 +209,7 @@ impl Signature {
         generics: &[&syntax::Generics],
         source: &syntax::Signature,
     ) -> Result<(Vec<BoundedParameter>, Self), Error> {
-        let parameters = generics::parameters(types, generics)?;
+        let parameters = generics::parameters(types, generics, &source.parameters)?;
         let types = Types {
             parameters: &parameters,
             ..types
@@ -316,7 +339,7 @@ pub(crate) fn resolve(source: &syntax::File) -> Result<Program, Error> {
     let declarations = declarations
         .map(|definition| {
             let derives = derived(&definition.derives)?;
-            let parameters = generics::parameters(types, &[&definition.generics])?;
+            let parameters = generics::parameters(types, &[&definition.generics], &[])?;
             let types = Types {
                 parameters: &parameters,
                 ..types
@@ -795,7 +818,10 @@ fn nested(declarations: &[Declaration<'_>]) -> Vec<Passed> {
                 let mentioned = ty.mentioned().into_iter();
                 mentioned.map(move |parameter| Passed {
                     line: field.line,
-                    name: declaration.parameters[parameter.0].name.clone(),
+                    name: declaration.parameters[parameter.0]
+                        .name
+                        .written()
+                        .to_string(),
                     from: Node(Of::Type(id), parameter),
                     to: Node(Of::Type(to), of),
                     is_inside: !matches!(ty, Type::Parameter(_)),
@@ -830,7 +856,8 @@ fn with_functions(
             line: mentioned.line,
             name: resolved.function.type_parameters[mentioned.parameter.0]
                 .name
-                .clone(),
+                .written()
+                .to_string(),
             from: resolved.node(mentioned.parameter),
             to: node(mentioned.by),
             is_inside: mentioned.is_inside,
@@ -871,7 +898,10 @@ fn with_functions(
             .is_some_and(|receiver| receiver.position == Position::BeforeName);
         match functions.first() {
             Some((parameter, derived)) if resolved.is_of_interface && is_method => {
-                let name = function.type_parameters[parameter.0].name.clone();
+                let name = function.type_parameters[parameter.0]
+                    .name
+                    .written()
+                    .to_string();
                 let construct = match derived {
                     Derived::Clone => "clone in a trait function of",
                     Derived::Equality => "equality in a trait function of",

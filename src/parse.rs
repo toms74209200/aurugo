@@ -37,7 +37,8 @@ mod tests {
     use crate::syntax::{
         Arm, Block, Bound, BoundArgument, Bounded, Content, Definition, Elements, Expr, Field,
         Fields, Function, Generics, Kind, Let, Listed, LoopForm, Name, NamedType, Over, Parameter,
-        Path, Pattern, PatternForm, Receiver, Signature, Statement, Type, Variables, Variant,
+        ParameterType, Path, Pattern, PatternForm, Receiver, Signature, Statement, Type, Variables,
+        Variant,
     };
 
     #[test]
@@ -76,7 +77,7 @@ mod tests {
                 generics: Generics::default(),
                 parameters: vec![Parameter {
                     name: name(1, "a"),
-                    ty: Type::Value(named(1, "u8")),
+                    ty: ParameterType::Type(Type::Value(named(1, "u8"))),
                 }],
                 result: Some(Type::Value(named(1, "bool"))),
             },
@@ -586,7 +587,7 @@ mod tests {
             line: 1,
             text: text.to_string(),
         };
-        let source = "fn f<'a, T: 'a + a::B + C<u8, D = E>, U>() where T: F, 'a: 'a {}";
+        let source = "fn f<'a, T: 'a + a::B + C<u8, D = E, &G>, U>() where T: F, 'a: 'a {}";
         let bound = |text: &str, arguments| Bound {
             name: name(text),
             arguments,
@@ -604,6 +605,10 @@ mod tests {
         let arguments = vec![
             BoundArgument::Type(value("u8")),
             BoundArgument::Assigned(name("D"), value("E")),
+            BoundArgument::Type(Type::Reference(NamedType {
+                name: name("G"),
+                arguments: vec![],
+            })),
         ];
         let expected = Generics {
             parameters: vec![
@@ -1720,28 +1725,39 @@ mod tests {
     }
 
     #[test]
-    fn when_parse_with_impl_parameter_then_returns_type_parameter_with_its_bounds() {
+    fn when_parse_with_impl_parameter_then_returns_its_bounds() {
+        let bounds = |names: &[&str]| -> Vec<Bound> {
+            let bounds = names.iter().map(|name| Bound {
+                name: Name {
+                    line: 1,
+                    text: name.to_string(),
+                },
+                arguments: vec![],
+            });
+            bounds.collect()
+        };
         let cases = [
-            ("fn f(a: impl A + B) {}", "a: impl A + B", 2),
-            ("fn f<T>(a: T, b: impl A) {}", "b: impl A", 1),
-            ("fn f(a: &impl A) {}", "a: impl A", 1),
-            ("fn f(mut a: impl b::A) {}", "a: impl b::A", 1),
+            (
+                "a: impl A + 'static + B",
+                ParameterType::Implementor(bounds(&["A", "B"])),
+            ),
+            (
+                "mut a: impl b::A",
+                ParameterType::Implementor(bounds(&["b::A"])),
+            ),
+            (
+                "a: &impl A",
+                ParameterType::ReferenceToImplementor(bounds(&["A"])),
+            ),
+            (
+                "a: &'a impl A",
+                ParameterType::ReferenceToImplementor(bounds(&["A"])),
+            ),
         ];
-        for (source, expected, bounds) in cases {
-            let file = parse(source).unwrap();
-            let Signature {
-                generics,
-                parameters,
-                ..
-            } = &file.functions[0].signature;
-            let declared = generics.parameters.last().unwrap();
-            assert_eq!(declared.name.text, expected, "{source}");
-            assert_eq!(declared.bounds.len(), bounds, "{source}");
-            let is_expected = matches!(
-                &parameters.last().unwrap().ty,
-                Type::Value(named) | Type::Reference(named) if named.name.text == expected
-            );
-            assert!(is_expected, "{source}");
+        for (parameter, expected) in cases {
+            let file = parse(&format!("fn f({parameter}) {{}}")).unwrap();
+            let parameters = &file.functions[0].signature.parameters;
+            assert_eq!(parameters[0].ty, expected, "{parameter}");
         }
     }
 

@@ -24,7 +24,7 @@ impl Square {
     }
 }
 
-pub fn total(first: &impl Area, second: impl Area) -> u32 {
+pub fn total<'a>(first: &'a impl Area, second: impl Area) -> u32 {
     first.area() + second.area()
 }
 

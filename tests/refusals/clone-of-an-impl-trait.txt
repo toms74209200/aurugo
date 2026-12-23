@@ -1,1 +1,1 @@
-line 2: unsupported: clone of `value: impl PartialEq`
+line 2: unsupported: clone of `impl PartialEq`

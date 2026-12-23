@@ -3,7 +3,7 @@ use std::collections::HashSet;
 use crate::go;
 use crate::lower::{Lowering, Named, is_exact, ty};
 use crate::names::ExportedName;
-use crate::program::{Invoked, ParameterId, Type, TypeParameter};
+use crate::program::{Invoked, ParameterId, ParameterName, Type, TypeParameter};
 
 pub(super) struct Applied {
     pub(super) item: go::Instance,
@@ -16,7 +16,10 @@ pub(super) fn names(
 ) -> Vec<ExportedName> {
     let parameters = parameters.iter();
     parameters.fold(Vec::new(), |mut names, parameter| {
-        let name: String = parameter.name.split(':').take(1).collect();
+        let (ParameterName::Named(name)
+        | ParameterName::Implementor {
+            parameter: name, ..
+        }) = &parameter.name;
         let name = ExportedName::from(name.as_str());
         names.push(name.unless_taken(|name| taken.contains(name) || names.contains(name)));
         names

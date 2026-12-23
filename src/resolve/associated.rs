@@ -85,7 +85,7 @@ pub(super) fn functions<'a>(
         let methods = implemented
             .into_iter()
             .flat_map(|declared| &declared.methods);
-        let parameters = generics::parameters(types, &[&implementation.generics])?;
+        let parameters = generics::parameters(types, &[&implementation.generics], &[])?;
         let typed = Types {
             parameters: &parameters,
             ..types

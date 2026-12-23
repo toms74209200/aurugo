@@ -196,7 +196,7 @@ impl<'a> Unknowns<'a> {
         let arguments = parameters.iter().map(|parameter| Argument {
             origin: Origin {
                 line,
-                of: &parameter.name,
+                of: parameter.name.written(),
             },
             ty: None,
         });

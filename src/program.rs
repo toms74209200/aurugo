@@ -190,8 +190,22 @@ pub(crate) struct Function {
 
 #[derive(Debug, PartialEq)]
 pub(crate) struct TypeParameter {
-    pub(crate) name: String,
+    pub(crate) name: ParameterName,
     pub(crate) constraint: Constraint,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum ParameterName {
+    Named(String),
+    Implementor { parameter: String, written: String },
+}
+
+impl ParameterName {
+    pub(crate) fn written(&self) -> &str {
+        match self {
+            ParameterName::Named(written) | ParameterName::Implementor { written, .. } => written,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
