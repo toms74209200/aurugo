@@ -1,7 +1,7 @@
 use std::io::Error;
 use std::path::PathBuf;
 
-const SEED: u64 = 13;
+const SEED: u64 = 5;
 const FUNCTIONS: usize = 2000;
 const MODULES: usize = 4;
 const DEEPEST: u32 = 5;
@@ -1108,6 +1108,10 @@ impl Generator {
         let targets: Vec<(String, Type)> = targets.collect();
         let depth = depth.min(2);
         let end = self.one_of(&["", ";"]);
+        if self.below(20) == 0 {
+            let ty = self.one_of(&Type::INTEGERS);
+            return format!("panic!({}){end}", self.message(ty, scope, depth));
+        }
         if targets.is_empty() || self.below(5) == 0 {
             let value = self.carried(self.result, scope, depth);
             return format!("return {value}{end}");
@@ -1190,8 +1194,51 @@ impl Generator {
             0 => Type::Bool,
             _ => self.one_of(&Type::INTEGERS),
         };
-        let value = self.expr(ty, Literals::WithSuffix, scope, depth);
-        format!("({value}).to_string()")
+        match self.below(3) {
+            0 => {
+                let value = self.expr(ty, Literals::WithSuffix, scope, depth);
+                format!("({value}).to_string()")
+            }
+            _ => format!("format!({})", self.message(ty, scope, depth)),
+        }
+    }
+
+    fn message(&mut self, ty: Type, scope: &Scope, depth: u32) -> String {
+        let typed = Literals::TypedByContext;
+        let depth = depth.min(1);
+        let first = self.expr(ty, Literals::WithSuffix, scope, depth);
+        let read_only = scope.iter();
+        let read_only = read_only.map(|(name, ty, _)| (*name, *ty, Access::ReadOnly));
+        let read_only: Scope = read_only.collect();
+        let (first, scope_of_second) = match self.below(2) {
+            0 => (first, &read_only),
+            _ => (format!("{{ let value = {first}; value }}"), scope),
+        };
+        let second = match self.below(3) {
+            0 => self.expr(Type::Bool, typed, scope_of_second, depth),
+            _ => self.one_of(&TEXTS).to_string(),
+        };
+        let width = match self.below(4) {
+            0 => self.expr(Type::Usize, typed, &read_only, depth),
+            _ => self.one_of(&["0", "3", "12"]).to_string(),
+        };
+        let [before, between, after] =
+            [(); 3].map(|()| self.one_of(&["", "", " ", "5% ", "{{", "}}", "é\\n"]));
+        let [first_padding, second_padding] = [(); 2].map(|()| {
+            let alignment = self.one_of(&["", "", "<", "^", ">", "*<", "é^", "0>"]);
+            let zeros = self.one_of(&["", "", "0"]);
+            let width = self.one_of(&["1", "4", "9", "width$"]);
+            match self.below(2) {
+                0 => String::new(),
+                _ => format!(":{alignment}{zeros}{width}"),
+            }
+        });
+        let places = self.one_of(&[["", ""], ["1", "0"], ["0", "1"]]);
+        let [first_place, second_place] = places;
+        format!(
+            "\"{before}{{{first_place}{first_padding}}}{between}{{{second_place}{second_padding}}}{after}{{width}}\", \
+             {first}, {second}, width = {width}"
+        )
     }
 
     fn places(&self, scope: &Scope, ty: Type) -> Vec<(&'static str, String)> {
@@ -1582,7 +1629,12 @@ impl Generator {
 
     fn unit(&mut self, scope: &Scope, depth: u32) -> String {
         let typed = Literals::TypedByContext;
-        match self.below(17) {
+        match self.below(18) {
+            17 => {
+                let ty = self.one_of(&Type::INTEGERS);
+                let message = self.message(ty, scope, depth);
+                format!("{}!({message})", self.one_of(&["print", "println"]))
+            }
             0..=3 => self.assignment(scope, depth),
             14 => self.set_later(scope, depth.min(2)),
             15 => self.left_open(),
@@ -1989,7 +2041,7 @@ impl Generator {
                 let right = self.expr(operand, typed, scope, depth);
                 format!("({left} {operator} {right})")
             }
-            (13.., Type::String) => match self.below(5) {
+            (13.., Type::String) => match self.below(6) {
                 0 => format!("{}.to_string()", self.text(scope, depth)),
                 1 => {
                     let (borrow, from) =
@@ -1997,7 +2049,7 @@ impl Generator {
                     let text = self.expr(from, typed, scope, depth);
                     format!("String::from({borrow}({text}))")
                 }
-                2 => self.displayed(scope, depth),
+                2 | 3 => self.displayed(scope, depth),
                 _ => {
                     let text = self.expr(ty, typed, scope, depth);
                     let added = self.added_text(scope, depth);
