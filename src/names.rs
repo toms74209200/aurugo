@@ -90,10 +90,18 @@ impl ExportedName {
         ExportedName(format!("{definition}{inside}"))
     }
 
-    pub(crate) fn unless_taken(self, is_taken: impl Fn(&Self) -> bool) -> Self {
-        let numbered = (2_usize..).map(|number| ExportedName(format!("{self}{number}")));
-        let mut names = std::iter::once(self.clone()).chain(numbered);
-        names.find(|name| !is_taken(name)).unwrap_or(self)
+    pub(crate) fn free(
+        &self,
+        from: usize,
+        is_taken: &impl Fn(&ExportedName) -> bool,
+    ) -> (usize, ExportedName) {
+        let numbers = from..=from * 2;
+        let mut names = numbers.map(|number| match number {
+            1 => (number, self.clone()),
+            _ => (number, ExportedName(format!("{self}{number}"))),
+        });
+        let free = names.find(|(_, name)| !is_taken(name));
+        free.unwrap_or_else(|| self.free(from * 2 + 1, is_taken))
     }
 
     pub(crate) fn getter(&self) -> Self {
@@ -293,6 +301,7 @@ impl Scope {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::hash::{BuildHasher, RandomState};
 
     #[test]
     fn when_package_name_with_valid_text_then_returns_it() {
@@ -336,6 +345,20 @@ mod tests {
     fn when_inside_with_rust_names_then_returns_the_definition_first() {
         let name = ExportedName::inside("line_kind", "Two_words");
         assert_eq!(name.to_string(), "LineKindTwoWords");
+    }
+
+    #[test]
+    fn when_free_with_taken_names_then_returns_the_next_number() {
+        let base = format!("name_{}", RandomState::new().hash_one("base"));
+        let base = ExportedName::from(base.as_str());
+        let named = |number: usize| ExportedName(format!("{base}{number}"));
+        for (count, from, number) in [(1, 1, 2), (3, 1, 4), (20, 1, 21), (20, 9, 21), (2, 7, 7)] {
+            let taken = (2..=count).map(named).chain([base.clone()]);
+            let taken: HashSet<ExportedName> = taken.collect();
+            let found = base.free(from, &|name| taken.contains(name));
+            assert_eq!(found, (number, named(number)), "{count} {from}");
+        }
+        assert_eq!(base.free(1, &|_| false), (1, base.clone()));
     }
 
     #[test]

@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use crate::go;
 use crate::lower::{Lowering, Named, is_exact, ty};
@@ -10,20 +10,39 @@ pub(super) struct Applied {
     pub(super) functions: Vec<go::Expr>,
 }
 
-pub(super) fn names(
+fn written(parameter: &TypeParameter) -> ExportedName {
+    let (ParameterName::Named(name)
+    | ParameterName::Implementor {
+        parameter: name, ..
+    }) = &parameter.name;
+    ExportedName::from(name.as_str())
+}
+
+pub(super) fn names<'a>(
     taken: &HashSet<ExportedName>,
-    parameters: &[TypeParameter],
-) -> Vec<ExportedName> {
-    let parameters = parameters.iter();
-    parameters.fold(Vec::new(), |mut names, parameter| {
-        let (ParameterName::Named(name)
-        | ParameterName::Implementor {
-            parameter: name, ..
-        }) = &parameter.name;
-        let name = ExportedName::from(name.as_str());
-        names.push(name.unless_taken(|name| taken.contains(name) || names.contains(name)));
+    lists: impl Iterator<Item = &'a [TypeParameter]> + Clone,
+) -> Vec<Vec<ExportedName>> {
+    let bases: HashSet<ExportedName> = lists.clone().flatten().map(written).collect();
+    let outside = bases.into_iter().map(|base| {
+        let (number, _) = base.free(1, &|name| taken.contains(name));
+        (base, number)
+    });
+    let outside: HashMap<ExportedName, usize> = outside.collect();
+    let lists = lists.map(|parameters| {
+        let start = (Vec::new(), HashMap::new());
+        let names = parameters.iter().map(written);
+        let (names, _) = names.fold(start, |(mut names, mut next), base| {
+            let from = next.get(&base).copied().unwrap_or(1).max(outside[&base]);
+            let is_taken = |name: &ExportedName| taken.contains(name) || next.contains_key(name);
+            let (number, name) = base.free(from, &is_taken);
+            next.insert(name.clone(), 2);
+            next.insert(base, number + 1);
+            names.push(name);
+            (names, next)
+        });
         names
-    })
+    });
+    lists.collect()
 }
 
 pub(super) fn declared(named: Named<'_>, parameters: &[TypeParameter]) -> Vec<go::TypeParameter> {
@@ -153,6 +172,10 @@ mod tests {
             (
                 "fn f<T>(b: T, c: impl A, d: impl A) {}",
                 "F[T any, C, D A](b T, c C, d D)",
+            ),
+            (
+                "fn f<T2, T, t, t2>(a: T2, b: T, c: t, d: t2) {}",
+                "F[T2, T, T3, T22 any](a T2, b T, c T3, d T22)",
             ),
             (
                 "fn f<t, T, Option>(a: t, b: T, c: Option) {}",

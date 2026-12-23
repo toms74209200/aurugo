@@ -36,9 +36,9 @@ pub(crate) fn lower(package: &PackageName, program: &Program) -> go::File {
         ..Support::default()
     };
     let taken = program.names();
-    let names = program.definitions.iter();
-    let names = names.map(|source| generics::names(&taken, &source.type_parameters));
-    let names: Vec<Vec<ExportedName>> = names.collect();
+    let parameters = program.definitions.iter();
+    let parameters = parameters.map(|source| source.type_parameters.as_slice());
+    let names = generics::names(&taken, parameters);
     let definitions = program.definitions.iter().zip(&names);
     let definitions = definitions.map(|(definition, parameters)| {
         let named = Named {
@@ -100,9 +100,9 @@ pub(crate) fn lower(package: &PackageName, program: &Program) -> go::File {
         }
     });
     let definitions: Vec<go::Definition> = definitions.chain(traits).collect();
-    let names = program.functions.iter();
-    let names = names.map(|source| generics::names(&taken, &source.type_parameters));
-    let names: Vec<Vec<ExportedName>> = names.collect();
+    let parameters = program.functions.iter();
+    let parameters = parameters.map(|source| source.type_parameters.as_slice());
+    let names = generics::names(&taken, parameters);
     let functions = program.functions.iter().zip(&names);
     let functions = functions.map(|(source, parameters)| {
         support.named.parameters = parameters;
