@@ -35,8 +35,9 @@ mod tests {
         Arithmetic, Division, Equality, Limit, Logical, Operator, Ordering, Sign,
     };
     use crate::syntax::{
-        Arm, Block, Content, Definition, Expr, Field, Fields, Function, Kind, Let, Listed,
-        LoopForm, Name, NamedType, Parameter, Path, Pattern, PatternForm, Statement, Type, Variant,
+        Arm, Block, Content, Definition, Elements, Expr, Field, Fields, Function, Kind, Let,
+        Listed, LoopForm, Name, NamedType, Over, Parameter, Path, Pattern, PatternForm, Statement,
+        Type, Variant,
     };
 
     #[test]
@@ -110,7 +111,6 @@ mod tests {
             ("enum E { A = 1 }", "=", "}"),
             ("enum E { A(T<u8) }", ")", ">"),
             ("enum E { A { a } }", "}", ":"),
-            ("fn f() -> E { E::A::B }", "::", "}"),
             ("fn f() -> E { E:: }", "}", "a name"),
             ("fn f() -> E { E::<u8>::A }", "<", "a name"),
             ("fn f() -> E { Self::A }", "Self", "an expression"),
@@ -134,6 +134,14 @@ mod tests {
             ("fn f(&self) -> bool { true }", "&", ")"),
             ("fn f(mut mut a: u8) -> u8 { a }", "mut", "a name"),
             ("fn f(a: &mut u8) -> bool { true }", "mut", "a name"),
+            ("fn f(a: &[u8; 1]) -> bool { true }", ";", "]"),
+            ("fn f(a: [u8]) -> bool { true }", "[", "a name"),
+            ("use a;", "use", "a function, a struct or an enum"),
+            ("fn f() { for (a, b) in c {} }", "(", "a name"),
+            ("fn f() { a! { b } }", "{", "("),
+            ("fn f() { a[] }", "]", "an expression"),
+            ("fn f() { a[1..] }", "..", "]"),
+            ("fn f() { if a { b } else { c } [0] }", "[", "an expression"),
             ("fn f() -> { a }", "{", "a name"),
             ("fn f() -> bool { let a true }", "true", ";"),
             ("fn f() { a = ; }", ";", "an expression"),
@@ -149,9 +157,9 @@ mod tests {
             ("fn f() { while {} }", "}", "{"),
             ("fn f() { for 1 in a..b {} }", "1", "a name"),
             ("fn f() { for a b {} }", "b", "in"),
-            ("fn f() { for a in b {} }", "{", ".."),
+            ("fn f() { for a in b as c {} }", "as", "{"),
             ("fn f() { for a in b.. {} }", "{", "the end of the range"),
-            ("fn f() { for a in S { a: 1 }..b {} }", "{", ".."),
+            ("fn f() { for a in S { a: 1 }..b {} }", ":", "}"),
             ("fn f() -> bool { if a { true } else }", "}", "{"),
             ("fn f() -> bool { a", "end of file", "}"),
             (
@@ -395,9 +403,11 @@ mod tests {
             };
             let form = LoopForm::For {
                 variable,
-                start: bound("b"),
-                limit,
-                end: bound("c"),
+                over: Over::Range {
+                    start: bound("b"),
+                    limit,
+                    end: bound("c"),
+                },
             };
             let body = Block {
                 statements: vec![],
@@ -1465,5 +1475,152 @@ mod tests {
         };
         let functions = parse("fn f() -> i8 { ({ 1 } - 1) }").unwrap().functions;
         assert_eq!(functions[0].body.value, Some(Box::new(difference)));
+    }
+
+    #[test]
+    fn when_parse_with_slice_then_returns_the_type_of_its_elements() {
+        let byte = || {
+            let line = 2;
+            let text = "u8".to_string();
+            let name = Name { line, text };
+            let arguments = vec![];
+            Box::new(Type::Value(NamedType { name, arguments }))
+        };
+        let slice = |line, element| Type::Slice { line, element };
+        let cases = [
+            ("&[\nu8]", slice(1, byte())),
+            ("&'a [\nu8]", slice(1, byte())),
+            ("&[&[\nu8]]", slice(1, Box::new(slice(1, byte())))),
+        ];
+        for (written, expected) in cases {
+            let file = parse(&format!("fn f() -> {written} {{ a }}")).unwrap();
+            assert_eq!(file.functions[0].result, Some(expected), "{written}");
+        }
+    }
+
+    #[test]
+    fn when_parse_with_type_after_a_path_then_returns_all_of_it_as_the_name() {
+        let cases = ["a::T", "std::string::String"];
+        for text in cases {
+            let file = parse(&format!("fn f() -> {text} {{ a }}")).unwrap();
+            let name = Name {
+                line: 1,
+                text: text.to_string(),
+            };
+            let arguments = vec![];
+            let expected = Type::Value(NamedType { name, arguments });
+            assert_eq!(file.functions[0].result, Some(expected), "{text}");
+        }
+    }
+
+    #[test]
+    fn when_parse_with_long_path_then_returns_all_but_the_last_name_as_its_definition() {
+        let cases = [("a::b", "a", "b"), ("a::b::c::d", "a::b::c", "d")];
+        for (written, definition, variant) in cases {
+            let file = parse(&format!("fn f() {{ {written}() }}")).unwrap();
+            let [definition, variant] = [definition, variant].map(|text| Name {
+                line: 1,
+                text: text.to_string(),
+            });
+            let path = Path {
+                definition,
+                variant,
+            };
+            let fields = Fields::Tuple(vec![]);
+            let kind = Kind::Variant { path, fields };
+            let expected = Some(Box::new(Expr { line: 1, kind }));
+            assert_eq!(file.functions[0].body.value, expected, "{written}");
+        }
+    }
+
+    #[test]
+    fn when_parse_with_macro_then_returns_its_elements() {
+        let value = |text: &str| Expr {
+            line: 1,
+            kind: Kind::Local(text.to_string()),
+        };
+        let repeated = || Elements::Repeated {
+            value: Box::new(value("a")),
+            count: Box::new(value("b")),
+        };
+        let cases = [
+            ("vec![]", "vec", Elements::Listed(vec![])),
+            ("vec![a]", "vec", Elements::Listed(vec![value("a")])),
+            ("vec![a,]", "vec", Elements::Listed(vec![value("a")])),
+            (
+                "vec![a, b, c]",
+                "vec",
+                Elements::Listed(vec![value("a"), value("b"), value("c")]),
+            ),
+            ("vec![a; b]", "vec", repeated()),
+            ("vec!(a; b)", "vec", repeated()),
+            ("b::c!(a)", "b::c", Elements::Listed(vec![value("a")])),
+        ];
+        for (written, name, elements) in cases {
+            let file = parse(&format!("fn f() {{ {written} }}")).unwrap();
+            let name = name.to_string();
+            let kind = Kind::Macro { name, elements };
+            let expected = Some(Box::new(Expr { line: 1, kind }));
+            assert_eq!(file.functions[0].body.value, expected, "{written}");
+        }
+    }
+
+    #[test]
+    fn when_parse_with_index_then_returns_it_with_the_value_before_it() {
+        let value = |text: &str| {
+            let kind = Kind::Local(text.to_string());
+            Box::new(Expr { line: 1, kind })
+        };
+        let index = |receiver, index| Kind::Index { receiver, index };
+        let boxed = |kind| Box::new(Expr { line: 1, kind });
+        let field = |receiver| Kind::Field {
+            receiver,
+            field: Name {
+                line: 1,
+                text: "c".to_string(),
+            },
+        };
+        let cases = [
+            ("a[b]", index(value("a"), value("b"))),
+            (
+                "a[b][c]",
+                index(boxed(index(value("a"), value("b"))), value("c")),
+            ),
+            ("a.c[b]", index(boxed(field(value("a"))), value("b"))),
+            ("a[b].c", field(boxed(index(value("a"), value("b"))))),
+            (
+                "a[b[c]]",
+                index(value("a"), boxed(index(value("b"), value("c")))),
+            ),
+        ];
+        for (written, kind) in cases {
+            let file = parse(&format!("fn f() {{ {written} }}")).unwrap();
+            let expected = Some(boxed(kind));
+            assert_eq!(file.functions[0].body.value, expected, "{written}");
+        }
+    }
+
+    #[test]
+    fn when_parse_with_for_over_items_then_returns_its_variable() {
+        let name = |text: &str| {
+            let line = 1;
+            let text = text.to_string();
+            Some(Name { line, text })
+        };
+        let cases = [("a", name("a")), ("_", None)];
+        for (written, variable) in cases {
+            let file = parse(&format!("fn f() {{ for {written} in c {{}} }}")).unwrap();
+            let kind = Kind::Local("c".to_string());
+            let over = Over::Items(Box::new(Expr { line: 1, kind }));
+            let form = LoopForm::For { variable, over };
+            let body = Block {
+                statements: vec![],
+                value: None,
+            };
+            let label = None;
+            let kind = Kind::Loop { label, form, body };
+            let expected = Some(Box::new(Expr { line: 1, kind }));
+            assert_eq!(file.functions[0].body.value, expected, "{written}");
+        }
     }
 }

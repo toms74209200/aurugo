@@ -63,6 +63,7 @@ pub(crate) struct Parameter {
 pub(crate) enum Type {
     Value(NamedType),
     Reference(NamedType),
+    Slice { line: usize, element: Box<Type> },
 }
 
 #[derive(Debug, PartialEq)]
@@ -138,10 +139,18 @@ pub(crate) enum Kind {
         path: Path,
         fields: Fields<Expr, (Name, Expr)>,
     },
+    Macro {
+        name: String,
+        elements: Elements,
+    },
     Method {
         receiver: Box<Expr>,
         method: Name,
         arguments: Vec<Expr>,
+    },
+    Index {
+        receiver: Box<Expr>,
+        index: Box<Expr>,
     },
     Field {
         receiver: Box<Expr>,
@@ -189,12 +198,23 @@ pub(crate) enum Kind {
 pub(crate) enum LoopForm {
     Endless,
     While(Box<Expr>),
-    For {
-        variable: Option<Name>,
+    For { variable: Option<Name>, over: Over },
+}
+
+#[derive(Debug, PartialEq)]
+pub(crate) enum Over {
+    Range {
         start: Box<Expr>,
         limit: Limit,
         end: Box<Expr>,
     },
+    Items(Box<Expr>),
+}
+
+#[derive(Debug, PartialEq)]
+pub(crate) enum Elements {
+    Listed(Vec<Expr>),
+    Repeated { value: Box<Expr>, count: Box<Expr> },
 }
 
 #[derive(Debug, PartialEq)]

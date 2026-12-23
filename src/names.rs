@@ -28,9 +28,9 @@ const KEYWORDS: [&str; 25] = [
     "var",
 ];
 
-const PREDECLARED: [&str; 16] = [
-    "bool", "false", "int", "int16", "int32", "int64", "int8", "len", "panic", "string", "true",
-    "uint", "uint16", "uint32", "uint64", "uint8",
+const PREDECLARED: [&str; 20] = [
+    "append", "bool", "delete", "false", "int", "int16", "int32", "int64", "int8", "len", "maps",
+    "panic", "slices", "string", "true", "uint", "uint16", "uint32", "uint64", "uint8",
 ];
 
 #[derive(Debug, Clone, PartialEq)]
@@ -117,7 +117,49 @@ macro_rules! helper_names {
     };
 }
 
-helper_names!(Add "add", Sub "sub", Mul "mul", Div "div", Rem "rem", Neg "neg");
+helper_names!(
+    Add "add",
+    Sub "sub",
+    Mul "mul",
+    Div "div",
+    Rem "rem",
+    Neg "neg",
+    ElementAt "elementAt",
+    GetElement "getElement",
+    PopLast "popLast",
+    Same "same",
+    EqualSlices "equalSlices",
+    EqualOptions "equalOptions",
+    EqualResults "equalResults",
+    Itself "itself",
+    CloneSlices "cloneSlices",
+    CloneOptions "cloneOptions",
+    CloneResults "cloneResults"
+);
+
+impl HelperName {
+    pub(crate) fn needs_integers(self) -> bool {
+        match self {
+            HelperName::Add
+            | HelperName::Sub
+            | HelperName::Mul
+            | HelperName::Div
+            | HelperName::Rem
+            | HelperName::Neg => true,
+            HelperName::ElementAt
+            | HelperName::GetElement
+            | HelperName::PopLast
+            | HelperName::Same
+            | HelperName::EqualSlices
+            | HelperName::EqualOptions
+            | HelperName::EqualResults
+            | HelperName::Itself
+            | HelperName::CloneSlices
+            | HelperName::CloneOptions
+            | HelperName::CloneResults => false,
+        }
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) struct LocalName(String);

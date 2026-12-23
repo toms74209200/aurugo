@@ -1,7 +1,7 @@
 use crate::error::{Error, Reason};
 use crate::primitive::{Arithmetic, Division};
 use crate::program::{
-    Block, Control, Expr, Kind, Let, LocalId, LoopForm, LoopId, Place, Statement,
+    Block, Control, Expr, Kind, Let, LocalId, Lookup, LoopForm, LoopId, Place, Statement, Step,
 };
 use crate::resolve::inference::{Inference, OpenExpr, common};
 use crate::resolve::ty;
@@ -82,16 +82,34 @@ impl Evaluated {
     }
 }
 
-impl Place<Inferred> {
-    fn new(source: OpenExpr) -> Option<Self> {
+impl From<OpenStatement> for Evaluated {
+    fn from(statement: OpenStatement) -> Self {
+        Evaluated {
+            statements: vec![statement],
+            end: End::Unit,
+        }
+    }
+}
+
+impl Place<Inferred, Unknown> {
+    pub(super) fn new(source: OpenExpr) -> Option<Self> {
         match source.kind {
             Kind::Local(local) => Some(Place {
                 local,
-                fields: Vec::new(),
+                steps: Vec::new(),
             }),
             Kind::Field { receiver, field } => {
                 let mut place = Place::new(*receiver)?;
-                place.fields.push((field, source.ty));
+                place.steps.push(Step::Field(field, source.ty));
+                Some(place)
+            }
+            Kind::Lookup {
+                lookup: Lookup::Element,
+                receiver,
+                sought,
+            } => {
+                let mut place = Place::new(*receiver)?;
+                place.steps.push(Step::Element(*sought));
                 Some(place)
             }
             _ => None,
@@ -261,9 +279,20 @@ impl Inference<'_> {
             }
             syntax::LoopForm::For {
                 variable,
-                start,
-                limit,
-                end,
+                over: syntax::Over::Items(items),
+            } => {
+                let line = items.line;
+                let items = self.expr(items, None)?;
+                self.loops.push(enclosing(End::Unit));
+                let element = self.element(line, items.ty)?;
+                let variable = variable.as_ref();
+                let element = variable.map(|name| self.introduced(name, element));
+                let items = Box::new(items);
+                LoopForm::Each { element, items }
+            }
+            syntax::LoopForm::For {
+                variable,
+                over: syntax::Over::Range { start, limit, end },
             } => {
                 let (first, last) = (self.expr(start, None)?, self.expr(end, None)?);
                 self.coerce(end.line, last.ty, first.ty)?;
@@ -291,6 +320,28 @@ impl Inference<'_> {
         self.loops.truncate(depth);
         let body = body.statements;
         Ok(Evaluated::of(Control::Loop { label, form, body }, end))
+    }
+
+    fn element(&self, line: usize, items: Inferred) -> Result<Inferred, Error> {
+        let (references, value) = self.unknowns.behind(items);
+        let of = match (value, references) {
+            (Value::Vec(element) | Value::Slice(element), 0) => {
+                return Ok(Inferred::Value(Value::Open(element)));
+            }
+            (Value::Vec(element) | Value::Slice(element), 1) => {
+                return Ok(Inferred::Reference(element));
+            }
+            (Value::Option(_), _) => "Option",
+            (Value::Result(..), _) => "Result",
+            _ => {
+                let reason = Reason::Types;
+                return Err(Error { line, reason });
+            }
+        };
+        let name = of.to_string();
+        let construct = "loop over";
+        let reason = Reason::Meaning { construct, name };
+        Err(Error { line, reason })
     }
 
     fn introduced(&mut self, name: &syntax::Name, ty: Inferred) -> LocalId {
@@ -327,14 +378,16 @@ impl Inference<'_> {
         &mut self,
         source: &syntax::Expr,
         operator: &str,
-    ) -> Result<(Place<Inferred>, Inferred), Error> {
+    ) -> Result<(Place<Inferred, Unknown>, Inferred), Error> {
         let line = source.line;
         let reason = || Reason::Meaning {
             construct: "target of the operator",
             name: operator.to_string(),
         };
         let receivers = std::iter::successors(Some(source), |part| match &part.kind {
-            syntax::Kind::Field { receiver, .. } => Some(receiver),
+            syntax::Kind::Field { receiver, .. } | syntax::Kind::Index { receiver, .. } => {
+                Some(receiver)
+            }
             _ => None,
         });
         let Some(syntax::Kind::Local(_)) = receivers.last().map(|root| &root.kind) else {
@@ -343,13 +396,20 @@ impl Inference<'_> {
         };
         let read_before = self.reads.len();
         let place = self.expr(source, None)?;
-        self.reads.truncate(read_before);
         let ty = place.ty;
         let place = Place::new(place).ok_or_else(|| Error {
             line,
             reason: reason(),
         })?;
+        self.assigned(&place, read_before);
         Ok((place, ty))
+    }
+
+    pub(super) fn assigned(&mut self, place: &Place<Inferred, Unknown>, read_before: usize) {
+        let mut steps = place.steps.iter();
+        if steps.all(|step| matches!(step, Step::Field(..))) {
+            self.reads.truncate(read_before);
+        }
     }
 
     pub(super) fn evaluated(
@@ -377,6 +437,11 @@ impl Inference<'_> {
                 };
                 Ok(Evaluated::of(control, end))
             }
+            syntax::Kind::Method {
+                receiver,
+                method,
+                arguments,
+            } => self.method(receiver, method, arguments),
             syntax::Kind::Match { subject, arms } => self.matching(subject, arms, expected),
             syntax::Kind::Block(block) => self.block(block, expected),
             syntax::Kind::Call {
@@ -466,9 +531,10 @@ mod tests {
     use crate::primitive::{Integer, Limit};
     use crate::program::{
         Block, Control, Expr, Function, Kind, Let, LocalId, LoopForm, LoopId, Place, Statement,
-        Storage, StoredField, Type, TypeId, Usage,
+        Step, Storage, StoredField, Type, TypeId, Usage,
     };
     use crate::resolve::resolve;
+    use std::rc::Rc;
 
     #[test]
     fn when_block_with_block_at_its_end_then_returns_both_as_one() {
@@ -607,9 +673,9 @@ mod tests {
         };
         let expected = Place {
             local: LocalId(0),
-            fields: vec![
-                (field("b"), Type::Defined(TypeId(1))),
-                (field("c"), Type::Integer(Integer::U8)),
+            steps: vec![
+                Step::Field(field("b"), Type::Defined(TypeId(1))),
+                Step::Field(field("c"), Type::Integer(Integer::U8)),
             ],
         };
         let found = &program.functions[0].body.statements[..];
@@ -934,6 +1000,48 @@ mod tests {
             let reason = Reason::Types;
             let expected = Err(Error { line, reason });
             assert_eq!(resolve(&parse(source).unwrap()), expected, "{source}");
+        }
+    }
+
+    #[test]
+    fn when_looping_with_collection_then_returns_the_type_of_its_elements() {
+        let byte = || Type::Integer(Integer::U8);
+        let reference = |to| Type::Reference(Rc::new(to));
+        let cases = [
+            ("v", byte()),
+            ("&v", reference(byte())),
+            ("s", reference(byte())),
+        ];
+        for (items, expected) in cases {
+            let source = format!("fn f(v: Vec<u8>, s: &[u8]) {{ for b in {items} {{}} }}");
+            let program = resolve(&parse(&source).unwrap()).unwrap();
+            let element = &program.functions[0].locals[2];
+            assert_eq!(element.ty, expected, "{items}");
+        }
+    }
+
+    #[test]
+    fn when_looping_with_value_that_has_no_items_then_returns_its_line() {
+        for items in ["a", "b", "&t"] {
+            let source = format!("fn f(a: u8, b: &str, t: String) {{ for c in\n{items} {{}} }}");
+            let reason = Reason::Types;
+            let expected = Err(Error { line: 2, reason });
+            assert_eq!(resolve(&parse(&source).unwrap()), expected, "{items}");
+        }
+    }
+
+    #[test]
+    fn when_place_with_index_then_returns_the_locals_of_the_index_as_read() {
+        let cases = [
+            "v[a] = 1",
+            "v[{ let b = a; b }] += 1",
+            "w[a].clear()",
+            "w[a][0] = 1",
+        ];
+        for body in cases {
+            let source = format!("fn f(a: usize, v: Vec<u8>, w: Vec<Vec<u8>>) {{ {body} }}");
+            let program = resolve(&parse(&source).unwrap()).unwrap();
+            assert_eq!(program.functions[0].locals[0].usage, Usage::Read, "{body}");
         }
     }
 }

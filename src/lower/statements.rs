@@ -1,14 +1,12 @@
 use crate::go;
-use crate::lower::{Form, Lifted, Lowering, boxed, converted, form, member, name_of_value, ty};
+use crate::lower::{Form, Lifted, Lowering, converted, form};
 use crate::primitive::{Logical, Operator};
-use crate::program::{
-    Block, Control, Expr, Kind, Let, Local, Place, Statement, Storage, StoredField, Type, Usage,
-};
+use crate::program::{Block, Control, Expr, Kind, Let, Local, Statement, Type, Usage};
 
 #[derive(Clone)]
 pub(super) enum Destination {
     Return,
-    Place(go::Subject),
+    Place(go::Target),
     Discard,
 }
 
@@ -34,7 +32,7 @@ impl Destination {
     }
 }
 
-impl Lowering<'_> {
+impl Lowering<'_, '_> {
     pub(super) fn body(
         &mut self,
         source: &Block<Type>,
@@ -70,7 +68,7 @@ impl Lowering<'_> {
                         let name = self.scope.introduce(name);
                         let declare = go::Statement::Declare {
                             name: name.clone(),
-                            ty: ty(self.definitions, declared),
+                            ty: self.support.ty(declared),
                         };
                         (name, vec![declare])
                     }
@@ -94,77 +92,17 @@ impl Lowering<'_> {
                 before.into_iter().chain([call]).collect()
             }
             Statement::Control(control) => self.control(control, &Destination::Discard),
-            Statement::Assign { place, value } => {
-                let is_direct = |(field, _): &(StoredField, Type)| field.storage == Storage::Direct;
-                if place.fields.iter().all(is_direct) {
-                    let variable = self.names[&place.local].clone();
-                    let fields = place.fields.iter();
-                    let path = fields.map(|(field, _)| go::Member::Exported(field.name.clone()));
-                    let path = path.collect();
-                    let destination = Destination::Place(go::Subject { variable, path });
-                    let statements = self.deliver(value, &destination);
-                    self.changes.add(self.names[&place.local].clone());
-                    return statements;
-                }
-                let lifted = self.value(value);
-                self.changed(place, lifted)
-            }
+            Statement::Assign { place, value } => self.assign(place, value),
             Statement::Calculate {
                 place,
                 operator,
                 value,
-            } => {
-                let Lifted { before, value } = self.value(value);
-                let variable = go::Expr::Local(self.names[&place.local].clone());
-                let read = place
-                    .fields
-                    .iter()
-                    .fold(variable, |receiver, (field, _)| member(receiver, field));
-                let value = self.calculation(*operator, None, read, value);
-                self.changed(place, Lifted { before, value })
-            }
+            } => self.calculate(place, *operator, value),
+            Statement::Change { place, change } => self.change(place, change),
             Statement::Break { target, value } => self.left(*target, value.as_ref()),
             Statement::Continue(target) => vec![self.continued(*target)],
             Statement::Return(None) => vec![go::Statement::Return(None)],
             Statement::Return(Some(value)) => self.deliver(value, &Destination::Return),
-        }
-    }
-
-    fn changed(&mut self, place: &Place<Type>, lifted: Lifted) -> Vec<go::Statement> {
-        let Lifted { before, value } = lifted;
-        let variable = self.names[&place.local].clone();
-        self.changes.add(variable.clone());
-        let stored = self.store(variable.into(), &place.fields, value);
-        before.into_iter().chain(stored).collect()
-    }
-
-    fn store(
-        &mut self,
-        mut place: go::Subject,
-        fields: &[(StoredField, Type)],
-        value: go::Expr,
-    ) -> Vec<go::Statement> {
-        let Some(((field, ty), inside)) = fields.split_first() else {
-            return vec![go::Statement::Assign { place, value }];
-        };
-        place.path.push(go::Member::Exported(field.name.clone()));
-        match field.storage {
-            Storage::Direct => self.store(place, inside, value),
-            Storage::Boxed if inside.is_empty() => {
-                let value = boxed(value);
-                vec![go::Statement::Assign { place, value }]
-            }
-            Storage::Boxed => {
-                let opened = Lifted {
-                    before: Vec::new(),
-                    value: go::Expr::Unboxed(Box::new(place.clone().into())),
-                };
-                let (name, opened) = self.stored(name_of_value(ty), ty, opened);
-                let stored = self.store(name.clone().into(), inside, value);
-                let value = boxed(go::Expr::Local(name));
-                let closed = go::Statement::Assign { place, value };
-                opened.into_iter().chain(stored).chain([closed]).collect()
-            }
         }
     }
 
@@ -234,8 +172,8 @@ impl Lowering<'_> {
                 self.value(source).before
             }
             _ => {
-                let Lifted { before, value } = self.value(source);
-                let received = destination.receive(value, ty(self.definitions, &source.ty));
+                let Lifted { before, value } = self.immediate(source);
+                let received = destination.receive(value, self.support.ty(&source.ty));
                 before.into_iter().chain([received]).collect()
             }
         }

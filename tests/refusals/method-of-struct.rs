@@ -2,6 +2,6 @@ struct Point {
     x: u8,
 }
 
-fn copied(a: &Point) -> Point {
-    a.clone()
+fn width(a: Point) -> u8 {
+    a.width()
 }

@@ -11,9 +11,9 @@ use crate::parse::token::{
 };
 use crate::primitive::{Arithmetic, Division, Equality, Limit, Logical, Operator, Ordering, Sign};
 use crate::syntax::{
-    Arm, Block, Content, Definition, Expr, Field, FieldPatterns, Fields, File, Function, Kind, Let,
-    Listed, LoopForm, Name, NamedType, Parameter, Path, Pattern, PatternForm, Statement, Type,
-    Variant,
+    Arm, Block, Content, Definition, Elements, Expr, Field, FieldPatterns, Fields, File, Function,
+    Kind, Let, Listed, LoopForm, Name, NamedType, Over, Parameter, Path, Pattern, PatternForm,
+    Statement, Type, Variant,
 };
 
 enum Item {
@@ -58,6 +58,17 @@ pub(crate) fn file(input: Input<'_>) -> Parsed<'_, File> {
             file
         })
     })(input)
+}
+
+fn after_name(input: Input<'_>) -> Parsed<'_, Name> {
+    sequence((symbol("::"), name), |(_, name)| name)(input)
+}
+
+fn joined(first: Name, second: Name) -> Name {
+    Name {
+        line: first.line,
+        text: format!("{}::{}", first.text, second.text),
+    }
 }
 
 fn derive(input: Input<'_>) -> Parsed<'_, Vec<Name>> {
@@ -133,16 +144,29 @@ fn function(input: Input<'_>) -> Parsed<'_, Function> {
 }
 
 fn ty(input: Input<'_>) -> Parsed<'_, Type> {
+    either((reference, map(named_type, Type::Value)))(input)
+}
+
+fn named_type(input: Input<'_>) -> Parsed<'_, NamedType> {
     let arguments = enclosed("<", separated(ty, symbol(",")), ">");
-    let named = sequence((name, optional(arguments)), |(name, arguments)| {
-        let arguments = arguments.unwrap_or_default();
-        NamedType { name, arguments }
+    let parts = (name, many(after_name), optional(arguments));
+    let named = sequence(parts, |(first, more, arguments)| NamedType {
+        name: more.into_iter().fold(first, joined),
+        arguments: arguments.unwrap_or_default(),
     });
-    let reference = sequence(
-        (symbol("&"), optional(lifetime), &named),
-        |(_, _, named)| Type::Reference(named),
-    );
-    either((reference, map(&named, Type::Value)))(input)
+    named(input)
+}
+
+fn reference(input: Input<'_>) -> Parsed<'_, Type> {
+    let slice = sequence((line, enclosed("[", ty, "]")), |(line, element)| {
+        let element = Box::new(element);
+        Type::Slice { line, element }
+    });
+    let referred = either((slice, map(named_type, Type::Reference)));
+    let referred = expecting("a name", referred);
+    let parts = (symbol("&"), optional(lifetime), referred);
+    let reference = sequence(parts, |(_, _, referred)| referred);
+    reference(input)
 }
 
 enum End {
@@ -173,10 +197,8 @@ fn block(input: Input<'_>) -> Parsed<'_, Block> {
         End::Statement => ControlFlow::Continue(Statement::Expression(expr)),
         End::Block => ControlFlow::Break(Some(Box::new(expr))),
     };
-    let members = sequence((step, many(step), ahead(&end)), |(first, more, ())| {
-        std::iter::once(first).chain(more).collect()
-    });
-    let steps = map(optional(members), Option::<Vec<Step>>::unwrap_or_default);
+    let members = sequence((steps_after_block, ahead(&end)), |(steps, ())| steps);
+    let steps = map(optional(members), Option::unwrap_or_default);
     let whole = sequence(
         (chain(whole, steps, member), optional(&end)),
         |(expr, end)| match end {
@@ -219,23 +241,19 @@ fn looping(input: Input<'_>) -> Parsed<'_, Kind> {
     let has_end = ahead(token("the end of the range", |next| {
         (next.text != "{").then_some(())
     }));
-    let range = sequence(
-        (&bound, expecting("..", limit), has_end, &bound),
-        |(start, limit, (), end)| (start, limit, end),
-    );
+    let rest = sequence((limit, has_end, &bound), |(limit, (), end)| (limit, end));
+    let over = sequence((&bound, optional(rest)), |(start, rest)| match rest {
+        Some((limit, end)) => Over::Range { start, limit, end },
+        None => Over::Items(start),
+    });
     let form = either((
         map(keyword("loop"), |()| LoopForm::Endless),
         sequence((keyword("while"), condition), |(_, condition)| {
             LoopForm::While(condition)
         }),
         sequence(
-            (keyword("for"), variable, keyword("in"), range),
-            |(_, variable, _, (start, limit, end))| LoopForm::For {
-                variable,
-                start,
-                limit,
-                end,
-            },
+            (keyword("for"), variable, keyword("in"), over),
+            |(_, variable, _, over)| LoopForm::For { variable, over },
         ),
     ));
     let looping = sequence(
@@ -247,7 +265,8 @@ fn looping(input: Input<'_>) -> Parsed<'_, Kind> {
 
 fn matching(input: Input<'_>) -> Parsed<'_, Kind> {
     let arm = |input| {
-        let value = either((members(whole), expr));
+        let steps = map(optional(steps_after_block), Option::unwrap_or_default);
+        let value = either((chain(whole, steps, member), expr));
         let parts = (alternatives, symbol("=>"), value, optional(symbol(",")));
         let arm = sequence(parts, |(alternatives, _, value, _)| Arm {
             alternatives,
@@ -388,13 +407,54 @@ fn named_before_block(input: Input<'_>) -> Parsed<'_, Kind> {
     with_name(map(arguments, Fields::Tuple))(input)
 }
 
+enum AfterPath {
+    Fields(Fields<Expr, (Name, Expr)>),
+    Elements(Elements),
+}
+
+fn elements(input: Input<'_>) -> Parsed<'_, Elements> {
+    let count = sequence((symbol(";"), expr), |(_, count)| AfterFirst::Count(count));
+    let more = sequence((symbol(","), separated(expr, symbol(","))), |(_, more)| {
+        AfterFirst::More(more)
+    });
+    let after_first = optional(either((count, more)));
+    let first = sequence((expr, after_first), |(first, after)| match after {
+        None => Elements::Listed(vec![first]),
+        Some(AfterFirst::More(more)) => {
+            Elements::Listed(std::iter::once(first).chain(more).collect())
+        }
+        Some(AfterFirst::Count(count)) => Elements::Repeated {
+            value: Box::new(first),
+            count: Box::new(count),
+        },
+    });
+    let nothing = || Elements::Listed(Vec::new());
+    map(optional(first), move |first| first.unwrap_or_else(nothing))(input)
+}
+
+enum AfterFirst {
+    Count(Expr),
+    More(Vec<Expr>),
+}
+
 fn with_name<'a>(values: impl Parser<'a, Fields<Expr, (Name, Expr)>>) -> impl Parser<'a, Kind> {
-    let variant = sequence((symbol("::"), name), |(_, variant)| variant);
-    let parts = (name, optional(variant), optional(values));
-    sequence(parts, |(name, variant, values)| {
-        let fields = values.unwrap_or(Fields::Unit);
-        if let Some(variant) = variant {
-            let definition = name;
+    let elements = either((enclosed("[", elements, "]"), enclosed("(", elements, ")")));
+    let elements = sequence((symbol("!"), elements), |(_, elements)| {
+        AfterPath::Elements(elements)
+    });
+    let after = either((elements, map(values, AfterPath::Fields)));
+    let parts = (name, many(after_name), optional(after));
+    sequence(parts, |(name, mut more, after)| {
+        let fields = match after {
+            Some(AfterPath::Fields(fields)) => fields,
+            None => Fields::Unit,
+            Some(AfterPath::Elements(elements)) => {
+                let name = more.into_iter().fold(name, joined).text;
+                return Kind::Macro { name, elements };
+            }
+        };
+        if let Some(variant) = more.pop() {
+            let definition = more.into_iter().fold(name, joined);
             let path = Path {
                 definition,
                 variant,
@@ -570,6 +630,7 @@ fn unary(named: Rule<Kind>, input: Input<'_>) -> Parsed<'_, Expr> {
 enum Step {
     Member(Name, Option<Vec<Expr>>),
     Try(usize),
+    Index(Expr),
 }
 
 fn step(input: Input<'_>) -> Parsed<'_, Step> {
@@ -581,8 +642,19 @@ fn step(input: Input<'_>) -> Parsed<'_, Step> {
     either((question, member))(input)
 }
 
+fn index(input: Input<'_>) -> Parsed<'_, Step> {
+    map(enclosed("[", expr, "]"), Step::Index)(input)
+}
+
+fn steps_after_block(input: Input<'_>) -> Parsed<'_, Vec<Step>> {
+    let steps = sequence((step, many(either((step, index)))), |(first, more)| {
+        std::iter::once(first).chain(more).collect()
+    });
+    steps(input)
+}
+
 fn members<'a>(receiver: impl Parser<'a, Expr>) -> impl Parser<'a, Expr> {
-    chain(receiver, many(step), member)
+    chain(receiver, many(either((step, index))), member)
 }
 
 fn member(receiver: Expr, step: Step) -> Expr {
@@ -599,6 +671,10 @@ fn member(receiver: Expr, step: Step) -> Expr {
             operand: receiver,
             line,
         },
+        Step::Index(index) => {
+            let index = Box::new(index);
+            Kind::Index { receiver, index }
+        }
     };
     Expr { line, kind }
 }

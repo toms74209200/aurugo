@@ -5,9 +5,9 @@ use std::collections::{HashMap, HashSet};
 
 use crate::error::{Error, Reason};
 use crate::names::ExportedName;
-use crate::primitive::Integer;
+use crate::primitive::{Derived, Integer};
 use crate::program::{
-    Content, Definition, Function, Program, Storage, StoredField, TooManyParts, Type, TypeId,
+    Content, Definition, Function, Need, Program, Storage, StoredField, TooManyParts, Type, TypeId,
 };
 use crate::syntax;
 
@@ -16,13 +16,40 @@ struct Items<'a> {
     declarations: &'a [Declaration<'a>],
     variants: HashMap<(&'a str, &'a str), (TypeId, Variant<'a>)>,
     functions: HashMap<&'a str, &'a Signature>,
+    sharing: Sharing,
+}
+
+struct Sharing {
+    when_cloned: HashSet<TypeId>,
+    when_compared: HashSet<TypeId>,
+}
+
+impl Sharing {
+    fn of(&self, derived: Derived) -> &HashSet<TypeId> {
+        match derived {
+            Derived::Clone => &self.when_cloned,
+            Derived::Equality => &self.when_compared,
+        }
+    }
 }
 
 struct Declaration<'a> {
     rust_name: &'a syntax::Name,
     name: ExportedName,
     inside: Inside<'a>,
-    equality: DerivedEquality,
+    derives: Vec<Derived>,
+}
+
+impl Declaration<'_> {
+    fn fields(&self) -> Vec<&Field> {
+        match &self.inside {
+            Inside::Struct(fields) => fields.iter().collect(),
+            Inside::Units(_) => Vec::new(),
+            Inside::Variants(variants) => {
+                variants.iter().flat_map(|(_, _, fields)| fields).collect()
+            }
+        }
+    }
 }
 
 enum Inside<'a> {
@@ -41,11 +68,6 @@ struct Field {
 enum Variant<'a> {
     Unit(&'a ExportedName),
     WithFields(&'a ExportedName, &'a [Field]),
-}
-
-enum DerivedEquality {
-    Missing,
-    Present,
 }
 
 struct Signature {
@@ -73,7 +95,7 @@ pub(crate) fn resolve(source: &syntax::File) -> Result<Program, Error> {
     let declarations = source.definitions.iter();
     let declarations = declarations
         .map(|definition| {
-            let equality = equality(&definition.derives)?;
+            let derives = derived(&definition.derives)?;
             let inside = match &definition.content {
                 syntax::Content::Struct(written) => Inside::Struct(named(&types, written)?),
                 syntax::Content::Enum(variants) => {
@@ -105,7 +127,7 @@ pub(crate) fn resolve(source: &syntax::File) -> Result<Program, Error> {
                 rust_name: &definition.name,
                 name: ExportedName::from(definition.name.text.as_str()),
                 inside,
-                equality,
+                derives,
             })
         })
         .collect::<Result<Vec<_>, _>>()?;
@@ -148,6 +170,10 @@ pub(crate) fn resolve(source: &syntax::File) -> Result<Program, Error> {
         }
     });
     let declarations: Vec<Declaration<'_>> = declarations.collect();
+    let sharing = Sharing {
+        when_cloned: sharing(&declarations, Derived::Clone),
+        when_compared: sharing(&declarations, Derived::Equality),
+    };
     let variants = declarations.iter().zip(0..).flat_map(|(declaration, id)| {
         let variants: Vec<(&str, Variant<'_>)> = match &declaration.inside {
             Inside::Struct(_) => Vec::new(),
@@ -193,21 +219,26 @@ pub(crate) fn resolve(source: &syntax::File) -> Result<Program, Error> {
         declarations: &declarations,
         variants,
         functions: rust_names.zip(&signatures).collect(),
+        sharing,
     };
     let functions = source.functions.iter().zip(&signatures);
     let functions =
         functions.map(|(function, signature)| inference::function(&items, signature, function));
     let functions: Vec<Function> = functions.collect::<Result<_, _>>()?;
-    let definitions = declarations.into_iter().map(|declaration| {
+    let sharing = items.sharing;
+    let definitions = declarations.into_iter().zip(0..);
+    let definitions = definitions.map(|(declaration, id)| {
         let fields = |fields: Vec<Field>| {
             let fields = fields.into_iter();
             fields.map(|field| (field.stored.name, field.ty)).collect()
         };
+        let mut methods = declaration.derives;
+        methods.retain(|derived| sharing.of(*derived).contains(&TypeId(id)));
         let content = match declaration.inside {
             Inside::Struct(fields) => {
                 let fields = fields.into_iter();
-                let fields = fields.map(|field| (field.stored, field.ty));
-                Content::Struct(fields.collect())
+                let fields = fields.map(|field| (field.stored, field.ty)).collect();
+                Content::Struct { fields, methods }
             }
             Inside::Units(units) => {
                 Content::Units(units.into_iter().map(|(_, name)| name).collect())
@@ -215,11 +246,14 @@ pub(crate) fn resolve(source: &syntax::File) -> Result<Program, Error> {
             Inside::Variants(variants) => {
                 let variants = variants.into_iter();
                 let variants = variants.map(|(_, name, inside)| (name, fields(inside)));
-                Content::Variants(variants.collect())
+                let variants = variants.collect();
+                Content::Variants { variants, methods }
             }
         };
-        let name = declaration.name;
-        Definition { name, content }
+        Definition {
+            name: declaration.name,
+            content,
+        }
     });
     let program = Program {
         definitions: definitions.collect(),
@@ -303,24 +337,46 @@ fn repeated(
     taken.err()
 }
 
-fn equality(derives: &[syntax::Name]) -> Result<DerivedEquality, Error> {
-    derives
-        .iter()
-        .try_fold(DerivedEquality::Missing, |equality, derive| {
-            match derive.text.as_str() {
-                "PartialEq" => Ok(DerivedEquality::Present),
-                "Clone" | "Copy" | "Debug" | "Default" | "Eq" | "Hash" | "Ord" | "PartialOrd" => {
-                    Ok(equality)
-                }
-                _ => Err(Error {
-                    line: derive.line,
-                    reason: Reason::Meaning {
-                        construct: "derive of",
-                        name: derive.text.clone(),
-                    },
-                }),
-            }
-        })
+fn derived(derives: &[syntax::Name]) -> Result<Vec<Derived>, Error> {
+    let known = derives.iter().map(|derive| match derive.text.as_str() {
+        "PartialEq" => Ok(Some(Derived::Equality)),
+        "Clone" => Ok(Some(Derived::Clone)),
+        "Copy" | "Debug" | "Default" | "Eq" | "Hash" | "Ord" | "PartialOrd" => Ok(None),
+        _ => Err(Error {
+            line: derive.line,
+            reason: Reason::Meaning {
+                construct: "derive of",
+                name: derive.text.clone(),
+            },
+        }),
+    });
+    known.filter_map(Result::transpose).collect()
+}
+
+fn sharing(declarations: &[Declaration<'_>], derived: Derived) -> HashSet<TypeId> {
+    let ids = (0..).map(TypeId);
+    let needs = declarations.iter().zip(ids).flat_map(|(declaration, id)| {
+        let fields = declaration.fields().into_iter();
+        let needs = fields.flat_map(|field| field.ty.needs(derived));
+        needs.map(move |need| (need, id)).collect::<Vec<_>>()
+    });
+    let users = needs.fold(HashMap::new(), |mut users, (need, id)| {
+        users.entry(need).or_insert_with(Vec::new).push(id);
+        users
+    });
+    spread(&users, HashSet::new(), Need::Storage)
+}
+
+fn spread(
+    users: &HashMap<Need, Vec<TypeId>>,
+    known: HashSet<TypeId>,
+    need: Need,
+) -> HashSet<TypeId> {
+    let users_of_need = users.get(&need).into_iter().flatten();
+    users_of_need.fold(known, |mut known, id| match known.insert(*id) {
+        true => spread(users, known, Need::Definition(*id)),
+        false => known,
+    })
 }
 
 struct Closing {
@@ -379,7 +435,12 @@ fn defined(ty: &Type) -> Vec<TypeId> {
             let types = [value, error].into_iter();
             types.flat_map(|ty| defined(ty)).collect()
         }
-        Type::Bool | Type::Integer(_) | Type::Str | Type::String => Vec::new(),
+        Type::Bool
+        | Type::Integer(_)
+        | Type::Str
+        | Type::String
+        | Type::Vec(_)
+        | Type::Slice(_) => Vec::new(),
     }
 }
 
@@ -392,12 +453,27 @@ fn contained(ty: &Type) -> Option<TypeId> {
         | Type::Str
         | Type::String
         | Type::Option(_)
-        | Type::Result(..) => None,
+        | Type::Result(..)
+        | Type::Vec(_)
+        | Type::Slice(_) => None,
     }
 }
 
 fn ty(types: &HashMap<&str, TypeId>, written: &syntax::Type) -> Result<Type, Error> {
-    let (syntax::Type::Value(named) | syntax::Type::Reference(named)) = written;
+    let named = match written {
+        syntax::Type::Value(named) | syntax::Type::Reference(named) => named,
+        syntax::Type::Slice { line, element } => {
+            let element = ty(types, element)?.inside();
+            let element = element.map_err(|TooManyParts| Error {
+                line: *line,
+                reason: Reason::Meaning {
+                    construct: "size of the type inside",
+                    name: "&[_]".to_string(),
+                },
+            });
+            return Ok(Type::Slice(element?));
+        }
+    };
     let syntax::NamedType { name, arguments } = named;
     let unsupported = |construct| {
         let name = name.text.clone();
@@ -416,8 +492,9 @@ fn ty(types: &HashMap<&str, TypeId>, written: &syntax::Type) -> Result<Type, Err
         (None, "bool", []) => Some(Type::Bool),
         (None, "String", []) => Some(Type::String),
         (None, "Option", [value]) => Some(Type::Option(argument(value)?)),
+        (None, "Vec", [element]) => Some(Type::Vec(argument(element)?)),
         (None, "Result", [value, error]) => Some(Type::Result(argument(value)?, argument(error)?)),
-        (Some(_), _, _) | (None, "bool" | "String" | "Option" | "Result", _) => {
+        (Some(_), _, _) | (None, "bool" | "String" | "Option" | "Result" | "Vec", _) => {
             return Err(unsupported("number of type arguments for"));
         }
         (None, text, arguments) => match (integer(text), arguments) {
@@ -426,16 +503,13 @@ fn ty(types: &HashMap<&str, TypeId>, written: &syntax::Type) -> Result<Type, Err
             (Some(_), _) => return Err(unsupported("number of type arguments for")),
         },
     };
-    match (written, found) {
-        (syntax::Type::Value(_), Some(ty)) => Ok(ty),
-        (syntax::Type::Value(_), None) => Err(unsupported("type")),
-        (syntax::Type::Reference(_), None) if text == "str" && arguments.is_empty() => {
-            Ok(Type::Str)
-        }
-        (syntax::Type::Reference(_), None | Some(Type::Bool | Type::Integer(_))) => {
-            Err(unsupported("reference to"))
-        }
-        (syntax::Type::Reference(_), Some(to)) => Ok(Type::Reference(inside(to)?)),
+    let is_reference = matches!(written, syntax::Type::Reference(_));
+    match found {
+        Some(ty) if !is_reference => Ok(ty),
+        None if !is_reference => Err(unsupported("type")),
+        None if text == "str" && arguments.is_empty() => Ok(Type::Str),
+        None | Some(Type::Bool | Type::Integer(_)) => Err(unsupported("reference to")),
+        Some(to) => Ok(Type::Reference(inside(to)?)),
     }
 }
 
@@ -708,8 +782,8 @@ mod tests {
             let program = resolve(&parse(source).unwrap()).unwrap();
             let boxed = program.definitions.iter().flat_map(|definition| {
                 let fields = match &definition.content {
-                    Content::Struct(fields) => &fields[..],
-                    Content::Units(_) | Content::Variants(_) => &[],
+                    Content::Struct { fields, .. } => &fields[..],
+                    Content::Units(_) | Content::Variants { .. } => &[],
                 };
                 let boxed = fields
                     .iter()
@@ -875,18 +949,22 @@ mod tests {
 
     #[test]
     fn when_resolve_with_type_of_most_parts_then_returns_error_only_above_the_limit() {
-        for (layers, is_resolved) in [(128, true), (129, false)] {
-            let [open, close] = ["Option<", ">"].map(|text| text.repeat(layers));
-            let source = format!("fn f(a: {open}u8{close}) -> bool {{ true }}");
-            let expected = Error {
-                line: 1,
-                reason: Reason::Meaning {
-                    construct: "size of the type inside",
-                    name: "Option".to_string(),
-                },
-            };
-            let error = resolve(&parse(&source).unwrap()).err();
-            assert_eq!(error, (!is_resolved).then_some(expected), "{layers}");
+        let layers = [(128, true), (129, false)];
+        let types = [("Option", "Option<", ">"), ("&[_]", "&[", "]")];
+        for (name, open, close) in types {
+            for (layers, is_resolved) in layers {
+                let [open, close] = [open, close].map(|text| text.repeat(layers));
+                let source = format!("fn f(a: {open}u8{close}) -> bool {{ true }}");
+                let expected = Error {
+                    line: 1,
+                    reason: Reason::Meaning {
+                        construct: "size of the type inside",
+                        name: name.to_string(),
+                    },
+                };
+                let error = resolve(&parse(&source).unwrap()).err();
+                assert_eq!(error, (!is_resolved).then_some(expected), "{name} {layers}");
+            }
         }
     }
 
@@ -898,33 +976,39 @@ mod tests {
         let expected = [
             Definition {
                 name: ExportedName::from("S"),
-                content: Content::Struct(vec![
-                    (
-                        StoredField {
-                            name: ExportedName::from("b_c"),
-                            storage: Storage::Direct,
-                        },
-                        Type::Defined(inner),
-                    ),
-                    (
-                        StoredField {
-                            name: ExportedName::from("a"),
-                            storage: Storage::Direct,
-                        },
-                        Type::Reference(Rc::new(Type::Defined(inner))),
-                    ),
-                    (
-                        StoredField {
-                            name: ExportedName::from("type"),
-                            storage: Storage::Direct,
-                        },
-                        Type::Integer(Integer::U8),
-                    ),
-                ]),
+                content: Content::Struct {
+                    fields: vec![
+                        (
+                            StoredField {
+                                name: ExportedName::from("b_c"),
+                                storage: Storage::Direct,
+                            },
+                            Type::Defined(inner),
+                        ),
+                        (
+                            StoredField {
+                                name: ExportedName::from("a"),
+                                storage: Storage::Direct,
+                            },
+                            Type::Reference(Rc::new(Type::Defined(inner))),
+                        ),
+                        (
+                            StoredField {
+                                name: ExportedName::from("type"),
+                                storage: Storage::Direct,
+                            },
+                            Type::Integer(Integer::U8),
+                        ),
+                    ],
+                    methods: vec![],
+                },
             },
             Definition {
                 name: ExportedName::from("Inner"),
-                content: Content::Struct(vec![]),
+                content: Content::Struct {
+                    fields: vec![],
+                    methods: vec![],
+                },
             },
         ];
         assert_eq!(program.definitions, expected);
@@ -946,9 +1030,10 @@ mod tests {
             ),
             (name("EC"), vec![(name("BC"), Type::Bool)]),
         ];
+        let methods = vec![];
         let units = ["FA", "FB", "FC"].map(name).into();
         let contents = [
-            ("E", Content::Variants(variants)),
+            ("E", Content::Variants { variants, methods }),
             ("F", Content::Units(units)),
             ("G", Content::Units(vec![])),
         ];
@@ -1748,7 +1833,58 @@ mod tests {
                 "AB",
             ),
             ("enum E { A(char) }", "type", "char"),
-            ("fn f(a: Vec<u8>) -> bool { true }", "type", "Vec"),
+            ("fn f(a: Rc<u8>) -> bool { true }", "type", "Rc"),
+            (
+                "fn f(a: std::rc::Rc<u8>) -> bool { true }",
+                "type",
+                "std::rc::Rc",
+            ),
+            (
+                "fn f(a: &a::Vec<u8>) -> bool { true }",
+                "reference to",
+                "a::Vec",
+            ),
+            ("fn f() -> usize { a!() }", "macro", "a"),
+            ("fn f() -> Vec<u8> { Vec::of(1) }", "path", "Vec::of"),
+            ("fn f() -> Vec<u8> { Vec::new }", "path", "Vec::new"),
+            ("fn f() -> Vec<u8> { Vec::new(1) }", "path", "Vec::new"),
+            (
+                "fn f() -> usize { let a = Vec::new(); a.len() }",
+                "type argument of",
+                "Vec",
+            ),
+            (
+                "fn f() -> usize { vec![1].len() }",
+                "type of the integer",
+                "1",
+            ),
+            (
+                "fn f(a: Vec) -> bool { true }",
+                "number of type arguments for",
+                "Vec",
+            ),
+            ("fn f(a: Vec<u8>) { a.sort(); }", "method of a Vec", "sort"),
+            ("fn f(a: Vec<u8>) { a.push(); }", "method of a Vec", "push"),
+            (
+                "fn f(a: &[u8]) { a.first(); }",
+                "method of a slice",
+                "first",
+            ),
+            ("fn f(a: &[u8]) { a.push(1); }", "method of a slice", "push"),
+            ("fn f(a: Vec<u8>) { a.b; }", "field of a Vec", "b"),
+            ("fn f(a: &[u8]) { a.b; }", "field of a slice", "b"),
+            ("fn f(a: Vec<u8>) { a < a; }", "ordering of", "Vec"),
+            ("fn f(a: &[u8]) { a < a; }", "ordering of", "&[_]"),
+            (
+                "fn f(a: Option<u8>) { for b in a {} }",
+                "loop over",
+                "Option",
+            ),
+            (
+                "fn f(a: Result<u8, u8>) { for b in a {} }",
+                "loop over",
+                "Result",
+            ),
             (
                 "fn f(a: Option) -> bool { true }",
                 "number of type arguments for",
@@ -1759,7 +1895,7 @@ mod tests {
                 "number of type arguments for",
                 "Result",
             ),
-            ("fn f(a: Option<Vec<u8>>) -> bool { true }", "type", "Vec"),
+            ("fn f(a: Option<Rc<u8>>) -> bool { true }", "type", "Rc"),
             (
                 "fn f(a: Option<u8>, b: Result<u8, u8>) -> bool { a.is_some() }",
                 "method of an Option",
@@ -2301,5 +2437,89 @@ mod tests {
         let is_expected =
             matches!(found, Statement::Let(Let { init: Some(found), .. }) if *found == expected);
         assert!(is_expected, "{found:?}");
+    }
+
+    #[test]
+    fn when_resolve_with_collections_then_returns_their_types() {
+        let byte = Rc::new(Type::Integer(Integer::U8));
+        let vec = Rc::new(Type::Vec(byte.clone()));
+        let cases = [
+            ("Vec<u8>", Type::Vec(byte.clone())),
+            ("&Vec<u8>", Type::Reference(vec.clone())),
+            ("&[u8]", Type::Slice(byte)),
+            ("&[Vec<u8>]", Type::Slice(vec)),
+        ];
+        for (written, ty) in cases {
+            let source = format!("fn f(a: {written}) -> bool {{ true }}");
+            let program = resolve(&parse(&source).unwrap()).unwrap();
+            assert_eq!(program.functions[0].locals[0].ty, ty, "{written}");
+        }
+    }
+
+    #[test]
+    fn when_resolve_with_own_types_named_as_collections_then_returns_them() {
+        for name in ["Vec", "Option"] {
+            let source = format!("struct {name} {{ a: u8 }} fn f(a: {name}) -> bool {{ true }}");
+            let program = resolve(&parse(&source).unwrap()).unwrap();
+            let ty = &program.functions[0].locals[0].ty;
+            assert_eq!(*ty, Type::Defined(TypeId(0)), "{name}");
+        }
+    }
+
+    #[test]
+    fn when_resolve_with_definitions_that_share_then_returns_the_methods_go_needs() {
+        let both = vec![Derived::Clone, Derived::Equality];
+        let cases = [
+            ("struct A { a: Vec<u8> }", both.clone()),
+            ("struct A { b: B } struct B { a: Vec<u8> }", both.clone()),
+            ("enum A { B(Option<B>) } enum B { C(Vec<A>) }", both),
+            ("struct A { a: &'static [u8] }", vec![Derived::Equality]),
+            (
+                "struct A { b: &'static B } struct B { a: Vec<u8> }",
+                vec![Derived::Equality],
+            ),
+            ("struct A { a: u8 }", vec![]),
+            ("struct A { a: Option<&'static A> }", vec![]),
+        ];
+        for (definitions, expected) in cases {
+            let derived = "#[derive(Clone, PartialEq)] ";
+            let definitions = definitions.replace("struct", &format!("{derived}struct"));
+            let source = definitions.replace("enum", &format!("{derived}enum"));
+            let program = resolve(&parse(&source).unwrap()).unwrap();
+            let content = &program.definitions[0].content;
+            let derives = [Derived::Clone, Derived::Equality].into_iter();
+            let methods = derives.filter(|derived| content.has_method(*derived));
+            assert_eq!(methods.collect::<Vec<_>>(), expected, "{source}");
+        }
+    }
+
+    #[test]
+    fn when_resolve_with_type_without_derive_then_returns_its_name() {
+        let cases = [
+            ("a: &P", "let b = a.clone();", "clone of"),
+            ("a: Vec<P>", "let b = a.clone();", "clone of"),
+            ("a: P", "let b = vec![a; 2];", "clone of"),
+            ("a: Vec<P>", "a == vec![];", "equality of"),
+            ("a: &[P]", "a == a;", "equality of"),
+            ("a: Option<&P>", "a == None;", "equality of"),
+            ("a: Result<P, u8>", "a == Err(1);", "equality of"),
+        ];
+        for (parameter, body, construct) in cases {
+            let source = format!("struct P {{ a: u8 }} fn f({parameter}) {{ {body} }}");
+            let name = "P".to_string();
+            let reason = Reason::Meaning { construct, name };
+            let expected = Err(Error { line: 1, reason });
+            assert_eq!(resolve(&parse(&source).unwrap()), expected, "{source}");
+        }
+    }
+
+    #[test]
+    fn when_resolve_with_copies_that_need_no_derive_then_returns_program() {
+        let cases = [("&[P]", "a.clone()"), ("Option<&'static P>", "a.clone()")];
+        for (ty, value) in cases {
+            let source = format!("struct P {{ a: u8 }} fn f(a: {ty}) -> {ty} {{ {value} }}");
+            let program = resolve(&parse(&source).unwrap());
+            assert!(program.is_ok(), "{ty}: {program:?}");
+        }
     }
 }

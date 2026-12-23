@@ -29,6 +29,12 @@ impl Integer {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum Derived {
+    Clone,
+    Equality,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) enum Limit {
     Excluded,
     Included,
