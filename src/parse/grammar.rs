@@ -12,15 +12,15 @@ use crate::parse::token::{
 use crate::primitive::{Arithmetic, Division, Equality, Limit, Logical, Operator, Ordering, Sign};
 use crate::syntax::{
     Arm, AssociatedFunction, Block, Bound, BoundArgument, Bounded, Content, Definition, Elements,
-    Expr, Field, Fields, File, Function, Generics, Implementation, Kind, Let, Listed, LoopForm,
-    Module, Name, NamedType, Object, Over, Parameter, ParameterType, Path, Pattern, PatternForm,
-    QualifiedName, Receiver, Segment, Signature, Statement, Trait, Type, Variables, Variant,
-    Visibility, Visible,
+    Expr, Field, Fields, File, Function, Generics, Implementation, Imported, Kind, Let, Listed,
+    LoopForm, Module, Name, NamedType, Object, Over, Parameter, ParameterType, Path, Pattern,
+    PatternForm, QualifiedName, Receiver, Segment, Signature, Statement, Trait, Type, Use,
+    Variables, Variant, Visibility, Visible,
 };
 
 enum Item {
     Module(Module),
-    Use(QualifiedName),
+    Use(Vec<Use>),
     Definition(Definition),
     Trait(Trait),
     Implementation(Implementation),
@@ -34,8 +34,8 @@ pub(crate) fn file(input: Input<'_>) -> Parsed<'_, File> {
 }
 
 fn items(input: Input<'_>) -> Parsed<'_, File> {
-    let used = (keyword("use"), qualified_name, symbol(";"));
-    let used = sequence(used, |(_, path, _)| Item::Use(path));
+    let used = (keyword("use"), used, symbol(";"));
+    let used = sequence(used, |(_, uses, _)| Item::Use(uses));
     let end = expecting(AN_ITEM, symbol("}"));
     let module = (keyword("mod"), name, symbol("{"), nested(items), end);
     let module = sequence(module, |(_, name, _, file, _)| {
@@ -75,7 +75,12 @@ fn items(input: Input<'_>) -> Parsed<'_, File> {
                 let items = &mut file.items;
                 match item {
                     Item::Module(item) => file.modules.push(Visible { visibility, item }),
-                    Item::Use(item) => items.uses.push(Visible { visibility, item }),
+                    Item::Use(uses) => {
+                        let uses = uses.into_iter();
+                        items
+                            .uses
+                            .extend(uses.map(|item| Visible { visibility, item }));
+                    }
                     Item::Definition(item) => {
                         items.definitions.push(Visible { visibility, item });
                     }
@@ -86,6 +91,76 @@ fn items(input: Input<'_>) -> Parsed<'_, File> {
                 file
             })
     })(input)
+}
+
+enum Beyond {
+    Used(Use),
+    Everything(usize),
+}
+
+enum AfterUsed {
+    Beyond(Vec<Beyond>),
+    As(Imported),
+}
+
+fn used(input: Input<'_>) -> Parsed<'_, Vec<Use>> {
+    let everything = |input| {
+        let everything = sequence((line, symbol("*")), |(line, _)| {
+            vec![Beyond::Everything(line)]
+        });
+        everything(input)
+    };
+    let inner = |input| {
+        let inner = map(nested(used), |uses| {
+            uses.into_iter().map(Beyond::Used).collect::<Vec<_>>()
+        });
+        inner(input)
+    };
+    let listed = separated(either((everything, inner)), symbol(","));
+    let listed = map(enclosed("{", listed, "}"), |listed| {
+        listed.into_iter().flatten().collect()
+    });
+    let beyond = either((everything, listed, inner));
+    let beyond = sequence((symbol("::"), beyond), |(_, beyond)| {
+        AfterUsed::Beyond(beyond)
+    });
+    let other = either((
+        map(name, |name| Imported::Named(name.text)),
+        map(keyword("_"), |()| Imported::Nothing),
+    ));
+    let other = sequence((keyword("as"), other), |(_, other)| AfterUsed::As(other));
+    let parts = (either((name, own)), optional(either((beyond, other))));
+    let used = sequence(parts, |(first, after)| {
+        let imported = match after {
+            Some(AfterUsed::Beyond(beyond)) => {
+                let beyond = beyond.into_iter().map(|beyond| match beyond {
+                    Beyond::Everything(line) => Use {
+                        path: QualifiedName {
+                            line,
+                            qualifier: Vec::new(),
+                            name: first.text.clone(),
+                        },
+                        imported: Imported::Everything,
+                    },
+                    Beyond::Used(Use { mut path, imported }) => {
+                        let itself = Imported::Named("self".to_string());
+                        let imported = match path.segments()[..] {
+                            ["self"] if imported == itself => Imported::Named(first.text.clone()),
+                            _ => imported,
+                        };
+                        path.qualifier.insert(0, first.text.clone());
+                        Use { path, imported }
+                    }
+                });
+                return beyond.collect();
+            }
+            Some(AfterUsed::As(imported)) => imported,
+            None => Imported::Named(first.text.clone()),
+        };
+        let path = QualifiedName::from((first, Vec::new()));
+        vec![Use { path, imported }]
+    });
+    used(input)
 }
 
 fn after_name(input: Input<'_>) -> Parsed<'_, Name> {

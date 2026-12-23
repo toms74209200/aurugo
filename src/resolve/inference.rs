@@ -1425,10 +1425,11 @@ mod tests {
     #[test]
     fn when_resolve_with_items_of_modules_then_returns_the_same_as_with_their_whole_path() {
         let items = "mod a { pub fn g(a: u8) -> u8 { a } pub struct S { pub b: u8 }
-            pub enum E { A, B(u8), C { d: u8 } } } use a::E; use a::E::A; use a::E::B; use a::E::C;
-            use a::S; use a::g;";
+            pub enum E { A, B(u8), C { d: u8 } } } use a::E; use a::E::*;
+            use a::S; use a::{g, g as h};";
         let cases = [
             ("g(1);", "a::g(1);"),
+            ("h(1);", "a::g(1);"),
             ("S { b: 1 };", "a::S { b: 1 };"),
             ("A;", "a::E::A;"),
             ("B(1);", "a::E::B(1);"),

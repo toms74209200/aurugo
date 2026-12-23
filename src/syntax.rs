@@ -43,9 +43,32 @@ pub(crate) struct Module {
     pub(crate) file: File,
 }
 
+#[derive(Debug, PartialEq)]
+pub(crate) struct Use {
+    pub(crate) path: QualifiedName,
+    pub(crate) imported: Imported,
+}
+
+#[derive(Debug, PartialEq)]
+pub(crate) enum Imported {
+    Named(String),
+    Nothing,
+    Everything,
+}
+
+impl std::fmt::Display for Use {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.path.fmt(f)?;
+        match self.imported {
+            Imported::Named(_) | Imported::Nothing => Ok(()),
+            Imported::Everything => f.write_str("::*"),
+        }
+    }
+}
+
 #[derive(Debug, Default, PartialEq)]
 pub(crate) struct ModuleItems {
-    pub(crate) uses: Vec<Visible<QualifiedName>>,
+    pub(crate) uses: Vec<Visible<Use>>,
     pub(crate) definitions: Vec<Visible<Definition>>,
     pub(crate) traits: Vec<Visible<Trait>>,
     pub(crate) implementations: Vec<Implementation>,

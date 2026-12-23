@@ -5,7 +5,7 @@ use crate::error::{Error, Reason};
 use crate::modules::{ModuleId, Modules};
 use crate::program::{TraitId, TypeId};
 use crate::resolve::{HASH_MAP, variants_of};
-use crate::syntax::{self, Visibility, Visible};
+use crate::syntax::{self, Imported, Visibility, Visible};
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub(super) enum Namespace {
@@ -32,7 +32,11 @@ struct Known<'a> {
     reach: ModuleId,
 }
 
-type Table<'a> = HashMap<(ModuleId, Namespace, &'a str), Known<'a>>;
+type Name<'a> = (Namespace, &'a str);
+
+type Table<'a> = HashMap<ModuleId, HashMap<Name<'a>, Known<'a>>>;
+
+const NAMESPACES: [Namespace; 2] = [Namespace::Types, Namespace::Values];
 
 pub(super) struct Names<'a> {
     modules: &'a Modules,
@@ -51,7 +55,7 @@ impl<'a> TryFrom<&'a Modules> for Names<'a> {
         };
         let entry = |module, namespace, name: &'a str, visibility, item| {
             let reach = reach(module, visibility);
-            ((module, namespace, name), Known { item, reach })
+            (module, (namespace, name), Known { item, reach })
         };
         let inside = modules.inside().map(|(id, inside)| {
             let (name, visibility) = (&inside.name, inside.visibility);
@@ -89,19 +93,19 @@ impl<'a> TryFrom<&'a Modules> for Names<'a> {
             entry(module, Namespace::Values, name, *visibility, item)
         });
         let written = inside.chain(types).chain(traits).chain(functions);
-        let written: Table<'a> = written.collect();
+        let written = known(Table::new(), written);
         let uses = modules.items().flat_map(|(module, items)| {
             let uses = items.uses.iter();
             uses.map(move |Visible { visibility, item }| {
                 let reach = reach(module, *visibility);
-                Use {
+                KnownUse {
                     module,
                     item,
                     reach,
                 }
             })
         });
-        let uses: Vec<Use<'a>> = uses.collect();
+        let uses: Vec<KnownUse<'a>> = uses.collect();
         let start = Names {
             modules,
             definitions: definitions.map(|(_, declared)| &declared.item).collect(),
@@ -120,10 +124,33 @@ impl<'a> TryFrom<&'a Modules> for Names<'a> {
     }
 }
 
-struct Use<'a> {
+struct KnownUse<'a> {
     module: ModuleId,
-    item: &'a syntax::QualifiedName,
+    item: &'a syntax::Use,
     reach: ModuleId,
+}
+
+fn known<'a>(
+    start: Table<'a>,
+    more: impl IntoIterator<Item = (ModuleId, Name<'a>, Known<'a>)>,
+) -> Table<'a> {
+    let more = more.into_iter();
+    more.fold(start, |mut table, (module, name, known)| {
+        let names = table.entry(module).or_default();
+        names.entry(name).or_insert(known);
+        table
+    })
+}
+
+fn is_known(library: &str) -> bool {
+    let operators = ["Add", "Sub", "Mul", "Div", "Rem", "Neg"].into_iter();
+    let mut operators = operators.flat_map(|name| [name.to_string(), format!("{name}Assign")]);
+    match library {
+        HASH_MAP | "std::fmt::Debug" | "std::hash::Hash" => true,
+        name => name
+            .strip_prefix("std::ops::")
+            .is_some_and(|name| operators.any(|operator| operator == name)),
+    }
 }
 
 impl<'a> Names<'a> {
@@ -145,18 +172,25 @@ impl<'a> Names<'a> {
                 "self" => Some(NamedItem::Module(from)),
                 "super" => self.modules.parent(from).map(NamedItem::Module),
                 text => {
-                    let known = self.known.get(&(from, namespace, text));
+                    let known = self.known.get(&from);
+                    let known = known.and_then(|known| known.get(&(namespace, text)));
                     let known = known.map(|known| known.item.clone());
                     Some(known.unwrap_or(NamedItem::Library(name)))
                 }
             };
         };
+        if *name == "self" {
+            return match namespace {
+                Namespace::Types => self.found(from, namespace, of),
+                Namespace::Values => None,
+            };
+        }
         match self.found(from, Namespace::Types, of)? {
             NamedItem::Module(id) if *name == "super" => {
                 self.modules.parent(id).map(NamedItem::Module)
             }
             NamedItem::Module(id) => {
-                let known = self.known.get(&(id, namespace, name))?;
+                let known = self.known.get(&id)?.get(&(namespace, *name))?;
                 self.sees(from, known.reach).then(|| known.item.clone())
             }
             NamedItem::Defined(id) => {
@@ -174,50 +208,80 @@ impl<'a> Names<'a> {
         outwards.any(|id| id == reach)
     }
 
-    fn with_uses(&self, written: &Table<'a>, uses: &[Use<'a>]) -> Table<'a> {
-        let known = uses.iter().flat_map(|used| {
-            let Use {
+    fn everything(&self, from: ModuleId, path: &[&str]) -> Option<Vec<(Name<'a>, Known<'a>)>> {
+        match self.found(from, Namespace::Types, path)? {
+            NamedItem::Module(id) => {
+                let known = self.known.get(&id).into_iter().flatten();
+                let known = known.filter(|(_, known)| self.sees(from, known.reach));
+                Some(known.map(|(name, known)| (*name, known.clone())).collect())
+            }
+            NamedItem::Defined(id) => {
+                let variants = variants_of(self.definitions[id.0]).iter();
+                let variants = variants.flat_map(|variant| {
+                    let name = variant.name.text.as_str();
+                    let item = NamedItem::Variant(id, name);
+                    let reach = ModuleId::ROOT;
+                    let known = Known { item, reach };
+                    NAMESPACES.map(|namespace| ((namespace, name), known.clone()))
+                });
+                Some(variants.collect())
+            }
+            _ => None,
+        }
+    }
+
+    fn with_uses(&self, written: &Table<'a>, uses: &[KnownUse<'a>]) -> Table<'a> {
+        let named = uses.iter().flat_map(|used| {
+            let KnownUse {
                 module,
                 item,
                 reach,
             } = *used;
-            let known = [Namespace::Types, Namespace::Values].map(|namespace| {
-                let name = (module, namespace, item.name.as_str());
-                let item = self.found(module, namespace, &item.segments())?;
-                Some((name, Known { item, reach }))
+            let Imported::Named(name) = &item.imported else {
+                return Vec::new();
+            };
+            let known = NAMESPACES.into_iter().filter_map(|namespace| {
+                let item = self.found(module, namespace, &item.path.segments())?;
+                let name = (namespace, name.as_str());
+                Some((module, name, Known { item, reach }))
             });
-            known.into_iter().flatten()
+            known.collect()
         });
-        known.fold(written.clone(), |mut table, (name, known)| {
-            table.entry(name).or_insert(known);
-            table
-        })
+        let everything = uses
+            .iter()
+            .filter(|used| used.item.imported == Imported::Everything);
+        let everything = everything.flat_map(|used| {
+            let known = self.everything(used.module, &used.item.path.segments());
+            let known = known.unwrap_or_default().into_iter();
+            known.map(|(name, Known { item, reach })| {
+                let reach = reach.max(used.reach);
+                (used.module, name, Known { item, reach })
+            })
+        });
+        known(written.clone(), named.chain(everything))
     }
 
-    fn check(&self, used: &Use<'_>) -> Result<(), Error> {
-        let name = used.item;
-        let found = [Namespace::Types, Namespace::Values]
-            .into_iter()
-            .find_map(|namespace| self.found(used.module, namespace, &name.segments()));
-        let operators = ["Add", "Sub", "Mul", "Div", "Rem", "Neg"].into_iter();
-        let mut operators = operators.flat_map(|name| [name.to_string(), format!("{name}Assign")]);
-        let is_supported = match found {
-            None => false,
-            Some(NamedItem::Library(name)) => match name.as_str() {
-                HASH_MAP | "std::fmt::Debug" | "std::hash::Hash" => true,
-                name => name
-                    .strip_prefix("std::ops::")
-                    .is_some_and(|name| operators.any(|operator| operator == name)),
-            },
-            Some(_) => true,
+    fn check(&self, used: &KnownUse<'_>) -> Result<(), Error> {
+        let path = used.item.path.segments();
+        let namespaces = NAMESPACES.into_iter();
+        let is_supported = match used.item.imported {
+            Imported::Everything => self.everything(used.module, &path).is_some(),
+            Imported::Named(_) | Imported::Nothing => {
+                let mut found =
+                    namespaces.filter_map(|namespace| self.found(used.module, namespace, &path));
+                found.next().is_some_and(|item| match item {
+                    NamedItem::Library(name) => is_known(&name),
+                    _ => true,
+                })
+            }
         };
         match is_supported {
             true => Ok(()),
             false => Err(Error {
-                line: name.line,
+                line: used.item.path.line,
                 reason: Reason::Meaning {
                     construct: "use of",
-                    name: name.to_string(),
+                    name: used.item.to_string(),
                 },
             }),
         }
@@ -251,6 +315,24 @@ mod tests {
             ),
             (
                 "use b::A; mod b { pub use crate::a::A; } mod a { pub struct A {} }",
+                "A",
+                "A",
+            ),
+            ("mod a { pub struct A {} } use a::A as B;", "B", "A"),
+            ("mod a { pub struct A {} } use a::*;", "A", "A"),
+            (
+                "mod a { pub struct A {} } use a::{self as b, A};",
+                "b::A",
+                "A",
+            ),
+            (
+                "mod a { pub mod b { pub struct B {} } } use a::{b::{self}};",
+                "b::B",
+                "B",
+            ),
+            ("mod a { pub struct A {} } use crate::{a::{*}};", "A", "A"),
+            (
+                "use b::*; mod a { pub struct A {} } mod b { pub use super::a::*; }",
                 "A",
                 "A",
             ),
@@ -337,7 +419,10 @@ mod tests {
             "a::b",
             "a::A",
             "std::collections::HashSet",
-            "self::Vec::new",
+            "std::collections::*",
+            "a::A::*",
+            "a::A as _",
+            "a::b as B",
             "super::S",
         ];
         for path in cases {
@@ -346,7 +431,7 @@ mod tests {
                 line: 2,
                 reason: Reason::Meaning {
                     construct: "use of",
-                    name: path.to_string(),
+                    name: path.split(" as ").next().unwrap().to_string(),
                 },
             };
             let modules = Modules::from(parse(&source).unwrap());
@@ -366,6 +451,35 @@ mod tests {
         };
         let modules = Modules::from(parse(source).unwrap());
         assert_eq!(resolve(&modules), Err(expected));
+    }
+
+    #[test]
+    fn when_resolve_with_two_modules_that_use_everything_of_each_other_then_returns_program() {
+        let source = "mod a { pub use super::b::*; pub struct A {} pub fn f(b: B) {} }
+            mod b { pub use super::a::*; pub struct B {} pub fn g(a: A) {} }";
+        let program = resolve(&Modules::from(parse(source).unwrap())).unwrap();
+        let types = program
+            .functions
+            .iter()
+            .map(|function| &function.locals[0].ty);
+        let [a, b] = [0, 1].map(|id| Type::Defined(TypeId(id), vec![]));
+        assert_eq!(types.collect::<Vec<_>>(), [&b, &a]);
+    }
+
+    #[test]
+    fn when_resolve_with_use_of_everything_then_returns_only_what_its_module_shows() {
+        let source = "mod a { pub mod b { pub(super) struct B {} } pub use b::*; }\nuse a::*; fn f(\nb: B) {}";
+        let expected = Error {
+            line: 3,
+            reason: Reason::Meaning {
+                construct: "type",
+                name: "B".to_string(),
+            },
+        };
+        assert_eq!(
+            resolve(&Modules::from(parse(source).unwrap())),
+            Err(expected)
+        );
     }
 
     #[test]

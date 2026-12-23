@@ -36,9 +36,9 @@ mod tests {
     };
     use crate::syntax::{
         Arm, Block, Bound, BoundArgument, Bounded, Content, Definition, Elements, Expr, Field,
-        Fields, Function, Generics, Kind, Let, Listed, LoopForm, Module, ModuleItems, Name,
-        NamedType, Object, Over, Parameter, ParameterType, Path, Pattern, PatternForm,
-        QualifiedName, Receiver, Segment, Signature, Statement, Type, Variables, Variant,
+        Fields, Function, Generics, Imported, Kind, Let, Listed, LoopForm, Module, ModuleItems,
+        Name, NamedType, Object, Over, Parameter, ParameterType, Path, Pattern, PatternForm,
+        QualifiedName, Receiver, Segment, Signature, Statement, Type, Use, Variables, Variant,
         Visibility, Visible,
     };
 
@@ -274,9 +274,10 @@ mod tests {
             ("fn f(a: &mut u8) -> bool { true }", "mut", "a name"),
             ("fn f(a: &[u8; 1]) -> bool { true }", ";", "]"),
             ("fn f(a: [u8]) -> bool { true }", "[", "a name"),
-            ("use a::{b, c};", "{", "a name"),
-            ("use a::*;", "*", "a name"),
-            ("use a as b;", "as", ";"),
+            ("use {a, b};", "{", "a name"),
+            ("use a::{b c};", "c", "}"),
+            ("use *;", "*", "a name"),
+            ("use a as self;", "self", "_"),
             ("fn f() { a! { b } }", "{", "("),
             ("fn f() { a[] }", "]", "an expression"),
             ("fn f() { a[1..] }", "..", "]"),
@@ -1890,14 +1891,56 @@ mod tests {
             ("use super::super::b;", &["super", "super"], "b", 1),
         ];
         for (source, qualifier, name, line) in cases {
-            let expected = QualifiedName {
-                line,
-                qualifier: qualifier.iter().map(|module| module.to_string()).collect(),
-                name: name.to_string(),
+            let expected = Use {
+                path: QualifiedName {
+                    line,
+                    qualifier: qualifier.iter().map(|module| module.to_string()).collect(),
+                    name: name.to_string(),
+                },
+                imported: Imported::Named(name.to_string()),
             };
             let file = parse(&format!("{source} struct S {{}}")).unwrap();
             assert_eq!(file.items.uses[0].item, expected, "{source}");
         }
+    }
+
+    #[test]
+    fn when_parse_with_each_form_of_use_then_returns_what_it_imports() {
+        let named = |name: &str| Imported::Named(name.to_string());
+        let cases = [
+            ("a::*", vec![("a::*", Imported::Everything)]),
+            ("a as b", vec![("a", named("b"))]),
+            ("a::b as _", vec![("a::b", Imported::Nothing)]),
+            ("a::{}", vec![]),
+            ("a::{self}", vec![("a::self", named("a"))]),
+            ("crate::{self as b}", vec![("crate::self", named("b"))]),
+            (
+                "a::{b::{c, self}, d as e, *,}",
+                vec![
+                    ("a::b::c", named("c")),
+                    ("a::b::self", named("b")),
+                    ("a::d", named("e")),
+                    ("a::*", Imported::Everything),
+                ],
+            ),
+        ];
+        for (written, expected) in cases {
+            let uses = parse(&format!("use {written};")).unwrap().items.uses;
+            let uses = uses.into_iter().map(|used| used.item);
+            let uses: Vec<_> = uses.map(|used| (used.to_string(), used.imported)).collect();
+            let expected = expected.into_iter();
+            let expected: Vec<_> = expected
+                .map(|(path, imported)| (path.to_string(), imported))
+                .collect();
+            assert_eq!(uses, expected, "{written}");
+        }
+    }
+
+    #[test]
+    fn when_parse_with_use_on_many_lines_then_returns_the_line_of_each_last_name() {
+        let uses = parse("use a::{\nb,\nc::d,\n*};").unwrap().items.uses;
+        let lines = uses.iter().map(|used| used.item.path.line);
+        assert_eq!(lines.collect::<Vec<_>>(), [2, 3, 4]);
     }
 
     #[test]

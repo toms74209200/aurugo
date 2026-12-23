@@ -1,1 +1,1 @@
-line 1: unsupported: `*`, expected a name
+line 1: unsupported: use of `std::collections::*`
