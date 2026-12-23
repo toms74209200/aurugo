@@ -2,11 +2,12 @@ use std::collections::HashMap;
 
 use crate::at_least_one::AtLeastOne;
 use crate::go;
-use crate::lower::{Destination, Lifted, Lowering, ty};
+use crate::lower::statements::Destination;
+use crate::lower::{Lifted, Lowering, ty};
 use crate::names::{ExportedName, LocalName};
 use crate::primitive::{Equality, Logical, Operator};
 use crate::program::{
-    Arm, Case, Constant, Constructed, Expr, LocalId, Otherwise, Pattern, Type, Usage,
+    Arm, Block, Case, Constant, Constructed, Expr, LocalId, Otherwise, Pattern, Type, Usage,
 };
 
 enum Selection<'a> {
@@ -17,13 +18,13 @@ enum Selection<'a> {
 
 struct ArmOfConstants<'a> {
     constants: AtLeastOne<go::Expr>,
-    value: &'a Expr<Type>,
+    body: &'a Block<Type>,
 }
 
 struct ArmOfVariants<'a> {
     variants: AtLeastOne<ExportedName>,
     bindings: &'a [(ExportedName, LocalId)],
-    value: &'a Expr<Type>,
+    body: &'a Block<Type>,
 }
 
 impl<'a> Selection<'a> {
@@ -33,8 +34,8 @@ impl<'a> Selection<'a> {
                 Case::Constant(value) => Some(expression(value)),
                 Case::Constructed(_) | Case::Variant { .. } => None,
             })?;
-            let value = &arm.value;
-            Some(ArmOfConstants { constants, value })
+            let body = &arm.body;
+            Some(ArmOfConstants { constants, body })
         });
         if let Some(arms) = constants {
             return Selection::Constants(arms);
@@ -55,7 +56,7 @@ impl<'a> Selection<'a> {
             Some(ArmOfVariants {
                 variants: whole.map(|(name, _)| name.clone()),
                 bindings,
-                value: &arm.value,
+                body: &arm.body,
             })
         });
         variants.map_or(Selection::Conditions(arms), Selection::Variants)
@@ -141,8 +142,8 @@ impl Lowering<'_> {
         let (before, switch) = match selection {
             Selection::Constants(arms) => {
                 let Lifted { before, value } = self.switched(&subject.ty, lifted, otherwise);
-                let cases = arms.into_iter().map(|ArmOfConstants { constants, value }| {
-                    (constants, self.body(&[], value, destination))
+                let cases = arms.into_iter().map(|ArmOfConstants { constants, body }| {
+                    (constants, self.body(body, destination))
                 });
                 let cases = cases.collect();
                 let otherwise = self.otherwise(otherwise, &value, destination);
@@ -168,7 +169,7 @@ impl Lowering<'_> {
                         self.bind(*local, value, Introduction::New)
                     });
                     let bindings: Vec<_> = bindings.collect();
-                    let body = self.body(&[], arm.value, destination);
+                    let body = self.body(arm.body, destination);
                     self.scope.leave(outside);
                     (arm.variants, bindings.into_iter().chain(body).collect())
                 });
@@ -191,7 +192,7 @@ impl Lowering<'_> {
                 let tested = arms.iter().map(|arm| {
                     let cases = arm.cases.borrowed();
                     let tests = cases.map(|case| self.test(&mut assertions, case, &subject));
-                    (tests, &arm.value)
+                    (tests, &arm.body)
                 });
                 let tested: Vec<_> = tested.collect();
                 let mut cases = arms.iter().flat_map(|arm| arm.cases.iter());
@@ -201,13 +202,13 @@ impl Lowering<'_> {
                     }
                     _ => (&tested[..], None),
                 };
-                let cases = tested.iter().map(|(tests, value)| {
+                let cases = tested.iter().map(|(tests, body)| {
                     let conditions = tests.borrowed().map(Test::condition);
-                    (conditions, self.arm(tests, value, destination))
+                    (conditions, self.arm(tests, body, destination))
                 });
                 let cases: Vec<_> = cases.collect();
                 let otherwise = match last {
-                    Some((tests, value)) => self.arm(tests, value, destination),
+                    Some((tests, body)) => self.arm(tests, body, destination),
                     None => self.otherwise(otherwise, &subject.clone().into(), destination),
                 };
                 let made = assertions.made.into_iter();
@@ -234,7 +235,7 @@ impl Lowering<'_> {
                     (_, Err(cases)) if cases.is_empty() => {
                         let is_read =
                             last.is_some_and(|(tests, _)| !tests.first.bound().is_empty());
-                        let discard = go::Statement::Discard(subject.variable);
+                        let discard = go::Statement::Discard(subject.into());
                         let discard = (!is_read).then_some(discard).into_iter();
                         go::Statement::Block(discard.chain(otherwise).collect())
                     }
@@ -249,12 +250,12 @@ impl Lowering<'_> {
     fn arm(
         &mut self,
         tests: &AtLeastOne<Test>,
-        value: &Expr<Type>,
+        body: &Block<Type>,
         destination: &Destination,
     ) -> Vec<go::Statement> {
         let outside = self.scope.enter();
         let bindings = self.alternatives(tests, Introduction::New);
-        let body = self.body(&[], value, destination);
+        let body = self.body(body, destination);
         self.scope.leave(outside);
         bindings.into_iter().chain(body).collect()
     }
@@ -479,12 +480,12 @@ impl Lowering<'_> {
         subject: &go::Expr,
         destination: &Destination,
     ) -> Vec<go::Statement> {
-        let Some(Otherwise { binding, value }) = otherwise else {
+        let Some(Otherwise { binding, body }) = otherwise else {
             return vec![go::Statement::Panic];
         };
         let outside = self.scope.enter();
         let binding = binding.map(|local| self.bind(local, subject.clone(), Introduction::New));
-        let body = self.body(&[], value, destination);
+        let body = self.body(body, destination);
         self.scope.leave(outside);
         binding.into_iter().chain(body).collect()
     }

@@ -1,14 +1,16 @@
 mod matching;
+mod statements;
 
 use std::collections::{BTreeSet, HashMap};
 
 use crate::go;
 use crate::library::Constructor;
+use crate::lower::statements::Destination;
 use crate::names::{ExportedName, HelperName, LocalName, PackageName, Scope};
-use crate::primitive::{Arithmetic, Division, Equality, Integer, Logical, Operator};
+use crate::primitive::{Arithmetic, Division, Equality, Integer, Operator};
 use crate::program::{
-    Block, Content, Definition, Expr, Failure, Function, Kind, Let, Local, LocalId, Program,
-    Storage, StrMethod, Type, Usage,
+    Content, Definition, Expr, Failure, Function, Kind, Local, LocalId, Program, Storage,
+    StrMethod, Type,
 };
 
 pub(crate) fn lower(package: &PackageName, program: &Program) -> go::File {
@@ -116,8 +118,8 @@ fn function(definitions: &[Definition], source: &Function) -> (go::Function, BTr
     let function = go::Function {
         name: source.name.clone(),
         parameters,
-        result: ty(definitions, &source.result),
-        body: lowering.body(&source.body.lets, &source.body.value, &Destination::Return),
+        result: source.result.as_ref().map(|result| ty(definitions, result)),
+        body: lowering.body(&source.body, &Destination::Return),
     };
     (function, lowering.helpers)
 }
@@ -181,57 +183,12 @@ fn form(source: &Expr<Type>) -> Form {
             payload.map_or(Form::Expression, |payload| form(payload))
         }
         Kind::Try { .. } => return Form::ExpressionAfterStatements,
-        Kind::If { .. } | Kind::Match { .. } | Kind::Block(_) => return Form::Statements,
+        Kind::Control(_) => return Form::Statements,
     };
     operands.min(Form::ExpressionAfterStatements)
 }
 
-enum Destination {
-    Return,
-    Variable(LocalName),
-}
-
-impl Destination {
-    fn receive(&self, value: go::Expr) -> go::Statement {
-        match self {
-            Destination::Return => go::Statement::Return(value),
-            Destination::Variable(name) => go::Statement::Assign {
-                name: name.clone(),
-                value,
-            },
-        }
-    }
-}
-
 impl Lowering<'_> {
-    fn body(
-        &mut self,
-        lets: &[Let<Type>],
-        value: &Expr<Type>,
-        destination: &Destination,
-    ) -> Vec<go::Statement> {
-        let outside = self.scope.enter();
-        let lets: Vec<go::Statement> = lets
-            .iter()
-            .flat_map(|Let { local, init }| {
-                let Local { name, usage, .. } = &self.locals[local.0];
-                let (name, statements) = self.variable(name, init);
-                self.names.insert(*local, name.clone());
-                let discard = match usage {
-                    Usage::Read => None,
-                    Usage::NeverRead => Some(go::Statement::Discard(name)),
-                };
-                statements.into_iter().chain(discard)
-            })
-            .collect();
-        let value = match &value.kind {
-            Kind::Block(Block { lets, value }) => self.body(lets, value, destination),
-            _ => self.deliver(value, destination),
-        };
-        self.scope.leave(outside);
-        lets.into_iter().chain(value).collect()
-    }
-
     fn variable(
         &mut self,
         rust_name: &str,
@@ -268,56 +225,6 @@ impl Lowering<'_> {
             init: lifted.value,
         };
         (name, lifted.before.into_iter().chain([var]).collect())
-    }
-
-    fn deliver(&mut self, source: &Expr<Type>, destination: &Destination) -> Vec<go::Statement> {
-        match &source.kind {
-            Kind::If {
-                condition,
-                then,
-                otherwise,
-            } => {
-                let Lifted { before, value } = self.value(condition);
-                let branches = go::Statement::If {
-                    condition: value,
-                    then: self.body(&then.lets, &then.value, destination),
-                    otherwise: self.body(&otherwise.lets, &otherwise.value, destination),
-                };
-                before.into_iter().chain([branches]).collect()
-            }
-            Kind::Match {
-                subject,
-                arms,
-                otherwise,
-            } => self.matching(subject, arms, otherwise.as_ref(), destination),
-            Kind::Block(Block { lets, value }) => {
-                vec![go::Statement::Block(self.body(lets, value, destination))]
-            }
-            Kind::Binary {
-                operator: Operator::Logical(operator),
-                left,
-                right,
-            } if form(right) > Form::Expression => {
-                let Lifted { before, value } = self.value(left);
-                let right = self.body(&[], right, destination);
-                let skipped = |value| vec![destination.receive(go::Expr::Bool(value))];
-                let (then, otherwise) = match operator {
-                    Logical::And => (right, skipped(false)),
-                    Logical::Or => (skipped(true), right),
-                };
-                let branches = go::Statement::If {
-                    condition: value,
-                    then,
-                    otherwise,
-                };
-                before.into_iter().chain([branches]).collect()
-            }
-            _ => {
-                let Lifted { before, value } = self.value(source);
-                let received = destination.receive(value);
-                before.into_iter().chain([received]).collect()
-            }
-        }
     }
 
     fn local(&mut self, ty: &Type, lifted: Lifted) -> (LocalName, Vec<go::Statement>) {
@@ -576,7 +483,7 @@ impl Lowering<'_> {
                     value: member(go::Member::Value),
                 }
             }
-            Kind::If { .. } | Kind::Match { .. } | Kind::Block(_) => self.held(source),
+            Kind::Control(_) => self.held(source),
         }
     }
 
@@ -593,8 +500,8 @@ mod tests {
 
     use super::*;
     use crate::parse::parse;
-    use crate::primitive::Sign;
-    use crate::program::{StoredField, TypeId};
+    use crate::primitive::{Logical, Sign};
+    use crate::program::{Block, Control, Let, Statement, StoredField, TypeId, Usage};
     use crate::resolve::resolve;
     use std::hash::{BuildHasher, RandomState};
 
@@ -619,13 +526,13 @@ mod tests {
                         usage: Usage::NeverRead,
                     },
                 ],
-                result: Type::Bool,
+                result: Some(Type::Bool),
                 body: Block {
-                    lets: vec![],
-                    value: Box::new(Expr {
+                    statements: vec![],
+                    value: Some(Box::new(Expr {
                         ty: Type::Bool,
                         kind: Kind::Bool(true),
-                    }),
+                    })),
                 },
             }],
         };
@@ -641,7 +548,7 @@ mod tests {
                         go::Type::Integer(Integer::U8),
                     ),
                 ],
-                result: go::Type::Bool,
+                result: Some(go::Type::Bool),
                 body: vec![go::Statement::Return(go::Expr::Bool(true))],
             }],
             library: vec![],
@@ -788,17 +695,17 @@ mod tests {
                     name: ExportedName::from("f"),
                     parameters: vec![],
                     locals: vec![],
-                    result: Type::Bool,
+                    result: Some(Type::Bool),
                     body: Block {
-                        lets: vec![],
-                        value: Box::new(Expr {
+                        statements: vec![],
+                        value: Some(Box::new(Expr {
                             ty: Type::Bool,
                             kind: Kind::Binary {
                                 operator: equal,
                                 left: first,
                                 right: second,
                             },
-                        }),
+                        })),
                     },
                 },
             );
@@ -952,10 +859,10 @@ mod tests {
                 arguments: vec![],
             })
         };
-        let block = bool(Kind::Block(Block {
-            lets: vec![],
-            value: Box::new(call("g")),
-        }));
+        let block = bool(Kind::Control(Control::Block(Block {
+            statements: vec![],
+            value: Some(Box::new(call("g"))),
+        })));
         let fields = vec![
             (
                 StoredField {
@@ -985,16 +892,16 @@ mod tests {
                 name: ExportedName::from("f"),
                 parameters: vec![],
                 locals: vec![],
-                result: of_struct.clone(),
+                result: Some(of_struct.clone()),
                 body: Block {
-                    lets: vec![],
-                    value: Box::new(Expr {
+                    statements: vec![],
+                    value: Some(Box::new(Expr {
                         ty: of_struct,
                         kind: Kind::Struct {
                             name: name.clone(),
                             fields,
                         },
-                    }),
+                    })),
                 },
             },
         );
@@ -1054,10 +961,10 @@ mod tests {
                 arguments,
             })
         };
-        let block = bool(Kind::Block(Block {
-            lets: vec![],
-            value: Box::new(bool(Kind::Bool(true))),
-        }));
+        let block = bool(Kind::Control(Control::Block(Block {
+            statements: vec![],
+            value: Some(Box::new(bool(Kind::Bool(true)))),
+        })));
         let literal = Expr {
             ty: Type::Defined(TypeId(0)),
             kind: Kind::Struct {
@@ -1077,10 +984,10 @@ mod tests {
                 name: ExportedName::from("f"),
                 parameters: vec![],
                 locals: vec![],
-                result: Type::Bool,
+                result: Some(Type::Bool),
                 body: Block {
-                    lets: vec![],
-                    value: Box::new(call("g", vec![call("h", vec![]), literal])),
+                    statements: vec![],
+                    value: Some(Box::new(call("g", vec![call("h", vec![]), literal]))),
                 },
             },
         );
@@ -1109,16 +1016,16 @@ mod tests {
                 name: ExportedName::from("f"),
                 parameters: vec![],
                 locals: vec![],
-                result: of_struct.clone(),
+                result: Some(of_struct.clone()),
                 body: Block {
-                    lets: vec![],
-                    value: Box::new(Expr {
+                    statements: vec![],
+                    value: Some(Box::new(Expr {
                         ty: of_struct,
                         kind: Kind::Struct {
                             name: name.clone(),
                             fields: vec![],
                         },
-                    }),
+                    })),
                 },
             },
         );
@@ -1215,10 +1122,10 @@ mod tests {
                         ty: Type::Bool,
                         usage: Usage::Read,
                     }],
-                    result: Type::Bool,
+                    result: Some(Type::Bool),
                     body: Block {
-                        lets: vec![],
-                        value: Box::new(bool(kind)),
+                        statements: vec![],
+                        value: Some(Box::new(bool(kind))),
                     },
                 },
             );
@@ -1236,7 +1143,9 @@ mod tests {
             (Usage::Read, vec![]),
             (
                 Usage::NeverRead,
-                vec![go::Statement::Discard(Scope::default().introduce("a"))],
+                vec![go::Statement::Discard(go::Expr::Local(
+                    Scope::default().introduce("a"),
+                ))],
             ),
         ] {
             let (lowered, _) = function(
@@ -1249,13 +1158,13 @@ mod tests {
                         ty: Type::Bool,
                         usage,
                     }],
-                    result: Type::Bool,
+                    result: Some(Type::Bool),
                     body: Block {
-                        lets: vec![Let {
+                        statements: vec![Statement::Let(Let {
                             local: LocalId(0),
                             init: bool(Kind::Bool(false)),
-                        }],
-                        value: Box::new(bool(Kind::Bool(true))),
+                        })],
+                        value: Some(Box::new(bool(Kind::Bool(true)))),
                     },
                 },
             );
@@ -1282,11 +1191,11 @@ mod tests {
         let inner = Scope::default().introduce("a2");
         let [first, second, third] = [0, 1, 2].map(LocalId);
         let branch = |local| Block {
-            lets: vec![Let {
+            statements: vec![Statement::Let(Let {
                 local,
                 init: bool(Kind::Local(first)),
-            }],
-            value: Box::new(bool(Kind::Local(local))),
+            })],
+            value: Some(Box::new(bool(Kind::Local(local)))),
         };
         let (lowered, _) = function(
             &[],
@@ -1300,14 +1209,14 @@ mod tests {
                         usage: Usage::Read,
                     })
                     .into(),
-                result: Type::Bool,
+                result: Some(Type::Bool),
                 body: Block {
-                    lets: vec![],
-                    value: Box::new(bool(Kind::If {
+                    statements: vec![],
+                    value: Some(Box::new(bool(Kind::Control(Control::If {
                         condition: Box::new(bool(Kind::Local(first))),
                         then: branch(second),
                         otherwise: branch(third),
-                    })),
+                    })))),
                 },
             },
         );
@@ -1422,10 +1331,10 @@ mod tests {
                         ty: ty.clone(),
                         usage: Usage::Read,
                     }],
-                    result: ty.clone(),
+                    result: Some(ty.clone()),
                     body: Block {
-                        lets: vec![],
-                        value: Box::new(calculation),
+                        statements: vec![],
+                        value: Some(Box::new(calculation)),
                     },
                 },
             );
@@ -1459,13 +1368,13 @@ mod tests {
                 name: ExportedName::from("f"),
                 parameters: vec![],
                 locals: vec![],
-                result: ty.clone(),
+                result: Some(ty.clone()),
                 body: Block {
-                    lets: vec![],
-                    value: Box::new(Expr {
+                    statements: vec![],
+                    value: Some(Box::new(Expr {
                         ty,
                         kind: calculation,
-                    }),
+                    })),
                 },
             },
         );
@@ -1529,13 +1438,13 @@ mod tests {
                         ty: ty.clone(),
                         usage: Usage::Read,
                     }],
-                    result: ty.clone(),
+                    result: Some(ty.clone()),
                     body: Block {
-                        lets: vec![],
-                        value: Box::new(Expr {
+                        statements: vec![],
+                        value: Some(Box::new(Expr {
                             ty: ty.clone(),
                             kind,
-                        }),
+                        })),
                     },
                 },
             );
@@ -1575,13 +1484,13 @@ mod tests {
                         ty: ty.clone(),
                         usage: Usage::Read,
                     }],
-                    result: ty.clone(),
+                    result: Some(ty.clone()),
                     body: Block {
-                        lets: vec![],
-                        value: Box::new(Expr {
+                        statements: vec![],
+                        value: Some(Box::new(Expr {
                             ty: ty.clone(),
                             kind: Kind::Negative(operand),
-                        }),
+                        })),
                     },
                 },
             );
@@ -1604,8 +1513,8 @@ mod tests {
             kind,
         };
         let branch = |value| Block {
-            lets: vec![],
-            value: Box::new(bool(Kind::Bool(value))),
+            statements: vec![],
+            value: Some(Box::new(bool(Kind::Bool(value)))),
         };
         let [first, second] = [0, 1].map(LocalId);
         let (lowered, _) = function(
@@ -1620,17 +1529,17 @@ mod tests {
                         usage: Usage::Read,
                     })
                     .into(),
-                result: Type::Bool,
+                result: Some(Type::Bool),
                 body: Block {
-                    lets: vec![Let {
+                    statements: vec![Statement::Let(Let {
                         local: second,
-                        init: bool(Kind::If {
+                        init: bool(Kind::Control(Control::If {
                             condition: Box::new(bool(Kind::Local(first))),
                             then: branch(true),
                             otherwise: branch(false),
-                        }),
-                    }],
-                    value: Box::new(bool(Kind::Local(second))),
+                        })),
+                    })],
+                    value: Some(Box::new(bool(Kind::Local(second)))),
                 },
             },
         );
@@ -1668,19 +1577,19 @@ mod tests {
         };
         let branches = || {
             let branch = |sign| Block {
-                lets: vec![],
-                value: Box::new(integer(sign, 1)),
+                statements: vec![],
+                value: Some(Box::new(integer(sign, 1))),
             };
             Box::new(Expr {
                 ty: ty.clone(),
-                kind: Kind::If {
+                kind: Kind::Control(Control::If {
                     condition: Box::new(Expr {
                         ty: Type::Bool,
                         kind: Kind::Bool(true),
                     }),
                     then: branch(positive),
                     otherwise: branch(negative),
-                },
+                }),
             })
         };
         let value = Scope::default().introduce("value");
@@ -1743,19 +1652,19 @@ mod tests {
                         ty: ty.clone(),
                         usage: Usage::Read,
                     }],
-                    result: ty.clone(),
+                    result: Some(ty.clone()),
                     body: Block {
-                        lets: vec![Let {
+                        statements: vec![Statement::Let(Let {
                             local: LocalId(0),
                             init: Expr {
                                 ty: ty.clone(),
                                 kind,
                             },
-                        }],
-                        value: Box::new(Expr {
+                        })],
+                        value: Some(Box::new(Expr {
                             ty: ty.clone(),
                             kind: Kind::Local(LocalId(0)),
-                        }),
+                        })),
                     },
                 },
             );
@@ -1798,14 +1707,14 @@ mod tests {
         };
         let not = |kind| bool(Kind::Not(Box::new(bool(kind))));
         let branch = |value| Block {
-            lets: vec![],
-            value: Box::new(bool(Kind::Bool(value))),
+            statements: vec![],
+            value: Some(Box::new(bool(Kind::Bool(value)))),
         };
-        let branches = Kind::If {
+        let branches = Kind::Control(Control::If {
             condition: Box::new(bool(local())),
             then: branch(true),
             otherwise: branch(false),
-        };
+        });
         let arguments = vec![
             not(local()),
             not(called("g", vec![])),
@@ -1822,10 +1731,10 @@ mod tests {
                     ty: Type::Bool,
                     usage: Usage::Read,
                 }],
-                result: Type::Bool,
+                result: Some(Type::Bool),
                 body: Block {
-                    lets: vec![],
-                    value: Box::new(bool(called("h", arguments))),
+                    statements: vec![],
+                    value: Some(Box::new(bool(called("h", arguments)))),
                 },
             },
         );
@@ -1879,8 +1788,8 @@ mod tests {
             })
         };
         let branch = |value| Block {
-            lets: vec![],
-            value: bool(Kind::Bool(value)),
+            statements: vec![],
+            value: Some(bool(Kind::Bool(value))),
         };
         let operator = Operator::Equality(Equality::Equal);
         let comparison = Kind::Binary {
@@ -1891,11 +1800,11 @@ mod tests {
             }),
             right: bool(Kind::Binary {
                 operator: Operator::Logical(Logical::And),
-                left: bool(Kind::If {
+                left: bool(Kind::Control(Control::If {
                     condition: bool(Kind::Bool(true)),
                     then: branch(true),
                     otherwise: branch(false),
-                }),
+                })),
                 right: bool(Kind::Bool(true)),
             }),
         };
@@ -1905,10 +1814,10 @@ mod tests {
                 name: ExportedName::from("f"),
                 parameters: vec![],
                 locals: vec![],
-                result: Type::Bool,
+                result: Some(Type::Bool),
                 body: Block {
-                    lets: vec![],
-                    value: bool(comparison),
+                    statements: vec![],
+                    value: Some(bool(comparison)),
                 },
             },
         );
@@ -1962,13 +1871,13 @@ mod tests {
             let logical = || Kind::Binary {
                 operator: Operator::Logical(operator),
                 left: Box::new(bool(Kind::Local(first))),
-                right: Box::new(bool(Kind::Block(Block {
-                    lets: vec![Let {
+                right: Box::new(bool(Kind::Control(Control::Block(Block {
+                    statements: vec![Statement::Let(Let {
                         local: second,
                         init: bool(Kind::Bool(true)),
-                    }],
-                    value: Box::new(bool(Kind::Local(second))),
-                }))),
+                    })],
+                    value: Some(Box::new(bool(Kind::Local(second)))),
+                })))),
             };
             let branches = |receive: &dyn Fn(go::Expr) -> go::Statement| {
                 let var = go::Statement::Var {
@@ -2016,10 +1925,10 @@ mod tests {
                                 usage: Usage::Read,
                             })
                             .into(),
-                        result: Type::Bool,
+                        result: Some(Type::Bool),
                         body: Block {
-                            lets: vec![],
-                            value: Box::new(bool(kind)),
+                            statements: vec![],
+                            value: Some(Box::new(bool(kind))),
                         },
                     },
                 );
@@ -2035,17 +1944,17 @@ mod tests {
             kind,
         };
         let branch = |value| Block {
-            lets: vec![],
-            value: Box::new(bool(Kind::Bool(value))),
+            statements: vec![],
+            value: Some(Box::new(bool(Kind::Bool(value)))),
         };
         let [first, second] = [0, 1].map(LocalId);
-        let condition = Kind::Block(Block {
-            lets: vec![Let {
+        let condition = Kind::Control(Control::Block(Block {
+            statements: vec![Statement::Let(Let {
                 local: second,
                 init: bool(Kind::Local(first)),
-            }],
-            value: Box::new(bool(Kind::Local(second))),
-        });
+            })],
+            value: Some(Box::new(bool(Kind::Local(second)))),
+        }));
         let (lowered, _) = function(
             &[],
             &Function {
@@ -2058,14 +1967,14 @@ mod tests {
                         usage: Usage::Read,
                     })
                     .into(),
-                result: Type::Bool,
+                result: Some(Type::Bool),
                 body: Block {
-                    lets: vec![],
-                    value: Box::new(bool(Kind::If {
+                    statements: vec![],
+                    value: Some(Box::new(bool(Kind::Control(Control::If {
                         condition: Box::new(bool(condition)),
                         then: branch(true),
                         otherwise: branch(false),
-                    })),
+                    })))),
                 },
             },
         );
@@ -2093,60 +2002,6 @@ mod tests {
                 then: vec![go::Statement::Return(go::Expr::Bool(true))],
                 otherwise: vec![go::Statement::Return(go::Expr::Bool(false))],
             },
-        ];
-        assert_eq!(lowered.body, expected);
-    }
-
-    #[test]
-    fn when_lower_with_block_at_the_end_of_a_block_then_returns_both_in_one_scope() {
-        let bool = |kind| Expr {
-            ty: Type::Bool,
-            kind,
-        };
-        let [first, second] = [0, 1].map(LocalId);
-        let inner = Block {
-            lets: vec![Let {
-                local: second,
-                init: bool(Kind::Local(first)),
-            }],
-            value: Box::new(bool(Kind::Local(second))),
-        };
-        let (lowered, _) = function(
-            &[],
-            &Function {
-                name: ExportedName::from("f"),
-                parameters: vec![],
-                locals: ["a", "a"]
-                    .map(|name| Local {
-                        name: name.to_string(),
-                        ty: Type::Bool,
-                        usage: Usage::Read,
-                    })
-                    .into(),
-                result: Type::Bool,
-                body: Block {
-                    lets: vec![Let {
-                        local: first,
-                        init: bool(Kind::Bool(true)),
-                    }],
-                    value: Box::new(bool(Kind::Block(inner))),
-                },
-            },
-        );
-        let a = Scope::default().introduce("a");
-        let a2 = Scope::default().introduce("a2");
-        let expected = [
-            go::Statement::Var {
-                name: a.clone(),
-                ty: go::Type::Bool,
-                init: go::Expr::Bool(true),
-            },
-            go::Statement::Var {
-                name: a2.clone(),
-                ty: go::Type::Bool,
-                init: go::Expr::Local(a),
-            },
-            go::Statement::Return(go::Expr::Local(a2)),
         ];
         assert_eq!(lowered.body, expected);
     }
@@ -2220,10 +2075,10 @@ mod tests {
                         ty: Type::String,
                         usage: Usage::Read,
                     }],
-                    result: ty.clone(),
+                    result: Some(ty.clone()),
                     body: Block {
-                        lets: vec![],
-                        value: expr(ty, kind),
+                        statements: vec![],
+                        value: Some(expr(ty, kind)),
                     },
                 },
             );
@@ -2242,8 +2097,8 @@ mod tests {
             })
         };
         let branch = |value| Block {
-            lets: vec![],
-            value: text(value),
+            statements: vec![],
+            value: Some(text(value)),
         };
         let condition = Expr {
             ty: Type::Bool,
@@ -2251,11 +2106,11 @@ mod tests {
         };
         let receiver = Box::new(Expr {
             ty: str.clone(),
-            kind: Kind::If {
+            kind: Kind::Control(Control::If {
                 condition: Box::new(condition),
                 then: branch("a"),
                 otherwise: branch("b"),
-            },
+            }),
         });
         let (lowered, _) = function(
             &[],
@@ -2263,16 +2118,16 @@ mod tests {
                 name: ExportedName::from("f"),
                 parameters: vec![],
                 locals: vec![],
-                result: Type::String,
+                result: Some(Type::String),
                 body: Block {
-                    lets: vec![],
-                    value: Box::new(Expr {
+                    statements: vec![],
+                    value: Some(Box::new(Expr {
                         ty: Type::String,
                         kind: Kind::StrMethod {
                             method: StrMethod::ToString,
                             receiver,
                         },
-                    }),
+                    })),
                 },
             },
         );

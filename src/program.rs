@@ -85,14 +85,16 @@ pub(crate) struct Function {
     pub(crate) name: ExportedName,
     pub(crate) parameters: Vec<LocalId>,
     pub(crate) locals: Vec<Local<Type>>,
-    pub(crate) result: Type,
+    pub(crate) result: Option<Type>,
     pub(crate) body: Block<Type>,
 }
 
 impl Function {
     fn any(&self, holds: &impl Fn(&Type) -> bool) -> bool {
-        let parameter = |id: &LocalId| holds(&self.locals[id.0].ty);
-        holds(&self.result) || self.parameters.iter().any(parameter) || self.body.any(holds)
+        let parameters = self.parameters.iter();
+        let parameters = parameters.map(|id| &self.locals[id.0].ty);
+        let mut signature = parameters.chain(&self.result);
+        signature.any(holds) || self.body.any(holds)
     }
 }
 
@@ -168,8 +170,19 @@ pub(crate) enum Usage {
 
 #[derive(Debug, PartialEq)]
 pub(crate) struct Block<T, I = Integer> {
-    pub(crate) lets: Vec<Let<T, I>>,
-    pub(crate) value: Box<Expr<T, I>>,
+    pub(crate) statements: Vec<Statement<T, I>>,
+    pub(crate) value: Option<Box<Expr<T, I>>>,
+}
+
+#[derive(Debug, PartialEq)]
+pub(crate) enum Statement<T, I = Integer> {
+    Let(Let<T, I>),
+    Evaluate(Expr<T, I>),
+    Call {
+        function: ExportedName,
+        arguments: Vec<Expr<T, I>>,
+    },
+    Control(Control<T, I>),
 }
 
 #[derive(Debug, PartialEq)]
@@ -230,6 +243,11 @@ pub(crate) enum Kind<T, I = Integer> {
         operand: Box<Expr<T, I>>,
         failure: Failure<T>,
     },
+    Control(Control<T, I>),
+}
+
+#[derive(Debug, PartialEq)]
+pub(crate) enum Control<T, I = Integer> {
     If {
         condition: Box<Expr<T, I>>,
         then: Block<T, I>,
@@ -302,13 +320,13 @@ impl<P, M> Constructed<P, M> {
 #[derive(Debug, PartialEq)]
 pub(crate) struct Arm<T, I = Integer> {
     pub(crate) cases: AtLeastOne<Case>,
-    pub(crate) value: Expr<T, I>,
+    pub(crate) body: Block<T, I>,
 }
 
 #[derive(Debug, PartialEq)]
 pub(crate) struct Otherwise<T, I = Integer> {
     pub(crate) binding: Option<LocalId>,
-    pub(crate) value: Box<Expr<T, I>>,
+    pub(crate) body: Block<T, I>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -375,7 +393,9 @@ impl Case {
 
 impl<T, I> Block<T, I> {
     fn any(&self, holds: &impl Fn(&T) -> bool) -> bool {
-        self.lets.iter().any(|Let { init, .. }| init.any(holds)) || self.value.any(holds)
+        let mut statements = self.statements.iter();
+        statements.any(|statement| statement.any(holds))
+            || self.value.iter().any(|value| value.any(holds))
     }
 
     pub(crate) fn map<U, J>(
@@ -384,16 +404,111 @@ impl<T, I> Block<T, I> {
         integer: &impl Fn(I) -> J,
         read: &HashSet<LocalId>,
     ) -> Block<U, J> {
-        let lets = self
-            .lets
-            .into_iter()
-            .map(|Let { local, init }| Let {
-                local,
-                init: init.map(ty, integer, read),
-            })
-            .collect();
-        let value = Box::new(self.value.map(ty, integer, read));
-        Block { lets, value }
+        let statements = self.statements.into_iter();
+        let statements = statements.map(|statement| statement.map(ty, integer, read));
+        let value = self.value.map(|value| value.map(ty, integer, read));
+        Block {
+            statements: statements.collect(),
+            value: value.map(Box::new),
+        }
+    }
+}
+
+impl<T, I> Statement<T, I> {
+    fn any(&self, holds: &impl Fn(&T) -> bool) -> bool {
+        match self {
+            Statement::Let(Let { init, .. }) => init.any(holds),
+            Statement::Evaluate(value) => value.any(holds),
+            Statement::Call { arguments, .. } => arguments.iter().any(|value| value.any(holds)),
+            Statement::Control(control) => control.any(holds),
+        }
+    }
+
+    fn map<U, J>(
+        self,
+        ty: &impl Fn(T) -> U,
+        integer: &impl Fn(I) -> J,
+        read: &HashSet<LocalId>,
+    ) -> Statement<U, J> {
+        match self {
+            Statement::Let(Let { local, init }) => {
+                let init = init.map(ty, integer, read);
+                Statement::Let(Let { local, init })
+            }
+            Statement::Evaluate(value) => Statement::Evaluate(value.map(ty, integer, read)),
+            Statement::Call {
+                function,
+                arguments,
+            } => {
+                let arguments = arguments.into_iter();
+                let arguments = arguments.map(|argument| argument.map(ty, integer, read));
+                Statement::Call {
+                    function,
+                    arguments: arguments.collect(),
+                }
+            }
+            Statement::Control(control) => Statement::Control(control.map(ty, integer, read)),
+        }
+    }
+}
+
+impl<T, I> Control<T, I> {
+    fn any(&self, holds: &impl Fn(&T) -> bool) -> bool {
+        match self {
+            Control::If {
+                condition,
+                then,
+                otherwise,
+            } => condition.any(holds) || then.any(holds) || otherwise.any(holds),
+            Control::Match {
+                subject,
+                arms,
+                otherwise,
+            } => {
+                let otherwise = otherwise.iter().map(|otherwise| &otherwise.body);
+                let mut bodies = arms.iter().map(|arm| &arm.body).chain(otherwise);
+                subject.any(holds) || bodies.any(|body| body.any(holds))
+            }
+            Control::Block(block) => block.any(holds),
+        }
+    }
+
+    fn map<U, J>(
+        self,
+        ty: &impl Fn(T) -> U,
+        integer: &impl Fn(I) -> J,
+        read: &HashSet<LocalId>,
+    ) -> Control<U, J> {
+        match self {
+            Control::If {
+                condition,
+                then,
+                otherwise,
+            } => Control::If {
+                condition: Box::new(condition.map(ty, integer, read)),
+                then: then.map(ty, integer, read),
+                otherwise: otherwise.map(ty, integer, read),
+            },
+            Control::Match {
+                subject,
+                arms,
+                otherwise,
+            } => {
+                let arms = arms.map(|Arm { cases, body }| Arm {
+                    cases: cases.map(|case| case.with_only(read)),
+                    body: body.map(ty, integer, read),
+                });
+                Control::Match {
+                    subject: Box::new(subject.map(ty, integer, read)),
+                    arms: Box::new(arms),
+                    otherwise: otherwise.map(|Otherwise { binding, body }| Otherwise {
+                        binding: binding.filter(|local| read.contains(local)),
+                        body: body.map(ty, integer, read),
+                    }),
+                }
+            }
+            Control::Block(block) => Control::Block(block.map(ty, integer, read)),
+        }
     }
 }
 
@@ -425,21 +540,7 @@ impl<T, I> Expr<T, I> {
                 let payload = constructed.payload();
                 payload.is_some_and(|payload| payload.any(holds))
             }
-            Kind::If {
-                condition,
-                then,
-                otherwise,
-            } => condition.any(holds) || then.any(holds) || otherwise.any(holds),
-            Kind::Match {
-                subject,
-                arms,
-                otherwise,
-            } => {
-                let otherwise = otherwise.iter().map(|otherwise| &*otherwise.value);
-                let mut values = arms.iter().map(|arm| &arm.value).chain(otherwise);
-                subject.any(holds) || values.any(|value| value.any(holds))
-            }
-            Kind::Block(block) => block.any(holds),
+            Kind::Control(control) => control.any(holds),
         };
         inside || holds(&self.ty)
     }
@@ -523,34 +624,7 @@ impl<T, I> Expr<T, I> {
                     Failure::Err(value) => Failure::Err(ty(value)),
                 },
             },
-            Kind::If {
-                condition,
-                then,
-                otherwise,
-            } => Kind::If {
-                condition: Box::new(condition.map(ty, integer, read)),
-                then: then.map(ty, integer, read),
-                otherwise: otherwise.map(ty, integer, read),
-            },
-            Kind::Match {
-                subject,
-                arms,
-                otherwise,
-            } => {
-                let arms = arms.map(|Arm { cases, value }| Arm {
-                    cases: cases.map(|case| case.with_only(read)),
-                    value: value.map(ty, integer, read),
-                });
-                Kind::Match {
-                    subject: Box::new(subject.map(ty, integer, read)),
-                    arms: Box::new(arms),
-                    otherwise: otherwise.map(|Otherwise { binding, value }| Otherwise {
-                        binding: binding.filter(|local| read.contains(local)),
-                        value: Box::new(value.map(ty, integer, read)),
-                    }),
-                }
-            }
-            Kind::Block(block) => Kind::Block(block.map(ty, integer, read)),
+            Kind::Control(control) => Kind::Control(control.map(ty, integer, read)),
         };
         Expr {
             ty: ty(self.ty),

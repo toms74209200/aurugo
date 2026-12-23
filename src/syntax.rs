@@ -49,7 +49,7 @@ pub(crate) struct Field {
 pub(crate) struct Function {
     pub(crate) name: Name,
     pub(crate) parameters: Vec<Parameter>,
-    pub(crate) result: Type,
+    pub(crate) result: Option<Type>,
     pub(crate) body: Block,
 }
 
@@ -73,8 +73,15 @@ pub(crate) struct NamedType {
 
 #[derive(Debug, PartialEq)]
 pub(crate) struct Block {
-    pub(crate) lets: Vec<Let>,
-    pub(crate) value: Box<Expr>,
+    pub(crate) statements: Vec<Statement>,
+    pub(crate) value: Option<Box<Expr>>,
+}
+
+#[derive(Debug, PartialEq)]
+pub(crate) enum Statement {
+    Let(Let),
+    Expression(Expr),
+    Unit(Expr),
 }
 
 #[derive(Debug, PartialEq)]

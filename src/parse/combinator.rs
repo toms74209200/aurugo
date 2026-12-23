@@ -1,4 +1,5 @@
 use std::convert::identity;
+use std::ops::ControlFlow;
 
 use crate::parse::lexer::Token;
 
@@ -157,6 +158,13 @@ pub(crate) fn optional<'a, T>(parser: impl Parser<'a, T>) -> impl Parser<'a, Opt
     }
 }
 
+pub(crate) fn ahead<'a, T>(parser: impl Parser<'a, T>) -> impl Parser<'a, ()> {
+    move |input: Input<'a>| {
+        parser(input)?;
+        Ok(((), input))
+    }
+}
+
 fn repeat<'a, T>(
     parser: impl Parser<'a, T>,
     goes_on: impl Fn(&T) -> bool,
@@ -176,6 +184,22 @@ fn repeat<'a, T>(
 
 pub(crate) fn many<'a, T>(parser: impl Parser<'a, T>) -> impl Parser<'a, Vec<T>> {
     repeat(parser, |_| true)
+}
+
+pub(crate) fn until_break<'a, T, B>(
+    parser: impl Parser<'a, ControlFlow<B, T>>,
+) -> impl Parser<'a, (Vec<T>, B)> {
+    move |mut input| {
+        let mut values = Vec::new();
+        loop {
+            let (step, rest) = parser(input)?;
+            input = rest;
+            match step {
+                ControlFlow::Continue(value) => values.push(value),
+                ControlFlow::Break(last) => return Ok(((values, last), input)),
+            }
+        }
+    }
 }
 
 pub(crate) fn separated<'a, T>(
@@ -387,6 +411,39 @@ mod tests {
             let pairs = many(sequence((symbol("("), symbol(")")), |_| ()));
             let parsed = pairs(Input::new(&tokens));
             let parsed = parsed.map(|(values, rest)| (values.len(), rest.tokens.len()));
+            assert_eq!(parsed, expected, "{source}");
+        }
+    }
+
+    #[test]
+    fn when_ahead_with_token_then_returns_without_reading_it() {
+        for (source, is_ahead) in [("( ;", true), ("; (", false)] {
+            let tokens = lex(source);
+            let parsed = ahead(symbol("("))(Input::new(&tokens));
+            let unread = parsed.ok().map(|(_, rest)| rest.tokens.len());
+            assert_eq!(unread, is_ahead.then_some(2), "{source}");
+        }
+    }
+
+    #[test]
+    fn when_until_break_with_steps_then_returns_the_values_before_the_break() {
+        let declined = Failure::Declined(Unexpected {
+            unread: 1,
+            expected: ")",
+        });
+        let cases = [
+            (")", Ok((0, 0))),
+            ("( ( ) (", Ok((2, 1))),
+            ("( ;", Err(declined)),
+        ];
+        for (source, expected) in cases {
+            let tokens = lex(source);
+            let step = either((
+                map(symbol("("), ControlFlow::Continue),
+                map(symbol(")"), ControlFlow::Break),
+            ));
+            let parsed = until_break(step)(Input::new(&tokens));
+            let parsed = parsed.map(|((values, ()), rest)| (values.len(), rest.tokens.len()));
             assert_eq!(parsed, expected, "{source}");
         }
     }

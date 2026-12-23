@@ -6,9 +6,10 @@ use crate::library::Constructor;
 use crate::names::ExportedName;
 use crate::primitive::Sign;
 use crate::program::{
-    Arm, Block, Case, Constant, Constructed, Expr, Kind, Let, LocalId, Otherwise, Pattern,
+    Arm, Block, Case, Constant, Constructed, Control, Let, LocalId, Otherwise, Pattern, Statement,
 };
-use crate::resolve::inference::{Inference, OpenExpr, OpenField, OpenVariant, common};
+use crate::resolve::inference::statements::Evaluated;
+use crate::resolve::inference::{Inference, OpenField, OpenVariant};
 use crate::resolve::integer;
 use crate::resolve::unknowns::{Inferred, Literal, Slot, Unknown, Unknowns, Value};
 use crate::syntax;
@@ -42,7 +43,7 @@ impl Matched {
 struct WrittenArm {
     line: usize,
     pattern: Pattern,
-    value: OpenExpr,
+    body: Evaluated,
     reads: Vec<LocalId>,
 }
 
@@ -100,13 +101,13 @@ struct Reached {
 }
 
 impl Reached {
-    fn new(cases: AtLeastOne<Case>, value: OpenExpr, reads: Vec<LocalId>) -> Self {
+    fn new(cases: AtLeastOne<Case>, body: Block<Inferred, Unknown>, reads: Vec<LocalId>) -> Self {
         let mut covered = Covered::default();
         covered.add(&cases.first);
         let first = cases.first;
         let more = covered.add_new(cases.more);
         let cases = AtLeastOne { first, more };
-        let first = Arm { cases, value };
+        let first = Arm { cases, body };
         let more = Vec::new();
         Reached {
             arms: AtLeastOne { first, more },
@@ -117,18 +118,17 @@ impl Reached {
     }
 
     fn followed_by(mut self, arm: WrittenArm) -> Self {
-        let value = arm.value;
+        let body = arm.body.into();
         match (&self.otherwise, arm.pattern) {
             (Some(_), _) => return self,
             (None, Pattern::Anything(binding)) => {
-                let value = Box::new(value);
-                self.otherwise = Some(Otherwise { binding, value });
+                self.otherwise = Some(Otherwise { binding, body });
             }
             (None, Pattern::Cases(cases)) => {
                 let Some(cases) = AtLeastOne::new(self.covered.add_new(cases)) else {
                     return self;
                 };
-                self.arms.more.push(Arm { cases, value });
+                self.arms.more.push(Arm { cases, body });
             }
         }
         self.reads.extend(arm.reads);
@@ -142,7 +142,7 @@ impl Inference<'_> {
         subject: &syntax::Expr,
         arms: &AtLeastOne<syntax::Arm>,
         expected: Option<Inferred>,
-    ) -> Result<OpenExpr, Error> {
+    ) -> Result<Evaluated, Error> {
         let subject = Box::new(self.expr(subject, None)?);
         let first = self.arm(&arms.first, subject.ty, expected)?;
         let more = arms
@@ -150,15 +150,11 @@ impl Inference<'_> {
             .iter()
             .map(|arm| self.arm(arm, subject.ty, expected));
         let more: Vec<WrittenArm> = more.collect::<Result<_, _>>()?;
-        let types = more.iter().map(|arm| arm.value.ty);
-        let ty = types.fold(first.value.ty, |first, second| {
-            common(&self.unknowns, first, second)
-        });
-        for arm in std::iter::once(&first).chain(&more) {
-            self.coerce(arm.line, arm.value.ty, ty)?;
-        }
+        let end = more.iter().try_fold(first.body.ty(), |end, arm| {
+            self.joined(arm.line, end, arm.body.ty())
+        })?;
 
-        let kind = match first.pattern {
+        let control = match first.pattern {
             Pattern::Anything(binding) => {
                 self.reads.extend(first.reads);
                 let local = binding.unwrap_or_else(|| {
@@ -166,23 +162,25 @@ impl Inference<'_> {
                     LocalId(self.locals.len() - 1)
                 });
                 let init = *subject;
-                Kind::Block(Block {
-                    lets: vec![Let { local, init }],
-                    value: Box::new(first.value),
-                })
+                let binding = Statement::Let(Let { local, init });
+                let statements = [binding].into_iter().chain(first.body.statements);
+                return Ok(Evaluated {
+                    statements: statements.collect(),
+                    end: first.body.end,
+                });
             }
             Pattern::Cases(cases) => {
-                let first = Reached::new(cases, first.value, first.reads);
+                let first = Reached::new(cases, first.body.into(), first.reads);
                 let reached = more.into_iter().fold(first, Reached::followed_by);
                 self.reads.extend(reached.reads);
-                Kind::Match {
+                Control::Match {
                     subject,
                     arms: Box::new(reached.arms),
                     otherwise: reached.otherwise,
                 }
             }
         };
-        Ok(Expr { ty, kind })
+        Ok(Evaluated::of(control, end))
     }
 
     fn arm(
@@ -194,13 +192,13 @@ impl Inference<'_> {
         let outside = self.visible.len();
         let pattern = self.pattern(&source.alternatives, Matched::Owned(subject), outside)?;
         let before = std::mem::take(&mut self.reads);
-        let value = self.expr(&source.value, expected)?;
+        let body = self.evaluated(&source.value, expected)?;
         let reads = std::mem::replace(&mut self.reads, before);
         self.visible.truncate(outside);
         Ok(WrittenArm {
             line: source.value.line,
             pattern,
-            value,
+            body,
             reads,
         })
     }
@@ -485,7 +483,7 @@ mod tests {
     use super::*;
     use crate::parse::parse;
     use crate::primitive::Integer;
-    use crate::program::{Function, Type, TypeId, Usage};
+    use crate::program::{Expr, Function, Kind, Type, TypeId, Usage};
     use crate::resolve::resolve;
     use std::rc::Rc;
 
@@ -560,10 +558,10 @@ mod tests {
                 fn f(a: {ty}) -> bool {{ match a {{ {pattern} => true, _ => false }} }}"
             );
             let program = resolve(&parse(&source).unwrap()).unwrap();
-            let found = &program.functions[0].body.value.kind;
+            let found = &program.functions[0].body.value.as_ref().unwrap().kind;
             let is_expected = matches!(
                 found,
-                Kind::Match { arms, .. } if arms.first.cases == expected
+                Kind::Control(Control::Match { arms, .. }) if arms.first.cases == expected
             );
             assert!(is_expected, "{pattern}: {found:?}");
         }
@@ -612,10 +610,10 @@ mod tests {
             let source =
                 format!("fn f(a: {ty}) -> bool {{ match a {{ {pattern} => true, _ => false }} }}");
             let program = resolve(&parse(&source).unwrap()).unwrap();
-            let found = &program.functions[0].body.value.kind;
+            let found = &program.functions[0].body.value.as_ref().unwrap().kind;
             let is_expected = matches!(
                 found,
-                Kind::Match { arms, .. } if arms.first.cases.first == Case::Constructed(expected)
+                Kind::Control(Control::Match { arms, .. }) if arms.first.cases.first == Case::Constructed(expected)
             );
             assert!(is_expected, "{pattern}: {found:?}");
         }
@@ -760,16 +758,20 @@ mod tests {
                 first: variant("EA", [("Field0", 1), ("Field1", 2)]),
                 more: vec![variant("EB", [("C", 2), ("B", 1)])],
             },
-            value: Expr {
-                ty: Type::Integer(Integer::U8),
-                kind: Kind::Call {
-                    function: ExportedName::from("g"),
-                    arguments: vec![local(1), local(2)],
-                },
+            body: Block {
+                statements: vec![],
+                value: Some(Box::new(Expr {
+                    ty: Type::Integer(Integer::U8),
+                    kind: Kind::Call {
+                        function: ExportedName::from("g"),
+                        arguments: vec![local(1), local(2)],
+                    },
+                })),
             },
         };
-        let found = &body.value.kind;
-        let is_expected = matches!(found, Kind::Match { arms, .. } if arms.first == expected);
+        let found = &body.value.as_ref().unwrap().kind;
+        let is_expected =
+            matches!(found, Kind::Control(Control::Match { arms, .. }) if arms.first == expected);
         assert!(is_expected, "{found:?}");
     }
 
@@ -799,10 +801,10 @@ mod tests {
                 )],
             },
         ];
-        let found = &program.functions[0].body.value.kind;
+        let found = &program.functions[0].body.value.as_ref().unwrap().kind;
         let is_expected = matches!(
             found,
-            Kind::Match { arms, otherwise: Some(Otherwise { binding: None, .. }), .. }
+            Kind::Control(Control::Match { arms, otherwise: Some(Otherwise { binding: None, .. }), .. })
                 if arms.iter().map(|arm| &arm.cases.first).eq(&expected)
         );
         assert!(is_expected, "{found:?}");
@@ -812,13 +814,24 @@ mod tests {
     fn when_matching_with_binding_named_as_local_then_returns_the_local_after_the_arm() {
         let source = "fn f(a: u8, b: u8) -> u8 { let c = match b { 0 => 1, a => a }; a }";
         let program = resolve(&parse(source).unwrap()).unwrap();
-        let Block { lets, value } = &program.functions[0].body;
+        let Block { statements, value } = &program.functions[0].body;
+        let local = |local| {
+            Some(Box::new(Expr {
+                ty: Type::Integer(Integer::U8),
+                kind: Kind::Local(LocalId(local)),
+            }))
+        };
         assert!(matches!(
-            &lets[0].init.kind,
-            Kind::Match { otherwise: Some(Otherwise { value, .. }), .. }
-                if value.kind == Kind::Local(LocalId(2))
+            &statements[..],
+            [Statement::Let(Let {
+                init: Expr {
+                    kind: Kind::Control(Control::Match { otherwise: Some(Otherwise { body, .. }), .. }),
+                    ..
+                },
+                ..
+            })] if body.value == local(2)
         ));
-        assert_eq!(value.kind, Kind::Local(LocalId(0)));
+        assert_eq!(*value, local(0));
     }
 
     #[test]
@@ -849,10 +862,10 @@ mod tests {
                 magnitude,
             });
             let expected: Vec<Kind<Type>> = expected.collect();
-            let found = &program.functions[0].body.value.kind;
+            let found = &program.functions[0].body.value.as_ref().unwrap().kind;
             let is_expected = matches!(
                 found,
-                Kind::Match { arms, .. } if arms.iter().map(|arm| &arm.value.kind).eq(&expected)
+                Kind::Control(Control::Match { arms, .. }) if arms.iter().map(|arm| &arm.body.value.as_ref().unwrap().kind).eq(&expected)
             );
             assert!(is_expected, "{arms}: {found:?}");
         }
@@ -867,8 +880,8 @@ mod tests {
             magnitude: 2,
         });
         assert!(matches!(
-            &program.functions[0].body.value.kind,
-            Kind::Match { arms, .. } if arms.more[0].cases.iter().eq([&two])
+            &program.functions[0].body.value.as_ref().unwrap().kind,
+            Kind::Control(Control::Match { arms, .. }) if arms.more[0].cases.iter().eq([&two])
         ));
     }
 
@@ -889,26 +902,26 @@ mod tests {
     }
 
     #[test]
-    fn when_matching_with_only_one_arm_for_every_value_then_returns_block() {
+    fn when_matching_with_only_one_arm_for_every_value_then_returns_let_before_its_value() {
         let cases = [("b", "b"), ("_", "value")];
         for (pattern, name) in cases {
             let source = format!("fn f(a: u8) -> bool {{ match a {{ {pattern} => true }} }}");
             let program = resolve(&parse(&source).unwrap()).unwrap();
             let Function { locals, body, .. } = &program.functions[0];
-            let expected = Kind::Block(Block {
-                lets: vec![Let {
+            let expected = Block {
+                statements: vec![Statement::Let(Let {
                     local: LocalId(1),
                     init: Expr {
                         ty: Type::Integer(Integer::U8),
                         kind: Kind::Local(LocalId(0)),
                     },
-                }],
-                value: Box::new(Expr {
+                })],
+                value: Some(Box::new(Expr {
                     ty: Type::Bool,
                     kind: Kind::Bool(true),
-                }),
-            });
-            assert_eq!(body.value.kind, expected, "{pattern}");
+                })),
+            };
+            assert_eq!(*body, expected, "{pattern}");
             assert_eq!(locals[1].name, name);
         }
     }

@@ -32,7 +32,7 @@ pub(crate) enum Content {
 pub(crate) struct Function {
     pub(crate) name: ExportedName,
     pub(crate) parameters: Vec<(LocalName, Type)>,
-    pub(crate) result: Type,
+    pub(crate) result: Option<Type>,
     pub(crate) body: Vec<Statement>,
 }
 
@@ -62,7 +62,11 @@ pub(crate) enum Statement {
         name: LocalName,
         value: Expr,
     },
-    Discard(LocalName),
+    Discard(Expr),
+    Call {
+        callee: Callee,
+        arguments: Vec<Expr>,
+    },
     Return(Expr),
     If {
         condition: Expr,
@@ -217,7 +221,11 @@ impl Display for File {
                 .collect();
             let parameters = parameters.join(", ");
             let Function { name, result, .. } = function;
-            write!(f, "\nfunc {name}({parameters}) {result} {{\n")?;
+            write!(f, "\nfunc {name}({parameters}) ")?;
+            if let Some(result) = result {
+                write!(f, "{result} ")?;
+            }
+            f.write_str("{\n")?;
             for statement in &function.body {
                 statement.write(f, 1)?;
             }
@@ -486,7 +494,12 @@ impl Statement {
             Statement::Var { name, ty, init } => writeln!(f, "{indent}var {name} {ty} = {init}"),
             Statement::Declare { name, ty } => writeln!(f, "{indent}var {name} {ty}"),
             Statement::Assign { name, value } => writeln!(f, "{indent}{name} = {value}"),
-            Statement::Discard(name) => writeln!(f, "{indent}_ = {name}"),
+            Statement::Discard(value) => writeln!(f, "{indent}_ = {value}"),
+            Statement::Call { callee, arguments } => {
+                f.write_str(&indent)?;
+                write_call(f, callee, arguments, Spacing::Wide)?;
+                f.write_str("\n")
+            }
             Statement::Return(value) => writeln!(f, "{indent}return {value}"),
             Statement::If {
                 condition,
@@ -575,6 +588,26 @@ fn write_cases<T: Display>(
         statement.write(f, depth + 1)?;
     }
     writeln!(f, "{indent}}}")
+}
+
+fn write_call(
+    f: &mut Formatter<'_>,
+    callee: &Callee,
+    arguments: &[Expr],
+    spacing: Spacing,
+) -> Result {
+    let spacing = match arguments.len() {
+        0 | 1 => spacing,
+        _ => Spacing::Tight,
+    };
+    write!(f, "{callee}(")?;
+    for (index, argument) in arguments.iter().enumerate() {
+        if index > 0 {
+            f.write_str(", ")?;
+        }
+        argument.write(f, Precedence::Lowest, spacing, Place::Anywhere)?;
+    }
+    f.write_str(")")
 }
 
 #[derive(PartialEq, PartialOrd)]
@@ -757,20 +790,7 @@ impl Expr {
                 let (sign, magnitude) = (*sign, *magnitude);
                 write!(f, "{symbol}{}", Expr::Integer { sign, magnitude })
             }
-            Expr::Call { callee, arguments } => {
-                let spacing = match arguments.len() {
-                    0 | 1 => spacing,
-                    _ => Spacing::Tight,
-                };
-                write!(f, "{callee}(")?;
-                for (index, argument) in arguments.iter().enumerate() {
-                    if index > 0 {
-                        f.write_str(", ")?;
-                    }
-                    argument.write(f, Precedence::Lowest, spacing, Place::Anywhere)?;
-                }
-                f.write_str(")")
-            }
+            Expr::Call { callee, arguments } => write_call(f, callee, arguments, spacing),
             Expr::Struct { name, fields } => {
                 if place == Place::BeforeBlock {
                     return write!(f, "({self})");
@@ -938,7 +958,7 @@ mod tests {
             functions: vec![Function {
                 name: ExportedName::from("f"),
                 parameters: vec![],
-                result: Type::Bool,
+                result: Some(Type::Bool),
                 body: vec![statement],
             }],
             library: vec![],
@@ -1291,7 +1311,7 @@ mod tests {
                 functions: vec![Function {
                     name: ExportedName::from("f"),
                     parameters: vec![],
-                    result: Type::Bool,
+                    result: Some(Type::Bool),
                     body: vec![statement],
                 }],
                 library: vec![],
@@ -1362,7 +1382,7 @@ mod tests {
                     ty: Type::Bool,
                     init: Expr::Bool(true),
                 },
-                Statement::Discard(Scope::default().introduce("c")),
+                Statement::Discard(Expr::Local(Scope::default().introduce("c"))),
                 Statement::Declare {
                     name: Scope::default().introduce("d"),
                     ty: Type::Bool,
@@ -1384,13 +1404,13 @@ mod tests {
                         (Scope::default().introduce("a"), Type::Bool),
                         (Scope::default().introduce("b"), Type::Bool),
                     ],
-                    result: Type::Bool,
+                    result: Some(Type::Bool),
                     body: vec![outer],
                 },
                 Function {
                     name: ExportedName::from("Second"),
                     parameters: vec![],
-                    result: Type::Bool,
+                    result: Some(Type::Bool),
                     body: vec![Statement::Return(Expr::Bool(true))],
                 },
             ],
@@ -1495,7 +1515,7 @@ mod tests {
                 functions: vec![Function {
                     name: ExportedName::from("f"),
                     parameters: vec![],
-                    result: Type::Bool,
+                    result: Some(Type::Bool),
                     body: vec![Statement::If {
                         condition,
                         then: vec![],
