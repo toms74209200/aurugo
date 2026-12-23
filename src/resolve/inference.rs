@@ -52,7 +52,6 @@ enum OpenVariant {
     Constructed(Constructed<Slot, Slot>),
 }
 
-#[derive(Clone, Copy)]
 enum Meant<'a> {
     Struct(TypeId, &'a ExportedName, &'a [Field]),
     Variant(TypeId, Variant<'a>),

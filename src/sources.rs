@@ -4,19 +4,19 @@ use crate::error::{Error, Reason};
 use crate::parse::parse;
 use crate::syntax::{File, Module, ModuleBody, Visible};
 
-#[derive(Debug, Default, PartialEq)]
+#[derive(Debug, Default)]
 pub(crate) struct Sources {
     files: Vec<Source>,
     lines: usize,
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Debug)]
 struct Source {
     path: PathBuf,
     lines_before: usize,
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Debug)]
 pub struct Refusal {
     pub(crate) sources: Sources,
     pub(crate) error: Error,

@@ -23,7 +23,7 @@ pub(super) enum NamedItem<'a> {
     Library(String),
 }
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub(super) struct FreeFunction(pub(super) usize);
 
 #[derive(Clone, PartialEq)]
