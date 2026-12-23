@@ -14,7 +14,7 @@ use crate::lower::derived::Support;
 use crate::lower::loops::{Enclosing, Innermost};
 use crate::lower::places::Taken;
 use crate::lower::statements::Destination;
-use crate::names::{ExportedName, HelperName, LocalName, PackageName, Scope};
+use crate::names::{ExportedName, HelperName, LocalName, Package, PackageName, Scope};
 use crate::primitive::{Arithmetic, Derived, Division, Equality, Integer, Operator, Sign};
 use crate::program::{
     Call, Callee, Content, Definition, Expr, Failure, Function, Interface, Kind, Local, LocalId,
@@ -748,7 +748,7 @@ impl Lowering<'_, '_> {
                         arguments: vec![count],
                     },
                 };
-                self.support.packages.insert(go::Package::Slices);
+                self.support.packages.insert(Package::Slices);
                 let repeated = go::Expr::Call {
                     callee: go::Callee::Repeat,
                     arguments: vec![literal, count],

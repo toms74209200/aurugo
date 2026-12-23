@@ -3,7 +3,7 @@ use std::fmt::{Display, Formatter, Result};
 
 use crate::at_least_one::AtLeastOne;
 use crate::library::{Constructor, LibraryType, NEW_BOX};
-use crate::names::{ExportedName, HelperName, LocalName, PackageName};
+use crate::names::{ExportedName, HelperName, LocalName, Package, PackageName, Predeclared};
 use crate::primitive::{Derived, Division, Equality, Integer, Logical, Operator, Ordering, Sign};
 
 #[derive(Debug, PartialEq)]
@@ -14,12 +14,6 @@ pub(crate) struct File {
     pub(crate) library: Vec<LibraryType>,
     pub(crate) helpers: BTreeSet<HelperName>,
     pub(crate) packages: BTreeSet<Package>,
-}
-
-#[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub(crate) enum Package {
-    Maps,
-    Slices,
 }
 
 #[derive(Debug, PartialEq)]
@@ -622,9 +616,9 @@ impl Callee {
                 helper,
                 type_argument: None,
             } => write!(f, "{helper}"),
-            Callee::Len | Callee::LenOfMap => f.write_str("len"),
-            Callee::Append => f.write_str("append"),
-            Callee::Delete => f.write_str("delete"),
+            Callee::Len | Callee::LenOfMap => write!(f, "{}", Predeclared::Len),
+            Callee::Append => write!(f, "{}", Predeclared::Append),
+            Callee::Delete => write!(f, "{}", Predeclared::Delete),
             Callee::Repeat => write!(f, "{}.Repeat", Package::Slices),
             Callee::Derived { derived, by } => f.write_str(&by.of_function(*derived)),
             Callee::Conversion(ty) => write!(f, "{ty}"),
@@ -637,17 +631,8 @@ impl Callee {
                 type_argument: None,
             } => f.write_str(constructor.name()),
             Callee::NewBox => f.write_str(NEW_BOX),
-            Callee::New => f.write_str("new"),
+            Callee::New => write!(f, "{}", Predeclared::New),
         }
-    }
-}
-
-impl Display for Package {
-    fn fmt(&self, f: &mut Formatter<'_>) -> Result {
-        f.write_str(match self {
-            Package::Maps => "maps",
-            Package::Slices => "slices",
-        })
     }
 }
 
@@ -973,19 +958,19 @@ impl Derivation {
 
 impl Display for Type {
     fn fmt(&self, f: &mut Formatter<'_>) -> Result {
-        f.write_str(match self {
-            Type::Bool => "bool",
-            Type::Integer(Integer::I8) => "int8",
-            Type::Integer(Integer::I16) => "int16",
-            Type::Integer(Integer::I32) => "int32",
-            Type::Integer(Integer::I64) => "int64",
-            Type::Integer(Integer::Isize) => "int",
-            Type::Integer(Integer::U8) => "uint8",
-            Type::Integer(Integer::U16) => "uint16",
-            Type::Integer(Integer::U32) => "uint32",
-            Type::Integer(Integer::U64) => "uint64",
-            Type::Integer(Integer::Usize) => "uint",
-            Type::String => "string",
+        let predeclared = match self {
+            Type::Bool => Predeclared::Bool,
+            Type::Integer(Integer::I8) => Predeclared::Int8,
+            Type::Integer(Integer::I16) => Predeclared::Int16,
+            Type::Integer(Integer::I32) => Predeclared::Int32,
+            Type::Integer(Integer::I64) => Predeclared::Int64,
+            Type::Integer(Integer::Isize) => Predeclared::Int,
+            Type::Integer(Integer::U8) => Predeclared::Uint8,
+            Type::Integer(Integer::U16) => Predeclared::Uint16,
+            Type::Integer(Integer::U32) => Predeclared::Uint32,
+            Type::Integer(Integer::U64) => Predeclared::Uint64,
+            Type::Integer(Integer::Usize) => Predeclared::Uint,
+            Type::String => Predeclared::String,
             Type::Named(name) => return write!(f, "{name}"),
             Type::Option(value) => {
                 return write!(f, "{}[{value}]", LibraryType::Option.name());
@@ -997,7 +982,8 @@ impl Display for Type {
             Type::Map(key, value) => return write!(f, "map[{key}]{value}"),
             Type::Pointer(to) => return write!(f, "*{to}"),
             Type::Box(inside) => return write!(f, "{}[{inside}]", LibraryType::Box.name()),
-        })
+        };
+        write!(f, "{predeclared}")
     }
 }
 
@@ -1113,7 +1099,7 @@ impl Statement {
                 let value = value.as_ref().map_or("_".to_string(), LocalName::to_string);
                 writeln!(f, "{indent}{value}, {holds} := {subject}.({variant})")
             }
-            Statement::Panic => writeln!(f, "{indent}panic(\"unreachable\")"),
+            Statement::Panic => writeln!(f, "{indent}{}(\"unreachable\")", Predeclared::Panic),
             Statement::Block(inside) => {
                 writeln!(f, "{indent}{{")?;
                 for statement in inside {
@@ -1495,7 +1481,8 @@ impl Expr {
         place: Place,
     ) -> Result {
         match self {
-            Expr::Bool(value) => write!(f, "{value}"),
+            Expr::Bool(true) => write!(f, "{}", Predeclared::True),
+            Expr::Bool(false) => write!(f, "{}", Predeclared::False),
             Expr::Integer {
                 sign: Sign::Positive,
                 magnitude,

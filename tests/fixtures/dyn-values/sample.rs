@@ -245,11 +245,11 @@ pub fn counted(kind: u32, by: u32) -> u32 {
 }
 
 pub fn copied(by: u32) -> u32 {
-    let mut tally = Tally { total: 1 };
-    let mut boxed: Box<dyn Count> = Box::new(tally);
+    let mut new = Tally { total: 1 };
+    let mut boxed: Box<dyn Count> = Box::new(new);
     boxed.add(by);
-    tally.add(1);
-    boxed.count() * 10 + tally.count()
+    new.add(1);
+    boxed.count() * 10 + new.count()
 }
 
 pub fn replaced(by: u32) -> u32 {

@@ -28,11 +28,6 @@ const KEYWORDS: [&str; 25] = [
     "var",
 ];
 
-const PREDECLARED: [&str; 20] = [
-    "append", "bool", "delete", "false", "int", "int16", "int32", "int64", "int8", "len", "maps",
-    "panic", "slices", "string", "true", "uint", "uint16", "uint32", "uint64", "uint8",
-];
-
 #[derive(Debug, Clone, PartialEq)]
 pub struct PackageName(String);
 
@@ -100,28 +95,60 @@ impl ExportedName {
     }
 }
 
-macro_rules! helper_names {
-    ($($helper:ident $text:literal),+) => {
-        #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-        pub(crate) enum HelperName {
-            $($helper),+
+macro_rules! names_of_go {
+    ($(#[$derive:meta])* $names:ident { $($name:ident $text:literal),+ $(,)? }) => {
+        $(#[$derive])*
+        pub(crate) enum $names {
+            $($name),+
         }
 
-        impl HelperName {
+        impl $names {
             const ALL: &[&str] = &[$($text),+];
         }
 
-        impl std::fmt::Display for HelperName {
+        impl std::fmt::Display for $names {
             fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
                 f.write_str(match self {
-                    $(HelperName::$helper => $text),+
+                    $($names::$name => $text),+
                 })
             }
         }
     };
 }
 
-helper_names!(
+names_of_go!(Predeclared {
+    Append "append",
+    Bool "bool",
+    Delete "delete",
+    False "false",
+    Int "int",
+    Int8 "int8",
+    Int16 "int16",
+    Int32 "int32",
+    Int64 "int64",
+    Len "len",
+    New "new",
+    Panic "panic",
+    String "string",
+    True "true",
+    Uint "uint",
+    Uint8 "uint8",
+    Uint16 "uint16",
+    Uint32 "uint32",
+    Uint64 "uint64",
+});
+
+names_of_go!(
+    #[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
+    Package {
+        Maps "maps",
+        Slices "slices",
+    }
+);
+
+names_of_go!(
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+    HelperName {
     Add "add",
     Sub "sub",
     Mul "mul",
@@ -145,7 +172,8 @@ helper_names!(
     CloneSlices "cloneSlices",
     CloneMaps "cloneMaps",
     CloneOptions "cloneOptions",
-    CloneResults "cloneResults"
+    CloneResults "cloneResults",
+    }
 );
 
 impl HelperName {
@@ -206,7 +234,8 @@ pub(crate) struct Outside(usize);
 impl Scope {
     pub(crate) fn introduce(&mut self, rust_name: &str) -> LocalName {
         let reserved = KEYWORDS.contains(&rust_name)
-            || PREDECLARED.contains(&rust_name)
+            || Predeclared::ALL.contains(&rust_name)
+            || Package::ALL.contains(&rust_name)
             || HelperName::ALL.contains(&rust_name)
             || rust_name.starts_with(char::is_uppercase);
         let base = if reserved {
@@ -302,7 +331,7 @@ mod tests {
 
     #[test]
     fn when_introduce_with_names_in_scope_then_returns_free_name() {
-        let cases: [(&str, &[&str], &str); 11] = [
+        let cases: [(&str, &[&str], &str); 13] = [
             ("x", &[], "x"),
             ("x", &["x"], "x2"),
             ("x", &["x", "x"], "x3"),
@@ -312,6 +341,8 @@ mod tests {
             ("string", &[], "string_"),
             ("len", &[], "len_"),
             ("panic", &[], "panic_"),
+            ("new", &[], "new_"),
+            ("slices", &[], "slices_"),
             ("add", &[], "add_"),
             ("Max", &[], "Max_"),
         ];

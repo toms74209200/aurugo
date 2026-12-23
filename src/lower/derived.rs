@@ -4,7 +4,7 @@ use crate::at_least_one::AtLeastOne;
 use crate::go;
 use crate::lower::matching::joined;
 use crate::lower::{Named, boxed, member, ty};
-use crate::names::{ExportedName, HelperName, LocalName, Scope};
+use crate::names::{ExportedName, HelperName, LocalName, Package, Scope};
 use crate::primitive::{Derived, Equality, Logical, Operator};
 use crate::program::{Content, Definition, Storage, StoredField, Type};
 
@@ -12,7 +12,7 @@ use crate::program::{Content, Definition, Storage, StoredField, Type};
 pub(super) struct Support<'a> {
     pub(super) named: Named<'a>,
     pub(super) helpers: BTreeSet<HelperName>,
-    pub(super) packages: BTreeSet<go::Package>,
+    pub(super) packages: BTreeSet<Package>,
 }
 
 impl Support<'_> {
@@ -68,10 +68,10 @@ impl Support<'_> {
         match &by {
             go::Derivation::Method(_) => {}
             go::Derivation::Slice(_) => {
-                self.packages.insert(go::Package::Slices);
+                self.packages.insert(Package::Slices);
             }
             go::Derivation::Map(..) => {
-                self.packages.insert(go::Package::Maps);
+                self.packages.insert(Package::Maps);
             }
             go::Derivation::Parts(whole) => {
                 self.helpers.insert(whole.helper(derived));
