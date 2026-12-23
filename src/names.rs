@@ -57,7 +57,7 @@ impl std::fmt::Display for PackageName {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(crate) struct ExportedName(String);
 
 impl std::fmt::Display for ExportedName {
@@ -90,6 +90,21 @@ impl ExportedName {
         ExportedName(format!("{definition}{inside}"))
     }
 
+    pub(crate) fn free(&self, is_taken: &impl Fn(&ExportedName) -> bool) -> ExportedName {
+        match is_taken(self) {
+            true => self.numbered(2, is_taken),
+            false => self.clone(),
+        }
+    }
+
+    fn numbered(&self, number: usize, is_taken: &impl Fn(&ExportedName) -> bool) -> ExportedName {
+        let name = ExportedName(format!("{self}{number}"));
+        match is_taken(&name) {
+            true => self.numbered(number + 1, is_taken),
+            false => name,
+        }
+    }
+
     pub(crate) fn getter(&self) -> Self {
         ExportedName(format!("Get{self}"))
     }
@@ -117,8 +132,10 @@ macro_rules! names_of_go {
 }
 
 names_of_go!(Predeclared {
+    Any "any",
     Append "append",
     Bool "bool",
+    Comparable "comparable",
     Delete "delete",
     False "false",
     Int "int",
@@ -141,6 +158,7 @@ names_of_go!(Predeclared {
 names_of_go!(
     #[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
     Package {
+        Cmp "cmp",
         Maps "maps",
         Slices "slices",
     }
@@ -284,6 +302,7 @@ impl Scope {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::hash::{BuildHasher, RandomState};
 
     #[test]
     fn when_package_name_with_valid_text_then_returns_it() {
@@ -327,6 +346,26 @@ mod tests {
     fn when_inside_with_rust_names_then_returns_the_definition_first() {
         let name = ExportedName::inside("line_kind", "Two_words");
         assert_eq!(name.to_string(), "LineKindTwoWords");
+    }
+
+    #[test]
+    fn when_free_with_taken_names_then_returns_the_first_free_name() {
+        let base = format!("name_{}", RandomState::new().hash_one("base"));
+        let base = ExportedName::from(base.as_str());
+        let numbered = |number: usize| ExportedName(format!("{base}{number}"));
+        let cases = [
+            (vec![], base.clone()),
+            (vec![numbered(2)], base.clone()),
+            (vec![base.clone()], numbered(2)),
+            (vec![base.clone(), numbered(2), numbered(4)], numbered(3)),
+        ];
+        for (taken, expected) in cases {
+            assert_eq!(
+                base.free(&|name| taken.contains(name)),
+                expected,
+                "{taken:?}"
+            );
+        }
     }
 
     #[test]

@@ -3,7 +3,7 @@ use std::collections::HashMap;
 use crate::at_least_one::AtLeastOne;
 use crate::go;
 use crate::lower::statements::Destination;
-use crate::lower::{Lifted, Lowering, ty};
+use crate::lower::{Lifted, Lowering, Named, item, ty};
 use crate::names::{ExportedName, LocalName};
 use crate::primitive::{Equality, Logical, Operator};
 use crate::program::{
@@ -22,13 +22,13 @@ struct ArmOfConstants<'a> {
 }
 
 struct ArmOfVariants<'a> {
-    variants: AtLeastOne<ExportedName>,
+    variants: AtLeastOne<go::Instance>,
     bindings: &'a [(ExportedName, LocalId)],
     body: &'a Block<Type>,
 }
 
 impl<'a> Selection<'a> {
-    fn new(arms: &'a AtLeastOne<Arm<Type>>) -> Self {
+    fn new(named: Named<'_>, arms: &'a AtLeastOne<Arm<Type>>) -> Self {
         let constants = arms.borrowed().try_map(|arm| {
             let constants = arm.cases.borrowed().try_map(|case| match case {
                 Case::Constant(value) => Some(expression(value)),
@@ -43,10 +43,11 @@ impl<'a> Selection<'a> {
         let variants = arms.borrowed().try_map(|arm| {
             let whole = arm.cases.borrowed().try_map(|case| match case {
                 Case::Variant {
+                    of,
                     name,
                     bindings,
                     inside,
-                } if inside.is_empty() => Some((name, bindings.as_slice())),
+                } if inside.is_empty() => Some(((of, name), bindings.as_slice())),
                 _ => None,
             })?;
             let bindings = match (whole.first, whole.more.as_slice()) {
@@ -54,7 +55,7 @@ impl<'a> Selection<'a> {
                 _ => return None,
             };
             Some(ArmOfVariants {
-                variants: whole.map(|(name, _)| name.clone()),
+                variants: whole.map(|((of, name), _)| item(named, of, name)),
                 bindings,
                 body: &arm.body,
             })
@@ -65,7 +66,7 @@ impl<'a> Selection<'a> {
 
 struct Assertion {
     subject: go::Subject,
-    variant: ExportedName,
+    variant: go::Instance,
     value: LocalName,
     usage: Usage,
     holds: LocalName,
@@ -112,7 +113,7 @@ impl Test {
     }
 }
 
-fn can_be_impossible(case: &Case) -> bool {
+fn can_be_impossible(case: &Case<Type>) -> bool {
     match case {
         Case::Constant(Constant::Unit(_)) | Case::Variant { .. } => true,
         Case::Constant(_) => false,
@@ -137,7 +138,7 @@ impl Lowering<'_, '_> {
         otherwise: Option<&Otherwise<Type>>,
         destination: &Destination,
     ) -> Vec<go::Statement> {
-        let selection = Selection::new(arms);
+        let selection = Selection::new(self.support.named, arms);
         let lifted = self.value(subject);
         let (before, switch) = match selection {
             Selection::Constants(arms) => {
@@ -280,13 +281,18 @@ impl Lowering<'_, '_> {
         }
     }
 
-    fn test(&mut self, assertions: &mut Assertions, case: &Case, subject: &go::Subject) -> Test {
+    fn test(
+        &mut self,
+        assertions: &mut Assertions,
+        case: &Case<Type>,
+        subject: &go::Subject,
+    ) -> Test {
         let constant = |condition| Test {
             condition,
             bindings: Vec::new(),
             inside: Vec::new(),
         };
-        let (name, bindings, inside) = match case {
+        let (variant, bindings, inside) = match case {
             Case::Constant(Constant::Bool(true)) => return constant(subject.clone().into()),
             Case::Constant(Constant::Bool(false)) => {
                 return constant(go::Expr::Not(Box::new(subject.clone().into())));
@@ -302,16 +308,17 @@ impl Lowering<'_, '_> {
                 return self.constructed(assertions, constructed, subject);
             }
             Case::Variant {
+                of,
                 name,
                 bindings,
                 inside,
-            } => (name, bindings, inside),
+            } => (item(self.support.named, of, name), bindings, inside),
         };
         let usage = match bindings.is_empty() && inside.is_empty() {
             true => Usage::NeverRead,
             false => Usage::Read,
         };
-        let (value, holds) = self.asserted(assertions, name.clone(), subject, usage);
+        let (value, holds) = self.asserted(assertions, variant, subject, usage);
         let field = |name: &ExportedName| go::Subject {
             variable: value.clone(),
             path: vec![go::Member::Exported(name.clone())],
@@ -333,7 +340,7 @@ impl Lowering<'_, '_> {
     fn constructed(
         &mut self,
         assertions: &mut Assertions,
-        constructed: &Constructed<Box<Pattern>, ()>,
+        constructed: &Constructed<Box<Pattern<Type>>, ()>,
         subject: &go::Subject,
     ) -> Test {
         let member = |member| {
@@ -382,19 +389,19 @@ impl Lowering<'_, '_> {
     fn asserted(
         &mut self,
         assertions: &mut Assertions,
-        variant: ExportedName,
+        variant: go::Instance,
         subject: &go::Subject,
         usage: Usage,
     ) -> (LocalName, LocalName) {
         let next = assertions.made.len();
-        let known = (subject.clone(), variant.clone());
+        let known = (subject.clone(), variant.name.clone());
         let index = *assertions.known.entry(known).or_insert(next);
         if index == next {
             assertions.made.push(Assertion {
                 subject: subject.clone(),
-                value: self.scope.introduce(&format!("as{variant}")),
+                value: self.scope.introduce(&format!("as{}", variant.name)),
                 usage: Usage::NeverRead,
-                holds: self.scope.introduce(&format!("is{variant}")),
+                holds: self.scope.introduce(&format!("is{}", variant.name)),
                 variant,
             });
         }

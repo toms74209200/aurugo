@@ -5,8 +5,8 @@ use crate::program::{
     Parts, Place, Statement, Step, Taking,
 };
 use crate::resolve::inference::{Inference, OpenExpr, common};
-use crate::resolve::unknowns::{Inferred, Unknown, Value};
-use crate::resolve::{Associated, ty};
+use crate::resolve::unknowns::{Inferred, Unknown, Value, Within};
+use crate::resolve::{CalledFunction, ty};
 use crate::syntax;
 
 type OpenStatement = Statement<Inferred, Unknown>;
@@ -127,7 +127,7 @@ impl From<Evaluated> for Block<Inferred, Unknown> {
     }
 }
 
-impl Inference<'_> {
+impl<'a> Inference<'a> {
     pub(super) fn block(
         &mut self,
         source: &syntax::Block,
@@ -197,7 +197,7 @@ impl Inference<'_> {
         let written = source.ty.as_ref();
         let written = written.map(|written| ty(self.types, written));
         let written = written.transpose()?;
-        let declared = written.map(|ty| self.unknowns.declared(line, &ty));
+        let declared = written.map(|ty| self.unknowns.declared(line, &ty, Within::Function));
         let (init, ty) = match (&source.init, declared) {
             (Some(init), Some(ty)) => (Some(self.typed(init, ty)?), ty),
             (Some(init), None) => {
@@ -481,6 +481,20 @@ impl Inference<'_> {
         })
     }
 
+    fn called_with(
+        &mut self,
+        line: usize,
+        called: &syntax::NamedType,
+        (target, of): (CalledFunction<'a>, Option<Inferred>),
+        arguments: &[syntax::Expr],
+    ) -> Result<Evaluated, Error> {
+        let signature = target.signature();
+        let (within, function) = self.invoked(line, called, (target, of))?;
+        let arguments = self.arguments(line, &called.name.text, (signature, within), arguments)?;
+        let callee = Callee::Function(function);
+        Ok(self.called(line, signature, within, Call { callee, arguments }))
+    }
+
     fn evaluated_as_written(
         &mut self,
         source: &syntax::Expr,
@@ -516,30 +530,39 @@ impl Inference<'_> {
             syntax::Kind::Call {
                 function,
                 arguments,
-            } if let Some(signature) = self.items.functions.get(function.as_str()) => {
-                let arguments = self.arguments(line, function, signature, arguments)?;
-                let callee = Callee::Function(signature.name.clone());
-                Ok(self.called(line, signature, Call { callee, arguments }))
+            } if let Some(declared) = self.items.functions.get(function.name.text.as_str()) => {
+                let target = (CalledFunction::Function(declared), None);
+                self.called_with(line, function, target, arguments)
             }
             syntax::Kind::Variant { path, fields }
                 if let Some((associated, arguments)) = self.associated(path, fields) =>
             {
-                let Associated { owner, signature } = associated;
-                let rust_name = &path.variant.text;
-                match (owner.receiver, arguments) {
+                let target = CalledFunction::Associated(associated);
+                let called = &path.variant;
+                let syntax::NamedType {
+                    name,
+                    arguments: types,
+                } = &path.definition;
+                let written = self.written(line, &name.text, types)?;
+                match (associated.owner.receiver, arguments) {
                     (None, _) => {
-                        let arguments = self.arguments(line, rust_name, signature, arguments)?;
-                        let callee = Callee::Function(signature.name.clone());
-                        Ok(self.called(line, signature, Call { callee, arguments }))
+                        let slots = self.instance(line, associated.owner.ty, written);
+                        let of = Value::Defined(associated.owner.ty, slots);
+                        let target = (target, Some(Inferred::Value(of)));
+                        self.called_with(line, called, target, arguments)
                     }
                     (Some(passed), [receiver, arguments @ ..]) => {
                         let receiver = self.expr(receiver, None)?;
-                        let written = (passed, signature);
-                        self.called_on(line, rust_name, receiver, written, arguments)
+                        if let Some(written) = written {
+                            let (_, of) = self.unknowns.behind(receiver.ty);
+                            self.same(line, Inferred::Value(of), written)?;
+                        }
+                        let target = (passed, target);
+                        self.called_on(line, called, receiver, target, arguments)
                     }
                     (Some(_), []) => {
                         let construct = "number of arguments for";
-                        let name = rust_name.clone();
+                        let name = called.name.text.clone();
                         let reason = Reason::Meaning { construct, name };
                         Err(Error { line, reason })
                     }
@@ -615,6 +638,7 @@ mod tests {
     use crate::names::ExportedName;
     use crate::parse::parse;
     use crate::primitive::{Integer, Limit};
+    use crate::program::Invoked;
     use crate::program::{
         Block, Call, Callee, Change, Control, Expr, Function, Kind, Let, LocalId, LoopForm, LoopId,
         Place, Statement, Step, Storage, StoredField, Type, TypeId, Usage,
@@ -662,7 +686,7 @@ mod tests {
         });
         let call = || {
             Statement::Call(Call {
-                callee: Callee::Function(ExportedName::from("g")),
+                callee: Callee::Function(Invoked::Plain(ExportedName::from("g"))),
                 arguments: vec![],
             })
         };
@@ -762,7 +786,7 @@ mod tests {
         let expected = Place {
             local: LocalId(0),
             steps: vec![
-                Step::Field(field("b"), Type::Defined(TypeId(1))),
+                Step::Field(field("b"), Type::Defined(TypeId(1), Vec::new())),
                 Step::Field(field("c"), Type::Integer(Integer::U8)),
             ],
         };

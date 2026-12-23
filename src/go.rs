@@ -4,7 +4,9 @@ use std::fmt::{Display, Formatter, Result};
 use crate::at_least_one::AtLeastOne;
 use crate::library::{Constructor, LibraryType, NEW_BOX};
 use crate::names::{ExportedName, HelperName, LocalName, Package, PackageName, Predeclared};
-use crate::primitive::{Derived, Division, Equality, Integer, Logical, Operator, Ordering, Sign};
+use crate::primitive::{
+    Ability, Derived, Division, Equality, Integer, Logical, Operator, Ordering, Sign,
+};
 
 #[derive(Debug, PartialEq)]
 pub(crate) struct File {
@@ -19,8 +21,15 @@ pub(crate) struct File {
 #[derive(Debug, PartialEq)]
 pub(crate) struct Definition {
     pub(crate) name: ExportedName,
+    pub(crate) type_parameters: Vec<TypeParameter>,
     pub(crate) content: Content,
-    pub(crate) derived: Vec<Methods>,
+    pub(crate) derived: Vec<DerivedMethods>,
+}
+
+#[derive(Debug, PartialEq)]
+pub(crate) struct DerivedMethods {
+    pub(crate) functions: Vec<(LocalName, Type)>,
+    pub(crate) methods: Methods,
 }
 
 #[derive(Debug, PartialEq)]
@@ -31,7 +40,7 @@ pub(crate) enum Methods {
 
 #[derive(Debug, PartialEq)]
 pub(crate) struct Method {
-    pub(crate) of: ExportedName,
+    pub(crate) of: Instance,
     pub(crate) receiver: LocalName,
     pub(crate) body: Vec<Statement>,
 }
@@ -60,10 +69,36 @@ pub(crate) struct InterfaceMethod {
 #[derive(Debug, PartialEq)]
 pub(crate) struct Function {
     pub(crate) name: ExportedName,
+    pub(crate) type_parameters: Vec<TypeParameter>,
     pub(crate) receiver: Option<(LocalName, Type)>,
     pub(crate) parameters: Vec<(LocalName, Type)>,
     pub(crate) result: Option<Type>,
     pub(crate) body: Vec<Statement>,
+}
+
+#[derive(Debug, PartialEq)]
+pub(crate) struct TypeParameter {
+    pub(crate) name: ExportedName,
+    pub(crate) constraint: Constraint,
+}
+
+#[derive(Debug, PartialEq)]
+pub(crate) struct Constraint {
+    pub(crate) ability: Ability,
+    pub(crate) traits: BTreeSet<ExportedName>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Instance {
+    pub(crate) name: ExportedName,
+    pub(crate) arguments: Vec<Type>,
+}
+
+impl From<ExportedName> for Instance {
+    fn from(name: ExportedName) -> Self {
+        let arguments = Vec::new();
+        Instance { name, arguments }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -71,13 +106,14 @@ pub(crate) enum Type {
     Bool,
     Integer(Integer),
     String,
-    Named(ExportedName),
+    Named(Instance),
     Option(Box<Type>),
     Result(Box<Type>, Box<Type>),
     Box(Box<Type>),
     Slice(Box<Type>),
     Map(Box<Type>, Box<Type>),
     Pointer(Box<Type>),
+    Function { derived: Derived, of: Box<Type> },
 }
 
 #[derive(Debug, PartialEq)]
@@ -114,7 +150,7 @@ pub(crate) enum Statement {
     TypeSwitch {
         name: Option<LocalName>,
         subject: Expr,
-        cases: Vec<(AtLeastOne<ExportedName>, Vec<Statement>)>,
+        cases: Vec<(AtLeastOne<Instance>, Vec<Statement>)>,
         otherwise: Vec<Statement>,
     },
     ConditionSwitch {
@@ -125,7 +161,7 @@ pub(crate) enum Statement {
         value: Option<LocalName>,
         holds: LocalName,
         subject: Subject,
-        variant: ExportedName,
+        variant: Instance,
     },
     Panic,
     Block(Vec<Statement>),
@@ -256,7 +292,7 @@ pub(crate) enum Expr {
         arguments: Vec<Expr>,
     },
     Struct {
-        name: ExportedName,
+        item: Instance,
         fields: Vec<(ExportedName, Expr)>,
     },
     Field {
@@ -273,14 +309,18 @@ pub(crate) enum Expr {
         receiver: Box<Expr>,
         index: Box<Expr>,
     },
+    Function {
+        derived: Derived,
+        by: Derivation,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Callee {
-    Item(ExportedName),
+    Item(Instance),
     Method {
         receiver: Box<Expr>,
-        name: ExportedName,
+        method: Instance,
     },
     Helper {
         helper: HelperName,
@@ -306,25 +346,23 @@ pub(crate) enum Callee {
 
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Derivation {
-    Method(ExportedName),
+    Method {
+        of: Type,
+        functions: Vec<Derivation>,
+    },
     Slice(Type),
     Map(Type, Type),
     Parts(Whole),
+    Function(LocalName),
+    Plain(Type),
 }
 
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Whole {
     Option(Box<Derivation>),
-    Result(OfResult),
+    Result(Box<Derivation>, Box<Derivation>),
     Slice(Box<Derivation>),
     Map { key: Type, value: Box<Derivation> },
-}
-
-#[derive(Debug, Clone, PartialEq)]
-pub(crate) enum OfResult {
-    Value(Box<Derivation>, Type),
-    Error(Type, Box<Derivation>),
-    Both(Box<Derivation>, Box<Derivation>),
 }
 
 impl Whole {
@@ -332,8 +370,8 @@ impl Whole {
         match (self, derived) {
             (Whole::Option(_), Derived::Clone) => HelperName::CloneOptions,
             (Whole::Option(_), Derived::Equality) => HelperName::EqualOptions,
-            (Whole::Result(_), Derived::Clone) => HelperName::CloneResults,
-            (Whole::Result(_), Derived::Equality) => HelperName::EqualResults,
+            (Whole::Result(..), Derived::Clone) => HelperName::CloneResults,
+            (Whole::Result(..), Derived::Equality) => HelperName::EqualResults,
             (Whole::Slice(_), Derived::Clone) => HelperName::CloneSlices,
             (Whole::Slice(_), Derived::Equality) => HelperName::EqualSlices,
             (Whole::Map { .. }, Derived::Clone) => HelperName::CloneMaps,
@@ -369,11 +407,27 @@ impl Display for File {
         for definition in &self.definitions {
             let Definition {
                 name,
+                type_parameters,
                 content,
                 derived,
             } = definition;
+            let parameters = type_parameters.iter();
+            let parameters = parameters.map(|parameter| parameter.name.clone().into());
+            let parameters: Vec<Type> = parameters.map(Type::Named).collect();
+            let item = |name: &ExportedName| Instance {
+                name: name.clone(),
+                arguments: parameters.clone(),
+            };
+            let of = item(name);
             match content {
-                Content::Struct(fields) => write!(f, "\n{}", Struct { name, fields })?,
+                Content::Struct(fields) => {
+                    let structure = Struct {
+                        name,
+                        type_parameters,
+                        fields,
+                    };
+                    write!(f, "\n{structure}")?;
+                }
                 Content::Constants(constants) => {
                     writeln!(f, "\ntype {name} int")?;
                     if let [first, rest @ ..] = constants.as_slice() {
@@ -401,34 +455,53 @@ impl Display for File {
                     f.write_str("}\n")?;
                 }
                 Content::Interface(variants) => {
-                    writeln!(f, "\ntype {name} interface {{\n\tis{name}()")?;
-                    for methods in derived {
+                    let marker = of.arguments.iter().map(Type::to_string);
+                    let marker: Vec<String> = marker.collect();
+                    let marker = format!("is{name}({})", marker.join(", "));
+                    let declared = Declared(type_parameters);
+                    writeln!(f, "\ntype {name}{declared} interface {{\n\t{marker}")?;
+                    for DerivedMethods { functions, methods } in derived {
+                        let functions = functions.iter().map(|(_, ty)| ty.to_string());
                         match methods {
-                            Methods::Clone(_) => writeln!(f, "\tclone() {name}")?,
-                            Methods::Equality(_) => writeln!(f, "\tequal({name}) bool")?,
+                            Methods::Clone(_) => {
+                                let functions: Vec<String> = functions.collect();
+                                writeln!(f, "\tclone({}) {of}", functions.join(", "))?;
+                            }
+                            Methods::Equality(_) => {
+                                let parameters = std::iter::once(of.to_string());
+                                let parameters: Vec<String> = parameters.chain(functions).collect();
+                                writeln!(f, "\tequal({}) bool", parameters.join(", "))?;
+                            }
                         }
                     }
                     f.write_str("}\n")?;
                     for (variant, fields) in variants {
                         let structure = Struct {
                             name: variant,
+                            type_parameters,
                             fields,
                         };
-                        write!(f, "\n{structure}\nfunc ({variant}) is{name}() {{}}\n")?;
+                        let variant = item(variant);
+                        write!(f, "\n{structure}\nfunc ({variant}) {marker} {{}}\n")?;
                     }
                 }
             }
-            for methods in derived {
+            for DerivedMethods { functions, methods } in derived {
+                let functions = functions.iter().map(|(name, ty)| format!("{name} {ty}"));
                 let methods: Vec<(&Method, String)> = match methods {
                     Methods::Clone(methods) => {
+                        let functions: Vec<String> = functions.collect();
+                        let signature = format!("clone({}) {of}", functions.join(", "));
                         let methods = methods.iter();
-                        let signature = format!("clone() {name}");
                         let methods = methods.map(|method| (method, signature.clone()));
                         methods.collect()
                     }
                     Methods::Equality(methods) => {
                         let methods = methods.iter().map(|EqualMethod { other, method }| {
-                            (method, format!("equal({other} {name}) bool"))
+                            let parameters = std::iter::once(format!("{other} {of}"));
+                            let parameters = parameters.chain(functions.clone());
+                            let parameters: Vec<String> = parameters.collect();
+                            (method, format!("equal({}) bool", parameters.join(", ")))
                         });
                         methods.collect()
                     }
@@ -460,7 +533,8 @@ impl Display for File {
             if let Some((receiver, of)) = receiver {
                 write!(f, "({receiver} {of}) ")?;
             }
-            write!(f, "{name}({parameters}) ")?;
+            let declared = Declared(&function.type_parameters);
+            write!(f, "{name}{declared}({parameters}) ")?;
             if let Some(result) = result {
                 write!(f, "{result} ")?;
             }
@@ -478,7 +552,16 @@ impl Display for File {
             };
             f.write_str(text)?;
         }
-        if self.helpers.iter().any(|helper| helper.needs_integers()) {
+        let type_parameters = self.definitions.iter();
+        let type_parameters = type_parameters.flat_map(|found| &found.type_parameters);
+        let declared = self.functions.iter();
+        let declared = declared.flat_map(|function| &function.type_parameters);
+        let mut type_parameters = type_parameters.chain(declared);
+        let is_calculated =
+            |parameter: &TypeParameter| parameter.constraint.ability == Ability::Calculated;
+        if type_parameters.any(is_calculated)
+            || self.helpers.iter().any(|helper| helper.needs_integers())
+        {
             f.write_str(INTEGER_CONSTRAINT)?;
         }
         for helper in &self.helpers {
@@ -554,25 +637,85 @@ func (b Box[T]) Get() T {
 }
 ";
 
+const INTEGER: &str = "integer";
+
 const INTEGER_CONSTRAINT: &str = "
 type integer interface {
 	int | int8 | int16 | int32 | int64 | uint | uint8 | uint16 | uint32 | uint64
 }
 ";
 
+struct Declared<'a>(&'a [TypeParameter]);
+
+impl Display for Declared<'_> {
+    fn fmt(&self, f: &mut Formatter<'_>) -> Result {
+        let Declared(parameters) = self;
+        if parameters.is_empty() {
+            return Ok(());
+        }
+        f.write_str("[")?;
+        for (index, TypeParameter { name, constraint }) in parameters.iter().enumerate() {
+            write!(f, "{name}")?;
+            let next = parameters.get(index + 1);
+            if next.is_none_or(|next| next.constraint != *constraint) {
+                write!(f, " {constraint}")?;
+            }
+            if next.is_some() {
+                f.write_str(", ")?;
+            }
+        }
+        f.write_str("]")
+    }
+}
+
+impl Display for Constraint {
+    fn fmt(&self, f: &mut Formatter<'_>) -> Result {
+        let ability = match self.ability {
+            Ability::Any => None,
+            Ability::Comparable => Some(Predeclared::Comparable.to_string()),
+            Ability::Ordered => Some(format!("{}.Ordered", Package::Cmp)),
+            Ability::Calculated => Some(INTEGER.to_string()),
+        };
+        let traits = self.traits.iter().map(ExportedName::to_string);
+        let constraints: Vec<String> = ability.into_iter().chain(traits).collect();
+        match constraints.as_slice() {
+            [] => write!(f, "{}", Predeclared::Any),
+            [constraint] => f.write_str(constraint),
+            constraints => write!(f, "interface {{\n\t{}\n}}", constraints.join("\n\t")),
+        }
+    }
+}
+
+impl Display for Instance {
+    fn fmt(&self, f: &mut Formatter<'_>) -> Result {
+        write!(f, "{}", self.name)?;
+        if self.arguments.is_empty() {
+            return Ok(());
+        }
+        let arguments: Vec<String> = self.arguments.iter().map(Type::to_string).collect();
+        write!(f, "[{}]", arguments.join(", "))
+    }
+}
+
 struct Struct<'a> {
     name: &'a ExportedName,
+    type_parameters: &'a [TypeParameter],
     fields: &'a [(ExportedName, Type)],
 }
 
 impl Display for Struct<'_> {
     fn fmt(&self, f: &mut Formatter<'_>) -> Result {
-        let Struct { name, fields } = self;
+        let Struct {
+            name,
+            type_parameters,
+            fields,
+        } = self;
+        let declared = Declared(type_parameters);
         let names: Vec<String> = fields.iter().map(|(name, _)| name.to_string()).collect();
         let Some(width) = names.iter().map(String::len).max() else {
-            return writeln!(f, "type {name} struct{{}}");
+            return writeln!(f, "type {name}{declared} struct{{}}");
         };
-        writeln!(f, "type {name} struct {{")?;
+        writeln!(f, "type {name}{declared} struct {{")?;
         for (name, (_, ty)) in names.iter().zip(*fields) {
             writeln!(f, "\t{name:width$} {ty}")?;
         }
@@ -603,10 +746,10 @@ impl Callee {
 impl Callee {
     fn write(&self, f: &mut Formatter<'_>, spacing: Spacing, place: Place) -> Result {
         match self {
-            Callee::Item(name) => write!(f, "{name}"),
-            Callee::Method { receiver, name } => {
+            Callee::Item(item) => write!(f, "{item}"),
+            Callee::Method { receiver, method } => {
                 receiver.write_before_dot(f, spacing, place)?;
-                write!(f, ".{name}")
+                write!(f, ".{method}")
             }
             Callee::Helper {
                 helper,
@@ -911,7 +1054,22 @@ fn of_package(package: Package, derived: Derived) -> String {
 impl Derivation {
     fn of_function(&self, derived: Derived) -> String {
         match (self, derived) {
-            (Derivation::Method(name), _) => format!("{name}.{derived}"),
+            (Derivation::Method { of, functions }, _) if functions.is_empty() => {
+                format!("{of}.{derived}")
+            }
+            (Derivation::Method { of, functions }, _) => {
+                let functions = functions.iter().map(|by| by.of_function(derived));
+                let functions: Vec<String> = functions.collect();
+                let functions = functions.join(", ");
+                match derived {
+                    Derived::Clone => {
+                        format!("func(a {of}) {of} {{ return a.clone({functions}) }}")
+                    }
+                    Derived::Equality => {
+                        format!("func(a, b {of}) bool {{ return a.equal(b, {functions}) }}")
+                    }
+                }
+            }
             (Derivation::Slice(element), _) => {
                 format!("{}[[]{element}]", of_package(Package::Slices, derived))
             }
@@ -923,28 +1081,17 @@ impl Derivation {
                 let function = of_package(Package::Maps, derived);
                 format!("{function}[map[{key}]{value}, map[{key}]{value}]")
             }
+            (Derivation::Function(name), _) => name.to_string(),
+            (Derivation::Plain(ty), Derived::Clone) => format!("{}[{ty}]", HelperName::Itself),
+            (Derivation::Plain(ty), Derived::Equality) => format!("{}[{ty}]", HelperName::Same),
             (Derivation::Parts(whole), _) => {
                 let helper = whole.helper(derived);
                 match whole {
                     Whole::Option(value) | Whole::Slice(value) => {
                         format!("{helper}({})", value.of_function(derived))
                     }
-                    Whole::Result(parts) => {
-                        let plain = match derived {
-                            Derived::Clone => HelperName::Itself,
-                            Derived::Equality => HelperName::Same,
-                        };
-                        let (value, error) = match parts {
-                            OfResult::Value(value, error) => {
-                                (value.of_function(derived), format!("{plain}[{error}]"))
-                            }
-                            OfResult::Error(value, error) => {
-                                (format!("{plain}[{value}]"), error.of_function(derived))
-                            }
-                            OfResult::Both(value, error) => {
-                                (value.of_function(derived), error.of_function(derived))
-                            }
-                        };
+                    Whole::Result(value, error) => {
+                        let [value, error] = [value, error].map(|part| part.of_function(derived));
                         format!("{helper}({value}, {error})")
                     }
                     Whole::Map { key, value } => {
@@ -981,6 +1128,12 @@ impl Display for Type {
             Type::Slice(element) => return write!(f, "[]{element}"),
             Type::Map(key, value) => return write!(f, "map[{key}]{value}"),
             Type::Pointer(to) => return write!(f, "*{to}"),
+            Type::Function { derived, of } => {
+                return match derived {
+                    Derived::Clone => write!(f, "func({of}) {of}"),
+                    Derived::Equality => write!(f, "func(a, b {of}) {}", Predeclared::Bool),
+                };
+            }
             Type::Box(inside) => return write!(f, "{}[{inside}]", LibraryType::Box.name()),
         };
         write!(f, "{predeclared}")
@@ -1236,7 +1389,7 @@ fn write_call(
         (
             Callee::Derived {
                 derived,
-                by: Derivation::Method(_),
+                by: Derivation::Method { .. },
             },
             [receiver, others @ ..],
         ) => {
@@ -1275,6 +1428,18 @@ fn write_call(
             f.write_str(", ")?;
         }
         argument.write(f, Precedence::Lowest, spacing, Place::Anywhere)?;
+    }
+    if let Callee::Derived {
+        derived,
+        by: Derivation::Method { functions, .. },
+    } = callee
+    {
+        for (index, by) in functions.iter().enumerate() {
+            if index + arguments.len() > 0 {
+                f.write_str(", ")?;
+            }
+            f.write_str(&by.of_function(*derived))?;
+        }
     }
     f.write_str(")")
 }
@@ -1380,6 +1545,7 @@ impl Expr {
             | Expr::Pointee(_)
             | Expr::Constant(_)
             | Expr::Pointer(_)
+            | Expr::Function { .. }
             | Expr::Call { .. } => self,
             Expr::Not(inside) => Expr::Not(changed(inside)),
             Expr::Unboxed(inside) => Expr::Unboxed(changed(inside)),
@@ -1410,11 +1576,11 @@ impl Expr {
                 dividend: changed(dividend),
                 divisor,
             },
-            Expr::Struct { name, fields } => {
+            Expr::Struct { item, fields } => {
                 let fields = fields.into_iter();
                 let fields = fields.map(|(field, value)| (field, value.with_calls_for_indexes()));
                 let fields = fields.collect();
-                Expr::Struct { name, fields }
+                Expr::Struct { item, fields }
             }
             Expr::Field { receiver, field } => Expr::Field {
                 receiver: changed(receiver),
@@ -1449,7 +1615,8 @@ impl Expr {
             | Expr::Text(_)
             | Expr::Local(_)
             | Expr::Pointee(_)
-            | Expr::Constant(_) => Vec::new(),
+            | Expr::Constant(_)
+            | Expr::Function { .. } => Vec::new(),
             Expr::Not(inside) | Expr::Unboxed(inside) | Expr::Pointer(inside) => vec![inside],
             Expr::Binary { left, right, .. } => vec![left, right],
             Expr::Joined { first, more, .. } => {
@@ -1525,6 +1692,7 @@ impl Expr {
             Expr::Pointee(pointer) if context == Precedence::Primary => write!(f, "(*{pointer})"),
             Expr::Pointee(pointer) => write!(f, "*{pointer}"),
             Expr::Constant(name) => write!(f, "{name}"),
+            Expr::Function { derived, by } => f.write_str(&by.of_function(*derived)),
             Expr::Not(operand) => {
                 f.write_str("!")?;
                 operand.write(f, Precedence::Unary, spacing, place)
@@ -1580,11 +1748,11 @@ impl Expr {
                 write!(f, "{symbol}{}", Expr::Integer { sign, magnitude })
             }
             Expr::Call { callee, arguments } => write_call(f, callee, arguments, spacing, place),
-            Expr::Struct { name, fields } => {
+            Expr::Struct { item, fields } => {
                 if place == Place::BeforeBlock {
                     return write!(f, "({self})");
                 }
-                write!(f, "{name}{{")?;
+                write!(f, "{item}{{")?;
                 for (index, (name, value)) in fields.iter().enumerate() {
                     if index > 0 {
                         f.write_str(", ")?;
@@ -1653,17 +1821,19 @@ mod tests {
             package: package.parse().unwrap(),
             definitions: vec![
                 Definition {
+                    type_parameters: Vec::new(),
                     name: ExportedName::from("Shape"),
                     content: Content::Struct(vec![
                         (ExportedName::from("a"), Type::Bool),
                         (
                             ExportedName::from("origin"),
-                            Type::Named(ExportedName::from("Point")),
+                            Type::Named(ExportedName::from("Point").into()),
                         ),
                     ]),
                     derived: vec![],
                 },
                 Definition {
+                    type_parameters: Vec::new(),
                     name: ExportedName::from("Point"),
                     content: Content::Struct(vec![]),
                     derived: vec![],
@@ -1691,7 +1861,7 @@ mod tests {
     #[test]
     fn when_display_with_type_of_the_library_then_returns_its_arguments_in_brackets() {
         let option = || Box::new(Type::Option(Box::new(Type::Bool)));
-        let named = Box::new(Type::Named(ExportedName::from("s")));
+        let named = Box::new(Type::Named(ExportedName::from("s").into()));
         let cases = [
             (Type::Option(named), "Option[S]"),
             (Type::Result(option(), Box::new(Type::String)), {
@@ -1709,10 +1879,10 @@ mod tests {
         let name = ExportedName::from("s");
         let callee = Callee::Method {
             receiver: Box::new(Expr::Struct {
-                name: name.clone(),
+                item: name.clone().into(),
                 fields: vec![],
             }),
-            name,
+            method: name.into(),
         };
         let arguments = vec![];
         let call = Expr::Call { callee, arguments };
@@ -1724,6 +1894,7 @@ mod tests {
         };
         let function = Function {
             name: ExportedName::from("f"),
+            type_parameters: vec![],
             receiver: Some((Scope::default().introduce("a"), Type::String)),
             parameters: vec![],
             result: None,
@@ -1748,11 +1919,14 @@ mod tests {
         let name = ExportedName::from("s");
         let method = Callee::Method {
             receiver: pointee(),
-            name: name.clone(),
+            method: name.clone().into(),
         };
         let clone = Callee::Derived {
             derived: Derived::Clone,
-            by: Derivation::Method(name.clone()),
+            by: Derivation::Method {
+                of: Type::Named(name.clone().into()),
+                functions: vec![],
+            },
         };
         let cases = [
             (*pointee(), "*a"),
@@ -1858,6 +2032,7 @@ mod tests {
             definitions: vec![],
             functions: vec![Function {
                 name: ExportedName::from("f"),
+                type_parameters: vec![],
                 receiver: None,
                 parameters: vec![],
                 result: Some(Type::Bool),
@@ -1879,6 +2054,7 @@ mod tests {
         let definitions = definitions.map(|(name, constants)| {
             let constants = constants.iter().map(|name| ExportedName::from(*name));
             Definition {
+                type_parameters: Vec::new(),
                 name: ExportedName::from(name),
                 content: Content::Constants(constants.collect()),
                 derived: vec![],
@@ -1916,6 +2092,7 @@ mod tests {
         let file = File {
             package: package.parse().unwrap(),
             definitions: vec![Definition {
+                type_parameters: Vec::new(),
                 name,
                 content: Content::Interface(vec![(dot, vec![]), (square, vec![side])]),
                 derived: vec![],
@@ -2112,7 +2289,7 @@ mod tests {
         let returned = |value| vec![Statement::Return(Some(Expr::Bool(value)))];
         let field = || Expr::Field {
             receiver: Box::new(Expr::Struct {
-                name: first.clone(),
+                item: first.clone().into(),
                 fields: vec![],
             }),
             field: Member::Exported(second.clone()),
@@ -2131,8 +2308,8 @@ mod tests {
             subject: field(),
             cases: vec![(
                 AtLeastOne {
-                    first: first.clone(),
-                    more: vec![second.clone()],
+                    first: first.clone().into(),
+                    more: vec![second.clone().into()],
                 },
                 returned(true),
             )],
@@ -2146,7 +2323,7 @@ mod tests {
             value,
             holds: b.clone(),
             subject,
-            variant: first.clone(),
+            variant: first.clone().into(),
         };
         let cases = [
             (
@@ -2217,6 +2394,7 @@ mod tests {
                 definitions: vec![],
                 functions: vec![Function {
                     name: ExportedName::from("f"),
+                    type_parameters: vec![],
                     receiver: None,
                     parameters: vec![],
                     result: Some(Type::Bool),
@@ -2267,7 +2445,7 @@ mod tests {
         ];
         for (arguments, expected) in cases {
             let call = Expr::Call {
-                callee: Callee::Item(ExportedName::from("Called")),
+                callee: Callee::Item(ExportedName::from("Called").into()),
                 arguments,
             };
             assert_eq!(call.to_string(), expected);
@@ -2309,6 +2487,7 @@ mod tests {
             functions: vec![
                 Function {
                     name: ExportedName::from("First"),
+                    type_parameters: vec![],
                     receiver: None,
                     parameters: vec![
                         (Scope::default().introduce("a"), Type::Bool),
@@ -2319,6 +2498,7 @@ mod tests {
                 },
                 Function {
                     name: ExportedName::from("Second"),
+                    type_parameters: vec![],
                     receiver: None,
                     parameters: vec![],
                     result: Some(Type::Bool),
@@ -2361,7 +2541,7 @@ mod tests {
     #[test]
     fn when_display_with_struct_literal_then_returns_names_with_values() {
         let literal = |fields| Expr::Struct {
-            name: ExportedName::from("s"),
+            item: ExportedName::from("s").into(),
             fields,
         };
         let [a, b] = ["a", "b"].map(ExportedName::from);
@@ -2381,7 +2561,7 @@ mod tests {
     fn when_display_with_struct_literal_in_condition_then_returns_parentheses_where_go_needs_them()
     {
         let literal = |fields| Expr::Struct {
-            name: ExportedName::from("s"),
+            item: ExportedName::from("s").into(),
             fields,
         };
         let empty = || Box::new(literal(vec![]));
@@ -2395,7 +2575,7 @@ mod tests {
             right,
         };
         let call = Expr::Call {
-            callee: Callee::Item(ExportedName::from("f")),
+            callee: Callee::Item(ExportedName::from("f").into()),
             arguments: vec![*empty()],
         };
         let half = Expr::Division {
@@ -2426,6 +2606,7 @@ mod tests {
                 definitions: vec![],
                 functions: vec![Function {
                     name: ExportedName::from("f"),
+                    type_parameters: vec![],
                     receiver: None,
                     parameters: vec![],
                     result: Some(Type::Bool),
@@ -2470,7 +2651,7 @@ mod tests {
         let local = || Expr::Local(Scope::default().introduce("a"));
         let half = || halved(Division::Quotient, local());
         let called = |arguments| Expr::Call {
-            callee: Callee::Item(ExportedName::from("F")),
+            callee: Callee::Item(ExportedName::from("F").into()),
             arguments,
         };
         let equal = Expr::Binary {
@@ -2653,7 +2834,7 @@ mod tests {
         let literal = |values: Vec<Expr>| {
             let names = ["a", "b"].map(ExportedName::from);
             Expr::Struct {
-                name: ExportedName::from("s"),
+                item: ExportedName::from("s").into(),
                 fields: names.into_iter().zip(values).collect(),
             }
         };
@@ -2772,6 +2953,7 @@ mod tests {
                 definitions: vec![],
                 functions: vec![Function {
                     name: ExportedName::from("f"),
+                    type_parameters: vec![],
                     receiver: None,
                     parameters: vec![],
                     result: None,
@@ -2813,7 +2995,10 @@ mod tests {
             (Expr::Bool(true), "true"),
             (called(Callee::Len), "len(elementAt(a, b))"),
             (called(Callee::NewBox), "NewBox(elementAt(a, b))"),
-            (called(Callee::Item(ExportedName::from("f"))), "F(a[b])"),
+            (
+                called(Callee::Item(ExportedName::from("f").into())),
+                "F(a[b])",
+            ),
             (Expr::Not(boxed()), "!elementAt(a, b)"),
             (Expr::Unboxed(boxed()), "elementAt(a, b).Get()"),
             (Expr::Pointer(boxed()), "&a[b]"),
@@ -2847,7 +3032,7 @@ mod tests {
             ),
             (
                 Expr::Struct {
-                    name: ExportedName::from("s"),
+                    item: ExportedName::from("s").into(),
                     fields: vec![(ExportedName::from("c"), element())],
                 },
                 "S{C: elementAt(a, b)}",

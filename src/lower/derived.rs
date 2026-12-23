@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 
 use crate::at_least_one::AtLeastOne;
 use crate::go;
@@ -6,13 +6,17 @@ use crate::lower::matching::joined;
 use crate::lower::{Named, boxed, member, ty};
 use crate::names::{ExportedName, HelperName, LocalName, Package, Scope};
 use crate::primitive::{Derived, Equality, Logical, Operator};
-use crate::program::{Content, Definition, Storage, StoredField, Type};
+use crate::program::{
+    Content, Definition, DerivedMethod, Needed, ParameterId, PassedFunctions, Storage, StoredField,
+    Type,
+};
 
 #[derive(Default)]
 pub(super) struct Support<'a> {
     pub(super) named: Named<'a>,
     pub(super) helpers: BTreeSet<HelperName>,
     pub(super) packages: BTreeSet<Package>,
+    pub(super) functions: HashMap<(ParameterId, Derived), LocalName>,
 }
 
 impl Support<'_> {
@@ -20,12 +24,33 @@ impl Support<'_> {
         let by = match (of, derived) {
             (Type::Bool | Type::Integer(_) | Type::Str | Type::String | Type::Object(_), _)
             | (Type::Reference(_) | Type::Slice(_), Derived::Clone) => return None,
-            (Type::Defined(id), _) => {
-                let definition = &self.named.definitions[id.0];
-                if !definition.content.has_method(derived) {
+            (Type::Parameter(id), _) => {
+                let function = self.functions.get(&(*id, derived))?;
+                go::Derivation::Function(function.clone())
+            }
+            (Type::Defined(id, arguments), _) => {
+                let method = self.named.definitions[id.0].content.method(derived)?;
+                let functions = method
+                    .needed
+                    .functions()
+                    .into_iter()
+                    .map(|ParameterId(index)| {
+                        let argument = &arguments[index];
+                        (argument, self.derivation(derived, argument))
+                    });
+                let functions: Vec<_> = functions.collect();
+                if matches!(method.needed, Needed::WithFunctions { .. })
+                    && functions.iter().all(|(_, by)| by.is_none())
+                {
                     return None;
                 }
-                go::Derivation::Method(definition.name.clone())
+                let functions = functions.into_iter();
+                let functions = functions
+                    .map(|(argument, by)| by.unwrap_or_else(|| self.plain(derived, argument)));
+                go::Derivation::Method {
+                    functions: functions.collect(),
+                    of: ty(self.named, of),
+                }
             }
             (Type::Reference(to), Derived::Equality) => return self.derivation(derived, to),
             (Type::Option(value), _) => {
@@ -33,20 +58,13 @@ impl Support<'_> {
                 go::Derivation::Parts(go::Whole::Option(Box::new(value)))
             }
             (Type::Result(value, error), _) => {
-                let found = [value, error].map(|part| self.derivation(derived, part).map(Box::new));
-                let parts = match found {
-                    [None, None] => return None,
-                    [Some(of_value), Some(of_error)] => go::OfResult::Both(of_value, of_error),
-                    [Some(of_value), None] => go::OfResult::Value(of_value, ty(self.named, error)),
-                    [None, Some(of_error)] => go::OfResult::Error(ty(self.named, value), of_error),
-                };
-                if let go::OfResult::Value(..) | go::OfResult::Error(..) = parts {
-                    self.helpers.insert(match derived {
-                        Derived::Clone => HelperName::Itself,
-                        Derived::Equality => HelperName::Same,
-                    });
+                let parts = [value, error].map(|part| (part, self.derivation(derived, part)));
+                if let [(_, None), (_, None)] = parts {
+                    return None;
                 }
-                go::Derivation::Parts(go::Whole::Result(parts))
+                let [value, error] = parts
+                    .map(|(part, by)| Box::new(by.unwrap_or_else(|| self.plain(derived, part))));
+                go::Derivation::Parts(go::Whole::Result(value, error))
             }
             (Type::Vec(element), _) | (Type::Slice(element), Derived::Equality) => {
                 match self.derivation(derived, element) {
@@ -66,7 +84,9 @@ impl Support<'_> {
             },
         };
         match &by {
-            go::Derivation::Method(_) => {}
+            go::Derivation::Method { .. }
+            | go::Derivation::Function(_)
+            | go::Derivation::Plain(_) => {}
             go::Derivation::Slice(_) => {
                 self.packages.insert(Package::Slices);
             }
@@ -78,6 +98,20 @@ impl Support<'_> {
             }
         }
         Some(by)
+    }
+
+    fn plain(&mut self, derived: Derived, of: &Type) -> go::Derivation {
+        self.helpers.insert(match derived {
+            Derived::Clone => HelperName::Itself,
+            Derived::Equality => HelperName::Same,
+        });
+        go::Derivation::Plain(ty(self.named, of))
+    }
+
+    pub(super) fn function(&mut self, derived: Derived, of: &Type) -> go::Expr {
+        let by = self.derivation(derived, of);
+        let by = by.unwrap_or_else(|| self.plain(derived, of));
+        go::Expr::Function { derived, by }
     }
 
     pub(super) fn cloned(&mut self, of: &Type, value: go::Expr) -> go::Expr {
@@ -93,27 +127,59 @@ impl Support<'_> {
         }
     }
 
-    pub(super) fn methods(&mut self, definition: &Definition) -> Vec<go::Methods> {
-        let of = &definition.name;
+    pub(super) fn taken(
+        &mut self,
+        scope: &mut Scope,
+        functions: &PassedFunctions,
+    ) -> Vec<(LocalName, go::Type)> {
+        let functions = functions.iter().map(|(id, derived)| {
+            let of = &self.named.parameters[id.0];
+            let name = scope.introduce(&format!("{derived}{of}"));
+            let of = Box::new(ty(self.named, &Type::Parameter(*id)));
+            let derived = *derived;
+            ((*id, derived), (name, go::Type::Function { derived, of }))
+        });
+        let functions: Vec<_> = functions.collect();
+        let names = functions.iter().map(|(of, (name, _))| (*of, name.clone()));
+        self.functions = names.collect();
+        functions
+            .into_iter()
+            .map(|(_, parameter)| parameter)
+            .collect()
+    }
+
+    pub(super) fn methods(&mut self, definition: &Definition) -> Vec<go::DerivedMethods> {
+        let parameters = self.named.parameters.iter().cloned();
+        let parameters = parameters.map(|name| go::Type::Named(name.into()));
+        let parameters: Vec<go::Type> = parameters.collect();
+        let item = |name: &ExportedName| go::Instance {
+            name: name.clone(),
+            arguments: parameters.clone(),
+        };
+        let of = &item(&definition.name);
         match &definition.content {
             Content::Struct { fields, methods } => {
                 let fields = fields.iter();
                 let fields: Vec<_> = fields.map(|(field, ty)| (field.clone(), ty)).collect();
-                let methods = methods.iter().map(|derived| match derived {
-                    Derived::Clone => go::Methods::Clone(vec![self.clone_method(of, &fields)]),
-                    Derived::Equality => {
-                        let mut scope = Scope::default();
-                        let [receiver, other] = ["a", "b"].map(|name| scope.introduce(name));
-                        let equal = self.equal_fields([&receiver, &other], &fields);
-                        let equal = AtLeastOne::new(equal);
-                        let equal = equal.map(|equal| joined(Logical::And, equal));
-                        let method = go::Method {
-                            of: of.clone(),
-                            receiver,
-                            body: vec![go::Statement::Return(equal)],
-                        };
-                        go::Methods::Equality(vec![go::EqualMethod { other, method }])
-                    }
+                let methods = methods.iter().map(|method| {
+                    let functions = self.taken_by(method);
+                    let methods = match method.derived {
+                        Derived::Clone => go::Methods::Clone(vec![self.clone_method(of, &fields)]),
+                        Derived::Equality => {
+                            let mut scope = Scope::default();
+                            let [receiver, other] = ["a", "b"].map(|name| scope.introduce(name));
+                            let equal = self.equal_fields([&receiver, &other], &fields);
+                            let equal = AtLeastOne::new(equal);
+                            let equal = equal.map(|equal| joined(Logical::And, equal));
+                            let method = go::Method {
+                                of: of.clone(),
+                                receiver,
+                                body: vec![go::Statement::Return(equal)],
+                            };
+                            go::Methods::Equality(vec![go::EqualMethod { other, method }])
+                        }
+                    };
+                    go::DerivedMethods { functions, methods }
                 });
                 methods.collect()
             }
@@ -125,12 +191,13 @@ impl Support<'_> {
                         let name = field.clone();
                         (StoredField { name, storage }, ty)
                     });
-                    (name, fields.collect::<Vec<_>>())
+                    (item(name), fields.collect::<Vec<_>>())
                 });
                 let variants: Vec<_> = variants.collect();
-                let methods = methods.iter().map(|derived| {
+                let methods = methods.iter().map(|method| {
+                    let functions = self.taken_by(method);
                     let variants = variants.iter();
-                    match derived {
+                    let methods = match method.derived {
                         Derived::Clone => {
                             let methods =
                                 variants.map(|(name, fields)| self.clone_method(name, fields));
@@ -141,14 +208,25 @@ impl Support<'_> {
                                 variants.map(|(name, fields)| self.equal_variant(name, fields));
                             go::Methods::Equality(methods.collect())
                         }
-                    }
+                    };
+                    go::DerivedMethods { functions, methods }
                 });
                 methods.collect()
             }
         }
     }
 
-    fn clone_method(&mut self, of: &ExportedName, fields: &[(StoredField, &Type)]) -> go::Method {
+    fn taken_by(&mut self, method: &DerivedMethod) -> Vec<(LocalName, go::Type)> {
+        let functions = method
+            .needed
+            .functions()
+            .into_iter()
+            .map(|id| (id, method.derived));
+        let functions: PassedFunctions = functions.collect();
+        self.taken(&mut Scope::default(), &functions)
+    }
+
+    fn clone_method(&mut self, of: &go::Instance, fields: &[(StoredField, &Type)]) -> go::Method {
         let receiver = Scope::default().introduce("a");
         let changes = fields.iter().filter_map(|(field, ty)| {
             let derived = Derived::Clone;
@@ -179,12 +257,12 @@ impl Support<'_> {
 
     fn equal_variant(
         &mut self,
-        of: &ExportedName,
+        of: &go::Instance,
         fields: &[(StoredField, &Type)],
     ) -> go::EqualMethod {
         let mut scope = Scope::default();
         let [receiver, other, same] = ["a", "other", "b"].map(|name| scope.introduce(name));
-        let holds = scope.introduce(&format!("is{of}"));
+        let holds = scope.introduce(&format!("is{}", of.name));
         let is_variant = go::Expr::Local(holds.clone());
         let equal = self.equal_fields([&receiver, &same], fields);
         let assert = go::Statement::Assert {

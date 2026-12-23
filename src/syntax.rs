@@ -20,6 +20,7 @@ pub(crate) struct File {
 pub(crate) struct Definition {
     pub(crate) derives: Vec<Name>,
     pub(crate) name: Name,
+    pub(crate) generics: Generics,
     pub(crate) content: Content,
 }
 
@@ -57,19 +58,46 @@ pub(crate) struct Function {
 #[derive(Debug, PartialEq)]
 pub(crate) struct Signature {
     pub(crate) name: Name,
+    pub(crate) generics: Generics,
     pub(crate) parameters: Vec<Parameter>,
     pub(crate) result: Option<Type>,
+}
+
+#[derive(Debug, Default, PartialEq)]
+pub(crate) struct Generics {
+    pub(crate) parameters: Vec<Bounded>,
+    pub(crate) conditions: Vec<Bounded>,
+}
+
+#[derive(Debug, PartialEq)]
+pub(crate) struct Bounded {
+    pub(crate) name: Name,
+    pub(crate) bounds: Vec<Bound>,
+}
+
+#[derive(Debug, PartialEq)]
+pub(crate) struct Bound {
+    pub(crate) name: Name,
+    pub(crate) arguments: Vec<BoundArgument>,
+}
+
+#[derive(Debug, PartialEq)]
+pub(crate) enum BoundArgument {
+    Type(Type),
+    Assigned(Name, Type),
 }
 
 #[derive(Debug, PartialEq)]
 pub(crate) struct Trait {
     pub(crate) name: Name,
+    pub(crate) generics: Generics,
     pub(crate) supertraits: Vec<Name>,
     pub(crate) functions: Vec<AssociatedFunction<Option<Block>>>,
 }
 
 #[derive(Debug, PartialEq)]
 pub(crate) struct Implementation {
+    pub(crate) generics: Generics,
     pub(crate) of: NamedType,
     pub(crate) implemented: Option<NamedType>,
     pub(crate) functions: Vec<AssociatedFunction>,
@@ -92,7 +120,14 @@ pub(crate) enum Receiver {
 #[derive(Debug, PartialEq)]
 pub(crate) struct Parameter {
     pub(crate) name: Name,
-    pub(crate) ty: Type,
+    pub(crate) ty: ParameterType,
+}
+
+#[derive(Debug, PartialEq)]
+pub(crate) enum ParameterType {
+    Type(Type),
+    Implementor(Vec<Bound>),
+    ReferenceToImplementor(Vec<Bound>),
 }
 
 #[derive(Debug, PartialEq)]
@@ -100,8 +135,14 @@ pub(crate) enum Type {
     Value(NamedType),
     Reference(NamedType),
     Slice { line: usize, element: Box<Type> },
-    Object(Name),
-    ReferenceToObject(Name),
+    Object(Box<Object>),
+    ReferenceToObject(Box<Object>),
+}
+
+#[derive(Debug, PartialEq)]
+pub(crate) struct Object {
+    pub(crate) of: NamedType,
+    pub(crate) more: Vec<Name>,
 }
 
 impl Type {
@@ -109,7 +150,7 @@ impl Type {
         match self {
             Type::Value(named) | Type::Reference(named) => named.name.line,
             Type::Slice { line, .. } => *line,
-            Type::Object(name) | Type::ReferenceToObject(name) => name.line,
+            Type::Object(object) | Type::ReferenceToObject(object) => object.of.name.line,
         }
     }
 }
@@ -148,8 +189,8 @@ pub(crate) struct Expr {
 
 #[derive(Debug, PartialEq)]
 pub(crate) struct Path {
-    pub(crate) definition: Name,
-    pub(crate) variant: Name,
+    pub(crate) definition: NamedType,
+    pub(crate) variant: NamedType,
 }
 
 #[derive(Debug, PartialEq)]
@@ -161,6 +202,7 @@ pub(crate) enum Kind {
     },
     Text(String),
     Local(String),
+    Instance(NamedType),
     Borrow(Box<Expr>),
     Dereference(Box<Expr>),
     Not(Box<Expr>),
@@ -176,11 +218,11 @@ pub(crate) enum Kind {
         right: Box<Expr>,
     },
     Call {
-        function: String,
+        function: NamedType,
         arguments: Vec<Expr>,
     },
     Struct {
-        name: String,
+        name: NamedType,
         fields: Vec<(Name, Expr)>,
     },
     Variant {
@@ -193,7 +235,7 @@ pub(crate) enum Kind {
     },
     Method {
         receiver: Box<Expr>,
-        method: Name,
+        method: NamedType,
         arguments: Vec<Expr>,
     },
     Index {

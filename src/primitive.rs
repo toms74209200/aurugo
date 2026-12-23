@@ -28,7 +28,16 @@ impl Integer {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum Ability {
+    #[default]
+    Any,
+    Comparable,
+    Ordered,
+    Calculated,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(crate) enum Derived {
     Clone,
     Equality,

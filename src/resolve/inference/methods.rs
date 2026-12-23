@@ -1,12 +1,15 @@
+use std::collections::BTreeSet;
+
 use crate::error::{Error, Reason};
 use crate::primitive::Derived;
 use crate::program::{
-    Call, Callee, Change, ChangingCall, Expr, Kind, Lookup, Position, Size, Statement, Taking,
+    Call, Callee, Change, ChangingCall, Expr, Invoked, Kind, Lookup, Position, Size, Statement,
+    Taking, TraitId,
 };
 use crate::resolve::inference::statements::{End, Evaluated};
 use crate::resolve::inference::{Inference, Obligation, OpenExpr, str_method};
 use crate::resolve::unknowns::{Inferred, Mismatch, Origin, Slot, Value};
-use crate::resolve::{Associated, DeclaredMethod, Inside, Signature};
+use crate::resolve::{CalledFunction, Inside};
 use crate::syntax;
 
 pub(super) struct Sought {
@@ -29,17 +32,17 @@ impl From<OpenExpr> for Evaluated {
     }
 }
 
-impl Inference<'_> {
+impl<'a> Inference<'a> {
     pub(super) fn method(
         &mut self,
         receiver: &syntax::Expr,
-        method: &syntax::Name,
+        method: &syntax::NamedType,
         arguments: &[syntax::Expr],
         expected: Option<Inferred>,
     ) -> Result<Evaluated, Error> {
-        let line = method.line;
+        let line = method.name.line;
         let unsupported = |construct| {
-            let name = method.text.clone();
+            let name = method.name.text.clone();
             let reason = Reason::Meaning { construct, name };
             Error { line, reason }
         };
@@ -51,38 +54,41 @@ impl Inference<'_> {
         let read_before = self.reads.len();
         let receiver = self.receiver(receiver)?;
         let (_, value) = self.unknowns.behind(receiver.ty);
-        let name = method.text.as_str();
+        let name = method.name.text.as_str();
+        let of_traits = |traits: &BTreeSet<TraitId>| {
+            let methods = traits.iter().map(|id| self.items.methods.get(&(*id, name)));
+            methods.flatten().next().map(|declared| {
+                let receiver = (declared.receiver, Position::BeforeName);
+                (receiver, CalledFunction::OfTrait(declared))
+            })
+        };
         let written = match value {
-            Value::Defined(id) => {
+            Value::Defined(id, _) => {
                 let associated = self.items.associated.get(&(id, name));
-                associated
-                    .and_then(|Associated { owner, signature }| Some((owner.receiver?, signature)))
+                associated.and_then(|associated| {
+                    Some((
+                        associated.owner.receiver?,
+                        CalledFunction::Associated(associated),
+                    ))
+                })
             }
-            Value::Object(id) => {
-                let declared = self.items.methods.get(&(id, name));
-                declared.map(
-                    |DeclaredMethod {
-                         receiver,
-                         signature,
-                         ..
-                     }| { ((*receiver, Position::BeforeName), signature) },
-                )
-            }
+            Value::Object(id) => of_traits(&BTreeSet::from([id])),
+            Value::Parameter(id) => of_traits(&self.parameters[id.0].constraint.traits),
             _ => None,
         };
         if let Some(written) = written {
-            return self.called_on(line, name, receiver, written, arguments);
+            return self.called_on(line, method, receiver, written, arguments);
         }
         if let ("into", [], Some(expected)) = (name, arguments, expected)
-            && let Inferred::Value(Value::Defined(id)) = self.unknowns.found(expected)
+            && let Inferred::Value(Value::Defined(id, _)) = self.unknowns.found(expected)
             && let Some(name) = self.conversion(line, id, receiver.ty)
         {
-            let callee = Callee::Function(name);
+            let callee = Callee::Function(Invoked::Plain(name));
             let arguments = vec![receiver];
             let kind = Kind::Call(Call { callee, arguments });
             return Ok(Expr { ty: expected, kind }.into());
         }
-        let (returned, kind) = match (value, method.text.as_str(), arguments) {
+        let (returned, kind) = match (value, method.name.text.as_str(), arguments) {
             (Value::Open(_), _, _) => {
                 return Err(unsupported("method of a value without a known type"));
             }
@@ -172,7 +178,7 @@ impl Inference<'_> {
             (Value::Vec(_), _, _) => return Err(unsupported("method of a Vec")),
             (Value::Slice(_), _, _) => return Err(unsupported("method of a slice")),
             (Value::HashMap(..), _, _) => return Err(unsupported("method of a HashMap")),
-            (Value::Defined(id), _, _) => {
+            (Value::Defined(id, _), _, _) => {
                 let construct = match self.items.declarations[id.0].inside {
                     Inside::Struct(_) => "method of a struct",
                     Inside::Units(_) | Inside::Variants(_) => "method of an enum",
@@ -180,6 +186,9 @@ impl Inference<'_> {
                 return Err(unsupported(construct));
             }
             (Value::Object(_), _, _) => return Err(unsupported("method of a dyn value")),
+            (Value::Parameter(_), _, _) => {
+                return Err(unsupported("method of a type parameter"));
+            }
             (Value::Bool, _, _) => return Err(unsupported("method of a bool")),
             (Value::Integer(_) | Value::OpenInteger(_), _, _) => {
                 return Err(unsupported("method of an integer"));
@@ -201,12 +210,17 @@ impl Inference<'_> {
     pub(super) fn called_on(
         &mut self,
         line: usize,
-        rust_name: &str,
+        called: &syntax::NamedType,
         receiver: OpenExpr,
-        ((passed, position), signature): ((syntax::Receiver, Position), &Signature),
+        ((passed, position), target): ((syntax::Receiver, Position), CalledFunction<'a>),
         arguments: &[syntax::Expr],
     ) -> Result<Evaluated, Error> {
-        let name = signature.name.clone();
+        let signature = target.signature();
+        let (_, of) = self.unknowns.behind(receiver.ty);
+        let of = Some(Inferred::Value(of));
+        let (within, method) = self.invoked(line, called, (target, of))?;
+        let rust_name = called.name.text.as_str();
+        let called = (signature, within);
         if passed == syntax::Receiver::Changing {
             let place = self.changed_inside(receiver).ok_or_else(|| {
                 let construct = "target of the method";
@@ -216,8 +230,8 @@ impl Inference<'_> {
             })?;
             let call = ChangingCall {
                 position,
-                name,
-                arguments: self.arguments(line, rust_name, signature, arguments)?,
+                method,
+                arguments: self.arguments(line, rust_name, called, arguments)?,
             };
             return Ok(match &signature.result {
                 None => {
@@ -225,26 +239,26 @@ impl Inference<'_> {
                     Statement::Change { place, change }.into()
                 }
                 Some(result) => {
-                    let ty = self.unknowns.declared(line, result);
+                    let ty = self.unknowns.declared(line, result, within);
                     let taking = Taking::Call(call);
                     let kind = Kind::Taking { place, taking };
                     Expr { ty, kind }.into()
                 }
             });
         }
-        let arguments = self.arguments(line, rust_name, signature, arguments)?;
+        let arguments = self.arguments(line, rust_name, called, arguments)?;
         let call = match position {
             Position::BeforeName => {
                 let receiver = Box::new(receiver);
-                let callee = Callee::Method { receiver, name };
+                let callee = Callee::Method { receiver, method };
                 Call { callee, arguments }
             }
             Position::FirstParameter => Call {
-                callee: Callee::Function(name),
+                callee: Callee::Function(method),
                 arguments: std::iter::once(receiver).chain(arguments).collect(),
             },
         };
-        Ok(self.called(line, signature, call))
+        Ok(self.called(line, signature, within, call))
     }
 
     fn receiver(&mut self, source: &syntax::Expr) -> Result<OpenExpr, Error> {
@@ -318,8 +332,8 @@ mod tests {
     use crate::names::ExportedName;
     use crate::parse::parse;
     use crate::program::{
-        Call, Callee, Change, ChangingCall, Expr, Kind, LocalId, Place, Position, Statement, Type,
-        TypeId,
+        Call, Callee, Change, ChangingCall, Expr, Invoked, Kind, LocalId, Place, Position,
+        Statement, Type, TypeId,
     };
     use crate::resolve::resolve;
 
@@ -625,9 +639,9 @@ mod tests {
 
     #[test]
     fn when_called_on_with_each_position_then_returns_the_receiver_there() {
-        let name = ExportedName::from;
+        let name = |name| Invoked::Plain(ExportedName::from(name));
         let receiver = || Expr {
-            ty: Type::Defined(TypeId(0)),
+            ty: Type::Defined(TypeId(0), Vec::new()),
             kind: Kind::Local(LocalId(0)),
         };
         let argument = || Expr {
@@ -641,7 +655,7 @@ mod tests {
         let changing = |position, go_name| {
             let call = ChangingCall {
                 position,
-                name: name(go_name),
+                method: name(go_name),
                 arguments: vec![argument()],
             };
             let change = Change::Call(call);
@@ -657,7 +671,7 @@ mod tests {
                 Statement::Call(Call {
                     callee: Callee::Method {
                         receiver: Box::new(receiver()),
-                        name: name("Read"),
+                        method: name("Read"),
                     },
                     arguments: vec![argument()],
                 }),

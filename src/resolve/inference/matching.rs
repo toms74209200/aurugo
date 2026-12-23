@@ -42,7 +42,7 @@ impl Matched {
 
 struct WrittenArm {
     line: usize,
-    pattern: Pattern,
+    pattern: Pattern<Inferred>,
     body: Evaluated,
     reads: Vec<LocalId>,
 }
@@ -55,7 +55,7 @@ struct Covered {
 }
 
 impl Covered {
-    fn has(&self, case: &Case) -> bool {
+    fn has(&self, case: &Case<Inferred>) -> bool {
         match case {
             Case::Constant(value) => self.constants.contains(value),
             Case::Constructed(constructed) => {
@@ -65,7 +65,7 @@ impl Covered {
         }
     }
 
-    fn add(&mut self, case: &Case) {
+    fn add(&mut self, case: &Case<Inferred>) {
         match case {
             Case::Constant(value) => {
                 self.constants.insert(value.clone());
@@ -83,7 +83,7 @@ impl Covered {
         }
     }
 
-    fn add_new(&mut self, cases: impl IntoIterator<Item = Case>) -> Vec<Case> {
+    fn add_new(&mut self, cases: impl IntoIterator<Item = Case<Inferred>>) -> Vec<Case<Inferred>> {
         let new = cases.into_iter().filter(|case| {
             let is_new = !self.has(case);
             self.add(case);
@@ -101,7 +101,11 @@ struct Reached {
 }
 
 impl Reached {
-    fn new(cases: AtLeastOne<Case>, body: Block<Inferred, Unknown>, reads: Vec<LocalId>) -> Self {
+    fn new(
+        cases: AtLeastOne<Case<Inferred>>,
+        body: Block<Inferred, Unknown>,
+        reads: Vec<LocalId>,
+    ) -> Self {
         let mut covered = Covered::default();
         covered.add(&cases.first);
         let first = cases.first;
@@ -208,7 +212,7 @@ impl Inference<'_> {
         alternatives: &AtLeastOne<syntax::Pattern>,
         matched: Matched,
         outside: usize,
-    ) -> Result<Pattern, Error> {
+    ) -> Result<Pattern<Inferred>, Error> {
         let first = self.alternative(&alternatives.first, matched, outside)?;
         let mut more = alternatives.more.iter();
         more.try_fold(first, |found, alternative| {
@@ -229,7 +233,7 @@ impl Inference<'_> {
         source: &syntax::Pattern,
         matched: Matched,
         outside: usize,
-    ) -> Result<Pattern, Error> {
+    ) -> Result<Pattern<Inferred>, Error> {
         let line = source.line;
         let unsupported = |construct, name: &str| {
             let name = name.to_string();
@@ -292,9 +296,9 @@ impl Inference<'_> {
                 let written = |declared| match fields {
                     syntax::Fields::Named(written) => with_names(declared, written),
                     syntax::Fields::Tuple(written) => {
-                        in_order(line, &path.variant.text, declared, written)
+                        in_order(line, &path.variant.name.text, declared, written)
                     }
-                    syntax::Fields::Unit => in_order(line, &path.variant.text, declared, &[]),
+                    syntax::Fields::Unit => in_order(line, &path.variant.name.text, declared, &[]),
                 };
                 let case = match variant {
                     OpenVariant::Unit(name) => {
@@ -302,7 +306,7 @@ impl Inference<'_> {
                         Case::Constant(Constant::Unit(name))
                     }
                     OpenVariant::WithFields(name, declared) => {
-                        self.case(name, written(&declared)?, behind, outside)?
+                        self.case((ty, name), written(&declared)?, behind, outside)?
                     }
                     OpenVariant::Constructed(constructed) => {
                         let written = match fields {
@@ -338,7 +342,7 @@ impl Inference<'_> {
         written: &[syntax::Listed<AtLeastOne<syntax::Pattern>>],
         behind: Matched,
         outside: usize,
-    ) -> Result<(Value, Case), Error> {
+    ) -> Result<(Value, Case<Inferred>), Error> {
         let (Matched::Owned(expected) | Matched::Borrowed(expected)) = behind;
         let (ty, constructed) = self.constructed(line, constructor, Some(expected));
         let case = self.construction_pattern(line, constructed, written, behind, outside)?;
@@ -352,7 +356,7 @@ impl Inference<'_> {
         written: &[syntax::Listed<AtLeastOne<syntax::Pattern>>],
         behind: Matched,
         outside: usize,
-    ) -> Result<Case, Error> {
+    ) -> Result<Case<Inferred>, Error> {
         let name = constructed.constructor().name();
         let declared: Vec<&Slot> = constructed.payload().into_iter().collect();
         let written = in_order(line, name, &declared, written)?;
@@ -370,11 +374,11 @@ impl Inference<'_> {
 
     fn case(
         &mut self,
-        name: ExportedName,
+        (of, name): (Value, ExportedName),
         written: Written<'_>,
         behind: Matched,
         outside: usize,
-    ) -> Result<Case, Error> {
+    ) -> Result<Case<Inferred>, Error> {
         let patterns = written.into_iter().map(|(field, alternatives)| {
             let pattern = self.pattern(alternatives, behind.field(field.ty), outside)?;
             Ok((field.stored.name.clone(), pattern))
@@ -393,6 +397,7 @@ impl Inference<'_> {
                     (bindings, inside)
                 });
         Ok(Case::Variant {
+            of: Inferred::Value(of),
             name,
             bindings,
             inside,
@@ -483,6 +488,7 @@ mod tests {
     use super::*;
     use crate::parse::parse;
     use crate::primitive::Integer;
+    use crate::program::Invoked;
     use crate::program::{Call, Callee, Expr, Function, Kind, Type, TypeId, Usage};
     use crate::resolve::resolve;
     use std::rc::Rc;
@@ -495,6 +501,7 @@ mod tests {
         let text = |value: &str| Case::Constant(Constant::Text(value.to_string()));
         let unit = |text| Case::Constant(Constant::Unit(name(text)));
         let variant = |text, inside| Case::Variant {
+            of: Type::Defined(TypeId(1), vec![]),
             name: name(text),
             bindings: vec![],
             inside,
@@ -655,7 +662,7 @@ mod tests {
     #[test]
     fn when_matching_with_binding_then_returns_reference_for_what_is_behind_one() {
         let byte = Type::Integer(Integer::U8);
-        let of_enum = Type::Defined(TypeId(0));
+        let of_enum = Type::Defined(TypeId(0), Vec::new());
         let borrowed = |ty: &Type| Type::Reference(Rc::new(ty.clone()));
         let cases = [
             ("E", "b", of_enum.clone()),
@@ -747,6 +754,7 @@ mod tests {
         let names: Vec<&str> = locals.iter().map(|local| local.name.as_str()).collect();
         assert_eq!(names, ["a", "b", "c"]);
         let variant = |name, fields: [(&str, usize); 2]| Case::Variant {
+            of: Type::Defined(TypeId(0), vec![]),
             name: ExportedName::from(name),
             bindings: fields
                 .map(|(name, local)| (ExportedName::from(name), LocalId(local)))
@@ -763,7 +771,7 @@ mod tests {
                 value: Some(Box::new(Expr {
                     ty: Type::Integer(Integer::U8),
                     kind: Kind::Call(Call {
-                        callee: Callee::Function(ExportedName::from("g")),
+                        callee: Callee::Function(Invoked::Plain(ExportedName::from("g"))),
                         arguments: vec![local(1), local(2)],
                     }),
                 })),
@@ -783,6 +791,7 @@ mod tests {
             }";
         let program = resolve(&parse(source).unwrap()).unwrap();
         let variant = |name, field, local, inside| Case::Variant {
+            of: Type::Defined(TypeId(0), vec![]),
             name: ExportedName::from(name),
             bindings: vec![(ExportedName::from(field), LocalId(local))],
             inside,
@@ -790,6 +799,7 @@ mod tests {
         let expected = [
             variant("EA", "Field0", 1, vec![]),
             Case::Variant {
+                of: Type::Defined(TypeId(0), vec![]),
                 name: ExportedName::from("EB"),
                 bindings: vec![],
                 inside: vec![(

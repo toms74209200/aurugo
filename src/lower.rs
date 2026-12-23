@@ -1,5 +1,6 @@
 mod changes;
 mod derived;
+mod generics;
 mod loops;
 mod matching;
 mod places;
@@ -11,26 +12,39 @@ use crate::go;
 use crate::library::Constructor;
 use crate::lower::changes::{Changes, Moment};
 use crate::lower::derived::Support;
+use crate::lower::generics::Applied;
 use crate::lower::loops::{Enclosing, Innermost};
 use crate::lower::places::Taken;
 use crate::lower::statements::Destination;
 use crate::names::{ExportedName, HelperName, LocalName, Package, PackageName, Scope};
-use crate::primitive::{Arithmetic, Derived, Division, Equality, Integer, Operator, Sign};
+use crate::primitive::{Ability, Arithmetic, Derived, Division, Equality, Integer, Operator, Sign};
 use crate::program::{
     Call, Callee, Content, Definition, Expr, Failure, Function, Interface, Kind, Local, LocalId,
-    Lookup, Passing, Position, Program, Receiver, Size, Storage, StoredField, StrMethod, Type,
+    Lookup, ParameterId, Passing, Position, Program, Receiver, Size, Storage, StoredField,
+    StrMethod, Type,
 };
 
 pub(crate) fn lower(package: &PackageName, program: &Program) -> go::File {
     let named = Named {
         definitions: &program.definitions,
         traits: &program.traits,
+        functions: &program.functions,
+        parameters: &[],
     };
     let mut support = Support {
         named,
         ..Support::default()
     };
-    let definitions = program.definitions.iter().map(|definition| {
+    let taken = program.names();
+    let names = program.definitions.iter();
+    let names = names.map(|source| generics::names(&taken, &source.type_parameters));
+    let names: Vec<Vec<ExportedName>> = names.collect();
+    let definitions = program.definitions.iter().zip(&names);
+    let definitions = definitions.map(|(definition, parameters)| {
+        let named = Named {
+            parameters,
+            ..named
+        };
         let fields = |fields: &[(ExportedName, Type)]| {
             let fields = fields.iter();
             let lowered = |field| ty(named, field);
@@ -57,10 +71,13 @@ pub(crate) fn lower(package: &PackageName, program: &Program) -> go::File {
                 go::Content::Interface(variants.collect())
             }
         };
+        support.named = named;
+        let type_parameters = generics::declared(named, &definition.type_parameters);
         let name = definition.name.clone();
         let derived = support.methods(definition);
         go::Definition {
             name,
+            type_parameters,
             content,
             derived,
         }
@@ -77,14 +94,28 @@ pub(crate) fn lower(package: &PackageName, program: &Program) -> go::File {
         });
         go::Definition {
             name: defined.name.clone(),
+            type_parameters: Vec::new(),
             content: go::Content::Methods(methods.collect()),
             derived: Vec::new(),
         }
     });
-    let definitions = definitions.chain(traits).collect();
-    let functions = program.functions.iter();
-    let functions = functions.map(|source| function(&mut support, source));
-    let functions = functions.collect();
+    let definitions: Vec<go::Definition> = definitions.chain(traits).collect();
+    let names = program.functions.iter();
+    let names = names.map(|source| generics::names(&taken, &source.type_parameters));
+    let names: Vec<Vec<ExportedName>> = names.collect();
+    let functions = program.functions.iter().zip(&names);
+    let functions = functions.map(|(source, parameters)| {
+        support.named.parameters = parameters;
+        function(&mut support, source)
+    });
+    let functions: Vec<go::Function> = functions.collect();
+    let type_parameters = definitions.iter().flat_map(|found| &found.type_parameters);
+    let declared = functions.iter().flat_map(|found| &found.type_parameters);
+    let is_ordered =
+        |parameter: &go::TypeParameter| parameter.constraint.ability == Ability::Ordered;
+    if type_parameters.chain(declared).any(is_ordered) {
+        support.packages.insert(Package::Cmp);
+    }
     go::File {
         package: package.clone(),
         definitions,
@@ -99,6 +130,8 @@ pub(crate) fn lower(package: &PackageName, program: &Program) -> go::File {
 struct Named<'a> {
     definitions: &'a [Definition],
     traits: &'a [Interface],
+    functions: &'a [Function],
+    parameters: &'a [ExportedName],
 }
 
 fn ty(named: Named<'_>, written: &Type) -> go::Type {
@@ -106,8 +139,11 @@ fn ty(named: Named<'_>, written: &Type) -> go::Type {
         Type::Bool => go::Type::Bool,
         Type::Integer(integer) => go::Type::Integer(*integer),
         Type::Str | Type::String => go::Type::String,
-        Type::Defined(id) => go::Type::Named(named.definitions[id.0].name.clone()),
-        Type::Object(id) => go::Type::Named(named.traits[id.0].name.clone()),
+        Type::Defined(id, _) => {
+            go::Type::Named(item(named, written, &named.definitions[id.0].name))
+        }
+        Type::Object(id) => go::Type::Named(named.traits[id.0].name.clone().into()),
+        Type::Parameter(id) => go::Type::Named(named.parameters[id.0].clone().into()),
         Type::Reference(to) => ty(named, to),
         Type::Option(value) => go::Type::Option(Box::new(ty(named, value))),
         Type::Result(value, error) => {
@@ -122,6 +158,18 @@ fn ty(named: Named<'_>, written: &Type) -> go::Type {
     }
 }
 
+fn item(named: Named<'_>, of: &Type, name: &ExportedName) -> go::Instance {
+    let arguments = match of {
+        Type::Defined(_, arguments) => &arguments[..],
+        _ => &[],
+    };
+    let arguments = arguments.iter();
+    go::Instance {
+        name: name.clone(),
+        arguments: arguments.map(|argument| ty(named, argument)).collect(),
+    }
+}
+
 fn name_of_value(ty: &Type) -> &'static str {
     match ty {
         Type::Reference(to) => name_of_value(to),
@@ -131,11 +179,22 @@ fn name_of_value(ty: &Type) -> &'static str {
         | Type::Integer(_)
         | Type::Str
         | Type::String
-        | Type::Defined(_)
+        | Type::Defined(..)
         | Type::Object(_)
+        | Type::Parameter(_)
         | Type::Vec(_)
         | Type::Slice(_)
         | Type::HashMap(..) => "value",
+    }
+}
+
+fn type_of_literal(source: &Expr<Type>) -> Option<Integer> {
+    match &source.kind {
+        Kind::Integer { ty, .. } => Some(*ty),
+        Kind::Borrow(operand) | Kind::Dereference(operand) | Kind::Clone(operand) => {
+            type_of_literal(operand)
+        }
+        _ => None,
     }
 }
 
@@ -157,13 +216,16 @@ fn member(receiver: go::Expr, field: &StoredField) -> go::Expr {
     }
 }
 
+fn is_exact(value: &go::Expr, expected: &go::Type) -> bool {
+    match value {
+        go::Expr::Integer { .. } => *expected == go::Type::Integer(Integer::Isize),
+        go::Expr::Struct { item, .. } => *expected == go::Type::Named(item.clone()),
+        _ => true,
+    }
+}
+
 fn converted(value: go::Expr, expected: go::Type) -> go::Expr {
-    let ty = match &value {
-        go::Expr::Integer { .. } => go::Type::Integer(Integer::Isize),
-        go::Expr::Struct { name, .. } => go::Type::Named(name.clone()),
-        _ => return value,
-    };
-    match ty == expected {
+    match is_exact(&value, &expected) {
         true => value,
         false => go::Expr::Call {
             callee: go::Callee::Conversion(expected),
@@ -178,8 +240,9 @@ fn function(support: &mut Support<'_>, source: &Function) -> go::Function {
     let locals = locals.chain(source.parameters.iter().copied());
     let names = locals.map(|id| (id, scope.introduce(&source.locals[id.0].name)));
     let names: HashMap<LocalId, LocalName> = names.collect();
+    let named = support.named;
     let parameter = |id: &LocalId| {
-        let of = ty(support.named, &source.locals[id.0].ty);
+        let of = ty(named, &source.locals[id.0].ty);
         (names[id].clone(), of)
     };
     let parameters = source.parameters.iter().map(parameter);
@@ -201,7 +264,14 @@ fn function(support: &mut Support<'_>, source: &Function) -> go::Function {
             }
         }
     };
-    let parameters = first.into_iter().chain(parameters).collect();
+    let functions = support.taken(&mut scope, &source.functions);
+    let parameters: Vec<_> = first.into_iter().chain(parameters).collect();
+    let of_receiver = source.of().map_or(Vec::new(), |(_, parameters)| parameters);
+    let type_parameters = generics::declared(support.named, &source.type_parameters);
+    let type_parameters = type_parameters.into_iter().zip((0..).map(ParameterId));
+    let type_parameters = type_parameters.filter(|(_, id)| !of_receiver.contains(id));
+    let type_parameters = type_parameters.map(|(parameter, _)| parameter).collect();
+    let parameters = parameters.into_iter().chain(functions).collect();
     let result = source
         .result
         .as_ref()
@@ -227,6 +297,7 @@ fn function(support: &mut Support<'_>, source: &Function) -> go::Function {
     };
     go::Function {
         name: source.name.clone(),
+        type_parameters,
         receiver,
         parameters,
         result,
@@ -438,12 +509,18 @@ impl Lowering<'_, '_> {
 
     fn call(&mut self, source: &Call<Type>) -> Called {
         let (before, mut arguments) = self.operands(source.operands());
-        let callee = match &source.callee {
-            Callee::Function(name) => go::Callee::Item(name.clone()),
-            Callee::Method { name, .. } => go::Callee::Method {
-                receiver: Box::new(arguments.remove(0)),
-                name: name.clone(),
-            },
+        let (receiver, invoked) = match &source.callee {
+            Callee::Function(function) => (None, function),
+            Callee::Method { method, .. } => (Some(arguments.remove(0)), method),
+        };
+        let Applied {
+            item: method,
+            functions,
+        } = self.applied(invoked, &arguments);
+        arguments.extend(functions);
+        let callee = match receiver.map(Box::new) {
+            None => go::Callee::Item(method),
+            Some(receiver) => go::Callee::Method { receiver, method },
         };
         Called {
             before,
@@ -528,10 +605,7 @@ impl Lowering<'_, '_> {
                 Lifted { before, value }
             }
             Kind::Negative(operand) => {
-                let type_argument = match operand.kind {
-                    Kind::Integer { ty, .. } => Some(ty),
-                    _ => None,
-                };
+                let type_argument = type_of_literal(operand);
                 let helper = HelperName::Neg;
                 self.support.helpers.insert(helper);
                 let (before, arguments) = self.operands([&**operand]);
@@ -547,10 +621,8 @@ impl Lowering<'_, '_> {
                 left,
                 right,
             } => {
-                let type_argument = match (&left.kind, &right.kind) {
-                    (Kind::Integer { ty, .. }, Kind::Integer { .. }) => Some(*ty),
-                    _ => None,
-                };
+                let literals = type_of_literal(left).zip(type_of_literal(right));
+                let type_argument = literals.map(|(ty, _)| ty);
                 let (before, [left, right]) = self.pair(left, right);
                 let value = self.calculation(*operator, type_argument, left, right);
                 Lifted { before, value }
@@ -623,8 +695,8 @@ impl Lowering<'_, '_> {
                     (field.name.clone(), value)
                 });
                 let fields = fields.collect();
-                let name = name.clone();
-                let value = go::Expr::Struct { name, fields };
+                let item = item(self.support.named, &source.ty, name);
+                let value = go::Expr::Struct { item, fields };
                 Lifted { before, value }
             }
             Kind::Constructed(constructed) => {
@@ -801,7 +873,7 @@ impl Lowering<'_, '_> {
                     }
                     Failure::Converted { missing, by } => {
                         let error = go::Expr::Call {
-                            callee: go::Callee::Item(by.clone()),
+                            callee: go::Callee::Item(by.clone().into()),
                             arguments: vec![member(go::Member::Error)],
                         };
                         (go::Member::IsOk, Constructor::Err, missing, Some(error))
@@ -885,7 +957,7 @@ mod tests {
     use super::*;
     use crate::parse::parse;
     use crate::primitive::{Logical, Sign};
-    use crate::program::{Block, Control, Let, Statement, TypeId, Usage};
+    use crate::program::{Block, Control, Invoked, Let, Statement, TypeId, Usage};
     use crate::resolve::resolve;
     use std::collections::BTreeSet;
     use std::hash::{BuildHasher, RandomState};
@@ -900,6 +972,8 @@ mod tests {
             traits: vec![],
             functions: vec![Function {
                 name: ExportedName::from("f"),
+                type_parameters: vec![],
+                functions: BTreeSet::new(),
                 receiver: None,
                 parameters: vec![LocalId(0), LocalId(1)],
                 locals: vec![
@@ -929,6 +1003,7 @@ mod tests {
             definitions: vec![],
             functions: vec![go::Function {
                 name: ExportedName::from("f"),
+                type_parameters: vec![],
                 receiver: None,
                 parameters: vec![
                     (Scope::default().introduce("a"), go::Type::Bool),
@@ -956,6 +1031,7 @@ mod tests {
         let program = Program {
             definitions: vec![
                 Definition {
+                    type_parameters: Vec::new(),
                     name: first.clone(),
                     content: Content::Struct {
                         fields: vec![
@@ -964,20 +1040,21 @@ mod tests {
                                     name: a.clone(),
                                     storage: Storage::Direct,
                                 },
-                                Type::Defined(id),
+                                Type::Defined(id, Vec::new()),
                             ),
                             (
                                 StoredField {
                                     name: b.clone(),
                                     storage: Storage::Direct,
                                 },
-                                Type::Reference(Rc::new(Type::Defined(id))),
+                                Type::Reference(Rc::new(Type::Defined(id, Vec::new()))),
                             ),
                         ],
                         methods: vec![],
                     },
                 },
                 Definition {
+                    type_parameters: Vec::new(),
                     name: second.clone(),
                     content: Content::Struct {
                         fields: vec![(
@@ -996,14 +1073,16 @@ mod tests {
         };
         let expected = [
             go::Definition {
+                type_parameters: Vec::new(),
                 name: first,
                 content: go::Content::Struct(vec![
-                    (a.clone(), go::Type::Named(second.clone())),
-                    (b, go::Type::Named(second.clone())),
+                    (a.clone(), go::Type::Named(second.clone().into())),
+                    (b, go::Type::Named(second.clone().into())),
                 ]),
                 derived: vec![],
             },
             go::Definition {
+                type_parameters: Vec::new(),
                 name: second,
                 content: go::Content::Struct(vec![(a, go::Type::Bool)]),
                 derived: vec![],
@@ -1020,15 +1099,20 @@ mod tests {
         let program = Program {
             definitions: vec![
                 Definition {
+                    type_parameters: Vec::new(),
                     name: first.clone(),
                     content: Content::Units(vec![a.clone(), b.clone()]),
                 },
                 Definition {
+                    type_parameters: Vec::new(),
                     name: second.clone(),
                     content: Content::Variants {
                         variants: vec![
                             (a.clone(), vec![]),
-                            (b.clone(), vec![(a.clone(), Type::Defined(TypeId(0)))]),
+                            (
+                                b.clone(),
+                                vec![(a.clone(), Type::Defined(TypeId(0), Vec::new()))],
+                            ),
                         ],
                         methods: vec![],
                     },
@@ -1039,15 +1123,17 @@ mod tests {
         };
         let expected = [
             go::Definition {
+                type_parameters: Vec::new(),
                 name: first.clone(),
                 content: go::Content::Constants(vec![a.clone(), b.clone()]),
                 derived: vec![],
             },
             go::Definition {
+                type_parameters: Vec::new(),
                 name: second,
                 content: go::Content::Interface(vec![
                     (a.clone(), vec![]),
-                    (b, vec![(a, go::Type::Named(first))]),
+                    (b, vec![(a, go::Type::Named(first.into()))]),
                 ]),
                 derived: vec![],
             },
@@ -1062,12 +1148,12 @@ mod tests {
         let [of, name] = ["of", "name"].map(ExportedName::from);
         let mut scope = Scope::default();
         let [receiver, argument] = ["self", "a"].map(|name| scope.introduce(name));
-        let named = (receiver.clone(), go::Type::Named(of.clone()));
+        let named = (receiver.clone(), go::Type::Named(of.clone().into()));
         let flag = (argument.clone(), go::Type::Bool);
         let [receiver, argument] = [receiver, argument].map(go::Expr::Local);
         let method = go::Callee::Method {
             receiver: Box::new(receiver.clone()),
-            name: name.clone(),
+            method: name.clone().into(),
         };
         let cases = [
             (
@@ -1077,7 +1163,7 @@ mod tests {
             (Position::FirstParameter, (None, vec![named, flag])),
         ];
         for (position, (receiver, parameters)) in cases {
-            let ty = Type::Reference(Rc::new(Type::Defined(TypeId(0))));
+            let ty = Type::Reference(Rc::new(Type::Defined(TypeId(0), Vec::new())));
             let [found_receiver, found_argument] =
                 [(0, &ty), (1, &Type::Bool)].map(|(id, ty)| Expr {
                     ty: ty.clone(),
@@ -1086,7 +1172,7 @@ mod tests {
             let call = Call {
                 callee: Callee::Method {
                     receiver: Box::new(found_receiver),
-                    name: name.clone(),
+                    method: Invoked::Plain(name.clone()),
                 },
                 arguments: vec![found_argument],
             };
@@ -1097,12 +1183,15 @@ mod tests {
             });
             let program = Program {
                 definitions: vec![Definition {
+                    type_parameters: Vec::new(),
                     name: of.clone(),
                     content: Content::Units(vec![]),
                 }],
                 traits: vec![],
                 functions: vec![Function {
                     name: name.clone(),
+                    type_parameters: vec![],
+                    functions: BTreeSet::new(),
                     receiver: Some(Receiver {
                         local: LocalId(0),
                         passing: Passing::Value,
@@ -1126,6 +1215,7 @@ mod tests {
             };
             let expected = go::Function {
                 name: name.clone(),
+                type_parameters: vec![],
                 receiver,
                 parameters,
                 result: Some(go::Type::Bool),
@@ -1140,6 +1230,7 @@ mod tests {
         let [name, of_enum] = ["s", "e"].map(ExportedName::from);
         let definitions = [
             Definition {
+                type_parameters: Vec::new(),
                 name: name.clone(),
                 content: Content::Struct {
                     fields: vec![],
@@ -1147,6 +1238,7 @@ mod tests {
                 },
             },
             Definition {
+                type_parameters: Vec::new(),
                 name: of_enum.clone(),
                 content: Content::Variants {
                     variants: vec![(name.clone(), vec![])],
@@ -1155,16 +1247,16 @@ mod tests {
             },
         ];
         let literal = || go::Expr::Struct {
-            name: name.clone(),
+            item: name.clone().into(),
             fields: vec![],
         };
         let converted = go::Expr::Call {
-            callee: go::Callee::Conversion(go::Type::Named(of_enum)),
+            callee: go::Callee::Conversion(go::Type::Named(of_enum.into())),
             arguments: vec![literal()],
         };
-        let of_enum = Type::Defined(TypeId(1));
+        let of_enum = Type::Defined(TypeId(1), Vec::new());
         let cases = [
-            (Type::Defined(TypeId(0)), literal()),
+            (Type::Defined(TypeId(0), Vec::new()), literal()),
             (of_enum.clone(), converted.clone()),
             (Type::Reference(Rc::new(of_enum)), converted),
         ];
@@ -1185,11 +1277,14 @@ mod tests {
                     named: Named {
                         definitions: &definitions,
                         traits: &[],
+                        ..Named::default()
                     },
                     ..Support::default()
                 },
                 &Function {
                     name: ExportedName::from("f"),
+                    type_parameters: vec![],
+                    functions: BTreeSet::new(),
                     receiver: None,
                     parameters: vec![],
                     locals: vec![],
@@ -1397,9 +1492,10 @@ mod tests {
 
     #[test]
     fn when_lower_with_struct_literal_then_returns_calls_in_the_order_of_its_fields() {
-        let of_struct = Type::Defined(TypeId(0));
+        let of_struct = Type::Defined(TypeId(0), Vec::new());
         let [name, first, second, third] = ["s", "c", "b", "a"].map(ExportedName::from);
         let definitions = [Definition {
+            type_parameters: Vec::new(),
             name: name.clone(),
             content: Content::Struct {
                 fields: vec![
@@ -1434,7 +1530,7 @@ mod tests {
         };
         let call = |function: &str| {
             bool(Kind::Call(Call {
-                callee: Callee::Function(ExportedName::from(function)),
+                callee: Callee::Function(Invoked::Plain(ExportedName::from(function))),
                 arguments: vec![],
             }))
         };
@@ -1470,11 +1566,14 @@ mod tests {
                 named: Named {
                     definitions: &definitions,
                     traits: &[],
+                    ..Named::default()
                 },
                 ..Support::default()
             },
             &Function {
                 name: ExportedName::from("f"),
+                type_parameters: vec![],
+                functions: BTreeSet::new(),
                 receiver: None,
                 parameters: vec![],
                 locals: vec![],
@@ -1495,7 +1594,7 @@ mod tests {
         let value = Scope::default().introduce("value");
         let value2 = Scope::default().introduce("value2");
         let called = |function: &str| go::Expr::Call {
-            callee: go::Callee::Item(ExportedName::from(function)),
+            callee: go::Callee::Item(ExportedName::from(function).into()),
             arguments: vec![],
         };
         let expected = [
@@ -1513,7 +1612,7 @@ mod tests {
                 value: called("g"),
             }]),
             go::Statement::Return(Some(go::Expr::Struct {
-                name,
+                item: name.into(),
                 fields: vec![
                     (first, go::Expr::Local(value)),
                     (second, go::Expr::Local(value2)),
@@ -1528,6 +1627,7 @@ mod tests {
     fn when_lower_with_block_in_struct_literal_then_returns_the_call_before_it_stored() {
         let [name, field] = ["s", "a"].map(ExportedName::from);
         let definitions = [Definition {
+            type_parameters: Vec::new(),
             name: name.clone(),
             content: Content::Struct {
                 fields: vec![(
@@ -1546,7 +1646,7 @@ mod tests {
         };
         let call = |function: &str, arguments| {
             bool(Kind::Call(Call {
-                callee: Callee::Function(ExportedName::from(function)),
+                callee: Callee::Function(Invoked::Plain(ExportedName::from(function))),
                 arguments,
             }))
         };
@@ -1555,7 +1655,7 @@ mod tests {
             value: Some(Box::new(bool(Kind::Bool(true)))),
         })));
         let literal = Expr {
-            ty: Type::Defined(TypeId(0)),
+            ty: Type::Defined(TypeId(0), Vec::new()),
             kind: Kind::Struct {
                 name: name.clone(),
                 fields: vec![(
@@ -1572,11 +1672,14 @@ mod tests {
                 named: Named {
                     definitions: &definitions,
                     traits: &[],
+                    ..Named::default()
                 },
                 ..Support::default()
             },
             &Function {
                 name: ExportedName::from("f"),
+                type_parameters: vec![],
+                functions: BTreeSet::new(),
                 receiver: None,
                 parameters: vec![],
                 locals: vec![],
@@ -1591,7 +1694,7 @@ mod tests {
             name: Scope::default().introduce("value"),
             ty: go::Type::Bool,
             init: go::Expr::Call {
-                callee: go::Callee::Item(ExportedName::from("h")),
+                callee: go::Callee::Item(ExportedName::from("h").into()),
                 arguments: vec![],
             },
         };
@@ -1600,9 +1703,10 @@ mod tests {
 
     #[test]
     fn when_lower_with_struct_literal_without_fields_then_returns_it() {
-        let of_struct = Type::Defined(TypeId(0));
+        let of_struct = Type::Defined(TypeId(0), Vec::new());
         let name = ExportedName::from("s");
         let definitions = [Definition {
+            type_parameters: Vec::new(),
             name: name.clone(),
             content: Content::Struct {
                 fields: vec![],
@@ -1614,11 +1718,14 @@ mod tests {
                 named: Named {
                     definitions: &definitions,
                     traits: &[],
+                    ..Named::default()
                 },
                 ..Support::default()
             },
             &Function {
                 name: ExportedName::from("f"),
+                type_parameters: vec![],
+                functions: BTreeSet::new(),
                 receiver: None,
                 parameters: vec![],
                 locals: vec![],
@@ -1636,7 +1743,7 @@ mod tests {
             },
         );
         let literal = go::Expr::Struct {
-            name,
+            item: name.into(),
             fields: vec![],
         };
         assert_eq!(lowered.body, [go::Statement::Return(Some(literal))]);
@@ -1708,11 +1815,11 @@ mod tests {
             ),
             (
                 Kind::Call(Call {
-                    callee: Callee::Function(ExportedName::from("g")),
+                    callee: Callee::Function(Invoked::Plain(ExportedName::from("g"))),
                     arguments: vec![bool(Kind::Bool(true)), bool(Kind::Bool(false))],
                 }),
                 go::Expr::Call {
-                    callee: go::Callee::Item(ExportedName::from("g")),
+                    callee: go::Callee::Item(ExportedName::from("g").into()),
                     arguments: vec![go::Expr::Bool(true), go::Expr::Bool(false)],
                 },
             ),
@@ -1722,6 +1829,8 @@ mod tests {
                 &mut Support::default(),
                 &Function {
                     name: ExportedName::from("f"),
+                    type_parameters: vec![],
+                    functions: BTreeSet::new(),
                     receiver: None,
                     parameters: vec![LocalId(0)],
                     locals: vec![Local {
@@ -1759,6 +1868,8 @@ mod tests {
                 &mut Support::default(),
                 &Function {
                     name: ExportedName::from("f"),
+                    type_parameters: vec![],
+                    functions: BTreeSet::new(),
                     receiver: None,
                     parameters: vec![],
                     locals: vec![Local {
@@ -1809,6 +1920,8 @@ mod tests {
             &mut Support::default(),
             &Function {
                 name: ExportedName::from("f"),
+                type_parameters: vec![],
+                functions: BTreeSet::new(),
                 receiver: None,
                 parameters: vec![first],
                 locals: [first, second, third]
@@ -1934,6 +2047,8 @@ mod tests {
                 &mut Support::default(),
                 &Function {
                     name: ExportedName::from("f"),
+                    type_parameters: vec![],
+                    functions: BTreeSet::new(),
                     receiver: None,
                     parameters: vec![LocalId(0)],
                     locals: vec![Local {
@@ -1976,6 +2091,8 @@ mod tests {
             &mut Support::default(),
             &Function {
                 name: ExportedName::from("f"),
+                type_parameters: vec![],
+                functions: BTreeSet::new(),
                 receiver: None,
                 parameters: vec![],
                 locals: vec![],
@@ -2006,6 +2123,27 @@ mod tests {
             ],
         };
         assert_eq!(lowered.body, [go::Statement::Return(Some(expected))]);
+    }
+
+    #[test]
+    fn when_lower_with_arithmetic_on_borrowed_literals_then_returns_type_argument() {
+        let calculations = ["&4 + &3", "&4 + 3", "*&4 + 3", "-&4", "(&4).clone() + 3"];
+        for calculation in calculations {
+            let source = format!("fn f() -> i8 {{ {calculation} }}");
+            let program = resolve(&parse(&source).unwrap()).unwrap();
+            let lowered = function(&mut Support::default(), &program.functions[0]);
+            let is_typed = matches!(
+                &lowered.body[..],
+                [go::Statement::Return(Some(go::Expr::Call {
+                    callee: go::Callee::Helper {
+                        type_argument: Some(Integer::I8),
+                        ..
+                    },
+                    ..
+                }))]
+            );
+            assert!(is_typed, "{calculation}: {:?}", lowered.body);
+        }
     }
 
     #[test]
@@ -2044,6 +2182,8 @@ mod tests {
                 &mut support,
                 &Function {
                     name: ExportedName::from("f"),
+                    type_parameters: vec![],
+                    functions: BTreeSet::new(),
                     receiver: None,
                     parameters: vec![LocalId(0)],
                     locals: vec![Local {
@@ -2091,6 +2231,8 @@ mod tests {
                 &mut Support::default(),
                 &Function {
                     name: ExportedName::from("f"),
+                    type_parameters: vec![],
+                    functions: BTreeSet::new(),
                     receiver: None,
                     parameters: vec![LocalId(0)],
                     locals: vec![Local {
@@ -2135,6 +2277,8 @@ mod tests {
             &mut Support::default(),
             &Function {
                 name: ExportedName::from("f"),
+                type_parameters: vec![],
+                functions: BTreeSet::new(),
                 receiver: None,
                 parameters: vec![first],
                 locals: ["a", "b"]
@@ -2247,11 +2391,11 @@ mod tests {
             ),
             (
                 Kind::Call(Call {
-                    callee: Callee::Function(ExportedName::from("g")),
+                    callee: Callee::Function(Invoked::Plain(ExportedName::from("g"))),
                     arguments: vec![*branches()],
                 }),
                 go::Expr::Call {
-                    callee: go::Callee::Item(ExportedName::from("g")),
+                    callee: go::Callee::Item(ExportedName::from("g").into()),
                     arguments: vec![lifted()],
                 },
             ),
@@ -2261,6 +2405,8 @@ mod tests {
                 &mut Support::default(),
                 &Function {
                     name: ExportedName::from("f"),
+                    type_parameters: vec![],
+                    functions: BTreeSet::new(),
                     receiver: None,
                     parameters: vec![],
                     locals: vec![Local {
@@ -2319,7 +2465,7 @@ mod tests {
         let local = || Kind::Local(LocalId(0));
         let called = |function: &str, arguments| {
             Kind::Call(Call {
-                callee: Callee::Function(ExportedName::from(function)),
+                callee: Callee::Function(Invoked::Plain(ExportedName::from(function))),
                 arguments,
             })
         };
@@ -2343,6 +2489,8 @@ mod tests {
             &mut Support::default(),
             &Function {
                 name: ExportedName::from("f"),
+                type_parameters: vec![],
+                functions: BTreeSet::new(),
                 receiver: None,
                 parameters: vec![LocalId(0)],
                 locals: vec![Local {
@@ -2362,7 +2510,7 @@ mod tests {
         let value = Scope::default().introduce("value");
         let value2 = Scope::default().introduce("value2");
         let called = |function: &str, arguments| go::Expr::Call {
-            callee: go::Callee::Item(ExportedName::from(function)),
+            callee: go::Callee::Item(ExportedName::from(function).into()),
             arguments,
         };
         let not = |operand| go::Expr::Not(Box::new(operand));
@@ -2414,7 +2562,7 @@ mod tests {
         let comparison = Kind::Binary {
             operator,
             left: bool(Kind::Call(Call {
-                callee: Callee::Function(ExportedName::from("g")),
+                callee: Callee::Function(Invoked::Plain(ExportedName::from("g"))),
                 arguments: vec![],
             })),
             right: bool(Kind::Binary {
@@ -2431,6 +2579,8 @@ mod tests {
             &mut Support::default(),
             &Function {
                 name: ExportedName::from("f"),
+                type_parameters: vec![],
+                functions: BTreeSet::new(),
                 receiver: None,
                 parameters: vec![],
                 locals: vec![],
@@ -2453,7 +2603,7 @@ mod tests {
                 name: value.clone(),
                 ty: go::Type::Bool,
                 init: go::Expr::Call {
-                    callee: go::Callee::Item(ExportedName::from("g")),
+                    callee: go::Callee::Item(ExportedName::from("g").into()),
                     arguments: vec![],
                 },
             },
@@ -2540,6 +2690,8 @@ mod tests {
                     &mut Support::default(),
                     &Function {
                         name: ExportedName::from("f"),
+                        type_parameters: vec![],
+                        functions: BTreeSet::new(),
                         receiver: None,
                         parameters: vec![first],
                         locals: ["a", "b"]
@@ -2583,6 +2735,8 @@ mod tests {
             &mut Support::default(),
             &Function {
                 name: ExportedName::from("f"),
+                type_parameters: vec![],
+                functions: BTreeSet::new(),
                 receiver: None,
                 parameters: vec![first],
                 locals: ["a", "a"]
@@ -2694,6 +2848,8 @@ mod tests {
                 &mut Support::default(),
                 &Function {
                     name: ExportedName::from("f"),
+                    type_parameters: vec![],
+                    functions: BTreeSet::new(),
                     receiver: None,
                     parameters: vec![LocalId(0)],
                     locals: vec![Local {
@@ -2742,6 +2898,8 @@ mod tests {
             &mut Support::default(),
             &Function {
                 name: ExportedName::from("f"),
+                type_parameters: vec![],
+                functions: BTreeSet::new(),
                 receiver: None,
                 parameters: vec![],
                 locals: vec![],

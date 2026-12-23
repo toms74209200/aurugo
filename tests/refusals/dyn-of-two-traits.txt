@@ -1,1 +1,1 @@
-line 3: unsupported: `+`, expected >
+line 3: unsupported: dyn of several traits `Area + Send`

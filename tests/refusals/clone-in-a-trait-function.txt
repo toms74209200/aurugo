@@ -1,0 +1,1 @@
+line 10: unsupported: clone in a trait function of `T`

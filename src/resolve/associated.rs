@@ -2,49 +2,80 @@ use std::collections::{HashMap, HashSet};
 
 use crate::error::{Error, Reason};
 use crate::names::ExportedName;
-use crate::program::Position;
+use crate::program::{FunctionId, Position, Type, TypeId};
 use crate::resolve::{
-    Associated, Conversion, Declaration, DeclaredMethod, DeclaredTrait, Owner, Signature, Source,
-    Types, ty,
+    Associated, Conversion, Declaration, DeclaredFunction, DeclaredMethod, DeclaredTrait, Own,
+    Owner, Signature, Source, Types, WrittenMethod, WrittenTrait, generics, ty, value_type,
 };
 use crate::syntax;
 
-pub(super) fn traits<'a>(
-    types: Types<'_>,
-    declarations: &[Declaration<'_>],
+pub(super) fn written<'a>(
+    defined: &HashMap<&str, TypeId>,
     source: &'a syntax::File,
-) -> Result<Vec<DeclaredTrait<'a>>, Error> {
+) -> Result<Vec<WrittenTrait<'a>>, Error> {
     let traits = source.traits.iter().map(|source_of_trait| {
         let unsupported = |construct, name: &syntax::Name| {
             let line = name.line;
             let name = name.text.clone();
             let reason = Reason::Meaning { construct, name };
-            Error { line, reason }
+            Err(Error { line, reason })
         };
+        if source_of_trait.generics != syntax::Generics::default() {
+            return unsupported("generic trait", &source_of_trait.name);
+        }
         if let Some(name) = source_of_trait.supertraits.first() {
-            return Err(unsupported("supertrait", name));
+            return unsupported("supertrait", name);
         }
         let implementations = source.implementations.iter().filter(|implementation| {
             let implemented = implementation.implemented.as_ref();
             implemented.is_some_and(|named| named.name.text == source_of_trait.name.text)
         });
-        let implementing = implementations.filter_map(|found| types.get(&found.of.name.text));
-        let implementing = implementing.map(|ty| &declarations[ty.0]);
+        let implementing =
+            implementations.filter_map(|found| defined.get(found.of.name.text.as_str()));
+        let implementing = implementing.map(|ty| &source.definitions[ty.0]);
         let implementing: Vec<_> = implementing.collect();
         let methods = source_of_trait.functions.iter().map(|function| {
-            let (signature, body) = (&function.signature, &function.body);
-            let construct = "trait function without self";
-            let receiver = function.receiver;
-            let receiver = receiver.ok_or_else(|| unsupported(construct, &signature.name))?;
-            let name = method(&implementing, &signature.name.text);
-            Ok(DeclaredMethod {
-                source: Source { signature, body },
-                receiver,
-                signature: Signature::new(types, name, signature)?,
-            })
+            let name = method(&implementing, &function.signature.name.text);
+            let source = function;
+            WrittenMethod { source, name }
         });
-        Ok(DeclaredTrait {
+        Ok(WrittenTrait {
             source: source_of_trait,
+            methods: methods.collect(),
+        })
+    });
+    traits.collect()
+}
+
+pub(super) fn traits<'a>(types: Types<'a>) -> Result<Vec<DeclaredTrait<'a>>, Error> {
+    let traits = types.written_traits.iter().map(|written| {
+        let methods = written
+            .methods
+            .iter()
+            .map(|WrittenMethod { source, name }| {
+                let (signature, body) = (&source.signature, &source.body);
+                let unsupported = |construct, name: &syntax::Name| {
+                    let line = name.line;
+                    let name = name.text.clone();
+                    let reason = Reason::Meaning { construct, name };
+                    Error { line, reason }
+                };
+                let construct = "trait function without self";
+                let receiver = source.receiver;
+                let receiver = receiver.ok_or_else(|| unsupported(construct, &signature.name))?;
+                if let Some(parameter) = signature.generics.parameters.first() {
+                    let construct = "type parameter of a trait function";
+                    return Err(unsupported(construct, &parameter.name));
+                }
+                Ok(DeclaredMethod {
+                    source: Source { signature, body },
+                    receiver,
+                    name: name.clone(),
+                    signature: Signature::new(types, signature)?,
+                })
+            });
+        Ok(DeclaredTrait {
+            source: written.source,
             methods: methods.collect::<Result<_, _>>()?,
         })
     });
@@ -80,16 +111,26 @@ pub(super) fn functions<'a>(
         let methods = implemented
             .into_iter()
             .flat_map(|declared| &declared.methods);
+        let parameters = generics::parameters(types, &[&implementation.generics], &[])?;
+        let typed = Types {
+            parameters: &parameters,
+            ..types
+        };
         let syntax::NamedType { name, arguments } = &implementation.of;
-        let ty = types.get(&name.text).filter(|_| arguments.is_empty());
-        let ty = ty.ok_or_else(|| unsupported("impl block for", name))?;
-        let own = Some(ty);
+        let of = value_type(typed, (name.line, &name.text), arguments)?;
+        let Some(Type::Defined(ty, arguments)) = of else {
+            return Err(unsupported("impl block for", name));
+        };
+        let own = Some(Own {
+            ty,
+            arguments: &arguments,
+        });
         let types = Types { own, ..types };
         let declaration = &declarations[ty.0];
 
         let names = methods.clone().map(|method| {
             let rust_name = method.source.signature.name.text.as_str();
-            (rust_name, &method.signature.name)
+            (rust_name, &method.name)
         });
         let names: HashMap<&str, &ExportedName> = names.collect();
         let written = implementation.functions.iter().map(|function| {
@@ -107,27 +148,53 @@ pub(super) fn functions<'a>(
         });
         let functions = written.chain(provided).map(|(receiver, source)| {
             let rust_name = source.signature.name.text.as_str();
-            let receiver = receiver.map(|receiver| (receiver, declaration.receiver_position()));
-            let name = match (receiver, names.get(rust_name)) {
+            let generics = [&implementation.generics, &source.signature.generics];
+            let (parameters, signature) =
+                Signature::generic(types, declarations, &generics, source.signature)?;
+            let position = declaration.receiver_position(&arguments, &parameters);
+            let implemented = implementation.implemented.as_ref();
+            let implemented =
+                implemented.and_then(|named| types.traits.get(named.name.text.as_str()));
+            let owner = Owner {
+                implemented: implemented.copied(),
+                ty,
+                parameters: implementation.generics.parameters.len(),
+                arguments: arguments.clone(),
+                receiver: receiver.map(|receiver| (receiver, position)),
+            };
+            let name = match (owner.receiver, names.get(rust_name)) {
                 (None | Some((_, Position::FirstParameter)), _) => {
                     ExportedName::inside(&declaration.rust_name.text, rust_name)
                 }
                 (Some((_, Position::BeforeName)), Some(name)) => (*name).clone(),
-                (Some((_, Position::BeforeName)), None) => method(&[declaration], rust_name),
+                (Some((_, Position::BeforeName)), None) => {
+                    method(&[&types.definitions[ty.0]], rust_name)
+                }
             };
-            let signature = Signature::new(types, name, source.signature)?;
-            let owner = Owner { ty, receiver };
-            Ok((source, Associated { owner, signature }))
+            let function = move |id| DeclaredFunction {
+                id,
+                name,
+                parameters,
+                signature,
+            };
+            Ok((source, owner, function))
         });
         functions.collect::<Result<Vec<_>, _>>()
     });
     let functions = functions.collect::<Result<Vec<_>, _>>()?;
-    Ok(functions.into_iter().flatten().collect())
+    let functions = functions.into_iter().flatten().zip((0..).map(FunctionId));
+    let functions = functions.map(|((source, owner, function), id)| {
+        let function = function(id);
+        let associated = Associated { owner, function };
+        (source, associated)
+    });
+    Ok(functions.collect())
 }
 
 pub(super) fn conversions<'a>(
     types: Types<'_>,
     declarations: &[Declaration<'_>],
+    FunctionId(first): FunctionId,
     source: &'a syntax::File,
 ) -> Result<Vec<Conversion<'a>>, Error> {
     let implementations = source.implementations.iter();
@@ -135,30 +202,50 @@ pub(super) fn conversions<'a>(
         let from = converted(types, implementation)?;
         Some((from, implementation))
     });
-    let conversions = implementations.flat_map(|(from, implementation)| {
+    let functions = implementations.flat_map(|(from, implementation)| {
         let functions = implementation.functions.iter();
-        functions.map(move |function| {
-            let syntax::NamedType { name, arguments } = &implementation.of;
-            let into = types.get(&name.text).filter(|_| arguments.is_empty());
-            let into = into.ok_or_else(|| {
-                let construct = "impl block for";
-                let line = name.line;
-                let name = name.text.clone();
-                let reason = Reason::Meaning { construct, name };
-                Error { line, reason }
-            })?;
-            let own = Some(into);
-            let types = Types { own, ..types };
-            let (signature, body) = (&function.signature, &function.body);
-            let source = Source { signature, body };
-            let rust_name = &declarations[into.0].rust_name.text;
-            let name = ExportedName::inside(rust_name, &format!("from_{}", words(from)));
-            Ok(Conversion {
-                source,
-                from: ty(types, from)?,
-                into,
-                signature: Signature::new(types, name, signature)?,
-            })
+        functions.map(move |function| (from, implementation, function))
+    });
+    let conversions = functions.zip((first..).map(FunctionId));
+    let conversions = conversions.map(|((from, implementation, function), id)| {
+        if let Some(parameter) = implementation.generics.parameters.first() {
+            let construct = "type parameter of an impl of From";
+            let line = parameter.name.line;
+            let name = parameter.name.text.clone();
+            let reason = Reason::Meaning { construct, name };
+            return Err(Error { line, reason });
+        }
+        let syntax::NamedType { name, arguments } = &implementation.of;
+        let into = types.get(&name.text).filter(|_| arguments.is_empty());
+        let into = into.ok_or_else(|| {
+            let construct = "impl block for";
+            let line = name.line;
+            let name = name.text.clone();
+            let reason = Reason::Meaning { construct, name };
+            Error { line, reason }
+        })?;
+        let own = Some(Own {
+            ty: into,
+            arguments: &[],
+        });
+        let types = Types { own, ..types };
+        let (signature, body) = (&function.signature, &function.body);
+        let source = Source { signature, body };
+        let rust_name = &declarations[into.0].rust_name.text;
+        let name = ExportedName::inside(rust_name, &format!("from_{}", words(from)));
+        let generics = [&implementation.generics, &signature.generics];
+        let (parameters, signature) =
+            Signature::generic(types, declarations, &generics, signature)?;
+        Ok(Conversion {
+            source,
+            from: ty(types, from)?,
+            into,
+            function: DeclaredFunction {
+                id,
+                name,
+                parameters,
+                signature,
+            },
         })
     });
     conversions.collect()
@@ -188,20 +275,22 @@ fn words(ty: &syntax::Type) -> String {
             words.collect::<Vec<_>>().join("_")
         }
         syntax::Type::Slice { element, .. } => format!("slice_{}", words(element)),
-        syntax::Type::Object(name) | syntax::Type::ReferenceToObject(name) => last(name),
+        syntax::Type::Object(object) | syntax::Type::ReferenceToObject(object) => {
+            last(&object.of.name)
+        }
     }
 }
 
-fn method(declarations: &[&Declaration<'_>], rust_name: &str) -> ExportedName {
+fn method(definitions: &[&syntax::Definition], rust_name: &str) -> ExportedName {
     let name = ExportedName::from(rust_name);
-    let declarations = declarations.iter();
-    let mut declarations =
-        declarations.filter(|declaration| declaration.receiver_position() == Position::BeforeName);
-    let is_field = declarations.any(|declaration| {
-        let fields = declaration.fields();
-        fields.iter().any(|field| field.stored.name == name)
+    let mut fields = definitions.iter().flat_map(|definition| {
+        let fields: &[syntax::Field] = match &definition.content {
+            syntax::Content::Struct(fields) => fields,
+            syntax::Content::Enum(_) => &[],
+        };
+        fields.iter().map(|field| field.name.text.as_str())
     });
-    match is_field {
+    match fields.any(|field| ExportedName::from(field) == name) {
         true => name.getter(),
         false => name,
     }
@@ -374,7 +463,7 @@ mod tests {
     fn when_functions_with_unsupported_type_then_returns_it_with_its_line() {
         let cases = [
             ("impl\nu8 {}", "impl block for", "u8"),
-            ("impl\nS<u8> {}", "impl block for", "S"),
+            ("impl\nS<u8> {}", "number of type arguments for", "S"),
             ("impl\nSelf {}", "impl block for", "Self"),
             ("impl S { fn f(\na: T) {} }", "type", "T"),
             ("impl S { fn f() ->\nT {} }", "type", "T"),
