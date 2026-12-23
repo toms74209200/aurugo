@@ -221,6 +221,37 @@ impl Unknowns {
         }
     }
 
+    pub(crate) fn fits(
+        &self,
+        found: Inferred,
+        ty: &Type,
+        open_fits: &impl Fn(Integer) -> bool,
+    ) -> bool {
+        let inside = |slot, ty: &Type| {
+            let found = Inferred::Value(Value::Open(slot));
+            self.fits(found, ty, open_fits)
+        };
+        match (self.found(found), ty) {
+            (Inferred::Value(Value::Open(_)), _)
+            | (Inferred::Value(Value::Bool), Type::Bool)
+            | (Inferred::Value(Value::Str), Type::Str)
+            | (Inferred::Value(Value::String), Type::String) => true,
+            (Inferred::Value(Value::OpenInteger(_)), Type::Integer(integer)) => open_fits(*integer),
+            (Inferred::Value(Value::Integer(found)), Type::Integer(integer)) => found == *integer,
+            (Inferred::Value(Value::Defined(found)), Type::Defined(id)) => found == *id,
+            (Inferred::Value(Value::Object(found)), Type::Object(id)) => found == *id,
+            (Inferred::Reference(found), Type::Reference(ty))
+            | (Inferred::Value(Value::Option(found)), Type::Option(ty))
+            | (Inferred::Value(Value::Vec(found)), Type::Vec(ty))
+            | (Inferred::Value(Value::Slice(found)), Type::Slice(ty)) => inside(found, ty),
+            (Inferred::Value(Value::Result(first, second)), Type::Result(left, right))
+            | (Inferred::Value(Value::HashMap(first, second)), Type::HashMap(left, right)) => {
+                inside(first, left) && inside(second, right)
+            }
+            _ => false,
+        }
+    }
+
     pub(crate) fn equate(&mut self, left: Inferred, right: Inferred) -> Result<(), Mismatch> {
         match (self.found(left), self.found(right)) {
             (left, right) if left == right => Ok(()),

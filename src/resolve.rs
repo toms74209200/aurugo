@@ -39,6 +39,7 @@ struct Items<'a> {
     variants: HashMap<(TypeId, &'a str), Variant<'a>>,
     functions: HashMap<&'a str, &'a Signature>,
     associated: HashMap<(TypeId, &'a str), &'a Associated>,
+    conversions: HashMap<TypeId, Vec<&'a Signature>>,
     traits: &'a [DeclaredTrait<'a>],
     methods: HashMap<(TraitId, &'a str), &'a DeclaredMethod<'a>>,
     sharing: Sharing,
@@ -337,6 +338,7 @@ pub(crate) fn resolve(source: &syntax::File) -> Result<Program, Error> {
 
     let traits = associated::traits(types, &declarations, source)?;
     let associated = associated::functions(types, &declarations, &traits, source)?;
+    let conversions = associated::conversions(types, &declarations, source)?;
     let names = names.map(|(name, line)| ((None, name), line));
     let fields = declarations.iter().zip(0..).flat_map(|(declaration, id)| {
         let fields = match &declaration.inside {
@@ -346,7 +348,8 @@ pub(crate) fn resolve(source: &syntax::File) -> Result<Program, Error> {
         let fields = fields.iter();
         fields.map(move |field| ((Some(TypeId(id)), field.stored.name.clone()), field.line))
     });
-    let functions = associated.iter().map(|(source, associated)| {
+    let functions = associated.iter().chain(&conversions);
+    let functions = functions.map(|(source, associated)| {
         let Associated { owner, signature } = associated;
         let is_go_method = owner.receiver.is_some() && declarations[owner.ty.0].has_go_methods();
         let of = is_go_method.then_some(owner.ty);
@@ -382,8 +385,17 @@ pub(crate) fn resolve(source: &syntax::File) -> Result<Program, Error> {
             let methods = declared.methods.iter();
             methods.map(move |method| ((id, method.source.signature.name.text.as_str()), method))
         });
+    let by_result = conversions.iter().fold(
+        HashMap::new(),
+        |mut by_result, (_, Associated { owner, signature })| {
+            let signatures = by_result.entry(owner.ty).or_insert_with(Vec::new);
+            signatures.push(signature);
+            by_result
+        },
+    );
     let items = Items {
         types,
+        conversions: by_result,
         traits: &traits,
         methods: methods.collect(),
         declarations: &declarations,
@@ -408,6 +420,7 @@ pub(crate) fn resolve(source: &syntax::File) -> Result<Program, Error> {
     });
     let functions = associated
         .iter()
+        .chain(&conversions)
         .map(|(source, associated)| {
             let Associated { owner, signature } = associated;
             inference::function(&items, Some(*owner), signature, source)

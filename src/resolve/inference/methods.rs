@@ -1,6 +1,6 @@
 use crate::error::{Error, Reason};
 use crate::primitive::Derived;
-use crate::program::{Callee, Change, Expr, Kind, Lookup, Size, Statement, Taking};
+use crate::program::{Call, Callee, Change, Expr, Kind, Lookup, Size, Statement, Taking};
 use crate::resolve::inference::statements::{End, Evaluated};
 use crate::resolve::inference::{Inference, Obligation, OpenExpr, str_method};
 use crate::resolve::unknowns::{Inferred, Mismatch, Origin, Slot, Value};
@@ -33,6 +33,7 @@ impl Inference<'_> {
         receiver: &syntax::Expr,
         method: &syntax::Name,
         arguments: &[syntax::Expr],
+        expected: Option<Inferred>,
     ) -> Result<Evaluated, Error> {
         let line = method.line;
         let unsupported = |construct| {
@@ -63,6 +64,15 @@ impl Inference<'_> {
         };
         if let Some(written) = written {
             return self.called_on(line, name, receiver, written, arguments);
+        }
+        if let ("into", [], Some(expected)) = (name, arguments, expected)
+            && let Inferred::Value(Value::Defined(id)) = self.unknowns.found(expected)
+            && let Some(name) = self.conversion(line, id, receiver.ty)
+        {
+            let callee = Callee::Function(name);
+            let arguments = vec![receiver];
+            let kind = Kind::Call(Call { callee, arguments });
+            return Ok(Expr { ty: expected, kind }.into());
         }
         let (returned, kind) = match (value, method.text.as_str(), arguments) {
             (Value::Open(_), _, _) => {

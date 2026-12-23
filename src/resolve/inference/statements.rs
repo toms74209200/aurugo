@@ -495,7 +495,7 @@ impl Inference<'_> {
                 receiver,
                 method,
                 arguments,
-            } => self.method(receiver, method, arguments),
+            } => self.method(receiver, method, arguments, expected),
             syntax::Kind::Match { subject, arms } => self.matching(subject, arms, expected),
             syntax::Kind::Block(block) => self.block(block, expected),
             syntax::Kind::Call {

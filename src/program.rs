@@ -495,6 +495,7 @@ pub(crate) enum Parts {
 pub(crate) enum Failure<T> {
     None(T),
     Err(T),
+    Converted { missing: T, by: ExportedName },
 }
 
 #[derive(Debug, PartialEq)]
@@ -1066,6 +1067,10 @@ impl<T, I> Expr<T, I> {
                 failure: match failure {
                     Failure::None(value) => Failure::None(ty(value)),
                     Failure::Err(value) => Failure::Err(ty(value)),
+                    Failure::Converted { missing, by } => Failure::Converted {
+                        missing: ty(missing),
+                        by,
+                    },
                 },
             },
             Kind::Control(control) => Kind::Control(control.map(ty, integer, read)),

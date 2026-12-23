@@ -58,7 +58,10 @@ pub(super) fn functions<'a>(
     let traits = traits.iter();
     let traits = traits.map(|declared| (declared.source.name.text.as_str(), declared));
     let traits: HashMap<&str, &DeclaredTrait<'a>> = traits.collect();
-    let functions = source.implementations.iter().map(|implementation| {
+    let implementations = source.implementations.iter();
+    let implementations =
+        implementations.filter(|implementation| converted(types, implementation).is_none());
+    let functions = implementations.map(|implementation| {
         let unsupported = |construct, name: &syntax::Name| {
             let line = name.line;
             let name = name.text.clone();
@@ -116,6 +119,71 @@ pub(super) fn functions<'a>(
     });
     let functions = functions.collect::<Result<Vec<_>, _>>()?;
     Ok(functions.into_iter().flatten().collect())
+}
+
+pub(super) fn conversions<'a>(
+    types: Types<'_>,
+    declarations: &[Declaration<'_>],
+    source: &'a syntax::File,
+) -> Result<Vec<(Source<'a>, Associated)>, Error> {
+    let implementations = source.implementations.iter();
+    let implementations = implementations.filter_map(|implementation| {
+        let from = converted(types, implementation)?;
+        Some((words(from), implementation))
+    });
+    let conversions = implementations.flat_map(|(from, implementation)| {
+        let functions = implementation.functions.iter();
+        functions.map(move |function| {
+            let syntax::NamedType { name, arguments } = &implementation.of;
+            let ty = types.get(&name.text).filter(|_| arguments.is_empty());
+            let ty = ty.ok_or_else(|| {
+                let construct = "impl block for";
+                let line = name.line;
+                let name = name.text.clone();
+                let reason = Reason::Meaning { construct, name };
+                Error { line, reason }
+            })?;
+            let own = Some(ty);
+            let types = Types { own, ..types };
+            let (signature, body) = (&function.signature, &function.body);
+            let source = Source { signature, body };
+            let rust_name = &declarations[ty.0].rust_name.text;
+            let name = ExportedName::inside(rust_name, &format!("from_{from}"));
+            let signature = Signature::new(types, name, signature)?;
+            let receiver = function.receiver;
+            let owner = Owner { ty, receiver };
+            Ok((source, Associated { owner, signature }))
+        })
+    });
+    conversions.collect()
+}
+
+fn converted<'a>(
+    types: Types<'_>,
+    implementation: &'a syntax::Implementation,
+) -> Option<&'a syntax::Type> {
+    let syntax::NamedType { name, arguments } = implementation.implemented.as_ref()?;
+    match (name.text.as_str(), arguments.as_slice()) {
+        ("From", _) if types.traits.contains_key("From") => None,
+        ("From" | "std::convert::From", [from]) => Some(from),
+        _ => None,
+    }
+}
+
+fn words(ty: &syntax::Type) -> String {
+    let last = |name: &syntax::Name| {
+        let parts = name.text.rsplit("::");
+        parts.take(1).collect::<String>()
+    };
+    match ty {
+        syntax::Type::Value(named) | syntax::Type::Reference(named) => {
+            let arguments = named.arguments.iter().map(words);
+            let words = std::iter::once(last(&named.name)).chain(arguments);
+            words.collect::<Vec<_>>().join("_")
+        }
+        syntax::Type::Slice { element, .. } => format!("slice_{}", words(element)),
+        syntax::Type::Object(name) | syntax::Type::ReferenceToObject(name) => last(name),
+    }
 }
 
 fn method(declarations: &[&Declaration<'_>], rust_name: &str) -> ExportedName {
@@ -245,6 +313,13 @@ mod tests {
             ("trait T { fn f(&self,\na: Self); }", "type", "Self"),
             ("trait T { fn f(&self) ->\nV; }", "type", "V"),
             ("impl\nT for S {}", "impl of", "T"),
+            (
+                "impl From<u8> for\nu8 { fn from(a: u8) -> u8 { a } }",
+                "impl block for",
+                "u8",
+            ),
+            ("impl\nFrom for S {}", "impl of", "From"),
+            ("trait From {} impl\nFrom<u8> for S {}", "impl of", "From"),
             ("trait T {} impl\nT<u8> for S {}", "impl of", "T"),
             ("trait T {} impl T for\nu8 {}", "impl block for", "u8"),
             ("fn f(\na: &dyn T) {}", "dyn of", "T"),

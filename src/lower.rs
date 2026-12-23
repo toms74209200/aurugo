@@ -844,6 +844,13 @@ impl Lowering<'_, '_> {
                         let error = member(go::Member::Error);
                         (go::Member::IsOk, Constructor::Err, missing, Some(error))
                     }
+                    Failure::Converted { missing, by } => {
+                        let error = go::Expr::Call {
+                            callee: go::Callee::Item(by.clone()),
+                            arguments: vec![member(go::Member::Error)],
+                        };
+                        (go::Member::IsOk, Constructor::Err, missing, Some(error))
+                    }
                 };
                 let callee = go::Callee::Constructor {
                     constructor,
@@ -1295,6 +1302,22 @@ mod tests {
             let lines = file.lines().skip_while(|line| !line.starts_with("func F("));
             assert_eq!(lines.map(str::trim).nth(1), Some(expected), "{body}");
         }
+    }
+
+    #[test]
+    fn when_lower_with_converted_error_then_returns_the_call_of_its_conversion() {
+        let source = "enum E { A } impl From<u8> for E { fn from(a: u8) -> E { E::A } }
+            fn f(a: Result<bool, u8>) -> Result<bool, E> { Ok(a?) }";
+        let package = format!("p{}", RandomState::new().hash_one("package"));
+        let package: PackageName = package.parse().unwrap();
+        let program = resolve(&parse(source).unwrap()).unwrap();
+        let file = lower(&package, &program).to_string();
+        let lines = file.lines().skip_while(|line| !line.starts_with("func F("));
+        let lines: Vec<&str> = lines.skip(1).take(3).map(str::trim).collect();
+        assert_eq!(
+            lines,
+            ["if !a.ok {", "return Err[bool](EFromU8(a.err))", "}"]
+        );
     }
 
     #[test]

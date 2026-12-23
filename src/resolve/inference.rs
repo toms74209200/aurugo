@@ -10,7 +10,7 @@ use crate::names::ExportedName;
 use crate::primitive::{Arithmetic, Derived, Integer, Operator, Sign};
 use crate::program::{
     Block, Call, Callee, Constructed, Control, Expr, Failure, Function, Kind, Local, LocalId,
-    Lookup, Passing, Receiver, Statement, StoredField, StrMethod, Type, Usage,
+    Lookup, Passing, Receiver, Statement, StoredField, StrMethod, Type, TypeId, Usage,
 };
 use crate::resolve::inference::methods::Sought;
 use crate::resolve::inference::statements::{Enclosing, End, Evaluated};
@@ -562,6 +562,30 @@ impl<'a> Inference<'a> {
         }
     }
 
+    fn conversion(&mut self, line: usize, into: TypeId, found: Inferred) -> Option<ExportedName> {
+        let conversions = self.items.conversions.get(&into)?;
+        let fitting = |open_fits: fn(Integer) -> bool| {
+            let conversions = conversions.iter().copied();
+            let conversions = conversions.filter(|conversion| {
+                let mut parameters = conversion.parameters.iter();
+                parameters.all(|ty| self.unknowns.fits(found, ty, &open_fits))
+            });
+            conversions.collect::<Vec<&Signature>>()
+        };
+        let every = fitting(|_| true);
+        let of_default = fitting(|integer| integer == Integer::I32);
+        let conversion = match (every.as_slice(), of_default.as_slice()) {
+            ([conversion], _) | (_, [conversion]) => conversion,
+            _ => return None,
+        };
+        let equated = conversion.parameters.iter().try_for_each(|ty| {
+            let ty = self.unknowns.declared(line, ty);
+            self.unknowns.equate(found, ty)
+        });
+        equated.ok()?;
+        Some(conversion.name.clone())
+    }
+
     fn dereferenced(&self, line: usize, operand: OpenExpr) -> Result<OpenExpr, Error> {
         let reason = match self.unknowns.found(operand.ty) {
             Inferred::Reference(to) => {
@@ -879,6 +903,22 @@ impl<'a> Inference<'a> {
             }
             syntax::Kind::Variant { path, fields } if self.associated(path, fields).is_none() => {
                 let definition = path.definition.text.as_str();
+                if let ("from", syntax::Fields::Tuple(arguments)) =
+                    (path.variant.text.as_str(), fields)
+                    && let [argument] = &arguments[..]
+                    && let Some(id) = self.types.get(definition)
+                    && self.items.conversions.contains_key(&id)
+                {
+                    let argument = self.expr(argument, None)?;
+                    let Some(name) = self.conversion(line, id, argument.ty) else {
+                        return unsupported("type of the argument of", "from");
+                    };
+                    let ty = Inferred::Value(Value::Defined(id));
+                    let callee = Callee::Function(name);
+                    let arguments = vec![argument];
+                    let kind = Kind::Call(Call { callee, arguments });
+                    return Ok(Expr { ty, kind });
+                }
                 if let ("Box", None, "new", syntax::Fields::Tuple(arguments)) = (
                     definition,
                     self.types.get(definition),
@@ -1044,9 +1084,22 @@ impl<'a> Inference<'a> {
                         Inferred::Value(Value::Result(value, error)),
                         Some(Inferred::Value(Value::Result(missing, expected))),
                     ) => {
-                        self.same_error(*line, error, expected)?;
                         let missing = Inferred::Value(Value::Open(missing));
-                        (value, Failure::Err(missing))
+                        let found = Inferred::Value(Value::Open(error));
+                        let into = self.unknowns.found(Inferred::Value(Value::Open(expected)));
+                        let by = match into {
+                            Inferred::Value(Value::Defined(into)) => {
+                                self.conversion(*line, into, found)
+                            }
+                            _ => None,
+                        };
+                        match by {
+                            Some(by) => (value, Failure::Converted { missing, by }),
+                            None => {
+                                self.same_error(*line, error, expected)?;
+                                (value, Failure::Err(missing))
+                            }
+                        }
                     }
                     _ => {
                         let line = *line;
@@ -1095,7 +1148,7 @@ mod tests {
     use super::*;
     use crate::parse::parse;
     use crate::primitive::Integer;
-    use crate::program::TypeId;
+    use crate::program::{Let, TypeId};
     use crate::resolve::resolve;
 
     #[test]
@@ -1176,6 +1229,117 @@ mod tests {
                     assert!(program.is_ok(), "{start}{value}{end}: {program:?}");
                 }
             }
+        }
+    }
+
+    #[test]
+    fn when_conversion_with_argument_then_returns_the_function_rust_chooses() {
+        let cases = [
+            ("E::from(a)", "EFromU8"),
+            ("E::from(1)", "EFromI32"),
+            ("E::from(1u8)", "EFromU8"),
+            ("E::from(\"\")", "EFromStr"),
+            ("E::from(\"\".to_string())", "EFromString"),
+            ("E::from(Some(1))", "EFromOptionU8"),
+            ("E::from(None)", "EFromOptionU8"),
+            ("E::from(vec![1])", "EFromVecU8"),
+            ("E::from(w)", "EFromSliceU8"),
+            ("E::from(&s)", "EFromS"),
+            ("E::from(true)", "EFromBool"),
+            ("E::from(r)", "EFromResultU8Bool"),
+            ("E::from(m)", "EFromHashMapU8Bool"),
+            ("E::from(o)", "EFromT"),
+            ("a.into()", "EFromU8"),
+            ("2.into()", "EFromI32"),
+            ("{ if true { return a.into(); } E::A }", "EFromU8"),
+        ];
+        for (body, name) in cases {
+            let source = format!(
+                "use std::collections::HashMap; enum E {{ A }} struct S {{}} trait T {{}}
+                fn f(a: u8, s: S, w: &[u8], r: Result<u8, bool>, m: HashMap<u8, bool>, o: &dyn T) -> E {{ {body} }}
+                impl From<u8> for E {{ fn from(a: u8) -> E {{ E::A }} }}
+                impl From<i32> for E {{ fn from(a: i32) -> Self {{ E::A }} }}
+                impl From<&str> for E {{ fn from(a: &str) -> Self {{ E::A }} }}
+                impl From<String> for E {{ fn from(a: String) -> Self {{ E::A }} }}
+                impl From<Option<u8>> for E {{ fn from(a: Option<u8>) -> Self {{ E::A }} }}
+                impl From<Vec<u8>> for E {{ fn from(a: Vec<u8>) -> Self {{ E::A }} }}
+                impl From<&[u8]> for E {{ fn from(a: &[u8]) -> Self {{ E::A }} }}
+                impl From<&S> for E {{ fn from(a: &S) -> Self {{ E::A }} }}
+                impl From<bool> for E {{ fn from(a: bool) -> Self {{ E::A }} }}
+                impl From<Result<u8, bool>> for E {{ fn from(a: Result<u8, bool>) -> Self {{ E::A }} }}
+                impl From<HashMap<u8, bool>> for E {{ fn from(a: HashMap<u8, bool>) -> Self {{ E::A }} }}
+                impl From<&dyn T> for E {{ fn from(a: &dyn T) -> Self {{ E::A }} }}"
+            );
+            let program = resolve(&parse(&source).unwrap()).unwrap();
+            let body = &program.functions.last().unwrap().body;
+            let body = format!("{body:?}");
+            let expected = format!("Function(ExportedName({name:?}))");
+            assert!(body.contains(&expected), "{body}");
+        }
+    }
+
+    #[test]
+    fn when_conversion_with_question_mark_then_returns_it_only_for_another_error() {
+        let cases = [
+            ("u8", Some("EFromU8")),
+            ("bool", Some("EFromBool")),
+            ("E", None),
+        ];
+        for (error, by) in cases {
+            let source = format!(
+                "enum E {{ A }} impl From<u8> for E {{ fn from(a: u8) -> E {{ E::A }} }}
+                impl From<bool> for E {{ fn from(a: bool) -> E {{ E::A }} }}
+                fn f(a: Result<u8, {error}>) -> Result<bool, E> {{ let b = a?; Ok(true) }}"
+            );
+            let program = resolve(&parse(&source).unwrap()).unwrap();
+            let expected = match by {
+                None => Failure::Err(Type::Bool),
+                Some(by) => Failure::Converted {
+                    missing: Type::Bool,
+                    by: ExportedName::from(by),
+                },
+            };
+            let statement = &program.functions[2].body.statements[0];
+            let is_expected = matches!(
+                statement,
+                Statement::Let(Let {
+                    init: Some(Expr {
+                        kind: Kind::Try { failure, .. },
+                        ..
+                    }),
+                    ..
+                }) if *failure == expected
+            );
+            assert!(is_expected, "{error}: {statement:?}");
+        }
+    }
+
+    #[test]
+    fn when_conversion_with_unsupported_form_then_returns_it_with_its_line() {
+        let cases = [
+            ("E::from(\nNone)", "type of the argument of", "from"),
+            ("let e = \na.into(); e", "method of an integer", "into"),
+            (
+                "let e: S = \na.into(); E::A",
+                "method of an integer",
+                "into",
+            ),
+            ("E::from(\ntrue)", "type of the argument of", "from"),
+            ("\nE::from(a, a)", "path", "E::from"),
+            ("\nS::from(a)", "path", "S::from"),
+        ];
+        for (body, construct, name) in cases {
+            let source = format!(
+                "enum E {{ A }} struct S {{}} impl From<u8> for E {{ fn from(a: u8) -> E {{ E::A }} }} impl From<Option<u8>> for E {{ fn from(a: Option<u8>) -> E {{ E::A }} }} impl From<Option<bool>> for E {{ fn from(a: Option<bool>) -> E {{ E::A }} }} fn f(a: u8) -> E {{ {body} }}"
+            );
+            let line = match construct == "type of the argument of" {
+                true => 1,
+                false => 2,
+            };
+            let name = name.to_string();
+            let reason = Reason::Meaning { construct, name };
+            let expected = Err(Error { line, reason });
+            assert_eq!(resolve(&parse(&source).unwrap()), expected, "{body}");
         }
     }
 
