@@ -7,7 +7,8 @@ use crate::parse::combinator::{
     sequence, token, until_break,
 };
 use crate::parse::token::{
-    enclosed, end, integer, keyword, label, lifetime, line, name, outer, own, string, symbol, word,
+    enclosed, end, integer, keyword, label, lifetime, line, name, no_bracket, outer, own, string,
+    symbol, word,
 };
 use crate::primitive::{Arithmetic, Division, Equality, Limit, Logical, Operator, Ordering, Sign};
 use crate::syntax::{
@@ -53,26 +54,35 @@ fn items(input: Input<'_>) -> Parsed<'_, File> {
     ));
     let kind = expecting(AN_ITEM, kind);
     let plain = (optional(visibility), kind);
+    let more = sequence((symbol("#"), enclosed("[", derive, "]")), |(_, traits)| {
+        traits
+    });
     let derived = sequence(
         (
             derive,
-            many(derive),
+            symbol("]"),
+            many(more),
             optional(visibility),
             expecting("a struct or an enum", definition),
         ),
-        |(first, more, visibility, definition)| {
+        |(first, _, more, visibility, definition)| {
             let derives = std::iter::once(first).chain(more).flatten().collect();
             let definition = Definition {
                 derives,
                 ..definition
             };
-            (visibility, Item::Definition(definition))
+            Some((visibility, Item::Definition(definition)))
         },
     );
-    let item = either((derived, sequence(plain, identity)));
+    let after_bracket = either((derived, map(tests, |()| None)));
+    let after_bracket = expecting("derive or cfg(test)", after_bracket);
+    let start = (symbol("#"), symbol("["));
+    let attributed = sequence((sequence(start, |_| ()), after_bracket), |(_, item)| item);
+    let item = either((attributed, sequence(plain, Some)));
     map(many(item), |items| {
         items
             .into_iter()
+            .flatten()
             .fold(File::default(), |mut file, (visibility, item)| {
                 let visibility = visibility.unwrap_or(Visibility::Module);
                 let items = &mut file.items;
@@ -195,10 +205,26 @@ impl From<(Name, Vec<Name>)> for QualifiedName {
 fn derive(input: Input<'_>) -> Parsed<'_, Vec<Name>> {
     let traits = enclosed("(", separated(name, symbol(",")), ")");
     let derive = sequence((word("derive"), traits), |(_, traits)| traits);
-    let attribute = sequence((symbol("#"), enclosed("[", derive, "]")), |(_, traits)| {
-        traits
-    });
-    attribute(input)
+    derive(input)
+}
+
+fn unread(input: Input<'_>) -> Parsed<'_, ()> {
+    let unread = either((
+        no_bracket,
+        enclosed("(", unread, ")"),
+        enclosed("[", unread, "]"),
+        enclosed("{", unread, "}"),
+    ));
+    map(many(unread), |_| ())(input)
+}
+
+fn tests(input: Input<'_>) -> Parsed<'_, ()> {
+    let condition = (word("cfg"), enclosed("(", word("test"), ")"), symbol("]"));
+    let condition = sequence(condition, |_| ());
+    let start = (condition, optional(visibility), keyword("mod"), name);
+    let start = sequence(start, |_| ());
+    let body = either((symbol(";"), enclosed("{", unread, "}")));
+    sequence((start, body), |_| ())(input)
 }
 
 fn visibility(input: Input<'_>) -> Parsed<'_, Visibility> {

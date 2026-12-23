@@ -261,7 +261,19 @@ mod tests {
                 ":",
                 "}",
             ),
-            ("#[inline] fn f() -> bool { true }", "inline", "derive"),
+            (
+                "#[inline] fn f() -> bool { true }",
+                "inline",
+                "derive or cfg(test)",
+            ),
+            ("#[cfg(unix)] mod a {}", "unix", "test"),
+            ("#[cfg(test)] fn f() {}", "fn", "mod"),
+            ("#[cfg(test)] mod a { ( }", "}", ")"),
+            (
+                "#[cfg(test)] mod a { } }",
+                "}",
+                "a function, a struct, an enum, a trait, an impl block or a module",
+            ),
             (
                 "const fn f() -> bool { true }",
                 "const",
@@ -1735,6 +1747,21 @@ mod tests {
         let a = module(2, "a", ModuleBody::Here(file(&[(3, "g")], vec![b])));
         let c = module(5, "c", ModuleBody::Elsewhere);
         assert_eq!(parse(0, source), Ok(file(&[(1, "f")], vec![a, c])));
+    }
+
+    #[test]
+    fn when_parse_with_module_of_tests_then_returns_the_items_around_it() {
+        let cases = [
+            "mod tests;",
+            "pub(crate) mod tests {}",
+            "mod tests { use super::*; #[test] fn g() { assert!(a[0] == \"}\", '{', 1.5); } }",
+            "mod tests { @ $ ` <'a> unsafe { [({})] } }",
+        ];
+        for module in cases {
+            let source = format!("fn f() {{}} #[cfg(test)] {module} struct S {{}}");
+            let file = parse(0, &source).unwrap();
+            assert_eq!(file, parse(0, "fn f() {} struct S {}").unwrap(), "{module}");
+        }
     }
 
     #[test]

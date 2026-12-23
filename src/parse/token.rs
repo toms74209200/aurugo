@@ -51,6 +51,14 @@ pub(crate) fn outer(input: Input<'_>) -> Parsed<'_, syntax::Name> {
     keyword_as_name(&["super"])(input)
 }
 
+pub(crate) fn no_bracket(input: Input<'_>) -> Parsed<'_, ()> {
+    let no_bracket = token("no bracket", |token| {
+        let is_bracket = ["(", ")", "[", "]", "{", "}"].contains(&token.text);
+        (token.kind != Kind::Symbol || !is_bracket).then_some(())
+    });
+    no_bracket(input)
+}
+
 pub(crate) fn integer(input: Input<'_>) -> Parsed<'_, (u128, Option<String>)> {
     let integer = token("an integer", |token| match &token.kind {
         Kind::Integer { magnitude, suffix } => Some((*magnitude, suffix.map(str::to_string))),
