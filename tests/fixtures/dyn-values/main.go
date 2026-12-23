@@ -29,6 +29,11 @@ func main() {
 		}
 		fmt.Println("nested", sample.Nested(values))
 		fmt.Println("of_two", sample.OfTwo(a, 20))
+		squares := []sample.Square{{Side: a}, {Side: a + 2}}
+		for length := 1; length <= 2; length++ {
+			made := sample.MadeOfCalls(a, squares[:length])
+			fmt.Println("made_of_calls", made.Area())
+		}
 		if count, problem, ok := sample.Question(a).Get(); ok {
 			fmt.Println("question", count)
 		} else {

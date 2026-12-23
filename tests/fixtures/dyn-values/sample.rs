@@ -169,6 +169,29 @@ pub fn made(side: u32) -> Box<dyn Shape> {
     }
 }
 
+fn square_of(side: u32) -> Square {
+    Square { side }
+}
+
+pub fn made_of_calls(side: u32, squares: &[Square]) -> Box<dyn Shape> {
+    let first = match squares.get(0) {
+        Some(square) => square.clone(),
+        None => square_of(side),
+    };
+    let shape: &dyn Shape = if side > 3 { &first } else { squares_first(squares) };
+    if shape.area() > 9 {
+        return Box::new(if side == 4 { square_of(2) } else { first.clone() });
+    }
+    Box::new(match squares.get(1) {
+        Some(square) => square.clone(),
+        None => square_of(side + 1),
+    })
+}
+
+fn squares_first(squares: &[Square]) -> &Square {
+    &squares[0]
+}
+
 pub fn chosen(kind: u32) -> Option<Box<dyn Count>> {
     match kind {
         0 => None,

@@ -1,6 +1,6 @@
 mod sample;
 
-use sample::{Desk, Group, Square, Tally};
+use sample::{Desk, Group, Shape, Square, Tally};
 
 fn main() {
     let functions: [(&str, fn(u32) -> u32); 5] = [
@@ -18,6 +18,11 @@ fn main() {
         println!("elements {}", sample::elements(a, a as usize % 2));
         println!("nested {}", sample::nested((0..a).collect()));
         println!("of_two {}", sample::of_two(a, 20));
+        let squares = [Square { side: a }, Square { side: a + 2 }];
+        for length in 1..=2 {
+            let made = sample::made_of_calls(a, &squares[..length]);
+            println!("made_of_calls {}", made.area());
+        }
         match sample::question(a) {
             Ok(count) => println!("question {count}"),
             Err(error) => println!("question {error}"),

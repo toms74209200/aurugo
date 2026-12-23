@@ -609,19 +609,19 @@ impl<'a> Inference<'a> {
         source: &syntax::Expr,
         expected: Option<Inferred>,
     ) -> Result<OpenExpr, Error> {
-        let expr = self.as_written(source, expected);
-        match expected {
-            Some(expected) => self.as_expected(source.line, expr?, expected),
-            None => expr,
-        }
+        let expr = self.as_written(source, expected)?;
+        self.as_expected(source.line, expr, expected)
     }
 
     fn as_expected(
         &self,
         line: usize,
         expr: OpenExpr,
-        expected: Inferred,
+        expected: Option<Inferred>,
     ) -> Result<OpenExpr, Error> {
+        let Some(expected) = expected else {
+            return Ok(expr);
+        };
         let references = [expr.ty, expected].map(|ty| self.unknowns.behind(ty));
         let (id, object) = match references {
             [

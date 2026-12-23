@@ -471,6 +471,21 @@ impl Inference<'_> {
         source: &syntax::Expr,
         expected: Option<Inferred>,
     ) -> Result<Evaluated, Error> {
+        let evaluated = self.evaluated_as_written(source, expected)?;
+        Ok(Evaluated {
+            statements: evaluated.statements,
+            end: match evaluated.end {
+                End::Value(value) => End::Value(self.as_expected(source.line, value, expected)?),
+                end => end,
+            },
+        })
+    }
+
+    fn evaluated_as_written(
+        &mut self,
+        source: &syntax::Expr,
+        expected: Option<Inferred>,
+    ) -> Result<Evaluated, Error> {
         let line = source.line;
         match &source.kind {
             syntax::Kind::If {
