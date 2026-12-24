@@ -291,7 +291,7 @@ const GENERIC: &str = "\
 use std::ops::Add;
 use std::ops::Mul;
 use std::ops::Sub;
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Held<T> {
     pub value: T,
     pub items: Vec<T>,
@@ -907,6 +907,7 @@ struct Implemented {
 }
 
 struct Generator {
+    by_hand: Vec<(Type, &'static str)>,
     implemented: Vec<Implemented>,
     structs: Vec<Fields>,
     enums: Vec<Vec<Variant>>,
@@ -1054,6 +1055,138 @@ impl Generator {
             }
             _ => true,
         }
+    }
+
+    fn has_default(&self, ty: Type) -> bool {
+        match ty {
+            Type::Chain | Type::Unit => false,
+            Type::Enum(id) => match Library::of(id) {
+                None | Some(Library::Option(_)) => true,
+                Some(Library::Result(..) | Library::Way(..)) => false,
+            },
+            _ => true,
+        }
+    }
+
+    fn choose_impls(&mut self) {
+        for ty in implementing() {
+            for of_trait in ["Clone", "PartialEq", "Default"] {
+                let must = match (ty, of_trait) {
+                    (Type::Struct(0), _) | (Type::Enum(_), "Default") => true,
+                    (Type::Struct(id), "Default") => {
+                        let mut fields = self.structs[id].iter();
+                        !fields.all(|(_, ty)| self.has_default(*ty))
+                    }
+                    _ => false,
+                };
+                if must || self.below(2) == 0 {
+                    self.by_hand.push((ty, of_trait));
+                }
+            }
+        }
+    }
+
+    fn derives(&self, ty: Type) -> String {
+        let derived = ["Clone", "PartialEq", "Default"].into_iter();
+        let derived = derived.filter(|of_trait| !self.by_hand.contains(&(ty, of_trait)));
+        let copy = self.is_copy(ty).then_some("Copy");
+        let derived: Vec<&str> = ["Debug"].into_iter().chain(copy).chain(derived).collect();
+        format!("#[derive({})]\n", derived.join(", "))
+    }
+
+    fn impls_by_hand(&self, ty: Type) -> String {
+        let impls = self.by_hand.iter().filter(|(of, _)| *of == ty);
+        let impls = impls.map(|(_, of_trait)| match *of_trait {
+            "Clone" => self.clone_by_hand(ty),
+            "Default" => self.default_by_hand(ty),
+            _ => self.equality_by_hand(ty),
+        });
+        impls.collect()
+    }
+
+    fn forms(&self, ty: Type) -> Vec<(String, Variant)> {
+        match ty {
+            Type::Enum(id) => {
+                let variants = self.enums[id].iter().enumerate();
+                let variants = variants.map(|(index, variant)| (path(id, index), variant.clone()));
+                variants.collect()
+            }
+            _ => vec![(ty.in_rust(), Variant::Named(self.fields(ty)))],
+        }
+    }
+
+    fn clone_by_hand(&self, ty: Type) -> String {
+        let name = ty.in_rust();
+        let arms = self.forms(ty).into_iter().map(|(path, variant)| {
+            let count = variant.types().len();
+            let names: Vec<String> = (0..count).map(|index| format!("v{index}")).collect();
+            let copies: Vec<String> = names.iter().map(|name| format!("{name}.clone()")).collect();
+            let (pattern, copy) = (variant.with(&names), variant.with(&copies));
+            format!("            {path}{pattern} => {path}{copy},\n")
+        });
+        let arms: String = arms.collect();
+        format!(
+            "impl Clone for {name} {{\n    fn clone(&self) -> Self {{\n        \
+             println!(\"  clone of {name}\");\n        match self {{\n{arms}        }}\n    }}\n}}\n"
+        )
+    }
+
+    fn equality_by_hand(&self, ty: Type) -> String {
+        let name = ty.in_rust();
+        let forms = self.forms(ty);
+        let is_only = forms.len() == 1;
+        let arms = forms.into_iter().map(|(path, variant)| {
+            let types = variant.types();
+            let named = |letter: &str| {
+                let names = (0..types.len()).map(|index| format!("{letter}{index}"));
+                names.collect::<Vec<String>>()
+            };
+            let (left, right) = (named("a"), named("b"));
+            let is_shown = |ty: &Type| Type::INTEGERS.contains(ty) || *ty == Type::String;
+            let shown = types
+                .iter()
+                .position(is_shown)
+                .map(|index| format!("println!(\"  {{}} beside {{}}\", a{index}, b{index}); "));
+            let pairs = left.iter().zip(&right);
+            let equal: Vec<String> = pairs.map(|(a, b)| format!("{a} == {b}")).collect();
+            let equal = match equal.is_empty() {
+                true => "true".to_string(),
+                false => equal.join(" && "),
+            };
+            let other = match is_only {
+                true => "",
+                false => ", _ => false",
+            };
+            format!(
+                "            {path}{} => match other {{ {path}{} => {{ {}{equal} }}{other} }},\n",
+                variant.with(&left),
+                variant.with(&right),
+                shown.unwrap_or_default()
+            )
+        });
+        let arms: String = arms.collect();
+        format!(
+            "impl PartialEq for {name} {{\n    fn eq(&self, other: &{name}) -> bool {{\n        \
+             println!(\"  equality of {name}\");\n        match self {{\n{arms}        }}\n    }}\n}}\n"
+        )
+    }
+
+    fn default_by_hand(&self, ty: Type) -> String {
+        let name = ty.in_rust();
+        let (path, variant) = self.forms(ty).swap_remove(0);
+        let values = variant
+            .types()
+            .into_iter()
+            .map(|ty| match self.has_default(ty) {
+                true => "Default::default()".to_string(),
+                false => "Ok(Default::default())".to_string(),
+            });
+        let values: Vec<String> = values.collect();
+        let value = variant.with(&values);
+        format!(
+            "impl Default for {name} {{\n    fn default() -> Self {{\n        \
+             println!(\"  default of {name}\");\n        {path}{value}\n    }}\n}}\n"
+        )
     }
 
     fn fields(&self, ty: Type) -> Fields {
@@ -1778,6 +1911,10 @@ impl Generator {
                         false => self.one_of(&variables).to_string(),
                     };
                 (given, format!("..{base}"))
+            }
+            1 if self.has_default(Type::Struct(id)) => {
+                let given = &shuffled[..self.below(fields.len() + 1)];
+                (given, "..Default::default()".to_string())
             }
             _ => (&shuffled[..], String::new()),
         };
@@ -3589,7 +3726,7 @@ impl Generator {
 
     fn expr(&mut self, ty: Type, literals: Literals, scope: &Scope, depth: u32) -> String {
         let Some(depth) = depth.checked_sub(1) else {
-            return self.leaf(ty, literals, scope);
+            return self.simple(ty, literals, scope);
         };
         let typed = Literals::TypedByContext;
         if self.below(6) == 0
@@ -3638,7 +3775,7 @@ impl Generator {
         }
         match (choice, ty) {
             (_, Type::Unit) => self.unit(scope, depth),
-            (0..=2, _) => self.leaf(ty, literals, scope),
+            (0..=2, _) => self.simple(ty, literals, scope),
             (3..=6, _) => {
                 self.calls += 1;
                 let (name, call) = (ty.in_names(), self.calls);
@@ -4683,6 +4820,14 @@ impl Generator {
         }
     }
 
+    fn simple(&mut self, ty: Type, literals: Literals, scope: &Scope) -> String {
+        let is_constant = scope.is_empty();
+        match !is_constant && self.below(8) == 0 && self.has_default(ty) {
+            true => defaulted(ty, literals),
+            false => self.leaf(ty, literals, scope),
+        }
+    }
+
     fn leaf(&mut self, ty: Type, literals: Literals, scope: &Scope) -> String {
         let variables = variables(scope, ty);
         if !variables.is_empty() && self.below(4) > 0 {
@@ -4749,6 +4894,19 @@ impl Generator {
                 format!("{}{suffix}", self.one_of(&[-128, -2, -1, 0, 1, 2, 3, 100]))
             }
         }
+    }
+}
+
+fn defaulted(ty: Type, literals: Literals) -> String {
+    let name = ty.in_rust();
+    match ty {
+        Type::Struct(_) => format!("{}::default()", name.replacen('<', "::<", 1)),
+        Type::Enum(id) if id < ENUMS => format!("{name}::default()"),
+        Type::Str | Type::Enum(_) | Type::Collection(_) | Type::Tuple(_) => match literals {
+            Literals::TypedByContext if ty != Type::Str => "Default::default()".to_string(),
+            _ => format!("{{ let value: {name} = Default::default(); value }}"),
+        },
+        _ => format!("{name}::default()"),
     }
 }
 
@@ -4828,6 +4986,7 @@ fn main() -> Result<(), Error> {
         )
     });
     let mut generator = Generator {
+        by_hand: vec![],
         implemented: vec![],
         structs: vec![],
         enums: vec![],
@@ -4849,6 +5008,7 @@ fn main() -> Result<(), Error> {
         let structure = generator.structure(id);
         generator.structs.push(structure);
     }
+    generator.choose_impls();
     generator.structs.extend(HELD.map(|value| {
         let of_value = |collection: &Collection| match collection {
             Collection::Vec(element) => *element == value,
@@ -4885,11 +5045,12 @@ fn main() -> Result<(), Error> {
         equal + &reads.collect::<String>()
     });
     let reads: String = reads.collect();
+    let by_hand = implementing()
+        .into_iter()
+        .map(|ty| generator.impls_by_hand(ty));
+    let by_hand: String = by_hand.collect();
     let structs = (0..STRUCTS).rev().map(|id| {
-        let copy = match generator.is_copy(Type::Struct(id)) {
-            true => "Copy, ",
-            false => "",
-        };
+        let derives = generator.derives(Type::Struct(id));
         let fields = generator.structs[id]
             .iter()
             .zip(["", "pub ", "pub(crate) "].iter().cycle());
@@ -4902,14 +5063,11 @@ fn main() -> Result<(), Error> {
             UNNAMED => format!("(\n{fields});"),
             _ => format!(" {{\n{fields}}}"),
         };
-        format!("#[derive({copy}Clone, Debug, PartialEq)]\npub struct S{id}{fields}\n")
+        format!("{derives}pub struct S{id}{fields}\n")
     });
     let structs: String = structs.collect();
     let enums = (0..generator.enums.len()).map(|id| {
-        let copy = match generator.is_copy(Type::Enum(id)) {
-            true => "Copy, ",
-            false => "",
-        };
+        let derives = generator.derives(Type::Enum(id));
         let variants = generator.enums[id].iter().enumerate();
         let variants = variants.map(|(index, variant)| {
             let types = variant.types().into_iter().map(Type::in_rust);
@@ -4924,9 +5082,7 @@ fn main() -> Result<(), Error> {
         let name = format!("e{id}");
         let definition = match Library::of(id) {
             Some(Library::Way(..)) if id == WAYS => WAY.to_string(),
-            None => format!(
-                "#[derive({copy}Clone, Debug, PartialEq)]\npub enum E{id} {{\n{variants}}}\n"
-            ),
+            None => format!("{derives}pub enum E{id} {{\n{variants}}}\n"),
             Some(_) => String::new(),
         };
         let ty = Type::Enum(id).in_rust();
@@ -4963,6 +5119,7 @@ fn main() -> Result<(), Error> {
         + GENERIC
         + &structs
         + &enums
+        + &by_hand
         + &methods
         + &reads;
     let names = shared.lines().filter_map(|line| {
