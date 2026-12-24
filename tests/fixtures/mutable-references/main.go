@@ -13,4 +13,5 @@ func main() {
 	sample.Returned()
 	sample.Generics()
 	sample.Closures()
+	sample.Comparisons()
 }

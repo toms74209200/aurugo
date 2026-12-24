@@ -1398,6 +1398,13 @@ mod tests {
                 "*a = *b
                 *a = add(*a, *b)",
             ),
+            (
+                "a: &mut u8, b: &mut u8",
+                "if a == b { *a = 1; }",
+                "if *a == *b {
+                *a = 1
+                }",
+            ),
             ("a: &mut E", "*a = E::A(2);", "*a = EA{Field0: 2}"),
             (
                 "a: &mut String",

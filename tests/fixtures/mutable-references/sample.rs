@@ -431,3 +431,33 @@ pub fn closures() {
     println!("{} {}", own(), own());
     println!("{a} {b}");
 }
+
+fn compared(a: &mut i32, b: &mut i32) -> (bool, bool) {
+    (a == b, a < b)
+}
+
+fn is_same(a: &mut Vec<u8>, b: &mut Vec<u8>) -> bool {
+    a == b
+}
+
+fn is_known(names: &HashMap<String, u8>, name: &mut String) -> bool {
+    name.push('a');
+    names.contains_key(name)
+}
+
+pub fn comparisons() {
+    let (is_equal, is_less) = compared(&mut 1, &mut 1);
+    println!("{is_equal} {is_less}");
+    let (is_equal, is_less) = compared(&mut 1, &mut 2);
+    println!("{is_equal} {is_less}");
+    let mut one = Vec::new();
+    one.push(1);
+    let mut other = one.clone();
+    println!("{}", is_same(&mut one, &mut other));
+    other.push(3);
+    println!("{}", is_same(&mut one, &mut other));
+    let mut names = HashMap::new();
+    names.insert("ba".to_string(), 1);
+    println!("{}", is_known(&names, &mut "b".to_string()));
+    println!("{}", is_known(&names, &mut "a".to_string()));
+}

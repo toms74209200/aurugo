@@ -11,4 +11,5 @@ fn main() {
     sample::returned();
     sample::generics();
     sample::closures();
+    sample::comparisons();
 }
