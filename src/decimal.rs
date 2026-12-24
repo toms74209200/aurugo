@@ -1,7 +1,17 @@
+use std::hash::{Hash, Hasher};
+
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Decimal {
     written: String,
-    single: f32,
+    pub(crate) single: f32,
+}
+
+impl Eq for Decimal {}
+
+impl Hash for Decimal {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.written.hash(state);
+    }
 }
 
 #[derive(Debug, PartialEq)]

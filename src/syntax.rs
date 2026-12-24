@@ -523,6 +523,10 @@ pub(crate) enum Capture {
 #[derive(Debug, PartialEq)]
 pub(crate) enum Literal {
     Integer(Number),
+    Float {
+        value: Decimal,
+        suffix: Option<String>,
+    },
     Character(char),
 }
 

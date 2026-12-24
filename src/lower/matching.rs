@@ -50,6 +50,7 @@ impl<'a> Selection<'a> {
         };
         let constants = arms.borrowed().try_map(|(cases, body)| {
             let constants = cases.borrowed().try_map(|case| match case {
+                Case::Constant(Constant::Float(_)) => None,
                 Case::Constant(value) => Some(expression(value)),
                 _ => None,
             })?;
@@ -688,6 +689,9 @@ impl Lowering<'_, '_> {
             Case::Range(ends) => {
                 let conditions = match ends {
                     Ends::Integers(range) => within(subject, range, number),
+                    Ends::Floats(range) => {
+                        within(subject, range, |end| go::Expr::Float(end.clone()))
+                    }
                     Ends::Characters(range) => {
                         within(subject, range, |end| go::Expr::Character(*end))
                     }
@@ -998,6 +1002,7 @@ fn expression(value: &Constant) -> go::Expr {
     match value {
         Constant::Bool(value) => go::Expr::Bool(*value),
         Constant::Integer(value) => number(value),
+        Constant::Float(value) => go::Expr::Float(value.clone()),
         Constant::Character(value) => go::Expr::Character(*value),
         Constant::Text(value) => go::Expr::Text(value.clone()),
         Constant::Unit(name) => go::Expr::Constant(name.clone()),
@@ -1803,6 +1808,40 @@ mod tests {
         ];
         for (subject, arms, expected) in cases {
             let source = format!("fn f(a: char) -> u8 {{ match {subject} {{ {arms} }} }}");
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
+            let package = format!("p{}", RandomState::new().hash_one("package"));
+            let package: PackageName = package.parse().unwrap();
+            let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
+            assert!(file.contains(expected), "{arms}: {file}");
+        }
+    }
+
+    #[test]
+    fn when_matching_with_floats_then_returns_them_as_conditions() {
+        let cases = [
+            (
+                "a",
+                "0.1 | 0.100000001 => 1, _ => 2",
+                "switch {\n\tcase a == 0.1, a == 0.100000001:\n",
+            ),
+            (
+                "a",
+                "1.5 | 1.5 => 1, _ => 2",
+                "switch {\n\tcase a == 1.5:\n",
+            ),
+            (
+                "a",
+                "-1.5..=0.0 => 1, 2.5.. => 3, _ => 2",
+                "switch {\n\tcase a >= -1.5 && a <= 0.0:\n\t\treturn 1\n\tcase a >= 2.5:\n",
+            ),
+            (
+                "0.1",
+                "0.2f32 => 1, _ => 2",
+                "var value float32 = 0.1\n\tswitch {\n\tcase value == 0.2:\n",
+            ),
+        ];
+        for (subject, arms, expected) in cases {
+            let source = format!("fn f(a: f32) -> u8 {{ match {subject} {{ {arms} }} }}");
             let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
             let package = format!("p{}", RandomState::new().hash_one("package"));
             let package: PackageName = package.parse().unwrap();

@@ -2884,6 +2884,16 @@ mod tests {
             ("fn f(a: f128) -> bool { true }", "type", "f128"),
             ("fn f(a: f64<u8>) {}", "number of type arguments for", "f64"),
             ("fn f() { 1.5u8; }", "type", "u8"),
+            (
+                "fn f() { match 1.5 { 1.5f16 => 1, _ => 2 }; }",
+                "type",
+                "f16",
+            ),
+            (
+                "fn f() { match 1.5 { ..1.5f16 => 1, _ => 2 }; }",
+                "type",
+                "f16",
+            ),
             ("fn f(a: bool) { a as f64; }", "cast to", "float"),
             ("fn f() { 1.5.b(); }", "method of a float", "b"),
             ("enum E { A(u128) }", "type", "u128"),

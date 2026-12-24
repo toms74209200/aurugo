@@ -1049,6 +1049,18 @@ impl<'a> Inference<'a> {
         Some(conversion.function.name.clone())
     }
 
+    fn open_float(&mut self, line: usize, suffix: Option<&String>) -> Result<Value, Error> {
+        let suffix = suffix.map(|suffix| {
+            float(suffix).ok_or_else(|| {
+                let construct = "type";
+                let name = suffix.clone();
+                let reason = Reason::Meaning { construct, name };
+                Error { line, reason }
+            })
+        });
+        Ok(self.unknowns.float(suffix.transpose()?))
+    }
+
     fn dereferenced(&self, line: usize, operand: OpenExpr) -> Result<OpenExpr, Error> {
         let reason = match self.unknowns.found(operand.ty) {
             Inferred::Reference(to) => {
@@ -1318,19 +1330,10 @@ impl<'a> Inference<'a> {
                     },
                 })
             }
-            syntax::Kind::Float { value, suffix } => {
-                let suffix = match suffix {
-                    None => None,
-                    Some(suffix) => match float(suffix) {
-                        Some(float) => Some(float),
-                        None => return unsupported("type", suffix),
-                    },
-                };
-                Ok(Expr {
-                    ty: self.unknowns.float(suffix),
-                    kind: Kind::Float(value.clone()),
-                })
-            }
+            syntax::Kind::Float { value, suffix } => Ok(Expr {
+                ty: Inferred::Value(self.open_float(line, suffix.as_ref())?),
+                kind: Kind::Float(value.clone()),
+            }),
             syntax::Kind::Character(value) => Ok(Expr {
                 ty: Inferred::Value(Value::Char),
                 kind: Kind::Character(*value),

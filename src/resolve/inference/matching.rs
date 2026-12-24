@@ -134,7 +134,23 @@ impl Case<Inferred> {
         }
     }
 
+    fn floats(&self) -> Option<Range<f32>> {
+        match self {
+            Case::Constant(Constant::Float(value)) => Some(Range::only(value.single)),
+            Case::Range(Ends::Floats(Range::From(start))) => Some(Range::From(start.single)),
+            Case::Range(Ends::Floats(Range::To { start, end, .. })) => Some(Range::To {
+                start: start.as_ref().map(|start| start.single),
+                limit: Limit::Included,
+                end: end.single,
+            }),
+            _ => None,
+        }
+    }
+
     fn meets(&self, other: &Self) -> bool {
+        if let (Some(floats), Some(others)) = (self.floats(), other.floats()) {
+            return floats.meets(&others);
+        }
         match (self, other) {
             (Case::Constructed(constructed), Case::Constructed(other)) => {
                 let payloads = constructed.payload().zip(other.payload());
@@ -656,6 +672,10 @@ impl Inference<'_> {
                 let (ty, number) = self.number(line, number)?;
                 (ty, Case::Constant(Constant::Integer(number)))
             }
+            syntax::PatternForm::Literal(syntax::Literal::Float { value, suffix }) => {
+                let ty = self.open_float(line, suffix.as_ref())?;
+                (ty, Case::Constant(Constant::Float(value.clone())))
+            }
             syntax::PatternForm::Literal(syntax::Literal::Character(character)) => {
                 let value = Constant::Character(*character);
                 (Value::Char, Case::Constant(value))
@@ -785,10 +805,22 @@ impl Inference<'_> {
                 });
                 (ty, Ends::Integers(range?))
             }
+            syntax::Literal::Float { .. } => {
+                let ty = self.open_float(line, None)?;
+                let range = source.try_map(|end| {
+                    let syntax::Literal::Float { value, suffix } = end else {
+                        return Err(mistyped());
+                    };
+                    let of_end = self.open_float(line, suffix.as_ref())?;
+                    self.coerce(line, Inferred::Value(of_end), Inferred::Value(ty))?;
+                    Ok(value.clone())
+                });
+                (ty, Ends::Floats(range?))
+            }
             syntax::Literal::Character(_) => {
                 let range = source.try_map(|end| match end {
                     syntax::Literal::Character(end) => Ok(*end),
-                    syntax::Literal::Integer(_) => Err(mistyped()),
+                    syntax::Literal::Integer(_) | syntax::Literal::Float { .. } => Err(mistyped()),
                 });
                 (Value::Char, Ends::Characters(range?))
             }
@@ -1493,6 +1525,9 @@ mod tests {
             ("i8", "..=-3 | -2..=-1 | 0 if g()"),
             ("char", "'a' | 'b'..='c' | 'd'.. if g()"),
             ("char", "'a' | _ if a != 'b'"),
+            ("f64", "1.5 | 2.5 | -1.5 if g()"),
+            ("f32", "..=0.1 | 0.3..0.5 | 0.7 | 1.0.. if g()"),
+            ("f64", "0.1 | _ if a != 0.5"),
         ];
         for (ty, arm) in cases {
             let source = format!(
@@ -1523,6 +1558,9 @@ mod tests {
             ("i8", "-5..=-2\n| -3 if g()"),
             ("i8", "-1\n| -1..5 if g()"),
             ("char", "'b'\n| 'a'..='c' if g()"),
+            ("f64", "0.1\n| 0.0..=1.0 if g()"),
+            ("f32", "0.1\n| 0.100000001 if g()"),
+            ("f32", "..0.1\n| 0.09999999999.. if g()"),
             ("char", "'a'..='c'\n| 'c'.. if g()"),
             ("E", "E::A(c, _)\n| E::A(_, c) if c == 1"),
             ("N", "N::A(c) | N::B(S(c, _)\n| S(_, c)) if c == 1"),
@@ -1976,6 +2014,11 @@ mod tests {
             ("0 => 1,\n'a' => 2", 3),
             ("0 => 1,\n'a'.. => 2", 3),
             ("0 => 1,\n'a'..=2 => 2", 3),
+            ("0 => 1,\n1.5 => 2", 3),
+            ("0 => 1,\n1.5.. => 2", 3),
+            ("0 => 1,\n1.5..=2 => 2", 3),
+            ("0 => 1,\n1.5f32..=2f64 => 2", 3),
+            ("0 => 1,\n'a'..=1.5 => 2", 3),
             ("0 => 1,\n1..='b' => 2", 3),
             ("0 => 1,\nNone => 2", 3),
             ("0 => 1,\nOk(_) => 2", 3),

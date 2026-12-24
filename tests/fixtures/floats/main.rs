@@ -7,4 +7,5 @@ fn main() {
     sample::arithmetic_of_singles();
     sample::constants();
     sample::assignments();
+    sample::patterns();
 }

@@ -9,4 +9,5 @@ func main() {
 	sample.ArithmeticOfSingles()
 	sample.Constants()
 	sample.Assignments()
+	sample.Patterns()
 }

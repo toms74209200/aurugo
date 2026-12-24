@@ -263,3 +263,57 @@ pub fn assignments() {
     }
     bits("sum", sum);
 }
+
+fn class(a: f64) -> u8 {
+    match a {
+        0.0 => 0,
+        1.5 | -1.5 | 2f64 => 1,
+        ..-100.0 => 2,
+        -1e2..=-1. => 3,
+        0.1..0.3 | 0.5..=0.7 => 4,
+        1e300.. => 5,
+        _ => 6,
+    }
+}
+
+fn class_of_single(a: &f32) -> u8 {
+    match a {
+        -0.0 | 0.1 | 0.100000001 => 1,
+        0.7 => 2,
+        ..=0.0 => 3,
+        x if *x > 1.0 => 4,
+        _ => 5,
+    }
+}
+
+fn size(point: &Point) -> u8 {
+    match point {
+        Point { x: 0.0, y: 0.0 } => 0,
+        Point { x: 0.0..=1.0, .. } => 1,
+        Point { y, .. } if *y < 0.0 => 2,
+        _ => 3,
+    }
+}
+
+pub fn patterns() {
+    for a in special() {
+        println!("{} {}", class(a), class(-a));
+        let end = match Some(a) {
+            Some(1.0 | 0.1) => 1,
+            Some(0.0..) => 2,
+            Some(_) => 3,
+            None => 4,
+        };
+        println!("{end}");
+    }
+    for a in literals() {
+        println!("{}", class(a));
+    }
+    for a in &special_singles() {
+        println!("{}", class_of_single(a));
+        println!("{}", size(&Point { x: 0.5, y: *a }) + size(&Point { x: -0.0, y: *a }));
+        println!("{}", size(&Point { x: 1.5, y: *a }));
+    }
+    println!("{}", match 0.1 + 0.2 { 0.3 => 1, 0.30000000000000004 => 2, _ => 3 });
+    println!("{}", match 1.5f32 { 1.5 => 1, _ => 2 });
+}

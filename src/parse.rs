@@ -29,6 +29,7 @@ pub(crate) fn parse(lines_before: usize, source: &str) -> Result<File, Error> {
 mod tests {
     use super::*;
     use crate::at_least_one::AtLeastOne;
+    use crate::decimal::Decimal;
     use crate::error::Reason;
     use crate::primitive::{
         Arithmetic, Bitwise, Direction, Division, Ending, Equality, Limit, Logical, Operator,
@@ -1736,6 +1737,16 @@ mod tests {
             },
             fields,
         };
+        let float = |digits, sign, suffix: Option<&str>| {
+            let value = Decimal::try_from(digits).unwrap();
+            Literal::Float {
+                value: match sign {
+                    Sign::Positive => value,
+                    Sign::Negative => value.below_zero().unwrap(),
+                },
+                suffix: suffix.map(str::to_string),
+            }
+        };
         let cases = [
             ("_", PatternForm::Wildcard),
             ("a", binding("a")),
@@ -1758,6 +1769,18 @@ mod tests {
                 to(None, Limit::Included, number(Sign::Negative, 3, None))
             }),
             ("..1", to(None, Limit::Excluded, one())),
+            ("1.5f32", {
+                PatternForm::Literal(float("1.5", Sign::Positive, Some("f32")))
+            }),
+            ("-1.5", {
+                PatternForm::Literal(float("1.5", Sign::Negative, None))
+            }),
+            ("-0.0", {
+                PatternForm::Literal(float("0.0", Sign::Positive, None))
+            }),
+            ("1.5..", {
+                PatternForm::Range(Range::From(float("1.5", Sign::Positive, None)))
+            }),
             ("'a'", PatternForm::Literal(Literal::Character('a'))),
             ("'a'..='z'", {
                 let start = Some(Literal::Character('a'));

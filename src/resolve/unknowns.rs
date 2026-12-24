@@ -167,8 +167,8 @@ impl<'a> Unknowns<'a> {
         unknown(&mut self.integers, suffix)
     }
 
-    pub(crate) fn float(&mut self, suffix: Option<Float>) -> Inferred {
-        Inferred::Value(Value::OpenFloat(unknown(&mut self.floats, suffix)))
+    pub(crate) fn float(&mut self, suffix: Option<Float>) -> Value {
+        Value::OpenFloat(unknown(&mut self.floats, suffix))
     }
 
     pub(crate) fn slot(&mut self, origin: Origin<'a>, ty: Option<Inferred>) -> Slot {
@@ -608,7 +608,7 @@ mod tests {
     #[test]
     fn when_equate_with_open_float_then_returns_mismatch_for_any_integer() {
         let mut unknowns = Unknowns::default();
-        let float = unknowns.float(None);
+        let float = Inferred::Value(unknowns.float(None));
         let integers = [
             Value::OpenInteger(unknowns.integer(None)),
             Value::Integer(Integer::I32),
@@ -624,7 +624,7 @@ mod tests {
         let known = Inferred::Value(Value::Float(Float::F32));
         let mut unknowns = Unknowns::default();
         let integer = Inferred::Value(Value::OpenInteger(unknowns.integer(None)));
-        let [first, second, third, alone] = [(); 4].map(|()| unknowns.float(None));
+        let [first, second, third, alone] = [(); 4].map(|()| Inferred::Value(unknowns.float(None)));
         for (left, right) in [(second, third), (first, second), (known, third)] {
             unknowns.equate(left, right).unwrap();
         }

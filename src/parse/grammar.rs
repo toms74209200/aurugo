@@ -2,6 +2,7 @@ use std::convert::identity;
 use std::ops::ControlFlow;
 
 use crate::at_least_one::AtLeastOne;
+use crate::decimal::Decimal;
 use crate::parse::combinator::{
     Input, Parsed, Parser, ahead, chain, dependent, either, expecting, many, map, nested, optional,
     refused, separated, sequence, token, until_break,
@@ -828,11 +829,29 @@ fn number(input: Input<'_>) -> Parsed<'_, Number> {
     number(input)
 }
 
+enum Unsigned {
+    Integer((u128, Option<String>)),
+    Float((Decimal, Option<String>)),
+}
+
 fn literal(input: Input<'_>) -> Parsed<'_, Literal> {
-    let literal = either((
-        map(number, Literal::Integer),
-        map(character, Literal::Character),
-    ));
+    let unsigned = either((map(integer, Unsigned::Integer), map(float, Unsigned::Float)));
+    let number = sequence((optional(symbol("-")), unsigned), |(minus, unsigned)| {
+        let sign = minus.map_or(Sign::Positive, |()| Sign::Negative);
+        match (unsigned, sign) {
+            (Unsigned::Integer((magnitude, suffix)), _) => Literal::Integer(Number {
+                sign,
+                magnitude,
+                suffix,
+            }),
+            (Unsigned::Float((value, suffix)), Sign::Positive) => Literal::Float { value, suffix },
+            (Unsigned::Float((value, suffix)), Sign::Negative) => Literal::Float {
+                value: value.below_zero().unwrap_or(value),
+                suffix,
+            },
+        }
+    });
+    let literal = either((number, map(character, Literal::Character)));
     expecting("a literal", literal)(input)
 }
 

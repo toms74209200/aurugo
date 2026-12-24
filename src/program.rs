@@ -782,6 +782,7 @@ pub(crate) struct LastArm<T, I = Integer> {
 pub(crate) enum Constant {
     Bool(bool),
     Integer(Number),
+    Float(Decimal),
     Character(char),
     Text(String),
     Unit(ExportedName),
@@ -813,6 +814,7 @@ impl PartialOrd for Number {
 #[derive(Debug, PartialEq)]
 pub(crate) enum Ends {
     Integers(Range<Number>),
+    Floats(Range<Decimal>),
     Characters(Range<char>),
 }
 
