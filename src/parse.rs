@@ -36,12 +36,12 @@ mod tests {
         Ordering, Range, Sign, Stream,
     };
     use crate::syntax::{
-        Argument, Arm, Block, Bound, BoundArgument, Bounded, Capture, Condition, Content,
-        Definition, Elements, Expr, Field, Fields, Function, Generics, Imported, Init, Kind, Let,
-        Listed, Literal, LoopForm, Macro, Matched, Message, Module, ModuleBody, ModuleItems, Name,
-        NamedType, Number, Object, Over, Parameter, ParameterType, Path, Pattern, PatternForm,
-        Piece, QualifiedName, Receiver, Segment, Signature, Statement, Type, Use, Variant,
-        VariantForm, Visibility, Visible,
+        Argument, Arm, Block, Bound, BoundArgument, BoundArguments, Bounded, Capture, Capturing,
+        Closure, ClosureParameter, Condition, Content, Definition, Elements, Expr, Field, Fields,
+        Function, FunctionType, Generics, Imported, Init, Kind, Let, Listed, Literal, LoopForm,
+        Macro, Matched, Message, Module, ModuleBody, ModuleItems, Name, NamedType, Number, Object,
+        Over, Parameter, ParameterType, Path, Pattern, PatternForm, Piece, QualifiedName, Receiver,
+        Segment, Signature, Statement, Type, Use, Variant, VariantForm, Visibility, Visible,
     };
     use std::hash::{BuildHasher, RandomState};
 
@@ -264,7 +264,7 @@ mod tests {
             ("struct S", "end of file", "fields or ;"),
             ("struct S(u8) {}", "{", ";"),
             ("struct S(a: u8);", ":", ")"),
-            ("struct S<T> where T: A (T);", "(", "fields or ;"),
+            ("struct S<T> where T: A (T;", ";", ")"),
             ("struct S { a }", "}", ":"),
             ("struct S { a: T<u8 }", "}", ">"),
             ("fn f() -> T<u8>::A { a }", "::", "{"),
@@ -310,7 +310,13 @@ mod tests {
             ("fn f<T = u8>() {}", "=", ">"),
             ("fn f<const N: usize>() {}", "const", ">"),
             ("fn f<T: ?Sized>(a: &T) {}", "?", ">"),
-            ("fn f<T: Fn(u8)>(a: T) {}", "(", ">"),
+            ("fn f<T: Fn(u8>(a: T) {}", ">", ")"),
+            ("fn f<T: Fn() -> >(a: T) {}", ">", "a name"),
+            ("fn f() { |a| -> u8 a }", "a", "{"),
+            ("fn f() { |a: | a }", "|", "a name"),
+            ("fn f() { |a a| a }", "a", "|"),
+            ("fn f() { move a }", "a", "|"),
+            ("fn f() { (a)(1; }", ";", ")"),
             ("fn f<T>() where Vec<T>: Clone {}", "<", "{"),
             ("fn f(&self) -> bool { true }", ")", ":"),
             ("fn f(mut mut a: u8) -> u8 { a }", "mut", "a name"),
@@ -335,7 +341,7 @@ mod tests {
             ("fn f() { _ = a; }", "_", "an expression"),
             ("fn f() -> bool { b'a' }", "b'a'", "an expression"),
             ("fn f() -> bool { a == 0b2 }", "0b2", "an expression"),
-            ("fn f() -> bool { a == | b }", "|", "an expression"),
+            ("fn f() -> bool { a == = b }", "=", "an expression"),
             ("fn f() -> bool { loop }", "}", "{"),
             ("fn f() { 'a: {} }", "{", "a loop"),
             ("fn f() { 'a loop {} }", "loop", ":"),
@@ -356,7 +362,7 @@ mod tests {
             ("fn f() -> usize { { a }.len() - 1 }", "-", "}"),
             ("fn f() -> bool { a == b\"a\" }", "b\"a\"", "an expression"),
             ("fn f() { a.; }", ";", "a name"),
-            ("fn f() { a.0(b); }", "(", "}"),
+            ("fn f() { a.0(b; }", ";", ")"),
             ("fn f() { S { 0 } }", "}", ":"),
             ("fn f() { S { ..a, } }", ",", "}"),
             ("fn f() { S { a ..b } }", "..", "}"),
@@ -728,26 +734,27 @@ mod tests {
         };
         let of_module = Bound {
             name: (name("a"), vec![name("B")]).into(),
-            arguments: vec![],
+            arguments: BoundArguments::Listed(vec![]),
         };
         let bounded = |text: &str, bounds| Bounded {
             name: name(text),
             bounds,
         };
-        let arguments = vec![
+        let arguments = BoundArguments::Listed(vec![
             BoundArgument::Type(value("u8")),
             BoundArgument::Assigned(name("D"), value("E")),
             BoundArgument::Type(Type::Reference(Box::new(NamedType {
                 name: (name("G"), vec![]).into(),
                 arguments: vec![],
             }))),
-        ];
+        ]);
+        let none = BoundArguments::Listed(vec![]);
         let expected = Generics {
             parameters: vec![
                 bounded("T", vec![of_module, bound("C", arguments)]),
                 bounded("U", vec![]),
             ],
-            conditions: vec![bounded("T", vec![bound("F", vec![])])],
+            conditions: vec![bounded("T", vec![bound("F", none)])],
         };
         let functions = parse(0, source).unwrap().items.functions;
         assert_eq!(functions[0].item.signature.generics, expected);
@@ -2656,7 +2663,7 @@ mod tests {
                     qualifier: qualifier.iter().map(|module| module.to_string()).collect(),
                     name: name.to_string(),
                 },
-                arguments: vec![],
+                arguments: BoundArguments::Listed(vec![]),
             });
             bounds.collect()
         };
@@ -3191,6 +3198,154 @@ mod tests {
             let expected = Some(Box::new(Expr { line: 1, kind }));
             let found = &file.items.functions[0].item.body.value;
             assert_eq!(*found, expected, "{written}");
+        }
+    }
+
+    #[test]
+    fn when_parse_with_closure_then_returns_its_parts() {
+        let ty = |text: &str| {
+            Type::Value(Box::new(NamedType {
+                name: QualifiedName {
+                    line: 1,
+                    qualifier: vec![],
+                    name: text.to_string(),
+                },
+                arguments: vec![],
+            }))
+        };
+        let local = |text: &str| Expr {
+            line: 1,
+            kind: Kind::Local(text.to_string()),
+        };
+        let block = |value: Expr| Expr {
+            line: 1,
+            kind: Kind::Block(Block {
+                statements: vec![],
+                value: Some(Box::new(value)),
+            }),
+        };
+        let parameter = |text: &str, ty| ClosureParameter {
+            pattern: Pattern {
+                line: 1,
+                form: PatternForm::Binding(text.to_string()),
+            },
+            ty,
+        };
+        let sum = Expr {
+            line: 1,
+            kind: Kind::Arithmetic {
+                operator: Arithmetic::Add,
+                left: Box::new(local("a")),
+                right: Box::new(local("b")),
+            },
+        };
+        let cases = [
+            ("|| a", Capturing::AsUsed, vec![], None, local("a")),
+            ("move || a", Capturing::ByMove, vec![], None, local("a")),
+            (
+                "|a, b,| a + b",
+                Capturing::AsUsed,
+                vec![parameter("a", None), parameter("b", None)],
+                None,
+                sum,
+            ),
+            (
+                "move |a: u8| -> T { a }",
+                Capturing::ByMove,
+                vec![parameter("a", Some(ty("u8")))],
+                Some(ty("T")),
+                block(local("a")),
+            ),
+            (
+                "|a| { a }",
+                Capturing::AsUsed,
+                vec![parameter("a", None)],
+                None,
+                block(local("a")),
+            ),
+        ];
+        for (written, capturing, parameters, result, body) in cases {
+            let file = parse(0, &format!("fn f() {{ {written} }}")).unwrap();
+            let expected = Kind::Closure(Closure {
+                capturing,
+                parameters,
+                result,
+                body: Box::new(body),
+            });
+            let value = file.items.functions[0].item.body.value.as_ref();
+            assert_eq!(value.unwrap().kind, expected, "{written}");
+        }
+    }
+
+    #[test]
+    fn when_parse_with_call_of_a_value_then_returns_it_with_the_arguments() {
+        let local = |text: &str| Expr {
+            line: 1,
+            kind: Kind::Local(text.to_string()),
+        };
+        let call = |callee, arguments| Expr {
+            line: 1,
+            kind: Kind::Call {
+                callee: Box::new(callee),
+                arguments,
+            },
+        };
+        let field = Expr {
+            line: 1,
+            kind: Kind::Field {
+                receiver: Box::new(local("a")),
+                field: Name {
+                    line: 1,
+                    text: "b".to_string(),
+                },
+            },
+        };
+        let index = Expr {
+            line: 1,
+            kind: Kind::Index {
+                receiver: Box::new(local("a")),
+                index: Box::new(local("b")),
+            },
+        };
+        let cases = [
+            ("(a)()", call(local("a"), vec![])),
+            ("(a.b)(a, b)", call(field, vec![local("a"), local("b")])),
+            ("a[b](a)", call(index, vec![local("a")])),
+            ("(a)()(b)", call(call(local("a"), vec![]), vec![local("b")])),
+        ];
+        for (written, expected) in cases {
+            let file = parse(0, &format!("fn f() {{ {written} }}")).unwrap();
+            let value = file.items.functions[0].item.body.value.as_deref();
+            assert_eq!(value, Some(&expected), "{written}");
+        }
+    }
+
+    #[test]
+    fn when_parse_with_bound_of_a_function_then_returns_its_types() {
+        let name = |text: &str| Name {
+            line: 1,
+            text: text.to_string(),
+        };
+        let ty = |text: &str| {
+            Type::Value(Box::new(NamedType {
+                name: (name(text), vec![]).into(),
+                arguments: vec![],
+            }))
+        };
+        let cases = [
+            ("Fn()", "Fn", vec![], None),
+            ("FnMut(u8, A,)", "FnMut", vec![ty("u8"), ty("A")], None),
+            ("FnOnce(A) -> u8", "FnOnce", vec![ty("A")], Some(ty("u8"))),
+        ];
+        for (written, of, parameters, result) in cases {
+            let file = parse(0, &format!("fn f<T: {written}>() {{}}")).unwrap();
+            let signature = FunctionType { parameters, result };
+            let expected = Bound {
+                name: (name(of), vec![]).into(),
+                arguments: BoundArguments::Function(signature),
+            };
+            let generics = &file.items.functions[0].item.signature.generics;
+            assert_eq!(generics.parameters[0].bounds, [expected], "{written}");
         }
     }
 }

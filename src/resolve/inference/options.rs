@@ -1,13 +1,35 @@
 use crate::error::{Error, Reason};
 use crate::library::Constructor;
 use crate::primitive::Derived;
-use crate::program::{Extraction, ExtractionWith, Kind};
+use crate::program::{Effect, Extraction, ExtractionWith, Kind};
+use crate::resolve::inference::closures::open;
 use crate::resolve::inference::methods::Returned;
 use crate::resolve::inference::{Inference, Obligation, OpenExpr};
 use crate::resolve::unknowns::{Inferred, Origin, Slot, Unknown, Value};
 use crate::syntax;
 
-impl Inference<'_> {
+impl<'a> Inference<'a> {
+    fn unknown(&mut self, line: usize, of: &'a str) -> Slot {
+        self.unknowns.slot(Origin { line, of }, None)
+    }
+
+    fn extracted_by(
+        &mut self,
+        (extraction, receiver): (ExtractionWith, Box<OpenExpr>),
+        function: &syntax::Expr,
+        (parameter, result): (Option<Inferred>, Value),
+    ) -> Result<Kind<Inferred, Unknown>, Error> {
+        let parameters = parameter.into_iter().collect();
+        let result = Some(Inferred::Value(result));
+        let slots = self.unknowns.function(function.line, parameters, result);
+        let expected = Inferred::Value(Value::Function(slots, Effect::Nothing));
+        Ok(Kind::ExtractedWith {
+            extraction,
+            receiver,
+            argument: Box::new(self.typed(function, expected)?),
+        })
+    }
+
     pub(super) fn method_of_option(
         &mut self,
         method: &syntax::Name,
@@ -88,6 +110,51 @@ impl Inference<'_> {
                 let (derived, ty) = (Derived::Clone, Inferred::Value(Value::Open(to)));
                 self.obligations.push(Obligation { line, derived, ty });
                 (Returned::OptionOf(ty), Kind::Clone(receiver))
+            }
+            ("map", [change], _) => {
+                let changed = self.unknown(line, "Option");
+                let with = (ExtractionWith::MapOption, receiver);
+                let types = (Some(open(inside)), Value::Open(changed));
+                let kind = self.extracted_by(with, change, types)?;
+                (Returned::OptionOf(open(changed)), kind)
+            }
+            ("and_then", [next], _) => {
+                let found = self.unknown(line, "Option");
+                let with = (ExtractionWith::AndThenOption, receiver);
+                let types = (Some(open(inside)), Value::Option(found));
+                let kind = self.extracted_by(with, next, types)?;
+                (Returned::Value(Value::Option(found)), kind)
+            }
+            ("filter", [holds], _) => {
+                let with = (ExtractionWith::FilterOption, receiver);
+                let types = (Some(Inferred::Reference(inside)), Value::Bool);
+                let kind = self.extracted_by(with, holds, types)?;
+                (Returned::Value(Value::Option(inside)), kind)
+            }
+            ("is_some_and", [holds], _) => {
+                let with = (ExtractionWith::IsSomeAnd, receiver);
+                let types = (Some(open(inside)), Value::Bool);
+                let kind = self.extracted_by(with, holds, types)?;
+                (Returned::Value(Value::Bool), kind)
+            }
+            ("unwrap_or_else", [other], _) => {
+                let with = (ExtractionWith::UnwrapOptionOrElse, receiver);
+                let types = (None, value);
+                let kind = self.extracted_by(with, other, types)?;
+                (Returned::Value(value), kind)
+            }
+            ("or_else", [other], _) => {
+                let with = (ExtractionWith::OrElseOption, receiver);
+                let types = (None, Value::Option(inside));
+                let kind = self.extracted_by(with, other, types)?;
+                (Returned::Value(Value::Option(inside)), kind)
+            }
+            ("ok_or_else", [error], _) => {
+                let failed = self.unknown(line, "Result");
+                let with = (ExtractionWith::OkOrElse, receiver);
+                let types = (None, Value::Open(failed));
+                let kind = self.extracted_by(with, error, types)?;
+                (Returned::Value(Value::Result(inside, failed)), kind)
             }
             _ => {
                 let construct = "method of an Option";
@@ -176,6 +243,46 @@ impl Inference<'_> {
                 let returned = Returned::Value(Value::Result(done, failed));
                 (returned, Kind::Borrow(receiver))
             }
+            ("map", [change]) => {
+                let changed = self.unknown(line, "Result");
+                let with = (ExtractionWith::MapResult, receiver);
+                let types = (Some(open(done)), Value::Open(changed));
+                let kind = self.extracted_by(with, change, types)?;
+                (Returned::Value(Value::Result(changed, failed)), kind)
+            }
+            ("map_err", [change]) => {
+                let changed = self.unknown(line, "Result");
+                let with = (ExtractionWith::MapErr, receiver);
+                let types = (Some(open(failed)), Value::Open(changed));
+                let kind = self.extracted_by(with, change, types)?;
+                (Returned::Value(Value::Result(done, changed)), kind)
+            }
+            ("and_then", [next]) => {
+                let found = self.unknown(line, "Result");
+                let with = (ExtractionWith::AndThenResult, receiver);
+                let types = (Some(open(done)), Value::Result(found, failed));
+                let kind = self.extracted_by(with, next, types)?;
+                (Returned::Value(Value::Result(found, failed)), kind)
+            }
+            ("is_ok_and", [holds]) => {
+                let with = (ExtractionWith::IsOkAnd, receiver);
+                let types = (Some(open(done)), Value::Bool);
+                let kind = self.extracted_by(with, holds, types)?;
+                (Returned::Value(Value::Bool), kind)
+            }
+            ("unwrap_or_else", [other]) => {
+                let with = (ExtractionWith::UnwrapResultOrElse, receiver);
+                let types = (Some(open(failed)), value);
+                let kind = self.extracted_by(with, other, types)?;
+                (Returned::Value(value), kind)
+            }
+            ("or_else", [other]) => {
+                let changed = self.unknown(line, "Result");
+                let with = (ExtractionWith::OrElseResult, receiver);
+                let types = (Some(open(failed)), Value::Result(done, changed));
+                let kind = self.extracted_by(with, other, types)?;
+                (Returned::Value(Value::Result(done, changed)), kind)
+            }
             _ => {
                 let construct = "method of a Result";
                 let name = method.text.clone();
@@ -218,6 +325,19 @@ mod tests {
             ("r.err()", "Option<i8>"),
             ("r.as_ref()", "Result<&String, &i8>"),
             ("(&r).as_ref().ok()", "Option<&String>"),
+            ("a.map(|b| b.len())", "Option<usize>"),
+            ("a.and_then(|b| Some(b.len()))", "Option<usize>"),
+            ("a.filter(|b| b.is_empty())", "Option<String>"),
+            ("a.is_some_and(|b| b.is_empty())", "bool"),
+            ("a.unwrap_or_else(|| s)", "String"),
+            ("a.or_else(|| Some(s))", "Option<String>"),
+            ("a.ok_or_else(|| s.len())", "Result<String, usize>"),
+            ("r.map(|b| b.len())", "Result<usize, i8>"),
+            ("r.map_err(|b| b > 0)", "Result<String, bool>"),
+            ("r.and_then(|b| Ok(b.len()))", "Result<usize, i8>"),
+            ("r.is_ok_and(|b| b.is_empty())", "bool"),
+            ("r.unwrap_or_else(|b| b.to_string())", "String"),
+            ("r.or_else(|b| Err(b > 0))", "Result<String, bool>"),
         ];
         for (value, ty) in cases {
             for (written, is_resolved) in [(ty, true), ("Option<Vec<bool>>", false)] {
@@ -241,6 +361,10 @@ mod tests {
             "a.unwrap_or(\ntrue);",
             "r.expect(\n1);",
             "r.unwrap_or(\ntrue);",
+            "a.filter(|b|\n1);",
+            "a.unwrap_or_else(||\ntrue);",
+            "r.and_then(|b|\nSome(b));",
+            "r.map(\n1);",
         ];
         for statement in cases {
             let source = format!("fn f(a: Option<u8>, r: Result<u8, u8>) {{ {statement} }}");
@@ -253,7 +377,7 @@ mod tests {
     #[test]
     fn when_method_with_other_name_or_type_inside_then_returns_error_with_its_line() {
         let cases = [
-            ("method of an Option", "a", "filter(1)"),
+            ("method of an Option", "a", "filter()"),
             ("method of an Option", "a", "unwrap(1)"),
             ("method of an Option", "a", "cloned()"),
             ("method of an Option", "a", "as_deref()"),

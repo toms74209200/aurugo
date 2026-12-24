@@ -5,7 +5,7 @@ use std::rc::Rc;
 
 use crate::at_least_one::AtLeastOne;
 use crate::primitive::{Ability, Float, Integer};
-use crate::program::{Constraint, ParameterId, TooManyParts, TraitId, Type, TypeId};
+use crate::program::{Constraint, Effect, ParameterId, TooManyParts, TraitId, Type, TypeId};
 use crate::resolve::generics::{BoundedParameter, Of};
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -38,6 +38,7 @@ pub(crate) enum Value {
     HashMap(Slot, Slot),
     Unit,
     Tuple(TupleSlots),
+    Function(FunctionSlots, Effect),
     Open(Slot),
 }
 
@@ -90,6 +91,12 @@ impl TupleSlots {
         let slots = self.slots();
         slots.map(|slot| Inferred::Value(Value::Open(slot)))
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct FunctionSlots {
+    pub(crate) parameters: Slots,
+    pub(crate) result: Option<Slot>,
 }
 
 #[derive(Clone, Copy)]
@@ -174,6 +181,7 @@ pub(crate) struct Mismatch;
 pub(crate) enum Unsolved<'a> {
     Argument(Origin<'a>),
     Size(Origin<'a>),
+    Closure(Origin<'a>),
 }
 
 #[derive(Debug, PartialEq)]
@@ -273,6 +281,25 @@ impl<'a> Unknowns<'a> {
         }
     }
 
+    pub(crate) fn function(
+        &mut self,
+        line: usize,
+        parameters: Vec<Inferred>,
+        result: Option<Inferred>,
+    ) -> FunctionSlots {
+        let origin = Origin { line, of: "|..|" };
+        let parameters = parameters.into_iter();
+        let parameters = parameters.map(|ty| Argument {
+            origin,
+            ty: Some(ty),
+        });
+        let parameters: Vec<_> = parameters.collect();
+        FunctionSlots {
+            parameters: self.added(parameters),
+            result: result.map(|ty| self.slot(origin, Some(ty))),
+        }
+    }
+
     fn added(&mut self, arguments: impl IntoIterator<Item = Argument<'a>>) -> Slots {
         let first = self.slots.len();
         self.slots.extend(arguments);
@@ -367,6 +394,19 @@ impl<'a> Unknowns<'a> {
                 let parts = parts.borrowed();
                 let parts = parts.map(|part| Some(self.declared(line, part, within)));
                 Inferred::Value(Value::Tuple(self.tuple(line, parts)))
+            }
+            Type::Function {
+                parameters,
+                result,
+                effect,
+            } => {
+                let parameters = parameters.iter();
+                let parameters = parameters.map(|ty| self.declared(line, ty, within));
+                let parameters = parameters.collect();
+                let result = result.as_ref();
+                let result = result.map(|ty| self.declared(line, ty, within));
+                let slots = self.function(line, parameters, result);
+                Inferred::Value(Value::Function(slots, *effect))
             }
         }
     }
@@ -492,6 +532,16 @@ impl<'a> Unknowns<'a> {
                 self.link(parts.first, others.first)?;
                 self.link_each(parts.more, others.more)
             }
+            (
+                Inferred::Value(Value::Function(left, _)),
+                Inferred::Value(Value::Function(right, _)),
+            ) if left.parameters.count == right.parameters.count
+                && left.result.is_some() == right.result.is_some() =>
+            {
+                self.link_each(left.parameters, right.parameters)?;
+                let mut results = left.result.into_iter().zip(right.result);
+                results.try_for_each(|(left, right)| self.link(left, right))
+            }
             (Inferred::Value(Value::Open(open)), ty) | (ty, Inferred::Value(Value::Open(open))) => {
                 self.assign(open, ty)
             }
@@ -562,7 +612,16 @@ impl<'a> Unknowns<'a> {
         };
         let mut known = HashMap::new();
         let slots = (0..self.slots.len()).map(Slot);
-        let slots = slots.map(|slot| self.closed(&numbers, &mut known, slot, Type::MOST_PARTS));
+        let slots = slots.map(|slot| {
+            let ty = self.closed(&numbers, &mut known, slot, Type::MOST_PARTS)?;
+            let origin = self.slots[slot.0].origin;
+            match *ty {
+                Type::Function { .. } if !["let", "&"].contains(&origin.of) => {
+                    Err(Unsolved::Closure(origin))
+                }
+                _ => Ok(ty),
+            }
+        });
         let slots = slots.collect::<Result<_, _>>()?;
         Ok(Solution { numbers, slots })
     }
@@ -628,6 +687,16 @@ impl Inferred {
             Inferred::Value(Value::Unit) => Type::Unit,
             Inferred::Value(Value::Tuple(slots)) => {
                 Type::Tuple(slots.slots().map(slot).transposed()?)
+            }
+            Inferred::Value(Value::Function(FunctionSlots { parameters, result }, effect)) => {
+                Type::Function {
+                    parameters: parameters
+                        .slots()
+                        .map(&mut *slot)
+                        .collect::<Result<_, _>>()?,
+                    result: result.map(slot).transpose()?,
+                    effect,
+                }
             }
             Inferred::Value(Value::Open(found)) => slot(found)?.as_ref().clone(),
         })
@@ -757,7 +826,40 @@ mod tests {
         let tuple = |parts: &[&Rc<Type>]| {
             AtLeastOne::new(parts.iter().copied().cloned()).map_or(Type::Unit, Type::Tuple)
         };
+        let function = |parameters: &[&Rc<Type>], result: Option<&Rc<Type>>| Type::Function {
+            parameters: parameters.iter().copied().cloned().collect(),
+            result: result.cloned(),
+            effect: Effect::Nothing,
+        };
+        let changing = Type::Function {
+            parameters: vec![],
+            result: None,
+            effect: Effect::Outside,
+        };
         let cases = [
+            (function(&[&byte], None), function(&[&byte], None), Ok(())),
+            (changing, function(&[], None), Ok(())),
+            (
+                function(&[&byte], None),
+                function(&[&bool], None),
+                Err(Mismatch),
+            ),
+            (function(&[&byte], None), function(&[], None), Err(Mismatch)),
+            (
+                function(&[], Some(&byte)),
+                function(&[], Some(&byte)),
+                Ok(()),
+            ),
+            (
+                function(&[], Some(&byte)),
+                function(&[], Some(&bool)),
+                Err(Mismatch),
+            ),
+            (
+                function(&[], Some(&byte)),
+                function(&[], None),
+                Err(Mismatch),
+            ),
             (option(&byte), option(&byte), Ok(())),
             (option(&byte), option(&bool), Err(Mismatch)),
             (option(&byte), result(&byte, &byte), Err(Mismatch)),

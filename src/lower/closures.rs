@@ -1,0 +1,855 @@
+use crate::go;
+use crate::lower::loops::Innermost;
+use crate::lower::matching::discard;
+use crate::lower::statements::Destination;
+use crate::lower::{Lifted, Lowering, ty};
+use crate::names::{ExportedName, LocalName};
+use crate::program::{
+    Block, Call, Callee, ChangedBy, Closure, Copied, Invoked, Kind, Statement, Type,
+};
+
+fn called(source: &Closure<Type>) -> Option<&ExportedName> {
+    let Closure {
+        parameters,
+        body: Block { statements, value },
+        ..
+    } = source;
+    let call = match (statements.as_slice(), value.as_deref()) {
+        ([Statement::Call(call)], None) => call,
+        ([], Some(value)) => match &value.kind {
+            Kind::Call(call) => call,
+            _ => return None,
+        },
+        _ => return None,
+    };
+    let Call {
+        callee: Callee::Function(Invoked::Plain(name)),
+        arguments,
+    } = call
+    else {
+        return None;
+    };
+    let arguments = arguments.iter().map(|argument| match argument.kind {
+        Kind::Local(local) => Some(local),
+        _ => None,
+    });
+    let is_same = arguments.eq(parameters.iter().copied().map(Some));
+    is_same.then_some(name)
+}
+
+impl Lowering<'_, '_> {
+    pub(super) fn is_shared(&self, value: &go::Expr) -> bool {
+        let is_shared = |name: &LocalName| {
+            let mut named = self.names.iter().filter(|(_, of)| *of == name);
+            named.any(|(local, _)| self.locals[local.0].changed_by == ChangedBy::Closures)
+        };
+        value.any(&|part| match part {
+            go::Expr::Local(name) | go::Expr::Pointee(name) => is_shared(name),
+            _ => false,
+        })
+    }
+
+    pub(super) fn closure(&mut self, source: &Closure<Type>) -> Lifted {
+        if let Some(name) = called(source) {
+            return Lifted {
+                before: Vec::new(),
+                value: go::Expr::Item(name.clone()),
+            };
+        }
+        let outside = self.names.clone();
+        let copies = source.copies.iter().map(|Copied { of, to }| {
+            let init = self.value_of(*of);
+            let (name, ty) = self.introduced(*to);
+            let discard = discard(self.locals[to.0].usage, &name);
+            let copy = go::Statement::Var { name, ty, init };
+            [copy].into_iter().chain(discard)
+        });
+        let before = copies.flatten().collect();
+        let copied = source.copies.iter();
+        let copied = copied.map(|Copied { of, to }| (*of, self.names[to].clone()));
+        self.names.extend(copied.collect::<Vec<_>>());
+        let scope = self.scope.enter();
+        let loops = std::mem::take(&mut self.loops);
+        let innermost = std::mem::replace(&mut self.innermost, Innermost::Loop);
+        let parameters = source.parameters.iter();
+        let parameters = parameters.map(|parameter| self.introduced(*parameter));
+        let parameters = parameters.collect();
+        let body = self.body(&source.body, &Destination::Return);
+        self.innermost = innermost;
+        self.loops = loops;
+        self.scope.leave(scope);
+        self.names = outside;
+        let result = source.result.as_ref();
+        let closure = go::Closure {
+            parameters,
+            result: result.map(|result| ty(self.support.named, result)),
+            body,
+        };
+        Lifted {
+            before,
+            value: go::Expr::Closure(closure),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::lower::lower;
+    use crate::modules::ModuleId;
+    use crate::names::PackageName;
+    use crate::parse::parse;
+    use crate::resolve::resolve;
+    use std::hash::{BuildHasher, RandomState};
+
+    #[test]
+    fn when_closure_with_parameters_then_returns_a_function_with_its_body() {
+        let cases = [
+            (
+                "(n: u8)",
+                "t(|a| a + n);",
+                "T(func(a uint8) uint8 { return add(a, n) })",
+            ),
+            (
+                "(n: u8)",
+                "t(|a| h(n));",
+                "T(func(a uint8) uint8 { return H(n) })",
+            ),
+            (
+                "(n: u8)",
+                "u(w); u(|a| w(a)); u(|_| {});",
+                "U(W)
+                        U(W)
+                        U(func(value uint8) {
+                        })",
+            ),
+            (
+                "(o: Option<(u8, bool)>)",
+                "let b = o.filter(|&(a, _)| a > 1);",
+                "var b Option[Tuple2[uint8, bool]] = filterOption(o, func(value Tuple2[uint8, bool]) bool {
+                            var a uint8 = value.Field0
+                            return a > 1
+                        })
+                        _ = b",
+            ),
+            (
+                "(n: u8)",
+                "let b = |a: u8| -> u8 { if a > n { return 1; } a }; (b)(1);",
+                "var b func(uint8) uint8 = func(a uint8) uint8 {
+                            if a > n {
+                                return 1
+                            }
+                            return a
+                        }
+                        _ = b(1)",
+            ),
+            (
+                "(n: u8)",
+                "let b = |a: u8| { w(a); }; b(n); let d = || panic!(\"a\");",
+                "var b func(uint8) = W
+                        b(n)
+                        var d func() = func() {
+                            panic(\"a\")
+                        }
+                        _ = d",
+            ),
+            (
+                "(v: &[u8])",
+                "for a in v { let b = |c: u8| { if c > 1 { return } w(c) }; b(*a); }",
+                "for _, a := range v {
+                            var b func(uint8) = func(c uint8) {
+                                if c > 1 {
+                                    return
+                                }
+                                W(c)
+                            }
+                            b(a)
+                        }",
+            ),
+            (
+                "(s: S)",
+                "let b = |S(a): S, (c, _): (u8, u8)| a + c; b(s, (1, 2));",
+                "var b func(S, Tuple2[uint8, uint8]) uint8 = func(value S, value2 Tuple2[uint8, uint8]) uint8 {
+                            var a uint8 = value.Field0
+                            var c uint8 = value2.Field0
+                            return add(a, c)
+                        }
+                        _ = b(s, Tuple2[uint8, uint8]{Field0: 1, Field1: 2})",
+            ),
+            (
+                "(a: &impl Fn(u8), b: u8)",
+                "a(b); (*a)(b);",
+                "a(b)
+                        a(b)",
+            ),
+            (
+                "(n: u8)",
+                "loop { match n { 1 => { let c = || h(n); break } _ => return } }",
+                "loop:
+                        for {
+                            switch n {
+                            case 1:
+                                var c func() uint8 = func() uint8 { return H(n) }
+                                _ = c
+                                break loop
+                            default:
+                                return
+                            }
+                        }",
+            ),
+            (
+                "(n: u8)",
+                "let mut b = move |mut a: u8| { a += n; a }; b(1);",
+                "var b func(uint8) uint8 = func(a uint8) uint8 {
+                            a = add(a, n)
+                            return a
+                        }
+                        _ = b(1)",
+            ),
+        ];
+        for (signature, body, expected) in cases {
+            let source = format!(
+                "struct S(u8); #[derive(Clone, Copy)] struct P {{ a: u8, b: u8 }} impl P {{ fn add(&mut self, c: u8) {{ self.a += c; }} }}
+                fn q(mut a: impl FnMut() -> u8) -> u8 {{ a() }} fn h(a: u8) -> u8 {{ a }} fn w(a: u8) {{}} fn n2(a: u8, b: u8) -> u8 {{ a }}
+                fn t(a: impl Fn(u8) -> u8) {{}} fn u(a: impl FnMut(u8)) {{}}
+                fn f{signature} {{ {body} }}"
+            );
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
+            let package = format!("p{}", RandomState::new().hash_one("package"));
+            let package: PackageName = package.parse().unwrap();
+            let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
+            let lines = file.lines().skip_while(|line| !line.starts_with("func F("));
+            let lines = lines.skip(1).take_while(|line| *line != "}");
+            let found: Vec<&str> = lines.map(str::trim).collect();
+            let expected: Vec<&str> = expected.lines().map(str::trim).collect();
+            assert_eq!(found, expected, "{body}");
+        }
+    }
+
+    #[test]
+    fn when_closure_with_a_call_of_its_parameters_then_returns_the_function_it_calls() {
+        let cases = [
+            (
+                "(n: u8)",
+                "let b = |a: u8| h(a + 1); let c = |a: u8| b(a); let d = |a: u8, e: u8| h(e);",
+                "var b func(uint8) uint8 = func(a uint8) uint8 { return H(add(a, 1)) }
+                var c func(uint8) uint8 = func(a uint8) uint8 { return b(a) }
+                _ = c
+                var d func(uint8, uint8) uint8 = func(a uint8, e uint8) uint8 { return H(e) }
+                _ = d",
+            ),
+            (
+                "(n: u8)",
+                "t(h);",
+                "T(H)",
+            ),
+            (
+                "(n: u8)",
+                "t(|a| h(a));",
+                "T(H)",
+            ),
+            (
+                "(o: Option<u8>)",
+                "let b = o.map(S);",
+                "var b Option[S] = mapOption(o, func(value uint8) S { return S{Field0: value} })
+                        _ = b",
+            ),
+            (
+                "(o: Option<u8>)",
+                "let b = o.map(Some);",
+                "var b Option[Option[uint8]] = mapOption(o, func(value uint8) Option[uint8] { return Some(value) })
+                        _ = b",
+            ),
+        ];
+        for (signature, body, expected) in cases {
+            let source = format!(
+                "struct S(u8); #[derive(Clone, Copy)] struct P {{ a: u8, b: u8 }} impl P {{ fn add(&mut self, c: u8) {{ self.a += c; }} }}
+                fn q(mut a: impl FnMut() -> u8) -> u8 {{ a() }} fn h(a: u8) -> u8 {{ a }} fn w(a: u8) {{}} fn n2(a: u8, b: u8) -> u8 {{ a }}
+                fn t(a: impl Fn(u8) -> u8) {{}} fn u(a: impl FnMut(u8)) {{}}
+                fn f{signature} {{ {body} }}"
+            );
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
+            let package = format!("p{}", RandomState::new().hash_one("package"));
+            let package: PackageName = package.parse().unwrap();
+            let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
+            let lines = file.lines().skip_while(|line| !line.starts_with("func F("));
+            let lines = lines.skip(1).take_while(|line| *line != "}");
+            let found: Vec<&str> = lines.map(str::trim).collect();
+            let expected: Vec<&str> = expected.lines().map(str::trim).collect();
+            assert_eq!(found, expected, "{body}");
+        }
+    }
+
+    #[test]
+    fn when_closure_with_changed_locals_then_returns_a_copy_only_where_rust_has_one() {
+        let cases = [
+            (
+                "(mut n: u8)",
+                "let b = move || n; n += 1; b();",
+                "var n2 uint8 = n
+                        var b func() uint8 = func() uint8 { return n2 }
+                        n = add(n, 1)
+                        _ = b()",
+            ),
+            (
+                "(mut n: u8)",
+                "let mut b = || n += 1; b();",
+                "var b func() = func() {
+                            n = add(n, 1)
+                        }
+                        b()",
+            ),
+            (
+                "(mut s: &str)",
+                "let b = || s.len(); s = \"b\"; b();",
+                "var s2 string = s
+                        var b func() uint = func() uint { return uint(len(s2)) }
+                        s = \"b\"
+                        _ = b()",
+            ),
+            (
+                "(mut n: u8)",
+                "let mut b = move || { n += 1; n }; b();",
+                "var n2 uint8 = n
+                        var b func() uint8 = func() uint8 {
+                            n2 = add(n2, 1)
+                            return n2
+                        }
+                        _ = b()",
+            ),
+            (
+                "(mut v: Vec<u8>)",
+                "let mut b = |a: u8| v.push(a); b(1); b(2); v.push(3);",
+                "var b func(uint8) = func(a uint8) {
+                            v = append(v, a)
+                        }
+                        b(1)
+                        b(2)
+                        v = append(v, 3)",
+            ),
+            (
+                "(mut p: P)",
+                "let c; p.add({ c = move || p.a; 1 }); c();",
+                "var c func() uint8
+                        var value uint8
+                        {
+                            var p2 P = p
+                            c = func() uint8 { return p2.A }
+                            value = 1
+                        }
+                        p.Add(value)
+                        _ = c()",
+            ),
+            (
+                "(mut n: u8)",
+                "let c; n += { c = move || n; 1 }; c();",
+                "var c func() uint8
+                        var value uint8
+                        {
+                            var n2 uint8 = n
+                            c = func() uint8 { return n2 }
+                            value = 1
+                        }
+                        n = add(n, value)
+                        _ = c()",
+            ),
+            (
+                "(mut n: u8)",
+                "let c; n = { c = move || n; 1 }; c();",
+                "var c func() uint8
+                        {
+                            var n2 uint8 = n
+                            c = func() uint8 { return n2 }
+                            n = 1
+                        }
+                        _ = c()",
+            ),
+            (
+                "(mut n: u8)",
+                "let mut c = move || n = 5; c();",
+                "var n2 uint8 = n
+                        _ = n2
+                        var c func() = func() {
+                            n2 = 5
+                        }
+                        c()",
+            ),
+            (
+                "(o: Option<u8>)",
+                "match o { Some(mut x) if { let g = move || x; g() > 1 } => { x = 2; } _ => {} }",
+                "var option Option[uint8] = o
+                        var value bool
+                        if option.some {
+                            {
+                                var x uint8 = option.value
+                                var g func() uint8 = func() uint8 { return x }
+                                value = g() > 1
+                            }
+                        } else {
+                            value = false
+                        }
+                        if value {
+                            var x uint8 = option.value
+                            _ = x
+                            x = 2
+                        }",
+            ),
+            (
+                "(mut n: u8, mut m: u8)",
+                "let c = move || n; (n, m) = (m, n); c();",
+                "var n2 uint8 = n
+                        var c func() uint8 = func() uint8 { return n2 }
+                        {
+                            var value uint8 = m
+                            var value2 uint8 = n
+                            n = value
+                            m = value2
+                        }
+                        _ = c()",
+            ),
+            (
+                "(mut s: &str)",
+                "let mut m = 1; let b = || s.len(); (s, m) = (\"b\", 2); b();",
+                "var m int32 = 1
+                        _ = m
+                        var s2 string = s
+                        var b func() uint = func() uint { return uint(len(s2)) }
+                        {
+                            var value string = \"b\"
+                            var value2 int32 = 2
+                            s = value
+                            m = value2
+                        }
+                        _ = b()",
+            ),
+            (
+                "(mut s: &str)",
+                "let b = || s.len(); for i in 0..2 { b(); s = \"b\"; }",
+                "var s2 string = s
+                        var b func() uint = func() uint { return uint(len(s2)) }
+                        for range int32(2) {
+                            _ = b()
+                            s = \"b\"
+                        }",
+            ),
+            (
+                "(mut s: &str)",
+                "let b = || s.len(); let c = || b(); s = \"b\"; c();",
+                "var s2 string = s
+                        var b func() uint = func() uint { return uint(len(s2)) }
+                        var c func() uint = func() uint { return b() }
+                        s = \"b\"
+                        _ = c()",
+            ),
+            (
+                "(mut s: &str)",
+                "let b = || s.len(); b(); s = \"b\";",
+                "var b func() uint = func() uint { return uint(len(s)) }
+                        _ = b()
+                        s = \"b\"",
+            ),
+            (
+                "(mut n: u8)",
+                "let b = n; let c = move || n; n = 2; c();",
+                "var b uint8 = n
+                        _ = b
+                        var n2 uint8 = n
+                        var c func() uint8 = func() uint8 { return n2 }
+                        n = 2
+                        _ = c()",
+            ),
+            (
+                "(mut n: u8)",
+                "n = 2; let b = move || n; b();",
+                "n = 2
+                        var b func() uint8 = func() uint8 { return n }
+                        _ = b()",
+            ),
+            (
+                "(mut s: &str)",
+                "let b = || s.len(); b(); s = \"b\"; let c = || 1; c();",
+                "var b func() uint = func() uint { return uint(len(s)) }
+                        _ = b()
+                        s = \"b\"
+                        var c func() int32 = func() int32 { return 1 }
+                        _ = c()",
+            ),
+        ];
+        for (signature, body, expected) in cases {
+            let source = format!(
+                "struct S(u8); #[derive(Clone, Copy)] struct P {{ a: u8, b: u8 }} impl P {{ fn add(&mut self, c: u8) {{ self.a += c; }} }}
+                fn q(mut a: impl FnMut() -> u8) -> u8 {{ a() }} fn h(a: u8) -> u8 {{ a }} fn w(a: u8) {{}} fn n2(a: u8, b: u8) -> u8 {{ a }}
+                fn t(a: impl Fn(u8) -> u8) {{}} fn u(a: impl FnMut(u8)) {{}}
+                fn f{signature} {{ {body} }}"
+            );
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
+            let package = format!("p{}", RandomState::new().hash_one("package"));
+            let package: PackageName = package.parse().unwrap();
+            let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
+            let lines = file.lines().skip_while(|line| !line.starts_with("func F("));
+            let lines = lines.skip(1).take_while(|line| *line != "}");
+            let found: Vec<&str> = lines.map(str::trim).collect();
+            let expected: Vec<&str> = expected.lines().map(str::trim).collect();
+            assert_eq!(found, expected, "{body}");
+        }
+    }
+
+    #[test]
+    fn when_call_with_closure_that_changes_locals_then_returns_values_in_the_order_of_rust() {
+        let cases = [
+            (
+                "(mut n: u8)",
+                "let mut b = |a: u8| { n += a; n }; let c = (b(1), b(2));",
+                "var b func(uint8) uint8 = func(a uint8) uint8 {
+                            n = add(n, a)
+                            return n
+                        }
+                        var value uint8 = b(1)
+                        var c Tuple2[uint8, uint8] = Tuple2[uint8, uint8]{Field0: value, Field1: b(2)}
+                        _ = c",
+            ),
+            (
+                "(mut n: u8) -> (u8, u8)",
+                "let mut b = || { n += 1; n }; (b(), n)",
+                "var b func() uint8 = func() uint8 {
+                            n = add(n, 1)
+                            return n
+                        }
+                        var value uint8 = b()
+                        return Tuple2[uint8, uint8]{Field0: value, Field1: n}",
+            ),
+            (
+                "(mut p: P) -> P",
+                "let mut b = |a: u8| { p.b += a; a }; P { a: b(1), ..p }",
+                "var b func(uint8) uint8 = func(a uint8) uint8 {
+                    p.B = add(p.B, a)
+                    return a
+                }
+                var value uint8 = b(1)
+                return P{A: value, B: p.B}",
+            ),
+            (
+                "(mut p: P) -> P",
+                "let mut b = |a: u8| { p.b += a; a }; b(1); P { a: h(1), ..p }",
+                "var b func(uint8) uint8 = func(a uint8) uint8 {
+                    p.B = add(p.B, a)
+                    return a
+                }
+                _ = b(1)
+                return P{A: H(1), B: p.B}",
+            ),
+            (
+                "(mut n: u8, o: Option<u8>) -> u8",
+                "o.unwrap_or_else(|| { n += 1; n })",
+                "return unwrapOptionOrElse(o, func() uint8 {
+                            n = add(n, 1)
+                            return n
+                        })",
+            ),
+            (
+                "(mut n: u8, o: Option<u8>)",
+                "let b = n; let c = o.unwrap_or_else(|| { n += 1; n }) + n;",
+                "var b uint8 = n
+                        _ = b
+                        var value uint8 = unwrapOptionOrElse(o, func() uint8 {
+                            n = add(n, 1)
+                            return n
+                        })
+                        var c uint8 = add(value, n)
+                        _ = c",
+            ),
+            (
+                "(mut n: u8)",
+                "let mut b = || { n += 1; n }; let c = n2(b(), b()); let d = b() + b(); let e = b() + h(1);",
+                "var b func() uint8 = func() uint8 {
+                            n = add(n, 1)
+                            return n
+                        }
+                        var value uint8 = b()
+                        var c uint8 = N2(value, b())
+                        _ = c
+                        var value2 uint8 = b()
+                        var d uint8 = add(value2, b())
+                        _ = d
+                        var e uint8 = add(b(), H(1))
+                        _ = e",
+            ),
+            (
+                "(mut v: Vec<u8>, mut i: usize)",
+                "let mut b = || { i += 1; 1u8 }; v[0] = b(); v[i] = 1;",
+                "var b func() uint8 = func() uint8 {
+                            i = add(i, 1)
+                            return 1
+                        }
+                        v[0] = b()
+                        v[i] = 1",
+            ),
+            (
+                "(b: bool, mut n: u8)",
+                "let c = b && q(move || { n += 1; n }) > 1;",
+                "var c bool
+                        if b {
+                            var n2 uint8 = n
+                            c = Q(func() uint8 {
+                                n2 = add(n2, 1)
+                                return n2
+                            }) > 1
+                        } else {
+                            c = false
+                        }
+                        _ = c",
+            ),
+            (
+                "(v: Vec<u8>, a: usize) -> (u8, u8, u8)",
+                "(h(1), v[a], h(2))",
+                "return Tuple3[uint8, uint8, uint8]{Field0: H(1), Field1: elementAt(v, a), Field2: H(2)}",
+            ),
+            (
+                "(mut n: u8) -> (u8, u8, u8)",
+                "(n, q(|| { n += 1; n }), n)",
+                "var value uint8 = n
+                        var value2 uint8 = Q(func() uint8 {
+                            n = add(n, 1)
+                            return n
+                        })
+                        return Tuple3[uint8, uint8, uint8]{Field0: value, Field1: value2, Field2: n}",
+            ),
+            (
+                "(mut n: u8) -> (u8, u8)",
+                "let mut b = || n += 1; b(); (h(1), n)",
+                "var b func() = func() {
+                            n = add(n, 1)
+                        }
+                        b()
+                        return Tuple2[uint8, uint8]{Field0: H(1), Field1: n}",
+            ),
+            (
+                "(mut n: u8) -> u8",
+                "let mut b = || n += 1; b(); h(1) + n",
+                "var b func() = func() {
+                            n = add(n, 1)
+                        }
+                        b()
+                        return add(H(1), n)",
+            ),
+            (
+                "(mut v: Vec<u8>, mut i: usize)",
+                "v[i] = q(|| { i += 1; 1 });",
+                "var value uint8 = Q(func() uint8 {
+                            i = add(i, 1)
+                            return 1
+                        })
+                        v[i] = value",
+            ),
+            (
+                "(mut v: Vec<u8>, mut i: usize)",
+                "v[i] = q(|| { v.push(1); 1 });",
+                "var value uint8 = Q(func() uint8 {
+                            v = append(v, 1)
+                            return 1
+                        })
+                        v[i] = value",
+            ),
+            (
+                "(mut n: u8) -> (u8, u8)",
+                "let c = |a: u8| a + 1; (q(|| { n += 1; n }), c(n))",
+                "var c func(uint8) uint8 = func(a uint8) uint8 { return add(a, 1) }
+                        var value uint8 = Q(func() uint8 {
+                            n = add(n, 1)
+                            return n
+                        })
+                        return Tuple2[uint8, uint8]{Field0: value, Field1: c(n)}",
+            ),
+            (
+                "(mut n: u8) -> u8",
+                "let mut b = || { n += 1; n }; n2(b(), q(move || { n += 1; n }))",
+                "var b func() uint8 = func() uint8 {
+                            n = add(n, 1)
+                            return n
+                        }
+                        var value uint8 = b()
+                        var n2 uint8 = n
+                        return N2(value, Q(func() uint8 {
+                            n2 = add(n2, 1)
+                            return n2
+                        }))",
+            ),
+            (
+                "(mut n: u8) -> u8",
+                "let mut b = || { n += 1; n }; b() + q(move || { n += 1; n })",
+                "var b func() uint8 = func() uint8 {
+                            n = add(n, 1)
+                            return n
+                        }
+                        var value uint8 = b()
+                        var n2 uint8 = n
+                        return add(value, Q(func() uint8 {
+                            n2 = add(n2, 1)
+                            return n2
+                        }))",
+            ),
+            (
+                "(mut n: u8, o: Option<u8>)",
+                "match o { Some(a) if q(move || { n += a; n }) > 1 => {} _ => {} }",
+                "var option Option[uint8] = o
+                        var value bool
+                        if option.some {
+                            var n2 uint8 = n
+                            value = Q(func() uint8 {
+                                n2 = add(n2, option.value)
+                                return n2
+                            }) > 1
+                        } else {
+                            value = false
+                        }
+                        if value {
+                        }",
+            ),
+            (
+                "(mut n: u8)",
+                "while q(move || n) > 1 { n = 1; }",
+                "for {
+                            var n2 uint8 = n
+                            if !(Q(func() uint8 { return n2 }) > 1) {
+                                break
+                            }
+                            n = 1
+                        }",
+            ),
+            (
+                "(mut n: u8)",
+                "let c = move || (q(|| { n += 1; n }), n);",
+                "var n2 uint8 = n
+                var c func() Tuple2[uint8, uint8] = func() Tuple2[uint8, uint8] {
+                    var value uint8 = Q(func() uint8 {
+                        n2 = add(n2, 1)
+                        return n2
+                    })
+                    return Tuple2[uint8, uint8]{Field0: value, Field1: n2}
+                }
+                _ = c",
+            ),
+            (
+                "(mut n: u8)",
+                "n += q(|| { n = 5; 1 });",
+                "var value uint8 = Q(func() uint8 {
+                            n = 5
+                            return 1
+                        })
+                        n = add(n, value)",
+            ),
+        ];
+        for (signature, body, expected) in cases {
+            let source = format!(
+                "struct S(u8); #[derive(Clone, Copy)] struct P {{ a: u8, b: u8 }} impl P {{ fn add(&mut self, c: u8) {{ self.a += c; }} }}
+                fn q(mut a: impl FnMut() -> u8) -> u8 {{ a() }} fn h(a: u8) -> u8 {{ a }} fn w(a: u8) {{}} fn n2(a: u8, b: u8) -> u8 {{ a }}
+                fn t(a: impl Fn(u8) -> u8) {{}} fn u(a: impl FnMut(u8)) {{}}
+                fn f{signature} {{ {body} }}"
+            );
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
+            let package = format!("p{}", RandomState::new().hash_one("package"));
+            let package: PackageName = package.parse().unwrap();
+            let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
+            let lines = file.lines().skip_while(|line| !line.starts_with("func F("));
+            let lines = lines.skip(1).take_while(|line| *line != "}");
+            let found: Vec<&str> = lines.map(str::trim).collect();
+            let expected: Vec<&str> = expected.lines().map(str::trim).collect();
+            assert_eq!(found, expected, "{body}");
+        }
+    }
+
+    #[test]
+    fn when_helper_call_with_closure_then_returns_the_helper_for_its_type() {
+        let cases = [
+            (
+                "(o: Option<u8>)",
+                "let b = o.map(|a| a > 1); let c = o.and_then(|a| Some(a)); let d = o.filter(|a| *a > 1); let e = o.unwrap_or_else(|| 1); let g = o.or_else(|| None); let i = o.ok_or_else(|| 'a'); let j = o.is_some_and(|a| a > 1);",
+                "var b Option[bool] = mapOption(o, func(a uint8) bool { return a > 1 })
+                        _ = b
+                        var c Option[uint8] = andThenOption(o, func(a uint8) Option[uint8] { return Some(a) })
+                        _ = c
+                        var d Option[uint8] = filterOption(o, func(a uint8) bool { return a > 1 })
+                        _ = d
+                        var e uint8 = unwrapOptionOrElse(o, func() uint8 { return 1 })
+                        _ = e
+                        var g Option[uint8] = orElseOption(o, func() Option[uint8] { return None[uint8]() })
+                        _ = g
+                        var i Result[uint8, rune] = okOrElse(o, func() rune { return 'a' })
+                        _ = i
+                        var j bool = isSomeAnd(o, func(a uint8) bool { return a > 1 })
+                        _ = j",
+            ),
+            (
+                "(r: Result<u8, bool>)",
+                "let b = r.map(|a| a > 1); let c = r.and_then(|a| Ok(a)); let d = r.map_err(|a| 1u8); let e = r.unwrap_or_else(|a| 1); let g = r.or_else(|a| Err(a)); let i = r.is_ok_and(|a| a > 1);",
+                "var b Result[bool, bool] = mapResult(r, func(a uint8) bool { return a > 1 })
+                        _ = b
+                        var c Result[uint8, bool] = andThenResult(r, func(a uint8) Result[uint8, bool] { return Ok[bool](a) })
+                        _ = c
+                        var d Result[uint8, uint8] = mapErr(r, func(a bool) uint8 { return 1 })
+                        _ = d
+                        var e uint8 = unwrapResultOrElse(r, func(a bool) uint8 { return 1 })
+                        _ = e
+                        var g Result[uint8, bool] = orElseResult(r, func(a bool) Result[uint8, bool] { return Err[uint8](a) })
+                        _ = g
+                        var i bool = isOkAnd(r, func(a uint8) bool { return a > 1 })
+                        _ = i",
+            ),
+        ];
+        for (signature, body, expected) in cases {
+            let source = format!(
+                "struct S(u8); #[derive(Clone, Copy)] struct P {{ a: u8, b: u8 }} impl P {{ fn add(&mut self, c: u8) {{ self.a += c; }} }}
+                fn q(mut a: impl FnMut() -> u8) -> u8 {{ a() }} fn h(a: u8) -> u8 {{ a }} fn w(a: u8) {{}} fn n2(a: u8, b: u8) -> u8 {{ a }}
+                fn t(a: impl Fn(u8) -> u8) {{}} fn u(a: impl FnMut(u8)) {{}}
+                fn f{signature} {{ {body} }}"
+            );
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
+            let package = format!("p{}", RandomState::new().hash_one("package"));
+            let package: PackageName = package.parse().unwrap();
+            let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
+            let lines = file.lines().skip_while(|line| !line.starts_with("func F("));
+            let lines = lines.skip(1).take_while(|line| *line != "}");
+            let found: Vec<&str> = lines.map(str::trim).collect();
+            let expected: Vec<&str> = expected.lines().map(str::trim).collect();
+            assert_eq!(found, expected, "{body}");
+        }
+    }
+
+    #[test]
+    fn when_closure_with_a_changing_receiver_then_returns_one_that_changes_the_receiver() {
+        let cases = [
+            (
+                "let mut b = move || self.a += 1; b(); self.a = 2;",
+                "var b func() = func() {
+                self.A = add(self.A, 1)
+                }
+                b()
+                self.A = 2",
+            ),
+            (
+                "let c = (q(|| { self.a += 1; 1 }), *self);",
+                "var value uint8 = Q(func() uint8 {
+                self.A = add(self.A, 1)
+                return 1
+                })
+                var c Tuple2[uint8, P] = Tuple2[uint8, P]{Field0: value, Field1: *self}
+                _ = c",
+            ),
+        ];
+        for (body, expected) in cases {
+            let source = format!(
+                "fn q(mut a: impl FnMut() -> u8) -> u8 {{ a() }}
+                #[derive(Clone, Copy)] struct P {{ a: u8 }} impl P {{ fn f(&mut self) {{ {body} }} }}"
+            );
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
+            let package = format!("p{}", RandomState::new().hash_one("package"));
+            let package: PackageName = package.parse().unwrap();
+            let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
+            let is_before = |line: &&str| !line.starts_with("func (self *P) F(");
+            let lines = file.lines().skip_while(is_before).skip(1);
+            let lines = lines.take_while(|line| *line != "}");
+            let found: Vec<&str> = lines.map(str::trim).collect();
+            let expected: Vec<&str> = expected.lines().map(str::trim).collect();
+            assert_eq!(found, expected, "{body}");
+        }
+    }
+}

@@ -2,13 +2,13 @@ use crate::at_least_one::AtLeastOne;
 use crate::decimal::Decimal;
 use crate::primitive::{Arithmetic, Ending, Limit, Operator, Padding, Range, Sign, Stream};
 
-#[derive(Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Name {
     pub(crate) line: usize,
     pub(crate) text: String,
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) struct QualifiedName {
     pub(crate) line: usize,
     pub(crate) qualifier: Vec<String>,
@@ -163,7 +163,19 @@ pub(crate) struct Bounded {
 #[derive(Debug, PartialEq)]
 pub(crate) struct Bound {
     pub(crate) name: QualifiedName,
-    pub(crate) arguments: Vec<BoundArgument>,
+    pub(crate) arguments: BoundArguments,
+}
+
+#[derive(Debug, PartialEq)]
+pub(crate) enum BoundArguments {
+    Listed(Vec<BoundArgument>),
+    Function(FunctionType),
+}
+
+#[derive(Debug, PartialEq)]
+pub(crate) struct FunctionType {
+    pub(crate) parameters: Vec<Type>,
+    pub(crate) result: Option<Type>,
 }
 
 #[derive(Debug, PartialEq)]
@@ -215,7 +227,7 @@ pub(crate) enum ParameterType {
     ReferenceToImplementor(Vec<Bound>),
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Type {
     Value(Box<NamedType>),
     Reference(Box<NamedType>),
@@ -241,7 +253,7 @@ pub(crate) enum Type {
     },
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Object {
     pub(crate) of: NamedType,
     pub(crate) more: Vec<QualifiedName>,
@@ -261,13 +273,13 @@ impl Type {
     }
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) struct NamedType {
     pub(crate) name: QualifiedName,
     pub(crate) arguments: Vec<Type>,
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Segment {
     pub(crate) name: Name,
     pub(crate) arguments: Vec<Type>,
@@ -305,7 +317,7 @@ pub(crate) struct Expr {
     pub(crate) kind: Kind,
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Path {
     pub(crate) of: Option<NamedType>,
     pub(crate) last: Segment,
@@ -417,6 +429,31 @@ pub(crate) enum Kind {
     Continue {
         label: Option<Name>,
     },
+    Closure(Closure),
+    Call {
+        callee: Box<Expr>,
+        arguments: Vec<Expr>,
+    },
+}
+
+#[derive(Debug, PartialEq)]
+pub(crate) struct Closure {
+    pub(crate) capturing: Capturing,
+    pub(crate) parameters: Vec<ClosureParameter>,
+    pub(crate) result: Option<Type>,
+    pub(crate) body: Box<Expr>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum Capturing {
+    AsUsed,
+    ByMove,
+}
+
+#[derive(Debug, PartialEq)]
+pub(crate) struct ClosureParameter {
+    pub(crate) pattern: Pattern,
+    pub(crate) ty: Option<Type>,
 }
 
 #[derive(Debug, PartialEq)]

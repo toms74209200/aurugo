@@ -155,10 +155,17 @@ pub(crate) enum Type {
     Slice(Box<Type>),
     Map(Box<Type>, Box<Type>),
     Pointer(Box<Type>),
-    Function { derived: Derived, of: Box<Type> },
+    Function {
+        derived: Derived,
+        of: Box<Type>,
+    },
+    Closure {
+        parameters: Vec<Type>,
+        result: Option<Box<Type>>,
+    },
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Statement {
     Var {
         name: LocalName,
@@ -220,14 +227,14 @@ pub(crate) enum Statement {
     Continue(Option<LocalName>),
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) struct If {
     pub(crate) condition: Expr,
     pub(crate) then: Vec<Statement>,
     pub(crate) otherwise: Else,
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Else {
     Nothing,
     If(Box<If>),
@@ -247,7 +254,7 @@ impl From<Vec<Statement>> for Else {
     }
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Clause {
     Endless,
     While(Expr),
@@ -268,13 +275,13 @@ pub(crate) enum Clause {
     },
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) enum CountEnd {
     InPlace(Expr),
     Saved(LocalName, Expr),
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) enum CountLimit {
     Excluded,
     Included,
@@ -405,6 +412,15 @@ pub(crate) enum Expr {
         by: Derivation,
     },
     Formatted(Vec<Format>),
+    Item(ExportedName),
+    Closure(Closure),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Closure {
+    pub(crate) parameters: Vec<(LocalName, Type)>,
+    pub(crate) result: Option<Type>,
+    pub(crate) body: Vec<Statement>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -415,7 +431,7 @@ pub(crate) enum FloatOperator {
     Divide,
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Printed {
     Value(Option<Expr>, Ending),
     Format(Vec<Format>),
@@ -451,6 +467,7 @@ pub(crate) enum Callee {
         receiver: Box<Expr>,
         method: Instance,
     },
+    Value(Box<Expr>),
     Helper {
         helper: HelperName,
         type_argument: Option<Type>,
@@ -938,6 +955,7 @@ impl Callee {
         match self {
             Callee::Item(_)
             | Callee::Method { .. }
+            | Callee::Value(_)
             | Callee::Helper { .. }
             | Callee::Append
             | Callee::Delete
@@ -963,6 +981,7 @@ impl Callee {
                 receiver.write_before_dot(f, depth, place)?;
                 write!(f, ".{method}")
             }
+            Callee::Value(value) => value.write(f, Precedence::Primary, depth, place),
             Callee::Helper {
                 helper,
                 type_argument: Some(ty),
@@ -1275,6 +1294,117 @@ impl HelperName {
 		return Ok[E](o.value)
 	}
 	return Err[T](err)
+}"#,
+            ),
+            HelperName::MapOption => (
+                "returns what the function makes of the value, or None if there is none.",
+                r#"[T, U any](o Option[T], change func(T) U) Option[U] {
+	if o.some {
+		return Some(change(o.value))
+	}
+	return None[U]()
+}"#,
+            ),
+            HelperName::MapResult => (
+                "returns what the function makes of the value, or the error.",
+                r#"[T, U, E any](r Result[T, E], change func(T) U) Result[U, E] {
+	if r.ok {
+		return Ok[E](change(r.value))
+	}
+	return Err[U](r.err)
+}"#,
+            ),
+            HelperName::MapErr => (
+                "returns the value, or what the function makes of the error.",
+                r#"[T, E, F any](r Result[T, E], change func(E) F) Result[T, F] {
+	if r.ok {
+		return Ok[F](r.value)
+	}
+	return Err[T](change(r.err))
+}"#,
+            ),
+            HelperName::AndThenOption => (
+                "returns the result of the function for the value, or None if there is none.",
+                r#"[T, U any](o Option[T], next func(T) Option[U]) Option[U] {
+	if o.some {
+		return next(o.value)
+	}
+	return None[U]()
+}"#,
+            ),
+            HelperName::AndThenResult => (
+                "returns the result of the function for the value, or the error.",
+                r#"[T, U, E any](r Result[T, E], next func(T) Result[U, E]) Result[U, E] {
+	if r.ok {
+		return next(r.value)
+	}
+	return Err[U](r.err)
+}"#,
+            ),
+            HelperName::UnwrapOptionOrElse => (
+                "returns the value, or the result of the function if there is none.",
+                r#"[T any](o Option[T], other func() T) T {
+	if o.some {
+		return o.value
+	}
+	return other()
+}"#,
+            ),
+            HelperName::UnwrapResultOrElse => (
+                "returns the value, or the result of the function for the error.",
+                r#"[T, E any](r Result[T, E], other func(E) T) T {
+	if r.ok {
+		return r.value
+	}
+	return other(r.err)
+}"#,
+            ),
+            HelperName::FilterOption => (
+                "returns the value if the function holds for it, or None.",
+                r#"[T any](o Option[T], holds func(T) bool) Option[T] {
+	if o.some && holds(o.value) {
+		return o
+	}
+	return None[T]()
+}"#,
+            ),
+            HelperName::OrElseOption => (
+                "returns the value, or the result of the function if there is none.",
+                r#"[T any](o Option[T], other func() Option[T]) Option[T] {
+	if o.some {
+		return o
+	}
+	return other()
+}"#,
+            ),
+            HelperName::OrElseResult => (
+                "returns the value, or the result of the function for the error.",
+                r#"[T, E, F any](r Result[T, E], other func(E) Result[T, F]) Result[T, F] {
+	if r.ok {
+		return Ok[F](r.value)
+	}
+	return other(r.err)
+}"#,
+            ),
+            HelperName::OkOrElse => (
+                "returns the value as Ok, or the result of the function as the error.",
+                r#"[T, E any](o Option[T], err func() E) Result[T, E] {
+	if o.some {
+		return Ok[E](o.value)
+	}
+	return Err[T](err())
+}"#,
+            ),
+            HelperName::IsSomeAnd => (
+                "returns whether there is a value and the function holds for it.",
+                r#"[T any](o Option[T], holds func(T) bool) bool {
+	return o.some && holds(o.value)
+}"#,
+            ),
+            HelperName::IsOkAnd => (
+                "returns whether there is a value and the function holds for it.",
+                r#"[T, E any](r Result[T, E], holds func(T) bool) bool {
+	return r.ok && holds(r.value)
 }"#,
             ),
             HelperName::DebugText => (
@@ -1633,6 +1763,12 @@ impl Display for Type {
                     Derived::Equality => write!(f, "func(a, b {of}) {}", Predeclared::Bool),
                 };
             }
+            Type::Closure { parameters, result } => {
+                let parameters: Vec<String> = parameters.iter().map(Type::to_string).collect();
+                write!(f, "func({})", parameters.join(", "))?;
+                let mut result = result.iter();
+                return result.try_for_each(|result| write!(f, " {result}"));
+            }
             Type::Box(inside) => return write!(f, "{}[{inside}]", LibraryType::Box),
         };
         write!(f, "{predeclared}")
@@ -1771,6 +1907,34 @@ impl Display for Statement {
             Statement::Break(Some(label)) => writeln!(f, "break {label}"),
             Statement::Continue(None) => f.write_str("continue\n"),
             Statement::Continue(Some(label)) => writeln!(f, "continue {label}"),
+        }
+    }
+}
+
+impl Closure {
+    const LONGEST_LINE: usize = 80;
+}
+
+impl Display for Closure {
+    fn fmt(&self, f: &mut Formatter<'_>) -> Result {
+        let parameters = self.parameters.iter();
+        let parameters = parameters.map(|(name, ty)| format!("{name} {ty}"));
+        let parameters: Vec<String> = parameters.collect();
+        let result = self.result.iter().map(|result| format!("{result} "));
+        let head = format!(
+            "func({}) {}",
+            parameters.join(", "),
+            result.collect::<String>()
+        );
+        f.write_str(&head)?;
+        let body = std::fmt::from_fn(|f| write_body(f, &self.body)).to_string();
+        match (self.body.as_slice(), body.trim()) {
+            ([Statement::Return(Some(_))], only)
+                if !only.contains('\n') && head.len() + only.len() <= Closure::LONGEST_LINE =>
+            {
+                write!(f, "{{ {only} }}")
+            }
+            _ => write!(f, "{{\n{body}}}"),
         }
     }
 }
@@ -2212,6 +2376,8 @@ impl Expr {
             | Expr::Pointer(_)
             | Expr::Function { .. }
             | Expr::Formatted(_)
+            | Expr::Item(_)
+            | Expr::Closure(_)
             | Expr::Call { .. } => self,
             Expr::Not(inside) => Expr::Not(changed(inside)),
             Expr::Unboxed(inside) => Expr::Unboxed(changed(inside)),
@@ -2360,7 +2526,9 @@ impl Expr {
             | Expr::Local(_)
             | Expr::Pointee(_)
             | Expr::Constant(_)
-            | Expr::Function { .. } => Vec::new(),
+            | Expr::Function { .. }
+            | Expr::Item(_)
+            | Expr::Closure(_) => Vec::new(),
             Expr::Not(inside)
             | Expr::Complement(inside)
             | Expr::Negative(inside)
@@ -2382,6 +2550,10 @@ impl Expr {
             Expr::Struct { fields, .. } => fields.iter().map(|(_, value)| value).collect(),
             Expr::Field { receiver, .. } => vec![receiver],
             Expr::Index { receiver, index } => vec![receiver, index],
+            Expr::Call {
+                callee: Callee::Value(callee),
+                arguments,
+            } => std::iter::once(&**callee).chain(arguments).collect(),
             Expr::Call {
                 arguments: values, ..
             }
@@ -2491,7 +2663,8 @@ impl Expr {
             Expr::Local(name) => write!(f, "{name}"),
             Expr::Pointee(pointer) if context == Precedence::Primary => write!(f, "(*{pointer})"),
             Expr::Pointee(pointer) => write!(f, "*{pointer}"),
-            Expr::Constant(name) => write!(f, "{name}"),
+            Expr::Constant(name) | Expr::Item(name) => write!(f, "{name}"),
+            Expr::Closure(closure) => closure.fmt(f),
             Expr::Function { derived, by } => f.write_str(&by.of_function(*derived)),
             Expr::Not(operand) => {
                 f.write_str("!")?;
@@ -3840,6 +4013,19 @@ func F() {
             (HelperName::OkOption, "okOption"),
             (HelperName::ErrOption, "errOption"),
             (HelperName::OkOr, "okOr"),
+            (HelperName::MapOption, "mapOption"),
+            (HelperName::MapResult, "mapResult"),
+            (HelperName::MapErr, "mapErr"),
+            (HelperName::AndThenOption, "andThenOption"),
+            (HelperName::AndThenResult, "andThenResult"),
+            (HelperName::UnwrapOptionOrElse, "unwrapOptionOrElse"),
+            (HelperName::UnwrapResultOrElse, "unwrapResultOrElse"),
+            (HelperName::FilterOption, "filterOption"),
+            (HelperName::OrElseOption, "orElseOption"),
+            (HelperName::OrElseResult, "orElseResult"),
+            (HelperName::OkOrElse, "okOrElse"),
+            (HelperName::IsSomeAnd, "isSomeAnd"),
+            (HelperName::IsOkAnd, "isOkAnd"),
             (HelperName::DebugText, "debugText"),
             (HelperName::Same, "same"),
             (HelperName::EqualSlices, "equalSlices"),
@@ -4367,6 +4553,93 @@ func F() {
         ];
         for (expr, expected) in cases {
             assert_eq!(expr.with_calls_for_indexes().to_string(), expected);
+        }
+    }
+
+    #[test]
+    fn when_display_with_closure_then_returns_one_line_only_for_a_short_value() {
+        let [value, more] = ["value", "more"].map(|name| Scope::default().introduce(name));
+        let bool = Type::Bool;
+        let returned = |value| Statement::Return(Some(value));
+        let local = || Expr::Local(value.clone());
+        let long = |count: usize| Expr::Text("a".repeat(count));
+        let nested = Expr::Closure(Closure {
+            parameters: vec![],
+            result: None,
+            body: vec![Statement::Return(None)],
+        });
+        let cases = [
+            (vec![], None, vec![], "func() {\n}"),
+            (
+                vec![(value.clone(), bool.clone())],
+                Some(bool.clone()),
+                vec![returned(local())],
+                "func(value bool) bool { return value }",
+            ),
+            (
+                vec![(value.clone(), bool.clone()), (more, bool.clone())],
+                None,
+                vec![Statement::Discard(local())],
+                "func(value bool, more bool) {\n\t_ = value\n}",
+            ),
+            (
+                vec![],
+                None,
+                vec![Statement::Return(None)],
+                "func() {\n\treturn\n}",
+            ),
+            (
+                vec![],
+                Some(bool.clone()),
+                vec![Statement::Discard(local()), returned(local())],
+                "func() bool {\n\t_ = value\n\treturn value\n}",
+            ),
+            (
+                vec![],
+                Some(bool.clone()),
+                vec![returned(nested)],
+                "func() bool {\n\treturn func() {\n\t\treturn\n\t}\n}",
+            ),
+            (
+                vec![],
+                Some(bool.clone()),
+                vec![returned(long(59))],
+                &format!("func() bool {{ return \"{}\" }}", "a".repeat(59)),
+            ),
+            (
+                vec![],
+                Some(bool),
+                vec![returned(long(60))],
+                &format!("func() bool {{\n\treturn \"{}\"\n}}", "a".repeat(60)),
+            ),
+        ];
+        for (parameters, result, body, expected) in cases {
+            let closure = Closure {
+                parameters,
+                result,
+                body,
+            };
+            assert_eq!(Expr::Closure(closure).to_string(), expected);
+        }
+    }
+
+    #[test]
+    fn when_display_with_type_of_a_closure_then_returns_its_types_without_names() {
+        let closure = |parameters: &[Type], result: Option<Type>| Type::Closure {
+            parameters: parameters.to_vec(),
+            result: result.map(Box::new),
+        };
+        let (bool, text) = (Type::Bool, Type::String);
+        let cases = [
+            (closure(&[], None), "func()"),
+            (closure(std::slice::from_ref(&bool), None), "func(bool)"),
+            (
+                closure(&[bool.clone(), text.clone()], Some(bool)),
+                "func(bool, string) bool",
+            ),
+        ];
+        for (ty, expected) in cases {
+            assert_eq!(ty.to_string(), expected);
         }
     }
 }

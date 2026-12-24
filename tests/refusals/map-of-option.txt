@@ -1,1 +1,0 @@
-line 6: unsupported: method of an Option `map`

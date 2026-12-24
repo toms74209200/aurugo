@@ -76,6 +76,7 @@ impl Lowering<'_, '_> {
                     name,
                     ty: declared,
                     usage,
+                    ..
                 } = &self.locals[local.0];
                 let (name, statements) = match init {
                     Some(init) => self.variable(name, init),

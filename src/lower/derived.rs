@@ -32,7 +32,8 @@ impl Support<'_> {
                 | Type::Str
                 | Type::String
                 | Type::Object(_)
-                | Type::Unit,
+                | Type::Unit
+                | Type::Function { .. },
                 _,
             )
             | (Type::Reference(_) | Type::Slice(_), Derived::Clone) => return None,

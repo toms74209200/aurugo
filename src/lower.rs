@@ -1,4 +1,5 @@
 mod changes;
+mod closures;
 mod conditions;
 mod derived;
 mod generics;
@@ -28,9 +29,9 @@ use crate::primitive::{
     Operator, Sign, Units,
 };
 use crate::program::{
-    Base, Call, Callee, Content, Definition, Expr, Extraction, ExtractionWith, Failure, FieldPath,
-    Function, Interface, Kind, Local, LocalId, Lookup, ParameterId, Passing, Position, Program,
-    Receiver, Size, Storage, StoredField, StrMethod, Type,
+    Base, Call, Callee, Closure, Content, Definition, Effect, Expr, Extraction, ExtractionWith,
+    Failure, FieldPath, Function, Interface, Kind, Local, LocalId, Lookup, ParameterId, Passing,
+    Position, Program, Receiver, Size, Storage, StoredField, StrMethod, Type,
 };
 
 pub(crate) fn lower(package: &PackageName, program: &Program) -> go::Output {
@@ -208,6 +209,16 @@ fn ty(named: Named<'_>, written: &Type) -> go::Type {
             let name = LibraryType::Tuple(TupleSize::of(parts)).name();
             go::Type::Named(item(named, written, &name))
         }
+        Type::Function {
+            parameters, result, ..
+        } => {
+            let parameters = parameters.iter().map(|parameter| ty(named, parameter));
+            let result = result.as_ref();
+            go::Type::Closure {
+                parameters: parameters.collect(),
+                result: result.map(|result| Box::new(ty(named, result))),
+            }
+        }
     }
 }
 
@@ -242,7 +253,8 @@ fn name_of_value(ty: &Type) -> &'static str {
         | Type::Slice(_)
         | Type::HashMap(..)
         | Type::Unit
-        | Type::Tuple(_) => "value",
+        | Type::Tuple(_)
+        | Type::Function { .. } => "value",
     }
 }
 
@@ -409,6 +421,16 @@ enum Form {
     Statements,
 }
 
+fn form_of_closure(ty: &Type) -> Form {
+    match ty {
+        Type::Function {
+            effect: Effect::Outside,
+            ..
+        } => Form::ExpressionAfterStatements,
+        _ => Form::Expression,
+    }
+}
+
 fn form(source: &Expr<Type>) -> Form {
     let operands = match &source.kind {
         Kind::Bool(_)
@@ -416,9 +438,9 @@ fn form(source: &Expr<Type>) -> Form {
         | Kind::Float(_)
         | Kind::Character(_)
         | Kind::Text(_)
-        | Kind::Local(_)
         | Kind::Unit(_)
         | Kind::EmptyMap => Form::Expression,
+        Kind::Local(_) => form_of_closure(&source.ty),
         Kind::Borrow(operand)
         | Kind::Clone(operand)
         | Kind::Dereference(operand)
@@ -511,6 +533,10 @@ fn form(source: &Expr<Type>) -> Form {
         Kind::Try { .. } | Kind::Taking { .. } => return Form::ExpressionAfterStatements,
         Kind::Matches { matched, guard } => return form_of_matches(matched, guard.as_deref()),
         Kind::Control(_) => return Form::Statements,
+        Kind::Closure(Closure { copies, .. }) if !copies.is_empty() => {
+            return Form::ExpressionAfterStatements;
+        }
+        Kind::Closure(_) => form_of_closure(&source.ty),
     };
     operands.min(Form::ExpressionAfterStatements)
 }
@@ -571,10 +597,14 @@ impl Lowering<'_, '_> {
 
     fn fixed(&mut self, source: &Expr<Type>) -> Lifted {
         let lifted = self.value(source);
+        self.settled(&source.ty, lifted)
+    }
+
+    fn settled(&mut self, ty: &Type, lifted: Lifted) -> Lifted {
         if !lifted.value.has_effect() {
             return lifted;
         }
-        let (name, before) = self.local(&source.ty, lifted);
+        let (name, before) = self.local(ty, lifted);
         let value = go::Expr::Local(name);
         Lifted { before, value }
     }
@@ -615,15 +645,26 @@ impl Lowering<'_, '_> {
             (source, lifted, self.changes.now())
         });
         let lifted: Vec<_> = lifted.collect();
-        let mut values = lifted.iter().map(|(_, lifted, _)| &lifted.value);
-        let last_call = values.rposition(go::Expr::calls).unwrap_or(0);
+        let last_call = lifted
+            .iter()
+            .rposition(|(_, lifted, _)| lifted.value.calls());
+        let last_call = last_call.unwrap_or(0);
+        let last_shared = lifted
+            .iter()
+            .rposition(|(_, lifted, _)| self.is_shared(&lifted.value));
+        let last_shared = last_shared.unwrap_or(0);
         let lifted = lifted.into_iter().enumerate();
         let kept = lifted.map(|(index, (source, lifted, read_at))| {
             let lifted = match index < last_call {
                 true => self.before_call(lifted),
                 false => lifted,
             };
-            let Lifted { before, value } = self.kept(&source.ty, lifted, read_at);
+            let lifted = self.kept(&source.ty, lifted, read_at);
+            let Lifted { before, value } =
+                match index < last_shared && form(source) > Form::Expression {
+                    true => self.settled(&source.ty, lifted),
+                    false => lifted,
+                };
             (before, value)
         });
         let (before, values): (Vec<_>, _) = kept.unzip();
@@ -638,9 +679,23 @@ impl Lowering<'_, '_> {
         let sources = fields.iter().map(|(_, value)| value);
         match base {
             Base::Place(FieldPath { local, fields }) => {
-                let (before, values) = self.operands(sources);
+                let (before, values) = self.operands(sources.clone());
                 let root = self.value_of(*local);
-                (before, values, fields.iter().fold(root, member))
+                let is_shared = self.is_shared(&root);
+                let values = sources.zip(values).map(|(source, value)| {
+                    let lifted = Lifted {
+                        before: Vec::new(),
+                        value,
+                    };
+                    match is_shared && form(source) > Form::Expression {
+                        true => self.settled(&source.ty, lifted),
+                        false => lifted,
+                    }
+                });
+                let values = values.map(|Lifted { before, value }| (before, value));
+                let (settled, values): (Vec<_>, _) = values.unzip();
+                let before = before.into_iter().chain(settled.into_iter().flatten());
+                (before.collect(), values, fields.iter().fold(root, member))
             }
             Base::Value(base) => {
                 let lifted = sources.map(|source| {
@@ -665,6 +720,14 @@ impl Lowering<'_, '_> {
         let (receiver, invoked) = match &source.callee {
             Callee::Function(function) => (None, function),
             Callee::Method { method, .. } => (Some(arguments.remove(0)), method),
+            Callee::Value(_) => {
+                let callee = go::Callee::Value(Box::new(arguments.remove(0)));
+                return Called {
+                    before,
+                    callee,
+                    arguments,
+                };
+            }
         };
         let Applied {
             item: method,
@@ -697,7 +760,11 @@ impl Lowering<'_, '_> {
             true => self.before_call(lifted),
             false => lifted,
         };
-        let left = self.kept(&left.ty, lifted, read_at);
+        let lifted = self.kept(&left.ty, lifted, read_at);
+        let left = match self.is_shared(&right.value) && form(left) > Form::Expression {
+            true => self.settled(&left.ty, lifted),
+            false => lifted,
+        };
         let before = left.before.into_iter().chain(right.before);
         (before.collect(), [left.value, right.value])
     }
@@ -1089,6 +1156,7 @@ impl Lowering<'_, '_> {
                 }
             },
             Kind::Control(_) | Kind::Taking { .. } => self.held(source),
+            Kind::Closure(closure) => self.closure(closure),
             Kind::Call(call) => {
                 let called = self.call(call);
                 let (callee, arguments) = (called.callee, called.arguments);
@@ -1341,6 +1409,23 @@ impl Lowering<'_, '_> {
                         let of = ty(self.support.named, of);
                         (HelperName::OkOr, converted(argument, of))
                     }
+                    ExtractionWith::MapOption => (HelperName::MapOption, argument),
+                    ExtractionWith::MapResult => (HelperName::MapResult, argument),
+                    ExtractionWith::MapErr => (HelperName::MapErr, argument),
+                    ExtractionWith::AndThenOption => (HelperName::AndThenOption, argument),
+                    ExtractionWith::AndThenResult => (HelperName::AndThenResult, argument),
+                    ExtractionWith::UnwrapOptionOrElse => {
+                        (HelperName::UnwrapOptionOrElse, argument)
+                    }
+                    ExtractionWith::UnwrapResultOrElse => {
+                        (HelperName::UnwrapResultOrElse, argument)
+                    }
+                    ExtractionWith::FilterOption => (HelperName::FilterOption, argument),
+                    ExtractionWith::OrElseOption => (HelperName::OrElseOption, argument),
+                    ExtractionWith::OrElseResult => (HelperName::OrElseResult, argument),
+                    ExtractionWith::OkOrElse => (HelperName::OkOrElse, argument),
+                    ExtractionWith::IsSomeAnd => (HelperName::IsSomeAnd, argument),
+                    ExtractionWith::IsOkAnd => (HelperName::IsOkAnd, argument),
                 };
                 let value = self.helped(helper, None, vec![value, argument]);
                 Lifted { before, value }
@@ -1451,7 +1536,7 @@ mod tests {
     use crate::parse::parse;
     use crate::primitive::{Logical, Sign};
     use crate::program::{
-        Block, Checked, Condition, Control, Invoked, Let, Statement, TypeId, Usage,
+        Block, ChangedBy, Checked, Condition, Control, Invoked, Let, Statement, TypeId, Usage,
     };
     use crate::resolve::resolve;
     use std::hash::{BuildHasher, RandomState};
@@ -1476,11 +1561,13 @@ mod tests {
                         name: "a".to_string(),
                         ty: Type::Bool,
                         usage: Usage::NeverRead,
+                        changed_by: ChangedBy::Statements,
                     },
                     Local {
                         name: "func".to_string(),
                         ty: Type::Integer(Integer::U8),
                         usage: Usage::NeverRead,
+                        changed_by: ChangedBy::Statements,
                     },
                 ],
                 result: Some(Type::Bool),
@@ -1683,6 +1770,7 @@ mod tests {
                 name: name.to_string(),
                 ty,
                 usage: Usage::Read,
+                changed_by: ChangedBy::Statements,
             });
             let program = Program {
                 definitions: vec![Definition {
@@ -2547,6 +2635,7 @@ mod tests {
                         name: "a".to_string(),
                         ty: Type::Bool,
                         usage: Usage::Read,
+                        changed_by: ChangedBy::Statements,
                     }],
                     result: Some(Type::Bool),
                     body: Block {
@@ -2587,6 +2676,7 @@ mod tests {
                         name: "a".to_string(),
                         ty: Type::Bool,
                         usage,
+                        changed_by: ChangedBy::Statements,
                     }],
                     result: Some(Type::Bool),
                     body: Block {
@@ -2641,6 +2731,7 @@ mod tests {
                         name: "a".to_string(),
                         ty: Type::Bool,
                         usage: Usage::Read,
+                        changed_by: ChangedBy::Statements,
                     })
                     .into(),
                 result: Some(Type::Bool),
@@ -2774,6 +2865,7 @@ mod tests {
                         name: "a".to_string(),
                         ty: ty.clone(),
                         usage: Usage::Read,
+                        changed_by: ChangedBy::Statements,
                     }],
                     result: Some(ty.clone()),
                     body: Block {
@@ -2911,6 +3003,7 @@ mod tests {
                         name: "a".to_string(),
                         ty: ty.clone(),
                         usage: Usage::Read,
+                        changed_by: ChangedBy::Statements,
                     }],
                     result: Some(ty.clone()),
                     body: Block {
@@ -3248,6 +3341,7 @@ mod tests {
                         name: "a".to_string(),
                         ty: ty.clone(),
                         usage: Usage::Read,
+                        changed_by: ChangedBy::Statements,
                     }],
                     result: Some(ty.clone()),
                     body: Block {
@@ -3296,6 +3390,7 @@ mod tests {
                         name: name.to_string(),
                         ty: Type::Bool,
                         usage: Usage::Read,
+                        changed_by: ChangedBy::Statements,
                     })
                     .into(),
                 result: Some(Type::Bool),
@@ -3436,6 +3531,7 @@ mod tests {
                         name: "a".to_string(),
                         ty: ty.clone(),
                         usage: Usage::Read,
+                        changed_by: ChangedBy::Statements,
                     }],
                     result: Some(ty.clone()),
                     body: Block {
@@ -3527,6 +3623,7 @@ mod tests {
                     name: "a".to_string(),
                     ty: Type::Bool,
                     usage: Usage::Read,
+                    changed_by: ChangedBy::Statements,
                 }],
                 result: Some(Type::Bool),
                 body: Block {
@@ -3737,6 +3834,7 @@ mod tests {
                                 name: name.to_string(),
                                 ty: Type::Bool,
                                 usage: Usage::Read,
+                                changed_by: ChangedBy::Statements,
                             })
                             .into(),
                         result: Some(Type::Bool),
@@ -3783,6 +3881,7 @@ mod tests {
                         name: name.to_string(),
                         ty: Type::Bool,
                         usage: Usage::Read,
+                        changed_by: ChangedBy::Statements,
                     })
                     .into(),
                 result: Some(Type::Bool),
@@ -3905,6 +4004,7 @@ mod tests {
                         name: "a".to_string(),
                         ty: Type::String,
                         usage: Usage::Read,
+                        changed_by: ChangedBy::Statements,
                     }],
                     result: Some(ty.clone()),
                     body: Block {

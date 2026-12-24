@@ -212,6 +212,19 @@ names_of_go!(
         OkOption "okOption",
         ErrOption "errOption",
         OkOr "okOr",
+        MapOption "mapOption",
+        MapResult "mapResult",
+        MapErr "mapErr",
+        AndThenOption "andThenOption",
+        AndThenResult "andThenResult",
+        UnwrapOptionOrElse "unwrapOptionOrElse",
+        UnwrapResultOrElse "unwrapResultOrElse",
+        FilterOption "filterOption",
+        OrElseOption "orElseOption",
+        OrElseResult "orElseResult",
+        OkOrElse "okOrElse",
+        IsSomeAnd "isSomeAnd",
+        IsOkAnd "isOkAnd",
         DebugText "debugText",
         Same "same",
         EqualSlices "equalSlices",
@@ -265,6 +278,19 @@ impl HelperName {
             | HelperName::OkOption
             | HelperName::ErrOption
             | HelperName::OkOr
+            | HelperName::MapOption
+            | HelperName::MapResult
+            | HelperName::MapErr
+            | HelperName::AndThenOption
+            | HelperName::AndThenResult
+            | HelperName::UnwrapOptionOrElse
+            | HelperName::UnwrapResultOrElse
+            | HelperName::FilterOption
+            | HelperName::OrElseOption
+            | HelperName::OrElseResult
+            | HelperName::OkOrElse
+            | HelperName::IsSomeAnd
+            | HelperName::IsOkAnd
             | HelperName::DebugText
             | HelperName::Same
             | HelperName::EqualSlices

@@ -7,6 +7,7 @@ use crate::program::{
     Block, Call, Callee, Change, Control, Expr, Kind, Let, LocalId, Lookup, LoopForm, LoopId,
     Parts, Pattern, Place, Statement, Step, StoredField, Taking,
 };
+use crate::resolve::inference::closures::Due;
 use crate::resolve::inference::conditions::Tested;
 use crate::resolve::inference::matching::{Matched, Whole, in_order};
 use crate::resolve::inference::{Inference, OpenExpr, OpenField, common, positions};
@@ -69,7 +70,7 @@ impl Target {
         self,
         (local, ty): (LocalId, Inferred),
         path: &[(StoredField, Inferred)],
-    ) -> Vec<OpenStatement> {
+    ) -> Vec<(Place<Inferred, Unknown>, OpenExpr)> {
         match self {
             Target::Place(place) => {
                 let kind = Kind::Local(local);
@@ -82,7 +83,7 @@ impl Target {
                             field: field.clone(),
                         },
                     });
-                vec![Statement::Assign { place, value }]
+                vec![(place, value)]
             }
             Target::Parts(targets) => {
                 let targets = targets.into_iter().flat_map(|(field, target)| {
@@ -118,6 +119,8 @@ pub(super) struct Enclosing {
     label: Option<String>,
     expected: Option<Inferred>,
     end: End<Inferred>,
+    pub(super) outside: LocalId,
+    pub(super) used_before: usize,
 }
 
 #[derive(Default)]
@@ -374,16 +377,28 @@ impl<'a> Inference<'a> {
     }
 
     pub(super) fn returned(&mut self, line: usize, found: Evaluated) -> Result<Evaluated, Error> {
-        let Some(expected) = self.result else {
-            self.joined(line, found.ty(), End::Unit)?;
-            return Ok(found.without_value());
+        self.due = match (self.due, found.ty()) {
+            (Due::Undecided, End::Unit) => Due::Nothing,
+            (Due::Undecided, End::Value(ty)) => Due::Value(ty),
+            (due, _) => due,
+        };
+        let expected = match self.due {
+            Due::Value(expected) => expected,
+            Due::Nothing | Due::Undecided => {
+                self.joined(line, found.ty(), End::Unit)?;
+                return Ok(found.without_value());
+            }
+        };
+        let found = match found.end {
+            End::Unit => Expr {
+                ty: Inferred::UNIT,
+                kind: Kind::Done(found.in_block().statements),
+            }
+            .into(),
+            End::Value(_) | End::Never => found,
         };
         if let End::Value(ty) = found.ty() {
             self.coerce(line, ty, expected)?;
-        }
-        if let End::Unit = found.end {
-            let reason = Reason::Types;
-            return Err(Error { line, reason });
         }
         Ok(found)
     }
@@ -399,10 +414,14 @@ impl<'a> Inference<'a> {
         let label = label.map(|label| label.text.clone());
         let depth = self.loops.len();
         let outside = self.visible.len();
+        let declared = LocalId(self.locals.len());
+        let used_before = self.uses.len();
         let enclosing = |end| Enclosing {
             label: label.clone(),
             expected,
             end,
+            outside: declared,
+            used_before,
         };
         let (form, taken_apart) = match form {
             syntax::LoopForm::Endless => {
@@ -756,9 +775,32 @@ impl<'a> Inference<'a> {
                 receiver,
                 method,
                 arguments,
-            } => self.method(receiver, method, arguments, expected),
+            } => {
+                let started = self.changes.len();
+                let called = self.method(receiver, method, arguments, expected)?;
+                let changed = self.changes.get(started).copied();
+                self.changes.extend(changed);
+                Ok(called)
+            }
             syntax::Kind::Match { subject, arms } => self.matching(line, subject, arms, expected),
             syntax::Kind::Block(block) => self.block(block, expected),
+            syntax::Kind::Path { path, fields }
+                if let Some((id, arguments)) = self.called_local(path, fields) =>
+            {
+                let callee = self.read(line, id)?;
+                self.called_value(line, &path.last.name.text, callee, arguments)
+            }
+            syntax::Kind::Call { callee, arguments } => {
+                let local = match &callee.kind {
+                    syntax::Kind::Local(name) => self.local(name),
+                    _ => None,
+                };
+                let callee = match local {
+                    Some(id) => self.read(line, id)?,
+                    None => self.expr(callee, None)?,
+                };
+                self.called_value(line, "closure", callee, arguments)
+            }
             syntax::Kind::Path { path, fields }
                 if let Some((target, arguments)) = self.called_function(path, fields) =>
             {
@@ -795,7 +837,7 @@ impl<'a> Inference<'a> {
             syntax::Kind::Return(value) => {
                 let line = value.as_ref().map_or(line, |value| value.line);
                 let returned = match value {
-                    Some(value) => self.evaluated(value, self.result)?,
+                    Some(value) => self.evaluated(value, self.due.value())?,
                     None => Evaluated::default(),
                 };
                 let returned = self.returned(line, returned)?;
@@ -817,7 +859,12 @@ impl<'a> Inference<'a> {
                     },
                 );
                 let (before, assigned): (Vec<_>, Vec<_>) = stored.unzip();
-                let assigned = assigned.into_iter().flatten();
+                let assigned: Vec<_> = assigned.into_iter().flatten().collect();
+                for (place, _) in &assigned {
+                    self.replaced(place);
+                }
+                let assigned = assigned.into_iter();
+                let assigned = assigned.map(|(place, value)| Statement::Assign { place, value });
                 Ok(Evaluated {
                     statements: before.into_iter().chain(assigned).collect(),
                     end: End::Unit,
@@ -826,6 +873,7 @@ impl<'a> Inference<'a> {
             syntax::Kind::Assign { place, value } => {
                 let (place, ty) = self.place(place, "=")?;
                 let value = self.typed(value, ty)?;
+                self.replaced(&place);
                 Ok(Evaluated {
                     statements: vec![Statement::Assign { place, value }],
                     end: End::Unit,
@@ -839,6 +887,7 @@ impl<'a> Inference<'a> {
                 let written = assigning(*operator);
                 let (place, ty) = self.place(place, written)?;
                 let (_, value) = self.calculated(line, written, (*operator, ty), value)?;
+                self.changes.push(place.local);
                 let operator = *operator;
                 Ok(Evaluated {
                     statements: vec![Statement::Calculate {

@@ -274,7 +274,7 @@ impl Inference<'_> {
                 return parts.try_for_each(|ty| self.asked(Postponed::Ordering { line, ty }));
             }
             Value::Slice(_) => "&[_]",
-            Value::HashMap(..) | Value::Object(_) => {
+            Value::HashMap(..) | Value::Object(_) | Value::Function(..) => {
                 let reason = Reason::Types;
                 return Err(Error { line, reason });
             }
