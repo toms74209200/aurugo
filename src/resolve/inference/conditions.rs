@@ -3,8 +3,8 @@ use crate::error::{Error, Reason};
 use crate::program::{
     Block, Checked, Condition, Control, Expr, Kind, MatchedValue, Pattern, Statement,
 };
-use crate::resolve::inference::references::Unsettled;
 use crate::resolve::inference::statements::{End, Evaluated};
+use crate::resolve::inference::unsettled::Unsettled;
 use crate::resolve::inference::{Inference, OpenExpr};
 use crate::resolve::unknowns::{Inferred, Unknown, Value};
 use crate::syntax;
@@ -35,7 +35,7 @@ impl Inference<'_> {
                             } = &**matched;
                             let line = value.line;
                             let value = self.unsettled(value, None)?;
-                            let ty = value.itself.ty;
+                            let ty = value.expr().ty;
                             let (value, subject) = self.subject(line, value, ty)?;
                             let outside = self.visible.len();
                             let pattern = self.pattern(alternatives, subject, outside)?;
@@ -148,7 +148,7 @@ impl Inference<'_> {
     ) -> Result<OpenExpr, Error> {
         let line = value.line;
         let value = self.unsettled(value, None)?;
-        let ty = value.itself.ty;
+        let ty = value.expr().ty;
         let (value, subject) = self.subject(line, value, ty)?;
         let outside = self.visible.len();
         let (pattern, guard) = self.guarded(alternatives, guard, subject)?;

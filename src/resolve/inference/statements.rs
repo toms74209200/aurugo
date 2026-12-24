@@ -10,7 +10,8 @@ use crate::program::{
 use crate::resolve::inference::closures::Due;
 use crate::resolve::inference::conditions::Tested;
 use crate::resolve::inference::matching::{Matched, Whole, in_order};
-use crate::resolve::inference::references::{OpenPlace, Unsettled};
+use crate::resolve::inference::references::OpenPlace;
+use crate::resolve::inference::unsettled::Unsettled;
 use crate::resolve::inference::{Inference, OpenExpr, OpenField, common, positions};
 use crate::resolve::unknowns::{Inferred, Unknown, Value, Within};
 use crate::resolve::{CalledFunction, ty, written_tuple};
@@ -299,12 +300,12 @@ impl<'a> Inference<'a> {
             (Some(syntax::Init { value, otherwise }), Some(ty)) => {
                 let line = value.line;
                 let value = self.unsettled(value, Some(ty))?;
-                self.coerce(line, value.itself.ty, ty)?;
+                self.coerce(line, value.expr().ty, ty)?;
                 (Some((value, otherwise)), ty)
             }
             (Some(syntax::Init { value, otherwise }), None) => {
                 let value = self.unsettled(value, None)?;
-                let ty = value.itself.ty;
+                let ty = value.expr().ty;
                 (Some((value, otherwise)), ty)
             }
             (None, Some(ty)) => (None, ty),
@@ -339,21 +340,18 @@ impl<'a> Inference<'a> {
         (value, ty): (Unsettled, Inferred),
         outside: usize,
     ) -> Result<Vec<OpenStatement>, Error> {
-        let (written, parts, slots) = match (&source.form, value, self.unknowns.found(ty)) {
-            (
-                syntax::PatternForm::Tuple(written),
-                Unsettled {
-                    itself:
-                        Expr {
-                            kind: Kind::Tuple(parts),
-                            ..
-                        },
-                },
-                Inferred::Value(Value::Tuple(slots)),
-            ) => (written, parts, slots),
-            (_, value, _) => {
+        let apart = match (&source.form, self.unknowns.found(ty)) {
+            (syntax::PatternForm::Tuple(written), Inferred::Value(Value::Tuple(slots))) => {
+                let parts = value.taken_apart();
+                parts.map(|parts| (written, parts, slots))
+            }
+            _ => Err(Box::new(value)),
+        };
+        let (written, parts, slots) = match apart {
+            Ok(apart) => apart,
+            Err(value) => {
                 let line = source.line;
-                let (value, matched) = self.subject(line, value, ty)?;
+                let (value, matched) = self.subject(line, *value, ty)?;
                 let pattern = self.alternative(source, matched, outside)?;
                 let value = self.opened_by(line, value, &pattern.bindings())?;
                 return Ok(vec![self.bound(pattern, value)]);
@@ -365,14 +363,14 @@ impl<'a> Inference<'a> {
         let written: HashMap<_, _> = written.into_iter().collect();
         let parts = parts.into_iter().zip(slots.types()).zip(&positions);
         let parts = parts.map(|((value, ty), position)| match written.get(position) {
-            None => Ok(vec![discarded(value)]),
+            None => Ok(vec![discarded(value.itself())]),
             Some(AtLeastOne { first, more }) if more.is_empty() => {
-                self.bound_to(first, (Unsettled { itself: value }, ty), outside)
+                self.bound_to(first, (value, ty), outside)
             }
             Some(alternatives) => {
                 let matched = Matched::new(ty);
                 let pattern = self.pattern(alternatives, matched, outside)?;
-                Ok(vec![self.bound(pattern, value)])
+                Ok(vec![self.bound(pattern, value.itself())])
             }
         });
         let parts = parts.collect::<Result<Vec<_>, _>>()?;
@@ -628,10 +626,7 @@ impl<'a> Inference<'a> {
             Whole::Named(_) | Whole::TakenApart => {
                 let local = self.hidden(ty);
                 self.reads.push(local);
-                let kind = Kind::Local(local);
-                let value = self.behind(Unsettled {
-                    itself: Expr { ty, kind },
-                });
+                let value = self.behind(Unsettled::local(local, ty));
                 (Some(local), Some(self.bound(pattern, value)))
             }
         }
@@ -721,7 +716,7 @@ impl<'a> Inference<'a> {
         });
         let root = receivers.last().map(|root| &root.kind);
         let read_before = self.reads.len();
-        let place = self.unsettled(source, None)?.itself;
+        let place = self.unsettled(source, None)?.itself();
         let (before, place) = self.rooted(line, place)?;
         if before.is_empty() && !matches!(root, Some(syntax::Kind::Local(_))) {
             let reason = reason();

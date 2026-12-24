@@ -345,8 +345,8 @@ impl<'a> Inference<'a> {
             return Ok(self.behind(receiver));
         };
         let operand = self.unsettled(operand, None)?;
-        match self.unknowns.found(operand.itself.ty) {
-            Inferred::Value(Value::Str | Value::String) => Ok(operand.itself),
+        match self.unknowns.found(operand.expr().ty) {
+            Inferred::Value(Value::Str | Value::String) => Ok(operand.itself()),
             _ => self.dereferenced(source.line, operand),
         }
     }

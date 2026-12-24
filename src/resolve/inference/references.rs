@@ -6,6 +6,7 @@ use crate::program::{
 };
 use crate::resolve::inference::matching::Matched;
 use crate::resolve::inference::statements::{Evaluated, OpenStatement};
+use crate::resolve::inference::unsettled::Unsettled;
 use crate::resolve::inference::{Inference, OpenExpr};
 use crate::resolve::unknowns::{Inferred, Slot, Unknown, Value};
 
@@ -46,8 +47,11 @@ pub(super) struct Bound {
     pub(super) provenance: Provenance,
 }
 
-pub(super) struct Unsettled {
-    pub(super) itself: OpenExpr,
+pub(super) fn dereference(to: Slot, operand: OpenExpr) -> OpenExpr {
+    Expr {
+        ty: Inferred::Value(Value::Open(to)),
+        kind: Kind::Dereference(Box::new(operand)),
+    }
 }
 
 fn is_temporary(expr: &OpenExpr) -> bool {
@@ -197,12 +201,9 @@ impl Inference<'_> {
     }
 
     pub(super) fn behind(&self, unsettled: Unsettled) -> OpenExpr {
-        match self.unknowns.found(unsettled.itself.ty) {
-            Inferred::MutableReference(to) => Expr {
-                ty: Inferred::Value(Value::Open(to)),
-                kind: Kind::Dereference(Box::new(unsettled.itself)),
-            },
-            Inferred::Reference(_) | Inferred::Value(_) => unsettled.itself,
+        match self.unknowns.found(unsettled.expr().ty) {
+            Inferred::MutableReference(to) => dereference(to, unsettled.itself()),
+            Inferred::Reference(_) | Inferred::Value(_) => unsettled.itself(),
         }
     }
 
@@ -270,13 +271,19 @@ impl Inference<'_> {
     }
 
     pub(super) fn as_shared(&mut self, line: usize, unsettled: Unsettled) -> OpenExpr {
-        if !self.is_mutable(unsettled.itself.ty) {
-            return unsettled.itself;
+        match self.is_mutable(unsettled.expr().ty) {
+            true => {
+                let behind = self.behind(unsettled);
+                self.shared(line, behind)
+            }
+            false => unsettled.itself(),
         }
-        let behind = self.behind(unsettled);
+    }
+
+    pub(super) fn shared(&mut self, line: usize, operand: OpenExpr) -> OpenExpr {
         Expr {
-            ty: self.unknowns.reference(line, behind.ty),
-            kind: Kind::Borrow(Box::new(behind)),
+            ty: self.unknowns.reference(line, operand.ty),
+            kind: Kind::Borrow(Box::new(operand)),
         }
     }
 
@@ -286,7 +293,7 @@ impl Inference<'_> {
         value: Unsettled,
         ty: Inferred,
     ) -> Result<(OpenExpr, Matched), Error> {
-        self.staying(line, &value.itself)?;
+        self.staying(line, value.expr())?;
         let value = self.behind(value);
         let matched = Matched::new(ty).from(self.provenance(&value));
         Ok((value, matched))
@@ -304,8 +311,10 @@ impl Inference<'_> {
         if is_behind || !changeable.any(|binding| bound.contains(&binding.local)) {
             return Ok(value);
         }
+        let ty = value.ty;
         let borrowed = self.borrow((line, "ref mut"), value)?;
-        Ok(self.behind(Unsettled { itself: borrowed }))
+        let kind = Kind::Dereference(Box::new(borrowed));
+        Ok(Expr { ty, kind })
     }
 
     pub(super) fn reassigned(

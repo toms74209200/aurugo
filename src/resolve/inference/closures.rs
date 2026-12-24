@@ -6,8 +6,9 @@ use crate::program::{
     Call, Callee, Closure, Copied, Effect, Expr, Kind, LocalId, Root, Statement, Step, Usage,
 };
 use crate::resolve::inference::matching::Matched;
-use crate::resolve::inference::references::{OpenPlace, Unsettled};
+use crate::resolve::inference::references::OpenPlace;
 use crate::resolve::inference::statements::Evaluated;
+use crate::resolve::inference::unsettled::Unsettled;
 use crate::resolve::inference::{Inference, OpenExpr};
 use crate::resolve::ty;
 use crate::resolve::unknowns::{FunctionSlots, Identity, Inferred, Unknown, Value, Within};
@@ -191,7 +192,7 @@ impl Inference<'_> {
             let is_shared = expected.is_some_and(|expected| self.expects_shared(expected));
             return Ok(match found {
                 Inferred::MutableReference(_) if is_shared => {
-                    self.as_shared(line, Unsettled { itself: read })
+                    self.as_shared(line, Unsettled::local(id, read.ty))
                 }
                 Inferred::MutableReference(_) => self.reborrowed(id, read.ty),
                 Inferred::Reference(_) | Inferred::Value(_) => read,

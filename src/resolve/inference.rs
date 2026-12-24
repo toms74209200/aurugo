@@ -7,6 +7,7 @@ mod options;
 mod postponed;
 mod references;
 mod statements;
+mod unsettled;
 
 use std::collections::{HashMap, HashSet};
 
@@ -26,8 +27,9 @@ use crate::resolve::generics::{BoundedParameter, Context, Node, Of};
 use crate::resolve::inference::closures::{Captured, Due, Replaced};
 use crate::resolve::inference::matching::Overlap;
 use crate::resolve::inference::postponed::{Assumed, Calculation, Compared, Comparison, Postponed};
-use crate::resolve::inference::references::{Bound, Unsettled};
+use crate::resolve::inference::references::{Bound, dereference};
 use crate::resolve::inference::statements::{Enclosing, End, Evaluated};
+use crate::resolve::inference::unsettled::Unsettled;
 use crate::resolve::names::{FreeFunction, NamedItem, Namespace};
 use crate::resolve::unknowns::{
     Demand, Inferred, Mismatch, OpenNumbers, Origin, Slot, Slots, TupleSlots, Unknown, Unknowns,
@@ -1178,15 +1180,10 @@ impl<'a> Inference<'a> {
     }
 
     fn dereferenced(&self, line: usize, operand: Unsettled) -> Result<OpenExpr, Error> {
-        let reason = match self.unknowns.found(operand.itself.ty) {
+        let reason = match self.unknowns.found(operand.expr().ty) {
             Inferred::MutableReference(_) => return Ok(self.behind(operand)),
-            Inferred::Reference(to) => {
-                return Ok(Expr {
-                    ty: Inferred::Value(Value::Open(to)),
-                    kind: Kind::Dereference(Box::new(operand.itself)),
-                });
-            }
-            Inferred::Value(Value::Object(_)) => return Ok(operand.itself),
+            Inferred::Reference(to) => return Ok(dereference(to, operand.itself())),
+            Inferred::Value(Value::Object(_)) => return Ok(operand.itself()),
             Inferred::Value(Value::Str) => Reason::Meaning {
                 construct: "operator on a string",
                 name: "*".to_string(),
@@ -1205,23 +1202,6 @@ impl<'a> Inference<'a> {
         self.as_expected(source.line, expr, expected)
     }
 
-    fn unsettled(
-        &mut self,
-        source: &syntax::Expr,
-        expected: Option<Inferred>,
-    ) -> Result<Unsettled, Error> {
-        let named = match &source.kind {
-            syntax::Kind::Local(name) => self.local(name),
-            _ => None,
-        };
-        let is_shared = expected.is_some_and(|expected| self.expects_shared(expected));
-        let itself = match named {
-            Some(local) if !is_shared => self.moved(source.line, local)?,
-            _ => self.expr(source, expected)?,
-        };
-        Ok(Unsettled { itself })
-    }
-
     fn expects_shared(&self, expected: Inferred) -> bool {
         matches!(
             self.unknowns.found(expected),
@@ -1238,9 +1218,11 @@ impl<'a> Inference<'a> {
         let Some(expected) = expected else {
             return Ok(expr);
         };
-        let expr = match self.expects_shared(expected) {
-            true => self.as_shared(line, Unsettled { itself: expr }),
-            false => expr,
+        let expr = match self.unknowns.found(expr.ty) {
+            Inferred::MutableReference(to) if self.expects_shared(expected) => {
+                self.shared(line, dereference(to, expr))
+            }
+            _ => expr,
         };
         let references = [expr.ty, expected].map(|ty| self.unknowns.behind(ty));
         let (found, object) = match references {
