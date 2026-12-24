@@ -1,6 +1,6 @@
-use crate::primitive::Derived;
 use std::collections::{HashMap, HashSet};
 
+use crate::primitive::Derived;
 use crate::spelling::Spelling;
 
 const KEYWORDS: [&str; 25] = [
