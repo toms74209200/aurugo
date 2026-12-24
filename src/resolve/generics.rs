@@ -155,6 +155,23 @@ pub(super) fn function_type<'a>(
     })
 }
 
+enum Known {
+    Fn,
+    OtherFunction,
+    WithoutMethods,
+    Duplicate,
+}
+
+fn known(library: &str) -> Option<Known> {
+    match library {
+        "Fn" | "std::ops::Fn" => Some(Known::Fn),
+        "FnMut" | "FnOnce" | "std::ops::FnMut" | "std::ops::FnOnce" => Some(Known::OtherFunction),
+        "Send" | "Sync" | "Sized" => Some(Known::WithoutMethods),
+        "Clone" | "Copy" => Some(Known::Duplicate),
+        _ => None,
+    }
+}
+
 pub(super) fn function(types: Types<'_>, bounds: &Bounds<'_>) -> Result<Option<Type>, Error> {
     let Some((called, syntax::FunctionType { parameters, result })) = function_type(bounds) else {
         return Ok(None);
@@ -166,21 +183,19 @@ pub(super) fn function(types: Types<'_>, bounds: &Bounds<'_>) -> Result<Option<T
         Error { line, reason }
     };
     let named = |bound: &syntax::Bound| match types.item(&bound.name) {
-        NamedItem::Library(library) => {
-            let known = library.strip_prefix("std::ops::").map(str::to_string);
-            known.unwrap_or(library)
-        }
-        _ => String::new(),
+        NamedItem::Library(library) => known(&library),
+        _ => None,
     };
-    let kind = named(called);
-    if !["Fn", "FnMut", "FnOnce"].contains(&kind.as_str()) {
-        return Err(unsupported("bound", called));
-    }
+    let has_fixed_captures = match named(called) {
+        Some(Known::Fn) => true,
+        Some(Known::OtherFunction) => false,
+        _ => return Err(unsupported("bound", called)),
+    };
     let mut others = bounds.iter().filter(|bound| !std::ptr::eq(**bound, called));
-    let other = others.find(|bound| match (named(bound).as_str(), &bound.arguments) {
-        ("Send" | "Sync" | "Sized", _) => false,
-        ("Clone" | "Copy", _) => kind != "Fn",
-        _ => true,
+    let other = others.find(|bound| match named(bound) {
+        Some(Known::WithoutMethods) => false,
+        Some(Known::Duplicate) => !has_fixed_captures,
+        Some(Known::Fn | Known::OtherFunction) | None => true,
     });
     if let Some(other) = other {
         return Err(unsupported("bound", other));
@@ -795,6 +810,7 @@ mod tests {
             "fn g<T: Hash>(a: Option<&T>, b: S) { key(a); key(b); }",
             "fn g(a: impl Fn(u8) -> bool + Send + Sync + Sized + 'static) -> bool { a(1) }",
             "fn g(a: &impl Fn(u8) -> bool) -> bool { a(1) }",
+            "fn g(a: impl std::ops::Fn(u8) + Copy) { a(1); }",
             "fn g<T, U, V: std::ops::FnOnce(T) -> U>(a: T, b: V) -> U { b(a) }",
             "fn g<T, U>(a: T, mut b: U) where U: FnMut(&T) -> () { b(&a); }",
             "fn g<T: Fn() + Copy>(a: T, b: impl Fn() + Clone) { let c = a; a(); c(); b(); }",
