@@ -7,8 +7,8 @@ use crate::resolve::generics::bounds;
 use crate::resolve::names::{NamedItem, Names, Namespace};
 use crate::resolve::{
     AllItems, Associated, Conversion, Declaration, DeclaredFunction, DeclaredMethod, DeclaredTrait,
-    Own, Owner, Signature, Source, Types, WrittenMethod, WrittenTrait, generics, ty, value_type,
-    without_mutable,
+    Own, Owner, Signature, Source, Types, WrittenMethod, WrittenTrait, generics, repeated, ty,
+    value_type, without_mutable,
 };
 use crate::syntax;
 
@@ -52,10 +52,19 @@ pub(super) fn written<'a>(
             let source = function;
             WrittenMethod { source, name }
         });
+        let methods: Vec<WrittenMethod<'_>> = methods.collect();
+        let names = methods.iter().map(|method| {
+            let line = method.source.signature.name.line;
+            (&method.name, line)
+        });
+        if let Some(repeated) = repeated(names) {
+            let construct = "second method of a trait named in Go";
+            return Err(repeated.clash(construct, repeated.name.to_string()));
+        }
         Ok(WrittenTrait {
             module,
             source: source_of_trait,
-            methods: methods.collect(),
+            methods,
         })
     });
     traits.collect()
@@ -421,8 +430,15 @@ mod tests {
     #[test]
     fn when_functions_with_same_go_name_then_returns_the_line_of_both() {
         let of_type = "second field or method named in Go";
+        let of_trait = "second method of a trait named in Go";
         let item = "second item named in Go";
         let cases = [
+            ("trait T { fn x_y(&self);\nfn xY(&self); }", of_trait, "XY"),
+            (
+                "trait T { fn b(&self);\nfn get_b(&self); } impl T for S {}",
+                of_trait,
+                "GetB",
+            ),
             ("trait T {}\nstruct T {}", item, "T"),
             (
                 "impl S { fn f(&self) {} }\nimpl S { fn F(&self) {} }",
