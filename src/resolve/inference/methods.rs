@@ -53,10 +53,14 @@ impl<'a> Inference<'a> {
         };
         let open = |slot| Inferred::Value(Value::Open(slot));
         let shown = |value| {
-            let (id, padding) = (ArgumentId(0), None);
+            let id = ArgumentId(0);
             Kind::Formatted(Message {
                 arguments: vec![value],
-                pieces: vec![Piece::Argument { id, padding }],
+                pieces: vec![Piece::Argument {
+                    id,
+                    padding: None,
+                    precision: None,
+                }],
             })
         };
         let read_before = self.reads.len();
@@ -221,7 +225,12 @@ impl<'a> Inference<'a> {
                 return Err(unsupported("method of a type parameter"));
             }
             (
-                Value::Bool | Value::Integer(_) | Value::OpenInteger(_) | Value::Char,
+                Value::Bool
+                | Value::Integer(_)
+                | Value::OpenInteger(_)
+                | Value::Float(_)
+                | Value::OpenFloat(_)
+                | Value::Char,
                 "to_string",
                 [],
             ) => (Returned::Value(Value::String), shown(receiver)),

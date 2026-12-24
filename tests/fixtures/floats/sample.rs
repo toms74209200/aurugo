@@ -394,3 +394,45 @@ pub fn casts() {
     println!("{}", (0.0 / 0.0) as i64);
     println!("{}", 97.5 as u8 as char);
 }
+
+fn shown(a: f64) {
+    println!("{a}");
+    println!("{} {a:.2} {a:.0} {a:.20}", a.to_string());
+    println!("[{a:8.3}] [{a:<8.1}] [{a:^9.1}] [{a:*^9.1}] [{a:>9}]");
+    println!("[{a:08.2}] [{a:08}] [{a:*>08.2}] [{a:<012}] [{a:值>6}]");
+    let width = 7;
+    let single = a as f32;
+    println!("[{a:width$}] [{a:0width$.1}] [{:1$.2}]", a, width);
+    println!("{single} {single:.3} [{single:9.1}] [{single:09}]");
+}
+
+pub fn texts() {
+    for a in special() {
+        shown(a);
+        shown(-a);
+    }
+    for a in literals() {
+        shown(a);
+    }
+    for a in &singles() {
+        println!("{a} {:.1} {}", a, a.to_string());
+    }
+    for a in vec![0.125, 0.375, 2.5, 3.5, 1e21, 1e-7, 123456.789, 0.05, 1.005, 99.995, 313797.625] {
+        shown(a);
+    }
+    println!("{} {} {}", 1.0, 0.1 + 0.2, 0.1f32 + 0.2);
+    println!("{} {} {}", 313797.625f32, -175812.125f32, 313797.375f32);
+    println!("{} {:.1}", 1e15, 0.25f32);
+    println!("{}", 1.5.to_string() + &(-0.0f32).to_string());
+    print!("{:.3}", 2.0 / 3.0);
+    println!("{}", format!("{:.1}{}", 0.05, 7f32));
+}
+
+pub fn precisions() {
+    let text = "値é12".to_string();
+    println!("[{text:.3}] [{text:.0}] [{text:.9}] [{:5.1}]", "ab");
+    println!("[{text:>6.2}] [{text:*^6.2}] [{text:06.2}] [{text:<6.2}]");
+    println!("{:.2}", "one two");
+    println!("[{:.2}] [{:5.2}] [{:05.0}]", 1234, 7u8, -7);
+    println!("{}", format!("{text:.2}") + "%");
+}

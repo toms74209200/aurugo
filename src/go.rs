@@ -444,6 +444,7 @@ pub(crate) enum Verb {
     Integer,
     Character,
     Text,
+    TextUpTo(u16),
     Value,
 }
 
@@ -734,6 +735,7 @@ impl Display for SharedFile<'_> {
             Shared::Library(LibraryType::Result) => f.write_str(RESULT),
             Shared::Library(LibraryType::Box) => f.write_str(BOX),
             Shared::Helper(helper) => {
+                f.write_str(helper.imports())?;
                 let (result, definition) = helper.definition();
                 writeln!(f, "\n// {helper} {result}\nfunc {helper}{definition}")
             }
@@ -951,6 +953,14 @@ impl Callee {
 }
 
 impl HelperName {
+    fn imports(self) -> &'static str {
+        match self {
+            HelperName::FormatFloat => "\nimport (\n\t\"math\"\n\t\"strconv\"\n\t\"strings\"\n)\n",
+            HelperName::FormatDecimals => "\nimport \"strconv\"\n",
+            _ => "",
+        }
+    }
+
     fn definition(self) -> (&'static str, &'static str) {
         match self {
             HelperName::Add => (
@@ -1243,6 +1253,56 @@ impl HelperName {
 		text += fill
 	}
 	return text
+}"#,
+            ),
+            HelperName::PadZeros => (
+                "returns the number with zeros after its sign, up to a width in characters.",
+                r#"(number string, width int) string {
+	start := 0
+	if number[0] == '-' {
+		start = 1
+	}
+	for len(number) < width {
+		number = number[:start] + "0" + number[start:]
+	}
+	return number
+}"#,
+            ),
+            HelperName::FormatFloat => (
+                "returns the fewest digits that read back as the value. Of two that are as near,\n// Rust takes the larger, but strconv the even one.",
+                r#"[F float32 | float64](value F) string {
+	bits := 64
+	if _, isSingle := any(value).(float32); isSingle {
+		bits = 32
+	}
+	text := strconv.FormatFloat(float64(value), 'f', -1, bits)
+	switch text {
+	case "+Inf":
+		return "inf"
+	case "-Inf":
+		return "-inf"
+	}
+	last := len(text) - 1
+	decimals := len(text) - strings.Index(text, ".")
+	longer := strconv.FormatFloat(float64(value), 'f', decimals, 64)
+	isExact := math.Mod(float64(value), math.Ldexp(1, -decimals)) == 0
+	if isExact && longer == text+"5" {
+		return text[:last] + string(text[last]+1)
+	}
+	return text
+}"#,
+            ),
+            HelperName::FormatDecimals => (
+                "returns the value rounded to a number of decimals.",
+                r#"[F float32 | float64](value F, decimals int) string {
+	switch text := strconv.FormatFloat(float64(value), 'f', decimals, 64); text {
+	case "+Inf":
+		return "inf"
+	case "-Inf":
+		return "-inf"
+	default:
+		return text
+	}
 }"#,
             ),
             HelperName::CheckedWidth => (
@@ -1923,12 +1983,13 @@ fn write_escaped(f: &mut Formatter<'_>, quote: char, text: &str) -> Result {
 
 impl Display for Verb {
     fn fmt(&self, f: &mut Formatter<'_>) -> Result {
-        f.write_str(match self {
-            Verb::Integer => "d",
-            Verb::Character => "c",
-            Verb::Text => "s",
-            Verb::Value => "v",
-        })
+        match self {
+            Verb::Integer => f.write_str("d"),
+            Verb::Character => f.write_str("c"),
+            Verb::Text => f.write_str("s"),
+            Verb::TextUpTo(characters) => write!(f, ".{characters}s"),
+            Verb::Value => f.write_str("v"),
+        }
     }
 }
 
@@ -3646,6 +3707,9 @@ func F() {
             (HelperName::PadStart, "padStart"),
             (HelperName::PadBoth, "padBoth"),
             (HelperName::PadEnd, "padEnd"),
+            (HelperName::PadZeros, "padZeros"),
+            (HelperName::FormatFloat, "formatFloat"),
+            (HelperName::FormatDecimals, "formatDecimals"),
             (HelperName::CheckedWidth, "checkedWidth"),
         ];
         for (helper, name) in cases {

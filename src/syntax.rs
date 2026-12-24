@@ -447,8 +447,10 @@ pub(crate) struct Placeholder {
 
 #[derive(Debug, PartialEq)]
 pub(crate) enum PlaceholderForm {
-    Plain,
-    Padded(Padding<Reference>),
+    Supported {
+        padding: Option<Padding<Reference>>,
+        precision: Option<u16>,
+    },
     Unsupported(String),
 }
 

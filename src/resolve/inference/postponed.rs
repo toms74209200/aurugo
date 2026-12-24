@@ -11,6 +11,7 @@ pub(super) enum Postponed {
     Calculation(Calculation),
     Borrow { line: usize, operand: Inferred },
     Shown { line: usize, ty: Inferred },
+    Precise { line: usize, ty: Inferred },
 }
 
 #[derive(Clone, Copy)]
@@ -69,6 +70,8 @@ impl Inference<'_> {
                 Value::Bool
                 | Value::Integer(_)
                 | Value::OpenInteger(_)
+                | Value::Float(_)
+                | Value::OpenFloat(_)
                 | Value::Char
                 | Value::Str
                 | Value::String => Ok(()),
@@ -77,6 +80,17 @@ impl Inference<'_> {
                     Err(Error { line, reason })
                 }
             },
+            Postponed::Precise { line, ty } => {
+                let name = match self.unknowns.behind(ty).1 {
+                    Value::Bool => "bool",
+                    Value::Char => "char",
+                    _ => return Ok(()),
+                };
+                let construct = "precision for";
+                let name = name.to_string();
+                let reason = Reason::Meaning { construct, name };
+                Err(Error { line, reason })
+            }
         }
     }
 
@@ -104,7 +118,7 @@ impl Inference<'_> {
                 }
             }
             Postponed::Borrow { operand, .. } => is_open(*operand),
-            Postponed::Shown { ty, .. } => is_open(*ty),
+            Postponed::Shown { ty, .. } | Postponed::Precise { ty, .. } => is_open(*ty),
         }
     }
 
@@ -132,7 +146,8 @@ impl Inference<'_> {
             Postponed::Key(_)
             | Postponed::Comparison(_)
             | Postponed::Borrow { .. }
-            | Postponed::Shown { .. } => None,
+            | Postponed::Shown { .. }
+            | Postponed::Precise { .. } => None,
         })
     }
 
@@ -489,6 +504,16 @@ mod tests {
             ("b == s", "true", Reason::Types),
             ("&b", "&n", refused("operator on a reference", "&")),
             ("format!(\"{b}\")", "p", Reason::Types),
+            (
+                "format!(\"{b:.2}\")",
+                "true",
+                refused("precision for", "bool"),
+            ),
+            (
+                "format!(\"{b:.2}\")",
+                "'a'",
+                refused("precision for", "char"),
+            ),
         ];
         for (value, later, reason) in cases {
             let source = format!(

@@ -9,4 +9,6 @@ fn main() {
     sample::assignments();
     sample::patterns();
     sample::casts();
+    sample::texts();
+    sample::precisions();
 }

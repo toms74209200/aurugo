@@ -461,6 +461,7 @@ pub(crate) enum Piece {
     Argument {
         id: ArgumentId,
         padding: Option<Padding<ArgumentId>>,
+        precision: Option<u16>,
     },
 }
 
@@ -1043,6 +1044,7 @@ impl Piece {
                         width: Width::Argument(width),
                         ..
                     }),
+                ..
             } => vec![*id, *width],
             Piece::Argument { id, .. } => vec![*id],
         }

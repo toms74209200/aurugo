@@ -11,4 +11,6 @@ func main() {
 	sample.Assignments()
 	sample.Patterns()
 	sample.Casts()
+	sample.Texts()
+	sample.Precisions()
 }

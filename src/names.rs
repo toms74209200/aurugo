@@ -215,6 +215,9 @@ names_of_go!(
         PadStart "padStart",
         PadBoth "padBoth",
         PadEnd "padEnd",
+        PadZeros "padZeros",
+        FormatFloat "formatFloat",
+        FormatDecimals "formatDecimals",
         CheckedWidth "checkedWidth",
     }
 );
@@ -255,6 +258,9 @@ impl HelperName {
             | HelperName::PadStart
             | HelperName::PadBoth
             | HelperName::PadEnd
+            | HelperName::PadZeros
+            | HelperName::FormatFloat
+            | HelperName::FormatDecimals
             | HelperName::CheckedWidth => false,
         }
     }

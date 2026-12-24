@@ -111,7 +111,10 @@ fn placeholder(input: Input<'_>) -> Parsed<'_, Read> {
     let placeholder = sequence(parts, |(line, argument, form, _, ())| Read::Placeholder {
         line,
         argument,
-        form: form.unwrap_or(PlaceholderForm::Plain),
+        form: form.unwrap_or(PlaceholderForm::Supported {
+            padding: None,
+            precision: None,
+        }),
     });
     placeholder(input)
 }
@@ -155,24 +158,42 @@ fn form(input: Input<'_>) -> Parsed<'_, PlaceholderForm> {
         sequence((zero, after_zero), |(_, count)| count),
         map(optional(&count), |count| (false, count)),
     ));
-    let parts = (optional(alignment), count, many(no_brace));
-    let form = sequence(parts, |(alignment, (has_zeros, count), more)| {
+    let precision = sequence((symbol("."), optional(number)), |((), precision)| precision);
+    let parts = (
+        optional(alignment),
+        count,
+        optional(precision),
+        many(no_brace),
+    );
+    let form = sequence(parts, |(alignment, (has_zeros, count), precision, more)| {
         let (width, option) = match count {
             None => (None, String::new()),
             Some(Count::Width(width)) => (Some(width), String::new()),
             Some(Count::Option(option)) => (None, option),
         };
-        let option = option + &more.concat();
+        let more = more.concat();
         let (alignment, fill) = alignment.unzip();
-        match (option.trim(), width) {
-            ("", None) => PlaceholderForm::Plain,
-            ("", Some(width)) => PlaceholderForm::Padded(Padding {
-                fill: fill.unwrap_or(' '),
-                alignment,
-                has_zeros,
-                width,
-            }),
-            (option, _) => PlaceholderForm::Unsupported(option.to_string()),
+        let padding = width.map(|width| Padding {
+            fill: fill.unwrap_or(' '),
+            alignment,
+            has_zeros,
+            width,
+        });
+        match (option.as_str(), precision, more.trim()) {
+            ("", None, "") => PlaceholderForm::Supported {
+                padding,
+                precision: None,
+            },
+            ("", Some(Some(precision)), "") => PlaceholderForm::Supported {
+                padding,
+                precision: Some(precision),
+            },
+            (_, None, more) => PlaceholderForm::Unsupported(option + more),
+            (_, Some(precision), more) => {
+                let precision = precision.map(|precision| precision.to_string());
+                let precision = precision.unwrap_or_default();
+                PlaceholderForm::Unsupported(format!("{option}.{precision}{more}"))
+            }
         }
     });
     form(input)
@@ -224,7 +245,10 @@ mod tests {
                 Piece::Placeholder(Placeholder {
                     line: 1,
                     argument,
-                    form: PlaceholderForm::Plain,
+                    form: PlaceholderForm::Supported {
+                        padding: None,
+                        precision: None,
+                    },
                 })
             });
             let expected: Vec<Piece> = expected.collect();
@@ -261,12 +285,47 @@ mod tests {
             let expected = [Piece::Placeholder(Placeholder {
                 line: 1,
                 argument: Reference::At(0),
-                form: PlaceholderForm::Padded(Padding {
-                    fill,
-                    alignment,
-                    has_zeros,
-                    width,
-                }),
+                form: PlaceholderForm::Supported {
+                    padding: Some(Padding {
+                        fill,
+                        alignment,
+                        has_zeros,
+                        width,
+                    }),
+                    precision: None,
+                },
+            })];
+            assert_eq!(pieces, expected, "{text}");
+        }
+    }
+
+    #[test]
+    fn when_format_with_precision_then_returns_it_beside_the_padding() {
+        let cases = [
+            (".2", None, 2),
+            (".0 ", None, 0),
+            ("8.3", Some((None, false)), 3),
+            ("08.12", Some((None, true)), 12),
+            ("<8.1", Some((Some(Alignment::Left), false)), 1),
+            (">.1", None, 1),
+        ];
+        for (text, padding, precision) in cases {
+            let source = format!("\"{{:{text}}}\"");
+            let tokens = lex(&source);
+            let (pieces, _) = format(Input::new(&tokens)).unwrap();
+            let padding = padding.map(|(alignment, has_zeros)| Padding {
+                fill: ' ',
+                alignment,
+                has_zeros,
+                width: Width::Literal(8),
+            });
+            let expected = [Piece::Placeholder(Placeholder {
+                line: 1,
+                argument: Reference::At(0),
+                form: PlaceholderForm::Supported {
+                    padding,
+                    precision: Some(precision),
+                },
             })];
             assert_eq!(pieces, expected, "{text}");
         }
@@ -281,7 +340,10 @@ mod tests {
             let is_plain = matches!(
                 &pieces[..],
                 [Piece::Placeholder(Placeholder {
-                    form: PlaceholderForm::Plain,
+                    form: PlaceholderForm::Supported {
+                        padding: None,
+                        precision: None,
+                    },
                     ..
                 })]
             );
@@ -298,7 +360,11 @@ mod tests {
             ("5x", "x"),
             ("#010b", "#010b"),
             (">+5", "+5"),
-            (".3", ".3"),
+            (".", "."),
+            (".3?", ".3?"),
+            (".05", ".05"),
+            ("5.2$", ".2$"),
+            ("+.2", "+.2"),
             ("w$.p$", ".p$"),
             (".*", ".*"),
             ("e ", "e"),
@@ -406,19 +472,23 @@ mod tests {
             })
         };
         let text = |text: &str| Piece::Text(text.to_string());
-        let filled = PlaceholderForm::Padded(Padding {
-            fill: '😀',
-            alignment: Some(Alignment::Center),
-            has_zeros: false,
-            width: Width::Literal(5),
-        });
+        let plain = PlaceholderForm::Supported {
+            padding: None,
+            precision: None,
+        };
+        let filled = PlaceholderForm::Supported {
+            padding: Some(Padding {
+                fill: '😀',
+                alignment: Some(Alignment::Center),
+                has_zeros: false,
+                width: Width::Literal(5),
+            }),
+            precision: None,
+        };
         let option = PlaceholderForm::Unsupported("😀".to_string());
         let cases = [
             ("a 😀。", vec![text("a 😀。")]),
-            (
-                "{}😀",
-                vec![placeholder(PlaceholderForm::Plain), text("😀")],
-            ),
+            ("{}😀", vec![placeholder(plain), text("😀")]),
             ("{:😀^5}", vec![placeholder(filled)]),
             ("{:5😀}", vec![placeholder(option)]),
         ];
