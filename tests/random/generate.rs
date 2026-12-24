@@ -393,8 +393,14 @@ where
 {
     (change(first), change(second))
 }
+fn same_as<T: Clone>(value: &T) -> T {
+    value.clone()
+}
 fn unchanged<T>(value: T) -> T {
     value
+}
+fn stepped(mut step: impl FnMut()) {
+    step();
 }
 fn made<T>(make: impl FnOnce() -> T) -> T {
     make()
@@ -2371,7 +2377,21 @@ impl Generator {
 
     fn unit(&mut self, scope: &Scope, depth: u32) -> String {
         let typed = Literals::TypedByContext;
-        match self.below(27) {
+        match self.below(31) {
+            29 | 30 => {
+                let ty = self.one_of(&implementing());
+                let (name, value) = (ty.in_names(), self.expr(ty, typed, scope, depth.min(1)));
+                let which = self.one_of(&["true", "false"]);
+                self.calls += 1;
+                let call = self.calls;
+                self.calls += 1;
+                let last = self.calls;
+                format!(
+                    "{{ let mut seen = {value}; trace_usize({call}, seen.seen_by({which})); \
+                     trace_{name}({last}, seen); }}"
+                )
+            }
+            27 | 28 => self.changed_in_steps(),
             26 => {
                 self.calls += 1;
                 let call = self.calls;
@@ -2572,6 +2592,42 @@ impl Generator {
         format!(
             "{{ let mut other = {third}; let mut seen = {made}; let size = {taken}; \
              trace_usize({call}, {used}); trace_usize({last}, {seen}.len() + other.len()); }}"
+        )
+    }
+
+    fn changed_in_steps(&mut self) -> String {
+        let steps = (0..3 + self.below(4)).map(|_| {
+            let change = match self.below(4) {
+                0 | 1 => "count += 1".to_string(),
+                2 => "seen.items.push(\"a\")".to_string(),
+                _ => {
+                    self.calls += 1;
+                    format!("trace_usize({}, seen.value.len())", self.calls)
+                }
+            };
+            let text = self.one_of(&TEXTS);
+            match self.below(8) {
+                0 => format!("count = {};", self.below(9)),
+                1 => format!("seen.renew({text});"),
+                2 => format!("seen.value = {text};"),
+                3 => format!("let mut step = || {{ {change}; }}; step();"),
+                4 => format!(
+                    "let mut step = || {{ {change}; }}; let mut more = || step(); more(); more();"
+                ),
+                _ => format!("stepped(|| {{ {change}; }});"),
+            }
+        });
+        let steps: Vec<String> = steps.collect();
+        let text = self.one_of(&TEXTS);
+        self.calls += 1;
+        let call = self.calls;
+        self.calls += 1;
+        let shown = self.calls;
+        format!(
+            "{{ let mut count = 0; let mut seen = Held::<&'static str> {{ value: {text}, items: vec![] }}; \
+             let show = || {{ trace_usize({shown}, 1); }}; {} show(); \
+             trace_usize({call}, count + seen.value.len() + seen.items.len() * 10); }}",
+            steps.join(" ")
         )
     }
 
@@ -3704,6 +3760,7 @@ impl Generator {
         let typed = Literals::TypedByContext;
         let scope = vec![("a", Type::U8, Access::ReadOnly)];
         let [next, compared] = [&scope, &vec![]].map(|scope| self.leaf(ty, typed, scope));
+        let next_seen = self.leaf(ty, typed, &vec![]);
         let [same, other] = [(); 2].map(|()| self.leaf(Type::U8, typed, &scope));
         let size = match ty {
             Type::Struct(id) => {
@@ -3715,6 +3772,19 @@ impl Generator {
         let len = match size {
             Some((field, _)) => format!("self.{field}.len()"),
             None => format!("if *self == ({compared}) {{ 1 }} else {{ 2 }}"),
+        };
+        let whole = [(); 2].map(|()| {
+            let matched = format!("match *self == ({compared}) {{ true => 3, false => 4 }}");
+            let copied = "{ let own = self.clone(); own.len() }".to_string();
+            let given = "{ let own = same_as(self); own.len() }".to_string();
+            let choices = ["self.len()".to_string(), matched, copied, given];
+            choices[self.below(4)].clone()
+        });
+        let [whole, inside] = whole;
+        let changed = self.one_of(&["*self = other;", "self.exchange(other);"]);
+        let used = match self.below(3) {
+            0 => format!("let found = size(); {changed} found * 10 + self.len()"),
+            _ => format!("if is_changed {{ {changed} self.len() }} else {{ size() + size() }}"),
         };
         let twice = match self.below(2) {
             0 => "",
@@ -3729,7 +3799,12 @@ impl Generator {
              fn exchange(&mut self, other: Self) -> {written} {{\n        \
              let old = self.clone();\n        *self = trace_{name}(1, other);\n        old\n    }}\n    \
              fn with(mut self, other: Self) -> Self {{\n        \
-             self.exchange(other);\n        self\n    }}\n}}\n\
+             self.exchange(other);\n        self\n    }}\n    \
+             fn seen_by(&mut self, is_changed: bool) -> usize {{\n        \
+             let other: {written} = {next_seen};\n        \
+             let inside = || {inside};\n        \
+             let size = || inside() * 10 + {whole};\n        \
+             {used}\n    }}\n}}\n\
              impl Turn for {written} {{\n    \
              fn turn(&mut self, a: u8) -> u8 {{\n        \
              let old = self.exchange({next});\n        \
