@@ -295,7 +295,7 @@ impl Support<'_> {
         let assert = go::Statement::Assert {
             value: (!equal.is_empty()).then_some(same),
             holds,
-            subject: other.clone().into(),
+            subject: go::Expr::Local(other.clone()),
             variant: of.clone(),
         };
         let equal = AtLeastOne {

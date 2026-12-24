@@ -1241,9 +1241,9 @@ impl Lowering<'_, '_> {
                 let lifted = self.value(operand);
                 let (variable, before) = self.local(&operand.ty, lifted);
                 let member = |member| {
-                    let variable = variable.clone();
-                    let path = vec![go::Access::Member(member)];
-                    go::Expr::from(go::Subject { variable, path })
+                    let receiver = Box::new(go::Expr::Local(variable.clone()));
+                    let field = member;
+                    go::Expr::Field { receiver, field }
                 };
                 let (succeeded, constructor, missing, error) = match failure {
                     Failure::None(missing) => {

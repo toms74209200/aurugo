@@ -3,12 +3,12 @@ use std::collections::HashMap;
 use crate::at_least_one::AtLeastOne;
 use crate::go;
 use crate::lower::statements::Destination;
-use crate::lower::{Form, Lifted, Lowering, Named, form, item, name_of_value, ty};
+use crate::lower::{Form, Lifted, Lowering, Named, form, item, member, name_of_value, ty};
 use crate::names::{ExportedName, LocalName};
 use crate::primitive::{Equality, Limit, Logical, Operator, Ordering, Range};
 use crate::program::{
     Arm, Binding, Block, Case, Constant, Constructed, Ends, Expr, Inside, LastArm, LocalId, Number,
-    Pattern, Storage, StoredField, Tried, Type, Usage,
+    Pattern, StoredField, Tried, Type, Usage,
 };
 
 enum Selection<'a> {
@@ -84,7 +84,7 @@ impl<'a> Selection<'a> {
 }
 
 struct Assertion {
-    subject: go::Subject,
+    subject: go::Expr,
     variant: go::Instance,
     value: LocalName,
     used: Used,
@@ -99,7 +99,7 @@ enum Used {
 #[derive(Default)]
 struct Assertions {
     made: Vec<Assertion>,
-    known: HashMap<(go::Subject, ExportedName), usize>,
+    known: HashMap<ExportedName, Vec<usize>>,
 }
 
 impl Assertions {
@@ -312,8 +312,8 @@ impl Lowering<'_, '_> {
                     let cases = arms.into_iter().map(|arm| {
                         let outside = lowering.scope.enter();
                         let bindings = arm.bindings.iter().flat_map(|Binding { path, local }| {
-                            let variant = go::Subject::from(variant.clone());
-                            let value = part(&variant, path).into();
+                            let variant = go::Expr::Local(variant.clone());
+                            let value = part(&variant, path);
                             lowering.bind(*local, value, Introduction::New)
                         });
                         let bindings: Vec<_> = bindings.collect();
@@ -342,7 +342,7 @@ impl Lowering<'_, '_> {
                     true => self.stored(name_of_value(&subject.ty), &subject.ty, lifted),
                     false => self.local(&subject.ty, lifted),
                 };
-                let place = go::Subject::from(variable);
+                let place = go::Expr::Local(variable);
                 let mut assertions = Assertions::default();
                 let tested = arms.iter().map(|arm| TestedArm {
                     tested: match &arm.tried {
@@ -376,7 +376,7 @@ impl Lowering<'_, '_> {
                         Found::Cases(tests) => !tests.first.bound().is_empty(),
                         Found::Anything(places) => !places.is_empty(),
                     });
-                let discard = (!is_read).then(|| go::Statement::Discard(place.into()));
+                let discard = (!is_read).then_some(go::Statement::Discard(place));
                 let discard = discard.into_iter();
                 let tried = match (&tested[..], &end) {
                     (
@@ -408,7 +408,7 @@ impl Lowering<'_, '_> {
     ) -> Vec<go::Statement> {
         let lifted = self.value(value);
         let (variable, before) = self.local(&value.ty, lifted);
-        let whole = go::Subject::from(variable);
+        let whole = go::Expr::Local(variable);
         let mut assertions = Assertions::default();
         let found = self.found(&mut assertions, pattern, &whole);
         let bound = match &found {
@@ -428,7 +428,7 @@ impl Lowering<'_, '_> {
             }
         };
         let bound = match bound.is_empty() {
-            true => vec![go::Statement::Discard(whole.into())],
+            true => vec![go::Statement::Discard(whole)],
             false => bound,
         };
         let asserted = assertions.asserted();
@@ -643,7 +643,7 @@ impl Lowering<'_, '_> {
         &mut self,
         assertions: &mut Assertions,
         pattern: &Pattern<Type>,
-        subject: &go::Subject,
+        subject: &go::Expr,
     ) -> Found {
         match pattern {
             Pattern::Anything(bindings) => Found::Anything(places(subject, bindings)),
@@ -655,26 +655,21 @@ impl Lowering<'_, '_> {
         &mut self,
         assertions: &mut Assertions,
         cases: &AtLeastOne<Case<Type>>,
-        subject: &go::Subject,
+        subject: &go::Expr,
     ) -> AtLeastOne<Test> {
         let cases = cases.borrowed();
         cases.map(|case| self.test(assertions, case, subject))
     }
 
-    fn test(
-        &mut self,
-        assertions: &mut Assertions,
-        case: &Case<Type>,
-        subject: &go::Subject,
-    ) -> Test {
+    fn test(&mut self, assertions: &mut Assertions, case: &Case<Type>, subject: &go::Expr) -> Test {
         let (variant, bindings, inside) = match case {
             Case::Constant(value) => {
                 let condition = match value {
-                    Constant::Bool(true) => subject.clone().into(),
-                    Constant::Bool(false) => go::Expr::Not(Box::new(subject.clone().into())),
+                    Constant::Bool(true) => subject.clone(),
+                    Constant::Bool(false) => go::Expr::Not(Box::new(subject.clone())),
                     value => go::Expr::Binary {
                         operator: Operator::Equality(Equality::Equal),
-                        left: Box::new(subject.clone().into()),
+                        left: Box::new(subject.clone()),
                         right: Box::new(expression(value)),
                     },
                 };
@@ -722,7 +717,7 @@ impl Lowering<'_, '_> {
             false => Used::Value,
         };
         let (value, holds) = self.asserted(assertions, variant, subject, used);
-        let value = go::Subject::from(value);
+        let value = go::Expr::Local(value);
         let inside = inside.iter();
         let inside = inside.map(|inside| self.inside(assertions, inside, &value));
         Test {
@@ -738,7 +733,7 @@ impl Lowering<'_, '_> {
         &mut self,
         assertions: &mut Assertions,
         Inside { path, cases }: &Inside<Type>,
-        subject: &go::Subject,
+        subject: &go::Expr,
     ) -> Part {
         let subject = part(subject, path);
         Part::Inside(Box::new(self.tests(assertions, cases, &subject)))
@@ -748,34 +743,27 @@ impl Lowering<'_, '_> {
         &mut self,
         assertions: &mut Assertions,
         constructed: &Constructed<Box<Pattern<Type>>, ()>,
-        subject: &go::Subject,
+        subject: &go::Expr,
     ) -> Test {
         let member = |member| {
-            let path = subject
-                .path
-                .iter()
-                .cloned()
-                .chain([go::Access::Member(member)]);
-            go::Subject {
-                variable: subject.variable.clone(),
-                path: path.collect(),
-            }
+            let receiver = Box::new(subject.clone());
+            let field = member;
+            go::Expr::Field { receiver, field }
         };
-        let flag = |flag| go::Expr::from(member(flag));
-        let not = |flag| go::Expr::Not(Box::new(flag));
+        let not = |flag| go::Expr::Not(Box::new(member(flag)));
         let (condition, payload) = match constructed {
             Constructed::Some(payload) => {
                 let value = member(go::Member::Value);
-                (flag(go::Member::IsSome), Some((payload, value)))
+                (member(go::Member::IsSome), Some((payload, value)))
             }
-            Constructed::None(()) => (not(flag(go::Member::IsSome)), None),
+            Constructed::None(()) => (not(go::Member::IsSome), None),
             Constructed::Ok(payload, ()) => {
                 let value = member(go::Member::Value);
-                (flag(go::Member::IsOk), Some((payload, value)))
+                (member(go::Member::IsOk), Some((payload, value)))
             }
             Constructed::Err(payload, ()) => {
                 let error = member(go::Member::Error);
-                (not(flag(go::Member::IsOk)), Some((payload, error)))
+                (not(go::Member::IsOk), Some((payload, error)))
             }
         };
         let found = payload.map(|(pattern, subject)| self.found(assertions, pattern, &subject));
@@ -795,13 +783,18 @@ impl Lowering<'_, '_> {
         &mut self,
         assertions: &mut Assertions,
         variant: go::Instance,
-        subject: &go::Subject,
+        subject: &go::Expr,
         used: Used,
     ) -> (LocalName, LocalName) {
         let next = assertions.made.len();
-        let known = (subject.clone(), variant.name.clone());
-        let index = *assertions.known.entry(known).or_insert(next);
+        let known = assertions.known.entry(variant.name.clone()).or_default();
+        let same = known
+            .iter()
+            .copied()
+            .find(|index| assertions.made[*index].subject == *subject);
+        let index = same.unwrap_or(next);
         if index == next {
+            known.push(next);
             assertions.made.push(Assertion {
                 subject: subject.clone(),
                 value: self.scope.introduce(&format!("as{}", variant.name)),
@@ -924,24 +917,13 @@ fn discard(usage: Usage, name: &LocalName) -> Option<go::Statement> {
     }
 }
 
-fn part(of: &go::Subject, path: &[StoredField]) -> go::Subject {
-    let inside = path.iter().flat_map(|StoredField { name, storage }| {
-        let member = go::Access::Member(go::Member::Exported(name.clone()));
-        let unboxed = match storage {
-            Storage::Direct => None,
-            Storage::Boxed => Some(go::Access::Unboxed),
-        };
-        std::iter::once(member).chain(unboxed)
-    });
-    go::Subject {
-        variable: of.variable.clone(),
-        path: of.path.iter().cloned().chain(inside).collect(),
-    }
+fn part(of: &go::Expr, path: &[StoredField]) -> go::Expr {
+    path.iter().fold(of.clone(), member)
 }
 
-fn places(of: &go::Subject, bindings: &[Binding]) -> Vec<(LocalId, go::Expr)> {
+fn places(of: &go::Expr, bindings: &[Binding]) -> Vec<(LocalId, go::Expr)> {
     let places = bindings.iter();
-    let places = places.map(|Binding { path, local }| (*local, part(of, path).into()));
+    let places = places.map(|Binding { path, local }| (*local, part(of, path)));
     places.collect()
 }
 
@@ -962,13 +944,13 @@ pub(super) fn joined(operator: Logical, operands: AtLeastOne<go::Expr>) -> go::E
 }
 
 fn within<End>(
-    subject: &go::Subject,
+    subject: &go::Expr,
     range: &Range<End>,
     expression: impl Fn(&End) -> go::Expr,
 ) -> AtLeastOne<go::Expr> {
     let compared = |ordering, end| go::Expr::Binary {
         operator: Operator::Ordering(ordering),
-        left: Box::new(subject.clone().into()),
+        left: Box::new(subject.clone()),
         right: Box::new(expression(end)),
     };
     let from = |start| compared(Ordering::GreaterEqual, start);

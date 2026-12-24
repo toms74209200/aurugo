@@ -202,7 +202,7 @@ pub(crate) enum Statement {
     Assert {
         value: Option<LocalName>,
         holds: LocalName,
-        subject: Subject,
+        subject: Expr,
         variant: Instance,
     },
     Panic(Expr),
@@ -318,19 +318,7 @@ impl From<&Target> for Expr {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub(crate) struct Subject {
-    pub(crate) variable: LocalName,
-    pub(crate) path: Vec<Access>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub(crate) enum Access {
-    Member(Member),
-    Unboxed,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Member {
     Exported(ExportedName),
     Value,
@@ -1549,40 +1537,6 @@ impl Display for Member {
             Member::IsSome => f.write_str("some"),
             Member::IsOk => f.write_str("ok"),
         }
-    }
-}
-
-impl Display for Subject {
-    fn fmt(&self, f: &mut Formatter<'_>) -> Result {
-        write!(f, "{}", self.variable)?;
-        for access in &self.path {
-            match access {
-                Access::Member(member) => write!(f, ".{member}")?,
-                Access::Unboxed => f.write_str(".Get()")?,
-            }
-        }
-        Ok(())
-    }
-}
-
-impl From<LocalName> for Subject {
-    fn from(variable: LocalName) -> Self {
-        let path = Vec::new();
-        Subject { variable, path }
-    }
-}
-
-impl From<Subject> for Expr {
-    fn from(subject: Subject) -> Self {
-        let variable = Expr::Local(subject.variable);
-        let path = subject.path.into_iter();
-        path.fold(variable, |receiver, access| {
-            let receiver = Box::new(receiver);
-            match access {
-                Access::Member(field) => Expr::Field { receiver, field },
-                Access::Unboxed => Expr::Unboxed(receiver),
-            }
-        })
     }
 }
 
@@ -2831,15 +2785,17 @@ mod tests {
 
     #[test]
     fn when_display_with_if_without_otherwise_then_returns_no_else() {
-        let variable = Scope::default().introduce("a");
+        let variable = Expr::Local(Scope::default().introduce("a"));
+        let members = [Member::Value, Member::Error, Member::IsSome, Member::IsOk];
+        let read = members
+            .into_iter()
+            .fold(variable.clone(), |receiver, field| {
+                let receiver = Box::new(receiver);
+                Expr::Field { receiver, field }
+            });
         let statement = Statement::If(Box::new(If {
-            condition: Expr::Unboxed(Box::new(Expr::Local(variable.clone()))),
-            then: vec![Statement::Return(Some(Expr::from(Subject {
-                variable,
-                path: [Member::Value, Member::Error, Member::IsSome, Member::IsOk]
-                    .map(Access::Member)
-                    .into(),
-            })))],
+            condition: Expr::Unboxed(Box::new(variable)),
+            then: vec![Statement::Return(Some(read))],
             otherwise: Else::Nothing,
         }));
         let package = format!("p{}", RandomState::new().hash_one("package"));
@@ -3233,22 +3189,13 @@ mod tests {
                     "}",
                 ],
             ),
-            (
-                assert(
-                    None,
-                    Subject {
-                        variable: a.clone(),
-                        path: vec![],
-                    },
-                ),
-                &["_, b := a.(First)"],
-            ),
+            (assert(None, Expr::Local(a.clone())), &["_, b := a.(First)"]),
             (
                 assert(
                     Some(a.clone()),
-                    Subject {
-                        variable: a.clone(),
-                        path: vec![Access::Member(Member::Exported(second.clone()))],
+                    Expr::Field {
+                        receiver: Box::new(Expr::Local(a.clone())),
+                        field: Member::Exported(second.clone()),
                     },
                 ),
                 &["a, b := a.Second.(First)"],
