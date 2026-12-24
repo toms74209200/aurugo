@@ -87,3 +87,179 @@ pub fn fields() {
     values.push(3.5f32);
     println!("{} {}", values == vec![1.5, 2.5, 3.5], values.len());
 }
+
+fn bits(name: &str, a: f64) {
+    let is_nan = a != a;
+    println!("{name} {is_nan} {} {}", a == 0.0 && 1.0 / a < 0.0, a < 0.0);
+    let mut rest = if a < 0.0 { -a } else { a };
+    let mut exponent = 0;
+    if is_nan || rest == 0.0 || rest == 1.0 / 0.0 {
+        println!("{}", is_nan || rest > 1.0);
+        return;
+    }
+    while rest >= 1.0 {
+        rest /= 2.0;
+        exponent += 1;
+    }
+    while rest < 0.5 {
+        rest *= 2.0;
+        exponent -= 1;
+    }
+    let mut digits = 0u64;
+    for _ in 0..53 {
+        rest *= 2.0;
+        digits *= 2;
+        if rest >= 1.0 {
+            rest -= 1.0;
+            digits += 1;
+        }
+    }
+    println!("{digits} {exponent}");
+}
+
+fn single_bits(name: &str, a: f32) {
+    let is_nan = a != a;
+    println!("{name} {is_nan} {} {}", a == 0.0 && 1.0 / a < 0.0, a < 0.0);
+    let mut rest = if a < 0.0 { -a } else { a };
+    let mut exponent = 0;
+    if is_nan || rest == 0.0 || rest == 1.0 / 0.0 {
+        println!("{}", is_nan || rest > 1.0);
+        return;
+    }
+    while rest >= 1.0 {
+        rest /= 2.0;
+        exponent += 1;
+    }
+    while rest < 0.5 {
+        rest *= 2.0;
+        exponent -= 1;
+    }
+    let mut digits = 0u32;
+    for _ in 0..24 {
+        rest *= 2.0;
+        digits *= 2;
+        if rest >= 1.0 {
+            rest -= 1.0;
+            digits += 1;
+        }
+    }
+    println!("{digits} {exponent}");
+}
+
+fn special() -> Vec<f64> {
+    let zero = 0.0;
+    vec![
+        zero, -zero, 1.0 / zero, -1.0 / zero, zero / zero, 1.0, -1.5, 0.1, 0.7, -3.25, 1e308,
+        -1.7976931348623157e308, 5e-324, 2.2250738585072014e-308, 1e16, 9007199254740993.0,
+        0.3333333333333333,
+    ]
+}
+
+fn special_singles() -> Vec<f32> {
+    let zero = 0.0;
+    vec![
+        zero, -zero, 1.0 / zero, -1.0 / zero, zero / zero, 1.0, -1.5, 0.1, 0.7, -3.25, 3.4e38,
+        1e-45, 1.1754944e-38, 16777216.0, 0.33333334,
+    ]
+}
+
+fn fused(a: f64, b: f64, c: f64) -> f64 {
+    let product = a * b;
+    product + c
+}
+
+fn mixed(a: f64, b: f64, c: f64) -> f64 {
+    a - -b * (c + a) / b - (a - (b - c)) % 7.5 + a / (b * c)
+}
+
+fn mixed_singles(a: f32, b: f32, c: f32) -> f32 {
+    a - -b * (c + a) / b - (a - (b - c)) % 7.5 + a / (b * c)
+}
+
+pub fn arithmetic() {
+    let all = special();
+    for a in &all {
+        for b in &all {
+            bits("add", a + b);
+            bits("subtract", *a - *b);
+            bits("multiply", a * *b);
+            bits("divide", *a / b);
+            bits("remainder", a % b);
+            bits("mixed", mixed(*a, *b, 0.7));
+            println!("{} {} {}", a == b, a < b, a >= b);
+        }
+        bits("negative", -a);
+        bits("fused", fused(*a, *a, -0.01));
+        bits("less", 0.5 - -a);
+    }
+    println!("{}", all == special());
+}
+
+pub fn arithmetic_of_singles() {
+    let all = special_singles();
+    for a in &all {
+        for b in &all {
+            single_bits("add", a + b);
+            single_bits("subtract", *a - *b);
+            single_bits("multiply", a * *b);
+            single_bits("divide", *a / b);
+            single_bits("remainder", a % b);
+            single_bits("mixed", mixed_singles(*a, *b, 0.7));
+        }
+        single_bits("sum", a + 0.1 + 0.2 + 0.3);
+        single_bits("negative", -a);
+    }
+}
+
+pub fn constants() {
+    bits("tenths", 0.1 + 0.2);
+    bits("more tenths", 0.1 + 0.2 + 0.3 - 0.6);
+    bits("nested", 0.7 * (0.1 + 0.2));
+    bits("infinity", 1.0 / 0.0);
+    bits("below", -1.0 / 0.0);
+    bits("nan", 0.0 / 0.0);
+    bits("zero", -0.0);
+    bits("no zero", 0.0 + -0.0);
+    bits("overflow", 1e308 * 10.0);
+    bits("remainder", 5.5 % -2.0);
+    bits("no remainder", -5.5 % 0.0);
+    bits("steps", 1.0 - 0.9 - 0.1);
+    single_bits("tenths", 0.1 + 0.2);
+    single_bits("steps", 16777216.0 + 1.0 + 1.0);
+    single_bits("overflow", 3.4e38 * 10.0);
+    single_bits("remainder", 5.3 % 0.1);
+    single_bits("zero", -0.0);
+}
+
+pub fn assignments() {
+    let mut a = 0.1;
+    a += 0.2;
+    a -= 1.5;
+    a *= a;
+    a /= 3.0;
+    bits("double", a);
+    a %= 0.1;
+    a += -a * 2.0;
+    bits("double", a);
+    let mut b = 0.1f32;
+    b += 0.2;
+    b -= 1.5;
+    b *= b;
+    b /= 3.0;
+    single_bits("single", b);
+    b %= 0.1;
+    single_bits("single", b);
+    let mut point = Point { x: 1.0, y: 2.0 };
+    point.x /= 3.0;
+    point.y /= 3.0;
+    let mut values = vec![point, point];
+    values[1].x *= 3.0;
+    values[1].y += values[0].y;
+    bits("field", values[1].x);
+    single_bits("field", values[1].y);
+    let mut sum = 0.0;
+    for step in vec![0.1, 0.2, 0.3] {
+        sum += step * step;
+    }
+    bits("sum", sum);
+}

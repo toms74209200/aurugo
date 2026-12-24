@@ -753,7 +753,11 @@ impl<'a> Inference<'a> {
             (
                 _,
                 Value::Open(_),
-                Value::Integer(_) | Value::OpenInteger(_) | Value::Parameter(_),
+                Value::Integer(_)
+                | Value::OpenInteger(_)
+                | Value::Float(_)
+                | Value::OpenFloat(_)
+                | Value::Parameter(_),
             ) => Inferred::Value(operand),
             (_, Value::Open(_), _) => self.unknowns.open(line),
             (_, left_side, _) => Inferred::Value(left_side),
@@ -780,6 +784,13 @@ impl<'a> Inference<'a> {
             (_, Value::Open(_) | Value::Integer(_) | Value::OpenInteger(_))
             | (Arithmetic::Add, Value::String)
             | (Arithmetic::Bitwise(_), Value::Bool) => return Ok(value),
+            (
+                Arithmetic::Add
+                | Arithmetic::Subtract
+                | Arithmetic::Multiply
+                | Arithmetic::Divide(_),
+                Value::Float(_) | Value::OpenFloat(_),
+            ) => return Ok(value),
             (
                 Arithmetic::Add
                 | Arithmetic::Subtract

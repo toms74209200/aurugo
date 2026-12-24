@@ -651,6 +651,23 @@ impl Lowering<'_, '_> {
         calculated: &Type,
         operands: [go::Expr; 2],
     ) -> go::Expr {
+        let of_floats = match operator {
+            Arithmetic::Add => Some(go::FloatOperator::Add),
+            Arithmetic::Subtract => Some(go::FloatOperator::Subtract),
+            Arithmetic::Multiply => Some(go::FloatOperator::Multiply),
+            Arithmetic::Divide(Division::Quotient) => Some(go::FloatOperator::Divide),
+            Arithmetic::Divide(Division::Remainder)
+            | Arithmetic::Bitwise(_)
+            | Arithmetic::Shift(_) => None,
+        };
+        if let (Type::Float(float), Some(operator)) = (calculated, of_floats) {
+            return self.of_floats(operator, *float, operands);
+        }
+        if let (Type::Float(float), Arithmetic::Divide(Division::Remainder)) =
+            (calculated, operator)
+        {
+            return self.remainder(*float, operands);
+        }
         let type_argument = type_argument(&ty(self.support.named, calculated), &operands);
         let [left, right] = operands;
         let helper = match (operator, &right, &type_argument) {
@@ -687,6 +704,52 @@ impl Lowering<'_, '_> {
             (Arithmetic::Divide(Division::Remainder), ..) => HelperName::Rem,
         };
         self.helped(helper, type_argument, vec![left, right])
+    }
+
+    fn of_floats(
+        &mut self,
+        operator: go::FloatOperator,
+        float: Float,
+        [left, right]: [go::Expr; 2],
+    ) -> go::Expr {
+        let left = match right.is_constant() {
+            true => self.at_run_time(left, &Type::Float(float)),
+            false => left,
+        };
+        let exact = go::Expr::OfFloats {
+            operator,
+            left: Box::new(left),
+            right: Box::new(right),
+        };
+        match (float, operator) {
+            (Float::F32, _) | (Float::F64, go::FloatOperator::Multiply) => go::Expr::Call {
+                callee: go::Callee::Conversion(go::Type::Float(float)),
+                arguments: vec![exact],
+            },
+            (Float::F64, _) => exact,
+        }
+    }
+
+    fn remainder(&mut self, float: Float, operands: [go::Expr; 2]) -> go::Expr {
+        self.support.packages.insert(Package::Math);
+        let remainder = |operands: [go::Expr; 2]| go::Expr::Call {
+            callee: go::Callee::Mod,
+            arguments: operands.into(),
+        };
+        match float {
+            Float::F64 => remainder(operands),
+            Float::F32 => {
+                let single = go::Type::Float(Float::F32);
+                let operands = operands.map(|operand| go::Expr::Call {
+                    callee: go::Callee::Conversion(go::Type::Float(Float::F64)),
+                    arguments: vec![converted(operand, single.clone())],
+                });
+                go::Expr::Call {
+                    callee: go::Callee::Conversion(single),
+                    arguments: vec![remainder(operands)],
+                }
+            }
+        }
     }
 
     fn of_bools(&mut self, operator: Bitwise, left: go::Expr, right: go::Expr) -> go::Expr {
@@ -2599,6 +2662,43 @@ mod tests {
             let is_expected = matches!(&lowered.body[..], [go::Statement::Return(Some(value))] if value.to_string() == expected);
             assert!(is_expected, "{value}: {:?}", lowered.body);
         }
+    }
+
+    #[test]
+    fn when_lower_with_calculated_floats_then_returns_each_step_rounded_as_in_rust() {
+        let cases = [
+            ("f64", "a + b - 0.5", "a + b - 0.5"),
+            ("f64", "a * b + a", "float64(a*b) + a"),
+            ("f64", "a / 0.0", "a / 0.0"),
+            ("f64", "0.1 + 0.2 + 0.3", "itself[float64](0.1) + 0.2 + 0.3"),
+            ("f64", "0.1 * 3.0", "float64(itself[float64](0.1) * 3.0)"),
+            ("f64", "a % 0.5", "math.Mod(a, 0.5)"),
+            ("f64", "1. - &a", "1.0 - a"),
+            ("f32", "a + b + 0.5", "float32(float32(a+b) + 0.5)"),
+            ("f32", "1.0 / 0.0", "float32(itself[float32](1.0) / 0.0)"),
+            (
+                "f32",
+                "a % 0.1",
+                "float32(math.Mod(float64(a), float64(float32(0.1))))",
+            ),
+        ];
+        for (ty, value, expected) in cases {
+            let source = format!("fn f(a: {ty}, b: {ty}) -> {ty} {{ {value} }}");
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
+            let lowered = function(&mut Support::default(), &program.functions[0]);
+            let is_expected = matches!(&lowered.body[..], [go::Statement::Return(Some(value))] if value.to_string() == expected);
+            assert!(is_expected, "{value}: {:?}", lowered.body);
+        }
+    }
+
+    #[test]
+    fn when_lower_with_float_remainder_then_returns_the_package_it_is_in() {
+        let source = "fn f(a: f64) -> f64 { a % 2.0 }";
+        let program = resolve(&parse(0, source).unwrap().items.into()).unwrap();
+        let package = format!("p{}", RandomState::new().hash_one("package"));
+        let package: PackageName = package.parse().unwrap();
+        let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
+        assert!(file.contains("import \"math\"\n"), "{file}");
     }
 
     #[test]

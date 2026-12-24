@@ -366,6 +366,11 @@ pub(crate) enum Expr {
         left: Box<Expr>,
         right: Box<Expr>,
     },
+    OfFloats {
+        operator: FloatOperator,
+        left: Box<Expr>,
+        right: Box<Expr>,
+    },
     Division {
         operator: Division,
         dividend: Box<Expr>,
@@ -413,6 +418,14 @@ pub(crate) enum Expr {
     Formatted(Vec<Format>),
 }
 
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum FloatOperator {
+    Add,
+    Subtract,
+    Multiply,
+    Divide,
+}
+
 #[derive(Debug, PartialEq)]
 pub(crate) enum Printed {
     Value(Option<Expr>, Ending),
@@ -457,6 +470,7 @@ pub(crate) enum Callee {
     Append,
     Delete,
     Repeat,
+    Mod,
     Sprint,
     Derived {
         derived: Derived,
@@ -889,6 +903,7 @@ impl Callee {
             | Callee::Derived { .. } => true,
             Callee::Len
             | Callee::LenOfMap
+            | Callee::Mod
             | Callee::Conversion(_)
             | Callee::Constructor { .. }
             | Callee::NewBox
@@ -917,6 +932,7 @@ impl Callee {
             Callee::Append => write!(f, "{}", Predeclared::Append),
             Callee::Delete => write!(f, "{}", Predeclared::Delete),
             Callee::Repeat => write!(f, "{}.Repeat", Package::Slices),
+            Callee::Mod => write!(f, "{}.Mod", Package::Math),
             Callee::Sprint => write!(f, "{}.Sprint", Package::Fmt),
             Callee::Derived { derived, by } => f.write_str(&by.of_function(*derived)),
             Callee::Conversion(ty) => write!(f, "{ty}"),
@@ -1783,6 +1799,15 @@ fn bitwise(operator: Bitwise) -> (Precedence, Precedence, &'static str) {
     }
 }
 
+fn of_floats(operator: FloatOperator) -> (Precedence, Precedence, &'static str) {
+    match operator {
+        FloatOperator::Add => (Precedence::Sum, Precedence::Product, "+"),
+        FloatOperator::Subtract => (Precedence::Sum, Precedence::Product, "-"),
+        FloatOperator::Multiply => (Precedence::Product, Precedence::Unary, "*"),
+        FloatOperator::Divide => (Precedence::Product, Precedence::Unary, "/"),
+    }
+}
+
 #[derive(Clone, Copy, PartialEq)]
 struct Depth(usize);
 
@@ -1834,7 +1859,11 @@ impl Infix<'_> {
         };
         write(f, self.first, precedence)?;
         for operand in &self.more {
-            write!(f, "{blank}{}{blank}", self.symbol)?;
+            let is_decrement = self.symbol == "-"
+                && operand.precedence() >= self.tighter
+                && operand.starts_with_minus();
+            let after = if is_decrement { " " } else { blank };
+            write!(f, "{blank}{}{after}", self.symbol)?;
             write(f, operand, self.tighter)?;
         }
         Ok(())
@@ -2004,6 +2033,15 @@ impl Expr {
                 left: changed(left),
                 right: changed(right),
             },
+            Expr::OfFloats {
+                operator,
+                left,
+                right,
+            } => Expr::OfFloats {
+                operator,
+                left: changed(left),
+                right: changed(right),
+            },
             Expr::Division {
                 operator,
                 dividend,
@@ -2111,6 +2149,7 @@ impl Expr {
             | Expr::Pointer(inside) => vec![inside],
             Expr::Binary { left, right, .. }
             | Expr::Bitwise { left, right, .. }
+            | Expr::OfFloats { left, right, .. }
             | Expr::Concatenated { left, right } => {
                 vec![left, right]
             }
@@ -2138,7 +2177,19 @@ impl Expr {
             Expr::Concatenated { .. } => Precedence::Sum,
             Expr::Division { .. } | Expr::Shifted { .. } => Precedence::Product,
             Expr::Bitwise { operator, .. } => bitwise(*operator).0,
+            Expr::OfFloats { operator, .. } => of_floats(*operator).0,
             _ => Precedence::Primary,
+        }
+    }
+
+    fn starts_with_minus(&self) -> bool {
+        match self {
+            Expr::Negative(_) => true,
+            Expr::Float(value) => value.to_string().starts_with('-'),
+            Expr::OfFloats { left, .. } if left.precedence() >= self.precedence() => {
+                left.starts_with_minus()
+            }
+            _ => false,
         }
     }
 
@@ -2168,8 +2219,13 @@ impl Expr {
             matches!(operator, Expr::Bitwise { operator: Bitwise::And, right, .. }
                 if matches!(**right, Expr::Complement(_)))
         };
+        let is_decrement = |operator: &&Expr| {
+            matches!(operator, Expr::OfFloats { operator: FloatOperator::Subtract, right, .. }
+                if right.precedence() == Precedence::Primary && right.starts_with_minus())
+        };
         let is_mixed = has(Precedence::Sum) && has(Precedence::Product);
         let has_blank = operators.iter().any(is_other_operator)
+            || precedence == Precedence::Sum && operators.iter().any(is_decrement)
             || depth == Depth::OUTSIDE && !(is_mixed && precedence == Precedence::Product);
         match has_blank {
             true => " ",
@@ -2258,6 +2314,21 @@ impl Expr {
                 right,
             } => {
                 let (_, tighter, symbol) = bitwise(*operator);
+                let infix = Infix {
+                    whole: self,
+                    tighter,
+                    symbol,
+                    first: left,
+                    more: vec![right],
+                };
+                infix.write(f, context, depth, place)
+            }
+            Expr::OfFloats {
+                operator,
+                left,
+                right,
+            } => {
+                let (_, tighter, symbol) = of_floats(*operator);
                 let infix = Infix {
                     whole: self,
                     tighter,
@@ -3643,6 +3714,56 @@ func F() {
     }
 
     #[test]
+    fn when_display_with_floats_then_returns_the_spaces_of_gofmt() {
+        let of = |operator, left, right| Expr::OfFloats {
+            operator,
+            left: Box::new(left),
+            right: Box::new(right),
+        };
+        let add = |left, right| of(FloatOperator::Add, left, right);
+        let subtract = |left, right| of(FloatOperator::Subtract, left, right);
+        let multiply = |left, right| of(FloatOperator::Multiply, left, right);
+        let divide = |left, right| of(FloatOperator::Divide, left, right);
+        let local = |name| Expr::Local(Scope::default().introduce(name));
+        let (a, b, c) = (|| local("a"), || local("b"), || local("c"));
+        let below = || Expr::Negative(Box::new(b()));
+        let called = |first| Expr::Call {
+            callee: Callee::Mod,
+            arguments: vec![first, local("d")],
+        };
+        let literal = Decimal::try_from("1.5").unwrap().below_zero().unwrap();
+        let cases = [
+            (subtract(a(), below()), "a - -b"),
+            (subtract(a(), divide(below(), c())), "a - -b/c"),
+            (subtract(a(), subtract(b(), c())), "a - (b - c)"),
+            (add(a(), add(b(), c())), "a + (b + c)"),
+            (divide(multiply(a(), b()), c()), "a * b / c"),
+            (divide(a(), multiply(b(), c())), "a / (b * c)"),
+            (called(subtract(a(), below())), "math.Mod(a - -b, d)"),
+            (
+                called(subtract(a(), Expr::Float(literal))),
+                "math.Mod(a - -1.5, d)",
+            ),
+            (
+                called(subtract(a(), divide(below(), c()))),
+                "math.Mod(a- -b/c, d)",
+            ),
+            (
+                called(add(subtract(a(), below()), divide(a(), c()))),
+                "math.Mod(a - -b + a/c, d)",
+            ),
+            (
+                called(subtract(a(), subtract(below(), c()))),
+                "math.Mod(a-(-b-c), d)",
+            ),
+            (called(add(a(), below())), "math.Mod(a+-b, d)"),
+        ];
+        for (expr, expected) in cases {
+            assert_eq!(expr.to_string(), expected);
+        }
+    }
+
+    #[test]
     fn when_has_effect_with_each_expression_then_returns_whether_a_function_call_is_inside() {
         let plain = || Expr::Local(Scope::default().introduce("a"));
         let call = || Expr::Call {
@@ -3874,6 +3995,15 @@ func F() {
             (Expr::Not(boxed()), "!elementAt(a, b)"),
             (Expr::Complement(boxed()), "^elementAt(a, b)"),
             (Expr::Negative(boxed()), "-elementAt(a, b)"),
+            (called(Callee::Mod), "math.Mod(elementAt(a, b))"),
+            (
+                Expr::OfFloats {
+                    operator: FloatOperator::Divide,
+                    left: boxed(),
+                    right: boxed(),
+                },
+                "elementAt(a, b) / elementAt(a, b)",
+            ),
             (Expr::Position(boxed()), "elementAt(a, b) - 1"),
             (Expr::Unboxed(boxed()), "elementAt(a, b).Get()"),
             (Expr::Pointer(boxed()), "&a[b]"),

@@ -173,6 +173,7 @@ names_of_go!(
         Cmp "cmp",
         Fmt "fmt",
         Maps "maps",
+        Math "math",
         Os "os",
         Slices "slices",
     }

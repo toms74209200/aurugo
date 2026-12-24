@@ -583,6 +583,7 @@ mod tests {
             ("fn g(a: E) { of_a(a); }", "trait bound for", "E"),
             ("fn g(a: u8) { of_a(a); }", "trait bound for", "integer"),
             ("fn g(a: char) { sum(a); }", "calculation with", "char"),
+            ("fn g(a: f64) { sum(a); }", "calculation with", "float"),
             ("fn g<T>(a: T) { of_a(a); }", "trait bound for", "T"),
             (
                 "fn g<T>(a: T) { g(Some(a)); }",
