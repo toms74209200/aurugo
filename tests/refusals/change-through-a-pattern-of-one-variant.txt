@@ -1,0 +1,1 @@
+line 6: unsupported: change through a pattern inside an enum of one variant or a struct that contains itself of `size`
