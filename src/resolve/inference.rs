@@ -471,12 +471,17 @@ pub(super) fn function<'a>(
         return Err(without_text);
     }
     let held = inference.objects.iter().filter_map(|into| {
-        let Type::Defined(id, _) = solution.ty(Inferred::Value(into.value)) else {
-            return None;
+        let line = into.line;
+        let held = match solution.ty(Inferred::Value(into.value)) {
+            Type::Defined(id, _) => context.held(id, into.object),
+            Type::Parameter(_) => return None,
+            _ => {
+                let reason = Reason::Types;
+                return Some(Err(Error { line, reason }));
+            }
         };
-        let held = context.held(id, into.object).transpose()?;
-        let held = held.map(|held| (held, into.line));
-        Some(held.map_err(|misfit| misfit.at(into.line)))
+        let held = held.transpose()?.map(|held| (held, line));
+        Some(held.map_err(|misfit| misfit.at(line)))
     });
     let held = held.collect::<Result<_, _>>()?;
     let only_read = inference.only_read()?;
@@ -1331,14 +1336,21 @@ impl<'a> Inference<'a> {
                 (references, found @ (Value::Defined(..) | Value::Parameter(_))),
                 (expected, Value::Object(object)),
             ] if references == expected => (found, object),
-            [(1.., Value::Open(_)), (_, Value::Object(object))] => {
-                let construct = "value without a known type as dyn";
-                let name = self.items.traits[object.0].source.name.text.clone();
-                let reason = Reason::Meaning { construct, name };
-                return Err(Error { line, reason });
-            }
+            [
+                (references @ 1.., found @ Value::Open(_)),
+                (expected, Value::Object(object)),
+            ] if references == expected => (found, object),
             _ => return Ok(expr),
         };
+        Ok(self.as_object(line, (expr, found), (expected, object)))
+    }
+
+    fn as_object(
+        &mut self,
+        line: usize,
+        (expr, found): (OpenExpr, Value),
+        (expected, object): (Inferred, TraitId),
+    ) -> OpenExpr {
         self.objects.push(IntoObject {
             line,
             value: found,
@@ -1347,7 +1359,7 @@ impl<'a> Inference<'a> {
         let passing = self.items.traits[object.0].passing();
         let value = Box::new(expr);
         let kind = Kind::Object { passing, value };
-        Ok(Expr { ty: expected, kind })
+        Expr { ty: expected, kind }
     }
 
     fn by_path(
@@ -1395,10 +1407,9 @@ impl<'a> Inference<'a> {
                             self.unknowns.found(expected)
                     {
                         let value = self.expr(inside, Some(expected))?;
-                        if let Value::Open(_) = self.unknowns.behind(value.ty).1 {
-                            let declared = &self.items.traits[object.0];
-                            let name = declared.source.name.text.clone();
-                            return unsupported("value without a known type as dyn", name);
+                        if let (0, found @ Value::Open(_)) = self.unknowns.behind(value.ty) {
+                            let into = (expected, object);
+                            return Ok(self.as_object(inside.line, (value, found), into));
                         }
                         self.coerce(inside.line, value.ty, expected)?;
                         return Ok(value);
@@ -2337,25 +2348,36 @@ mod tests {
     }
 
     #[test]
-    fn when_as_expected_with_value_whose_type_is_open_then_returns_the_trait() {
-        let cases = [
-            "match b.get(0) { Some(c) => g(\nc), None => {} } b.push(a);",
-            "match b.pop() { Some(c) => h(\nBox::new(c)), None => {} } b.push(a);",
-            "match b.pop() { Some(c) => g(\n&c), None => {} } b.push(a);",
+    fn when_as_expected_with_value_whose_type_a_later_statement_sets_then_returns_if_it_fits() {
+        let generic = || Reason::Meaning {
+            construct: "dyn of the generic type",
+            name: "P".to_string(),
+        };
+        let values: [(&str, &dyn Fn() -> Option<Reason>); 5] = [
+            ("S", &|| None),
+            ("E", &|| None),
+            ("U", &|| None),
+            ("Box<dyn T>", &|| Some(Reason::Types)),
+            ("P<u8>", &|| Some(generic())),
         ];
-        for body in cases {
+        let bodies = [
+            "match b.get(0) { Some(c) => g(\nc), None => {} }",
+            "match b.pop() { Some(c) => h(\nBox::new(c)), None => {} }",
+            "match b.pop() { Some(c) => g(\n&c), None => {} }",
+        ];
+        for (value, body) in values
+            .iter()
+            .flat_map(|value| bodies.map(|body| (value, body)))
+        {
+            let (ty, refused) = value;
             let source = format!(
-                "trait T {{}} struct S {{}} impl T for S {{}} fn g(a: &dyn T) {{}} fn h(a: Box<dyn T>) {{}} fn f(a: S) {{ let mut b = Vec::new(); {body} }}"
+                "trait T {{ fn m(&self) {{}} }} struct S {{}} impl T for S {{}} enum E {{ A(u8) }} impl T for E {{}}
+                struct P<V> {{ a: V }} impl T for P<u8> {{}} fn g(a: &dyn T) {{}} fn h(a: Box<dyn T>) {{}}
+                fn f<U: T>(a: {ty}) {{ let mut b = Vec::new(); {body} b.push(a); }}"
             );
-            let construct = "value without a known type as dyn";
-            let name = "T".to_string();
-            let reason = Reason::Meaning { construct, name };
-            let expected = Err(Error { line: 2, reason });
-            assert_eq!(
-                resolve(&parse(0, &source).unwrap().items.into()),
-                expected,
-                "{body}"
-            );
+            let program = resolve(&parse(0, &source).unwrap().items.into());
+            let expected = refused().map(|reason| Error { line: 4, reason });
+            assert_eq!(program.err(), expected, "{source}");
         }
     }
 
