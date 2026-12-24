@@ -285,6 +285,7 @@ pub fn returned() {
     println!("{by} {b}");
 }
 
+#[derive(Clone)]
 struct Pair<T> {
     first: T,
     second: T,
@@ -306,6 +307,15 @@ fn replaced<T: Clone>(a: &mut T, b: &T) -> T {
     let old = a.clone();
     *a = b.clone();
     old
+}
+
+fn listed(value: u8) -> Pair<(HashMap<u8, Vec<String>>, u8)> {
+    let mut names = HashMap::new();
+    names.insert(value, vec!["name".to_string()]);
+    Pair {
+        first: (names.clone(), value),
+        second: (names, 0),
+    }
 }
 
 trait Named {
@@ -352,6 +362,10 @@ pub fn generics() {
     println!("{}", replaced(&mut pair.second, &"e".to_string()));
     println!("{} {}", pair.second, replaced(&mut 1, &2));
     println!("{} {}", greeted(&mut Nobody), greeted(&mut origin()));
+    let mut names = listed(1);
+    let old = replaced(&mut names, &listed(2));
+    names.first.0.clear();
+    println!("{} {}", old.first.0[&1][0], names.second.0[&2][0]);
     let mut named: Box<dyn Named> = Box::new(Nobody);
     println!("{} {}", exchanged(&mut named), named.name());
 }

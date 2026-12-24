@@ -1672,13 +1672,19 @@ impl Derivation {
                 let functions = functions.iter().map(|by| by.of_function(derived));
                 let functions: Vec<String> = functions.collect();
                 let functions = functions.join(", ");
-                match derived {
-                    Derived::Clone => {
-                        format!("func(a {of}) {of} {{ return a.clone({functions}) }}")
-                    }
-                    Derived::Equality => {
-                        format!("func(a, b {of}) bool {{ return a.equal(b, {functions}) }}")
-                    }
+                let (head, only) = match derived {
+                    Derived::Clone => (
+                        format!("func(a {of}) {of} "),
+                        format!("return a.clone({functions})"),
+                    ),
+                    Derived::Equality => (
+                        format!("func(a, b {of}) bool "),
+                        format!("return a.equal(b, {functions})"),
+                    ),
+                };
+                match Closure::is_one_line(&head, &only) {
+                    true => format!("{head}{{ {only} }}"),
+                    false => format!("{head}{{\n\t{}\n}}", only.replace('\n', "\n\t")),
                 }
             }
             (Derivation::Slice(element), _) => {
@@ -1912,6 +1918,10 @@ impl Display for Statement {
 
 impl Closure {
     const LONGEST_LINE: usize = 80;
+
+    fn is_one_line(head: &str, only: &str) -> bool {
+        !only.contains('\n') && head.len() + only.len() <= Self::LONGEST_LINE
+    }
 }
 
 impl Display for Closure {
@@ -1928,9 +1938,7 @@ impl Display for Closure {
         f.write_str(&head)?;
         let body = std::fmt::from_fn(|f| write_body(f, &self.body)).to_string();
         match (self.body.as_slice(), body.trim()) {
-            ([Statement::Return(Some(_))], only)
-                if !only.contains('\n') && head.len() + only.len() <= Closure::LONGEST_LINE =>
-            {
+            ([Statement::Return(Some(_))], only) if Closure::is_one_line(&head, only) => {
                 write!(f, "{{ {only} }}")
             }
             _ => write!(f, "{{\n{body}}}"),
@@ -4948,6 +4956,51 @@ func F() {
         ];
         for (place, expected) in cases {
             assert_eq!(place.address().to_string(), expected);
+        }
+    }
+
+    #[test]
+    fn when_of_function_with_each_length_then_returns_the_form_of_gofmt() {
+        let of = |layers| (0..layers).fold(Type::Bool, |of, _| Type::Slice(Box::new(of)));
+        let method = |layers, inside| Derivation::Method {
+            of: of(layers),
+            functions: vec![inside],
+        };
+        let plain = || Derivation::Plain(Type::Bool);
+        let [eight, nine, fifteen, sixteen] =
+            [8, 9, 15, 16].map(|layers| format!("{}bool", "[]".repeat(layers)));
+        let cases = [
+            (
+                method(8, plain()),
+                Derived::Clone,
+                format!("func(a {eight}) {eight} {{ return a.clone(itself[bool]) }}"),
+            ),
+            (
+                method(9, plain()),
+                Derived::Clone,
+                format!("func(a {nine}) {nine} {{\n\treturn a.clone(itself[bool])\n}}"),
+            ),
+            (
+                method(15, plain()),
+                Derived::Equality,
+                format!("func(a, b {fifteen}) bool {{ return a.equal(b, same[bool]) }}"),
+            ),
+            (
+                method(16, plain()),
+                Derived::Equality,
+                format!("func(a, b {sixteen}) bool {{\n\treturn a.equal(b, same[bool])\n}}"),
+            ),
+            (
+                method(0, method(9, plain())),
+                Derived::Clone,
+                format!(
+                    "func(a bool) bool {{\n\treturn a.clone(func(a {nine}) {nine} {{\n\t\t\
+                     return a.clone(itself[bool])\n\t}})\n}}"
+                ),
+            ),
+        ];
+        for (derivation, derived, expected) in cases {
+            assert_eq!(derivation.of_function(derived), expected);
         }
     }
 }
