@@ -8,8 +8,8 @@ use crate::parse::combinator::{
 };
 use crate::parse::format::format;
 use crate::parse::token::{
-    enclosed, end, integer, keyword, label, lifetime, line, name, no_bracket, outer, own, position,
-    string, symbol, word,
+    closing, enclosed, end, integer, keyword, label, lifetime, line, name, no_bracket, outer, own,
+    position, string, symbol, word,
 };
 use crate::primitive::{
     Arithmetic, Division, Ending, Equality, Limit, Logical, Operator, Ordering, Sign, Stream,
@@ -284,7 +284,10 @@ fn definition(input: Input<'_>) -> Parsed<'_, Definition> {
 }
 
 fn listed_bounds(input: Input<'_>) -> Parsed<'_, Vec<Bound>> {
-    let arguments = enclosed("<", separated(argument, symbol(",")), ">");
+    let arguments = nested(separated(argument, symbol(",")));
+    let arguments = sequence((symbol("<"), arguments, closing), |(_, arguments, _)| {
+        arguments
+    });
     let parts = (qualified_name, optional(arguments));
     let bound = sequence(parts, |(name, arguments)| {
         Some(Bound {
@@ -338,8 +341,8 @@ fn bounded(input: Input<'_>) -> Parsed<'_, Option<Bounded>> {
 }
 
 fn type_parameters(input: Input<'_>) -> Parsed<'_, Vec<Bounded>> {
-    let parameters = enclosed("<", separated(bounded, symbol(",")), ">");
-    map(parameters, |parameters| {
+    let parameters = nested(separated(bounded, symbol(",")));
+    sequence((symbol("<"), parameters, closing), |(_, parameters, _)| {
         parameters.into_iter().flatten().collect()
     })(input)
 }
@@ -618,7 +621,7 @@ fn borrow(input: Input<'_>) -> Parsed<'_, ()> {
 
 fn type_arguments(input: Input<'_>) -> Parsed<'_, Vec<Type>> {
     let types = nested(separated(ty, symbol(",")));
-    let parts = (symbol("<"), many(borrow), types, symbol(">"));
+    let parts = (symbol("<"), many(borrow), types, closing);
     sequence(parts, |(_, _, types, _)| types)(input)
 }
 
@@ -1278,16 +1281,14 @@ fn operators(named: Rule<Kind>, input: Input<'_>) -> Parsed<'_, Expr> {
     let or = map(symbol("||"), |()| Operator::Logical(Logical::Or));
     let equality = |equality| move |()| Operator::Equality(equality);
     let ordering = |ordering| move |()| Operator::Ordering(ordering);
-    let greater = sequence((symbol(">"), optional(symbol("="))), |(_, equal)| {
-        let ordering = equal.map_or(Ordering::Greater, |()| Ordering::GreaterEqual);
-        Operator::Ordering(ordering)
-    });
+    let greater_equal = sequence((symbol(">="), symbol("=")), |_| ());
     let comparing = either((
         map(symbol("=="), equality(Equality::Equal)),
         map(symbol("!="), equality(Equality::NotEqual)),
         map(symbol("<"), ordering(Ordering::Less)),
         map(symbol("<="), ordering(Ordering::LessEqual)),
-        greater,
+        map(symbol(">"), ordering(Ordering::Greater)),
+        map(greater_equal, ordering(Ordering::GreaterEqual)),
     ));
     let binary = |left: Expr, (operator, right)| Expr {
         line: left.line,

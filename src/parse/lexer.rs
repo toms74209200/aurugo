@@ -36,10 +36,10 @@ const KEYWORDS: [&str; 39] = [
     "type", "unsafe", "use", "where", "while",
 ];
 
-const SYMBOLS: [&str; 43] = [
-    "+=", "-=", "*=", "/=", "%=", "<<=", "&=", "|=", "^=", "->", "=>", "::", "..=", "..", "==",
-    "!=", "<=", "&&", "||", "(", ")", "{", "}", ",", ":", ";", "=", "<", ">", "!", "+", "-", "*",
-    "/", "%", "&", "|", ".", "?", "#", "[", "]", "@",
+const SYMBOLS: [&str; 48] = [
+    "+=", "-=", "*=", "/=", "%=", "<<=", ">>=", "&=", "|=", "^=", "->", "=>", "::", "..=", "..",
+    "==", "!=", "<=", ">=", "<<", ">>", "&&", "||", "(", ")", "{", "}", ",", ":", ";", "=", "<",
+    ">", "!", "+", "-", "*", "/", "%", "&", "|", "^", ".", "?", "#", "[", "]", "@",
 ];
 
 const RADIXES: [(&str, u32); 3] = [("0x", 16), ("0o", 8), ("0b", 2)];
@@ -115,12 +115,16 @@ impl<'a> Rest<'a> {
         });
         let start = trivia.last()?;
         let (kind, text) = kind(start.text)?;
+        let length = match text.starts_with('>') {
+            true => 1,
+            false => text.len(),
+        };
         let token = Token {
             line: start.line,
             text,
             kind,
         };
-        Some((token, start.after(text.len())))
+        Some((token, start.after(length)))
     }
 
     fn after(self, length: usize) -> Self {
@@ -361,21 +365,15 @@ mod tests {
 
     #[test]
     fn when_lex_with_symbols_then_returns_the_longest_first() {
-        let cases: [(&str, &[(&str, Kind)]); 12] = [
+        let cases: [(&str, &[(&str, Kind)]); 13] = [
             ("->", &[("->", Kind::Symbol)]),
             ("=>=", &[("=>", Kind::Symbol), ("=", Kind::Symbol)]),
             (":::", &[("::", Kind::Symbol), (":", Kind::Symbol)]),
             ("...", &[("..", Kind::Symbol), (".", Kind::Symbol)]),
             ("|||", &[("||", Kind::Symbol), ("|", Kind::Symbol)]),
             ("<=<", &[("<=", Kind::Symbol), ("<", Kind::Symbol)]),
-            (
-                ">>=",
-                &[
-                    (">", Kind::Symbol),
-                    (">", Kind::Symbol),
-                    ("=", Kind::Symbol),
-                ],
-            ),
+            ("<<<", &[("<<", Kind::Symbol), ("<", Kind::Symbol)]),
+            ("^^=", &[("^", Kind::Symbol), ("^=", Kind::Symbol)]),
             ("=!", &[("=", Kind::Symbol), ("!", Kind::Symbol)]),
             ("+-", &[("+", Kind::Symbol), ("-", Kind::Symbol)]),
             ("<<=<", &[("<<=", Kind::Symbol), ("<", Kind::Symbol)]),
@@ -388,6 +386,23 @@ mod tests {
                 .into_iter()
                 .map(|token| (token.text, token.kind))
                 .collect();
+            assert_eq!(seen, expected, "{source}");
+        }
+    }
+
+    #[test]
+    fn when_lex_with_symbol_that_can_close_types_then_returns_its_rest_at_each_character() {
+        let cases = [
+            (">", vec![">"]),
+            (">=", vec![">=", "="]),
+            (">>", vec![">>", ">"]),
+            (">>=", vec![">>=", ">=", "="]),
+            (">>>=", vec![">>", ">>=", ">=", "="]),
+            ("> >", vec![">", ">"]),
+        ];
+        for (source, expected) in cases {
+            let tokens = lex(source);
+            let seen: Vec<_> = tokens.iter().map(|token| token.text).collect();
             assert_eq!(seen, expected, "{source}");
         }
     }

@@ -257,6 +257,9 @@ mod tests {
             ("enum E { A(T<u8) }", ")", ">"),
             ("enum E { A { a } }", "}", ":"),
             ("fn f() -> E { E:: }", "}", "a name"),
+            ("fn f() -> u8 { >> 1 }", ">>", "an expression"),
+            ("fn f(a: Vec<u8> >= 1) {}", ">=", ")"),
+            ("fn f(a: Vec<Vec<u8>>>= 1) {}", ">=", ")"),
             (
                 "fn f() -> u8 { if E::A { a: 1 } { 1 } else { 2 } }",
                 ":",
