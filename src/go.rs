@@ -996,6 +996,9 @@ impl Callee {
             Callee::Mod => write!(f, "{}.Mod", Package::Math),
             Callee::Sprint => write!(f, "{}.Sprint", Package::Fmt),
             Callee::Derived { derived, by } => f.write_str(&by.of_function(*derived)),
+            Callee::Conversion(
+                ty @ (Type::Pointer(_) | Type::Function { .. } | Type::Closure { .. }),
+            ) => write!(f, "({ty})"),
             Callee::Conversion(ty) => write!(f, "{ty}"),
             Callee::Constructor {
                 constructor,
@@ -3181,6 +3184,33 @@ mod tests {
             (Expr::Position(pointee()), "*a - 1"),
         ];
         for (expr, expected) in cases {
+            assert_eq!(expr.to_string(), expected);
+        }
+    }
+
+    #[test]
+    fn when_display_with_conversion_then_returns_parentheses_around_pointers_and_functions() {
+        let bool = || Box::new(Type::Bool);
+        let equality = Type::Function {
+            derived: Derived::Equality,
+            of: bool(),
+        };
+        let closure = Type::Closure {
+            parameters: vec![],
+            result: None,
+        };
+        let cases = [
+            (Type::Pointer(bool()), "(*bool)(true)"),
+            (equality, "(func(a, b bool) bool)(true)"),
+            (closure, "(func())(true)"),
+            (Type::Slice(bool()), "[]bool(true)"),
+            (Type::Bool, "bool(true)"),
+        ];
+        for (ty, expected) in cases {
+            let expr = Expr::Call {
+                callee: Callee::Conversion(ty),
+                arguments: vec![Expr::Bool(true)],
+            };
             assert_eq!(expr.to_string(), expected);
         }
     }
