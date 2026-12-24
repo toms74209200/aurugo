@@ -839,6 +839,13 @@ mod tests {
                 self.A = 2",
             ),
             (
+                "let b = || self.s.len(); self.s = \"b\"; b();",
+                "var self2 P = *self
+                var b func() uint = func() uint { return uint(len(self2.S)) }
+                self.S = \"b\"
+                _ = b()",
+            ),
+            (
                 "let c = (q(|| { self.a += 1; 1 }), *self);",
                 "var value uint8 = Q(func() uint8 {
                 self.A = add(self.A, 1)
@@ -851,7 +858,7 @@ mod tests {
         for (body, expected) in cases {
             let source = format!(
                 "fn q(mut a: impl FnMut() -> u8) -> u8 {{ a() }}
-                #[derive(Clone, Copy)] struct P {{ a: u8 }} impl P {{ fn f(&mut self) {{ {body} }} }}"
+                #[derive(Clone, Copy)] struct P {{ a: u8, s: &'static str }} impl P {{ fn f(&mut self) {{ {body} }} }}"
             );
             let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
             let package = format!("p{}", RandomState::new().hash_one("package"));
@@ -860,6 +867,105 @@ mod tests {
             let is_before = |line: &&str| !line.starts_with("func (self *P) F(");
             let lines = file.lines().skip_while(is_before).skip(1);
             let lines = lines.take_while(|line| *line != "}");
+            let found: Vec<&str> = lines.map(str::trim).collect();
+            let expected: Vec<&str> = expected.lines().map(str::trim).collect();
+            assert_eq!(found, expected, "{body}");
+        }
+    }
+
+    #[test]
+    fn when_closure_with_captured_references_that_are_replaced_then_returns_a_copy_only_while_it_is_used()
+     {
+        let cases = [
+            (
+                "(mut s: &'static str)",
+                "l(|| s.len(), { s = \"b\"; 1 });",
+                "var s2 string = s
+                        var value uint8
+                        {
+                            s = \"b\"
+                            value = 1
+                        }
+                        L(func() uint { return uint(len(s2)) }, value)",
+            ),
+            (
+                "(mut s: &'static str)",
+                "let b = || s.len(); l(b, { s = \"b\"; 1 });",
+                "var s2 string = s
+                        var b func() uint = func() uint { return uint(len(s2)) }
+                        var value uint8
+                        {
+                            s = \"b\"
+                            value = 1
+                        }
+                        L(b, value)",
+            ),
+            (
+                "(mut s: &'static str)",
+                "let b = |a: u8| s.len(); b({ s = \"b\"; 1 });",
+                "var s2 string = s
+                        var b func(uint8) uint = func(a uint8) uint { return uint(len(s2)) }
+                        var value uint8
+                        {
+                            s = \"b\"
+                            value = 1
+                        }
+                        _ = b(value)",
+            ),
+            (
+                "(mut r: R)",
+                "let b = || r.s.len(); r.set(\"b\"); b();",
+                "var r2 R = r
+                        var b func() uint = func() uint { return uint(len(r2.S)) }
+                        r.Set(\"b\")
+                        _ = b()",
+            ),
+            (
+                "(mut r: R)",
+                "r.run(|| r.s.len());",
+                "var r2 R = r
+                        r.Run(func() uint { return uint(len(r2.S)) })",
+            ),
+            (
+                "(mut s: &'static str)",
+                "let b = || s.len(); loop { b(); let mut c = || s = \"b\"; c(); }",
+                "var s2 string = s
+                        var b func() uint = func() uint { return uint(len(s2)) }
+                        for {
+                            _ = b()
+                            var c func() = func() {
+                                s = \"b\"
+                            }
+                            c()
+                        }",
+            ),
+            (
+                "(mut r: R)",
+                "let b = || r.s.len(); b(); r.set(\"b\");",
+                "var b func() uint = func() uint { return uint(len(r.S)) }
+                        _ = b()
+                        r.Set(\"b\")",
+            ),
+            (
+                "(mut s: &'static str)",
+                "l(|| s.len(), 1); s = \"b\";",
+                "L(func() uint { return uint(len(s)) }, 1)
+                        s = \"b\"",
+            ),
+        ];
+        for (signature, body, expected) in cases {
+            let source = format!(
+                "struct R {{ s: &'static str }}
+                impl R {{ fn set(&mut self, s: &'static str) {{ self.s = s; }} fn run(&mut self, b: impl Fn() -> usize) {{}} }}
+                fn l(a: impl Fn() -> usize, b: u8) {{}}
+                fn f{signature} {{ {body} }}"
+            );
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
+            let package = format!("p{}", RandomState::new().hash_one("package"));
+            let package: PackageName = package.parse().unwrap();
+            let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
+            let lines = file.lines().skip_while(|line| !line.starts_with("func F("));
+            let lines = lines.skip(1).take_while(|line| *line != "}");
             let found: Vec<&str> = lines.map(str::trim).collect();
             let expected: Vec<&str> = expected.lines().map(str::trim).collect();
             assert_eq!(found, expected, "{body}");

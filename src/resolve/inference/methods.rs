@@ -284,10 +284,14 @@ impl<'a> Inference<'a> {
                 let reason = Reason::Meaning { construct, name };
                 Error { line, reason }
             })?;
+            let arguments = self.arguments(line, rust_name, called, arguments)?;
+            self.replaced(&place);
+            self.uses
+                .extend(arguments.iter().map(|argument| argument.ty));
             let call = ChangingCall {
                 position,
                 method,
-                arguments: self.arguments(line, rust_name, called, arguments)?,
+                arguments,
             };
             return Ok(match &signature.result {
                 None => {

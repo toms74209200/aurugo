@@ -775,13 +775,7 @@ impl<'a> Inference<'a> {
                 receiver,
                 method,
                 arguments,
-            } => {
-                let started = self.changes.len();
-                let called = self.method(receiver, method, arguments, expected)?;
-                let changed = self.changes.get(started).copied();
-                self.changes.extend(changed);
-                Ok(called)
-            }
+            } => self.method(receiver, method, arguments, expected),
             syntax::Kind::Match { subject, arms } => self.matching(line, subject, arms, expected),
             syntax::Kind::Block(block) => self.block(block, expected),
             syntax::Kind::Path { path, fields }

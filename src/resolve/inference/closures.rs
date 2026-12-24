@@ -64,8 +64,8 @@ impl Inference<'_> {
             return Err(self.second_state(line, id));
         }
         self.reads.push(id);
-        self.uses.push(id);
         let ty = self.locals[id.0].1;
+        self.uses.push(ty);
         let kind = Kind::Local(id);
         Ok(Expr { ty, kind })
     }
@@ -116,7 +116,8 @@ impl Inference<'_> {
         }
         let arguments = arguments.iter().zip(types);
         let arguments = arguments.map(|(argument, ty)| self.typed(argument, ty));
-        let arguments = arguments.collect::<Result<_, _>>()?;
+        let arguments: Vec<OpenExpr> = arguments.collect::<Result<_, _>>()?;
+        self.uses.push(callee.ty);
         let callee = Callee::Value(Box::new(callee));
         let call = Call { callee, arguments };
         Ok(match slots.result.map(open) {
@@ -197,7 +198,7 @@ impl Inference<'_> {
             let is_shared = captured.capturing == Capturing::AsUsed
                 && self.changes[changes.clone()].contains(&of);
             if is_copied && is_shared {
-                let construct = "assignment before the last use of a closure that changes";
+                let construct = "replacement before the last use of a closure that changes";
                 let name = self.locals[of.0].0.clone();
                 let reason = Reason::Meaning { construct, name };
                 let line = captured.line;
@@ -209,11 +210,12 @@ impl Inference<'_> {
     }
 
     fn is_replaced_while_used(&self, captured: &Captured) -> bool {
-        let is_closure = |local: LocalId| {
-            let (_, ty) = self.unknowns.behind(self.locals[local.0].1);
+        let is_closure = |ty: Inferred| {
+            let (_, ty) = self.unknowns.behind(ty);
             matches!(ty, Value::Function(slots, _) if slots == captured.closure)
         };
-        let mut inside_others = self.captured.iter().map(|other| other.copied.of);
+        let inside_others = self.captured.iter();
+        let mut inside_others = inside_others.map(|other| self.locals[other.copied.of.0].1);
         let is_inside_other = inside_others.any(is_closure);
         let mut replaced = self.replaced[captured.replaced_until..].iter();
         replaced.any(|Replaced { local, used_before }| {
@@ -292,6 +294,7 @@ impl Inference<'_> {
 
         let visible = self.visible.len();
         let changes_before = self.changes.len();
+        let replaced_before = self.replaced.len();
         let first = LocalId(self.locals.len());
         let outside = std::mem::replace(&mut self.outside, first);
         let due = std::mem::replace(&mut self.due, due);
@@ -317,6 +320,16 @@ impl Inference<'_> {
         self.outside = outside;
         self.visible.truncate(visible);
 
+        let replaced = self.replaced[replaced_before..].iter();
+        let replaced = replaced.map(|replaced| {
+            let of_loops = self.loops.iter().map(|enclosing| enclosing.used_before);
+            Replaced {
+                local: replaced.local,
+                used_before: of_loops.chain([self.uses.len()]).collect(),
+            }
+        });
+        let replaced: Vec<_> = replaced.collect();
+        self.replaced.extend(replaced);
         let changes_inside = changes_before..self.changes.len();
         let changed = self.changes[changes_inside.clone()].iter();
         let used = reads.iter().chain(changed.clone());
@@ -324,7 +337,10 @@ impl Inference<'_> {
         let changing = self.changing;
         let is_own = |local: &LocalId| changing != Some(*local);
         let captured = used.filter(of_outside).copied();
-        let captured: BTreeSet<LocalId> = captured.filter(is_own).collect();
+        let captured: BTreeSet<LocalId> = match source.capturing {
+            Capturing::AsUsed => captured.collect(),
+            Capturing::ByMove => captured.filter(is_own).collect(),
+        };
         let changed: BTreeSet<LocalId> = changed.filter(of_outside).copied().collect();
         let read: HashSet<LocalId> = reads.iter().copied().collect();
         self.reads.extend(reads);
@@ -470,7 +486,7 @@ mod tests {
     #[test]
     fn when_resolve_with_unsupported_use_of_closure_then_returns_construct_with_its_line() {
         let copy = "copy of a closure that changes what it captured";
-        let assignment = "assignment before the last use of a closure that changes";
+        let assignment = "replacement before the last use of a closure that changes";
         let cases = [
             (
                 "let own = move || n += 1; let a = own;\nown();",
@@ -509,6 +525,32 @@ mod tests {
                 "let a =\n|| { v.push(1); v }; let b = &a; v = vec![]; b();",
                 assignment,
                 "v",
+            ),
+            (
+                "m(\n|| { v.push(1); v }, { v = vec![]; 1 });",
+                assignment,
+                "v",
+            ),
+            (
+                "let a =\n|| { v.push(1); v }; m(a, { v = vec![]; 1 });",
+                assignment,
+                "v",
+            ),
+            (
+                "let a =\n|b: u8| { v.push(b); v }; a({ v = vec![]; 1 });",
+                assignment,
+                "v",
+            ),
+            (
+                "let a =\n|| { r.n = 1; r.q.a }; r.q.set(2); a();",
+                assignment,
+                "r",
+            ),
+            ("r.q.run(\n|| { r.n = 1; r.q.a });", assignment, "r"),
+            (
+                "let a =\n|| { r.n = 1; r.q.a }; loop { a(); let b = || r.q.a = 2; b(); }",
+                assignment,
+                "r",
             ),
             (
                 "let a = || {}; let b = &a;\ni(b);",

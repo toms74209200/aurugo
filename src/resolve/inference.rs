@@ -216,7 +216,7 @@ struct Inference<'a> {
     read_in_guards: Vec<LocalId>,
     changes: Vec<LocalId>,
     replaced: Vec<Replaced>,
-    uses: Vec<LocalId>,
+    uses: Vec<Inferred>,
     captured: Vec<Captured>,
     shared: HashSet<LocalId>,
     moved: HashSet<LocalId>,
@@ -815,7 +815,10 @@ impl<'a> Inference<'a> {
             let ty = self.unknowns.declared(argument.line, ty, within);
             self.typed(argument, ty)
         });
-        arguments.collect()
+        let arguments: Vec<OpenExpr> = arguments.collect::<Result<_, _>>()?;
+        self.uses
+            .extend(arguments.iter().map(|argument| argument.ty));
+        Ok(arguments)
     }
 
     fn calculated(

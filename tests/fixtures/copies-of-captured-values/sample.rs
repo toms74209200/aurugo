@@ -23,7 +23,47 @@ fn call(mut f: impl FnMut() -> i32) -> i32 {
 fn with(f: impl FnOnce(i32) -> i32) -> i32 {
     f(3)
 }
+struct Label {
+    text: &'static str,
+}
+impl Label {
+    fn set(&mut self, text: &'static str) {
+        self.text = text;
+    }
+}
+fn tenfold(a: impl Fn() -> usize, b: usize) -> usize {
+    a() * 10 + b
+}
+fn replaced_references() {
+    let mut text = "a";
+    println!(
+        "{}",
+        tenfold(|| text.len(), {
+            text = "bbb";
+            1
+        })
+    );
+    let mut text = "a";
+    let size = || text.len();
+    println!(
+        "{}",
+        tenfold(size, {
+            text = "bbb";
+            1
+        })
+    );
+    let mut label = Label { text: "a" };
+    let size = || label.text.len();
+    label.set("bbb");
+    println!("{} {}", size(), label.text);
+    let mut label = Label { text: "a" };
+    let size = || label.text.len();
+    let mut set = || label.set("bbb");
+    set();
+    println!("{} {}", size(), label.text);
+}
 pub fn run() {
+    replaced_references();
     let mut p = P { n: 1, m: 2 };
     let mut f = move || p.inc();
     println!("{} {} {}", f(), f(), p.n);
