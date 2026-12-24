@@ -303,6 +303,7 @@ pub(crate) enum Kind {
         magnitude: u128,
         suffix: Option<String>,
     },
+    Character(char),
     Text(String),
     Local(String),
     Borrow(Box<Expr>),
@@ -498,8 +499,8 @@ pub(crate) enum PatternForm {
     Reference(Box<Pattern>),
     Grouped(Box<AtLeastOne<Pattern>>),
     Bool(bool),
-    Integer(Number),
-    Range(Range<Number>),
+    Literal(Literal),
+    Range(Range<Literal>),
     Text(String),
     Path {
         path: Path,
@@ -512,6 +513,12 @@ pub(crate) enum Capture {
     Itself,
     Value,
     Reference,
+}
+
+#[derive(Debug, PartialEq)]
+pub(crate) enum Literal {
+    Integer(Number),
+    Character(char),
 }
 
 #[derive(Debug, PartialEq)]

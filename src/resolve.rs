@@ -1148,6 +1148,7 @@ fn defined(ty: &Type) -> Vec<TypeId> {
         }
         Type::Bool
         | Type::Integer(_)
+        | Type::Char
         | Type::Str
         | Type::String
         | Type::Object(_)
@@ -1164,6 +1165,7 @@ fn contained(ty: &Type) -> Option<TypeId> {
         Type::Reference(to) => contained(to),
         Type::Bool
         | Type::Integer(_)
+        | Type::Char
         | Type::Str
         | Type::String
         | Type::Object(_)
@@ -1281,6 +1283,7 @@ fn type_of_item(
     };
     let found = match (library, integer(library), arguments) {
         ("bool", _, []) => Type::Bool,
+        ("char", _, []) => Type::Char,
         ("String", _, []) => Type::String,
         (_, Some(integer), []) => Type::Integer(integer),
         ("Box", _, [object @ syntax::Type::Object(_)]) => return ty(types, object).map(Some),
@@ -1298,7 +1301,7 @@ fn type_of_item(
                 _ => Type::HashMap(first, second),
             }
         }
-        ("bool" | "String" | "Option" | "Result" | "Vec" | "HashMap" | HASH_MAP, _, _)
+        ("bool" | "char" | "String" | "Option" | "Result" | "Vec" | "HashMap" | HASH_MAP, _, _)
         | (_, Some(_), _) => return Err(unsupported("number of type arguments for")),
         _ => return Ok(None),
     };
@@ -1349,6 +1352,7 @@ mod tests {
             ("u32", Type::Integer(Integer::U32)),
             ("u64", Type::Integer(Integer::U64)),
             ("usize", Type::Integer(Integer::Usize)),
+            ("char", Type::Char),
             ("String", Type::String),
             ("&str", Type::Str),
             ("&String", Type::Reference(Rc::new(Type::String))),
@@ -2866,7 +2870,7 @@ mod tests {
     fn when_resolve_with_unsupported_meaning_then_returns_construct() {
         let cases = [
             ("fn f(a: f64) -> bool { true }", "type", "f64"),
-            ("enum E { A(char) }", "type", "char"),
+            ("enum E { A(u128) }", "type", "u128"),
             ("fn f(a: Rc<u8>) -> bool { true }", "type", "Rc"),
             (
                 "fn f(a: std::rc::Rc<u8>) -> bool { true }",
@@ -2880,7 +2884,7 @@ mod tests {
             ),
             ("use a::Vec;", "use of", "a::Vec"),
             ("fn f() -> usize { a!() }", "macro", "a"),
-            ("fn f(a: u8) { a as char; }", "type", "char"),
+            ("fn f(a: u8) { a as u128; }", "type", "u128"),
             ("fn f(a: u8) { a as bool; }", "cast to", "bool"),
             ("fn f<T>(a: u8) { a as T; }", "cast to", "T"),
             ("fn f<T>(a: T) { a as u8; }", "cast of", "T"),
@@ -3136,7 +3140,7 @@ mod tests {
                 "number of type arguments for",
                 "S",
             ),
-            ("enum E { A { a: char } }", "type", "char"),
+            ("enum E { A { a: u128 } }", "type", "u128"),
             ("#[derive(Serialize)] enum E {}", "derive of", "Serialize"),
             (
                 "enum E { A } fn f(a: E) -> bool { a == a }",
@@ -3282,6 +3286,13 @@ mod tests {
             ("struct S { a: u8 } fn f(s: S) -> u8 { s.b }", "field", "b"),
             ("struct S { a: u8 } fn f(s: &S) -> u8 { s.b }", "field", "b"),
             ("fn f(a: bool) -> bool { a.b }", "field of a bool", "b"),
+            ("fn f(a: char) -> bool { a.b }", "field of a char", "b"),
+            ("fn f(a: char) { a.b(); }", "method of a char", "b"),
+            (
+                "fn f(a: char<u8>) {}",
+                "number of type arguments for",
+                "char",
+            ),
             ("fn f(a: u8) -> bool { a.b }", "field of an integer", "b"),
             ("fn f() -> bool { 1.b }", "field of an integer", "b"),
             ("fn f(a: String) -> bool { a.b }", "field of a string", "b"),
@@ -3300,7 +3311,7 @@ mod tests {
             ),
             ("fn f() -> f64 { a }", "type", "f64"),
             ("fn f(a: str) -> bool { true }", "type", "str"),
-            ("fn f() -> bool { let a: char = b; true }", "type", "char"),
+            ("fn f() -> bool { let a: u128 = b; true }", "type", "u128"),
             ("fn f() -> bool { 1u128 == 2 }", "type", "u128"),
             ("fn f() -> bool { b }", "name", "b"),
             ("fn f() -> bool { let b = b; true }", "name", "b"),

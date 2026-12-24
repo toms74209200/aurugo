@@ -7,7 +7,7 @@ use crate::library::Constructor;
 use crate::names::ExportedName;
 use crate::primitive::{Limit, Range, Sign};
 use crate::program::{
-    Arm, Binding, Case, Constant, Constructed, Control, Inside, Kind, LastArm, Let, LocalId,
+    Arm, Binding, Case, Constant, Constructed, Control, Ends, Inside, Kind, LastArm, Let, LocalId,
     Number, Pattern, Statement, Storage, Tried,
 };
 use crate::resolve::inference::statements::{End, Evaluated, discarded};
@@ -152,16 +152,24 @@ impl Case<Inferred> {
             (Case::Parts { inside, .. }, Case::Parts { inside: others, .. }) => {
                 meet_inside(inside.iter(), &others.iter().collect::<Vec<_>>())
             }
-            (Case::Constant(Constant::Integer(number)), Case::Range(range))
-            | (Case::Range(range), Case::Constant(Constant::Integer(number))) => {
-                let only = Range::To {
-                    start: Some(*number),
-                    limit: Limit::Included,
-                    end: *number,
-                };
-                range.meets(&only)
+            (Case::Constant(Constant::Integer(number)), Case::Range(Ends::Integers(range)))
+            | (Case::Range(Ends::Integers(range)), Case::Constant(Constant::Integer(number))) => {
+                range.meets(&Range::only(*number))
             }
-            (Case::Range(range), Case::Range(other)) => range.meets(other),
+            (
+                Case::Constant(Constant::Character(character)),
+                Case::Range(Ends::Characters(range)),
+            )
+            | (
+                Case::Range(Ends::Characters(range)),
+                Case::Constant(Constant::Character(character)),
+            ) => range.meets(&Range::only(*character)),
+            (Case::Range(Ends::Integers(range)), Case::Range(Ends::Integers(other))) => {
+                range.meets(other)
+            }
+            (Case::Range(Ends::Characters(range)), Case::Range(Ends::Characters(other))) => {
+                range.meets(other)
+            }
             (Case::Constant(constant), Case::Constant(other)) if constant != other => false,
             _ => true,
         }
@@ -189,15 +197,23 @@ fn meet_inside<'a>(
     })
 }
 
-impl Range<Number> {
-    fn start(&self) -> Option<Number> {
+impl<End: Copy + PartialOrd> Range<End> {
+    fn only(end: End) -> Self {
+        Range::To {
+            start: Some(end),
+            limit: Limit::Included,
+            end,
+        }
+    }
+
+    fn start(&self) -> Option<End> {
         match self {
             Range::From(start) => Some(*start),
             Range::To { start, .. } => *start,
         }
     }
 
-    fn reaches(&self, start: Option<Number>) -> bool {
+    fn reaches(&self, start: Option<End>) -> bool {
         match (self, start) {
             (Range::From(_), _) | (_, None) => true,
             (Range::To { limit, end, .. }, Some(start)) => match limit {
@@ -355,9 +371,12 @@ impl Reached {
 
 fn is_same_each_time(guard: &OpenExpr) -> bool {
     match &guard.kind {
-        Kind::Bool(_) | Kind::Integer { .. } | Kind::Text(_) | Kind::Local(_) | Kind::Unit(_) => {
-            true
-        }
+        Kind::Bool(_)
+        | Kind::Integer { .. }
+        | Kind::Character(_)
+        | Kind::Text(_)
+        | Kind::Local(_)
+        | Kind::Unit(_) => true,
         Kind::Borrow(operand)
         | Kind::Dereference(operand)
         | Kind::Not(operand)
@@ -632,9 +651,13 @@ impl Inference<'_> {
             syntax::PatternForm::Bool(value) => {
                 (Value::Bool, Case::Constant(Constant::Bool(*value)))
             }
-            syntax::PatternForm::Integer(number) => {
+            syntax::PatternForm::Literal(syntax::Literal::Integer(number)) => {
                 let (ty, number) = self.number(line, number)?;
                 (ty, Case::Constant(Constant::Integer(number)))
+            }
+            syntax::PatternForm::Literal(syntax::Literal::Character(character)) => {
+                let value = Constant::Character(*character);
+                (Value::Char, Case::Constant(value))
             }
             syntax::PatternForm::Range(range) => {
                 let (ty, range) = self.range(line, range)?;
@@ -741,15 +764,34 @@ impl Inference<'_> {
     fn range(
         &mut self,
         line: usize,
-        source: &Range<syntax::Number>,
-    ) -> Result<(Value, Range<Number>), Error> {
-        let ty = Value::OpenInteger(self.unknowns.integer(None));
-        let range = source.try_map(|end| {
-            let (of_end, end) = self.number(line, end)?;
-            self.coerce(line, Inferred::Value(of_end), Inferred::Value(ty))?;
-            Ok(end)
-        })?;
-        Ok((ty, range))
+        source: &Range<syntax::Literal>,
+    ) -> Result<(Value, Ends), Error> {
+        let mistyped = || {
+            let reason = Reason::Types;
+            Error { line, reason }
+        };
+        let (Range::From(end) | Range::To { end, .. }) = source;
+        Ok(match end {
+            syntax::Literal::Integer(_) => {
+                let ty = Value::OpenInteger(self.unknowns.integer(None));
+                let range = source.try_map(|end| {
+                    let syntax::Literal::Integer(end) = end else {
+                        return Err(mistyped());
+                    };
+                    let (of_end, end) = self.number(line, end)?;
+                    self.coerce(line, Inferred::Value(of_end), Inferred::Value(ty))?;
+                    Ok(end)
+                });
+                (ty, Ends::Integers(range?))
+            }
+            syntax::Literal::Character(_) => {
+                let range = source.try_map(|end| match end {
+                    syntax::Literal::Character(end) => Ok(*end),
+                    syntax::Literal::Integer(_) => Err(mistyped()),
+                });
+                (Value::Char, Ends::Characters(range?))
+            }
+        })
     }
 
     fn construction_pattern(
@@ -915,7 +957,11 @@ mod tests {
             sign: Sign::Positive,
             magnitude,
         };
-        let to = |start, limit, end| Case::Range(Range::To { start, limit, end });
+        let to = |start, limit, end| {
+            let range = Range::To { start, limit, end };
+            Case::Range(Ends::Integers(range))
+        };
+        let character = |value| Case::Constant(Constant::Character(value));
         let bool = |value| Case::Constant(Constant::Bool(value));
         let text = |value: &str| Case::Constant(Constant::Text(value.to_string()));
         let unit = |text| Case::Constant(Constant::Unit(name(text)));
@@ -953,7 +999,17 @@ mod tests {
             ("i8", "1..=2", only(to(Some(at(1)), Limit::Included, at(2)))),
             ("i8", "-0..2", only(to(Some(at(0)), Limit::Excluded, at(2)))),
             ("i8", "..=2i8", only(to(None, Limit::Included, at(2)))),
-            ("&i8", "1..", only(Case::Range(Range::From(at(1))))),
+            ("&i8", "1..", {
+                only(Case::Range(Ends::Integers(Range::From(at(1)))))
+            }),
+            (
+                "char",
+                "'a' | '\\n'",
+                either(character('a'), character('\n')),
+            ),
+            ("char", "'a'..", {
+                only(Case::Range(Ends::Characters(Range::From('a'))))
+            }),
             ("bool", "true", only(bool(true))),
             ("&str", "\"a\"", only(text("a"))),
             ("U", "U::A", only(unit("UA"))),
@@ -1434,6 +1490,8 @@ mod tests {
             ("u8", "0 | 1..=3 | 4..6 | 6.. if g()"),
             ("u8", "..2 | 2 if g()"),
             ("i8", "..=-3 | -2..=-1 | 0 if g()"),
+            ("char", "'a' | 'b'..='c' | 'd'.. if g()"),
+            ("char", "'a' | _ if a != 'b'"),
         ];
         for (ty, arm) in cases {
             let source = format!(
@@ -1463,6 +1521,8 @@ mod tests {
             ("u8", "..1\n| ..=9 if g()"),
             ("i8", "-5..=-2\n| -3 if g()"),
             ("i8", "-1\n| -1..5 if g()"),
+            ("char", "'b'\n| 'a'..='c' if g()"),
+            ("char", "'a'..='c'\n| 'c'.. if g()"),
             ("E", "E::A(c, _)\n| E::A(_, c) if c == 1"),
             ("N", "N::A(c) | N::B(S(c, _)\n| S(_, c)) if c == 1"),
             ("N", "N::A(c) | N::B(S(c, 1)\n| S(1, c)) if c == 1"),
@@ -1912,6 +1972,10 @@ mod tests {
             ("0 => 1,\n&1 => 2", 3),
             ("0 => 1,\n1i8.. => 2", 3),
             ("0 => 1,\n1u8..=2i8 => 2", 3),
+            ("0 => 1,\n'a' => 2", 3),
+            ("0 => 1,\n'a'.. => 2", 3),
+            ("0 => 1,\n'a'..=2 => 2", 3),
+            ("0 => 1,\n1..='b' => 2", 3),
             ("0 => 1,\nNone => 2", 3),
             ("0 => 1,\nOk(_) => 2", 3),
         ];

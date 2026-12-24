@@ -143,6 +143,7 @@ impl From<ExportedName> for Instance {
 pub(crate) enum Type {
     Bool,
     Integer(Integer),
+    Rune,
     String,
     Named(Instance),
     Option(Box<Type>),
@@ -342,6 +343,7 @@ pub(crate) enum Expr {
         sign: Sign,
         magnitude: u128,
     },
+    Character(char),
     Text(String),
     Local(LocalName),
     Pointee(LocalName),
@@ -1344,6 +1346,7 @@ impl Display for Type {
             Type::Integer(Integer::U32) => Predeclared::Uint32,
             Type::Integer(Integer::U64) => Predeclared::Uint64,
             Type::Integer(Integer::Usize) => Predeclared::Uint,
+            Type::Rune => Predeclared::Rune,
             Type::String => Predeclared::String,
             Type::Named(name) => return write!(f, "{name}"),
             Type::Option(value) => {
@@ -1843,10 +1846,11 @@ impl Display for Expr {
     }
 }
 
-fn write_escaped(f: &mut Formatter<'_>, text: &str) -> Result {
+fn write_escaped(f: &mut Formatter<'_>, quote: char, text: &str) -> Result {
     for character in text.chars() {
         match character {
-            '"' | '\\' => write!(f, "\\{character}")?,
+            '\\' => f.write_str("\\\\")?,
+            character if character == quote => write!(f, "\\{character}")?,
             '\n' => f.write_str("\\n")?,
             '\r' => f.write_str("\\r")?,
             '\t' => f.write_str("\\t")?,
@@ -1876,7 +1880,7 @@ fn write_format(f: &mut Formatter<'_>, format: &[Format], depth: Depth) -> Resul
     f.write_str("\"")?;
     for part in format {
         match part {
-            Format::Text(text) => write_escaped(f, &text.replace('%', "%%"))?,
+            Format::Text(text) => write_escaped(f, '"', &text.replace('%', "%%"))?,
             Format::Value(verb, _) => write!(f, "%{verb}")?,
             Format::Padded(padded, width, verb, _) => {
                 let flag = match padded {
@@ -1958,6 +1962,7 @@ impl Expr {
             }
             Expr::Bool(_)
             | Expr::Integer { .. }
+            | Expr::Character(_)
             | Expr::Text(_)
             | Expr::Local(_)
             | Expr::Pointee(_)
@@ -2052,6 +2057,7 @@ impl Expr {
                 part,
                 Expr::Bool(_)
                     | Expr::Integer { .. }
+                    | Expr::Character(_)
                     | Expr::Text(_)
                     | Expr::Constant(_)
                     | Expr::Not(_)
@@ -2080,6 +2086,7 @@ impl Expr {
         match self {
             Expr::Bool(_)
             | Expr::Integer { .. }
+            | Expr::Character(_)
             | Expr::Text(_)
             | Expr::Local(_)
             | Expr::Pointee(_)
@@ -2182,9 +2189,14 @@ impl Expr {
                 sign: Sign::Negative,
                 magnitude,
             } => write!(f, "-{magnitude}"),
+            Expr::Character(value) => {
+                f.write_str("'")?;
+                write_escaped(f, '\'', &value.to_string())?;
+                f.write_str("'")
+            }
             Expr::Text(value) => {
                 f.write_str("\"")?;
-                write_escaped(f, value)?;
+                write_escaped(f, '"', value)?;
                 f.write_str("\"")
             }
             Expr::Local(name) => write!(f, "{name}"),
@@ -2375,6 +2387,7 @@ mod tests {
             (Type::Integer(Integer::U32), "uint32"),
             (Type::Integer(Integer::U64), "uint64"),
             (Type::Integer(Integer::Usize), "uint"),
+            (Type::Rune, "rune"),
             (Type::String, "string"),
         ];
         for (ty, expected) in cases {
@@ -2762,6 +2775,23 @@ mod tests {
         ];
         for (value, expected) in cases {
             assert_eq!(Expr::Text(value.to_string()).to_string(), expected);
+        }
+    }
+
+    #[test]
+    fn when_display_with_character_then_returns_escapes_for_its_quote_only() {
+        let cases = [
+            ('a', "'a'"),
+            ('"', "'\"'"),
+            ('\'', r"'\''"),
+            ('\\', r"'\\'"),
+            ('\n', r"'\n'"),
+            ('\0', r"'\u0000'"),
+            ('\u{200d}', r"'\u200d'"),
+            ('😀', "'😀'"),
+        ];
+        for (value, expected) in cases {
+            assert_eq!(Expr::Character(value).to_string(), expected);
         }
     }
 

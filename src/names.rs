@@ -155,6 +155,7 @@ names_of_go!(Predeclared {
     Len "len",
     New "new",
     Panic "panic",
+    Rune "rune",
     String "string",
     True "true",
     Uint "uint",

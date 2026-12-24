@@ -177,6 +177,7 @@ fn ty(named: Named<'_>, written: &Type) -> go::Type {
     match written {
         Type::Bool => go::Type::Bool,
         Type::Integer(integer) => go::Type::Integer(*integer),
+        Type::Char => go::Type::Rune,
         Type::Str | Type::String => go::Type::String,
         Type::Defined(id, _) => {
             go::Type::Named(item(named, written, &named.definitions[id.0].name))
@@ -216,6 +217,7 @@ fn name_of_value(ty: &Type) -> &'static str {
         Type::Result(..) => "result",
         Type::Bool
         | Type::Integer(_)
+        | Type::Char
         | Type::Str
         | Type::String
         | Type::Defined(..)
@@ -260,6 +262,7 @@ fn member(receiver: go::Expr, field: &StoredField) -> go::Expr {
 fn is_exact(value: &go::Expr, expected: &go::Type) -> bool {
     match value {
         go::Expr::Integer { .. } => *expected == go::Type::Integer(Integer::Isize),
+        go::Expr::Character(_) => *expected == go::Type::Rune,
         go::Expr::Struct { item, .. } => *expected == go::Type::Named(item.clone()),
         _ => true,
     }
@@ -382,6 +385,7 @@ fn form(source: &Expr<Type>) -> Form {
     let operands = match &source.kind {
         Kind::Bool(_)
         | Kind::Integer { .. }
+        | Kind::Character(_)
         | Kind::Text(_)
         | Kind::Local(_)
         | Kind::Unit(_)
@@ -827,6 +831,7 @@ impl Lowering<'_, '_> {
                 sign: *sign,
                 magnitude: *magnitude,
             }),
+            Kind::Character(value) => plain(go::Expr::Character(*value)),
             Kind::Text(value) => plain(go::Expr::Text(value.clone())),
             Kind::Local(local) => plain(self.value_of(*local)),
             Kind::Unit(name) => plain(go::Expr::Constant(name.clone())),
@@ -1683,6 +1688,7 @@ mod tests {
             ("a == Some(1)", "a == Some(uint8(1))"),
             ("&a == &None", "a == None[uint8]()"),
             ("Some(1isize) == None", "Some(1) == None[int]()"),
+            ("Some('b') == None", "Some('b') == None[rune]()"),
             (
                 "&Ok(\"\") == &Err(true)",
                 "Ok[bool](\"\") == Err[string](true)",
@@ -2074,6 +2080,7 @@ mod tests {
                     magnitude: 128,
                 },
             ),
+            (Kind::Character('b'), go::Expr::Character('b')),
             (
                 Kind::Local(LocalId(0)),
                 go::Expr::Local(Scope::default().introduce("a")),
@@ -3255,6 +3262,7 @@ mod tests {
                 Type::Integer(Integer::Usize),
                 go::Type::Integer(Integer::Usize),
             ),
+            (Type::Char, go::Type::Rune),
             (Type::String, go::Type::String),
             (Type::Str, go::Type::String),
             (Type::Reference(Rc::new(Type::String)), go::Type::String),

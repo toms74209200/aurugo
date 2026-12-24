@@ -1305,6 +1305,10 @@ impl<'a> Inference<'a> {
                     },
                 })
             }
+            syntax::Kind::Character(value) => Ok(Expr {
+                ty: Inferred::Value(Value::Char),
+                kind: Kind::Character(*value),
+            }),
             syntax::Kind::Text(value) => Ok(Expr {
                 ty: Inferred::Value(Value::Str),
                 kind: Kind::Text(value.clone()),
@@ -1356,7 +1360,8 @@ impl<'a> Inference<'a> {
                         ty: Inferred::Value(value),
                         kind: Kind::Not(Box::new(operand)),
                     }),
-                    Value::Str
+                    Value::Char
+                    | Value::Str
                     | Value::String
                     | Value::Defined(..)
                     | Value::Object(_)
@@ -1535,6 +1540,7 @@ impl<'a> Inference<'a> {
                     Value::Parameter(_) => "field of a type parameter",
                     Value::Bool => "field of a bool",
                     Value::Integer(_) | Value::OpenInteger(_) => "field of an integer",
+                    Value::Char => "field of a char",
                     Value::Str | Value::String => "field of a string",
                     Value::Option(_) => "field of an Option",
                     Value::Result(..) => "field of a Result",

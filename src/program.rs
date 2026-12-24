@@ -255,6 +255,7 @@ impl Function {
 pub(crate) enum Type {
     Bool,
     Integer(Integer),
+    Char,
     Str,
     String,
     Defined(TypeId, Vec<Rc<Type>>),
@@ -290,6 +291,7 @@ impl Type {
         match self {
             Type::Bool
             | Type::Integer(_)
+            | Type::Char
             | Type::Str
             | Type::String
             | Type::Object(_)
@@ -566,6 +568,7 @@ pub(crate) enum Kind<T, I = Integer> {
         sign: Sign,
         magnitude: u128,
     },
+    Character(char),
     Text(String),
     Local(LocalId),
     Borrow(Box<Expr<T, I>>),
@@ -775,6 +778,7 @@ pub(crate) struct LastArm<T, I = Integer> {
 pub(crate) enum Constant {
     Bool(bool),
     Integer(Number),
+    Character(char),
     Text(String),
     Unit(ExportedName),
 }
@@ -803,9 +807,15 @@ impl PartialOrd for Number {
 }
 
 #[derive(Debug, PartialEq)]
+pub(crate) enum Ends {
+    Integers(Range<Number>),
+    Characters(Range<char>),
+}
+
+#[derive(Debug, PartialEq)]
 pub(crate) enum Case<T> {
     Constant(Constant),
-    Range(Range<Number>),
+    Range(Ends),
     Constructed(Constructed<Box<Pattern<T>>, ()>),
     Variant {
         of: T,
@@ -1335,6 +1345,7 @@ impl<T, I> Expr<T, I> {
         let inside = match &self.kind {
             Kind::Bool(_)
             | Kind::Integer { .. }
+            | Kind::Character(_)
             | Kind::Text(_)
             | Kind::Local(_)
             | Kind::Unit(_)
@@ -1409,6 +1420,7 @@ impl<T, I> Expr<T, I> {
                 sign,
                 magnitude,
             },
+            Kind::Character(value) => Kind::Character(value),
             Kind::Text(value) => Kind::Text(value),
             Kind::Local(local) => Kind::Local(local),
             Kind::Borrow(operand) => Kind::Borrow(Box::new(operand.map(ty, integer, read))),

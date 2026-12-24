@@ -36,9 +36,9 @@ mod tests {
     };
     use crate::syntax::{
         Argument, Arm, Block, Bound, BoundArgument, Bounded, Capture, Content, Definition,
-        Elements, Expr, Field, Fields, Function, Generics, Imported, Kind, Let, Listed, LoopForm,
-        Macro, Message, Module, ModuleBody, ModuleItems, Name, NamedType, Number, Object, Over,
-        Parameter, ParameterType, Path, Pattern, PatternForm, Piece, QualifiedName, Receiver,
+        Elements, Expr, Field, Fields, Function, Generics, Imported, Kind, Let, Listed, Literal,
+        LoopForm, Macro, Message, Module, ModuleBody, ModuleItems, Name, NamedType, Number, Object,
+        Over, Parameter, ParameterType, Path, Pattern, PatternForm, Piece, QualifiedName, Receiver,
         Segment, Signature, Statement, Type, Use, Variables, Variant, VariantForm, Visibility,
         Visible,
     };
@@ -320,7 +320,7 @@ mod tests {
             ("fn f() { a = ; }", ";", "an expression"),
             ("fn f() { _ = a; }", "_", "an expression"),
             ("fn f() -> bool { let (a, b) = c; true }", ",", ")"),
-            ("fn f() -> bool { 'a' }", "'a'", "an expression"),
+            ("fn f() -> bool { b'a' }", "b'a'", "an expression"),
             ("fn f() -> bool { a == 1.0 }", "1.0", "an expression"),
             ("fn f() -> bool { a == | b }", "|", "an expression"),
             ("fn f() -> bool { loop }", "}", "{"),
@@ -363,10 +363,10 @@ mod tests {
                 "an expression",
             ),
             ("fn f() -> u8 { match a { b if c, => 1 } }", ",", "=>"),
-            ("fn f() -> u8 { match a { 1..=b => 1 } }", "b", "an integer"),
-            ("fn f() -> u8 { match a { ..=b => 1 } }", "b", "an integer"),
-            ("fn f() -> u8 { match a { 1..= => 1 } }", "=>", "an integer"),
-            ("fn f() -> u8 { match a { .. => 1 } }", "=>", "an integer"),
+            ("fn f() -> u8 { match a { 1..=b => 1 } }", "b", "a literal"),
+            ("fn f() -> u8 { match a { ..=b => 1 } }", "b", "a literal"),
+            ("fn f() -> u8 { match a { 1..= => 1 } }", "=>", "a literal"),
+            ("fn f() -> u8 { match a { .. => 1 } }", "=>", "a literal"),
             ("fn f() -> u8 { match a { b..=1 => 1 } }", "..=", "=>"),
             ("fn f() -> u8 { match a { 1..b => 1 } }", "b", "=>"),
             ("fn f() -> u8 { match a { S(..2 b) => 1 } }", "b", ")"),
@@ -395,7 +395,11 @@ mod tests {
             ("fn f() -> u8 { match a { (b, c) => 1 } }", ",", ")"),
             ("fn f() -> u8 { match a { () => 1 } }", ")", "a pattern"),
             ("fn f() -> u8 { match a { [b] => 1 } }", "[", "a pattern"),
-            ("fn f() -> u8 { match a { 'b' => 1 } }", "'b'", "a pattern"),
+            (
+                "fn f() -> u8 { match a { b'b' => 1 } }",
+                "b'b'",
+                "a pattern",
+            ),
             ("fn f() -> u8 { match a { S(b => 1 } }", "=>", ")"),
             ("fn f() -> u8 { match a { S { 0 } => 1 } }", "}", ":"),
             ("fn f() -> u8 { a b }", "b", "}"),
@@ -819,6 +823,30 @@ mod tests {
             let expected = Err(Error { line: 1, reason });
             assert_eq!(parse(0, source), expected, "{source}");
         }
+    }
+
+    #[test]
+    fn when_parse_with_characters_beside_lifetimes_then_returns_each_as_a_value() {
+        let source = "fn f<'a>(a: &'a str) -> char { 'a: loop { break 'a 'b'; } }";
+        let functions = parse(0, source).unwrap().items.functions;
+        let value = functions[0].item.body.value.as_ref().unwrap();
+        let expected = Statement::Expression(Expr {
+            line: 1,
+            kind: Kind::Break {
+                label: Some(Name {
+                    line: 1,
+                    text: "a".to_string(),
+                }),
+                value: Some(Box::new(Expr {
+                    line: 1,
+                    kind: Kind::Character('b'),
+                })),
+            },
+        });
+        assert!(
+            matches!(&value.kind, Kind::Loop { body, .. } if body.statements == [expected]),
+            "{value:?}"
+        );
     }
 
     #[test]
@@ -1689,10 +1717,12 @@ mod tests {
             name: "a".to_string(),
             inside: boxed(inside),
         };
-        let number = |sign, magnitude, suffix: Option<&str>| Number {
-            sign,
-            magnitude,
-            suffix: suffix.map(str::to_string),
+        let number = |sign, magnitude, suffix: Option<&str>| {
+            Literal::Integer(Number {
+                sign,
+                magnitude,
+                suffix: suffix.map(str::to_string),
+            })
         };
         let one = || number(Sign::Positive, 1, None);
         let to = |start, limit, end| PatternForm::Range(Range::To { start, limit, end });
@@ -1711,9 +1741,9 @@ mod tests {
             ("a", binding("a")),
             ("true", PatternForm::Bool(true)),
             ("false", PatternForm::Bool(false)),
-            ("1", PatternForm::Integer(one())),
+            ("1", PatternForm::Literal(one())),
             ("-1i8", {
-                PatternForm::Integer(number(Sign::Negative, 1, Some("i8")))
+                PatternForm::Literal(number(Sign::Negative, 1, Some("i8")))
             }),
             ("1..=2u8", {
                 let end = number(Sign::Positive, 2, Some("u8"));
@@ -1728,6 +1758,11 @@ mod tests {
                 to(None, Limit::Included, number(Sign::Negative, 3, None))
             }),
             ("..1", to(None, Limit::Excluded, one())),
+            ("'a'", PatternForm::Literal(Literal::Character('a'))),
+            ("'a'..='z'", {
+                let start = Some(Literal::Character('a'));
+                to(start, Limit::Included, Literal::Character('z'))
+            }),
             ("\"a\"", PatternForm::Text("a".to_string())),
             ("(a | b)", {
                 let inside = either(binding("a"), vec![pattern(binding("b"))]);
@@ -1735,11 +1770,11 @@ mod tests {
             }),
             ("&a", PatternForm::Reference(boxed(binding("a")))),
             ("&&1", {
-                let one = PatternForm::Integer(one());
+                let one = PatternForm::Literal(one());
                 PatternForm::Reference(boxed(PatternForm::Reference(boxed(one))))
             }),
             ("a @ 1", {
-                captured(Capture::Itself, PatternForm::Integer(one()))
+                captured(Capture::Itself, PatternForm::Literal(one()))
             }),
             ("a @ (b)", {
                 let inside = Box::new(either(binding("b"), vec![]));
@@ -1857,11 +1892,11 @@ mod tests {
         };
         let one = Pattern {
             line: 2,
-            form: PatternForm::Integer(Number {
+            form: PatternForm::Literal(Literal::Integer(Number {
                 sign: Sign::Positive,
                 magnitude: 1,
                 suffix: None,
-            }),
+            })),
         };
         let block = |line, name| Expr {
             line,

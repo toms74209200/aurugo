@@ -106,6 +106,14 @@ pub(crate) fn position(input: Input<'_>) -> Parsed<'_, syntax::Name> {
     position(input)
 }
 
+pub(crate) fn character(input: Input<'_>) -> Parsed<'_, char> {
+    let character = token("a character", |token| match token.kind {
+        Kind::Character(character) => Some(character),
+        _ => None,
+    });
+    character(input)
+}
+
 pub(crate) fn string(input: Input<'_>) -> Parsed<'_, String> {
     let string = token("a string", |token| match &token.kind {
         Kind::Text(text) => Some(text.value.clone()),
@@ -243,6 +251,17 @@ mod tests {
             let expected =
                 expected.map(|(magnitude, suffix)| (magnitude, suffix.map(str::to_string)));
             assert_eq!(integer, expected, "{source}");
+        }
+    }
+
+    #[test]
+    fn when_character_with_tokens_then_returns_its_value() {
+        let cases = [("'\\n'", Some('\n')), ("'a", None), ("b'a'", None)];
+        for (source, expected) in cases {
+            let tokens = lex(source);
+            let character = character(Input::new(&tokens));
+            let character = character.ok().map(|(character, _)| character);
+            assert_eq!(character, expected, "{source}");
         }
     }
 

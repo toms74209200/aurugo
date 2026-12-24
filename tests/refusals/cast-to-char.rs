@@ -1,5 +1,4 @@
-fn letter(index: u8) -> String {
+fn letter(index: u8) -> char {
     let code = index + 97;
-    let letter = code as char;
-    letter.to_string()
+    code as char
 }

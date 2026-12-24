@@ -18,6 +18,7 @@ pub(crate) enum Value {
     Bool,
     Integer(Integer),
     OpenInteger(Unknown),
+    Char,
     Str,
     String,
     Defined(TypeId, Slots),
@@ -226,6 +227,7 @@ impl<'a> Unknowns<'a> {
         match ty {
             Type::Bool => Inferred::Value(Value::Bool),
             Type::Integer(integer) => Inferred::Value(Value::Integer(*integer)),
+            Type::Char => Inferred::Value(Value::Char),
             Type::Str => Inferred::Value(Value::Str),
             Type::String => Inferred::Value(Value::String),
             Type::Defined(id, arguments) => {
@@ -321,6 +323,7 @@ impl<'a> Unknowns<'a> {
         match (self.found(found), ty) {
             (Inferred::Value(Value::Open(_)), _)
             | (Inferred::Value(Value::Bool), Type::Bool)
+            | (Inferred::Value(Value::Char), Type::Char)
             | (Inferred::Value(Value::Str), Type::Str)
             | (Inferred::Value(Value::String), Type::String) => true,
             (Inferred::Value(Value::OpenInteger(_)), Type::Integer(integer)) => open_fits(*integer),
@@ -490,6 +493,7 @@ impl Inferred {
             Inferred::Value(Value::Bool) => Type::Bool,
             Inferred::Value(Value::Integer(integer)) => Type::Integer(integer),
             Inferred::Value(Value::OpenInteger(unknown)) => Type::Integer(integers[unknown.0]),
+            Inferred::Value(Value::Char) => Type::Char,
             Inferred::Value(Value::Str) => Type::Str,
             Inferred::Value(Value::String) => Type::String,
             Inferred::Value(Value::Defined(id, slots)) => {

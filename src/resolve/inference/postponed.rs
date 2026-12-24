@@ -230,6 +230,7 @@ impl Inference<'_> {
                 Compared::Ordering,
                 Value::Integer(_)
                 | Value::OpenInteger(_)
+                | Value::Char
                 | Value::Str
                 | Value::String
                 | Value::Parameter(_)
@@ -474,6 +475,7 @@ mod tests {
             ("b & p", "p", refused("calculation with", "T")),
             ("b & 1", "true", Reason::Types),
             ("b << 1", "true", Reason::Types),
+            ("b + b", "'a'", Reason::Types),
             ("n << b", "true", Reason::Types),
             ("b >> 1", "p", refused("calculation with", "T")),
             ("b < b", "true", refused("ordering of", "bool")),

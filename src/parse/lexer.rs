@@ -16,6 +16,7 @@ pub(crate) enum Kind<'a> {
         magnitude: u128,
         suffix: Option<&'a str>,
     },
+    Character(char),
     Text(Text),
     Lifetime(Result<Spelling, NotInGo>),
     Keyword,

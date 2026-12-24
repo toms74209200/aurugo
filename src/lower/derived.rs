@@ -22,7 +22,15 @@ pub(super) struct Support<'a> {
 impl Support<'_> {
     pub(super) fn derivation(&mut self, derived: Derived, of: &Type) -> Option<go::Derivation> {
         let by = match (of, derived) {
-            (Type::Bool | Type::Integer(_) | Type::Str | Type::String | Type::Object(_), _)
+            (
+                Type::Bool
+                | Type::Integer(_)
+                | Type::Char
+                | Type::Str
+                | Type::String
+                | Type::Object(_),
+                _,
+            )
             | (Type::Reference(_) | Type::Slice(_), Derived::Clone) => return None,
             (Type::Parameter(id), _) => {
                 let function = self.functions.get(&(*id, derived))?;
