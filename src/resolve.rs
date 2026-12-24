@@ -3080,19 +3080,19 @@ mod tests {
             ("fn f(a: (u8, u8)) { a.2; }", "field of a tuple", "2"),
             ("fn f(a: &[u8]) { a < a; }", "ordering of", "&[_]"),
             (
-                "fn f(a: Vec<u8>) { for (b, c) in a {} }",
-                "pattern of a loop over",
-                "Vec",
+                "fn f(a: Vec<(u8, u8)>) { for (b,) in a {} }",
+                "number of fields for",
+                "(_, _)",
             ),
             (
-                "fn f(a: &[u8]) { for (b, c) in a {} }",
-                "pattern of a loop over",
-                "&[_]",
+                "fn f(a: HashMap<u8, u8>) { for (b,) in a {} }",
+                "number of fields for",
+                "(_, _)",
             ),
             (
-                "fn f(a: HashMap<u8, u8>) { for b in a {} }",
-                "pattern of a loop over",
-                "HashMap",
+                "fn f(a: (u8,)) { let (b, .., c) = a; }",
+                "number of fields for",
+                "(_,)",
             ),
             (
                 "fn f(a: Option<u8>) { for b in a {} }",

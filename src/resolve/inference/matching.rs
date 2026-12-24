@@ -13,10 +13,10 @@ use crate::program::{
     Number, Pattern, Statement, Storage, Tried,
 };
 use crate::resolve::inference::statements::{End, Evaluated, discarded};
-use crate::resolve::inference::{Inference, OpenExpr, OpenField, OpenVariant};
-use crate::resolve::integer;
+use crate::resolve::inference::{Inference, OpenExpr, OpenField, OpenVariant, positions};
 use crate::resolve::names::{NamedItem, Namespace};
 use crate::resolve::unknowns::{Inferred, Slot, Unknown, Unknowns, Value};
+use crate::resolve::{integer, written_tuple};
 use crate::syntax;
 
 #[derive(Clone, Copy)]
@@ -668,6 +668,28 @@ impl Inference<'_> {
                 let path = Vec::new();
                 let local = self.bound(line, name, ty, outside)?;
                 return Ok(Pattern::Anything(vec![Binding { path, local }]));
+            }
+            syntax::PatternForm::Tuple(written) => {
+                let slots = match self.unknowns.found(expected) {
+                    Inferred::Value(Value::Tuple(slots)) => slots,
+                    _ => {
+                        let parts = written.iter().filter_map(|listed| match listed {
+                            syntax::Listed::Field(_) => Some(None),
+                            syntax::Listed::Rest => None,
+                        });
+                        let slots = self.unknowns.tuple(line, parts.collect());
+                        let ty = Inferred::Value(Value::Tuple(slots));
+                        self.coerce(line, ty, expected)?;
+                        slots
+                    }
+                };
+                let declared = positions(slots);
+                let written = in_order(line, &written_tuple(declared.len()), &declared, written)?;
+                let (bindings, inside) = self.fields_of(written, behind, outside)?;
+                return Ok(match AtLeastOne::new(inside) {
+                    None => Pattern::Anything(bindings),
+                    Some(inside) => Pattern::Cases(only(Case::Parts { bindings, inside })),
+                });
             }
             syntax::PatternForm::Bool(value) => {
                 (Value::Bool, Case::Constant(Constant::Bool(*value)))
@@ -2010,6 +2032,38 @@ mod tests {
     }
 
     #[test]
+    fn when_matching_with_tuple_pattern_then_returns_the_type_of_each_name() {
+        let byte = || Type::Integer(Integer::U8);
+        let reference = |to| Type::Reference(Rc::new(to));
+        let cases = [
+            ("(u8, bool)", "(b, c)", vec![byte(), Type::Bool]),
+            ("(u8, bool)", "(.., b)", vec![Type::Bool]),
+            ("(u8, char, bool)", "(b, .., c)", vec![byte(), Type::Bool]),
+            ("&(u8, bool)", "(b, _)", vec![reference(byte())]),
+            ("&(u8, bool)", "&(b, _)", vec![byte()]),
+            ("(u8, bool)", "(ref b, _)", vec![reference(byte())]),
+            ("((u8,), bool)", "((b,), _)", vec![byte()]),
+        ];
+        for (ty, pattern, expected) in cases {
+            let source = format!("fn f(a: {ty}) {{ match a {{ {pattern} => {{}} }} }}");
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
+            let locals = program.functions[0].locals[1..].iter();
+            let found: Vec<Type> = locals.map(|local| local.ty.clone()).collect();
+            assert_eq!(found, expected, "{pattern} for {ty}");
+        }
+    }
+
+    #[test]
+    fn when_matching_with_tuple_pattern_on_open_type_then_returns_the_types_of_its_parts() {
+        let source =
+            "fn f(a: u8) { let t = None; match t { Some((b, true)) => b == a, _ => true }; t; }";
+        let program = resolve(&parse(0, source).unwrap().items.into()).unwrap();
+        let parts = [Type::Integer(Integer::U8), Type::Bool].map(Rc::new);
+        let expected = Type::Option(Rc::new(Type::Tuple(parts.into())));
+        assert_eq!(program.functions[0].locals[1].ty, expected);
+    }
+
+    #[test]
     fn when_matching_with_other_types_then_returns_the_line_of_the_first() {
         let cases = [
             ("true => 1,\n_ => 2", 2),
@@ -2034,6 +2088,8 @@ mod tests {
             ("0 => 1,\n1..='b' => 2", 3),
             ("0 => 1,\nNone => 2", 3),
             ("0 => 1,\nOk(_) => 2", 3),
+            ("0 => 1,\n(_, _) => 2", 3),
+            ("0 => 1,\n(..) => 2", 3),
         ];
         for (arms, line) in cases {
             let source = format!(

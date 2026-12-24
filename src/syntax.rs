@@ -400,13 +400,10 @@ pub(crate) enum Kind {
 pub(crate) enum LoopForm {
     Endless,
     While(Box<Expr>),
-    For { variables: Variables, over: Over },
-}
-
-#[derive(Debug, PartialEq)]
-pub(crate) enum Variables {
-    One(Box<AtLeastOne<Pattern>>),
-    Pair(Box<AtLeastOne<Pattern>>, Box<AtLeastOne<Pattern>>),
+    For {
+        pattern: Box<AtLeastOne<Pattern>>,
+        over: Over,
+    },
 }
 
 #[derive(Debug, PartialEq)]
@@ -511,6 +508,7 @@ pub(crate) enum PatternForm {
     },
     Reference(Box<Pattern>),
     Grouped(Box<AtLeastOne<Pattern>>),
+    Tuple(Vec<Listed<AtLeastOne<Pattern>>>),
     Bool(bool),
     Literal(Literal),
     Range(Range<Literal>),

@@ -813,10 +813,24 @@ mod tests {
                 _ = a2
                 }",
             ),
+            (
+                "for (b, _) in &t { a = *b; }",
+                "for _, value := range t {
+                var b uint8 = value.Field0
+                a = b
+                }",
+            ),
+            (
+                "for b in &m { a = *b.0; }",
+                "for value, value2 := range m {
+                var b Tuple2[uint8, []uint8] = Tuple2[uint8, []uint8]{Field0: value, Field1: value2}
+                a = b.Field0
+                }",
+            ),
         ];
         for (body, expected) in cases {
             let source = format!(
-                "use std::collections::HashMap; fn f(v: Vec<u8>, m: HashMap<u8, Vec<u8>>, mut a: u8) {{ {body} }}"
+                "use std::collections::HashMap; fn f(v: Vec<u8>, m: HashMap<u8, Vec<u8>>, mut a: u8, t: Vec<(u8, u8)>) {{ {body} }}"
             );
             let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
             let package = format!("p{}", RandomState::new().hash_one("package"));

@@ -23,7 +23,7 @@ use crate::syntax::{
     Implementation, Imported, Kind, Let, Listed, Literal, LoopForm, Macro, Message, Module,
     ModuleBody, Name, NamedType, Number, Object, Over, Parameter, ParameterType, Path, Pattern,
     PatternForm, Piece, QualifiedName, Receiver, Segment, Signature, Statement, Trait, Type, Use,
-    Variables, Variant, VariantForm, Visibility, Visible,
+    Variant, VariantForm, Visibility, Visible,
 };
 
 enum Item {
@@ -796,24 +796,6 @@ fn with_block(input: Input<'_>) -> Parsed<'_, Kind> {
 fn looping(input: Input<'_>) -> Parsed<'_, Kind> {
     let label = sequence((label, symbol(":")), |(label, ())| label);
     let condition = map(nested(expr_before_block), Box::new);
-    let second = (symbol(","), alternatives, optional(symbol(",")));
-    let second = sequence(second, |(_, second, _)| Box::new(second));
-    let grouped = enclosed(
-        "(",
-        sequence((alternatives, optional(second)), identity),
-        ")",
-    );
-    let grouped = map(grouped, |(first, second)| {
-        let first = Box::new(first);
-        match second {
-            None => Variables::One(first),
-            Some(second) => Variables::Pair(first, second),
-        }
-    });
-    let variables = either((
-        grouped,
-        map(alternatives, |only| Variables::One(Box::new(only))),
-    ));
     let bound = map(
         nested(|input| operators(named_before_block, input)),
         Box::new,
@@ -836,8 +818,11 @@ fn looping(input: Input<'_>) -> Parsed<'_, Kind> {
             LoopForm::While(condition)
         }),
         sequence(
-            (keyword("for"), variables, keyword("in"), over),
-            |(_, variables, _, over)| LoopForm::For { variables, over },
+            (keyword("for"), alternatives, keyword("in"), over),
+            |(_, pattern, _, over)| {
+                let pattern = Box::new(pattern);
+                LoopForm::For { pattern, over }
+            },
         ),
     ));
     let looping = sequence(
@@ -934,6 +919,11 @@ fn inside_of_name(input: Input<'_>) -> Parsed<'_, Box<Pattern>> {
 }
 
 impl PatternForm {
+    fn below(limit: Limit, end: Literal) -> Self {
+        let start = None;
+        PatternForm::Range(Range::To { start, limit, end })
+    }
+
     fn captured(capture: Capture, name: Name, inside: Option<Box<Pattern>>) -> Self {
         let line = name.line;
         let form = PatternForm::Wildcard;
@@ -958,6 +948,35 @@ enum AfterStart {
     Path(Vec<Name>, Option<FieldPatterns>),
 }
 
+fn listed(input: Input<'_>) -> Parsed<'_, Listed<AtLeastOne<Pattern>>> {
+    let below_or_rest = sequence(
+        (
+            line,
+            symbol(".."),
+            optional(sequence((literal, many(another)), identity)),
+        ),
+        |(line, (), end)| match end {
+            None => Listed::Rest,
+            Some((end, more)) => {
+                let form = PatternForm::below(Limit::Excluded, end);
+                let first = Pattern { line, form };
+                Listed::Field(AtLeastOne { first, more })
+            }
+        },
+    );
+    either((below_or_rest, map(alternatives, Listed::Field)))(input)
+}
+
+fn listed_in_parentheses(input: Input<'_>) -> Parsed<'_, PatternForm> {
+    let parts = parenthesized(listed);
+    map(parts, |parts| match parts {
+        Parenthesized::Nothing => PatternForm::Tuple(Vec::new()),
+        Parenthesized::Grouped(Listed::Field(inside)) => PatternForm::Grouped(Box::new(inside)),
+        Parenthesized::Grouped(Listed::Rest) => PatternForm::Tuple(vec![Listed::Rest]),
+        Parenthesized::Tuple(parts) => PatternForm::Tuple(parts.into_iter().collect()),
+    })(input)
+}
+
 fn pattern(input: Input<'_>) -> Parsed<'_, Pattern> {
     let referred = sequence((symbol("&"), behind), |(_, form)| form);
     let referred_twice = sequence((line, symbol("&&"), behind), |(line, _, form)| {
@@ -979,35 +998,15 @@ fn pattern(input: Input<'_>) -> Parsed<'_, Pattern> {
             PatternForm::Range(Range::To { start, limit, end })
         }
     });
-    let below = |limit, end| {
-        let start = None;
-        PatternForm::Range(Range::To { start, limit, end })
-    };
     let without_start = either((
         sequence((symbol("..="), literal), |(_, end)| {
-            below(Limit::Included, end)
+            PatternForm::below(Limit::Included, end)
         }),
         sequence((symbol(".."), literal), |(_, end)| {
-            below(Limit::Excluded, end)
+            PatternForm::below(Limit::Excluded, end)
         }),
     ));
     let rest = || symbol("..");
-    let below_or_rest = sequence(
-        (
-            line,
-            rest(),
-            optional(sequence((literal, many(another)), identity)),
-        ),
-        |(line, (), end)| match end {
-            None => Listed::Rest,
-            Some((end, more)) => {
-                let form = below(Limit::Excluded, end);
-                let first = Pattern { line, form };
-                Listed::Field(AtLeastOne { first, more })
-            }
-        },
-    );
-    let listed = either((below_or_rest, map(alternatives, Listed::Field)));
     let tuple = enclosed("(", separated(listed, symbol(",")), ")");
     let inside = || sequence((symbol(":"), alternatives), |(_, inside)| inside);
     let at_position = sequence((position, inside()), Listed::Field);
@@ -1085,9 +1084,7 @@ fn pattern(input: Input<'_>) -> Parsed<'_, Pattern> {
         either((literals, without_start)),
         with_keyword,
         either((referred, referred_twice)),
-        map(enclosed("(", alternatives, ")"), |inside| {
-            PatternForm::Grouped(Box::new(inside))
-        }),
+        listed_in_parentheses,
         named,
     ));
     let pattern = sequence((line, form), |(line, form)| Pattern { line, form });

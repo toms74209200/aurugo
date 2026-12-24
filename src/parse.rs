@@ -40,8 +40,7 @@ mod tests {
         Elements, Expr, Field, Fields, Function, Generics, Imported, Kind, Let, Listed, Literal,
         LoopForm, Macro, Message, Module, ModuleBody, ModuleItems, Name, NamedType, Number, Object,
         Over, Parameter, ParameterType, Path, Pattern, PatternForm, Piece, QualifiedName, Receiver,
-        Segment, Signature, Statement, Type, Use, Variables, Variant, VariantForm, Visibility,
-        Visible,
+        Segment, Signature, Statement, Type, Use, Variant, VariantForm, Visibility, Visible,
     };
     use std::hash::{BuildHasher, RandomState};
 
@@ -320,7 +319,6 @@ mod tests {
             ("fn f() -> bool { let a true }", "true", ";"),
             ("fn f() { a = ; }", ";", "an expression"),
             ("fn f() { _ = a; }", "_", "an expression"),
-            ("fn f() -> bool { let (a, b) = c; true }", ",", ")"),
             ("fn f() -> bool { b'a' }", "b'a'", "an expression"),
             ("fn f() -> bool { a == 0b2 }", "0b2", "an expression"),
             ("fn f() -> bool { a == | b }", "|", "an expression"),
@@ -330,7 +328,7 @@ mod tests {
             ("fn f() { while {} }", "}", "{"),
             ("fn f() { for [a] in a..b {} }", "[", "a pattern"),
             ("fn f() { for a b {} }", "b", "in"),
-            ("fn f() { for () in b {} }", ")", "a pattern"),
+            ("fn f() { for (a b) in b {} }", "b", ")"),
             ("fn f() { for a in b as {} }", "{", "a type"),
             ("fn f() { for a in b.. {} }", "{", "the end of the range"),
             ("fn f() { for a in S { a: 1 }..b {} }", ":", "}"),
@@ -393,8 +391,6 @@ mod tests {
                 "mut",
                 "a pattern",
             ),
-            ("fn f() -> u8 { match a { (b, c) => 1 } }", ",", ")"),
-            ("fn f() -> u8 { match a { () => 1 } }", ")", "a pattern"),
             ("fn f() -> u8 { match a { [b] => 1 } }", "[", "a pattern"),
             (
                 "fn f() -> u8 { match a { b'b' => 1 } }",
@@ -622,14 +618,14 @@ mod tests {
         for (text, form, limit) in cases {
             let first = Pattern { line: 1, form };
             let more = vec![];
-            let variable = Box::new(AtLeastOne { first, more });
+            let pattern = Box::new(AtLeastOne { first, more });
             let file = parse(0, &format!("fn f() {{ {text} }}")).unwrap();
             let bound = |name: &str| {
                 let kind = Kind::Local(name.to_string());
                 Box::new(Expr { line: 1, kind })
             };
             let form = LoopForm::For {
-                variables: Variables::One(variable),
+                pattern,
                 over: Over::Range {
                     start: bound("b"),
                     limit,
@@ -1947,6 +1943,26 @@ mod tests {
                     Listed::Rest,
                 ]))
             }),
+            ("()", PatternForm::Tuple(vec![])),
+            ("(..)", PatternForm::Tuple(vec![Listed::Rest])),
+            (
+                "(a)",
+                PatternForm::Grouped(Box::new(either(binding("a"), vec![]))),
+            ),
+            (
+                "(a,)",
+                PatternForm::Tuple(vec![Listed::Field(either(binding("a"), vec![]))]),
+            ),
+            ("(.., a | b, (_,),)", {
+                let alternatives = Listed::Field(either(binding("a"), vec![pattern(binding("b"))]));
+                let wildcard = Listed::Field(either(PatternForm::Wildcard, vec![]));
+                let inside = Listed::Field(either(PatternForm::Tuple(vec![wildcard]), vec![]));
+                PatternForm::Tuple(vec![Listed::Rest, alternatives, inside])
+            }),
+            ("(..1)", {
+                let below = to(None, Limit::Excluded, one());
+                PatternForm::Grouped(Box::new(either(below, vec![])))
+            }),
         ];
         for (text, form) in cases {
             let file = parse(0, &format!("fn f() -> u8 {{ match c {{ {text} => d }} }}")).unwrap();
@@ -2827,7 +2843,7 @@ mod tests {
     }
 
     #[test]
-    fn when_parse_with_for_over_items_then_returns_the_variables_of_its_pattern() {
+    fn when_parse_with_for_over_items_then_returns_the_alternatives_of_its_pattern() {
         let pattern = |form| Pattern { line: 1, form };
         let form = |text: &str| PatternForm::Binding(text.to_string());
         let only = |form| {
@@ -2842,26 +2858,16 @@ mod tests {
         };
         let reference = || PatternForm::Reference(Box::new(pattern(form("a"))));
         let cases = [
-            ("a", Variables::One(only(form("a")))),
-            ("_", Variables::One(only(PatternForm::Wildcard))),
-            ("&a", Variables::One(only(reference()))),
-            ("(a)", Variables::One(only(form("a")))),
-            ("a | b", Variables::One(either())),
-            ("(a | b)", Variables::One(either())),
-            ("(a, b)", Variables::Pair(only(form("a")), only(form("b")))),
-            ("(a, b,)", Variables::Pair(only(form("a")), only(form("b")))),
-            ("(&a, _)", {
-                Variables::Pair(only(reference()), only(PatternForm::Wildcard))
-            }),
-            ("(_, a | b)", {
-                Variables::Pair(only(PatternForm::Wildcard), either())
-            }),
+            ("a", only(form("a"))),
+            ("_", only(PatternForm::Wildcard)),
+            ("&a", only(reference())),
+            ("a | b", either()),
         ];
-        for (written, variables) in cases {
+        for (written, pattern) in cases {
             let file = parse(0, &format!("fn f() {{ for {written} in c {{}} }}")).unwrap();
             let kind = Kind::Local("c".to_string());
             let over = Over::Items(Box::new(Expr { line: 1, kind }));
-            let form = LoopForm::For { variables, over };
+            let form = LoopForm::For { pattern, over };
             let body = Block {
                 statements: vec![],
                 value: None,

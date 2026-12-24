@@ -1603,6 +1603,42 @@ mod tests {
                     return 3
                 }",
             ),
+            (
+                "a: (u8, Option<u8>)",
+                "match a { (0, _) => 1, (b, Some(c)) if b == c => 2, (.., None) => 3, (b, _) => b }",
+                "switch {
+                case a.Field0 == 0:
+                    return 1
+                case a.Field1.some && a.Field0 == a.Field1.value:
+                    return 2
+                case !a.Field1.some:
+                    return 3
+                default:
+                    var b uint8 = a.Field0
+                    return b
+                }",
+            ),
+            (
+                "a: &(u8, (u8, E))",
+                "match a { t @ (1, (b, E::B)) => t.0 + b, (b, _) => *b }",
+                "_, isEB := a.Field1.Field1.(EB)
+                switch {
+                case a.Field0 == 1 && isEB:
+                    var t Tuple2[uint8, Tuple2[uint8, E]] = a
+                    var b uint8 = a.Field1.Field0
+                    return add(t.Field0, b)
+                default:
+                    var b uint8 = a.Field0
+                    return b
+                }",
+            ),
+            (
+                "(a, (_, b)): (u8, (u8, u8))",
+                "a + b",
+                "var a uint8 = value.Field0
+                var b uint8 = value.Field1.Field1
+                return add(a, b)",
+            ),
         ];
         for (parameter, body, expected) in cases {
             let source = format!(
