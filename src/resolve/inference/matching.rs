@@ -936,9 +936,9 @@ fn only<T>(first: T) -> AtLeastOne<T> {
     AtLeastOne { first, more }
 }
 
-type Written<'a, T = OpenField> = Vec<(&'a T, &'a AtLeastOne<syntax::Pattern>)>;
+pub(super) type Written<'a, T = OpenField> = Vec<(&'a T, &'a AtLeastOne<syntax::Pattern>)>;
 
-fn in_order<'a, T>(
+pub(super) fn in_order<'a, T>(
     line: usize,
     variant: &str,
     declared: &'a [T],

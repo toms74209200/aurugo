@@ -1888,6 +1888,43 @@ mod tests {
     }
 
     #[test]
+    fn when_lower_with_let_of_tuple_literal_then_returns_a_variable_for_each_name() {
+        let cases = [
+            (
+                "(b, c) = (a, 2u8)",
+                "\tvar b uint8 = a\n\tvar c uint8 = 2\n",
+            ),
+            (
+                "(b, (_, c)) = (a, (g(1), g(2)))",
+                "\tvar b uint8 = a\n\tG(1)\n\tvar c uint8 = G(2)\n",
+            ),
+            (
+                "(b, .., c) = (a, g(1), a)",
+                "\tvar b uint8 = a\n\tG(1)\n\tvar c uint8 = a\n",
+            ),
+            (
+                "((1 | _, b), c) = (d, a)",
+                "\tvar b uint8 = d.Field1\n\tvar c uint8 = a\n",
+            ),
+            (
+                "((0, b) | (_, b), c) = ((g(1), g(2)), a)",
+                "\tvar value uint8 = G(1)\n\tvar value2 uint8 = G(2)\n\t_ = value\n\tvar b uint8 = value2\n",
+            ),
+        ];
+        for (binding, expected) in cases {
+            let package = format!("p{}", RandomState::new().hash_one("package"));
+            let package: PackageName = package.parse().unwrap();
+            let source = format!(
+                "fn g(a: u8) -> u8 {{ a }}
+                fn f(a: u8, d: (u8, u8)) -> u8 {{ let {binding}; b + c }}"
+            );
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
+            let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
+            assert!(file.contains(expected), "{binding} gives {file}");
+        }
+    }
+
+    #[test]
     fn when_lower_with_question_mark_then_returns_early_before_what_comes_after_it() {
         let cases = [
             (

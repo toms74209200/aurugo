@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+
 use crate::at_least_one::AtLeastOne;
 use crate::error::{Error, Reason};
 use crate::primitive::{Arithmetic, Bitwise, Direction, Division};
@@ -5,10 +7,10 @@ use crate::program::{
     Block, Call, Callee, Change, Control, Expr, Kind, Let, LocalId, Lookup, LoopForm, LoopId,
     Parts, Pattern, Place, Statement, Step, Taking,
 };
-use crate::resolve::inference::matching::{Matched, Whole};
+use crate::resolve::inference::matching::{Matched, Whole, in_order};
 use crate::resolve::inference::{Inference, OpenExpr, common};
 use crate::resolve::unknowns::{Inferred, Unknown, Value, Within};
-use crate::resolve::{CalledFunction, ty};
+use crate::resolve::{CalledFunction, ty, written_tuple};
 use crate::syntax;
 
 type OpenStatement = Statement<Inferred, Unknown>;
@@ -47,6 +49,17 @@ pub(super) fn discarded(value: OpenExpr) -> OpenStatement {
             Statement::Change { place, change }
         }
         kind => Statement::Evaluate(Expr { ty, kind }),
+    }
+}
+
+fn bound(pattern: Pattern<Inferred>, value: OpenExpr) -> OpenStatement {
+    match pattern.whole() {
+        Whole::Unnamed => discarded(value),
+        Whole::Named(local) => {
+            let init = Some(value);
+            Statement::Let(Let { local, init })
+        }
+        Whole::TakenApart => Statement::Destructure { pattern, value },
     }
 }
 
@@ -231,12 +244,16 @@ impl<'a> Inference<'a> {
             (None, None) => (None, self.unknowns.open(line)),
         };
         let outside = self.visible.len();
+        if let Some(init) = init {
+            return Ok(Evaluated {
+                statements: self.bound_to(&source.pattern, (init, ty), outside)?,
+                end: End::Unit,
+            });
+        }
         let pattern = self.alternative(&source.pattern, Matched::new(ty), outside)?;
-        let statement = match (pattern.whole(), init) {
-            (Whole::Named(local), init) => Statement::Let(Let { local, init }),
-            (Whole::Unnamed, Some(init)) => discarded(init),
-            (Whole::TakenApart, Some(value)) => Statement::Destructure { pattern, value },
-            (Whole::Unnamed | Whole::TakenApart, None) => {
+        let statement = match pattern.whole() {
+            Whole::Named(local) => Statement::Let(Let { local, init }),
+            Whole::Unnamed | Whole::TakenApart => {
                 let construct = "pattern without a value after";
                 let name = "let".to_string();
                 let reason = Reason::Meaning { construct, name };
@@ -244,6 +261,43 @@ impl<'a> Inference<'a> {
             }
         };
         Ok(statement.into())
+    }
+
+    fn bound_to(
+        &mut self,
+        source: &syntax::Pattern,
+        (value, ty): (OpenExpr, Inferred),
+        outside: usize,
+    ) -> Result<Vec<OpenStatement>, Error> {
+        let (written, parts, slots) = match (&source.form, value.kind, self.unknowns.found(ty)) {
+            (
+                syntax::PatternForm::Tuple(written),
+                Kind::Tuple(parts),
+                Inferred::Value(Value::Tuple(slots)),
+            ) => (written, parts, slots),
+            (_, kind, _) => {
+                let value = Expr { ty: value.ty, kind };
+                let pattern = self.alternative(source, Matched::new(ty), outside)?;
+                return Ok(vec![bound(pattern, value)]);
+            }
+        };
+        let positions: Vec<usize> = (0..slots.count()).collect();
+        let name = written_tuple(positions.len());
+        let written = in_order(source.line, &name, &positions, written)?;
+        let written: HashMap<_, _> = written.into_iter().collect();
+        let parts = parts.into_iter().zip(slots.types()).zip(&positions);
+        let parts = parts.map(|((value, ty), position)| match written.get(position) {
+            None => Ok(vec![discarded(value)]),
+            Some(AtLeastOne { first, more }) if more.is_empty() => {
+                self.bound_to(first, (value, ty), outside)
+            }
+            Some(alternatives) => {
+                let pattern = self.pattern(alternatives, Matched::new(ty), outside)?;
+                Ok(vec![bound(pattern, value)])
+            }
+        });
+        let parts = parts.collect::<Result<Vec<_>, _>>()?;
+        Ok(parts.into_iter().flatten().collect())
     }
 
     pub(super) fn joined(
@@ -433,20 +487,11 @@ impl<'a> Inference<'a> {
             more: vec![second],
         }));
         let entry = Expr { ty, kind };
-        let statement = match pattern.whole() {
-            Whole::Unnamed => {
-                let (key, value) = (None, None);
-                return Ok((Parts::Entry { key, value }, Vec::new()));
-            }
-            Whole::Named(local) => {
-                let init = Some(entry);
-                Statement::Let(Let { local, init })
-            }
-            Whole::TakenApart => {
-                let value = entry;
-                Statement::Destructure { pattern, value }
-            }
-        };
+        if let Whole::Unnamed = pattern.whole() {
+            let (key, value) = (None, None);
+            return Ok((Parts::Entry { key, value }, Vec::new()));
+        }
+        let statement = bound(pattern, entry);
         let [key, value] = locals.map(|(local, _)| Some(local));
         Ok((Parts::Entry { key, value }, vec![statement]))
     }

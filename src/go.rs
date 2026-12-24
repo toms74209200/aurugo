@@ -2233,6 +2233,13 @@ impl Expr {
         parts.any(|part| part.any(holds)) || holds(self)
     }
 
+    pub(crate) fn locals(&self) -> Vec<&LocalName> {
+        match self {
+            Expr::Local(name) => vec![name],
+            whole => whole.parts().into_iter().flat_map(Expr::locals).collect(),
+        }
+    }
+
     fn parts(&self) -> Vec<&Expr> {
         match self {
             Expr::Bool(_)

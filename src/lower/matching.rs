@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use crate::at_least_one::AtLeastOne;
 use crate::go;
@@ -103,6 +103,10 @@ struct Assertions {
 }
 
 impl Assertions {
+    fn read(&self) -> impl Iterator<Item = &go::Expr> {
+        self.made.iter().map(|assertion| &assertion.subject)
+    }
+
     fn asserted(self) -> Vec<go::Statement> {
         let made = self.made.into_iter();
         let made = made.map(|assertion| go::Statement::Assert {
@@ -166,6 +170,15 @@ impl Test {
         bindings.chain(inside).collect()
     }
 
+    fn read(&self) -> Vec<&go::Expr> {
+        let bindings = self.bindings.iter().map(|(_, place)| place);
+        let parts = self.parts.iter().flat_map(|part| match part {
+            Part::Condition(condition) => vec![condition],
+            Part::Inside(tests) => tests.iter().flat_map(Test::read).collect(),
+        });
+        parts.chain(bindings).collect()
+    }
+
     fn places(&self) -> Vec<&(LocalId, go::Expr)> {
         let inside = self.inside().flat_map(AtLeastOne::iter);
         let inside = inside.flat_map(Test::places);
@@ -202,9 +215,30 @@ enum Found {
     Cases(AtLeastOne<Test>),
 }
 
+impl Found {
+    fn bound(&self) -> Vec<&go::Expr> {
+        let places = match self {
+            Found::Anything(places) => places.iter().collect(),
+            Found::Cases(tests) => tests.iter().flat_map(Test::places).collect::<Vec<_>>(),
+        };
+        places.into_iter().map(|(_, place)| place).collect()
+    }
+}
+
 enum Tested<'a> {
     Cases(AtLeastOne<Test>),
     Guarded(Found, &'a Expr<Type>),
+}
+
+impl Tested<'_> {
+    fn read(&self) -> Vec<&go::Expr> {
+        match self {
+            Tested::Cases(tests) | Tested::Guarded(Found::Cases(tests), _) => {
+                tests.iter().flat_map(Test::read).collect()
+            }
+            Tested::Guarded(found, _) => found.bound(),
+        }
+    }
 }
 
 struct TestedArm<'a> {
@@ -263,6 +297,12 @@ fn can_be_impossible(case: &Case<Type>) -> bool {
             inside.any(can_be_impossible)
         }
     }
+}
+
+#[derive(Clone, Copy)]
+enum Reading {
+    Stored,
+    InPlace,
 }
 
 #[derive(Clone, Copy)]
@@ -338,11 +378,14 @@ impl Lowering<'_, '_> {
                     Tried::Cases(_) => false,
                     Tried::Guarded { guard, .. } => form(guard) > Form::Expression,
                 });
-                let (variable, before) = match has_lifted_guard {
-                    true => self.stored(name_of_value(&subject.ty), &subject.ty, lifted),
-                    false => self.local(&subject.ty, lifted),
+                let reading = match has_lifted_guard {
+                    true => Reading::Stored,
+                    false => Reading::InPlace,
                 };
-                let place = go::Expr::Local(variable);
+                let Lifted {
+                    before,
+                    value: place,
+                } = self.apart(&subject.ty, lifted, reading);
                 let mut assertions = Assertions::default();
                 let tested = arms.iter().map(|arm| TestedArm {
                     tested: match &arm.tried {
@@ -367,17 +410,10 @@ impl Lowering<'_, '_> {
                     }
                     found => Some(Remaining { found, body }),
                 };
-                let is_read = tested.iter().any(|arm| match &arm.tested {
-                    Tested::Cases(_) | Tested::Guarded(Found::Cases(_), _) => true,
-                    Tested::Guarded(Found::Anything(places), _) => !places.is_empty(),
-                });
-                let is_read = is_read
-                    || end.as_ref().is_some_and(|end| match &end.found {
-                        Found::Cases(tests) => !tests.first.bound().is_empty(),
-                        Found::Anything(places) => !places.is_empty(),
-                    });
-                let discard = (!is_read).then_some(go::Statement::Discard(place));
-                let discard = discard.into_iter();
+                let read = tested.iter().flat_map(|arm| arm.tested.read());
+                let bound = end.iter().flat_map(|end| end.found.bound());
+                let read = read.chain(bound).chain(assertions.read());
+                let discard = unread(&place, read).into_iter();
                 let tried = match (&tested[..], &end) {
                     (
                         [],
@@ -401,38 +437,71 @@ impl Lowering<'_, '_> {
         before.into_iter().chain(switch).collect()
     }
 
+    fn apart(&mut self, of: &Type, Lifted { before, value }: Lifted, reading: Reading) -> Lifted {
+        match (value, of) {
+            (go::Expr::Struct { item, fields }, Type::Tuple(parts)) => {
+                let fields = fields.into_iter().zip(parts).map(|((name, value), of)| {
+                    let before = Vec::new();
+                    let Lifted { before, value } =
+                        self.apart(of, Lifted { before, value }, reading);
+                    (before, (name, value))
+                });
+                let (stored, fields): (Vec<_>, _) = fields.unzip();
+                Lifted {
+                    before: before
+                        .into_iter()
+                        .chain(stored.into_iter().flatten())
+                        .collect(),
+                    value: go::Expr::Struct { item, fields },
+                }
+            }
+            (value, of) => {
+                let lifted = Lifted { before, value };
+                let (name, before) = match reading {
+                    Reading::Stored => self.stored(name_of_value(of), of, lifted),
+                    Reading::InPlace => self.local(of, lifted),
+                };
+                let value = go::Expr::Local(name);
+                Lifted { before, value }
+            }
+        }
+    }
+
     pub(super) fn destructured(
         &mut self,
         pattern: &Pattern<Type>,
         value: &Expr<Type>,
     ) -> Vec<go::Statement> {
         let lifted = self.value(value);
-        let (variable, before) = self.local(&value.ty, lifted);
-        let whole = go::Expr::Local(variable);
+        let Lifted {
+            before,
+            value: whole,
+        } = self.apart(&value.ty, lifted, Reading::InPlace);
         let mut assertions = Assertions::default();
         let found = self.found(&mut assertions, pattern, &whole);
+        let unmet = match &found {
+            Found::Cases(tests) if pattern.cases().into_iter().any(can_be_impossible) => {
+                let condition = joined(Logical::Or, tests.conditions());
+                Some(go::Expr::Not(Box::new(condition)))
+            }
+            Found::Cases(_) | Found::Anything(_) => None,
+        };
+        let read = found.bound().into_iter().chain(&unmet);
+        let discard = unread(&whole, read.chain(assertions.read()));
         let bound = match &found {
             Found::Anything(places) => self.always(places),
-            Found::Cases(tests) => {
-                let mut cases = pattern.cases().into_iter();
-                let check = cases.any(can_be_impossible).then(|| {
-                    let condition = joined(Logical::Or, tests.conditions());
-                    go::Statement::If(Box::new(go::If {
-                        condition: go::Expr::Not(Box::new(condition)),
-                        then: vec![impossible()],
-                        otherwise: go::Else::Nothing,
-                    }))
-                });
-                let bindings = self.alternatives(tests, Introduction::New);
-                check.into_iter().chain(bindings).collect()
-            }
+            Found::Cases(tests) => self.alternatives(tests, Introduction::New),
         };
-        let bound = match bound.is_empty() {
-            true => vec![go::Statement::Discard(whole)],
-            false => bound,
-        };
-        let asserted = assertions.asserted();
-        before.into_iter().chain(asserted).chain(bound).collect()
+        let check = unmet.map(|condition| {
+            go::Statement::If(Box::new(go::If {
+                condition,
+                then: vec![impossible()],
+                otherwise: go::Else::Nothing,
+            }))
+        });
+        let before = before.into_iter().chain(discard);
+        let checked = assertions.asserted().into_iter().chain(check);
+        before.chain(checked).chain(bound).collect()
     }
 
     fn always(&mut self, places: &[(LocalId, go::Expr)]) -> Vec<go::Statement> {
@@ -918,7 +987,22 @@ fn discard(usage: Usage, name: &LocalName) -> Option<go::Statement> {
 }
 
 fn part(of: &go::Expr, path: &[StoredField]) -> go::Expr {
-    path.iter().fold(of.clone(), member)
+    match (of, path) {
+        (go::Expr::Struct { fields, .. }, [field, path @ ..])
+            if let Some((_, value)) = fields.iter().find(|(name, _)| *name == field.name) =>
+        {
+            part(value, path)
+        }
+        (of, path) => path.iter().fold(of.clone(), member),
+    }
+}
+
+fn unread<'a>(place: &go::Expr, read: impl Iterator<Item = &'a go::Expr>) -> Vec<go::Statement> {
+    let read: HashSet<_> = read.flat_map(go::Expr::locals).collect();
+    let stored = place.locals().into_iter();
+    let unread = stored.filter(|variable| !read.contains(variable));
+    let unread = unread.map(|variable| go::Expr::Local(variable.clone()));
+    unread.map(go::Statement::Discard).collect()
 }
 
 fn places(of: &go::Expr, bindings: &[Binding]) -> Vec<(LocalId, go::Expr)> {
@@ -1914,6 +1998,78 @@ mod tests {
 		return variant2
 	}
 ";
+        assert!(file.contains(expected), "{file}");
+    }
+
+    #[test]
+    fn when_matching_with_tuple_literal_then_returns_conditions_on_its_parts() {
+        let cases = [
+            ("(a, 2u8)", "(0, 1) => 0", "a == 0 && value == 1"),
+            (
+                "(a, b)",
+                "(0, Some(1)) => 0",
+                "a == 0 && b.some && b.value == 1",
+            ),
+            ("(a, (b, a))", "(_, (_, 1)) => 0", "a == 1"),
+            ("(a, (b, a))", "(1, (None, _)) => 0", "a == 1 && !b.some"),
+            (
+                "(a, b)",
+                "(x, Some(y)) if x == y => 0",
+                "b.some && a == b.value",
+            ),
+        ];
+        for (subject, arm, expected) in cases {
+            let package = format!("p{}", RandomState::new().hash_one("package"));
+            let package: PackageName = package.parse().unwrap();
+            let source = format!(
+                "fn f(a: u8, b: Option<u8>) -> u8 {{ match {subject} {{ {arm}, _ => 9 }} }}"
+            );
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
+            let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
+            assert!(file.contains(&format!("\tcase {expected}:\n")), "{file}");
+        }
+    }
+
+    #[test]
+    fn when_matching_with_name_of_the_whole_tuple_literal_then_returns_the_tuple() {
+        let source = "fn f(a: u8) -> u8 { match (a, a) { (0, _) => 1, t @ (_, b) => t.0 + b } }";
+        let package = format!("p{}", RandomState::new().hash_one("package"));
+        let package: PackageName = package.parse().unwrap();
+        let program = resolve(&parse(0, source).unwrap().items.into()).unwrap();
+        let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
+        let expected = "
+\t\tvar t Tuple2[uint8, uint8] = Tuple2[uint8, uint8]{Field0: a, Field1: a}
+\t\tvar b uint8 = a
+";
+        assert!(file.contains(expected), "{file}");
+    }
+
+    #[test]
+    fn when_matching_with_part_that_no_arm_reads_then_returns_it_discarded() {
+        let source = "fn f(a: u8) -> u8 { match (f(1), f(a)) { (_, 2) => 1, _ => 3 } }";
+        let package = format!("p{}", RandomState::new().hash_one("package"));
+        let package: PackageName = package.parse().unwrap();
+        let program = resolve(&parse(0, source).unwrap().items.into()).unwrap();
+        let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
+        let expected = "
+\tvar value uint8 = F(1)
+\tvar value2 uint8 = F(a)
+\t_ = value
+\tswitch {
+";
+        assert!(file.contains(expected), "{file}");
+    }
+
+    #[test]
+    fn when_matching_with_guard_of_statements_then_returns_the_parts_stored_before_it() {
+        let source = "fn f(mut a: u8, b: u8) -> u8 {
+            match (a, b) { (0, _) => 1, (x, _) if { a = 2; a == b } => x, (_, y) => y }
+        }";
+        let package = format!("p{}", RandomState::new().hash_one("package"));
+        let package: PackageName = package.parse().unwrap();
+        let program = resolve(&parse(0, source).unwrap().items.into()).unwrap();
+        let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
+        let expected = "\tvar value uint8 = a\n\tvar value2 uint8 = b\n\tswitch {\n";
         assert!(file.contains(expected), "{file}");
     }
 
