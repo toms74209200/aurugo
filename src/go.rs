@@ -525,6 +525,13 @@ impl ShiftCount {
             _ => None,
         }
     }
+
+    pub(crate) fn largest_constant(&self, direction: Direction, magnitude: u128) -> u128 {
+        match direction {
+            Direction::Left => magnitude.saturating_mul(1 << self.0),
+            Direction::Right => magnitude,
+        }
+    }
 }
 
 impl Display for File {
@@ -2055,6 +2062,7 @@ impl Expr {
                     | Expr::Bitwise { .. }
                     | Expr::Concatenated { .. }
                     | Expr::Division { .. }
+                    | Expr::Shifted { .. }
                     | Expr::Call {
                         callee: Callee::Conversion(_) | Callee::Len,
                         ..
@@ -3392,6 +3400,20 @@ func F() {
                 expected,
                 "{shifted:?} {sign:?} {magnitude}"
             );
+        }
+    }
+
+    #[test]
+    fn when_largest_constant_with_direction_then_returns_the_result_only_if_it_is_larger() {
+        let cases = [
+            (Direction::Left, 3, 24),
+            (Direction::Right, 24, 24),
+            (Direction::Left, u128::MAX, u128::MAX),
+        ];
+        let count = ShiftCount::new(Integer::U8, Sign::Positive, 3).unwrap();
+        for (direction, magnitude, expected) in cases {
+            let largest = count.largest_constant(direction, magnitude);
+            assert_eq!(largest, expected, "{direction:?} {magnitude}");
         }
     }
 

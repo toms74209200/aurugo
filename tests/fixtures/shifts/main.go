@@ -45,6 +45,20 @@ func main() {
 	for _, count := range []uint32{0, 5, 63, 64} {
 		attempt("literal_values", func() any { return sample.LiteralValues(count) })
 	}
+	for _, a := range []uint8{0, 5, 8, 255} {
+		attempt("masks", func() any { return sample.Masks(a) })
+		attempt("conditions", func() any { return sample.Conditions(a) })
+		attempt("quotients", func() any { return sample.Quotients(a) })
+	}
+	attempt("unsigned_limits", func() any { return sample.UnsignedLimits() })
+	attempt("signed_limits", func() any { return sample.SignedLimits() })
+	attempt("wide_signed_limits", func() any { return sample.WideSignedLimits() })
+	attempt("casts_of_constants", func() any { return sample.CastsOfConstants() })
+	attempt("sum_of_constants", func() any { return sample.SumOfConstants() })
+	attempt("overflowing_sum", func() any { return sample.OverflowingSum() })
+	attempt("overflowing_product", func() any { return sample.OverflowingProduct() })
+	attempt("negated_limit", func() any { return sample.NegatedLimit() })
+	attempt("shifted_twice", func() any { return sample.ShiftedTwice() })
 	for _, a := range []uint32{0, 1, 3, 77, 4_000} {
 		for _, b := range []uint32{0, 1, 6, 32, 90_000} {
 			attempt("precedence", func() any { return sample.Precedence(a, b) })

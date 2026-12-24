@@ -709,34 +709,49 @@ impl Lowering<'_, '_> {
         value: go::Expr,
         count: go::Expr,
     ) -> go::Expr {
-        let count = match (count, shifted) {
-            (go::Expr::Integer { sign, magnitude }, Type::Integer(integer))
-                if let Some(count) = go::ShiftCount::new(*integer, sign, magnitude)
-                    && !value.is_constant() =>
+        let known = match (&count, shifted) {
+            (go::Expr::Integer { sign, magnitude }, Type::Integer(integer)) => {
+                let count = go::ShiftCount::new(*integer, *sign, *magnitude);
+                count.map(|count| (count, *integer))
+            }
+            _ => None,
+        };
+        match (known, &value) {
+            (Some((count, integer)), go::Expr::Integer { sign, magnitude })
+                if integer.holds(*sign, count.largest_constant(direction, *magnitude)) =>
             {
-                return go::Expr::Shifted {
+                go::Expr::Shifted {
                     direction,
-                    value: Box::new(value),
+                    value: Box::new(converted(value, go::Type::Integer(integer))),
                     count,
-                };
+                }
             }
-            (count @ go::Expr::Integer { sign, magnitude }, _)
-                if magnitude > Integer::Isize.largest_on_every_platform() =>
-            {
-                let integer = match sign {
-                    Sign::Positive => Integer::U64,
-                    Sign::Negative => Integer::I64,
+            (Some((count, _)), _) if !value.is_constant() => go::Expr::Shifted {
+                direction,
+                value: Box::new(value),
+                count,
+            },
+            _ => {
+                let count = match count {
+                    go::Expr::Integer { sign, magnitude }
+                        if magnitude > Integer::Isize.largest_on_every_platform() =>
+                    {
+                        let integer = match sign {
+                            Sign::Positive => Integer::U64,
+                            Sign::Negative => Integer::I64,
+                        };
+                        converted(count, go::Type::Integer(integer))
+                    }
+                    _ => count,
                 };
-                converted(count, go::Type::Integer(integer))
+                let helper = match direction {
+                    Direction::Left => HelperName::Shl,
+                    Direction::Right => HelperName::Shr,
+                };
+                let type_argument = type_argument(shifted, std::slice::from_ref(&value));
+                self.helped(helper, type_argument, vec![value, count])
             }
-            (count, _) => count,
-        };
-        let helper = match direction {
-            Direction::Left => HelperName::Shl,
-            Direction::Right => HelperName::Shr,
-        };
-        let type_argument = type_argument(shifted, std::slice::from_ref(&value));
-        self.helped(helper, type_argument, vec![value, count])
+        }
     }
 
     fn helped(
@@ -2574,7 +2589,20 @@ mod tests {
             ("a >> 2147483648u32", "shr(a, uint64(2147483648))"),
             ("a << -2147483648", "shl(a, int64(-2147483648))"),
             ("a << n", "shl(a, n)"),
-            ("1 << 3", "shl[uint8](1, 3)"),
+            ("1 << 7", "uint8(1) << 7"),
+            ("2 << 7", "shl[uint8](2, 7)"),
+            ("1 << 8", "shl[uint8](1, 8)"),
+            ("200 >> 3", "uint8(200) >> 3"),
+            ("1 << 3 | 1 << 7", "uint8(1)<<3 | uint8(1)<<7"),
+            ("(1 << 7) + 200", "add(uint8(1)<<7, 200)"),
+            ("a / (1 >> 1)", "div(a, uint8(1)>>1)"),
+            ("!(1 << 3)", "^(uint8(1) << 3)"),
+            ("1 << 3 << 2", "shl(uint8(1)<<3, 2)"),
+            ("(1i8 << 6) as u8", "uint8(itself(int8(1) << 6))"),
+            ("(1i8 << 7) as u8", "uint8(shl[int8](1, 7))"),
+            ("(-1i8 << 7) as u8", "uint8(itself(int8(-1) << 7))"),
+            ("(-1i8 >> 7) as u8", "uint8(itself(int8(-1) >> 7))"),
+            ("(1usize << 40) as u8", "uint8(shl[uint](1, 40))"),
             ("1 >> n", "shr[uint8](1, n)"),
             ("!0 << 1", "shl(^uint8(0), 1)"),
             ("!a >> 1 << 2", "^a >> 1 << 2"),
@@ -2617,6 +2645,7 @@ mod tests {
     fn when_lower_with_constant_index_then_returns_a_call_where_go_would_refuse_it() {
         let cases = [
             ("v[2]", "v[2]"),
+            ("v[1 << 2]", "v[itself(uint(1)<<2)]"),
             ("v[1 | 2]", "v[itself(uint(1)|2)]"),
             ("v[!0]", "v[itself(^uint(0))]"),
             ("v[!0 & a]", "v[^uint(0)&a]"),

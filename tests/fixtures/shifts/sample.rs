@@ -64,6 +64,69 @@ pub fn literal_values(count: u32) -> u64 {
     (1 << count) | (!0 >> count) ^ 1 << 40
 }
 
+pub fn masks(a: u8) -> u8 {
+    a & (1 << 3 | 1 << 7) ^ !(1 << 3) | 200 >> 3 | 3 << 7
+}
+
+pub fn unsigned_limits() -> Vec<u64> {
+    vec![1 << 31, 1 << 32, 1 << 63, 3 << 63, (1 << 31usize) as u64, (1usize << 31) as u64, (1usize << 32) as u64]
+}
+
+pub fn signed_limits() -> Vec<i8> {
+    vec![1 << 6, 1 << 7, -1 << 7, -2 << 7, -128 >> 7, -128 << 0, 127 << 0, !(1 << 6), !(-1 << 7), 1 << 6 ^ -1 << 7]
+}
+
+pub fn wide_signed_limits() -> Vec<i64> {
+    vec![1 << 62, 1 << 63, -1 << 63, (1 << 31) as i64, (-1 << 31) as i64, (-1isize << 31) as i64, (-1isize << 32) as i64]
+}
+
+pub fn casts_of_constants() -> Vec<u8> {
+    vec![(1 << 3) as u8, (1 << 8) as u8, (-1i8 << 7) as u8, (1u16 << 9 | 1 << 2) as u8, !(1i32 << 3) as u8]
+}
+
+pub fn sum_of_constants() -> u16 {
+    (1 << 7) + 200
+}
+
+pub fn overflowing_sum() -> u8 {
+    (1 << 7) + 200
+}
+
+pub fn overflowing_product() -> i8 {
+    (1 << 6) * 2
+}
+
+pub fn negated_limit() -> i8 {
+    -(-1 << 7)
+}
+
+pub fn quotients(a: u8) -> u8 {
+    a / (8 >> 2) + (1 << 6) / 4
+}
+
+pub fn shifted_twice() -> u8 {
+    1 << 6 << 2 | 1 << (1 << 1)
+}
+
+pub fn conditions(a: u8) -> i32 {
+    let mut count = 0;
+    let step = 1 << 4;
+    while count < 1 << 6 {
+        count += step;
+    }
+    for value in 0..1 << 2 {
+        count += value;
+    }
+    if 1u8 << 3 == 8 {
+        count += 1;
+    }
+    match 1 << 1 {
+        2 if a > 1 << 2 => count,
+        2u8 => -count,
+        _ => 0,
+    }
+}
+
 pub fn precedence(a: u32, b: u32) -> bool {
     a << 2 + 1 | b >> 1 << 2 & 7 ^ a * 2 >> 1 < b << 3 - 1 && a & 1 << 4 == a >> 2 & b || !a >> 3 > 1
 }
@@ -115,7 +178,8 @@ impl Mask {
 }
 
 pub fn index(values: &[u8], count: usize) -> u8 {
-    values[1 << 1] ^ values[count >> 1] ^ values[1 << count]
+    let filled = vec![count as u8; 1 << 2];
+    filled[8 >> 2] ^ values[1 << 1] ^ values[count >> 1] ^ values[1 << count]
 }
 
 pub fn typed_later(values: &[u16]) -> u16 {

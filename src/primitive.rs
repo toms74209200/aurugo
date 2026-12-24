@@ -43,7 +43,11 @@ impl Integer {
             Integer::I8 | Integer::I16 | Integer::I32 | Integer::I64 | Integer::Isize => true,
             Integer::U8 | Integer::U16 | Integer::U32 | Integer::U64 | Integer::Usize => false,
         };
-        (is_signed || sign == Sign::Positive) && magnitude <= self.largest_on_every_platform()
+        let largest = self.largest_on_every_platform();
+        match sign {
+            Sign::Positive => magnitude <= largest,
+            Sign::Negative => is_signed && magnitude <= largest + 1,
+        }
     }
 }
 
@@ -231,10 +235,11 @@ mod tests {
             (Integer::U8, Sign::Positive, 256, false),
             (Integer::U8, Sign::Negative, 1, false),
             (Integer::I8, Sign::Positive, 128, false),
-            (Integer::I8, Sign::Negative, 127, true),
+            (Integer::I8, Sign::Negative, 128, true),
+            (Integer::I8, Sign::Negative, 129, false),
             (Integer::Usize, Sign::Positive, u32::MAX.into(), true),
             (Integer::Usize, Sign::Positive, 1 << 32, false),
-            (Integer::Isize, Sign::Negative, 1 << 31, false),
+            (Integer::Isize, Sign::Negative, (1 << 31) + 1, false),
         ];
         for (integer, sign, magnitude, expected) in cases {
             let is_held = integer.holds(sign, magnitude);

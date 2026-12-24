@@ -2263,6 +2263,24 @@ impl Generator {
         }
     }
 
+    fn mask(&mut self, ty: Type, literals: Literals) -> String {
+        let (width, values): (u32, &[&str]) = match ty {
+            Type::U8 => (8, &["1", "3", "255"]),
+            Type::I8 => (8, &["1", "-1", "-128"]),
+            Type::I32 => (32, &["1", "-1", "3"]),
+            _ => (64, &["1", "3"]),
+        };
+        let value = self.one_of(values);
+        let suffix = match literals {
+            Literals::WithSuffix => ty.in_rust(),
+            _ => String::new(),
+        };
+        let operator = self.one_of(&["<<", "<<", ">>"]);
+        let count = self.one_of(&[0, 1, 3, width - 2, width - 1]);
+        let not = self.one_of(&["", "", "!"]);
+        format!("{not}({value}{suffix} {operator} {count})")
+    }
+
     fn count(&mut self, shifted: Type, scope: &Scope, depth: u32) -> String {
         let width: i32 = match shifted {
             Type::U8 | Type::I8 => 8,
@@ -2284,7 +2302,10 @@ impl Generator {
     }
 
     fn shifted(&mut self, ty: Type, literals: Literals, scope: &Scope, depth: u32) -> String {
-        let value = self.expr(ty, literals, scope, depth);
+        let value = match self.below(4) {
+            0 => self.mask(ty, literals),
+            _ => self.expr(ty, literals, scope, depth),
+        };
         let value = match self.below(4) {
             0 => {
                 let operator = self.one_of(&["+", "-", "%"]);

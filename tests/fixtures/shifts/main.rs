@@ -45,6 +45,20 @@ fn main() {
     for count in [0, 5, 63, 64] {
         attempt("literal_values", || sample::literal_values(count));
     }
+    for a in [0, 5, 8, 255] {
+        attempt("masks", || sample::masks(a));
+        attempt("conditions", || sample::conditions(a));
+        attempt("quotients", || sample::quotients(a));
+    }
+    attempt("unsigned_limits", || format!("{:?}", sample::unsigned_limits()).replace(',', ""));
+    attempt("signed_limits", || format!("{:?}", sample::signed_limits()).replace(',', ""));
+    attempt("wide_signed_limits", || format!("{:?}", sample::wide_signed_limits()).replace(',', ""));
+    attempt("casts_of_constants", || format!("{:?}", sample::casts_of_constants()).replace(',', ""));
+    attempt("sum_of_constants", sample::sum_of_constants);
+    attempt("overflowing_sum", sample::overflowing_sum);
+    attempt("overflowing_product", sample::overflowing_product);
+    attempt("negated_limit", sample::negated_limit);
+    attempt("shifted_twice", sample::shifted_twice);
     for a in [0, 1, 3, 77, 4_000] {
         for b in [0, 1, 6, 32, 90_000] {
             attempt("precedence", || sample::precedence(a, b));
