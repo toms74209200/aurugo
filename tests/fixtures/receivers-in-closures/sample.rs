@@ -135,7 +135,8 @@ pub fn run() {
     println!("{} {}", shape.seen(false), shape.sizes(false));
     println!("{} {}", shape.seen(true), shape.seen(false));
     println!("{} {}", shape.sizes(true), shape.sizes(false));
-    println!("{}", Shape::Dot(3).after());
+    let mut shape = Shape::Dot(3);
+    println!("{}", shape.after());
     let mut list = List {
         items: vec![1, 2],
         name: "a",
