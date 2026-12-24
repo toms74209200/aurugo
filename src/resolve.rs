@@ -1893,6 +1893,7 @@ mod tests {
             "let b = ((1, 2),); g(b.0.0); b.0",
             "let mut b = (1, 2); b.0 = a; b",
             "let b = (1, 2); b == (a, 1i8); b",
+            "let (..) = (); (a, 1)",
         ];
         for body in cases {
             let source = format!("fn g(a: u8) {{}} fn f(a: u8) -> (u8, i8) {{ {body} }}");
@@ -1912,6 +1913,17 @@ mod tests {
             let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
             assert_eq!(program.functions[0].locals[0].ty, expected, "{written}");
         }
+    }
+
+    #[test]
+    fn when_resolve_with_ordering_of_maps_then_returns_types() {
+        let source = "use std::collections::HashMap; fn f(a: HashMap<u8, u8>) {\na < a; }";
+        let expected = Error {
+            line: 2,
+            reason: Reason::Types,
+        };
+        let resolved = resolve(&parse(0, source).unwrap().items.into());
+        assert_eq!(resolved, Err(expected));
     }
 
     #[test]
@@ -2611,6 +2623,8 @@ mod tests {
             "a && true",
             "!a",
             "!r",
+            "let c = !(); true",
+            "let c = !(true,); true",
             "-a",
             "a + a",
             "1 + a",
@@ -2809,19 +2823,6 @@ mod tests {
     }
 
     #[test]
-    fn when_library_with_type_in_a_field_or_the_base_of_an_update_then_returns_it() {
-        let cases = [
-            "S { a: Some(1) == None, ..s }",
-            "S { ..match Some(1) { _ => s } }",
-        ];
-        for body in cases {
-            let source = format!("struct S {{ a: bool }} fn f(s: S) -> S {{ {body} }}");
-            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
-            assert_eq!(program.library(), [LibraryType::Option].into(), "{body}");
-        }
-    }
-
-    #[test]
     fn when_library_with_type_in_one_place_then_returns_it() {
         let cases = [
             "g::<Result<u8, bool>>();",
@@ -2895,6 +2896,19 @@ mod tests {
             let program = resolve(&parse(0, &source).unwrap().items.into());
             let used = program.map(|program| program.library().contains(&LibraryType::Result));
             assert_eq!(used, Ok(true), "{body}");
+        }
+    }
+
+    #[test]
+    fn when_library_with_type_in_a_field_or_the_base_of_an_update_then_returns_it() {
+        let cases = [
+            "S { a: Some(1) == None, ..s }",
+            "S { ..match Some(1) { _ => s } }",
+        ];
+        for body in cases {
+            let source = format!("struct S {{ a: bool }} fn f(s: S) -> S {{ {body} }}");
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
+            assert_eq!(program.library(), [LibraryType::Option].into(), "{body}");
         }
     }
 
@@ -3141,6 +3155,11 @@ mod tests {
                 "fn f() -> usize { let a = Vec::new(); a.len() }",
                 "type argument of",
                 "Vec",
+            ),
+            (
+                "fn f() { let a = None; match a { Some((b, _)) => {} None => {} } }",
+                "type argument of",
+                "(..)",
             ),
             (
                 "fn f() -> usize { let a = HashMap::new(); a.len() }",

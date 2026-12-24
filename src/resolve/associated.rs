@@ -565,11 +565,12 @@ mod tests {
     #[test]
     fn when_functions_with_from_of_tuples_then_returns_a_name_with_their_parts() {
         let source = "struct S; impl From<(u8, bool)> for S { fn from(a: (u8, bool)) -> S { S } }
-            impl From<&(u8,)> for S { fn from(a: &(u8,)) -> S { S } }";
+            impl From<&(u8,)> for S { fn from(a: &(u8,)) -> S { S } }
+            impl From<&()> for S { fn from(a: &()) -> S { S } }";
         let program = resolve(&parse(0, source).unwrap().items.into()).unwrap();
         let names = program.functions.iter().map(|function| &function.name);
         let names: Vec<_> = names.collect();
-        let expected = ["SFromTupleU8Bool", "SFromTupleU8"].map(ExportedName::from);
+        let expected = ["SFromTupleU8Bool", "SFromTupleU8", "SFromTuple"].map(ExportedName::from);
         assert_eq!(names, expected.iter().collect::<Vec<_>>());
     }
 

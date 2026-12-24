@@ -191,6 +191,16 @@ mod tests {
     }
 
     #[test]
+    fn when_line_with_type_in_brackets_or_parentheses_then_returns_that_of_its_start() {
+        for written in ["&[\nu8]", "()", "&()", "(\nu8,)", "&(\nu8,)"] {
+            let source = format!("fn f() ->\n{written} {{}}");
+            let items = parse(0, &source).unwrap().items;
+            let result = items.functions[0].item.signature.result.as_ref();
+            assert_eq!(result.map(Type::line), Some(2), "{written}");
+        }
+    }
+
+    #[test]
     fn when_parse_with_trait_then_returns_which_functions_have_a_body() {
         let source = "pub trait A: b::B + C { fn f(&self); fn g(&mut self, a: u8) -> u8 { a } }
             impl A for S { type T = u8; fn f(&self) {} }";
