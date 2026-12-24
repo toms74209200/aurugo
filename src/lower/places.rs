@@ -580,11 +580,16 @@ impl Lowering<'_, '_> {
 mod tests {
     use crate::lower::lower;
     use crate::modules::ModuleId;
-    use crate::names::PackageName;
+    use crate::names::{ExportedName, PackageName};
     use crate::parse::parse;
-    use crate::program::{Kind, Lent, Statement};
+    use crate::primitive::Integer;
+    use crate::program::{
+        Call, Callee, Expr, Invoked, Kind, Lent, LocalId, Place, Root, Statement, Step, Storage,
+        StoredField, Type, TypeId,
+    };
     use crate::resolve::resolve;
     use std::hash::{BuildHasher, RandomState};
+    use std::rc::Rc;
 
     #[test]
     fn when_assign_with_index_then_returns_the_value_before_it() {
@@ -1523,18 +1528,31 @@ mod tests {
 
     #[test]
     fn when_lent_with_boxed_field_then_returns_the_new_box_after_the_call() {
-        let source =
-            "struct M { l: Option<&'static L>, m: u8 } struct L { n: M } fn u(a: &mut u8) {}
-            fn f(a: &mut L, b: &mut u8) { a.n.m = 1; u(&mut *b); }";
+        let source = "struct M { l: Option<&'static L>, m: u8 } struct L { n: M }
+            fn u(a: &mut u8) {} fn f(a: &mut L) {}";
         let mut program = resolve(&parse(0, source).unwrap().items.into()).unwrap();
-        let function = program.functions.last_mut().unwrap();
-        let mut statements = std::mem::take(&mut function.body.statements).into_iter();
-        if let (Some(Statement::Assign { place, .. }), Some(Statement::Call(mut call))) =
-            (statements.next(), statements.next())
-        {
-            call.arguments[0].kind = Kind::MutableBorrow(Lent::Place(place));
-            function.body.statements = vec![Statement::Call(call)];
-        }
+        let of_m = Type::Defined(TypeId(0), Vec::new());
+        let steps = [
+            ("n", Storage::Boxed, of_m),
+            ("m", Storage::Direct, Type::Integer(Integer::U8)),
+        ];
+        let steps = steps.map(|(name, storage, ty)| {
+            let name = ExportedName::from(name);
+            Step::Field(StoredField { name, storage }, ty)
+        });
+        let place = Place {
+            root: Root::Behind(LocalId(0)),
+            steps: steps.into(),
+        };
+        let argument = Expr {
+            ty: Type::MutableReference(Rc::new(Type::Integer(Integer::U8))),
+            kind: Kind::MutableBorrow(Lent::Place(place)),
+        };
+        let called = Invoked::Plain(program.functions[0].name.clone());
+        program.functions[1].body.statements = vec![Statement::Call(Call {
+            callee: Callee::Function(called),
+            arguments: vec![argument],
+        })];
         let package = format!("p{}", RandomState::new().hash_one("package"));
         let package: PackageName = package.parse().unwrap();
         let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
