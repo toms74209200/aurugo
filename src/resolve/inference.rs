@@ -2,6 +2,7 @@ mod conditions;
 mod matching;
 mod messages;
 mod methods;
+mod options;
 mod postponed;
 mod statements;
 
@@ -161,6 +162,14 @@ fn refused_cast(context: Context<'_>, operand: &Type, target: &Type) -> Option<R
     Some(Reason::Meaning { construct, name })
 }
 
+fn has_debug_text(ty: &Type) -> bool {
+    match ty {
+        Type::Bool | Type::Integer(_) | Type::Str | Type::String | Type::Unit => true,
+        Type::Reference(to) => has_debug_text(to),
+        _ => false,
+    }
+}
+
 fn literal(expr: &OpenExpr) -> Option<Inferred> {
     match &expr.kind {
         Kind::Integer { .. } | Kind::Float(_) => Some(expr.ty),
@@ -208,6 +217,7 @@ struct Inference<'a> {
     unknowns: Unknowns<'a>,
     obligations: Vec<Obligation>,
     casts: Vec<Cast>,
+    debugged: Vec<(usize, Inferred)>,
     postponed: Vec<Postponed>,
     assumed: Vec<Assumed>,
     result: Option<Inferred>,
@@ -288,6 +298,7 @@ pub(super) fn function<'a>(
         unknowns,
         obligations: Vec::new(),
         casts: Vec::new(),
+        debugged: Vec::new(),
         postponed: Vec::new(),
         assumed: Vec::new(),
         result,
@@ -359,6 +370,19 @@ pub(super) fn function<'a>(
     });
     if let Some(refused) = refused {
         return Err(refused);
+    }
+    let without_text = inference.debugged.iter().find_map(|(line, ty)| {
+        let ty = solution.ty(*ty);
+        let construct = "Debug text of";
+        let name = (!has_debug_text(&ty)).then(|| context.name(&ty))?;
+        let reason = Reason::Meaning { construct, name };
+        Some(Error {
+            line: *line,
+            reason,
+        })
+    });
+    if let Some(without_text) = without_text {
+        return Err(without_text);
     }
     let needed = inference.obligations.into_iter().map(|obligation| {
         let Obligation { line, derived, ty } = obligation;

@@ -1002,6 +1002,7 @@ impl HelperName {
         match self {
             HelperName::FormatFloat => "\nimport (\n\t\"math\"\n\t\"strconv\"\n\t\"strings\"\n)\n",
             HelperName::FormatDecimals => "\nimport \"strconv\"\n",
+            HelperName::DebugText => "\nimport (\n\t\"fmt\"\n\t\"strings\"\n\t\"unicode\"\n)\n",
             _ => "",
         }
     }
@@ -1197,6 +1198,120 @@ impl HelperName {
 		return Some(old)
 	}
 	return None[V]()
+}"#,
+            ),
+            HelperName::UnwrapOption => (
+                "returns the value, or panics if there is none.",
+                r#"[T any](o Option[T]) T {
+	if !o.some {
+		panic("called `Option::unwrap()` on a `None` value")
+	}
+	return o.value
+}"#,
+            ),
+            HelperName::UnwrapResult => (
+                "returns the value, or panics with the error.",
+                r#"[T, E any](r Result[T, E]) T {
+	if !r.ok {
+		panic("called `Result::unwrap()` on an `Err` value: " + debugText(r.err))
+	}
+	return r.value
+}"#,
+            ),
+            HelperName::ExpectOption => (
+                "returns the value, or panics with the message if there is none.",
+                r#"[T any](o Option[T], message string) T {
+	if !o.some {
+		panic(message)
+	}
+	return o.value
+}"#,
+            ),
+            HelperName::ExpectResult => (
+                "returns the value, or panics with the message and the error.",
+                r#"[T, E any](r Result[T, E], message string) T {
+	if !r.ok {
+		panic(message + ": " + debugText(r.err))
+	}
+	return r.value
+}"#,
+            ),
+            HelperName::UnwrapOptionOr => (
+                "returns the value, or the other one if there is none.",
+                r#"[T any](o Option[T], other T) T {
+	if o.some {
+		return o.value
+	}
+	return other
+}"#,
+            ),
+            HelperName::UnwrapResultOr => (
+                "returns the value, or the other one instead of an error.",
+                r#"[T, E any](r Result[T, E], other T) T {
+	if r.ok {
+		return r.value
+	}
+	return other
+}"#,
+            ),
+            HelperName::OkOption => (
+                "returns the value, or None instead of an error.",
+                r#"[T, E any](r Result[T, E]) Option[T] {
+	if r.ok {
+		return Some(r.value)
+	}
+	return None[T]()
+}"#,
+            ),
+            HelperName::ErrOption => (
+                "returns the error, or None instead of a value.",
+                r#"[T, E any](r Result[T, E]) Option[E] {
+	if r.ok {
+		return None[E]()
+	}
+	return Some(r.err)
+}"#,
+            ),
+            HelperName::OkOr => (
+                "returns the value as Ok, or the error if there is none.",
+                r#"[T, E any](o Option[T], err E) Result[T, E] {
+	if o.some {
+		return Ok[E](o.value)
+	}
+	return Err[T](err)
+}"#,
+            ),
+            HelperName::DebugText => (
+                "returns how Rust shows a number, a bool, a string or () for debugging.",
+                r#"(value any) string {
+	if value == struct{}{} {
+		return "()"
+	}
+	text, isText := value.(string)
+	if !isText {
+		return fmt.Sprint(value)
+	}
+	var shown strings.Builder
+	for _, c := range text {
+		switch {
+		case c == 0:
+			shown.WriteString(`\0`)
+		case c == '\t':
+			shown.WriteString(`\t`)
+		case c == '\n':
+			shown.WriteString(`\n`)
+		case c == '\r':
+			shown.WriteString(`\r`)
+		case c == '"' || c == '\\':
+			shown.WriteRune('\\')
+			shown.WriteRune(c)
+		case unicode.IsPrint(c) && !unicode.In(c, unicode.Mn, unicode.Me, unicode.Other_Grapheme_Extend, unicode.Other_Default_Ignorable_Code_Point):
+			shown.WriteRune(c)
+		default:
+			fmt.Fprintf(&shown, `\u{%x}`, c)
+		}
+	}
+	return `"` + shown.String() + `"`
 }"#,
             ),
             HelperName::Same => (
@@ -3729,6 +3844,16 @@ func F() {
             (HelperName::PopLast, "popLast"),
             (HelperName::InsertValue, "insertValue"),
             (HelperName::RemoveKey, "removeKey"),
+            (HelperName::UnwrapOption, "unwrapOption"),
+            (HelperName::UnwrapResult, "unwrapResult"),
+            (HelperName::ExpectOption, "expectOption"),
+            (HelperName::ExpectResult, "expectResult"),
+            (HelperName::UnwrapOptionOr, "unwrapOptionOr"),
+            (HelperName::UnwrapResultOr, "unwrapResultOr"),
+            (HelperName::OkOption, "okOption"),
+            (HelperName::ErrOption, "errOption"),
+            (HelperName::OkOr, "okOr"),
+            (HelperName::DebugText, "debugText"),
             (HelperName::Same, "same"),
             (HelperName::EqualSlices, "equalSlices"),
             (HelperName::EqualMaps, "equalMaps"),

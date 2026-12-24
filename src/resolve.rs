@@ -3247,14 +3247,14 @@ mod tests {
             ),
             ("fn f(a: Option<Rc<u8>>) -> bool { true }", "type", "Rc"),
             (
-                "fn f(a: Option<u8>, b: Result<u8, u8>) -> bool { a.is_some() }",
+                "fn f(a: Option<u8>, b: Result<u8, u8>) -> bool { a.or(a) }",
                 "method of an Option",
-                "is_some",
+                "or",
             ),
             (
-                "fn f(a: Option<u8>, b: Result<u8, u8>) -> bool { b.unwrap() }",
+                "fn f(a: Option<u8>, b: Result<u8, u8>) -> bool { b.and(b) }",
                 "method of a Result",
-                "unwrap",
+                "and",
             ),
             (
                 "fn f(a: Option<u8>, b: Result<u8, u8>) -> bool { a.b }",

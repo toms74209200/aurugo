@@ -203,6 +203,16 @@ names_of_go!(
         PopLast "popLast",
         InsertValue "insertValue",
         RemoveKey "removeKey",
+        UnwrapOption "unwrapOption",
+        UnwrapResult "unwrapResult",
+        ExpectOption "expectOption",
+        ExpectResult "expectResult",
+        UnwrapOptionOr "unwrapOptionOr",
+        UnwrapResultOr "unwrapResultOr",
+        OkOption "okOption",
+        ErrOption "errOption",
+        OkOr "okOr",
+        DebugText "debugText",
         Same "same",
         EqualSlices "equalSlices",
         EqualMaps "equalMaps",
@@ -246,6 +256,16 @@ impl HelperName {
             | HelperName::PopLast
             | HelperName::InsertValue
             | HelperName::RemoveKey
+            | HelperName::UnwrapOption
+            | HelperName::UnwrapResult
+            | HelperName::ExpectOption
+            | HelperName::ExpectResult
+            | HelperName::UnwrapOptionOr
+            | HelperName::UnwrapResultOr
+            | HelperName::OkOption
+            | HelperName::ErrOption
+            | HelperName::OkOr
+            | HelperName::DebugText
             | HelperName::Same
             | HelperName::EqualSlices
             | HelperName::EqualMaps

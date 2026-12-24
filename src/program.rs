@@ -383,6 +383,23 @@ pub(crate) enum Lookup {
     HasEntry,
 }
 
+#[derive(Debug, PartialEq)]
+pub(crate) enum Extraction {
+    UnwrapOption,
+    UnwrapResult,
+    Ok,
+    Err,
+}
+
+#[derive(Debug, PartialEq)]
+pub(crate) enum ExtractionWith {
+    ExpectOption,
+    ExpectResult,
+    UnwrapOptionOr,
+    UnwrapResultOr,
+    OkOr,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) struct LocalId(pub(crate) usize);
 
@@ -655,6 +672,19 @@ pub(crate) enum Kind<T, I = Integer> {
         lookup: Lookup,
         receiver: Box<Expr<T, I>>,
         sought: Box<Expr<T, I>>,
+    },
+    Is {
+        constructor: Constructor,
+        receiver: Box<Expr<T, I>>,
+    },
+    Extracted {
+        extraction: Extraction,
+        receiver: Box<Expr<T, I>>,
+    },
+    ExtractedWith {
+        extraction: ExtractionWith,
+        receiver: Box<Expr<T, I>>,
+        argument: Box<Expr<T, I>>,
     },
     Field {
         receiver: Box<Expr<T, I>>,
@@ -1525,6 +1555,12 @@ impl<T, I> Expr<T, I> {
             | Kind::Size {
                 receiver: operand, ..
             }
+            | Kind::Is {
+                receiver: operand, ..
+            }
+            | Kind::Extracted {
+                receiver: operand, ..
+            }
             | Kind::Field {
                 receiver: operand, ..
             }
@@ -1534,6 +1570,11 @@ impl<T, I> Expr<T, I> {
             | Kind::Lookup {
                 receiver: left,
                 sought: right,
+                ..
+            }
+            | Kind::ExtractedWith {
+                receiver: left,
+                argument: right,
                 ..
             }
             | Kind::Repeated {
@@ -1702,6 +1743,29 @@ impl<T, I> Expr<T, I> {
                 lookup,
                 receiver: Box::new(receiver.map(ty, integer, read)),
                 sought: Box::new(sought.map(ty, integer, read)),
+            },
+            Kind::Is {
+                constructor,
+                receiver,
+            } => Kind::Is {
+                constructor,
+                receiver: Box::new(receiver.map(ty, integer, read)),
+            },
+            Kind::Extracted {
+                extraction,
+                receiver,
+            } => Kind::Extracted {
+                extraction,
+                receiver: Box::new(receiver.map(ty, integer, read)),
+            },
+            Kind::ExtractedWith {
+                extraction,
+                receiver,
+                argument,
+            } => Kind::ExtractedWith {
+                extraction,
+                receiver: Box::new(receiver.map(ty, integer, read)),
+                argument: Box::new(argument.map(ty, integer, read)),
             },
             Kind::Field { receiver, field } => Kind::Field {
                 receiver: Box::new(receiver.map(ty, integer, read)),

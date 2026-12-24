@@ -28,9 +28,9 @@ use crate::primitive::{
     Operator, Sign, Units,
 };
 use crate::program::{
-    Base, Call, Callee, Content, Definition, Expr, Failure, FieldPath, Function, Interface, Kind,
-    Local, LocalId, Lookup, ParameterId, Passing, Position, Program, Receiver, Size, Storage,
-    StoredField, StrMethod, Type,
+    Base, Call, Callee, Content, Definition, Expr, Extraction, ExtractionWith, Failure, FieldPath,
+    Function, Interface, Kind, Local, LocalId, Lookup, ParameterId, Passing, Position, Program,
+    Receiver, Size, Storage, StoredField, StrMethod, Type,
 };
 
 pub(crate) fn lower(package: &PackageName, program: &Program) -> go::Output {
@@ -253,6 +253,19 @@ fn type_argument(calculated: &go::Type, operands: &[go::Expr]) -> Option<go::Typ
     is_untyped.then(|| calculated.clone())
 }
 
+fn is(constructor: Constructor, value: go::Expr) -> go::Expr {
+    let holds = |field| {
+        let receiver = Box::new(value);
+        go::Expr::Field { receiver, field }
+    };
+    match constructor {
+        Constructor::Some => holds(go::Member::IsSome),
+        Constructor::None => go::Expr::Not(Box::new(holds(go::Member::IsSome))),
+        Constructor::Ok => holds(go::Member::IsOk),
+        Constructor::Err => go::Expr::Not(Box::new(holds(go::Member::IsOk))),
+    }
+}
+
 fn boxed(value: go::Expr) -> go::Expr {
     go::Expr::Call {
         callee: go::Callee::NewBox,
@@ -419,6 +432,12 @@ fn form(source: &Expr<Type>) -> Form {
         | Kind::Size {
             receiver: operand, ..
         }
+        | Kind::Is {
+            receiver: operand, ..
+        }
+        | Kind::Extracted {
+            receiver: operand, ..
+        }
         | Kind::Field {
             receiver: operand, ..
         } => form(operand),
@@ -426,6 +445,11 @@ fn form(source: &Expr<Type>) -> Form {
         | Kind::Lookup {
             receiver: left,
             sought: right,
+            ..
+        }
+        | Kind::ExtractedWith {
+            receiver: left,
+            argument: right,
             ..
         }
         | Kind::Repeated {
@@ -952,7 +976,10 @@ impl Lowering<'_, '_> {
             Kind::Not(operand) => {
                 let Lifted { before, value } = self.value(operand);
                 let value = match &source.ty {
-                    Type::Bool => go::Expr::Not(Box::new(value)),
+                    Type::Bool => match (&operand.kind, value) {
+                        (Kind::Is { .. } | Kind::Matches { .. }, go::Expr::Not(holds)) => *holds,
+                        (_, value) => go::Expr::Not(Box::new(value)),
+                    },
                     integer => {
                         let value = converted(value, ty(self.support.named, integer));
                         go::Expr::Complement(Box::new(value))
@@ -1264,6 +1291,58 @@ impl Lowering<'_, '_> {
                 };
                 let arguments = vec![receiver, self.generic(ty, sought)];
                 let value = go::Expr::Call { callee, arguments };
+                Lifted { before, value }
+            }
+            Kind::Is {
+                constructor,
+                receiver,
+            } => {
+                let Lifted { before, value } = self.value(receiver);
+                let value = is(*constructor, value);
+                Lifted { before, value }
+            }
+            Kind::Extracted {
+                extraction,
+                receiver,
+            } => {
+                let Lifted { before, value } = self.value(receiver);
+                let helper = match extraction {
+                    Extraction::UnwrapOption => HelperName::UnwrapOption,
+                    Extraction::UnwrapResult => {
+                        self.support.helpers.insert(HelperName::DebugText);
+                        HelperName::UnwrapResult
+                    }
+                    Extraction::Ok => HelperName::OkOption,
+                    Extraction::Err => HelperName::ErrOption,
+                };
+                let value = self.helped(helper, None, vec![value]);
+                Lifted { before, value }
+            }
+            Kind::ExtractedWith {
+                extraction,
+                receiver,
+                argument,
+            } => {
+                let of = &argument.ty;
+                let (before, [value, argument]) = self.pair(receiver, argument);
+                let (helper, argument) = match extraction {
+                    ExtractionWith::ExpectOption => (HelperName::ExpectOption, argument),
+                    ExtractionWith::ExpectResult => {
+                        self.support.helpers.insert(HelperName::DebugText);
+                        (HelperName::ExpectResult, argument)
+                    }
+                    ExtractionWith::UnwrapOptionOr => {
+                        (HelperName::UnwrapOptionOr, self.generic(of, argument))
+                    }
+                    ExtractionWith::UnwrapResultOr => {
+                        (HelperName::UnwrapResultOr, self.generic(of, argument))
+                    }
+                    ExtractionWith::OkOr => {
+                        let of = ty(self.support.named, of);
+                        (HelperName::OkOr, converted(argument, of))
+                    }
+                };
+                let value = self.helped(helper, None, vec![value, argument]);
                 Lifted { before, value }
             }
             Kind::Field { receiver, field } => {
@@ -4214,5 +4293,94 @@ mod tests {
         let package: PackageName = package.parse().unwrap();
         let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
         assert!(file.contains("return !slices.Equal(a, b)"), "{file}");
+    }
+
+    #[test]
+    fn when_lower_with_method_of_option_or_result_then_returns_a_field_or_its_helper() {
+        let cases = [
+            ("a.is_some()", "a.some"),
+            ("a.is_none()", "!a.some"),
+            ("!a.is_none()", "a.some"),
+            ("!a.is_some()", "!a.some"),
+            ("r.is_ok()", "r.ok"),
+            ("r.is_err()", "!r.ok"),
+            ("!r.is_err()", "r.ok"),
+            ("a.unwrap()", "unwrapOption(a)"),
+            ("a.expect(\"b\")", "expectOption(a, \"b\")"),
+            ("a.unwrap_or(1)", "unwrapOptionOr(a, 1)"),
+            ("a.ok_or(1u8)", "okOr(a, uint8(1))"),
+            ("a.ok_or(\"b\")", "okOr(a, \"b\")"),
+            ("e.unwrap_or(E::A)", "unwrapOptionOr(e, E(EA{}))"),
+            ("e.ok_or(E::A)", "okOr(e, E(EA{}))"),
+            ("r.unwrap()", "unwrapResult(r)"),
+            ("r.expect(\"b\")", "expectResult(r, \"b\")"),
+            ("r.unwrap_or(E::A)", "unwrapResultOr(r, E(EA{}))"),
+            ("r.ok()", "okOption(r)"),
+            ("r.err()", "errOption(r)"),
+            ("a.as_ref()", "a"),
+            ("r.as_ref()", "r"),
+            ("v.as_deref()", "v"),
+            (
+                "v.as_ref().cloned()",
+                "cloneOptions(slices.Clone[[]uint8])(v)",
+            ),
+            ("v.as_ref().unwrap().len()", "uint(len(unwrapOption(v)))"),
+        ];
+        for (value, expected) in cases {
+            let source = format!(
+                "enum E {{ A, B(u8) }}
+                fn f(a: Option<u8>, e: Option<E>, r: Result<E, bool>, v: Option<Vec<u8>>) {{ h({value}); }}
+                fn h<T>(value: T) {{}}"
+            );
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
+            let package = format!("p{}", RandomState::new().hash_one("package"));
+            let package: PackageName = package.parse().unwrap();
+            let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
+            let mut lines = file.lines().skip_while(|line| !line.starts_with("func F("));
+            assert_eq!(lines.nth(1), Some(format!("\tH({expected})").as_str()));
+        }
+    }
+
+    #[test]
+    fn when_lower_with_method_that_can_panic_then_returns_the_helpers_it_calls() {
+        let cases = [
+            ("a.unwrap()", vec![HelperName::UnwrapOption]),
+            ("a.expect(\"b\")", vec![HelperName::ExpectOption]),
+            (
+                "r.unwrap()",
+                vec![HelperName::UnwrapResult, HelperName::DebugText],
+            ),
+            (
+                "r.expect(\"b\")",
+                vec![HelperName::ExpectResult, HelperName::DebugText],
+            ),
+        ];
+        for (value, expected) in cases {
+            let source = format!("fn f(a: Option<u8>, r: Result<u8, bool>) -> u8 {{ {value} }}");
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
+            let package = format!("p{}", RandomState::new().hash_one("package"));
+            let shared = lower(&package.parse().unwrap(), &program).shared;
+            let helpers = shared.into_iter().filter_map(|shared| match shared {
+                Shared::Helper(helper) => Some(helper),
+                _ => None,
+            });
+            assert_eq!(helpers.collect::<Vec<_>>(), expected, "{value}");
+        }
+    }
+
+    #[test]
+    fn when_lower_with_argument_that_changes_the_option_then_returns_it_stored_before() {
+        let source = "fn f(mut a: Option<u8>) -> u8 { a.unwrap_or({ a = None; 1 }) }";
+        let expected = "\tvar option Option[uint8] = a
+\tvar value uint8
+\t{
+\t\ta = None[uint8]()
+\t\tvalue = 1
+\t}
+\treturn unwrapOptionOr(option, value)";
+        let program = resolve(&parse(0, source).unwrap().items.into()).unwrap();
+        let package = format!("p{}", RandomState::new().hash_one("package"));
+        let file = &lower(&package.parse().unwrap(), &program).files[&ModuleId::ROOT];
+        assert!(file.to_string().contains(expected), "{file}");
     }
 }

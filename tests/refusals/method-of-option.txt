@@ -1,1 +1,1 @@
-line 2: unsupported: method of an Option `is_some`
+line 3: unsupported: method of an Option `or`
