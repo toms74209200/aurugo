@@ -396,6 +396,9 @@ where
 fn same_as<T: Clone>(value: &T) -> T {
     value.clone()
 }
+fn copy_of<T: Copy>(value: &T) -> T {
+    value.clone()
+}
 fn unchanged<T>(value: T) -> T {
     value
 }
@@ -1073,6 +1076,7 @@ impl Generator {
             for of_trait in ["Clone", "PartialEq", "Default"] {
                 let must = match (ty, of_trait) {
                     (Type::Struct(0), _) | (Type::Enum(_), "Default") => true,
+                    (Type::Enum(UNITS), "Clone") => true,
                     (Type::Struct(id), "Default") => {
                         let mut fields = self.structs[id].iter();
                         !fields.all(|(_, ty)| self.has_default(*ty))
@@ -4543,7 +4547,11 @@ impl Generator {
         let whole = [(); 2].map(|()| {
             let matched = format!("match *self == ({compared}) {{ true => 3, false => 4 }}");
             let copied = "{ let own = self.clone(); own.len() }".to_string();
-            let given = "{ let own = same_as(self); own.len() }".to_string();
+            let copied_by = match self.is_copy(ty) {
+                true => "copy_of",
+                false => "same_as",
+            };
+            let given = format!("{{ let own = {copied_by}(self); own.len() }}");
             let choices = ["self.len()".to_string(), matched, copied, given];
             choices[self.below(4)].clone()
         });
