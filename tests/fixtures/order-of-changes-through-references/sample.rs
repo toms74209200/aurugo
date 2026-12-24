@@ -1,0 +1,131 @@
+struct Log {
+    seen: i32,
+    values: Vec<i32>,
+    text: String,
+}
+
+fn empty() -> Log {
+    Log {
+        seen: 0,
+        values: vec![1, 2, 3],
+        text: String::new(),
+    }
+}
+
+fn next(a: &mut i32) -> i32 {
+    *a += 1;
+    *a
+}
+
+fn joined(a: i32, b: i32, c: i32) -> i32 {
+    a * 10000 + b * 100 + c
+}
+
+pub fn arguments() {
+    let mut a = 1;
+    println!("{}", joined(a, next(&mut a), a));
+    println!("{}", joined(next(&mut a), a, next(&mut a)));
+    let behind = &mut a;
+    println!("{}", joined(*behind, next(behind), *behind));
+    let tuple = (*behind, next(&mut *behind), *behind);
+    println!("{} {} {}", tuple.0, tuple.1, tuple.2);
+    let list = vec![a, next(&mut a), a];
+    println!("{} {} {}", list[0], list[1], list[2]);
+    println!("{}", a + next(&mut a) * 2 - a);
+    println!("{} {a}", next(&mut a) > 9 && next(&mut a) > 100);
+    let inside = joined(
+        a,
+        {
+            let behind = &mut a;
+            *behind = 5;
+            *behind
+        },
+        a,
+    );
+    println!("{inside}");
+}
+
+pub fn options() {
+    let mut a = Some(1);
+    let changed = joined(
+        a.unwrap(),
+        if let Some(b) = &mut a {
+            *b += 1;
+            *b
+        } else {
+            0
+        },
+        a.unwrap(),
+    );
+    println!("{changed}");
+}
+
+fn seen(log: &mut Log, step: i32) -> i32 {
+    log.seen = log.seen * 10 + step;
+    step
+}
+
+fn index(log: &mut Log, step: i32) -> usize {
+    seen(log, step);
+    1
+}
+
+fn first(log: &mut Log, step: i32) -> &mut i32 {
+    seen(log, step);
+    &mut log.values[0]
+}
+
+fn text(log: &mut Log, step: i32) -> &mut String {
+    seen(log, step);
+    &mut log.text
+}
+
+fn shown(log: &mut Log, step: i32) -> String {
+    seen(log, step);
+    format!("[{}]", log.seen)
+}
+
+pub fn assignments() {
+    let mut a = empty();
+    let mut b = empty();
+    *first(&mut a, 1) = seen(&mut a, 2);
+    println!("{} {}", a.seen, a.values[0]);
+    *first(&mut a, 3) += seen(&mut a, 4);
+    println!("{} {}", a.seen, a.values[0]);
+    *text(&mut a, 5) += &shown(&mut b, 6);
+    println!("{} {}", a.seen, a.text);
+    b.values[index(&mut a, 7)] = seen(&mut a, 8);
+    println!("{} {}", a.seen, b.values[1]);
+    b.values[index(&mut a, 1)] += seen(&mut a, 2);
+    println!("{} {}", a.seen, b.values[1]);
+}
+
+pub fn borrows() {
+    let mut a = empty();
+    let mut list = vec![1, 2, 3];
+    let place = &mut list[index(&mut a, 1) + 1];
+    *place += seen(&mut a, 2);
+    println!("{} {}", a.seen, list[2]);
+    let mut i = 0;
+    let place = &mut list[i];
+    i = 2;
+    *place = 9;
+    println!("{} {} {i}", list[0], list[2]);
+}
+
+pub fn conditions() {
+    let mut a = 0;
+    while next(&mut a) < 6 {
+        if a % 2 == 0 {
+            continue;
+        }
+        println!("{a}");
+    }
+    let mut b = 0;
+    let chosen = if next(&mut a) > 3 && next(&mut b) > 1 {
+        a
+    } else {
+        b
+    };
+    println!("{chosen} {a} {b}");
+}
