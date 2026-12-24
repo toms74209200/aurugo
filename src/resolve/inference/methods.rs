@@ -323,9 +323,6 @@ impl<'a> Inference<'a> {
     fn functions_of_type(&self, id: TypeId, name: &str) -> Vec<&'a Associated> {
         let functions = self.items.associated.get(&(id, name));
         let functions = functions.map_or(&[][..], Vec::as_slice);
-        if let [function] = functions {
-            return vec![function];
-        }
         let Types { names, module, .. } = self.types;
         let is_visible = |associated: &&&Associated| match associated.owner.belonging {
             Belonging::Type(of, visibility) => names.reaches(module, (of, visibility)),
@@ -337,7 +334,7 @@ impl<'a> Inference<'a> {
     fn method_of_trait(&self, value: Value, of: TraitId, name: &str) -> Option<Method<'a>> {
         let ty = match (value, self.provided_for) {
             (Value::Defined(ty, _), _) => ty,
-            (Value::Parameter(id), Some(owner)) if id == owner.implementor() => owner.ty,
+            (Value::Parameter(_), Some(owner)) => owner.ty,
             (Value::Object(_) | Value::Parameter(_), _) => {
                 let declared = self.items.methods.get(&(of, name))?;
                 let receiver = (declared.receiver, Position::BeforeName);
@@ -406,7 +403,7 @@ impl<'a> Inference<'a> {
         let signature = target.signature();
         let (_, of) = self.unknowns.behind(receiver.ty);
         let of = match (of, self.provided_for) {
-            (Value::Parameter(id), Some(owner)) if id == owner.implementor() => {
+            (Value::Parameter(_), Some(owner)) => {
                 let owner = owner.itself();
                 self.unknowns.declared(line, &owner, Within::Function)
             }
@@ -641,6 +638,7 @@ mod tests {
     fn when_method_by_name_with_equal_names_then_returns_the_first_that_rust_tries() {
         let of_type = "impl S { pub fn f(&self) {} }";
         let hidden = "impl S { fn f(&self) {} }";
+        let changing = "impl S { pub fn f(&mut self) {} }";
         let cases = [
             ("&self", of_type, "use a::T;", "a: S", "a.f()", "F"),
             ("&self", of_type, "use a::T;", "a: S", "S::f(&a)", "F"),
@@ -658,6 +656,8 @@ mod tests {
             ("self", of_type, "use a::T;", "a: &S", "a.f()", "F"),
             ("self", of_type, "use a::T;", "a: &S", "(*a).f()", "TF"),
             ("self", of_type, "use a::T;", "a: &mut S", "a.f()", "TF"),
+            ("self", changing, "use a::T;", "a: &S", "a.f()", "TF"),
+            ("self", changing, "use a::T;", "a: &mut S", "a.f()", "F"),
             ("&mut self", of_type, "use a::T;", "mut a: S", "a.f()", "F"),
             (
                 "&mut self",
@@ -678,8 +678,8 @@ mod tests {
         ];
         for (receiver, implementation, used, parameter, body, expected) in cases {
             let source = format!(
-                "mod a {{ pub struct S; {implementation} pub trait T {{ fn f({receiver}); }}
-                impl T for S {{ fn f({receiver}) {{}} }} }}
+                "mod a {{ #[derive(Clone, Copy)] pub struct S; pub trait T {{ fn f({receiver}); }}
+                impl T for S {{ fn f({receiver}) {{}} }} {implementation} }}
                 mod b {{ pub use super::a::T as _; }} mod c {{ use super::a::T as _; }}
                 use a::S; {used} fn h({parameter}) {{ {body}; }}"
             );

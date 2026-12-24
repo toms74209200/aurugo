@@ -2365,11 +2365,27 @@ mod tests {
             "match b.pop() { Some(c) => h(\nBox::new(c)), None => {} }",
             "match b.pop() { Some(c) => g(\n&c), None => {} }",
         ];
-        for (value, body) in values
-            .iter()
-            .flat_map(|value| bodies.map(|body| (value, body)))
-        {
-            let (ty, refused) = value;
+        let types: &dyn Fn() -> Option<Reason> = &|| Some(Reason::Types);
+        let more = [
+            (
+                "Box<dyn T>",
+                "match b.pop() { Some(c) => h(\nc), None => {} }",
+                values[0].1,
+            ),
+            (
+                "&dyn T",
+                "let v: Vec<&dyn T> = vec![]; for mut d in &v { for c in &b { d = \nc; } }",
+                values[0].1,
+            ),
+            (
+                "S",
+                "match b.pop() { Some(c) => h(\nBox::new(&c)), None => {} }",
+                types,
+            ),
+        ];
+        let cases = values.iter();
+        let cases = cases.flat_map(|(ty, refused)| bodies.map(|body| (*ty, body, *refused)));
+        for (ty, body, refused) in cases.chain(more) {
             let source = format!(
                 "trait T {{ fn m(&self) {{}} }} struct S {{}} impl T for S {{}} enum E {{ A(u8) }} impl T for E {{}}
                 struct P<V> {{ a: V }} impl T for P<u8> {{}} fn g(a: &dyn T) {{}} fn h(a: Box<dyn T>) {{}}

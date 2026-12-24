@@ -852,7 +852,7 @@ mod tests {
         ];
         for (argument, name) in cases {
             let source = format!(
-                "struct S; impl From<()> for S {{ fn from(a: ()) -> S {{ S }} }}
+                "struct S; impl From<()> for S {{ fn from(a: ()) -> S {{ Self::from((true,)) }} }}
                 impl From<(u8, bool)> for S {{ fn from(a: (u8, bool)) -> S {{ S }} }}
                 impl From<(bool,)> for S {{ fn from(a: (bool,)) -> S {{ S }} }}
                 fn f() -> S {{ S::from({argument}) }}"
