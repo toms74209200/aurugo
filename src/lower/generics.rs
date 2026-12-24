@@ -267,7 +267,7 @@ mod tests {
             (
                 "fn f<T: Clone>(a: T) -> Vec<T> { vec![a; 2] }",
                 "F[T any](a T, cloneT func(T) T) []T",
-                "cloneSlices(cloneT)(slices.Repeat([]T{a}, 2))",
+                "cloneRepeated[T](cloneT, a, 2)",
             ),
             (
                 "fn f<T: Clone>(a: &[T], b: T) -> T { f(a, b) }",

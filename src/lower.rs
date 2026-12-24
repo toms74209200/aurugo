@@ -1370,10 +1370,6 @@ impl Lowering<'_, '_> {
             Kind::Repeated { value, count } => {
                 let element = &value.ty;
                 let (before, [value, count]) = self.pair(value, count);
-                let literal = go::Expr::Literal {
-                    ty: ty(self.support.named, &source.ty),
-                    values: vec![value],
-                };
                 let count = match self.index(count) {
                     count @ go::Expr::Integer { .. } => count,
                     count => go::Expr::Call {
@@ -1381,14 +1377,23 @@ impl Lowering<'_, '_> {
                         arguments: vec![count],
                     },
                 };
-                self.support.packages.insert(Package::Slices);
-                let repeated = go::Expr::Call {
-                    callee: go::Callee::Repeat,
-                    arguments: vec![literal, count],
-                };
-                let value = match self.support.derivation(Derived::Clone, element) {
-                    None => repeated,
-                    Some(_) => self.support.cloned(&source.ty, repeated),
+                let derived = Derived::Clone;
+                let value = match self.support.derivation(derived, element) {
+                    None => {
+                        self.support.packages.insert(Package::Slices);
+                        let ty = ty(self.support.named, &source.ty);
+                        let values = vec![value];
+                        go::Expr::Call {
+                            callee: go::Callee::Repeat,
+                            arguments: vec![go::Expr::Literal { ty, values }, count],
+                        }
+                    }
+                    Some(by) => {
+                        let clone = go::Expr::Function { derived, by };
+                        let element = ty(self.support.named, element);
+                        let arguments = vec![clone, value, count];
+                        self.helped(HelperName::CloneRepeated, Some(element), arguments)
+                    }
                 };
                 Lifted { before, value }
             }
@@ -4307,33 +4312,57 @@ mod tests {
     #[test]
     fn when_lower_with_lists_then_returns_literals_or_a_repetition() {
         let cases = [
-            ("let b = vec![1u8, 2];", "var b []uint8 = []uint8{1, 2}
-                _ = b"),
-            ("let b: Vec<u8> = vec![];", "var b []uint8 = []uint8{}
-                _ = b"),
-            ("let b: Vec<Vec<u8>> = Vec::new();", "var b [][]uint8 = [][]uint8{}
-                _ = b"),
-            ("let b = vec![1u8; a];", "var b []uint8 = slices.Repeat([]uint8{1}, int(a))
-                _ = b"),
-            ("let b = vec![1u8; 2];", "var b []uint8 = slices.Repeat([]uint8{1}, 2)
-                _ = b"),
-            ("let b = vec![a; { a = 1; a }];", "var value2 uint = a
+            (
+                "let b = vec![1u8, 2];",
+                "var b []uint8 = []uint8{1, 2}
+                _ = b",
+            ),
+            (
+                "let b: Vec<u8> = vec![];",
+                "var b []uint8 = []uint8{}
+                _ = b",
+            ),
+            (
+                "let b: Vec<Vec<u8>> = Vec::new();",
+                "var b [][]uint8 = [][]uint8{}
+                _ = b",
+            ),
+            (
+                "let b = vec![1u8; a];",
+                "var b []uint8 = slices.Repeat([]uint8{1}, int(a))
+                _ = b",
+            ),
+            (
+                "let b = vec![1u8; 2];",
+                "var b []uint8 = slices.Repeat([]uint8{1}, 2)
+                _ = b",
+            ),
+            (
+                "let b = vec![a; { a = 1; a }];",
+                "var value2 uint = a
                 var value uint
                 {
                 a = 1
                 value = a
                 }
                 var b []uint = slices.Repeat([]uint{value2}, int(value))
-                _ = b"),
-            ("let b = vec![v; a];", "var b [][]uint8 = cloneSlices(slices.Clone[[]uint8])(slices.Repeat([][]uint8{v}, int(a)))
-                _ = b"),
-            ("let b = vec![Some(v), { a = 1; None }];", "var option Option[[]uint8]
+                _ = b",
+            ),
+            (
+                "let b = vec![v; a];",
+                "var b [][]uint8 = cloneRepeated[[]uint8](slices.Clone[[]uint8], v, int(a))
+                _ = b",
+            ),
+            (
+                "let b = vec![Some(v), { a = 1; None }];",
+                "var option Option[[]uint8]
                 {
                 a = 1
                 option = None[[]uint8]()
                 }
                 var b []Option[[]uint8] = []Option[[]uint8]{Some(v), option}
-                _ = b"),
+                _ = b",
+            ),
         ];
         for (body, expected) in cases {
             let source = format!("fn f(v: Vec<u8>, mut a: usize) {{ {body} }}");

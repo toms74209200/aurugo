@@ -1596,6 +1596,20 @@ impl HelperName {
 	return int(width)
 }"#,
             ),
+            HelperName::CloneRepeated => (
+                "returns a slice with the value at the end, and before it copies made with clone.",
+                r#"[T any](clone func(value T) T, value T, count int) []T {
+	values := make([]T, count)
+	for i := range values {
+		if i < count-1 {
+			values[i] = clone(value)
+		} else {
+			values[i] = value
+		}
+	}
+	return values
+}"#,
+            ),
             HelperName::CloneSlices => (
                 "returns a function that copies a slice, and its values with clone.",
                 r#"[T any](clone func(value T) T) func(values []T) []T {
@@ -4287,6 +4301,7 @@ func F() {
             (HelperName::EqualOptions, "equalOptions"),
             (HelperName::EqualResults, "equalResults"),
             (HelperName::Itself, "itself"),
+            (HelperName::CloneRepeated, "cloneRepeated"),
             (HelperName::CloneSlices, "cloneSlices"),
             (HelperName::CloneMaps, "cloneMaps"),
             (HelperName::CloneOptions, "cloneOptions"),
