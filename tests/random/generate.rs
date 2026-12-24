@@ -2617,13 +2617,37 @@ impl Generator {
         let copy = self.copied(ty, "seen");
         let borrowed = self.one_of(&["&mut seen", "&mut seen", "lent(&mut seen)"]);
         let steps = self.steps(ty, "held", scope, 3);
+        let returned = self.step_through_a_result(ty, scope);
         self.calls += 2;
         let last = self.calls;
         format!(
             "{{ let by = 1; let mut seen = {start}; let old = {copy}; \
-             {{ let held = {borrowed}; {steps}}} trace_{name}({}, seen); trace_{name}({last}, old); }}",
+             {{ let held = {borrowed}; {steps}{returned}}} trace_{name}({}, seen); trace_{name}({last}, old); }}",
             last - 1
         )
+    }
+
+    fn step_through_a_result(&mut self, ty: Type, scope: &Scope) -> String {
+        let next = self.leaf(ty, Literals::TypedByContext, scope);
+        let name = ty.in_names();
+        match self.below(4) {
+            0 => format!("*lent(held) = {next}; "),
+            1 => {
+                let read = match self.is_copy(ty) {
+                    true => "*lent(held)",
+                    false => "lent(held).clone()",
+                };
+                self.calls += 3;
+                let last = self.calls;
+                format!(
+                    "let found = ({read}, exchanged(lent(held), {next}), {read}); \
+                     trace_{name}({}, found.0); trace_{name}({}, found.1); trace_{name}({last}, found.2); ",
+                    last - 2,
+                    last - 1
+                )
+            }
+            _ => String::new(),
+        }
     }
 
     fn steps(&mut self, ty: Type, held: &str, scope: &Scope, depth: u32) -> String {
