@@ -395,6 +395,15 @@ mod tests {
                 }",
             ),
             (
+                "if let x = g(1) && x == None { 1 } else { 0 }",
+                "var x Option[uint8] = G(1)
+                if x == None[uint8]() {
+                    return 1
+                } else {
+                    return 0
+                }",
+            ),
+            (
                 "if b && let (Some(x), true) = (a, b) { x } else { 0 }",
                 "if b && a.some && b {
                     var x uint8 = a.value

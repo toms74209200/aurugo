@@ -165,10 +165,10 @@ impl Inference<'_> {
 #[cfg(test)]
 mod tests {
     use crate::error::{Error, Reason};
-    use crate::lower::lower;
-    use crate::modules::ModuleId;
     use crate::parse::parse;
+    use crate::program::Type;
     use crate::resolve::resolve;
+    use std::rc::Rc;
 
     #[test]
     fn when_resolve_with_name_outside_its_pattern_then_returns_error_with_its_line() {
@@ -229,10 +229,6 @@ mod tests {
                 "let d = c; { let b = a; b }",
             ),
             (
-                "if let b = a && b > 1 { b } else { c }",
-                "{ let b = a; if b > 1 { b } else { c } }",
-            ),
-            (
                 "while let b = a { if b > 1 { break; } c = b; } c",
                 "loop { let b = a; if b > 1 { break; } c = b; } c",
             ),
@@ -252,8 +248,7 @@ mod tests {
         for (body, same) in cases {
             let [found, expected] = [body, same].map(|body| {
                 let source = format!("fn f(a: u8, mut c: u8) -> u8 {{ {body} }}");
-                let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
-                lower(&"p".parse().unwrap(), &program).files[&ModuleId::ROOT].to_string()
+                resolve(&parse(0, &source).unwrap().items.into()).unwrap()
             });
             assert_eq!(found, expected, "{body}");
         }
@@ -263,7 +258,8 @@ mod tests {
     fn when_branches_with_dropped_else_then_returns_its_type() {
         let source = "fn f(a: bool) { let b = if let _ = a { return } else { Some(a) }; }";
         let program = resolve(&parse(0, source).unwrap().items.into()).unwrap();
-        let written = lower(&"p".parse().unwrap(), &program).files[&ModuleId::ROOT].to_string();
-        assert!(written.contains("\tvar b Option[bool]\n"), "{written}");
+        let types = program.functions[0].locals.iter().map(|local| &local.ty);
+        let expected = [Type::Bool, Type::Option(Rc::new(Type::Bool))];
+        assert!(types.eq(&expected), "{program:?}");
     }
 }
