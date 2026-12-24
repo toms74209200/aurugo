@@ -1,4 +1,5 @@
 use crate::at_least_one::AtLeastOne;
+use crate::decimal::Decimal;
 use crate::primitive::{Arithmetic, Ending, Limit, Operator, Padding, Range, Sign, Stream};
 
 #[derive(Debug, PartialEq)]
@@ -301,6 +302,10 @@ pub(crate) enum Kind {
     Bool(bool),
     Integer {
         magnitude: u128,
+        suffix: Option<String>,
+    },
+    Float {
+        value: Decimal,
         suffix: Option<String>,
     },
     Character(char),

@@ -3,12 +3,13 @@ use std::collections::{BTreeSet, HashSet};
 use std::rc::Rc;
 
 use crate::at_least_one::AtLeastOne;
+use crate::decimal::Decimal;
 use crate::library::{Constructor, LibraryType};
 use crate::modules::ModuleId;
 use crate::names::ExportedName;
 use crate::primitive::{
-    Ability, Arithmetic, Derived, Ending, Integer, Limit, Operator, Padding, Range, Sign, Stream,
-    Units, Width,
+    Ability, Arithmetic, Derived, Ending, Float, Integer, Limit, Operator, Padding, Range, Sign,
+    Stream, Units, Width,
 };
 
 #[derive(Debug, PartialEq)]
@@ -255,6 +256,7 @@ impl Function {
 pub(crate) enum Type {
     Bool,
     Integer(Integer),
+    Float(Float),
     Char,
     Str,
     String,
@@ -291,6 +293,7 @@ impl Type {
         match self {
             Type::Bool
             | Type::Integer(_)
+            | Type::Float(_)
             | Type::Char
             | Type::Str
             | Type::String
@@ -568,6 +571,7 @@ pub(crate) enum Kind<T, I = Integer> {
         sign: Sign,
         magnitude: u128,
     },
+    Float(Decimal),
     Character(char),
     Text(String),
     Local(LocalId),
@@ -1345,6 +1349,7 @@ impl<T, I> Expr<T, I> {
         let inside = match &self.kind {
             Kind::Bool(_)
             | Kind::Integer { .. }
+            | Kind::Float(_)
             | Kind::Character(_)
             | Kind::Text(_)
             | Kind::Local(_)
@@ -1420,6 +1425,7 @@ impl<T, I> Expr<T, I> {
                 sign,
                 magnitude,
             },
+            Kind::Float(value) => Kind::Float(value),
             Kind::Character(value) => Kind::Character(value),
             Kind::Text(value) => Kind::Text(value),
             Kind::Local(local) => Kind::Local(local),

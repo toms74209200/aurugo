@@ -15,6 +15,8 @@ pub(crate) enum Integer {
 }
 
 impl Integer {
+    pub(crate) const FALLBACK: Self = Integer::I32;
+
     pub(crate) fn width(self) -> u128 {
         match self {
             Integer::I8 | Integer::U8 => 8,
@@ -49,6 +51,16 @@ impl Integer {
             Sign::Negative => is_signed && magnitude <= largest + 1,
         }
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum Float {
+    F32,
+    F64,
+}
+
+impl Float {
+    pub(crate) const FALLBACK: Self = Float::F64;
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]

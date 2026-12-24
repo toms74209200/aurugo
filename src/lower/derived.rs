@@ -25,6 +25,7 @@ impl Support<'_> {
             (
                 Type::Bool
                 | Type::Integer(_)
+                | Type::Float(_)
                 | Type::Char
                 | Type::Str
                 | Type::String

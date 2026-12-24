@@ -1,3 +1,3 @@
 struct Size {
-    a: f64,
+    a: u128,
 }

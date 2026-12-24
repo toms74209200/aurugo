@@ -117,7 +117,7 @@ $usage" supported_test.rs out
 mkdir -p files/twice files/shapes || exit 2
 printf 'mod shapes;\nmod area;\n' >files/main.rs || exit 2
 printf 'pub struct Area {}\n\nmod lines;\n' >files/shapes/mod.rs || exit 2
-printf '\npub fn f() -> f64 {}\n' >files/shapes/lines.rs || exit 2
+printf '\npub fn f() -> u128 {}\n' >files/shapes/lines.rs || exit 2
 printf '\npub fn area() {}\n' >files/area.rs || exit 2
 printf 'mod shapes;\nmod gone;\n' >files/lost.rs || exit 2
 printf 'mod twice;\n' >files/double.rs || exit 2
@@ -125,7 +125,7 @@ printf '' | tee files/twice.rs >files/twice/mod.rs || exit 2
 printf 'mod a { mod taken; }\n' >files/taken.rs || exit 2
 mkdir -p files/a/taken.rs || exit 2
 
-expect "unsupported file of a module" 1 "files/shapes/lines.rs: line 2: unsupported: type \`f64\`" files/main.rs out
+expect "unsupported file of a module" 1 "files/shapes/lines.rs: line 2: unsupported: type \`u128\`" files/main.rs out
 printf '' >files/shapes/lines.rs || exit 2
 expect "items of two files with one Go name" 1 "files/area.rs: line 2: unsupported: second item named in Go \`Area\`; the first is in files/shapes/mod.rs: line 1" files/main.rs out
 expect "module without a file" 1 "files/lost.rs: line 2: unsupported: module without a file \`gone\`" files/lost.rs out

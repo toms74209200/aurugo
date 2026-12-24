@@ -229,6 +229,9 @@ impl<'a> Inference<'a> {
             (Value::Integer(_) | Value::OpenInteger(_), _, _) => {
                 return Err(unsupported("method of an integer"));
             }
+            (Value::Float(_) | Value::OpenFloat(_), _, _) => {
+                return Err(unsupported("method of a float"));
+            }
             (Value::Char, _, _) => return Err(unsupported("method of a char")),
             (Value::Option(_), _, _) => return Err(unsupported("method of an Option")),
             (Value::Result(..), _, _) => return Err(unsupported("method of a Result")),

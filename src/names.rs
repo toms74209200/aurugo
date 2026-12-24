@@ -147,6 +147,8 @@ names_of_go!(Predeclared {
     Comparable "comparable",
     Delete "delete",
     False "false",
+    Float32 "float32",
+    Float64 "float64",
     Int "int",
     Int8 "int8",
     Int16 "int16",

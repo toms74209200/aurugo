@@ -12,7 +12,7 @@ use crate::at_least_one::AtLeastOne;
 use crate::error::{Error, Reason};
 use crate::modules::{ModuleId, Modules};
 use crate::names::ExportedName;
-use crate::primitive::{Ability, Derived, Integer, Units};
+use crate::primitive::{Ability, Derived, Float, Integer, Units};
 use crate::program::{
     Content, Definition, DerivedMethod, Function, FunctionId, Interface, InterfaceMethod, Need,
     Needed, ParameterId, ParameterName, PassedFunctions, Passing, Position, Program, Storage,
@@ -1148,6 +1148,7 @@ fn defined(ty: &Type) -> Vec<TypeId> {
         }
         Type::Bool
         | Type::Integer(_)
+        | Type::Float(_)
         | Type::Char
         | Type::Str
         | Type::String
@@ -1165,6 +1166,7 @@ fn contained(ty: &Type) -> Option<TypeId> {
         Type::Reference(to) => contained(to),
         Type::Bool
         | Type::Integer(_)
+        | Type::Float(_)
         | Type::Char
         | Type::Str
         | Type::String
@@ -1281,11 +1283,13 @@ fn type_of_item(
             return Ok(None);
         }
     };
-    let found = match (library, integer(library), arguments) {
+    let number = integer(library).map(Type::Integer);
+    let number = number.or_else(|| float(library).map(Type::Float));
+    let found = match (library, number, arguments) {
         ("bool", _, []) => Type::Bool,
         ("char", _, []) => Type::Char,
         ("String", _, []) => Type::String,
-        (_, Some(integer), []) => Type::Integer(integer),
+        (_, Some(number), []) => number,
         ("Box", _, [object @ syntax::Type::Object(_)]) => return ty(types, object).map(Some),
         ("Option" | "Vec", _, [inside]) => {
             let inside = argument(inside)?;
@@ -1320,6 +1324,14 @@ fn integer(name: &str) -> Option<Integer> {
         "u32" => Some(Integer::U32),
         "u64" => Some(Integer::U64),
         "usize" => Some(Integer::Usize),
+        _ => None,
+    }
+}
+
+fn float(name: &str) -> Option<Float> {
+    match name {
+        "f32" => Some(Float::F32),
+        "f64" => Some(Float::F64),
         _ => None,
     }
 }
@@ -2869,7 +2881,11 @@ mod tests {
     #[test]
     fn when_resolve_with_unsupported_meaning_then_returns_construct() {
         let cases = [
-            ("fn f(a: f64) -> bool { true }", "type", "f64"),
+            ("fn f(a: f128) -> bool { true }", "type", "f128"),
+            ("fn f(a: f64<u8>) {}", "number of type arguments for", "f64"),
+            ("fn f() { 1.5u8; }", "type", "u8"),
+            ("fn f(a: bool) { a as f64; }", "cast to", "float"),
+            ("fn f() { 1.5.b(); }", "method of a float", "b"),
             ("enum E { A(u128) }", "type", "u128"),
             ("fn f(a: Rc<u8>) -> bool { true }", "type", "Rc"),
             (
@@ -3316,7 +3332,8 @@ mod tests {
                 "method of a struct",
                 "len",
             ),
-            ("fn f() -> f64 { a }", "type", "f64"),
+            ("fn f() -> u128 { a }", "type", "u128"),
+            ("fn f(a: f32) -> bool { a.b }", "field of a float", "b"),
             ("fn f(a: str) -> bool { true }", "type", "str"),
             ("fn f() -> bool { let a: u128 = b; true }", "type", "u128"),
             ("fn f() -> bool { 1u128 == 2 }", "type", "u128"),

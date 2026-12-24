@@ -321,7 +321,7 @@ mod tests {
             ("fn f() { _ = a; }", "_", "an expression"),
             ("fn f() -> bool { let (a, b) = c; true }", ",", ")"),
             ("fn f() -> bool { b'a' }", "b'a'", "an expression"),
-            ("fn f() -> bool { a == 1.0 }", "1.0", "an expression"),
+            ("fn f() -> bool { a == 0b2 }", "0b2", "an expression"),
             ("fn f() -> bool { a == | b }", "|", "an expression"),
             ("fn f() -> bool { loop }", "}", "{"),
             ("fn f() { 'a: {} }", "{", "a loop"),

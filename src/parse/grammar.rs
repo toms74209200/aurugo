@@ -8,8 +8,8 @@ use crate::parse::combinator::{
 };
 use crate::parse::format::format;
 use crate::parse::token::{
-    character, closing, enclosed, end, integer, keyword, label, lifetime, line, name, no_bracket,
-    outer, own, position, string, symbol, word,
+    character, closing, enclosed, end, float, integer, keyword, label, lifetime, line, name,
+    no_bracket, outer, own, position, string, symbol, word,
 };
 use crate::primitive::{
     Arithmetic, Bitwise, Direction, Division, Ending, Equality, Limit, Logical, Operator, Ordering,
@@ -1473,6 +1473,7 @@ fn unary(named: Rule<Kind>, input: Input<'_>) -> Parsed<'_, Expr> {
             magnitude,
             suffix,
         }),
+        map(float, |(value, suffix)| Kind::Float { value, suffix }),
         map(character, Kind::Character),
         map(string, Kind::Text),
     ));

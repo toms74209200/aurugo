@@ -54,6 +54,7 @@ fn may_have_effect(source: &Expr<Type>) -> bool {
     match &source.kind {
         Kind::Bool(_)
         | Kind::Integer { .. }
+        | Kind::Float(_)
         | Kind::Character(_)
         | Kind::Text(_)
         | Kind::Local(_) => false,

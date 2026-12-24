@@ -2,6 +2,7 @@ mod args;
 mod at_least_one;
 mod characters;
 mod clean_up;
+mod decimal;
 mod error;
 mod file_name;
 mod go;
@@ -158,14 +159,14 @@ mod tests {
         let cases = [
             ("\nstruct S =", "src/a.rs: line 2: unsupported: `=`"),
             (
-                "\n\nfn f() -> f64 { a }",
-                "src/a.rs: line 3: unsupported: type `f64`",
+                "\n\nfn f() -> u128 { a }",
+                "src/a.rs: line 3: unsupported: type `u128`",
             ),
-            ("mod b;", "src/b.rs: line 2: unsupported: type `f64`"),
+            ("mod b;", "src/b.rs: line 2: unsupported: type `u128`"),
         ];
         for (source, expected) in cases {
             let read =
-                |path: &Path| Ok((path == "src/b.rs").then(|| "\nfn g() -> f64 {}".to_string()));
+                |path: &Path| Ok((path == "src/b.rs").then(|| "\nfn g() -> u128 {}".to_string()));
             let refusal = transpile::<Refusal>(&args, source, read).unwrap_err();
             let found = refusal.to_string();
             assert!(found.starts_with(expected), "{found}");

@@ -1,3 +1,3 @@
-fn half(a: f64) -> f64 {
+fn half(a: f128) -> f128 {
     a
 }

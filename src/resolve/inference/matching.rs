@@ -373,6 +373,7 @@ fn is_same_each_time(guard: &OpenExpr) -> bool {
     match &guard.kind {
         Kind::Bool(_)
         | Kind::Integer { .. }
+        | Kind::Float(_)
         | Kind::Character(_)
         | Kind::Text(_)
         | Kind::Local(_)

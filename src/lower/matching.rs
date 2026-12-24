@@ -622,7 +622,13 @@ impl Lowering<'_, '_> {
     fn switched(&mut self, ty: &Type, lifted: Lifted, otherwise: Option<Otherwise<'_>>) -> Lifted {
         let is_bound = otherwise.is_some_and(|otherwise| !otherwise.bindings.is_empty());
         match (&lifted.value, is_bound) {
-            (go::Expr::Integer { .. } | go::Expr::Character(_) | go::Expr::Struct { .. }, _)
+            (
+                go::Expr::Integer { .. }
+                | go::Expr::Float(_)
+                | go::Expr::Character(_)
+                | go::Expr::Struct { .. },
+                _,
+            )
             | (_, true) => {
                 let (name, before) = self.local(ty, lifted);
                 let value = go::Expr::Local(name);

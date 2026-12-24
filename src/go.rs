@@ -3,12 +3,13 @@ use std::fmt::{Display, Formatter, Result};
 
 use crate::at_least_one::AtLeastOne;
 use crate::characters::INVISIBLE;
+use crate::decimal::Decimal;
 use crate::library::{Constructor, LibraryType, NEW_BOX, Shared};
 use crate::modules::ModuleId;
 use crate::names::{ExportedName, HelperName, LocalName, Package, PackageName, Predeclared};
 use crate::primitive::{
-    Ability, Bitwise, Derived, Direction, Division, Ending, Equality, Integer, Logical, Operator,
-    Ordering, Sign, Stream, Units, Width,
+    Ability, Bitwise, Derived, Direction, Division, Ending, Equality, Float, Integer, Logical,
+    Operator, Ordering, Sign, Stream, Units, Width,
 };
 
 #[derive(Debug, PartialEq)]
@@ -143,6 +144,7 @@ impl From<ExportedName> for Instance {
 pub(crate) enum Type {
     Bool,
     Integer(Integer),
+    Float(Float),
     Rune,
     String,
     Named(Instance),
@@ -343,6 +345,7 @@ pub(crate) enum Expr {
         sign: Sign,
         magnitude: u128,
     },
+    Float(Decimal),
     Character(char),
     Text(String),
     Local(LocalName),
@@ -384,6 +387,7 @@ pub(crate) enum Expr {
     },
     Position(Box<Expr>),
     Complement(Box<Expr>),
+    Negative(Box<Expr>),
     Struct {
         item: Instance,
         fields: Vec<(ExportedName, Expr)>,
@@ -446,7 +450,7 @@ pub(crate) enum Callee {
     },
     Helper {
         helper: HelperName,
-        type_argument: Option<Integer>,
+        type_argument: Option<Type>,
     },
     Len,
     LenOfMap,
@@ -903,8 +907,8 @@ impl Callee {
             }
             Callee::Helper {
                 helper,
-                type_argument: Some(integer),
-            } => write!(f, "{helper}[{}]", Type::Integer(*integer)),
+                type_argument: Some(ty),
+            } => write!(f, "{helper}[{ty}]"),
             Callee::Helper {
                 helper,
                 type_argument: None,
@@ -1347,6 +1351,8 @@ impl Display for Type {
             Type::Integer(Integer::U32) => Predeclared::Uint32,
             Type::Integer(Integer::U64) => Predeclared::Uint64,
             Type::Integer(Integer::Usize) => Predeclared::Uint,
+            Type::Float(Float::F32) => Predeclared::Float32,
+            Type::Float(Float::F64) => Predeclared::Float64,
             Type::Rune => Predeclared::Rune,
             Type::String => Predeclared::String,
             Type::Named(name) => return write!(f, "{name}"),
@@ -1964,6 +1970,7 @@ impl Expr {
             }
             Expr::Bool(_)
             | Expr::Integer { .. }
+            | Expr::Float(_)
             | Expr::Character(_)
             | Expr::Text(_)
             | Expr::Local(_)
@@ -2026,6 +2033,7 @@ impl Expr {
             },
             Expr::Position(constant) => Expr::Position(changed(constant)),
             Expr::Complement(inside) => Expr::Complement(changed(inside)),
+            Expr::Negative(inside) => Expr::Negative(changed(inside)),
             Expr::Struct { item, fields } => {
                 let fields = fields.into_iter();
                 let fields = fields.map(|(field, value)| (field, value.with_calls_for_indexes()));
@@ -2059,6 +2067,7 @@ impl Expr {
                 part,
                 Expr::Bool(_)
                     | Expr::Integer { .. }
+                    | Expr::Float(_)
                     | Expr::Character(_)
                     | Expr::Text(_)
                     | Expr::Constant(_)
@@ -2088,6 +2097,7 @@ impl Expr {
         match self {
             Expr::Bool(_)
             | Expr::Integer { .. }
+            | Expr::Float(_)
             | Expr::Character(_)
             | Expr::Text(_)
             | Expr::Local(_)
@@ -2096,6 +2106,7 @@ impl Expr {
             | Expr::Function { .. } => Vec::new(),
             Expr::Not(inside)
             | Expr::Complement(inside)
+            | Expr::Negative(inside)
             | Expr::Unboxed(inside)
             | Expr::Pointer(inside) => vec![inside],
             Expr::Binary { left, right, .. }
@@ -2191,6 +2202,7 @@ impl Expr {
                 sign: Sign::Negative,
                 magnitude,
             } => write!(f, "-{magnitude}"),
+            Expr::Float(value) => write!(f, "{value}"),
             Expr::Character(value) => {
                 f.write_str("'")?;
                 write_escaped(f, '\'', &value.to_string())?;
@@ -2295,6 +2307,10 @@ impl Expr {
                 f.write_str("^")?;
                 operand.write(f, Precedence::Unary, depth, place)
             }
+            Expr::Negative(operand) => {
+                f.write_str("-")?;
+                operand.write(f, Precedence::Unary, depth, place)
+            }
             Expr::Concatenated { left, right } => {
                 let infix = Infix {
                     whole: self,
@@ -2389,6 +2405,8 @@ mod tests {
             (Type::Integer(Integer::U32), "uint32"),
             (Type::Integer(Integer::U64), "uint64"),
             (Type::Integer(Integer::Usize), "uint"),
+            (Type::Float(Float::F32), "float32"),
+            (Type::Float(Float::F64), "float64"),
             (Type::Rune, "rune"),
             (Type::String, "string"),
         ];
@@ -3576,7 +3594,7 @@ func F() {
             (HelperName::Neg, "neg"),
         ];
         for (helper, name) in cases {
-            let byte = Integer::U8;
+            let byte = Type::Integer(Integer::U8);
             for (type_argument, expected) in [
                 (None, format!("{name}()")),
                 (Some(byte), format!("{name}[uint8]()")),
@@ -3855,6 +3873,7 @@ func F() {
             ),
             (Expr::Not(boxed()), "!elementAt(a, b)"),
             (Expr::Complement(boxed()), "^elementAt(a, b)"),
+            (Expr::Negative(boxed()), "-elementAt(a, b)"),
             (Expr::Position(boxed()), "elementAt(a, b) - 1"),
             (Expr::Unboxed(boxed()), "elementAt(a, b).Get()"),
             (Expr::Pointer(boxed()), "&a[b]"),
