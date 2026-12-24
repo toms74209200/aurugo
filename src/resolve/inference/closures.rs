@@ -476,6 +476,10 @@ mod tests {
             ("let b = n; (b)(1);", false),
             ("e(|| i += 1); i = 5; e(|| i += 1);", true),
             (
+                "let mut a = || i += 1; let mut b = || a(); b(); i = 5; e(|| {});",
+                true,
+            ),
+            (
                 "let mut a = || i += 1; a(); i = 5; let mut b = || {}; b();",
                 true,
             ),
