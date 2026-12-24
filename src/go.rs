@@ -292,14 +292,8 @@ pub(crate) enum CountLimit {
 pub(crate) enum Target {
     Variable(LocalName),
     Pointee(LocalName),
-    Field {
-        of: Box<Target>,
-        field: ExportedName,
-    },
-    Element {
-        of: Box<Target>,
-        index: Expr,
-    },
+    Field { of: Box<Target>, field: Member },
+    Element { of: Box<Target>, index: Expr },
 }
 
 impl From<LocalName> for Target {
@@ -315,7 +309,7 @@ impl From<&Target> for Expr {
             Target::Pointee(name) => Expr::Pointee(name.clone()),
             Target::Field { of, field } => Expr::Field {
                 receiver: Box::new(Expr::from(of.as_ref())),
-                field: Member::Exported(field.clone()),
+                field: field.clone(),
             },
             Target::Element { of, index } => Expr::Index {
                 receiver: Box::new(Expr::from(of.as_ref())),

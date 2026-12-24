@@ -438,7 +438,7 @@ impl Lowering<'_, '_> {
             };
             let place = go::Target::Field {
                 of: Box::new(opened.target),
-                field: field.name.clone(),
+                field: go::Member::Exported(field.name.clone()),
             };
             match field.storage {
                 Storage::Direct => Opened {
@@ -476,7 +476,7 @@ impl Lowering<'_, '_> {
         let (place, value) = match into_box {
             Some(Settled::Field(field, _)) => {
                 let of = Box::new(opened.target);
-                let field = field.name.clone();
+                let field = go::Member::Exported(field.name.clone());
                 (go::Target::Field { of, field }, boxed(value))
             }
             _ => (opened.target, value),

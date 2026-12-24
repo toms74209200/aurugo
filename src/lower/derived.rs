@@ -265,7 +265,7 @@ impl Support<'_> {
             Some(go::Statement::Assign {
                 place: go::Target::Field {
                     of: Box::new(receiver.clone().into()),
-                    field: field.name.clone(),
+                    field: go::Member::Exported(field.name.clone()),
                 },
                 value: match field.storage {
                     Storage::Direct => value,
