@@ -677,9 +677,7 @@ impl Display for File {
                 for (method, signature) in methods {
                     let Method { of, receiver, body } = method;
                     writeln!(f, "\nfunc ({receiver} {of}) {signature} {{")?;
-                    for statement in body {
-                        statement.write(f, 1)?;
-                    }
+                    write_body(f, body)?;
                     f.write_str("}\n")?;
                 }
             }
@@ -707,9 +705,7 @@ impl Display for File {
                 write!(f, "{result} ")?;
             }
             f.write_str("{\n")?;
-            for statement in &function.body {
-                statement.write(f, 1)?;
-            }
+            write_body(f, &function.body)?;
             f.write_str("}\n")?;
         }
         Ok(())
@@ -1655,38 +1651,51 @@ impl Display for Member {
     }
 }
 
-impl Statement {
-    fn write(&self, f: &mut Formatter<'_>, depth: usize) -> Result {
-        let indent = "\t".repeat(depth);
+fn write_body<'a>(
+    f: &mut Formatter<'_>,
+    statements: impl IntoIterator<Item = &'a Statement>,
+) -> Result {
+    for statement in statements {
+        if let Statement::For {
+            label: Some(label), ..
+        } = statement
+        {
+            writeln!(f, "{label}:")?;
+        }
+        for line in statement.to_string().lines() {
+            writeln!(f, "\t{line}")?;
+        }
+    }
+    Ok(())
+}
+
+impl Display for Statement {
+    fn fmt(&self, f: &mut Formatter<'_>) -> Result {
         match self {
-            Statement::Var { name, ty, init } => writeln!(f, "{indent}var {name} {ty} = {init}"),
-            Statement::Declare { name, ty } => writeln!(f, "{indent}var {name} {ty}"),
+            Statement::Var { name, ty, init } => writeln!(f, "var {name} {ty} = {init}"),
+            Statement::Declare { name, ty } => writeln!(f, "var {name} {ty}"),
             Statement::Assign { place, value } => {
-                writeln!(f, "{indent}{} = {value}", Expr::from(place))
+                writeln!(f, "{} = {value}", Expr::from(place))
             }
             Statement::Append { place, value } => {
-                writeln!(f, "{indent}{} += {value}", Expr::from(place))
+                writeln!(f, "{} += {value}", Expr::from(place))
             }
-            Statement::Discard(value) => writeln!(f, "{indent}_ = {value}"),
+            Statement::Discard(value) => writeln!(f, "_ = {value}"),
             Statement::Call { callee, arguments } => {
-                f.write_str(&indent)?;
                 write_call(f, callee, arguments, Depth::OUTSIDE, Place::Anywhere)?;
                 f.write_str("\n")
             }
-            Statement::Return(None) => writeln!(f, "{indent}return"),
-            Statement::Return(Some(value)) => writeln!(f, "{indent}return {value}"),
-            Statement::If(branches) => {
-                f.write_str(&indent)?;
-                branches.write(f, depth)
-            }
+            Statement::Return(None) => f.write_str("return\n"),
+            Statement::Return(Some(value)) => writeln!(f, "return {value}"),
+            Statement::If(branches) => branches.fmt(f),
             Statement::Switch {
                 subject,
                 cases,
                 otherwise,
             } => {
-                write!(f, "{indent}switch ")?;
+                f.write_str("switch ")?;
                 subject.write(f, Precedence::Lowest, Depth::OUTSIDE, Place::BeforeBlock)?;
-                write_cases(f, depth, cases, otherwise)
+                write_cases(f, cases, otherwise)
             }
             Statement::TypeSwitch {
                 name,
@@ -1694,17 +1703,17 @@ impl Statement {
                 cases,
                 otherwise,
             } => {
-                write!(f, "{indent}switch ")?;
+                f.write_str("switch ")?;
                 if let Some(name) = name {
                     write!(f, "{name} := ")?;
                 }
                 subject.write(f, Precedence::Primary, Depth::OUTSIDE, Place::BeforeBlock)?;
                 f.write_str(".(type)")?;
-                write_cases(f, depth, cases, otherwise)
+                write_cases(f, cases, otherwise)
             }
             Statement::ConditionSwitch { cases, otherwise } => {
-                write!(f, "{indent}switch")?;
-                write_cases(f, depth, cases, otherwise)
+                f.write_str("switch")?;
+                write_cases(f, cases, otherwise)
             }
             Statement::Assert {
                 value,
@@ -1713,9 +1722,9 @@ impl Statement {
                 variant,
             } => {
                 let value = value.as_ref().map_or("_".to_string(), LocalName::to_string);
-                writeln!(f, "{indent}{value}, {holds} := {subject}.({variant})")
+                writeln!(f, "{value}, {holds} := {subject}.({variant})")
             }
-            Statement::Panic(value) => writeln!(f, "{indent}{}({value})", Predeclared::Panic),
+            Statement::Panic(value) => writeln!(f, "{}({value})", Predeclared::Panic),
             Statement::Print { stream, printed } => {
                 let name = match (stream, printed) {
                     (Stream::Output, Printed::Value(_, Ending::Open)) => "Print",
@@ -1725,7 +1734,7 @@ impl Statement {
                     (Stream::Error, Printed::Value(_, Ending::Line)) => "Fprintln",
                     (Stream::Error, Printed::Format(_)) => "Fprintf",
                 };
-                write!(f, "{indent}{}.{name}(", Package::Fmt)?;
+                write!(f, "{}.{name}(", Package::Fmt)?;
                 let (separator, depth) = match stream {
                     Stream::Output => ("", Depth::OUTSIDE),
                     Stream::Error => {
@@ -1747,59 +1756,43 @@ impl Statement {
                 f.write_str(")\n")
             }
             Statement::Block(inside) => {
-                writeln!(f, "{indent}{{")?;
-                for statement in inside {
-                    statement.write(f, depth + 1)?;
-                }
-                writeln!(f, "{indent}}}")
+                f.write_str("{\n")?;
+                write_body(f, inside)?;
+                f.write_str("}\n")
             }
-            Statement::For {
-                label,
-                clause,
-                body,
-            } => {
-                if let Some(label) = label {
-                    writeln!(f, "{}{label}:", &indent[1..])?;
-                }
-                write!(f, "{indent}for ")?;
+            Statement::For { clause, body, .. } => {
+                f.write_str("for ")?;
                 clause.write(f)?;
                 f.write_str("{\n")?;
-                for statement in body {
-                    statement.write(f, depth + 1)?;
-                }
-                writeln!(f, "{indent}}}")
+                write_body(f, body)?;
+                f.write_str("}\n")
             }
-            Statement::Break(None) => writeln!(f, "{indent}break"),
-            Statement::Break(Some(label)) => writeln!(f, "{indent}break {label}"),
-            Statement::Continue(None) => writeln!(f, "{indent}continue"),
-            Statement::Continue(Some(label)) => writeln!(f, "{indent}continue {label}"),
+            Statement::Break(None) => f.write_str("break\n"),
+            Statement::Break(Some(label)) => writeln!(f, "break {label}"),
+            Statement::Continue(None) => f.write_str("continue\n"),
+            Statement::Continue(Some(label)) => writeln!(f, "continue {label}"),
         }
     }
 }
 
-impl If {
-    fn write(&self, f: &mut Formatter<'_>, depth: usize) -> Result {
-        let indent = "\t".repeat(depth);
+impl Display for If {
+    fn fmt(&self, f: &mut Formatter<'_>) -> Result {
         let condition = &self.condition;
         f.write_str("if ")?;
         condition.write(f, Precedence::Lowest, Depth::OUTSIDE, Place::BeforeBlock)?;
         f.write_str(" {\n")?;
-        for statement in &self.then {
-            statement.write(f, depth + 1)?;
-        }
-        write!(f, "{indent}}}")?;
+        write_body(f, &self.then)?;
+        f.write_str("}")?;
         match &self.otherwise {
             Else::Nothing => f.write_str("\n"),
             Else::If(next) => {
                 f.write_str(" else ")?;
-                next.write(f, depth)
+                next.fmt(f)
             }
             Else::Block(statements) => {
                 f.write_str(" else {\n")?;
-                for statement in statements.iter() {
-                    statement.write(f, depth + 1)?;
-                }
-                writeln!(f, "{indent}}}")
+                write_body(f, statements.iter())?;
+                f.write_str("}\n")
             }
         }
     }
@@ -1875,24 +1868,18 @@ impl Clause {
 
 fn write_cases<T: Display>(
     f: &mut Formatter<'_>,
-    depth: usize,
     cases: &[(AtLeastOne<T>, Vec<Statement>)],
     otherwise: &[Statement],
 ) -> Result {
-    let indent = "\t".repeat(depth);
     f.write_str(" {\n")?;
     for (values, body) in cases {
         let values: Vec<String> = values.iter().map(T::to_string).collect();
-        writeln!(f, "{indent}case {}:", values.join(", "))?;
-        for statement in body {
-            statement.write(f, depth + 1)?;
-        }
+        writeln!(f, "case {}:", values.join(", "))?;
+        write_body(f, body)?;
     }
-    writeln!(f, "{indent}default:")?;
-    for statement in otherwise {
-        statement.write(f, depth + 1)?;
-    }
-    writeln!(f, "{indent}}}")
+    f.write_str("default:\n")?;
+    write_body(f, otherwise)?;
+    f.write_str("}\n")
 }
 
 fn write_call(
