@@ -4591,6 +4591,15 @@ mod tests {
                 H(value, value2)",
             ),
             (
+                "mut s: S",
+                "h(*n(&mut s), g(n(&mut s)));",
+                "var value *uint8 = N(&s)
+                var value4 uint8 = *value
+                var value2 *uint8 = N(&s)
+                var value3 uint8 = G(value2)
+                H(value4, value3)",
+            ),
+            (
                 "mut a: u8",
                 "let b = g(&mut a);",
                 "var b uint8 = G(&a)
@@ -4630,7 +4639,7 @@ mod tests {
         for (parameters, body, expected) in cases {
             let source = format!(
                 "struct S {{ n: u8, t: String, v: Vec<u8> }} enum E {{ A(u8), B }}
-                fn g(a: &mut u8) -> u8 {{ *a }} fn h(a: u8, b: u8) -> u8 {{ a }} fn u(a: &mut u8) {{}}
+                fn n(s: &mut S) -> &mut u8 {{ &mut s.n }} fn g(a: &mut u8) -> u8 {{ *a }} fn h(a: u8, b: u8) -> u8 {{ a }} fn u(a: &mut u8) {{}}
                 fn i(a: &mut u8) -> usize {{ 0 }} fn k(a: &mut E) {{}} fn w(a: u8, b: &mut u8) {{}}
                 fn f({parameters}) {{ {body} }}"
             );

@@ -305,6 +305,7 @@ impl Lowering<'_, '_> {
             (Type::MutableReference(_), value) => {
                 let before = lifted.before;
                 let (name, before) = self.local(&operand.ty, Lifted { before, value });
+                self.changes.pointing(name.clone());
                 let value = go::Expr::Pointee(name);
                 Lifted { before, value }
             }

@@ -100,6 +100,14 @@ pub fn assignments() {
     println!("{} {}", a.seen, b.values[1]);
 }
 
+pub fn results() {
+    let mut a = empty();
+    let all = joined(*first(&mut a, 1), next(first(&mut a, 2)), *first(&mut a, 3));
+    println!("{all} {}", a.seen);
+    println!("{}", *first(&mut a, 4) + next(first(&mut a, 5)) * 10);
+    println!("{} {}", a.seen, a.values[0]);
+}
+
 pub fn borrows() {
     let mut a = empty();
     let mut list = vec![1, 2, 3];
