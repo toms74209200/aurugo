@@ -219,9 +219,26 @@ pub(crate) enum ParameterType {
 pub(crate) enum Type {
     Value(Box<NamedType>),
     Reference(Box<NamedType>),
-    Slice { line: usize, element: Box<Type> },
+    Slice {
+        line: usize,
+        element: Box<Type>,
+    },
     Object(Box<Object>),
     ReferenceToObject(Box<Object>),
+    Unit {
+        line: usize,
+    },
+    ReferenceToUnit {
+        line: usize,
+    },
+    Tuple {
+        line: usize,
+        parts: Box<AtLeastOne<Type>>,
+    },
+    ReferenceToTuple {
+        line: usize,
+        parts: Box<AtLeastOne<Type>>,
+    },
 }
 
 #[derive(Debug, PartialEq)]
@@ -234,7 +251,11 @@ impl Type {
     pub(crate) fn line(&self) -> usize {
         match self {
             Type::Value(named) | Type::Reference(named) => named.name.line,
-            Type::Slice { line, .. } => *line,
+            Type::Slice { line, .. }
+            | Type::Unit { line }
+            | Type::ReferenceToUnit { line }
+            | Type::Tuple { line, .. }
+            | Type::ReferenceToTuple { line, .. } => *line,
             Type::Object(object) | Type::ReferenceToObject(object) => object.of.name.line,
         }
     }
@@ -310,6 +331,8 @@ pub(crate) enum Kind {
     },
     Character(char),
     Text(String),
+    Unit,
+    Tuple(Box<AtLeastOne<Expr>>),
     Local(String),
     Borrow(Box<Expr>),
     Dereference(Box<Expr>),
@@ -394,13 +417,10 @@ pub(crate) enum Kind {
 pub(crate) enum LoopForm {
     Endless,
     While(Box<Expr>),
-    For { variables: Variables, over: Over },
-}
-
-#[derive(Debug, PartialEq)]
-pub(crate) enum Variables {
-    One(Box<AtLeastOne<Pattern>>),
-    Pair(Box<AtLeastOne<Pattern>>, Box<AtLeastOne<Pattern>>),
+    For {
+        pattern: Box<AtLeastOne<Pattern>>,
+        over: Over,
+    },
 }
 
 #[derive(Debug, PartialEq)]
@@ -505,6 +525,7 @@ pub(crate) enum PatternForm {
     },
     Reference(Box<Pattern>),
     Grouped(Box<AtLeastOne<Pattern>>),
+    Tuple(Vec<Listed<AtLeastOne<Pattern>>>),
     Bool(bool),
     Literal(Literal),
     Range(Range<Literal>),

@@ -313,6 +313,12 @@ fn words(ty: &syntax::Type) -> String {
         syntax::Type::Object(object) | syntax::Type::ReferenceToObject(object) => {
             object.of.name.name.clone()
         }
+        syntax::Type::Unit { .. } | syntax::Type::ReferenceToUnit { .. } => "tuple".to_string(),
+        syntax::Type::Tuple { parts, .. } | syntax::Type::ReferenceToTuple { parts, .. } => {
+            let parts = parts.iter().map(words);
+            let words = std::iter::once("tuple".to_string()).chain(parts);
+            words.collect::<Vec<_>>().join("_")
+        }
     }
 }
 
@@ -342,7 +348,7 @@ mod tests {
     use crate::error::{Error, Reason};
     use crate::names::ExportedName;
     use crate::parse::parse;
-    use crate::program::{LocalId, Passing, Position, Receiver};
+    use crate::program::{Callee, Invoked, Kind, LocalId, Passing, Position, Receiver};
     use crate::resolve::resolve;
 
     #[test]
@@ -529,6 +535,43 @@ mod tests {
         let source = "struct S {} enum E { A } impl S { fn f(&self) {} } impl E { fn f(&self) {} }
             fn f() {}";
         assert!(resolve(&parse(0, source).unwrap().items.into()).is_ok());
+    }
+
+    #[test]
+    fn when_functions_with_from_of_unit_beside_tuples_then_returns_the_call_of_the_one_for_it() {
+        let cases = [
+            ("()", "SFromTuple"),
+            ("(1, true)", "SFromTupleU8Bool"),
+            ("(true,)", "SFromTupleBool"),
+        ];
+        for (argument, name) in cases {
+            let source = format!(
+                "struct S; impl From<()> for S {{ fn from(a: ()) -> S {{ S }} }}
+                impl From<(u8, bool)> for S {{ fn from(a: (u8, bool)) -> S {{ S }} }}
+                impl From<(bool,)> for S {{ fn from(a: (bool,)) -> S {{ S }} }}
+                fn f() -> S {{ S::from({argument}) }}"
+            );
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
+            let body = &program.functions.last().unwrap().body;
+            let value = body.value.as_deref().map(|value| &value.kind);
+            let expected = Invoked::Plain(ExportedName::from(name));
+            assert!(
+                matches!(value, Some(Kind::Call(call)) if call.callee == Callee::Function(expected)),
+                "{argument}: {program:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn when_functions_with_from_of_tuples_then_returns_a_name_with_their_parts() {
+        let source = "struct S; impl From<(u8, bool)> for S { fn from(a: (u8, bool)) -> S { S } }
+            impl From<&(u8,)> for S { fn from(a: &(u8,)) -> S { S } }
+            impl From<&()> for S { fn from(a: &()) -> S { S } }";
+        let program = resolve(&parse(0, source).unwrap().items.into()).unwrap();
+        let names = program.functions.iter().map(|function| &function.name);
+        let names: Vec<_> = names.collect();
+        let expected = ["SFromTupleU8Bool", "SFromTupleU8", "SFromTuple"].map(ExportedName::from);
+        assert_eq!(names, expected.iter().collect::<Vec<_>>());
     }
 
     #[test]

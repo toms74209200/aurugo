@@ -2,6 +2,7 @@ use std::collections::{BTreeSet, HashMap};
 
 use crate::at_least_one::AtLeastOne;
 use crate::go;
+use crate::library::{TupleFunction, TupleSize};
 use crate::lower::matching::joined;
 use crate::lower::{Named, boxed, member, ty};
 use crate::names::{ExportedName, HelperName, LocalName, Package, Scope};
@@ -16,6 +17,7 @@ pub(super) struct Support<'a> {
     pub(super) named: Named<'a>,
     pub(super) helpers: BTreeSet<HelperName>,
     pub(super) packages: BTreeSet<Package>,
+    pub(super) of_tuples: BTreeSet<TupleFunction>,
     pub(super) functions: HashMap<(ParameterId, Derived), LocalName>,
 }
 
@@ -29,7 +31,8 @@ impl Support<'_> {
                 | Type::Char
                 | Type::Str
                 | Type::String
-                | Type::Object(_),
+                | Type::Object(_)
+                | Type::Unit,
                 _,
             )
             | (Type::Reference(_) | Type::Slice(_), Derived::Clone) => return None,
@@ -75,6 +78,16 @@ impl Support<'_> {
                     .map(|(part, by)| Box::new(by.unwrap_or_else(|| self.plain(derived, part))));
                 go::Derivation::Parts(go::Whole::Result(value, error))
             }
+            (Type::Tuple(parts), _) => {
+                let functions = parts.borrowed();
+                let functions = functions.map(|part| (part, self.derivation(derived, part)));
+                if functions.iter().all(|(_, by)| by.is_none()) {
+                    return None;
+                }
+                let functions =
+                    functions.map(|(part, by)| by.unwrap_or_else(|| self.plain(derived, part)));
+                go::Derivation::Tuple(Box::new(functions))
+            }
             (Type::Vec(element), _) | (Type::Slice(element), Derived::Equality) => {
                 match self.derivation(derived, element) {
                     Some(element) => go::Derivation::Parts(go::Whole::Slice(Box::new(element))),
@@ -101,6 +114,10 @@ impl Support<'_> {
             }
             go::Derivation::Map(..) => {
                 self.packages.insert(Package::Maps);
+            }
+            go::Derivation::Tuple(functions) => {
+                let size = TupleSize::of(functions);
+                self.of_tuples.insert(TupleFunction { derived, size });
             }
             go::Derivation::Parts(whole) => {
                 self.helpers.insert(whole.helper(derived));
@@ -277,7 +294,7 @@ impl Support<'_> {
         let assert = go::Statement::Assert {
             value: (!equal.is_empty()).then_some(same),
             holds,
-            subject: other.clone().into(),
+            subject: go::Expr::Local(other.clone()),
             variant: of.clone(),
         };
         let equal = AtLeastOne {
@@ -375,6 +392,14 @@ mod tests {
             ("Option<HashMap<u8, bool>>", "var b Option[map[uint8]bool] = cloneOptions(maps.Clone[map[uint8]bool])(a)
                 _ = b"),
             ("Option<&'static Vec<u8>>", "var b Option[[]uint8] = a
+                _ = b"),
+            ("(u8, bool)", "var b Tuple2[uint8, bool] = a
+                _ = b"),
+            ("(u8, Vec<u8>)", "var b Tuple2[uint8, []uint8] = cloneTuple2(itself[uint8], slices.Clone[[]uint8])(a)
+                _ = b"),
+            ("(S,)", "var b Tuple1[S] = cloneTuple1(S.clone)(a)
+                _ = b"),
+            ("()", "var b struct{} = a
                 _ = b"),
         ];
         for (body, expected) in cases {
@@ -479,6 +504,16 @@ mod tests {
             (
                 "Option<&'static Vec<u8>>",
                 "var c bool = equalOptions(slices.Equal[[]uint8])(a, b)
+                _ = c",
+            ),
+            (
+                "&(u8, bool)",
+                "var c bool = a == b
+                _ = c",
+            ),
+            (
+                "(Vec<u8>, u8)",
+                "var c bool = equalTuple2(slices.Equal[[]uint8], same[uint8])(a, b)
                 _ = c",
             ),
         ];

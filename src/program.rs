@@ -4,7 +4,7 @@ use std::rc::Rc;
 
 use crate::at_least_one::AtLeastOne;
 use crate::decimal::Decimal;
-use crate::library::{Constructor, LibraryType};
+use crate::library::{Constructor, LibraryType, TupleSize};
 use crate::modules::ModuleId;
 use crate::names::ExportedName;
 use crate::primitive::{
@@ -49,36 +49,27 @@ impl Program {
         });
         let traits = self.traits.iter().map(|defined| &defined.name);
         let functions = self.functions.iter().map(|function| &function.name);
-        let library = LibraryType::ALL.into_iter().flat_map(|library| {
-            let functions = library.functions().into_iter();
-            functions.chain([library.name()]).map(ExportedName::from)
-        });
+        let library = LibraryType::WITH_CONSTRUCTORS.into_iter();
+        let library = library.chain(self.library());
+        let library = library.flat_map(LibraryType::names);
         let written = definitions.chain(traits).chain(functions).cloned();
         written.chain(library).collect()
     }
 
-    pub(crate) fn library(&self) -> Vec<LibraryType> {
-        let used = LibraryType::ALL.into_iter().filter(|library| {
-            let has = |ty: &Type| ty.has(*library);
-            let mut contents = self
-                .definitions
-                .iter()
-                .map(|definition| &definition.content);
-            match library {
-                LibraryType::Box => contents.any(Content::has_box),
-                LibraryType::Option | LibraryType::Result => {
-                    contents.any(|content| content.any(&has))
-                        || self
-                            .traits
-                            .iter()
-                            .flat_map(|defined| &defined.methods)
-                            .flat_map(|method| method.parameters.iter().chain(&method.result))
-                            .any(has)
-                        || self.functions.iter().any(|function| function.any(&has))
-                }
-            }
-        });
-        used.collect()
+    pub(crate) fn library(&self) -> BTreeSet<LibraryType> {
+        let contents = self
+            .definitions
+            .iter()
+            .map(|definition| &definition.content);
+        let boxed = contents.clone().any(Content::has_box);
+        let used: BTreeSet<LibraryType> = boxed.then_some(LibraryType::Box).into_iter().collect();
+        let add = |used, ty: &Type| ty.with_library(used);
+        let used = contents.fold(used, |used, content| content.fold(used, &add));
+        let methods = self.traits.iter().flat_map(|defined| &defined.methods);
+        let declared = methods.flat_map(|method| method.parameters.iter().chain(&method.result));
+        let used = declared.fold(used, add);
+        let functions = self.functions.iter();
+        functions.fold(used, |used, function| function.fold(used, &add))
     }
 }
 
@@ -154,13 +145,16 @@ pub(crate) enum Storage {
 }
 
 impl Content {
-    fn any(&self, holds: &impl Fn(&Type) -> bool) -> bool {
+    fn fold<A>(&self, start: A, add: &impl Fn(A, &Type) -> A) -> A {
         match self {
-            Content::Struct { fields, .. } => fields.iter().any(|(_, ty)| holds(ty)),
-            Content::Units(_) => false,
+            Content::Struct { fields, .. } => {
+                let fields = fields.iter();
+                fields.fold(start, |found, (_, ty)| add(found, ty))
+            }
+            Content::Units(_) => start,
             Content::Variants { variants, .. } => {
-                let mut fields = variants.iter().flat_map(|(_, fields)| fields);
-                fields.any(|(_, ty)| holds(ty))
+                let fields = variants.iter().flat_map(|(_, fields)| fields);
+                fields.fold(start, |found, (_, ty)| add(found, ty))
             }
         }
     }
@@ -245,10 +239,10 @@ pub(crate) enum Passing {
 }
 
 impl Function {
-    fn any(&self, holds: &impl Fn(&Type) -> bool) -> bool {
+    fn fold<A>(&self, start: A, add: &impl Fn(A, &Type) -> A) -> A {
         let locals = self.locals.iter().map(|local| &local.ty);
-        let mut declared = locals.chain(&self.result);
-        declared.any(holds) || self.body.any(holds)
+        let declared = locals.chain(&self.result);
+        self.body.fold(declared.fold(start, add), add)
     }
 }
 
@@ -269,6 +263,8 @@ pub(crate) enum Type {
     Vec(Rc<Type>),
     Slice(Rc<Type>),
     HashMap(Rc<Type>, Rc<Type>),
+    Unit,
+    Tuple(AtLeastOne<Rc<Type>>),
 }
 
 #[derive(Clone, PartialEq, Eq, Hash)]
@@ -298,8 +294,10 @@ impl Type {
             | Type::Str
             | Type::String
             | Type::Object(_)
-            | Type::Parameter(_) => Vec::new(),
-            Type::Defined(_, arguments) => arguments.iter().map(Rc::as_ref).collect(),
+            | Type::Parameter(_)
+            | Type::Unit => Vec::new(),
+            Type::Defined(_, inside) => inside.iter().map(Rc::as_ref).collect(),
+            Type::Tuple(parts) => parts.iter().map(Rc::as_ref).collect(),
             Type::Reference(inside)
             | Type::Option(inside)
             | Type::Vec(inside)
@@ -318,14 +316,15 @@ impl Type {
         }
     }
 
-    fn has(&self, library: LibraryType) -> bool {
-        let is_library = match self {
-            Type::Option(_) => library == LibraryType::Option,
-            Type::Result(..) => library == LibraryType::Result,
-            _ => false,
-        };
-        let mut inside = self.inside_of().into_iter();
-        is_library || inside.any(|ty| ty.has(library))
+    fn with_library(&self, mut used: BTreeSet<LibraryType>) -> BTreeSet<LibraryType> {
+        used.extend(match self {
+            Type::Option(_) => Some(LibraryType::Option),
+            Type::Result(..) => Some(LibraryType::Result),
+            Type::Tuple(parts) => Some(LibraryType::Tuple(TupleSize::of(parts))),
+            _ => None,
+        });
+        let inside = self.inside_of().into_iter();
+        inside.fold(used, |used, ty| ty.with_library(used))
     }
 
     fn parts(&self) -> usize {
@@ -490,10 +489,10 @@ pub(crate) enum Invoked<T> {
 }
 
 impl<T> Invoked<T> {
-    fn any(&self, holds: &impl Fn(&T) -> bool) -> bool {
+    fn fold<A>(&self, start: A, add: &impl Fn(A, &T) -> A) -> A {
         match self {
-            Invoked::Plain(_) => false,
-            Invoked::Generic { type_arguments, .. } => type_arguments.iter().any(holds),
+            Invoked::Plain(_) => start,
+            Invoked::Generic { type_arguments, .. } => type_arguments.iter().fold(start, add),
         }
     }
 
@@ -615,6 +614,8 @@ pub(crate) enum Kind<T, I = Integer> {
         value: Box<Expr<T, I>>,
     },
     List(Vec<Expr<T, I>>),
+    Tuple(Box<AtLeastOne<Expr<T, I>>>),
+    Done(Vec<Statement<T, I>>),
     Repeated {
         value: Box<Expr<T, I>>,
         count: Box<Expr<T, I>>,
@@ -917,10 +918,11 @@ impl<T> Case<T> {
 }
 
 impl<T, I> Block<T, I> {
-    fn any(&self, holds: &impl Fn(&T) -> bool) -> bool {
-        let mut statements = self.statements.iter();
-        statements.any(|statement| statement.any(holds))
-            || self.value.iter().any(|value| value.any(holds))
+    fn fold<A>(&self, start: A, add: &impl Fn(A, &T) -> A) -> A {
+        let statements = self.statements.iter();
+        let found = statements.fold(start, |found, statement| statement.fold(found, add));
+        let value = self.value.iter();
+        value.fold(found, |found, value| value.fold(found, add))
     }
 
     pub(crate) fn map<U, J>(
@@ -940,27 +942,33 @@ impl<T, I> Block<T, I> {
 }
 
 impl<T, I> Statement<T, I> {
-    fn any(&self, holds: &impl Fn(&T) -> bool) -> bool {
+    fn fold<A>(&self, start: A, add: &impl Fn(A, &T) -> A) -> A {
         match self {
-            Statement::Let(Let { init, .. }) => init.iter().any(|value| value.any(holds)),
-            Statement::Evaluate(value) | Statement::Destructure { value, .. } => value.any(holds),
-            Statement::Call(call) => call.any(holds),
-            Statement::Control(control) => control.any(holds),
-            Statement::Return(value) | Statement::Break { value, .. } => {
-                value.iter().any(|value| value.any(holds))
+            Statement::Let(Let { init: value, .. })
+            | Statement::Return(value)
+            | Statement::Break { value, .. } => {
+                let value = value.iter();
+                value.fold(start, |found, value| value.fold(found, add))
             }
-            Statement::Continue(_) | Statement::Impossible => false,
-            Statement::Print { message, .. } | Statement::Panic(message) => message.any(holds),
+            Statement::Evaluate(value) | Statement::Destructure { value, .. } => {
+                value.fold(start, add)
+            }
+            Statement::Call(call) => call.fold(start, add),
+            Statement::Control(control) => control.fold(start, add),
+            Statement::Continue(_) | Statement::Impossible => start,
+            Statement::Print { message, .. } | Statement::Panic(message) => {
+                message.fold(start, add)
+            }
             Statement::Assign { place, value } | Statement::Calculate { place, value, .. } => {
-                place.any(holds) || value.any(holds)
+                value.fold(place.fold(start, add), add)
             }
             Statement::Change { place, change } => {
-                let inside = match change {
-                    Change::Push(value) | Change::Remove(value) => value.any(holds),
-                    Change::Insert { key, value } => key.any(holds) || value.any(holds),
-                    Change::Call(call) => call.any(holds),
-                };
-                inside || place.any(holds)
+                let found = place.fold(start, add);
+                match change {
+                    Change::Push(value) | Change::Remove(value) => value.fold(found, add),
+                    Change::Insert { key, value } => value.fold(key.fold(found, add), add),
+                    Change::Call(call) => call.fold(found, add),
+                }
             }
         }
     }
@@ -1052,8 +1060,9 @@ impl Piece {
 }
 
 impl<T, I> Message<T, I> {
-    fn any(&self, holds: &impl Fn(&T) -> bool) -> bool {
-        self.arguments.iter().any(|argument| argument.any(holds))
+    fn fold<A>(&self, start: A, add: &impl Fn(A, &T) -> A) -> A {
+        let arguments = self.arguments.iter();
+        arguments.fold(start, |found, argument| argument.fold(found, add))
     }
 
     fn map<U, J>(
@@ -1072,13 +1081,15 @@ impl<T, I> Message<T, I> {
 }
 
 impl<T, I> Call<T, I> {
-    fn any(&self, holds: &impl Fn(&T) -> bool) -> bool {
-        let mut operands = self.operands().into_iter();
+    fn fold<A>(&self, start: A, add: &impl Fn(A, &T) -> A) -> A {
         let (Callee::Function(invoked)
         | Callee::Method {
             method: invoked, ..
         }) = &self.callee;
-        operands.any(|operand| operand.any(holds)) || invoked.any(holds)
+        let operands = self.operands().into_iter();
+        operands.fold(invoked.fold(start, add), |found, operand| {
+            operand.fold(found, add)
+        })
     }
 
     pub(crate) fn operands(&self) -> Vec<&Expr<T, I>> {
@@ -1111,9 +1122,11 @@ impl<T, I> Call<T, I> {
 }
 
 impl<T, I> ChangingCall<T, I> {
-    fn any(&self, holds: &impl Fn(&T) -> bool) -> bool {
-        let mut arguments = self.arguments.iter();
-        arguments.any(|argument| argument.any(holds)) || self.method.any(holds)
+    fn fold<A>(&self, start: A, add: &impl Fn(A, &T) -> A) -> A {
+        let arguments = self.arguments.iter();
+        arguments.fold(self.method.fold(start, add), |found, argument| {
+            argument.fold(found, add)
+        })
     }
 
     fn map<U, J>(
@@ -1133,10 +1146,11 @@ impl<T, I> ChangingCall<T, I> {
 }
 
 impl<T, I> Place<T, I> {
-    fn any(&self, holds: &impl Fn(&T) -> bool) -> bool {
-        self.steps.iter().any(|step| match step {
-            Step::Field(..) => false,
-            Step::Element(index) => index.any(holds),
+    fn fold<A>(&self, start: A, add: &impl Fn(A, &T) -> A) -> A {
+        let steps = self.steps.iter();
+        steps.fold(start, |found, step| match step {
+            Step::Field(..) => found,
+            Step::Element(index) => index.fold(found, add),
         })
     }
 
@@ -1158,24 +1172,31 @@ impl<T, I> Place<T, I> {
 }
 
 impl<T, I> Control<T, I> {
-    fn any(&self, holds: &impl Fn(&T) -> bool) -> bool {
+    fn fold<A>(&self, start: A, add: &impl Fn(A, &T) -> A) -> A {
         match self {
             Control::If {
                 condition,
                 then,
                 otherwise,
-            } => condition.any(holds) || then.any(holds) || otherwise.any(holds),
+            } => {
+                let found = then.fold(condition.fold(start, add), add);
+                otherwise.fold(found, add)
+            }
             Control::Match {
                 subject,
                 arms,
                 last,
             } => {
-                let mut arms = arms.iter();
-                subject.any(holds) || arms.any(|arm| arm.any(holds)) || last.body.any(holds)
+                let arms = arms.iter();
+                let found = arms.fold(subject.fold(start, add), |found, arm| arm.fold(found, add));
+                last.body.fold(found, add)
             }
-            Control::Block(block) => block.any(holds),
+            Control::Block(block) => block.fold(start, add),
             Control::Loop { form, body, .. } => {
-                form.any(holds) || body.iter().any(|statement| statement.any(holds))
+                let body = body.iter();
+                body.fold(form.fold(start, add), |found, statement| {
+                    statement.fold(found, add)
+                })
             }
         }
     }
@@ -1235,12 +1256,12 @@ impl<T, I> Tried<T, I> {
 }
 
 impl<T, I> Arm<T, I> {
-    fn any(&self, holds: &impl Fn(&T) -> bool) -> bool {
-        let is_in_guard = match &self.tried {
-            Tried::Cases(_) => false,
-            Tried::Guarded { guard, .. } => guard.any(holds),
+    fn fold<A>(&self, start: A, add: &impl Fn(A, &T) -> A) -> A {
+        let found = match &self.tried {
+            Tried::Cases(_) => start,
+            Tried::Guarded { guard, .. } => guard.fold(start, add),
         };
-        is_in_guard || self.body.any(holds)
+        self.body.fold(found, add)
     }
 
     fn map<U, J>(
@@ -1272,10 +1293,10 @@ impl<T, I> From<Expr<T, I>> for Base<T, I> {
 }
 
 impl<T, I> Base<T, I> {
-    fn any(&self, holds: &impl Fn(&T) -> bool) -> bool {
+    fn fold<A>(&self, start: A, add: &impl Fn(A, &T) -> A) -> A {
         match self {
-            Base::Place(_) => false,
-            Base::Value(value) => value.any(holds),
+            Base::Place(_) => start,
+            Base::Value(value) => value.fold(start, add),
         }
     }
 
@@ -1293,12 +1314,14 @@ impl<T, I> Base<T, I> {
 }
 
 impl<T, I> LoopForm<T, I> {
-    fn any(&self, holds: &impl Fn(&T) -> bool) -> bool {
+    fn fold<A>(&self, start: A, add: &impl Fn(A, &T) -> A) -> A {
         match self {
-            LoopForm::Endless => false,
-            LoopForm::While(condition) => condition.any(holds),
-            LoopForm::For { start, end, .. } => start.any(holds) || end.any(holds),
-            LoopForm::Each { items, .. } => items.any(holds),
+            LoopForm::Endless => start,
+            LoopForm::While(condition) => condition.fold(start, add),
+            LoopForm::For {
+                start: first, end, ..
+            } => end.fold(first.fold(start, add), add),
+            LoopForm::Each { items, .. } => items.fold(start, add),
         }
     }
 
@@ -1349,8 +1372,9 @@ impl<T, I> Expr<T, I> {
         }
     }
 
-    fn any(&self, holds: &impl Fn(&T) -> bool) -> bool {
-        let inside = match &self.kind {
+    fn fold<A>(&self, start: A, add: &impl Fn(A, &T) -> A) -> A {
+        let found = add(start, &self.ty);
+        match &self.kind {
             Kind::Bool(_)
             | Kind::Integer { .. }
             | Kind::Float(_)
@@ -1358,15 +1382,15 @@ impl<T, I> Expr<T, I> {
             | Kind::Text(_)
             | Kind::Local(_)
             | Kind::Unit(_)
-            | Kind::EmptyMap => false,
+            | Kind::EmptyMap => found,
             Kind::Taking { place, taking } => {
-                let inside = match taking {
-                    Taking::Last => false,
-                    Taking::Replaced { key, value } => key.any(holds) || value.any(holds),
-                    Taking::Removed(key) => key.any(holds),
-                    Taking::Call(call) => call.any(holds),
-                };
-                inside || place.any(holds)
+                let found = place.fold(found, add);
+                match taking {
+                    Taking::Last => found,
+                    Taking::Replaced { key, value } => value.fold(key.fold(found, add), add),
+                    Taking::Removed(key) => key.fold(found, add),
+                    Taking::Call(call) => call.fold(found, add),
+                }
             }
             Kind::Borrow(operand)
             | Kind::Clone(operand)
@@ -1384,7 +1408,7 @@ impl<T, I> Expr<T, I> {
             | Kind::Field {
                 receiver: operand, ..
             }
-            | Kind::Try { operand, .. } => operand.any(holds),
+            | Kind::Try { operand, .. } => operand.fold(found, add),
             Kind::Arithmetic { left, right, .. }
             | Kind::Binary { left, right, .. }
             | Kind::Lookup {
@@ -1395,21 +1419,37 @@ impl<T, I> Expr<T, I> {
             | Kind::Repeated {
                 value: left,
                 count: right,
-            } => left.any(holds) || right.any(holds),
-            Kind::Call(call) => call.any(holds),
-            Kind::Formatted(message) => message.any(holds),
-            Kind::List(values) => values.iter().any(|value| value.any(holds)),
-            Kind::Struct { fields, .. } => fields.iter().any(|(_, value)| value.any(holds)),
+            } => right.fold(left.fold(found, add), add),
+            Kind::Call(call) => call.fold(found, add),
+            Kind::Formatted(message) => message.fold(found, add),
+            Kind::Done(statements) => {
+                let statements = statements.iter();
+                statements.fold(found, |found, statement| statement.fold(found, add))
+            }
+            Kind::Tuple(parts) => {
+                let parts = parts.iter();
+                parts.fold(found, |found, part| part.fold(found, add))
+            }
+            Kind::List(values) => {
+                let values = values.iter();
+                values.fold(found, |found, value| value.fold(found, add))
+            }
+            Kind::Struct { fields, .. } => {
+                let fields = fields.iter();
+                fields.fold(found, |found, (_, value)| value.fold(found, add))
+            }
             Kind::Update { fields, base, .. } => {
-                base.any(holds) || fields.iter().any(|(_, value)| value.any(holds))
+                let fields = fields.iter();
+                fields.fold(base.fold(found, add), |found, (_, value)| {
+                    value.fold(found, add)
+                })
             }
             Kind::Constructed(constructed) => {
-                let payload = constructed.payload();
-                payload.is_some_and(|payload| payload.any(holds))
+                let payload = constructed.payload().into_iter();
+                payload.fold(found, |found, payload| payload.fold(found, add))
             }
-            Kind::Control(control) => control.any(holds),
-        };
-        inside || holds(&self.ty)
+            Kind::Control(control) => control.fold(found, add),
+        }
     }
 
     fn map<U, J>(
@@ -1515,6 +1555,15 @@ impl<T, I> Expr<T, I> {
                 let elements = elements.into_iter();
                 let elements = elements.map(|element| element.map(ty, integer, read));
                 Kind::List(elements.collect())
+            }
+            Kind::Tuple(parts) => {
+                let parts = parts.map(|part| part.map(ty, integer, read));
+                Kind::Tuple(Box::new(parts))
+            }
+            Kind::Done(statements) => {
+                let statements = statements.into_iter();
+                let statements = statements.map(|statement| statement.map(ty, integer, read));
+                Kind::Done(statements.collect())
             }
             Kind::Size { size, receiver } => Kind::Size {
                 size,

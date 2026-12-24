@@ -131,8 +131,10 @@ impl std::fmt::Display for UnfitName {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::library::LibraryType;
+    use crate::at_least_one::AtLeastOne;
+    use crate::library::{LibraryType, TupleFunction, TupleSize};
     use crate::names::HelperName;
+    use crate::primitive::Derived;
 
     #[test]
     fn when_try_from_with_stem_that_go_builds_then_returns_it_with_the_extension() {
@@ -213,10 +215,18 @@ mod tests {
 
     #[test]
     fn when_from_with_each_shared_declaration_then_returns_a_file_that_go_builds() {
+        let clone = TupleFunction {
+            derived: Derived::Clone,
+            size: TupleSize::of(&AtLeastOne {
+                first: (),
+                more: vec![()],
+            }),
+        };
         let cases = [
             (Shared::Integer, "aurugo-integer.go"),
             (Shared::Library(LibraryType::Option), "aurugo-Option.go"),
             (Shared::Helper(HelperName::ElementAt), "aurugo-elementAt.go"),
+            (Shared::TupleFunction(clone), "aurugo-cloneTuple2.go"),
         ];
         for (shared, file) in cases {
             assert_eq!(GoFileName::from(shared).as_ref(), Path::new(file));

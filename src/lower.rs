@@ -6,18 +6,20 @@ mod matching;
 mod messages;
 mod places;
 mod statements;
+mod tuples;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use crate::go;
-use crate::library::{Constructor, Shared};
+use crate::library::{Constructor, LibraryType, Shared, TupleSize};
 use crate::lower::changes::{Changes, Moment};
 use crate::lower::derived::Support;
 use crate::lower::generics::Applied;
 use crate::lower::loops::{Enclosing, Innermost};
-use crate::lower::messages::form_of_message;
+use crate::lower::messages::{form_of_message, without_references};
 use crate::lower::places::Taken;
 use crate::lower::statements::Destination;
+use crate::lower::tuples::is_read_in_place;
 use crate::names::{ExportedName, HelperName, LocalName, Package, PackageName, Scope};
 use crate::primitive::{
     Ability, Arithmetic, Bitwise, Derived, Direction, Division, Equality, Float, Integer, Logical,
@@ -134,6 +136,9 @@ pub(crate) fn lower(package: &PackageName, program: &Program) -> go::Output {
     let integer = has_integers.then_some(Shared::Integer);
     let library = program.library().into_iter().map(Shared::Library);
     let helpers = support.helpers.into_iter().map(Shared::Helper);
+    let of_tuples = support.of_tuples.into_iter();
+    let of_tuples = of_tuples.map(Shared::TupleFunction);
+    let helpers = helpers.chain(of_tuples);
     let definitions = definitions.into_iter();
     let definitions = definitions
         .map(|(module, definition, packages)| (module, go::Part::Definition(definition), packages));
@@ -196,15 +201,21 @@ fn ty(named: Named<'_>, written: &Type) -> go::Type {
             let [key, value] = [key, value].map(|inside| Box::new(ty(named, inside)));
             go::Type::Map(key, value)
         }
+        Type::Unit => go::Type::Empty,
+        Type::Tuple(parts) => {
+            let name = LibraryType::Tuple(TupleSize::of(parts)).name();
+            go::Type::Named(item(named, written, &name))
+        }
     }
 }
 
 fn item(named: Named<'_>, of: &Type, name: &ExportedName) -> go::Instance {
     let arguments = match of {
-        Type::Defined(_, arguments) => &arguments[..],
-        _ => &[],
+        Type::Defined(_, arguments) => arguments.iter().collect(),
+        Type::Tuple(parts) => parts.iter().collect(),
+        _ => Vec::new(),
     };
-    let arguments = arguments.iter();
+    let arguments = arguments.into_iter();
     go::Instance {
         name: name.clone(),
         arguments: arguments.map(|argument| ty(named, argument)).collect(),
@@ -227,7 +238,9 @@ fn name_of_value(ty: &Type) -> &'static str {
         | Type::Parameter(_)
         | Type::Vec(_)
         | Type::Slice(_)
-        | Type::HashMap(..) => "value",
+        | Type::HashMap(..)
+        | Type::Unit
+        | Type::Tuple(_) => "value",
     }
 }
 
@@ -416,6 +429,15 @@ fn form(source: &Expr<Type>) -> Form {
             count: right,
         } => form(left).max(form(right)),
         Kind::Binary {
+            operator: Operator::Ordering(_),
+            left,
+            right,
+        } if matches!(without_references(&left.ty), Type::Tuple(_))
+            && !(is_read_in_place(left) && is_read_in_place(right)) =>
+        {
+            return Form::ExpressionAfterStatements;
+        }
+        Kind::Binary {
             operator,
             left,
             right,
@@ -430,6 +452,12 @@ fn form(source: &Expr<Type>) -> Form {
             forms.max().unwrap_or(Form::Expression)
         }
         Kind::Formatted(message) => form_of_message(message),
+        Kind::Done(statements) if statements.is_empty() => Form::Expression,
+        Kind::Done(_) => return Form::ExpressionAfterStatements,
+        Kind::Tuple(parts) => {
+            let forms = parts.iter().map(form);
+            forms.fold(Form::Expression, Form::max)
+        }
         Kind::List(values) => {
             let forms = values.iter().map(form);
             forms.max().unwrap_or(Form::Expression)
@@ -996,6 +1024,17 @@ impl Lowering<'_, '_> {
                     };
                     return Lifted { before, value };
                 }
+                if let (Operator::Ordering(ordering), Type::Tuple(_)) =
+                    (operator, without_references(compared))
+                {
+                    let [first, second] = sides;
+                    let sides = [(left.as_ref(), first), (right.as_ref(), second)];
+                    let compared = self.ordering_of_tuples(*ordering, sides);
+                    return Lifted {
+                        before: before.into_iter().chain(compared.before).collect(),
+                        value: compared.value,
+                    };
+                }
                 let [left, right] = sides;
                 let left = match (&right, ty(self.support.named, compared)) {
                     (go::Expr::Struct { .. }, compared) => converted(left, compared),
@@ -1145,6 +1184,22 @@ impl Lowering<'_, '_> {
                 let value = go::Expr::Literal { ty, values };
                 Lifted { before, value }
             }
+            Kind::Done(statements) => {
+                let before = self.statements(statements);
+                let (ty, values) = (go::Type::Empty, Vec::new());
+                let value = go::Expr::Literal { ty, values };
+                Lifted { before, value }
+            }
+            Kind::Tuple(parts) => {
+                let (before, values) = self.operands(parts.iter());
+                let size = TupleSize::of(parts);
+                let name = LibraryType::Tuple(size).name();
+                let item = item(self.support.named, &source.ty, &name);
+                let names = size.positions().map(ExportedName::unnamed);
+                let fields = names.zip(values).collect();
+                let value = go::Expr::Struct { item, fields };
+                Lifted { before, value }
+            }
             Kind::Size { size, receiver } => {
                 let Lifted { before, value } = self.value(receiver);
                 let callee = match ty(self.support.named, &receiver.ty) {
@@ -1209,9 +1264,9 @@ impl Lowering<'_, '_> {
                 let lifted = self.value(operand);
                 let (variable, before) = self.local(&operand.ty, lifted);
                 let member = |member| {
-                    let variable = variable.clone();
-                    let path = vec![go::Access::Member(member)];
-                    go::Expr::from(go::Subject { variable, path })
+                    let receiver = Box::new(go::Expr::Local(variable.clone()));
+                    let field = member;
+                    go::Expr::Field { receiver, field }
                 };
                 let (succeeded, constructor, missing, error) = match failure {
                     Failure::None(missing) => {
@@ -1300,7 +1355,8 @@ impl Lowering<'_, '_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::library::LibraryType;
+    use crate::at_least_one::AtLeastOne;
+    use crate::library::TupleFunction;
     use crate::modules::ModuleId;
     use crate::parse::parse;
     use crate::primitive::{Logical, Sign};
@@ -1748,6 +1804,13 @@ mod tests {
     fn when_lower_with_use_of_shared_declarations_then_returns_each_once() {
         let [option, result] = [LibraryType::Option, LibraryType::Result].map(Shared::Library);
         let [add, neg] = [HelperName::Add, HelperName::Neg].map(Shared::Helper);
+        let size = TupleSize::of(&AtLeastOne {
+            first: (),
+            more: vec![()],
+        });
+        let pair = Shared::Library(LibraryType::Tuple(size));
+        let derived = Derived::Clone;
+        let clone_pair = Shared::TupleFunction(TupleFunction { derived, size });
         let cases = [
             ("trait T { fn f(&self); }", vec![]),
             ("trait T { fn f(&self, a: Option<u8>); }", vec![option]),
@@ -1763,6 +1826,11 @@ mod tests {
             ("fn f(a: Vec<Option<u8>>) { a.get(0); }", {
                 vec![option, Shared::Helper(HelperName::GetElement)]
             }),
+            ("fn f(a: (u8, u8)) { a.clone(); }", vec![pair]),
+            (
+                "fn f(a: (Vec<u8>, ())) { a.clone(); }",
+                vec![pair, clone_pair, Shared::Helper(HelperName::Itself)],
+            ),
         ];
         for (source, expected) in cases {
             let package = format!("p{}", RandomState::new().hash_one("package"));
@@ -1800,6 +1868,163 @@ mod tests {
             let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
             let function = format!("func F(a Option[uint8]) bool {{\n\treturn {expected}\n}}\n");
             assert!(file.contains(&function), "{body}: {file}");
+        }
+    }
+
+    #[test]
+    fn when_lower_with_tuples_then_returns_structs_with_numbered_fields() {
+        let cases = [
+            ("(1, true)", "Tuple2[int32, bool]{Field0: 1, Field1: true}"),
+            (
+                "((), a.0)",
+                "Tuple2[struct{}, uint8]{Field0: struct{}{}, Field1: a.Field0}",
+            ),
+            (
+                "(((a.0,),),).0",
+                "Tuple1[Tuple1[Tuple1[uint8]]]{Field0: Tuple1[Tuple1[uint8]]{Field0: Tuple1[uint8]{Field0: a.Field0}}}.Field0",
+            ),
+        ];
+        for (body, expected) in cases {
+            let package = format!("p{}", RandomState::new().hash_one("package"));
+            let package: PackageName = package.parse().unwrap();
+            let source = format!("fn f(a: (u8, u8)) {{ a; {body}; }}");
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
+            let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
+            assert!(file.contains(&format!("\t_ = {expected}\n")), "{file}");
+        }
+    }
+
+    #[test]
+    fn when_lower_with_value_stored_in_a_block_of_the_unit_type_then_returns_its_name_once() {
+        let source =
+            "fn f(a: u8) { let value = Some({ println!(\"{}\", if a == 1 { 2 } else { 3 }); }); }";
+        let package = format!("p{}", RandomState::new().hash_one("package"));
+        let package: PackageName = package.parse().unwrap();
+        let program = resolve(&parse(0, source).unwrap().items.into()).unwrap();
+        let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
+        for expected in ["\tvar value int32\n", "\tvar value2 Option[struct{}] = "] {
+            assert!(file.contains(expected), "{file}");
+        }
+    }
+
+    #[test]
+    fn when_lower_with_block_in_a_tuple_then_returns_the_call_before_it_stored() {
+        let source = "fn f(a: u8) -> (u8, u8) { (f(a).0, if a == 1 { 2 } else { 3 }) }";
+        let package = format!("p{}", RandomState::new().hash_one("package"));
+        let package: PackageName = package.parse().unwrap();
+        let program = resolve(&parse(0, source).unwrap().items.into()).unwrap();
+        let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
+        let expected = "
+\tvar value uint8 = F(a).Field0
+\tvar value2 uint8
+\tif a == 1 {
+\t\tvalue2 = 2
+\t} else {
+\t\tvalue2 = 3
+\t}
+\treturn Tuple2[uint8, uint8]{Field0: value, Field1: value2}
+";
+        assert!(file.contains(expected), "{file}");
+    }
+
+    #[test]
+    fn when_lower_with_pattern_in_a_block_of_the_unit_type_then_returns_its_names_in_a_scope() {
+        let source = "fn f(a: (u8, u8)) { let b = { let (c, _) = a; c; }; b; }";
+        let package = format!("p{}", RandomState::new().hash_one("package"));
+        let package: PackageName = package.parse().unwrap();
+        let program = resolve(&parse(0, source).unwrap().items.into()).unwrap();
+        let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
+        assert!(file.contains("\t{\n\t\tvar c uint8 = a.Field0\n"), "{file}");
+    }
+
+    #[test]
+    fn when_lower_with_unit_before_a_question_mark_then_returns_it_stored_as_a_value() {
+        let source = "fn i<T>(a: T) -> T { a }
+            fn f(a: Option<u8>) -> Option<((), u8)> { Some((i(()), a?)) }";
+        let package = format!("p{}", RandomState::new().hash_one("package"));
+        let package: PackageName = package.parse().unwrap();
+        let program = resolve(&parse(0, source).unwrap().items.into()).unwrap();
+        let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
+        let expected = "\tvar value struct{} = I(struct{}{})\n\tif !a.some {\n";
+        assert!(file.contains(expected), "{file}");
+    }
+
+    #[test]
+    fn when_lower_with_question_mark_in_a_tuple_after_a_condition_then_returns_it_inside_of_the_if()
+    {
+        let source =
+            "fn f(a: bool, b: Option<u8>) -> Option<bool> { Some(a && (b?, 1) == (2, 1)) }";
+        let package = format!("p{}", RandomState::new().hash_one("package"));
+        let package: PackageName = package.parse().unwrap();
+        let program = resolve(&parse(0, source).unwrap().items.into()).unwrap();
+        let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
+        assert!(file.contains("\tif a {\n\t\tif !b.some {\n"), "{file}");
+    }
+
+    #[test]
+    fn when_lower_with_let_of_tuple_literal_then_returns_a_variable_for_each_name() {
+        let cases = [
+            (
+                "(b, c) = (a, 2u8)",
+                "\tvar b uint8 = a\n\tvar c uint8 = 2\n",
+            ),
+            (
+                "(b, (_, c)) = (a, (g(1), g(2)))",
+                "\tvar b uint8 = a\n\tG(1)\n\tvar c uint8 = G(2)\n",
+            ),
+            (
+                "(b, .., c) = (a, g(1), a)",
+                "\tvar b uint8 = a\n\tG(1)\n\tvar c uint8 = a\n",
+            ),
+            (
+                "((1 | _, b), c) = (d, a)",
+                "\tvar b uint8 = d.Field1\n\tvar c uint8 = a\n",
+            ),
+            (
+                "((0, b) | (_, b), c) = ((g(1), g(2)), a)",
+                "\tvar value uint8 = G(1)\n\tvar value2 uint8 = G(2)\n\t_ = value\n\tvar b uint8 = value2\n",
+            ),
+        ];
+        for (binding, expected) in cases {
+            let package = format!("p{}", RandomState::new().hash_one("package"));
+            let package: PackageName = package.parse().unwrap();
+            let source = format!(
+                "fn g(a: u8) -> u8 {{ a }}
+                fn f(a: u8, d: (u8, u8)) -> u8 {{ let {binding}; b + c }}"
+            );
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
+            let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
+            assert!(file.contains(expected), "{binding} gives {file}");
+        }
+    }
+
+    #[test]
+    fn when_lower_with_assignment_to_a_tuple_then_returns_each_part_stored_before_the_first_changes()
+     {
+        let cases = [
+            (
+                "(a, b) = (b, a)",
+                "\t\tvar value uint8 = b\n\t\tvar value2 uint8 = a\n\t\ta = value\n\t\tb = value2\n",
+            ),
+            (
+                "(a, (d.0, b)) = (1, g())",
+                "\t\tvar value uint8 = 1\n\t\tvar value2 Tuple2[uint8, uint8] = G()\n\t\ta = value\n\t\td.Field0 = value2.Field0\n\t\tb = value2.Field1\n",
+            ),
+            (
+                "((a, b), (d,)) = h()",
+                "\t\ta = value.Field0.Field0\n\t\tb = value.Field0.Field1\n\t\td = value.Field1.Field0\n",
+            ),
+        ];
+        for (assignment, expected) in cases {
+            let package = format!("p{}", RandomState::new().hash_one("package"));
+            let package: PackageName = package.parse().unwrap();
+            let source = format!(
+                "fn g() -> (u8, u8) {{ (1, 2) }} fn h() -> ((u8, u8), ((u8, u8),)) {{ (g(), (g(),)) }}
+                fn f(mut a: u8, mut b: u8, mut d: (u8, u8)) {{ {assignment}; a; b; d; }}"
+            );
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
+            let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
+            assert!(file.contains(expected), "{assignment} gives {file}");
         }
     }
 

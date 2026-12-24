@@ -3,9 +3,10 @@ use std::ops::ControlFlow;
 
 use crate::at_least_one::AtLeastOne;
 use crate::decimal::Decimal;
+use crate::error::{Error, Reason};
 use crate::parse::combinator::{
-    Input, Parsed, Parser, ahead, chain, dependent, either, expecting, many, map, nested, optional,
-    refused, separated, sequence, token, until_break,
+    Input, Parsed, Parser, ahead, chain, checked, dependent, either, expecting, many, map, nested,
+    optional, refused, separated, sequence, token, until_break,
 };
 use crate::parse::format::format;
 use crate::parse::token::{
@@ -22,7 +23,7 @@ use crate::syntax::{
     Implementation, Imported, Kind, Let, Listed, Literal, LoopForm, Macro, Message, Module,
     ModuleBody, Name, NamedType, Number, Object, Over, Parameter, ParameterType, Path, Pattern,
     PatternForm, Piece, QualifiedName, Receiver, Segment, Signature, Statement, Trait, Type, Use,
-    Variables, Variant, VariantForm, Visibility, Visible,
+    Variant, VariantForm, Visibility, Visible,
 };
 
 enum Item {
@@ -233,12 +234,15 @@ fn tests(input: Input<'_>) -> Parsed<'_, ()> {
     sequence((start, body), |_| ())(input)
 }
 
-fn visibility(input: Input<'_>) -> Parsed<'_, Visibility> {
-    let scope = either((
+fn scope(input: Input<'_>) -> Parsed<'_, Visibility> {
+    either((
         map(keyword("crate"), |()| Visibility::Crate),
         map(keyword("super"), |()| Visibility::Parent),
         map(keyword("self"), |()| Visibility::Module),
-    ));
+    ))(input)
+}
+
+fn visibility(input: Input<'_>) -> Parsed<'_, Visibility> {
     let scope = expecting("crate, super or self", scope);
     let visibility = sequence(
         (keyword("pub"), optional(enclosed("(", scope, ")"))),
@@ -386,7 +390,19 @@ fn variant(input: Input<'_>) -> Parsed<'_, Variant> {
 }
 
 fn tuple_fields(input: Input<'_>) -> Parsed<'_, Vec<Type>> {
-    let field = sequence((optional(visibility), ty), |(_, ty)| ty);
+    let scoped = sequence((scope, symbol(")"), ty), |(_, _, ty)| {
+        Parenthesized::Grouped(ty)
+    });
+    let tuple = sequence((nested(in_parentheses(ty)), symbol(")")), |(parts, _)| {
+        parts
+    });
+    let after_parenthesis = sequence(
+        (line, symbol("("), either((scoped, tuple))),
+        |(line, _, parts)| grouped(line, parts),
+    );
+    let public = (keyword("pub"), either((after_parenthesis, ty)));
+    let public = sequence(public, |(_, ty)| ty);
+    let field = either((public, ty));
     enclosed("(", separated(field, symbol(",")), ")")(input)
 }
 
@@ -450,8 +466,7 @@ fn parameter_type(input: Input<'_>) -> Parsed<'_, ParameterType> {
     either((
         sequence(parts, |(_, _, to)| to),
         map(implementor, ParameterType::Implementor),
-        map(object, |object| ParameterType::Type(Type::Object(object))),
-        named_type(|named| ParameterType::Type(Type::Value(Box::new(named)))),
+        map(ty, ParameterType::Type),
     ))(input)
 }
 
@@ -618,10 +633,49 @@ fn associated_function<'a, B>(body: impl Parser<'a, B>) -> impl Parser<'a, Assoc
     })
 }
 
+enum Parenthesized<T> {
+    Nothing,
+    Grouped(T),
+    Tuple(AtLeastOne<T>),
+}
+
+fn in_parentheses<'a, T>(part: impl Parser<'a, T> + Copy) -> impl Parser<'a, Parenthesized<T>> {
+    let nothing = |()| Parenthesized::Nothing;
+    let more = sequence((symbol(","), separated(part, symbol(","))), |(_, more)| {
+        more
+    });
+    let parts = sequence((part, optional(more)), |(first, more)| match more {
+        None => Parenthesized::Grouped(first),
+        Some(more) => Parenthesized::Tuple(AtLeastOne { first, more }),
+    });
+    either((map(ahead(symbol(")")), nothing), parts))
+}
+
+fn parenthesized<'a, T>(part: impl Parser<'a, T> + Copy) -> impl Parser<'a, Parenthesized<T>> {
+    enclosed("(", in_parentheses(part), ")")
+}
+
+fn grouped(line: usize, parts: Parenthesized<Type>) -> Type {
+    match parts {
+        Parenthesized::Nothing => Type::Unit { line },
+        Parenthesized::Grouped(inside) => inside,
+        Parenthesized::Tuple(parts) => {
+            let parts = Box::new(parts);
+            Type::Tuple { line, parts }
+        }
+    }
+}
+
+fn type_in_parentheses(input: Input<'_>) -> Parsed<'_, Type> {
+    let parts = (line, parenthesized(ty));
+    sequence(parts, |(line, parts)| grouped(line, parts))(input)
+}
+
 fn ty(input: Input<'_>) -> Parsed<'_, Type> {
     either((
         reference,
         map(object, Type::Object),
+        type_in_parentheses,
         named_type(|named| Type::Value(Box::new(named))),
     ))(input)
 }
@@ -665,9 +719,27 @@ fn slice(input: Input<'_>) -> Parsed<'_, Type> {
     slice(input)
 }
 
+fn tuple_behind_reference(input: Input<'_>) -> Parsed<'_, Type> {
+    let parts = sequence((line, parenthesized(ty)), |(line, parts)| match parts {
+        Parenthesized::Grouped(_) => {
+            let construct = "type in parentheses after";
+            let name = "&".to_string();
+            let reason = Reason::Meaning { construct, name };
+            Err(Error { line, reason })
+        }
+        Parenthesized::Nothing => Ok(Type::ReferenceToUnit { line }),
+        Parenthesized::Tuple(parts) => {
+            let parts = Box::new(parts);
+            Ok(Type::ReferenceToTuple { line, parts })
+        }
+    });
+    checked(parts)(input)
+}
+
 fn referred(input: Input<'_>) -> Parsed<'_, Type> {
     let referred = either((
         slice,
+        tuple_behind_reference,
         map(object, Type::ReferenceToObject),
         named_type(|named| Type::Reference(Box::new(named))),
     ));
@@ -740,24 +812,6 @@ fn with_block(input: Input<'_>) -> Parsed<'_, Kind> {
 fn looping(input: Input<'_>) -> Parsed<'_, Kind> {
     let label = sequence((label, symbol(":")), |(label, ())| label);
     let condition = map(nested(expr_before_block), Box::new);
-    let second = (symbol(","), alternatives, optional(symbol(",")));
-    let second = sequence(second, |(_, second, _)| Box::new(second));
-    let grouped = enclosed(
-        "(",
-        sequence((alternatives, optional(second)), identity),
-        ")",
-    );
-    let grouped = map(grouped, |(first, second)| {
-        let first = Box::new(first);
-        match second {
-            None => Variables::One(first),
-            Some(second) => Variables::Pair(first, second),
-        }
-    });
-    let variables = either((
-        grouped,
-        map(alternatives, |only| Variables::One(Box::new(only))),
-    ));
     let bound = map(
         nested(|input| operators(named_before_block, input)),
         Box::new,
@@ -780,8 +834,11 @@ fn looping(input: Input<'_>) -> Parsed<'_, Kind> {
             LoopForm::While(condition)
         }),
         sequence(
-            (keyword("for"), variables, keyword("in"), over),
-            |(_, variables, _, over)| LoopForm::For { variables, over },
+            (keyword("for"), alternatives, keyword("in"), over),
+            |(_, pattern, _, over)| {
+                let pattern = Box::new(pattern);
+                LoopForm::For { pattern, over }
+            },
         ),
     ));
     let looping = sequence(
@@ -878,6 +935,11 @@ fn inside_of_name(input: Input<'_>) -> Parsed<'_, Box<Pattern>> {
 }
 
 impl PatternForm {
+    fn below(limit: Limit, end: Literal) -> Self {
+        let start = None;
+        PatternForm::Range(Range::To { start, limit, end })
+    }
+
     fn captured(capture: Capture, name: Name, inside: Option<Box<Pattern>>) -> Self {
         let line = name.line;
         let form = PatternForm::Wildcard;
@@ -902,6 +964,35 @@ enum AfterStart {
     Path(Vec<Name>, Option<FieldPatterns>),
 }
 
+fn listed(input: Input<'_>) -> Parsed<'_, Listed<AtLeastOne<Pattern>>> {
+    let below_or_rest = sequence(
+        (
+            line,
+            symbol(".."),
+            optional(sequence((literal, many(another)), identity)),
+        ),
+        |(line, (), end)| match end {
+            None => Listed::Rest,
+            Some((end, more)) => {
+                let form = PatternForm::below(Limit::Excluded, end);
+                let first = Pattern { line, form };
+                Listed::Field(AtLeastOne { first, more })
+            }
+        },
+    );
+    either((below_or_rest, map(alternatives, Listed::Field)))(input)
+}
+
+fn listed_in_parentheses(input: Input<'_>) -> Parsed<'_, PatternForm> {
+    let parts = parenthesized(listed);
+    map(parts, |parts| match parts {
+        Parenthesized::Nothing => PatternForm::Tuple(Vec::new()),
+        Parenthesized::Grouped(Listed::Field(inside)) => PatternForm::Grouped(Box::new(inside)),
+        Parenthesized::Grouped(Listed::Rest) => PatternForm::Tuple(vec![Listed::Rest]),
+        Parenthesized::Tuple(parts) => PatternForm::Tuple(parts.into_iter().collect()),
+    })(input)
+}
+
 fn pattern(input: Input<'_>) -> Parsed<'_, Pattern> {
     let referred = sequence((symbol("&"), behind), |(_, form)| form);
     let referred_twice = sequence((line, symbol("&&"), behind), |(line, _, form)| {
@@ -923,35 +1014,15 @@ fn pattern(input: Input<'_>) -> Parsed<'_, Pattern> {
             PatternForm::Range(Range::To { start, limit, end })
         }
     });
-    let below = |limit, end| {
-        let start = None;
-        PatternForm::Range(Range::To { start, limit, end })
-    };
     let without_start = either((
         sequence((symbol("..="), literal), |(_, end)| {
-            below(Limit::Included, end)
+            PatternForm::below(Limit::Included, end)
         }),
         sequence((symbol(".."), literal), |(_, end)| {
-            below(Limit::Excluded, end)
+            PatternForm::below(Limit::Excluded, end)
         }),
     ));
     let rest = || symbol("..");
-    let below_or_rest = sequence(
-        (
-            line,
-            rest(),
-            optional(sequence((literal, many(another)), identity)),
-        ),
-        |(line, (), end)| match end {
-            None => Listed::Rest,
-            Some((end, more)) => {
-                let form = below(Limit::Excluded, end);
-                let first = Pattern { line, form };
-                Listed::Field(AtLeastOne { first, more })
-            }
-        },
-    );
-    let listed = either((below_or_rest, map(alternatives, Listed::Field)));
     let tuple = enclosed("(", separated(listed, symbol(",")), ")");
     let inside = || sequence((symbol(":"), alternatives), |(_, inside)| inside);
     let at_position = sequence((position, inside()), Listed::Field);
@@ -1029,9 +1100,7 @@ fn pattern(input: Input<'_>) -> Parsed<'_, Pattern> {
         either((literals, without_start)),
         with_keyword,
         either((referred, referred_twice)),
-        map(enclosed("(", alternatives, ")"), |inside| {
-            PatternForm::Grouped(Box::new(inside))
-        }),
+        listed_in_parentheses,
         named,
     ));
     let pattern = sequence((line, form), |(line, form)| Pattern { line, form });
@@ -1499,7 +1568,18 @@ fn unary(named: Rule<Kind>, input: Input<'_>) -> Parsed<'_, Expr> {
     let kind = either((literal, with_block, named));
     let prefixed = sequence((line, prefixed), |(line, kind)| Expr { line, kind });
     let located = sequence((line, kind), |(line, kind)| Expr { line, kind });
-    let value = with_members(either((enclosed("(", expr, ")"), located)));
+    let parts = sequence((line, parenthesized(expr)), |(line, parts)| match parts {
+        Parenthesized::Nothing => {
+            let kind = Kind::Unit;
+            Expr { line, kind }
+        }
+        Parenthesized::Grouped(inside) => inside,
+        Parenthesized::Tuple(parts) => {
+            let kind = Kind::Tuple(Box::new(parts));
+            Expr { line, kind }
+        }
+    });
+    let value = with_members(either((parts, located)));
     expecting("an expression", either((prefixed, value)))(input)
 }
 

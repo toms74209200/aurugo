@@ -7,12 +7,13 @@ const DEEPEST: u32 = 5;
 const UNNAMED: usize = 1;
 const POSITIONS: [&str; 4] = ["0", "1", "2", "3"];
 const STRUCTS: usize = 6;
-const HELD: [Type; 5] = [
+const HELD: [Type; 6] = [
     Type::U8,
     Type::String,
     Type::Collection(BYTES),
     Type::Struct(0),
     Type::F64,
+    Type::Tuple(PAIR),
 ];
 const FIELDS: [&str; 9] = [
     "a",
@@ -54,8 +55,8 @@ const OPTION_OF_BYTE: usize = ENUMS;
 const OPTION_OF_OPTION: usize = ENUMS + 1;
 const OPTION_OF_STRING: usize = ENUMS + 7;
 const RESULT_WITH_STRING: usize = ENUMS + 8;
-const WAYS: usize = ENUMS + 18;
-const LIBRARY: [Library; 21] = [
+const WAYS: usize = ENUMS + 23;
+const LIBRARY: [Library; 26] = [
     Library::Option(Type::U8),
     Library::Option(Type::Enum(OPTION_OF_BYTE)),
     Library::Option(Type::Enum(UNITS)),
@@ -74,6 +75,11 @@ const LIBRARY: [Library; 21] = [
     Library::Result(Type::U8, Type::Enum(DATA)),
     Library::Option(Type::Char),
     Library::Result(Type::F32, Type::F64),
+    Library::Option(Type::Unit),
+    Library::Result(Type::Unit, Type::Enum(DATA)),
+    Library::Option(Type::Tuple(PAIR)),
+    Library::Result(Type::Tuple(WITH_STRING), Type::String),
+    Library::Result(Type::Unit, Type::String),
     Library::Way(Type::U8, Type::String),
     Library::Way(Type::Collection(BYTES), Type::Bool),
     Library::Way(Type::Struct(0), Type::Enum(UNITS)),
@@ -83,9 +89,29 @@ const CONVERTED: [(Type, &str); 3] = [
     (Type::String, "string"),
     (Type::Enum(OPTION_OF_BYTE), "value"),
 ];
+const PAIR: usize = 0;
+const WITH_STRING: usize = 1;
+const WITH_STRUCT: usize = 3;
+const WITH_FLOAT: usize = 4;
+const TUPLES: [&[Type]; 9] = [
+    &[Type::U8, Type::U8],
+    &[Type::String, Type::U8],
+    &[Type::Bool, Type::Enum(OPTION_OF_BYTE)],
+    &[Type::Struct(0), Type::Tuple(PAIR)],
+    &[Type::F64],
+    &[Type::Collection(BYTES), Type::Str, Type::Char],
+    &[Type::Enum(DATA), Type::I64],
+    &[Type::Unit, Type::Usize],
+    &[
+        Type::Enum(UNITS),
+        Type::Tuple(WITH_FLOAT),
+        Type::I8,
+        Type::Unit,
+    ],
+];
 const BYTES: usize = 0;
 const OF_STRINGS: usize = 4;
-const COLLECTIONS: [Collection; 9] = [
+const COLLECTIONS: [Collection; 12] = [
     Collection::Vec(Type::U8),
     Collection::Vec(Type::Collection(BYTES)),
     Collection::Map(Type::U8, Type::Collection(BYTES)),
@@ -95,6 +121,9 @@ const COLLECTIONS: [Collection; 9] = [
     Collection::Vec(Type::Enum(DATA)),
     Collection::Vec(Type::F64),
     Collection::Vec(Type::Char),
+    Collection::Vec(Type::Tuple(PAIR)),
+    Collection::Vec(Type::Tuple(WITH_STRING)),
+    Collection::Map(Type::Tuple(PAIR), Type::Tuple(PAIR)),
 ];
 const _: () = assert!(matches!(
     COLLECTIONS[OF_STRINGS],
@@ -298,6 +327,11 @@ impl<T: Clone + PartialEq> Held<T> {
         self.items.len()
     }
 }
+fn paired<T: Clone, U>(first: T, second: U) -> (T, U) {
+    let pair = (first, second);
+    let (first, second) = pair;
+    (first.clone(), second)
+}
 fn choose<T>(which: bool, first: T, second: T) -> T {
     if which { first } else { second }
 }
@@ -377,6 +411,7 @@ enum Type {
     Struct(usize),
     Enum(usize),
     Collection(usize),
+    Tuple(usize),
     Chain,
     Unit,
 }
@@ -452,6 +487,7 @@ impl Type {
             .chain(structs)
             .chain(enums)
             .chain(collections)
+            .chain((0..TUPLES.len()).map(Type::Tuple))
             .collect()
     }
 
@@ -489,6 +525,13 @@ impl Type {
                 }
             },
             Type::Chain => format!("&'static E{CHAIN}"),
+            Type::Tuple(id) => match TUPLES[id] {
+                [only] => format!("({},)", only.in_rust()),
+                parts => {
+                    let parts = parts.iter().map(|part| part.in_rust());
+                    format!("({})", parts.collect::<Vec<_>>().join(", "))
+                }
+            },
             Type::Unit => "()".to_string(),
         }
     }
@@ -524,7 +567,12 @@ impl Type {
                 Collection::Map(key, value) => format!("map[{}]{}", key.in_go(), value.in_go()),
             },
             Type::Chain => format!("sample.E{CHAIN}"),
-            Type::Unit => String::new(),
+            Type::Tuple(id) => {
+                let parts = TUPLES[id].iter().map(|part| part.in_go());
+                let parts: Vec<String> = parts.collect();
+                format!("sample.Tuple{}[{}]", parts.len(), parts.join(", "))
+            }
+            Type::Unit => "struct{}".to_string(),
         }
     }
 
@@ -535,6 +583,7 @@ impl Type {
             Type::Struct(id) => format!("s{id}"),
             Type::Enum(id) => format!("e{id}"),
             Type::Collection(id) => format!("c{id}"),
+            Type::Tuple(id) => format!("t{id}"),
             Type::Chain => "chain".to_string(),
             _ => self.in_rust(),
         }
@@ -691,6 +740,11 @@ impl Generator {
             .chain(inner)
             .chain(library)
             .chain(collections)
+            .chain(
+                (0..TUPLES.len())
+                    .filter(|of| id > 1 || *of != WITH_STRUCT)
+                    .map(Type::Tuple),
+            )
             .collect();
         let names = match id {
             UNNAMED => POSITIONS.to_vec(),
@@ -718,6 +772,8 @@ impl Generator {
             DATA => {
                 let inner = [UNITS, NUMBERED, OPTION_OF_OPTION, RESULT_WITH_STRING].map(Type::Enum);
                 let collections = [BYTES, BYTES + 1].map(Type::Collection);
+                let tuples = [PAIR, WITH_STRING].map(Type::Tuple);
+                let collections = collections.into_iter().chain(tuples);
                 let types = Type::BASIC.into_iter().chain(inner);
                 types.chain(collections).collect()
             }
@@ -725,12 +781,14 @@ impl Generator {
                 let inner = [Type::Enum(UNITS), Type::Enum(DATA), Type::Chain];
                 let structs = (0..2).map(Type::Struct);
                 let library = (ENUMS..ENUMS + LIBRARY.len()).map(Type::Enum);
-                let types = structs.chain(inner).chain(Type::BASIC);
+                let tuples = (0..TUPLES.len()).map(Type::Tuple);
+                let types = structs.chain(inner).chain(tuples).chain(Type::BASIC);
                 types.chain(library).collect()
             }
             _ => {
                 let inner = [Type::Enum(UNITS), Type::Chain, Type::Chain];
                 let library = (ENUMS..ENUMS + COPY_OF_LIBRARY).map(Type::Enum);
+                let library = library.chain([Type::Tuple(PAIR), Type::Tuple(PAIR + 2)]);
                 constant.chain(inner).chain(library).collect()
             }
         };
@@ -758,12 +816,49 @@ impl Generator {
     fn is_copy(&self, ty: Type) -> bool {
         match ty {
             Type::String | Type::Collection(_) => false,
+            Type::Tuple(id) => TUPLES[id].iter().all(|ty| self.is_copy(*ty)),
             Type::Struct(id) => self.structs[id].iter().all(|(_, ty)| self.is_copy(*ty)),
             Type::Enum(id) => {
                 let types = self.enums[id].iter().flat_map(Variant::types);
                 types.into_iter().all(|ty| self.is_copy(ty))
             }
             _ => true,
+        }
+    }
+
+    fn fields(&self, ty: Type) -> Fields {
+        match ty {
+            Type::Struct(id) => self.structs[id].clone(),
+            Type::Tuple(id) => POSITIONS.into_iter().zip(TUPLES[id].to_vec()).collect(),
+            _ => vec![],
+        }
+    }
+
+    fn payload(&mut self, ty: Type, literals: Literals, scope: &Scope, depth: u32) -> String {
+        if ty != Type::Unit {
+            return self.expr(ty, literals, scope, depth);
+        }
+        let variables = variables(scope, ty);
+        match self.below(4) {
+            0 if !variables.is_empty() => self.one_of(&variables).to_string(),
+            1 if depth > 0 => format!("{{ {} }}", self.expr(ty, literals, scope, depth.min(2))),
+            _ => "()".to_string(),
+        }
+    }
+
+    fn tuple(&mut self, id: usize, literals: Literals, scope: &Scope, depth: u32) -> String {
+        let form = self.below(6);
+        if form == 0 {
+            let whole = self.expr(Type::Tuple(id), Literals::TypedByContext, scope, depth);
+            return format!("rebuilt_t{id}({whole})");
+        }
+        let parts = TUPLES[id].iter();
+        let parts = parts.map(|ty| self.payload(*ty, literals, scope, depth));
+        let parts: Vec<String> = parts.collect();
+        match &parts[..] {
+            [only] => format!("({only},)"),
+            [first, second] if form == 1 => format!("paired({first}, {second})"),
+            _ => format!("({})", parts.join(", ")),
         }
     }
 
@@ -800,7 +895,7 @@ impl Generator {
         let types = variant.types();
         let values = types
             .into_iter()
-            .map(|ty| self.expr(ty, literals, scope, depth));
+            .map(|ty| self.payload(ty, literals, scope, depth));
         let values: Vec<String> = values.collect();
         format!("{}{}", path(id, index), variant.with(&values))
     }
@@ -851,6 +946,7 @@ impl Generator {
     fn matching(&mut self, ty: Type, literals: Literals, scope: &Scope, depth: u32) -> String {
         let matched = match self.below(3) {
             0 => self.one_of(&Type::all()),
+            1 if self.below(2) == 0 => Type::Tuple(self.below(TUPLES.len())),
             _ => {
                 let id = self.below(self.enums.len());
                 self.one_of(&[Type::Enum(id), Type::Enum(id), Type::Chain])
@@ -858,7 +954,11 @@ impl Generator {
         };
         let subject = self.expr(matched, Literals::WithSuffix, scope, depth);
         let (borrow, bound) = match matched {
-            Type::String | Type::Struct(_) | Type::Enum(_) | Type::Collection(_)
+            Type::String
+            | Type::Struct(_)
+            | Type::Enum(_)
+            | Type::Collection(_)
+            | Type::Tuple(_)
                 if self.below(2) == 0 =>
             {
                 ("&", Bound::Reference)
@@ -948,10 +1048,10 @@ impl Generator {
 
     fn irrefutable(&mut self, ty: Type, bound: Bound) -> (String, Vec<Binding>) {
         let name = self.one_of(&NAMES);
-        if let Type::Struct(id) = ty
+        if let Type::Struct(_) | Type::Tuple(_) = ty
             && self.below(2) == 0
         {
-            return self.taken_apart(id, bound);
+            return self.taken_apart(ty, bound);
         }
         match self.below(2) {
             0 => ("_".to_string(), vec![]),
@@ -959,9 +1059,9 @@ impl Generator {
         }
     }
 
-    fn taken_apart(&mut self, id: usize, bound: Bound) -> (String, Vec<Binding>) {
+    fn taken_apart(&mut self, ty: Type, bound: Bound) -> (String, Vec<Binding>) {
         let names = self.shuffled(&NAMES).into_iter();
-        let fields = self.structs[id].clone().into_iter().zip(names);
+        let fields = self.fields(ty).into_iter().zip(names);
         let parts = fields.map(|((_, ty), name)| {
             let (keyword, bound) = match bound {
                 Bound::Reference => ("", bound),
@@ -980,7 +1080,7 @@ impl Generator {
             }
         });
         let (patterns, bindings): (Vec<String>, Vec<Option<Binding>>) = parts.unzip();
-        let pattern = self.parts(id, &patterns);
+        let pattern = self.parts(ty, &patterns);
         (pattern, bindings.into_iter().flatten().collect())
     }
 
@@ -1112,7 +1212,11 @@ impl Generator {
         }
     }
 
-    fn parts(&mut self, id: usize, patterns: &[String]) -> String {
+    fn parts(&mut self, ty: Type, patterns: &[String]) -> String {
+        let id = match ty {
+            Type::Struct(id) => id,
+            _ => return self.parts_of_tuple(patterns),
+        };
         let fields = self.structs[id].clone();
         let name = Type::Struct(id).in_rust();
         let name = name.split('<').next().unwrap_or_default();
@@ -1136,6 +1240,20 @@ impl Generator {
                 },
             );
         format!("{name} {{ {}{rest} }}", written.collect::<String>())
+    }
+
+    fn parts_of_tuple(&mut self, patterns: &[String]) -> String {
+        let start = self.below(patterns.len() + 1);
+        let others = patterns[start..].iter();
+        let others = others.take_while(|pattern| *pattern == "_").count();
+        let (before, after) = patterns.split_at(start);
+        let rest = ["..".to_string()];
+        let written = match (self.below(2), patterns) {
+            (0, _) => [before, &rest, &after[others..]].concat(),
+            (_, [only]) => return format!("({only},)"),
+            _ => patterns.to_vec(),
+        };
+        format!("({})", written.join(", "))
     }
 
     fn pattern(
@@ -1195,8 +1313,9 @@ impl Generator {
                 };
                 (self.range_of_ordered(ty, ordered), vec![], names)
             }
-            (_, Type::Struct(id), _) if depth > 0 => {
-                let types = self.structs[id].clone().into_iter();
+            (_, Type::Unit, _) => ("()".to_string(), vec![], names),
+            (_, Type::Struct(_) | Type::Tuple(_), _) if depth > 0 => {
+                let types = self.fields(ty).into_iter();
                 let start = (vec![], vec![], names);
                 let (patterns, bindings, names) =
                     types.fold(start, |(mut patterns, mut bindings, names), (_, ty)| {
@@ -1205,7 +1324,7 @@ impl Generator {
                         bindings.extend(more);
                         (patterns, bindings, names)
                     });
-                (self.parts(id, &patterns), bindings, names)
+                (self.parts(ty, &patterns), bindings, names)
             }
             (_, Type::Str, _) => (self.one_of(&TEXTS).to_string(), vec![], names),
             (_, Type::Bool | Type::Char, _)
@@ -1341,33 +1460,70 @@ impl Generator {
     }
 
     fn field(&mut self, ty: Type, scope: &Scope, depth: u32) -> Option<String> {
-        let structs = self.structs.iter().enumerate();
-        let places = structs.flat_map(|(id, fields)| fields.iter().map(move |field| (id, field)));
-        let places: Vec<(usize, &str)> = places
-            .filter(|(_, (_, other))| *other == ty)
-            .map(|(id, (name, _))| (id, *name))
+        let structs = (0..self.structs.len()).map(Type::Struct);
+        let wholes = structs.chain((0..TUPLES.len()).map(Type::Tuple));
+        let places = wholes.flat_map(|of| {
+            let fields = self.fields(of).into_iter();
+            fields.map(move |(name, ty)| (of, name, ty))
+        });
+        let places: Vec<(Type, &str)> = places
+            .filter(|(_, _, other)| *other == ty)
+            .map(|(of, name, _)| (of, name))
             .collect();
         if places.is_empty() {
             return None;
         }
-        let (id, name) = self.one_of(&places);
-        let variables = variables(scope, Type::Struct(id));
+        let (of, name) = self.one_of(&places);
+        let variables = variables(scope, of);
         if !variables.is_empty() && self.below(2) == 0 {
             let place = format!("{}.{name}", self.one_of(&variables));
             return Some(self.copied(ty, &place));
         }
-        let from = self.expr(Type::Struct(id), Literals::TypedByContext, scope, depth);
+        let literals = match of {
+            Type::Struct(_) => Literals::TypedByContext,
+            _ => Literals::WithSuffix,
+        };
+        let from = self.expr(of, literals, scope, depth);
         Some(match self.below(3) {
             0 if self.is_copy(ty) => format!("(&{from}).{name}"),
-            1 => format!("read_s{id}_{}(&{from})", name.trim_start_matches("r#")),
+            1 => {
+                let (of, name) = (of.in_names(), name.trim_start_matches("r#"));
+                format!("read_{of}_{name}(&{from})")
+            }
             _ => format!("({from}).{name}"),
         })
     }
 
+    fn comparison_of_tuples(&mut self, scope: &Scope, depth: u32) -> String {
+        let id = self.below(TUPLES.len());
+        let id = self.one_of(&[id, PAIR, WITH_STRING, WITH_FLOAT]);
+        let operators: &[&str] = match id {
+            PAIR | WITH_STRING | WITH_FLOAT => &["==", "<", "<=", ">", ">="],
+            _ => &["==", "!="],
+        };
+        let operator = self.one_of(operators);
+        let depth = self.below(2).min(depth as usize) as u32;
+        let typed = Literals::TypedByContext;
+        let [left, right] = match (id, self.below(2)) {
+            (PAIR, 0) => {
+                let [same, first, second] =
+                    [(); 3].map(|()| self.leaf(Type::U8, Literals::WithSuffix, scope));
+                [first, second].map(|second| format!("({same}, {second})"))
+            }
+            _ => [Literals::WithSuffix, typed]
+                .map(|literals| self.expr(Type::Tuple(id), literals, scope, depth)),
+        };
+        let borrow = self.one_of(&["", "&"]);
+        self.calls += 1;
+        let call = self.calls;
+        format!("trace_bool({call}, {borrow}({left}) {operator} {borrow}({right}))")
+    }
+
     fn comparison_of_definitions(&mut self, scope: &Scope, depth: u32) -> String {
         let scope = &while_borrowed(scope);
-        let ty = match self.below(5) {
+        let ty = match self.below(7) {
             0 => Type::Struct(self.below(self.structs.len())),
+            5 | 6 => Type::Tuple(self.below(TUPLES.len())),
             1 | 2 => Type::Collection(self.below(COLLECTIONS.len())),
             _ => Type::Enum(self.below(self.enums.len())),
         };
@@ -1441,11 +1597,19 @@ impl Generator {
     }
 
     fn binding(&mut self, mut scope: Scope, depth: u32) -> (String, Scope) {
-        if self.below(16) == 0 {
-            let id = self.below(self.structs.len());
-            let typed = Literals::TypedByContext;
-            let init = self.expr(Type::Struct(id), typed, &scope, depth);
-            let (pattern, bindings) = self.taken_apart(id, Bound::Value);
+        if self.below(12) == 0 {
+            let (ty, literals) = match self.below(2) {
+                0 => {
+                    let ty = Type::Struct(self.below(self.structs.len()));
+                    (ty, Literals::TypedByContext)
+                }
+                _ => {
+                    let ty = Type::Tuple(self.below(TUPLES.len()));
+                    (ty, Literals::WithSuffix)
+                }
+            };
+            let init = self.expr(ty, literals, &scope, depth);
+            let (pattern, bindings) = self.taken_apart(ty, Bound::Value);
             let copies = self.copies(&bindings);
             let bindings = bindings.iter();
             scope.extend(bindings.map(|Binding { name, ty, .. }| (*name, *ty, Access::ReadOnly)));
@@ -1541,11 +1705,7 @@ impl Generator {
     fn assignment(&mut self, scope: &Scope, depth: u32) -> String {
         let assignable = innermost(scope).filter(|(_, _, access)| *access == Access::Assignable);
         let whole = assignable.flat_map(|(name, ty, _)| {
-            let fields = match ty {
-                Type::Struct(id) => self.structs[*id].clone(),
-                _ => vec![],
-            };
-            let fields = fields.into_iter();
+            let fields = self.fields(*ty).into_iter();
             let fields = fields.map(move |(field, ty)| (format!("{name}.{field}"), ty));
             [(name.to_string(), *ty)].into_iter().chain(fields)
         });
@@ -1554,6 +1714,16 @@ impl Generator {
             return "{}".to_string();
         }
         let (place, ty) = places[self.below(places.len())].clone();
+        if self.below(10) == 0 {
+            let (other, of_other) = places[self.below(places.len())].clone();
+            let typed = Literals::TypedByContext;
+            let [first, second] =
+                [ty, of_other].map(|ty| self.payload(ty, typed, scope, depth.min(2)));
+            return match ty == of_other && self.is_copy(ty) && self.below(2) == 0 {
+                true => format!("({place}, {other}) = ({other}, {place})"),
+                false => format!("({place}, {other}) = ({first}, {second})"),
+            };
+        }
         if ty == Type::String && self.below(2) == 0 {
             return self.change_of_text(&place, scope, depth);
         }
@@ -1569,7 +1739,7 @@ impl Generator {
         };
         let value = match operator {
             "<<=" | ">>=" => self.count(ty, scope, depth),
-            _ => self.expr(ty, Literals::TypedByContext, scope, depth),
+            _ => self.payload(ty, Literals::TypedByContext, scope, depth),
         };
         format!("{place} {operator} {value}")
     }
@@ -1670,11 +1840,7 @@ impl Generator {
     fn places(&self, scope: &Scope, ty: Type) -> Vec<(&'static str, String)> {
         let assignable = innermost(scope).filter(|(_, _, access)| *access == Access::Assignable);
         let places = assignable.flat_map(|(name, whole, _)| {
-            let fields = match whole {
-                Type::Struct(id) => self.structs[*id].clone(),
-                _ => vec![],
-            };
-            let fields = fields.into_iter();
+            let fields = self.fields(*whole).into_iter();
             let fields = fields.map(move |(field, ty)| (format!("{name}.{field}"), ty));
             let places = [(name.to_string(), *whole)].into_iter().chain(fields);
             let places = places.filter(move |(_, other)| *other == ty);
@@ -1808,6 +1974,7 @@ impl Generator {
             ),
             _ => match ty {
                 Type::String => format!("{}.to_string()", self.one_of(&TEXTS[..3])),
+                Type::Tuple(_) => self.one_of(&["(0, 1)", "(1, 0)", "(1, 1)"]).to_string(),
                 _ => self.one_of(&["0", "1", "2"]).to_string(),
             },
         }
@@ -1815,12 +1982,12 @@ impl Generator {
 
     fn parted(&mut self, scope: &Scope, depth: u32) -> Option<String> {
         let ids: Vec<usize> = (0..COLLECTIONS.len()).collect();
-        let structs = &self.structs;
         let whole = innermost(scope).filter(|(_, _, access)| *access == Access::Assignable);
         let whole = whole.flat_map(|(name, ty, _)| {
+            let fields = self.fields(*ty);
             ids.iter().flat_map(move |id| match ty {
-                Type::Struct(of) => {
-                    let fields = structs[*of].iter();
+                Type::Struct(_) | Type::Tuple(_) => {
+                    let fields = fields.iter();
                     let fields = fields.filter(|(_, ty)| *ty == Type::Collection(*id));
                     let fields = fields.map(|(field, _)| (*id, *name, *ty, format!(".{field}")));
                     fields.collect::<Vec<_>>()
@@ -2046,7 +2213,7 @@ impl Generator {
         let scope = &without(scope, "item");
         let other = self.leaf(value, Literals::TypedByContext, scope);
         let operator = self.one_of(&["==", "!="]);
-        let pattern = self.one_of(&["(_, item)", "(key, item)"]);
+        let pattern = self.one_of(&["(_, item)", "(key, item)", "(.., item)"]);
         format!(
             "{{ let mut count = 0usize; for {pattern} in &{from} {{ \
              if *item {operator} {other} {{ count += 1; }} }} count }}"
@@ -2374,6 +2541,27 @@ impl Generator {
         format!("{{ let mut turns = 0u8; {label}{head} {{ turns += 1; {stop} {body} }} }}")
     }
 
+    fn each(
+        &mut self,
+        name: &'static str,
+        element: Type,
+        from: &str,
+        form: usize,
+        scope: &Scope,
+    ) -> (String, String, Scope) {
+        match form {
+            0 => {
+                let value = self.copied_from_reference(element, name);
+                let start = format!("let mut {name} = {value};");
+                (format!("{name} in &{from}"), start, while_borrowed(scope))
+            }
+            _ => {
+                let head = format!("mut {name} in {from}.clone()");
+                (head, String::new(), scope.clone())
+            }
+        }
+    }
+
     fn loop_over_elements(
         &mut self,
         label: Option<&'static str>,
@@ -2391,19 +2579,23 @@ impl Generator {
         let from = self.whole(id, scope, depth.min(2));
         self.loops = outside;
         let name = self.one_of(&NAMES);
-        let (head, start, scope) = match self.below(2) {
-            0 => {
-                let value = self.copied_from_reference(element, name);
-                let start = format!("let mut {name} = {value};");
-                (format!("{name} in &{from}"), start, while_borrowed(scope))
+        let is_apart = matches!(element, Type::Struct(_) | Type::Tuple(_)) && self.below(2) == 0;
+        let ((head, start, scope), bindings) = match (is_apart, self.below(2)) {
+            (true, form) => {
+                let (borrow, of, bound, scope) = match form {
+                    0 => ("&", "", Bound::Reference, while_borrowed(scope)),
+                    _ => ("", ".clone()", Bound::Value, scope.clone()),
+                };
+                let (pattern, bindings) = self.taken_apart(element, bound);
+                let head = format!("{pattern} in {borrow}{from}{of}");
+                ((head, self.copies(&bindings), scope), bindings)
             }
-            _ => {
-                let head = format!("mut {name} in {from}.clone()");
-                (head, String::new(), scope.clone())
-            }
+            (false, form) => (self.each(name, element, &from, form, scope), vec![]),
         };
-        let variable = [(name, element, Access::Assignable)];
-        let scope: Scope = scope.into_iter().chain(variable).collect();
+        let bindings = bindings.iter();
+        let bindings = bindings.map(|Binding { name, ty, .. }| (*name, *ty, Access::ReadOnly));
+        let whole = (!is_apart).then_some((name, element, Access::Assignable));
+        let scope: Scope = scope.into_iter().chain(whole).chain(bindings).collect();
         let value = Type::Unit;
         let typed = Literals::TypedByContext;
         self.loops.push(Enclosing {
@@ -2628,6 +2820,7 @@ impl Generator {
             (21.., _) => self.matching(ty, literals, scope, depth),
             (13.., Type::Str | Type::Chain) => self.leaf(ty, literals, scope),
             (13.., Type::Struct(id)) => self.literal(id, scope, depth.min(2)),
+            (13.., Type::Tuple(id)) => self.tuple(id, literals, scope, depth.min(2)),
             (13.., Type::Enum(id)) => match literals {
                 Literals::WithSuffix => self.typed_variant(id, scope, depth.min(2)),
                 _ => self.variant(id, literals, scope, depth.min(2)),
@@ -2655,7 +2848,10 @@ impl Generator {
                     }
                 }
             }
-            (20, Type::Bool) => self.comparison_of_definitions(scope, depth),
+            (20, Type::Bool) => match self.below(2) {
+                0 => self.comparison_of_tuples(&while_borrowed(scope), depth),
+                _ => self.comparison_of_definitions(scope, depth),
+            },
             (13, Type::Bool) => format!("!{}", self.expr(ty, typed, scope, depth)),
             (14, Type::Bool) => {
                 let operand = match self.below(8) {
@@ -3031,6 +3227,14 @@ impl Generator {
                 _ => format!("{}.to_string()", self.one_of(&TEXTS)),
             },
             Type::Struct(id) => self.literal(id, scope, 0),
+            Type::Tuple(id) => {
+                let parts = TUPLES[id].iter();
+                let parts = parts.map(|ty| match ty {
+                    Type::Unit => "(), ".to_string(),
+                    _ => format!("{}, ", self.leaf(*ty, literals, scope)),
+                });
+                format!("({})", parts.collect::<String>())
+            }
             Type::Enum(id) => match literals {
                 Literals::WithSuffix => self.typed_variant(id, scope, 0),
                 _ => self.variant(id, literals, scope, 0),
@@ -3230,8 +3434,24 @@ fn main() -> Result<(), Error> {
         let ty = Type::Collection(id).in_rust();
         format!("fn same_c{id}(first: &{ty}, second: &{ty}) -> bool {{\n    first == second\n}}\n")
     });
+    let tuples = (0..TUPLES.len()).map(|id| {
+        let written = Type::Tuple(id).in_rust();
+        let names: String = (0..TUPLES[id].len()).map(|part| format!("v{part}, ")).collect();
+        let reads = generator.fields(Type::Tuple(id)).into_iter();
+        let reads = reads.map(|(name, ty)| {
+            let value = generator.copied(ty, &format!("from.{name}"));
+            let ty = ty.in_rust();
+            format!("fn read_t{id}_{name}(from: &{written}) -> {ty} {{\n    {value}\n}}\n")
+        });
+        format!(
+            "fn same_t{id}(first: &{written}, second: &{written}) -> bool {{\n    first == second\n}}\n\
+             fn rebuilt_t{id}(({names}): {written}) -> {written} {{\n    ({names})\n}}\n{}",
+            reads.collect::<String>()
+        )
+    });
     let imports = "use std::collections::HashMap;\n".to_string();
     let shared = imports
+        + &tuples.collect::<String>()
         + &known.collect::<String>()
         + &collections.collect::<String>()
         + GENERIC

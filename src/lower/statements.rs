@@ -194,7 +194,7 @@ impl Lowering<'_, '_> {
                 }));
                 before.into_iter().chain([branches]).collect()
             }
-            Kind::Try { .. } if matches!(destination, Destination::Discard) => {
+            Kind::Try { .. } | Kind::Done(_) if matches!(destination, Destination::Discard) => {
                 self.value(source).before
             }
             _ => {
@@ -241,6 +241,8 @@ mod tests {
                 "if a == 1 { g(a) } else { a };",
                 "if a == 1 {\nG(a)\n} else {\n_ = a\n}",
             ),
+            ("();", ""),
+            ("let _ = h(a);", "H(a)"),
         ];
         for (statement, expected) in cases {
             let source = format!(
@@ -257,6 +259,43 @@ mod tests {
             let found: Vec<&str> = lines.map(str::trim).collect();
             let expected: Vec<&str> = expected.lines().collect();
             assert_eq!(found, expected, "{statement}");
+        }
+    }
+
+    #[test]
+    fn when_statement_with_unit_as_a_value_then_returns_what_gives_it_before() {
+        let cases = [
+            (
+                "g((a, b(a)))",
+                "B(a)\nG(Tuple2[uint8, struct{}]{Field0: a, Field1: struct{}{}})",
+            ),
+            (
+                "g((c(a), b(a)))",
+                "var value uint8 = C(a)\nB(a)\nG(Tuple2[uint8, struct{}]{Field0: value, Field1: struct{}{}})",
+            ),
+            (
+                "g((c(a), ()))",
+                "G(Tuple2[uint8, struct{}]{Field0: C(a), Field1: struct{}{}})",
+            ),
+            (
+                "g((a, { let d = a; b(d); })); let d = a; b(d)",
+                "{\nvar d uint8 = a\nB(d)\n}\nG(Tuple2[uint8, struct{}]{Field0: a, Field1: struct{}{}})\nvar d uint8 = a\nB(d)",
+            ),
+        ];
+        for (body, expected) in cases {
+            let source = format!(
+                "fn b(a: u8) {{}} fn c(a: u8) -> u8 {{ a }} fn g(a: (u8, ())) {{}}
+                fn f(a: u8) {{ {body} }}"
+            );
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
+            let package = format!("p{}", RandomState::new().hash_one("package"));
+            let package: PackageName = package.parse().unwrap();
+            let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
+            let lines = file.lines().skip_while(|line| !line.starts_with("func F("));
+            let lines = lines.skip(1).take_while(|line| *line != "}");
+            let found: Vec<&str> = lines.map(str::trim).collect();
+            let expected: Vec<&str> = expected.lines().collect();
+            assert_eq!(found, expected, "{body}");
         }
     }
 

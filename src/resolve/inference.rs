@@ -6,6 +6,7 @@ mod statements;
 
 use std::collections::HashSet;
 
+use crate::at_least_one::AtLeastOne;
 use crate::error::{Error, Reason};
 use crate::library::Constructor;
 use crate::names::ExportedName;
@@ -15,7 +16,7 @@ use crate::primitive::{
 use crate::program::{
     Base, Block, Call, Callee, Constructed, Control, Expr, Failure, Function, FunctionId, Invoked,
     Kind, Local, LocalId, Lookup, ParameterId, PassedFunctions, Passing, Receiver, Statement,
-    StoredField, StrMethod, Type, TypeId, TypeParameter, Usage,
+    Storage, StoredField, StrMethod, Type, TypeId, TypeParameter, Usage,
 };
 use crate::resolve::generics::{BoundedParameter, Context, Node, Of};
 use crate::resolve::inference::matching::{Matched, Overlap};
@@ -23,8 +24,8 @@ use crate::resolve::inference::postponed::{Assumed, Calculation, Compared, Compa
 use crate::resolve::inference::statements::{Enclosing, End, Evaluated};
 use crate::resolve::names::{FreeFunction, NamedItem, Namespace};
 use crate::resolve::unknowns::{
-    Demand, Inferred, Mismatch, OpenNumbers, Origin, Slot, Slots, Unknown, Unknowns, Unsolved,
-    Value, Within,
+    Demand, Inferred, Mismatch, OpenNumbers, Origin, Slot, Slots, TupleSlots, Unknown, Unknowns,
+    Unsolved, Value, Within,
 };
 use crate::resolve::{
     CalledFunction, Conversion, Declaration, DeclaredFunction, Field, HASH_MAP, Inside, Items, Own,
@@ -49,6 +50,19 @@ struct OpenField {
     rust_name: String,
     stored: StoredField,
     ty: Inferred,
+}
+
+fn positions(parts: TupleSlots) -> Vec<OpenField> {
+    let parts = parts.types().into_iter().enumerate();
+    let parts = parts.map(|(position, ty)| OpenField {
+        rust_name: position.to_string(),
+        stored: StoredField {
+            name: ExportedName::unnamed(position),
+            storage: Storage::Direct,
+        },
+        ty,
+    });
+    parts.collect()
 }
 
 enum OpenVariant {
@@ -293,7 +307,7 @@ pub(super) fn function<'a>(
     let (parameters, taken_apart): (_, Vec<_>) = parameters.into_iter().unzip();
     let body = inference.block(source, result)?;
     let line = source.value.as_ref().map_or(line, |value| value.line);
-    inference.returned(line, body.ty())?;
+    let body = inference.returned(line, body)?;
 
     inference.settled()?;
     for assumed in std::mem::take(&mut inference.assumed) {
@@ -545,7 +559,7 @@ impl<'a> Inference<'a> {
                         let Some(constructor) = Constructor::new(&name) else {
                             return Ok(None);
                         };
-                        let library = constructor.library().name().to_string();
+                        let library = constructor.library().to_string();
                         let name = syntax::QualifiedName {
                             name: library.clone(),
                             ..written
@@ -567,7 +581,7 @@ impl<'a> Inference<'a> {
                         variant.map(|variant| Meant::Variant(*id, *variant))
                     }
                     (NamedItem::Library(name), Some(constructor))
-                        if constructor.library().name() == name =>
+                        if constructor.library().to_string() == *name =>
                     {
                         Some(Meant::Constructor(constructor))
                     }
@@ -1290,6 +1304,35 @@ impl<'a> Inference<'a> {
         Ok(Expr { ty, kind })
     }
 
+    fn tuple(
+        &mut self,
+        line: usize,
+        sources: &AtLeastOne<syntax::Expr>,
+        expected: Option<Inferred>,
+    ) -> Result<OpenExpr, Error> {
+        let expected = expected.and_then(|ty| match self.unknowns.found(ty) {
+            Inferred::Value(Value::Tuple(slots))
+                if slots.types().more.len() == sources.more.len() =>
+            {
+                Some(slots)
+            }
+            _ => None,
+        });
+        let mut types = expected.into_iter().flat_map(TupleSlots::types);
+        let parts = sources.borrowed().map(|source| match types.next() {
+            Some(ty) => self.typed(source, ty),
+            None => self.expr(source, None),
+        });
+        let parts = parts.transposed()?;
+        let slots = expected.unwrap_or_else(|| {
+            let types = parts.borrowed().map(|part| Some(part.ty));
+            self.unknowns.tuple(line, types)
+        });
+        let kind = Kind::Tuple(Box::new(parts));
+        let ty = Inferred::Value(Value::Tuple(slots));
+        Ok(Expr { ty, kind })
+    }
+
     fn as_written(
         &mut self,
         source: &syntax::Expr,
@@ -1343,6 +1386,7 @@ impl<'a> Inference<'a> {
                 ty: Inferred::Value(Value::Str),
                 kind: Kind::Text(value.clone()),
             }),
+            syntax::Kind::Tuple(sources) => self.tuple(line, sources, expected),
             syntax::Kind::Local(name) => {
                 let mut visible = self.visible.iter().rev();
                 let Some(id) = visible.find(|id| &self.locals[id.0].0 == name) else {
@@ -1403,6 +1447,8 @@ impl<'a> Inference<'a> {
                     | Value::Vec(_)
                     | Value::Slice(_)
                     | Value::HashMap(..)
+                    | Value::Unit
+                    | Value::Tuple(_)
                     | Value::Open(_) => mistyped(),
                 }
             }
@@ -1592,6 +1638,19 @@ impl<'a> Inference<'a> {
                     Value::Vec(_) => "field of a Vec",
                     Value::Slice(_) => "field of a slice",
                     Value::HashMap(..) => "field of a HashMap",
+                    Value::Unit => "field of a tuple",
+                    Value::Tuple(parts) => {
+                        let found = positions(parts)
+                            .into_iter()
+                            .find(|part| part.rust_name == field.text);
+                        if let Some(OpenField { stored, ty, .. }) = found {
+                            let receiver = Box::new(receiver);
+                            let field = stored;
+                            let kind = Kind::Field { receiver, field };
+                            return Ok(Expr { ty, kind });
+                        }
+                        "field of a tuple"
+                    }
                     Value::Open(_) => "field of a value without a known type",
                 };
                 let name = field.text.clone();
@@ -1645,7 +1704,8 @@ impl<'a> Inference<'a> {
                 let kind = Kind::Try { operand, failure };
                 Ok(Expr { ty, kind })
             }
-            syntax::Kind::Path { .. }
+            syntax::Kind::Unit
+            | syntax::Kind::Path { .. }
             | syntax::Kind::Macro(syntax::Macro::Print { .. } | syntax::Macro::Panic(_))
             | syntax::Kind::If { .. }
             | syntax::Kind::Match { .. }
@@ -1660,7 +1720,13 @@ impl<'a> Inference<'a> {
                 let Evaluated { statements, end } = self.evaluated(source, expected)?;
                 let value = match end {
                     End::Value(value) => value,
-                    End::Unit => return unsupported("value of type", "()"),
+                    End::Unit => {
+                        let evaluated = Evaluated { statements, end }.in_block();
+                        return Ok(Expr {
+                            ty: Inferred::UNIT,
+                            kind: Kind::Done(evaluated.statements),
+                        });
+                    }
                     End::Never => return unsupported("value of type", "!"),
                 };
                 if statements.is_empty() {
@@ -1894,6 +1960,9 @@ mod tests {
             ("2.into()", "EFromI32"),
             ("E::from('b')", "EFromChar"),
             ("E::from(1.5f32)", "EFromF32"),
+            ("E::from((1, true))", "EFromTupleU8Bool"),
+            ("E::from((1, 2))", "EFromTupleU8U8"),
+            ("E::from((1,))", "EFromTupleU8"),
             ("1.5.into()", "EFromF64"),
             ("{ if true { return a.into(); } E::A }", "EFromU8"),
         ];
@@ -1906,6 +1975,9 @@ mod tests {
                 impl From<char> for E {{ fn from(a: char) -> Self {{ E::A }} }}
                 impl From<f32> for E {{ fn from(a: f32) -> Self {{ E::A }} }}
                 impl From<f64> for E {{ fn from(a: f64) -> Self {{ E::A }} }}
+                impl From<(u8, bool)> for E {{ fn from(a: (u8, bool)) -> Self {{ E::A }} }}
+                impl From<(u8, u8)> for E {{ fn from(a: (u8, u8)) -> Self {{ E::A }} }}
+                impl From<(u8,)> for E {{ fn from(a: (u8,)) -> Self {{ E::A }} }}
                 impl From<&str> for E {{ fn from(a: &str) -> Self {{ E::A }} }}
                 impl From<String> for E {{ fn from(a: String) -> Self {{ E::A }} }}
                 impl From<Option<u8>> for E {{ fn from(a: Option<u8>) -> Self {{ E::A }} }}

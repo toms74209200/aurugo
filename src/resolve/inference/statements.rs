@@ -1,13 +1,16 @@
+use std::collections::HashMap;
+
+use crate::at_least_one::AtLeastOne;
 use crate::error::{Error, Reason};
 use crate::primitive::{Arithmetic, Bitwise, Direction, Division};
 use crate::program::{
     Block, Call, Callee, Change, Control, Expr, Kind, Let, LocalId, Lookup, LoopForm, LoopId,
-    Parts, Pattern, Place, Statement, Step, Taking,
+    Parts, Pattern, Place, Statement, Step, StoredField, Taking,
 };
-use crate::resolve::inference::matching::{Matched, Whole};
-use crate::resolve::inference::{Inference, OpenExpr, common};
+use crate::resolve::inference::matching::{Matched, Whole, in_order};
+use crate::resolve::inference::{Inference, OpenExpr, OpenField, common, positions};
 use crate::resolve::unknowns::{Inferred, Unknown, Value, Within};
-use crate::resolve::{CalledFunction, ty};
+use crate::resolve::{CalledFunction, ty, written_tuple};
 use crate::syntax;
 
 type OpenStatement = Statement<Inferred, Unknown>;
@@ -49,6 +52,59 @@ pub(super) fn discarded(value: OpenExpr) -> OpenStatement {
     }
 }
 
+enum Target {
+    Place(Place<Inferred, Unknown>),
+    Parts(Vec<(OpenField, Target)>),
+}
+
+struct Stored {
+    local: LocalId,
+    init: OpenExpr,
+    target: Target,
+}
+
+impl Target {
+    fn assigned(
+        self,
+        (local, ty): (LocalId, Inferred),
+        path: &[(StoredField, Inferred)],
+    ) -> Vec<OpenStatement> {
+        match self {
+            Target::Place(place) => {
+                let kind = Kind::Local(local);
+                let value = path
+                    .iter()
+                    .fold(Expr { ty, kind }, |receiver, (field, ty)| Expr {
+                        ty: *ty,
+                        kind: Kind::Field {
+                            receiver: Box::new(receiver),
+                            field: field.clone(),
+                        },
+                    });
+                vec![Statement::Assign { place, value }]
+            }
+            Target::Parts(targets) => {
+                let targets = targets.into_iter().flat_map(|(field, target)| {
+                    let path = path.iter().cloned().chain([(field.stored, field.ty)]);
+                    target.assigned((local, ty), &path.collect::<Vec<_>>())
+                });
+                targets.collect()
+            }
+        }
+    }
+}
+
+fn bound(pattern: Pattern<Inferred>, value: OpenExpr) -> OpenStatement {
+    match pattern.whole() {
+        Whole::Unnamed => discarded(value),
+        Whole::Named(local) => {
+            let init = Some(value);
+            Statement::Let(Let { local, init })
+        }
+        Whole::TakenApart => Statement::Destructure { pattern, value },
+    }
+}
+
 #[derive(Clone, Copy, Default)]
 pub(super) enum End<V> {
     Value(V),
@@ -87,6 +143,35 @@ impl Evaluated {
                 statements: vec![Statement::Control(control)],
                 end: End::Never,
             },
+        }
+    }
+
+    pub(super) fn in_block(self) -> Self {
+        let is_let = |statement: &OpenStatement| {
+            matches!(statement, Statement::Let(_) | Statement::Destructure { .. })
+        };
+        if !self.statements.iter().any(is_let) {
+            return self;
+        }
+        let end = match self.end {
+            End::Never => End::Never,
+            End::Value(_) | End::Unit => End::Unit,
+        };
+        Evaluated {
+            statements: vec![Statement::Control(Control::Block(self.into()))],
+            end,
+        }
+    }
+
+    pub(super) fn without_value(self) -> Self {
+        let (value, end) = match self.end {
+            End::Value(value) => (Some(discarded(value)), End::Unit),
+            End::Unit => (None, End::Unit),
+            End::Never => (None, End::Never),
+        };
+        Evaluated {
+            statements: self.statements.into_iter().chain(value).collect(),
+            end,
         }
     }
 
@@ -181,23 +266,7 @@ impl<'a> Inference<'a> {
         if let Some(end) = end {
             self.joined(expr.line, evaluated.ty(), end)?;
         }
-        let end = match evaluated.end {
-            End::Never => End::Never,
-            End::Value(_) | End::Unit => End::Unit,
-        };
-        let is_let = |statement: &OpenStatement| {
-            matches!(statement, Statement::Let(_) | Statement::Destructure { .. })
-        };
-        let statements = if evaluated.statements.iter().any(is_let) {
-            vec![Statement::Control(Control::Block(evaluated.into()))]
-        } else {
-            let value = match evaluated.end {
-                End::Value(value) => Some(discarded(value)),
-                End::Unit | End::Never => None,
-            };
-            evaluated.statements.into_iter().chain(value).collect()
-        };
-        Ok(Evaluated { statements, end })
+        Ok(evaluated.in_block().without_value())
     }
 
     fn binding(&mut self, source: &syntax::Let) -> Result<Evaluated, Error> {
@@ -217,12 +286,16 @@ impl<'a> Inference<'a> {
             (None, None) => (None, self.unknowns.open(line)),
         };
         let outside = self.visible.len();
+        if let Some(init) = init {
+            return Ok(Evaluated {
+                statements: self.bound_to(&source.pattern, (init, ty), outside)?,
+                end: End::Unit,
+            });
+        }
         let pattern = self.alternative(&source.pattern, Matched::new(ty), outside)?;
-        let statement = match (pattern.whole(), init) {
-            (Whole::Named(local), init) => Statement::Let(Let { local, init }),
-            (Whole::Unnamed, Some(init)) => discarded(init),
-            (Whole::TakenApart, Some(value)) => Statement::Destructure { pattern, value },
-            (Whole::Unnamed | Whole::TakenApart, None) => {
+        let statement = match pattern.whole() {
+            Whole::Named(local) => Statement::Let(Let { local, init }),
+            Whole::Unnamed | Whole::TakenApart => {
                 let construct = "pattern without a value after";
                 let name = "let".to_string();
                 let reason = Reason::Meaning { construct, name };
@@ -230,6 +303,43 @@ impl<'a> Inference<'a> {
             }
         };
         Ok(statement.into())
+    }
+
+    fn bound_to(
+        &mut self,
+        source: &syntax::Pattern,
+        (value, ty): (OpenExpr, Inferred),
+        outside: usize,
+    ) -> Result<Vec<OpenStatement>, Error> {
+        let (written, parts, slots) = match (&source.form, value.kind, self.unknowns.found(ty)) {
+            (
+                syntax::PatternForm::Tuple(written),
+                Kind::Tuple(parts),
+                Inferred::Value(Value::Tuple(slots)),
+            ) => (written, parts, slots),
+            (_, kind, _) => {
+                let value = Expr { ty: value.ty, kind };
+                let pattern = self.alternative(source, Matched::new(ty), outside)?;
+                return Ok(vec![bound(pattern, value)]);
+            }
+        };
+        let positions: Vec<usize> = (0..=parts.more.len()).collect();
+        let name = written_tuple(positions.len());
+        let written = in_order(source.line, &name, &positions, written)?;
+        let written: HashMap<_, _> = written.into_iter().collect();
+        let parts = parts.into_iter().zip(slots.types()).zip(&positions);
+        let parts = parts.map(|((value, ty), position)| match written.get(position) {
+            None => Ok(vec![discarded(value)]),
+            Some(AtLeastOne { first, more }) if more.is_empty() => {
+                self.bound_to(first, (value, ty), outside)
+            }
+            Some(alternatives) => {
+                let pattern = self.pattern(alternatives, Matched::new(ty), outside)?;
+                Ok(vec![bound(pattern, value)])
+            }
+        });
+        let parts = parts.collect::<Result<Vec<_>, _>>()?;
+        Ok(parts.into_iter().flatten().collect())
     }
 
     pub(super) fn joined(
@@ -247,22 +357,26 @@ impl<'a> Inference<'a> {
             }
             (End::Never, end) | (end, End::Never) => Ok(end),
             (End::Unit, End::Unit) => Ok(End::Unit),
-            (End::Value(_), End::Unit) | (End::Unit, End::Value(_)) => {
-                let reason = Reason::Types;
-                Err(Error { line, reason })
+            (End::Value(ty), End::Unit) | (End::Unit, End::Value(ty)) => {
+                self.coerce(line, ty, Inferred::UNIT)?;
+                Ok(End::Unit)
             }
         }
     }
 
-    pub(super) fn returned(&mut self, line: usize, found: End<Inferred>) -> Result<(), Error> {
-        match (found, self.result) {
-            (End::Value(found), Some(expected)) => self.coerce(line, found, expected),
-            (End::Unit, None) | (End::Never, _) => Ok(()),
-            (End::Value(_), None) | (End::Unit, Some(_)) => {
-                let reason = Reason::Types;
-                Err(Error { line, reason })
-            }
+    pub(super) fn returned(&mut self, line: usize, found: Evaluated) -> Result<Evaluated, Error> {
+        let Some(expected) = self.result else {
+            self.joined(line, found.ty(), End::Unit)?;
+            return Ok(found.without_value());
+        };
+        if let End::Value(ty) = found.ty() {
+            self.coerce(line, ty, expected)?;
         }
+        if let End::Unit = found.end {
+            let reason = Reason::Types;
+            return Err(Error { line, reason });
+        }
+        Ok(found)
     }
 
     fn looping(
@@ -293,28 +407,24 @@ impl<'a> Inference<'a> {
                 (LoopForm::While(condition), Vec::new())
             }
             syntax::LoopForm::For {
-                variables,
+                pattern,
                 over: syntax::Over::Items(items),
             } => {
                 let line = items.line;
                 let items = self.expr(items, None)?;
                 self.loops.push(enclosing(End::Unit));
-                let (parts, taken_apart) = self.parts(line, items.ty, variables)?;
+                let (parts, taken_apart) = self.parts(line, items.ty, pattern)?;
                 let items = Box::new(items);
                 (LoopForm::Each { parts, items }, taken_apart)
             }
             syntax::LoopForm::For {
-                variables,
+                pattern,
                 over: syntax::Over::Range { start, limit, end },
             } => {
                 let (first, last) = (self.expr(start, None)?, self.expr(end, None)?);
                 self.coerce(end.line, last.ty, first.ty)?;
                 let behind = self.unknowns.behind(first.ty);
-                let (
-                    (0, Value::Integer(_) | Value::OpenInteger(_)),
-                    syntax::Variables::One(variable),
-                ) = (behind, variables)
-                else {
+                let (0, Value::Integer(_) | Value::OpenInteger(_)) = behind else {
                     let line = start.line;
                     let reason = match behind {
                         (0, Value::Char) => Reason::Meaning {
@@ -326,7 +436,7 @@ impl<'a> Inference<'a> {
                     return Err(Error { line, reason });
                 };
                 self.loops.push(enclosing(End::Unit));
-                let pattern = self.pattern(variable, Matched::new(first.ty), outside)?;
+                let pattern = self.pattern(pattern, Matched::new(first.ty), outside)?;
                 let (variable, taken_apart) = self.introduced(pattern, first.ty);
                 let form = LoopForm::For {
                     variable,
@@ -343,7 +453,8 @@ impl<'a> Inference<'a> {
         self.visible.truncate(outside);
         let end = self.loops[depth].end;
         self.loops.truncate(depth);
-        let body = taken_apart.into_iter().chain(body.statements).collect();
+        let body = body.without_value().statements;
+        let body = taken_apart.into_iter().chain(body).collect();
         Ok(Evaluated::of(Control::Loop { label, form, body }, end))
     }
 
@@ -351,7 +462,7 @@ impl<'a> Inference<'a> {
         &mut self,
         line: usize,
         items: Inferred,
-        variables: &syntax::Variables,
+        pattern: &AtLeastOne<syntax::Pattern>,
     ) -> Result<(Parts, Vec<OpenStatement>), Error> {
         let outside = self.visible.len();
         let (references, value) = self.unknowns.behind(items);
@@ -359,38 +470,75 @@ impl<'a> Inference<'a> {
             0 => Inferred::Value(Value::Open(slot)),
             _ => Inferred::Reference(slot),
         };
-        let mut variable = |alternatives, slot| {
-            let pattern = self.pattern(alternatives, Matched::new(part(slot)), outside)?;
-            Ok(self.introduced(pattern, part(slot)))
+        let mut variable = |alternatives, ty| {
+            let pattern = self.pattern(alternatives, Matched::new(ty), outside)?;
+            Ok(self.introduced(pattern, ty))
         };
-        let (construct, of) = match (value, variables) {
-            (Value::Vec(element) | Value::Slice(element), syntax::Variables::One(name))
-                if references < 2 =>
-            {
-                let (local, taken_apart) = variable(name, element)?;
+        let name = match (value, references, pattern) {
+            (Value::Vec(element) | Value::Slice(element), 0 | 1, pattern) => {
+                let (local, taken_apart) = variable(pattern, part(element))?;
                 return Ok((Parts::Element(local), taken_apart.into_iter().collect()));
             }
-            (Value::HashMap(key, value), syntax::Variables::Pair(first, second))
-                if references < 2 =>
-            {
-                let (key, first) = variable(first, key)?;
-                let (value, second) = variable(second, value)?;
-                let taken_apart = first.into_iter().chain(second);
-                return Ok((Parts::Entry { key, value }, taken_apart.collect()));
+            (Value::HashMap(key, value), 0 | 1, pattern) => {
+                let entry = [key, value].map(part);
+                return self.entry(entry, pattern, outside);
             }
-            (Value::Vec(_), _) if references < 2 => ("pattern of a loop over", "Vec"),
-            (Value::Slice(_), _) if references < 2 => ("pattern of a loop over", "&[_]"),
-            (Value::HashMap(..), _) if references < 2 => ("pattern of a loop over", "HashMap"),
-            (Value::Option(_), _) => ("loop over", "Option"),
-            (Value::Result(..), _) => ("loop over", "Result"),
+            (Value::Option(_), ..) => "Option",
+            (Value::Result(..), ..) => "Result",
             _ => {
                 let reason = Reason::Types;
                 return Err(Error { line, reason });
             }
         };
-        let name = of.to_string();
+        let construct = "loop over";
+        let name = name.to_string();
         let reason = Reason::Meaning { construct, name };
         Err(Error { line, reason })
+    }
+
+    fn entry(
+        &mut self,
+        [key, value]: [Inferred; 2],
+        pattern: &AtLeastOne<syntax::Pattern>,
+        outside: usize,
+    ) -> Result<(Parts, Vec<OpenStatement>), Error> {
+        let AtLeastOne { first, more } = pattern;
+        if let syntax::PatternForm::Tuple(parts) = &first.form
+            && let [syntax::Listed::Field(first), syntax::Listed::Field(second)] = &parts[..]
+            && more.is_empty()
+        {
+            let first = self.pattern(first, Matched::new(key), outside)?;
+            let (key, first) = self.introduced(first, key);
+            let second = self.pattern(second, Matched::new(value), outside)?;
+            let (value, second) = self.introduced(second, value);
+            let taken_apart = first.into_iter().chain(second);
+            return Ok((Parts::Entry { key, value }, taken_apart.collect()));
+        }
+        let parts = AtLeastOne {
+            first: Some(key),
+            more: vec![Some(value)],
+        };
+        let ty = Inferred::Value(Value::Tuple(self.unknowns.tuple(first.line, parts)));
+        let pattern = self.pattern(pattern, Matched::new(ty), outside)?;
+        let locals = [key, value].map(|ty| (self.hidden(ty), ty));
+        let read = locals.map(|(local, ty)| {
+            self.reads.push(local);
+            let kind = Kind::Local(local);
+            Expr { ty, kind }
+        });
+        let [first, second] = read;
+        let kind = Kind::Tuple(Box::new(AtLeastOne {
+            first,
+            more: vec![second],
+        }));
+        let entry = Expr { ty, kind };
+        if let Whole::Unnamed = pattern.whole() {
+            let (key, value) = (None, None);
+            return Ok((Parts::Entry { key, value }, Vec::new()));
+        }
+        let statement = bound(pattern, entry);
+        let [key, value] = locals.map(|(local, _)| Some(local));
+        Ok((Parts::Entry { key, value }, vec![statement]))
     }
 
     pub(super) fn hidden(&mut self, ty: Inferred) -> LocalId {
@@ -505,6 +653,41 @@ impl<'a> Inference<'a> {
         Ok((place, ty))
     }
 
+    fn target_of(&mut self, source: &syntax::Expr) -> Result<(Target, Inferred), Error> {
+        let syntax::Kind::Tuple(parts) = &source.kind else {
+            let (place, ty) = self.place(source, "=")?;
+            return Ok((Target::Place(place), ty));
+        };
+        let parts = parts.borrowed().map(|part| self.target_of(part));
+        let parts = parts.transposed()?;
+        let types = parts.borrowed().map(|(_, ty)| Some(*ty));
+        let slots = self.unknowns.tuple(source.line, types);
+        let targets = parts.into_iter().map(|(target, _)| target);
+        let fields = positions(slots).into_iter().zip(targets).collect();
+        Ok((Target::Parts(fields), Inferred::Value(Value::Tuple(slots))))
+    }
+
+    fn stored(&mut self, target: Target, init: OpenExpr) -> Vec<Stored> {
+        let Expr { ty, kind } = init;
+        match (target, kind) {
+            (Target::Parts(targets), Kind::Tuple(parts)) => {
+                let stored = targets.into_iter().zip(*parts);
+                let stored = stored.flat_map(|((_, target), part)| self.stored(target, part));
+                stored.collect()
+            }
+            (target, kind) => {
+                let local = self.hidden(ty);
+                self.reads.push(local);
+                let init = Expr { ty, kind };
+                vec![Stored {
+                    local,
+                    init,
+                    target,
+                }]
+            }
+        }
+    }
+
     pub(super) fn assigned(&mut self, place: &Place<Inferred, Unknown>, read_before: usize) {
         let mut steps = place.steps.iter();
         if steps.all(|step| matches!(step, Step::Field(..))) {
@@ -548,6 +731,7 @@ impl<'a> Inference<'a> {
     ) -> Result<Evaluated, Error> {
         let line = source.line;
         match &source.kind {
+            syntax::Kind::Unit => Ok(Evaluated::default()),
             syntax::Kind::If {
                 condition,
                 then,
@@ -612,8 +796,30 @@ impl<'a> Inference<'a> {
                     Some(value) => self.evaluated(value, self.result)?,
                     None => Evaluated::default(),
                 };
-                self.returned(line, returned.ty())?;
+                let returned = self.returned(line, returned)?;
                 Ok(returned.leaving(Statement::Return))
+            }
+            syntax::Kind::Assign { place, value } if let syntax::Kind::Tuple(_) = place.kind => {
+                let (target, ty) = self.target_of(place)?;
+                let value = self.typed(value, ty)?;
+                let stored = self.stored(target, value).into_iter();
+                let stored = stored.map(
+                    |Stored {
+                         local,
+                         init,
+                         target,
+                     }| {
+                        let assigned = target.assigned((local, init.ty), &[]);
+                        let init = Some(init);
+                        (Statement::Let(Let { local, init }), assigned)
+                    },
+                );
+                let (before, assigned): (Vec<_>, Vec<_>) = stored.unzip();
+                let assigned = assigned.into_iter().flatten();
+                Ok(Evaluated {
+                    statements: before.into_iter().chain(assigned).collect(),
+                    end: End::Unit,
+                })
             }
             syntax::Kind::Assign { place, value } => {
                 let (place, ty) = self.place(place, "=")?;
@@ -691,6 +897,7 @@ impl<'a> Inference<'a> {
 
 #[cfg(test)]
 mod tests {
+    use crate::at_least_one::AtLeastOne;
     use crate::error::{Error, Reason};
     use crate::names::ExportedName;
     use crate::parse::parse;
@@ -763,6 +970,7 @@ mod tests {
             "return { return a };",
             "return a; return b",
             "if true { return a } else { return a } b",
+            "{ let c = a; return c } b",
         ];
         for body in cases {
             let source = format!("fn g(a: u8) {{}} fn f(a: u8, b: u8) -> u8 {{ {body} }}");
@@ -861,8 +1069,24 @@ mod tests {
     }
 
     #[test]
+    fn when_assigned_with_tuple_of_places_then_returns_their_types_for_the_value() {
+        let source =
+            "fn f(mut a: u8, mut b: (i64, char)) { let c = 1; (a, (b.0, b.1)) = (c, (2, 'd')); }";
+        let program = resolve(&parse(0, source).unwrap().items.into()).unwrap();
+        let locals = program.functions[0].locals[2..].iter();
+        let found: Vec<Type> = locals.map(|local| local.ty.clone()).collect();
+        let expected = [
+            Type::Integer(Integer::U8),
+            Type::Integer(Integer::U8),
+            Type::Integer(Integer::I64),
+            Type::Char,
+        ];
+        assert_eq!(found, expected);
+    }
+
+    #[test]
     fn when_place_with_other_expression_then_returns_the_operator_with_its_line() {
-        for place in ["g()", "*b", "1", "({ a }).c", "None"] {
+        for place in ["g()", "*b", "1", "({ a }).c", "None", "(a.c, *b)"] {
             let source = format!(
                 "struct S {{ c: u8 }} fn g() -> u8 {{ 1 }} fn f(a: S, b: &S) {{\n{place} = 1; }}"
             );
@@ -1287,7 +1511,7 @@ mod tests {
     }
 
     #[test]
-    fn when_evaluated_with_unit_where_a_value_is_needed_then_returns_its_line() {
+    fn when_evaluated_with_unit_where_another_type_is_needed_then_returns_its_line() {
         let cases = [
             "let a =\n g(); a",
             "let a =\n if true {}; a",
@@ -1298,16 +1522,86 @@ mod tests {
             let source = format!("fn g() {{}} fn h(a: u8) -> u8 {{ a }} fn f() -> u8 {{ {body} }}");
             let expected = Error {
                 line: 2,
-                reason: Reason::Meaning {
-                    construct: "value of type",
-                    name: "()".to_string(),
-                },
+                reason: Reason::Types,
             };
             assert_eq!(
                 resolve(&parse(0, &source).unwrap().items.into()),
                 Err(expected),
                 "{body}"
             );
+        }
+    }
+
+    #[test]
+    fn when_evaluated_with_unit_as_a_value_then_returns_it_after_its_statements() {
+        let call = || {
+            let function = Invoked::Plain(ExportedName::from("g"));
+            Statement::Call(Call {
+                callee: Callee::Function(function),
+                arguments: vec![],
+            })
+        };
+        let cases = [
+            ("()", vec![]),
+            ("g()", vec![call()]),
+            ("{ g(); g() }", vec![call(), call()]),
+        ];
+        for (value, statements) in cases {
+            let source = format!("fn g() {{}} fn f(a: bool) {{ let b = {value}; }}");
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
+            let init = Expr {
+                ty: Type::Unit,
+                kind: Kind::Done(statements),
+            };
+            let expected = Statement::Let(Let {
+                local: LocalId(1),
+                init: Some(init),
+            });
+            let found = &program.functions.last().unwrap().body.statements;
+            assert_eq!(found, &[expected], "{value}");
+        }
+    }
+
+    #[test]
+    fn when_joined_with_unit_and_value_of_its_type_then_returns_a_statement() {
+        let cases = [
+            "if b { a } else { g() }",
+            "if b { g() } else { a }",
+            "match b { true => a, false => {} }",
+            "loop { if b { break a } break }",
+            "loop { if b { break } break a }",
+        ];
+        for value in cases {
+            let source = format!("fn g() {{}} fn f(a: (), b: bool) {{ {value} }}");
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
+            let Block { statements, value } = &program.functions[1].body;
+            let is_statement = matches!(statements[..], [Statement::Control(_)]);
+            assert!(is_statement && value.is_none(), "{source}");
+        }
+    }
+
+    #[test]
+    fn when_returned_with_value_of_unit_type_then_returns_it_as_a_statement() {
+        let read = || {
+            let kind = Kind::Local(LocalId(0));
+            Statement::Evaluate(Expr {
+                ty: Type::Unit,
+                kind,
+            })
+        };
+        let leave = || Statement::Return(None);
+        let cases = [
+            ("a", vec![read()]),
+            ("return a", vec![read(), leave()]),
+            ("return ()", vec![leave()]),
+            ("()", vec![]),
+        ];
+        for (body, statements) in cases {
+            let source = format!("fn f(a: ()) -> () {{ {body} }}");
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
+            let value = None;
+            let expected = Block { statements, value };
+            assert_eq!(program.functions[0].body, expected, "{body}");
         }
     }
 
@@ -1358,6 +1652,35 @@ mod tests {
             let locals = &program.functions[0].locals[3..];
             let found: Vec<Type> = locals.iter().map(|local| local.ty.clone()).collect();
             assert_eq!(found, expected, "{variables} in {items}");
+        }
+    }
+
+    #[test]
+    fn when_looping_with_entry_as_a_whole_then_returns_the_types_of_what_is_bound() {
+        let byte = || Type::Integer(Integer::U8);
+        let pair = |[first, second]: [Type; 2]| {
+            let first = Rc::new(first);
+            let more = vec![Rc::new(second)];
+            Type::Tuple(AtLeastOne { first, more })
+        };
+        let of_value = || pair([byte(), Type::Bool]);
+        let of_reference = || pair([byte(), Type::Bool].map(|part| Type::Reference(Rc::new(part))));
+        let cases = [
+            ("b", "m", vec![of_value()]),
+            ("b", "&m", vec![of_reference()]),
+            ("(b, ..)", "m", vec![byte()]),
+            ("(1, b) | (_, b)", "m", vec![Type::Bool]),
+            ("b @ (_, c)", "m", vec![of_value(), Type::Bool]),
+            ("(..)", "m", vec![]),
+            ("_", "m", vec![]),
+        ];
+        for (pattern, items, expected) in cases {
+            let source = format!("fn f(m: HashMap<u8, bool>) {{ for {pattern} in {items} {{}} }}");
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
+            let locals = program.functions[0].locals[1..].iter();
+            let bound = locals.filter(|local| local.name != "value");
+            let found: Vec<Type> = bound.map(|local| local.ty.clone()).collect();
+            assert_eq!(found, expected, "{pattern} in {items}");
         }
     }
 

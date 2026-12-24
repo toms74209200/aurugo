@@ -1,0 +1,1 @@
+line 2: unsupported: size of the type inside `(_, _)`
