@@ -4,11 +4,12 @@ use crate::go;
 use crate::lower::changes::Moment;
 use crate::lower::generics::Applied;
 use crate::lower::statements::Destination;
-use crate::lower::{Called, Form, Lifted, Lowering, boxed, form, member, name_of_value};
+use crate::lower::{Form, Lifted, Lowering, boxed, converted, form, member, name_of_value, ty};
 use crate::names::HelperName;
 use crate::primitive::{Arithmetic, Integer};
 use crate::program::{
-    Change, ChangingCall, Expr, LocalId, Place, Position, Step, Storage, StoredField, Taking, Type,
+    Change, ChangingCall, Expr, Kind, Lent, LocalId, Place, Position, Root, Step, Storage,
+    StoredField, Taking, Type,
 };
 
 enum Evaluated<'a> {
@@ -61,7 +62,7 @@ impl Lowering<'_, '_> {
         let steps = self.evaluated(place, Form::Expression);
         let reached = self.reached(place, steps, Vec::new(), &[]);
         let mut steps = reached.steps.iter();
-        let is_shared = self.is_shared(&go::Expr::from(&self.root(place.local)));
+        let is_shared = self.is_shared(&go::Expr::from(&self.root(place.root)));
         let is_in_place = steps.all(|step| {
             let is_shared = match step {
                 Settled::Field(..) => false,
@@ -71,7 +72,8 @@ impl Lowering<'_, '_> {
         });
         let statements = if is_in_place && reached.before.is_empty() {
             let opened = self.opened(place, reached.steps);
-            self.deliver(value, &Destination::Place(opened.target))
+            let delivered = self.deliver(value, &Destination::Place(opened.target));
+            delivered.into_iter().chain(opened.after).collect()
         } else {
             let lifted = self.value(value);
             let Lifted { before, value } =
@@ -80,7 +82,7 @@ impl Lowering<'_, '_> {
             let before = before.into_iter().chain(reached.before);
             before.chain(stored).collect()
         };
-        self.changes.add(self.names[&place.local].clone());
+        self.changed(place.root);
         statements
     }
 
@@ -108,7 +110,7 @@ impl Lowering<'_, '_> {
                 (before, reached, value)
             }
         };
-        self.changes.add(self.names[&place.local].clone());
+        self.changed(place.root);
         let stored = match ty {
             Type::String => {
                 let opened = self.opened(place, reached.steps);
@@ -171,13 +173,12 @@ impl Lowering<'_, '_> {
                 (reached.before, opened, changed)
             }
             Change::Call(call) => {
-                let (called, opened) = self.changing(place, call);
-                let (callee, arguments) = (called.callee, called.arguments);
+                let (before, opened, callee, arguments) = self.changing(place, call);
                 let changed = go::Statement::Call { callee, arguments };
-                (called.before, opened, changed)
+                (before, opened, changed)
             }
         };
-        self.changes.add(self.names[&place.local].clone());
+        self.changed(place.root);
         let before = before.into_iter().chain(opened.before);
         before.chain([changed]).chain(opened.after).collect()
     }
@@ -236,12 +237,9 @@ impl Lowering<'_, '_> {
                     arguments,
                 )
             }
-            Taking::Call(call) => {
-                let (called, opened) = self.changing(place, call);
-                (called.before, opened, called.callee, called.arguments)
-            }
+            Taking::Call(call) => self.changing(place, call),
         };
-        self.changes.add(self.names[&place.local].clone());
+        self.changed(place.root);
         Taken {
             lifted: Lifted {
                 before: before.into_iter().chain(opened.before).collect(),
@@ -256,23 +254,117 @@ impl Lowering<'_, '_> {
             Some(place) if !self.names.contains_key(&local) => place.clone(),
             _ => {
                 self.read.insert(local);
-                go::Expr::from(&self.root(local))
+                go::Expr::Local(self.names[&local].clone())
             }
         }
     }
 
-    pub(super) fn root(&self, local: LocalId) -> go::Target {
-        let name = self.names[&local].clone();
-        match self.pointer == Some(local) {
-            true => go::Target::Pointee(name),
-            false => go::Target::Variable(name),
+    pub(super) fn value_behind(&mut self, local: LocalId) -> go::Expr {
+        let value = self.value_of(local);
+        match (self.is_pointer(local), value) {
+            (true, go::Expr::Local(pointer)) => go::Expr::Pointee(pointer),
+            (true, go::Expr::Pointer(place)) => *place,
+            (_, value) => value,
         }
     }
 
-    fn changing(&mut self, place: &Place<Type>, call: &ChangingCall<Type>) -> (Called, Opened) {
+    pub(super) fn is_pointer(&self, local: LocalId) -> bool {
+        matches!(self.locals[local.0].ty, Type::MutableReference(_))
+            && !self.values.contains(&local)
+    }
+
+    pub(super) fn root(&self, root: Root) -> go::Target {
+        let name = self.names[&root.local()].clone();
+        match root {
+            Root::Behind(local) if self.is_pointer(local) => go::Target::Pointee(name),
+            Root::Behind(_) | Root::Itself(_) => go::Target::Variable(name),
+        }
+    }
+
+    fn changed(&mut self, root: Root) {
+        let local = root.local();
+        self.changes.add(self.names[&local].clone());
+        if let Root::Behind(local) = root {
+            self.read.insert(local);
+        }
+    }
+
+    pub(super) fn pointee(&mut self, operand: &Expr<Type>) -> Lifted {
+        if let Kind::Local(local) = operand.kind {
+            return Lifted {
+                before: Vec::new(),
+                value: self.value_behind(local),
+            };
+        }
+        let lifted = self.value(operand);
+        match (&operand.ty, lifted.value) {
+            (Type::MutableReference(_), go::Expr::Pointer(place)) => Lifted {
+                before: lifted.before,
+                value: *place,
+            },
+            (Type::MutableReference(_), value) => {
+                let before = lifted.before;
+                let (name, before) = self.local(&operand.ty, Lifted { before, value });
+                let value = go::Expr::Pointee(name);
+                Lifted { before, value }
+            }
+            (_, value) => Lifted {
+                before: lifted.before,
+                value,
+            },
+        }
+    }
+
+    pub(super) fn lent(&mut self, lent: &Lent<Type>) -> Lifted {
+        let place = match lent {
+            Lent::Place(place) => place,
+            Lent::Value(source) => {
+                let Lifted { before, value } = self.value(source);
+                let value = converted(value, ty(self.support.named, &source.ty));
+                let value = go::Expr::Call {
+                    callee: go::Callee::New,
+                    arguments: vec![value],
+                };
+                return Lifted { before, value };
+            }
+        };
+        let steps = self.evaluated(place, Form::Expression);
+        let reached = self.reached(place, steps, Vec::new(), &[]);
+        let opened = self.opened(place, reached.steps);
+        self.changed(place.root);
+        self.after.retain(|stored| !opened.after.contains(stored));
+        self.after.extend(opened.after);
+        Lifted {
+            before: reached.before.into_iter().chain(opened.before).collect(),
+            value: go::Expr::from(&opened.target).address(),
+        }
+    }
+
+    pub(super) fn with_after<T>(
+        &mut self,
+        build: impl FnOnce(&mut Self) -> T,
+    ) -> (T, Vec<go::Statement>) {
+        let outside = std::mem::take(&mut self.after);
+        let built = build(self);
+        (built, std::mem::replace(&mut self.after, outside))
+    }
+
+    pub(super) fn closing(&self, root: Root) -> Vec<go::Statement> {
+        match root {
+            Root::Itself(_) => Vec::new(),
+            Root::Behind(local) => self.closing.get(&local).cloned().unwrap_or_default(),
+        }
+    }
+
+    fn changing(
+        &mut self,
+        place: &Place<Type>,
+        call: &ChangingCall<Type>,
+    ) -> (Vec<go::Statement>, Opened, go::Callee, Vec<go::Expr>) {
         let next = call.arguments.iter().map(form).max();
         let steps = self.evaluated(place, next.unwrap_or(Form::Expression));
-        let (before, arguments) = self.operands(&call.arguments);
+        let ((before, arguments), after) =
+            self.with_after(|lowering| lowering.operands(&call.arguments));
         let reached = self.reached(place, steps, before, &arguments);
         let opened = self.opened(place, reached.steps);
         let Applied {
@@ -280,27 +372,20 @@ impl Lowering<'_, '_> {
             functions,
         } = self.applied(&call.method, &arguments);
         let target = go::Expr::from(&opened.target);
-        let (callee, first) = match (call.position, &opened.target) {
-            (Position::BeforeName, _) => {
+        let (callee, first) = match call.position {
+            Position::BeforeName => {
                 let receiver = Box::new(target);
                 (go::Callee::Method { receiver, method }, None)
             }
-            (Position::FirstParameter, go::Target::Pointee(pointer)) => {
-                let pointer = go::Expr::Local(pointer.clone());
-                (go::Callee::Item(method), Some(pointer))
-            }
-            (Position::FirstParameter, _) => {
-                let pointer = go::Expr::Pointer(Box::new(target));
-                (go::Callee::Item(method), Some(pointer))
-            }
+            Position::FirstParameter => (go::Callee::Item(method), Some(target.address())),
         };
         let arguments = first.into_iter().chain(arguments).chain(functions);
-        let called = Called {
-            before: reached.before,
-            callee,
-            arguments: arguments.collect(),
+        let after = opened.after.into_iter().chain(after);
+        let opened = Opened {
+            after: after.collect(),
+            ..opened
         };
-        (called, opened)
+        (reached.before, opened, callee, arguments.collect())
     }
 
     fn before_place(
@@ -312,7 +397,7 @@ impl Lowering<'_, '_> {
     ) -> Lifted {
         let mut steps = reached.steps.iter();
         let has_index = steps.any(|step| matches!(step, Settled::Element(_)));
-        let root = go::Expr::from(&self.root(place.local));
+        let root = go::Expr::from(&self.root(place.root));
         let is_read_later = has_index || self.is_shared(&root);
         match is_read_later && value.value.has_effect() {
             true => {
@@ -411,7 +496,7 @@ impl Lowering<'_, '_> {
     }
 
     fn read(&self, place: &Place<Type>, steps: &[Settled<'_>]) -> go::Expr {
-        let root = go::Expr::from(&self.root(place.local));
+        let root = go::Expr::from(&self.root(place.root));
         steps.iter().fold(root, |receiver, step| match step {
             Settled::Field(field, _) => member(receiver, field),
             Settled::Element(index) => go::Expr::Index {
@@ -424,8 +509,8 @@ impl Lowering<'_, '_> {
     fn opened(&mut self, place: &Place<Type>, steps: Vec<Settled<'_>>) -> Opened {
         let start = Opened {
             before: Vec::new(),
-            target: self.root(place.local),
-            after: Vec::new(),
+            target: self.root(place.root),
+            after: self.closing(place.root),
         };
         steps.into_iter().fold(start, |mut opened, step| {
             let (field, ty) = match step {
@@ -1216,6 +1301,208 @@ mod tests {
         for (body, expected) in cases {
             let source = format!(
                 "use std::collections::HashMap; fn c(a: usize) -> usize {{ a }} fn g(a: usize, b: usize) -> bool {{ true }} fn f(mut v: Vec<usize>, mut m: HashMap<usize, usize>, mut a: usize) {{ {body} }}"
+            );
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
+            let package = format!("p{}", RandomState::new().hash_one("package"));
+            let package: PackageName = package.parse().unwrap();
+            let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
+            let lines = file.lines().skip_while(|line| !line.starts_with("func F("));
+            let lines = lines.skip(1).take_while(|line| *line != "}");
+            let found: Vec<&str> = lines.map(str::trim).collect();
+            let expected: Vec<&str> = expected.lines().map(str::trim).collect();
+            assert_eq!(found, expected, "{body}");
+        }
+    }
+
+    #[test]
+    fn when_lent_with_each_operand_then_returns_the_address_of_it() {
+        let cases = [
+            ("mut a: u8", "u(&mut a);", "U(&a)"),
+            ("mut s: S", "u(&mut s.n);", "U(&s.N)"),
+            ("a: &mut u8", "u(a);", "U(a)"),
+            ("a: &mut u8", "u(&mut *a);", "U(a)"),
+            ("s: &mut S", "u(&mut s.v[1]);", "U(&s.V[1])"),
+            ("", "u(&mut 1);", "U(new(uint8(1)))"),
+            ("", "k(&mut E::A(1));", "K(new(E(EA{Field0: 1})))"),
+            (
+                "mut a: u8, mut v: Vec<u8>",
+                "u(&mut v[i(&mut a)]);",
+                "var value uint = I(&a)
+                U(&v[value])",
+            ),
+            (
+                "mut a: u8, mut b: u8, v: &mut Vec<u8>",
+                "w(g(&mut a), &mut v[i(&mut b)]);",
+                "var value uint8 = G(&a)
+                var value2 uint = I(&b)
+                W(value, &(*v)[value2])",
+            ),
+            (
+                "mut a: u8, mut b: u8",
+                "let mut p = &mut a; p = &mut b; *p = 1;",
+                "var p *uint8 = &a
+                p = &b
+                *p = 1",
+            ),
+        ];
+        for (parameters, body, expected) in cases {
+            let source = format!(
+                "struct S {{ n: u8, t: String, v: Vec<u8> }} enum E {{ A(u8), B }}
+                fn g(a: &mut u8) -> u8 {{ *a }} fn h(a: u8, b: u8) -> u8 {{ a }} fn u(a: &mut u8) {{}}
+                fn i(a: &mut u8) -> usize {{ 0 }} fn k(a: &mut E) {{}} fn w(a: u8, b: &mut u8) {{}}
+                fn f({parameters}) {{ {body} }}"
+            );
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
+            let package = format!("p{}", RandomState::new().hash_one("package"));
+            let package: PackageName = package.parse().unwrap();
+            let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
+            let lines = file.lines().skip_while(|line| !line.starts_with("func F("));
+            let lines = lines.skip(1).take_while(|line| *line != "}");
+            let found: Vec<&str> = lines.map(str::trim).collect();
+            let expected: Vec<&str> = expected.lines().map(str::trim).collect();
+            assert_eq!(found, expected, "{body}");
+        }
+    }
+
+    #[test]
+    fn when_root_with_mutable_reference_then_returns_what_it_points_to() {
+        let cases = [
+            (
+                "s: &mut S",
+                "s.n = 1; s.n += s.v[0]; s.v.push(2); s.t.push('a'); s.v.pop();",
+                "s.N = 1
+                s.N = add(s.N, s.V[0])
+                s.V = append(s.V, 2)
+                s.T += \"a\"
+                popLast(&s.V)",
+            ),
+            (
+                "v: &mut Vec<u8>",
+                "v[0] = 1; v.push(v[0]);",
+                "(*v)[0] = 1
+                *v = append(*v, (*v)[0])",
+            ),
+            (
+                "a: &mut u8, b: &mut u8",
+                "*a = *b; *a += *b;",
+                "*a = *b
+                *a = add(*a, *b)",
+            ),
+            ("a: &mut E", "*a = E::B;", "*a = EB{}"),
+            (
+                "a: &mut String",
+                "let b = a.clone(); *a = b;",
+                "var b string = *a
+                *a = b",
+            ),
+        ];
+        for (parameters, body, expected) in cases {
+            let source = format!(
+                "struct S {{ n: u8, t: String, v: Vec<u8> }} enum E {{ A(u8), B }}
+                fn g(a: &mut u8) -> u8 {{ *a }} fn h(a: u8, b: u8) -> u8 {{ a }} fn u(a: &mut u8) {{}}
+                fn i(a: &mut u8) -> usize {{ 0 }} fn k(a: &mut E) {{}} fn w(a: u8, b: &mut u8) {{}}
+                fn f({parameters}) {{ {body} }}"
+            );
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
+            let package = format!("p{}", RandomState::new().hash_one("package"));
+            let package: PackageName = package.parse().unwrap();
+            let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
+            let lines = file.lines().skip_while(|line| !line.starts_with("func F("));
+            let lines = lines.skip(1).take_while(|line| *line != "}");
+            let found: Vec<&str> = lines.map(str::trim).collect();
+            let expected: Vec<&str> = expected.lines().map(str::trim).collect();
+            assert_eq!(found, expected, "{body}");
+        }
+    }
+
+    #[test]
+    fn when_root_with_returned_reference_then_returns_it_stored_in_the_order_of_rust() {
+        let cases = [
+            (
+                "s: &mut S",
+                "*s.x() = r();",
+                "{
+                    var value uint8 = R()
+                    var value2 *uint8 = s.X()
+                    *value2 = value
+                }",
+            ),
+            (
+                "s: &mut S",
+                "*s.x() += 1;",
+                "{
+                    var value uint8 = 1
+                    var value2 *uint8 = s.X()
+                    *value2 = add(*value2, value)
+                }",
+            ),
+            (
+                "s: &mut S",
+                "*q(s) += d();",
+                "{
+                    var value *string = Q(s)
+                    *value += D()
+                }",
+            ),
+            (
+                "s: &mut S",
+                "s.z()[0] = 1;",
+                "{
+                    var value uint8 = 1
+                    var value2 *[]uint8 = s.Z()
+                    (*value2)[0] = value
+                }",
+            ),
+            (
+                "s: &mut S",
+                "s.y().n += 1;",
+                "{
+                    var value uint8 = 1
+                    var value2 *S = s.Y()
+                    value2.N = add(value2.N, value)
+                }",
+            ),
+            (
+                "s: &mut S",
+                "s.y().z().push(2);",
+                "{
+                    var value *[]uint8
+                    {
+                        var value2 *S = s.Y()
+                        value = value2.Z()
+                    }
+                    *value = append(*value, 2)
+                }",
+            ),
+            (
+                "s: &mut S",
+                "S::x(s.y());",
+                "{
+                    var value *S = s.Y()
+                    value.X()
+                }",
+            ),
+            (
+                "s: &mut S",
+                "let a = *S::x(s);",
+                "var value *uint8 = s.X()
+                var a uint8 = *value
+                _ = a",
+            ),
+            ("mut v: Vec<u8>", "(&mut v).push(1);", "v = append(v, 1)"),
+            (
+                "v: &mut Vec<u8>",
+                "w(&mut v[0], r());",
+                "var value *uint8 = &(*v)[0]
+                W(value, R())",
+            ),
+        ];
+        for (parameters, body, expected) in cases {
+            let source = format!(
+                "struct S {{ n: u8, t: String, v: Vec<u8> }} fn r() -> u8 {{ 1 }} fn d() -> &'static str {{ \"\" }}
+                impl S {{ fn x(&mut self) -> &mut u8 {{ &mut self.n }} fn y(&mut self) -> &mut S {{ self }} fn z(&mut self) -> &mut Vec<u8> {{ &mut self.v }} }}
+                fn w(a: &mut u8, b: u8) {{}} fn q(s: &mut S) -> &mut String {{ &mut s.t }}
+                fn f({parameters}) {{ {body} }}"
             );
             let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
             let package = format!("p{}", RandomState::new().hash_one("package"));

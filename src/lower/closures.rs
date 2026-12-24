@@ -5,7 +5,7 @@ use crate::lower::statements::Destination;
 use crate::lower::{Lifted, Lowering, ty};
 use crate::names::{ExportedName, LocalName};
 use crate::program::{
-    Block, Call, Callee, ChangedBy, Closure, Copied, Invoked, Kind, LocalId, Statement, Type,
+    Block, Call, Callee, ChangedBy, Closure, Copied, Invoked, Kind, Lent, Place, Statement, Type,
 };
 
 fn called(source: &Closure<Type>) -> Option<&ExportedName> {
@@ -29,8 +29,11 @@ fn called(source: &Closure<Type>) -> Option<&ExportedName> {
     else {
         return None;
     };
-    let arguments = arguments.iter().map(|argument| match argument.kind {
-        Kind::Local(local) => Some(local),
+    let arguments = arguments.iter().map(|argument| match &argument.kind {
+        Kind::Local(local) => Some(*local),
+        Kind::MutableBorrow(Lent::Place(Place { root, steps })) if steps.is_empty() => {
+            Some(root.local())
+        }
         _ => None,
     });
     let is_same = arguments.eq(parameters.iter().copied().map(Some));
@@ -58,7 +61,10 @@ impl Lowering<'_, '_> {
         }
         let outside = self.names.clone();
         let copies = source.copies.iter().map(|Copied { of, to }| {
-            let init = self.value_of(*of);
+            let init = match &self.locals[to.0].ty {
+                Type::MutableReference(_) => self.value_of(*of),
+                _ => self.value_behind(*of),
+            };
             let (name, ty) = self.introduced(*to);
             let discard = discard(self.locals[to.0].usage, &name);
             let copy = go::Statement::Var { name, ty, init };
@@ -68,9 +74,11 @@ impl Lowering<'_, '_> {
         let copied = source.copies.iter();
         let copied = copied.map(|Copied { of, to }| (*of, self.names[to].clone()));
         self.names.extend(copied.collect::<Vec<_>>());
-        let is_copied = |local: &LocalId| source.copies.iter().any(|copied| copied.of == *local);
-        let shared = self.pointer.filter(|receiver| !is_copied(receiver));
-        let pointer = std::mem::replace(&mut self.pointer, shared);
+        let values = self.values.clone();
+        let copied = source.copies.iter();
+        let copied = copied.filter(|copied| !self.is_pointer(copied.to));
+        self.values
+            .extend(copied.map(|copied| copied.of).collect::<Vec<_>>());
         let scope = self.scope.enter();
         let loops = std::mem::take(&mut self.loops);
         let innermost = std::mem::replace(&mut self.innermost, Innermost::Loop);
@@ -81,7 +89,7 @@ impl Lowering<'_, '_> {
         self.innermost = innermost;
         self.loops = loops;
         self.scope.leave(scope);
-        self.pointer = pointer;
+        self.values = values;
         self.names = outside;
         let result = source.result.as_ref();
         let closure = go::Closure {
@@ -984,6 +992,105 @@ mod tests {
                 impl R {{ fn set(&mut self, s: &'static str) {{ self.s = s; }} fn run(&mut self, b: impl Fn() -> usize) {{}} }}
                 fn l(a: impl Fn() -> usize, b: u8) {{}}
                 fn f{signature} {{ {body} }}"
+            );
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
+            let package = format!("p{}", RandomState::new().hash_one("package"));
+            let package: PackageName = package.parse().unwrap();
+            let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
+            let lines = file.lines().skip_while(|line| !line.starts_with("func F("));
+            let lines = lines.skip(1).take_while(|line| *line != "}");
+            let found: Vec<&str> = lines.map(str::trim).collect();
+            let expected: Vec<&str> = expected.lines().map(str::trim).collect();
+            assert_eq!(found, expected, "{body}");
+        }
+    }
+
+    #[test]
+    fn when_closure_with_mutable_references_then_returns_one_that_changes_what_they_point_to() {
+        let cases = [
+            (
+                "a: &mut u8",
+                "let mut c = || *a += 1; c(); *a = 2;",
+                "var c func() = func() {
+                    *a = add(*a, 1)
+                }
+                c()
+                *a = 2",
+            ),
+            (
+                "a: &mut E",
+                "if let E::A(b) = a { let mut c = || *b += 1; c(); }",
+                "asEA, isEA := (*a).(EA)
+                if isEA {
+                    var b *uint8 = &asEA.Field0
+                    var c func() = func() {
+                        *b = add(*b, 1)
+                        *a = asEA
+                    }
+                    c()
+                }",
+            ),
+            (
+                "mut a: u8, mut b: u8",
+                "let mut p = &mut a; let mut c = move || *p += 1; c(); p = &mut b; *p = 2;",
+                "var p *uint8 = &a
+                var p2 *uint8 = p
+                var c func() = func() {
+                    *p2 = add(*p2, 1)
+                }
+                c()
+                p = &b
+                *p = 2",
+            ),
+            (
+                "a: &mut u8",
+                "let c = || *a + 1; let d = c(); *a = 2;",
+                "var c func() uint8 = func() uint8 { return add(*a, 1) }
+                var d uint8 = c()
+                _ = d
+                *a = 2",
+            ),
+            (
+                "",
+                "t(u); t(|a| u(a)); t(|a| *a = 1); t(|&mut a| {});",
+                "T(U)
+                T(U)
+                T(func(a *uint8) {
+                    *a = 1
+                })
+                T(func(value *uint8) {
+                    var a uint8 = *value
+                    _ = a
+                })",
+            ),
+            (
+                "mut a: u8",
+                "let mut c = || u(&mut a); c(); a = 1;",
+                "var c func() = func() {
+                    U(&a)
+                }
+                c()
+                a = 1",
+            ),
+            (
+                "mut a: u8",
+                "let p = &mut a; let mut c = |k: u8| { *p += k; k }; let d = (c(1), c(2)); let e = (a, r());",
+                "var p *uint8 = &a
+                var c func(uint8) uint8 = func(k uint8) uint8 {
+                    *p = add(*p, k)
+                    return k
+                }
+                var value uint8 = c(1)
+                var d Tuple2[uint8, uint8] = Tuple2[uint8, uint8]{Field0: value, Field1: c(2)}
+                _ = d
+                var e Tuple2[uint8, uint8] = Tuple2[uint8, uint8]{Field0: a, Field1: R()}
+                _ = e",
+            ),
+        ];
+        for (parameters, body, expected) in cases {
+            let source = format!(
+                "enum E {{ A(u8), N }} fn u(a: &mut u8) {{}} fn t(a: impl Fn(&mut u8)) {{}} fn r() -> u8 {{ 1 }}
+                fn f({parameters}) {{ {body} }}"
             );
             let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
             let package = format!("p{}", RandomState::new().hash_one("package"));

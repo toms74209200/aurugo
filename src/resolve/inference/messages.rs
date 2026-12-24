@@ -86,7 +86,10 @@ impl Inference<'_> {
         let captured: Vec<Expr> = captured.collect();
         let given = source.arguments.iter().map(|argument| &argument.value);
         let sources: Vec<&Expr> = given.chain(&captured).collect();
-        let arguments = sources.iter().map(|argument| self.expr(argument, None));
+        let arguments = sources.iter().map(|argument| {
+            let argument = self.expr(argument, None)?;
+            Ok(self.behind(argument))
+        });
         let arguments = arguments.collect::<Result<Vec<_>, _>>()?;
         for piece in &pieces {
             let Piece::Argument {

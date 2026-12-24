@@ -4,9 +4,10 @@ use crate::error::{Error, Reason};
 use crate::primitive::{Arithmetic, Derived};
 use crate::program::{
     ArgumentId, Call, Callee, Change, ChangingCall, Expr, Invoked, Kind, Lookup, Message, Piece,
-    Position, Size, Statement, Taking, TraitId,
+    Position, Size, Statement, Taking, TraitId, Type,
 };
 use crate::resolve::inference::postponed::Postponed;
+use crate::resolve::inference::references::{Holding, kept};
 use crate::resolve::inference::statements::{End, Evaluated};
 use crate::resolve::inference::{Inference, Obligation, OpenExpr, str_method};
 use crate::resolve::unknowns::{Inferred, Mismatch, Origin, Slot, Value};
@@ -41,6 +42,20 @@ impl<'a> Inference<'a> {
         arguments: &[syntax::Expr],
         expected: Option<Inferred>,
     ) -> Result<Evaluated, Error> {
+        let read_before = self.reads.len();
+        let receiver = self.receiver(receiver)?;
+        self.on(method.name.line, receiver, |inference, receiver| {
+            inference.method_of((receiver, read_before), method, arguments, expected)
+        })
+    }
+
+    fn method_of(
+        &mut self,
+        (receiver, read_before): (OpenExpr, usize),
+        method: &syntax::Segment,
+        arguments: &[syntax::Expr],
+        expected: Option<Inferred>,
+    ) -> Result<Evaluated, Error> {
         let line = method.name.line;
         let unsupported = |construct| {
             let name = method.name.text.clone();
@@ -63,8 +78,6 @@ impl<'a> Inference<'a> {
                 }],
             })
         };
-        let read_before = self.reads.len();
-        let receiver = self.receiver(receiver)?;
         let (_, value) = self.unknowns.behind(receiver.ty);
         let name = method.name.text.as_str();
         let of_traits = |traits: &BTreeSet<TraitId>| {
@@ -285,6 +298,11 @@ impl<'a> Inference<'a> {
                 Error { line, reason }
             })?;
             let arguments = self.arguments(line, rust_name, called, arguments)?;
+            if let Some(Type::MutableReference(_)) = signature.result
+                && self.origin_of_place(&place).holding > Holding::InPlace
+            {
+                return Err(kept(line));
+            }
             self.replaced(&place);
             self.uses
                 .extend(arguments.iter().map(|argument| argument.ty));
@@ -323,7 +341,8 @@ impl<'a> Inference<'a> {
 
     fn receiver(&mut self, source: &syntax::Expr) -> Result<OpenExpr, Error> {
         let syntax::Kind::Dereference(operand) = &source.kind else {
-            return self.expr(source, None);
+            let receiver = self.expr(source, None)?;
+            return Ok(self.behind(receiver));
         };
         let operand = self.expr(operand, None)?;
         match self.unknowns.found(operand.ty) {
@@ -335,7 +354,7 @@ impl<'a> Inference<'a> {
     fn cloned(&mut self, line: usize, receiver: OpenExpr) -> OpenExpr {
         let ty = match self.unknowns.found(receiver.ty) {
             Inferred::Reference(to) => Inferred::Value(Value::Open(to)),
-            ty @ Inferred::Value(_) => ty,
+            ty @ (Inferred::MutableReference(_) | Inferred::Value(_)) => ty,
         };
         self.obligations.push(Obligation {
             line,
@@ -353,6 +372,7 @@ impl<'a> Inference<'a> {
             syntax::Kind::Borrow(sought) => self.expr(sought, Some(ty))?,
             _ => {
                 let expr = self.expr(source, None)?;
+                let expr = self.as_shared(line, expr);
                 let (1.., _) = self.unknowns.behind(expr.ty) else {
                     let reason = Reason::Types;
                     return Err(Error { line, reason });
@@ -388,7 +408,7 @@ mod tests {
     use crate::names::ExportedName;
     use crate::parse::parse;
     use crate::program::{
-        Call, Callee, Change, ChangingCall, Expr, Invoked, Kind, LocalId, Place, Position,
+        Call, Callee, Change, ChangingCall, Expr, Invoked, Kind, LocalId, Place, Position, Root,
         Statement, Type, TypeId,
     };
     use crate::resolve::resolve;
@@ -612,7 +632,8 @@ mod tests {
                 true => "enum S { A(u8), B }",
                 false => "struct S { n: u8, v: Vec<u8> }",
             };
-            let source = format!("{definition} impl S {{ fn g(&mut self) {{ {body} }} }}");
+            let source =
+                format!("{definition} impl S {{ fn g(&mut self) {{}} fn h(&self) {{ {body} }} }}");
             let name = name.to_string();
             let reason = Reason::Meaning { construct, name };
             let expected = Err(Error { line: 2, reason });
@@ -752,7 +773,7 @@ mod tests {
             kind: Kind::Local(LocalId(1)),
         };
         let place = || Place {
-            local: LocalId(0),
+            root: Root::Itself(LocalId(0)),
             steps: vec![],
         };
         let changing = |position, go_name| {

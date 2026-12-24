@@ -3,9 +3,10 @@ use std::ops::Range;
 
 use crate::error::{Error, Reason};
 use crate::program::{
-    Call, Callee, Closure, Copied, Effect, Expr, Kind, LocalId, Place, Statement, Step, Usage,
+    Call, Callee, Closure, Copied, Effect, Expr, Kind, LocalId, Root, Statement, Step, Usage,
 };
 use crate::resolve::inference::matching::Matched;
+use crate::resolve::inference::references::OpenPlace;
 use crate::resolve::inference::statements::Evaluated;
 use crate::resolve::inference::{Inference, OpenExpr};
 use crate::resolve::ty;
@@ -118,6 +119,8 @@ impl Inference<'_> {
         let arguments = arguments.map(|(argument, ty)| self.typed(argument, ty));
         let arguments: Vec<OpenExpr> = arguments.collect::<Result<_, _>>()?;
         self.uses.push(callee.ty);
+        let is_mutable = slots.result.is_some_and(|slot| self.is_mutable(open(slot)));
+        self.passed(line, &arguments, is_mutable)?;
         let callee = Callee::Value(Box::new(callee));
         let call = Call { callee, arguments };
         Ok(match slots.result.map(open) {
@@ -178,7 +181,11 @@ impl Inference<'_> {
                 if slots.result.is_some() != expected.result.is_some())
         });
         let Some(called) = called else {
-            return self.moved(line, id);
+            let read = self.moved(line, id)?;
+            return Ok(match found {
+                Inferred::MutableReference(_) => self.reborrowed(id, read.ty),
+                Inferred::Reference(_) | Inferred::Value(_) => read,
+            });
         };
         let text = name.to_string();
         let path = syntax::Path::from(syntax::Name { line, text });
@@ -192,11 +199,12 @@ impl Inference<'_> {
             let of = captured.copied.of;
             let changes = &captured.changes_inside;
             let is_copied = match captured.capturing {
-                Capturing::ByMove => self.changes[changes.start..].contains(&of),
+                Capturing::ByMove => self.changes[changes.start..].contains(&Root::Itself(of)),
                 Capturing::AsUsed => self.is_replaced_while_used(captured),
             };
-            let is_shared = captured.capturing == Capturing::AsUsed
-                && self.changes[changes.clone()].contains(&of);
+            let mut changed = self.changes[changes.clone()].iter();
+            let is_shared =
+                captured.capturing == Capturing::AsUsed && changed.any(|root| root.local() == of);
             if is_copied && is_shared {
                 let construct = "replacement before the last use of a closure that changes";
                 let name = self.locals[of.0].0.clone();
@@ -231,13 +239,13 @@ impl Inference<'_> {
             || of.any(|local| self.is_or_holds(self.locals[local.0].1, closure))
     }
 
-    pub(super) fn replaced(&mut self, place: &Place<Inferred, Unknown>) {
-        self.changes.push(place.local);
+    pub(super) fn replaced(&mut self, place: &OpenPlace) {
+        self.changes.push(place.root);
         let mut steps = place.steps.iter();
         if steps.all(|step| matches!(step, Step::Field(..))) {
             let of_loops = self.loops.iter().map(|enclosing| enclosing.used_before);
             self.replaced.push(Replaced {
-                local: place.local,
+                local: place.root.local(),
                 used_before: of_loops.chain([self.uses.len()]).collect(),
             });
         }
@@ -338,24 +346,25 @@ impl Inference<'_> {
         self.replaced.extend(replaced);
         let changes_inside = changes_before..self.changes.len();
         let changed = self.changes[changes_inside.clone()].iter();
-        let used = reads.iter().chain(changed.clone());
-        let of_outside = |local: &&LocalId| **local < first;
-        let changing = self.changing;
-        let is_own = |local: &LocalId| changing != Some(*local);
-        let captured = used.filter(of_outside).copied();
-        let captured: BTreeSet<LocalId> = match source.capturing {
-            Capturing::AsUsed => captured.collect(),
-            Capturing::ByMove => captured.filter(is_own).collect(),
-        };
-        let changed: BTreeSet<LocalId> = changed.filter(of_outside).copied().collect();
+        let changed = changed.filter(|root| root.local() < first);
+        let read_outside = reads.iter().filter(|local| **local < first).copied();
+        let used = read_outside.chain(changed.clone().map(|root| root.local()));
+        let captured: BTreeSet<LocalId> = used.collect();
+        let (behind, changed): (Vec<Root>, Vec<Root>) =
+            changed.partition(|root| matches!(root, Root::Behind(_)));
+        let [behind, changed] = [behind, changed].map(|roots| {
+            let locals = roots.into_iter().map(Root::local);
+            locals.collect::<BTreeSet<LocalId>>()
+        });
+        self.changed_behind_by_closures.extend(&behind);
         let read: HashSet<LocalId> = reads.iter().copied().collect();
         self.reads.extend(reads);
         let (itself, others) = match source.capturing {
-            Capturing::AsUsed => (BTreeSet::new(), changed),
+            Capturing::AsUsed => (BTreeSet::new(), &changed | &behind),
             Capturing::ByMove => {
                 let mut captured = captured.iter();
                 captured.try_for_each(|local| self.moved(line, *local).map(drop))?;
-                changed.into_iter().partition(is_own)
+                (changed, behind)
             }
         };
         let inside = captured.iter().map(|local| {
@@ -374,7 +383,12 @@ impl Inference<'_> {
         let slots = self.unknowns.function(line, types, due.value());
         let copies = captured.into_iter().map(|of| {
             let to = LocalId(self.locals.len());
-            self.locals.push(self.locals[of.0].clone());
+            let (name, ty) = self.locals[of.0].clone();
+            let ty = match (source.capturing, self.unknowns.found(ty)) {
+                (Capturing::AsUsed, Inferred::MutableReference(to)) => Inferred::Reference(to),
+                _ => ty,
+            };
+            self.locals.push((name, ty));
             let copied = Copied { of, to };
             self.captured.push(Captured {
                 line,

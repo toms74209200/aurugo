@@ -30,8 +30,8 @@ use crate::primitive::{
 };
 use crate::program::{
     Base, Call, Callee, Closure, Content, Definition, Effect, Expr, Extraction, ExtractionWith,
-    Failure, FieldPath, Function, Interface, Kind, Local, LocalId, Lookup, ParameterId, Passing,
-    Position, Program, Receiver, Size, Storage, StoredField, StrMethod, Type,
+    Failure, FieldPath, Function, Interface, Kind, Lent, Local, LocalId, Lookup, ParameterId,
+    Passing, Place, Position, Program, Receiver, Size, Step, Storage, StoredField, StrMethod, Type,
 };
 
 pub(crate) fn lower(package: &PackageName, program: &Program) -> go::Output {
@@ -194,6 +194,7 @@ fn ty(named: Named<'_>, written: &Type) -> go::Type {
         Type::Object(id) => go::Type::Named(named.traits[id.0].name.clone().into()),
         Type::Parameter(id) => go::Type::Named(named.parameters[id.0].clone().into()),
         Type::Reference(to) => ty(named, to),
+        Type::MutableReference(to) => go::Type::Pointer(Box::new(ty(named, to))),
         Type::Option(value) => go::Type::Option(Box::new(ty(named, value))),
         Type::Result(value, error) => {
             let [value, error] = [value, error].map(|inside| Box::new(ty(named, inside)));
@@ -249,6 +250,7 @@ fn name_of_value(ty: &Type) -> &'static str {
         | Type::Defined(..)
         | Type::Object(_)
         | Type::Parameter(_)
+        | Type::MutableReference(_)
         | Type::Vec(_)
         | Type::Slice(_)
         | Type::HashMap(..)
@@ -330,21 +332,10 @@ fn function(support: &mut Support<'_>, source: &Function) -> go::Function {
     let parameters = source.parameters.iter().map(parameter);
     let (receiver, first) = match source.receiver {
         None => (None, None),
-        Some(Receiver {
-            local,
-            passing,
-            position,
-        }) => {
-            let (name, of) = parameter(&local);
-            let of = match passing {
-                Passing::Value => of,
-                Passing::Pointer => go::Type::Pointer(Box::new(of)),
-            };
-            match position {
-                Position::BeforeName => (Some((name, of)), None),
-                Position::FirstParameter => (None, Some((name, of))),
-            }
-        }
+        Some(Receiver { local, position }) => match position {
+            Position::BeforeName => (Some(parameter(&local)), None),
+            Position::FirstParameter => (None, Some(parameter(&local))),
+        },
     };
     let functions = support.taken(&mut scope, &source.functions);
     let parameters: Vec<_> = first.into_iter().chain(parameters).collect();
@@ -365,14 +356,9 @@ fn function(support: &mut Support<'_>, source: &Function) -> go::Function {
         names,
         matched: HashMap::new(),
         read: HashSet::new(),
-        pointer: match source.receiver {
-            Some(Receiver {
-                local,
-                passing: Passing::Pointer,
-                ..
-            }) => Some(local),
-            _ => None,
-        },
+        values: HashSet::new(),
+        closing: HashMap::new(),
+        after: Vec::new(),
         scope,
         changes: Changes::default(),
         loops: Vec::new(),
@@ -395,7 +381,9 @@ struct Lowering<'a, 'd> {
     names: HashMap<LocalId, LocalName>,
     matched: HashMap<LocalId, go::Expr>,
     read: HashSet<LocalId>,
-    pointer: Option<LocalId>,
+    values: HashSet<LocalId>,
+    closing: HashMap<LocalId, Vec<go::Statement>>,
+    after: Vec<go::Statement>,
     scope: Scope,
     changes: Changes,
     loops: Vec<Enclosing>,
@@ -407,6 +395,7 @@ struct Called {
     before: Vec<go::Statement>,
     callee: go::Callee,
     arguments: Vec<go::Expr>,
+    after: Vec<go::Statement>,
 }
 
 struct Lifted {
@@ -431,6 +420,19 @@ fn form_of_closure(ty: &Type) -> Form {
     }
 }
 
+fn is_changing(call: &Call<Type>) -> bool {
+    let mut operands = call.operands().into_iter();
+    operands.any(|operand| matches!(operand.ty, Type::MutableReference(_)))
+}
+
+fn form_of_place(place: &Place<Type>) -> Form {
+    let forms = place.steps.iter().map(|step| match step {
+        Step::Field(..) => Form::Expression,
+        Step::Element(index) => form(index),
+    });
+    forms.max().unwrap_or(Form::Expression)
+}
+
 fn form(source: &Expr<Type>) -> Form {
     let operands = match &source.kind {
         Kind::Bool(_)
@@ -441,7 +443,9 @@ fn form(source: &Expr<Type>) -> Form {
         | Kind::Unit(_)
         | Kind::EmptyMap => Form::Expression,
         Kind::Local(_) => form_of_closure(&source.ty),
-        Kind::Borrow(operand)
+        Kind::MutableBorrow(Lent::Place(place)) => form_of_place(place),
+        Kind::MutableBorrow(Lent::Value(operand))
+        | Kind::Borrow(operand)
         | Kind::Clone(operand)
         | Kind::Dereference(operand)
         | Kind::Not(operand)
@@ -497,6 +501,7 @@ fn form(source: &Expr<Type>) -> Form {
             }
             (_, right) => form(left).max(right),
         },
+        Kind::Call(call) if is_changing(call) => return Form::ExpressionAfterStatements,
         Kind::Call(call) => {
             let forms = call.operands().into_iter().map(form);
             forms.max().unwrap_or(Form::Expression)
@@ -655,9 +660,10 @@ impl Lowering<'_, '_> {
         let last_shared = last_shared.unwrap_or(0);
         let lifted = lifted.into_iter().enumerate();
         let kept = lifted.map(|(index, (source, lifted, read_at))| {
-            let lifted = match index < last_call {
-                true => self.before_call(lifted),
-                false => lifted,
+            let lifted = match (index < last_call, &source.ty) {
+                (true, Type::MutableReference(_)) => self.settled(&source.ty, lifted),
+                (true, _) => self.before_call(lifted),
+                (false, _) => lifted,
             };
             let lifted = self.kept(&source.ty, lifted, read_at);
             let Lifted { before, value } =
@@ -680,7 +686,7 @@ impl Lowering<'_, '_> {
         match base {
             Base::Place(FieldPath { local, fields }) => {
                 let (before, values) = self.operands(sources.clone());
-                let root = self.value_of(*local);
+                let root = self.value_behind(*local);
                 let is_shared = self.is_shared(&root);
                 let values = sources.zip(values).map(|(source, value)| {
                     let lifted = Lifted {
@@ -716,16 +722,29 @@ impl Lowering<'_, '_> {
     }
 
     fn call(&mut self, source: &Call<Type>) -> Called {
-        let (before, mut arguments) = self.operands(source.operands());
+        let ((before, mut arguments), after) =
+            self.with_after(|lowering| lowering.operands(source.operands()));
         let (receiver, invoked) = match &source.callee {
             Callee::Function(function) => (None, function),
-            Callee::Method { method, .. } => (Some(arguments.remove(0)), method),
+            Callee::Method { receiver, method } => {
+                let value = match (&receiver.ty, arguments.remove(0)) {
+                    (Type::Object(_) | Type::Parameter(_), value @ go::Expr::Pointee(_)) => {
+                        go::Expr::Call {
+                            callee: go::Callee::Conversion(ty(self.support.named, &receiver.ty)),
+                            arguments: vec![value],
+                        }
+                    }
+                    (_, value) => value,
+                };
+                (Some(value), method)
+            }
             Callee::Value(_) => {
                 let callee = go::Callee::Value(Box::new(arguments.remove(0)));
                 return Called {
                     before,
                     callee,
                     arguments,
+                    after,
                 };
             }
         };
@@ -742,6 +761,7 @@ impl Lowering<'_, '_> {
             before,
             callee,
             arguments,
+            after,
         }
     }
 
@@ -1039,7 +1059,12 @@ impl Lowering<'_, '_> {
             Kind::Text(value) => plain(go::Expr::Text(value.clone())),
             Kind::Local(local) => plain(self.value_of(*local)),
             Kind::Unit(name) => plain(go::Expr::Constant(name.clone())),
-            Kind::Borrow(operand) | Kind::Dereference(operand) => self.value(operand),
+            Kind::Borrow(operand) => self.value(operand),
+            Kind::Dereference(operand) => {
+                let (value, _) = self.with_after(|lowering| lowering.pointee(operand));
+                value
+            }
+            Kind::MutableBorrow(lent) => self.lent(lent),
             Kind::Not(operand) => {
                 let Lifted { before, value } = self.value(operand);
                 let value = match &source.ty {
@@ -1156,6 +1181,7 @@ impl Lowering<'_, '_> {
                 }
             },
             Kind::Control(_) | Kind::Taking { .. } => self.held(source),
+            Kind::Call(call) if is_changing(call) => self.held(source),
             Kind::Closure(closure) => self.closure(closure),
             Kind::Call(call) => {
                 let called = self.call(call);
@@ -1479,10 +1505,21 @@ impl Lowering<'_, '_> {
     }
 
     fn immediate(&mut self, source: &Expr<Type>) -> Lifted {
-        let Kind::Taking { place, taking } = &source.kind else {
-            return self.value(source);
+        let Taken { lifted, after } = match &source.kind {
+            Kind::Taking { place, taking } => self.taken(place, taking),
+            Kind::Call(call) => {
+                let called = self.call(call);
+                let (callee, arguments) = (called.callee, called.arguments);
+                Taken {
+                    lifted: Lifted {
+                        before: called.before,
+                        value: go::Expr::Call { callee, arguments },
+                    },
+                    after: called.after,
+                }
+            }
+            _ => return self.value(source),
         };
-        let Taken { lifted, after } = self.taken(place, taking);
         if after.is_empty() {
             return lifted;
         }
@@ -1787,7 +1824,6 @@ mod tests {
                     functions: BTreeSet::new(),
                     receiver: Some(Receiver {
                         local: LocalId(0),
-                        passing: Passing::Value,
                         position,
                     }),
                     parameters: vec![LocalId(1)],
@@ -4525,5 +4561,174 @@ mod tests {
         let package = format!("p{}", RandomState::new().hash_one("package"));
         let file = &lower(&package.parse().unwrap(), &program).files[&ModuleId::ROOT];
         assert!(file.to_string().contains(expected), "{file}");
+    }
+
+    #[test]
+    fn when_lower_with_call_that_changes_its_argument_then_returns_values_in_the_order_of_rust() {
+        let cases = [
+            (
+                "mut a: u8",
+                "h(a, g(&mut a));",
+                "var value2 uint8 = a
+                var value uint8 = G(&a)
+                H(value2, value)",
+            ),
+            (
+                "mut a: u8",
+                "h(g(&mut a), a);",
+                "var value uint8 = G(&a)
+                H(value, a)",
+            ),
+            (
+                "mut a: u8",
+                "h(g(&mut a), g(&mut a));",
+                "var value uint8 = G(&a)
+                var value2 uint8 = G(&a)
+                H(value, value2)",
+            ),
+            (
+                "mut a: u8",
+                "let b = g(&mut a);",
+                "var b uint8 = G(&a)
+                _ = b",
+            ),
+            (
+                "mut a: u8, mut v: Vec<u8>",
+                "v[a as usize] = g(&mut a);",
+                "var value uint8 = G(&a)
+                v[uint(a)] = value",
+            ),
+            (
+                "mut a: u8",
+                "let p = &mut a; h(*p, g(&mut a));",
+                "var p *uint8 = &a
+                var value2 uint8 = *p
+                var value uint8 = G(&a)
+                H(value2, value)",
+            ),
+            ("mut a: u8, mut s: S", "s.n = g(&mut a);", "s.N = G(&a)"),
+            (
+                "a: &mut u8",
+                "if g(a) == 1 && g(a) == 2 { u(a); }",
+                "var value bool
+                var value2 uint8 = G(a)
+                if value2 == 1 {
+                    var value3 uint8 = G(a)
+                    value = value3 == 2
+                } else {
+                    value = false
+                }
+                if value {
+                    U(a)
+                }",
+            ),
+        ];
+        for (parameters, body, expected) in cases {
+            let source = format!(
+                "struct S {{ n: u8, t: String, v: Vec<u8> }} enum E {{ A(u8), B }}
+                fn g(a: &mut u8) -> u8 {{ *a }} fn h(a: u8, b: u8) -> u8 {{ a }} fn u(a: &mut u8) {{}}
+                fn i(a: &mut u8) -> usize {{ 0 }} fn k(a: &mut E) {{}} fn w(a: u8, b: &mut u8) {{}}
+                fn f({parameters}) {{ {body} }}"
+            );
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
+            let package = format!("p{}", RandomState::new().hash_one("package"));
+            let package: PackageName = package.parse().unwrap();
+            let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
+            let lines = file.lines().skip_while(|line| !line.starts_with("func F("));
+            let lines = lines.skip(1).take_while(|line| *line != "}");
+            let found: Vec<&str> = lines.map(str::trim).collect();
+            let expected: Vec<&str> = expected.lines().map(str::trim).collect();
+            assert_eq!(found, expected, "{body}");
+        }
+    }
+
+    #[test]
+    fn when_lower_with_reference_to_type_parameter_or_dyn_value_then_returns_calls_on_what_it_points_to()
+     {
+        let cases = [
+            (
+                "a: &mut Box<dyn T>",
+                "let b = a.n() + a.o();",
+                "var b uint8 = add(T(*a).N(), T(*a).O())
+                _ = b",
+            ),
+            (
+                "mut s: S<u8>",
+                "*s.y() = 2; k(s.y(), 3); k(&mut s.x, 4);",
+                "{
+                    var value uint8 = 2
+                    var value2 *uint8 = s.Y()
+                    *value2 = value
+                }
+                var value *uint8 = s.Y()
+                K(value, 3)
+                K(&s.X, 4)",
+            ),
+        ];
+        for (parameters, body, expected) in cases {
+            let source = format!(
+                "trait T {{ fn n(&self) -> u8; fn o(&self) -> u8 {{ 1 }} }} struct S<X> {{ x: X }} impl<X> S<X> {{ fn y(&mut self) -> &mut X {{ &mut self.x }} }} fn k<X>(a: &mut X, b: X) {{ *a = b; }} fn g(a: &mut u8) -> u8 {{ *a }}
+                fn f({parameters}) {{ {body} }}"
+            );
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
+            let package = format!("p{}", RandomState::new().hash_one("package"));
+            let package: PackageName = package.parse().unwrap();
+            let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
+            let lines = file.lines().skip_while(|line| !line.starts_with("func F("));
+            let lines = lines.skip(1).take_while(|line| *line != "}");
+            let found: Vec<&str> = lines.map(str::trim).collect();
+            let expected: Vec<&str> = expected.lines().map(str::trim).collect();
+            assert_eq!(found, expected, "{body}");
+        }
+    }
+
+    #[test]
+    fn when_lower_with_returned_value_of_a_changing_call_then_returns_it_directly() {
+        let cases = [
+            ("a: &mut u8", "g(a)", "return G(a)"),
+            ("a: &mut u8", "return g(a);", "return G(a)"),
+            (
+                "a: &mut E",
+                "match a { E::A(b) => g(b), E::N => 1 }",
+                "switch variant := (*a).(type) {
+                case EA:
+                    var b *uint8 = &variant.Field0
+                    var value uint8 = G(b)
+                    *a = variant
+                    return value
+                case EN:
+                    return 1
+                default:
+                    panic(\"unreachable\")
+                }",
+            ),
+        ];
+        for (parameters, body, expected) in cases {
+            let source = format!(
+                "enum E {{ A(u8), N }} fn g(a: &mut u8) -> u8 {{ *a }}
+                fn f({parameters}) -> u8 {{ {body} }}"
+            );
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
+            let package = format!("p{}", RandomState::new().hash_one("package"));
+            let package: PackageName = package.parse().unwrap();
+            let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
+            let lines = file.lines().skip_while(|line| !line.starts_with("func F("));
+            let lines = lines.skip(1).take_while(|line| *line != "}");
+            let found: Vec<&str> = lines.map(str::trim).collect();
+            let expected: Vec<&str> = expected.lines().map(str::trim).collect();
+            assert_eq!(found, expected, "{body}");
+        }
+    }
+
+    #[test]
+    fn when_lower_with_method_on_a_type_parameter_behind_a_reference_then_returns_a_conversion() {
+        let source =
+            "trait T { fn n(&self) -> u8; } fn f<X: T>(a: &mut X, b: X) -> u8 { a.n() + b.n() }";
+        let program = resolve(&parse(0, source).unwrap().items.into()).unwrap();
+        let package = format!("p{}", RandomState::new().hash_one("package"));
+        let package: PackageName = package.parse().unwrap();
+        let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
+        let expected = "return add(X(*a).N(), b.N())";
+        assert!(file.lines().any(|line| line.trim() == expected), "{file}");
     }
 }

@@ -11,6 +11,7 @@ use crate::resolve::generics::{BoundedParameter, Of};
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) enum Inferred {
     Reference(Slot),
+    MutableReference(Slot),
     Value(Value),
 }
 
@@ -187,6 +188,7 @@ pub(crate) enum Unsolved<'a> {
     Argument(Origin<'a>),
     Size(Origin<'a>),
     Closure(Origin<'a>),
+    MutableReference(Origin<'a>),
 }
 
 #[derive(Debug, PartialEq)]
@@ -223,6 +225,11 @@ impl<'a> Unknowns<'a> {
     pub(crate) fn reference(&mut self, line: usize, to: Inferred) -> Inferred {
         let origin = Origin { line, of: "&" };
         Inferred::Reference(self.slot(origin, Some(to)))
+    }
+
+    pub(crate) fn mutable_reference(&mut self, line: usize, to: Inferred) -> Slot {
+        let origin = Origin { line, of: "&mut" };
+        self.slot(origin, Some(to))
     }
 
     pub(crate) fn option(&mut self, origin: Origin<'a>, expected: Option<Inferred>) -> Slot {
@@ -364,6 +371,10 @@ impl<'a> Unknowns<'a> {
                 let to = self.declared(line, to, within);
                 self.reference(line, to)
             }
+            Type::MutableReference(to) => {
+                let to = self.declared(line, to, within);
+                Inferred::MutableReference(self.mutable_reference(line, to))
+            }
             Type::Option(inside) => {
                 let of = "Option";
                 let origin = Origin { line, of };
@@ -438,7 +449,7 @@ impl<'a> Unknowns<'a> {
 
     pub(crate) fn behind(&self, ty: Inferred) -> (usize, Value) {
         match self.found(ty) {
-            Inferred::Reference(to) => {
+            Inferred::Reference(to) | Inferred::MutableReference(to) => {
                 let (references, value) = self.behind(Inferred::Value(Value::Open(to)));
                 (references + 1, value)
             }
@@ -479,6 +490,7 @@ impl<'a> Unknowns<'a> {
             }
             (Inferred::Value(Value::Object(found)), Type::Object(id)) => found == *id,
             (Inferred::Reference(found), Type::Reference(ty))
+            | (Inferred::MutableReference(found), Type::MutableReference(ty))
             | (Inferred::Value(Value::Option(found)), Type::Option(ty))
             | (Inferred::Value(Value::Vec(found)), Type::Vec(ty))
             | (Inferred::Value(Value::Slice(found)), Type::Slice(ty)) => inside(found, ty),
@@ -524,6 +536,7 @@ impl<'a> Unknowns<'a> {
             }
             (Inferred::Value(Value::Open(left)), Inferred::Value(Value::Open(right)))
             | (Inferred::Reference(left), Inferred::Reference(right))
+            | (Inferred::MutableReference(left), Inferred::MutableReference(right))
             | (Inferred::Value(Value::Option(left)), Inferred::Value(Value::Option(right)))
             | (Inferred::Value(Value::Vec(left)), Inferred::Value(Value::Vec(right)))
             | (Inferred::Value(Value::Slice(left)), Inferred::Value(Value::Slice(right))) => {
@@ -604,7 +617,9 @@ impl<'a> Unknowns<'a> {
 
     fn leads_to(&self, ty: Inferred, slot: Slot) -> bool {
         match ty {
-            Inferred::Reference(next) | Inferred::Value(Value::Open(next)) => {
+            Inferred::Reference(next)
+            | Inferred::MutableReference(next)
+            | Inferred::Value(Value::Open(next)) => {
                 let ty = self.slots[next.0].ty;
                 next == slot || ty.is_some_and(|ty| self.leads_to(ty, slot))
             }
@@ -625,6 +640,9 @@ impl<'a> Unknowns<'a> {
             match *ty {
                 Type::Function { .. } if !["let", "&"].contains(&origin.of) => {
                     Err(Unsolved::Closure(origin))
+                }
+                Type::MutableReference(_) if !["let", "|..|"].contains(&origin.of) => {
+                    Err(Unsolved::MutableReference(origin))
                 }
                 _ => Ok(ty),
             }
@@ -668,6 +686,7 @@ impl Inferred {
     ) -> Result<Type, E> {
         Ok(match self {
             Inferred::Reference(to) => Type::Reference(slot(to)?),
+            Inferred::MutableReference(to) => Type::MutableReference(slot(to)?),
             Inferred::Value(Value::Bool) => Type::Bool,
             Inferred::Value(Value::Integer(integer)) => Type::Integer(integer),
             Inferred::Value(Value::OpenInteger(unknown)) => {

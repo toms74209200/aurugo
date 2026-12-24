@@ -12,17 +12,19 @@ use crate::program::{
     Arm, Binding, Case, Constant, Constructed, Control, Ends, Inside, Kind, LastArm, Let, LocalId,
     Number, Pattern, Statement, Storage, Tried,
 };
+use crate::resolve::inference::references::{Bound, Holding, Origin};
 use crate::resolve::inference::statements::{End, Evaluated, discarded};
 use crate::resolve::inference::{Inference, OpenExpr, OpenField, OpenVariant, positions};
 use crate::resolve::names::{NamedItem, Namespace};
 use crate::resolve::unknowns::{Inferred, Slot, Unknown, Unknowns, Value};
-use crate::resolve::{integer, written_tuple};
+use crate::resolve::{self, integer, written_tuple};
 use crate::syntax;
 
 #[derive(Clone, Copy)]
 enum Mode {
     Owned,
     Borrowed,
+    Changing,
     BehindUnsized,
 }
 
@@ -38,6 +40,7 @@ pub(super) struct Matched {
     ty: Inferred,
     mode: Mode,
     presence: Presence,
+    origin: Origin,
 }
 
 impl Matched {
@@ -46,7 +49,12 @@ impl Matched {
             ty,
             mode: Mode::Owned,
             presence: Presence::Always,
+            origin: Origin::OWN,
         }
+    }
+
+    pub(super) fn from(self, origin: Origin) -> Self {
+        Matched { origin, ..self }
     }
 
     fn behind_references(self, unknowns: &Unknowns) -> Self {
@@ -58,6 +66,11 @@ impl Matched {
                     mode: Mode::Borrowed,
                     ..self
                 }
+            }
+            Inferred::MutableReference(to) => {
+                let ty = Inferred::Value(Value::Open(to));
+                let mode = Mode::Changing;
+                Matched { ty, mode, ..self }.behind_references(unknowns)
             }
             Inferred::Value(_) => self,
         }
@@ -76,9 +89,14 @@ impl Matched {
             (Presence::InCase, Storage::Boxed) => Presence::InCaseBehindBox,
             (presence, _) => presence,
         };
+        let origin = match field.stored.storage {
+            Storage::Direct => self.origin,
+            Storage::Boxed => self.origin.held(Holding::Apart),
+        };
         Matched {
             ty: field.ty,
             presence,
+            origin,
             ..self
         }
     }
@@ -392,16 +410,21 @@ impl Inference<'_> {
         arms: &[syntax::Arm],
         expected: Option<Inferred>,
     ) -> Result<Evaluated, Error> {
-        let subject = Box::new(self.expr(subject, None)?);
+        let line_of_subject = subject.line;
+        let subject = self.expr(subject, None)?;
+        let ty = subject.ty;
+        let (subject, matched) = self.subject(line_of_subject, subject, ty)?;
         let [first, more @ ..] = arms else {
             return Ok(Evaluated {
-                statements: vec![discarded(*subject), Statement::Impossible],
+                statements: vec![discarded(subject), Statement::Impossible],
                 end: End::Never,
             });
         };
-        let first = self.arm(first, subject.ty, expected)?;
-        let more = more.iter().map(|arm| self.arm(arm, subject.ty, expected));
+        let bound_before = self.bound.len();
+        let first = self.arm(first, matched, expected)?;
+        let more = more.iter().map(|arm| self.arm(arm, matched, expected));
         let more: Vec<WrittenArm> = more.collect::<Result<_, _>>()?;
+        let subject = self.opened_by(line_of_subject, subject, bound_before)?;
         let end = more.iter().try_fold(first.body.ty(), |end, arm| {
             self.joined(arm.line, end, arm.body.ty())
         })?;
@@ -416,18 +439,13 @@ impl Inference<'_> {
         self.reads.extend(last.reads);
         let pattern = match last.pattern {
             pattern @ Pattern::Anything(_) if arms.is_empty() => {
-                let whole = match pattern.whole() {
-                    Whole::Unnamed => Some(self.hidden(subject.ty)),
-                    Whole::Named(local) => Some(local),
-                    Whole::TakenApart => None,
-                };
-                let value = *subject;
-                let bound = match whole {
-                    Some(local) => {
-                        let init = Some(value);
+                let bound = match pattern.whole() {
+                    Whole::Unnamed => {
+                        let local = self.hidden(subject.ty);
+                        let init = Some(subject);
                         Statement::Let(Let { local, init })
                     }
-                    None => Statement::Destructure { pattern, value },
+                    Whole::Named(_) | Whole::TakenApart => self.bound(pattern, subject),
                 };
                 let statements = [bound].into_iter().chain(last.body.statements);
                 return Ok(Evaluated {
@@ -445,7 +463,7 @@ impl Inference<'_> {
             }
         });
         let control = Control::Match {
-            subject,
+            subject: Box::new(subject),
             arms: arms.collect(),
             last: LastArm {
                 pattern,
@@ -458,7 +476,7 @@ impl Inference<'_> {
     fn arm(
         &mut self,
         source: &syntax::Arm,
-        subject: Inferred,
+        subject: Matched,
         expected: Option<Inferred>,
     ) -> Result<WrittenArm, Error> {
         let outside = self.visible.len();
@@ -485,12 +503,12 @@ impl Inference<'_> {
         &mut self,
         alternatives: &AtLeastOne<syntax::Pattern>,
         guard: Option<&syntax::Expr>,
-        subject: Inferred,
+        subject: Matched,
     ) -> Result<(Pattern<Inferred>, Option<Box<OpenExpr>>), Error> {
         let outside = self.visible.len();
         let overlaps = guard.map(|_| Vec::new());
         let overlaps_outside = std::mem::replace(&mut self.overlaps, overlaps);
-        let pattern = self.pattern(alternatives, Matched::new(subject), outside)?;
+        let pattern = self.pattern(alternatives, subject, outside)?;
         let overlaps = std::mem::replace(&mut self.overlaps, overlaps_outside);
         let guard = guard.zip(overlaps);
         let guard = guard.map(|(guard, overlaps)| self.guard(guard, &overlaps));
@@ -530,7 +548,7 @@ impl Inference<'_> {
             {
                 overlaps.push(Overlap {
                     line: alternative.line,
-                    binding: next.first_binding(),
+                    binding: next.bindings().first().copied(),
                 });
             }
             match (found, next) {
@@ -583,7 +601,7 @@ impl Inference<'_> {
                 let (ty, mode) = match self.unknowns.found(matched.ty) {
                     Inferred::Reference(slot) => (Inferred::Value(Value::Open(slot)), Mode::Owned),
                     ty @ Inferred::Value(Value::Str | Value::Slice(_)) => (ty, Mode::BehindUnsized),
-                    Inferred::Value(_) => {
+                    Inferred::Value(_) | Inferred::MutableReference(_) => {
                         let ty = self.unknowns.open(line);
                         let reference = self.unknowns.reference(line, ty);
                         self.same(line, matched.ty, reference)?;
@@ -597,21 +615,31 @@ impl Inference<'_> {
                 };
                 return self.alternative(inside, behind, outside);
             }
+            syntax::PatternForm::MutableReference(inside) => {
+                let ty = match self.unknowns.found(matched.ty) {
+                    Inferred::MutableReference(slot) => Inferred::Value(Value::Open(slot)),
+                    _ => {
+                        let ty = self.unknowns.open(line);
+                        let reference = self.unknowns.mutable_reference(line, ty);
+                        self.same(line, matched.ty, Inferred::MutableReference(reference))?;
+                        ty
+                    }
+                };
+                let mode = Mode::Owned;
+                let behind = Matched {
+                    ty,
+                    mode,
+                    ..matched
+                };
+                return self.alternative(inside, behind, outside);
+            }
             syntax::PatternForm::Captured {
                 capture,
                 name,
                 inside,
             } => {
-                let ty = match (capture, matched.mode) {
-                    (_, Mode::BehindUnsized)
-                    | (syntax::Capture::Itself, Mode::Owned)
-                    | (syntax::Capture::Value, _) => matched.ty,
-                    (syntax::Capture::Itself, Mode::Borrowed) | (syntax::Capture::Reference, _) => {
-                        self.unknowns.reference(line, matched.ty)
-                    }
-                };
                 let path = Vec::new();
-                let local = self.bound(line, name, ty, outside)?;
+                let local = self.captured_by((line, name), *capture, matched, outside)?;
                 let whole = Binding { path, local };
                 return Ok(match self.alternative(inside, matched, outside)? {
                     Pattern::Anything(bindings) => {
@@ -641,12 +669,9 @@ impl Inference<'_> {
                     let form = syntax::PatternForm::Path { path, fields };
                     return self.alternative(&syntax::Pattern { line, form }, matched, outside);
                 }
-                let ty = match matched.mode {
-                    Mode::Owned | Mode::BehindUnsized => matched.ty,
-                    Mode::Borrowed => self.unknowns.reference(line, matched.ty),
-                };
                 let path = Vec::new();
-                let local = self.bound(line, name, ty, outside)?;
+                let capture = syntax::Capture::Itself;
+                let local = self.captured_by((line, name), capture, matched, outside)?;
                 return Ok(Pattern::Anything(vec![Binding { path, local }]));
             }
             syntax::PatternForm::Tuple(written) => {
@@ -740,6 +765,8 @@ impl Inference<'_> {
                         }
                         let written = written(&declared)?;
                         let behind = behind.in_case();
+                        let origin = behind.origin.held(self.holding(ty));
+                        let behind = behind.from(origin);
                         let (bindings, inside) = self.fields_of(written, behind, outside)?;
                         Case::Variant {
                             of: Inferred::Value(ty),
@@ -772,6 +799,58 @@ impl Inference<'_> {
         };
         self.coerce(line, Inferred::Value(value), expected)?;
         Ok(Pattern::Cases(only(case)))
+    }
+
+    fn holding(&self, value: Value) -> Holding {
+        match value {
+            Value::Defined(id, _)
+                if let resolve::Inside::Variants(variants) =
+                    &self.items.declarations[id.0].inside
+                    && variants.len() > 1 =>
+            {
+                Holding::ByCopy
+            }
+            _ => Holding::Apart,
+        }
+    }
+
+    fn captured_by(
+        &mut self,
+        (line, name): (usize, &str),
+        capture: syntax::Capture,
+        matched: Matched,
+        outside: usize,
+    ) -> Result<LocalId, Error> {
+        let to = match (capture, matched.mode) {
+            (_, Mode::BehindUnsized) => return self.introduce(line, name, matched.ty, outside),
+            (syntax::Capture::MutableReference, _) | (syntax::Capture::Itself, Mode::Changing) => {
+                matched.ty
+            }
+            (syntax::Capture::Itself, Mode::Borrowed) | (syntax::Capture::Reference, _) => {
+                let ty = self.unknowns.reference(line, matched.ty);
+                return self.introduce(line, name, ty, outside);
+            }
+            (syntax::Capture::Itself, Mode::Owned) | (syntax::Capture::Value, _) => {
+                match self.unknowns.found(matched.ty) {
+                    Inferred::MutableReference(to) => Inferred::Value(Value::Open(to)),
+                    _ => return self.introduce(line, name, matched.ty, outside),
+                }
+            }
+        };
+        let reference = self.unknowns.mutable_reference(line, to);
+        let ty = Inferred::MutableReference(reference);
+        let local = self.introduce(line, name, ty, outside)?;
+        let origin = matched.origin;
+        self.bound.push(Bound {
+            line,
+            local,
+            reference,
+            origin,
+        });
+        if origin.holding > Holding::InPlace {
+            self.copied.insert(local, origin.root);
+        }
+        Ok(local)
     }
 
     fn number(&mut self, line: usize, source: &syntax::Number) -> Result<(Value, Number), Error> {
@@ -895,7 +974,7 @@ impl Inference<'_> {
         )
     }
 
-    fn bound(
+    fn introduce(
         &mut self,
         line: usize,
         name: &str,
@@ -2107,6 +2186,64 @@ mod tests {
                 resolve(&parse(0, &source).unwrap().items.into()),
                 Err(expected),
                 "{arms}"
+            );
+        }
+    }
+
+    #[test]
+    fn when_matching_with_mutable_reference_then_returns_the_type_of_each_changed_name() {
+        let byte = Type::Integer(Integer::U8);
+        let of_struct = Type::Defined(TypeId(0), vec![]);
+        let mutable = |ty: &Type| Type::MutableReference(Rc::new(ty.clone()));
+        let borrowed = |ty: &Type| Type::Reference(Rc::new(ty.clone()));
+        let cases = [
+            ("&mut S", "b", "*b = d;", mutable(&of_struct)),
+            ("&mut S", "S(b, _)", "*b = 1;", mutable(&byte)),
+            ("&mut S", "S(_, b)", "*b = &1;", mutable(&borrowed(&byte))),
+            ("&mut S", "S(ref mut b, _)", "*b = 1;", mutable(&byte)),
+            ("&mut S", "S(ref b, _)", "", borrowed(&byte)),
+            ("&mut S", "S(mut b, _)", "b = 1;", byte.clone()),
+            ("&mut S", "b @ S(..)", "*b = d;", mutable(&of_struct)),
+            ("&mut S", "&mut S(b, _)", "", byte.clone()),
+            ("&mut S", "&mut S(ref mut b, _)", "*b = 1;", mutable(&byte)),
+            ("&mut S", "S(_, &b)", "", byte.clone()),
+            ("&mut Option<&S>", "Some(S(b, _))", "", borrowed(&byte)),
+            ("S", "ref mut b", "*b = d;", mutable(&of_struct)),
+            ("S", "S(ref mut b, _)", "*b = 1;", mutable(&byte)),
+            ("&mut &str", "b", "*b = \"\";", mutable(&Type::Str)),
+        ];
+        for (ty, pattern, body, expected) in cases {
+            let source = format!(
+                "struct S(u8, &'static u8);
+                fn f(a: {ty}, d: S) {{ match a {{ {pattern} => {{ {body} }} _ => {{}} }} }}"
+            );
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
+            assert_eq!(
+                program.functions[0].locals[2].ty, expected,
+                "{ty} {pattern}"
+            );
+        }
+    }
+
+    #[test]
+    fn when_matching_with_mutable_reference_pattern_on_open_type_then_returns_its_later_type() {
+        let source = "fn f(a: &mut u8) { let c = |&mut b| { b; }; c(a); }";
+        let program = resolve(&parse(0, source).unwrap().items.into()).unwrap();
+        let mut locals = program.functions[0].locals.iter();
+        let found = locals.find(|local| local.name == "b").unwrap();
+        assert_eq!(found.ty, Type::Integer(Integer::U8));
+    }
+
+    #[test]
+    fn when_matching_with_pattern_of_a_mutable_reference_on_other_type_then_returns_its_line() {
+        for (ty, pattern) in [("u8", "&mut b"), ("&u8", "&mut b"), ("&mut u8", "&b")] {
+            let source = format!("fn f(a: {ty}) {{ match a {{\n{pattern} => {{}} }} }}");
+            let reason = Reason::Types;
+            let expected = Err(Error { line: 2, reason });
+            assert_eq!(
+                resolve(&parse(0, &source).unwrap().items.into()),
+                expected,
+                "{pattern} for {ty}"
             );
         }
     }

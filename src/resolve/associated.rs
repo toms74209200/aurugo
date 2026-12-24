@@ -8,6 +8,7 @@ use crate::resolve::names::{NamedItem, Names, Namespace};
 use crate::resolve::{
     AllItems, Associated, Conversion, Declaration, DeclaredFunction, DeclaredMethod, DeclaredTrait,
     Own, Owner, Signature, Source, Types, WrittenMethod, WrittenTrait, generics, ty, value_type,
+    without_mutable,
 };
 use crate::syntax;
 
@@ -274,7 +275,7 @@ pub(super) fn conversions<'a>(
         let (parameters, signature) = Signature::generic(types, declarations, &generics, &source)?;
         Ok(Conversion {
             source,
-            from: ty(types, from)?,
+            from: without_mutable((from.line(), "From"), ty(types, from)?)?,
             into,
             function: DeclaredFunction {
                 module: types.module,
@@ -311,6 +312,7 @@ fn words(ty: &syntax::Type) -> String {
             words.collect::<Vec<_>>().join("_")
         }
         syntax::Type::Slice { element, .. } => format!("slice_{}", words(element)),
+        syntax::Type::MutableReference { to, .. } => words(to),
         syntax::Type::Object(object) | syntax::Type::ReferenceToObject(object) => {
             object.of.name.name.clone()
         }
@@ -349,7 +351,7 @@ mod tests {
     use crate::error::{Error, Reason};
     use crate::names::ExportedName;
     use crate::parse::parse;
-    use crate::program::{Callee, Invoked, Kind, LocalId, Passing, Position, Receiver};
+    use crate::program::{Callee, Invoked, Kind, LocalId, Position, Receiver};
     use crate::resolve::resolve;
 
     #[test]
@@ -409,7 +411,6 @@ mod tests {
             let functions: Vec<_> = functions.collect();
             let receiver = position.map(|position| Receiver {
                 local: LocalId(0),
-                passing: Passing::Value,
                 position,
             });
             let expected = [(&ExportedName::from(name), receiver)];

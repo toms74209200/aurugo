@@ -32,6 +32,7 @@ impl Support<'_> {
                 | Type::Str
                 | Type::String
                 | Type::Object(_)
+                | Type::MutableReference(_)
                 | Type::Unit
                 | Type::Function { .. },
                 _,

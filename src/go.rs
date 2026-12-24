@@ -2472,6 +2472,25 @@ impl Expr {
         })
     }
 
+    pub(crate) fn target(&self) -> Option<Target> {
+        match self {
+            Expr::Local(name) => Some(Target::Variable(name.clone())),
+            Expr::Pointee(name) => Some(Target::Pointee(name.clone())),
+            Expr::Field { receiver, field } => Some(Target::Field {
+                of: Box::new(receiver.target()?),
+                field: field.clone(),
+            }),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn address(self) -> Expr {
+        match self {
+            Expr::Pointee(pointer) => Expr::Local(pointer),
+            place => Expr::Pointer(Box::new(place)),
+        }
+    }
+
     pub(crate) fn is_place(&self) -> bool {
         match self {
             Expr::Local(_) | Expr::Pointee(_) => true,
@@ -4888,6 +4907,47 @@ func F() {
         ];
         for (ty, expected) in cases {
             assert_eq!(ty.to_string(), expected);
+        }
+    }
+
+    #[test]
+    fn when_target_with_each_expression_then_returns_it_only_for_places() {
+        let local = || Expr::Local(Scope::default().introduce("a"));
+        let pointee = || Expr::Pointee(Scope::default().introduce("a"));
+        let field = |receiver| Expr::Field {
+            receiver: Box::new(receiver),
+            field: Member::Value,
+        };
+        let cases = [
+            (local(), true),
+            (pointee(), true),
+            (field(field(local())), true),
+            (field(pointee()), true),
+            (Expr::Bool(true), false),
+            (field(Expr::Unboxed(Box::new(local()))), false),
+        ];
+        for (place, is_target) in cases {
+            let target = place.target().map(|target| Expr::from(&target));
+            assert_eq!(target, is_target.then_some(place));
+        }
+    }
+
+    #[test]
+    fn when_address_with_each_place_then_returns_the_pointer_to_it() {
+        let name = || Scope::default().introduce("a");
+        let cases = [
+            (Expr::Local(name()), "&a"),
+            (Expr::Pointee(name()), "a"),
+            (
+                Expr::Field {
+                    receiver: Box::new(Expr::Pointee(name())),
+                    field: Member::Value,
+                },
+                "&a.value",
+            ),
+        ];
+        for (place, expected) in cases {
+            assert_eq!(place.address().to_string(), expected);
         }
     }
 }

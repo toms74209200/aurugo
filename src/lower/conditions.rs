@@ -1,11 +1,12 @@
 use crate::at_least_one::AtLeastOne;
 use crate::go;
-use crate::lower::matching::{Assertions, Introduction, Reading, Test, conjuncts, joined, unread};
+use crate::lower::matching::{Introduction, Reading, Test, conjuncts, joined, unread};
 use crate::lower::statements::Destination;
 use crate::lower::{Form, Lifted, Lowering, form};
 use crate::primitive::Logical;
 use crate::program::{
-    Block, Case, Checked, Condition, Expr, Kind, LocalId, MatchedValue, Statement, Type, Usage,
+    Block, Case, Checked, Condition, Expr, Kind, Lent, LocalId, MatchedValue, Place, Statement,
+    Step, Type, Usage,
 };
 
 type Statements = Vec<go::Statement>;
@@ -50,6 +51,10 @@ fn is_place(source: &Expr<Type>) -> bool {
         }
         | Kind::Borrow(inside)
         | Kind::Dereference(inside) => is_place(inside),
+        Kind::MutableBorrow(Lent::Place(Place { steps, .. })) => {
+            let mut steps = steps.iter();
+            steps.all(|step| matches!(step, Step::Field(..)))
+        }
         Kind::Tuple(parts) => parts.iter().all(is_place),
         _ => false,
     }
@@ -58,7 +63,7 @@ fn is_place(source: &Expr<Type>) -> bool {
 fn is_bound_apart(cases: &AtLeastOne<Case<Type>>) -> bool {
     match cases.more.is_empty() {
         true => cases.first.inside().into_iter().any(is_bound_apart),
-        false => cases.first.first_binding().is_some(),
+        false => !cases.first.bindings().is_empty(),
     }
 }
 
@@ -92,12 +97,12 @@ fn unless(condition: go::Expr, then: Statements) -> go::Statement {
 impl<'a, 'd> Lowering<'a, 'd> {
     pub(super) fn matched(&mut self, source: &MatchedValue<Type>) -> Check {
         let MatchedValue { value, cases } = source;
-        let lifted = self.value(value);
+        let bound: Vec<LocalId> = cases.iter().flat_map(Case::bindings).collect();
+        let (lifted, mut assertions) = self.subject(value, &bound);
         let Lifted {
             before,
             value: place,
         } = self.apart(&value.ty, lifted, Reading::WhereItStands);
-        let mut assertions = Assertions::default();
         let tests = self.tests(&mut assertions, cases, &place);
         let read = tests.iter().flat_map(Test::read).chain(assertions.read());
         let discard = unread(&place, read);
@@ -972,6 +977,160 @@ mod tests {
             let end = ["return x > 1", "} else {", "return false", "}"];
             let expected: Vec<&str> = expected.chain(end).collect();
             assert_eq!(found, expected, "{value}");
+        }
+    }
+
+    #[test]
+    fn when_branches_with_changed_bindings_then_returns_the_variant_stored_after_each_change() {
+        let cases = [
+            (
+                "a: &mut S",
+                "if let Some(D::L(b, _)) = &mut a.o { *b = 1; }",
+                "asDL, isDL := a.O.value.(DL)
+                if a.O.some && isDL {
+                    var b *uint8 = &asDL.Field0
+                    *b = 1
+                    a.O.value = asDL
+                }",
+            ),
+            (
+                "a: &mut Option<u8>",
+                "if let Some(b) = a { *b = 1; }",
+                "if a.some {
+                    var b *uint8 = &a.value
+                    *b = 1
+                }",
+            ),
+            (
+                "a: &mut E",
+                "let E::A(b) = a else { return; }; u(b);",
+                "asEA, isEA := (*a).(EA)
+                if !isEA {
+                    return
+                }
+                var b *uint8 = &asEA.Field0
+                U(b)
+                *a = asEA",
+            ),
+            (
+                "a: &mut E",
+                "while let E::A(b) = a { *b = 1; *a = E::N; }",
+                "for {
+                    asEA, isEA := (*a).(EA)
+                    if !isEA {
+                        break
+                    }
+                    var b *uint8 = &asEA.Field0
+                    *b = 1
+                    *a = asEA
+                    *a = EN{}
+                }",
+            ),
+            (
+                "a: &mut E",
+                "let b = matches!(a, E::A(c) if *c == 1);",
+                "asEA, isEA := (*a).(EA)
+                var b bool = isEA && asEA.Field0 == 1
+                _ = b",
+            ),
+            (
+                "a: &mut E, b: &mut E",
+                "if let E::A(c) = a && let E::A(d) = b { w(c, d); }",
+                "asEA, isEA := (*a).(EA)
+                asEA2, isEA2 := (*b).(EA)
+                if isEA && isEA2 {
+                    var c *uint8 = &asEA.Field0
+                    var d *uint8 = &asEA2.Field0
+                    W(c, d)
+                    *a = asEA
+                    *b = asEA2
+                }",
+            ),
+            (
+                "a: &mut E",
+                "if let E::P { c, .. } = a { if let D::L(d, _) = c { *d = 1; } }",
+                "asEP, isEP := (*a).(EP)
+                if isEP {
+                    var c *D = &asEP.C
+                    asDL, isDL := (*c).(DL)
+                    if isDL {
+                        var d *uint8 = &asDL.Field0
+                        *d = 1
+                        *c = asDL
+                        *a = asEP
+                    }
+                }",
+            ),
+            (
+                "a: &mut Option<(u8, u8)>",
+                "if let Some((b, c)) = a { *b = *c; }",
+                "if a.some {
+                    var b *uint8 = &a.value.Field0
+                    var c uint8 = a.value.Field1
+                    *b = c
+                }",
+            ),
+        ];
+        for (parameters, body, expected) in cases {
+            let source = format!(
+                "enum E {{ A(u8), P {{ b: u8, c: D }}, N }} enum D {{ L(u8, u8), O }} struct S {{ e: E, n: u8, o: Option<D> }}
+                fn u(a: &mut u8) {{}} fn g(a: &mut u8) -> u8 {{ *a }} fn w(a: &mut u8, b: &mut u8) {{}}
+                fn k(a: &mut E) -> &mut E {{ a }} fn i(a: &mut u8) -> usize {{ 0 }} fn m() -> E {{ E::N }}
+                fn f({parameters}) {{ {body} }}"
+            );
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
+            let package = format!("p{}", RandomState::new().hash_one("package"));
+            let package: PackageName = package.parse().unwrap();
+            let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
+            let lines = file.lines().skip_while(|line| !line.starts_with("func F("));
+            let lines = lines.skip(1).take_while(|line| *line != "}");
+            let found: Vec<&str> = lines.map(str::trim).collect();
+            let expected: Vec<&str> = expected.lines().map(str::trim).collect();
+            assert_eq!(found, expected, "{body}");
+        }
+    }
+
+    #[test]
+    fn when_branches_with_mutable_references_in_a_chain_then_returns_one_test_only_for_fields() {
+        let cases = [
+            (
+                "a: &mut Option<u8>, s: &mut S",
+                "if let Some(b) = a && let Some(c) = &mut s.o { *b = *c; *c = 1; }",
+                "if a.some && s.O.some {
+                    var b *uint8 = &a.value
+                    var c *uint8 = &s.O.value
+                    *b = *c
+                    *c = 1
+                }",
+            ),
+            (
+                "a: &mut Option<u8>, v: &mut Vec<Option<u8>>",
+                "if let Some(b) = a && let Some(c) = &mut v[0] { *b = *c; *c = 1; }",
+                "if a.some {
+                    var b *uint8 = &a.value
+                    var value *Option[uint8] = &(*v)[0]
+                    if value.some {
+                        var c *uint8 = &value.value
+                        *b = *c
+                        *c = 1
+                    }
+                }",
+            ),
+        ];
+        for (parameters, body, expected) in cases {
+            let source = format!(
+                "struct S {{ n: u8, o: Option<u8> }}
+                fn f({parameters}) {{ {body} }}"
+            );
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
+            let package = format!("p{}", RandomState::new().hash_one("package"));
+            let package: PackageName = package.parse().unwrap();
+            let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
+            let lines = file.lines().skip_while(|line| !line.starts_with("func F("));
+            let lines = lines.skip(1).take_while(|line| *line != "}");
+            let found: Vec<&str> = lines.map(str::trim).collect();
+            let expected: Vec<&str> = expected.lines().map(str::trim).collect();
+            assert_eq!(found, expected, "{body}");
         }
     }
 }

@@ -3,8 +3,7 @@ use crate::error::{Error, Reason};
 use crate::program::{
     Block, Checked, Condition, Control, Expr, Kind, MatchedValue, Pattern, Statement,
 };
-use crate::resolve::inference::matching::Matched;
-use crate::resolve::inference::statements::{End, Evaluated, bound};
+use crate::resolve::inference::statements::{End, Evaluated};
 use crate::resolve::inference::{Inference, OpenExpr};
 use crate::resolve::unknowns::{Inferred, Unknown, Value};
 use crate::syntax;
@@ -33,14 +32,20 @@ impl Inference<'_> {
                                 alternatives,
                                 value,
                             } = &**matched;
+                            let line = value.line;
                             let value = self.expr(value, None)?;
+                            let ty = value.ty;
+                            let (value, subject) = self.subject(line, value, ty)?;
                             let outside = self.visible.len();
-                            match self.pattern(alternatives, Matched::new(value.ty), outside)? {
+                            let bound_before = self.bound.len();
+                            let pattern = self.pattern(alternatives, subject, outside)?;
+                            let value = self.opened_by(line, value, bound_before)?;
+                            match pattern {
                                 Pattern::Cases(cases) => {
                                     Checked::Matches(MatchedValue { value, cases })
                                 }
                                 pattern @ Pattern::Anything(_) => {
-                                    before.push(bound(pattern, value));
+                                    before.push(self.bound(pattern, value));
                                     return Ok((conditions, before));
                                 }
                             }
@@ -117,14 +122,19 @@ impl Inference<'_> {
             return Err(Error { line, reason });
         };
         let outside = self.visible.len();
-        let statement = match self.alternative(pattern, Matched::new(ty), outside)? {
+        let line = pattern.line;
+        let (value, subject) = self.subject(line, value, ty)?;
+        let bound_before = self.bound.len();
+        let pattern = self.alternative(pattern, subject, outside)?;
+        let value = self.opened_by(line, value, bound_before)?;
+        let statement = match pattern {
             Pattern::Cases(cases) => {
                 self.reads.extend(read_otherwise);
                 let matched = MatchedValue { value, cases };
                 let otherwise = otherwise.into();
                 Statement::Unless { matched, otherwise }
             }
-            pattern @ Pattern::Anything(_) => bound(pattern, value),
+            pattern @ Pattern::Anything(_) => self.bound(pattern, value),
         };
         Ok(statement.into())
     }
@@ -137,9 +147,12 @@ impl Inference<'_> {
         }: &syntax::Matched,
         guard: Option<&syntax::Expr>,
     ) -> Result<OpenExpr, Error> {
+        let line = value.line;
         let value = self.expr(value, None)?;
+        let ty = value.ty;
+        let (value, subject) = self.subject(line, value, ty)?;
         let outside = self.visible.len();
-        let (pattern, guard) = self.guarded(alternatives, guard, value.ty)?;
+        let (pattern, guard) = self.guarded(alternatives, guard, subject)?;
         self.visible.truncate(outside);
         let ty = Inferred::Value(Value::Bool);
         let kind = match pattern {
@@ -153,7 +166,7 @@ impl Inference<'_> {
                     Box::new(Expr { ty, kind })
                 };
                 Kind::Control(Control::Block(Block {
-                    statements: vec![bound(pattern, value)],
+                    statements: vec![self.bound(pattern, value)],
                     value: Some(guard.unwrap_or_else(always)),
                 }))
             }
