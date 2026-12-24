@@ -20,7 +20,8 @@ use crate::lower::places::Taken;
 use crate::lower::statements::Destination;
 use crate::names::{ExportedName, HelperName, LocalName, Package, PackageName, Scope};
 use crate::primitive::{
-    Ability, Arithmetic, Bitwise, Derived, Division, Equality, Integer, Logical, Operator, Sign,
+    Ability, Arithmetic, Bitwise, Derived, Direction, Division, Equality, Integer, Logical,
+    Operator, Sign,
 };
 use crate::program::{
     Base, Call, Callee, Content, Definition, Expr, Failure, FieldPath, Function, Interface, Kind,
@@ -646,7 +647,11 @@ impl Lowering<'_, '_> {
         calculated: &Type,
         operands: [go::Expr; 2],
     ) -> go::Expr {
-        let type_argument = type_argument(calculated, &operands);
+        let typed = match operator {
+            Arithmetic::Shift(_) => &operands[..1],
+            _ => &operands,
+        };
+        let type_argument = type_argument(calculated, typed);
         let [left, right] = operands;
         let helper = match (operator, &right, type_argument) {
             (Arithmetic::Divide(operator), go::Expr::Integer { sign, magnitude }, None)
@@ -686,11 +691,41 @@ impl Lowering<'_, '_> {
                     right: Box::new(right),
                 };
             }
+            (
+                Arithmetic::Shift(direction),
+                go::Expr::Integer {
+                    sign: Sign::Positive,
+                    magnitude,
+                },
+                None,
+            ) if !left.is_constant()
+                && matches!(calculated, Type::Integer(integer) if *magnitude < integer.width()) =>
+            {
+                return go::Expr::Shifted {
+                    direction,
+                    value: Box::new(left),
+                    count: *magnitude,
+                };
+            }
+            (Arithmetic::Shift(Direction::Left), ..) => HelperName::Shl,
+            (Arithmetic::Shift(Direction::Right), ..) => HelperName::Shr,
             (Arithmetic::Add, ..) => HelperName::Add,
             (Arithmetic::Subtract, ..) => HelperName::Sub,
             (Arithmetic::Multiply, ..) => HelperName::Mul,
             (Arithmetic::Divide(Division::Quotient), ..) => HelperName::Div,
             (Arithmetic::Divide(Division::Remainder), ..) => HelperName::Rem,
+        };
+        let right = match (operator, &right) {
+            (Arithmetic::Shift(_), go::Expr::Integer { sign, magnitude })
+                if *magnitude > Integer::Isize.largest_on_every_platform() =>
+            {
+                let count = match sign {
+                    Sign::Positive => Integer::U64,
+                    Sign::Negative => Integer::I64,
+                };
+                converted(right, go::Type::Integer(count))
+            }
+            _ => right,
         };
         self.support.helpers.insert(helper);
         go::Expr::Call {
@@ -2415,6 +2450,33 @@ mod tests {
         ];
         for (calculation, expected) in cases {
             let source = format!("fn f(a: u8, b: u8) -> u8 {{ {calculation} }}");
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
+            let lowered = function(&mut Support::default(), &program.functions[0]);
+            let is_expected = matches!(&lowered.body[..], [go::Statement::Return(Some(value))] if value.to_string() == expected);
+            assert!(is_expected, "{calculation}: {:?}", lowered.body);
+        }
+    }
+
+    #[test]
+    fn when_lower_with_shift_then_returns_operator_only_where_it_cannot_panic() {
+        let cases = [
+            ("a << 0", "a << 0"),
+            ("a >> &7", "a >> 7"),
+            ("a << 8", "shl(a, 8)"),
+            ("a >> -1", "shr(a, -1)"),
+            ("a >> 2147483647", "shr(a, 2147483647)"),
+            ("a >> 2147483648u32", "shr(a, uint64(2147483648))"),
+            ("a << -2147483648", "shl(a, int64(-2147483648))"),
+            ("a << n", "shl(a, n)"),
+            ("1 << 3", "shl[uint8](1, 3)"),
+            ("1 >> n", "shr[uint8](1, n)"),
+            ("!0 << 1", "shl(^uint8(0), 1)"),
+            ("!a >> 1 << 2", "^a >> 1 << 2"),
+            ("a | a << 3", "a | a<<3"),
+            ("(a | a) >> 3", "(a | a) >> 3"),
+        ];
+        for (calculation, expected) in cases {
+            let source = format!("fn f(a: u8, n: i64) -> u8 {{ {calculation} }}");
             let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
             let lowered = function(&mut Support::default(), &program.functions[0]);
             let is_expected = matches!(&lowered.body[..], [go::Statement::Return(Some(value))] if value.to_string() == expected);

@@ -13,6 +13,15 @@ pub(crate) enum Integer {
 }
 
 impl Integer {
+    pub(crate) fn width(self) -> u128 {
+        match self {
+            Integer::I8 | Integer::U8 => 8,
+            Integer::I16 | Integer::U16 => 16,
+            Integer::I32 | Integer::U32 => 32,
+            Integer::I64 | Integer::U64 | Integer::Isize | Integer::Usize => 64,
+        }
+    }
+
     pub(crate) fn largest_on_every_platform(self) -> u128 {
         let bits = match self {
             Integer::I8 => 7,
@@ -83,6 +92,7 @@ pub(crate) enum Arithmetic {
     Multiply,
     Divide(Division),
     Bitwise(Bitwise),
+    Shift(Direction),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -90,6 +100,12 @@ pub(crate) enum Bitwise {
     And,
     Or,
     ExclusiveOr,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum Direction {
+    Left,
+    Right,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -158,6 +174,25 @@ pub(crate) enum Ending {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn when_width_with_each_integer_then_returns_the_bits_of_rust() {
+        let cases = [
+            (Integer::I8, i8::BITS),
+            (Integer::U8, u8::BITS),
+            (Integer::I16, i16::BITS),
+            (Integer::U16, u16::BITS),
+            (Integer::I32, i32::BITS),
+            (Integer::U32, u32::BITS),
+            (Integer::I64, i64::BITS),
+            (Integer::U64, u64::BITS),
+            (Integer::Isize, isize::BITS),
+            (Integer::Usize, usize::BITS),
+        ];
+        for (integer, expected) in cases {
+            assert_eq!(integer.width(), expected.into(), "{integer:?}");
+        }
+    }
 
     #[test]
     fn when_largest_with_each_integer_then_returns_a_value_that_go_can_hold() {

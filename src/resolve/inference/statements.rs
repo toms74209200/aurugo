@@ -1,5 +1,5 @@
 use crate::error::{Error, Reason};
-use crate::primitive::{Arithmetic, Bitwise, Division};
+use crate::primitive::{Arithmetic, Bitwise, Direction, Division};
 use crate::program::{
     Block, Call, Callee, Change, Control, Expr, Kind, Let, LocalId, Lookup, LoopForm, LoopId,
     Parts, Pattern, Place, Statement, Step, Taking,
@@ -22,6 +22,8 @@ fn assigning(operator: Arithmetic) -> &'static str {
         Arithmetic::Bitwise(Bitwise::And) => "&=",
         Arithmetic::Bitwise(Bitwise::Or) => "|=",
         Arithmetic::Bitwise(Bitwise::ExclusiveOr) => "^=",
+        Arithmetic::Shift(Direction::Left) => "<<=",
+        Arithmetic::Shift(Direction::Right) => ">>=",
     }
 }
 
@@ -875,7 +877,9 @@ mod tests {
 
     #[test]
     fn when_place_with_each_operator_then_returns_error_with_the_one_written() {
-        for operator in ["=", "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^="] {
+        for operator in [
+            "=", "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=", "<<=", ">>=",
+        ] {
             let source = format!("fn g() -> u8 {{ 1 }} fn f() {{\ng() {operator} 1; }}");
             let expected = Error {
                 line: 2,
@@ -1088,6 +1092,8 @@ mod tests {
             ("a: bool", "a += 1", Reason::Types),
             ("a: u8", "a += true", Reason::Types),
             ("a: u8", "a &= true", Reason::Types),
+            ("a: u8", "a <<= true", Reason::Types),
+            ("a: bool", "a >>= 1", Reason::Types),
             ("a: bool", "a |= 1", Reason::Types),
             ("a: String", "a ^= a", Reason::Types),
         ];

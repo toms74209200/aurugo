@@ -7,8 +7,8 @@ use crate::library::{Constructor, LibraryType, NEW_BOX, Shared};
 use crate::modules::ModuleId;
 use crate::names::{ExportedName, HelperName, LocalName, Package, PackageName, Predeclared};
 use crate::primitive::{
-    Ability, Bitwise, Derived, Division, Ending, Equality, Integer, Logical, Operator, Ordering,
-    Sign, Stream, Width,
+    Ability, Bitwise, Derived, Direction, Division, Ending, Equality, Integer, Logical, Operator,
+    Ordering, Sign, Stream, Width,
 };
 
 #[derive(Debug, PartialEq)]
@@ -374,6 +374,11 @@ pub(crate) enum Expr {
         operator: Bitwise,
         left: Box<Expr>,
         right: Box<Expr>,
+    },
+    Shifted {
+        direction: Direction,
+        value: Box<Expr>,
+        count: u128,
     },
     Complement(Box<Expr>),
     Struct {
@@ -944,6 +949,24 @@ impl HelperName {
 		panic("attempt to negate with overflow")
 	}
 	return -a
+}"#,
+            ),
+            HelperName::Shl => (
+                "returns a << count, or panics if T does not have more than count bits.",
+                r#"[T, N integer](a T, count N) T {
+	if count < 0 || T(1)<<count == 0 {
+		panic("attempt to shift left with overflow")
+	}
+	return a << count
+}"#,
+            ),
+            HelperName::Shr => (
+                "returns a >> count, or panics if T does not have more than count bits.",
+                r#"[T, N integer](a T, count N) T {
+	if count < 0 || T(1)<<count == 0 {
+		panic("attempt to shift right with overflow")
+	}
+	return a >> count
 }"#,
             ),
             HelperName::StrictAnd => (
@@ -1939,6 +1962,15 @@ impl Expr {
                 left: changed(left),
                 right: changed(right),
             },
+            Expr::Shifted {
+                direction,
+                value,
+                count,
+            } => Expr::Shifted {
+                direction,
+                value: changed(value),
+                count,
+            },
             Expr::Complement(inside) => Expr::Complement(changed(inside)),
             Expr::Struct { item, fields } => {
                 let fields = fields.into_iter();
@@ -2017,6 +2049,7 @@ impl Expr {
                 std::iter::once(&**first).chain(more.iter()).collect()
             }
             Expr::Division { dividend, .. } => vec![dividend],
+            Expr::Shifted { value, .. } => vec![value],
             Expr::Formatted(format) => format.iter().flat_map(Format::arguments).collect(),
             Expr::Struct { fields, .. } => fields.iter().map(|(_, value)| value).collect(),
             Expr::Field { receiver, .. } => vec![receiver],
@@ -2033,7 +2066,7 @@ impl Expr {
             Expr::Binary { operator, .. } => notation(*operator).0,
             Expr::Joined { operator, .. } => notation(Operator::Logical(*operator)).0,
             Expr::Concatenated { .. } => Precedence::Sum,
-            Expr::Division { .. } => Precedence::Product,
+            Expr::Division { .. } | Expr::Shifted { .. } => Precedence::Product,
             Expr::Bitwise { operator, .. } => bitwise(*operator).0,
             _ => Precedence::Primary,
         }
@@ -2155,6 +2188,27 @@ impl Expr {
                     symbol,
                     first: left,
                     more: vec![right],
+                };
+                infix.write(f, context, depth, place)
+            }
+            Expr::Shifted {
+                direction,
+                value,
+                count,
+            } => {
+                let count = Expr::Integer {
+                    sign: Sign::Positive,
+                    magnitude: *count,
+                };
+                let infix = Infix {
+                    whole: self,
+                    tighter: Precedence::Unary,
+                    symbol: match direction {
+                        Direction::Left => "<<",
+                        Direction::Right => ">>",
+                    },
+                    first: value,
+                    more: vec![&count],
                 };
                 infix.write(f, context, depth, place)
             }
@@ -3292,6 +3346,8 @@ func F() {
             (HelperName::Div, "div"),
             (HelperName::Rem, "rem"),
             (HelperName::Neg, "neg"),
+            (HelperName::Shl, "shl"),
+            (HelperName::Shr, "shr"),
             (HelperName::StrictAnd, "strictAnd"),
             (HelperName::StrictOr, "strictOr"),
             (HelperName::ElementAt, "elementAt"),
@@ -3651,6 +3707,14 @@ func F() {
                     right: boxed(),
                 },
                 "elementAt(a, b) & elementAt(a, b)",
+            ),
+            (
+                Expr::Shifted {
+                    direction: Direction::Right,
+                    value: boxed(),
+                    count: 2,
+                },
+                "elementAt(a, b) >> 2",
             ),
             (
                 Expr::Joined {

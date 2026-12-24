@@ -31,8 +31,8 @@ mod tests {
     use crate::at_least_one::AtLeastOne;
     use crate::error::Reason;
     use crate::primitive::{
-        Arithmetic, Bitwise, Division, Ending, Equality, Limit, Logical, Operator, Ordering, Sign,
-        Stream,
+        Arithmetic, Bitwise, Direction, Division, Ending, Equality, Limit, Logical, Operator,
+        Ordering, Sign, Stream,
     };
     use crate::syntax::{
         Argument, Arm, Block, Bound, BoundArgument, Bounded, Capture, Content, Definition,
@@ -546,6 +546,8 @@ mod tests {
             ("&=", Arithmetic::Bitwise(Bitwise::And)),
             ("|=", Arithmetic::Bitwise(Bitwise::Or)),
             ("^=", Arithmetic::Bitwise(Bitwise::ExclusiveOr)),
+            ("<<=", Arithmetic::Shift(Direction::Left)),
+            (">>=", Arithmetic::Shift(Direction::Right)),
         ];
         for (symbol, operator) in cases {
             let file = parse(0, &format!("fn f() {{ a {symbol} b }}")).unwrap();
@@ -2107,14 +2109,21 @@ mod tests {
         let or = |left, right| calculated(Arithmetic::Bitwise(Bitwise::Or), left, right);
         let different =
             |left, right| calculated(Arithmetic::Bitwise(Bitwise::ExclusiveOr), left, right);
-        let sum = calculated(Arithmetic::Add, b(), c());
+        let left = |value, count| calculated(Arithmetic::Shift(Direction::Left), value, count);
+        let right = |value, count| calculated(Arithmetic::Shift(Direction::Right), value, count);
+        let sum = || calculated(Arithmetic::Add, b(), c());
         let equal = expr(Kind::Binary {
             operator: Operator::Equality(Equality::Equal),
             left: or(a(), b()),
             right: and(b(), c()),
         });
         let cases = [
-            ("a & b + c", and(a(), sum)),
+            ("a & b + c", and(a(), sum())),
+            ("a << b + c", left(a(), sum())),
+            ("a >> b << c", left(right(a(), b()), c())),
+            ("a & b >> c", and(a(), right(b(), c()))),
+            ("a << b & c", and(left(a(), b()), c())),
+            ("a >>b", right(a(), b())),
             ("a ^ b & c", different(a(), and(b(), c()))),
             ("a & b ^ c", different(and(a(), b()), c())),
             ("a | b ^ c", or(a(), different(b(), c()))),

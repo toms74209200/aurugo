@@ -184,6 +184,8 @@ names_of_go!(
         Div "div",
         Rem "rem",
         Neg "neg",
+        Shl "shl",
+        Shr "shr",
         StrictAnd "strictAnd",
         StrictOr "strictOr",
         ElementAt "elementAt",
@@ -219,7 +221,9 @@ impl HelperName {
             | HelperName::Mul
             | HelperName::Div
             | HelperName::Rem
-            | HelperName::Neg => true,
+            | HelperName::Neg
+            | HelperName::Shl
+            | HelperName::Shr => true,
             HelperName::StrictAnd
             | HelperName::StrictOr
             | HelperName::ElementAt

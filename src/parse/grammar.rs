@@ -12,8 +12,8 @@ use crate::parse::token::{
     position, string, symbol, word,
 };
 use crate::primitive::{
-    Arithmetic, Bitwise, Division, Ending, Equality, Limit, Logical, Operator, Ordering, Sign,
-    Stream,
+    Arithmetic, Bitwise, Direction, Division, Ending, Equality, Limit, Logical, Operator, Ordering,
+    Sign, Stream,
 };
 use crate::syntax::{
     Argument, Arm, AssociatedFunction, Block, Bound, BoundArgument, Bounded, Capture, Content,
@@ -1249,6 +1249,12 @@ fn assignment(named: Rule<Kind>, input: Input<'_>) -> Parsed<'_, Expr> {
         map(symbol("|="), of_bits(Bitwise::Or)),
         map(symbol("^="), of_bits(Bitwise::ExclusiveOr)),
     ));
+    let shift = |direction| move |()| Some(Arithmetic::Shift(direction));
+    let shift_right = sequence((symbol(">>="), symbol(">="), symbol("=")), |_| ());
+    let of_shifts = either((
+        map(symbol("<<="), shift(Direction::Left)),
+        map(shift_right, shift(Direction::Right)),
+    ));
     let of_numbers = either((
         map(symbol("+="), |()| Some(Arithmetic::Add)),
         map(symbol("-="), |()| Some(Arithmetic::Subtract)),
@@ -1260,7 +1266,7 @@ fn assignment(named: Rule<Kind>, input: Input<'_>) -> Parsed<'_, Expr> {
             Some(Arithmetic::Divide(Division::Remainder))
         }),
     ));
-    let assigning = either((map(symbol("="), |()| None), of_numbers, of_bits));
+    let assigning = either((map(symbol("="), |()| None), of_numbers, of_bits, of_shifts));
     let value = nested(|input| assignment(named, input));
     let assigned = chain(
         |input| operators(named, input),
@@ -1319,11 +1325,25 @@ fn sum(named: Rule<Kind>, input: Input<'_>) -> Parsed<'_, Expr> {
 
 fn bits(named: Rule<Kind>, input: Input<'_>) -> Parsed<'_, Expr> {
     let sum = |input| sum(named, input);
+    let shift_right = sequence((symbol(">>"), symbol(">")), |_| ());
+    let shifting = either((
+        map(symbol("<<"), |()| Arithmetic::Shift(Direction::Left)),
+        map(shift_right, |()| Arithmetic::Shift(Direction::Right)),
+    ));
     let bitwise = |operator| move |()| Arithmetic::Bitwise(operator);
     let and = map(symbol("&"), bitwise(Bitwise::And));
     let exclusive_or = map(symbol("^"), bitwise(Bitwise::ExclusiveOr));
     let or = map(symbol("|"), bitwise(Bitwise::Or));
-    let common = chain(&sum, many(sequence((and, &sum), identity)), calculation);
+    let shifted = chain(
+        &sum,
+        many(sequence((shifting, &sum), identity)),
+        calculation,
+    );
+    let common = chain(
+        &shifted,
+        many(sequence((and, &shifted), identity)),
+        calculation,
+    );
     let different = chain(
         &common,
         many(sequence((exclusive_or, &common), identity)),

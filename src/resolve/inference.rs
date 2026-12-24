@@ -9,7 +9,9 @@ use std::collections::HashSet;
 use crate::error::{Error, Reason};
 use crate::library::Constructor;
 use crate::names::ExportedName;
-use crate::primitive::{Ability, Arithmetic, Bitwise, Derived, Division, Integer, Operator, Sign};
+use crate::primitive::{
+    Ability, Arithmetic, Bitwise, Derived, Direction, Division, Integer, Operator, Sign,
+};
 use crate::program::{
     Base, Block, Call, Callee, Constructed, Control, Expr, Failure, Function, FunctionId, Invoked,
     Kind, Local, LocalId, Lookup, ParameterId, PassedFunctions, Passing, Receiver, Statement,
@@ -130,6 +132,8 @@ fn symbol(operator: Arithmetic) -> &'static str {
         Arithmetic::Bitwise(Bitwise::And) => "&",
         Arithmetic::Bitwise(Bitwise::Or) => "|",
         Arithmetic::Bitwise(Bitwise::ExclusiveOr) => "^",
+        Arithmetic::Shift(Direction::Left) => "<<",
+        Arithmetic::Shift(Direction::Right) => ">>",
     }
 }
 
@@ -701,12 +705,15 @@ impl<'a> Inference<'a> {
         let left_side = self.left_side(line, (operator, left))?;
         let right = self.expr(source, None)?;
         let (_, operand) = self.unknowns.behind(right.ty);
-        let ty = match (left_side, operand) {
-            (Value::Open(_), Value::Integer(_) | Value::OpenInteger(_) | Value::Parameter(_)) => {
-                Inferred::Value(operand)
-            }
-            (Value::Open(_), _) => self.unknowns.open(line),
-            (left_side, _) => Inferred::Value(left_side),
+        let ty = match (operator, left_side, operand) {
+            (Arithmetic::Shift(_), Value::Open(_), _) => self.unknowns.open(line),
+            (
+                _,
+                Value::Open(_),
+                Value::Integer(_) | Value::OpenInteger(_) | Value::Parameter(_),
+            ) => Inferred::Value(operand),
+            (_, Value::Open(_), _) => self.unknowns.open(line),
+            (_, left_side, _) => Inferred::Value(left_side),
         };
         self.asked(Postponed::Calculation(Calculation {
             line,
