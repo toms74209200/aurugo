@@ -978,7 +978,7 @@ impl Callee {
         match self {
             Callee::Item(item) => write!(f, "{item}"),
             Callee::Method { receiver, method } => {
-                receiver.write_before(f, Suffix::Selector(method), depth, place)
+                receiver.write_before(f, Suffix::Method(method), depth, place)
             }
             Callee::Value(value) => value.write(f, Precedence::Primary, depth, place),
             Callee::Helper {
@@ -2243,7 +2243,9 @@ enum Place {
 }
 
 enum Suffix<'a> {
-    Selector(&'a dyn Display),
+    Field(&'a Member),
+    Method(&'a Instance),
+    Unboxing,
     Derived(Derived),
     Index(&'a Expr),
     Assertion(&'a Instance),
@@ -2661,12 +2663,16 @@ impl Expr {
         place: Place,
     ) -> Result {
         match (self, &suffix) {
-            (Expr::Pointee(pointer), Suffix::Selector(_)) => write!(f, "{pointer}")?,
+            (Expr::Pointee(pointer), Suffix::Field(_) | Suffix::Method(_) | Suffix::Unboxing) => {
+                write!(f, "{pointer}")?
+            }
             (_, Suffix::Index(_)) => self.write(f, Precedence::Primary, Depth::OUTSIDE, place)?,
             _ => self.write(f, Precedence::Primary, depth, place)?,
         }
         match suffix {
-            Suffix::Selector(name) => write!(f, ".{name}"),
+            Suffix::Field(field) => write!(f, ".{field}"),
+            Suffix::Method(method) => write!(f, ".{method}"),
+            Suffix::Unboxing => f.write_str(".Get()"),
             Suffix::Derived(derived) => write!(f, ".{derived}"),
             Suffix::Index(index) => {
                 f.write_str("[")?;
@@ -2874,7 +2880,7 @@ impl Expr {
                 f.write_str("}")
             }
             Expr::Field { receiver, field } => {
-                receiver.write_before(f, Suffix::Selector(field), depth, place)
+                receiver.write_before(f, Suffix::Field(field), depth, place)
             }
             Expr::Literal { ty, values } => {
                 let values: Vec<String> = values.iter().map(Expr::to_string).collect();
@@ -2887,9 +2893,7 @@ impl Expr {
                 f.write_str("&")?;
                 inside.write(f, Precedence::Unary, depth, place)
             }
-            Expr::Unboxed(inside) => {
-                inside.write_before(f, Suffix::Selector(&"Get()"), depth, place)
-            }
+            Expr::Unboxed(inside) => inside.write_before(f, Suffix::Unboxing, depth, place),
         }
     }
 }
@@ -3108,23 +3112,47 @@ mod tests {
             arguments: vec![],
         };
         let cases = [
-            (*operand(), name.clone()),
-            (call, format!("{name}()")),
-            (Expr::Pointee(local.clone()), format!("(*{name})")),
-            (Expr::Pointer(operand()), format!("(&{name})")),
-            (Expr::Not(operand()), format!("(!{name})")),
-            (Expr::Complement(operand()), format!("(^{name})")),
-            (Expr::Negative(operand()), format!("(-{name})")),
-            (integer, "(-1)".to_string()),
-            (float, "(-1.5)".to_string()),
-            (Expr::Position(operand()), format!("({name} - 1)")),
-            (equal, format!("({name} == {name})")),
+            (*operand(), name.clone(), name.clone()),
+            (call, format!("{name}()"), format!("{name}()")),
+            (
+                Expr::Pointee(local.clone()),
+                name.clone(),
+                format!("(*{name})"),
+            ),
+            (
+                Expr::Pointer(operand()),
+                format!("(&{name})"),
+                format!("(&{name})"),
+            ),
+            (
+                Expr::Not(operand()),
+                format!("(!{name})"),
+                format!("(!{name})"),
+            ),
+            (
+                Expr::Complement(operand()),
+                format!("(^{name})"),
+                format!("(^{name})"),
+            ),
+            (
+                Expr::Negative(operand()),
+                format!("(-{name})"),
+                format!("(-{name})"),
+            ),
+            (integer, "(-1)".to_string(), "(-1)".to_string()),
+            (float, "(-1.5)".to_string(), "(-1.5)".to_string()),
+            (
+                Expr::Position(operand()),
+                format!("({name} - 1)"),
+                format!("({name} - 1)"),
+            ),
+            (
+                equal,
+                format!("({name} == {name})"),
+                format!("({name} == {name})"),
+            ),
         ];
-        for (expr, expected) in cases {
-            let before_dot = match expr {
-                Expr::Pointee(_) => &name,
-                _ => &expected,
-            };
+        for (expr, before_selector, before_others) in cases {
             let receiver = || Box::new(expr.clone());
             let item = || Instance::from(ExportedName::from("s"));
             let method = Callee::Method {
@@ -3148,17 +3176,20 @@ mod tests {
             };
             let called = |callee, arguments| Expr::Call { callee, arguments };
             let written = [
-                (field, format!("{before_dot}.value")),
-                (called(method, vec![]), format!("{before_dot}.S()")),
-                (Expr::Unboxed(receiver()), format!("{before_dot}.Get()")),
-                (index, format!("{expected}[{name}]")),
+                (field, format!("{before_selector}.value")),
+                (called(method, vec![]), format!("{before_selector}.S()")),
+                (
+                    Expr::Unboxed(receiver()),
+                    format!("{before_selector}.Get()"),
+                ),
+                (index, format!("{before_others}[{name}]")),
                 (
                     called(Callee::Value(receiver()), vec![]),
-                    format!("{expected}()"),
+                    format!("{before_others}()"),
                 ),
                 (
                     called(clone, vec![*receiver()]),
-                    format!("{expected}.clone()"),
+                    format!("{before_others}.clone()"),
                 ),
             ];
             for (whole, expected) in written {
@@ -3170,7 +3201,7 @@ mod tests {
                 subject: *receiver(),
                 variant: item(),
             };
-            let written = format!("_, {name} := {expected}.(S)\n");
+            let written = format!("_, {name} := {before_others}.(S)\n");
             assert_eq!(assertion.to_string(), written);
             let switch = Statement::TypeSwitch {
                 name: None,
@@ -3178,7 +3209,7 @@ mod tests {
                 cases: vec![],
                 otherwise: vec![],
             };
-            let written = format!("switch {expected}.(type) {{\ndefault:\n}}\n");
+            let written = format!("switch {before_others}.(type) {{\ndefault:\n}}\n");
             assert_eq!(switch.to_string(), written);
         }
     }
