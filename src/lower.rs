@@ -648,11 +648,7 @@ impl Lowering<'_, '_> {
         calculated: &Type,
         operands: [go::Expr; 2],
     ) -> go::Expr {
-        let typed = match operator {
-            Arithmetic::Shift(_) => &operands[..1],
-            _ => &operands,
-        };
-        let type_argument = type_argument(calculated, typed);
+        let type_argument = type_argument(calculated, &operands);
         let [left, right] = operands;
         let helper = match (operator, &right, type_argument) {
             (Arithmetic::Divide(operator), go::Expr::Integer { sign, magnitude }, None)
@@ -665,21 +661,7 @@ impl Lowering<'_, '_> {
                 };
             }
             (Arithmetic::Bitwise(operator), ..) if *calculated == Type::Bool => {
-                let (operator, helper) = match operator {
-                    Bitwise::And => (Operator::Logical(Logical::And), Some(HelperName::StrictAnd)),
-                    Bitwise::Or => (Operator::Logical(Logical::Or), Some(HelperName::StrictOr)),
-                    Bitwise::ExclusiveOr => (Operator::Equality(Equality::NotEqual), None),
-                };
-                match helper {
-                    Some(helper) if right.has_effect() => helper,
-                    _ => {
-                        return go::Expr::Binary {
-                            operator,
-                            left: Box::new(left),
-                            right: Box::new(right),
-                        };
-                    }
-                }
+                return self.of_bools(operator, left, right);
             }
             (Arithmetic::Bitwise(operator), ..) => {
                 let left = match type_argument {
@@ -692,43 +674,72 @@ impl Lowering<'_, '_> {
                     right: Box::new(right),
                 };
             }
-            (
-                Arithmetic::Shift(direction),
-                go::Expr::Integer {
-                    sign: Sign::Positive,
-                    magnitude,
-                },
-                None,
-            ) if !left.is_constant()
-                && matches!(calculated, Type::Integer(integer) if *magnitude < integer.width()) =>
-            {
-                return go::Expr::Shifted {
-                    direction,
-                    value: Box::new(left),
-                    count: *magnitude,
-                };
+            (Arithmetic::Shift(direction), ..) => {
+                return self.shift(direction, calculated, left, right);
             }
-            (Arithmetic::Shift(Direction::Left), ..) => HelperName::Shl,
-            (Arithmetic::Shift(Direction::Right), ..) => HelperName::Shr,
             (Arithmetic::Add, ..) => HelperName::Add,
             (Arithmetic::Subtract, ..) => HelperName::Sub,
             (Arithmetic::Multiply, ..) => HelperName::Mul,
             (Arithmetic::Divide(Division::Quotient), ..) => HelperName::Div,
             (Arithmetic::Divide(Division::Remainder), ..) => HelperName::Rem,
         };
-        let right = match (operator, &right) {
-            (Arithmetic::Shift(_), go::Expr::Integer { sign, magnitude })
-                if *magnitude > Integer::Isize.largest_on_every_platform() =>
+        self.helped(helper, type_argument, vec![left, right])
+    }
+
+    fn of_bools(&mut self, operator: Bitwise, left: go::Expr, right: go::Expr) -> go::Expr {
+        let (operator, helper) = match operator {
+            Bitwise::And => (Operator::Logical(Logical::And), Some(HelperName::StrictAnd)),
+            Bitwise::Or => (Operator::Logical(Logical::Or), Some(HelperName::StrictOr)),
+            Bitwise::ExclusiveOr => (Operator::Equality(Equality::NotEqual), None),
+        };
+        match helper {
+            Some(helper) if right.has_effect() => self.helped(helper, None, vec![left, right]),
+            _ => go::Expr::Binary {
+                operator,
+                left: Box::new(left),
+                right: Box::new(right),
+            },
+        }
+    }
+
+    fn shift(
+        &mut self,
+        direction: Direction,
+        shifted: &Type,
+        value: go::Expr,
+        count: go::Expr,
+    ) -> go::Expr {
+        let count = match (count, shifted) {
+            (
+                go::Expr::Integer {
+                    sign: Sign::Positive,
+                    magnitude,
+                },
+                Type::Integer(integer),
+            ) if magnitude < integer.width() && !value.is_constant() => {
+                return go::Expr::Shifted {
+                    direction,
+                    value: Box::new(value),
+                    count: magnitude,
+                };
+            }
+            (count @ go::Expr::Integer { sign, magnitude }, _)
+                if magnitude > Integer::Isize.largest_on_every_platform() =>
             {
-                let count = match sign {
+                let integer = match sign {
                     Sign::Positive => Integer::U64,
                     Sign::Negative => Integer::I64,
                 };
-                converted(right, go::Type::Integer(count))
+                converted(count, go::Type::Integer(integer))
             }
-            _ => right,
+            (count, _) => count,
         };
-        self.helped(helper, type_argument, vec![left, right])
+        let helper = match direction {
+            Direction::Left => HelperName::Shl,
+            Direction::Right => HelperName::Shr,
+        };
+        let type_argument = type_argument(shifted, std::slice::from_ref(&value));
+        self.helped(helper, type_argument, vec![value, count])
     }
 
     fn helped(
