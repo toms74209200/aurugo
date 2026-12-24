@@ -1215,16 +1215,11 @@ impl<'a> Inference<'a> {
             _ => None,
         };
         let is_shared = expected.is_some_and(|expected| self.expects_shared(expected));
-        match named {
-            Some(local) if !is_shared => {
-                let itself = self.moved(source.line, local)?;
-                Ok(Unsettled { itself })
-            }
-            _ => {
-                let itself = self.expr(source, expected)?;
-                Ok(Unsettled { itself })
-            }
-        }
+        let itself = match named {
+            Some(local) if !is_shared => self.moved(source.line, local)?,
+            _ => self.expr(source, expected)?,
+        };
+        Ok(Unsettled { itself })
     }
 
     fn expects_shared(&self, expected: Inferred) -> bool {
