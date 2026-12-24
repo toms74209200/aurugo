@@ -193,8 +193,7 @@ impl Lowering<'_, '_> {
                 let steps = self.evaluated(place, Form::Expression);
                 let reached = self.reached(place, steps, Vec::new(), &[]);
                 let opened = self.opened(place, reached.steps);
-                let target = Box::new(go::Expr::from(&opened.target));
-                let arguments = vec![go::Expr::Pointer(target)];
+                let arguments = vec![go::Expr::from(&opened.target).address()];
                 self.support.helpers.insert(HelperName::PopLast);
                 (
                     reached.before,
@@ -1388,9 +1387,10 @@ mod tests {
             ),
             (
                 "v: &mut Vec<u8>",
-                "v[0] = 1; v.push(v[0]);",
+                "v[0] = 1; v.push(v[0]); v.pop();",
                 "(*v)[0] = 1
-                *v = append(*v, (*v)[0])",
+                *v = append(*v, (*v)[0])
+                popLast(v)",
             ),
             (
                 "a: &mut u8, b: &mut u8",
