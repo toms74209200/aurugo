@@ -2069,7 +2069,7 @@ impl Generator {
         };
         let key = self.key(key, scope, depth);
         match self.below(3) {
-            0 => format!("{place}.remove(&{key})"),
+            0 => format!("{place}.remove(&{{ {key} }})"),
             _ => {
                 let value = self.expr(value, typed, scope, depth);
                 format!("{place}.insert({key}, {value})")
@@ -2865,6 +2865,11 @@ impl Generator {
         {
             return called;
         }
+        if self.below(9) == 0
+            && let Some(found) = self.of_library(ty, scope, depth.min(2))
+        {
+            return found;
+        }
         if let 18 | 19 = choice
             && let Some(field) = self.field(ty, scope, depth)
         {
@@ -3189,6 +3194,106 @@ impl Generator {
                 })
             }
             _ => None,
+        }
+    }
+
+    fn holding(
+        &mut self,
+        scope: &Scope,
+        depth: u32,
+        is_wanted: impl Fn(Library) -> bool,
+    ) -> Option<(Library, String, String)> {
+        let sources = LIBRARY.iter().enumerate();
+        let sources = sources.filter(|(_, library)| is_wanted(**library));
+        let sources: Vec<(usize, &Library)> = sources.collect();
+        if sources.is_empty() {
+            return None;
+        }
+        let (index, library) = self.one_of(&sources);
+        let ty = Type::Enum(ENUMS + index);
+        let places = variables(scope, ty);
+        if !places.is_empty() && self.below(2) == 0 {
+            let place = self.one_of(&places);
+            return Some((*library, self.copied(ty, place), place.to_string()));
+        }
+        let value = self.expr(ty, Literals::WithSuffix, scope, depth);
+        Some((*library, format!("({value})"), format!("({value})")))
+    }
+
+    fn of_library(&mut self, ty: Type, scope: &Scope, depth: u32) -> Option<String> {
+        let typed = Literals::TypedByContext;
+        if ty == Type::Bool && self.below(2) == 0 {
+            let is_any = |library| !matches!(library, Library::Way(..));
+            let (library, _, place) = self.holding(scope, depth, is_any)?;
+            let method = match library {
+                Library::Option(_) => self.one_of(&["is_some", "is_none"]),
+                _ => self.one_of(&["is_ok", "is_err"]),
+            };
+            let [before, after] = self.one_of(&[["", ""], ["!", ""], ["(&", ")"]]);
+            return Some(format!("{before}{place}{after}.{method}()"));
+        }
+        if let Type::Enum(id) = ty
+            && self.below(2) == 0
+        {
+            return match Library::of(id)? {
+                Library::Option(some) => {
+                    let (library, value, place) =
+                        self.holding(scope, depth, |library| match library {
+                            Library::Option(other) => some == other,
+                            Library::Result(ok, err) => some == ok || some == err,
+                            Library::Way(..) => false,
+                        })?;
+                    Some(match library {
+                        Library::Result(ok, _) if ok == some => format!("{value}.ok()"),
+                        Library::Result(..) => format!("{value}.err()"),
+                        _ => format!("{place}.as_ref().{}()", self.cloning(some)),
+                    })
+                }
+                Library::Result(ok, err) => {
+                    let is_of_ok = |library| matches!(library, Library::Option(of) if of == ok);
+                    let (_, value, _) = self.holding(scope, depth, is_of_ok)?;
+                    let error = self.payload(err, Literals::WithSuffix, scope, depth);
+                    Some(format!("{value}.ok_or({error})"))
+                }
+                Library::Way(..) => None,
+            };
+        }
+        let (library, value, place) = self.holding(scope, depth, |library| match library {
+            Library::Option(of) | Library::Result(of, _) => of == ty,
+            Library::Way(..) => false,
+        })?;
+        let borrowed = while_borrowed(scope);
+        Some(match (library, self.below(6)) {
+            (Library::Option(_) | Library::Result(_, Type::Str | Type::String), 0) => {
+                format!("{value}.unwrap()")
+            }
+            (Library::Option(_) | Library::Result(_, Type::Str | Type::String), 1) => {
+                let message = self.expr(Type::Str, typed, scope, depth);
+                format!("{value}.expect({message})")
+            }
+            (Library::Option(Type::String), 2) => {
+                let other = self.expr(Type::Str, typed, &borrowed, depth);
+                format!("{place}.as_deref().unwrap_or({other}).to_string()")
+            }
+            (_, 3) if !matches!(ty, Type::Str | Type::Chain) => {
+                let other = self.payload(ty, typed, &borrowed, depth);
+                let found = format!("{place}.as_ref().unwrap_or(&{other})");
+                match self.is_copy(ty) {
+                    true => format!("{{ *{found} }}"),
+                    false => format!("{found}.clone()"),
+                }
+            }
+            _ => {
+                let other = self.payload(ty, typed, scope, depth);
+                format!("{value}.unwrap_or({other})")
+            }
+        })
+    }
+
+    fn cloning(&mut self, ty: Type) -> &'static str {
+        match self.is_copy(ty) {
+            true => self.one_of(&["cloned", "copied"]),
+            false => "cloned",
         }
     }
 
