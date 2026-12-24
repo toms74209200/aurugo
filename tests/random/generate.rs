@@ -2611,7 +2611,12 @@ impl Generator {
     fn changed_through_a_reference(&mut self, scope: &Scope) -> String {
         let id = self.below(self.enums.len());
         let any = self.one_of(&Type::all());
-        let ty = self.one_of(&[Type::Enum(id), Type::Enum(id), any]);
+        let ty = self.one_of(&[
+            Type::Enum(id),
+            Type::Enum(DATA),
+            Type::Enum(WITH_STRUCTS),
+            any,
+        ]);
         let name = ty.in_names();
         let start = self.leaf(ty, Literals::WithSuffix, scope);
         let copy = self.copied(ty, "seen");
@@ -2622,7 +2627,7 @@ impl Generator {
         let last = self.calls;
         format!(
             "{{ let by = 1; let mut seen = {start}; let old = {copy}; \
-             {{ let held = {borrowed}; {steps}{returned}}} trace_{name}({}, seen); trace_{name}({last}, old); }}",
+             {{ let held = {borrowed}; {returned}{steps}}} trace_{name}({}, seen); trace_{name}({last}, old); }}",
             last - 1
         )
     }
@@ -2694,6 +2699,9 @@ impl Generator {
                     let steps = self.steps(of, "part", scope, depth);
                     format!("{{ let part = &mut {held}.{field}; {steps}}} ")
                 }
+                (Type::Enum(id), Some(depth)) if self.below(3) > 0 => {
+                    self.step_in_every_variant(id, held, scope, depth)
+                }
                 (Type::Struct(_) | Type::Tuple(_) | Type::Enum(_), Some(depth)) => {
                     self.step_by_pattern(ty, held, scope, depth)
                 }
@@ -2730,6 +2738,39 @@ impl Generator {
                 _ => format!("*{held} = {next}; "),
             },
         }
+    }
+
+    fn step_in_every_variant(
+        &mut self,
+        id: usize,
+        held: &str,
+        scope: &Scope,
+        depth: u32,
+    ) -> String {
+        let arms = self.every_variant(id, Bound::Exclusive).into_iter();
+        let arms = arms.map(|(pattern, bindings)| {
+            let names = bindings.iter();
+            let scope = names.fold(scope.clone(), |scope, binding| {
+                without(&scope, binding.name)
+            });
+            let known = bindings.iter().filter(|binding| binding.ty != Type::Unit);
+            let steps = known.map(|binding| match (binding.ty, depth.checked_sub(1)) {
+                (Type::Enum(id), Some(depth)) => {
+                    self.step_in_every_variant(id, binding.name, &scope, depth)
+                }
+                (ty, _) => self.step(ty, binding.name, &scope, depth),
+            });
+            format!("{pattern} => {{ {}}} ", steps.collect::<String>())
+        });
+        let arms: String = arms.collect();
+        let ty = Type::Enum(id);
+        self.calls += 1;
+        let seen = self.copied_from_reference(ty, held);
+        let name = ty.in_names();
+        format!(
+            "match {held} {{ {arms}}} trace_{name}({}, {seen}); ",
+            self.calls
+        )
     }
 
     fn step_by_pattern(&mut self, ty: Type, held: &str, scope: &Scope, depth: u32) -> String {
