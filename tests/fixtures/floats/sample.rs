@@ -286,6 +286,43 @@ fn class_of_single(a: &f32) -> u8 {
     }
 }
 
+fn tiny(a: f64) -> u8 {
+    match a {
+        -1e-46 => 1,
+        1e-46 => 2,
+        -1e-50..=1e-50 => 3,
+        -1e-400 => 4,
+        1.00000005960464477538 => 5,
+        3.4028235677973366e38 | 1e39 => 6,
+        -1e-45..=1.0 => 7,
+        _ => 8,
+    }
+}
+
+fn tiny_single(a: f32) -> u8 {
+    match a {
+        -1e-46 => 1,
+        1e-45 | -1e-45 => 2,
+        1.00000005960464477538 => 3,
+        1.00000005960464477540 => 4,
+        3.40282356e38 => 5,
+        -7e-46..=1.0 => 6,
+        _ => 7,
+    }
+}
+
+fn asked() -> bool {
+    println!("asked");
+    false
+}
+
+fn is_beside(a: f64) -> bool {
+    match a {
+        ..1.0 | 1.0..2.0 if asked() => true,
+        _ => false,
+    }
+}
+
 fn size(point: &Point) -> u8 {
     match point {
         Point { x: 0.0, y: 0.0 } => 0,
@@ -316,6 +353,19 @@ pub fn patterns() {
     }
     println!("{}", match 0.1 + 0.2 { 0.3 => 1, 0.30000000000000004 => 2, _ => 3 });
     println!("{}", match 1.5f32 { 1.5 => 1, _ => 2 });
+    let near: Vec<f64> = vec![
+        1e-46, 1e-50, 1e-51, 1e-45, 5e-324, 0.0, 1.00000005960464477539, 1.0, 1.0000001,
+        3.4028235677973366e38, 1e39, 1.7976931348623157e308,
+    ];
+    for a in near {
+        println!("{} {}", tiny(a), tiny(-a));
+        println!("{} {}", tiny_single(a as f32), tiny_single(-a as f32));
+    }
+    for a in vec![0.5, 1.0, 1.5, 2.0] {
+        println!("{}", is_beside(a));
+    }
+    println!("{} {}", 1e-46f32 == 0.0, 1e-46 == 0.0);
+    println!("{} {}", 1.0 / -1e-46f32, 1.0 / -1e-46);
 }
 
 fn to_integers(a: f64) {

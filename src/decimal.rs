@@ -4,6 +4,7 @@ use std::hash::{Hash, Hasher};
 pub(crate) struct Decimal {
     written: String,
     pub(crate) single: f32,
+    pub(crate) double: f64,
 }
 
 impl Eq for Decimal {}
@@ -28,11 +29,16 @@ impl TryFrom<&str> for Decimal {
             Some(_) => digits,
         };
         let single = written.parse().map_err(|_| NotDecimal)?;
-        let written = match written.parse() {
-            Ok(0.0) => "0.0".to_string(),
+        let double = written.parse().map_err(|_| NotDecimal)?;
+        let written = match double {
+            0.0 => "0.0".to_string(),
             _ => written,
         };
-        Ok(Decimal { written, single })
+        Ok(Decimal {
+            written,
+            single,
+            double,
+        })
     }
 }
 
@@ -44,10 +50,18 @@ impl std::fmt::Display for Decimal {
 
 impl Decimal {
     pub(crate) fn below_zero(&self) -> Option<Self> {
-        (self.single > 0.0).then(|| Decimal {
-            written: format!("-{}", self.written),
-            single: -self.single,
-        })
+        (self.single > 0.0).then(|| self.compared_below_zero())
+    }
+
+    pub(crate) fn compared_below_zero(&self) -> Self {
+        match self.double {
+            0.0 => self.clone(),
+            _ => Decimal {
+                written: format!("-{}", self.written),
+                single: -self.single,
+                double: -self.double,
+            },
+        }
     }
 }
 
@@ -93,6 +107,21 @@ mod tests {
             let below = Decimal::try_from(digits).unwrap().below_zero();
             let below = below.map(|below| below.to_string());
             assert_eq!(below.as_deref(), expected, "{digits}");
+        }
+    }
+
+    #[test]
+    fn when_compared_below_zero_with_number_then_returns_it_unsigned_only_if_it_is_zero_as_f64() {
+        let cases = [
+            ("1.5", "-1.5"),
+            ("1e-46", "-1e-46"),
+            ("5e-324", "-5e-324"),
+            ("1e-324", "0.0"),
+            ("0.0", "0.0"),
+        ];
+        for (digits, expected) in cases {
+            let below = Decimal::try_from(digits).unwrap().compared_below_zero();
+            assert_eq!(below.to_string(), expected, "{digits}");
         }
     }
 }

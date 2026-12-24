@@ -1742,7 +1742,7 @@ mod tests {
             Literal::Float {
                 value: match sign {
                     Sign::Positive => value,
-                    Sign::Negative => value.below_zero().unwrap(),
+                    Sign::Negative => value.compared_below_zero(),
                 },
                 suffix: suffix.map(str::to_string),
             }
@@ -1774,6 +1774,14 @@ mod tests {
             }),
             ("-1.5", {
                 PatternForm::Literal(float("1.5", Sign::Negative, None))
+            }),
+            ("-1e-46", {
+                PatternForm::Literal(float("1e-46", Sign::Negative, None))
+            }),
+            ("-1e-50..=1.0", {
+                let start = float("1e-50", Sign::Negative, None);
+                let end = float("1.0", Sign::Positive, None);
+                to(Some(start), Limit::Included, end)
             }),
             ("-0.0", {
                 PatternForm::Literal(float("0.0", Sign::Positive, None))

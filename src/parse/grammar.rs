@@ -846,7 +846,7 @@ fn literal(input: Input<'_>) -> Parsed<'_, Literal> {
             }),
             (Unsigned::Float((value, suffix)), Sign::Positive) => Literal::Float { value, suffix },
             (Unsigned::Float((value, suffix)), Sign::Negative) => Literal::Float {
-                value: value.below_zero().unwrap_or(value),
+                value: value.compared_below_zero(),
                 suffix,
             },
         }

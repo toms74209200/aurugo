@@ -1,7 +1,9 @@
 use std::collections::HashSet;
+use std::convert::Infallible;
 use std::ops::ControlFlow;
 
 use crate::at_least_one::AtLeastOne;
+use crate::decimal::Decimal;
 use crate::error::{Error, Reason};
 use crate::library::Constructor;
 use crate::names::ExportedName;
@@ -134,22 +136,24 @@ impl Case<Inferred> {
         }
     }
 
-    fn floats(&self) -> Option<Range<f32>> {
+    fn floats<F: Copy + PartialOrd>(&self, nearest: impl Fn(&Decimal) -> F) -> Option<Range<F>> {
         match self {
-            Case::Constant(Constant::Float(value)) => Some(Range::only(value.single)),
-            Case::Range(Ends::Floats(Range::From(start))) => Some(Range::From(start.single)),
-            Case::Range(Ends::Floats(Range::To { start, end, .. })) => Some(Range::To {
-                start: start.as_ref().map(|start| start.single),
-                limit: Limit::Included,
-                end: end.single,
-            }),
+            Case::Constant(Constant::Float(value)) => Some(Range::only(nearest(value))),
+            Case::Range(Ends::Floats(range)) => {
+                let range = range.try_map(|end| Ok::<F, Infallible>(nearest(end)));
+                Some(range.unwrap_or_else(|never| match never {}))
+            }
             _ => None,
         }
     }
 
     fn meets(&self, other: &Self) -> bool {
-        if let (Some(floats), Some(others)) = (self.floats(), other.floats()) {
-            return floats.meets(&others);
+        let [singles, others] = [self, other].map(|case| case.floats(|value| value.single));
+        let [doubles, other_doubles] = [self, other].map(|case| case.floats(|value| value.double));
+        if let (Some(singles), Some(others)) = (singles, others)
+            && let (Some(doubles), Some(other_doubles)) = (doubles, other_doubles)
+        {
+            return singles.meets(&others) || doubles.meets(&other_doubles);
         }
         match (self, other) {
             (Case::Constructed(constructed), Case::Constructed(other)) => {
@@ -1528,6 +1532,8 @@ mod tests {
             ("f64", "1.5 | 2.5 | -1.5 if g()"),
             ("f32", "..=0.1 | 0.3..0.5 | 0.7 | 1.0.. if g()"),
             ("f64", "0.1 | _ if a != 0.5"),
+            ("f64", "-1e-45 | 1e-45 if g()"),
+            ("f64", "..1.0 | 1.0..2.0 | 2.0 if g()"),
         ];
         for (ty, arm) in cases {
             let source = format!(
@@ -1561,6 +1567,12 @@ mod tests {
             ("f64", "0.1\n| 0.0..=1.0 if g()"),
             ("f32", "0.1\n| 0.100000001 if g()"),
             ("f32", "..0.1\n| 0.09999999999.. if g()"),
+            ("f32", "..=0.1\n| 0.10000000001.. if g()"),
+            ("f32", "-1e-46\n| 1e-46 if g()"),
+            (
+                "f64",
+                "1.00000005960464477538\n| 1.00000005960464477540 if g()",
+            ),
             ("char", "'a'..='c'\n| 'c'.. if g()"),
             ("E", "E::A(c, _)\n| E::A(_, c) if c == 1"),
             ("N", "N::A(c) | N::B(S(c, _)\n| S(_, c)) if c == 1"),
