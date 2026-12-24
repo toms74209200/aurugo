@@ -10,7 +10,7 @@ mod statements;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use crate::go;
-use crate::library::{Constructor, Shared};
+use crate::library::{Constructor, LibraryType, Shared, TupleSize};
 use crate::lower::changes::{Changes, Moment};
 use crate::lower::derived::Support;
 use crate::lower::generics::Applied;
@@ -134,6 +134,9 @@ pub(crate) fn lower(package: &PackageName, program: &Program) -> go::Output {
     let integer = has_integers.then_some(Shared::Integer);
     let library = program.library().into_iter().map(Shared::Library);
     let helpers = support.helpers.into_iter().map(Shared::Helper);
+    let of_tuples = support.of_tuples.into_iter();
+    let of_tuples = of_tuples.map(Shared::TupleFunction);
+    let helpers = helpers.chain(of_tuples);
     let definitions = definitions.into_iter();
     let definitions = definitions
         .map(|(module, definition, packages)| (module, go::Part::Definition(definition), packages));
@@ -196,6 +199,17 @@ fn ty(named: Named<'_>, written: &Type) -> go::Type {
             let [key, value] = [key, value].map(|inside| Box::new(ty(named, inside)));
             go::Type::Map(key, value)
         }
+        Type::Tuple(parts) => match TupleSize::new(parts.len()) {
+            None => go::Type::Empty,
+            Some(size) => {
+                let name = LibraryType::Tuple(size).to_string();
+                let parts = parts.iter().map(|part| ty(named, part));
+                go::Type::Named(go::Instance {
+                    name: ExportedName::from(name.as_str()),
+                    arguments: parts.collect(),
+                })
+            }
+        },
     }
 }
 
@@ -227,7 +241,8 @@ fn name_of_value(ty: &Type) -> &'static str {
         | Type::Parameter(_)
         | Type::Vec(_)
         | Type::Slice(_)
-        | Type::HashMap(..) => "value",
+        | Type::HashMap(..)
+        | Type::Tuple(_) => "value",
     }
 }
 
@@ -430,7 +445,7 @@ fn form(source: &Expr<Type>) -> Form {
             forms.max().unwrap_or(Form::Expression)
         }
         Kind::Formatted(message) => form_of_message(message),
-        Kind::List(values) => {
+        Kind::List(values) | Kind::Tuple(values) => {
             let forms = values.iter().map(form);
             forms.max().unwrap_or(Form::Expression)
         }
@@ -1145,6 +1160,20 @@ impl Lowering<'_, '_> {
                 let value = go::Expr::Literal { ty, values };
                 Lifted { before, value }
             }
+            Kind::Tuple(parts) => {
+                let (before, values) = self.operands(parts);
+                let value = match ty(self.support.named, &source.ty) {
+                    go::Type::Named(item) => {
+                        let fields = values.into_iter().enumerate();
+                        let fields = fields
+                            .map(|(position, value)| (ExportedName::unnamed(position), value));
+                        let fields = fields.collect();
+                        go::Expr::Struct { item, fields }
+                    }
+                    ty => go::Expr::Literal { ty, values },
+                };
+                Lifted { before, value }
+            }
             Kind::Size { size, receiver } => {
                 let Lifted { before, value } = self.value(receiver);
                 let callee = match ty(self.support.named, &receiver.ty) {
@@ -1300,7 +1329,7 @@ impl Lowering<'_, '_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::library::LibraryType;
+    use crate::library::TupleFunction;
     use crate::modules::ModuleId;
     use crate::parse::parse;
     use crate::primitive::{Logical, Sign};
@@ -1748,6 +1777,10 @@ mod tests {
     fn when_lower_with_use_of_shared_declarations_then_returns_each_once() {
         let [option, result] = [LibraryType::Option, LibraryType::Result].map(Shared::Library);
         let [add, neg] = [HelperName::Add, HelperName::Neg].map(Shared::Helper);
+        let size = TupleSize::new(2).unwrap();
+        let pair = Shared::Library(LibraryType::Tuple(size));
+        let derived = Derived::Clone;
+        let clone_pair = Shared::TupleFunction(TupleFunction { derived, size });
         let cases = [
             ("trait T { fn f(&self); }", vec![]),
             ("trait T { fn f(&self, a: Option<u8>); }", vec![option]),
@@ -1763,6 +1796,11 @@ mod tests {
             ("fn f(a: Vec<Option<u8>>) { a.get(0); }", {
                 vec![option, Shared::Helper(HelperName::GetElement)]
             }),
+            ("fn f(a: (u8, u8)) { a.clone(); }", vec![pair]),
+            (
+                "fn f(a: (Vec<u8>, ())) { a.clone(); }",
+                vec![pair, clone_pair, Shared::Helper(HelperName::Itself)],
+            ),
         ];
         for (source, expected) in cases {
             let package = format!("p{}", RandomState::new().hash_one("package"));
@@ -1801,6 +1839,49 @@ mod tests {
             let function = format!("func F(a Option[uint8]) bool {{\n\treturn {expected}\n}}\n");
             assert!(file.contains(&function), "{body}: {file}");
         }
+    }
+
+    #[test]
+    fn when_lower_with_tuples_then_returns_structs_with_numbered_fields() {
+        let cases = [
+            ("(1, true)", "Tuple2[int32, bool]{Field0: 1, Field1: true}"),
+            (
+                "((), a.0)",
+                "Tuple2[struct{}, uint8]{Field0: struct{}{}, Field1: a.Field0}",
+            ),
+            (
+                "(((a.0,),),).0",
+                "Tuple1[Tuple1[Tuple1[uint8]]]{Field0: Tuple1[Tuple1[uint8]]{Field0: Tuple1[uint8]{Field0: a.Field0}}}.Field0",
+            ),
+        ];
+        for (body, expected) in cases {
+            let package = format!("p{}", RandomState::new().hash_one("package"));
+            let package: PackageName = package.parse().unwrap();
+            let source = format!("fn f(a: (u8, u8)) {{ a; {body}; }}");
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
+            let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
+            assert!(file.contains(&format!("\t_ = {expected}\n")), "{file}");
+        }
+    }
+
+    #[test]
+    fn when_lower_with_block_in_a_tuple_then_returns_the_call_before_it_stored() {
+        let source = "fn f(a: u8) -> (u8, u8) { (f(a).0, if a == 1 { 2 } else { 3 }) }";
+        let package = format!("p{}", RandomState::new().hash_one("package"));
+        let package: PackageName = package.parse().unwrap();
+        let program = resolve(&parse(0, source).unwrap().items.into()).unwrap();
+        let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
+        let expected = "
+\tvar value uint8 = F(a).Field0
+\tvar value2 uint8
+\tif a == 1 {
+\t\tvalue2 = 2
+\t} else {
+\t\tvalue2 = 3
+\t}
+\treturn Tuple2[uint8, uint8]{Field0: value, Field1: value2}
+";
+        assert!(file.contains(expected), "{file}");
     }
 
     #[test]

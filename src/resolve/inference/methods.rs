@@ -242,6 +242,7 @@ impl<'a> Inference<'a> {
                 return Err(unsupported("method of a float"));
             }
             (Value::Char, _, _) => return Err(unsupported("method of a char")),
+            (Value::Tuple(_), _, _) => return Err(unsupported("method of a tuple")),
             (Value::Option(_), _, _) => return Err(unsupported("method of an Option")),
             (Value::Result(..), _, _) => return Err(unsupported("method of a Result")),
         };

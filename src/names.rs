@@ -1,3 +1,4 @@
+use crate::primitive::Derived;
 use std::collections::{HashMap, HashSet};
 
 use crate::spelling::Spelling;
@@ -292,10 +293,14 @@ pub(crate) struct Outside(usize);
 
 impl Scope {
     pub(crate) fn introduce(&mut self, rust_name: &str) -> LocalName {
+        let mut of_tuples = [Derived::Clone, Derived::Equality]
+            .map(|derived| format!("{derived}Tuple"))
+            .into_iter();
         let reserved = KEYWORDS.contains(&rust_name)
             || Predeclared::ALL.contains(&rust_name)
             || Package::ALL.contains(&rust_name)
             || HelperName::ALL.contains(&rust_name)
+            || of_tuples.any(|function| rust_name.starts_with(&function))
             || rust_name.starts_with(char::is_uppercase);
         let base = if reserved {
             format!("{rust_name}_")
@@ -427,7 +432,7 @@ mod tests {
 
     #[test]
     fn when_introduce_with_names_in_scope_then_returns_free_name() {
-        let cases: [(&str, &[&str], &str); 17] = [
+        let cases: [(&str, &[&str], &str); 19] = [
             ("x", &[], "x"),
             ("x", &["x"], "x2"),
             ("x", &["x", "x"], "x3"),
@@ -441,6 +446,8 @@ mod tests {
             ("slices", &[], "slices_"),
             ("fmt", &[], "fmt_"),
             ("add", &[], "add_"),
+            ("cloneTuple2", &[], "cloneTuple2_"),
+            ("equalTuple12", &[], "equalTuple12_"),
             ("Max", &[], "Max_"),
             ("合計", &["合計"], "合計2"),
             ("É", &[], "É_"),

@@ -3,7 +3,6 @@ use std::convert::Infallible;
 use std::marker::PhantomData;
 use std::rc::Rc;
 
-use crate::library::LibraryType;
 use crate::primitive::{Ability, Float, Integer};
 use crate::program::{Constraint, ParameterId, TooManyParts, TraitId, Type, TypeId};
 use crate::resolve::generics::{BoundedParameter, Of};
@@ -32,6 +31,7 @@ pub(crate) enum Value {
     Vec(Slot),
     Slice(Slot),
     HashMap(Slot, Slot),
+    Tuple(Slots),
     Open(Slot),
 }
 
@@ -58,6 +58,10 @@ impl Slots {
 
     fn slots(self) -> impl Iterator<Item = Slot> {
         (self.first..self.first + self.count).map(Slot)
+    }
+
+    pub(crate) fn count(self) -> usize {
+        self.count
     }
 
     pub(crate) fn types(self) -> impl Iterator<Item = Inferred> {
@@ -238,12 +242,22 @@ impl<'a> Unknowns<'a> {
         self.arguments(line, instantiated, arguments.collect())
     }
 
-    fn arguments(&mut self, line: usize, of: Of, arguments: Vec<Argument<'a>>) -> Slots {
+    pub(crate) fn tuple(&mut self, line: usize, parts: Vec<Option<Inferred>>) -> Slots {
+        let origin = Origin { line, of: "(..)" };
+        let parts = parts.into_iter().map(|ty| Argument { origin, ty });
+        self.added(parts)
+    }
+
+    fn added(&mut self, arguments: impl IntoIterator<Item = Argument<'a>>) -> Slots {
         let first = self.slots.len();
-        let count = arguments.len();
         self.slots.extend(arguments);
-        let type_arguments = Slots { first, count };
-        if count > 0 {
+        let count = self.slots.len() - first;
+        Slots { first, count }
+    }
+
+    fn arguments(&mut self, line: usize, of: Of, arguments: Vec<Argument<'a>>) -> Slots {
+        let type_arguments = self.added(arguments);
+        if type_arguments.count > 0 {
             self.mentions.push(Mention {
                 line,
                 of,
@@ -292,13 +306,13 @@ impl<'a> Unknowns<'a> {
                 self.reference(line, to)
             }
             Type::Option(inside) => {
-                let of = LibraryType::Option.name();
+                let of = "Option";
                 let origin = Origin { line, of };
                 let inside = self.declared(line, inside, within);
                 Inferred::Value(Value::Option(self.slot(origin, Some(inside))))
             }
             Type::Result(value, error) => {
-                let of = LibraryType::Result.name();
+                let of = "Result";
                 let origin = Origin { line, of };
                 let [value, error] = [value, error].map(|ty| {
                     let ty = self.declared(line, ty, within);
@@ -322,6 +336,12 @@ impl<'a> Unknowns<'a> {
                 let [key, value] = types.map(|ty| self.slot(Origin { line, of }, ty));
                 self.key(line, key);
                 Inferred::Value(Value::HashMap(key, value))
+            }
+            Type::Tuple(parts) => {
+                let parts = parts.iter();
+                let parts = parts.map(|part| Some(self.declared(line, part, within)));
+                let parts = parts.collect();
+                Inferred::Value(Value::Tuple(self.tuple(line, parts)))
             }
         }
     }
@@ -380,6 +400,10 @@ impl<'a> Unknowns<'a> {
                 let mut arguments = slots.slots().zip(arguments);
                 found == *id && arguments.all(|(slot, ty)| inside(slot, ty))
             }
+            (Inferred::Value(Value::Tuple(slots)), Type::Tuple(parts)) => {
+                let mut inside_of = slots.slots().zip(parts);
+                slots.count == parts.len() && inside_of.all(|(slot, ty)| inside(slot, ty))
+            }
             (Inferred::Value(Value::Object(found)), Type::Object(id)) => found == *id,
             (Inferred::Reference(found), Type::Reference(ty))
             | (Inferred::Value(Value::Option(found)), Type::Option(ty))
@@ -435,9 +459,11 @@ impl<'a> Unknowns<'a> {
             (
                 Inferred::Value(Value::Defined(left, slots)),
                 Inferred::Value(Value::Defined(right, others)),
-            ) if left == right => {
-                let mut arguments = slots.slots().zip(others.slots());
-                arguments.try_for_each(|(slot, other)| self.link(slot, other))
+            ) if left == right => self.link_each(slots, others),
+            (Inferred::Value(Value::Tuple(parts)), Inferred::Value(Value::Tuple(others)))
+                if parts.count == others.count =>
+            {
+                self.link_each(parts, others)
             }
             (Inferred::Value(Value::Open(open)), ty) | (ty, Inferred::Value(Value::Open(open))) => {
                 self.assign(open, ty)
@@ -458,6 +484,11 @@ impl<'a> Unknowns<'a> {
             }
             _ => Err(Mismatch),
         }
+    }
+
+    fn link_each(&mut self, left: Slots, right: Slots) -> Result<(), Mismatch> {
+        let mut pairs = left.slots().zip(right.slots());
+        pairs.try_for_each(|(left, right)| self.link(left, right))
     }
 
     fn link(&mut self, left: Slot, right: Slot) -> Result<(), Mismatch> {
@@ -567,6 +598,10 @@ impl Inferred {
             Inferred::Value(Value::Vec(element)) => Type::Vec(slot(element)?),
             Inferred::Value(Value::Slice(element)) => Type::Slice(slot(element)?),
             Inferred::Value(Value::HashMap(key, value)) => Type::HashMap(slot(key)?, slot(value)?),
+            Inferred::Value(Value::Tuple(slots)) => {
+                let parts = slots.slots().map(slot);
+                Type::Tuple(parts.collect::<Result<_, _>>()?)
+            }
             Inferred::Value(Value::Open(found)) => slot(found)?.as_ref().clone(),
         })
     }
@@ -692,6 +727,7 @@ mod tests {
         let option = |inside: &Rc<Type>| Type::Option(Rc::clone(inside));
         let result =
             |value: &Rc<Type>, error: &Rc<Type>| Type::Result(Rc::clone(value), Rc::clone(error));
+        let tuple = |parts: &[&Rc<Type>]| Type::Tuple(parts.iter().copied().cloned().collect());
         let cases = [
             (option(&byte), option(&byte), Ok(())),
             (option(&byte), option(&bool), Err(Mismatch)),
@@ -699,6 +735,14 @@ mod tests {
             (result(&byte, &bool), result(&byte, &bool), Ok(())),
             (result(&byte, &bool), result(&bool, &bool), Err(Mismatch)),
             (result(&byte, &bool), result(&byte, &byte), Err(Mismatch)),
+            (tuple(&[&byte, &bool]), tuple(&[&byte, &bool]), Ok(())),
+            (
+                tuple(&[&byte, &bool]),
+                tuple(&[&byte, &byte]),
+                Err(Mismatch),
+            ),
+            (tuple(&[&byte]), tuple(&[&byte, &byte]), Err(Mismatch)),
+            (tuple(&[]), tuple(&[]), Ok(())),
         ];
         let line = RandomState::new().hash_one("line") as usize;
         for (left, right, expected) in cases {
@@ -815,11 +859,13 @@ mod tests {
         let line = RandomState::new().hash_one("line") as usize;
         let option = Type::Option(Rc::new(reference(&byte)));
         let result = Type::Result(Rc::new(option.clone()), Rc::new(Type::Str));
+        let tuple = Type::Tuple(vec![Rc::new(option.clone()), Rc::new(byte.clone())]);
         for ty in [
             reference(&byte),
             reference(&reference(&byte)),
             option,
             result,
+            tuple,
         ] {
             let mut unknowns = Unknowns::default();
             let declared = unknowns.declared(line, &ty, Within::Function);

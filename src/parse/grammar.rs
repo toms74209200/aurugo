@@ -3,9 +3,10 @@ use std::ops::ControlFlow;
 
 use crate::at_least_one::AtLeastOne;
 use crate::decimal::Decimal;
+use crate::error::{Error, Reason};
 use crate::parse::combinator::{
-    Input, Parsed, Parser, ahead, chain, dependent, either, expecting, many, map, nested, optional,
-    refused, separated, sequence, token, until_break,
+    Input, Parsed, Parser, ahead, chain, checked, dependent, either, expecting, many, map, nested,
+    optional, refused, separated, sequence, token, until_break,
 };
 use crate::parse::format::format;
 use crate::parse::token::{
@@ -450,8 +451,7 @@ fn parameter_type(input: Input<'_>) -> Parsed<'_, ParameterType> {
     either((
         sequence(parts, |(_, _, to)| to),
         map(implementor, ParameterType::Implementor),
-        map(object, |object| ParameterType::Type(Type::Object(object))),
-        named_type(|named| ParameterType::Type(Type::Value(Box::new(named)))),
+        map(ty, ParameterType::Type),
     ))(input)
 }
 
@@ -618,10 +618,40 @@ fn associated_function<'a, B>(body: impl Parser<'a, B>) -> impl Parser<'a, Assoc
     })
 }
 
+enum Parenthesized<T> {
+    Grouped(T),
+    Tuple(Vec<T>),
+}
+
+fn parenthesized<'a, T>(part: impl Parser<'a, T> + Copy) -> impl Parser<'a, Parenthesized<T>> {
+    let nothing = |()| Parenthesized::Tuple(Vec::new());
+    let more = sequence((symbol(","), separated(part, symbol(","))), |(_, more)| {
+        more
+    });
+    let parts = sequence((part, optional(more)), |(first, more)| match more {
+        None => Parenthesized::Grouped(first),
+        Some(more) => {
+            let parts = std::iter::once(first).chain(more);
+            Parenthesized::Tuple(parts.collect())
+        }
+    });
+    let inside = either((map(ahead(symbol(")")), nothing), parts));
+    enclosed("(", inside, ")")
+}
+
+fn type_in_parentheses(input: Input<'_>) -> Parsed<'_, Type> {
+    let parts = (line, parenthesized(ty));
+    sequence(parts, |(line, parts)| match parts {
+        Parenthesized::Grouped(inside) => inside,
+        Parenthesized::Tuple(parts) => Type::Tuple { line, parts },
+    })(input)
+}
+
 fn ty(input: Input<'_>) -> Parsed<'_, Type> {
     either((
         reference,
         map(object, Type::Object),
+        type_in_parentheses,
         named_type(|named| Type::Value(Box::new(named))),
     ))(input)
 }
@@ -665,9 +695,23 @@ fn slice(input: Input<'_>) -> Parsed<'_, Type> {
     slice(input)
 }
 
+fn tuple_behind_reference(input: Input<'_>) -> Parsed<'_, Type> {
+    let parts = sequence((line, parenthesized(ty)), |(line, parts)| match parts {
+        Parenthesized::Grouped(_) => {
+            let construct = "type in parentheses after";
+            let name = "&".to_string();
+            let reason = Reason::Meaning { construct, name };
+            Err(Error { line, reason })
+        }
+        Parenthesized::Tuple(parts) => Ok(Type::ReferenceToTuple { line, parts }),
+    });
+    checked(parts)(input)
+}
+
 fn referred(input: Input<'_>) -> Parsed<'_, Type> {
     let referred = either((
         slice,
+        tuple_behind_reference,
         map(object, Type::ReferenceToObject),
         named_type(|named| Type::Reference(Box::new(named))),
     ));
@@ -1499,7 +1543,14 @@ fn unary(named: Rule<Kind>, input: Input<'_>) -> Parsed<'_, Expr> {
     let kind = either((literal, with_block, named));
     let prefixed = sequence((line, prefixed), |(line, kind)| Expr { line, kind });
     let located = sequence((line, kind), |(line, kind)| Expr { line, kind });
-    let value = with_members(either((enclosed("(", expr, ")"), located)));
+    let parts = sequence((line, parenthesized(expr)), |(line, parts)| match parts {
+        Parenthesized::Grouped(inside) => inside,
+        Parenthesized::Tuple(parts) => {
+            let kind = Kind::Tuple(parts);
+            Expr { line, kind }
+        }
+    });
+    let value = with_members(either((parts, located)));
     expecting("an expression", either((prefixed, value)))(input)
 }
 

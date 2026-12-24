@@ -5,7 +5,7 @@ use crate::error::{Error, Reason};
 use crate::primitive::{Ability, Derived};
 use crate::program::{Constraint, FunctionId, ParameterId, ParameterName, TraitId, Type, TypeId};
 use crate::resolve::names::NamedItem;
-use crate::resolve::{Declaration, Inside, Sharing, Types, WrittenMethod, repeated};
+use crate::resolve::{Declaration, Inside, Sharing, Types, WrittenMethod, repeated, written_tuple};
 use crate::syntax;
 
 pub(super) struct BoundedParameter {
@@ -264,6 +264,7 @@ impl Context<'_> {
             Type::Vec(_) => "Vec".to_string(),
             Type::Slice(_) => "&[_]".to_string(),
             Type::HashMap(..) => "HashMap".to_string(),
+            Type::Tuple(parts) => written_tuple(parts.len()),
         }
     }
 
@@ -347,7 +348,8 @@ impl Context<'_> {
             | Type::Object(_)
             | Type::Reference(_)
             | Type::Option(_)
-            | Type::Result(..) => true,
+            | Type::Result(..)
+            | Type::Tuple(_) => true,
             Type::Defined(id, _) => !self.sharing.when_compared.contains(id),
             Type::Parameter(id) => self.parameters[id.0].constraint.ability > Ability::Any,
             Type::Vec(_) | Type::Slice(_) | Type::HashMap(..) => false,
@@ -575,6 +577,7 @@ mod tests {
             ("fn g<T>(a: T) { key(a); }", "key of a HashMap", "T"),
             ("fn g(a: Vec<u8>) { key(a); }", "key of a HashMap", "Vec"),
             ("fn g(a: bool) { less(a); }", "ordering of", "bool"),
+            ("fn g(a: (u8, u8)) { less(a); }", "ordering of", "(_, _)"),
             ("fn g(a: &S) { less(a); }", "ordering of", "S"),
             ("fn g<T: Hash>(a: T) { less(a); }", "ordering of", "T"),
             ("fn g(a: &dyn A) { less(a); }", "ordering of", "dyn"),

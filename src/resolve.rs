@@ -10,6 +10,7 @@ use std::rc::Rc;
 
 use crate::at_least_one::AtLeastOne;
 use crate::error::{Error, Reason};
+use crate::library::LibraryType;
 use crate::modules::{ModuleId, Modules};
 use crate::names::ExportedName;
 use crate::primitive::{Ability, Derived, Float, Integer, Units};
@@ -493,7 +494,7 @@ pub(crate) fn resolve(modules: &Modules) -> Result<Program, Error> {
     if let Some(passed) = growing(&nested(&declarations)) {
         return Err(grown(passed));
     }
-    let direct = cycles(&declarations, |ty| contained(ty).into_iter().collect());
+    let direct = cycles(&declarations, contained);
     if let Some(Closing { to, .. }) = direct.iter().min_by_key(|closing| closing.to.0) {
         let name = declarations[to.0].rust_name;
         return Err(Error {
@@ -751,11 +752,8 @@ pub(crate) fn resolve(modules: &Modules) -> Result<Program, Error> {
         traits: traits.into_iter().map(Interface::from).collect(),
         functions,
     };
-    let reserved = program.library().into_iter().flat_map(|library| {
-        let functions = library.functions();
-        [library.name()].into_iter().chain(functions)
-    });
-    let reserved: Vec<ExportedName> = reserved.map(ExportedName::from).collect();
+    let reserved = program.library().into_iter();
+    let reserved: Vec<ExportedName> = reserved.flat_map(LibraryType::names).collect();
     let is_reserved = |((of, name), _): &&((Option<TypeId>, ExportedName), usize)| {
         of.is_none() && reserved.contains(name)
     };
@@ -1146,6 +1144,7 @@ fn defined(ty: &Type) -> Vec<TypeId> {
             let types = [value, error].into_iter();
             types.flat_map(|ty| defined(ty)).collect()
         }
+        Type::Tuple(parts) => parts.iter().flat_map(|ty| defined(ty)).collect(),
         Type::Bool
         | Type::Integer(_)
         | Type::Float(_)
@@ -1160,9 +1159,10 @@ fn defined(ty: &Type) -> Vec<TypeId> {
     }
 }
 
-fn contained(ty: &Type) -> Option<TypeId> {
+fn contained(ty: &Type) -> Vec<TypeId> {
     match ty {
-        Type::Defined(id, _) => Some(*id),
+        Type::Defined(id, _) => vec![*id],
+        Type::Tuple(parts) => parts.iter().flat_map(|ty| contained(ty)).collect(),
         Type::Reference(to) => contained(to),
         Type::Bool
         | Type::Integer(_)
@@ -1176,7 +1176,7 @@ fn contained(ty: &Type) -> Option<TypeId> {
         | Type::Result(..)
         | Type::Vec(_)
         | Type::Slice(_)
-        | Type::HashMap(..) => None,
+        | Type::HashMap(..) => Vec::new(),
     }
 }
 
@@ -1206,6 +1206,19 @@ fn ty(types: Types<'_>, written: &syntax::Type) -> Result<Type, Error> {
         }
     };
     let too_large = "size of the type inside";
+    let inside = |(line, name), inside: Type| {
+        inside.inside().map_err(|TooManyParts| {
+            let construct = too_large;
+            let reason = Reason::Meaning { construct, name };
+            Error { line, reason }
+        })
+    };
+    let tuple = |line, parts: &[syntax::Type]| {
+        let name = written_tuple(parts.len());
+        let parts = parts.iter();
+        let parts = parts.map(|part| inside((line, name.clone()), ty(types, part)?));
+        Ok(Type::Tuple(parts.collect::<Result<_, _>>()?))
+    };
     match written {
         syntax::Type::Value(named) => {
             let found = value_type(types, &named.name, &named.arguments)?;
@@ -1221,17 +1234,24 @@ fn ty(types: Types<'_>, written: &syntax::Type) -> Result<Type, Error> {
             }
         },
         syntax::Type::Slice { line, element } => {
-            let element = ty(types, element)?.inside();
-            let element = element.map_err(|TooManyParts| {
-                let (line, construct) = (*line, too_large);
-                let name = "&[_]".to_string();
-                let reason = Reason::Meaning { construct, name };
-                Error { line, reason }
-            });
-            Ok(Type::Slice(element?))
+            let element = ty(types, element)?;
+            let element = inside((*line, "&[_]".to_string()), element)?;
+            Ok(Type::Slice(element))
         }
         syntax::Type::Object(written) => object(written),
         syntax::Type::ReferenceToObject(written) => Ok(Type::Reference(Rc::new(object(written)?))),
+        syntax::Type::Tuple { line, parts } => tuple(*line, parts),
+        syntax::Type::ReferenceToTuple { line, parts } => {
+            let to = inside((*line, "&".to_string()), tuple(*line, parts)?)?;
+            Ok(Type::Reference(to))
+        }
+    }
+}
+
+fn written_tuple(parts: usize) -> String {
+    match parts {
+        1 => "(_,)".to_string(),
+        parts => format!("({})", vec!["_"; parts].join(", ")),
     }
 }
 
@@ -1342,7 +1362,7 @@ mod tests {
     use std::rc::Rc;
 
     use super::*;
-    use crate::library::LibraryType;
+    use crate::library::TupleSize;
     use crate::parse::parse;
     use crate::primitive::{Arithmetic, Equality, Logical, Operator, Ordering, Sign};
     use crate::program::{
@@ -1426,6 +1446,7 @@ mod tests {
 
     #[test]
     fn when_resolve_with_types_of_the_library_then_returns_which_are_used() {
+        let pair = LibraryType::Tuple(TupleSize::new(2).unwrap());
         let option = &[LibraryType::Option][..];
         let result = &[LibraryType::Result][..];
         let both = &[LibraryType::Option, LibraryType::Result][..];
@@ -1453,6 +1474,12 @@ mod tests {
                 option,
             ),
             ("fn f(a: &Option<u8>) -> bool { true }", option),
+            (
+                "fn f(a: (Option<u8>, u8)) -> bool { true }",
+                &[LibraryType::Option, pair],
+            ),
+            ("fn f(a: Vec<(u8, u8)>) -> bool { true }", &[pair]),
+            ("fn f(a: ()) -> bool { true }", &[]),
             ("fn f(a: Option<Result<u8, u8>>) -> bool { true }", both),
             ("fn f(a: Result<u8, Option<u8>>) -> bool { true }", both),
             (
@@ -1576,6 +1603,7 @@ mod tests {
             ("struct S { a: Option<u8> }", vec![]),
             ("struct S { b: T, a: Option<T> } struct T {}", vec![]),
             ("struct S { b: bool, a: Option<&'static S> }", vec!["A"]),
+            ("struct S { a: Option<&'static (u8, S)> }", vec!["A"]),
             (
                 "struct S { a: Option<&'static S>, b: Result<u8, Option<&'static S>> }",
                 vec!["A", "B"],
@@ -1818,6 +1846,66 @@ mod tests {
     }
 
     #[test]
+    fn when_resolve_with_reference_or_tuple_around_a_large_type_then_returns_error_with_its_line() {
+        let large = format!("({})", "u8, ".repeat(128));
+        let cases = [
+            (format!("({large},)"), "(_,)"),
+            (format!("(u8, {large})"), "(_, _)"),
+            (format!("&{large}"), "&"),
+        ];
+        for (written, name) in cases {
+            let expected = Error {
+                line: 2,
+                reason: Reason::Meaning {
+                    construct: "size of the type inside",
+                    name: name.to_string(),
+                },
+            };
+            let source = format!("fn f(\na: {written}) {{}}");
+            let resolved = resolve(&parse(0, &source).unwrap().items.into());
+            assert_eq!(resolved.err(), Some(expected), "{written}");
+        }
+    }
+
+    #[test]
+    fn when_resolve_with_tuples_then_returns_the_type_of_each_part_from_its_use() {
+        let cases = [
+            "let b = (1, 2); g(b.0); b",
+            "let b: (u8, i8) = (1, 2); b",
+            "let b = (a, -1); b",
+            "(a, 1)",
+            "let b = ((1, 2),); g(b.0.0); b.0",
+            "let mut b = (1, 2); b.0 = a; b",
+            "let b = (1, 2); b == (a, 1i8); b",
+        ];
+        for body in cases {
+            let source = format!("fn g(a: u8) {{}} fn f(a: u8) -> (u8, i8) {{ {body} }}");
+            let program = resolve(&parse(0, &source).unwrap().items.into());
+            assert_eq!(program.err(), None, "{body}");
+        }
+    }
+
+    #[test]
+    fn when_resolve_with_tuple_of_other_parts_then_returns_types() {
+        for body in [
+            "(a, true)",
+            "(a,)",
+            "(a, a, a)",
+            "a",
+            "()",
+            "let b = (a, 1); b.1 = 1i8; b",
+        ] {
+            let source = format!("fn f(a: u8) -> (u8, u8) {{ {body} }}");
+            let expected = Error {
+                line: 1,
+                reason: Reason::Types,
+            };
+            let resolved = resolve(&parse(0, &source).unwrap().items.into());
+            assert_eq!(resolved.err(), Some(expected), "{body}");
+        }
+    }
+
+    #[test]
     fn when_resolve_with_structs_then_returns_their_fields_with_types() {
         let source = "struct S { b_c: Inner, a: &'static Inner, r#type: u8 } struct Inner {}";
         let program = resolve(&parse(0, source).unwrap().items.into()).unwrap();
@@ -2046,6 +2134,7 @@ mod tests {
         let cases = [
             ("struct A { a: A }", "A", 1),
             ("struct A { a: &'static A }", "A", 1),
+            ("struct A { a: (u8, A) }", "A", 1),
             ("struct A { b: B }\nstruct B { b: B }", "B", 2),
             (
                 "struct A { b: B }\nstruct B { a: u8, c: C }\nstruct C { b: B }",
@@ -2983,6 +3072,10 @@ mod tests {
                 "b",
             ),
             ("fn f(a: Vec<u8>) { a < a; }", "ordering of", "Vec"),
+            ("fn f(a: (u8, u8)) { a < a; }", "ordering of", "(_, _)"),
+            ("fn f(a: (u8,)) { a < a; }", "ordering of", "(_,)"),
+            ("fn f(a: (u8,)) { a.max(a); }", "method of a tuple", "max"),
+            ("fn f(a: (u8, u8)) { a.2; }", "field of a tuple", "2"),
             ("fn f(a: &[u8]) { a < a; }", "ordering of", "&[_]"),
             (
                 "fn f(a: Vec<u8>) { for (b, c) in a {} }",

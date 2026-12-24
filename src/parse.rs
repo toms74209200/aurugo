@@ -873,11 +873,47 @@ mod tests {
             },
             arguments: Vec::new(),
         };
+        let byte = || Type::Value(Box::new(named("u8")));
         let cases = [
             ("String", Type::Value(Box::new(named("String")))),
             ("&str", Type::Reference(Box::new(named("str")))),
             ("&'static str", Type::Reference(Box::new(named("str")))),
             ("&'_ String", Type::Reference(Box::new(named("String")))),
+            (
+                "()",
+                Type::Tuple {
+                    line: 1,
+                    parts: vec![],
+                },
+            ),
+            ("(u8)", byte()),
+            (
+                "(u8,)",
+                Type::Tuple {
+                    line: 1,
+                    parts: vec![byte()],
+                },
+            ),
+            (
+                "(u8, (u8,),)",
+                Type::Tuple {
+                    line: 1,
+                    parts: vec![
+                        byte(),
+                        Type::Tuple {
+                            line: 1,
+                            parts: vec![byte()],
+                        },
+                    ],
+                },
+            ),
+            (
+                "&(u8, u8)",
+                Type::ReferenceToTuple {
+                    line: 1,
+                    parts: vec![byte(), byte()],
+                },
+            ),
         ];
         for (written, expected) in cases {
             let functions = parse(0, &format!("fn f() -> {written} {{ a }}"))
@@ -1068,6 +1104,39 @@ mod tests {
                 "{text}"
             );
         }
+    }
+
+    #[test]
+    fn when_parse_with_parentheses_then_returns_a_tuple_unless_one_value_is_alone() {
+        let expr = |kind| Expr { line: 1, kind };
+        let local = |name: &str| expr(Kind::Local(name.to_string()));
+        let cases = [
+            ("(b)", local("b")),
+            ("()", expr(Kind::Tuple(vec![]))),
+            ("(b,)", expr(Kind::Tuple(vec![local("b")]))),
+            ("((b, c), b,)", {
+                let inside = expr(Kind::Tuple(vec![local("b"), local("c")]));
+                expr(Kind::Tuple(vec![inside, local("b")]))
+            }),
+        ];
+        for (body, expected) in cases {
+            let source = format!("fn f() -> u8 {{ {body} }}");
+            let functions = parse(0, &source).unwrap().items.functions;
+            let value = functions[0].item.body.value.as_deref();
+            assert_eq!(value, Some(&expected), "{body}");
+        }
+    }
+
+    #[test]
+    fn when_parse_with_type_in_parentheses_behind_a_reference_then_returns_error_with_its_line() {
+        let expected = Error {
+            line: 2,
+            reason: Reason::Meaning {
+                construct: "type in parentheses after",
+                name: "&".to_string(),
+            },
+        };
+        assert_eq!(parse(0, "fn f(\na: &(u8)) {}"), Err(expected));
     }
 
     #[test]

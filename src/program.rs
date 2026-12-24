@@ -4,7 +4,7 @@ use std::rc::Rc;
 
 use crate::at_least_one::AtLeastOne;
 use crate::decimal::Decimal;
-use crate::library::{Constructor, LibraryType};
+use crate::library::{Constructor, LibraryType, TupleSize};
 use crate::modules::ModuleId;
 use crate::names::ExportedName;
 use crate::primitive::{
@@ -49,10 +49,9 @@ impl Program {
         });
         let traits = self.traits.iter().map(|defined| &defined.name);
         let functions = self.functions.iter().map(|function| &function.name);
-        let library = LibraryType::ALL.into_iter().flat_map(|library| {
-            let functions = library.functions().into_iter();
-            functions.chain([library.name()]).map(ExportedName::from)
-        });
+        let library = LibraryType::WITH_CONSTRUCTORS.into_iter();
+        let library = library.chain(self.library());
+        let library = library.flat_map(LibraryType::names);
         let written = definitions.chain(traits).chain(functions).cloned();
         written.chain(library).collect()
     }
@@ -264,6 +263,7 @@ pub(crate) enum Type {
     Vec(Rc<Type>),
     Slice(Rc<Type>),
     HashMap(Rc<Type>, Rc<Type>),
+    Tuple(Vec<Rc<Type>>),
 }
 
 #[derive(Clone, PartialEq, Eq, Hash)]
@@ -294,7 +294,9 @@ impl Type {
             | Type::String
             | Type::Object(_)
             | Type::Parameter(_) => Vec::new(),
-            Type::Defined(_, arguments) => arguments.iter().map(Rc::as_ref).collect(),
+            Type::Defined(_, inside) | Type::Tuple(inside) => {
+                inside.iter().map(Rc::as_ref).collect()
+            }
             Type::Reference(inside)
             | Type::Option(inside)
             | Type::Vec(inside)
@@ -317,6 +319,7 @@ impl Type {
         used.extend(match self {
             Type::Option(_) => Some(LibraryType::Option),
             Type::Result(..) => Some(LibraryType::Result),
+            Type::Tuple(parts) => TupleSize::new(parts.len()).map(LibraryType::Tuple),
             _ => None,
         });
         let inside = self.inside_of().into_iter();
@@ -610,6 +613,7 @@ pub(crate) enum Kind<T, I = Integer> {
         value: Box<Expr<T, I>>,
     },
     List(Vec<Expr<T, I>>),
+    Tuple(Vec<Expr<T, I>>),
     Repeated {
         value: Box<Expr<T, I>>,
         count: Box<Expr<T, I>>,
@@ -1416,7 +1420,7 @@ impl<T, I> Expr<T, I> {
             } => right.fold(left.fold(found, add), add),
             Kind::Call(call) => call.fold(found, add),
             Kind::Formatted(message) => message.fold(found, add),
-            Kind::List(values) => {
+            Kind::List(values) | Kind::Tuple(values) => {
                 let values = values.iter();
                 values.fold(found, |found, value| value.fold(found, add))
             }
@@ -1541,6 +1545,11 @@ impl<T, I> Expr<T, I> {
                 let elements = elements.into_iter();
                 let elements = elements.map(|element| element.map(ty, integer, read));
                 Kind::List(elements.collect())
+            }
+            Kind::Tuple(parts) => {
+                let parts = parts.into_iter();
+                let parts = parts.map(|part| part.map(ty, integer, read));
+                Kind::Tuple(parts.collect())
             }
             Kind::Size { size, receiver } => Kind::Size {
                 size,

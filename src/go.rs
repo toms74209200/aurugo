@@ -4,7 +4,7 @@ use std::fmt::{Display, Formatter, Result};
 use crate::at_least_one::AtLeastOne;
 use crate::characters::INVISIBLE;
 use crate::decimal::Decimal;
-use crate::library::{Constructor, LibraryType, NEW_BOX, Shared};
+use crate::library::{Constructor, LibraryType, NEW_BOX, Shared, TupleFunction, TupleSize};
 use crate::modules::ModuleId;
 use crate::names::{ExportedName, HelperName, LocalName, Package, PackageName, Predeclared};
 use crate::primitive::{
@@ -147,6 +147,7 @@ pub(crate) enum Type {
     Float(Float),
     Rune,
     String,
+    Empty,
     Named(Instance),
     Option(Box<Type>),
     Result(Box<Type>, Box<Type>),
@@ -495,6 +496,7 @@ pub(crate) enum Derivation {
     Slice(Type),
     Map(Type, Type),
     Parts(Whole),
+    Tuple(TupleSize, Vec<Derivation>),
     Function(LocalName),
     Plain(Type),
 }
@@ -734,6 +736,56 @@ impl Display for SharedFile<'_> {
             Shared::Library(LibraryType::Option) => f.write_str(OPTION),
             Shared::Library(LibraryType::Result) => f.write_str(RESULT),
             Shared::Library(LibraryType::Box) => f.write_str(BOX),
+            Shared::Library(library @ LibraryType::Tuple(size)) => {
+                let is = "is a tuple. Its parts are numbered from 0.";
+                writeln!(f, "\n// {library} {is}")?;
+                writeln!(f, "type {library}[{} any] struct {{", parameters_of(size))?;
+                let names = size.positions().map(ExportedName::unnamed);
+                let names: Vec<String> = names.map(|name| name.to_string()).collect();
+                let width = names.iter().map(String::len).fold(0, usize::max);
+                for (position, name) in names.iter().enumerate() {
+                    writeln!(f, "\t{name:width$} T{position}")?;
+                }
+                f.write_str("}\n")
+            }
+            Shared::TupleFunction(function) => {
+                let TupleFunction { derived, size } = function;
+                let of = format!("{}[{}]", LibraryType::Tuple(size), parameters_of(size));
+                let functions = size.positions().map(|position| match derived {
+                    Derived::Clone => {
+                        format!("clone{position} func(value T{position}) T{position}")
+                    }
+                    Derived::Equality => format!("equal{position} func(a, b T{position}) bool"),
+                });
+                let functions: Vec<String> = functions.collect();
+                let functions = functions.join(", ");
+                let fields = size.positions();
+                let fields = fields.map(|position| (position, ExportedName::unnamed(position)));
+                let parameters = format!("[{} any]({functions})", parameters_of(size));
+                match derived {
+                    Derived::Clone => {
+                        let does = "returns a function that copies a tuple, and each part with its function.";
+                        writeln!(f, "\n// {function} {does}")?;
+                        writeln!(f, "func {function}{parameters} func(t {of}) {of} {{")?;
+                        writeln!(f, "\treturn func(t {of}) {of} {{")?;
+                        for (position, field) in fields {
+                            writeln!(f, "\t\tt.{field} = clone{position}(t.{field})")?;
+                        }
+                        f.write_str("\t\treturn t\n\t}\n}\n")
+                    }
+                    Derived::Equality => {
+                        let equal = fields.map(|(position, field)| {
+                            format!("equal{position}(a.{field}, b.{field})")
+                        });
+                        let equal: Vec<String> = equal.collect();
+                        let does = "returns a function that compares tuples, and each part with its function.";
+                        writeln!(f, "\n// {function} {does}")?;
+                        writeln!(f, "func {function}{parameters} func(a, b {of}) bool {{")?;
+                        writeln!(f, "\treturn func(a, b {of}) bool {{")?;
+                        writeln!(f, "\t\treturn {}\n\t}}\n}}", equal.join(" && "))
+                    }
+                }
+            }
             Shared::Helper(helper) => {
                 f.write_str(helper.imports())?;
                 let (result, definition) = helper.definition();
@@ -741,6 +793,11 @@ impl Display for SharedFile<'_> {
             }
         }
     }
+}
+
+fn parameters_of(size: TupleSize) -> String {
+    let parameters = size.positions().map(|position| format!("T{position}"));
+    parameters.collect::<Vec<String>>().join(", ")
 }
 
 const OPTION: &str = "
@@ -1410,6 +1467,16 @@ impl Derivation {
                 let function = of_package(Package::Maps, derived);
                 format!("{function}[map[{key}]{value}, map[{key}]{value}]")
             }
+            (Derivation::Tuple(size, functions), _) => {
+                let size = *size;
+                let functions = functions.iter().map(|by| by.of_function(derived));
+                let functions: Vec<String> = functions.collect();
+                format!(
+                    "{}({})",
+                    TupleFunction { derived, size },
+                    functions.join(", ")
+                )
+            }
             (Derivation::Function(name), _) => name.to_string(),
             (Derivation::Plain(ty), Derived::Clone) => format!("{}[{ty}]", HelperName::Itself),
             (Derivation::Plain(ty), Derived::Equality) => format!("{}[{ty}]", HelperName::Same),
@@ -1450,12 +1517,13 @@ impl Display for Type {
             Type::Float(Float::F64) => Predeclared::Float64,
             Type::Rune => Predeclared::Rune,
             Type::String => Predeclared::String,
+            Type::Empty => return f.write_str("struct{}"),
             Type::Named(name) => return write!(f, "{name}"),
             Type::Option(value) => {
-                return write!(f, "{}[{value}]", LibraryType::Option.name());
+                return write!(f, "{}[{value}]", LibraryType::Option);
             }
             Type::Result(value, error) => {
-                return write!(f, "{}[{value}, {error}]", LibraryType::Result.name());
+                return write!(f, "{}[{value}, {error}]", LibraryType::Result);
             }
             Type::Slice(element) => return write!(f, "[]{element}"),
             Type::Map(key, value) => return write!(f, "map[{key}]{value}"),
@@ -1466,7 +1534,7 @@ impl Display for Type {
                     Derived::Equality => write!(f, "func(a, b {of}) {}", Predeclared::Bool),
                 };
             }
-            Type::Box(inside) => return write!(f, "{}[{inside}]", LibraryType::Box.name()),
+            Type::Box(inside) => return write!(f, "{}[{inside}]", LibraryType::Box),
         };
         write!(f, "{predeclared}")
     }
@@ -2620,6 +2688,7 @@ mod tests {
                 "Result[Option[bool], string]"
             }),
             (Type::Box(option()), "Box[Option[bool]]"),
+            (Type::Option(Box::new(Type::Empty)), "Option[struct{}]"),
         ];
         for (ty, expected) in cases {
             assert_eq!(ty.to_string(), expected);
@@ -2742,7 +2811,8 @@ mod tests {
 
     #[test]
     fn when_display_with_each_library_type_then_returns_a_definition_of_its_names() {
-        for library in LibraryType::ALL {
+        let tuple = TupleSize::new(2).map(LibraryType::Tuple);
+        for library in LibraryType::WITH_CONSTRUCTORS.into_iter().chain(tuple) {
             let package = format!("p{}", RandomState::new().hash_one("package"));
             let file = SharedFile {
                 package: &package.parse().unwrap(),
@@ -2752,7 +2822,7 @@ mod tests {
             assert!(text.starts_with(&format!("package {package}\n\n")));
             let functions = library.functions().into_iter();
             let functions = functions.map(|name| format!("\nfunc {name}["));
-            let names = functions.chain([format!("\ntype {}[", library.name())]);
+            let names = functions.chain([format!("\ntype {library}[")]);
             for name in names {
                 assert!(text.contains(&name), "{name}");
             }
@@ -3724,6 +3794,61 @@ func F() {
                 .filter_map(|line| line.split(['[', '(']).next())
                 .collect();
             assert_eq!(names, [format!("func {name}")]);
+        }
+    }
+
+    #[test]
+    fn when_display_with_tuple_then_returns_its_fields_in_one_column() {
+        let cases = [
+            (1, "type Tuple1[T0 any] struct {\n\tField0 T0\n}\n"),
+            (
+                2,
+                "type Tuple2[T0, T1 any] struct {\n\tField0 T0\n\tField1 T1\n}\n",
+            ),
+            (11, "\n\tField9  T9\n\tField10 T10\n}\n"),
+        ];
+        for (size, expected) in cases {
+            let package = format!("p{}", RandomState::new().hash_one("package"));
+            let size = TupleSize::new(size).unwrap();
+            let file = SharedFile {
+                package: &package.parse().unwrap(),
+                shared: Shared::Library(LibraryType::Tuple(size)),
+            };
+            assert!(file.to_string().ends_with(expected), "{file}");
+        }
+    }
+
+    #[test]
+    fn when_display_with_function_of_tuples_then_returns_one_that_takes_a_function_for_each_part() {
+        let cases = [
+            (
+                (Derived::Clone, 1),
+                "func cloneTuple1[T0 any](clone0 func(value T0) T0) func(t Tuple1[T0]) Tuple1[T0] {
+\treturn func(t Tuple1[T0]) Tuple1[T0] {
+\t\tt.Field0 = clone0(t.Field0)
+\t\treturn t
+\t}
+}
+",
+            ),
+            (
+                (Derived::Equality, 2),
+                "func equalTuple2[T0, T1 any](equal0 func(a, b T0) bool, equal1 func(a, b T1) bool) func(a, b Tuple2[T0, T1]) bool {
+\treturn func(a, b Tuple2[T0, T1]) bool {
+\t\treturn equal0(a.Field0, b.Field0) && equal1(a.Field1, b.Field1)
+\t}
+}
+",
+            ),
+        ];
+        for ((derived, size), expected) in cases {
+            let package = format!("p{}", RandomState::new().hash_one("package"));
+            let size = TupleSize::new(size).unwrap();
+            let file = SharedFile {
+                package: &package.parse().unwrap(),
+                shared: Shared::TupleFunction(TupleFunction { derived, size }),
+            };
+            assert!(file.to_string().ends_with(expected), "{file}");
         }
     }
 

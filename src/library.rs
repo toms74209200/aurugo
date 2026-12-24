@@ -1,16 +1,34 @@
-use crate::names::HelperName;
+use std::num::NonZeroUsize;
+
+use crate::names::{ExportedName, HelperName};
+use crate::primitive::Derived;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum LibraryType {
     Option,
     Result,
     Box,
+    Tuple(TupleSize),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct TupleSize(NonZeroUsize);
+
+impl TupleSize {
+    pub(crate) fn new(parts: usize) -> Option<Self> {
+        NonZeroUsize::new(parts).map(TupleSize)
+    }
+
+    pub(crate) fn positions(self) -> std::ops::Range<usize> {
+        0..self.0.get()
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum Shared {
     Integer,
     Library(LibraryType),
+    TupleFunction(TupleFunction),
     Helper(HelperName),
 }
 
@@ -18,21 +36,44 @@ impl std::fmt::Display for Shared {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Shared::Integer => f.write_str("integer"),
-            Shared::Library(library) => f.write_str(library.name()),
+            Shared::Library(library) => library.fmt(f),
+            Shared::TupleFunction(function) => function.fmt(f),
             Shared::Helper(helper) => helper.fmt(f),
         }
     }
 }
 
-impl LibraryType {
-    pub(crate) const ALL: [Self; 3] = [LibraryType::Option, LibraryType::Result, LibraryType::Box];
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct TupleFunction {
+    pub(crate) derived: Derived,
+    pub(crate) size: TupleSize,
+}
 
-    pub(crate) fn name(self) -> &'static str {
+impl std::fmt::Display for TupleFunction {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}{}", self.derived, LibraryType::Tuple(self.size))
+    }
+}
+
+impl std::fmt::Display for LibraryType {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            LibraryType::Option => "Option",
-            LibraryType::Result => "Result",
-            LibraryType::Box => "Box",
+            LibraryType::Option => f.write_str("Option"),
+            LibraryType::Result => f.write_str("Result"),
+            LibraryType::Box => f.write_str("Box"),
+            LibraryType::Tuple(TupleSize(parts)) => write!(f, "Tuple{parts}"),
         }
+    }
+}
+
+impl LibraryType {
+    pub(crate) const WITH_CONSTRUCTORS: [Self; 3] =
+        [LibraryType::Option, LibraryType::Result, LibraryType::Box];
+
+    pub(crate) fn names(self) -> Vec<ExportedName> {
+        let functions = self.functions().into_iter().map(ExportedName::from);
+        let own = ExportedName::from(self.to_string().as_str());
+        functions.chain([own]).collect()
     }
 
     pub(crate) fn functions(self) -> Vec<&'static str> {
@@ -40,6 +81,7 @@ impl LibraryType {
             LibraryType::Option => &[Constructor::Some, Constructor::None],
             LibraryType::Result => &[Constructor::Ok, Constructor::Err],
             LibraryType::Box => return vec![NEW_BOX],
+            LibraryType::Tuple(_) => &[],
         };
         let names = constructors.iter();
         names.map(|constructor| constructor.name()).collect()

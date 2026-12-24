@@ -222,6 +222,8 @@ pub(crate) enum Type {
     Slice { line: usize, element: Box<Type> },
     Object(Box<Object>),
     ReferenceToObject(Box<Object>),
+    Tuple { line: usize, parts: Vec<Type> },
+    ReferenceToTuple { line: usize, parts: Vec<Type> },
 }
 
 #[derive(Debug, PartialEq)]
@@ -234,7 +236,9 @@ impl Type {
     pub(crate) fn line(&self) -> usize {
         match self {
             Type::Value(named) | Type::Reference(named) => named.name.line,
-            Type::Slice { line, .. } => *line,
+            Type::Slice { line, .. }
+            | Type::Tuple { line, .. }
+            | Type::ReferenceToTuple { line, .. } => *line,
             Type::Object(object) | Type::ReferenceToObject(object) => object.of.name.line,
         }
     }
@@ -310,6 +314,7 @@ pub(crate) enum Kind {
     },
     Character(char),
     Text(String),
+    Tuple(Vec<Expr>),
     Local(String),
     Borrow(Box<Expr>),
     Dereference(Box<Expr>),

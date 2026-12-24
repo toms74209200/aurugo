@@ -313,6 +313,11 @@ fn words(ty: &syntax::Type) -> String {
         syntax::Type::Object(object) | syntax::Type::ReferenceToObject(object) => {
             object.of.name.name.clone()
         }
+        syntax::Type::Tuple { parts, .. } | syntax::Type::ReferenceToTuple { parts, .. } => {
+            let parts = parts.iter().map(words);
+            let words = std::iter::once("tuple".to_string()).chain(parts);
+            words.collect::<Vec<_>>().join("_")
+        }
     }
 }
 
@@ -529,6 +534,17 @@ mod tests {
         let source = "struct S {} enum E { A } impl S { fn f(&self) {} } impl E { fn f(&self) {} }
             fn f() {}";
         assert!(resolve(&parse(0, source).unwrap().items.into()).is_ok());
+    }
+
+    #[test]
+    fn when_functions_with_from_of_tuples_then_returns_a_name_with_their_parts() {
+        let source = "struct S; impl From<(u8, bool)> for S { fn from(a: (u8, bool)) -> S { S } }
+            impl From<&(u8,)> for S { fn from(a: &(u8,)) -> S { S } }";
+        let program = resolve(&parse(0, source).unwrap().items.into()).unwrap();
+        let names = program.functions.iter().map(|function| &function.name);
+        let names: Vec<_> = names.collect();
+        let expected = ["SFromTupleU8Bool", "SFromTupleU8"].map(ExportedName::from);
+        assert_eq!(names, expected.iter().collect::<Vec<_>>());
     }
 
     #[test]

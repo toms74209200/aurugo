@@ -4,6 +4,7 @@ use crate::program::Type;
 use crate::resolve::inference::methods::Sought;
 use crate::resolve::inference::{Inference, Obligation};
 use crate::resolve::unknowns::{Inferred, OpenNumbers, Value, Within};
+use crate::resolve::written_tuple;
 
 pub(super) enum Postponed {
     Key(Sought),
@@ -230,6 +231,7 @@ impl Inference<'_> {
             _ => self.coerce(line_of_right, right, left)?,
         }
         let (_, compared) = self.unknowns.behind(left);
+        let tuple;
         let refused = match (by, compared) {
             (Compared::Equality, _) => {
                 self.obligations.push(Obligation {
@@ -261,6 +263,10 @@ impl Inference<'_> {
             (Compared::Ordering, Value::Option(_)) => "Option",
             (Compared::Ordering, Value::Result(..)) => "Result",
             (Compared::Ordering, Value::Vec(_)) => "Vec",
+            (Compared::Ordering, Value::Tuple(parts)) => {
+                tuple = written_tuple(parts.count());
+                &tuple
+            }
             (Compared::Ordering, Value::Slice(_)) => "&[_]",
             (Compared::Ordering, Value::HashMap(..) | Value::Object(_)) => {
                 let reason = Reason::Types;
