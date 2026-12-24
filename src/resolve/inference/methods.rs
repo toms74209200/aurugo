@@ -7,6 +7,7 @@ use crate::program::{
     ArgumentId, Call, Callee, Change, ChangingCall, Expr, Invoked, Kind, Lookup, Message, Piece,
     Position, Size, Statement, Taking, TraitId, Type, TypeId,
 };
+use crate::resolve::generics::LibraryTrait;
 use crate::resolve::inference::fitting::Fit;
 use crate::resolve::inference::postponed::Postponed;
 use crate::resolve::inference::references::{Holding, kept};
@@ -61,24 +62,27 @@ struct Candidate<'a, O> {
     associated: &'a Associated,
 }
 
-fn first<'a, O: Ord>(
+fn first<'a, O: Ord + Copy>(
     line: usize,
     name: &str,
-    candidates: AtLeastOne<Candidate<'a, O>>,
-) -> Result<&'a Associated, Error> {
-    let possible = candidates.iter();
-    let possible = possible.filter(|candidate| candidate.fit > Fit::No);
-    let count = possible.clone().count();
-    let first = possible.min_by_key(|candidate| (&candidate.order, Reverse(candidate.fit)));
-    let reason = match first {
-        None => Reason::Types,
-        Some(first) if first.fit == Fit::Open && count > 1 => Reason::Meaning {
-            construct: "choice between impls with the method",
-            name: name.to_string(),
-        },
-        Some(first) => return Ok(first.associated),
-    };
-    Err(Error { line, reason })
+    candidates: impl IntoIterator<Item = Candidate<'a, O>>,
+    others: usize,
+) -> Result<Option<&'a Associated>, Error> {
+    let candidates = candidates.into_iter();
+    let possible = candidates.filter(|candidate| candidate.fit > Fit::No);
+    let possible: Vec<Candidate<'_, O>> = possible.collect();
+    let count = possible.len() + others;
+    let possible = possible.into_iter();
+    let first = possible.min_by_key(|candidate| (candidate.order, Reverse(candidate.fit)));
+    match first {
+        Some(first) if first.fit == Fit::Open && count > 1 => {
+            let construct = "choice between impls with the method";
+            let name = name.to_string();
+            let reason = Reason::Meaning { construct, name };
+            Err(Error { line, reason })
+        }
+        first => Ok(first.map(|first| first.associated)),
+    }
 }
 
 impl From<OpenExpr> for Evaluated {
@@ -334,10 +338,14 @@ impl<'a> Inference<'a> {
                         associated,
                     })
                 });
-                let Some(candidates) = AtLeastOne::new(candidates) else {
-                    return Ok(None);
+                let is_of_library = match name {
+                    "clone" => self.items.declarations[id.0]
+                        .derives
+                        .contains(&LibraryTrait::Clone),
+                    name => name == "into",
                 };
-                Ok(first(line, name, candidates)?.method())
+                let found = first(line, name, candidates, usize::from(is_of_library))?;
+                Ok(found.and_then(Associated::method))
             }
             Value::Object(id) => self.method_of_trait(line, value, (id, name)),
             Value::Parameter(id) => {
@@ -363,7 +371,9 @@ impl<'a> Inference<'a> {
             order: associated.owner.belonging.implemented().is_some(),
             associated,
         });
-        first(line, name, candidates)
+        let found = first(line, name, candidates, 0)?;
+        let reason = Reason::Types;
+        found.ok_or(Error { line, reason })
     }
 
     pub(super) fn functions_of_type(&self, id: TypeId, name: &str) -> Vec<&'a Associated> {
@@ -394,10 +404,8 @@ impl<'a> Inference<'a> {
                     order: (),
                     associated,
                 });
-                let Some(candidates) = AtLeastOne::new(candidates) else {
-                    return Ok(None);
-                };
-                Ok(first(line, name, candidates)?.method())
+                let found = first(line, name, candidates, 0)?;
+                Ok(found.and_then(Associated::method))
             }
             (Value::Parameter(_), Some(itself)) => self.method_of_trait(line, itself, (of, name)),
             (Value::Object(_) | Value::Parameter(_), _) => {
@@ -590,6 +598,7 @@ mod tests {
     use crate::error::{Error, Reason};
     use crate::names::ExportedName;
     use crate::parse::parse;
+    use crate::primitive::Integer;
     use crate::program::{
         Call, Callee, Change, ChangingCall, Expr, FunctionId, Invoked, Kind, LocalId, Place,
         Position, Root, Statement, Type, TypeId,
@@ -962,6 +971,59 @@ mod tests {
                 })) if *function == expected),
                 "{parameter}: {statement:?}"
             );
+        }
+    }
+
+    #[test]
+    fn when_method_by_name_with_an_impl_that_does_not_fit_then_returns_that_of_the_library() {
+        let local = || Expr {
+            ty: Type::Defined(TypeId(1), vec![Rc::new(Type::Integer(Integer::U32))]),
+            kind: Kind::Local(LocalId(0)),
+        };
+        let converted = Kind::Call(Call {
+            callee: Callee::Function(Invoked::Plain(ExportedName::from("GFromK_u32"))),
+            arguments: vec![local()],
+        });
+        let cases = [
+            ("K<u32> { a.clone() }", Kind::Clone(Box::new(local()))),
+            ("G { a.into() }", converted),
+        ];
+        for (rest, expected) in cases {
+            let source = format!(
+                "trait T {{ fn clone(&self) -> u8; fn into(&self) -> u8; }} struct G;
+                #[derive(Clone)] struct K<X> {{ k: X }}
+                impl T for K<u8> {{ fn clone(&self) -> u8 {{ 1 }} fn into(&self) -> u8 {{ 1 }} }}
+                impl From<K<u32>> for G {{ fn from(a: K<u32>) -> G {{ G }} }}
+                fn f(a: K<u32>) -> {rest}"
+            );
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
+            let value = program.functions.last().unwrap().body.value.as_ref();
+            assert_eq!(value.unwrap().kind, expected, "{rest}");
+        }
+    }
+
+    #[test]
+    fn when_method_by_name_with_an_impl_that_may_fit_beside_the_library_then_returns_the_choice() {
+        let cases = [
+            ("#[derive(Clone)]", "clone", true),
+            ("", "clone", false),
+            ("", "into", true),
+            ("#[derive(Clone)]", "f", false),
+        ];
+        for (derive, name, is_refused) in cases {
+            let source = format!(
+                "trait T {{ fn clone(&self); fn into(&self); fn f(&self); }} {derive} struct K<X> {{ k: X }}
+                impl T for K<u8> {{ fn clone(&self) {{}} fn into(&self) {{}} fn f(&self) {{}} }}
+                fn f() {{ let a = K {{ k: 1 }};\na.{name}(); }}"
+            );
+            let refused = is_refused.then(|| {
+                let construct = "choice between impls with the method";
+                let name = name.to_string();
+                let reason = Reason::Meaning { construct, name };
+                Error { line: 4, reason }
+            });
+            let found = resolve(&parse(0, &source).unwrap().items.into());
+            assert_eq!(found.err(), refused, "{derive} {name}");
         }
     }
 

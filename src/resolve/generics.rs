@@ -919,7 +919,6 @@ mod tests {
     #[test]
     fn when_resolve_with_other_type_arguments_than_expected_then_returns_types_with_its_line() {
         let cases = [
-            "a.g();",
             "P::g(a);",
             "let b: P<bool> = a;",
             "let b: P<bool> = P::new(1);",
