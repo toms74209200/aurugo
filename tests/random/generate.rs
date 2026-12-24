@@ -327,6 +327,25 @@ impl<T: Clone + PartialEq> Held<T> {
         self.items.len()
     }
 }
+impl<T> Held<T> {
+    fn renew(&mut self, value: T) {
+        self.value = value;
+    }
+    fn renewed(&mut self, value: T, size: impl Fn(usize) -> usize) -> usize {
+        self.value = value;
+        size(1)
+    }
+}
+impl Held<&'static str> {
+    fn size_before(&mut self, value: &'static str) -> usize {
+        let size = |turn: usize| self.value.len() + turn;
+        self.renew(value);
+        size(2) * 10 + self.value.len()
+    }
+}
+fn followed(size: impl Fn(usize) -> usize, after: usize) -> usize {
+    size(after) * 10 + after
+}
 fn paired<T: Clone, U>(first: T, second: U) -> (T, U) {
     let pair = (first, second);
     let (first, second) = pair;
@@ -2352,7 +2371,18 @@ impl Generator {
 
     fn unit(&mut self, scope: &Scope, depth: u32) -> String {
         let typed = Literals::TypedByContext;
-        match self.below(24) {
+        match self.below(27) {
+            26 => {
+                self.calls += 1;
+                let call = self.calls;
+                let shown = format!("{{ trace_usize({call}, turn); }}");
+                let given = self.one_of(&["step", "&step", "{ step }"]);
+                match self.below(2) {
+                    0 => format!("{{ let step = |turn: usize| {shown}; applied(2, {given}); }}"),
+                    _ => format!("{{ let turn = 3; let step = || {shown}; made({given}); }}"),
+                }
+            }
+            24 | 25 => self.replaced_while_used(),
             22 | 23 => {
                 let ty = self.one_of(&Type::BASIC[1..9]);
                 self.calls += 1;
@@ -2486,6 +2516,62 @@ impl Generator {
              match before {{ Some(last) => {{ {uses}}} None => {{}} }} before = Some({next}); }} \
              trace_u8({}, found); }}",
             self.calls
+        )
+    }
+
+    fn replaced_while_used(&mut self) -> String {
+        let [first, second, third] = [(); 3].map(|()| self.one_of(&TEXTS));
+        let is_field = self.below(2) == 0;
+        let (made, seen) = match is_field {
+            true => (
+                format!("Held::<&'static str> {{ value: {first}, items: vec![] }}"),
+                "seen.value",
+            ),
+            false => (first.to_string(), "seen"),
+        };
+        let replaced = match (self.below(6), is_field) {
+            (0 | 1, true) => format!("seen.renew({second});"),
+            (2, true) => format!("let mut renew = || seen.renew({second}); renew();"),
+            (0, false) => format!("let mut renew = || seen = {second}; renew();"),
+            (3, _) => format!("({seen}, other) = (other, {seen});"),
+            (4, _) => format!("if other.len() < 9 {{ {seen} = {second}; }}"),
+            _ => format!("{seen} = {second};"),
+        };
+        let taken = format!("|turn: usize| {seen}.len() + turn");
+        let used = match self.below(12) {
+            0 => format!("followed({taken}, {{ {replaced} 1 }})"),
+            1 => format!("followed(size, {{ {replaced} 1 }})"),
+            2 => format!("followed(&size, {{ {replaced} 1 }})"),
+            3 => format!("{{ {replaced} size(1) }}"),
+            4 => format!("size({{ {replaced} 1 }})"),
+            5 => format!(
+                "{{ let mut total = 0; for turn in 0..3 {{ total += size(turn); {replaced} }} total }}"
+            ),
+            6 => format!("{{ let more = |turn| size(turn) + 1; {replaced} more(2) }}"),
+            7 => format!(
+                "{{ let found = (size(0), {{ {replaced} 1 }}, size(2)); found.0 * 100 + found.2 }}"
+            ),
+            8 => format!(
+                "if let Some(turn) = {{ {replaced} Some(2) }} && size(turn) > 3 {{ size(1) }} \
+                 else {{ 0 }}"
+            ),
+            9 => format!(
+                "{{ let mut total = 0; while let Some(turn) = {{ {replaced} Some(total) }} \
+                 && turn < 9 {{ total += size(1); }} total }}"
+            ),
+            10 if is_field => format!("seen.renewed({third}, {taken})"),
+            11 if is_field => format!("seen.size_before({third})"),
+            _ => format!(
+                "match {{ {replaced} size(1) }} {{ turn if size(turn) > 4 => size(2), _ => 0 }}"
+            ),
+        };
+        self.calls += 1;
+        let call = self.calls;
+        self.calls += 1;
+        let last = self.calls;
+        format!(
+            "{{ let mut other = {third}; let mut seen = {made}; let size = {taken}; \
+             trace_usize({call}, {used}); trace_usize({last}, {seen}.len() + other.len()); }}"
         )
     }
 
