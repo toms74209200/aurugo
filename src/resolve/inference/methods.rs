@@ -1040,11 +1040,12 @@ mod tests {
             ("U::f(b)", Reason::Types),
             ("S::f(a)", Reason::Types),
             ("T::f(1u8)", Reason::Types),
+            ("T::f(p)", Reason::Types),
         ];
         for (body, reason) in cases {
             let source = format!(
-                "struct S; trait T {{ fn f(&self) -> u8; }} impl T for S {{ fn f(&self) -> u8 {{ 1 }} }}
-                fn h<U: T>(a: &U, b: &S) -> u8 {{
+                "struct P; struct S; trait T {{ fn f(&self) -> u8; }} impl T for S {{ fn f(&self) -> u8 {{ 1 }} }}
+                fn h<U: T>(a: &U, b: &S, p: &P) -> u8 {{
                 {body} }}"
             );
             let expected = Err(Error { line: 3, reason });
