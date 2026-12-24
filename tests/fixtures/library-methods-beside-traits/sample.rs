@@ -34,7 +34,7 @@ pub fn cloned_by_the_library(value: u32) -> u32 {
 
 pub fn cloned_by_the_trait(value: u32) -> u32 {
     let boxed = Boxed { value: value as u8 };
-    boxed.clone()
+    Counted::clone(&boxed)
 }
 
 pub fn converted_by_the_library(value: u32) -> u32 {
@@ -43,5 +43,5 @@ pub fn converted_by_the_library(value: u32) -> u32 {
 }
 
 pub fn converted_by_the_trait(value: u32) -> u32 {
-    Boxed { value: value as u8 }.into()
+    Counted::into(Boxed { value: value as u8 })
 }
