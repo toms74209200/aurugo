@@ -164,11 +164,6 @@ fn solved<N: Copy>(findings: &[Finding<N>], fallback: N) -> Vec<N> {
     })
 }
 
-pub(crate) enum OpenNumbers {
-    FitEveryType,
-    FitTheFallback,
-}
-
 struct Argument<'a> {
     origin: Origin<'a>,
     ty: Option<Inferred>,
@@ -193,14 +188,15 @@ pub(crate) enum Unsolved<'a> {
 
 #[derive(Debug, PartialEq)]
 pub(crate) struct Solution {
-    numbers: Numbers,
+    known: Known,
     slots: Vec<Rc<Type>>,
 }
 
 #[derive(Debug, PartialEq)]
-struct Numbers {
+struct Known {
     integers: Vec<Integer>,
     floats: Vec<Float>,
+    itself: Option<(ParameterId, Type)>,
 }
 
 impl<'a> Unknowns<'a> {
@@ -458,48 +454,24 @@ impl<'a> Unknowns<'a> {
         }
     }
 
-    pub(crate) fn fits(&self, found: Inferred, ty: &Type, open: &OpenNumbers) -> bool {
-        let inside = |slot, ty: &Type| {
-            let found = Inferred::Value(Value::Open(slot));
-            self.fits(found, ty, open)
+    pub(crate) fn inside(&self, ty: Inferred) -> Vec<Inferred> {
+        let slots = match self.found(ty) {
+            Inferred::Reference(inside)
+            | Inferred::MutableReference(inside)
+            | Inferred::Value(Value::Option(inside) | Value::Vec(inside) | Value::Slice(inside)) => {
+                vec![inside]
+            }
+            Inferred::Value(Value::Result(first, second) | Value::HashMap(first, second)) => {
+                vec![first, second]
+            }
+            Inferred::Value(Value::Tuple(parts)) => parts.slots().into_iter().collect(),
+            Inferred::Value(Value::Defined(_, arguments)) => arguments.slots().collect(),
+            Inferred::Value(_) => Vec::new(),
         };
-        match (self.found(found), ty) {
-            (Inferred::Value(Value::Open(_)), _)
-            | (Inferred::Value(Value::Bool), Type::Bool)
-            | (Inferred::Value(Value::Char), Type::Char)
-            | (Inferred::Value(Value::Str), Type::Str)
-            | (Inferred::Value(Value::String), Type::String)
-            | (Inferred::Value(Value::Unit), Type::Unit) => true,
-            (Inferred::Value(Value::OpenInteger(_)), Type::Integer(integer)) => match open {
-                OpenNumbers::FitEveryType => true,
-                OpenNumbers::FitTheFallback => *integer == Integer::FALLBACK,
-            },
-            (Inferred::Value(Value::OpenFloat(_)), Type::Float(float)) => match open {
-                OpenNumbers::FitEveryType => true,
-                OpenNumbers::FitTheFallback => *float == Float::FALLBACK,
-            },
-            (Inferred::Value(Value::Float(found)), Type::Float(float)) => found == *float,
-            (Inferred::Value(Value::Integer(found)), Type::Integer(integer)) => found == *integer,
-            (Inferred::Value(Value::Defined(found, slots)), Type::Defined(id, arguments)) => {
-                let mut arguments = slots.slots().zip(arguments);
-                found == *id && arguments.all(|(slot, ty)| inside(slot, ty))
-            }
-            (Inferred::Value(Value::Tuple(slots)), Type::Tuple(parts)) => {
-                let mut inside_of = slots.slots().into_iter().zip(parts.iter());
-                slots.more.count == parts.more.len() && inside_of.all(|(slot, ty)| inside(slot, ty))
-            }
-            (Inferred::Value(Value::Object(found)), Type::Object(id)) => found == *id,
-            (Inferred::Reference(found), Type::Reference(ty))
-            | (Inferred::MutableReference(found), Type::MutableReference(ty))
-            | (Inferred::Value(Value::Option(found)), Type::Option(ty))
-            | (Inferred::Value(Value::Vec(found)), Type::Vec(ty))
-            | (Inferred::Value(Value::Slice(found)), Type::Slice(ty)) => inside(found, ty),
-            (Inferred::Value(Value::Result(first, second)), Type::Result(left, right))
-            | (Inferred::Value(Value::HashMap(first, second)), Type::HashMap(left, right)) => {
-                inside(first, left) && inside(second, right)
-            }
-            _ => false,
-        }
+        let slots = slots.into_iter();
+        slots
+            .map(|slot| Inferred::Value(Value::Open(slot)))
+            .collect()
     }
 
     pub(crate) fn equate(&mut self, left: Inferred, right: Inferred) -> Result<(), Mismatch> {
@@ -627,15 +599,19 @@ impl<'a> Unknowns<'a> {
         }
     }
 
-    pub(crate) fn solve(&self) -> Result<Solution, Unsolved<'a>> {
-        let numbers = Numbers {
+    pub(crate) fn solve(
+        &self,
+        itself: Option<(ParameterId, Type)>,
+    ) -> Result<Solution, Unsolved<'a>> {
+        let known = Known {
             integers: solved(&self.integers, Integer::FALLBACK),
             floats: solved(&self.floats, Float::FALLBACK),
+            itself,
         };
-        let mut known = HashMap::new();
+        let mut closed = HashMap::new();
         let slots = (0..self.slots.len()).map(Slot);
         let slots = slots.map(|slot| {
-            let ty = self.closed(&numbers, &mut known, slot, Type::MOST_PARTS)?;
+            let ty = self.closed(&known, &mut closed, slot, Type::MOST_PARTS)?;
             let origin = self.slots[slot.0].origin;
             match *ty {
                 Type::Function { .. } if !["let", "&"].contains(&origin.of) => {
@@ -648,32 +624,30 @@ impl<'a> Unknowns<'a> {
             }
         });
         let slots = slots.collect::<Result<_, _>>()?;
-        Ok(Solution { numbers, slots })
+        Ok(Solution { known, slots })
     }
 
     fn closed(
         &self,
-        numbers: &Numbers,
-        known: &mut HashMap<Slot, Rc<Type>>,
+        known: &Known,
+        closed: &mut HashMap<Slot, Rc<Type>>,
         slot: Slot,
         layers: usize,
     ) -> Result<Rc<Type>, Unsolved<'a>> {
-        if let Some(ty) = known.get(&slot) {
+        if let Some(ty) = closed.get(&slot) {
             return Ok(Rc::clone(ty));
         }
         let Argument { origin, ty } = &self.slots[slot.0];
         let ty = match ty.ok_or(Unsolved::Argument(*origin))? {
-            Inferred::Value(Value::Open(same)) => self.closed(numbers, known, same, layers)?,
+            Inferred::Value(Value::Open(same)) => self.closed(known, closed, same, layers)?,
             ty => {
                 let too_large = || Unsolved::Size(*origin);
                 let layers = layers.checked_sub(1).ok_or_else(too_large)?;
-                let ty = ty.closed(numbers, &mut |slot| {
-                    self.closed(numbers, known, slot, layers)
-                })?;
+                let ty = ty.closed(known, &mut |slot| self.closed(known, closed, slot, layers))?;
                 ty.inside().map_err(|TooManyParts| too_large())?
             }
         };
-        known.insert(slot, Rc::clone(&ty));
+        closed.insert(slot, Rc::clone(&ty));
         Ok(ty)
     }
 }
@@ -681,7 +655,7 @@ impl<'a> Unknowns<'a> {
 impl Inferred {
     fn closed<E>(
         self,
-        numbers: &Numbers,
+        known: &Known,
         slot: &mut impl FnMut(Slot) -> Result<Rc<Type>, E>,
     ) -> Result<Type, E> {
         Ok(match self {
@@ -690,10 +664,10 @@ impl Inferred {
             Inferred::Value(Value::Bool) => Type::Bool,
             Inferred::Value(Value::Integer(integer)) => Type::Integer(integer),
             Inferred::Value(Value::OpenInteger(unknown)) => {
-                Type::Integer(numbers.integers[unknown.0])
+                Type::Integer(known.integers[unknown.0])
             }
             Inferred::Value(Value::Float(float)) => Type::Float(float),
-            Inferred::Value(Value::OpenFloat(unknown)) => Type::Float(numbers.floats[unknown.0]),
+            Inferred::Value(Value::OpenFloat(unknown)) => Type::Float(known.floats[unknown.0]),
             Inferred::Value(Value::Char) => Type::Char,
             Inferred::Value(Value::Str) => Type::Str,
             Inferred::Value(Value::String) => Type::String,
@@ -702,7 +676,10 @@ impl Inferred {
                 Type::Defined(id, arguments.collect::<Result<_, _>>()?)
             }
             Inferred::Value(Value::Object(id)) => Type::Object(id),
-            Inferred::Value(Value::Parameter(id)) => Type::Parameter(id),
+            Inferred::Value(Value::Parameter(id)) => match &known.itself {
+                Some((itself, ty)) if *itself == id => ty.clone(),
+                _ => Type::Parameter(id),
+            },
             Inferred::Value(Value::Option(inside)) => Type::Option(slot(inside)?),
             Inferred::Value(Value::Result(value, error)) => {
                 Type::Result(slot(value)?, slot(error)?)
@@ -731,12 +708,12 @@ impl Inferred {
 impl Solution {
     pub(crate) fn ty(&self, inferred: Inferred) -> Type {
         let slot = &mut |slot: Slot| Ok::<_, Infallible>(Rc::clone(&self.slots[slot.0]));
-        let Ok(ty) = inferred.closed(&self.numbers, slot);
+        let Ok(ty) = inferred.closed(&self.known, slot);
         ty
     }
 
     pub(crate) fn integer(&self, unknown: Unknown) -> Integer {
-        self.numbers.integers[unknown.0]
+        self.known.integers[unknown.0]
     }
 }
 
@@ -785,7 +762,7 @@ mod tests {
             unknowns.equate(left, right).unwrap();
         }
 
-        let solution = unknowns.solve().unwrap();
+        let solution = unknowns.solve(None).unwrap();
 
         for inferred in [first, second, third, known] {
             assert_eq!(solution.ty(inferred), Type::Float(Float::F32));
@@ -813,7 +790,7 @@ mod tests {
             unknowns.equate(left, right).unwrap();
         }
 
-        let solution = unknowns.solve().unwrap();
+        let solution = unknowns.solve(None).unwrap();
 
         for inferred in [first, second, third, known] {
             assert_eq!(solution.ty(inferred), Type::Integer(Integer::I64));
@@ -923,7 +900,7 @@ mod tests {
             unknowns.equate(second, third).unwrap();
             let known = unknowns.declared(line, &expected, Within::Function);
             unknowns.equate(third, known).unwrap();
-            let solution = unknowns.solve().unwrap();
+            let solution = unknowns.solve(None).unwrap();
             for option in options {
                 assert_eq!(solution.ty(option), expected, "{order:?}");
             }
@@ -957,7 +934,7 @@ mod tests {
         let mut unknowns = Unknowns::default();
         let origin = Origin { line, of: "Ok" };
         unknowns.result(origin, None);
-        assert_eq!(unknowns.solve(), Err(Unsolved::Argument(origin)));
+        assert_eq!(unknowns.solve(None), Err(Unsolved::Argument(origin)));
     }
 
     #[test]
@@ -968,7 +945,7 @@ mod tests {
         let inside = unknowns.option(origin, None);
         let [inside, option] = [Value::Open(inside), Value::Option(inside)].map(Inferred::Value);
         unknowns.equate(inside, option).unwrap();
-        assert_eq!(unknowns.solve(), Err(Unsolved::Size(origin)));
+        assert_eq!(unknowns.solve(None), Err(Unsolved::Size(origin)));
     }
 
     #[test]
@@ -986,7 +963,7 @@ mod tests {
                 Inferred::Value(option)
             });
             let expected = (!is_solved).then_some(Unsolved::Size(origin));
-            assert_eq!(unknowns.solve().err(), expected, "{layers}");
+            assert_eq!(unknowns.solve(None).err(), expected, "{layers}");
         }
     }
 
@@ -1028,7 +1005,7 @@ mod tests {
         ] {
             let mut unknowns = Unknowns::default();
             let declared = unknowns.declared(line, &ty, Within::Function);
-            assert_eq!(unknowns.solve().unwrap().ty(declared), ty);
+            assert_eq!(unknowns.solve(None).unwrap().ty(declared), ty);
         }
     }
 
@@ -1055,7 +1032,7 @@ mod tests {
     fn when_solve_with_suffix_then_returns_its_type() {
         let mut unknowns = Unknowns::default();
         let integer = unknowns.integer(Some(Integer::U16));
-        let solution = unknowns.solve().unwrap();
+        let solution = unknowns.solve(None).unwrap();
         assert_eq!(solution.integer(integer), Integer::U16);
     }
 
@@ -1069,7 +1046,7 @@ mod tests {
         let element = unknowns.vec(line, None);
         let inside = Inferred::Value(Value::Open(element));
         unknowns.equate(inside, second).unwrap();
-        let solution = unknowns.solve().unwrap();
+        let solution = unknowns.solve(None).unwrap();
         for integer in [alone, first, second, inside] {
             assert_eq!(solution.ty(integer), Type::Integer(Integer::I32));
         }

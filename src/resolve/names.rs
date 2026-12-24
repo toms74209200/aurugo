@@ -32,9 +32,13 @@ struct Known<'a> {
     reach: ModuleId,
 }
 
-type Name<'a> = (Namespace, &'a str);
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum Entry<'a> {
+    Named(Namespace, &'a str),
+    Unnamed(TraitId),
+}
 
-type Table<'a> = HashMap<ModuleId, HashMap<Name<'a>, Known<'a>>>;
+type Table<'a> = HashMap<ModuleId, HashMap<Entry<'a>, Known<'a>>>;
 
 const NAMESPACES: [Namespace; 2] = [Namespace::Types, Namespace::Values];
 
@@ -48,14 +52,9 @@ impl<'a> TryFrom<&'a Modules> for Names<'a> {
     type Error = Error;
 
     fn try_from(modules: &'a Modules) -> Result<Self, Error> {
-        let reach = |module, visibility| match visibility {
-            Visibility::Module => module,
-            Visibility::Parent => modules.parent(module).unwrap_or(module),
-            Visibility::Crate => ModuleId::ROOT,
-        };
         let entry = |module, namespace, name: &'a str, visibility, item| {
-            let reach = reach(module, visibility);
-            (module, (namespace, name), Known { item, reach })
+            let reach = reach(modules, module, visibility);
+            (module, Entry::Named(namespace, name), Known { item, reach })
         };
         let inside = modules.inside().map(|(id, inside)| {
             let (name, visibility) = (&inside.name, inside.visibility);
@@ -109,7 +108,7 @@ impl<'a> TryFrom<&'a Modules> for Names<'a> {
         let uses = modules.items().flat_map(|(module, items)| {
             let uses = items.uses.iter();
             uses.map(move |Visible { visibility, item }| {
-                let reach = reach(module, *visibility);
+                let reach = reach(modules, module, *visibility);
                 KnownUse {
                     module,
                     item,
@@ -136,6 +135,14 @@ impl<'a> TryFrom<&'a Modules> for Names<'a> {
     }
 }
 
+fn reach(modules: &Modules, module: ModuleId, visibility: Visibility) -> ModuleId {
+    match visibility {
+        Visibility::Module => module,
+        Visibility::Parent => modules.parent(module).unwrap_or(module),
+        Visibility::Crate => ModuleId::ROOT,
+    }
+}
+
 struct KnownUse<'a> {
     module: ModuleId,
     item: &'a syntax::Use,
@@ -144,7 +151,7 @@ struct KnownUse<'a> {
 
 fn known<'a>(
     start: Table<'a>,
-    more: impl IntoIterator<Item = (ModuleId, Name<'a>, Known<'a>)>,
+    more: impl IntoIterator<Item = (ModuleId, Entry<'a>, Known<'a>)>,
 ) -> Table<'a> {
     let more = more.into_iter();
     more.fold(start, |mut table, (module, name, known)| {
@@ -185,7 +192,7 @@ impl<'a> Names<'a> {
                 "super" => self.modules.parent(from).map(NamedItem::Module),
                 text => {
                     let known = self.known.get(&from);
-                    let known = known.and_then(|known| known.get(&(namespace, text)));
+                    let known = known.and_then(|known| known.get(&Entry::Named(namespace, text)));
                     let known = known.map(|known| known.item.clone());
                     Some(known.unwrap_or(NamedItem::Library(name)))
                 }
@@ -202,7 +209,7 @@ impl<'a> Names<'a> {
                 self.modules.parent(id).map(NamedItem::Module)
             }
             NamedItem::Module(id) => {
-                let known = self.known.get(&id)?.get(&(namespace, *name))?;
+                let known = self.known.get(&id)?.get(&Entry::Named(namespace, name))?;
                 self.sees(from, known.reach).then(|| known.item.clone())
             }
             NamedItem::Defined(id) => {
@@ -215,12 +222,25 @@ impl<'a> Names<'a> {
         }
     }
 
+    pub(super) fn reaches(
+        &self,
+        from: ModuleId,
+        (module, visibility): (ModuleId, Visibility),
+    ) -> bool {
+        self.sees(from, reach(self.modules, module, visibility))
+    }
+
+    pub(super) fn has_in_scope(&self, from: ModuleId, sought: TraitId) -> bool {
+        let mut known = self.known.get(&from).into_iter().flat_map(HashMap::values);
+        known.any(|known| known.item == NamedItem::Trait(sought))
+    }
+
     fn sees(&self, from: ModuleId, reach: ModuleId) -> bool {
         let mut outwards = std::iter::successors(Some(from), |id| self.modules.parent(*id));
         outwards.any(|id| id == reach)
     }
 
-    fn everything(&self, from: ModuleId, path: &[&str]) -> Option<Vec<(Name<'a>, Known<'a>)>> {
+    fn everything(&self, from: ModuleId, path: &[&str]) -> Option<Vec<(Entry<'a>, Known<'a>)>> {
         match self.found(from, Namespace::Types, path)? {
             NamedItem::Module(id) => {
                 let known = self.known.get(&id).into_iter().flatten();
@@ -234,7 +254,7 @@ impl<'a> Names<'a> {
                     let item = NamedItem::Variant(id, name);
                     let reach = ModuleId::ROOT;
                     let known = Known { item, reach };
-                    NAMESPACES.map(|namespace| ((namespace, name), known.clone()))
+                    NAMESPACES.map(|namespace| (Entry::Named(namespace, name), known.clone()))
                 });
                 Some(variants.collect())
             }
@@ -249,15 +269,17 @@ impl<'a> Names<'a> {
                 item,
                 reach,
             } = *used;
-            let Imported::Named(name) = &item.imported else {
-                return Vec::new();
-            };
             let known = NAMESPACES.into_iter().filter_map(|namespace| {
-                let item = self.found(module, namespace, &item.path.segments())?;
-                let name = (namespace, name.as_str());
-                Some((module, name, Known { item, reach }))
+                let found = self.found(module, namespace, &item.path.segments())?;
+                let entry = match (&item.imported, &found) {
+                    (Imported::Named(name), _) => Entry::Named(namespace, name),
+                    (Imported::Nothing, NamedItem::Trait(id)) => Entry::Unnamed(*id),
+                    (Imported::Nothing | Imported::Everything, _) => return None,
+                };
+                let item = found;
+                Some((module, entry, Known { item, reach }))
             });
-            known.collect()
+            known.collect::<Vec<_>>()
         });
         let everything = uses
             .iter()

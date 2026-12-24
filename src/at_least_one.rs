@@ -15,7 +15,7 @@ impl<T> AtLeastOne<T> {
         Some(AtLeastOne { first, more })
     }
 
-    pub(crate) fn iter(&self) -> impl Iterator<Item = &T> {
+    pub(crate) fn iter(&self) -> impl Iterator<Item = &T> + Clone {
         std::iter::once(&self.first).chain(&self.more)
     }
 

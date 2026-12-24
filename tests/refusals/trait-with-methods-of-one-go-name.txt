@@ -1,0 +1,1 @@
+line 4: unsupported: second method of a trait named in Go `XY`; the first is in tests/refusals/trait-with-methods-of-one-go-name.rs: line 2

@@ -2,17 +2,17 @@ trait Area {
     fn area(&self) -> u32;
 }
 
-enum Shape {
+enum Shape<T> {
     Empty,
-    Square(u32),
+    Square(T),
 }
 
-impl Area for Shape {
+impl Area for Shape<u32> {
     fn area(&self) -> u32 {
         1
     }
 }
 
 fn boxed() -> Box<dyn Area> {
-    Box::new(Shape::Empty)
+    Box::new(Shape::Square(1))
 }

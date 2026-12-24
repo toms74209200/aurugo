@@ -2,12 +2,13 @@ use std::collections::{HashMap, HashSet};
 
 use crate::error::{Error, Reason};
 use crate::names::ExportedName;
-use crate::program::{FunctionId, Position, TraitId, Type};
-use crate::resolve::generics::bounds;
+use crate::program::{FunctionId, Position, TraitId, Type, TypeId};
+use crate::resolve::generics::{BoundedParameter, bounds, grouped};
 use crate::resolve::names::{NamedItem, Names, Namespace};
 use crate::resolve::{
-    AllItems, Associated, Conversion, Declaration, DeclaredFunction, DeclaredMethod, DeclaredTrait,
-    Own, Owner, Signature, Source, Types, WrittenMethod, WrittenTrait, generics, ty, value_type,
+    AllItems, Associated, Belonging, Conversion, Declaration, DeclaredFunction, DeclaredMethod,
+    DeclaredTrait, Header, Implementor, Own, Owner, Signature, Source, Types,
+    WrittenImplementation, WrittenMethod, WrittenTrait, generics, repeated, ty, value_type,
     without_mutable,
 };
 use crate::syntax;
@@ -16,20 +17,40 @@ pub(super) fn written<'a>(
     names: &Names<'_>,
     source: &AllItems<'a>,
 ) -> Result<Vec<WrittenTrait<'a>>, Error> {
-    let implementing = source.implementations.iter();
-    let implementing = implementing.filter_map(|(module, implementation)| {
+    let implementations = source.implementations.iter();
+    let implementations = implementations.filter_map(|&(module, implementation)| {
         let item = |named: &syntax::NamedType| {
-            names.item(*module, Namespace::Types, &named.name.segments())
+            names.item(module, Namespace::Types, &named.name.segments())
         };
-        let implemented = item(implementation.implemented.as_ref()?);
-        match (implemented, item(&implementation.of)) {
-            (NamedItem::Trait(implemented), NamedItem::Defined(id)) => {
-                Some((implemented, source.definitions[id.0].1))
-            }
-            _ => None,
+        let NamedItem::Defined(of) = item(&implementation.of) else {
+            return None;
+        };
+        match implementation.implemented.as_ref().map(item) {
+            None => Some((of, None, implementation)),
+            Some(NamedItem::Trait(id)) => Some((of, Some(id), implementation)),
+            Some(_) => None,
         }
     });
-    let implementing: Vec<(TraitId, &syntax::Definition)> = implementing.collect();
+    let implementations: Vec<_> = implementations.collect();
+    let named = implementations.iter();
+    let named = named.flat_map(|&(of, implemented, implementation)| {
+        let functions: Vec<&syntax::Signature> = match implemented {
+            None => {
+                let functions = implementation.functions.iter();
+                functions.map(|function| &function.item.signature).collect()
+            }
+            Some(TraitId(id)) => {
+                let functions = source.traits[id].1.functions.iter();
+                functions.map(|function| &function.signature).collect()
+            }
+        };
+        let functions = functions.into_iter();
+        functions.map(move |signature| {
+            let name = ExportedName::from(signature.name.text.as_str());
+            ((of, name), implemented)
+        })
+    });
+    let named = grouped(named);
     let traits = source.traits.iter().zip((0..).map(TraitId));
     let traits = traits.map(|(&(module, source_of_trait), id)| {
         let unsupported = |construct, line, name| {
@@ -43,32 +64,56 @@ pub(super) fn written<'a>(
         if let Some(name) = source_of_trait.supertraits.first() {
             return unsupported("supertrait", name.line, name.to_string());
         }
-        let implementing = implementing
-            .iter()
-            .filter(|(implemented, _)| *implemented == id);
-        let implementing: Vec<_> = implementing.map(|(_, definition)| *definition).collect();
+        let implementing = implementations.iter();
+        let implementing = implementing.filter(|(_, implemented, _)| *implemented == Some(id));
+        let implementing: Vec<TypeId> = implementing.map(|(of, ..)| *of).collect();
+        let definitions = implementing.iter().map(|of| source.definitions[of.0].1);
+        let definitions: Vec<&syntax::Definition> = definitions.collect();
         let methods = source_of_trait.functions.iter().map(|function| {
-            let name = method(&implementing, &function.signature.name.text);
+            let rust_name = &function.signature.name.text;
+            let name = ExportedName::from(rust_name.as_str());
+            let mut owners = implementing
+                .iter()
+                .flat_map(|of| &named[&(*of, name.clone())]);
+            let written = match owners.any(|owner| *owner != Some(id)) {
+                true => format!("{}_{rust_name}", source_of_trait.name.text),
+                false => rust_name.clone(),
+            };
+            let name = method(&definitions, &written);
             let source = function;
-            WrittenMethod { source, name }
+            WrittenMethod {
+                source,
+                written,
+                name,
+            }
         });
+        let methods: Vec<WrittenMethod<'_>> = methods.collect();
+        let names = methods.iter().map(|method| {
+            let line = method.source.signature.name.line;
+            (&method.name, line)
+        });
+        if let Some(repeated) = repeated(names) {
+            let construct = "second method of a trait named in Go";
+            return Err(repeated.clash(construct, repeated.name.to_string()));
+        }
         Ok(WrittenTrait {
             module,
             source: source_of_trait,
-            methods: methods.collect(),
+            methods,
         })
     });
     traits.collect()
 }
 
 pub(super) fn traits<'a>(types: Types<'a>) -> Result<Vec<DeclaredTrait<'a>>, Error> {
-    let traits = types.written_traits.iter().map(|written| {
+    let traits = types.written_traits.iter().zip((0..).map(TraitId));
+    let traits = traits.map(|(written, id)| {
         let module = written.module;
         let types = types.at(module);
         let methods = written
             .methods
             .iter()
-            .map(|WrittenMethod { source, name }| {
+            .map(|WrittenMethod { source, name, .. }| {
                 let (signature, body) = (&source.signature, &source.body);
                 let unsupported = |construct, name: &syntax::Name| {
                     let line = name.line;
@@ -90,8 +135,12 @@ pub(super) fn traits<'a>(types: Types<'a>) -> Result<Vec<DeclaredTrait<'a>>, Err
                         body,
                     },
                     receiver,
-                    name: name.clone(),
-                    signature: Signature::new(types, signature)?,
+                    header: Header {
+                        module,
+                        name: name.clone(),
+                        parameters: vec![BoundedParameter::itself(id)],
+                        signature: Signature::new(types, signature)?,
+                    },
                 })
             });
         Ok(DeclaredTrait {
@@ -103,18 +152,16 @@ pub(super) fn traits<'a>(types: Types<'a>) -> Result<Vec<DeclaredTrait<'a>>, Err
     traits.collect()
 }
 
-pub(super) fn functions<'a>(
+pub(super) fn implementations<'a>(
     types: Types<'_>,
-    declarations: &[Declaration<'_>],
-    traits: &[DeclaredTrait<'a>],
     source: &AllItems<'a>,
-) -> Result<Vec<(Source<'a>, Associated)>, Error> {
+) -> Result<Vec<WrittenImplementation<'a>>, Error> {
     let implementations = source.implementations.iter();
     let implementations = implementations.filter(|(module, implementation)| {
         let types = types.at(*module);
         converted(types, implementation).is_none()
     });
-    let functions = implementations.map(|&(module, implementation)| {
+    let implementations = implementations.map(|&(module, source)| {
         let types = types.at(module);
         let unsupported = |construct, name: &syntax::QualifiedName| {
             let line = name.line;
@@ -122,7 +169,7 @@ pub(super) fn functions<'a>(
             let reason = Reason::Meaning { construct, name };
             Error { line, reason }
         };
-        let implemented = implementation.implemented.as_ref();
+        let implemented = source.implemented.as_ref();
         let implemented = implemented.map(|syntax::NamedType { name, arguments }| {
             match (types.item(name), arguments.as_slice()) {
                 (NamedItem::Trait(id), []) => Ok(id),
@@ -130,96 +177,132 @@ pub(super) fn functions<'a>(
             }
         });
         let implemented = implemented.transpose()?;
-        let methods = implemented
-            .into_iter()
-            .flat_map(|TraitId(id)| &traits[id].methods);
-        let parameters = generics::parameters(types, bounds(&[&implementation.generics])?, &[])?;
-        let typed = Types {
+        let parameters = generics::parameters(types, bounds(&[&source.generics])?, &[])?;
+        let types = Types {
             parameters: &parameters,
             ..types
         };
-        let syntax::NamedType { name, arguments } = &implementation.of;
-        let of = value_type(typed, name, arguments)?;
-        let Some(Type::Defined(ty, arguments)) = of else {
+        let syntax::NamedType { name, arguments } = &source.of;
+        let Some(Type::Defined(ty, arguments)) = value_type(types, name, arguments)? else {
             return Err(unsupported("impl block for", name));
         };
-        let own = Some(Own {
-            ty,
-            arguments: &arguments,
-        });
-        let types = Types { own, ..types };
+        Ok(WrittenImplementation {
+            module,
+            source,
+            implemented,
+            of: Implementor {
+                ty,
+                parameters,
+                arguments,
+            },
+        })
+    });
+    implementations.collect()
+}
+
+pub(super) fn functions<'a>(
+    types: Types<'_>,
+    declarations: &[Declaration<'_>],
+    traits: &[DeclaredTrait<'a>],
+    implementations: &[WrittenImplementation<'a>],
+) -> Result<Vec<(Source<'a>, Associated)>, Error> {
+    let functions = implementations.iter().map(|implementation| {
+        let WrittenImplementation {
+            module,
+            source: implementation,
+            implemented,
+            of,
+        } = implementation;
+        let (module, implemented) = (*module, *implemented);
+        let Implementor { ty, arguments, .. } = of;
+        let own = Some(Own { ty: *ty, arguments });
+        let types = Types {
+            own,
+            ..types.at(module)
+        };
         let declaration = &declarations[ty.0];
 
-        let names = methods.clone().map(|method| {
-            let rust_name = method.source.signature.name.text.as_str();
-            (rust_name, &method.name)
-        });
-        let names: HashMap<&str, &ExportedName> = names.collect();
+        let names = implemented.into_iter();
+        let names = names.flat_map(|TraitId(id)| &types.written_traits[id].methods);
+        let names = names.map(|method| (method.source.signature.name.text.as_str(), method));
+        let names: HashMap<&str, &WrittenMethod<'_>> = names.collect();
         let written = implementation.functions.iter().map(|function| {
+            let syntax::Visible {
+                visibility,
+                item: function,
+            } = function;
+            let belonging = match implemented {
+                Some(id) => Belonging::Trait(id),
+                None => Belonging::Type(module, *visibility),
+            };
             let (signature, body) = (&function.signature, &function.body);
             let source = Source {
                 module,
                 signature,
                 body,
             };
-            (function.receiver, source)
+            (belonging, function.receiver, source, None)
         });
         let replaced = implementation.functions.iter();
-        let replaced = replaced.map(|function| function.signature.name.text.as_str());
+        let replaced = replaced.map(|function| function.item.signature.name.text.as_str());
         let replaced: HashSet<&str> = replaced.collect();
-        let provided = methods.filter_map(|method| {
-            let Source {
-                module,
-                signature,
-                body,
-            } = method.source;
-            let body = body.as_ref()?;
-            let is_replaced = replaced.contains(signature.name.text.as_str());
-            let source = Source {
-                module,
-                signature,
-                body,
-            };
-            (!is_replaced).then_some((Some(method.receiver), source))
+        let provided = implemented.into_iter().flat_map(|id| {
+            let methods = traits[id.0].methods.iter();
+            methods.map(move |method| (id, method))
         });
-        let functions = written.chain(provided).map(|(receiver, source)| {
-            let rust_name = source.signature.name.text.as_str();
-            let generics = [&implementation.generics, &source.signature.generics];
-            let (parameters, signature) =
-                Signature::generic(types, declarations, &generics, &source)?;
-            let position = declaration.receiver_position(&arguments, &parameters);
-            let owner = Owner {
-                implemented,
-                ty,
-                parameters: implementation.generics.parameters.len(),
-                arguments: arguments.clone(),
-                receiver: receiver.map(|receiver| (receiver, position)),
-            };
-            let name = match (owner.receiver, names.get(rust_name)) {
-                (None | Some((_, Position::FirstParameter)), _) => {
-                    ExportedName::inside(&declaration.rust_name.text, rust_name)
-                }
-                (Some((_, Position::BeforeName)), Some(name)) => (*name).clone(),
-                (Some((_, Position::BeforeName)), None) => {
-                    method(&[types.definitions[ty.0].1], rust_name)
-                }
-            };
-            let function = move |id| DeclaredFunction {
-                module,
-                id,
-                name,
-                parameters,
-                signature,
-            };
-            Ok((source, owner, function))
+        let provided = provided.filter_map(|(id, method)| {
+            let source = method.source.provided()?;
+            let is_replaced = replaced.contains(source.signature.name.text.as_str());
+            let itself = BoundedParameter::itself(id);
+            let receiver = Some(method.receiver);
+            (!is_replaced).then_some((Belonging::Trait(id), receiver, source, Some(itself)))
         });
+        let functions = written
+            .chain(provided)
+            .map(|(belonging, receiver, source, itself)| {
+                let rust_name = source.signature.name.text.as_str();
+                let generics = [&implementation.generics, &source.signature.generics];
+                let (parameters, signature) =
+                    Signature::generic(types, declarations, &generics, &source)?;
+                let position = declaration.receiver_position(arguments, &parameters);
+                let owner = Owner {
+                    belonging,
+                    of: of.clone(),
+                    receiver: receiver.map(|receiver| (receiver, position)),
+                };
+                let name = match (owner.receiver, names.get(rust_name)) {
+                    (None | Some((_, Position::FirstParameter)), of_trait) => {
+                        let written = of_trait.map_or(rust_name, |method| &method.written);
+                        ExportedName::inside(&declaration.rust_name.text, written)
+                    }
+                    (Some((_, Position::BeforeName)), Some(method)) => method.name.clone(),
+                    (Some((_, Position::BeforeName)), None) => {
+                        method(&[types.definitions[ty.0].1], rust_name)
+                    }
+                };
+                let provided = itself.map(|itself| {
+                    let inside = parameters.iter().cloned();
+                    inside.chain([itself]).collect()
+                });
+                let header = Header {
+                    module,
+                    name,
+                    parameters,
+                    signature,
+                };
+                Ok((source, owner, header, provided))
+            });
         functions.collect::<Result<Vec<_>, _>>()
     });
     let functions = functions.collect::<Result<Vec<_>, _>>()?;
     let functions = functions.into_iter().flatten().zip((0..).map(FunctionId));
-    let functions = functions.map(|((source, owner, function), id)| {
-        let function = function(id);
-        let associated = Associated { owner, function };
+    let functions = functions.map(|((source, owner, header, provided), id)| {
+        let function = DeclaredFunction { id, header };
+        let associated = Associated {
+            owner,
+            function,
+            provided,
+        };
         (source, associated)
     });
     Ok(functions.collect())
@@ -239,7 +322,7 @@ pub(super) fn conversions<'a>(
     });
     let functions = implementations.flat_map(|(types, from, implementation)| {
         let functions = implementation.functions.iter();
-        functions.map(move |function| (types, from, implementation, function))
+        functions.map(move |function| (types, from, implementation, &function.item))
     });
     let conversions = functions.zip((first..).map(FunctionId));
     let conversions = conversions.map(|((types, from, implementation, function), id)| {
@@ -278,11 +361,13 @@ pub(super) fn conversions<'a>(
             from: without_mutable((from.line(), "From"), ty(types, from)?)?,
             into,
             function: DeclaredFunction {
-                module: types.module,
                 id,
-                name,
-                parameters,
-                signature,
+                header: Header {
+                    module: types.module,
+                    name,
+                    parameters,
+                    signature,
+                },
             },
         })
     });
@@ -348,10 +433,15 @@ fn method(definitions: &[&syntax::Definition], rust_name: &str) -> ExportedName 
 
 #[cfg(test)]
 mod tests {
+    use std::rc::Rc;
+
     use crate::error::{Error, Reason};
     use crate::names::ExportedName;
     use crate::parse::parse;
-    use crate::program::{Callee, Invoked, Kind, LocalId, Position, Receiver};
+    use crate::program::{
+        Call, Callee, Expr, FunctionId, Held, Invoked, Kind, LocalId, ParameterId, Position,
+        Receiver, TraitId, Type, TypeId,
+    };
     use crate::resolve::resolve;
 
     #[test]
@@ -421,8 +511,15 @@ mod tests {
     #[test]
     fn when_functions_with_same_go_name_then_returns_the_line_of_both() {
         let of_type = "second field or method named in Go";
+        let of_trait = "second method of a trait named in Go";
         let item = "second item named in Go";
         let cases = [
+            ("trait T { fn x_y(&self);\nfn xY(&self); }", of_trait, "XY"),
+            (
+                "trait T { fn b(&self);\nfn get_b(&self); } impl T for S {}",
+                of_trait,
+                "GetB",
+            ),
             ("trait T {}\nstruct T {}", item, "T"),
             (
                 "impl S { fn f(&self) {} }\nimpl S { fn F(&self) {} }",
@@ -435,9 +532,10 @@ mod tests {
                 "GetB",
             ),
             (
-                "trait T { fn f(&self); } impl T for S { fn f(&self) {} } impl S {\nfn f(&self) {} }",
+                "trait T { fn f(&self); } impl T for S { fn f(&self) {} }
+                impl S { fn f(&self) {} fn t_f(&self) {} }",
                 of_type,
-                "F",
+                "TF",
             ),
             ("impl S { fn f() {}\nfn F() {} }", item, "SF"),
             ("struct SF {}\nimpl S { fn f() {} }", item, "SF"),
@@ -459,6 +557,147 @@ mod tests {
                 "{source}"
             );
         }
+    }
+
+    #[test]
+    fn when_functions_with_name_in_two_impls_then_returns_those_of_traits_with_the_trait() {
+        let cases = [
+            (
+                "P",
+                "impl S { fn f(&self) {} }",
+                ["TF", "TF", "F"],
+                ["TF", "F"],
+            ),
+            ("P", "impl S { fn f() {} }", ["TF", "TF", "SF"], ["TF", "F"]),
+            (
+                "P",
+                "impl S { fn F(&self) {} }",
+                ["TF", "TF", "F"],
+                ["TF", "F"],
+            ),
+            (
+                "P",
+                "impl R { fn f(&self) {} }",
+                ["F", "F", "F"],
+                ["F", "F"],
+            ),
+            (
+                "E",
+                "impl E { fn f(&self) {} }",
+                ["TF", "ETF", "EF"],
+                ["TF", "F"],
+            ),
+            ("P", "impl U for S {}", ["TF", "TF", "UF"], ["TF", "UF"]),
+            ("E", "impl U for E {}", ["TF", "ETF", "EUF"], ["TF", "UF"]),
+            ("P", "impl U for R {}", ["F", "F", "F"], ["F", "F"]),
+            (
+                "P",
+                "impl From<u8> for S { fn f(a: u8) -> S { S } }",
+                ["F", "F", "SFromU8"],
+                ["F", "F"],
+            ),
+        ];
+        for (other, implementation, of_types, of_traits) in cases {
+            let source = format!(
+                "struct S; struct R; struct P; enum E {{ A(u8) }}
+                trait T {{ fn f(&self) {{}} }} trait U {{ fn f(&self) {{}} }}
+                impl T for S {{}} impl T for {other} {{}} {implementation}"
+            );
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
+            let functions = program.functions.iter();
+            let functions: Vec<_> = functions
+                .map(|function| function.name.to_string())
+                .collect();
+            assert_eq!(functions, of_types, "{source}");
+            let methods = program.traits.iter().flat_map(|defined| &defined.methods);
+            let methods: Vec<_> = methods.map(|method| method.name.to_string()).collect();
+            assert_eq!(methods, of_traits, "{source}");
+        }
+    }
+
+    #[test]
+    fn when_resolve_with_enum_with_fields_as_dyn_then_returns_the_struct_that_holds_it() {
+        let held = |ty, by| Held {
+            ty: TypeId(ty),
+            by: TraitId(by),
+        };
+        let cases = [
+            (
+                "fn f(a: E) -> Box<dyn T> { Box::new(a) }",
+                vec![(held(0, 0), "EAsT", "Value2")],
+            ),
+            (
+                "fn f(a: E) { let b: &dyn U = &a; }",
+                vec![(held(0, 1), "EAsU", "Value")],
+            ),
+            (
+                "fn f(a: G) -> Box<dyn U> { Box::new(a) } fn j(a: E) -> Box<dyn U> { Box::new(a) }
+                fn h(a: E) -> Box<dyn U> { Box::new(a) } fn i(a: E) -> Box<dyn T> { Box::new(a) }",
+                vec![
+                    (held(0, 0), "EAsT", "Value2"),
+                    (held(0, 1), "EAsU", "Value"),
+                    (held(1, 1), "GAsU", "Value"),
+                ],
+            ),
+            ("fn f(a: S) -> Box<dyn U> { Box::new(a) }", vec![]),
+            ("fn f(a: N) -> Box<dyn U> { Box::new(a) }", vec![]),
+            ("fn f(a: Box<dyn U>) -> Box<dyn U> { a }", vec![]),
+            ("fn f<P: U>(a: P) -> Box<dyn U> { Box::new(a) }", vec![]),
+        ];
+        for (source, expected) in cases {
+            let source = format!(
+                "enum E {{ A(u8) }} enum G {{ A(u8) }} struct S; enum N {{ A }}
+                trait T {{ fn value(&self); }} trait U {{}}
+                impl T for E {{ fn value(&self) {{}} }}
+                impl U for E {{}} impl U for G {{}} impl U for S {{}} impl U for N {{}} {source}"
+            );
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
+            let holders = program.holders.iter();
+            let holders = holders.map(|holder| {
+                (
+                    holder.held,
+                    holder.name.to_string(),
+                    holder.value.to_string(),
+                )
+            });
+            let expected = expected.into_iter();
+            let expected =
+                expected.map(|(held, name, value)| (held, name.to_string(), value.to_string()));
+            assert_eq!(
+                holders.collect::<Vec<_>>(),
+                expected.collect::<Vec<_>>(),
+                "{source}"
+            );
+        }
+    }
+
+    #[test]
+    fn when_resolve_with_equal_methods_of_an_enum_as_dyn_then_returns_those_of_the_trait() {
+        let source = "enum E { A(u8) } trait T { fn g(&self); fn f(&self) {} } trait U { fn f(&self); }
+            impl E { fn g(&self) {} } impl U for E { fn f(&self) {} } impl T for E { fn g(&self) {} }
+            fn h(a: E) -> Box<dyn T> { Box::new(a) }";
+        let program = resolve(&parse(0, source).unwrap().items.into()).unwrap();
+        let methods = program.holders.iter().flat_map(|holder| &holder.methods);
+        let methods = methods.map(|(name, FunctionId(id))| {
+            (name.to_string(), program.functions[*id].name.to_string())
+        });
+        let expected = [("TG", "ETG"), ("TF", "ETF")];
+        let expected = expected.map(|(name, called)| (name.to_string(), called.to_string()));
+        assert_eq!(methods.collect::<Vec<_>>(), expected);
+    }
+
+    #[test]
+    fn when_resolve_with_struct_named_as_the_one_that_holds_an_enum_then_returns_the_line_of_both()
+    {
+        let source = "struct EAsT;\nenum E { A(u8) } trait T {} impl T for E {}
+            fn f(a: E) {\nlet b: &dyn T = &a;\nlet c: &dyn T = &a; }";
+        let reason = Reason::Clash {
+            construct: "second item named in Go",
+            name: "EAsT".to_string(),
+            first: 1,
+        };
+        let expected = Err(Error { line: 4, reason });
+        assert_eq!(resolve(&parse(0, source).unwrap().items.into()), expected);
     }
 
     #[test]
@@ -533,6 +772,96 @@ mod tests {
     }
 
     #[test]
+    fn when_functions_with_call_on_self_in_a_provided_one_then_returns_the_function_of_the_type() {
+        let plain = |name| Invoked::Plain(ExportedName::from(name));
+        let generic = || Invoked::Generic {
+            function: FunctionId(0),
+            type_arguments: vec![Type::Parameter(ParameterId(0))],
+        };
+        let cases = [
+            ("S", "S", plain("F"), Position::BeforeName),
+            ("E", "E", plain("EF"), Position::FirstParameter),
+            ("<U> G", "G<U>", generic(), Position::BeforeName),
+            ("<U> D", "D<U>", generic(), Position::FirstParameter),
+        ];
+        for (declared, ty, invoked, position) in cases {
+            let (parameters, name) = declared.split_once(' ').unwrap_or(("", declared));
+            let source = format!(
+                "trait T {{ fn f(&self) -> u8; fn g(&self) -> u8 {{ self.f() }} }}
+                struct S; enum E {{ A(u8) }} struct G<U> {{ a: U }} enum D<U> {{ A(U) }}
+                impl{parameters} T for {ty} {{ fn f(&self) -> u8 {{ 1 }} }}"
+            );
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
+            let definitions = program.definitions.iter();
+            let names: Vec<_> = definitions.map(|definition| &definition.name).collect();
+            let id = names.iter().position(|of| **of == ExportedName::from(name));
+            let arguments = match parameters {
+                "" => Vec::new(),
+                _ => vec![Rc::new(Type::Parameter(ParameterId(0)))],
+            };
+            let owner = Type::Defined(TypeId(id.unwrap()), arguments);
+            let itself = Expr {
+                ty: Type::Reference(Rc::new(owner)),
+                kind: Kind::Local(LocalId(0)),
+            };
+            let expected = match position {
+                Position::BeforeName => Call {
+                    callee: Callee::Method {
+                        receiver: Box::new(itself),
+                        method: invoked,
+                    },
+                    arguments: Vec::new(),
+                },
+                Position::FirstParameter => Call {
+                    callee: Callee::Function(invoked),
+                    arguments: vec![itself],
+                },
+            };
+            let value = program.functions[1].body.value.as_deref();
+            let kind = value.map(|value| &value.kind);
+            assert_eq!(kind, Some(&Kind::Call(expected)), "{source}");
+        }
+    }
+
+    #[test]
+    fn when_functions_with_unsupported_form_in_a_provided_one_then_returns_it_with_its_line() {
+        let implementations = [
+            "",
+            "impl T for S { fn g(&self) -> u8 { 1 } }",
+            "impl T for S {}",
+            "impl T for E {}",
+            "impl T for P<bool> {}",
+        ];
+        let cases = [
+            (
+                "(1u8)\n.rotate_left(1)",
+                "method of an integer",
+                "rotate_left",
+            ),
+            ("self\n.h()", "method of a type parameter", "h"),
+            ("self\n.clone(); 1", "clone of", "Self"),
+        ];
+        for implementation in implementations {
+            for (body, construct, name) in cases {
+                let source = format!(
+                    "#[derive(Clone)] struct S; #[derive(Clone)] enum E {{ A(u8) }}
+                    #[derive(Clone)] struct P<U> {{ a: U }} impl S {{ fn h(&self) -> u8 {{ 1 }} }}
+                    trait T {{ fn g(&self) -> u8 {{ {body} }} }}
+                    {implementation}"
+                );
+                let name = name.to_string();
+                let reason = Reason::Meaning { construct, name };
+                let expected = Err(Error { line: 4, reason });
+                assert_eq!(
+                    resolve(&parse(0, &source).unwrap().items.into()),
+                    expected,
+                    "{source}"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn when_functions_with_same_go_name_on_two_types_then_returns_program() {
         let source = "struct S {} enum E { A } impl S { fn f(&self) {} } impl E { fn f(&self) {} }
             fn f() {}";
@@ -548,7 +877,7 @@ mod tests {
         ];
         for (argument, name) in cases {
             let source = format!(
-                "struct S; impl From<()> for S {{ fn from(a: ()) -> S {{ S }} }}
+                "struct S; impl From<()> for S {{ fn from(a: ()) -> S {{ Self::from((true,)) }} }}
                 impl From<(u8, bool)> for S {{ fn from(a: (u8, bool)) -> S {{ S }} }}
                 impl From<(bool,)> for S {{ fn from(a: (bool,)) -> S {{ S }} }}
                 fn f() -> S {{ S::from({argument}) }}"

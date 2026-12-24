@@ -4,7 +4,8 @@ use std::hash::Hash;
 use crate::error::{Error, Reason};
 use crate::primitive::{Ability, Derived};
 use crate::program::{
-    Constraint, Effect, FunctionId, ParameterId, ParameterName, TooManyParts, TraitId, Type, TypeId,
+    Constraint, Effect, FunctionId, Held, ParameterId, ParameterName, TooManyParts, TraitId, Type,
+    TypeId,
 };
 use crate::resolve::names::NamedItem;
 use crate::resolve::{
@@ -12,42 +13,100 @@ use crate::resolve::{
 };
 use crate::syntax;
 
+#[derive(Clone)]
 pub(super) struct BoundedParameter {
     pub(super) name: ParameterName,
-    pub(super) copying: Copying,
-    pub(super) is_compared: bool,
+    pub(super) bounds: BTreeSet<LibraryTrait>,
     pub(super) constraint: Constraint,
 }
 
-#[derive(PartialEq, PartialOrd)]
-pub(super) enum Copying {
-    Never,
-    WithClone,
-    Always,
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum LibraryTrait {
+    Calculated,
+    Clone,
+    Copy,
+    Debug,
+    Eq,
+    Hash,
+    Ord,
+    PartialEq,
+    PartialOrd,
+    Send,
+    Sized,
+    Sync,
 }
 
-impl BoundedParameter {
-    pub(super) fn has(&self, derived: Derived) -> bool {
-        match derived {
-            Derived::Clone => self.copying > Copying::Never,
-            Derived::Equality => self.is_compared,
+impl LibraryTrait {
+    pub(super) fn new(name: &str) -> Option<Self> {
+        match name {
+            "Clone" => Some(LibraryTrait::Clone),
+            "Copy" => Some(LibraryTrait::Copy),
+            "Debug" => Some(LibraryTrait::Debug),
+            "Eq" => Some(LibraryTrait::Eq),
+            "Hash" => Some(LibraryTrait::Hash),
+            "Ord" => Some(LibraryTrait::Ord),
+            "PartialEq" => Some(LibraryTrait::PartialEq),
+            "PartialOrd" => Some(LibraryTrait::PartialOrd),
+            "Send" => Some(LibraryTrait::Send),
+            "Sized" => Some(LibraryTrait::Sized),
+            "Sync" => Some(LibraryTrait::Sync),
+            _ => None,
         }
     }
 
+    fn ability(self) -> Ability {
+        match self {
+            LibraryTrait::Calculated => Ability::Calculated,
+            LibraryTrait::Ord | LibraryTrait::PartialOrd => Ability::Ordered,
+            LibraryTrait::Hash => Ability::Comparable,
+            _ => Ability::Any,
+        }
+    }
+
+    fn requires(self) -> &'static [LibraryTrait] {
+        match self {
+            LibraryTrait::Copy => &[LibraryTrait::Clone],
+            LibraryTrait::Eq | LibraryTrait::PartialOrd => &[LibraryTrait::PartialEq],
+            LibraryTrait::Ord => &[LibraryTrait::Eq, LibraryTrait::PartialOrd],
+            _ => &[],
+        }
+    }
+
+    fn includes(self, other: LibraryTrait) -> bool {
+        let mut required = self.requires().iter();
+        self == other || required.any(|required| required.includes(other))
+    }
+}
+
+impl From<Derived> for LibraryTrait {
+    fn from(derived: Derived) -> Self {
+        match derived {
+            Derived::Clone => LibraryTrait::Clone,
+            Derived::Equality => LibraryTrait::PartialEq,
+        }
+    }
+}
+
+impl BoundedParameter {
+    pub(super) fn itself(implemented: TraitId) -> Self {
+        let parameter = BoundedParameter::from(ParameterName::Named("Self".to_string()));
+        parameter.with(Meaning::Trait(implemented))
+    }
+
+    pub(super) fn is(&self, bound: LibraryTrait) -> bool {
+        self.bounds.iter().any(|written| written.includes(bound))
+    }
+
     fn needs_function(&self, derived: Derived) -> bool {
-        let is_plain = derived == Derived::Clone && self.copying == Copying::Always;
+        let is_plain = derived == Derived::Clone && self.is(LibraryTrait::Copy);
         self.constraint.ability == Ability::Any && !is_plain
     }
 
     fn with(mut self, bound: Meaning) -> Self {
         match bound {
-            Meaning::Nothing => {}
-            Meaning::Copying(copying) if self.copying < copying => self.copying = copying,
-            Meaning::Copying(_) => {}
-            Meaning::Equality => self.is_compared = true,
-            Meaning::Ability(ability) => {
-                self.is_compared |= ability == Ability::Ordered;
-                self.constraint.ability = self.constraint.ability.max(ability);
+            Meaning::Library(bound) => {
+                self.constraint.ability = self.constraint.ability.max(bound.ability());
+                self.bounds.extend([bound]);
             }
             Meaning::Trait(bound) => self.constraint.traits.extend([bound]),
         }
@@ -55,11 +114,18 @@ impl BoundedParameter {
     }
 }
 
+impl From<ParameterName> for BoundedParameter {
+    fn from(name: ParameterName) -> Self {
+        BoundedParameter {
+            name,
+            bounds: BTreeSet::new(),
+            constraint: Constraint::default(),
+        }
+    }
+}
+
 enum Meaning {
-    Nothing,
-    Copying(Copying),
-    Equality,
-    Ability(Ability),
+    Library(LibraryTrait),
     Trait(TraitId),
 }
 
@@ -98,20 +164,21 @@ fn meaning(types: Types<'_>, of: &ParameterName, bound: &syntax::Bound) -> Resul
     let syntax::BoundArguments::Listed(arguments) = arguments else {
         return unsupported("bound");
     };
-    match (known.unwrap_or(&library), arguments.as_slice()) {
-        ("Debug" | "Send" | "Sized" | "Sync", []) => Ok(Meaning::Nothing),
-        ("Clone", []) => Ok(Meaning::Copying(Copying::WithClone)),
-        ("Copy", []) => Ok(Meaning::Copying(Copying::Always)),
-        ("Eq" | "PartialEq", []) => Ok(Meaning::Equality),
-        ("Hash", []) => Ok(Meaning::Ability(Ability::Comparable)),
-        ("Ord" | "PartialOrd", []) => Ok(Meaning::Ability(Ability::Ordered)),
+    let library = known.unwrap_or(&library);
+    match (library, arguments.as_slice()) {
         (
             "Add" | "Sub" | "Mul" | "Div" | "Rem" | "Neg",
             [syntax::BoundArgument::Assigned(output, ty)],
-        ) if output.text == "Output" && is_own(ty) => Ok(Meaning::Ability(Ability::Calculated)),
-        ("AddAssign" | "SubAssign" | "MulAssign" | "DivAssign" | "RemAssign", []) => {
-            Ok(Meaning::Ability(Ability::Calculated))
+        ) if output.text == "Output" && is_own(ty) => {
+            Ok(Meaning::Library(LibraryTrait::Calculated))
         }
+        ("AddAssign" | "SubAssign" | "MulAssign" | "DivAssign" | "RemAssign", []) => {
+            Ok(Meaning::Library(LibraryTrait::Calculated))
+        }
+        (library, []) => match LibraryTrait::new(library) {
+            Some(bound) => Ok(Meaning::Library(bound)),
+            None => unsupported("bound"),
+        },
         _ => unsupported("bound"),
     }
 }
@@ -243,12 +310,7 @@ pub(super) fn parameters(
     });
     let parameters = named.chain(implementors);
     let parameters = parameters.map(|(name, bounds): (_, Bounds<'_>)| {
-        let parameter = BoundedParameter {
-            name: name.clone(),
-            copying: Copying::Never,
-            is_compared: false,
-            constraint: Constraint::default(),
-        };
+        let parameter = BoundedParameter::from(name.clone());
         let traits = bounds
             .iter()
             .filter_map(|bound| match types.item(&bound.name) {
@@ -392,7 +454,19 @@ impl Context<'_> {
         })
     }
 
-    pub(super) fn implements(self, ty: TypeId, implemented: TraitId) -> bool {
+    pub(super) fn held(self, ty: TypeId, by: TraitId) -> Result<Option<Held>, Misfit> {
+        let declaration = &self.declarations[ty.0];
+        match declaration.inside {
+            Inside::Variants(_) if declaration.parameters.is_empty() => Ok(Some(Held { ty, by })),
+            Inside::Struct(_) | Inside::Units(_) if self.implements(ty, by) => Ok(None),
+            Inside::Struct(_) | Inside::Units(_) | Inside::Variants(_) => Err(Misfit {
+                construct: "dyn of the generic type",
+                name: declaration.rust_name.text.clone(),
+            }),
+        }
+    }
+
+    fn implements(self, ty: TypeId, implemented: TraitId) -> bool {
         match self.declarations[ty.0].inside {
             Inside::Struct(_) | Inside::Units(_) => !self.by_functions.contains(&(ty, implemented)),
             Inside::Variants(_) => false,
@@ -499,7 +573,9 @@ pub(super) fn spread<N: Clone + Eq + Hash>(
     users_of.fold(known, |known, user| spread(users, known, user))
 }
 
-pub(super) fn grouped<N: Eq + Hash>(edges: impl IntoIterator<Item = (N, N)>) -> HashMap<N, Vec<N>> {
+pub(super) fn grouped<N: Eq + Hash, M>(
+    edges: impl IntoIterator<Item = (N, M)>,
+) -> HashMap<N, Vec<M>> {
     let edges = edges.into_iter();
     edges.fold(HashMap::new(), |mut grouped, (from, to)| {
         grouped.entry(from).or_insert_with(Vec::new).push(to);
@@ -756,6 +832,11 @@ mod tests {
                 "P",
             ),
             (
+                "fn g(a: O<u8>) -> Box<dyn A> { Box::new(a) }",
+                "dyn of the generic type",
+                "O",
+            ),
+            (
                 "fn g(a: P<u8>) { of_f(a); } fn of_f<T: F>(a: T) {}",
                 "trait bound for",
                 "P",
@@ -786,6 +867,7 @@ mod tests {
             let used = "trait D { fn g(&self); } trait F { fn f(&self); } struct P<T> { a: T } impl F for P<u8> { fn f(&self) {} }
                 struct M<K> { a: HashMap<K, u8> }
                 trait A {} trait C { fn c(&mut self); } struct S {} enum E { A(u8) } impl A for E {}
+                enum O<T> { A(T) } impl A for O<u8> {}
                 fn key<T: Hash>(a: T) {} fn less<T: Ord>(a: T) {} fn sum<T: Add<Output = T>>(a: T) {}
                 fn of_a<T: A>(a: T) {} fn none<N>() {}";
             let above = "\n".repeat(before);
@@ -809,6 +891,7 @@ mod tests {
             "fn g(a: S, b: L, c: &dyn A) { of_a(a); of_a(b); }",
             "fn g<T: A>(a: T) -> Box<dyn A> { Box::new(a) }",
             "fn g<T: Ord>(a: T, b: &str, c: &u8) { less(a); less(b); less(c); }",
+            "fn g<T: PartialOrd>(a: T) { less(a); }",
             "fn g<T: Sub<Output = T>>(a: T) -> T { sum(1u8); sum(-a) }",
             "fn g<T: SubAssign>(mut a: T, b: T) { a -= b; }",
             "fn g<T: Hash>(a: Option<&T>, b: S) { key(a); key(b); }",

@@ -415,6 +415,111 @@ fn lent<T>(held: &mut T) -> &mut T {
 }
 ";
 
+const TRAITS: &str = "\
+trait Turn {
+    fn turn(&mut self, by: u8) -> u8;
+    fn len(&self) -> usize;
+    fn twice(&mut self, by: u8) -> u8 {
+        self.turn(by) / 2 + self.turn(by) / 2
+    }
+}
+trait Pace {
+    fn turn(&self, by: u8) -> u8;
+    fn with(&self, by: u8) -> u8 {
+        self.turn(by) / 2 + Self::turn(self, 9) / 2
+    }
+}
+fn len_of(turn: &dyn Turn) -> usize {
+    turn.len()
+}
+fn pace_of(pace: &dyn Pace, by: u8) -> u8 {
+    pace.turn(by) / 2 + pace.with(by) / 2
+}
+fn pace_in<T: Pace + Clone, U: Pace>(turn: &T, pace: U, by: u8) -> usize {
+    T::with(turn, by) as usize * 1000 + (<U as Pace>::with(&pace, by) ^ U::turn(&pace, 1)) as usize
+}
+";
+const CHOICES: &str = "\
+trait Named {
+    fn named(&self) -> u8;
+}
+pub struct Marked;
+impl Named for Marked {
+    fn named(&self) -> u8 {
+        5
+    }
+}
+#[derive(Clone, Copy)]
+pub struct Plain;
+pub struct Loose;
+trait Count {
+    fn count(&self) -> u8;
+    fn more(&self) -> u8 {
+        self.count() + 10
+    }
+}
+trait Weight {
+    fn count(&self) -> u8;
+    fn more(&self) -> u8 {
+        self.count() + 20
+    }
+}
+trait Measure {
+    fn count(&self) -> u8;
+}
+pub struct Set<T> {
+    pub value: T,
+}
+impl<T> Weight for Set<T> {
+    fn count(&self) -> u8 {
+        4
+    }
+}
+";
+const GENERICS: usize = 6;
+const ARGUMENTS: [Argument; 7] = [
+    Argument {
+        written: "u8",
+        value: "7",
+        meets: &["Clone", "Copy", "Eq"],
+    },
+    Argument {
+        written: "f64",
+        value: "1.5",
+        meets: &["Clone", "Copy"],
+    },
+    Argument {
+        written: "String",
+        value: "String::new()",
+        meets: &["Clone", "Eq"],
+    },
+    Argument {
+        written: "Vec<Plain>",
+        value: "vec![Plain]",
+        meets: &["Clone"],
+    },
+    Argument {
+        written: "Marked",
+        value: "Marked",
+        meets: &["Named"],
+    },
+    Argument {
+        written: "Plain",
+        value: "Plain",
+        meets: &["Clone", "Copy"],
+    },
+    Argument {
+        written: "Loose",
+        value: "Loose",
+        meets: &[],
+    },
+];
+const BOUNDS: [&[&str]; 5] = [&["Clone"], &["Copy"], &["Eq"], &["Named"], &["Clone", "Eq"]];
+const INSIDE: [(&str, &str); 3] = [
+    ("T", "value"),
+    ("Option<T>", "Some(value)"),
+    ("Vec<T>", "vec![value]"),
+];
 const SHOWN_IN_RUST: &str = "\
 impl<T: Show> Show for Held<T> {
     fn show(&self) -> String {
@@ -779,7 +884,30 @@ enum FieldPattern {
     Other(String),
 }
 
+#[derive(PartialEq)]
+struct Argument {
+    written: &'static str,
+    value: &'static str,
+    meets: &'static [&'static str],
+}
+
+impl Argument {
+    fn meets(&self, bound: &[&str]) -> bool {
+        bound.iter().all(|bound| self.meets.contains(bound))
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Implemented {
+    of_trait: &'static str,
+    bound: &'static [&'static str],
+    inside: (&'static str, &'static str),
+    weighed: &'static Argument,
+    measured: &'static Argument,
+}
+
 struct Generator {
+    implemented: Vec<Implemented>,
     structs: Vec<Fields>,
     enums: Vec<Vec<Variant>>,
     state: u64,
@@ -2440,9 +2568,135 @@ impl Generator {
         )
     }
 
+    fn implemented(&mut self) -> Implemented {
+        let of_trait = self.one_of(&["", "Count for "]);
+        let bound = self.one_of(&BOUNDS);
+        let inside = self.one_of(&INSIDE);
+        let others = ARGUMENTS.iter();
+        let others = others.filter(|other| of_trait.is_empty() || !other.meets(bound));
+        let others: Vec<&'static Argument> = others.collect();
+        let others = self.shuffled(&others);
+        Implemented {
+            of_trait,
+            bound,
+            inside,
+            weighed: others[0],
+            measured: others[1],
+        }
+    }
+
+    fn impls(&mut self, id: usize) -> String {
+        let Implemented {
+            of_trait,
+            bound,
+            inside: (inside, value),
+            weighed,
+            measured,
+        } = self.implemented[id];
+        let bound = bound.join(" + ");
+        let (bounded, conditions) = match self.below(2) {
+            0 => (format!("T: {bound}"), String::new()),
+            _ => ("T".to_string(), format!(" where T: {bound}")),
+        };
+        let [weighed, measured] =
+            [weighed, measured].map(|argument| inside.replace('T', argument.written));
+        format!(
+            "pub struct K{id}<T> {{\n    pub value: T,\n}}\n\
+             impl<{bounded}> {of_trait}K{id}<{inside}>{conditions} {{\n    \
+             fn count(&self) -> u8 {{\n        1\n    }}\n}}\n\
+             impl Weight for K{id}<{weighed}> {{\n    \
+             fn count(&self) -> u8 {{\n        2\n    }}\n}}\n\
+             impl Measure for K{id}<{measured}> {{\n    \
+             fn count(&self) -> u8 {{\n        3\n    }}\n}}\n\
+             fn count_k{id}<T: {bound}>(value: T) -> u8 {{\n    \
+             K{id} {{ value: {value} }}.count()\n}}\n"
+        )
+    }
+
+    fn chosen(&mut self) -> String {
+        let id = self.below(GENERICS);
+        let Implemented {
+            of_trait,
+            bound,
+            inside: (inside, value),
+            weighed,
+            measured,
+        } = self.implemented[id];
+        let is_counted = |argument: &Argument| argument.meets(bound);
+        let has_impl = |argument: &&'static Argument| {
+            is_counted(argument) || [weighed, measured].contains(argument)
+        };
+        let arguments: Vec<&'static Argument> = ARGUMENTS.iter().filter(has_impl).collect();
+        let argument = self.one_of(&arguments);
+        let written = inside.replace('T', argument.written);
+        let value = value.replace("value", argument.value);
+        let kept = format!("K{id} {{ value: {value} }}");
+        let through = match (is_counted(argument), of_trait) {
+            (true, "") => format!("K{id}::<{written}>::count(&{kept})"),
+            (true, _) => format!("<K{id}<{written}> as Count>::more(&{kept})"),
+            (false, _) if argument == weighed => {
+                format!("<K{id}<{written}> as Weight>::more(&{kept})")
+            }
+            (false, _) => format!("<K{id}<{written}> as Measure>::count(&{kept})"),
+        };
+        match self.below(5) {
+            0 => through,
+            1 => format!("K{id}::<{written}>::count(&{kept})"),
+            2 if is_counted(argument) => format!("count_k{id}({})", argument.value),
+            _ => format!("{{ let kept: K{id}<{written}> = {kept}; kept.count() }}"),
+        }
+    }
+
+    fn set_by_a_path(&mut self, call: usize) -> String {
+        let ty = self.one_of(&[Type::U8, Type::I8, Type::I32, Type::I64, Type::Usize]);
+        let written = ty.in_rust();
+        let seen = match self.below(4) {
+            0 => format!("<Set<{written}> as Weight>::count(&set)"),
+            1 => format!("<Set<{written}> as Weight>::more(&set)"),
+            2 => format!("Set::<{written}>::count(&set)"),
+            _ => format!(
+                "{{ let boxed: Box<dyn Weight> = Box::<Set<{written}>>::new(Set {{ value: set.value }}); \
+                 boxed.more() }}"
+            ),
+        };
+        format!(
+            "{{ let mut set = Set {{ value: 100 }}; let seen = {seen}; for _ in 0..4 {{ \
+             set.value = set.value ^ (set.value << 1); }} \
+             trace_i64({call}, set.value as i64 * 100 + seen as i64); }}"
+        )
+    }
+
     fn unit(&mut self, scope: &Scope, depth: u32) -> String {
         let typed = Literals::TypedByContext;
-        match self.below(37) {
+        match self.below(45) {
+            41 | 42 => {
+                self.calls += 1;
+                let (call, chosen) = (self.calls, self.chosen());
+                format!("{{ trace_u8({call}, {chosen}); }}")
+            }
+            43 | 44 => {
+                self.calls += 1;
+                self.set_by_a_path(self.calls)
+            }
+            37 => {
+                self.calls += 1;
+                let (call, first) = (self.calls, self.leaf(Type::U8, typed, scope));
+                format!("{{ trace_u8({call}, {}); }}", self.passed_later(&first))
+            }
+            38..=40 => {
+                let ty = self.one_of(&implementing());
+                let (name, value) = (ty.in_names(), self.expr(ty, typed, scope, depth.min(1)));
+                let by = self.leaf(Type::U8, typed, scope);
+                let method = self.one_of(&["turn", "twice"]);
+                let [first, second] =
+                    [(); 2].map(|()| self.through_a_trait(ty, ("seen", method), &by));
+                self.calls += 2;
+                let (call, last) = (self.calls - 1, self.calls);
+                format!(
+                    "{{ let mut seen = {value}; trace_u8({call}, {first} / 3 + {second} / 3); \
+                     trace_{name}({last}, seen); }}"
+                )
+            }
             33..=36 => self.changed_through_a_reference(scope),
             choice @ 29..=32 => {
                 let ty = self.one_of(&implementing());
@@ -3627,13 +3881,19 @@ impl Generator {
                 let Some((place, scope)) = self.receiver(of, scope, depth) else {
                     let value = self.expr(of, typed, scope, depth);
                     let [first, next] = [(); 2].map(|()| self.expr(ty, typed, scope, depth));
+                    let through = self.through_a_trait(of, ("other", method), &first);
                     return Some(format!(
                         "{{ let mut other = {value}; \
-                         other.{method}({first}) / 3 + other.turn({next}) / 3 }}"
+                         {through} / 3 + other.turn({next}) / 3 }}"
                     ));
                 };
-                let by = self.expr(ty, typed, &scope, depth);
-                Some(format!("{place}.{method}({by})"))
+                if self.below(2) == 0 {
+                    let by = self.expr(ty, typed, &scope, depth);
+                    return Some(format!("{place}.{method}({by})"));
+                }
+                let root = place.split(['.', '[']).next().unwrap_or(&place);
+                let by = self.expr(ty, typed, &without(&scope, root), depth);
+                Some(self.through_a_trait(of, (&place, method), &by))
             }
             (Type::U8, 1) => {
                 let boxed = (0..2).map(|_| {
@@ -3648,6 +3908,10 @@ impl Generator {
                     "{{ let mut boxes: Vec<Box<dyn Turn>> = vec![{boxed}]; \
                      boxes[{index}].twice({first}) / 3 + boxes[0].turn({second}) / 3 }}"
                 ))
+            }
+            (Type::U8, _) if self.below(3) == 0 => {
+                let first = self.expr(ty, typed, scope, depth);
+                Some(self.passed_later(&first))
             }
             (Type::U8, _) => {
                 let of = self.boxed_type();
@@ -3665,6 +3929,13 @@ impl Generator {
                     "{{ {start}let mut boxed: Box<dyn Turn> = Box::new({value}); \
                      boxed.turn({first}) / 3 + boxed.turn({second}) / 3 }}"
                 ))
+            }
+            (Type::Usize, 0) if self.below(2) == 0 => {
+                let [turn, pace] = [(); 2].map(|()| self.bounded_type());
+                let turn = self.expr(turn, typed, scope, depth);
+                let pace = self.expr(pace, typed, &read_only(scope), depth);
+                let by = self.expr(Type::U8, typed, scope, depth);
+                Some(format!("pace_in(&{turn}, {pace}, {by})"))
             }
             (Type::Usize, 0) => {
                 let of = self.boxed_type();
@@ -4050,7 +4321,43 @@ impl Generator {
         }
     }
 
+    fn through_a_trait(&mut self, of: Type, (place, method): (&str, &str), by: &str) -> String {
+        let written = of.in_rust();
+        match self.below(5) {
+            0 => format!("Turn::{method}(&mut {place}, {by})"),
+            1 => format!("<{written} as Turn>::{method}(&mut {place}, {by})"),
+            2 => format!("Pace::with(&{place}, {by})"),
+            3 => format!("<{written} as Pace>::turn(&{place}, {by})"),
+            _ => format!("pace_of(&{place}, {by})"),
+        }
+    }
+
+    fn passed_later(&mut self, first: &str) -> String {
+        let of = self.one_of(&implementing());
+        let value = self.leaf(of, Literals::TypedByContext, &vec![]);
+        let found = match self.below(4) {
+            0 => {
+                "waiting.pop() { Some(found) => { let mut boxed: Box<dyn Turn> = Box::new(found); \
+                 last = boxed.turn(last) / 2 + boxed.twice(last) / 2; }"
+            }
+            1 => {
+                "waiting.pop() { Some(found) => { let boxed: Box<dyn Pace> = Box::new(found); \
+                 last = boxed.with(last); }"
+            }
+            2 => "waiting.pop() { Some(found) => last = pace_of(&found, last),",
+            _ => "waiting.get(0) { Some(found) => last = pace_of(found, last),",
+        };
+        format!(
+            "{{ let mut last = {first}; let mut waiting = Vec::new(); for _ in 0..3 {{ \
+             match {found} None => {{}} }} waiting.push({value}); }} last }}"
+        )
+    }
+
     fn boxed_type(&mut self) -> Type {
+        self.one_of(&implementing())
+    }
+
+    fn bounded_type(&mut self) -> Type {
         let unit = [Type::Enum(UNITS)];
         let types = (0..STRUCTS).map(Type::Struct).chain(unit);
         let types: Vec<Type> = types.collect();
@@ -4084,7 +4391,7 @@ impl Generator {
         let scope = vec![("a", Type::U8, Access::ReadOnly)];
         let [next, compared] = [&scope, &vec![]].map(|scope| self.leaf(ty, typed, scope));
         let next_seen = self.leaf(ty, typed, &vec![]);
-        let [same, other] = [(); 2].map(|()| self.leaf(Type::U8, typed, &scope));
+        let [same, other, seen] = [(); 3].map(|()| self.leaf(Type::U8, typed, &scope));
         let size = match ty {
             Type::Struct(id) => {
                 let mut fields = self.structs[id].iter();
@@ -4119,6 +4426,14 @@ impl Generator {
                  self.turn(first) / 2 + first / 2\n    }\n"
             }
         };
+        let with = match self.below(2) {
+            0 => "",
+            _ => {
+                "    fn with(&self, by: u8) -> u8 {\n        \
+                 let own = self.clone().with(self.clone());\n        \
+                 own.turn(by) / 2 + by / 3\n    }\n"
+            }
+        };
         format!(
             "impl {written} {{\n    \
              fn exchange(&mut self, other: Self) -> {written} {{\n        \
@@ -4134,7 +4449,11 @@ impl Generator {
              fn turn(&mut self, a: u8) -> u8 {{\n        \
              let old = self.exchange({next});\n        \
              if old == *self {{ trace_u8(2, {same}) }} else {{ trace_u8(3, {other}) }}\n    }}\n    \
-             fn len(&self) -> usize {{\n        {len}\n    }}\n{twice}}}\n"
+             fn len(&self) -> usize {{\n        {len}\n    }}\n{twice}}}\n\
+             impl Pace for {written} {{\n    \
+             fn turn(&self, a: u8) -> u8 {{\n        \
+             if *self == ({compared}) {{ trace_u8(4, {seen}) }} \
+             else {{ (Turn::len(self) % 99) as u8 }}\n    }}\n{with}}}\n"
         )
     }
 
@@ -4509,6 +4828,7 @@ fn main() -> Result<(), Error> {
         )
     });
     let mut generator = Generator {
+        implemented: vec![],
         structs: vec![],
         enums: vec![],
         state: seed,
@@ -4537,6 +4857,10 @@ fn main() -> Result<(), Error> {
         let items = COLLECTIONS.iter().position(of_value).unwrap_or(BYTES);
         vec![("value", value), ("items", Type::Collection(items))]
     }));
+    for _ in 0..GENERICS {
+        let implemented = generator.implemented();
+        generator.implemented.push(implemented);
+    }
     let random: Vec<String> = (0..FUNCTIONS)
         .map(|number| generator.function(number))
         .collect();
@@ -4546,14 +4870,8 @@ fn main() -> Result<(), Error> {
     let [beside, within, inline, listed] = std::array::from_fn(|_| random.next().unwrap());
     let methods = implementing().into_iter();
     let methods: String = methods.map(|ty| generator.methods(ty)).collect();
-    let methods = "trait Turn {\n    fn turn(&mut self, by: u8) -> u8;\n    \
-         fn len(&self) -> usize;\n    \
-         fn twice(&mut self, by: u8) -> u8 {\n        \
-         self.turn(by) / 2 + self.turn(by) / 2\n    }\n}\n\
-         fn len_of(turn: &dyn Turn) -> usize {\n    turn.len()\n}\n"
-        .to_string()
-        + &methods
-        + &generator.conversions();
+    let counted: String = (0..GENERICS).map(|id| generator.impls(id)).collect();
+    let methods = TRAITS.to_string() + &methods + &generator.conversions() + CHOICES + &counted;
     let reads = (0..generator.structs.len()).map(|id| {
         let written = Type::Struct(id).in_rust();
         let equal = format!(
@@ -4651,7 +4969,7 @@ fn main() -> Result<(), Error> {
         let line = line.strip_prefix("pub ").unwrap_or(line);
         let (kind, rest) = line.split_once(' ')?;
         let is_item = matches!(kind, "fn" | "struct" | "enum" | "trait");
-        let name = rest.split(['(', '<', ' ']).next()?;
+        let name = rest.split(['(', '<', ' ', ';']).next()?;
         is_item.then_some(name)
     });
     let names = names.collect::<Vec<_>>().join(", ");

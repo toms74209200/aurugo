@@ -17,6 +17,21 @@ pub(crate) struct Program {
     pub(crate) definitions: Vec<Definition>,
     pub(crate) traits: Vec<Interface>,
     pub(crate) functions: Vec<Function>,
+    pub(crate) holders: Vec<Holder>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct Held {
+    pub(crate) ty: TypeId,
+    pub(crate) by: TraitId,
+}
+
+#[derive(Debug, PartialEq)]
+pub(crate) struct Holder {
+    pub(crate) held: Held,
+    pub(crate) name: ExportedName,
+    pub(crate) value: ExportedName,
+    pub(crate) methods: Vec<(ExportedName, FunctionId)>,
 }
 
 impl Function {
@@ -47,10 +62,12 @@ impl Program {
         });
         let traits = self.traits.iter().map(|defined| &defined.name);
         let functions = self.functions.iter().map(|function| &function.name);
+        let holders = self.holders.iter().map(|holder| &holder.name);
         let library = LibraryType::WITH_CONSTRUCTORS.into_iter();
         let library = library.chain(self.library());
         let library = library.flat_map(LibraryType::names);
-        let written = definitions.chain(traits).chain(functions).cloned();
+        let written = definitions.chain(traits).chain(functions);
+        let written = written.chain(holders).cloned();
         written.chain(library).collect()
     }
 
@@ -363,7 +380,7 @@ impl Type {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(crate) struct TypeId(pub(crate) usize);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]

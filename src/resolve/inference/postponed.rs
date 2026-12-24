@@ -1,9 +1,10 @@
 use crate::error::{Error, Reason};
 use crate::primitive::{Ability, Arithmetic, Derived};
 use crate::program::Type;
+use crate::resolve::inference::fitting::{Fit, OpenNumbers};
 use crate::resolve::inference::methods::Sought;
 use crate::resolve::inference::{Inference, Obligation};
-use crate::resolve::unknowns::{Inferred, OpenNumbers, Value, Within};
+use crate::resolve::unknowns::{Inferred, Value, Within};
 
 pub(super) enum Postponed {
     Key(Sought),
@@ -164,12 +165,10 @@ impl Inference<'_> {
             construct,
             name,
         } = assumed;
-        let fits = self
-            .unknowns
-            .fits(found, &expected, &OpenNumbers::FitTheFallback);
+        let fit = self.converts(found, &expected, &OpenNumbers::FitTheFallback);
         let expected = self.unknowns.declared(line, &expected, Within::Function);
-        match (fits, self.unknowns.equate(found, expected)) {
-            (true, Ok(())) => Ok(()),
+        match (fit, self.unknowns.equate(found, expected)) {
+            (Fit::Open | Fit::Yes, Ok(())) => Ok(()),
             _ => {
                 let name = name.to_string();
                 let reason = Reason::Meaning { construct, name };
