@@ -2890,6 +2890,17 @@ mod tests {
             "let b = S { a: Ok(1u8) == Err(true) }; b;",
             "(s, n) = (S { a: Ok(1u8) == Err(true) }, 1);",
             "s = S { ..if Ok(1u8) == Err(true) { s } else { S { a } } };",
+            "if let 1 = { Ok(1u8) == Err(true); n } {}",
+            "if let b = Ok(1u8) == Err(true) && b {}",
+            "while a && let 1 = { Ok(1u8) == Err(true); n } {}",
+            "let 1 = { Ok(1u8) == Err(true); n } else { return };",
+            "let 1 = n else { t(Ok(1u8) == Err(true)); return };",
+            "t(matches!({ Ok(1u8) == Err(true); n }, 1));",
+            "t(matches!(n, 1 if Ok(1u8) == Err(true)));",
+            "t(Some(Ok(1u8) == Err(true)).is_some());",
+            "t(Some(Ok(1u8) == Err(true)).unwrap());",
+            "t(Some(a).unwrap_or(Ok(1u8) == Err(true)));",
+            "t(Some(Ok(1u8) == Err(true)).unwrap_or(a));",
         ];
         for body in cases {
             let source = format!(

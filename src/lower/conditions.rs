@@ -205,30 +205,28 @@ impl<'a, 'd> Lowering<'a, 'd> {
     fn binding(&mut self, bound: Bound, build: Build<'_, 'a, 'd>) -> Statements {
         let Bound { in_place, apart } = bound;
         let started = self.changes.now();
-        let used = in_place
-            .into_iter()
-            .filter(|(local, _)| self.locals[local.0].usage != Usage::NeverRead);
-        let used: Vec<_> = used.collect();
-        let used = used
+        let introduced = in_place
             .into_iter()
             .map(|(local, place)| (local, self.introduced(local), place));
-        let used: Vec<_> = used.collect();
+        let introduced: Vec<_> = introduced.collect();
         let apart = apart.iter();
         let apart: Vec<_> = apart
             .flat_map(|tests| self.alternatives(tests, Introduction::New))
             .collect();
         let inside = build(self);
-        let bindings = used.into_iter().flat_map(|(local, (name, ty), init)| {
-            let variable = go::Expr::Local(name.clone());
-            let is_changed = self.locals[local.0].usage == Usage::OnlyChanged
-                || self.changes.reach(started, &variable);
-            let bind = go::Statement::Var { name, ty, init };
-            match (self.read.contains(&local), is_changed) {
-                (true, _) => vec![bind],
-                (false, true) => vec![bind, go::Statement::Discard(variable)],
-                (false, false) => Vec::new(),
-            }
-        });
+        let bindings = introduced
+            .into_iter()
+            .flat_map(|(local, (name, ty), init)| {
+                let variable = go::Expr::Local(name.clone());
+                let is_changed = self.locals[local.0].usage == Usage::OnlyChanged
+                    || self.changes.reach(started, &variable);
+                let bind = go::Statement::Var { name, ty, init };
+                match (self.read.contains(&local), is_changed) {
+                    (true, _) => vec![bind],
+                    (false, true) => vec![bind, go::Statement::Discard(variable)],
+                    (false, false) => Vec::new(),
+                }
+            });
         bindings.chain(apart).chain(inside).collect()
     }
 
@@ -702,6 +700,72 @@ mod tests {
     }
 
     #[test]
+    fn when_lower_with_names_around_patterns_then_returns_each_only_where_it_is_visible() {
+        let cases = [
+            (
+                "if let Some(x) = a { h(x); } let x = 1; h(x);",
+                "if a.some {
+                    var x uint8 = a.value
+                    H(x)
+                }
+                var x uint8 = 1
+                H(x)",
+            ),
+            (
+                "if let Some(x) = a { let x = 1; h(x); }",
+                "if a.some {
+                    var x uint8 = 1
+                    H(x)
+                }",
+            ),
+            (
+                "{ let Some(x) = a else { return }; h(x); } let x = 1; h(x);",
+                "{
+                    if !a.some {
+                        return
+                    }
+                    var x uint8 = a.value
+                    H(x)
+                }
+                var x uint8 = 1
+                H(x)",
+            ),
+            (
+                "let mut x = 1; x = 2; if let Some(_) = a {} else { h(x); }",
+                "var x uint8 = 1
+                x = 2
+                if a.some {
+                } else {
+                    H(x)
+                }",
+            ),
+            (
+                "let mut x = 1; x = 2; let Some(y) = a else { h(x); return }; h(y);",
+                "var x uint8 = 1
+                x = 2
+                if !a.some {
+                    H(x)
+                    return
+                }
+                var y uint8 = a.value
+                H(y)",
+            ),
+        ];
+        for (body, expected) in cases {
+            let source = format!("fn h(a: u8) {{}} fn f(a: Option<u8>) {{ {body} }}");
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
+            let package = format!("p{}", RandomState::new().hash_one("package"));
+            let package: PackageName = package.parse().unwrap();
+            let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
+            let lines = file.lines().skip_while(|line| !line.starts_with("func F("));
+            let lines = lines.skip(1).take_while(|line| *line != "}");
+            let found: Vec<&str> = lines.map(str::trim).collect();
+            let expected: Vec<&str> = expected.lines().map(str::trim).collect();
+            assert_eq!(found, expected, "{body}");
+        }
+    }
+
+    #[test]
     fn when_matches_with_guard_then_returns_a_condition_unless_it_needs_statements() {
         let cases = [
             (
@@ -716,6 +780,7 @@ mod tests {
                 "b && !matches!((a, b), (Some(1), true))",
                 "return b && !(a.some && a.value == 1 && b)",
             ),
+            ("!matches!(a, None)", "return a.some"),
             (
                 "matches!(g(1), Some(x) if x > 1)",
                 "var option Option[uint8] = G(1)
