@@ -326,6 +326,28 @@ trait Named {
     }
 }
 
+trait Counting {
+    fn count(&mut self) -> i32;
+
+    fn counted(&self) -> i32;
+}
+
+impl Counting for Point {
+    fn count(&mut self) -> i32 {
+        self.x += 1;
+        self.x
+    }
+
+    fn counted(&self) -> i32 {
+        self.x
+    }
+}
+
+fn counted_twice(value: &mut Box<dyn Counting>) -> i32 {
+    value.count();
+    value.count() + value.counted()
+}
+
 impl Named for Point {
     fn name(&self) -> String {
         format!("point {}", self.x)
@@ -366,6 +388,8 @@ pub fn generics() {
     let old = replaced(&mut names, &listed(2));
     names.first.0.clear();
     println!("{} {}", old.first.0[&1][0], names.second.0[&2][0]);
+    let mut counting: Box<dyn Counting> = Box::new(origin());
+    println!("{} {}", counted_twice(&mut counting), counting.counted());
     let mut named: Box<dyn Named> = Box::new(Nobody);
     println!("{} {}", exchanged(&mut named), named.name());
 }

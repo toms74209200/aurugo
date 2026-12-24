@@ -721,22 +721,26 @@ impl Lowering<'_, '_> {
         }
     }
 
+    fn called_on(&self, of: &Type, receiver: go::Expr) -> go::Expr {
+        match (of, receiver) {
+            (Type::Object(_) | Type::Parameter(_), receiver @ go::Expr::Pointee(_)) => {
+                go::Expr::Call {
+                    callee: go::Callee::Conversion(ty(self.support.named, of)),
+                    arguments: vec![receiver],
+                }
+            }
+            (_, receiver) => receiver,
+        }
+    }
+
     fn call(&mut self, source: &Call<Type>) -> Called {
         let ((before, mut arguments), after) =
             self.with_after(|lowering| lowering.operands(source.operands()));
         let (receiver, invoked) = match &source.callee {
             Callee::Function(function) => (None, function),
             Callee::Method { receiver, method } => {
-                let value = match (&receiver.ty, arguments.remove(0)) {
-                    (Type::Object(_) | Type::Parameter(_), value @ go::Expr::Pointee(_)) => {
-                        go::Expr::Call {
-                            callee: go::Callee::Conversion(ty(self.support.named, &receiver.ty)),
-                            arguments: vec![value],
-                        }
-                    }
-                    (_, value) => value,
-                };
-                (Some(value), method)
+                let value = arguments.remove(0);
+                (Some(self.called_on(&receiver.ty, value)), method)
             }
             Callee::Value(_) => {
                 let callee = go::Callee::Value(Box::new(arguments.remove(0)));
@@ -4653,6 +4657,13 @@ mod tests {
                 _ = b",
             ),
             (
+                "a: &mut Box<dyn T>",
+                "a.m(); a.m();",
+                "T(*a).M()
+                T(*a).M()",
+            ),
+            ("a: &mut (Box<dyn T>, u8)", "a.0.m();", "a.Field0.M()"),
+            (
                 "mut s: S<u8>",
                 "*s.y() = 2; k(s.y(), 3); k(&mut s.x, 4);",
                 "{
@@ -4667,7 +4678,7 @@ mod tests {
         ];
         for (parameters, body, expected) in cases {
             let source = format!(
-                "trait T {{ fn n(&self) -> u8; fn o(&self) -> u8 {{ 1 }} }} struct S<X> {{ x: X }} impl<X> S<X> {{ fn y(&mut self) -> &mut X {{ &mut self.x }} }} fn k<X>(a: &mut X, b: X) {{ *a = b; }} fn g(a: &mut u8) -> u8 {{ *a }}
+                "trait T {{ fn n(&self) -> u8; fn o(&self) -> u8 {{ 1 }} fn m(&mut self); }} struct S<X> {{ x: X }} impl<X> S<X> {{ fn y(&mut self) -> &mut X {{ &mut self.x }} }} fn k<X>(a: &mut X, b: X) {{ *a = b; }} fn g(a: &mut u8) -> u8 {{ *a }}
                 fn f({parameters}) {{ {body} }}"
             );
             let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();

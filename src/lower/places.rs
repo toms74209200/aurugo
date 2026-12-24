@@ -374,7 +374,10 @@ impl Lowering<'_, '_> {
         let target = go::Expr::from(&opened.target);
         let (callee, first) = match call.position {
             Position::BeforeName => {
-                let receiver = Box::new(target);
+                let receiver = Box::new(match &self.locals[place.root.local().0].ty {
+                    Type::MutableReference(of) => self.called_on(of, target),
+                    _ => target,
+                });
                 (go::Callee::Method { receiver, method }, None)
             }
             Position::FirstParameter => (go::Callee::Item(method), Some(target.address())),
