@@ -500,3 +500,55 @@ pub fn early_returns() {
         }
     }
 }
+
+enum Level {
+    Low(i32),
+    High { inner: Shape, extra: i32 },
+}
+
+fn deepened(level: &mut Level) -> i32 {
+    match level {
+        Level::High { inner, extra } => match inner {
+            Shape::Circle(radius) => {
+                *radius += *extra;
+                *extra = halved(radius).unwrap_or(-1);
+                *radius
+            }
+            Shape::Rect { width, .. } => {
+                *width = 7;
+                *extra
+            }
+            Shape::Empty => {
+                *inner = Shape::Circle(9);
+                0
+            }
+        },
+        Level::Low(value) => {
+            let value = value;
+            *value += 1;
+            *value
+        }
+    }
+}
+
+pub fn levels() {
+    let rect = Shape::Rect {
+        width: 1,
+        height: 2,
+    };
+    let mut levels = vec![Level::Low(1)];
+    for inner in vec![Shape::Circle(5), rect, Shape::Empty] {
+        levels.push(Level::High { inner, extra: 3 });
+    }
+    let mut index = 0;
+    while index < levels.len() * 2 {
+        let count = levels.len();
+        let level = &mut levels[index % count];
+        let found = deepened(level);
+        match level {
+            Level::Low(value) => println!("{found} {value}"),
+            Level::High { inner, extra } => println!("{found} {} {extra}", number(inner)),
+        }
+        index += 1;
+    }
+}

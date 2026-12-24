@@ -1103,4 +1103,104 @@ mod tests {
             assert_eq!(found, expected, "{body}");
         }
     }
+
+    #[test]
+    fn when_closure_with_borrowed_places_then_returns_calls_in_the_order_of_rust() {
+        let cases = [
+            (
+                "",
+                "y(|a| u(&mut a.n));",
+                "Y(func(a *S) {
+                    U(&a.N)
+                })",
+            ),
+            (
+                "mut a: u8",
+                "let p = &mut a; let mut c = |k: u8| { *p += k; k }; let d = (c(1), a);",
+                "var p *uint8 = &a
+                var c func(uint8) uint8 = func(k uint8) uint8 {
+                    *p = add(*p, k)
+                    return k
+                }
+                var value uint8 = c(1)
+                var d Tuple2[uint8, uint8] = Tuple2[uint8, uint8]{Field0: value, Field1: a}
+                _ = d",
+            ),
+            (
+                "mut a: u8",
+                "let q = &mut a; let p = &mut *q; let mut c = |k: u8| { *p += k; k }; let d = (c(1), *q);",
+                "var q *uint8 = &a
+                var p *uint8 = q
+                var c func(uint8) uint8 = func(k uint8) uint8 {
+                    *p = add(*p, k)
+                    return k
+                }
+                var value uint8 = c(1)
+                var d Tuple2[uint8, uint8] = Tuple2[uint8, uint8]{Field0: value, Field1: *q}
+                _ = d",
+            ),
+            (
+                "a: &mut u8, v: &mut Vec<u8>, n: u8",
+                "let mut c = |k: u8| { *a += k; k }; c(1); v[0] = n * 2;",
+                "var c func(uint8) uint8 = func(k uint8) uint8 {
+                    *a = add(*a, k)
+                    return k
+                }
+                _ = c(1)
+                (*v)[0] = mul(n, 2)",
+            ),
+            (
+                "a: &mut u8",
+                "let c = || *a; let d = c(); let e = *a; let q = c();",
+                "var c func() uint8 = func() uint8 { return *a }
+                var d uint8 = c()
+                _ = d
+                var e uint8 = *a
+                _ = e
+                var q uint8 = c()
+                _ = q",
+            ),
+            (
+                "mut a: &'static str",
+                "let c = || a.len(); set(&mut a); let d = c();",
+                "var a2 string = a
+                var c func() uint = func() uint { return uint(len(a2)) }
+                Set(&a)
+                var d uint = c()
+                _ = d",
+            ),
+            (
+                "a: u8",
+                "let mut b = a; let mut c = move || match b { 1 => {} ref mut m => *m = 2 }; c(); let d = b;",
+                "var b uint8 = a
+                var b2 uint8 = b
+                var c func() = func() {
+                    switch b2 {
+                    case 1:
+                    default:
+                        var m *uint8 = &b2
+                        *m = 2
+                    }
+                }
+                c()
+                var d uint8 = b
+                _ = d",
+            ),
+        ];
+        for (parameters, body, expected) in cases {
+            let source = format!(
+                "struct S {{ n: u8 }} fn u(a: &mut u8) {{}} fn y(a: impl Fn(&mut S)) {{}} fn set(a: &mut &'static str) {{}}
+                fn f({parameters}) {{ {body} }}"
+            );
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
+            let package = format!("p{}", RandomState::new().hash_one("package"));
+            let package: PackageName = package.parse().unwrap();
+            let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
+            let lines = file.lines().skip_while(|line| !line.starts_with("func F("));
+            let lines = lines.skip(1).take_while(|line| *line != "}");
+            let found: Vec<&str> = lines.map(str::trim).collect();
+            let expected: Vec<&str> = expected.lines().map(str::trim).collect();
+            assert_eq!(found, expected, "{body}");
+        }
+    }
 }

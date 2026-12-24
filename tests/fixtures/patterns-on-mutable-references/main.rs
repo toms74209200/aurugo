@@ -10,4 +10,5 @@ fn main() {
     sample::methods();
     sample::closures();
     sample::early_returns();
+    sample::levels();
 }

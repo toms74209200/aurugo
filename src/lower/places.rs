@@ -276,8 +276,8 @@ impl Lowering<'_, '_> {
     pub(super) fn root(&self, root: Root) -> go::Target {
         let name = self.names[&root.local()].clone();
         match root {
-            Root::Behind(local) if self.is_pointer(local) => go::Target::Pointee(name),
-            Root::Behind(_) | Root::Itself(_) => go::Target::Variable(name),
+            Root::Behind(_) => go::Target::Pointee(name),
+            Root::Itself(_) => go::Target::Variable(name),
         }
     }
 
@@ -582,6 +582,7 @@ mod tests {
     use crate::modules::ModuleId;
     use crate::names::PackageName;
     use crate::parse::parse;
+    use crate::program::{Kind, Lent, Statement};
     use crate::resolve::resolve;
     use std::hash::{BuildHasher, RandomState};
 
@@ -1518,5 +1519,33 @@ mod tests {
             let expected: Vec<&str> = expected.lines().map(str::trim).collect();
             assert_eq!(found, expected, "{body}");
         }
+    }
+
+    #[test]
+    fn when_lent_with_boxed_field_then_returns_the_new_box_after_the_call() {
+        let source =
+            "struct M { l: Option<&'static L>, m: u8 } struct L { n: M } fn u(a: &mut u8) {}
+            fn f(a: &mut L, b: &mut u8) { a.n.m = 1; u(&mut *b); }";
+        let mut program = resolve(&parse(0, source).unwrap().items.into()).unwrap();
+        let function = program.functions.last_mut().unwrap();
+        let mut statements = std::mem::take(&mut function.body.statements).into_iter();
+        if let (Some(Statement::Assign { place, .. }), Some(Statement::Call(mut call))) =
+            (statements.next(), statements.next())
+        {
+            call.arguments[0].kind = Kind::MutableBorrow(Lent::Place(place));
+            function.body.statements = vec![Statement::Call(call)];
+        }
+        let package = format!("p{}", RandomState::new().hash_one("package"));
+        let package: PackageName = package.parse().unwrap();
+        let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
+        let lines = file.lines().skip_while(|line| !line.starts_with("func F("));
+        let lines = lines.skip(1).take_while(|line| *line != "}");
+        let found: Vec<&str> = lines.map(str::trim).collect();
+        let expected = [
+            "var value M = a.N.Get()",
+            "U(&value.M)",
+            "a.N = NewBox(value)",
+        ];
+        assert_eq!(found, expected);
     }
 }

@@ -2586,4 +2586,95 @@ mod tests {
             assert_eq!(found, expected, "{body}");
         }
     }
+
+    #[test]
+    fn when_matching_with_changed_bindings_in_each_other_then_returns_every_variant_stored() {
+        let cases = [
+            (
+                "a: &mut E",
+                "match a { E::P { c, .. } => { match c { D::L(d, _) => *d = 1, _ => {} } } _ => {} }",
+                "switch variant := (*a).(type) {
+                case EP:
+                    var c *D = &variant.C
+                    switch variant2 := (*c).(type) {
+                    case DL:
+                        var d *uint8 = &variant2.Field0
+                        *d = 1
+                        *c = variant2
+                        *a = variant
+                    default:
+                    }
+                default:
+                }",
+            ),
+            (
+                "a: &mut E",
+                "match a { E::B(s) => { let M { d, .. } = s; match d { D::L(k, _) => *k = 1, _ => {} } } _ => {} }",
+                "switch variant := (*a).(type) {
+                case EB:
+                    var s *M = &variant.Field0
+                    var d *D = &s.D
+                    switch variant2 := (*d).(type) {
+                    case DL:
+                        var k *uint8 = &variant2.Field0
+                        *k = 1
+                        *d = variant2
+                        *a = variant
+                    default:
+                    }
+                default:
+                }",
+            ),
+            (
+                "a: &mut E",
+                "match a { E::P { c: D::L(d, _), .. } => *d = 1, _ => {} }",
+                "asEP, isEP := (*a).(EP)
+                asDL, isDL := asEP.C.(DL)
+                switch {
+                case isEP && isDL:
+                    var d *uint8 = &asDL.Field0
+                    *d = 1
+                    asEP.C = asDL
+                    *a = asEP
+                default:
+                }",
+            ),
+            (
+                "a: &mut E",
+                "if let E::V(b) = a { b.push(1); }",
+                "asEV, isEV := (*a).(EV)
+                if isEV {
+                    var b *[]uint8 = &asEV.Field0
+                    *b = append(*b, 1)
+                    *a = asEV
+                }",
+            ),
+            (
+                "a: &mut E, s: &mut S",
+                "match a { E::A(b) => s.k(b), _ => {} }",
+                "switch variant := (*a).(type) {
+                case EA:
+                    var b *uint8 = &variant.Field0
+                    s.K(b)
+                    *a = variant
+                default:
+                }",
+            ),
+        ];
+        for (parameters, body, expected) in cases {
+            let source = format!(
+                "enum E {{ B(M), P {{ b: u8, c: D }}, V(Vec<u8>), A(u8), N }} enum D {{ L(u8, u8), O }} struct M {{ n: u8, d: D }} struct S {{ n: u8 }} impl S {{ fn k(&mut self, a: &mut u8) {{}} }}
+                fn f({parameters}) {{ {body} }}"
+            );
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
+            let package = format!("p{}", RandomState::new().hash_one("package"));
+            let package: PackageName = package.parse().unwrap();
+            let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
+            let lines = file.lines().skip_while(|line| !line.starts_with("func F("));
+            let lines = lines.skip(1).take_while(|line| *line != "}");
+            let found: Vec<&str> = lines.map(str::trim).collect();
+            let expected: Vec<&str> = expected.lines().map(str::trim).collect();
+            assert_eq!(found, expected, "{body}");
+        }
+    }
 }

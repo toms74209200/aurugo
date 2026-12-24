@@ -418,6 +418,11 @@ mod tests {
             "if let E::A(b) = g {\n*(if c { b } else { d }) = 1; }",
             "if let E::A(b) = g { match\nif c { b } else { d } { e => *e = 1 } }",
             "if let E::B(b) = g { let e =\nb.x(); }",
+            "\nlet e = match g { E::N => d, E::B(_) => d, E::A(b) => b };",
+            "let k = |v: &mut u8| {}; if let E::A(b) = g {\nk(if c { b } else { d }); }",
+            "if let E::A(b) = g { match *b { ref mut e =>\nd = e } }",
+            "if let E::B(b) = g { match b.n { ref mut e =>\nd = e } }",
+            "let k = |h: &'a mut E| -> &'a mut u8 { if let E::A(b) = h {\nreturn b; } panic!() };",
         ];
         for body in cases {
             let source = format!(

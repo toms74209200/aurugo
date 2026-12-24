@@ -1526,11 +1526,7 @@ impl<'a> Inference<'a> {
                 })
             }
             syntax::Kind::MutableBorrow(operand) => {
-                let expected = match expected.map(|ty| self.unknowns.found(ty)) {
-                    Some(Inferred::MutableReference(to)) => Some(Inferred::Value(Value::Open(to))),
-                    _ => None,
-                };
-                let operand = self.expr(operand, expected)?;
+                let operand = self.expr(operand, None)?;
                 self.borrow((line, "&mut"), operand)
             }
             syntax::Kind::Dereference(operand) => {

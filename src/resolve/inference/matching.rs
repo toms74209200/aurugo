@@ -617,15 +617,9 @@ impl Inference<'_> {
                 return self.alternative(inside, behind, outside);
             }
             syntax::PatternForm::MutableReference(inside) => {
-                let ty = match self.unknowns.found(matched.ty) {
-                    Inferred::MutableReference(slot) => Inferred::Value(Value::Open(slot)),
-                    _ => {
-                        let ty = self.unknowns.open(line);
-                        let reference = self.unknowns.mutable_reference(line, ty);
-                        self.same(line, matched.ty, Inferred::MutableReference(reference))?;
-                        ty
-                    }
-                };
+                let ty = self.unknowns.open(line);
+                let reference = self.unknowns.mutable_reference(line, ty);
+                self.same(line, matched.ty, Inferred::MutableReference(reference))?;
                 let mode = Mode::Owned;
                 let behind = Matched {
                     ty,
