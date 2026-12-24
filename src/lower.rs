@@ -710,17 +710,14 @@ impl Lowering<'_, '_> {
         count: go::Expr,
     ) -> go::Expr {
         let count = match (count, shifted) {
-            (
-                go::Expr::Integer {
-                    sign: Sign::Positive,
-                    magnitude,
-                },
-                Type::Integer(integer),
-            ) if magnitude < integer.width() && !value.is_constant() => {
+            (go::Expr::Integer { sign, magnitude }, Type::Integer(integer))
+                if let Some(count) = go::ShiftCount::new(*integer, sign, magnitude)
+                    && !value.is_constant() =>
+            {
                 return go::Expr::Shifted {
                     direction,
                     value: Box::new(value),
-                    count: magnitude,
+                    count,
                 };
             }
             (count @ go::Expr::Integer { sign, magnitude }, _)

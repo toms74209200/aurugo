@@ -378,7 +378,7 @@ pub(crate) enum Expr {
     Shifted {
         direction: Direction,
         value: Box<Expr>,
-        count: u128,
+        count: ShiftCount,
     },
     Position(Box<Expr>),
     Complement(Box<Expr>),
@@ -511,6 +511,18 @@ impl Divisor {
         match (sign, magnitude) {
             (_, 0) | (Sign::Negative, 1) => None,
             _ => Some(Divisor { sign, magnitude }),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct ShiftCount(u128);
+
+impl ShiftCount {
+    pub(crate) fn new(shifted: Integer, sign: Sign, magnitude: u128) -> Option<Self> {
+        match sign {
+            Sign::Positive if magnitude < shifted.width() => Some(ShiftCount(magnitude)),
+            _ => None,
         }
     }
 }
@@ -2226,9 +2238,10 @@ impl Expr {
                 value,
                 count,
             } => {
+                let ShiftCount(magnitude) = *count;
                 let count = Expr::Integer {
                     sign: Sign::Positive,
-                    magnitude: *count,
+                    magnitude,
                 };
                 let infix = Infix {
                     whole: self,
@@ -3363,6 +3376,26 @@ func F() {
     }
 
     #[test]
+    fn when_new_shift_count_with_number_then_returns_none_without_that_many_bits() {
+        let cases = [
+            (Integer::U8, Sign::Positive, 0, true),
+            (Integer::U8, Sign::Positive, 7, true),
+            (Integer::U8, Sign::Positive, 8, false),
+            (Integer::U8, Sign::Negative, 1, false),
+            (Integer::Isize, Sign::Positive, 63, true),
+            (Integer::Isize, Sign::Positive, 64, false),
+        ];
+        for (shifted, sign, magnitude, expected) in cases {
+            let count = ShiftCount::new(shifted, sign, magnitude);
+            assert_eq!(
+                count.is_some(),
+                expected,
+                "{shifted:?} {sign:?} {magnitude}"
+            );
+        }
+    }
+
+    #[test]
     fn when_display_with_bitwise_operators_then_returns_the_spaces_of_gofmt() {
         let local = || Expr::Local(Scope::default().introduce("a"));
         let calculated = |operator, left, right| Expr::Bitwise {
@@ -3792,7 +3825,7 @@ func F() {
                 Expr::Shifted {
                     direction: Direction::Right,
                     value: boxed(),
-                    count: 2,
+                    count: ShiftCount::new(Integer::U8, Sign::Positive, 2).unwrap(),
                 },
                 "elementAt(a, b) >> 2",
             ),
