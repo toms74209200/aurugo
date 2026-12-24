@@ -8,7 +8,7 @@ use crate::modules::ModuleId;
 use crate::names::{ExportedName, HelperName, LocalName, Package, PackageName, Predeclared};
 use crate::primitive::{
     Ability, Bitwise, Derived, Direction, Division, Ending, Equality, Integer, Logical, Operator,
-    Ordering, Sign, Stream, Width,
+    Ordering, Sign, Stream, Units, Width,
 };
 
 #[derive(Debug, PartialEq)]
@@ -92,7 +92,7 @@ pub(crate) struct EqualMethod {
 #[derive(Debug, PartialEq)]
 pub(crate) enum Content {
     Struct(Vec<(ExportedName, Type)>),
-    Constants(Vec<ExportedName>),
+    Constants(Units<ExportedName>),
     Interface(Vec<(ExportedName, Vec<(ExportedName, Type)>)>),
     Methods(Vec<InterfaceMethod>),
 }
@@ -380,6 +380,7 @@ pub(crate) enum Expr {
         value: Box<Expr>,
         count: u128,
     },
+    Position(Box<Expr>),
     Complement(Box<Expr>),
     Struct {
         item: Instance,
@@ -549,12 +550,28 @@ impl Display for File {
                 }
                 Content::Constants(constants) => {
                     writeln!(f, "\ntype {name} int")?;
-                    if let [first, rest @ ..] = constants.as_slice() {
-                        writeln!(f, "\nconst (\n\t{first} {name} = iota + 1")?;
-                        for constant in rest {
-                            writeln!(f, "\t{constant}")?;
+                    let lines: Vec<String> = match constants {
+                        Units::InOrder(constants) => match constants.as_slice() {
+                            [] => Vec::new(),
+                            [first, rest @ ..] => {
+                                let first = format!("{first} {name} = iota + 1");
+                                let rest = rest.iter().map(ExportedName::to_string);
+                                std::iter::once(first).chain(rest).collect()
+                            }
+                        },
+                        Units::Numbered(constants) => {
+                            let width = |name: &ExportedName| name.to_string().chars().count();
+                            let widths = constants.iter().map(|(constant, _)| width(constant));
+                            let widest = widths.max().unwrap_or_default();
+                            let constants = constants.iter().map(|(constant, number)| {
+                                let blank = " ".repeat(widest - width(constant));
+                                format!("{constant}{blank} {name} = {number}")
+                            });
+                            constants.collect()
                         }
-                        f.write_str(")\n")?;
+                    };
+                    if !lines.is_empty() {
+                        writeln!(f, "\nconst (\n\t{}\n)", lines.join("\n\t"))?;
                     }
                 }
                 Content::Methods(methods) if methods.is_empty() => {
@@ -1980,6 +1997,7 @@ impl Expr {
                 value: changed(value),
                 count,
             },
+            Expr::Position(constant) => Expr::Position(changed(constant)),
             Expr::Complement(inside) => Expr::Complement(changed(inside)),
             Expr::Struct { item, fields } => {
                 let fields = fields.into_iter();
@@ -2018,6 +2036,7 @@ impl Expr {
                     | Expr::Constant(_)
                     | Expr::Not(_)
                     | Expr::Complement(_)
+                    | Expr::Position(_)
                     | Expr::Binary { .. }
                     | Expr::Joined { .. }
                     | Expr::Bitwise { .. }
@@ -2059,6 +2078,7 @@ impl Expr {
             }
             Expr::Division { dividend, .. } => vec![dividend],
             Expr::Shifted { value, .. } => vec![value],
+            Expr::Position(constant) => vec![constant],
             Expr::Formatted(format) => format.iter().flat_map(Format::arguments).collect(),
             Expr::Struct { fields, .. } => fields.iter().map(|(_, value)| value).collect(),
             Expr::Field { receiver, .. } => vec![receiver],
@@ -2218,6 +2238,20 @@ impl Expr {
                     },
                     first: value,
                     more: vec![&count],
+                };
+                infix.write(f, context, depth, place)
+            }
+            Expr::Position(constant) => {
+                let one = Expr::Integer {
+                    sign: Sign::Positive,
+                    magnitude: 1,
+                };
+                let infix = Infix {
+                    whole: self,
+                    tighter: Precedence::Product,
+                    symbol: "-",
+                    first: constant,
+                    more: vec![&one],
                 };
                 infix.write(f, context, depth, place)
             }
@@ -2560,7 +2594,7 @@ mod tests {
             Definition {
                 type_parameters: Vec::new(),
                 name: ExportedName::from(name),
-                content: Content::Constants(constants.collect()),
+                content: Content::Constants(Units::InOrder(constants.collect())),
                 derived: vec![],
             }
         });
@@ -2580,6 +2614,37 @@ mod tests {
             "const (",
             "\tColorRed Color = iota + 1",
             "\tColorBlue",
+            ")",
+            "",
+        ];
+        assert_eq!(file.to_string(), expected.join("\n"));
+    }
+
+    #[test]
+    fn when_display_with_numbered_constants_then_returns_their_numbers_in_one_column() {
+        let package = format!("p{}", RandomState::new().hash_one("package"));
+        let constants = [("LevelLow", -1), ("LevelHéé", 10), ("LevelMiddle", 0)];
+        let constants = constants.map(|(name, number)| (ExportedName::from(name), number));
+        let file = File {
+            package: package.parse().unwrap(),
+            definitions: vec![Definition {
+                type_parameters: Vec::new(),
+                name: ExportedName::from("Level"),
+                content: Content::Constants(Units::Numbered(constants.into())),
+                derived: vec![],
+            }],
+            functions: vec![],
+            packages: BTreeSet::new(),
+        };
+        let expected = [
+            &format!("package {package}"),
+            "",
+            "type Level int",
+            "",
+            "const (",
+            "\tLevelLow    Level = -1",
+            "\tLevelHéé    Level = 10",
+            "\tLevelMiddle Level = 0",
             ")",
             "",
         ];
@@ -3699,6 +3764,7 @@ func F() {
             ),
             (Expr::Not(boxed()), "!elementAt(a, b)"),
             (Expr::Complement(boxed()), "^elementAt(a, b)"),
+            (Expr::Position(boxed()), "elementAt(a, b) - 1"),
             (Expr::Unboxed(boxed()), "elementAt(a, b).Get()"),
             (Expr::Pointer(boxed()), "&a[b]"),
             (field(boxed()), "elementAt(a, b).C"),

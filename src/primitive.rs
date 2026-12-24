@@ -116,6 +116,46 @@ pub(crate) enum Direction {
     Right,
 }
 
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum Units<N> {
+    InOrder(Vec<N>),
+    Numbered(Vec<(N, i64)>),
+}
+
+impl<N> Units<N> {
+    pub(crate) fn names(&self) -> Vec<&N> {
+        match self {
+            Units::InOrder(names) => names.iter().collect(),
+            Units::Numbered(units) => units.iter().map(|(name, _)| name).collect(),
+        }
+    }
+
+    pub(crate) fn map<M>(self, change: impl Fn(N) -> M) -> Units<M> {
+        match self {
+            Units::InOrder(names) => Units::InOrder(names.into_iter().map(change).collect()),
+            Units::Numbered(units) => {
+                let units = units.into_iter();
+                Units::Numbered(units.map(|(name, number)| (change(name), number)).collect())
+            }
+        }
+    }
+}
+
+impl<N: PartialEq> Units<N> {
+    pub(crate) fn number(&self, name: &N) -> Option<i64> {
+        match self {
+            Units::InOrder(names) => {
+                let mut numbered = (0..).zip(names);
+                numbered.find_map(|(number, of)| (of == name).then_some(number))
+            }
+            Units::Numbered(units) => {
+                let mut units = units.iter();
+                units.find_map(|(of, number)| (of == name).then_some(*number))
+            }
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) enum Division {
     Quotient,
@@ -198,6 +238,19 @@ mod tests {
         for (integer, sign, magnitude, expected) in cases {
             let is_held = integer.holds(sign, magnitude);
             assert_eq!(is_held, expected, "{integer:?} {sign:?} {magnitude}");
+        }
+    }
+
+    #[test]
+    fn when_number_with_units_then_returns_that_of_the_name_only() {
+        let cases = [
+            (Units::InOrder(vec!["a", "b"]), "b", Some(1)),
+            (Units::InOrder(vec!["a", "b"]), "c", None),
+            (Units::Numbered(vec![("a", 7), ("b", -3)]), "b", Some(-3)),
+            (Units::Numbered(vec![("a", 7), ("b", -3)]), "c", None),
+        ];
+        for (units, name, expected) in cases {
+            assert_eq!(units.number(&name), expected, "{units:?} {name}");
         }
     }
 

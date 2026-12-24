@@ -21,7 +21,7 @@ use crate::lower::statements::Destination;
 use crate::names::{ExportedName, HelperName, LocalName, Package, PackageName, Scope};
 use crate::primitive::{
     Ability, Arithmetic, Bitwise, Derived, Direction, Division, Equality, Integer, Logical,
-    Operator, Sign,
+    Operator, Sign, Units,
 };
 use crate::program::{
     Base, Call, Callee, Content, Definition, Expr, Failure, FieldPath, Function, Interface, Kind,
@@ -747,6 +747,50 @@ impl Lowering<'_, '_> {
         }
     }
 
+    fn cast(&mut self, value: go::Expr, from: &Type, to: &Type) -> go::Expr {
+        let definitions = self.support.named.definitions;
+        let (value, known) = match (from, to) {
+            (Type::Bool, Type::Integer(integer)) => {
+                return self.helped(HelperName::FromBool, Some(*integer), vec![value]);
+            }
+            (Type::Defined(id, _), _) if let Content::Units(units) = &definitions[id.0].content => {
+                let known = match &value {
+                    go::Expr::Constant(name) => units.number(name),
+                    _ => None,
+                };
+                let known = known.map(|number| {
+                    let sign = match number {
+                        0.. => Sign::Positive,
+                        _ => Sign::Negative,
+                    };
+                    (sign, number.unsigned_abs().into())
+                });
+                match units {
+                    Units::InOrder(_) => (go::Expr::Position(Box::new(value)), known),
+                    Units::Numbered(_) => (value, known),
+                }
+            }
+            _ => match value {
+                go::Expr::Integer { sign, magnitude } => (value, Some((sign, magnitude))),
+                _ => (value, None),
+            },
+        };
+        let value = match (known, to) {
+            (Some((sign, magnitude)), Type::Integer(integer)) if integer.holds(sign, magnitude) => {
+                value
+            }
+            _ if value.is_constant() => {
+                let type_argument = type_argument(from, std::slice::from_ref(&value));
+                self.helped(HelperName::Itself, type_argument, vec![value])
+            }
+            _ => value,
+        };
+        go::Expr::Call {
+            callee: go::Callee::Conversion(ty(self.support.named, to)),
+            arguments: vec![value],
+        }
+    }
+
     fn value(&mut self, source: &Expr<Type>) -> Lifted {
         let plain = |value| Lifted {
             before: Vec::new(),
@@ -783,30 +827,7 @@ impl Lowering<'_, '_> {
             }
             Kind::Cast(operand) => {
                 let Lifted { before, value } = self.value(operand);
-                let value = match (&operand.ty, &source.ty) {
-                    (Type::Bool, Type::Integer(integer)) => {
-                        self.helped(HelperName::FromBool, Some(*integer), vec![value])
-                    }
-                    (from, to) => {
-                        let value = match (&value, to) {
-                            (go::Expr::Integer { sign, magnitude }, Type::Integer(integer))
-                                if integer.holds(*sign, *magnitude) =>
-                            {
-                                value
-                            }
-                            (constant, _) if constant.is_constant() => {
-                                let type_argument =
-                                    type_argument(from, std::slice::from_ref(&value));
-                                self.helped(HelperName::Itself, type_argument, vec![value])
-                            }
-                            _ => value,
-                        };
-                        go::Expr::Call {
-                            callee: go::Callee::Conversion(ty(self.support.named, to)),
-                            arguments: vec![value],
-                        }
-                    }
-                };
+                let value = self.cast(value, &operand.ty, &source.ty);
                 Lifted { before, value }
             }
             Kind::Arithmetic {
@@ -1312,7 +1333,7 @@ mod tests {
                     module: ModuleId::ROOT,
                     type_parameters: Vec::new(),
                     name: first.clone(),
-                    content: Content::Units(vec![a.clone(), b.clone()]),
+                    content: Content::Units(Units::InOrder(vec![a.clone(), b.clone()])),
                 },
                 Definition {
                     module: ModuleId::ROOT,
@@ -1337,7 +1358,7 @@ mod tests {
             go::Definition {
                 type_parameters: Vec::new(),
                 name: first.clone(),
-                content: go::Content::Constants(vec![a.clone(), b.clone()]),
+                content: go::Content::Constants(Units::InOrder(vec![a.clone(), b.clone()])),
                 derived: vec![],
             },
             go::Definition {
@@ -1401,7 +1422,7 @@ mod tests {
                     module: ModuleId::ROOT,
                     type_parameters: Vec::new(),
                     name: of.clone(),
-                    content: Content::Units(vec![]),
+                    content: Content::Units(Units::InOrder(vec![])),
                 }],
                 traits: vec![],
                 functions: vec![Function {
@@ -2500,6 +2521,35 @@ mod tests {
             let source = format!("fn f(a: i32, b: bool) -> u8 {{ {cast} }}");
             let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
             let lowered = function(&mut Support::default(), &program.functions[0]);
+            let is_expected = matches!(&lowered.body[..], [go::Statement::Return(Some(value))] if value.to_string() == expected);
+            assert!(is_expected, "{cast}: {:?}", lowered.body);
+        }
+    }
+
+    #[test]
+    fn when_lower_with_cast_of_enum_then_returns_the_number_of_rust() {
+        let cases = [
+            ("a as u8", "uint8(a - 1)"),
+            ("Color::Blue as u8", "uint8(ColorBlue - 1)"),
+            ("b as u8", "uint8(b)"),
+            ("Level::Low as u8", "uint8(LevelLow)"),
+            ("Level::High as u8", "uint8(itself(LevelHigh))"),
+            ("Level::Below as u8", "uint8(itself(LevelBelow))"),
+        ];
+        for (cast, expected) in cases {
+            let source = format!(
+                "enum Color {{ Red, Blue }} enum Level {{ Low = 255, High, Below = -1 }}
+                fn f(a: Color, b: Level) -> u8 {{ {cast} }}"
+            );
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
+            let mut support = Support {
+                named: Named {
+                    definitions: &program.definitions,
+                    ..Named::default()
+                },
+                ..Support::default()
+            };
+            let lowered = function(&mut support, &program.functions[0]);
             let is_expected = matches!(&lowered.body[..], [go::Statement::Return(Some(value))] if value.to_string() == expected);
             assert!(is_expected, "{cast}: {:?}", lowered.body);
         }

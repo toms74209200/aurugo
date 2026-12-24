@@ -21,7 +21,7 @@ use crate::syntax::{
     Implementation, Imported, Kind, Let, Listed, LoopForm, Macro, Message, Module, ModuleBody,
     Name, NamedType, Number, Object, Over, Parameter, ParameterType, Path, Pattern, PatternForm,
     Piece, QualifiedName, Range, Receiver, Segment, Signature, Statement, Trait, Type, Use,
-    Variables, Variant, Visibility, Visible,
+    Variables, Variant, VariantForm, Visibility, Visible,
 };
 
 enum Item {
@@ -366,11 +366,20 @@ fn conditions(input: Input<'_>) -> Parsed<'_, Vec<Bounded>> {
 }
 
 fn variant(input: Input<'_>) -> Parsed<'_, Variant> {
-    let tuple = map(tuple_fields, Fields::Tuple);
-    let fields = either((tuple, map(named_fields, Fields::Named)));
-    let variant = sequence((name, optional(fields)), |(name, fields)| {
-        let fields = fields.unwrap_or(Fields::Unit);
-        Variant { name, fields }
+    let tuple = map(tuple_fields, |fields| {
+        VariantForm::Fields(Fields::Tuple(fields))
+    });
+    let named = map(named_fields, |fields| {
+        VariantForm::Fields(Fields::Named(fields))
+    });
+    let discriminant = expecting("an integer", number);
+    let numbered = sequence((symbol("="), discriminant), |(_, number)| {
+        VariantForm::Number(number)
+    });
+    let form = optional(either((tuple, named, numbered)));
+    let variant = sequence((name, form), |(name, form)| {
+        let form = form.unwrap_or(VariantForm::Fields(Fields::Unit));
+        Variant { name, form }
     });
     variant(input)
 }

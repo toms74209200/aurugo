@@ -7,7 +7,8 @@ use crate::library::{Constructor, LibraryType};
 use crate::modules::ModuleId;
 use crate::names::ExportedName;
 use crate::primitive::{
-    Ability, Arithmetic, Derived, Ending, Integer, Limit, Operator, Padding, Sign, Stream, Width,
+    Ability, Arithmetic, Derived, Ending, Integer, Limit, Operator, Padding, Sign, Stream, Units,
+    Width,
 };
 
 #[derive(Debug, PartialEq)]
@@ -38,7 +39,7 @@ impl Program {
         let definitions = self.definitions.iter().flat_map(|definition| {
             let inside: Vec<&ExportedName> = match &definition.content {
                 Content::Struct { .. } => Vec::new(),
-                Content::Units(units) => units.iter().collect(),
+                Content::Units(units) => units.names(),
                 Content::Variants { variants, .. } => {
                     variants.iter().map(|(name, _)| name).collect()
                 }
@@ -108,7 +109,7 @@ pub(crate) enum Content {
         fields: Vec<(StoredField, Type)>,
         methods: Vec<DerivedMethod>,
     },
-    Units(Vec<ExportedName>),
+    Units(Units<ExportedName>),
     Variants {
         variants: Vec<(ExportedName, Vec<(ExportedName, Type)>)>,
         methods: Vec<DerivedMethod>,

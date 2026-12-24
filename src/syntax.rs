@@ -111,7 +111,13 @@ pub(crate) enum Content {
 #[derive(Debug, PartialEq)]
 pub(crate) struct Variant {
     pub(crate) name: Name,
-    pub(crate) fields: Fields<Type, Field>,
+    pub(crate) form: VariantForm,
+}
+
+#[derive(Debug, PartialEq)]
+pub(crate) enum VariantForm {
+    Fields(Fields<Type, Field>),
+    Number(Number),
 }
 
 #[derive(Debug, PartialEq)]
@@ -513,6 +519,16 @@ pub(crate) struct Number {
     pub(crate) sign: Sign,
     pub(crate) magnitude: u128,
     pub(crate) suffix: Option<String>,
+}
+
+impl Number {
+    pub(crate) fn value(&self) -> Option<i64> {
+        let magnitude = u64::try_from(self.magnitude).ok()?;
+        match self.sign {
+            Sign::Positive => 0i64.checked_add_unsigned(magnitude),
+            Sign::Negative => 0i64.checked_sub_unsigned(magnitude),
+        }
+    }
 }
 
 #[derive(Debug, PartialEq)]

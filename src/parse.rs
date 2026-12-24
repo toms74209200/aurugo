@@ -39,8 +39,8 @@ mod tests {
         Elements, Expr, Field, Fields, Function, Generics, Imported, Kind, Let, Listed, LoopForm,
         Macro, Message, Module, ModuleBody, ModuleItems, Name, NamedType, Number, Object, Over,
         Parameter, ParameterType, Path, Pattern, PatternForm, Piece, QualifiedName, Range,
-        Receiver, Segment, Signature, Statement, Type, Use, Variables, Variant, Visibility,
-        Visible,
+        Receiver, Segment, Signature, Statement, Type, Use, Variables, Variant, VariantForm,
+        Visibility, Visible,
     };
     use std::hash::{BuildHasher, RandomState};
 
@@ -254,7 +254,11 @@ mod tests {
             ("struct S { a }", "}", ":"),
             ("struct S { a: T<u8 }", "}", ">"),
             ("fn f() -> T<u8>::A { a }", "::", "{"),
-            ("enum E { A = 1 }", "=", "}"),
+            ("enum E { A = }", "}", "an integer"),
+            ("enum E { A = B }", "B", "an integer"),
+            ("enum E { A = 1 + 1 }", "+", "}"),
+            ("enum E { A = 1 << 3 }", "<<", "}"),
+            ("enum E { A = - }", "}", "an integer"),
             ("enum E { A(T<u8) }", ")", ">"),
             ("enum E { A { a } }", "}", ":"),
             ("fn f() -> E { E:: }", "}", "a name"),
@@ -1542,7 +1546,7 @@ mod tests {
             name: name(4, "a"),
             ty: byte(4),
         };
-        let variants = [
+        let with_fields = [
             (2, "A", Fields::Unit),
             (3, "B", {
                 Fields::Tuple(vec![byte(3), Type::Reference(Box::new(named(3, "str")))])
@@ -1551,9 +1555,9 @@ mod tests {
             (5, "D", Fields::Tuple(vec![])),
             (5, "F", Fields::Named(vec![])),
         ];
-        let variants = variants.map(|(line, text, fields)| Variant {
+        let variants = with_fields.map(|(line, text, fields)| Variant {
             name: name(line, text),
-            fields,
+            form: VariantForm::Fields(fields),
         });
         let expected = Definition {
             generics: Generics::default(),
@@ -1563,6 +1567,27 @@ mod tests {
         };
         let definitions = parse(0, source).unwrap().items.definitions;
         assert_eq!(definitions[0].item, expected);
+    }
+
+    #[test]
+    fn when_parse_with_discriminant_then_returns_its_number() {
+        let number = |sign, magnitude, suffix: Option<&str>| Number {
+            sign,
+            magnitude,
+            suffix: suffix.map(str::to_string),
+        };
+        let cases = [
+            ("3", number(Sign::Positive, 3, None)),
+            ("0xffisize", number(Sign::Positive, 255, Some("isize"))),
+            ("-1", number(Sign::Negative, 1, None)),
+        ];
+        for (text, expected) in cases {
+            let file = parse(0, &format!("enum E {{ A, B = {text} }}")).unwrap();
+            let content = &file.items.definitions[0].item.content;
+            let is_expected = matches!(content, Content::Enum(variants)
+                if variants[1].form == VariantForm::Number(expected));
+            assert!(is_expected, "{text}: {content:?}");
+        }
     }
 
     #[test]

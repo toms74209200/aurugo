@@ -132,6 +132,11 @@ fn refused_cast(context: Context<'_>, operand: &Type, target: &Type) -> Option<R
     let (construct, name) = match (operand, target) {
         (Type::Reference(_), _) => return Some(Reason::Types),
         (Type::Bool | Type::Integer(_), Type::Integer(_)) => return None,
+        (Type::Defined(id, _), Type::Integer(_))
+            if matches!(context.declarations[id.0].inside, Inside::Units(_)) =>
+        {
+            return None;
+        }
         (_, Type::Integer(_)) => ("cast of", context.name(operand)),
         _ => ("cast to", context.name(target)),
     };
