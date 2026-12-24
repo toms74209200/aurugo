@@ -466,6 +466,7 @@ impl<'a> Unknowns<'a> {
         };
         match (self.found(found), ty) {
             (Inferred::Value(Value::Open(_)), _)
+            | (_, Type::Parameter(_))
             | (Inferred::Value(Value::Bool), Type::Bool)
             | (Inferred::Value(Value::Char), Type::Char)
             | (Inferred::Value(Value::Str), Type::Str)

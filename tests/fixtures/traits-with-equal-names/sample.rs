@@ -207,3 +207,28 @@ pub fn first_in_scope(a: u32) -> u32 {
     let duck = Duck { speed: a, name: 2 };
     engines::ends(duck.clone()) + harbor::left(duck) * 10000
 }
+
+struct Held<T> {
+    value: T,
+}
+
+impl Held<u32> {
+    fn go(&self) -> u32 {
+        self.value + 1
+    }
+}
+
+impl Swim for Held<bool> {
+    fn go(&self) -> u32 {
+        match self.value {
+            true => 10,
+            false => 20,
+        }
+    }
+}
+
+pub fn of_instances(a: u32) -> u32 {
+    let own = Held { value: a };
+    let other = Held { value: a > 2 };
+    own.go() * 100 + other.go() + other.name()
+}

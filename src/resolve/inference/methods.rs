@@ -8,7 +8,7 @@ use crate::resolve::inference::postponed::Postponed;
 use crate::resolve::inference::references::{Holding, kept};
 use crate::resolve::inference::statements::{End, Evaluated};
 use crate::resolve::inference::{Inference, Method, MethodOf, Obligation, OpenExpr, str_method};
-use crate::resolve::unknowns::{Inferred, Mismatch, Origin, Slot, Value, Within};
+use crate::resolve::unknowns::{Inferred, Mismatch, OpenNumbers, Origin, Slot, Value, Within};
 use crate::resolve::{Associated, Belonging, CalledFunction, Inside, Types};
 use crate::syntax;
 
@@ -296,13 +296,16 @@ impl<'a> Inference<'a> {
             Value::Defined(id, _) => {
                 let methods = self.functions_of_type(id, name).into_iter();
                 let methods = methods.filter_map(|associated| {
-                    let receiver = associated.owner.receiver?;
-                    let implemented = associated.owner.belonging.implemented();
-                    let method = (receiver, CalledFunction::Associated(associated));
-                    Some((method, implemented.is_some()))
+                    let owner = &associated.owner;
+                    let method = (owner.receiver?, CalledFunction::Associated(associated));
+                    Some((method, owner))
                 });
-                let first =
-                    methods.min_by_key(|(method, is_of_trait)| (sought(method), *is_of_trait));
+                let first = methods.min_by_key(|(method, owner)| {
+                    let (of, open) = (Inferred::Value(value), OpenNumbers::FitEveryType);
+                    let is_of_the_type = self.unknowns.fits(of, &owner.itself(), &open);
+                    let is_of_trait = owner.belonging.implemented().is_some();
+                    (!is_of_the_type, sought(method), is_of_trait)
+                });
                 first.map(|(method, _)| method)
             }
             Value::Object(id) => self.method_of_trait(value, id, name),
@@ -537,8 +540,8 @@ mod tests {
     use crate::names::ExportedName;
     use crate::parse::parse;
     use crate::program::{
-        Call, Callee, Change, ChangingCall, Expr, Invoked, Kind, LocalId, Place, Position, Root,
-        Statement, Type, TypeId,
+        Call, Callee, Change, ChangingCall, Expr, FunctionId, Invoked, Kind, LocalId, Place,
+        Position, Root, Statement, Type, TypeId,
     };
     use crate::resolve::resolve;
     use crate::sources::{Refusal, load};
@@ -696,6 +699,49 @@ mod tests {
                 "{source}: {statement:?}"
             );
         }
+    }
+
+    #[test]
+    fn when_method_by_name_with_equal_names_of_instances_then_returns_the_one_of_the_type() {
+        let cases = [
+            ("a: P<u8>", "PF"),
+            ("a: P<bool>", "PTF"),
+            ("a: P<S>", "PVF"),
+        ];
+        for (parameter, expected) in cases {
+            let source = format!(
+                "struct S; struct P<X> {{ a: X }}
+                trait T {{ fn f(&self); }} trait V {{ fn f(&self); }}
+                impl P<u8> {{ fn f(&self) {{}} }} impl T for P<bool> {{ fn f(&self) {{}} }}
+                impl V for P<S> {{ fn f(&self) {{}} }}
+                fn h({parameter}) {{ a.f(); }}"
+            );
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
+            let body = &program.functions.last().unwrap().body;
+            let expected = Invoked::Plain(ExportedName::from(expected));
+            assert!(
+                matches!(body.statements.first(), Some(Statement::Call(call))
+                    if call.callee == Callee::Function(expected)),
+                "{parameter}: {body:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn when_method_by_name_with_equal_name_in_a_generic_impl_then_returns_that_of_the_type() {
+        let source = "struct P<X> { a: X } trait T { fn f(&self); }
+            impl P<bool> { fn f(&self) {} } impl<X> T for P<X> { fn f(&self) {} }
+            fn h(a: P<u8>) { a.f(); }";
+        let program = resolve(&parse(0, source).unwrap().items.into()).unwrap();
+        let body = &program.functions[2].body;
+        let called = FunctionId(1);
+        assert!(
+            matches!(body.statements.first(), Some(Statement::Call(Call {
+                callee: Callee::Method { method: Invoked::Generic { function, .. }, .. },
+                ..
+            })) if *function == called),
+            "{body:?}"
+        );
     }
 
     #[test]
