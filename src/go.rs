@@ -1997,7 +1997,13 @@ impl Clause {
                 limit,
             } => {
                 let (saved, end) = match end {
-                    CountEnd::InPlace(end) => (None, end.to_string()),
+                    CountEnd::InPlace(end) => {
+                        let depth = Depth::OUTSIDE.inside();
+                        let end = std::fmt::from_fn(|f| {
+                            end.write(f, Precedence::Sum, depth, Place::BeforeBlock)
+                        });
+                        (None, end.to_string())
+                    }
                     CountEnd::Saved(name, value) => (Some((name, value)), name.to_string()),
                 };
                 let more = match limit {
@@ -4538,6 +4544,15 @@ func F() {
             end,
             limit,
         };
+        let empty = Expr::Struct {
+            item: ExportedName::from("s").into(),
+            fields: vec![],
+        };
+        let equal = Expr::Binary {
+            operator: Operator::Equality(Equality::Equal),
+            left: Box::new(Expr::Local(i.clone())),
+            right: Box::new(Expr::Local(i.clone())),
+        };
         let in_place = || CountEnd::InPlace(Expr::Local(end.clone()));
         let saved = || CountEnd::Saved(end.clone(), half());
         let largest = || CountLimit::IncludedLargest { more: more.clone() };
@@ -4553,6 +4568,18 @@ func F() {
             (
                 count(in_place(), CountLimit::Included),
                 "for i := i / 2; i <= end; i++ {",
+            ),
+            (
+                count(CountEnd::InPlace(half()), CountLimit::Excluded),
+                "for i := i / 2; i < i/2; i++ {",
+            ),
+            (
+                count(CountEnd::InPlace(empty), CountLimit::Excluded),
+                "for i := i / 2; i < (S{}); i++ {",
+            ),
+            (
+                count(CountEnd::InPlace(equal), CountLimit::Excluded),
+                "for i := i / 2; i < (i == i); i++ {",
             ),
             (
                 count(saved(), CountLimit::Excluded),
