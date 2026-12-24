@@ -5,7 +5,7 @@ use crate::lower::statements::Destination;
 use crate::lower::{Lifted, Lowering, ty};
 use crate::names::{ExportedName, LocalName};
 use crate::program::{
-    Block, Call, Callee, ChangedBy, Closure, Copied, Invoked, Kind, Statement, Type,
+    Block, Call, Callee, ChangedBy, Closure, Copied, Invoked, Kind, LocalId, Statement, Type,
 };
 
 fn called(source: &Closure<Type>) -> Option<&ExportedName> {
@@ -68,6 +68,9 @@ impl Lowering<'_, '_> {
         let copied = source.copies.iter();
         let copied = copied.map(|Copied { of, to }| (*of, self.names[to].clone()));
         self.names.extend(copied.collect::<Vec<_>>());
+        let is_copied = |local: &LocalId| source.copies.iter().any(|copied| copied.of == *local);
+        let shared = self.pointer.filter(|receiver| !is_copied(receiver));
+        let pointer = std::mem::replace(&mut self.pointer, shared);
         let scope = self.scope.enter();
         let loops = std::mem::take(&mut self.loops);
         let innermost = std::mem::replace(&mut self.innermost, Innermost::Loop);
@@ -78,6 +81,7 @@ impl Lowering<'_, '_> {
         self.innermost = innermost;
         self.loops = loops;
         self.scope.leave(scope);
+        self.pointer = pointer;
         self.names = outside;
         let result = source.result.as_ref();
         let closure = go::Closure {
@@ -846,6 +850,27 @@ mod tests {
                 _ = b()",
             ),
             (
+                "let b = || g(self); b(); g(self);",
+                "var b func() uint8 = func() uint8 { return G(*self) }
+                _ = b()
+                G(*self)",
+            ),
+            (
+                "let b = || { let c = || g(self) + self.k(); c() + (*self).a };
+                if self.a == 1 { self.s = \"b\"; } else { b(); } g(self);",
+                "var self2 P = *self
+                var b func() uint8 = func() uint8 {
+                var c func() uint8 = func() uint8 { return add(G(self2), self2.K()) }
+                return add(c(), self2.A)
+                }
+                if self.A == 1 {
+                self.S = \"b\"
+                } else {
+                _ = b()
+                }
+                G(*self)",
+            ),
+            (
                 "let c = (q(|| { self.a += 1; 1 }), *self);",
                 "var value uint8 = Q(func() uint8 {
                 self.A = add(self.A, 1)
@@ -857,8 +882,8 @@ mod tests {
         ];
         for (body, expected) in cases {
             let source = format!(
-                "fn q(mut a: impl FnMut() -> u8) -> u8 {{ a() }}
-                #[derive(Clone, Copy)] struct P {{ a: u8, s: &'static str }} impl P {{ fn f(&mut self) {{ {body} }} }}"
+                "fn q(mut a: impl FnMut() -> u8) -> u8 {{ a() }} fn g(p: &P) -> u8 {{ p.a }}
+                #[derive(Clone, Copy)] struct P {{ a: u8, s: &'static str }} impl P {{ fn k(&self) -> u8 {{ self.a }} fn f(&mut self) {{ {body} }} }}"
             );
             let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
             let package = format!("p{}", RandomState::new().hash_one("package"));
