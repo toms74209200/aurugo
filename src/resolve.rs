@@ -4,7 +4,7 @@ mod inference;
 mod names;
 mod unknowns;
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::hash::Hash;
 use std::rc::Rc;
 
@@ -15,9 +15,9 @@ use crate::modules::{ModuleId, Modules};
 use crate::names::ExportedName;
 use crate::primitive::{Ability, Derived, Float, Integer, Units};
 use crate::program::{
-    Content, Definition, DerivedMethod, Function, FunctionId, Interface, InterfaceMethod, Need,
-    Needed, ParameterId, ParameterName, PassedFunctions, Passing, Position, Program, Storage,
-    StoredField, TooManyParts, TraitId, Type, TypeId, TypeParameter,
+    Content, Definition, DerivedMethod, Function, FunctionId, Held, Holder, Interface,
+    InterfaceMethod, Need, Needed, ParameterId, ParameterName, PassedFunctions, Passing, Position,
+    Program, Storage, StoredField, TooManyParts, TraitId, Type, TypeId, TypeParameter,
 };
 use crate::resolve::generics::{
     BoundedParameter, Context, Keyed, Node, Of, Passed, bounds, compared_in, function_type,
@@ -333,6 +333,31 @@ struct DeclaredMethod<'a> {
     source: Source<'a, Option<syntax::Block>>,
     receiver: syntax::Receiver,
     header: Header,
+}
+
+impl Items<'_> {
+    fn implemented(&self, Held { ty, by }: Held, name: &str) -> Option<&Associated> {
+        let functions = self.associated.get(&(ty, name))?.iter();
+        let mut functions = functions.copied();
+        functions.find(|associated| associated.owner.belonging.implemented() == Some(by))
+    }
+
+    fn holder(&self, held: Held) -> Holder {
+        let declared = &self.traits[held.by.0];
+        let methods = declared.methods.iter().filter_map(|method| {
+            let implemented = self.implemented(held, &method.source.signature.name.text)?;
+            Some((method.header.name.clone(), implemented.function.id))
+        });
+        let methods: Vec<(ExportedName, FunctionId)> = methods.collect();
+        let is_method = |name: &ExportedName| methods.iter().any(|(method, _)| method == name);
+        let inside = format!("as_{}", declared.source.name.text);
+        Holder {
+            held,
+            name: ExportedName::inside(&self.declarations[held.ty.0].rust_name.text, &inside),
+            value: ExportedName::from("value").free(&is_method),
+            methods,
+        }
+    }
 }
 
 impl DeclaredTrait<'_> {
@@ -744,7 +769,14 @@ pub(crate) fn resolve(modules: &Modules) -> Result<Program, Error> {
         inference::function(&items, itself, &method.header, &source)?;
     }
     let functions = associated.chain(converting).chain(functions);
-    let functions = with_functions(&declarations, functions.collect::<Result<_, _>>()?)?;
+    let resolved = functions.collect::<Result<Vec<_>, _>>()?;
+    let held = resolved.iter().flat_map(|resolved| &resolved.held);
+    let held: BTreeMap<Held, usize> = held.rev().copied().collect();
+    let held = held
+        .into_iter()
+        .map(|(held, line)| (items.holder(held), line));
+    let (holders, lines): (Vec<Holder>, Vec<usize>) = held.unzip();
+    let functions = with_functions(&declarations, resolved)?;
     let Items {
         sharing,
         by_functions,
@@ -804,10 +836,14 @@ pub(crate) fn resolve(modules: &Modules) -> Result<Program, Error> {
             content,
         }
     });
+    let holding = holders.iter().zip(lines);
+    let holding = holding.map(|(holder, line)| ((None, holder.name.clone()), line));
+    let names: Vec<_> = names.into_iter().chain(holding).collect();
     let program = Program {
         definitions: definitions.collect(),
         traits: traits.into_iter().map(Interface::from).collect(),
         functions,
+        holders,
     };
     let reserved = program.library().into_iter();
     let reserved: Vec<ExportedName> = reserved.flat_map(LibraryType::names).collect();
@@ -1526,6 +1562,7 @@ mod tests {
                     definitions: vec![],
                     traits: vec![],
                     functions,
+                    holders: vec![],
                 }),
                 "{written}"
             );

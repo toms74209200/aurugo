@@ -1,8 +1,8 @@
 use crate::error::{Error, Reason};
 use crate::primitive::{Arithmetic, Derived};
 use crate::program::{
-    ArgumentId, Call, Callee, Change, ChangingCall, Expr, Invoked, Kind, Lookup, Message, Piece,
-    Position, Size, Statement, Taking, TraitId, Type, TypeId,
+    ArgumentId, Call, Callee, Change, ChangingCall, Expr, Held, Invoked, Kind, Lookup, Message,
+    Piece, Position, Size, Statement, Taking, TraitId, Type, TypeId,
 };
 use crate::resolve::inference::postponed::Postponed;
 use crate::resolve::inference::references::{Holding, kept};
@@ -345,9 +345,7 @@ impl<'a> Inference<'a> {
             }
             _ => return None,
         };
-        let mut functions = self.items.associated.get(&(ty, name))?.iter();
-        let implemented =
-            functions.find(|associated| associated.owner.belonging.implemented() == Some(of))?;
+        let implemented = self.items.implemented(Held { ty, by: of }, name)?;
         let receiver = implemented.owner.receiver?;
         Some((receiver, CalledFunction::Associated(implemented)))
     }
@@ -868,10 +866,7 @@ mod tests {
             ("let c: &dyn T = r; c.g()", None),
             ("let c: &dyn T = &*b; c.g()", None),
             ("let c: &dyn T = &s; c.g()", None),
-            (
-                "let c: Box<dyn T> = Box::new(E::A(1))",
-                Some(("dyn of the enum", "E")),
-            ),
+            ("let c: Box<dyn T> = Box::new(E::A(1))", None),
             ("let c = Box::new(s)", Some(("path", "Box::new"))),
         ];
         for (body, refused) in cases {

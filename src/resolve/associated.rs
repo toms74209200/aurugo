@@ -414,8 +414,8 @@ mod tests {
     use crate::names::ExportedName;
     use crate::parse::parse;
     use crate::program::{
-        Call, Callee, Expr, FunctionId, Invoked, Kind, LocalId, ParameterId, Position, Receiver,
-        Type, TypeId,
+        Call, Callee, Expr, FunctionId, Held, Invoked, Kind, LocalId, ParameterId, Position,
+        Receiver, TraitId, Type, TypeId,
     };
     use crate::resolve::resolve;
 
@@ -588,6 +588,91 @@ mod tests {
             let methods: Vec<_> = methods.map(|method| method.name.to_string()).collect();
             assert_eq!(methods, of_traits, "{source}");
         }
+    }
+
+    #[test]
+    fn when_resolve_with_enum_with_fields_as_dyn_then_returns_the_struct_that_holds_it() {
+        let held = |ty, by| Held {
+            ty: TypeId(ty),
+            by: TraitId(by),
+        };
+        let cases = [
+            (
+                "fn f(a: E) -> Box<dyn T> { Box::new(a) }",
+                vec![(held(0, 0), "EAsT", "Value2")],
+            ),
+            (
+                "fn f(a: E) { let b: &dyn U = &a; }",
+                vec![(held(0, 1), "EAsU", "Value")],
+            ),
+            (
+                "fn f(a: G) -> Box<dyn U> { Box::new(a) } fn j(a: E) -> Box<dyn U> { Box::new(a) }
+                fn h(a: E) -> Box<dyn U> { Box::new(a) } fn i(a: E) -> Box<dyn T> { Box::new(a) }",
+                vec![
+                    (held(0, 0), "EAsT", "Value2"),
+                    (held(0, 1), "EAsU", "Value"),
+                    (held(1, 1), "GAsU", "Value"),
+                ],
+            ),
+            ("fn f(a: S) -> Box<dyn U> { Box::new(a) }", vec![]),
+            ("fn f(a: N) -> Box<dyn U> { Box::new(a) }", vec![]),
+            ("fn f(a: Box<dyn U>) -> Box<dyn U> { a }", vec![]),
+            ("fn f<P: U>(a: P) -> Box<dyn U> { Box::new(a) }", vec![]),
+        ];
+        for (source, expected) in cases {
+            let source = format!(
+                "enum E {{ A(u8) }} enum G {{ A(u8) }} struct S; enum N {{ A }}
+                trait T {{ fn value(&self); }} trait U {{}}
+                impl T for E {{ fn value(&self) {{}} }}
+                impl U for E {{}} impl U for G {{}} impl U for S {{}} impl U for N {{}} {source}"
+            );
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
+            let holders = program.holders.iter();
+            let holders = holders.map(|holder| {
+                (
+                    holder.held,
+                    holder.name.to_string(),
+                    holder.value.to_string(),
+                )
+            });
+            let expected = expected.into_iter();
+            let expected =
+                expected.map(|(held, name, value)| (held, name.to_string(), value.to_string()));
+            assert_eq!(
+                holders.collect::<Vec<_>>(),
+                expected.collect::<Vec<_>>(),
+                "{source}"
+            );
+        }
+    }
+
+    #[test]
+    fn when_resolve_with_equal_methods_of_an_enum_as_dyn_then_returns_those_of_the_trait() {
+        let source = "enum E { A(u8) } trait T { fn g(&self); fn f(&self) {} } trait U { fn f(&self); }
+            impl E { fn g(&self) {} } impl U for E { fn f(&self) {} } impl T for E { fn g(&self) {} }
+            fn h(a: E) -> Box<dyn T> { Box::new(a) }";
+        let program = resolve(&parse(0, source).unwrap().items.into()).unwrap();
+        let methods = program.holders.iter().flat_map(|holder| &holder.methods);
+        let methods = methods.map(|(name, FunctionId(id))| {
+            (name.to_string(), program.functions[*id].name.to_string())
+        });
+        let expected = [("TG", "ETG"), ("TF", "ETF")];
+        let expected = expected.map(|(name, called)| (name.to_string(), called.to_string()));
+        assert_eq!(methods.collect::<Vec<_>>(), expected);
+    }
+
+    #[test]
+    fn when_resolve_with_struct_named_as_the_one_that_holds_an_enum_then_returns_the_line_of_both()
+    {
+        let source = "struct EAsT;\nenum E { A(u8) } trait T {} impl T for E {}
+            fn f(a: E) {\nlet b: &dyn T = &a;\nlet c: &dyn T = &a; }";
+        let reason = Reason::Clash {
+            construct: "second item named in Go",
+            name: "EAsT".to_string(),
+            first: 1,
+        };
+        let expected = Err(Error { line: 4, reason });
+        assert_eq!(resolve(&parse(0, source).unwrap().items.into()), expected);
     }
 
     #[test]

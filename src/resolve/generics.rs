@@ -4,7 +4,8 @@ use std::hash::Hash;
 use crate::error::{Error, Reason};
 use crate::primitive::{Ability, Derived};
 use crate::program::{
-    Constraint, Effect, FunctionId, ParameterId, ParameterName, TooManyParts, TraitId, Type, TypeId,
+    Constraint, Effect, FunctionId, Held, ParameterId, ParameterName, TooManyParts, TraitId, Type,
+    TypeId,
 };
 use crate::resolve::names::NamedItem;
 use crate::resolve::{
@@ -404,7 +405,19 @@ impl Context<'_> {
         })
     }
 
-    pub(super) fn implements(self, ty: TypeId, implemented: TraitId) -> bool {
+    pub(super) fn held(self, ty: TypeId, by: TraitId) -> Result<Option<Held>, Misfit> {
+        let declaration = &self.declarations[ty.0];
+        match declaration.inside {
+            Inside::Variants(_) if declaration.parameters.is_empty() => Ok(Some(Held { ty, by })),
+            Inside::Struct(_) | Inside::Units(_) if self.implements(ty, by) => Ok(None),
+            Inside::Struct(_) | Inside::Units(_) | Inside::Variants(_) => Err(Misfit {
+                construct: "dyn of the generic type",
+                name: declaration.rust_name.text.clone(),
+            }),
+        }
+    }
+
+    fn implements(self, ty: TypeId, implemented: TraitId) -> bool {
         match self.declarations[ty.0].inside {
             Inside::Struct(_) | Inside::Units(_) => !self.by_functions.contains(&(ty, implemented)),
             Inside::Variants(_) => false,
@@ -770,6 +783,11 @@ mod tests {
                 "P",
             ),
             (
+                "fn g(a: O<u8>) -> Box<dyn A> { Box::new(a) }",
+                "dyn of the generic type",
+                "O",
+            ),
+            (
                 "fn g(a: P<u8>) { of_f(a); } fn of_f<T: F>(a: T) {}",
                 "trait bound for",
                 "P",
@@ -800,6 +818,7 @@ mod tests {
             let used = "trait D { fn g(&self); } trait F { fn f(&self); } struct P<T> { a: T } impl F for P<u8> { fn f(&self) {} }
                 struct M<K> { a: HashMap<K, u8> }
                 trait A {} trait C { fn c(&mut self); } struct S {} enum E { A(u8) } impl A for E {}
+                enum O<T> { A(T) } impl A for O<u8> {}
                 fn key<T: Hash>(a: T) {} fn less<T: Ord>(a: T) {} fn sum<T: Add<Output = T>>(a: T) {}
                 fn of_a<T: A>(a: T) {} fn none<N>() {}";
             let above = "\n".repeat(before);

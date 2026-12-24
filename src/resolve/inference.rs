@@ -20,8 +20,8 @@ use crate::primitive::{
 };
 use crate::program::{
     Base, Block, Call, Callee, ChangedBy, Constructed, Control, Expr, Failure, Function,
-    FunctionId, Invoked, Kind, Local, LocalId, Lookup, ParameterId, PassedFunctions, Position,
-    Receiver, Root, Statement, Storage, StoredField, StrMethod, TraitId, Type, TypeId,
+    FunctionId, Held, Invoked, Kind, Local, LocalId, Lookup, ParameterId, PassedFunctions,
+    Position, Receiver, Root, Statement, Storage, StoredField, StrMethod, TraitId, Type, TypeId,
     TypeParameter, Usage,
 };
 use crate::resolve::generics::{BoundedParameter, Context, Node, Of};
@@ -100,6 +100,12 @@ struct Cast {
     target: Inferred,
 }
 
+struct IntoObject {
+    line: usize,
+    value: Value,
+    object: TraitId,
+}
+
 struct Obligation {
     line: usize,
     derived: Derived,
@@ -119,6 +125,7 @@ pub(crate) struct Resolved<'a, Build> {
     pub(super) build: Build,
     pub(super) needed: HashSet<(ParameterId, Derived)>,
     pub(super) mentioned: Vec<Mentioned>,
+    pub(super) held: Vec<(Held, usize)>,
 }
 
 pub(super) struct Mentioned {
@@ -251,6 +258,7 @@ struct Inference<'a> {
     obligations: Vec<Obligation>,
     casts: Vec<Cast>,
     debugged: Vec<(usize, Inferred)>,
+    objects: Vec<IntoObject>,
     postponed: Vec<Postponed>,
     assumed: Vec<Assumed>,
     due: Due,
@@ -375,6 +383,7 @@ pub(super) fn function<'a>(
         obligations: Vec::new(),
         casts: Vec::new(),
         debugged: Vec::new(),
+        objects: Vec::new(),
         postponed: Vec::new(),
         assumed: Vec::new(),
         due: result.map_or(Due::Nothing, Due::Value),
@@ -461,6 +470,15 @@ pub(super) fn function<'a>(
     if let Some(without_text) = without_text {
         return Err(without_text);
     }
+    let held = inference.objects.iter().filter_map(|into| {
+        let Type::Defined(id, _) = solution.ty(Inferred::Value(into.value)) else {
+            return None;
+        };
+        let held = context.held(id, into.object).transpose()?;
+        let held = held.map(|held| (held, into.line));
+        Some(held.map_err(|misfit| misfit.at(into.line)))
+    });
+    let held = held.collect::<Result<_, _>>()?;
     let only_read = inference.only_read()?;
     let solved = |ty| match ty {
         Inferred::MutableReference(to) if only_read.contains(&to) => {
@@ -573,6 +591,7 @@ pub(super) fn function<'a>(
         build,
         needed,
         mentioned,
+        held,
     })
 }
 
@@ -1320,18 +1339,11 @@ impl<'a> Inference<'a> {
             }
             _ => return Ok(expr),
         };
-        if let Value::Defined(id, _) = found
-            && !self.context().implements(id, object)
-        {
-            let declaration = &self.items.declarations[id.0];
-            let construct = match declaration.inside {
-                Inside::Variants(_) => "dyn of the enum",
-                Inside::Struct(_) | Inside::Units(_) => "dyn of the generic type",
-            };
-            let name = declaration.rust_name.text.clone();
-            let reason = Reason::Meaning { construct, name };
-            return Err(Error { line, reason });
-        }
+        self.objects.push(IntoObject {
+            line,
+            value: found,
+            object,
+        });
         let passing = self.items.traits[object.0].passing();
         let value = Box::new(expr);
         let kind = Kind::Object { passing, value };

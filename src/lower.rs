@@ -30,8 +30,9 @@ use crate::primitive::{
 };
 use crate::program::{
     Base, Call, Callee, Closure, Content, Definition, Effect, Expr, Extraction, ExtractionWith,
-    Failure, FieldPath, Function, Interface, Kind, Lent, Local, LocalId, Lookup, ParameterId,
-    Passing, Place, Position, Program, Receiver, Size, Step, Storage, StoredField, StrMethod, Type,
+    Failure, FieldPath, Function, FunctionId, Held, Holder, Interface, Kind, Lent, Local, LocalId,
+    Lookup, ParameterId, Passing, Place, Position, Program, Receiver, Size, Step, Storage,
+    StoredField, StrMethod, Type,
 };
 
 pub(crate) fn lower(package: &PackageName, program: &Program) -> go::Output {
@@ -39,6 +40,7 @@ pub(crate) fn lower(package: &PackageName, program: &Program) -> go::Output {
         definitions: &program.definitions,
         traits: &program.traits,
         functions: &program.functions,
+        holders: &program.holders,
         parameters: &[],
     };
     let mut support = Support {
@@ -126,6 +128,28 @@ pub(crate) fn lower(package: &PackageName, program: &Program) -> go::Output {
         (source.module, lowered, packages)
     });
     let functions: Vec<_> = functions.collect();
+    let holders = program.holders.iter().map(|holder| {
+        let Held { ty, .. } = holder.held;
+        let Definition { module, name, .. } = &program.definitions[ty.0];
+        let value = go::Type::Named(name.clone().into());
+        let lowered = go::Definition {
+            name: holder.name.clone(),
+            type_parameters: Vec::new(),
+            content: go::Content::Struct(vec![(holder.value.clone(), value)]),
+            derived: Vec::new(),
+        };
+        (*module, lowered, BTreeSet::new())
+    });
+    let methods = program.holders.iter().flat_map(|holder| {
+        let Held { ty, .. } = holder.held;
+        let module = program.definitions[ty.0].module;
+        let methods = holder.methods.iter().map(|(name, FunctionId(id))| {
+            let (_, called, _) = &functions[*id];
+            (module, forwarding(holder, name, called), BTreeSet::new())
+        });
+        methods.collect::<Vec<_>>()
+    });
+    let methods: Vec<_> = methods.collect();
     let parameters = definitions.iter();
     let parameters = parameters.flat_map(|(_, definition, _)| &definition.type_parameters);
     let declared = functions.iter();
@@ -142,10 +166,10 @@ pub(crate) fn lower(package: &PackageName, program: &Program) -> go::Output {
     let of_tuples = support.of_tuples.into_iter();
     let of_tuples = of_tuples.map(Shared::TupleFunction);
     let helpers = helpers.chain(of_tuples);
-    let definitions = definitions.into_iter();
+    let definitions = definitions.into_iter().chain(holders);
     let definitions = definitions
         .map(|(module, definition, packages)| (module, go::Part::Definition(definition), packages));
-    let functions = functions.into_iter();
+    let functions = functions.into_iter().chain(methods);
     let functions = functions
         .map(|(module, function, packages)| (module, go::Part::Function(function), packages));
     let declared = definitions.chain(functions);
@@ -164,6 +188,50 @@ pub(crate) fn lower(package: &PackageName, program: &Program) -> go::Output {
     }
 }
 
+fn forwarding(holder: &Holder, name: &ExportedName, called: &go::Function) -> go::Function {
+    let itself = go::Type::Named(holder.name.clone().into());
+    let (received, parameters) = called.parameters.split_at(1);
+    let held = received.iter().map(|(name, ty)| {
+        let value = go::Expr::Field {
+            receiver: Box::new(go::Expr::Local(name.clone())),
+            field: go::Member::Exported(holder.value.clone()),
+        };
+        match ty {
+            go::Type::Pointer(_) => {
+                let itself = go::Type::Pointer(Box::new(itself.clone()));
+                ((name.clone(), itself), go::Expr::Pointer(Box::new(value)))
+            }
+            _ => ((name.clone(), itself.clone()), value),
+        }
+    });
+    let (receivers, held): (Vec<_>, Vec<go::Expr>) = held.unzip();
+    let passed = parameters.iter();
+    let passed = passed.map(|(name, _)| go::Expr::Local(name.clone()));
+    let callee = go::Callee::Item(called.name.clone().into());
+    let arguments = held.into_iter().chain(passed).collect();
+    let body = match called.result {
+        Some(_) => go::Statement::Return(Some(go::Expr::Call { callee, arguments })),
+        None => go::Statement::Call { callee, arguments },
+    };
+    go::Function {
+        name: name.clone(),
+        type_parameters: Vec::new(),
+        receiver: receivers.into_iter().next(),
+        parameters: parameters.to_vec(),
+        result: called.result.clone(),
+        body: vec![body],
+    }
+}
+
+fn holder<'a>(named: Named<'a>, value: &Type, object: &Type) -> Option<&'a Holder> {
+    let [value, object] = [value, object].map(without_references);
+    let mut holders = named.holders.iter();
+    holders.find(|Holder { held, .. }| match (value, object) {
+        (Type::Defined(ty, _), Type::Object(by)) => *held == Held { ty: *ty, by: *by },
+        _ => false,
+    })
+}
+
 fn ordered(parameters: &[go::TypeParameter]) -> Option<Package> {
     let mut abilities = parameters
         .iter()
@@ -178,6 +246,7 @@ struct Named<'a> {
     definitions: &'a [Definition],
     traits: &'a [Interface],
     functions: &'a [Function],
+    holders: &'a [Holder],
     parameters: &'a [ExportedName],
 }
 
@@ -1271,7 +1340,16 @@ impl Lowering<'_, '_> {
                 Lifted { before, value }
             }
             Kind::Object { passing, value } => {
+                let named = self.support.named;
+                let holder = holder(named, &value.ty, &source.ty);
                 let Lifted { before, value } = self.value(value);
+                let value = match holder {
+                    None => value,
+                    Some(holder) => go::Expr::Struct {
+                        item: holder.name.clone().into(),
+                        fields: vec![(holder.value.clone(), value)],
+                    },
+                };
                 let argument = match passing {
                     Passing::Value => value,
                     Passing::Pointer => go::Expr::Call {
@@ -1280,7 +1358,7 @@ impl Lowering<'_, '_> {
                     },
                 };
                 let value = go::Expr::Call {
-                    callee: go::Callee::Conversion(ty(self.support.named, &source.ty)),
+                    callee: go::Callee::Conversion(ty(named, &source.ty)),
                     arguments: vec![argument],
                 };
                 Lifted { before, value }
@@ -1590,6 +1668,7 @@ mod tests {
         let program = Program {
             definitions: vec![],
             traits: vec![],
+            holders: vec![],
             functions: vec![Function {
                 module: ModuleId::ROOT,
                 name: ExportedName::from("f"),
@@ -1650,6 +1729,7 @@ mod tests {
         let [first, second, a, b] = ["first", "second", "a", "b"].map(ExportedName::from);
         let id = TypeId(1);
         let program = Program {
+            holders: vec![],
             definitions: vec![
                 Definition {
                     module: ModuleId::ROOT,
@@ -1723,6 +1803,7 @@ mod tests {
         let package: PackageName = package.parse().unwrap();
         let [first, second, a, b] = ["first", "second", "a", "b"].map(ExportedName::from);
         let program = Program {
+            holders: vec![],
             definitions: vec![
                 Definition {
                     module: ModuleId::ROOT,
@@ -1814,6 +1895,7 @@ mod tests {
                 changed_by: ChangedBy::Statements,
             });
             let program = Program {
+                holders: vec![],
                 definitions: vec![Definition {
                     module: ModuleId::ROOT,
                     type_parameters: Vec::new(),
@@ -1999,6 +2081,32 @@ mod tests {
             lines,
             ["if !a.ok {", "return Err[bool](EFromU8(a.err))", "}"]
         );
+    }
+
+    #[test]
+    fn when_lower_with_enum_with_fields_as_dyn_then_returns_a_struct_with_its_methods() {
+        let source =
+            "enum E { A(u8) } trait T { fn f(&self, a: u8) -> bool; fn g(&mut self, b: Vec<u8>); }
+            impl T for E { fn f(&self, a: u8) -> bool { true } fn g(&mut self, b: Vec<u8>) {} }
+            fn h<EAsT>(c: E, d: EAsT) -> Box<dyn T> { Box::new(c) } trait U {} impl U for E {}
+            fn i(c: &E) { let e: &dyn U = c; }
+            fn j<P: U>(c: P) -> Box<dyn U> { Box::new(c) }";
+        let package = format!("p{}", RandomState::new().hash_one("package"));
+        let package: PackageName = package.parse().unwrap();
+        let program = resolve(&parse(0, source).unwrap().items.into()).unwrap();
+        let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
+        let expected = [
+            "type EAsT struct {\n\tValue E\n}\n",
+            "type EAsU struct {\n\tValue E\n}\n",
+            "func (self EAsT) F(a uint8) bool {\n\treturn EF(self.Value, a)\n}\n",
+            "func (self *EAsT) G(b []uint8) {\n\tEG(&self.Value, b)\n}\n",
+            "func H[EAsT2 any](c E, d EAsT2) T {\n\treturn T(new(EAsT{Value: c}))\n}\n",
+            "\tvar e U = U(EAsU{Value: c})\n",
+            "func J[P U](c P) U {\n\treturn U(c)\n}\n",
+        ];
+        for expected in expected {
+            assert!(file.contains(expected), "{expected}{file}");
+        }
     }
 
     #[test]
