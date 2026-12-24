@@ -594,6 +594,18 @@ mod tests {
                 operator,
                 "+=",
             ),
+            ("if let S::A(a) = self {\n*a += 1; }", operator, "+="),
+            ("while let S::A(a) = self {\n*a += 1; }", operator, "+="),
+            (
+                "let S::A(a) = self else { return };\n*a += 1;",
+                operator,
+                "+=",
+            ),
+            (
+                "if let S::A(a) = self { let mut c = ||\n*a += 1; c(); }",
+                operator,
+                "+=",
+            ),
         ];
         for (body, construct, name) in cases {
             let definition = match body.contains("S::") || body.contains("g()") {
