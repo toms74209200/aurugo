@@ -94,7 +94,11 @@ impl TupleSlots {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Identity(usize);
+
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct FunctionSlots {
+    pub(crate) identity: Identity,
     pub(crate) parameters: Slots,
     pub(crate) result: Option<Slot>,
 }
@@ -110,6 +114,7 @@ pub(crate) struct Unknowns<'a> {
     integers: Vec<Finding<Integer>>,
     floats: Vec<Finding<Float>>,
     slots: Vec<Argument<'a>>,
+    functions: usize,
     pub(crate) demands: Vec<Demand>,
     pub(crate) mentions: Vec<Mention>,
 }
@@ -294,7 +299,9 @@ impl<'a> Unknowns<'a> {
             ty: Some(ty),
         });
         let parameters: Vec<_> = parameters.collect();
+        self.functions += 1;
         FunctionSlots {
+            identity: Identity(self.functions),
             parameters: self.added(parameters),
             result: result.map(|ty| self.slot(origin, Some(ty))),
         }
@@ -688,16 +695,15 @@ impl Inferred {
             Inferred::Value(Value::Tuple(slots)) => {
                 Type::Tuple(slots.slots().map(slot).transposed()?)
             }
-            Inferred::Value(Value::Function(FunctionSlots { parameters, result }, effect)) => {
-                Type::Function {
-                    parameters: parameters
-                        .slots()
-                        .map(&mut *slot)
-                        .collect::<Result<_, _>>()?,
-                    result: result.map(slot).transpose()?,
-                    effect,
-                }
-            }
+            Inferred::Value(Value::Function(slots, effect)) => Type::Function {
+                parameters: slots
+                    .parameters
+                    .slots()
+                    .map(&mut *slot)
+                    .collect::<Result<_, _>>()?,
+                result: slots.result.map(slot).transpose()?,
+                effect,
+            },
             Inferred::Value(Value::Open(found)) => slot(found)?.as_ref().clone(),
         })
     }

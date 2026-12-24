@@ -9,7 +9,7 @@ use crate::resolve::inference::matching::Matched;
 use crate::resolve::inference::statements::Evaluated;
 use crate::resolve::inference::{Inference, OpenExpr};
 use crate::resolve::ty;
-use crate::resolve::unknowns::{FunctionSlots, Inferred, Unknown, Value, Within};
+use crate::resolve::unknowns::{FunctionSlots, Identity, Inferred, Unknown, Value, Within};
 use crate::syntax::{self, Capturing};
 
 #[derive(Clone, Copy)]
@@ -36,7 +36,7 @@ pub(super) struct Captured {
     changes_inside: Range<usize>,
     replaced_until: usize,
     used_until: usize,
-    closure: FunctionSlots,
+    closure: Identity,
 }
 
 pub(super) struct Replaced {
@@ -210,21 +210,25 @@ impl Inference<'_> {
     }
 
     fn is_replaced_while_used(&self, captured: &Captured) -> bool {
-        let is_closure = |ty: Inferred| {
-            let (_, ty) = self.unknowns.behind(ty);
-            matches!(ty, Value::Function(slots, _) if slots == captured.closure)
-        };
-        let inside_others = self.captured.iter();
-        let mut inside_others = inside_others.map(|other| self.locals[other.copied.of.0].1);
-        let is_inside_other = inside_others.any(is_closure);
         let mut replaced = self.replaced[captured.replaced_until..].iter();
         replaced.any(|Replaced { local, used_before }| {
             let since = used_before.iter().copied();
             let since = since.filter(|before| *before >= captured.used_until).min();
             let uses = since.map_or(&[][..], |before| &self.uses[before..]);
-            let is_used_later = uses.iter().copied().any(is_closure);
-            *local == captured.copied.of && (is_inside_other || is_used_later)
+            let mut uses = uses.iter();
+            *local == captured.copied.of && uses.any(|ty| self.is_or_holds(*ty, captured.closure))
         })
+    }
+
+    fn is_or_holds(&self, ty: Inferred, closure: Identity) -> bool {
+        let (_, Value::Function(slots, _)) = self.unknowns.behind(ty) else {
+            return false;
+        };
+        let captured = self.captured.iter();
+        let captured = captured.filter(|captured| captured.closure == slots.identity);
+        let mut of = captured.map(|captured| captured.copied.of);
+        slots.identity == closure
+            || of.any(|local| self.is_or_holds(self.locals[local.0].1, closure))
     }
 
     pub(super) fn replaced(&mut self, place: &Place<Inferred, Unknown>) {
@@ -263,7 +267,9 @@ impl Inference<'_> {
         };
         let parameters = source.parameters.iter();
         let (types, due) = match expected {
-            Some(FunctionSlots { parameters, result }) => {
+            Some(FunctionSlots {
+                parameters, result, ..
+            }) => {
                 let open = |slot| Inferred::Value(Value::Open(slot));
                 let due = result.map_or(Due::Nothing, |slot| Due::Value(open(slot)));
                 (parameters.types().collect(), due)
@@ -381,7 +387,7 @@ impl Inference<'_> {
                 changes_inside: changes_inside.clone(),
                 replaced_until: self.replaced.len(),
                 used_until: self.uses.len(),
-                closure: slots,
+                closure: slots.identity,
             });
             copied
         });
@@ -468,6 +474,19 @@ mod tests {
                 true,
             ),
             ("let b = n; (b)(1);", false),
+            ("e(|| i += 1); i = 5; e(|| i += 1);", true),
+            (
+                "let mut a = || i += 1; a(); i = 5; let mut b = || {}; b();",
+                true,
+            ),
+            (
+                "let mut a = || i += 1; let mut b = || a(); let mut c = || b(); c(); i = 5;",
+                true,
+            ),
+            (
+                "let mut a = || i += 1; let mut b = || a(); let mut c = || b(); i = 5; c();",
+                false,
+            ),
             ("o.and_then(|a| { let b = o?; Some(a + b) });", true),
             ("o.and_then(|a| { let b = r?; Some(a + b) });", false),
         ];
@@ -476,7 +495,7 @@ mod tests {
                 "struct S(u8); impl S {{ fn of(a: u8) -> u8 {{ a }} }}
                 fn t(a: impl Fn(u8) -> u8) {{}} fn u(a: impl FnMut(u8)) {{}} fn w<T>(a: impl FnOnce() -> T) {{ let b: () = v(a()); }}
                 fn v<T>(a: T) {{}} fn x<T>(a: impl Fn(u8) -> T) {{}} fn h(a: u8) {{}} fn k(a: u8) -> u8 {{ a }} fn m<T>(a: T) -> T {{ a }}
-                fn f(n: u8, o: Option<u8>, r: Result<u8, u8>) {{\n{body} }}"
+                fn e(mut a: impl FnMut()) {{}} fn f(n: u8, o: Option<u8>, r: Result<u8, u8>) {{ let mut i = 0;\n{body} }}"
             );
             let found = resolve(&parse(0, &source).unwrap().items.into());
             assert_eq!(found.is_ok(), is_resolved, "{body}: {found:?}");
