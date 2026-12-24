@@ -4369,6 +4369,49 @@ mod tests {
     }
 
     #[test]
+    fn when_lower_with_not_twice_then_returns_it_twice() {
+        let source = "fn f(a: bool) -> bool { !!a }";
+        let program = resolve(&parse(0, source).unwrap().items.into()).unwrap();
+        let package = format!("p{}", RandomState::new().hash_one("package"));
+        let file = &lower(&package.parse().unwrap(), &program).files[&ModuleId::ROOT];
+        assert!(file.to_string().contains("\treturn !!a\n"), "{file}");
+    }
+
+    #[test]
+    fn when_lower_with_method_after_or_then_returns_statements_of_its_operands_inside_the_else() {
+        let cases = [
+            ("Some(MATCHES).is_none()", "!Some(MATCHED).some"),
+            ("Some(MATCHES).unwrap()", "unwrapOption(Some(MATCHED))"),
+            (
+                "Some(MATCHES).unwrap_or(b)",
+                "unwrapOptionOr(Some(MATCHED), b)",
+            ),
+            (
+                "Some(b).unwrap_or(MATCHES)",
+                "unwrapOptionOr(Some(b), MATCHED)",
+            ),
+        ];
+        for (value, expected) in cases {
+            let value = value.replace("MATCHES", "matches!(g(), Some(1))");
+            let expected = expected.replace("MATCHED", "option.some && option.value == 1");
+            let source =
+                format!("fn g() -> Option<u8> {{ None }} fn f(b: bool) -> bool {{ b || {value} }}");
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
+            let package = format!("p{}", RandomState::new().hash_one("package"));
+            let file = &lower(&package.parse().unwrap(), &program).files[&ModuleId::ROOT];
+            let expected = format!(
+                "\tif b {{
+\t\treturn true
+\t}} else {{
+\t\tvar option Option[uint8] = G()
+\t\treturn {expected}
+\t}}"
+            );
+            assert!(file.to_string().contains(&expected), "{value}: {file}");
+        }
+    }
+
+    #[test]
     fn when_lower_with_argument_that_changes_the_option_then_returns_it_stored_before() {
         let source = "fn f(mut a: Option<u8>) -> u8 { a.unwrap_or({ a = None; 1 }) }";
         let expected = "\tvar option Option[uint8] = a
