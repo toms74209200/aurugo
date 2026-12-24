@@ -7,8 +7,8 @@ use crate::lower::{Form, Lifted, Lowering, Named, form, item, member, name_of_va
 use crate::names::{ExportedName, LocalName};
 use crate::primitive::{Equality, Limit, Logical, Operator, Ordering, Range};
 use crate::program::{
-    Arm, Binding, Block, Case, Constant, Constructed, Ends, Expr, Inside, LastArm, LocalId, Number,
-    Pattern, StoredField, Tried, Type, Usage,
+    Arm, Binding, Block, Case, Constant, Constructed, Ends, Expr, Inside, Kind, LastArm, LocalId,
+    Number, Pattern, Root, StoredField, Tried, Type, Usage,
 };
 
 enum Selection<'a> {
@@ -96,13 +96,25 @@ enum Used {
     Value,
 }
 
-#[derive(Default)]
 pub(super) struct Assertions {
     made: Vec<Assertion>,
     known: HashMap<ExportedName, Vec<usize>>,
+    closing: Vec<go::Statement>,
 }
 
 impl Assertions {
+    fn closing(&self, place: &go::Expr) -> Vec<go::Statement> {
+        let made = self.made.iter();
+        let mut made = made.filter(|made| place.locals().contains(&&made.value));
+        match made.next() {
+            None => self.closing.clone(),
+            Some(Assertion { subject, value, .. }) => {
+                let closed = closed(subject, value);
+                closed.into_iter().chain(self.closing(subject)).collect()
+            }
+        }
+    }
+
     pub(super) fn read(&self) -> impl Iterator<Item = &go::Expr> {
         self.made.iter().map(|assertion| &assertion.subject)
     }
@@ -281,6 +293,12 @@ pub(super) fn conjuncts(condition: go::Expr) -> AtLeastOne<go::Expr> {
     }
 }
 
+fn closed(subject: &go::Expr, variant: &LocalName) -> Option<go::Statement> {
+    let place = subject.target()?;
+    let value = go::Expr::Local(variant.clone());
+    Some(go::Statement::Assign { place, value })
+}
+
 fn can_be_impossible(case: &Case<Type>) -> bool {
     match case {
         Case::Constant(Constant::Unit(_)) | Case::Variant { .. } => true,
@@ -328,33 +346,51 @@ impl Lowering<'_, '_> {
                 Some(Otherwise { bindings, body })
             }
         };
-        let lifted = self.value(subject);
+        let patterns = arms.iter().map(|arm| arm.tried.bindings());
+        let bound = patterns.chain([last.pattern.bindings()]).flatten();
+        let bound: Vec<LocalId> = bound.collect();
+        let is_opened = self.is_opened(&bound);
+        let (lifted, mut assertions) = self.subject(subject, &bound);
+        let lifted = match (&selection, is_opened) {
+            (Selection::Constants(_) | Selection::Variants(_), false) => {
+                self.switched(&subject.ty, lifted, otherwise)
+            }
+            (Selection::Conditions, _) | (_, true) => lifted,
+        };
         let (before, switch) = match selection {
             Selection::Constants(arms) => {
-                let Lifted { before, value } = self.switched(&subject.ty, lifted, otherwise);
+                let Lifted { before, value } = lifted;
                 let switch = self.switching(|lowering| {
                     let cases = arms.into_iter().map(|ArmOfConstants { constants, body }| {
                         (constants, lowering.body(body, destination))
                     });
                     go::Statement::Switch {
                         cases: cases.collect(),
-                        otherwise: lowering.otherwise(otherwise, &value, destination),
+                        otherwise: lowering.otherwise(
+                            otherwise,
+                            (&value, &assertions),
+                            destination,
+                        ),
                         subject: value,
                     }
                 });
                 (before, vec![switch])
             }
             Selection::Variants(arms) => {
-                let Lifted { before, value } = self.switched(&subject.ty, lifted, otherwise);
+                let Lifted { before, value } = lifted;
                 let outside = self.scope.enter();
                 let variant = self.scope.introduce("variant");
                 let is_used = arms.iter().any(|arm| !arm.bindings.is_empty());
                 let (cases, otherwise) = self.switching(|lowering| {
                     let cases = arms.into_iter().map(|arm| {
                         let outside = lowering.scope.enter();
+                        let closing = || {
+                            let closed = closed(&value, &variant).into_iter();
+                            closed.chain(assertions.closing.clone()).collect()
+                        };
+                        let place = go::Expr::Local(variant.clone());
                         let bindings = arm.bindings.iter().flat_map(|Binding { path, local }| {
-                            let variant = go::Expr::Local(variant.clone());
-                            let value = part(&variant, path);
+                            let value = lowering.reached_by(*local, part(&place, path), closing);
                             lowering.bind(*local, value, Introduction::New)
                         });
                         let bindings: Vec<_> = bindings.collect();
@@ -363,7 +399,8 @@ impl Lowering<'_, '_> {
                         (arm.variants, bindings.into_iter().chain(body).collect())
                     });
                     let cases = cases.collect();
-                    (cases, lowering.otherwise(otherwise, &value, destination))
+                    let subject = (&value, &assertions);
+                    (cases, lowering.otherwise(otherwise, subject, destination))
                 });
                 self.scope.leave(outside);
                 let switch = go::Statement::TypeSwitch {
@@ -379,15 +416,15 @@ impl Lowering<'_, '_> {
                     Tried::Cases(_) => false,
                     Tried::Guarded { guard, .. } => form(guard) > Form::Expression,
                 });
-                let reading = match has_lifted_guard {
-                    true => Reading::Stored,
-                    false => Reading::InPlace,
+                let reading = match (is_opened, has_lifted_guard) {
+                    (true, _) => Reading::WhereItStands,
+                    (false, true) => Reading::Stored,
+                    (false, false) => Reading::InPlace,
                 };
                 let Lifted {
                     before,
                     value: place,
                 } = self.apart(&subject.ty, lifted, reading);
-                let mut assertions = Assertions::default();
                 let tested = arms.iter().map(|arm| TestedArm {
                     tested: match &arm.tried {
                         Tried::Cases(cases) => {
@@ -438,6 +475,76 @@ impl Lowering<'_, '_> {
         before.into_iter().chain(switch).collect()
     }
 
+    fn is_opened(&self, bound: &[LocalId]) -> bool {
+        bound.iter().any(|local| self.is_pointer(*local))
+    }
+
+    pub(super) fn subject(
+        &mut self,
+        source: &Expr<Type>,
+        bound: &[LocalId],
+    ) -> (Lifted, Assertions) {
+        let known = HashMap::new();
+        let made = Vec::new();
+        let Kind::Dereference(operand) = &source.kind else {
+            let closing = Vec::new();
+            let assertions = Assertions {
+                made,
+                known,
+                closing,
+            };
+            return (self.value(source), assertions);
+        };
+        let (lifted, after) = self.with_after(|lowering| lowering.pointee(operand));
+        let closing = match operand.kind {
+            Kind::Local(local) => self.closing(Root::Behind(local)),
+            _ => after,
+        };
+        let assertions = Assertions {
+            made,
+            known,
+            closing,
+        };
+        let has_index = |part: &go::Expr| matches!(part, go::Expr::Index { .. });
+        if !self.is_opened(bound) || !lifted.value.any(&has_index) {
+            return (lifted, assertions);
+        }
+        let lifted = Lifted {
+            before: lifted.before,
+            value: lifted.value.address(),
+        };
+        let (name, before) = self.stored("value", &operand.ty, lifted);
+        let value = go::Expr::Pointee(name);
+        (Lifted { before, value }, assertions)
+    }
+
+    fn reached_by(
+        &mut self,
+        local: LocalId,
+        place: go::Expr,
+        closing: impl FnOnce() -> Vec<go::Statement>,
+    ) -> go::Expr {
+        if !self.is_pointer(local) {
+            return place;
+        }
+        self.closing.insert(local, closing());
+        place.address()
+    }
+
+    fn places(
+        &mut self,
+        assertions: &Assertions,
+        of: &go::Expr,
+        bindings: &[Binding],
+    ) -> Vec<(LocalId, go::Expr)> {
+        let closing = || assertions.closing(of);
+        let places = bindings.iter().map(|Binding { path, local }| {
+            let place = self.reached_by(*local, part(of, path), closing);
+            (*local, place)
+        });
+        places.collect()
+    }
+
     pub(super) fn apart(
         &mut self,
         of: &Type,
@@ -484,12 +591,16 @@ impl Lowering<'_, '_> {
         pattern: &Pattern<Type>,
         value: &Expr<Type>,
     ) -> Vec<go::Statement> {
-        let lifted = self.value(value);
+        let bound = pattern.bindings();
+        let reading = match self.is_opened(&bound) {
+            true => Reading::WhereItStands,
+            false => Reading::InPlace,
+        };
+        let (lifted, mut assertions) = self.subject(value, &bound);
         let Lifted {
             before,
             value: whole,
-        } = self.apart(&value.ty, lifted, Reading::InPlace);
-        let mut assertions = Assertions::default();
+        } = self.apart(&value.ty, lifted, reading);
         let found = self.found(&mut assertions, pattern, &whole);
         let unmet = match &found {
             Found::Cases(tests) if pattern.cases().into_iter().any(can_be_impossible) => {
@@ -727,7 +838,9 @@ impl Lowering<'_, '_> {
         subject: &go::Expr,
     ) -> Found {
         match pattern {
-            Pattern::Anything(bindings) => Found::Anything(places(subject, bindings)),
+            Pattern::Anything(bindings) => {
+                Found::Anything(self.places(assertions, subject, bindings))
+            }
             Pattern::Cases(cases) => Found::Cases(self.tests(assertions, cases, subject)),
         }
     }
@@ -787,7 +900,7 @@ impl Lowering<'_, '_> {
                 inside,
             } => (item(self.support.named, of, name), bindings, inside),
             Case::Parts { bindings, inside } => {
-                let bindings = places(subject, bindings);
+                let bindings = self.places(assertions, subject, bindings);
                 let parts = inside.borrowed();
                 let parts = parts.map(|inside| self.inside(assertions, inside, subject));
                 return Test { parts, bindings };
@@ -806,7 +919,7 @@ impl Lowering<'_, '_> {
                 first: Part::Condition(go::Expr::Local(holds)),
                 more: inside.collect(),
             },
-            bindings: places(&value, bindings),
+            bindings: self.places(assertions, &value, bindings),
         }
     }
 
@@ -947,6 +1060,9 @@ impl Lowering<'_, '_> {
             (Introduction::New, Usage::NeverRead) => Vec::new(),
             (Introduction::New, usage) => {
                 let (name, ty) = self.introduced(local);
+                if self.is_pointer(local) {
+                    self.changes.pointing(name.clone());
+                }
                 let discard = discard(usage, &name);
                 let init = value;
                 let bound = go::Statement::Var { name, ty, init };
@@ -974,16 +1090,16 @@ impl Lowering<'_, '_> {
     fn otherwise(
         &mut self,
         otherwise: Option<Otherwise<'_>>,
-        subject: &go::Expr,
+        (subject, assertions): (&go::Expr, &Assertions),
         destination: &Destination,
     ) -> Vec<go::Statement> {
         let Some(Otherwise { bindings, body }) = otherwise else {
             return vec![impossible()];
         };
         let outside = self.scope.enter();
-        let bindings = bindings
-            .iter()
-            .flat_map(|binding| self.bind(binding.local, subject.clone(), Introduction::New));
+        let bindings = self.places(assertions, subject, bindings).into_iter();
+        let bindings =
+            bindings.flat_map(|(local, value)| self.bind(local, value, Introduction::New));
         let bindings: Vec<_> = bindings.collect();
         let body = self.body(body, destination);
         self.scope.leave(outside);
@@ -1018,12 +1134,6 @@ pub(super) fn unread<'a>(
     let unread = stored.filter(|variable| !read.contains(variable));
     let unread = unread.map(|variable| go::Expr::Local(variable.clone()));
     unread.map(go::Statement::Discard).collect()
-}
-
-fn places(of: &go::Expr, bindings: &[Binding]) -> Vec<(LocalId, go::Expr)> {
-    let places = bindings.iter();
-    let places = places.map(|Binding { path, local }| (*local, part(of, path)));
-    places.collect()
 }
 
 pub(super) fn impossible() -> go::Statement {
@@ -2151,5 +2261,418 @@ mod tests {
 			return add(b, isEB)
 ";
         assert!(file.contains(expected), "{file}");
+    }
+
+    #[test]
+    fn when_matching_with_changed_bindings_then_returns_the_variant_stored_after_each_change() {
+        let cases = [
+            (
+                "a: &mut E",
+                "match a { E::A(b) => { *b = 1; } _ => {} }",
+                "switch variant := (*a).(type) {
+                case EA:
+                    var b *uint8 = &variant.Field0
+                    *b = 1
+                    *a = variant
+                default:
+                }",
+            ),
+            (
+                "a: &mut E",
+                "match a { E::A(b) => { let c = *b; } _ => {} }",
+                "switch variant := (*a).(type) {
+                case EA:
+                    var b uint8 = variant.Field0
+                    var c uint8 = b
+                    _ = c
+                default:
+                }",
+            ),
+            (
+                "a: &mut E",
+                "match a { E::A(b) => { let c = g(b); u(b); } c => { *c = E::N; } }",
+                "switch variant := (*a).(type) {
+                case EA:
+                    var b *uint8 = &variant.Field0
+                    var value uint8 = G(b)
+                    *a = variant
+                    var c uint8 = value
+                    _ = c
+                    U(b)
+                    *a = variant
+                default:
+                    var c *E = a
+                    *c = EN{}
+                }",
+            ),
+            (
+                "a: &mut E",
+                "match a { E::P { b, c: D::L(d, e) } => { w(d, e); u(b); } E::P { c, .. } => { *c = D::O; } _ => {} }",
+                "asEP, isEP := (*a).(EP)
+                asDL, isDL := asEP.C.(DL)
+                switch {
+                case isEP && isDL:
+                    var b *uint8 = &asEP.B
+                    var d *uint8 = &asDL.Field0
+                    var e *uint8 = &asDL.Field1
+                    W(d, e)
+                    asEP.C = asDL
+                    *a = asEP
+                    U(b)
+                    *a = asEP
+                case isEP:
+                    var c *D = &asEP.C
+                    *c = DO{}
+                    *a = asEP
+                default:
+                }",
+            ),
+            (
+                "a: &mut E",
+                "match a { E::A(b) if *b > 2 => *b = 0, E::A(b) => { let c = b; *c = 2; } _ => {} }",
+                "asEA, isEA := (*a).(EA)
+                switch {
+                case isEA && asEA.Field0 > 2:
+                    var b *uint8 = &asEA.Field0
+                    *b = 0
+                    *a = asEA
+                case isEA:
+                    var b *uint8 = &asEA.Field0
+                    var c *uint8 = b
+                    *c = 2
+                    *a = asEA
+                default:
+                }",
+            ),
+            (
+                "mut a: E",
+                "match a { E::A(ref mut b) => *b = 1, b => {} }",
+                "switch variant := a.(type) {
+                case EA:
+                    var b *uint8 = &variant.Field0
+                    *b = 1
+                    a = variant
+                default:
+                }",
+            ),
+            (
+                "a: &mut S",
+                "match &mut a.e { E::A(b) => { a.n = *b; *b = 2; } _ => {} }",
+                "switch variant := a.E.(type) {
+                case EA:
+                    var b *uint8 = &variant.Field0
+                    a.N = *b
+                    *b = 2
+                    a.E = variant
+                default:
+                }",
+            ),
+            (
+                "a: &mut E",
+                "match k(a) { E::A(b) => *b = 1, _ => {} }",
+                "var value *E = K(a)
+                switch variant := (*value).(type) {
+                case EA:
+                    var b *uint8 = &variant.Field0
+                    *b = 1
+                    *value = variant
+                default:
+                }",
+            ),
+            (
+                "",
+                "match m() { E::A(ref mut b) => { *b = 1; } _ => {} }",
+                "var value *E = new(M())
+                switch variant := (*value).(type) {
+                case EA:
+                    var b *uint8 = &variant.Field0
+                    *b = 1
+                    *value = variant
+                default:
+                }",
+            ),
+            (
+                "a: &mut Vec<E>, mut b: u8",
+                "match &mut a[i(&mut b)] { E::A(c) => { b = 1; *c = 1; } _ => {} }",
+                "var value uint = I(&b)
+                var value2 *E = &(*a)[value]
+                switch variant := (*value2).(type) {
+                case EA:
+                    var c *uint8 = &variant.Field0
+                    b = 1
+                    *c = 1
+                    *value2 = variant
+                default:
+                }",
+            ),
+        ];
+        for (parameters, body, expected) in cases {
+            let source = format!(
+                "enum E {{ A(u8), P {{ b: u8, c: D }}, N }} enum D {{ L(u8, u8), O }} struct S {{ e: E, n: u8 }}
+                fn u(a: &mut u8) {{}} fn g(a: &mut u8) -> u8 {{ *a }} fn w(a: &mut u8, b: &mut u8) {{}}
+                fn k(a: &mut E) -> &mut E {{ a }} fn i(a: &mut u8) -> usize {{ 0 }} fn m() -> E {{ E::N }}
+                fn f({parameters}) {{ {body} }}"
+            );
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
+            let package = format!("p{}", RandomState::new().hash_one("package"));
+            let package: PackageName = package.parse().unwrap();
+            let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
+            let lines = file.lines().skip_while(|line| !line.starts_with("func F("));
+            let lines = lines.skip(1).take_while(|line| *line != "}");
+            let found: Vec<&str> = lines.map(str::trim).collect();
+            let expected: Vec<&str> = expected.lines().map(str::trim).collect();
+            assert_eq!(found, expected, "{body}");
+        }
+    }
+
+    #[test]
+    fn when_matching_with_changed_bindings_of_library_types_then_returns_pointers_to_their_parts() {
+        let cases = [
+            (
+                "mut a: E",
+                "match a { ref mut b => { *b = E::N; } }",
+                "var b *E = &a
+                *b = EN{}",
+            ),
+            (
+                "a: &mut Result<u8, u8>",
+                "match a { Ok(b) => *b = 1, Err(b) => u(b) }",
+                "if a.ok {
+                    var b *uint8 = &a.value
+                    *b = 1
+                } else {
+                    var b *uint8 = &a.err
+                    U(b)
+                }",
+            ),
+            (
+                "a: &mut Result<u8, u8>",
+                "let (Ok(b) | Err(b)) = a; *b = 1;",
+                "var b *uint8
+                switch {
+                case a.ok:
+                    b = &a.value
+                default:
+                    b = &a.err
+                }
+                *b = 1",
+            ),
+            (
+                "a: &mut S",
+                "let S { e, n, .. } = a; *n += 1; *e = E::A(*n);",
+                "var e *E = &a.E
+                var n *uint8 = &a.N
+                *n = add(*n, 1)
+                *e = EA{Field0: *n}",
+            ),
+            (
+                "a: &mut u8",
+                "match a { 1 => {} b => *b = 1 }",
+                "switch *a {
+                case 1:
+                default:
+                    var b *uint8 = a
+                    *b = 1
+                }",
+            ),
+            (
+                "a: &mut u8",
+                "match a { 1 => {} b => { let c = *b; } }",
+                "var value uint8 = *a
+                switch value {
+                case 1:
+                default:
+                    var b uint8 = value
+                    var c uint8 = b
+                    _ = c
+                }",
+            ),
+            (
+                "a: &mut u8",
+                "let &mut b = a; let c = b;",
+                "var b uint8 = *a
+                var c uint8 = b
+                _ = c",
+            ),
+        ];
+        for (parameters, body, expected) in cases {
+            let source = format!(
+                "enum E {{ A(u8), N }} struct S {{ e: E, n: u8, o: u8 }} fn u(a: &mut u8) {{}}
+                fn f({parameters}) {{ {body} }}"
+            );
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
+            let package = format!("p{}", RandomState::new().hash_one("package"));
+            let package: PackageName = package.parse().unwrap();
+            let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
+            let lines = file.lines().skip_while(|line| !line.starts_with("func F("));
+            let lines = lines.skip(1).take_while(|line| *line != "}");
+            let found: Vec<&str> = lines.map(str::trim).collect();
+            let expected: Vec<&str> = expected.lines().map(str::trim).collect();
+            assert_eq!(found, expected, "{body}");
+        }
+    }
+
+    #[test]
+    fn when_matching_with_result_of_a_change_then_returns_the_variant_stored_before_its_use() {
+        let cases = [
+            (
+                "a: &mut E",
+                "if let E::A(b) = a { g(b); let c = g(b) + g(b); }",
+                "asEA, isEA := (*a).(EA)
+                if isEA {
+                    var b *uint8 = &asEA.Field0
+                    G(b)
+                    *a = asEA
+                    var value uint8 = G(b)
+                    *a = asEA
+                    var value2 uint8 = G(b)
+                    *a = asEA
+                    var c uint8 = add(value, value2)
+                    _ = c
+                }",
+            ),
+            (
+                "a: &mut E, v: &mut Vec<u8>",
+                "if let E::A(b) = a { v[0] = g(b); v[1] = *b; }",
+                "asEA, isEA := (*a).(EA)
+                if isEA {
+                    var b *uint8 = &asEA.Field0
+                    var value uint8 = G(b)
+                    *a = asEA
+                    (*v)[0] = value
+                    (*v)[1] = *b
+                }",
+            ),
+            (
+                "a: &mut E",
+                "if let E::A(b) = a { h(b, g(&mut 1)); }",
+                "asEA, isEA := (*a).(EA)
+                if isEA {
+                    var b *uint8 = &asEA.Field0
+                    var value uint8 = G(new(uint8(1)))
+                    H(b, value)
+                    *a = asEA
+                }",
+            ),
+            (
+                "a: &mut E",
+                "if let E::A(b) = a { if g(b) == 1 { return; } }",
+                "asEA, isEA := (*a).(EA)
+                if isEA {
+                    var b *uint8 = &asEA.Field0
+                    var value uint8 = G(b)
+                    *a = asEA
+                    if value == 1 {
+                        return
+                    }
+                }",
+            ),
+        ];
+        for (parameters, body, expected) in cases {
+            let source = format!(
+                "enum E {{ A(u8), N }} fn g(a: &mut u8) -> u8 {{ *a }} fn h(a: &mut u8, b: u8) {{}}
+                fn f({parameters}) {{ {body} }}"
+            );
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
+            let package = format!("p{}", RandomState::new().hash_one("package"));
+            let package: PackageName = package.parse().unwrap();
+            let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
+            let lines = file.lines().skip_while(|line| !line.starts_with("func F("));
+            let lines = lines.skip(1).take_while(|line| *line != "}");
+            let found: Vec<&str> = lines.map(str::trim).collect();
+            let expected: Vec<&str> = expected.lines().map(str::trim).collect();
+            assert_eq!(found, expected, "{body}");
+        }
+    }
+
+    #[test]
+    fn when_matching_with_changed_bindings_in_each_other_then_returns_every_variant_stored() {
+        let cases = [
+            (
+                "a: &mut E",
+                "match a { E::P { c, .. } => { match c { D::L(d, _) => *d = 1, _ => {} } } _ => {} }",
+                "switch variant := (*a).(type) {
+                case EP:
+                    var c *D = &variant.C
+                    switch variant2 := (*c).(type) {
+                    case DL:
+                        var d *uint8 = &variant2.Field0
+                        *d = 1
+                        *c = variant2
+                        *a = variant
+                    default:
+                    }
+                default:
+                }",
+            ),
+            (
+                "a: &mut E",
+                "match a { E::B(s) => { let M { d, .. } = s; match d { D::L(k, _) => *k = 1, _ => {} } } _ => {} }",
+                "switch variant := (*a).(type) {
+                case EB:
+                    var s *M = &variant.Field0
+                    var d *D = &s.D
+                    switch variant2 := (*d).(type) {
+                    case DL:
+                        var k *uint8 = &variant2.Field0
+                        *k = 1
+                        *d = variant2
+                        *a = variant
+                    default:
+                    }
+                default:
+                }",
+            ),
+            (
+                "a: &mut E",
+                "match a { E::P { c: D::L(d, _), .. } => *d = 1, _ => {} }",
+                "asEP, isEP := (*a).(EP)
+                asDL, isDL := asEP.C.(DL)
+                switch {
+                case isEP && isDL:
+                    var d *uint8 = &asDL.Field0
+                    *d = 1
+                    asEP.C = asDL
+                    *a = asEP
+                default:
+                }",
+            ),
+            (
+                "a: &mut E",
+                "if let E::V(b) = a { b.push(1); }",
+                "asEV, isEV := (*a).(EV)
+                if isEV {
+                    var b *[]uint8 = &asEV.Field0
+                    *b = append(*b, 1)
+                    *a = asEV
+                }",
+            ),
+            (
+                "a: &mut E, s: &mut S",
+                "match a { E::A(b) => s.k(b), _ => {} }",
+                "switch variant := (*a).(type) {
+                case EA:
+                    var b *uint8 = &variant.Field0
+                    s.K(b)
+                    *a = variant
+                default:
+                }",
+            ),
+        ];
+        for (parameters, body, expected) in cases {
+            let source = format!(
+                "enum E {{ B(M), P {{ b: u8, c: D }}, V(Vec<u8>), A(u8), N }} enum D {{ L(u8, u8), O }} struct M {{ n: u8, d: D }} struct S; impl S {{ fn k(&mut self, a: &mut u8) {{}} }}
+                fn f({parameters}) {{ {body} }}"
+            );
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
+            let package = format!("p{}", RandomState::new().hash_one("package"));
+            let package: PackageName = package.parse().unwrap();
+            let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
+            let lines = file.lines().skip_while(|line| !line.starts_with("func F("));
+            let lines = lines.skip(1).take_while(|line| *line != "}");
+            let found: Vec<&str> = lines.map(str::trim).collect();
+            let expected: Vec<&str> = expected.lines().map(str::trim).collect();
+            assert_eq!(found, expected, "{body}");
+        }
     }
 }

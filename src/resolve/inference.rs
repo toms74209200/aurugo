@@ -5,9 +5,11 @@ mod messages;
 mod methods;
 mod options;
 mod postponed;
+mod references;
 mod statements;
+mod unsettled;
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use crate::at_least_one::AtLeastOne;
 use crate::error::{Error, Reason};
@@ -18,14 +20,16 @@ use crate::primitive::{
 };
 use crate::program::{
     Base, Block, Call, Callee, ChangedBy, Constructed, Control, Expr, Failure, Function,
-    FunctionId, Invoked, Kind, Local, LocalId, Lookup, ParameterId, PassedFunctions, Passing,
-    Receiver, Statement, Storage, StoredField, StrMethod, Type, TypeId, TypeParameter, Usage,
+    FunctionId, Invoked, Kind, Local, LocalId, Lookup, ParameterId, PassedFunctions, Receiver,
+    Root, Statement, Storage, StoredField, StrMethod, Type, TypeId, TypeParameter, Usage,
 };
 use crate::resolve::generics::{BoundedParameter, Context, Node, Of};
 use crate::resolve::inference::closures::{Captured, Due, Replaced};
 use crate::resolve::inference::matching::Overlap;
 use crate::resolve::inference::postponed::{Assumed, Calculation, Compared, Comparison, Postponed};
+use crate::resolve::inference::references::{Bound, dereference};
 use crate::resolve::inference::statements::{Enclosing, End, Evaluated};
+use crate::resolve::inference::unsettled::Unsettled;
 use crate::resolve::names::{FreeFunction, NamedItem, Namespace};
 use crate::resolve::unknowns::{
     Demand, Inferred, Mismatch, OpenNumbers, Origin, Slot, Slots, TupleSlots, Unknown, Unknowns,
@@ -210,15 +214,18 @@ struct Inference<'a> {
     items: &'a Items<'a>,
     types: Types<'a>,
     parameters: &'a [BoundedParameter],
-    changing: Option<LocalId>,
     locals: Vec<(String, Inferred)>,
     reads: Vec<LocalId>,
     read_in_guards: Vec<LocalId>,
-    changes: Vec<LocalId>,
+    changes: Vec<Root>,
     replaced: Vec<Replaced>,
+    bound: Vec<Bound>,
+    copied: HashMap<LocalId, Option<LocalId>>,
+    borrowed: Vec<LocalId>,
     uses: Vec<Inferred>,
     captured: Vec<Captured>,
     shared: HashSet<LocalId>,
+    changed_behind_by_closures: HashSet<LocalId>,
     moved: HashSet<LocalId>,
     outside: LocalId,
     overlaps: Option<Vec<Overlap>>,
@@ -251,15 +258,9 @@ pub(super) fn function<'a>(
 ) -> Result<Resolved<'a, impl FnOnce(PassedFunctions) -> Function + use<'a>>, Error> {
     let mut unknowns = Unknowns::default();
     let receiver = owner.and_then(|owner| {
-        let (receiver, position) = owner.receiver?;
-        Some(Receiver {
-            local: LocalId(0),
-            position,
-            passing: match receiver {
-                syntax::Receiver::Value | syntax::Receiver::Reference => Passing::Value,
-                syntax::Receiver::Changing => Passing::Pointer,
-            },
-        })
+        let (_, position) = owner.receiver?;
+        let local = LocalId(0);
+        Some(Receiver { local, position })
     });
     let own = owner.and_then(|owner| {
         let (receiver, _) = owner.receiver?;
@@ -267,8 +268,9 @@ pub(super) fn function<'a>(
         let ty = unknowns.declared(line, &owner.itself(), Within::Function);
         let ty = match receiver {
             syntax::Receiver::Value => ty,
-            syntax::Receiver::Reference | syntax::Receiver::Changing => {
-                unknowns.reference(line, ty)
+            syntax::Receiver::Reference => unknowns.reference(line, ty),
+            syntax::Receiver::Changing => {
+                Inferred::MutableReference(unknowns.mutable_reference(line, ty))
             }
         };
         Some(("self".to_string(), ty))
@@ -290,22 +292,18 @@ pub(super) fn function<'a>(
             ..items.types.at(*written_in)
         },
         parameters: type_parameters,
-        changing: match receiver {
-            Some(Receiver {
-                local,
-                passing: Passing::Pointer,
-                ..
-            }) => Some(local),
-            _ => None,
-        },
         locals,
         reads: Vec::new(),
         read_in_guards: Vec::new(),
         changes: Vec::new(),
         replaced: Vec::new(),
+        bound: Vec::new(),
+        copied: HashMap::new(),
+        borrowed: Vec::new(),
         uses: Vec::new(),
         captured: Vec::new(),
         shared: HashSet::new(),
+        changed_behind_by_closures: HashSet::new(),
         moved: HashSet::new(),
         outside: LocalId(0),
         overlaps: None,
@@ -347,6 +345,9 @@ pub(super) fn function<'a>(
                 (line, "size of the type inside", of.to_string())
             }
             Unsolved::Closure(Origin { line, of }) => (line, "closure inside", of.to_string()),
+            Unsolved::MutableReference(Origin { line, of }) => {
+                (line, "mutable reference inside", of.to_string())
+            }
         };
         let reason = Reason::Meaning { construct, name };
         Error { line, reason }
@@ -396,6 +397,13 @@ pub(super) fn function<'a>(
     if let Some(without_text) = without_text {
         return Err(without_text);
     }
+    let only_read = inference.only_read()?;
+    let solved = |ty| match ty {
+        Inferred::MutableReference(to) if only_read.contains(&to) => {
+            solution.ty(Inferred::Reference(to))
+        }
+        ty => solution.ty(ty),
+    };
     let copies = inference.copies()?;
     let read_in_copies = copies
         .iter()
@@ -449,18 +457,27 @@ pub(super) fn function<'a>(
     let changed: HashSet<LocalId> = inference
         .changes
         .into_iter()
+        .filter_map(|root| match root {
+            Root::Itself(local) => Some(local),
+            Root::Behind(_) => None,
+        })
         .chain(changed_in_copies)
         .collect();
+    let borrowed = match inference.changed_behind_by_closures.is_empty() {
+        true => Vec::new(),
+        false => inference.borrowed,
+    };
+    let shared: HashSet<LocalId> = inference.shared.into_iter().chain(borrowed).collect();
     let locals = (0..).map(LocalId).zip(inference.locals);
     let locals = locals.map(|(id, (name, ty))| Local {
         name,
-        ty: solution.ty(ty),
+        ty: solved(ty),
         usage: match (read.contains(&id), changed.contains(&id)) {
             (true, _) => Usage::Read,
             (false, true) => Usage::OnlyChanged,
             (false, false) => Usage::NeverRead,
         },
-        changed_by: match inference.shared.contains(&id) {
+        changed_by: match shared.contains(&id) {
             true => ChangedBy::Closures,
             false => ChangedBy::Statements,
         },
@@ -473,11 +490,7 @@ pub(super) fn function<'a>(
         statements: taken_apart.chain(body.statements).collect(),
         end: body.end,
     };
-    let body = Block::from(body).map(
-        &|ty| solution.ty(ty),
-        &|integer| solution.integer(integer),
-        &used,
-    );
+    let body = Block::from(body).map(&solved, &|integer| solution.integer(integer), &used);
     let build = move |functions| Function {
         module: *module,
         name: name.clone(),
@@ -818,6 +831,13 @@ impl<'a> Inference<'a> {
         let arguments: Vec<OpenExpr> = arguments.collect::<Result<_, _>>()?;
         self.uses
             .extend(arguments.iter().map(|argument| argument.ty));
+        let check = match signature.result {
+            Some(Type::MutableReference(_)) => Self::leaving,
+            _ => Self::staying,
+        };
+        arguments
+            .iter()
+            .try_for_each(|argument| check(self, line, argument))?;
         Ok(arguments)
     }
 
@@ -898,8 +918,10 @@ impl<'a> Inference<'a> {
         right: &syntax::Expr,
     ) -> Result<(OpenExpr, OpenExpr), Error> {
         let line_of_right = right.line;
-        let left = self.expr(left, None)?;
-        let right = self.expr(right, Some(left.ty))?;
+        let left = self.unsettled(left, None)?;
+        let left = self.as_shared(line, left);
+        let right = self.unsettled(right, Some(left.ty))?;
+        let right = self.as_shared(line_of_right, right);
         self.asked(Postponed::Comparison(Comparison {
             line,
             line_of_right,
@@ -1157,15 +1179,11 @@ impl<'a> Inference<'a> {
         Ok(self.unknowns.float(suffix.transpose()?))
     }
 
-    fn dereferenced(&self, line: usize, operand: OpenExpr) -> Result<OpenExpr, Error> {
-        let reason = match self.unknowns.found(operand.ty) {
-            Inferred::Reference(to) => {
-                return Ok(Expr {
-                    ty: Inferred::Value(Value::Open(to)),
-                    kind: Kind::Dereference(Box::new(operand)),
-                });
-            }
-            Inferred::Value(Value::Object(_)) => return Ok(operand),
+    fn dereferenced(&self, line: usize, operand: Unsettled) -> Result<OpenExpr, Error> {
+        let reason = match self.unknowns.found(operand.expr().ty) {
+            Inferred::MutableReference(_) => return Ok(self.behind(operand)),
+            Inferred::Reference(to) => return Ok(dereference(to, operand.itself())),
+            Inferred::Value(Value::Object(_)) => return Ok(operand.itself()),
             Inferred::Value(Value::Str) => Reason::Meaning {
                 construct: "operator on a string",
                 name: "*".to_string(),
@@ -1184,14 +1202,27 @@ impl<'a> Inference<'a> {
         self.as_expected(source.line, expr, expected)
     }
 
+    fn expects_shared(&self, expected: Inferred) -> bool {
+        matches!(
+            self.unknowns.found(expected),
+            Inferred::Reference(_) | Inferred::Value(Value::Str | Value::Slice(_))
+        )
+    }
+
     fn as_expected(
-        &self,
+        &mut self,
         line: usize,
         expr: OpenExpr,
         expected: Option<Inferred>,
     ) -> Result<OpenExpr, Error> {
         let Some(expected) = expected else {
             return Ok(expr);
+        };
+        let expr = match self.unknowns.found(expr.ty) {
+            Inferred::MutableReference(to) if self.expects_shared(expected) => {
+                self.shared(line, dereference(to, expr))
+            }
+            _ => expr,
         };
         let references = [expr.ty, expected].map(|ty| self.unknowns.behind(ty));
         let (found, object) = match references {
@@ -1503,8 +1534,12 @@ impl<'a> Inference<'a> {
                     kind: Kind::Borrow(Box::new(operand)),
                 })
             }
-            syntax::Kind::Dereference(operand) => {
+            syntax::Kind::MutableBorrow(operand) => {
                 let operand = self.expr(operand, None)?;
+                self.borrow((line, "&mut"), operand)
+            }
+            syntax::Kind::Dereference(operand) => {
+                let operand = self.unsettled(operand, None)?;
                 self.dereferenced(line, operand)
             }
             syntax::Kind::Not(operand) => {
@@ -1673,7 +1708,8 @@ impl<'a> Inference<'a> {
                 Ok(Expr { ty, kind })
             }
             syntax::Kind::Index { receiver, index } => {
-                let receiver = Box::new(self.expr(receiver, None)?);
+                let receiver = self.unsettled(receiver, None)?;
+                let receiver = Box::new(self.behind(receiver));
                 let (_, value) = self.unknowns.behind(receiver.ty);
                 let (lookup, element, sought) = match value {
                     Value::Vec(element) | Value::Slice(element) => {
@@ -1693,7 +1729,8 @@ impl<'a> Inference<'a> {
                 Ok(Expr { ty, kind })
             }
             syntax::Kind::Field { receiver, field } => {
-                let receiver = self.expr(receiver, None)?;
+                let receiver = self.unsettled(receiver, None)?;
+                let receiver = self.behind(receiver);
                 let construct = match self.unknowns.behind(receiver.ty).1 {
                     Value::Defined(id, slots) => match &self.items.declarations[id.0].inside {
                         Inside::Struct(declared) => {

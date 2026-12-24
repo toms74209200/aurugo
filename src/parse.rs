@@ -196,7 +196,7 @@ mod tests {
 
     #[test]
     fn when_line_with_type_in_brackets_or_parentheses_then_returns_that_of_its_start() {
-        for written in ["&[\nu8]", "()", "&()", "(\nu8,)", "&(\nu8,)"] {
+        for written in ["&[\nu8]", "()", "&()", "(\nu8,)", "&(\nu8,)", "&mut\nu8"] {
             let source = format!("fn f() ->\n{written} {{}}");
             let items = parse(0, &source).unwrap().items;
             let result = items.functions[0].item.signature.result.as_ref();
@@ -320,7 +320,8 @@ mod tests {
             ("fn f<T>() where Vec<T>: Clone {}", "<", "{"),
             ("fn f(&self) -> bool { true }", ")", ":"),
             ("fn f(mut mut a: u8) -> u8 { a }", "mut", "a name"),
-            ("fn f(a: &mut u8) -> bool { true }", "mut", "a name"),
+            ("fn f(a: &mut [u8]) -> bool { true }", "[", "a name"),
+            ("fn f(a: &mut) -> bool { true }", ")", "a name"),
             ("fn f(a: &[u8; 1]) -> bool { true }", ";", "]"),
             ("fn f(a: [u8]) -> bool { true }", "[", "a name"),
             ("use {a, b};", "{", "a name"),
@@ -391,25 +392,12 @@ mod tests {
             ("fn f() -> u8 { match a { S(..2 b) => 1 } }", "b", ")"),
             ("fn f() -> u8 { match a { b @ => 1 } }", "=>", "a pattern"),
             ("fn f() -> u8 { match a { b::C @ 1 => 1 } }", "@", "=>"),
-            (
-                "fn f() -> u8 { match a { ref mut b => 1 } }",
-                "mut",
-                "a name",
-            ),
+            ("fn f() -> u8 { match a { ref mut 1 => 1 } }", "1", "a name"),
+            ("fn f() -> u8 { match a { &mut => 1 } }", "=>", "a pattern"),
             (
                 "fn f() -> u8 { match a { mut ref b => 1 } }",
                 "ref",
                 "a name",
-            ),
-            (
-                "fn f() -> u8 { match a { &mut b => 1 } }",
-                "mut",
-                "a pattern",
-            ),
-            (
-                "fn f() -> u8 { match a { &&mut b => 1 } }",
-                "mut",
-                "a pattern",
             ),
             ("fn f() -> u8 { match a { [b] => 1 } }", "[", "a pattern"),
             (
@@ -901,6 +889,10 @@ mod tests {
             arguments: Vec::new(),
         };
         let byte = || Type::Value(Box::new(named("u8")));
+        let mutable = |to| Type::MutableReference {
+            line: 1,
+            to: Box::new(to),
+        };
         let cases = [
             ("String", Type::Value(Box::new(named("String")))),
             ("&str", Type::Reference(Box::new(named("str")))),
@@ -945,6 +937,10 @@ mod tests {
                 },
             ),
             ("&()", Type::ReferenceToUnit { line: 1 }),
+            ("&mut u8", mutable(byte())),
+            ("&'static mut u8", mutable(byte())),
+            ("&mut ()", mutable(Type::Unit { line: 1 })),
+            ("&mut &u8", mutable(Type::Reference(Box::new(named("u8"))))),
         ];
         for (written, expected) in cases {
             let functions = parse(0, &format!("fn f() -> {written} {{ a }}"))
@@ -1465,6 +1461,8 @@ mod tests {
             ("g(9i8, 9i8)", call(vec![nine(), nine()])),
             ("-9i8", Kind::Negative(Box::new(nine()))),
             ("*9i8", Kind::Dereference(Box::new(nine()))),
+            ("&9i8", Kind::Borrow(Box::new(nine()))),
+            ("&mut 9i8", Kind::MutableBorrow(Box::new(nine()))),
             ("{ 9i8 }", Kind::Block(block())),
             ("({ 9i8 })", Kind::Block(block())),
             ("!{ 9i8 }", {
@@ -2053,6 +2051,12 @@ mod tests {
                 let wildcard = Listed::Field(either(PatternForm::Wildcard, vec![]));
                 let inside = Listed::Field(either(PatternForm::Tuple(vec![wildcard]), vec![]));
                 PatternForm::Tuple(vec![Listed::Rest, alternatives, inside])
+            }),
+            ("&mut a", {
+                PatternForm::MutableReference(boxed(binding("a")))
+            }),
+            ("ref mut a", {
+                captured(Capture::MutableReference, PatternForm::Wildcard)
             }),
             ("(..1)", {
                 let below = to(None, Limit::Excluded, one());
@@ -2992,6 +2996,9 @@ mod tests {
             ("mut a", changing(PatternForm::Wildcard)),
             ("mut a @ b", changing(binding("b"))),
             ("&a", reference(binding("a"))),
+            ("&mut a", {
+                PatternForm::MutableReference(Box::new(pattern(binding("a"))))
+            }),
         ];
         for (written, form) in cases {
             let source = format!("impl S {{ fn f(\n{written}: u8) {{}} }}");

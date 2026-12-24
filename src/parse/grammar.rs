@@ -6,7 +6,7 @@ use crate::decimal::Decimal;
 use crate::error::{Error, Reason};
 use crate::parse::combinator::{
     Input, Parsed, Parser, ahead, chain, checked, dependent, either, expecting, many, map, nested,
-    optional, refused, separated, sequence, token, until_break,
+    optional, separated, sequence, token, until_break,
 };
 use crate::parse::format::format;
 use crate::parse::token::{
@@ -470,7 +470,7 @@ fn implementor(input: Input<'_>) -> Parsed<'_, Vec<Bound>> {
 fn parameter_type(input: Input<'_>) -> Parsed<'_, ParameterType> {
     let to = either((
         map(implementor, ParameterType::ReferenceToImplementor),
-        map(referred, ParameterType::Type),
+        map(behind_reference, ParameterType::Type),
     ));
     let parts = (symbol("&"), optional(lifetime), to);
     either((
@@ -576,6 +576,9 @@ enum First {
 fn associated_function<'a, B>(body: impl Parser<'a, B>) -> impl Parser<'a, AssociatedFunction<B>> {
     let itself = |receiver: Receiver| map(keyword("self"), move |()| First::Receiver(receiver));
     let typed = || sequence((symbol(":"), parameter_type), |(_, ty)| ty);
+    let behind_mutable = sequence((inside_of_reference, typed()), |(inside, ty)| {
+        First::Parameter(Box::new(PatternForm::MutableReference(inside)), ty)
+    });
     let with_lifetime = (lifetime, optional(keyword("mut")), keyword("self"));
     let with_lifetime = sequence(with_lifetime, |(_, changing, _)| {
         First::Receiver(changing.map_or(Receiver::Reference, |()| Receiver::Changing))
@@ -583,12 +586,15 @@ fn associated_function<'a, B>(body: impl Parser<'a, B>) -> impl Parser<'a, Assoc
     let borrowed = either((
         with_lifetime,
         sequence(
-            (keyword("mut"), itself(Receiver::Changing)),
+            (
+                keyword("mut"),
+                either((itself(Receiver::Changing), behind_mutable)),
+            ),
             |(_, first)| first,
         ),
         itself(Receiver::Reference),
-        sequence((behind, typed()), |(form, ty)| {
-            First::Parameter(Box::new(form), ty)
+        sequence((inside_of_reference, typed()), |(inside, ty)| {
+            First::Parameter(Box::new(PatternForm::Reference(inside)), ty)
         }),
     ));
     let changing = (name, optional(inside_of_name), typed());
@@ -756,8 +762,16 @@ fn referred(input: Input<'_>) -> Parsed<'_, Type> {
     expecting("a name", referred)(input)
 }
 
+fn behind_reference(input: Input<'_>) -> Parsed<'_, Type> {
+    let mutable = sequence((line, keyword("mut"), nested(ty)), |(line, _, to)| {
+        let to = Box::new(to);
+        Type::MutableReference { line, to }
+    });
+    either((mutable, referred))(input)
+}
+
 fn reference(input: Input<'_>) -> Parsed<'_, Type> {
-    let parts = (symbol("&"), optional(lifetime), referred);
+    let parts = (symbol("&"), optional(lifetime), behind_reference);
     sequence(parts, |(_, _, referred)| referred)(input)
 }
 
@@ -936,9 +950,16 @@ fn alternatives(input: Input<'_>) -> Parsed<'_, AtLeastOne<Pattern>> {
     expecting("a pattern", alternatives)(input)
 }
 
+fn inside_of_reference(input: Input<'_>) -> Parsed<'_, Box<Pattern>> {
+    map(nested(pattern), Box::new)(input)
+}
+
 fn behind(input: Input<'_>) -> Parsed<'_, PatternForm> {
-    let inside = either((refused("a pattern", keyword("mut")), nested(pattern)));
-    map(inside, |inside| PatternForm::Reference(Box::new(inside)))(input)
+    let mutable = sequence((keyword("mut"), inside_of_reference), |(_, inside)| inside);
+    either((
+        map(mutable, PatternForm::MutableReference),
+        map(inside_of_reference, PatternForm::Reference),
+    ))(input)
 }
 
 fn inside_of_name(input: Input<'_>) -> Parsed<'_, Box<Pattern>> {
@@ -966,7 +987,10 @@ impl PatternForm {
 fn capture(input: Input<'_>) -> Parsed<'_, Capture> {
     let capture = either((
         map(keyword("mut"), |()| Capture::Value),
-        map(keyword("ref"), |()| Capture::Reference),
+        sequence(
+            (keyword("ref"), optional(keyword("mut"))),
+            |(_, mutable)| mutable.map_or(Capture::Reference, |()| Capture::MutableReference),
+        ),
     ));
     capture(input)
 }
@@ -1676,9 +1700,16 @@ fn unary(named: Rule<Kind>, input: Input<'_>) -> Parsed<'_, Expr> {
         sequence((symbol("-"), operand()), |(_, operand)| {
             Kind::Negative(Box::new(operand))
         }),
-        sequence((symbol("&"), operand()), |(_, operand)| {
-            Kind::Borrow(Box::new(operand))
-        }),
+        sequence(
+            (symbol("&"), optional(keyword("mut")), operand()),
+            |(_, mutable, operand)| {
+                let operand = Box::new(operand);
+                match mutable {
+                    None => Kind::Borrow(operand),
+                    Some(()) => Kind::MutableBorrow(operand),
+                }
+            },
+        ),
         sequence((symbol("*"), operand()), |(_, operand)| {
             Kind::Dereference(Box::new(operand))
         }),

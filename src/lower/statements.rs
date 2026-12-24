@@ -1,6 +1,6 @@
 use crate::go;
 use crate::lower::matching::impossible;
-use crate::lower::{Form, Lifted, Lowering, converted, form, ty};
+use crate::lower::{Form, Lifted, Lowering, converted, form, is_changing, ty};
 use crate::primitive::{Logical, Operator};
 use crate::program::{Block, Control, Expr, Kind, Let, Local, Statement, Type, Usage};
 
@@ -12,6 +12,15 @@ pub(super) enum Destination {
 }
 
 impl Destination {
+    fn has_index(&self) -> bool {
+        match self {
+            Destination::Place(place) => {
+                go::Expr::from(place).any(&|part| matches!(part, go::Expr::Index { .. }))
+            }
+            Destination::Return | Destination::Discard => false,
+        }
+    }
+
     fn reads(&self, changed: &go::Target) -> bool {
         match self {
             Destination::Place(place) => {
@@ -78,18 +87,22 @@ impl Lowering<'_, '_> {
                     usage,
                     ..
                 } = &self.locals[local.0];
-                let (name, statements) = match init {
-                    Some(init) => self.variable(name, init),
+                let ((name, statements), after) = self.with_after(|lowering| match init {
+                    Some(init) => lowering.variable(name, init),
                     None => {
-                        let name = self.scope.introduce(name);
+                        let name = lowering.scope.introduce(name);
                         let declare = go::Statement::Declare {
                             name: name.clone(),
-                            ty: ty(self.support.named, declared),
+                            ty: ty(lowering.support.named, declared),
                         };
                         (name, vec![declare])
                     }
-                };
+                });
                 self.names.insert(*local, name.clone());
+                if self.is_pointer(*local) {
+                    self.changes.pointing(name.clone());
+                }
+                self.closing.insert(*local, after);
                 let discard = match usage {
                     Usage::Read => None,
                     Usage::OnlyChanged | Usage::NeverRead => {
@@ -105,7 +118,8 @@ impl Lowering<'_, '_> {
                 let called = self.call(call);
                 let (callee, arguments) = (called.callee, called.arguments);
                 let call = go::Statement::Call { callee, arguments };
-                called.before.into_iter().chain([call]).collect()
+                let called = called.before.into_iter().chain([call]).chain(called.after);
+                called.collect()
             }
             Statement::Control(control) => self.control(control, &Destination::Discard),
             Statement::Assign { place, value } => self.assign(place, value),
@@ -203,10 +217,24 @@ impl Lowering<'_, '_> {
             Kind::Try { .. } | Kind::Done(_) if matches!(destination, Destination::Discard) => {
                 self.value(source).before
             }
+            Kind::Call(call)
+                if is_changing(call) && matches!(destination, Destination::Discard) =>
+            {
+                let called = self.call(call);
+                let (callee, arguments) = (called.callee, called.arguments);
+                let value = go::Expr::Call { callee, arguments };
+                let received = destination.receive(value, ty(self.support.named, &source.ty));
+                let received = called.before.into_iter().chain([received]);
+                received.chain(called.after).collect()
+            }
             _ => {
                 let lifted = self.immediate(source);
                 let (before, value) = match &source.kind {
-                    Kind::Taking { place, .. } if destination.reads(&self.root(place.local)) => {
+                    Kind::Taking { place, .. } if destination.reads(&self.root(place.root)) => {
+                        let (name, before) = self.local(&source.ty, lifted);
+                        (before, go::Expr::Local(name))
+                    }
+                    Kind::Call(call) if is_changing(call) && destination.has_index() => {
                         let (name, before) = self.local(&source.ty, lifted);
                         (before, go::Expr::Local(name))
                     }

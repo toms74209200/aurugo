@@ -292,14 +292,8 @@ pub(crate) enum CountLimit {
 pub(crate) enum Target {
     Variable(LocalName),
     Pointee(LocalName),
-    Field {
-        of: Box<Target>,
-        field: ExportedName,
-    },
-    Element {
-        of: Box<Target>,
-        index: Expr,
-    },
+    Field { of: Box<Target>, field: Member },
+    Element { of: Box<Target>, index: Expr },
 }
 
 impl From<LocalName> for Target {
@@ -315,7 +309,7 @@ impl From<&Target> for Expr {
             Target::Pointee(name) => Expr::Pointee(name.clone()),
             Target::Field { of, field } => Expr::Field {
                 receiver: Box::new(Expr::from(of.as_ref())),
-                field: Member::Exported(field.clone()),
+                field: field.clone(),
             },
             Target::Element { of, index } => Expr::Index {
                 receiver: Box::new(Expr::from(of.as_ref())),
@@ -1678,13 +1672,19 @@ impl Derivation {
                 let functions = functions.iter().map(|by| by.of_function(derived));
                 let functions: Vec<String> = functions.collect();
                 let functions = functions.join(", ");
-                match derived {
-                    Derived::Clone => {
-                        format!("func(a {of}) {of} {{ return a.clone({functions}) }}")
-                    }
-                    Derived::Equality => {
-                        format!("func(a, b {of}) bool {{ return a.equal(b, {functions}) }}")
-                    }
+                let (head, only) = match derived {
+                    Derived::Clone => (
+                        format!("func(a {of}) {of} "),
+                        format!("return a.clone({functions})"),
+                    ),
+                    Derived::Equality => (
+                        format!("func(a, b {of}) bool "),
+                        format!("return a.equal(b, {functions})"),
+                    ),
+                };
+                match Closure::is_one_line(&head, &only) {
+                    true => format!("{head}{{ {only} }}"),
+                    false => format!("{head}{{\n\t{}\n}}", only.replace('\n', "\n\t")),
                 }
             }
             (Derivation::Slice(element), _) => {
@@ -1918,6 +1918,10 @@ impl Display for Statement {
 
 impl Closure {
     const LONGEST_LINE: usize = 80;
+
+    fn is_one_line(head: &str, only: &str) -> bool {
+        !only.contains('\n') && head.len() + only.len() <= Self::LONGEST_LINE
+    }
 }
 
 impl Display for Closure {
@@ -1934,9 +1938,7 @@ impl Display for Closure {
         f.write_str(&head)?;
         let body = std::fmt::from_fn(|f| write_body(f, &self.body)).to_string();
         match (self.body.as_slice(), body.trim()) {
-            ([Statement::Return(Some(_))], only)
-                if !only.contains('\n') && head.len() + only.len() <= Closure::LONGEST_LINE =>
-            {
+            ([Statement::Return(Some(_))], only) if Closure::is_one_line(&head, only) => {
                 write!(f, "{{ {only} }}")
             }
             _ => write!(f, "{{\n{body}}}"),
@@ -2476,6 +2478,25 @@ impl Expr {
                 Expr::Integer { .. } | Expr::Local(_) | Expr::Pointee(_) | Expr::Field { .. }
             )
         })
+    }
+
+    pub(crate) fn target(&self) -> Option<Target> {
+        match self {
+            Expr::Local(name) => Some(Target::Variable(name.clone())),
+            Expr::Pointee(name) => Some(Target::Pointee(name.clone())),
+            Expr::Field { receiver, field } => Some(Target::Field {
+                of: Box::new(receiver.target()?),
+                field: field.clone(),
+            }),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn address(self) -> Expr {
+        match self {
+            Expr::Pointee(pointer) => Expr::Local(pointer),
+            place => Expr::Pointer(Box::new(place)),
+        }
     }
 
     pub(crate) fn is_place(&self) -> bool {
@@ -4894,6 +4915,92 @@ func F() {
         ];
         for (ty, expected) in cases {
             assert_eq!(ty.to_string(), expected);
+        }
+    }
+
+    #[test]
+    fn when_target_with_each_expression_then_returns_it_only_for_places() {
+        let local = || Expr::Local(Scope::default().introduce("a"));
+        let pointee = || Expr::Pointee(Scope::default().introduce("a"));
+        let field = |receiver| Expr::Field {
+            receiver: Box::new(receiver),
+            field: Member::Value,
+        };
+        let cases = [
+            (local(), true),
+            (pointee(), true),
+            (field(field(local())), true),
+            (field(pointee()), true),
+            (Expr::Bool(true), false),
+            (field(Expr::Unboxed(Box::new(local()))), false),
+        ];
+        for (place, is_target) in cases {
+            let target = place.target().map(|target| Expr::from(&target));
+            assert_eq!(target, is_target.then_some(place));
+        }
+    }
+
+    #[test]
+    fn when_address_with_each_place_then_returns_the_pointer_to_it() {
+        let name = || Scope::default().introduce("a");
+        let cases = [
+            (Expr::Local(name()), "&a"),
+            (Expr::Pointee(name()), "a"),
+            (
+                Expr::Field {
+                    receiver: Box::new(Expr::Pointee(name())),
+                    field: Member::Value,
+                },
+                "&a.value",
+            ),
+        ];
+        for (place, expected) in cases {
+            assert_eq!(place.address().to_string(), expected);
+        }
+    }
+
+    #[test]
+    fn when_of_function_with_each_length_then_returns_the_form_of_gofmt() {
+        let of = |layers| (0..layers).fold(Type::Bool, |of, _| Type::Slice(Box::new(of)));
+        let method = |layers, inside| Derivation::Method {
+            of: of(layers),
+            functions: vec![inside],
+        };
+        let plain = || Derivation::Plain(Type::Bool);
+        let [eight, nine, fifteen, sixteen] =
+            [8, 9, 15, 16].map(|layers| format!("{}bool", "[]".repeat(layers)));
+        let cases = [
+            (
+                method(8, plain()),
+                Derived::Clone,
+                format!("func(a {eight}) {eight} {{ return a.clone(itself[bool]) }}"),
+            ),
+            (
+                method(9, plain()),
+                Derived::Clone,
+                format!("func(a {nine}) {nine} {{\n\treturn a.clone(itself[bool])\n}}"),
+            ),
+            (
+                method(15, plain()),
+                Derived::Equality,
+                format!("func(a, b {fifteen}) bool {{ return a.equal(b, same[bool]) }}"),
+            ),
+            (
+                method(16, plain()),
+                Derived::Equality,
+                format!("func(a, b {sixteen}) bool {{\n\treturn a.equal(b, same[bool])\n}}"),
+            ),
+            (
+                method(0, method(9, plain())),
+                Derived::Clone,
+                format!(
+                    "func(a bool) bool {{\n\treturn a.clone(func(a {nine}) {nine} {{\n\t\t\
+                     return a.clone(itself[bool])\n\t}})\n}}"
+                ),
+            ),
+        ];
+        for (derivation, derived, expected) in cases {
+            assert_eq!(derivation.of_function(derived), expected);
         }
     }
 }

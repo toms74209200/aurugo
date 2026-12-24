@@ -1,0 +1,1 @@
+line 7: unsupported: reference that stays longer than the enum it changes is open `&mut`

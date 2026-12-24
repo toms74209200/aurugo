@@ -1,0 +1,1 @@
+line 11: unsupported: reference to a field through which a struct contains itself `&mut`

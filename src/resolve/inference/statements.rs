@@ -4,18 +4,20 @@ use crate::at_least_one::AtLeastOne;
 use crate::error::{Error, Reason};
 use crate::primitive::{Arithmetic, Bitwise, Direction, Division};
 use crate::program::{
-    Block, Call, Callee, Change, Control, Expr, Kind, Let, LocalId, Lookup, LoopForm, LoopId,
-    Parts, Pattern, Place, Statement, Step, StoredField, Taking,
+    Block, Call, Callee, Change, Control, Expr, Kind, Lent, Let, LocalId, Lookup, LoopForm, LoopId,
+    Parts, Pattern, Place, Root, Statement, Step, StoredField, Taking,
 };
 use crate::resolve::inference::closures::Due;
 use crate::resolve::inference::conditions::Tested;
 use crate::resolve::inference::matching::{Matched, Whole, in_order};
+use crate::resolve::inference::references::OpenPlace;
+use crate::resolve::inference::unsettled::Unsettled;
 use crate::resolve::inference::{Inference, OpenExpr, OpenField, common, positions};
 use crate::resolve::unknowns::{Inferred, Unknown, Value, Within};
 use crate::resolve::{CalledFunction, ty, written_tuple};
 use crate::syntax;
 
-type OpenStatement = Statement<Inferred, Unknown>;
+pub(super) type OpenStatement = Statement<Inferred, Unknown>;
 
 fn assigning(operator: Arithmetic) -> &'static str {
     match operator {
@@ -55,7 +57,7 @@ pub(super) fn discarded(value: OpenExpr) -> OpenStatement {
 }
 
 enum Target {
-    Place(Place<Inferred, Unknown>),
+    Place(OpenPlace),
     Parts(Vec<(OpenField, Target)>),
 }
 
@@ -70,7 +72,7 @@ impl Target {
         self,
         (local, ty): (LocalId, Inferred),
         path: &[(StoredField, Inferred)],
-    ) -> Vec<(Place<Inferred, Unknown>, OpenExpr)> {
+    ) -> Vec<(OpenPlace, OpenExpr)> {
         match self {
             Target::Place(place) => {
                 let kind = Kind::Local(local);
@@ -93,17 +95,6 @@ impl Target {
                 targets.collect()
             }
         }
-    }
-}
-
-pub(super) fn bound(pattern: Pattern<Inferred>, value: OpenExpr) -> OpenStatement {
-    match pattern.whole() {
-        Whole::Unnamed => discarded(value),
-        Whole::Named(local) => {
-            let init = Some(value);
-            Statement::Let(Let { local, init })
-        }
-        Whole::TakenApart => Statement::Destructure { pattern, value },
     }
 }
 
@@ -226,6 +217,29 @@ impl From<Evaluated> for Block<Inferred, Unknown> {
 }
 
 impl<'a> Inference<'a> {
+    pub(super) fn bound(&mut self, pattern: Pattern<Inferred>, value: OpenExpr) -> OpenStatement {
+        match pattern.whole() {
+            Whole::Unnamed => discarded(value),
+            Whole::Named(local) => Statement::Let(self.named(local, value)),
+            Whole::TakenApart => Statement::Destructure { pattern, value },
+        }
+    }
+
+    pub(super) fn named(&mut self, local: LocalId, value: OpenExpr) -> Let<Inferred, Unknown> {
+        let Expr { ty, kind } = value;
+        let init = Some(match kind {
+            Kind::Dereference(operand) if self.is_mutable(self.locals[local.0].1) => {
+                self.changes.push(Root::Behind(local));
+                match operand.kind {
+                    Kind::Local(local) => self.reborrowed(local, operand.ty),
+                    _ => *operand,
+                }
+            }
+            kind => Expr { ty, kind },
+        });
+        Let { local, init }
+    }
+
     pub(super) fn block(
         &mut self,
         source: &syntax::Block,
@@ -284,11 +298,14 @@ impl<'a> Inference<'a> {
         let declared = written.map(|ty| self.unknowns.declared(line, &ty, Within::Function));
         let (init, ty) = match (&source.init, declared) {
             (Some(syntax::Init { value, otherwise }), Some(ty)) => {
-                (Some((self.typed(value, ty)?, otherwise)), ty)
+                let line = value.line;
+                let value = self.unsettled(value, Some(ty))?;
+                self.coerce(line, value.expr().ty, ty)?;
+                (Some((value, otherwise)), ty)
             }
             (Some(syntax::Init { value, otherwise }), None) => {
-                let value = self.expr(value, None)?;
-                let ty = value.ty;
+                let value = self.unsettled(value, None)?;
+                let ty = value.expr().ty;
                 (Some((value, otherwise)), ty)
             }
             (None, Some(ty)) => (None, ty),
@@ -320,19 +337,24 @@ impl<'a> Inference<'a> {
     fn bound_to(
         &mut self,
         source: &syntax::Pattern,
-        (value, ty): (OpenExpr, Inferred),
+        (value, ty): (Unsettled, Inferred),
         outside: usize,
     ) -> Result<Vec<OpenStatement>, Error> {
-        let (written, parts, slots) = match (&source.form, value.kind, self.unknowns.found(ty)) {
-            (
-                syntax::PatternForm::Tuple(written),
-                Kind::Tuple(parts),
-                Inferred::Value(Value::Tuple(slots)),
-            ) => (written, parts, slots),
-            (_, kind, _) => {
-                let value = Expr { ty: value.ty, kind };
-                let pattern = self.alternative(source, Matched::new(ty), outside)?;
-                return Ok(vec![bound(pattern, value)]);
+        let apart = match (&source.form, self.unknowns.found(ty)) {
+            (syntax::PatternForm::Tuple(written), Inferred::Value(Value::Tuple(slots))) => {
+                let parts = value.taken_apart();
+                parts.map(|parts| (written, parts, slots))
+            }
+            _ => Err(Box::new(value)),
+        };
+        let (written, parts, slots) = match apart {
+            Ok(apart) => apart,
+            Err(value) => {
+                let line = source.line;
+                let (value, matched) = self.subject(line, *value, ty)?;
+                let pattern = self.alternative(source, matched, outside)?;
+                let value = self.opened_by(line, value, &pattern.bindings())?;
+                return Ok(vec![self.bound(pattern, value)]);
             }
         };
         let positions: Vec<usize> = (0..=parts.more.len()).collect();
@@ -341,13 +363,14 @@ impl<'a> Inference<'a> {
         let written: HashMap<_, _> = written.into_iter().collect();
         let parts = parts.into_iter().zip(slots.types()).zip(&positions);
         let parts = parts.map(|((value, ty), position)| match written.get(position) {
-            None => Ok(vec![discarded(value)]),
+            None => Ok(vec![discarded(value.itself())]),
             Some(AtLeastOne { first, more }) if more.is_empty() => {
                 self.bound_to(first, (value, ty), outside)
             }
             Some(alternatives) => {
-                let pattern = self.pattern(alternatives, Matched::new(ty), outside)?;
-                Ok(vec![bound(pattern, value)])
+                let matched = Matched::new(ty);
+                let pattern = self.pattern(alternatives, matched, outside)?;
+                Ok(vec![self.bound(pattern, value.itself())])
             }
         });
         let parts = parts.collect::<Result<Vec<_>, _>>()?;
@@ -397,8 +420,9 @@ impl<'a> Inference<'a> {
             .into(),
             End::Value(_) | End::Never => found,
         };
-        if let End::Value(ty) = found.ty() {
-            self.coerce(line, ty, expected)?;
+        if let End::Value(value) = &found.end {
+            self.leaving(line, value)?;
+            self.coerce(line, value.ty, expected)?;
         }
         Ok(found)
     }
@@ -496,6 +520,12 @@ impl<'a> Inference<'a> {
         pattern: &AtLeastOne<syntax::Pattern>,
     ) -> Result<(Parts, Vec<OpenStatement>), Error> {
         let outside = self.visible.len();
+        if self.is_mutable(items) {
+            let construct = "loop over";
+            let name = "&mut".to_string();
+            let reason = Reason::Meaning { construct, name };
+            return Err(Error { line, reason });
+        }
         let (references, value) = self.unknowns.behind(items);
         let part = |slot| match references {
             0 => Inferred::Value(Value::Open(slot)),
@@ -567,7 +597,7 @@ impl<'a> Inference<'a> {
             let (key, value) = (None, None);
             return Ok((Parts::Entry { key, value }, Vec::new()));
         }
-        let statement = bound(pattern, entry);
+        let statement = self.bound(pattern, entry);
         let [key, value] = locals.map(|(local, _)| Some(local));
         Ok((Parts::Entry { key, value }, vec![statement]))
     }
@@ -585,13 +615,19 @@ impl<'a> Inference<'a> {
     ) -> (Option<LocalId>, Option<OpenStatement>) {
         match pattern.whole() {
             Whole::Unnamed => (None, None),
-            Whole::Named(local) => (Some(local), None),
-            Whole::TakenApart => {
+            Whole::Named(local)
+                if self.is_mutable(ty) == self.is_mutable(self.locals[local.0].1) =>
+            {
+                if self.is_mutable(ty) {
+                    self.changes.push(Root::Behind(local));
+                }
+                (Some(local), None)
+            }
+            Whole::Named(_) | Whole::TakenApart => {
                 let local = self.hidden(ty);
                 self.reads.push(local);
-                let kind = Kind::Local(local);
-                let value = Expr { ty, kind };
-                (Some(local), Some(Statement::Destructure { pattern, value }))
+                let value = self.behind(Unsettled::local(local, ty));
+                (Some(local), Some(self.bound(pattern, value)))
             }
         }
     }
@@ -619,14 +655,24 @@ impl<'a> Inference<'a> {
         })
     }
 
-    fn changed(&mut self, target: OpenExpr) -> Option<Place<Inferred, Unknown>> {
+    pub(super) fn changed(&mut self, target: OpenExpr) -> Option<OpenPlace> {
         match target.kind {
             Kind::Local(local) => {
-                self.changes.push(local);
+                let root = Root::Itself(local);
+                self.changes.push(root);
                 let steps = Vec::new();
-                Some(Place { local, steps })
+                Some(Place { root, steps })
             }
-            Kind::Dereference(operand) => self.changed_inside(*operand),
+            Kind::Dereference(operand) if self.is_mutable(operand.ty) => match operand.kind {
+                Kind::Local(local) => {
+                    let root = Root::Behind(local);
+                    self.changes.push(root);
+                    let steps = Vec::new();
+                    Some(Place { root, steps })
+                }
+                Kind::MutableBorrow(Lent::Place(place)) => Some(place),
+                _ => None,
+            },
             Kind::Field { receiver, field } => {
                 let mut place = self.changed_inside(*receiver)?;
                 place.steps.push(Step::Field(field, target.ty));
@@ -645,10 +691,9 @@ impl<'a> Inference<'a> {
         }
     }
 
-    pub(super) fn changed_inside(&mut self, target: OpenExpr) -> Option<Place<Inferred, Unknown>> {
-        let is_receiver = matches!(target.kind, Kind::Local(local) if self.changing == Some(local));
+    pub(super) fn changed_inside(&mut self, target: OpenExpr) -> Option<OpenPlace> {
         match self.unknowns.found(target.ty) {
-            Inferred::Reference(_) if !is_receiver => None,
+            Inferred::Reference(_) => None,
             _ => self.changed(target),
         }
     }
@@ -657,7 +702,7 @@ impl<'a> Inference<'a> {
         &mut self,
         source: &syntax::Expr,
         operator: &str,
-    ) -> Result<(Place<Inferred, Unknown>, Inferred), Error> {
+    ) -> Result<(Vec<OpenStatement>, OpenPlace, Inferred), Error> {
         let line = source.line;
         let reason = || Reason::Meaning {
             construct: "target of the operator",
@@ -669,24 +714,47 @@ impl<'a> Inference<'a> {
             | syntax::Kind::Dereference(receiver) => Some(receiver),
             _ => None,
         });
-        let Some(syntax::Kind::Local(_)) = receivers.last().map(|root| &root.kind) else {
+        let root = receivers.last().map(|root| &root.kind);
+        let read_before = self.reads.len();
+        let place = self.unsettled(source, None)?.itself();
+        let (before, place) = self.rooted(line, place)?;
+        if before.is_empty() && !matches!(root, Some(syntax::Kind::Local(_))) {
             let reason = reason();
             return Err(Error { line, reason });
-        };
-        let read_before = self.reads.len();
-        let place = self.expr(source, None)?;
+        }
         let ty = place.ty;
         let place = self.changed(place).ok_or_else(|| Error {
             line,
             reason: reason(),
         })?;
         self.assigned(&place, read_before);
-        Ok((place, ty))
+        Ok((before, place, ty))
+    }
+
+    fn value_first(
+        &mut self,
+        before: Vec<OpenStatement>,
+        value: OpenExpr,
+    ) -> (Vec<OpenStatement>, OpenExpr) {
+        if before.is_empty() {
+            return (before, value);
+        }
+        let ty = value.ty;
+        let (stored, kind) = self.stored(value);
+        let statements = std::iter::once(stored).chain(before);
+        (statements.collect(), Expr { ty, kind })
     }
 
     fn target_of(&mut self, source: &syntax::Expr) -> Result<(Target, Inferred), Error> {
         let syntax::Kind::Tuple(parts) = &source.kind else {
-            let (place, ty) = self.place(source, "=")?;
+            let (before, place, ty) = self.place(source, "=")?;
+            if !before.is_empty() {
+                let line = source.line;
+                let construct = "target of the operator";
+                let name = "=".to_string();
+                let reason = Reason::Meaning { construct, name };
+                return Err(Error { line, reason });
+            }
             return Ok((Target::Place(place), ty));
         };
         let parts = parts.borrowed().map(|part| self.target_of(part));
@@ -698,12 +766,12 @@ impl<'a> Inference<'a> {
         Ok((Target::Parts(fields), Inferred::Value(Value::Tuple(slots))))
     }
 
-    fn stored(&mut self, target: Target, init: OpenExpr) -> Vec<Stored> {
+    fn parted(&mut self, target: Target, init: OpenExpr) -> Vec<Stored> {
         let Expr { ty, kind } = init;
         match (target, kind) {
             (Target::Parts(targets), Kind::Tuple(parts)) => {
                 let stored = targets.into_iter().zip(*parts);
-                let stored = stored.flat_map(|((_, target), part)| self.stored(target, part));
+                let stored = stored.flat_map(|((_, target), part)| self.parted(target, part));
                 stored.collect()
             }
             (target, kind) => {
@@ -719,9 +787,11 @@ impl<'a> Inference<'a> {
         }
     }
 
-    pub(super) fn assigned(&mut self, place: &Place<Inferred, Unknown>, read_before: usize) {
+    pub(super) fn assigned(&mut self, place: &OpenPlace, read_before: usize) {
         let mut steps = place.steps.iter();
-        if steps.all(|step| matches!(step, Step::Field(..))) {
+        if let Root::Itself(_) = place.root
+            && steps.all(|step| matches!(step, Step::Field(..)))
+        {
             self.reads.truncate(read_before);
         }
     }
@@ -812,13 +882,16 @@ impl<'a> Inference<'a> {
                         self.called_with(line, called, target, arguments)
                     }
                     (Some(passed), [receiver, arguments @ ..]) => {
-                        let receiver = self.expr(receiver, None)?;
+                        let receiver = self.unsettled(receiver, None)?;
+                        let receiver = self.behind(receiver);
                         if let Some(written) = written {
                             let (_, of) = self.unknowns.behind(receiver.ty);
                             self.same(line, Inferred::Value(of), written)?;
                         }
                         let target = (passed, target);
-                        self.called_on(line, called, receiver, target, arguments)
+                        self.on(line, receiver, |inference, receiver| {
+                            inference.called_on(line, called, receiver, target, arguments)
+                        })
                     }
                     (Some(_), []) => {
                         let construct = "number of arguments for";
@@ -840,7 +913,7 @@ impl<'a> Inference<'a> {
             syntax::Kind::Assign { place, value } if let syntax::Kind::Tuple(_) = place.kind => {
                 let (target, ty) = self.target_of(place)?;
                 let value = self.typed(value, ty)?;
-                let stored = self.stored(target, value).into_iter();
+                let stored = self.parted(target, value).into_iter();
                 let stored = stored.map(
                     |Stored {
                          local,
@@ -865,11 +938,14 @@ impl<'a> Inference<'a> {
                 })
             }
             syntax::Kind::Assign { place, value } => {
-                let (place, ty) = self.place(place, "=")?;
+                let (before, place, ty) = self.place(place, "=")?;
                 let value = self.typed(value, ty)?;
+                self.reassigned(line, &place, &value)?;
                 self.replaced(&place);
+                let (statements, value) = self.value_first(before, value);
+                let assign = Statement::Assign { place, value };
                 Ok(Evaluated {
-                    statements: vec![Statement::Assign { place, value }],
+                    statements: statements.into_iter().chain([assign]).collect(),
                     end: End::Unit,
                 })
             }
@@ -879,17 +955,25 @@ impl<'a> Inference<'a> {
                 value,
             } => {
                 let written = assigning(*operator);
-                let (place, ty) = self.place(place, written)?;
+                let (before, place, ty) = self.place(place, written)?;
                 let (_, value) = self.calculated(line, written, (*operator, ty), value)?;
-                self.changes.push(place.local);
+                self.changes.push(place.root);
+                let types = [ty, value.ty].map(|ty| self.unknowns.found(ty));
+                let (statements, value) = match types {
+                    [Inferred::Value(Value::String), _] | [_, Inferred::Reference(_)] => {
+                        (before, value)
+                    }
+                    _ => self.value_first(before, value),
+                };
                 let operator = *operator;
+                let calculate = Statement::Calculate {
+                    place,
+                    ty,
+                    operator,
+                    value,
+                };
                 Ok(Evaluated {
-                    statements: vec![Statement::Calculate {
-                        place,
-                        ty,
-                        operator,
-                        value,
-                    }],
+                    statements: statements.into_iter().chain([calculate]).collect(),
                     end: End::Unit,
                 })
             }
@@ -903,6 +987,9 @@ impl<'a> Inference<'a> {
                     None => Evaluated::default(),
                 };
                 let line = value.as_ref().map_or(line, |value| value.line);
+                if let End::Value(value) = &left.end {
+                    self.leaving(line, value)?;
+                }
                 let end = self.loops[target.0].end;
                 self.loops[target.0].end = self.joined(line, end, left.ty())?;
                 Ok(left.leaving(|value| Statement::Break { target, value }))
@@ -950,7 +1037,7 @@ mod tests {
     use crate::program::Invoked;
     use crate::program::{
         Block, Call, Callee, Change, Control, Expr, Function, Kind, Let, LocalId, LoopForm, LoopId,
-        Place, Statement, Step, Storage, StoredField, Type, TypeId, Usage,
+        Place, Root, Statement, Step, Storage, StoredField, Type, TypeId, Usage,
     };
     use crate::resolve::resolve;
     use std::rc::Rc;
@@ -1102,7 +1189,7 @@ mod tests {
             storage: Storage::Direct,
         };
         let expected = Place {
-            local: LocalId(0),
+            root: Root::Itself(LocalId(0)),
             steps: vec![
                 Step::Field(field("b"), Type::Defined(TypeId(1), Vec::new())),
                 Step::Field(field("c"), Type::Integer(Integer::U8)),

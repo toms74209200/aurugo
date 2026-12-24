@@ -21,11 +21,9 @@ pub(crate) struct Program {
 
 impl Function {
     pub(crate) fn of(&self) -> Option<(TypeId, Vec<ParameterId>)> {
-        let Receiver {
-            local, position, ..
-        } = self.receiver?;
+        let Receiver { local, position } = self.receiver?;
         let ty = match &self.locals[local.0].ty {
-            Type::Reference(to) => to,
+            Type::Reference(to) | Type::MutableReference(to) => to,
             ty => ty,
         };
         match (position, ty) {
@@ -222,7 +220,6 @@ pub(crate) struct Constraint {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct Receiver {
     pub(crate) local: LocalId,
-    pub(crate) passing: Passing,
     pub(crate) position: Position,
 }
 
@@ -258,6 +255,7 @@ pub(crate) enum Type {
     Object(TraitId),
     Parameter(ParameterId),
     Reference(Rc<Type>),
+    MutableReference(Rc<Type>),
     Option(Rc<Type>),
     Result(Rc<Type>, Rc<Type>),
     Vec(Rc<Type>),
@@ -314,6 +312,7 @@ impl Type {
                 parameters, result, ..
             } => parameters.iter().chain(result).map(Rc::as_ref).collect(),
             Type::Reference(inside)
+            | Type::MutableReference(inside)
             | Type::Option(inside)
             | Type::Vec(inside)
             | Type::Slice(inside) => vec![inside],
@@ -593,8 +592,28 @@ pub(crate) struct LoopId(pub(crate) usize);
 
 #[derive(Debug, PartialEq)]
 pub(crate) struct Place<T, I = Integer> {
-    pub(crate) local: LocalId,
+    pub(crate) root: Root,
     pub(crate) steps: Vec<Step<T, I>>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum Root {
+    Itself(LocalId),
+    Behind(LocalId),
+}
+
+impl Root {
+    pub(crate) fn local(self) -> LocalId {
+        match self {
+            Root::Itself(local) | Root::Behind(local) => local,
+        }
+    }
+}
+
+#[derive(Debug, PartialEq)]
+pub(crate) enum Lent<T, I = Integer> {
+    Place(Place<T, I>),
+    Value(Box<Expr<T, I>>),
 }
 
 #[derive(Debug, PartialEq)]
@@ -665,6 +684,7 @@ pub(crate) enum Kind<T, I = Integer> {
     Text(String),
     Local(LocalId),
     Borrow(Box<Expr<T, I>>),
+    MutableBorrow(Lent<T, I>),
     Dereference(Box<Expr<T, I>>),
     Not(Box<Expr<T, I>>),
     Negative(Box<Expr<T, I>>),
@@ -968,15 +988,15 @@ fn needed(bindings: Vec<Binding>, read: &HashSet<LocalId>) -> Vec<Binding> {
     needed.collect()
 }
 
-fn first_binding<'a, T: 'a>(
+fn bindings<'a, T: 'a>(
     bindings: &[Binding],
     inside: impl IntoIterator<Item = &'a Inside<T>>,
-) -> Option<LocalId> {
+) -> Vec<LocalId> {
     let cases = inside
         .into_iter()
         .flat_map(|Inside { cases, .. }| cases.iter());
     let bound = bindings.iter().map(|binding| binding.local);
-    bound.chain(cases.filter_map(Case::first_binding)).next()
+    bound.chain(cases.flat_map(Case::bindings)).collect()
 }
 
 impl<T> Inside<T> {
@@ -989,10 +1009,10 @@ impl<T> Inside<T> {
 }
 
 impl<T> Pattern<T> {
-    pub(crate) fn first_binding(&self) -> Option<LocalId> {
+    pub(crate) fn bindings(&self) -> Vec<LocalId> {
         match self {
-            Pattern::Anything(bindings) => bindings.first().map(|binding| binding.local),
-            Pattern::Cases(cases) => cases.iter().find_map(Case::first_binding),
+            Pattern::Anything(bindings) => bindings.iter().map(|binding| binding.local).collect(),
+            Pattern::Cases(cases) => cases.iter().flat_map(Case::bindings).collect(),
         }
     }
 
@@ -1024,14 +1044,22 @@ impl<T> Case<T> {
         }
     }
 
-    pub(crate) fn first_binding(&self) -> Option<LocalId> {
+    pub(crate) fn bindings(&self) -> Vec<LocalId> {
         match self {
-            Case::Constant(_) | Case::Range(_) => None,
-            Case::Constructed(constructed) => constructed.payload()?.first_binding(),
+            Case::Constant(_) | Case::Range(_) => Vec::new(),
+            Case::Constructed(constructed) => {
+                let payload = constructed.payload().into_iter();
+                payload.flat_map(|payload| payload.bindings()).collect()
+            }
             Case::Variant {
-                bindings, inside, ..
-            } => first_binding(bindings, inside),
-            Case::Parts { bindings, inside } => first_binding(bindings, inside.iter()),
+                bindings: bound,
+                inside,
+                ..
+            } => bindings(bound, inside),
+            Case::Parts {
+                bindings: bound,
+                inside,
+            } => bindings(bound, inside.iter()),
         }
     }
 
@@ -1322,7 +1350,7 @@ impl<T, I> Place<T, I> {
             Step::Element(index) => Step::Element(index.map(ty, integer, read)),
         });
         Place {
-            local: self.local,
+            root: self.root,
             steps: steps.collect(),
         }
     }
@@ -1449,6 +1477,13 @@ impl<T, I> MatchedValue<T, I> {
 }
 
 impl<T, I> Tried<T, I> {
+    pub(crate) fn bindings(&self) -> Vec<LocalId> {
+        match self {
+            Tried::Cases(cases) => cases.iter().flat_map(Case::bindings).collect(),
+            Tried::Guarded { pattern, .. } => pattern.bindings(),
+        }
+    }
+
     pub(crate) fn cases(&self) -> Vec<&Case<T>> {
         match self {
             Tried::Cases(cases) => cases.iter().collect(),
@@ -1586,6 +1621,8 @@ impl<T, I> Expr<T, I> {
             | Kind::Local(_)
             | Kind::Unit(_)
             | Kind::EmptyMap => found,
+            Kind::MutableBorrow(Lent::Place(place)) => place.fold(found, add),
+            Kind::MutableBorrow(Lent::Value(value)) => value.fold(found, add),
             Kind::Taking { place, taking } => {
                 let found = place.fold(found, add);
                 match taking {
@@ -1694,6 +1731,10 @@ impl<T, I> Expr<T, I> {
             Kind::Text(value) => Kind::Text(value),
             Kind::Local(local) => Kind::Local(local),
             Kind::Borrow(operand) => Kind::Borrow(Box::new(operand.map(ty, integer, read))),
+            Kind::MutableBorrow(lent) => Kind::MutableBorrow(match lent {
+                Lent::Place(place) => Lent::Place(place.map(ty, integer, read)),
+                Lent::Value(value) => Lent::Value(Box::new(value.map(ty, integer, read))),
+            }),
             Kind::Dereference(operand) => {
                 Kind::Dereference(Box::new(operand.map(ty, integer, read)))
             }

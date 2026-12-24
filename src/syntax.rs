@@ -251,6 +251,10 @@ pub(crate) enum Type {
         line: usize,
         parts: Box<AtLeastOne<Type>>,
     },
+    MutableReference {
+        line: usize,
+        to: Box<Type>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -267,7 +271,8 @@ impl Type {
             | Type::Unit { line }
             | Type::ReferenceToUnit { line }
             | Type::Tuple { line, .. }
-            | Type::ReferenceToTuple { line, .. } => *line,
+            | Type::ReferenceToTuple { line, .. }
+            | Type::MutableReference { line, .. } => *line,
             Type::Object(object) | Type::ReferenceToObject(object) => object.of.name.line,
         }
     }
@@ -353,6 +358,7 @@ pub(crate) enum Kind {
     Tuple(Box<AtLeastOne<Expr>>),
     Local(String),
     Borrow(Box<Expr>),
+    MutableBorrow(Box<Expr>),
     Dereference(Box<Expr>),
     Not(Box<Expr>),
     Negative(Box<Expr>),
@@ -583,6 +589,7 @@ pub(crate) enum PatternForm {
         inside: Box<Pattern>,
     },
     Reference(Box<Pattern>),
+    MutableReference(Box<Pattern>),
     Grouped(Box<AtLeastOne<Pattern>>),
     Tuple(Vec<Listed<AtLeastOne<Pattern>>>),
     Bool(bool),
@@ -600,6 +607,7 @@ pub(crate) enum Capture {
     Itself,
     Value,
     Reference,
+    MutableReference,
 }
 
 #[derive(Debug, PartialEq)]

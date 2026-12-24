@@ -1,0 +1,1 @@
+line 10: unsupported: new reference while the enum behind the old one is open for `b`

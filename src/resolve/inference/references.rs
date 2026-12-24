@@ -1,0 +1,720 @@
+use std::collections::HashSet;
+
+use crate::error::{Error, Reason};
+use crate::program::{
+    Block, Control, Expr, Kind, Lent, Let, LocalId, Lookup, Place, Root, Statement, Step, Storage,
+};
+use crate::resolve::inference::matching::Matched;
+use crate::resolve::inference::statements::{Evaluated, OpenStatement};
+use crate::resolve::inference::unsettled::Unsettled;
+use crate::resolve::inference::{Inference, OpenExpr};
+use crate::resolve::unknowns::{Inferred, Slot, Unknown, Value};
+
+type OpenKind = Kind<Inferred, Unknown>;
+pub(super) type OpenPlace = Place<Inferred, Unknown>;
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum Holding {
+    InPlace,
+    ByCopy,
+    Apart,
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct Provenance {
+    pub(super) root: Option<LocalId>,
+    pub(super) holding: Holding,
+}
+
+impl Provenance {
+    pub(super) const OWN: Self = Provenance {
+        root: None,
+        holding: Holding::InPlace,
+    };
+
+    pub(super) fn held(self, holding: Holding) -> Self {
+        Provenance {
+            holding: self.holding.max(holding),
+            ..self
+        }
+    }
+}
+
+pub(super) struct Bound {
+    pub(super) line: usize,
+    pub(super) local: LocalId,
+    pub(super) reference: Slot,
+    pub(super) provenance: Provenance,
+}
+
+pub(super) fn dereference(to: Slot, operand: OpenExpr) -> OpenExpr {
+    Expr {
+        ty: Inferred::Value(Value::Open(to)),
+        kind: Kind::Dereference(Box::new(operand)),
+    }
+}
+
+fn is_temporary(expr: &OpenExpr) -> bool {
+    match &expr.kind {
+        Kind::Local(_) | Kind::Dereference(_) => false,
+        Kind::Field { receiver, .. }
+        | Kind::Lookup {
+            lookup: Lookup::Element,
+            receiver,
+            ..
+        } => is_temporary(receiver),
+        _ => true,
+    }
+}
+
+fn last_value(block: &Block<Inferred, Unknown>) -> Vec<&OpenExpr> {
+    let value = block.value.as_deref().into_iter();
+    value.flat_map(last_values).collect()
+}
+
+fn last_values(expr: &OpenExpr) -> Vec<&OpenExpr> {
+    match &expr.kind {
+        Kind::Control(Control::Block(block)) => last_value(block),
+        Kind::Control(Control::If {
+            then, otherwise, ..
+        }) => [then, otherwise].into_iter().flat_map(last_value).collect(),
+        Kind::Control(Control::Match { arms, last, .. }) => {
+            let bodies = arms.iter().map(|arm| &arm.body).chain([&last.body]);
+            bodies.flat_map(last_value).collect()
+        }
+        _ => vec![expr],
+    }
+}
+
+pub(super) fn kept(line: usize) -> Error {
+    let construct = "reference that stays longer than the enum it changes is open";
+    let name = "&mut".to_string();
+    let reason = Reason::Meaning { construct, name };
+    Error { line, reason }
+}
+
+impl Inference<'_> {
+    fn provenance_of_local(&self, local: LocalId) -> Provenance {
+        Provenance {
+            root: Some(local),
+            holding: match self.copied.contains_key(&local) {
+                true => Holding::ByCopy,
+                false => Holding::InPlace,
+            },
+        }
+    }
+
+    pub(super) fn provenance_of_place(&self, place: &OpenPlace) -> Provenance {
+        match place.root {
+            Root::Itself(_) => Provenance::OWN,
+            Root::Behind(local) => self.provenance_of_local(local),
+        }
+    }
+
+    pub(super) fn provenance(&self, expr: &OpenExpr) -> Provenance {
+        match &expr.kind {
+            Kind::MutableBorrow(Lent::Place(place)) => self.provenance_of_place(place),
+            Kind::Dereference(operand) => match operand.kind {
+                Kind::Local(local) => self.provenance_of_local(local),
+                _ => self.provenance(operand),
+            },
+            Kind::Field { receiver, .. } | Kind::Lookup { receiver, .. } => {
+                self.provenance(receiver)
+            }
+            _ => Provenance::OWN,
+        }
+    }
+
+    fn is_copied(&self, expr: &OpenExpr) -> bool {
+        self.provenance(expr).holding > Holding::InPlace
+    }
+
+    pub(super) fn leaving(&self, line: usize, value: &OpenExpr) -> Result<(), Error> {
+        let mut values = last_values(value).into_iter();
+        match self.is_mutable(value.ty) && values.any(|value| self.is_copied(value)) {
+            true => Err(kept(line)),
+            false => Ok(()),
+        }
+    }
+
+    pub(super) fn staying(&self, line: usize, value: &OpenExpr) -> Result<(), Error> {
+        match value.kind {
+            Kind::Control(_) => self.leaving(line, value),
+            _ => Ok(()),
+        }
+    }
+
+    pub(super) fn is_mutable(&self, ty: Inferred) -> bool {
+        matches!(self.unknowns.found(ty), Inferred::MutableReference(_))
+    }
+
+    pub(super) fn lent(&mut self, line: usize, place: OpenPlace, to: Inferred) -> OpenExpr {
+        self.replaced(&place);
+        self.borrowed.push(place.root.local());
+        Expr {
+            ty: Inferred::MutableReference(self.unknowns.mutable_reference(line, to)),
+            kind: Kind::MutableBorrow(Lent::Place(place)),
+        }
+    }
+
+    pub(super) fn reborrowed(&mut self, local: LocalId, ty: Inferred) -> OpenExpr {
+        let steps = Vec::new();
+        let root = Root::Behind(local);
+        let place = Place { root, steps };
+        self.replaced(&place);
+        self.borrowed.push(local);
+        let kind = Kind::MutableBorrow(Lent::Place(place));
+        Expr { ty, kind }
+    }
+
+    pub(super) fn borrow(
+        &mut self,
+        (line, written): (usize, &str),
+        operand: OpenExpr,
+    ) -> Result<OpenExpr, Error> {
+        let ty = operand.ty;
+        let unsupported = |construct| {
+            let name = written.to_string();
+            let reason = Reason::Meaning { construct, name };
+            Error { line, reason }
+        };
+        if self.is_mutable(ty) {
+            return Err(unsupported("operator on a reference"));
+        }
+        if is_temporary(&operand) {
+            return Ok(Expr {
+                ty: Inferred::MutableReference(self.unknowns.mutable_reference(line, ty)),
+                kind: Kind::MutableBorrow(Lent::Value(Box::new(operand))),
+            });
+        }
+        let place = self.changed(operand);
+        let place = place.ok_or_else(|| unsupported("target of the operator"))?;
+        let mut steps = place.steps.iter();
+        let is_boxed =
+            |step: &_| matches!(step, Step::Field(field, _) if field.storage == Storage::Boxed);
+        if steps.any(is_boxed) {
+            return Err(unsupported(
+                "reference to a field through which a struct contains itself",
+            ));
+        }
+        Ok(self.lent(line, place, ty))
+    }
+
+    pub(super) fn behind(&self, unsettled: Unsettled) -> OpenExpr {
+        match self.unknowns.found(unsettled.expr().ty) {
+            Inferred::MutableReference(to) => dereference(to, unsettled.itself()),
+            Inferred::Reference(_) | Inferred::Value(_) => unsettled.itself(),
+        }
+    }
+
+    pub(super) fn rooted(
+        &mut self,
+        line: usize,
+        Expr { ty, kind }: OpenExpr,
+    ) -> Result<(Vec<OpenStatement>, OpenExpr), Error> {
+        let (before, kind) = match kind {
+            Kind::Dereference(operand)
+                if self.is_mutable(operand.ty)
+                    && !matches!(
+                        operand.kind,
+                        Kind::Local(_) | Kind::MutableBorrow(Lent::Place(_))
+                    ) =>
+            {
+                self.staying(line, &operand)?;
+                let ty = operand.ty;
+                let (stored, kind) = self.stored(*operand);
+                let operand = Box::new(Expr { ty, kind });
+                (vec![stored], Kind::Dereference(operand))
+            }
+            Kind::Field { receiver, field } => {
+                let (before, receiver) = self.rooted(line, *receiver)?;
+                let receiver = Box::new(receiver);
+                (before, Kind::Field { receiver, field })
+            }
+            Kind::Lookup {
+                lookup: Lookup::Element,
+                receiver,
+                sought,
+            } => {
+                let (before, receiver) = self.rooted(line, *receiver)?;
+                let kind = Kind::Lookup {
+                    lookup: Lookup::Element,
+                    receiver: Box::new(receiver),
+                    sought,
+                };
+                (before, kind)
+            }
+            kind => (Vec::new(), kind),
+        };
+        Ok((before, Expr { ty, kind }))
+    }
+
+    pub(super) fn on(
+        &mut self,
+        line: usize,
+        receiver: OpenExpr,
+        call: impl FnOnce(&mut Self, OpenExpr) -> Result<Evaluated, Error>,
+    ) -> Result<Evaluated, Error> {
+        let (before, receiver) = self.rooted(line, receiver)?;
+        let called = call(self, receiver)?;
+        Ok(Evaluated {
+            statements: before.into_iter().chain(called.statements).collect(),
+            end: called.end,
+        })
+    }
+
+    pub(super) fn stored(&mut self, value: OpenExpr) -> (OpenStatement, OpenKind) {
+        let local = self.hidden(value.ty);
+        self.reads.push(local);
+        let init = Some(value);
+        (Statement::Let(Let { local, init }), Kind::Local(local))
+    }
+
+    pub(super) fn as_shared(&mut self, line: usize, unsettled: Unsettled) -> OpenExpr {
+        match self.is_mutable(unsettled.expr().ty) {
+            true => {
+                let behind = self.behind(unsettled);
+                self.shared(line, behind)
+            }
+            false => unsettled.itself(),
+        }
+    }
+
+    pub(super) fn shared(&mut self, line: usize, operand: OpenExpr) -> OpenExpr {
+        Expr {
+            ty: self.unknowns.reference(line, operand.ty),
+            kind: Kind::Borrow(Box::new(operand)),
+        }
+    }
+
+    pub(super) fn subject(
+        &self,
+        line: usize,
+        value: Unsettled,
+        ty: Inferred,
+    ) -> Result<(OpenExpr, Matched), Error> {
+        self.staying(line, value.expr())?;
+        let value = self.behind(value);
+        let matched = Matched::new(ty).from(self.provenance(&value));
+        Ok((value, matched))
+    }
+
+    pub(super) fn opened_by(
+        &mut self,
+        line: usize,
+        value: OpenExpr,
+        bound: &[LocalId],
+    ) -> Result<OpenExpr, Error> {
+        let is_behind = matches!(&value.kind,
+            Kind::Dereference(operand) if self.is_mutable(operand.ty));
+        let mut changeable = self.bound.iter();
+        if is_behind || !changeable.any(|binding| bound.contains(&binding.local)) {
+            return Ok(value);
+        }
+        let ty = value.ty;
+        let borrowed = self.borrow((line, "ref mut"), value)?;
+        let kind = Kind::Dereference(Box::new(borrowed));
+        Ok(Expr { ty, kind })
+    }
+
+    pub(super) fn reassigned(
+        &self,
+        line: usize,
+        place: &OpenPlace,
+        value: &OpenExpr,
+    ) -> Result<(), Error> {
+        self.leaving(line, value)?;
+        let Root::Itself(local) = place.root else {
+            return Ok(());
+        };
+        let mut visible = self.visible.iter();
+        let is_used = visible.any(|other| {
+            let copied = self.copied.get(other);
+            copied.is_some_and(|root| *other == local || *root == Some(local))
+        });
+        match is_used {
+            false => Ok(()),
+            true => {
+                let construct = "new reference while the enum behind the old one is open for";
+                let name = self.locals[local.0].0.clone();
+                let reason = Reason::Meaning { construct, name };
+                Err(Error { line, reason })
+            }
+        }
+    }
+
+    pub(super) fn only_read(&self) -> Result<HashSet<Slot>, Error> {
+        let changes = self.changes.iter();
+        let changed: HashSet<LocalId> = changes
+            .filter_map(|root| match root {
+                Root::Itself(_) => None,
+                Root::Behind(local) => Some(*local),
+            })
+            .collect();
+        let bound = self.bound.iter().rev();
+        let changed = bound.fold(changed, |mut changed, bound| {
+            if changed.contains(&bound.local) {
+                changed.extend(bound.provenance.root);
+            }
+            changed
+        });
+        let is_changed = |bound: &&Bound| changed.contains(&bound.local);
+        let mut bound = self.bound.iter().filter(is_changed);
+        let refused = bound.find_map(|bound| {
+            let of_same = self.bound.iter().filter(|other| other.local == bound.local);
+            let construct = match bound.provenance.holding {
+                Holding::Apart => {
+                    "change through a pattern inside an enum of one variant or a struct that contains itself of"
+                }
+                Holding::ByCopy if of_same.count() > 1 => {
+                    "change through alternatives of an enum of"
+                }
+                Holding::InPlace | Holding::ByCopy => return None,
+            };
+            let line = bound.line;
+            let name = self.locals[bound.local.0].0.clone();
+            let reason = Reason::Meaning { construct, name };
+            Some(Error { line, reason })
+        });
+        if let Some(refused) = refused {
+            return Err(refused);
+        }
+        let read = self.bound.iter().filter(|bound| !is_changed(bound));
+        Ok(read.map(|bound| bound.reference).collect())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::error::{Error, Reason};
+    use crate::parse::parse;
+    use crate::program::Type;
+    use crate::resolve::resolve;
+
+    #[test]
+    fn when_leaving_with_reference_into_an_open_enum_then_returns_it_with_its_line() {
+        let cases = [
+            "if let E::A(b) = g {\nd = b; }",
+            "if let E::A(b) = g { let e = b;\nd = e; }",
+            "\nlet e = match g { E::A(b) => b, _ => d };",
+            "\nlet e = if c { d } else { match g { E::A(b) => b, _ => d } };",
+            "if let E::A(b) = g { let e = loop { break\n&mut *b; }; }",
+            "if let E::A(b) = g { let e =\nt(b); }",
+            "if let E::A(b) = g {\nu(if c { b } else { d }); }",
+            "if let E::A(b) = g {\nu({ let e = 1; b }); }",
+            "if let E::A(b) = g {\n*(if c { b } else { d }) = 1; }",
+            "if let E::A(b) = g { match\nif c { b } else { d } { e => *e = 1 } }",
+            "if let E::B(b) = g { let e =\nb.x(); }",
+            "\nlet e = match g { E::N => d, E::B(_) => d, E::A(b) => b };",
+            "let k = |v: &mut u8| {}; if let E::A(b) = g {\nk(if c { b } else { d }); }",
+            "let k = |v: &'a mut u8| -> &'a mut u8 { v }; if let E::A(b) = g { let e =\nk(b); }",
+            "if let E::A(b) = g { match *b { ref mut e =>\nd = e } }",
+            "if let E::B(b) = g { match b.n { ref mut e =>\nd = e } }",
+            "let k = |h: &'a mut E| -> &'a mut u8 { if let E::A(b) = h {\nreturn b; } panic!() };",
+        ];
+        for body in cases {
+            let source = format!(
+                "enum E {{ A(u8), B(S), N }} struct S {{ n: u8 }} impl S {{ fn x(&mut self) -> &mut u8 {{ &mut self.n }} }}
+                fn u(a: &mut u8) {{}} fn t(a: &mut u8) -> &mut u8 {{ a }}
+                fn f<'a>(c: bool, mut d: &'a mut u8, g: &'a mut E) {{ {body} }}"
+            );
+            let construct = "reference that stays longer than the enum it changes is open";
+            let name = "&mut".to_string();
+            let reason = Reason::Meaning { construct, name };
+            let expected = Err(Error { line: 4, reason });
+            assert_eq!(
+                resolve(&parse(0, &source).unwrap().items.into()),
+                expected,
+                "{body}"
+            );
+        }
+    }
+
+    #[test]
+    fn when_reassigned_with_open_enum_behind_it_then_returns_the_name() {
+        let cases = [
+            (
+                "e",
+                "if let E::A(b) = g { let mut e = b; *e = 1;\ne = d; *e = 2; }",
+            ),
+            (
+                "h",
+                "let mut h = a; if let E::A(b) = h { *b = 1;\nh = g; *h = E::N; }",
+            ),
+        ];
+        for (name, body) in cases {
+            let source = format!(
+                "enum E {{ A(u8), N }} fn f(a: &mut E, d: &mut u8, g: &mut E) {{ {body} }}"
+            );
+            let construct = "new reference while the enum behind the old one is open for";
+            let name = name.to_string();
+            let reason = Reason::Meaning { construct, name };
+            let expected = Err(Error { line: 2, reason });
+            assert_eq!(
+                resolve(&parse(0, &source).unwrap().items.into()),
+                expected,
+                "{body}"
+            );
+        }
+    }
+
+    #[test]
+    fn when_borrow_with_unsupported_operand_then_returns_construct_with_its_line() {
+        let cases = [
+            ("operator on a reference", "&", "a: &mut u8", "let b =\n&a;"),
+            (
+                "operator on a reference",
+                "&mut",
+                "mut a: &mut u8",
+                "let b =\n&mut a;",
+            ),
+            (
+                "target of the operator",
+                "&mut",
+                "a: &mut S",
+                "let b =\n&mut k(a).n;",
+            ),
+            (
+                "target of the operator",
+                "&mut",
+                "a: &u8",
+                "let b =\n&mut *a;",
+            ),
+            (
+                "target of the operator",
+                "=",
+                "a: &mut S",
+                "let mut b = 1; (\n*t(&mut a.n), b) = (1, 2);",
+            ),
+            (
+                "reference to a field through which a struct contains itself",
+                "&mut",
+                "a: &mut L",
+                "let b =\n&mut a.n;",
+            ),
+            (
+                "reference to a field through which a struct contains itself",
+                "&mut",
+                "a: &mut L",
+                "let b =\n&mut a.n.m;",
+            ),
+            ("loop over", "&mut", "a: &mut Vec<u8>", "for b in\na {}"),
+        ];
+        for (construct, name, parameters, body) in cases {
+            let source = format!(
+                "struct M {{ l: Option<&'static L>, m: u8 }} struct L {{ n: M }}
+                struct S {{ n: u8 }} fn t(a: &mut u8) -> &mut u8 {{ a }} fn k(s: &mut S) -> &mut S {{ s }}
+                fn f({parameters}) {{ {body} }}"
+            );
+            let name = name.to_string();
+            let reason = Reason::Meaning { construct, name };
+            let expected = Err(Error { line: 4, reason });
+            assert_eq!(
+                resolve(&parse(0, &source).unwrap().items.into()),
+                expected,
+                "{body}"
+            );
+        }
+    }
+
+    #[test]
+    fn when_only_read_with_change_that_no_copy_can_store_back_then_returns_the_name() {
+        let alternatives = "change through alternatives of an enum of";
+        let one_variant = "change through a pattern inside an enum of one variant or a struct that contains itself of";
+        let cases = [
+            (
+                alternatives,
+                "b",
+                "a: &mut (E, u8)",
+                "let ((\nE::A(b), _) | (E::N, b)) = a; *b = 1;",
+            ),
+            (
+                alternatives,
+                "b",
+                "a: &mut (E, u8)",
+                "let ((E::N, b) | (\nE::A(b), _)) = a; *b = 1;",
+            ),
+            (one_variant, "b", "a: &mut O", "let\nO::A(b) = a; *b = 1;"),
+            (
+                one_variant,
+                "b",
+                "a: &mut O",
+                "let\nO::A(b) = a; let c = b; *c = 1;",
+            ),
+            (
+                one_variant,
+                "m",
+                "a: &mut L",
+                "let L { n: M {\nm, .. } } = a; *m = 1;",
+            ),
+            (one_variant, "n", "a: &mut L", "let L {\nn } = a; n.m = 1;"),
+        ];
+        for (construct, name, parameters, body) in cases {
+            let source = format!(
+                "enum E {{ A(u8), N }} enum O {{ A(u8) }} struct M {{ l: Option<&'static L>, m: u8 }} struct L {{ n: M }}
+                fn f({parameters}) {{ {body} }}"
+            );
+            let name = name.to_string();
+            let reason = Reason::Meaning { construct, name };
+            let expected = Err(Error { line: 3, reason });
+            assert_eq!(
+                resolve(&parse(0, &source).unwrap().items.into()),
+                expected,
+                "{body}"
+            );
+        }
+    }
+
+    #[test]
+    fn when_only_read_with_each_use_then_returns_the_type_of_the_binding() {
+        let cases = [
+            ("*b = 1;", true),
+            ("*b += 1;", true),
+            ("u(b);", true),
+            ("u(&mut *b);", true),
+            ("let c = b; *c = 1;", true),
+            ("let c = &mut *b; *c = 1;", true),
+            ("let mut c = || *b = 1; c();", true),
+            ("match b { 1 => {} c => *c = 1 }", true),
+            ("let c = *b;", false),
+            ("let c = *b == 1;", false),
+            ("match b { 1 => {} c => { *c == 1; } }", false),
+            ("r(b);", false),
+            ("", false),
+        ];
+        for (body, is_changed) in cases {
+            for (ty, pattern) in [
+                ("E", "E::A(b)"),
+                ("Option<u8>", "Some(b)"),
+                ("(u8, bool)", "(b, true)"),
+            ] {
+                let source = format!(
+                    "enum E {{ A(u8), N }} fn f(a: &mut {ty}) {{ if let {pattern} = a {{ {body} }} }}
+                    fn u(a: &mut u8) {{}} fn r(a: &u8) {{}}"
+                );
+                let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
+                let found = &program.functions[0].locals[1].ty;
+                let is_mutable = matches!(found, Type::MutableReference(_));
+                assert_eq!(is_mutable, is_changed, "{pattern} {body}");
+            }
+        }
+    }
+
+    #[test]
+    fn when_unsettled_with_each_use_then_returns_whether_it_changes_the_binding() {
+        let cases = [
+            ("let c = *b == *d;", false),
+            ("let c = b.clone();", false),
+            ("let c = (*b).clone();", false),
+            ("let c = b.n;", false),
+            ("let c = b.v[0];", false),
+            ("let c = b.v.len();", false),
+            ("let c = b.p();", false),
+            ("let c = (*b).p();", false),
+            ("let c = S::p(b);", false),
+            ("let c = b == d;", false),
+            ("let c = d == b;", false),
+            ("let c = |e| e == b; c(d);", false),
+            ("let c: &S = b;", false),
+            ("let S { n, .. } = b;", false),
+            ("let S { n, .. }: &mut S = b;", false),
+            ("let S { n: 1, .. } = b else { return; };", false),
+            ("if let S { n: 1, .. } = b {}", false),
+            ("let c = matches!(b, S { n: 1, .. });", false),
+            ("match b { S { n: 1, .. } => {} _ => {} }", false),
+            ("r(b);", false),
+            ("let c = |e: &S| {}; c(b);", false),
+            ("b.q();", true),
+            ("S::q(b);", true),
+            ("u(b);", true),
+            ("let c = |e: &mut S| {}; c(b);", true),
+            ("let c = b;", true),
+            ("let c: &mut S = b;", true),
+            ("let S { n, .. } = b; *n = 1;", true),
+            ("let 1 = k else { u(b); return; };", true),
+            ("let 1 = *k else { b.q(); return; };", true),
+        ];
+        for (body, is_changed) in cases {
+            let source = format!(
+                "#[derive(Clone, PartialEq)] struct S {{ n: u8, v: Vec<u8> }}
+                impl S {{ fn p(&self) -> u8 {{ 1 }} fn q(&mut self) {{}} }} enum E {{ A(S), N }}
+                fn u(a: &mut S) {{}} fn r(a: &S) {{}}
+                fn f(a: &mut E, d: &mut S, k: &mut u8) {{ if let E::A(b) = a {{ {body} }} }}"
+            );
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
+            let mut locals = program.functions.last().unwrap().locals.iter();
+            let found = locals.find(|local| local.name == "b").unwrap();
+            let is_mutable = matches!(found.ty, Type::MutableReference(_));
+            assert_eq!(is_mutable, is_changed, "{body}");
+        }
+    }
+
+    #[test]
+    fn when_unsettled_with_each_type_then_returns_a_binding_that_is_only_read() {
+        let cases = [
+            ("usize", "let c = m.get(b);"),
+            ("usize", "let c = format!(\"{b}\");"),
+            ("usize", "let c = v[*b];"),
+            ("String", "t(b);"),
+            ("Vec<u8>", "s(b);"),
+        ];
+        for (ty, body) in cases {
+            let source = format!(
+                "enum E {{ A({ty}), N }} fn t(a: &str) {{}} fn s(a: &[u8]) {{}}
+                fn f(a: &mut E, m: &std::collections::HashMap<usize, u8>, v: &[u8]) {{
+                    if let E::A(b) = a {{ {body} }}
+                }}"
+            );
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
+            let mut locals = program.functions.last().unwrap().locals.iter();
+            let found = locals.find(|local| local.name == "b").unwrap();
+            assert!(matches!(found.ty, Type::Reference(_)), "{body}");
+        }
+    }
+
+    #[test]
+    fn when_as_shared_with_each_place_that_expects_a_shared_one_then_returns_program() {
+        let cases = [
+            "let b: &str = t;",
+            "let b: &String = t;",
+            "let b: &[u8] = v;",
+            "let b: &Vec<u8> = v;",
+            "g(t);",
+            "h(v);",
+            "let b = &*t; g(b);",
+            "t == \"a\" && *t == \"a\";",
+            "*n + 1 < *n * 2;",
+        ];
+        for body in cases {
+            let source = format!(
+                "fn g(a: &str) {{}} fn h(a: &[u8]) {{}}
+                fn f(t: &mut String, v: &mut Vec<u8>, n: &mut u8) {{ {body} }}"
+            );
+            let program = resolve(&parse(0, &source).unwrap().items.into());
+            assert!(program.is_ok(), "{body}: {program:?}");
+        }
+    }
+
+    #[test]
+    fn when_opened_by_with_changes_only_in_the_arms_then_returns_the_subject_itself() {
+        let cases = [
+            (
+                "match *a { 1 => { match b { Some(c) => *c = 1, _ => {} } } _ => {} }",
+                true,
+            ),
+            (
+                "match *a { 1 => { if let Some(c) = b { *c = 1; } } _ => {} }",
+                true,
+            ),
+            ("match *a { ref mut c => *c = 1 }", false),
+            ("if let ref mut c = *a { *c = 1; }", false),
+            ("let ref mut c = *a; *c = 1;", false),
+            ("let (ref mut c) = *a else { return; }; *c = 1;", false),
+        ];
+        for (body, is_resolved) in cases {
+            let source = format!("fn f(a: &u8, b: &mut Option<u8>) {{ {body} }}");
+            let program = resolve(&parse(0, &source).unwrap().items.into());
+            assert_eq!(program.is_ok(), is_resolved, "{body}: {program:?}");
+        }
+    }
+}

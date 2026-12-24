@@ -876,7 +876,7 @@ fn named(types: Types<'_>, written: &[syntax::Field]) -> Result<Vec<Field>, Erro
                 name: ExportedName::from(field.name.text.as_str()),
                 storage: Storage::Direct,
             },
-            ty: ty(types, &field.ty)?,
+            ty: without_mutable((field.ty.line(), &field.name.text), ty(types, &field.ty)?)?,
         })
     });
     fields.collect()
@@ -891,7 +891,7 @@ fn positional(types: Types<'_>, written: &[syntax::Type]) -> Result<Vec<Field>, 
                 name: ExportedName::unnamed(position),
                 storage: Storage::Direct,
             },
-            ty: ty(types, written)?,
+            ty: without_mutable((written.line(), &position.to_string()), ty(types, written)?)?,
         })
     });
     fields.collect()
@@ -1173,6 +1173,7 @@ fn defined(ty: &Type) -> Vec<TypeId> {
         | Type::String
         | Type::Object(_)
         | Type::Parameter(_)
+        | Type::MutableReference(_)
         | Type::Unit
         | Type::Vec(_)
         | Type::Slice(_)
@@ -1194,6 +1195,7 @@ fn contained(ty: &Type) -> Vec<TypeId> {
         | Type::String
         | Type::Object(_)
         | Type::Parameter(_)
+        | Type::MutableReference(_)
         | Type::Unit
         | Type::Option(_)
         | Type::Result(..)
@@ -1230,7 +1232,8 @@ fn ty(types: Types<'_>, written: &syntax::Type) -> Result<Type, Error> {
         }
     };
     let too_large = "size of the type inside";
-    let inside = |(line, name), inside: Type| {
+    let inside = |(line, name): (usize, String), inside: Type| {
+        let inside = without_mutable((line, &name), inside)?;
         inside.inside().map_err(|TooManyParts| {
             let construct = too_large;
             let reason = Reason::Meaning { construct, name };
@@ -1271,6 +1274,38 @@ fn ty(types: Types<'_>, written: &syntax::Type) -> Result<Type, Error> {
             let to = inside((*line, "&".to_string()), tuple(*line, parts)?)?;
             Ok(Type::Reference(to))
         }
+        syntax::Type::MutableReference { line, to } => {
+            let refused = |name: &str| {
+                let construct = "mutable reference to";
+                let name = name.to_string();
+                let reason = Reason::Meaning { construct, name };
+                let line = *line;
+                Err(Error { line, reason })
+            };
+            let to = match &**to {
+                syntax::Type::Value(named)
+                    if named.name.segments() == ["str"] && named.arguments.is_empty() =>
+                {
+                    return refused("str");
+                }
+                syntax::Type::Object(_) => return refused("dyn"),
+                to => ty(types, to)?,
+            };
+            let to = inside((*line, "&mut".to_string()), to)?;
+            Ok(Type::MutableReference(to))
+        }
+    }
+}
+
+fn without_mutable((line, holder): (usize, &str), inside: Type) -> Result<Type, Error> {
+    match inside {
+        Type::MutableReference(_) => {
+            let construct = "mutable reference inside";
+            let name = holder.to_string();
+            let reason = Reason::Meaning { construct, name };
+            Err(Error { line, reason })
+        }
+        inside => Ok(inside),
     }
 }
 
@@ -1314,7 +1349,7 @@ fn type_of_item(
         Error { line, reason }
     };
     let inside = |ty: Type| {
-        let inside = ty.inside();
+        let inside = without_mutable((name.line, &name.to_string()), ty)?.inside();
         inside.map_err(|TooManyParts| unsupported("size of the type inside"))
     };
     let argument = |written| inside(ty(types, written)?);
@@ -4096,6 +4131,79 @@ mod tests {
             let source = format!("struct P {{ a: u8 }} fn f(a: {ty}) -> {ty} {{ {value} }}");
             let program = resolve(&parse(0, &source).unwrap().items.into());
             assert!(program.is_ok(), "{ty}: {program:?}");
+        }
+    }
+
+    #[test]
+    fn when_resolve_with_unsupported_mutable_reference_then_returns_construct_with_its_line() {
+        let to = "mutable reference to";
+        let inside = "mutable reference inside";
+        let cases = [
+            ("fn f(a:\n&mut str) {}", to, "str"),
+            ("fn f(a:\n&mut dyn T) {}", to, "dyn"),
+            ("fn f(a:\nOption<&mut u8>) {}", inside, "Option"),
+            ("fn f(a:\nVec<&mut u8>) {}", inside, "Vec"),
+            ("fn f(a:\nResult<u8, &mut u8>) {}", inside, "Result"),
+            ("fn f(a:\n(&mut u8, u8)) {}", inside, "(_, _)"),
+            ("fn f(a:\n&(u8, &mut u8)) {}", inside, "(_, _)"),
+            ("fn f(a:\n&mut &mut u8) {}", inside, "&mut"),
+            ("fn f(a:\n&[&mut u8]) {}", inside, "&[_]"),
+            ("fn f(a:\nG<&mut u8>) {}", inside, "G"),
+            (
+                "fn f() ->\nOption<&'static mut u8> { None }",
+                inside,
+                "Option",
+            ),
+            ("struct Q<'a> { a:\n&'a mut u8 }", inside, "a"),
+            ("struct Q<'a>(u8,\n&'a mut u8);", inside, "1"),
+            ("enum Q<'a> { A { a:\n&'a mut u8 } }", inside, "a"),
+            (
+                "impl From<\n&mut u8> for S { fn from(a: &mut u8) -> S { S } }",
+                inside,
+                "From",
+            ),
+            ("fn f(a: &mut u8) {\nlet b = Some(a); }", inside, "Some"),
+            ("fn f(a: &mut u8) {\nlet b = (a, 1); }", inside, "(..)"),
+            ("fn f(a: &mut u8) {\nlet b = vec![a]; }", inside, "Vec"),
+            ("fn f(a: &mut u8) {\ng(a); }", inside, "X"),
+            (
+                "fn f(a: &mut u8) { let mut b =\nNone; b = Some(a); }",
+                inside,
+                "None",
+            ),
+        ];
+        for (item, construct, name) in cases {
+            let source =
+                format!("trait T {{}} struct S; struct G<X> {{ x: X }} fn g<X>(x: X) {{}} {item}");
+            let name = name.to_string();
+            let reason = Reason::Meaning { construct, name };
+            let expected = Err(Error { line: 2, reason });
+            assert_eq!(
+                resolve(&parse(0, &source).unwrap().items.into()),
+                expected,
+                "{item}"
+            );
+        }
+    }
+
+    #[test]
+    fn when_resolve_with_mutable_reference_then_returns_its_type() {
+        let byte = Rc::new(Type::Integer(Integer::U8));
+        let cases = [
+            ("&mut u8", Type::Integer(Integer::U8)),
+            ("&mut String", Type::String),
+            ("&mut Vec<u8>", Type::Vec(Rc::clone(&byte))),
+            ("&mut Option<u8>", Type::Option(Rc::clone(&byte))),
+            ("&mut &u8", Type::Reference(byte)),
+        ];
+        for (ty, to) in cases {
+            let source = format!("fn f<'a>(a: &'a mut u8, b: {ty}) -> &'a mut u8 {{ a }}");
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
+            let found = &program.functions[0];
+            let expected = Type::MutableReference(Rc::new(to));
+            assert_eq!(found.locals[1].ty, expected, "{ty}");
+            let of_byte = Type::MutableReference(Rc::new(Type::Integer(Integer::U8)));
+            assert_eq!(found.result, Some(of_byte), "{ty}");
         }
     }
 }

@@ -353,7 +353,7 @@ impl Context<'_> {
             Type::Defined(id, _) => self.declarations[id.0].rust_name.text.clone(),
             Type::Object(_) => "dyn".to_string(),
             Type::Parameter(id) => self.parameters[id.0].name.written().to_string(),
-            Type::Reference(to) => self.name(to),
+            Type::Reference(to) | Type::MutableReference(to) => self.name(to),
             Type::Option(_) => "Option".to_string(),
             Type::Result(..) => "Result".to_string(),
             Type::Vec(_) => "Vec".to_string(),
@@ -450,7 +450,11 @@ impl Context<'_> {
             | Type::Tuple(_) => true,
             Type::Defined(id, _) => !self.sharing.when_compared.contains(id),
             Type::Parameter(id) => self.parameters[id.0].constraint.ability > Ability::Any,
-            Type::Vec(_) | Type::Slice(_) | Type::HashMap(..) | Type::Function { .. } => false,
+            Type::MutableReference(_)
+            | Type::Vec(_)
+            | Type::Slice(_)
+            | Type::HashMap(..)
+            | Type::Function { .. } => false,
         };
         let mut inside = ty.inside_of().into_iter();
         match is_plain {

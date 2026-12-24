@@ -32,6 +32,7 @@ impl Support<'_> {
                 | Type::Str
                 | Type::String
                 | Type::Object(_)
+                | Type::MutableReference(_)
                 | Type::Unit
                 | Type::Function { .. },
                 _,
@@ -265,7 +266,7 @@ impl Support<'_> {
             Some(go::Statement::Assign {
                 place: go::Target::Field {
                     of: Box::new(receiver.clone().into()),
-                    field: field.name.clone(),
+                    field: go::Member::Exported(field.name.clone()),
                 },
                 value: match field.storage {
                     Storage::Direct => value,

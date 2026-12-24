@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use crate::go::Expr;
 use crate::names::LocalName;
@@ -7,6 +7,7 @@ use crate::names::LocalName;
 pub(super) struct Changes {
     made: usize,
     last: HashMap<LocalName, usize>,
+    pointers: HashSet<LocalName>,
 }
 
 #[derive(Clone, Copy)]
@@ -22,10 +23,15 @@ impl Changes {
         self.last.insert(changed, self.made);
     }
 
+    pub(super) fn pointing(&mut self, pointer: LocalName) {
+        self.pointers.insert(pointer);
+    }
+
     pub(super) fn reach(&self, read_at: Moment, value: &Expr) -> bool {
         let Moment(read_at) = read_at;
         read_at < self.made
             && value.any(&|part| match part {
+                Expr::Pointee(name) if self.pointers.contains(name) => true,
                 Expr::Local(name) | Expr::Pointee(name) => {
                     self.last.get(name).is_some_and(|last| *last > read_at)
                 }
@@ -59,6 +65,29 @@ mod tests {
             let read_at = changes.now();
             after.iter().for_each(|name| changes.add((*name).clone()));
             assert_eq!(changes.reach(read_at, &value), expected, "{after:?}");
+        }
+    }
+
+    #[test]
+    fn when_reach_with_pointer_then_returns_whether_a_change_may_be_behind_it() {
+        let mut scope = Scope::default();
+        let [pointer, other] = ["a", "b"].map(|name| scope.introduce(name));
+        let cases = [
+            (vec![], &other, false),
+            (vec![], &pointer, true),
+            (vec![&other], &other, false),
+            (vec![&pointer], &other, true),
+        ];
+        for (pointing, changed, expected) in cases {
+            let mut changes = Changes::default();
+            pointing
+                .iter()
+                .for_each(|name| changes.pointing((*name).clone()));
+            let read_at = changes.now();
+            changes.add(changed.clone());
+            let value = Expr::Pointee(pointer.clone());
+            let found = changes.reach(read_at, &value);
+            assert_eq!(found, expected, "{pointing:?} {changed:?}");
         }
     }
 }
