@@ -782,6 +782,32 @@ mod tests {
             ),
             ("!matches!(a, None)", "return a.some"),
             (
+                "b || matches!(&a, Some(1))",
+                "return b || a.some && a.value == 1",
+            ),
+            (
+                "b || matches!(*p, (1, Some(2)))",
+                "return b || p.Field0 == 1 && p.Field1.some && p.Field1.value == 2",
+            ),
+            (
+                "b || matches!((a, g(1)), (Some(1), None))",
+                "if b {
+                    return true
+                } else {
+                    var option Option[uint8] = G(1)
+                    return a.some && a.value == 1 && !option.some
+                }",
+            ),
+            (
+                "b && matches!(o, Some(E::A(_)) | None)",
+                "if b {
+                    _, isEA := o.value.(EA)
+                    return o.some && isEA || !o.some
+                } else {
+                    return false
+                }",
+            ),
+            (
                 "matches!(g(1), Some(x) if x > 1)",
                 "var option Option[uint8] = G(1)
                 return option.some && option.value > 1",
@@ -845,7 +871,7 @@ mod tests {
         for (body, expected) in cases {
             let source = format!(
                 "enum E {{ A(u8), B }} fn g(a: u8) -> Option<u8> {{ None }}
-                fn f(a: Option<u8>, r: Result<u8, u8>, e: &E, b: bool) -> bool {{ {body} }}"
+                fn f(a: Option<u8>, r: Result<u8, u8>, e: &E, b: bool, p: &(u8, Option<u8>), o: &Option<E>) -> bool {{ {body} }}"
             );
             let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
             let package = format!("p{}", RandomState::new().hash_one("package"));
@@ -857,5 +883,14 @@ mod tests {
             let expected: Vec<&str> = expected.lines().map(str::trim).collect();
             assert_eq!(found, expected, "{body}");
         }
+    }
+
+    #[test]
+    fn when_matches_with_changeable_receiver_then_returns_a_condition_on_what_it_points_to() {
+        let source = "enum E { A, B } impl E { fn f(&mut self) -> bool { matches!(self, E::A) } }";
+        let program = resolve(&parse(0, source).unwrap().items.into()).unwrap();
+        let package = format!("p{}", RandomState::new().hash_one("package"));
+        let file = lower(&package.parse().unwrap(), &program).files[&ModuleId::ROOT].to_string();
+        assert!(file.contains("{\n\treturn *self == EA\n}"), "{file}");
     }
 }
