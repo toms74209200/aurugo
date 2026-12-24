@@ -102,7 +102,11 @@ impl<'a> Inference<'a> {
                 let returned = Returned::OptionOf(Inferred::Value(Value::Slice(element)));
                 (returned, Kind::Borrow(receiver))
             }
-            ("cloned" | "copied", [], Inferred::Reference(to)) => {
+            ("copied", [], Inferred::Reference(to)) => {
+                let ty = Inferred::Value(Value::Open(to));
+                (Returned::OptionOf(ty), Kind::Dereference(receiver))
+            }
+            ("cloned", [], Inferred::Reference(to)) => {
                 let (derived, ty) = (Derived::Clone, Inferred::Value(Value::Open(to)));
                 self.obligations.push(Obligation { line, derived, ty });
                 (Returned::OptionOf(ty), Kind::Clone(receiver))
