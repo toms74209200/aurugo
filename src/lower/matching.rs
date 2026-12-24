@@ -83,7 +83,7 @@ impl<'a> Selection<'a> {
     }
 }
 
-struct Assertion {
+pub(super) struct Assertion {
     subject: go::Expr,
     variant: go::Instance,
     value: LocalName,
@@ -97,17 +97,17 @@ enum Used {
 }
 
 #[derive(Default)]
-struct Assertions {
+pub(super) struct Assertions {
     made: Vec<Assertion>,
     known: HashMap<ExportedName, Vec<usize>>,
 }
 
 impl Assertions {
-    fn read(&self) -> impl Iterator<Item = &go::Expr> {
+    pub(super) fn read(&self) -> impl Iterator<Item = &go::Expr> {
         self.made.iter().map(|assertion| &assertion.subject)
     }
 
-    fn asserted(self) -> Vec<go::Statement> {
+    pub(super) fn asserted(self) -> Vec<go::Statement> {
         let made = self.made.into_iter();
         let made = made.map(|assertion| go::Statement::Assert {
             value: match assertion.used {
@@ -122,7 +122,7 @@ impl Assertions {
     }
 }
 
-struct Test {
+pub(super) struct Test {
     parts: AtLeastOne<Part>,
     bindings: Vec<(LocalId, go::Expr)>,
 }
@@ -170,7 +170,7 @@ impl Test {
         bindings.chain(inside).collect()
     }
 
-    fn read(&self) -> Vec<&go::Expr> {
+    pub(super) fn read(&self) -> Vec<&go::Expr> {
         let bindings = self.bindings.iter().map(|(_, place)| place);
         let parts = self.parts.iter().flat_map(|part| match part {
             Part::Condition(condition) => vec![condition],
@@ -179,7 +179,7 @@ impl Test {
         parts.chain(bindings).collect()
     }
 
-    fn places(&self) -> Vec<&(LocalId, go::Expr)> {
+    pub(super) fn places(&self) -> Vec<&(LocalId, go::Expr)> {
         let inside = self.inside().flat_map(AtLeastOne::iter);
         let inside = inside.flat_map(Test::places);
         self.bindings.iter().chain(inside).collect()
@@ -191,7 +191,7 @@ impl AtLeastOne<Test> {
         self.borrowed().map(Test::condition)
     }
 
-    fn conjunction(&self) -> AtLeastOne<go::Expr> {
+    pub(super) fn conjunction(&self) -> AtLeastOne<go::Expr> {
         if self.more.is_empty() {
             return self.first.conditions();
         }
@@ -266,7 +266,7 @@ impl<'t> From<&'t Found> for Bindings<'t> {
     }
 }
 
-fn conjuncts(condition: go::Expr) -> AtLeastOne<go::Expr> {
+pub(super) fn conjuncts(condition: go::Expr) -> AtLeastOne<go::Expr> {
     let only = |first| AtLeastOne {
         first,
         more: Vec::new(),
@@ -303,10 +303,11 @@ fn can_be_impossible(case: &Case<Type>) -> bool {
 pub(super) enum Reading {
     Stored,
     InPlace,
+    WhereItStands,
 }
 
 #[derive(Clone, Copy)]
-enum Introduction {
+pub(super) enum Introduction {
     New,
     Declared,
 }
@@ -463,11 +464,14 @@ impl Lowering<'_, '_> {
                     value: go::Expr::Struct { item, fields },
                 }
             }
+            (value, _) if matches!(reading, Reading::WhereItStands) && value.is_place() => {
+                Lifted { before, value }
+            }
             (value, of) => {
                 let lifted = Lifted { before, value };
                 let (name, before) = match reading {
                     Reading::Stored => self.stored(name_of_value(of), of, lifted),
-                    Reading::InPlace => self.local(of, lifted),
+                    Reading::InPlace | Reading::WhereItStands => self.local(of, lifted),
                 };
                 let value = go::Expr::Local(name);
                 Lifted { before, value }
@@ -728,7 +732,7 @@ impl Lowering<'_, '_> {
         }
     }
 
-    fn tests(
+    pub(super) fn tests(
         &mut self,
         assertions: &mut Assertions,
         cases: &AtLeastOne<Case<Type>>,
@@ -887,7 +891,7 @@ impl Lowering<'_, '_> {
         (assertion.value.clone(), assertion.holds.clone())
     }
 
-    fn alternatives(
+    pub(super) fn alternatives(
         &mut self,
         tests: &AtLeastOne<Test>,
         introduction: Introduction,
@@ -933,7 +937,7 @@ impl Lowering<'_, '_> {
         bindings.into_iter().chain(inside).collect()
     }
 
-    fn bind(
+    pub(super) fn bind(
         &mut self,
         local: LocalId,
         value: go::Expr,
@@ -960,7 +964,7 @@ impl Lowering<'_, '_> {
         }
     }
 
-    fn introduced(&mut self, local: LocalId) -> (LocalName, go::Type) {
+    pub(super) fn introduced(&mut self, local: LocalId) -> (LocalName, go::Type) {
         let source = &self.locals[local.0];
         let name = self.scope.introduce(&source.name);
         self.names.insert(local, name.clone());
@@ -1005,7 +1009,10 @@ pub(super) fn part(of: &go::Expr, path: &[StoredField]) -> go::Expr {
     }
 }
 
-fn unread<'a>(place: &go::Expr, read: impl Iterator<Item = &'a go::Expr>) -> Vec<go::Statement> {
+pub(super) fn unread<'a>(
+    place: &go::Expr,
+    read: impl Iterator<Item = &'a go::Expr>,
+) -> Vec<go::Statement> {
     let read: HashSet<_> = read.flat_map(go::Expr::locals).collect();
     let stored = place.locals().into_iter();
     let unread = stored.filter(|variable| !read.contains(variable));

@@ -1,1 +1,1 @@
-line 2: unsupported: method of a Result `unwrap`
+line 3: unsupported: method of a Result `unwrap_or_default`

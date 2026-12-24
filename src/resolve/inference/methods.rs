@@ -19,7 +19,7 @@ pub(super) struct Sought {
     pub(super) expected: Inferred,
 }
 
-enum Returned {
+pub(super) enum Returned {
     Value(Value),
     OptionOf(Inferred),
 }
@@ -243,8 +243,13 @@ impl<'a> Inference<'a> {
             }
             (Value::Char, _, _) => return Err(unsupported("method of a char")),
             (Value::Unit | Value::Tuple(_), _, _) => return Err(unsupported("method of a tuple")),
-            (Value::Option(_), _, _) => return Err(unsupported("method of an Option")),
-            (Value::Result(..), _, _) => return Err(unsupported("method of a Result")),
+            (Value::Option(inside), _, arguments) => {
+                self.method_of_option(&method.name, receiver, inside, arguments)?
+            }
+            (Value::Result(done, failed), _, arguments) => {
+                let inside = [done, failed];
+                self.method_of_result(&method.name, receiver, inside, arguments)?
+            }
         };
         let value = match returned {
             Returned::Value(value) => value,

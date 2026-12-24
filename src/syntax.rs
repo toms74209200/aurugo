@@ -290,7 +290,13 @@ pub(crate) enum Statement {
 pub(crate) struct Let {
     pub(crate) pattern: Box<Pattern>,
     pub(crate) ty: Option<Type>,
-    pub(crate) init: Option<Expr>,
+    pub(crate) init: Option<Init>,
+}
+
+#[derive(Debug, PartialEq)]
+pub(crate) struct Init {
+    pub(crate) value: Expr,
+    pub(crate) otherwise: Option<Block>,
 }
 
 #[derive(Debug, PartialEq)]
@@ -380,7 +386,7 @@ pub(crate) enum Kind {
         line: usize,
     },
     If {
-        condition: Box<Expr>,
+        conditions: Box<AtLeastOne<Condition>>,
         then: Block,
         otherwise: Block,
     },
@@ -414,9 +420,21 @@ pub(crate) enum Kind {
 }
 
 #[derive(Debug, PartialEq)]
+pub(crate) enum Condition {
+    Holds(Expr),
+    Matches(Box<Matched>),
+}
+
+#[derive(Debug, PartialEq)]
+pub(crate) struct Matched {
+    pub(crate) alternatives: AtLeastOne<Pattern>,
+    pub(crate) value: Expr,
+}
+
+#[derive(Debug, PartialEq)]
 pub(crate) enum LoopForm {
     Endless,
-    While(Box<Expr>),
+    While(Box<AtLeastOne<Condition>>),
     For {
         pattern: Box<AtLeastOne<Pattern>>,
         over: Over,
@@ -443,6 +461,10 @@ pub(crate) enum Macro {
         message: Message,
     },
     Panic(Message),
+    Matches {
+        matched: Box<Matched>,
+        guard: Option<Box<Expr>>,
+    },
     Other(String),
 }
 

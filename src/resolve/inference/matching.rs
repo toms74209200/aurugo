@@ -102,13 +102,6 @@ impl Pattern<Inferred> {
         }
     }
 
-    fn first_binding(&self) -> Option<LocalId> {
-        match self {
-            Pattern::Anything(bindings) => bindings.first().map(|binding| binding.local),
-            Pattern::Cases(cases) => cases.iter().find_map(Case::first_binding),
-        }
-    }
-
     fn meets(&self, other: &Self) -> bool {
         match (self, other) {
             (Pattern::Anything(_), _) | (_, Pattern::Anything(_)) => true,
@@ -125,17 +118,6 @@ impl AtLeastOne<Case<Inferred>> {
 }
 
 impl Case<Inferred> {
-    fn first_binding(&self) -> Option<LocalId> {
-        match self {
-            Case::Constant(_) | Case::Range(_) => None,
-            Case::Constructed(constructed) => constructed.payload()?.first_binding(),
-            Case::Variant {
-                bindings, inside, ..
-            } => first_binding(bindings, inside),
-            Case::Parts { bindings, inside } => first_binding(bindings, inside.iter()),
-        }
-    }
-
     fn floats<F: Copy + PartialOrd>(&self, nearest: impl Fn(&Decimal) -> F) -> Option<Range<F>> {
         match self {
             Case::Constant(Constant::Float(value)) => Some(Range::only(nearest(value))),
@@ -194,17 +176,6 @@ impl Case<Inferred> {
             _ => true,
         }
     }
-}
-
-fn first_binding<'a>(
-    bindings: &[Binding],
-    inside: impl IntoIterator<Item = &'a Inside<Inferred>>,
-) -> Option<LocalId> {
-    let cases = inside
-        .into_iter()
-        .flat_map(|Inside { cases, .. }| cases.iter());
-    let bound = bindings.iter().map(|binding| binding.local);
-    bound.chain(cases.filter_map(Case::first_binding)).next()
 }
 
 fn meet_inside<'a>(
@@ -491,15 +462,13 @@ impl Inference<'_> {
         expected: Option<Inferred>,
     ) -> Result<WrittenArm, Error> {
         let outside = self.visible.len();
-        let guard = source.guard.as_ref();
-        let overlaps = guard.map(|_| Vec::new());
-        let overlaps_outside = std::mem::replace(&mut self.overlaps, overlaps);
-        let pattern = self.pattern(&source.alternatives, Matched::new(subject), outside)?;
-        let overlaps = std::mem::replace(&mut self.overlaps, overlaps_outside);
         let reads_before = std::mem::take(&mut self.reads);
-        let guard = guard.zip(overlaps);
-        let guard = guard.map(|(guard, overlaps)| self.guard(guard, &overlaps, outside));
-        let guard = guard.transpose()?;
+        let guard = source.guard.as_ref();
+        let (pattern, guard) = self.guarded(&source.alternatives, guard, subject)?;
+        let bound = &self.visible[outside..];
+        self.read_in_guards
+            .extend(self.reads.iter().filter(|read| bound.contains(read)));
+        self.reads.retain(|read| !bound.contains(read));
         let body = self.evaluated(&source.value, expected)?;
         let reads = std::mem::replace(&mut self.reads, reads_before);
         self.visible.truncate(outside);
@@ -512,11 +481,26 @@ impl Inference<'_> {
         })
     }
 
+    pub(super) fn guarded(
+        &mut self,
+        alternatives: &AtLeastOne<syntax::Pattern>,
+        guard: Option<&syntax::Expr>,
+        subject: Inferred,
+    ) -> Result<(Pattern<Inferred>, Option<Box<OpenExpr>>), Error> {
+        let outside = self.visible.len();
+        let overlaps = guard.map(|_| Vec::new());
+        let overlaps_outside = std::mem::replace(&mut self.overlaps, overlaps);
+        let pattern = self.pattern(alternatives, Matched::new(subject), outside)?;
+        let overlaps = std::mem::replace(&mut self.overlaps, overlaps_outside);
+        let guard = guard.zip(overlaps);
+        let guard = guard.map(|(guard, overlaps)| self.guard(guard, &overlaps));
+        Ok((pattern, guard.transpose()?))
+    }
+
     fn guard(
         &mut self,
         source: &syntax::Expr,
         overlaps: &[Overlap],
-        outside: usize,
     ) -> Result<Box<OpenExpr>, Error> {
         let guard = self.typed(source, Inferred::Value(Value::Bool))?;
         let mut overlaps = overlaps.iter();
@@ -528,10 +512,6 @@ impl Inference<'_> {
             let line = overlap.line;
             return Err(Error { line, reason });
         }
-        let bound = &self.visible[outside..];
-        self.read_in_guards
-            .extend(self.reads.iter().filter(|read| bound.contains(read)));
-        self.reads.retain(|read| !bound.contains(read));
         Ok(Box::new(guard))
     }
 
@@ -1533,6 +1513,19 @@ mod tests {
                 "{arms}"
             );
         }
+    }
+
+    #[test]
+    fn when_matching_with_guard_that_is_never_reached_then_returns_no_binding_only_it_reads() {
+        let programs = ["_ => 0", "_ => 0, _ if c > 1 => 1"].map(|arms| {
+            let source = format!(
+                "fn f(a: Option<u8>, b: u8) -> u8 {{
+                    match a {{ Some(c) => match b {{ {arms} }}, None => 2 }}
+                }}"
+            );
+            resolve(&parse(0, &source).unwrap().items.into()).unwrap()
+        });
+        assert_eq!(programs[0], programs[1]);
     }
 
     #[test]

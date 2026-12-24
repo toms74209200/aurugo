@@ -36,11 +36,12 @@ mod tests {
         Ordering, Range, Sign, Stream,
     };
     use crate::syntax::{
-        Argument, Arm, Block, Bound, BoundArgument, Bounded, Capture, Content, Definition,
-        Elements, Expr, Field, Fields, Function, Generics, Imported, Kind, Let, Listed, Literal,
-        LoopForm, Macro, Message, Module, ModuleBody, ModuleItems, Name, NamedType, Number, Object,
-        Over, Parameter, ParameterType, Path, Pattern, PatternForm, Piece, QualifiedName, Receiver,
-        Segment, Signature, Statement, Type, Use, Variant, VariantForm, Visibility, Visible,
+        Argument, Arm, Block, Bound, BoundArgument, Bounded, Capture, Condition, Content,
+        Definition, Elements, Expr, Field, Fields, Function, Generics, Imported, Init, Kind, Let,
+        Listed, Literal, LoopForm, Macro, Matched, Message, Module, ModuleBody, ModuleItems, Name,
+        NamedType, Number, Object, Over, Parameter, ParameterType, Path, Pattern, PatternForm,
+        Piece, QualifiedName, Receiver, Segment, Signature, Statement, Type, Use, Variant,
+        VariantForm, Visibility, Visible,
     };
     use std::hash::{BuildHasher, RandomState};
 
@@ -94,7 +95,10 @@ mod tests {
                         form: PatternForm::Binding("b".to_string()),
                     }),
                     ty: Some(Type::Value(Box::new(named(2, "u8")))),
-                    init: Some(Expr { line: 2, kind: one }),
+                    init: Some(Init {
+                        value: Expr { line: 2, kind: one },
+                        otherwise: None,
+                    }),
                 })],
                 value: Some(Box::new(Expr { line: 3, kind: not })),
             },
@@ -596,7 +600,14 @@ mod tests {
         let cases = [
             ("loop {}", None, LoopForm::Endless),
             ("'b: loop {}", Some(label), LoopForm::Endless),
-            ("while a {}", None, LoopForm::While(condition)),
+            (
+                "while a {}",
+                None,
+                LoopForm::While(Box::new(AtLeastOne {
+                    first: Condition::Holds(*condition),
+                    more: vec![],
+                })),
+            ),
         ];
         for (text, label, form) in cases {
             let file = parse(0, &format!("fn f() {{ {text} }}")).unwrap();
@@ -779,7 +790,10 @@ mod tests {
         let expected = Expr {
             line: 1,
             kind: Kind::If {
-                condition,
+                conditions: Box::new(AtLeastOne {
+                    first: Condition::Holds(*condition),
+                    more: vec![],
+                }),
                 then: empty(),
                 otherwise: empty(),
             },
@@ -1255,7 +1269,10 @@ mod tests {
                 &format!("fn f() -> u8 {{ if {text} {{ c }} else {{ d }} }}"),
             );
             let expected = Kind::If {
-                condition: Box::new(Expr { line: 1, kind }),
+                conditions: Box::new(AtLeastOne {
+                    first: Condition::Holds(Expr { line: 1, kind }),
+                    more: vec![],
+                }),
                 then: Block {
                     statements: vec![],
                     value: Some(local("c")),
@@ -1308,7 +1325,10 @@ mod tests {
         ] {
             let source = format!("fn f() -> u8 {{ if {text} {{ true }} else {{ false }} }}");
             let expected = Kind::If {
-                condition: Box::new(Expr { line: 1, kind }),
+                conditions: Box::new(AtLeastOne {
+                    first: Condition::Holds(Expr { line: 1, kind }),
+                    more: vec![],
+                }),
                 then: branch(true),
                 otherwise: branch(false),
             };
@@ -1447,7 +1467,10 @@ mod tests {
             (
                 "if 9i8 { 9i8 } else { 9i8 }",
                 Kind::If {
-                    condition: Box::new(nine()),
+                    conditions: Box::new(AtLeastOne {
+                        first: Condition::Holds(nine()),
+                        more: vec![],
+                    }),
                     then: block(),
                     otherwise: block(),
                 },
@@ -1475,12 +1498,18 @@ mod tests {
             value: Some(value(kind)),
         };
         let inner = Kind::If {
-            condition: value(Kind::Bool(false)),
+            conditions: Box::new(AtLeastOne {
+                first: Condition::Holds(*value(Kind::Bool(false))),
+                more: vec![],
+            }),
             then: block(Kind::Bool(true)),
             otherwise: block(Kind::Bool(false)),
         };
         let outer = Kind::If {
-            condition: value(Kind::Bool(true)),
+            conditions: Box::new(AtLeastOne {
+                first: Condition::Holds(*value(Kind::Bool(true))),
+                more: vec![],
+            }),
             then: block(Kind::Bool(false)),
             otherwise: block(inner),
         };
@@ -1822,7 +1851,10 @@ mod tests {
             })),
         };
         let expected = Kind::If {
-            condition: Box::new(Expr { line: 1, kind }),
+            conditions: Box::new(AtLeastOne {
+                first: Condition::Holds(Expr { line: 1, kind }),
+                more: vec![],
+            }),
             then: branch("b"),
             otherwise: branch("c"),
         };
@@ -2459,8 +2491,7 @@ mod tests {
         };
         let file = parse(0, "fn f() -> i8 { let a = { 1 } - 1; a }").unwrap();
         let found = &file.items.functions[0].item.body.statements[0];
-        let is_expected =
-            matches!(found, Statement::Let(Let { init: Some(init), .. }) if *init == difference);
+        let is_expected = matches!(found, Statement::Let(Let { init: Some(init), .. }) if init.value == difference);
         assert!(is_expected, "{found:?}");
     }
 
@@ -3015,6 +3046,151 @@ mod tests {
                 )
             );
             assert!(is_expected, "{written}: {statement:?}");
+        }
+    }
+
+    #[test]
+    fn when_parse_with_let_in_a_condition_then_returns_each_part_of_it() {
+        let local = |name: &str| Expr {
+            line: 1,
+            kind: Kind::Local(name.to_string()),
+        };
+        let binary = |operator, left, right| Expr {
+            line: 1,
+            kind: Kind::Binary {
+                operator,
+                left: Box::new(local(left)),
+                right: Box::new(local(right)),
+            },
+        };
+        let pattern = |name: &str| Pattern {
+            line: 1,
+            form: PatternForm::Binding(name.to_string()),
+        };
+        let matches = |names: [&str; 2], value| {
+            let [first, second] = names.map(pattern);
+            let alternatives = AtLeastOne {
+                first,
+                more: vec![second],
+            };
+            Condition::Matches(Box::new(Matched {
+                alternatives,
+                value,
+            }))
+        };
+        let less = Operator::Ordering(Ordering::Less);
+        let and = Operator::Logical(Logical::And);
+        let or = Operator::Logical(Logical::Or);
+        let cases = [
+            ("a && b", vec![Condition::Holds(binary(and, "a", "b"))]),
+            ("a || b", vec![Condition::Holds(binary(or, "a", "b"))]),
+            ("let a | b = c", vec![matches(["a", "b"], local("c"))]),
+            (
+                "let a | b = c < d",
+                vec![matches(["a", "b"], binary(less, "c", "d"))],
+            ),
+            (
+                "a && let b | c = d && e && let f | g = h",
+                vec![
+                    Condition::Holds(local("a")),
+                    matches(["b", "c"], local("d")),
+                    Condition::Holds(local("e")),
+                    matches(["f", "g"], local("h")),
+                ],
+            ),
+            (
+                "a && b && let c | d = e",
+                vec![
+                    Condition::Holds(binary(and, "a", "b")),
+                    matches(["c", "d"], local("e")),
+                ],
+            ),
+        ];
+        for (written, expected) in cases {
+            let file = parse(0, &format!("fn f() {{ if {written} {{}} }}")).unwrap();
+            let value = file.items.functions[0].item.body.value.as_ref();
+            let kind = &value.unwrap().kind;
+            let is_expected =
+                matches!(kind, Kind::If { conditions, .. } if conditions.iter().eq(&expected));
+            assert!(is_expected, "{written}: {kind:?}");
+        }
+    }
+
+    #[test]
+    fn when_parse_with_or_beside_let_in_a_condition_then_returns_error_with_its_line() {
+        let cases = [
+            ("if let a = b\n|| c {}", 2),
+            ("while let a = b || c\n|| d {}", 1),
+            ("if a && let b = c && d\n\n|| e {}", 3),
+        ];
+        for (written, line) in cases {
+            let construct = "operator beside a condition with let";
+            let name = "||".to_string();
+            let reason = Reason::Meaning { construct, name };
+            let source = format!("fn f() {{ {written} }}");
+            assert_eq!(parse(0, &source), Err(Error { line, reason }), "{written}");
+        }
+    }
+
+    #[test]
+    fn when_parse_with_let_else_then_returns_the_block_apart_from_the_value() {
+        let local = |name: &str| Expr {
+            line: 1,
+            kind: Kind::Local(name.to_string()),
+        };
+        let file = parse(0, "fn f() { let a = b else { c }; }").unwrap();
+        let expected = Statement::Let(Let {
+            pattern: Box::new(Pattern {
+                line: 1,
+                form: PatternForm::Binding("a".to_string()),
+            }),
+            ty: None,
+            init: Some(Init {
+                value: local("b"),
+                otherwise: Some(Block {
+                    statements: vec![],
+                    value: Some(Box::new(local("c"))),
+                }),
+            }),
+        });
+        assert_eq!(file.items.functions[0].item.body.statements, [expected]);
+    }
+
+    #[test]
+    fn when_parse_with_matches_then_returns_its_pattern_with_its_guard() {
+        let local = |name: &str| Expr {
+            line: 1,
+            kind: Kind::Local(name.to_string()),
+        };
+        let pattern = |name: &str| Pattern {
+            line: 1,
+            form: PatternForm::Binding(name.to_string()),
+        };
+        let cases = [
+            ("matches!(a, b)", vec![], None),
+            ("matches!(a, b,)", vec![], None),
+            ("matches![a, b | c]", vec![pattern("c")], None),
+            ("matches! { a, b if d }", vec![], Some(local("d"))),
+            (
+                "matches!(a, b | c if d,)",
+                vec![pattern("c")],
+                Some(local("d")),
+            ),
+        ];
+        for (written, more, guard) in cases {
+            let file = parse(0, &format!("fn f() {{ ({written}) }}")).unwrap();
+            let first = pattern("b");
+            let matched = Matched {
+                alternatives: AtLeastOne { first, more },
+                value: local("a"),
+            };
+            let kind = Kind::Macro(Macro::Matches {
+                matched: Box::new(matched),
+                guard: guard.map(Box::new),
+            });
+            let expected = Some(Box::new(Expr { line: 1, kind }));
+            let found = &file.items.functions[0].item.body.value;
+            assert_eq!(*found, expected, "{written}");
         }
     }
 }

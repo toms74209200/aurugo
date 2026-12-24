@@ -7,6 +7,7 @@ use crate::program::{
     Block, Call, Callee, Change, Control, Expr, Kind, Let, LocalId, Lookup, LoopForm, LoopId,
     Parts, Pattern, Place, Statement, Step, StoredField, Taking,
 };
+use crate::resolve::inference::conditions::Tested;
 use crate::resolve::inference::matching::{Matched, Whole, in_order};
 use crate::resolve::inference::{Inference, OpenExpr, OpenField, common, positions};
 use crate::resolve::unknowns::{Inferred, Unknown, Value, Within};
@@ -94,7 +95,7 @@ impl Target {
     }
 }
 
-fn bound(pattern: Pattern<Inferred>, value: OpenExpr) -> OpenStatement {
+pub(super) fn bound(pattern: Pattern<Inferred>, value: OpenExpr) -> OpenStatement {
     match pattern.whole() {
         Whole::Unnamed => discarded(value),
         Whole::Named(local) => {
@@ -148,7 +149,10 @@ impl Evaluated {
 
     pub(super) fn in_block(self) -> Self {
         let is_let = |statement: &OpenStatement| {
-            matches!(statement, Statement::Let(_) | Statement::Destructure { .. })
+            matches!(
+                statement,
+                Statement::Let(_) | Statement::Destructure { .. } | Statement::Unless { .. }
+            )
         };
         if !self.statements.iter().any(is_let) {
             return self;
@@ -276,25 +280,30 @@ impl<'a> Inference<'a> {
         let written = written.transpose()?;
         let declared = written.map(|ty| self.unknowns.declared(line, &ty, Within::Function));
         let (init, ty) = match (&source.init, declared) {
-            (Some(init), Some(ty)) => (Some(self.typed(init, ty)?), ty),
-            (Some(init), None) => {
-                let init = self.expr(init, None)?;
-                let ty = init.ty;
-                (Some(init), ty)
+            (Some(syntax::Init { value, otherwise }), Some(ty)) => {
+                (Some((self.typed(value, ty)?, otherwise)), ty)
+            }
+            (Some(syntax::Init { value, otherwise }), None) => {
+                let value = self.expr(value, None)?;
+                let ty = value.ty;
+                (Some((value, otherwise)), ty)
             }
             (None, Some(ty)) => (None, ty),
             (None, None) => (None, self.unknowns.open(line)),
         };
         let outside = self.visible.len();
-        if let Some(init) = init {
+        if let Some((value, otherwise)) = init {
+            if let Some(otherwise) = otherwise {
+                return self.unless(&source.pattern, (value, ty), otherwise);
+            }
             return Ok(Evaluated {
-                statements: self.bound_to(&source.pattern, (init, ty), outside)?,
+                statements: self.bound_to(&source.pattern, (value, ty), outside)?,
                 end: End::Unit,
             });
         }
         let pattern = self.alternative(&source.pattern, Matched::new(ty), outside)?;
         let statement = match pattern.whole() {
-            Whole::Named(local) => Statement::Let(Let { local, init }),
+            Whole::Named(local) => Statement::Let(Let { local, init: None }),
             Whole::Unnamed | Whole::TakenApart => {
                 let construct = "pattern without a value after";
                 let name = "let".to_string();
@@ -400,11 +409,14 @@ impl<'a> Inference<'a> {
                 self.loops.push(enclosing(End::Never));
                 (LoopForm::Endless, Vec::new())
             }
-            syntax::LoopForm::While(condition) => {
+            syntax::LoopForm::While(conditions) => {
                 self.loops.push(enclosing(End::Unit));
-                let bool = Inferred::Value(Value::Bool);
-                let condition = Box::new(self.typed(condition, bool)?);
-                (LoopForm::While(condition), Vec::new())
+                let Tested { conditions, bound } = self.conditions(conditions)?;
+                let form = match conditions {
+                    Some(conditions) => LoopForm::While(Box::new(conditions)),
+                    None => LoopForm::Endless,
+                };
+                (form, bound)
             }
             syntax::LoopForm::For {
                 pattern,
@@ -733,22 +745,12 @@ impl<'a> Inference<'a> {
         match &source.kind {
             syntax::Kind::Unit => Ok(Evaluated::default()),
             syntax::Kind::If {
-                condition,
+                conditions,
                 then,
                 otherwise,
             } => {
-                let bool = Inferred::Value(Value::Bool);
-                let condition = Box::new(self.typed(condition, bool)?);
                 let line = otherwise.value.as_ref().map_or(line, |value| value.line);
-                let then = self.block(then, expected)?;
-                let otherwise = self.block(otherwise, expected)?;
-                let end = self.joined(line, then.ty(), otherwise.ty())?;
-                let control = Control::If {
-                    condition,
-                    then: then.into(),
-                    otherwise: otherwise.into(),
-                };
-                Ok(Evaluated::of(control, end))
+                self.branches(line, conditions, [then, otherwise], expected)
             }
             syntax::Kind::Method {
                 receiver,

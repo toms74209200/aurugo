@@ -39,22 +39,9 @@ impl Lowering<'_, '_> {
                     body,
                 }]
             }
-            LoopForm::While(condition) => {
-                let (label, (clause, body)) = self.turns(enclosing, |lowering| {
-                    let Lifted { mut before, value } = lowering.value(condition);
-                    let clause = if before.is_empty() {
-                        go::Clause::While(value)
-                    } else {
-                        before.push(go::Statement::If(Box::new(go::If {
-                            condition: go::Expr::Not(Box::new(value)),
-                            then: vec![go::Statement::Break(None)],
-                            otherwise: go::Else::Nothing,
-                        })));
-                        go::Clause::Endless
-                    };
-                    let body = before.into_iter().chain(lowering.statements(body));
-                    (clause, body.collect())
-                });
+            LoopForm::While(conditions) => {
+                let (label, (clause, body)) =
+                    self.turns(enclosing, |lowering| lowering.while_all(conditions, body));
                 vec![go::Statement::For {
                     label,
                     clause,

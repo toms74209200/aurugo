@@ -18,12 +18,12 @@ use crate::primitive::{
     Range, Sign, Stream,
 };
 use crate::syntax::{
-    Argument, Arm, AssociatedFunction, Block, Bound, BoundArgument, Bounded, Capture, Content,
-    Definition, Elements, Expr, Field, FieldPatterns, Fields, File, Function, Generics,
-    Implementation, Imported, Kind, Let, Listed, Literal, LoopForm, Macro, Message, Module,
-    ModuleBody, Name, NamedType, Number, Object, Over, Parameter, ParameterType, Path, Pattern,
-    PatternForm, Piece, QualifiedName, Receiver, Segment, Signature, Statement, Trait, Type, Use,
-    Variant, VariantForm, Visibility, Visible,
+    Argument, Arm, AssociatedFunction, Block, Bound, BoundArgument, Bounded, Capture, Condition,
+    Content, Definition, Elements, Expr, Field, FieldPatterns, Fields, File, Function, Generics,
+    Implementation, Imported, Init, Kind, Let, Listed, Literal, LoopForm, Macro, Matched, Message,
+    Module, ModuleBody, Name, NamedType, Number, Object, Over, Parameter, ParameterType, Path,
+    Pattern, PatternForm, Piece, QualifiedName, Receiver, Segment, Signature, Statement, Trait,
+    Type, Use, Variant, VariantForm, Visibility, Visible,
 };
 
 enum Item {
@@ -758,7 +758,9 @@ enum End {
 
 fn block(input: Input<'_>) -> Parsed<'_, Block> {
     let ty = sequence((symbol(":"), ty), |(_, ty)| ty);
-    let init = sequence((symbol("="), expr), |(_, init)| init);
+    let otherwise = sequence((keyword("else"), block), |(_, otherwise)| otherwise);
+    let init = (symbol("="), expr, optional(otherwise));
+    let init = sequence(init, |(_, value, otherwise)| Init { value, otherwise });
     let binding = sequence(
         (
             keyword("let"),
@@ -811,7 +813,7 @@ fn with_block(input: Input<'_>) -> Parsed<'_, Kind> {
 
 fn looping(input: Input<'_>) -> Parsed<'_, Kind> {
     let label = sequence((label, symbol(":")), |(label, ())| label);
-    let condition = map(nested(expr_before_block), Box::new);
+    let conditions = map(nested(conditions_before_block), Box::new);
     let bound = map(
         nested(|input| operators(named_before_block, input)),
         Box::new,
@@ -830,8 +832,8 @@ fn looping(input: Input<'_>) -> Parsed<'_, Kind> {
     });
     let form = either((
         map(keyword("loop"), |()| LoopForm::Endless),
-        sequence((keyword("while"), condition), |(_, condition)| {
-            LoopForm::While(condition)
+        sequence((keyword("while"), conditions), |(_, conditions)| {
+            LoopForm::While(conditions)
         }),
         sequence(
             (keyword("for"), alternatives, keyword("in"), over),
@@ -1121,17 +1123,79 @@ fn condition(input: Input<'_>) -> Parsed<'_, Kind> {
     let condition = sequence(
         (
             keyword("if"),
-            nested(expr_before_block),
+            nested(conditions_before_block),
             block,
             optional(otherwise),
         ),
-        |(_, condition, then, otherwise)| Kind::If {
-            condition: Box::new(condition),
+        |(_, conditions, then, otherwise)| Kind::If {
+            conditions: Box::new(conditions),
             then,
             otherwise: otherwise.unwrap_or_else(nothing),
         },
     );
     condition(input)
+}
+
+type Conditions = AtLeastOne<Condition>;
+
+fn and(mut conditions: Conditions, next: Condition) -> Conditions {
+    match (conditions.first, next) {
+        (Condition::Holds(left), Condition::Holds(right)) if conditions.more.is_empty() => {
+            let operator = Operator::Logical(Logical::And);
+            conditions.first = Condition::Holds(binary(left, (operator, right)));
+        }
+        (first, next) => {
+            conditions.first = first;
+            conditions.more.push(next);
+        }
+    }
+    conditions
+}
+
+fn or(conditions: Conditions, (line, right): (usize, Expr)) -> Result<Conditions, Error> {
+    match conditions.first {
+        Condition::Holds(left) if conditions.more.is_empty() => {
+            let operator = Operator::Logical(Logical::Or);
+            let first = Condition::Holds(binary(left, (operator, right)));
+            let more = conditions.more;
+            Ok(AtLeastOne { first, more })
+        }
+        _ => {
+            let construct = "operator beside a condition with let";
+            let name = "||".to_string();
+            let reason = Reason::Meaning { construct, name };
+            Err(Error { line, reason })
+        }
+    }
+}
+
+fn conditions_before_block(input: Input<'_>) -> Parsed<'_, Conditions> {
+    let value = nested(|input| comparison(named_before_block, input));
+    let bound = (keyword("let"), alternatives, symbol("="), value);
+    let bound = sequence(bound, |(_, alternatives, _, value)| {
+        Condition::Matches(Box::new(Matched {
+            alternatives,
+            value,
+        }))
+    });
+    let holds = |input| comparison(named_before_block, input);
+    let condition = either((bound, map(holds, Condition::Holds)));
+    let next = sequence((symbol("&&"), &condition), |(_, next)| next);
+    let first = map(&condition, |first| {
+        let more = Vec::new();
+        AtLeastOne { first, more }
+    });
+    let joined = chain(first, many(next), and);
+    let right = |input| conjunction(named_before_block, input);
+    let next = sequence((line, symbol("||"), right), |(line, _, right)| {
+        (line, right)
+    });
+    let conditions = chain(
+        map(joined, Ok),
+        many(next),
+        |conditions: Result<Conditions, Error>, right| or(conditions?, right),
+    );
+    checked(conditions)(input)
 }
 
 fn expr(input: Input<'_>) -> Parsed<'_, Expr> {
@@ -1254,6 +1318,19 @@ fn invocation<'a>(path: &Path, input: Input<'a>) -> Parsed<'a, Macro> {
             map(message, |message| {
                 Macro::Panic(message.unwrap_or_else(explicit))
             })(input)
+        }
+        ["matches"] => {
+            let guard = sequence((keyword("if"), expr), |(_, guard)| Box::new(guard));
+            let end = optional(symbol(","));
+            let parts = (expr, symbol(","), alternatives, optional(guard), end);
+            let matches = sequence(parts, |(value, _, alternatives, guard, _)| Macro::Matches {
+                matched: Box::new(Matched {
+                    alternatives,
+                    value,
+                }),
+                guard,
+            });
+            delimited(matches)(input)
         }
         _ => {
             let statement = sequence((enclosed("{", unread, "}"), unread), |_| ());
@@ -1480,10 +1557,19 @@ fn bits(named: Rule<Kind>, input: Input<'_>) -> Parsed<'_, Expr> {
     all(input)
 }
 
-fn operators(named: Rule<Kind>, input: Input<'_>) -> Parsed<'_, Expr> {
+fn binary(left: Expr, (operator, right): (Operator, Expr)) -> Expr {
+    let line = left.line;
+    let [left, right] = [left, right].map(Box::new);
+    let kind = Kind::Binary {
+        operator,
+        left,
+        right,
+    };
+    Expr { line, kind }
+}
+
+fn comparison(named: Rule<Kind>, input: Input<'_>) -> Parsed<'_, Expr> {
     let bits = |input| bits(named, input);
-    let and = map(symbol("&&"), |()| Operator::Logical(Logical::And));
-    let or = map(symbol("||"), |()| Operator::Logical(Logical::Or));
     let equality = |equality| move |()| Operator::Equality(equality);
     let ordering = |ordering| move |()| Operator::Ordering(ordering);
     let greater_equal = sequence((symbol(">="), symbol("=")), |_| ());
@@ -1495,24 +1581,28 @@ fn operators(named: Rule<Kind>, input: Input<'_>) -> Parsed<'_, Expr> {
         map(symbol(">"), ordering(Ordering::Greater)),
         map(greater_equal, ordering(Ordering::GreaterEqual)),
     ));
-    let binary = |left: Expr, (operator, right)| Expr {
-        line: left.line,
-        kind: Kind::Binary {
-            operator,
-            left: Box::new(left),
-            right: Box::new(right),
-        },
-    };
     let comparison = chain(
         &bits,
         optional(sequence((comparing, &bits), identity)),
         binary,
     );
+    comparison(input)
+}
+
+fn conjunction(named: Rule<Kind>, input: Input<'_>) -> Parsed<'_, Expr> {
+    let comparison = |input| comparison(named, input);
+    let and = map(symbol("&&"), |()| Operator::Logical(Logical::And));
     let conjunction = chain(
         &comparison,
         many(sequence((and, &comparison), identity)),
         binary,
     );
+    conjunction(input)
+}
+
+fn operators(named: Rule<Kind>, input: Input<'_>) -> Parsed<'_, Expr> {
+    let conjunction = |input| conjunction(named, input);
+    let or = map(symbol("||"), |()| Operator::Logical(Logical::Or));
     let disjunction = chain(
         &conjunction,
         many(sequence((or, &conjunction), identity)),

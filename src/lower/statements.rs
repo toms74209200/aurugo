@@ -23,7 +23,7 @@ impl Destination {
         }
     }
 
-    fn receive(&self, value: go::Expr, ty: go::Type) -> go::Statement {
+    pub(super) fn receive(&self, value: go::Expr, ty: go::Type) -> go::Statement {
         match self {
             Destination::Return => go::Statement::Return(Some(value)),
             Destination::Place(place) if value == go::Expr::from(place) => {
@@ -98,6 +98,7 @@ impl Lowering<'_, '_> {
                 statements.into_iter().chain(discard).collect()
             }
             Statement::Destructure { pattern, value } => self.destructured(pattern, value),
+            Statement::Unless { matched, otherwise } => self.unless(matched, otherwise),
             Statement::Evaluate(value) => self.deliver(value, &Destination::Discard),
             Statement::Call(call) => {
                 let called = self.call(call);
@@ -135,18 +136,10 @@ impl Lowering<'_, '_> {
     fn control(&mut self, source: &Control<Type>, destination: &Destination) -> Vec<go::Statement> {
         match source {
             Control::If {
-                condition,
+                conditions,
                 then,
                 otherwise,
-            } => {
-                let Lifted { before, value } = self.value(condition);
-                let branches = go::Statement::If(Box::new(go::If {
-                    condition: value,
-                    then: self.body(then, destination),
-                    otherwise: self.body(otherwise, destination).into(),
-                }));
-                before.into_iter().chain([branches]).collect()
-            }
+            } => self.branches(conditions, then, otherwise, destination),
             Control::Match {
                 subject,
                 arms,
@@ -193,6 +186,18 @@ impl Lowering<'_, '_> {
                     otherwise: otherwise.into(),
                 }));
                 before.into_iter().chain([branches]).collect()
+            }
+            Kind::Matches {
+                matched,
+                guard: Some(guard),
+            } if form(source) == Form::Statements => {
+                let check = self.matched(matched);
+                let skipped = || destination.receive(go::Expr::Bool(false), go::Type::Bool);
+                self.satisfied(
+                    (check, &[]),
+                    &mut |lowering| lowering.deliver(guard, destination),
+                    &mut |_| vec![skipped()],
+                )
             }
             Kind::Try { .. } | Kind::Done(_) if matches!(destination, Destination::Discard) => {
                 self.value(source).before

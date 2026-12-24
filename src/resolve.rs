@@ -1371,8 +1371,8 @@ mod tests {
     use crate::parse::parse;
     use crate::primitive::{Arithmetic, Equality, Logical, Operator, Ordering, Sign};
     use crate::program::{
-        Base, Block, Call, Callee, Constructed, Control, Expr, Failure, FieldPath, Kind, Let,
-        Local, LocalId, Statement, StrMethod, Usage,
+        Base, Block, Call, Callee, Checked, Condition, Constructed, Control, Expr, Failure,
+        FieldPath, Kind, Let, Local, LocalId, Statement, StrMethod, Usage,
     };
 
     #[test]
@@ -2378,7 +2378,13 @@ mod tests {
             value: Some(Box::new(Expr {
                 ty: Type::Bool,
                 kind: Kind::Control(Control::If {
-                    condition: Box::new(local(1)),
+                    conditions: Box::new(AtLeastOne {
+                        first: Condition {
+                            before: vec![],
+                            checked: Checked::Holds(local(1)),
+                        },
+                        more: vec![],
+                    }),
                     then,
                     otherwise: Block {
                         statements: vec![],
@@ -2884,6 +2890,17 @@ mod tests {
             "let b = S { a: Ok(1u8) == Err(true) }; b;",
             "(s, n) = (S { a: Ok(1u8) == Err(true) }, 1);",
             "s = S { ..if Ok(1u8) == Err(true) { s } else { S { a } } };",
+            "if let 1 = { Ok(1u8) == Err(true); n } {}",
+            "if let b = Ok(1u8) == Err(true) && b {}",
+            "while a && let 1 = { Ok(1u8) == Err(true); n } {}",
+            "let 1 = { Ok(1u8) == Err(true); n } else { return };",
+            "let 1 = n else { t(Ok(1u8) == Err(true)); return };",
+            "t(matches!({ Ok(1u8) == Err(true); n }, 1));",
+            "t(matches!(n, 1 if Ok(1u8) == Err(true)));",
+            "t(Some(Ok(1u8) == Err(true)).is_some());",
+            "t(Some(Ok(1u8) == Err(true)).unwrap());",
+            "t(Some(a).unwrap_or(Ok(1u8) == Err(true)));",
+            "t(Some(Ok(1u8) == Err(true)).unwrap_or(a));",
         ];
         for body in cases {
             let source = format!(
@@ -3241,14 +3258,14 @@ mod tests {
             ),
             ("fn f(a: Option<Rc<u8>>) -> bool { true }", "type", "Rc"),
             (
-                "fn f(a: Option<u8>, b: Result<u8, u8>) -> bool { a.is_some() }",
+                "fn f(a: Option<u8>, b: Result<u8, u8>) -> bool { a.or(a) }",
                 "method of an Option",
-                "is_some",
+                "or",
             ),
             (
-                "fn f(a: Option<u8>, b: Result<u8, u8>) -> bool { b.unwrap() }",
+                "fn f(a: Option<u8>, b: Result<u8, u8>) -> bool { b.and(b) }",
                 "method of a Result",
-                "unwrap",
+                "and",
             ),
             (
                 "fn f(a: Option<u8>, b: Result<u8, u8>) -> bool { a.b }",
@@ -3866,7 +3883,13 @@ mod tests {
         let source = "fn f(a: i64) -> bool { let b = if true { 1 } else { 2 }; a == b }";
         let program = resolve(&parse(0, source).unwrap().items.into()).unwrap();
         let kind = Kind::Control(Control::If {
-            condition: Box::new(bool(true)),
+            conditions: Box::new(AtLeastOne {
+                first: Condition {
+                    before: vec![],
+                    checked: Checked::Holds(bool(true)),
+                },
+                more: vec![],
+            }),
             then: block(1),
             otherwise: block(2),
         });
