@@ -561,8 +561,9 @@ impl Display for File {
                         },
                         Units::Numbered(constants) => {
                             let width = |name: &ExportedName| name.to_string().chars().count();
-                            let widths = constants.iter().map(|(constant, _)| width(constant));
-                            let widest = widths.max().unwrap_or_default();
+                            let AtLeastOne { first, more } = constants.borrowed();
+                            let more = more.iter().map(|(constant, _)| width(constant));
+                            let widest = more.fold(width(&first.0), usize::max);
                             let constants = constants.iter().map(|(constant, number)| {
                                 let blank = " ".repeat(widest - width(constant));
                                 format!("{constant}{blank} {name} = {number}")
@@ -2623,14 +2624,17 @@ mod tests {
     #[test]
     fn when_display_with_numbered_constants_then_returns_their_numbers_in_one_column() {
         let package = format!("p{}", RandomState::new().hash_one("package"));
-        let constants = [("LevelLow", -1), ("LevelHéé", 10), ("LevelMiddle", 0)];
+        let constants = AtLeastOne {
+            first: ("LevelLow", -1),
+            more: vec![("LevelHéé", 10), ("LevelMiddle", 0)],
+        };
         let constants = constants.map(|(name, number)| (ExportedName::from(name), number));
         let file = File {
             package: package.parse().unwrap(),
             definitions: vec![Definition {
                 type_parameters: Vec::new(),
                 name: ExportedName::from("Level"),
-                content: Content::Constants(Units::Numbered(constants.into())),
+                content: Content::Constants(Units::Numbered(constants)),
                 derived: vec![],
             }],
             functions: vec![],

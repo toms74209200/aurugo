@@ -1,3 +1,5 @@
+use crate::at_least_one::AtLeastOne;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum Integer {
     I8,
@@ -119,7 +121,7 @@ pub(crate) enum Direction {
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Units<N> {
     InOrder(Vec<N>),
-    Numbered(Vec<(N, i64)>),
+    Numbered(AtLeastOne<(N, i64)>),
 }
 
 impl<N> Units<N> {
@@ -134,8 +136,7 @@ impl<N> Units<N> {
         match self {
             Units::InOrder(names) => Units::InOrder(names.into_iter().map(change).collect()),
             Units::Numbered(units) => {
-                let units = units.into_iter();
-                Units::Numbered(units.map(|(name, number)| (change(name), number)).collect())
+                Units::Numbered(units.map(|(name, number)| (change(name), number)))
             }
         }
     }
@@ -243,11 +244,15 @@ mod tests {
 
     #[test]
     fn when_number_with_units_then_returns_that_of_the_name_only() {
+        let numbered = AtLeastOne {
+            first: ("a", 7),
+            more: vec![("b", -3)],
+        };
         let cases = [
             (Units::InOrder(vec!["a", "b"]), "b", Some(1)),
             (Units::InOrder(vec!["a", "b"]), "c", None),
-            (Units::Numbered(vec![("a", 7), ("b", -3)]), "b", Some(-3)),
-            (Units::Numbered(vec![("a", 7), ("b", -3)]), "c", None),
+            (Units::Numbered(numbered.clone()), "b", Some(-3)),
+            (Units::Numbered(numbered), "c", None),
         ];
         for (units, name, expected) in cases {
             assert_eq!(units.number(&name), expected, "{units:?} {name}");
