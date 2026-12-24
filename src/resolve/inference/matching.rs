@@ -5,10 +5,10 @@ use crate::at_least_one::AtLeastOne;
 use crate::error::{Error, Reason};
 use crate::library::Constructor;
 use crate::names::ExportedName;
-use crate::primitive::{Limit, Sign};
+use crate::primitive::{Limit, Range, Sign};
 use crate::program::{
     Arm, Binding, Case, Constant, Constructed, Control, Inside, Kind, LastArm, Let, LocalId,
-    Number, Pattern, Range, Statement, Storage, Tried,
+    Number, Pattern, Statement, Storage, Tried,
 };
 use crate::resolve::inference::statements::{End, Evaluated, discarded};
 use crate::resolve::inference::{Inference, OpenExpr, OpenField, OpenVariant};
@@ -189,7 +189,7 @@ fn meet_inside<'a>(
     })
 }
 
-impl Range {
+impl Range<Number> {
     fn start(&self) -> Option<Number> {
         match self {
             Range::From(start) => Some(*start),
@@ -738,22 +738,18 @@ impl Inference<'_> {
         Ok((Value::OpenInteger(ty), Number { sign, magnitude }))
     }
 
-    fn range(&mut self, line: usize, source: &syntax::Range) -> Result<(Value, Range), Error> {
-        let (start, limit, end) = match source {
-            syntax::Range::From(start) => {
-                let (ty, start) = self.number(line, start)?;
-                return Ok((ty, Range::From(start)));
-            }
-            syntax::Range::To { start, limit, end } => (start, *limit, end),
-        };
-        let (ty, end) = self.number(line, end)?;
-        let start = start.as_ref().map(|start| {
-            let (of_start, start) = self.number(line, start)?;
-            self.coerce(line, Inferred::Value(of_start), Inferred::Value(ty))?;
-            Ok(start)
-        });
-        let start = start.transpose()?;
-        Ok((ty, Range::To { start, limit, end }))
+    fn range(
+        &mut self,
+        line: usize,
+        source: &Range<syntax::Number>,
+    ) -> Result<(Value, Range<Number>), Error> {
+        let ty = Value::OpenInteger(self.unknowns.integer(None));
+        let range = source.try_map(|end| {
+            let (of_end, end) = self.number(line, end)?;
+            self.coerce(line, Inferred::Value(of_end), Inferred::Value(ty))?;
+            Ok(end)
+        })?;
+        Ok((ty, range))
     }
 
     fn construction_pattern(

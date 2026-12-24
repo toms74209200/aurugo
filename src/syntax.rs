@@ -1,5 +1,5 @@
 use crate::at_least_one::AtLeastOne;
-use crate::primitive::{Arithmetic, Ending, Limit, Operator, Padding, Sign, Stream};
+use crate::primitive::{Arithmetic, Ending, Limit, Operator, Padding, Range, Sign, Stream};
 
 #[derive(Debug, PartialEq)]
 pub(crate) struct Name {
@@ -499,7 +499,7 @@ pub(crate) enum PatternForm {
     Grouped(Box<AtLeastOne<Pattern>>),
     Bool(bool),
     Integer(Number),
-    Range(Range),
+    Range(Range<Number>),
     Text(String),
     Path {
         path: Path,
@@ -529,16 +529,6 @@ impl Number {
             Sign::Negative => 0i64.checked_sub_unsigned(magnitude),
         }
     }
-}
-
-#[derive(Debug, PartialEq)]
-pub(crate) enum Range {
-    From(Number),
-    To {
-        start: Option<Number>,
-        limit: Limit,
-        end: Number,
-    },
 }
 
 pub(crate) type FieldPatterns =

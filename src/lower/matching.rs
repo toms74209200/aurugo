@@ -5,10 +5,10 @@ use crate::go;
 use crate::lower::statements::Destination;
 use crate::lower::{Form, Lifted, Lowering, Named, form, item, name_of_value, ty};
 use crate::names::{ExportedName, LocalName};
-use crate::primitive::{Equality, Limit, Logical, Operator, Ordering};
+use crate::primitive::{Equality, Limit, Logical, Operator, Ordering, Range};
 use crate::program::{
     Arm, Binding, Block, Case, Constant, Constructed, Expr, Inside, LastArm, LocalId, Number,
-    Pattern, Range, Storage, StoredField, Tried, Type, Usage,
+    Pattern, Storage, StoredField, Tried, Type, Usage,
 };
 
 enum Selection<'a> {

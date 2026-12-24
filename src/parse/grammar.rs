@@ -13,15 +13,15 @@ use crate::parse::token::{
 };
 use crate::primitive::{
     Arithmetic, Bitwise, Direction, Division, Ending, Equality, Limit, Logical, Operator, Ordering,
-    Sign, Stream,
+    Range, Sign, Stream,
 };
 use crate::syntax::{
     Argument, Arm, AssociatedFunction, Block, Bound, BoundArgument, Bounded, Capture, Content,
     Definition, Elements, Expr, Field, FieldPatterns, Fields, File, Function, Generics,
     Implementation, Imported, Kind, Let, Listed, LoopForm, Macro, Message, Module, ModuleBody,
     Name, NamedType, Number, Object, Over, Parameter, ParameterType, Path, Pattern, PatternForm,
-    Piece, QualifiedName, Range, Receiver, Segment, Signature, Statement, Trait, Type, Use,
-    Variables, Variant, VariantForm, Visibility, Visible,
+    Piece, QualifiedName, Receiver, Segment, Signature, Statement, Trait, Type, Use, Variables,
+    Variant, VariantForm, Visibility, Visible,
 };
 
 enum Item {

@@ -7,8 +7,8 @@ use crate::library::{Constructor, LibraryType};
 use crate::modules::ModuleId;
 use crate::names::ExportedName;
 use crate::primitive::{
-    Ability, Arithmetic, Derived, Ending, Integer, Limit, Operator, Padding, Sign, Stream, Units,
-    Width,
+    Ability, Arithmetic, Derived, Ending, Integer, Limit, Operator, Padding, Range, Sign, Stream,
+    Units, Width,
 };
 
 #[derive(Debug, PartialEq)]
@@ -803,19 +803,9 @@ impl PartialOrd for Number {
 }
 
 #[derive(Debug, PartialEq)]
-pub(crate) enum Range {
-    From(Number),
-    To {
-        start: Option<Number>,
-        limit: Limit,
-        end: Number,
-    },
-}
-
-#[derive(Debug, PartialEq)]
 pub(crate) enum Case<T> {
     Constant(Constant),
-    Range(Range),
+    Range(Range<Number>),
     Constructed(Constructed<Box<Pattern<T>>, ()>),
     Variant {
         of: T,

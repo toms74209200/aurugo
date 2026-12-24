@@ -72,6 +72,36 @@ pub(crate) enum Limit {
     Included,
 }
 
+#[derive(Debug, PartialEq)]
+pub(crate) enum Range<End> {
+    From(End),
+    To {
+        start: Option<End>,
+        limit: Limit,
+        end: End,
+    },
+}
+
+impl<A> Range<A> {
+    pub(crate) fn try_map<'a, B, E>(
+        &'a self,
+        mut end: impl FnMut(&'a A) -> Result<B, E>,
+    ) -> Result<Range<B>, E> {
+        Ok(match self {
+            Range::From(start) => Range::From(end(start)?),
+            Range::To {
+                start,
+                limit,
+                end: last,
+            } => Range::To {
+                start: start.as_ref().map(&mut end).transpose()?,
+                limit: *limit,
+                end: end(last)?,
+            },
+        })
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) enum Operator {
     Logical(Logical),

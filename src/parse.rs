@@ -32,15 +32,15 @@ mod tests {
     use crate::error::Reason;
     use crate::primitive::{
         Arithmetic, Bitwise, Direction, Division, Ending, Equality, Limit, Logical, Operator,
-        Ordering, Sign, Stream,
+        Ordering, Range, Sign, Stream,
     };
     use crate::syntax::{
         Argument, Arm, Block, Bound, BoundArgument, Bounded, Capture, Content, Definition,
         Elements, Expr, Field, Fields, Function, Generics, Imported, Kind, Let, Listed, LoopForm,
         Macro, Message, Module, ModuleBody, ModuleItems, Name, NamedType, Number, Object, Over,
-        Parameter, ParameterType, Path, Pattern, PatternForm, Piece, QualifiedName, Range,
-        Receiver, Segment, Signature, Statement, Type, Use, Variables, Variant, VariantForm,
-        Visibility, Visible,
+        Parameter, ParameterType, Path, Pattern, PatternForm, Piece, QualifiedName, Receiver,
+        Segment, Signature, Statement, Type, Use, Variables, Variant, VariantForm, Visibility,
+        Visible,
     };
     use std::hash::{BuildHasher, RandomState};
 
