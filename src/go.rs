@@ -2998,6 +2998,16 @@ mod tests {
         let arguments = vec![];
         let call = Expr::Call { callee, arguments };
         assert_eq!(call.to_string(), "S{}.S()");
+        let assertion = Statement::Assert {
+            value: None,
+            holds: Scope::default().introduce("a"),
+            subject: Expr::Struct {
+                item: ExportedName::from("s").into(),
+                fields: vec![],
+            },
+            variant: ExportedName::from("s").into(),
+        };
+        assert_eq!(assertion.to_string(), "_, a := S{}.(S)\n");
         let statement = Statement::If(Box::new(If {
             condition: call,
             then: vec![],
@@ -3174,7 +3184,7 @@ mod tests {
     }
 
     #[test]
-    fn when_display_with_prefix_before_a_prefix_then_returns_no_parentheses() {
+    fn when_display_with_prefix_then_returns_parentheses_only_around_an_infix() {
         let pointee = || Box::new(Expr::Pointee(Scope::default().introduce("a")));
         let cases = [
             (Expr::Not(pointee()), "!*a"),
@@ -3182,6 +3192,10 @@ mod tests {
             (Expr::Negative(pointee()), "-*a"),
             (Expr::Pointer(pointee()), "&*a"),
             (Expr::Position(pointee()), "*a - 1"),
+            (
+                Expr::Complement(Box::new(Expr::Position(pointee()))),
+                "^(*a - 1)",
+            ),
         ];
         for (expr, expected) in cases {
             assert_eq!(expr.to_string(), expected);
@@ -3953,6 +3967,10 @@ func F() {
             callee: Callee::Item(ExportedName::from("f").into()),
             arguments: vec![*empty()],
         };
+        let index = Expr::Index {
+            receiver: empty(),
+            index: empty(),
+        };
         let half = Expr::Division {
             operator: Division::Quotient,
             dividend: Box::new(field(empty())),
@@ -3965,6 +3983,7 @@ func F() {
         let cases = [
             (equal(empty(), empty()), "(S{}) == (S{})"),
             (field(empty()), "(S{}).A"),
+            (index, "(S{})[S{}]"),
             (Expr::Not(Box::new(field(empty()))), "!(S{}).A"),
             (
                 field(Box::new(literal(vec![(a, *empty())]))),
