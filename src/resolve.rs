@@ -12,7 +12,7 @@ use crate::at_least_one::AtLeastOne;
 use crate::error::{Error, Reason};
 use crate::modules::{ModuleId, Modules};
 use crate::names::ExportedName;
-use crate::primitive::{Ability, Derived, Integer, Units};
+use crate::primitive::{Ability, Derived, Float, Integer, Units};
 use crate::program::{
     Content, Definition, DerivedMethod, Function, FunctionId, Interface, InterfaceMethod, Need,
     Needed, ParameterId, ParameterName, PassedFunctions, Passing, Position, Program, Storage,
@@ -1148,6 +1148,8 @@ fn defined(ty: &Type) -> Vec<TypeId> {
         }
         Type::Bool
         | Type::Integer(_)
+        | Type::Float(_)
+        | Type::Char
         | Type::Str
         | Type::String
         | Type::Object(_)
@@ -1164,6 +1166,8 @@ fn contained(ty: &Type) -> Option<TypeId> {
         Type::Reference(to) => contained(to),
         Type::Bool
         | Type::Integer(_)
+        | Type::Float(_)
+        | Type::Char
         | Type::Str
         | Type::String
         | Type::Object(_)
@@ -1279,10 +1283,13 @@ fn type_of_item(
             return Ok(None);
         }
     };
-    let found = match (library, integer(library), arguments) {
+    let number = integer(library).map(Type::Integer);
+    let number = number.or_else(|| float(library).map(Type::Float));
+    let found = match (library, number, arguments) {
         ("bool", _, []) => Type::Bool,
+        ("char", _, []) => Type::Char,
         ("String", _, []) => Type::String,
-        (_, Some(integer), []) => Type::Integer(integer),
+        (_, Some(number), []) => number,
         ("Box", _, [object @ syntax::Type::Object(_)]) => return ty(types, object).map(Some),
         ("Option" | "Vec", _, [inside]) => {
             let inside = argument(inside)?;
@@ -1298,7 +1305,7 @@ fn type_of_item(
                 _ => Type::HashMap(first, second),
             }
         }
-        ("bool" | "String" | "Option" | "Result" | "Vec" | "HashMap" | HASH_MAP, _, _)
+        ("bool" | "char" | "String" | "Option" | "Result" | "Vec" | "HashMap" | HASH_MAP, _, _)
         | (_, Some(_), _) => return Err(unsupported("number of type arguments for")),
         _ => return Ok(None),
     };
@@ -1317,6 +1324,14 @@ fn integer(name: &str) -> Option<Integer> {
         "u32" => Some(Integer::U32),
         "u64" => Some(Integer::U64),
         "usize" => Some(Integer::Usize),
+        _ => None,
+    }
+}
+
+fn float(name: &str) -> Option<Float> {
+    match name {
+        "f32" => Some(Float::F32),
+        "f64" => Some(Float::F64),
         _ => None,
     }
 }
@@ -1349,6 +1364,7 @@ mod tests {
             ("u32", Type::Integer(Integer::U32)),
             ("u64", Type::Integer(Integer::U64)),
             ("usize", Type::Integer(Integer::Usize)),
+            ("char", Type::Char),
             ("String", Type::String),
             ("&str", Type::Str),
             ("&String", Type::Reference(Rc::new(Type::String))),
@@ -2865,8 +2881,23 @@ mod tests {
     #[test]
     fn when_resolve_with_unsupported_meaning_then_returns_construct() {
         let cases = [
-            ("fn f(a: f64) -> bool { true }", "type", "f64"),
-            ("enum E { A(char) }", "type", "char"),
+            ("fn f(a: f128) -> bool { true }", "type", "f128"),
+            ("fn f(a: f64<u8>) {}", "number of type arguments for", "f64"),
+            ("fn f() { 1.5u8; }", "type", "u8"),
+            (
+                "fn f() { match 1.5 { 1.5f16 => 1, _ => 2 }; }",
+                "type",
+                "f16",
+            ),
+            (
+                "fn f() { match 1.5 { ..1.5f16 => 1, _ => 2 }; }",
+                "type",
+                "f16",
+            ),
+            ("fn f(a: bool) { a as f64; }", "cast to", "float"),
+            ("fn f(a: f64) { a as char; }", "cast to", "char"),
+            ("fn f() { 1.5.b(); }", "method of a float", "b"),
+            ("enum E { A(u128) }", "type", "u128"),
             ("fn f(a: Rc<u8>) -> bool { true }", "type", "Rc"),
             (
                 "fn f(a: std::rc::Rc<u8>) -> bool { true }",
@@ -2880,7 +2911,7 @@ mod tests {
             ),
             ("use a::Vec;", "use of", "a::Vec"),
             ("fn f() -> usize { a!() }", "macro", "a"),
-            ("fn f(a: u8) { a as char; }", "type", "char"),
+            ("fn f(a: u8) { a as u128; }", "type", "u128"),
             ("fn f(a: u8) { a as bool; }", "cast to", "bool"),
             ("fn f<T>(a: u8) { a as T; }", "cast to", "T"),
             ("fn f<T>(a: T) { a as u8; }", "cast of", "T"),
@@ -2888,6 +2919,8 @@ mod tests {
             ("fn f(a: S) { a as u8; } struct S { a: u8 }", "cast of", "S"),
             ("fn f(a: u8) { a as E; } enum E { A }", "cast to", "E"),
             ("fn f(a: String) { a as u8; }", "cast of", "String"),
+            ("fn f(a: u32) { a as char; }", "cast to", "char"),
+            ("fn f(a: char) { a as bool; }", "cast to", "bool"),
             ("fn f() { let a = Some(1); a as u8; }", "cast of", "Option"),
             ("fn f() { a::println!() }", "macro", "a::println"),
             ("fn f() { format!(\"{:?}\", 1); }", "format option", "?"),
@@ -3136,7 +3169,7 @@ mod tests {
                 "number of type arguments for",
                 "S",
             ),
-            ("enum E { A { a: char } }", "type", "char"),
+            ("enum E { A { a: u128 } }", "type", "u128"),
             ("#[derive(Serialize)] enum E {}", "derive of", "Serialize"),
             (
                 "enum E { A } fn f(a: E) -> bool { a == a }",
@@ -3282,6 +3315,18 @@ mod tests {
             ("struct S { a: u8 } fn f(s: S) -> u8 { s.b }", "field", "b"),
             ("struct S { a: u8 } fn f(s: &S) -> u8 { s.b }", "field", "b"),
             ("fn f(a: bool) -> bool { a.b }", "field of a bool", "b"),
+            ("fn f(a: char) -> bool { a.b }", "field of a char", "b"),
+            ("fn f(a: char) { a.b(); }", "method of a char", "b"),
+            (
+                "fn f(a: char) { for b in a..a {} }",
+                "loop over a range of",
+                "char",
+            ),
+            (
+                "fn f(a: char<u8>) {}",
+                "number of type arguments for",
+                "char",
+            ),
             ("fn f(a: u8) -> bool { a.b }", "field of an integer", "b"),
             ("fn f() -> bool { 1.b }", "field of an integer", "b"),
             ("fn f(a: String) -> bool { a.b }", "field of a string", "b"),
@@ -3298,9 +3343,10 @@ mod tests {
                 "method of a struct",
                 "len",
             ),
-            ("fn f() -> f64 { a }", "type", "f64"),
+            ("fn f() -> u128 { a }", "type", "u128"),
+            ("fn f(a: f32) -> bool { a.b }", "field of a float", "b"),
             ("fn f(a: str) -> bool { true }", "type", "str"),
-            ("fn f() -> bool { let a: char = b; true }", "type", "char"),
+            ("fn f() -> bool { let a: u128 = b; true }", "type", "u128"),
             ("fn f() -> bool { 1u128 == 2 }", "type", "u128"),
             ("fn f() -> bool { b }", "name", "b"),
             ("fn f() -> bool { let b = b; true }", "name", "b"),

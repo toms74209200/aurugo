@@ -1,3 +1,4 @@
+use crate::decimal::Decimal;
 use crate::parse::quoted::quoted;
 use crate::spelling::{NotInGo, Spelling};
 
@@ -16,6 +17,11 @@ pub(crate) enum Kind<'a> {
         magnitude: u128,
         suffix: Option<&'a str>,
     },
+    Float {
+        value: Decimal,
+        suffix: Option<&'a str>,
+    },
+    Character(char),
     Text(Text),
     Lifetime(Result<Spelling, NotInGo>),
     Keyword,
@@ -178,13 +184,8 @@ fn first_kind(text: &str) -> Option<(Kind<'_>, &str)> {
     let first = text.chars().next()?;
     let Word(word) = Word::from(text);
     if first.is_ascii_digit() {
-        if let Some(fraction) = text[word.len()..].strip_prefix('.')
-            && !fraction.starts_with(|c: char| c == '.' || c == '_' || c.is_alphabetic())
-        {
-            let float = word.len() + 1 + Word::from(fraction).0.len();
-            return Some((Kind::Unknown, &text[..float]));
-        }
-        return Some((integer(word).unwrap_or(Kind::Unknown), word));
+        let integer = || (integer(word).unwrap_or(Kind::Unknown), word);
+        return Some(float(text).unwrap_or_else(integer));
     }
     if let Some(after) = text.strip_prefix("r#") {
         let Word(word) = Word::from(after);
@@ -204,6 +205,36 @@ fn first_kind(text: &str) -> Option<(Kind<'_>, &str)> {
         Some(symbol) => Some((Kind::Symbol, symbol)),
         None => Some((Kind::Unknown, &text[..first.len_utf8()])),
     }
+}
+
+fn float(text: &str) -> Option<(Kind<'_>, &str)> {
+    let digits = |text: &str| {
+        let after = text.trim_start_matches(|c: char| c.is_ascii_digit() || c == '_');
+        text.len() - after.len()
+    };
+    let whole = digits(text);
+    let is_field = |after: &str| after.starts_with(|c: char| "._".contains(c) || c.is_alphabetic());
+    let fraction = match text[whole..].strip_prefix('.') {
+        Some(after) if !is_field(after) => 1 + digits(after),
+        _ => 0,
+    };
+    let exponent = text[whole + fraction..].strip_prefix(['e', 'E']);
+    let exponent = exponent.map_or(0, |exponent| {
+        let unsigned = exponent.strip_prefix(['+', '-']).unwrap_or(exponent);
+        match digits(unsigned) {
+            0 => 0,
+            digits => 1 + exponent.len() - unsigned.len() + digits,
+        }
+    });
+    let end = whole + fraction + exponent;
+    let Word(suffix) = Word::from(&text[end..]);
+    if end == whole && !["f32", "f64"].contains(&suffix) {
+        return None;
+    }
+    let value = Decimal::try_from(&text[..end]).ok()?;
+    let suffix = Some(suffix).filter(|suffix| !suffix.is_empty());
+    let length = end + suffix.map_or(0, str::len);
+    Some((Kind::Float { value, suffix }, &text[..length]))
 }
 
 fn integer(word: &str) -> Option<Kind<'_>> {
@@ -330,7 +361,9 @@ mod tests {
             ("0b101", 5, None),
             ("0o17", 15, None),
             ("7usize", 7, Some("usize")),
-            ("1f32", 1, Some("f32")),
+            ("1u8_", 1, Some("u8_")),
+            ("0x1f32", 0x1f32, None),
+            ("1e", 1, Some("e")),
             ("340282366920938463463374607431768211455", u128::MAX, None),
         ];
         for (text, magnitude, suffix) in cases {
@@ -423,9 +456,26 @@ mod tests {
     }
 
     #[test]
-    fn when_lex_with_floats_then_returns_each_as_one_unknown() {
-        for text in ["1.0", "1.", "0.5f32", "1_0.2_5"] {
-            let kind = Kind::Unknown;
+    fn when_lex_with_floats_then_returns_value_with_suffix() {
+        let cases = [
+            ("1.0", "1.0", None),
+            ("1.", "1.", None),
+            ("1_000.2_5", "1000.25", None),
+            ("1.0_f32", "1.0", Some("f32")),
+            ("1f64", "1", Some("f64")),
+            (
+                "340282366920938463463374607431768211456f32",
+                "340282366920938463463374607431768211456",
+                Some("f32"),
+            ),
+            ("1e3", "1e3", None),
+            ("1.5E-3f32", "1.5e-3", Some("f32")),
+            ("2e+7", "2e+7", None),
+            ("1.5e", "1.5", Some("e")),
+        ];
+        for (text, value, suffix) in cases {
+            let value = Decimal::try_from(value).unwrap();
+            let kind = Kind::Float { value, suffix };
             assert_eq!(
                 lex(text),
                 [Token {
@@ -435,6 +485,21 @@ mod tests {
                 }],
                 "{text}"
             );
+        }
+    }
+
+    #[test]
+    fn when_lex_with_dot_after_integer_then_returns_a_float_only_without_a_member() {
+        let cases = [
+            ("1.0.b", vec!["1.0", ".", "b"]),
+            ("1.;", vec!["1.", ";"]),
+            ("1e3.b", vec!["1e3", ".", "b"]),
+            ("1.e3", vec!["1", ".", "e3"]),
+        ];
+        for (source, expected) in cases {
+            let tokens = lex(source);
+            let texts: Vec<_> = tokens.iter().map(|token| token.text).collect();
+            assert_eq!(texts, expected, "{source}");
         }
     }
 

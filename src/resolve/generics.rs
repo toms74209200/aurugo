@@ -252,6 +252,8 @@ impl Context<'_> {
         match ty {
             Type::Bool => "bool".to_string(),
             Type::Integer(_) => "integer".to_string(),
+            Type::Float(_) => "float".to_string(),
+            Type::Char => "char".to_string(),
             Type::Str | Type::String => "String".to_string(),
             Type::Defined(id, _) => self.declarations[id.0].rust_name.text.clone(),
             Type::Object(_) => "dyn".to_string(),
@@ -301,7 +303,7 @@ impl Context<'_> {
 
     fn is_ordered(self, ty: &Type) -> bool {
         match ty {
-            Type::Integer(_) | Type::Str | Type::String => true,
+            Type::Integer(_) | Type::Float(_) | Type::Char | Type::Str | Type::String => true,
             Type::Reference(to) => self.is_ordered(to),
             Type::Parameter(id) => self.parameters[id.0].constraint.ability >= Ability::Ordered,
             _ => false,
@@ -338,6 +340,8 @@ impl Context<'_> {
         let is_plain = match ty {
             Type::Bool
             | Type::Integer(_)
+            | Type::Float(_)
+            | Type::Char
             | Type::Str
             | Type::String
             | Type::Object(_)
@@ -578,6 +582,8 @@ mod tests {
             ("fn g<T: Ord>(a: T) { sum(a); }", "calculation with", "T"),
             ("fn g(a: E) { of_a(a); }", "trait bound for", "E"),
             ("fn g(a: u8) { of_a(a); }", "trait bound for", "integer"),
+            ("fn g(a: char) { sum(a); }", "calculation with", "char"),
+            ("fn g(a: f64) { sum(a); }", "calculation with", "float"),
             ("fn g<T>(a: T) { of_a(a); }", "trait bound for", "T"),
             (
                 "fn g<T>(a: T) { g(Some(a)); }",

@@ -15,6 +15,14 @@ impl From<Vec<go::Format>> for Shown {
         match <[go::Format; 1]>::try_from(format) {
             Ok([go::Format::Text(text)]) => Shown::Text(go::Expr::Text(text)),
             Ok([go::Format::Value(go::Verb::Text, value)]) => Shown::Text(value),
+            Ok([go::Format::Value(_, go::Expr::Character(character))]) => {
+                Shown::Text(go::Expr::Text(character.to_string()))
+            }
+            Ok([go::Format::Value(go::Verb::Character, value)]) => Shown::Text(go::Expr::Call {
+                callee: go::Callee::Conversion(go::Type::String),
+                arguments: vec![value],
+            }),
+            Ok(cut @ [go::Format::Value(go::Verb::TextUpTo(_), _)]) => Shown::Format(cut.into()),
             Ok([go::Format::Value(_, value)]) => Shown::Value(value),
             Ok(padded) => Shown::Format(padded.into()),
             Err(format) if format.is_empty() => Shown::Text(go::Expr::Text(String::new())),
@@ -23,12 +31,10 @@ impl From<Vec<go::Format>> for Shown {
     }
 }
 
-fn verb(ty: &Type) -> go::Verb {
+fn without_references(ty: &Type) -> &Type {
     match ty {
-        Type::Reference(to) => verb(to),
-        Type::Integer(_) => go::Verb::Integer,
-        Type::Str | Type::String => go::Verb::Text,
-        _ => go::Verb::Value,
+        Type::Reference(to) => without_references(to),
+        ty => ty,
     }
 }
 
@@ -44,7 +50,12 @@ fn is_in_order<V>(pieces: &[Piece], values: &[V], has_effect: impl Fn(&V) -> boo
 
 fn may_have_effect(source: &Expr<Type>) -> bool {
     match &source.kind {
-        Kind::Bool(_) | Kind::Integer { .. } | Kind::Text(_) | Kind::Local(_) => false,
+        Kind::Bool(_)
+        | Kind::Integer { .. }
+        | Kind::Float(_)
+        | Kind::Character(_)
+        | Kind::Text(_)
+        | Kind::Local(_) => false,
         Kind::Borrow(operand)
         | Kind::Dereference(operand)
         | Kind::Field {
@@ -131,11 +142,16 @@ impl Lowering<'_, '_> {
         let before = before.into_iter().chain(stored.into_iter().flatten());
         let format = source.pieces.iter().map(|piece| match piece {
             Piece::Text(text) => go::Format::Text(text.clone()),
-            Piece::Argument { id, padding } => {
-                let shown = &source.arguments[id.0].ty;
+            Piece::Argument {
+                id,
+                padding,
+                precision,
+            } => {
+                let shown = without_references(&source.arguments[id.0].ty);
                 let value = converted(values[id.0].clone(), ty(self.support.named, shown));
+                let (verb, value) = self.shown(shown, value, *precision);
                 match padding {
-                    None => go::Format::Value(verb(shown), value),
+                    None => go::Format::Value(verb, value),
                     Some(padding) => {
                         let width = match padding.width {
                             Width::Literal(width) => Width::Literal(width),
@@ -151,7 +167,7 @@ impl Lowering<'_, '_> {
                                 })
                             }
                         };
-                        self.padded(verb(shown), value, padding, width)
+                        self.padded(shown, (verb, value), padding, width)
                     }
                 }
             }
@@ -160,10 +176,36 @@ impl Lowering<'_, '_> {
         (before.collect(), format)
     }
 
+    fn shown(
+        &mut self,
+        ty: &Type,
+        value: go::Expr,
+        precision: Option<u16>,
+    ) -> (go::Verb, go::Expr) {
+        let verb = match (ty, precision) {
+            (Type::Float(_), None) => {
+                let text = self.helped(HelperName::FormatFloat, None, vec![value]);
+                return (go::Verb::Text, text);
+            }
+            (Type::Float(_), Some(precision)) => {
+                let (sign, magnitude) = (Sign::Positive, precision.into());
+                let arguments = vec![value, go::Expr::Integer { sign, magnitude }];
+                let text = self.helped(HelperName::FormatDecimals, None, arguments);
+                return (go::Verb::Text, text);
+            }
+            (Type::Integer(_), _) => go::Verb::Integer,
+            (Type::Char, _) => go::Verb::Character,
+            (Type::Str | Type::String, None) => go::Verb::Text,
+            (Type::Str | Type::String, Some(precision)) => go::Verb::TextUpTo(precision),
+            _ => go::Verb::Value,
+        };
+        (verb, value)
+    }
+
     fn padded(
         &mut self,
-        verb: go::Verb,
-        value: go::Expr,
+        ty: &Type,
+        (verb, value): (go::Verb, go::Expr),
         Padding {
             fill,
             alignment,
@@ -172,26 +214,26 @@ impl Lowering<'_, '_> {
         }: &Padding<ArgumentId>,
         width: Width<go::Expr>,
     ) -> go::Format {
-        let is_integer = verb == go::Verb::Integer;
-        let by_type = match is_integer {
-            true => Alignment::Right,
-            false => Alignment::Left,
+        let by_type = match ty {
+            Type::Integer(_) | Type::Float(_) => Alignment::Right,
+            _ => Alignment::Left,
         };
-        let helper = match (alignment.unwrap_or(by_type), fill) {
-            _ if is_integer && *has_zeros => {
+        let filling = || Some(go::Expr::Text(fill.to_string()));
+        let (helper, fill) = match (ty, alignment.unwrap_or(by_type), fill) {
+            (Type::Integer(_), ..) if *has_zeros => {
                 return go::Format::Padded(go::Padded::Zeros, width, verb, value);
             }
-            (Alignment::Left, ' ') => {
+            (Type::Float(_), ..) if *has_zeros => (HelperName::PadZeros, None),
+            (_, Alignment::Left, ' ') => {
                 return go::Format::Padded(go::Padded::End, width, verb, value);
             }
-            (Alignment::Right, ' ') => {
+            (_, Alignment::Right, ' ') => {
                 return go::Format::Padded(go::Padded::Start, width, verb, value);
             }
-            (Alignment::Left, _) => HelperName::PadEnd,
-            (Alignment::Center, _) => HelperName::PadBoth,
-            (Alignment::Right, _) => HelperName::PadStart,
+            (_, Alignment::Left, _) => (HelperName::PadEnd, filling()),
+            (_, Alignment::Center, _) => (HelperName::PadBoth, filling()),
+            (_, Alignment::Right, _) => (HelperName::PadStart, filling()),
         };
-        self.support.helpers.insert(helper);
         let text = self.formatted(vec![go::Format::Value(verb, value)]);
         let width = match width {
             Width::Literal(width) => go::Expr::Integer {
@@ -200,14 +242,8 @@ impl Lowering<'_, '_> {
             },
             Width::Argument(width) => width,
         };
-        let fill = go::Expr::Text(fill.to_string());
-        let padded = go::Expr::Call {
-            callee: go::Callee::Helper {
-                helper,
-                type_argument: None,
-            },
-            arguments: vec![text, width, fill],
-        };
+        let arguments = [text, width].into_iter().chain(fill);
+        let padded = self.helped(helper, None, arguments.collect());
         go::Format::Value(go::Verb::Text, padded)
     }
 }
@@ -324,6 +360,91 @@ mod tests {
     }
 
     #[test]
+    fn when_text_with_floats_then_returns_the_helper_that_writes_them_as_rust() {
+        let cases = [
+            ("a.to_string()", "formatFloat(a)"),
+            (r#"format!("{a}")"#, "formatFloat(a)"),
+            (r#"format!("{}", 1.5f32)"#, "formatFloat(float32(1.5))"),
+            (r#"format!("{a:.2}")"#, "formatDecimals(a, 2)"),
+            (
+                r#"format!("{a:.0}%")"#,
+                r#"fmt.Sprintf("%s%%", formatDecimals(a, 0))"#,
+            ),
+            (
+                r#"format!("{a:8.3}")"#,
+                r#"fmt.Sprintf("%8s", formatDecimals(a, 3))"#,
+            ),
+            (
+                r#"format!("{a:<8}")"#,
+                r#"fmt.Sprintf("%-8s", formatFloat(a))"#,
+            ),
+            (
+                r#"format!("{:08.2}", &a)"#,
+                "padZeros(formatDecimals(a, 2), 8)",
+            ),
+            (r#"format!("{a:^8}")"#, r#"padBoth(formatFloat(a), 8, " ")"#),
+        ];
+        for (body, expected) in cases {
+            let source = format!("fn f(a: f64) -> String {{ {body} }}");
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
+            let package = format!("p{}", RandomState::new().hash_one("package"));
+            let package: PackageName = package.parse().unwrap();
+            let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
+            let expected = format!("func F(a float64) string {{\n\treturn {expected}\n}}\n");
+            assert!(file.contains(&expected), "{body}: {file}");
+        }
+    }
+
+    #[test]
+    fn when_text_with_precision_then_returns_it_only_where_it_cuts_text() {
+        let cases = [
+            ("{a:.2}", r#"fmt.Sprintf("%.2s", a)"#),
+            ("{a:>6.2}", r#"fmt.Sprintf("%6.2s", a)"#),
+            ("{a:*<6.2}", r#"padEnd(fmt.Sprintf("%.2s", a), 6, "*")"#),
+            ("{b:.2}", "fmt.Sprint(b)"),
+            ("{b:06.2}", r#"fmt.Sprintf("%06d", b)"#),
+        ];
+        for (text, expected) in cases {
+            let source = format!("fn f(a: &str, b: u8) -> String {{ format!(\"{text}\") }}");
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
+            let package = format!("p{}", RandomState::new().hash_one("package"));
+            let package: PackageName = package.parse().unwrap();
+            let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
+            assert!(
+                file.contains(&format!("return {expected}\n")),
+                "{text}: {file}"
+            );
+        }
+    }
+
+    #[test]
+    fn when_text_with_characters_then_returns_them_as_text_and_not_as_numbers() {
+        let cases = [
+            ("a.to_string()", "string(a)"),
+            ("'b'.to_string()", "\"b\""),
+            ("(97 as char).to_string()", "string(rune(97))"),
+            (r#"format!("{a}")"#, "string(a)"),
+            (
+                r#"format!("{a}{}", &'b')"#,
+                r#"fmt.Sprintf("%c%c", a, 'b')"#,
+            ),
+            (r#"format!("{a:3}")"#, r#"fmt.Sprintf("%-3c", a)"#),
+            (r#"format!("{a:>3}")"#, r#"fmt.Sprintf("%3c", a)"#),
+            (r#"format!("{a:03}")"#, r#"fmt.Sprintf("%-3c", a)"#),
+            (r#"format!("{a:^3}")"#, r#"padBoth(string(a), 3, " ")"#),
+        ];
+        for (body, expected) in cases {
+            let source = format!("fn f(a: char) -> String {{ {body} }}");
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
+            let package = format!("p{}", RandomState::new().hash_one("package"));
+            let package: PackageName = package.parse().unwrap();
+            let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
+            let expected = format!("func F(a rune) string {{\n\treturn {expected}\n}}\n");
+            assert!(file.contains(&expected), "{body}: {file}");
+        }
+    }
+
+    #[test]
     fn when_print_with_each_macro_then_returns_the_function_that_writes_the_same() {
         let cases = [
             ("println!()", "fmt.Println()"),
@@ -364,6 +485,7 @@ mod tests {
             ("print!(\"5%\")", "fmt.Printf(\"5%%\")"),
             ("println!(\"a\\n\")", "fmt.Printf(\"a\\n\\n\")"),
             ("print!(\"a\\n\")", "fmt.Print(\"a\\n\")"),
+            ("println!(\"{}\", '\\n')", "fmt.Printf(\"\\n\\n\")"),
         ];
         for (body, expected) in cases {
             let source = format!("fn f(a: i32, b: bool, c: String, d: usize) {{ {body} }}");

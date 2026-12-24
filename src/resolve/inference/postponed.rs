@@ -1,9 +1,9 @@
 use crate::error::{Error, Reason};
-use crate::primitive::{Ability, Arithmetic, Derived, Integer};
+use crate::primitive::{Ability, Arithmetic, Derived};
 use crate::program::Type;
 use crate::resolve::inference::methods::Sought;
 use crate::resolve::inference::{Inference, Obligation};
-use crate::resolve::unknowns::{Inferred, Value, Within};
+use crate::resolve::unknowns::{Inferred, OpenNumbers, Value, Within};
 
 pub(super) enum Postponed {
     Key(Sought),
@@ -11,6 +11,7 @@ pub(super) enum Postponed {
     Calculation(Calculation),
     Borrow { line: usize, operand: Inferred },
     Shown { line: usize, ty: Inferred },
+    Precise { line: usize, ty: Inferred },
 }
 
 #[derive(Clone, Copy)]
@@ -69,6 +70,9 @@ impl Inference<'_> {
                 Value::Bool
                 | Value::Integer(_)
                 | Value::OpenInteger(_)
+                | Value::Float(_)
+                | Value::OpenFloat(_)
+                | Value::Char
                 | Value::Str
                 | Value::String => Ok(()),
                 _ => {
@@ -76,6 +80,17 @@ impl Inference<'_> {
                     Err(Error { line, reason })
                 }
             },
+            Postponed::Precise { line, ty } => {
+                let name = match self.unknowns.behind(ty).1 {
+                    Value::Bool => "bool",
+                    Value::Char => "char",
+                    _ => return Ok(()),
+                };
+                let construct = "precision for";
+                let name = name.to_string();
+                let reason = Reason::Meaning { construct, name };
+                Err(Error { line, reason })
+            }
         }
     }
 
@@ -103,7 +118,7 @@ impl Inference<'_> {
                 }
             }
             Postponed::Borrow { operand, .. } => is_open(*operand),
-            Postponed::Shown { ty, .. } => is_open(*ty),
+            Postponed::Shown { ty, .. } | Postponed::Precise { ty, .. } => is_open(*ty),
         }
     }
 
@@ -131,7 +146,8 @@ impl Inference<'_> {
             Postponed::Key(_)
             | Postponed::Comparison(_)
             | Postponed::Borrow { .. }
-            | Postponed::Shown { .. } => None,
+            | Postponed::Shown { .. }
+            | Postponed::Precise { .. } => None,
         })
     }
 
@@ -145,7 +161,7 @@ impl Inference<'_> {
         } = assumed;
         let fits = self
             .unknowns
-            .fits(found, &expected, &|open| open == Integer::I32);
+            .fits(found, &expected, &OpenNumbers::FitTheFallback);
         let expected = self.unknowns.declared(line, &expected, Within::Function);
         match (fits, self.unknowns.equate(found, expected)) {
             (true, Ok(())) => Ok(()),
@@ -230,6 +246,9 @@ impl Inference<'_> {
                 Compared::Ordering,
                 Value::Integer(_)
                 | Value::OpenInteger(_)
+                | Value::Float(_)
+                | Value::OpenFloat(_)
+                | Value::Char
                 | Value::Str
                 | Value::String
                 | Value::Parameter(_)
@@ -474,12 +493,27 @@ mod tests {
             ("b & p", "p", refused("calculation with", "T")),
             ("b & 1", "true", Reason::Types),
             ("b << 1", "true", Reason::Types),
+            ("b + b", "'a'", Reason::Types),
+            ("b + 1", "1.5", Reason::Types),
+            ("n + b", "1.5", Reason::Types),
+            ("b & b", "1.5", Reason::Types),
+            ("b << 1", "1.5", Reason::Types),
             ("n << b", "true", Reason::Types),
             ("b >> 1", "p", refused("calculation with", "T")),
             ("b < b", "true", refused("ordering of", "bool")),
             ("b == s", "true", Reason::Types),
             ("&b", "&n", refused("operator on a reference", "&")),
             ("format!(\"{b}\")", "p", Reason::Types),
+            (
+                "format!(\"{b:.2}\")",
+                "true",
+                refused("precision for", "bool"),
+            ),
+            (
+                "format!(\"{b:.2}\")",
+                "'a'",
+                refused("precision for", "char"),
+            ),
         ];
         for (value, later, reason) in cases {
             let source = format!(

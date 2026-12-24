@@ -15,6 +15,8 @@ pub(crate) enum Integer {
 }
 
 impl Integer {
+    pub(crate) const FALLBACK: Self = Integer::I32;
+
     pub(crate) fn width(self) -> u128 {
         match self {
             Integer::I8 | Integer::U8 => 8,
@@ -51,6 +53,16 @@ impl Integer {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum Float {
+    F32,
+    F64,
+}
+
+impl Float {
+    pub(crate) const FALLBACK: Self = Float::F64;
+}
+
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum Ability {
     #[default]
@@ -70,6 +82,36 @@ pub(crate) enum Derived {
 pub(crate) enum Limit {
     Excluded,
     Included,
+}
+
+#[derive(Debug, PartialEq)]
+pub(crate) enum Range<End> {
+    From(End),
+    To {
+        start: Option<End>,
+        limit: Limit,
+        end: End,
+    },
+}
+
+impl<A> Range<A> {
+    pub(crate) fn try_map<'a, B, E>(
+        &'a self,
+        mut end: impl FnMut(&'a A) -> Result<B, E>,
+    ) -> Result<Range<B>, E> {
+        Ok(match self {
+            Range::From(start) => Range::From(end(start)?),
+            Range::To {
+                start,
+                limit,
+                end: last,
+            } => Range::To {
+                start: start.as_ref().map(&mut end).transpose()?,
+                limit: *limit,
+                end: end(last)?,
+            },
+        })
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]

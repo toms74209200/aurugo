@@ -1,14 +1,16 @@
 use std::collections::HashSet;
+use std::convert::Infallible;
 use std::ops::ControlFlow;
 
 use crate::at_least_one::AtLeastOne;
+use crate::decimal::Decimal;
 use crate::error::{Error, Reason};
 use crate::library::Constructor;
 use crate::names::ExportedName;
-use crate::primitive::{Limit, Sign};
+use crate::primitive::{Limit, Range, Sign};
 use crate::program::{
-    Arm, Binding, Case, Constant, Constructed, Control, Inside, Kind, LastArm, Let, LocalId,
-    Number, Pattern, Range, Statement, Storage, Tried,
+    Arm, Binding, Case, Constant, Constructed, Control, Ends, Inside, Kind, LastArm, Let, LocalId,
+    Number, Pattern, Statement, Storage, Tried,
 };
 use crate::resolve::inference::statements::{End, Evaluated, discarded};
 use crate::resolve::inference::{Inference, OpenExpr, OpenField, OpenVariant};
@@ -134,7 +136,25 @@ impl Case<Inferred> {
         }
     }
 
+    fn floats<F: Copy + PartialOrd>(&self, nearest: impl Fn(&Decimal) -> F) -> Option<Range<F>> {
+        match self {
+            Case::Constant(Constant::Float(value)) => Some(Range::only(nearest(value))),
+            Case::Range(Ends::Floats(range)) => {
+                let range = range.try_map(|end| Ok::<F, Infallible>(nearest(end)));
+                Some(range.unwrap_or_else(|never| match never {}))
+            }
+            _ => None,
+        }
+    }
+
     fn meets(&self, other: &Self) -> bool {
+        let [singles, others] = [self, other].map(|case| case.floats(|value| value.single));
+        let [doubles, other_doubles] = [self, other].map(|case| case.floats(|value| value.double));
+        if let (Some(singles), Some(others)) = (singles, others)
+            && let (Some(doubles), Some(other_doubles)) = (doubles, other_doubles)
+        {
+            return singles.meets(&others) || doubles.meets(&other_doubles);
+        }
         match (self, other) {
             (Case::Constructed(constructed), Case::Constructed(other)) => {
                 let payloads = constructed.payload().zip(other.payload());
@@ -152,16 +172,24 @@ impl Case<Inferred> {
             (Case::Parts { inside, .. }, Case::Parts { inside: others, .. }) => {
                 meet_inside(inside.iter(), &others.iter().collect::<Vec<_>>())
             }
-            (Case::Constant(Constant::Integer(number)), Case::Range(range))
-            | (Case::Range(range), Case::Constant(Constant::Integer(number))) => {
-                let only = Range::To {
-                    start: Some(*number),
-                    limit: Limit::Included,
-                    end: *number,
-                };
-                range.meets(&only)
+            (Case::Constant(Constant::Integer(number)), Case::Range(Ends::Integers(range)))
+            | (Case::Range(Ends::Integers(range)), Case::Constant(Constant::Integer(number))) => {
+                range.meets(&Range::only(*number))
             }
-            (Case::Range(range), Case::Range(other)) => range.meets(other),
+            (
+                Case::Constant(Constant::Character(character)),
+                Case::Range(Ends::Characters(range)),
+            )
+            | (
+                Case::Range(Ends::Characters(range)),
+                Case::Constant(Constant::Character(character)),
+            ) => range.meets(&Range::only(*character)),
+            (Case::Range(Ends::Integers(range)), Case::Range(Ends::Integers(other))) => {
+                range.meets(other)
+            }
+            (Case::Range(Ends::Characters(range)), Case::Range(Ends::Characters(other))) => {
+                range.meets(other)
+            }
             (Case::Constant(constant), Case::Constant(other)) if constant != other => false,
             _ => true,
         }
@@ -189,15 +217,23 @@ fn meet_inside<'a>(
     })
 }
 
-impl Range {
-    fn start(&self) -> Option<Number> {
+impl<End: Copy + PartialOrd> Range<End> {
+    fn only(end: End) -> Self {
+        Range::To {
+            start: Some(end),
+            limit: Limit::Included,
+            end,
+        }
+    }
+
+    fn start(&self) -> Option<End> {
         match self {
             Range::From(start) => Some(*start),
             Range::To { start, .. } => *start,
         }
     }
 
-    fn reaches(&self, start: Option<Number>) -> bool {
+    fn reaches(&self, start: Option<End>) -> bool {
         match (self, start) {
             (Range::From(_), _) | (_, None) => true,
             (Range::To { limit, end, .. }, Some(start)) => match limit {
@@ -355,9 +391,13 @@ impl Reached {
 
 fn is_same_each_time(guard: &OpenExpr) -> bool {
     match &guard.kind {
-        Kind::Bool(_) | Kind::Integer { .. } | Kind::Text(_) | Kind::Local(_) | Kind::Unit(_) => {
-            true
-        }
+        Kind::Bool(_)
+        | Kind::Integer { .. }
+        | Kind::Float(_)
+        | Kind::Character(_)
+        | Kind::Text(_)
+        | Kind::Local(_)
+        | Kind::Unit(_) => true,
         Kind::Borrow(operand)
         | Kind::Dereference(operand)
         | Kind::Not(operand)
@@ -632,9 +672,17 @@ impl Inference<'_> {
             syntax::PatternForm::Bool(value) => {
                 (Value::Bool, Case::Constant(Constant::Bool(*value)))
             }
-            syntax::PatternForm::Integer(number) => {
+            syntax::PatternForm::Literal(syntax::Literal::Integer(number)) => {
                 let (ty, number) = self.number(line, number)?;
                 (ty, Case::Constant(Constant::Integer(number)))
+            }
+            syntax::PatternForm::Literal(syntax::Literal::Float { value, suffix }) => {
+                let ty = self.open_float(line, suffix.as_ref())?;
+                (ty, Case::Constant(Constant::Float(value.clone())))
+            }
+            syntax::PatternForm::Literal(syntax::Literal::Character(character)) => {
+                let value = Constant::Character(*character);
+                (Value::Char, Case::Constant(value))
             }
             syntax::PatternForm::Range(range) => {
                 let (ty, range) = self.range(line, range)?;
@@ -738,22 +786,49 @@ impl Inference<'_> {
         Ok((Value::OpenInteger(ty), Number { sign, magnitude }))
     }
 
-    fn range(&mut self, line: usize, source: &syntax::Range) -> Result<(Value, Range), Error> {
-        let (start, limit, end) = match source {
-            syntax::Range::From(start) => {
-                let (ty, start) = self.number(line, start)?;
-                return Ok((ty, Range::From(start)));
-            }
-            syntax::Range::To { start, limit, end } => (start, *limit, end),
+    fn range(
+        &mut self,
+        line: usize,
+        source: &Range<syntax::Literal>,
+    ) -> Result<(Value, Ends), Error> {
+        let mistyped = || {
+            let reason = Reason::Types;
+            Error { line, reason }
         };
-        let (ty, end) = self.number(line, end)?;
-        let start = start.as_ref().map(|start| {
-            let (of_start, start) = self.number(line, start)?;
-            self.coerce(line, Inferred::Value(of_start), Inferred::Value(ty))?;
-            Ok(start)
-        });
-        let start = start.transpose()?;
-        Ok((ty, Range::To { start, limit, end }))
+        let (Range::From(end) | Range::To { end, .. }) = source;
+        Ok(match end {
+            syntax::Literal::Integer(_) => {
+                let ty = Value::OpenInteger(self.unknowns.integer(None));
+                let range = source.try_map(|end| {
+                    let syntax::Literal::Integer(end) = end else {
+                        return Err(mistyped());
+                    };
+                    let (of_end, end) = self.number(line, end)?;
+                    self.coerce(line, Inferred::Value(of_end), Inferred::Value(ty))?;
+                    Ok(end)
+                });
+                (ty, Ends::Integers(range?))
+            }
+            syntax::Literal::Float { .. } => {
+                let ty = self.open_float(line, None)?;
+                let range = source.try_map(|end| {
+                    let syntax::Literal::Float { value, suffix } = end else {
+                        return Err(mistyped());
+                    };
+                    let of_end = self.open_float(line, suffix.as_ref())?;
+                    self.coerce(line, Inferred::Value(of_end), Inferred::Value(ty))?;
+                    Ok(value.clone())
+                });
+                (ty, Ends::Floats(range?))
+            }
+            syntax::Literal::Character(_) => {
+                let range = source.try_map(|end| match end {
+                    syntax::Literal::Character(end) => Ok(*end),
+                    syntax::Literal::Integer(_) | syntax::Literal::Float { .. } => Err(mistyped()),
+                });
+                (Value::Char, Ends::Characters(range?))
+            }
+        })
     }
 
     fn construction_pattern(
@@ -919,7 +994,11 @@ mod tests {
             sign: Sign::Positive,
             magnitude,
         };
-        let to = |start, limit, end| Case::Range(Range::To { start, limit, end });
+        let to = |start, limit, end| {
+            let range = Range::To { start, limit, end };
+            Case::Range(Ends::Integers(range))
+        };
+        let character = |value| Case::Constant(Constant::Character(value));
         let bool = |value| Case::Constant(Constant::Bool(value));
         let text = |value: &str| Case::Constant(Constant::Text(value.to_string()));
         let unit = |text| Case::Constant(Constant::Unit(name(text)));
@@ -957,7 +1036,17 @@ mod tests {
             ("i8", "1..=2", only(to(Some(at(1)), Limit::Included, at(2)))),
             ("i8", "-0..2", only(to(Some(at(0)), Limit::Excluded, at(2)))),
             ("i8", "..=2i8", only(to(None, Limit::Included, at(2)))),
-            ("&i8", "1..", only(Case::Range(Range::From(at(1))))),
+            ("&i8", "1..", {
+                only(Case::Range(Ends::Integers(Range::From(at(1)))))
+            }),
+            (
+                "char",
+                "'a' | '\\n'",
+                either(character('a'), character('\n')),
+            ),
+            ("char", "'a'..", {
+                only(Case::Range(Ends::Characters(Range::From('a'))))
+            }),
             ("bool", "true", only(bool(true))),
             ("&str", "\"a\"", only(text("a"))),
             ("U", "U::A", only(unit("UA"))),
@@ -1438,6 +1527,13 @@ mod tests {
             ("u8", "0 | 1..=3 | 4..6 | 6.. if g()"),
             ("u8", "..2 | 2 if g()"),
             ("i8", "..=-3 | -2..=-1 | 0 if g()"),
+            ("char", "'a' | 'b'..='c' | 'd'.. if g()"),
+            ("char", "'a' | _ if a != 'b'"),
+            ("f64", "1.5 | 2.5 | -1.5 if g()"),
+            ("f32", "..=0.1 | 0.3..0.5 | 0.7 | 1.0.. if g()"),
+            ("f64", "0.1 | _ if a != 0.5"),
+            ("f64", "-1e-45 | 1e-45 if g()"),
+            ("f64", "..1.0 | 1.0..2.0 | 2.0 if g()"),
         ];
         for (ty, arm) in cases {
             let source = format!(
@@ -1467,6 +1563,17 @@ mod tests {
             ("u8", "..1\n| ..=9 if g()"),
             ("i8", "-5..=-2\n| -3 if g()"),
             ("i8", "-1\n| -1..5 if g()"),
+            ("char", "'b'\n| 'a'..='c' if g()"),
+            ("f64", "0.1\n| 0.0..=1.0 if g()"),
+            ("f32", "0.1\n| 0.100000001 if g()"),
+            ("f32", "..0.1\n| 0.09999999999.. if g()"),
+            ("f32", "..=0.1\n| 0.10000000001.. if g()"),
+            ("f32", "-1e-46\n| 1e-46 if g()"),
+            (
+                "f64",
+                "1.00000005960464477538\n| 1.00000005960464477540 if g()",
+            ),
+            ("char", "'a'..='c'\n| 'c'.. if g()"),
             ("E", "E::A(c, _)\n| E::A(_, c) if c == 1"),
             ("N", "N::A(c) | N::B(S(c, _)\n| S(_, c)) if c == 1"),
             ("N", "N::A(c) | N::B(S(c, 1)\n| S(1, c)) if c == 1"),
@@ -1916,6 +2023,15 @@ mod tests {
             ("0 => 1,\n&1 => 2", 3),
             ("0 => 1,\n1i8.. => 2", 3),
             ("0 => 1,\n1u8..=2i8 => 2", 3),
+            ("0 => 1,\n'a' => 2", 3),
+            ("0 => 1,\n'a'.. => 2", 3),
+            ("0 => 1,\n'a'..=2 => 2", 3),
+            ("0 => 1,\n1.5 => 2", 3),
+            ("0 => 1,\n1.5.. => 2", 3),
+            ("0 => 1,\n1.5..=2 => 2", 3),
+            ("0 => 1,\n1.5f32..=2f64 => 2", 3),
+            ("0 => 1,\n'a'..=1.5 => 2", 3),
+            ("0 => 1,\n1..='b' => 2", 3),
             ("0 => 1,\nNone => 2", 3),
             ("0 => 1,\nOk(_) => 2", 3),
         ];

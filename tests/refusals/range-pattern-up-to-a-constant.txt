@@ -1,1 +1,1 @@
-line 3: unsupported: `LARGEST`, expected an integer
+line 3: unsupported: `LARGEST`, expected a literal

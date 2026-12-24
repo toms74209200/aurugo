@@ -5,10 +5,10 @@ use crate::go;
 use crate::lower::statements::Destination;
 use crate::lower::{Form, Lifted, Lowering, Named, form, item, name_of_value, ty};
 use crate::names::{ExportedName, LocalName};
-use crate::primitive::{Equality, Limit, Logical, Operator, Ordering};
+use crate::primitive::{Equality, Limit, Logical, Operator, Ordering, Range};
 use crate::program::{
-    Arm, Binding, Block, Case, Constant, Constructed, Expr, Inside, LastArm, LocalId, Number,
-    Pattern, Range, Storage, StoredField, Tried, Type, Usage,
+    Arm, Binding, Block, Case, Constant, Constructed, Ends, Expr, Inside, LastArm, LocalId, Number,
+    Pattern, Storage, StoredField, Tried, Type, Usage,
 };
 
 enum Selection<'a> {
@@ -50,6 +50,7 @@ impl<'a> Selection<'a> {
         };
         let constants = arms.borrowed().try_map(|(cases, body)| {
             let constants = cases.borrowed().try_map(|case| match case {
+                Case::Constant(Constant::Float(_)) => None,
                 Case::Constant(value) => Some(expression(value)),
                 _ => None,
             })?;
@@ -622,7 +623,14 @@ impl Lowering<'_, '_> {
     fn switched(&mut self, ty: &Type, lifted: Lifted, otherwise: Option<Otherwise<'_>>) -> Lifted {
         let is_bound = otherwise.is_some_and(|otherwise| !otherwise.bindings.is_empty());
         match (&lifted.value, is_bound) {
-            (go::Expr::Integer { .. } | go::Expr::Struct { .. }, _) | (_, true) => {
+            (
+                go::Expr::Integer { .. }
+                | go::Expr::Float(_)
+                | go::Expr::Character(_)
+                | go::Expr::Struct { .. },
+                _,
+            )
+            | (_, true) => {
                 let (name, before) = self.local(ty, lifted);
                 let value = go::Expr::Local(name);
                 Lifted { before, value }
@@ -659,39 +667,38 @@ impl Lowering<'_, '_> {
         case: &Case<Type>,
         subject: &go::Subject,
     ) -> Test {
-        let compared = |operator, value| go::Expr::Binary {
-            operator,
-            left: Box::new(subject.clone().into()),
-            right: Box::new(value),
-        };
-        let conditions = |first, more| Test {
-            parts: AtLeastOne { first, more }.map(Part::Condition),
-            bindings: Vec::new(),
-        };
         let (variant, bindings, inside) = match case {
             Case::Constant(value) => {
                 let condition = match value {
                     Constant::Bool(true) => subject.clone().into(),
                     Constant::Bool(false) => go::Expr::Not(Box::new(subject.clone().into())),
-                    value => compared(Operator::Equality(Equality::Equal), expression(value)),
+                    value => go::Expr::Binary {
+                        operator: Operator::Equality(Equality::Equal),
+                        left: Box::new(subject.clone().into()),
+                        right: Box::new(expression(value)),
+                    },
                 };
-                return conditions(condition, Vec::new());
+                return Test {
+                    parts: AtLeastOne {
+                        first: Part::Condition(condition),
+                        more: Vec::new(),
+                    },
+                    bindings: Vec::new(),
+                };
             }
-            Case::Range(range) => {
-                let from =
-                    |start| compared(Operator::Ordering(Ordering::GreaterEqual), number(start));
-                let (start, limit, end) = match range {
-                    Range::From(start) => return conditions(from(start), Vec::new()),
-                    Range::To { start, limit, end } => (start, limit, end),
+            Case::Range(ends) => {
+                let conditions = match ends {
+                    Ends::Integers(range) => within(subject, range, number),
+                    Ends::Floats(range) => {
+                        within(subject, range, |end| go::Expr::Float(end.clone()))
+                    }
+                    Ends::Characters(range) => {
+                        within(subject, range, |end| go::Expr::Character(*end))
+                    }
                 };
-                let ordering = match limit {
-                    Limit::Included => Ordering::LessEqual,
-                    Limit::Excluded => Ordering::Less,
-                };
-                let end = compared(Operator::Ordering(ordering), number(end));
-                return match start {
-                    None => conditions(end, Vec::new()),
-                    Some(start) => conditions(from(start), vec![end]),
+                return Test {
+                    parts: conditions.map(Part::Condition),
+                    bindings: Vec::new(),
                 };
             }
             Case::Constructed(constructed) => {
@@ -954,6 +961,36 @@ pub(super) fn joined(operator: Logical, operands: AtLeastOne<go::Expr>) -> go::E
     }
 }
 
+fn within<End>(
+    subject: &go::Subject,
+    range: &Range<End>,
+    expression: impl Fn(&End) -> go::Expr,
+) -> AtLeastOne<go::Expr> {
+    let compared = |ordering, end| go::Expr::Binary {
+        operator: Operator::Ordering(ordering),
+        left: Box::new(subject.clone().into()),
+        right: Box::new(expression(end)),
+    };
+    let from = |start| compared(Ordering::GreaterEqual, start);
+    let (start, limit, end) = match range {
+        Range::From(start) => {
+            let (first, more) = (from(start), Vec::new());
+            return AtLeastOne { first, more };
+        }
+        Range::To { start, limit, end } => (start, limit, end),
+    };
+    let ordering = match limit {
+        Limit::Included => Ordering::LessEqual,
+        Limit::Excluded => Ordering::Less,
+    };
+    let end = compared(ordering, end);
+    let (first, more) = match start {
+        None => (end, Vec::new()),
+        Some(start) => (from(start), vec![end]),
+    };
+    AtLeastOne { first, more }
+}
+
 fn number(value: &Number) -> go::Expr {
     go::Expr::Integer {
         sign: value.sign,
@@ -965,6 +1002,8 @@ fn expression(value: &Constant) -> go::Expr {
     match value {
         Constant::Bool(value) => go::Expr::Bool(*value),
         Constant::Integer(value) => number(value),
+        Constant::Float(value) => go::Expr::Float(value.clone()),
+        Constant::Character(value) => go::Expr::Character(*value),
         Constant::Text(value) => go::Expr::Text(value.clone()),
         Constant::Unit(name) => go::Expr::Constant(name.clone()),
     }
@@ -1745,6 +1784,74 @@ mod tests {
             let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
             let expected = format!("\tswitch {{\n\tcase {expected}:\n");
             assert!(file.contains(&expected), "{pattern}: {file}");
+        }
+    }
+
+    #[test]
+    fn when_matching_with_characters_then_returns_them_as_constants_or_ends() {
+        let cases = [
+            (
+                "a",
+                "'b' | '\\'' => 1, _ => 2",
+                "switch a {\n\tcase 'b', '\\'':\n",
+            ),
+            (
+                "a",
+                "'a'..='z' | '_' => 1, _ => 2",
+                "switch {\n\tcase a >= 'a' && a <= 'z', a == '_':\n",
+            ),
+            (
+                "'c'",
+                "'d' => 1, _ => 2",
+                "var value rune = 'c'\n\tswitch value {\n\tcase 'd':\n",
+            ),
+        ];
+        for (subject, arms, expected) in cases {
+            let source = format!("fn f(a: char) -> u8 {{ match {subject} {{ {arms} }} }}");
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
+            let package = format!("p{}", RandomState::new().hash_one("package"));
+            let package: PackageName = package.parse().unwrap();
+            let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
+            assert!(file.contains(expected), "{arms}: {file}");
+        }
+    }
+
+    #[test]
+    fn when_matching_with_floats_then_returns_them_as_conditions() {
+        let cases = [
+            (
+                "a",
+                "0.1 | 0.100000001 => 1, _ => 2",
+                "switch {\n\tcase a == 0.1, a == 0.100000001:\n",
+            ),
+            (
+                "a",
+                "1.5 | 1.5 => 1, _ => 2",
+                "switch {\n\tcase a == 1.5:\n",
+            ),
+            (
+                "a",
+                "-1e-46 | 1e-46 => 1, _ => 2",
+                "switch {\n\tcase a == -1e-46, a == 1e-46:\n",
+            ),
+            (
+                "a",
+                "-1.5..=0.0 => 1, 2.5.. => 3, _ => 2",
+                "switch {\n\tcase a >= -1.5 && a <= 0.0:\n\t\treturn 1\n\tcase a >= 2.5:\n",
+            ),
+            (
+                "0.1",
+                "0.2f32 => 1, _ => 2",
+                "var value float32 = 0.1\n\tswitch {\n\tcase value == 0.2:\n",
+            ),
+        ];
+        for (subject, arms, expected) in cases {
+            let source = format!("fn f(a: f32) -> u8 {{ match {subject} {{ {arms} }} }}");
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
+            let package = format!("p{}", RandomState::new().hash_one("package"));
+            let package: PackageName = package.parse().unwrap();
+            let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
+            assert!(file.contains(expected), "{arms}: {file}");
         }
     }
 

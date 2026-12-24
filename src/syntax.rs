@@ -1,5 +1,6 @@
 use crate::at_least_one::AtLeastOne;
-use crate::primitive::{Arithmetic, Ending, Limit, Operator, Padding, Sign, Stream};
+use crate::decimal::Decimal;
+use crate::primitive::{Arithmetic, Ending, Limit, Operator, Padding, Range, Sign, Stream};
 
 #[derive(Debug, PartialEq)]
 pub(crate) struct Name {
@@ -303,6 +304,11 @@ pub(crate) enum Kind {
         magnitude: u128,
         suffix: Option<String>,
     },
+    Float {
+        value: Decimal,
+        suffix: Option<String>,
+    },
+    Character(char),
     Text(String),
     Local(String),
     Borrow(Box<Expr>),
@@ -441,8 +447,10 @@ pub(crate) struct Placeholder {
 
 #[derive(Debug, PartialEq)]
 pub(crate) enum PlaceholderForm {
-    Plain,
-    Padded(Padding<Reference>),
+    Supported {
+        padding: Option<Padding<Reference>>,
+        precision: Option<u16>,
+    },
     Unsupported(String),
 }
 
@@ -498,8 +506,8 @@ pub(crate) enum PatternForm {
     Reference(Box<Pattern>),
     Grouped(Box<AtLeastOne<Pattern>>),
     Bool(bool),
-    Integer(Number),
-    Range(Range),
+    Literal(Literal),
+    Range(Range<Literal>),
     Text(String),
     Path {
         path: Path,
@@ -512,6 +520,16 @@ pub(crate) enum Capture {
     Itself,
     Value,
     Reference,
+}
+
+#[derive(Debug, PartialEq)]
+pub(crate) enum Literal {
+    Integer(Number),
+    Float {
+        value: Decimal,
+        suffix: Option<String>,
+    },
+    Character(char),
 }
 
 #[derive(Debug, PartialEq)]
@@ -529,16 +547,6 @@ impl Number {
             Sign::Negative => 0i64.checked_sub_unsigned(magnitude),
         }
     }
-}
-
-#[derive(Debug, PartialEq)]
-pub(crate) enum Range {
-    From(Number),
-    To {
-        start: Option<Number>,
-        limit: Limit,
-        end: Number,
-    },
 }
 
 pub(crate) type FieldPatterns =

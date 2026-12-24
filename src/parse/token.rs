@@ -1,3 +1,4 @@
+use crate::decimal::Decimal;
 use crate::error::{Error, Reason};
 use crate::parse::combinator::{
     Failure, Input, Parsed, Parser, Unexpected, either, nested, refused, sequence, token,
@@ -96,6 +97,14 @@ pub(crate) fn integer(input: Input<'_>) -> Parsed<'_, (u128, Option<String>)> {
     integer(input)
 }
 
+pub(crate) fn float(input: Input<'_>) -> Parsed<'_, (Decimal, Option<String>)> {
+    let float = token("a float", |token| match &token.kind {
+        Kind::Float { value, suffix } => Some((value.clone(), suffix.map(str::to_string))),
+        _ => None,
+    });
+    float(input)
+}
+
 pub(crate) fn position(input: Input<'_>) -> Parsed<'_, syntax::Name> {
     let position = token("a position", |token| {
         matches!(token.kind, Kind::Integer { .. }).then(|| syntax::Name {
@@ -104,6 +113,14 @@ pub(crate) fn position(input: Input<'_>) -> Parsed<'_, syntax::Name> {
         })
     });
     position(input)
+}
+
+pub(crate) fn character(input: Input<'_>) -> Parsed<'_, char> {
+    let character = token("a character", |token| match token.kind {
+        Kind::Character(character) => Some(character),
+        _ => None,
+    });
+    character(input)
 }
 
 pub(crate) fn string(input: Input<'_>) -> Parsed<'_, String> {
@@ -243,6 +260,17 @@ mod tests {
             let expected =
                 expected.map(|(magnitude, suffix)| (magnitude, suffix.map(str::to_string)));
             assert_eq!(integer, expected, "{source}");
+        }
+    }
+
+    #[test]
+    fn when_character_with_tokens_then_returns_its_value() {
+        let cases = [("'\\n'", Some('\n')), ("'a", None), ("b'a'", None)];
+        for (source, expected) in cases {
+            let tokens = lex(source);
+            let character = character(Input::new(&tokens));
+            let character = character.ok().map(|(character, _)| character);
+            assert_eq!(character, expected, "{source}");
         }
     }
 

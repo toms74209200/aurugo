@@ -1,1 +1,1 @@
-line 2: unsupported: format option `.3`
+line 2: unsupported: format option `.digits$`

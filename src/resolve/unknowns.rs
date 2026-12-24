@@ -1,9 +1,10 @@
 use std::collections::{BTreeSet, HashMap};
 use std::convert::Infallible;
+use std::marker::PhantomData;
 use std::rc::Rc;
 
 use crate::library::LibraryType;
-use crate::primitive::{Ability, Integer};
+use crate::primitive::{Ability, Float, Integer};
 use crate::program::{Constraint, ParameterId, TooManyParts, TraitId, Type, TypeId};
 use crate::resolve::generics::{BoundedParameter, Of};
 
@@ -18,6 +19,9 @@ pub(crate) enum Value {
     Bool,
     Integer(Integer),
     OpenInteger(Unknown),
+    Float(Float),
+    OpenFloat(Unknown<Float>),
+    Char,
     Str,
     String,
     Defined(TypeId, Slots),
@@ -35,8 +39,8 @@ impl Value {
     pub(crate) const USIZE: Self = Value::Integer(Integer::Usize);
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub(crate) struct Unknown(usize);
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Unknown<N = Integer>(usize, PhantomData<N>);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub(crate) struct Slot(usize);
@@ -70,7 +74,8 @@ pub(crate) enum Within {
 
 #[derive(Default)]
 pub(crate) struct Unknowns<'a> {
-    findings: Vec<Finding>,
+    integers: Vec<Finding<Integer>>,
+    floats: Vec<Finding<Float>>,
     slots: Vec<Argument<'a>>,
     pub(crate) demands: Vec<Demand>,
     pub(crate) mentions: Vec<Mention>,
@@ -89,10 +94,40 @@ pub(crate) struct Demand {
 }
 
 #[derive(Clone, Copy)]
-enum Finding {
+enum Finding<N> {
     Open,
-    SameAs(Unknown),
-    Is(Integer),
+    SameAs(Unknown<N>),
+    Is(N),
+}
+
+fn unknown<N>(findings: &mut Vec<Finding<N>>, suffix: Option<N>) -> Unknown<N> {
+    findings.push(suffix.map_or(Finding::Open, Finding::Is));
+    Unknown(findings.len() - 1, PhantomData)
+}
+
+fn finding<N: Copy>(findings: &[Finding<N>], unknown: Unknown<N>) -> Result<N, Unknown<N>> {
+    match findings[unknown.0] {
+        Finding::Open => Err(unknown),
+        Finding::SameAs(other) => finding(findings, other),
+        Finding::Is(number) => Ok(number),
+    }
+}
+
+fn solved<N: Copy>(findings: &[Finding<N>], fallback: N) -> Vec<N> {
+    let start = Vec::with_capacity(findings.len());
+    findings.iter().fold(start, |mut solved, finding| {
+        solved.push(match finding {
+            Finding::Open => fallback,
+            Finding::SameAs(older) => solved[older.0],
+            Finding::Is(number) => *number,
+        });
+        solved
+    })
+}
+
+pub(crate) enum OpenNumbers {
+    FitEveryType,
+    FitTheFallback,
 }
 
 struct Argument<'a> {
@@ -117,16 +152,23 @@ pub(crate) enum Unsolved<'a> {
 
 #[derive(Debug, PartialEq)]
 pub(crate) struct Solution {
-    integers: Vec<Integer>,
+    numbers: Numbers,
     slots: Vec<Rc<Type>>,
+}
+
+#[derive(Debug, PartialEq)]
+struct Numbers {
+    integers: Vec<Integer>,
+    floats: Vec<Float>,
 }
 
 impl<'a> Unknowns<'a> {
     pub(crate) fn integer(&mut self, suffix: Option<Integer>) -> Unknown {
-        let unknown = Unknown(self.findings.len());
-        let finding = suffix.map_or(Finding::Open, Finding::Is);
-        self.findings.push(finding);
-        unknown
+        unknown(&mut self.integers, suffix)
+    }
+
+    pub(crate) fn float(&mut self, suffix: Option<Float>) -> Value {
+        Value::OpenFloat(unknown(&mut self.floats, suffix))
     }
 
     pub(crate) fn slot(&mut self, origin: Origin<'a>, ty: Option<Inferred>) -> Slot {
@@ -226,6 +268,8 @@ impl<'a> Unknowns<'a> {
         match ty {
             Type::Bool => Inferred::Value(Value::Bool),
             Type::Integer(integer) => Inferred::Value(Value::Integer(*integer)),
+            Type::Float(float) => Inferred::Value(Value::Float(*float)),
+            Type::Char => Inferred::Value(Value::Char),
             Type::Str => Inferred::Value(Value::Str),
             Type::String => Inferred::Value(Value::String),
             Type::Defined(id, arguments) => {
@@ -288,11 +332,14 @@ impl<'a> Unknowns<'a> {
                 let argument = self.slots[slot.0].ty;
                 argument.map_or(ty, |found| self.found(found))
             }
-            Inferred::Value(Value::OpenInteger(unknown)) => match self.findings[unknown.0] {
-                Finding::Open => ty,
-                Finding::SameAs(other) => self.found(Inferred::Value(Value::OpenInteger(other))),
-                Finding::Is(integer) => Inferred::Value(Value::Integer(integer)),
-            },
+            Inferred::Value(Value::OpenInteger(unknown)) => {
+                let found = finding(&self.integers, unknown);
+                Inferred::Value(found.map_or_else(Value::OpenInteger, Value::Integer))
+            }
+            Inferred::Value(Value::OpenFloat(unknown)) => {
+                let found = finding(&self.floats, unknown);
+                Inferred::Value(found.map_or_else(Value::OpenFloat, Value::Float))
+            }
             ty => ty,
         }
     }
@@ -308,22 +355,26 @@ impl<'a> Unknowns<'a> {
         }
     }
 
-    pub(crate) fn fits(
-        &self,
-        found: Inferred,
-        ty: &Type,
-        open_fits: &impl Fn(Integer) -> bool,
-    ) -> bool {
+    pub(crate) fn fits(&self, found: Inferred, ty: &Type, open: &OpenNumbers) -> bool {
         let inside = |slot, ty: &Type| {
             let found = Inferred::Value(Value::Open(slot));
-            self.fits(found, ty, open_fits)
+            self.fits(found, ty, open)
         };
         match (self.found(found), ty) {
             (Inferred::Value(Value::Open(_)), _)
             | (Inferred::Value(Value::Bool), Type::Bool)
+            | (Inferred::Value(Value::Char), Type::Char)
             | (Inferred::Value(Value::Str), Type::Str)
             | (Inferred::Value(Value::String), Type::String) => true,
-            (Inferred::Value(Value::OpenInteger(_)), Type::Integer(integer)) => open_fits(*integer),
+            (Inferred::Value(Value::OpenInteger(_)), Type::Integer(integer)) => match open {
+                OpenNumbers::FitEveryType => true,
+                OpenNumbers::FitTheFallback => *integer == Integer::FALLBACK,
+            },
+            (Inferred::Value(Value::OpenFloat(_)), Type::Float(float)) => match open {
+                OpenNumbers::FitEveryType => true,
+                OpenNumbers::FitTheFallback => *float == Float::FALLBACK,
+            },
+            (Inferred::Value(Value::Float(found)), Type::Float(float)) => found == *float,
             (Inferred::Value(Value::Integer(found)), Type::Integer(integer)) => found == *integer,
             (Inferred::Value(Value::Defined(found, slots)), Type::Defined(id, arguments)) => {
                 let mut arguments = slots.slots().zip(arguments);
@@ -349,7 +400,13 @@ impl<'a> Unknowns<'a> {
                 Inferred::Value(Value::OpenInteger(left)),
                 Inferred::Value(Value::OpenInteger(right)),
             ) => {
-                self.findings[left.max(right).0] = Finding::SameAs(left.min(right));
+                let [older, newer] = [left.0.min(right.0), left.0.max(right.0)];
+                self.integers[newer] = Finding::SameAs(Unknown(older, PhantomData));
+                Ok(())
+            }
+            (Inferred::Value(Value::OpenFloat(left)), Inferred::Value(Value::OpenFloat(right))) => {
+                let [older, newer] = [left.0.min(right.0), left.0.max(right.0)];
+                self.floats[newer] = Finding::SameAs(Unknown(older, PhantomData));
                 Ok(())
             }
             (
@@ -360,7 +417,12 @@ impl<'a> Unknowns<'a> {
                 Inferred::Value(Value::Integer(integer)),
                 Inferred::Value(Value::OpenInteger(unknown)),
             ) => {
-                self.findings[unknown.0] = Finding::Is(integer);
+                self.integers[unknown.0] = Finding::Is(integer);
+                Ok(())
+            }
+            (Inferred::Value(Value::OpenFloat(unknown)), Inferred::Value(Value::Float(float)))
+            | (Inferred::Value(Value::Float(float)), Inferred::Value(Value::OpenFloat(unknown))) => {
+                self.floats[unknown.0] = Finding::Is(float);
                 Ok(())
             }
             (Inferred::Value(Value::Open(left)), Inferred::Value(Value::Open(right)))
@@ -436,25 +498,20 @@ impl<'a> Unknowns<'a> {
     }
 
     pub(crate) fn solve(&self) -> Result<Solution, Unsolved<'a>> {
-        let start = Vec::with_capacity(self.findings.len());
-        let integers = self.findings.iter().fold(start, |mut integers, finding| {
-            integers.push(match finding {
-                Finding::Open => Integer::I32,
-                Finding::SameAs(older) => integers[older.0],
-                Finding::Is(integer) => *integer,
-            });
-            integers
-        });
+        let numbers = Numbers {
+            integers: solved(&self.integers, Integer::FALLBACK),
+            floats: solved(&self.floats, Float::FALLBACK),
+        };
         let mut known = HashMap::new();
         let slots = (0..self.slots.len()).map(Slot);
-        let slots = slots.map(|slot| self.closed(&integers, &mut known, slot, Type::MOST_PARTS));
+        let slots = slots.map(|slot| self.closed(&numbers, &mut known, slot, Type::MOST_PARTS));
         let slots = slots.collect::<Result<_, _>>()?;
-        Ok(Solution { integers, slots })
+        Ok(Solution { numbers, slots })
     }
 
     fn closed(
         &self,
-        integers: &[Integer],
+        numbers: &Numbers,
         known: &mut HashMap<Slot, Rc<Type>>,
         slot: Slot,
         layers: usize,
@@ -464,12 +521,12 @@ impl<'a> Unknowns<'a> {
         }
         let Argument { origin, ty } = &self.slots[slot.0];
         let ty = match ty.ok_or(Unsolved::Argument(*origin))? {
-            Inferred::Value(Value::Open(same)) => self.closed(integers, known, same, layers)?,
+            Inferred::Value(Value::Open(same)) => self.closed(numbers, known, same, layers)?,
             ty => {
                 let too_large = || Unsolved::Size(*origin);
                 let layers = layers.checked_sub(1).ok_or_else(too_large)?;
-                let ty = ty.closed(integers, &mut |slot| {
-                    self.closed(integers, known, slot, layers)
+                let ty = ty.closed(numbers, &mut |slot| {
+                    self.closed(numbers, known, slot, layers)
                 })?;
                 ty.inside().map_err(|TooManyParts| too_large())?
             }
@@ -482,14 +539,19 @@ impl<'a> Unknowns<'a> {
 impl Inferred {
     fn closed<E>(
         self,
-        integers: &[Integer],
+        numbers: &Numbers,
         slot: &mut impl FnMut(Slot) -> Result<Rc<Type>, E>,
     ) -> Result<Type, E> {
         Ok(match self {
             Inferred::Reference(to) => Type::Reference(slot(to)?),
             Inferred::Value(Value::Bool) => Type::Bool,
             Inferred::Value(Value::Integer(integer)) => Type::Integer(integer),
-            Inferred::Value(Value::OpenInteger(unknown)) => Type::Integer(integers[unknown.0]),
+            Inferred::Value(Value::OpenInteger(unknown)) => {
+                Type::Integer(numbers.integers[unknown.0])
+            }
+            Inferred::Value(Value::Float(float)) => Type::Float(float),
+            Inferred::Value(Value::OpenFloat(unknown)) => Type::Float(numbers.floats[unknown.0]),
+            Inferred::Value(Value::Char) => Type::Char,
             Inferred::Value(Value::Str) => Type::Str,
             Inferred::Value(Value::String) => Type::String,
             Inferred::Value(Value::Defined(id, slots)) => {
@@ -513,12 +575,12 @@ impl Inferred {
 impl Solution {
     pub(crate) fn ty(&self, inferred: Inferred) -> Type {
         let slot = &mut |slot: Slot| Ok::<_, Infallible>(Rc::clone(&self.slots[slot.0]));
-        let Ok(ty) = inferred.closed(&self.integers, slot);
+        let Ok(ty) = inferred.closed(&self.numbers, slot);
         ty
     }
 
     pub(crate) fn integer(&self, unknown: Unknown) -> Integer {
-        self.integers[unknown.0]
+        self.numbers.integers[unknown.0]
     }
 }
 
@@ -541,6 +603,39 @@ mod tests {
         for (left, right, expected) in cases {
             assert_eq!(Unknowns::default().equate(left, right), expected);
         }
+    }
+
+    #[test]
+    fn when_equate_with_open_float_then_returns_mismatch_for_any_integer() {
+        let mut unknowns = Unknowns::default();
+        let float = Inferred::Value(unknowns.float(None));
+        let integers = [
+            Value::OpenInteger(unknowns.integer(None)),
+            Value::Integer(Integer::I32),
+        ];
+        for integer in integers {
+            let equated = unknowns.equate(float, Inferred::Value(integer));
+            assert_eq!(equated, Err(Mismatch), "{integer:?}");
+        }
+    }
+
+    #[test]
+    fn when_solve_with_linked_floats_then_returns_one_type_beside_the_integers() {
+        let known = Inferred::Value(Value::Float(Float::F32));
+        let mut unknowns = Unknowns::default();
+        let integer = Inferred::Value(Value::OpenInteger(unknowns.integer(None)));
+        let [first, second, third, alone] = [(); 4].map(|()| Inferred::Value(unknowns.float(None)));
+        for (left, right) in [(second, third), (first, second), (known, third)] {
+            unknowns.equate(left, right).unwrap();
+        }
+
+        let solution = unknowns.solve().unwrap();
+
+        for inferred in [first, second, third, known] {
+            assert_eq!(solution.ty(inferred), Type::Float(Float::F32));
+        }
+        assert_eq!(solution.ty(alone), Type::Float(Float::F64));
+        assert_eq!(solution.ty(integer), Type::Integer(Integer::I32));
     }
 
     #[test]

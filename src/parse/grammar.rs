@@ -2,25 +2,26 @@ use std::convert::identity;
 use std::ops::ControlFlow;
 
 use crate::at_least_one::AtLeastOne;
+use crate::decimal::Decimal;
 use crate::parse::combinator::{
     Input, Parsed, Parser, ahead, chain, dependent, either, expecting, many, map, nested, optional,
     refused, separated, sequence, token, until_break,
 };
 use crate::parse::format::format;
 use crate::parse::token::{
-    closing, enclosed, end, integer, keyword, label, lifetime, line, name, no_bracket, outer, own,
-    position, string, symbol, word,
+    character, closing, enclosed, end, float, integer, keyword, label, lifetime, line, name,
+    no_bracket, outer, own, position, string, symbol, word,
 };
 use crate::primitive::{
     Arithmetic, Bitwise, Direction, Division, Ending, Equality, Limit, Logical, Operator, Ordering,
-    Sign, Stream,
+    Range, Sign, Stream,
 };
 use crate::syntax::{
     Argument, Arm, AssociatedFunction, Block, Bound, BoundArgument, Bounded, Capture, Content,
     Definition, Elements, Expr, Field, FieldPatterns, Fields, File, Function, Generics,
-    Implementation, Imported, Kind, Let, Listed, LoopForm, Macro, Message, Module, ModuleBody,
-    Name, NamedType, Number, Object, Over, Parameter, ParameterType, Path, Pattern, PatternForm,
-    Piece, QualifiedName, Range, Receiver, Segment, Signature, Statement, Trait, Type, Use,
+    Implementation, Imported, Kind, Let, Listed, Literal, LoopForm, Macro, Message, Module,
+    ModuleBody, Name, NamedType, Number, Object, Over, Parameter, ParameterType, Path, Pattern,
+    PatternForm, Piece, QualifiedName, Receiver, Segment, Signature, Statement, Trait, Type, Use,
     Variables, Variant, VariantForm, Visibility, Visible,
 };
 
@@ -828,6 +829,32 @@ fn number(input: Input<'_>) -> Parsed<'_, Number> {
     number(input)
 }
 
+enum Unsigned {
+    Integer((u128, Option<String>)),
+    Float((Decimal, Option<String>)),
+}
+
+fn literal(input: Input<'_>) -> Parsed<'_, Literal> {
+    let unsigned = either((map(integer, Unsigned::Integer), map(float, Unsigned::Float)));
+    let number = sequence((optional(symbol("-")), unsigned), |(minus, unsigned)| {
+        let sign = minus.map_or(Sign::Positive, |()| Sign::Negative);
+        match (unsigned, sign) {
+            (Unsigned::Integer((magnitude, suffix)), _) => Literal::Integer(Number {
+                sign,
+                magnitude,
+                suffix,
+            }),
+            (Unsigned::Float((value, suffix)), Sign::Positive) => Literal::Float { value, suffix },
+            (Unsigned::Float((value, suffix)), Sign::Negative) => Literal::Float {
+                value: value.compared_below_zero(),
+                suffix,
+            },
+        }
+    });
+    let literal = either((number, map(character, Literal::Character)));
+    expecting("a literal", literal)(input)
+}
+
 fn another(input: Input<'_>) -> Parsed<'_, Pattern> {
     sequence((symbol("|"), pattern), |(_, pattern)| pattern)(input)
 }
@@ -881,15 +908,15 @@ fn pattern(input: Input<'_>) -> Parsed<'_, Pattern> {
         PatternForm::Reference(Box::new(Pattern { line, form }))
     });
     let after = either((
-        sequence((symbol("..="), number), |(_, end)| {
+        sequence((symbol("..="), literal), |(_, end)| {
             (Limit::Included, Some(end))
         }),
-        sequence((symbol(".."), optional(number)), |(_, end)| {
+        sequence((symbol(".."), optional(literal)), |(_, end)| {
             (Limit::Excluded, end)
         }),
     ));
-    let numbers = sequence((number, optional(after)), |(start, after)| match after {
-        None => PatternForm::Integer(start),
+    let literals = sequence((literal, optional(after)), |(start, after)| match after {
+        None => PatternForm::Literal(start),
         Some((_, None)) => PatternForm::Range(Range::From(start)),
         Some((limit, Some(end))) => {
             let start = Some(start);
@@ -901,10 +928,10 @@ fn pattern(input: Input<'_>) -> Parsed<'_, Pattern> {
         PatternForm::Range(Range::To { start, limit, end })
     };
     let without_start = either((
-        sequence((symbol("..="), number), |(_, end)| {
+        sequence((symbol("..="), literal), |(_, end)| {
             below(Limit::Included, end)
         }),
-        sequence((symbol(".."), number), |(_, end)| {
+        sequence((symbol(".."), literal), |(_, end)| {
             below(Limit::Excluded, end)
         }),
     ));
@@ -913,7 +940,7 @@ fn pattern(input: Input<'_>) -> Parsed<'_, Pattern> {
         (
             line,
             rest(),
-            optional(sequence((number, many(another)), identity)),
+            optional(sequence((literal, many(another)), identity)),
         ),
         |(line, (), end)| match end {
             None => Listed::Rest,
@@ -999,7 +1026,7 @@ fn pattern(input: Input<'_>) -> Parsed<'_, Pattern> {
             map(keyword("false"), |()| PatternForm::Bool(false)),
             map(string, PatternForm::Text),
         )),
-        either((numbers, without_start)),
+        either((literals, without_start)),
         with_keyword,
         either((referred, referred_twice)),
         map(enclosed("(", alternatives, ")"), |inside| {
@@ -1458,17 +1485,18 @@ fn unary(named: Rule<Kind>, input: Input<'_>) -> Parsed<'_, Expr> {
         }),
         left,
     ));
-    let kind = either((
+    let literal = either((
         map(keyword("true"), |()| Kind::Bool(true)),
         map(keyword("false"), |()| Kind::Bool(false)),
         map(integer, |(magnitude, suffix)| Kind::Integer {
             magnitude,
             suffix,
         }),
+        map(float, |(value, suffix)| Kind::Float { value, suffix }),
+        map(character, Kind::Character),
         map(string, Kind::Text),
-        with_block,
-        named,
     ));
+    let kind = either((literal, with_block, named));
     let prefixed = sequence((line, prefixed), |(line, kind)| Expr { line, kind });
     let located = sequence((line, kind), |(line, kind)| Expr { line, kind });
     let value = with_members(either((enclosed("(", expr, ")"), located)));

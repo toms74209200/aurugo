@@ -102,7 +102,11 @@ fn character_or_lifetime(text: &str) -> Option<(Kind<'_>, &str)> {
         None => after[first..].starts_with('\'').then_some(first),
     };
     if let Some(closing) = closing {
-        return Some((Kind::Unknown, &text[..start + closing + 1]));
+        let kind = match (start, first_character(&after[..closing])) {
+            (1, Some((Some(character), ""))) => Kind::Character(character),
+            _ => Kind::Unknown,
+        };
+        return Some((kind, &text[..start + closing + 1]));
     }
 
     let Word(word) = Word::from(after);
@@ -201,18 +205,31 @@ mod tests {
     }
 
     #[test]
+    fn when_quoted_with_character_then_returns_the_one_it_means() {
+        let cases = [
+            ("'a'", 'a'),
+            ("'\"'", '"'),
+            ("'é'", 'é'),
+            ("' '", ' '),
+            (r"'\''", '\''),
+            (r"'\\'", '\\'),
+            (r"'\0'", '\0'),
+            (r"'\x41'", 'A'),
+            (r"'\u{1F600}'", '\u{1f600}'),
+        ];
+        for (text, character) in cases {
+            let kind = Kind::Character(character);
+            assert_eq!(quoted(text), Some((kind, text)), "{text}");
+        }
+    }
+
+    #[test]
     fn when_quoted_with_other_literals_then_returns_unknown() {
         let cases = [
             r#"b"a\"b""#,
             r##"br#"a"b"#"##,
             r#"c"a""#,
             r##"cr#"a"#"##,
-            "'a'",
-            "'\"'",
-            "'é'",
-            r"'\''",
-            r"'\\'",
-            r"'\u{41}'",
             "b'a'",
             "b'\"'",
             r"b'\''",
@@ -233,6 +250,10 @@ mod tests {
             r#""\u{41""#,
             r#""\u{}""#,
             r#""\u{D800}""#,
+            r"'\a'",
+            r"'\x80'",
+            r"'\nn'",
+            "'\\\n'",
         ];
         for text in cases {
             assert_eq!(quoted(text), Some((Kind::Unknown, text)), "{text}");

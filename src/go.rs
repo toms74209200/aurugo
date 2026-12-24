@@ -3,12 +3,13 @@ use std::fmt::{Display, Formatter, Result};
 
 use crate::at_least_one::AtLeastOne;
 use crate::characters::INVISIBLE;
+use crate::decimal::Decimal;
 use crate::library::{Constructor, LibraryType, NEW_BOX, Shared};
 use crate::modules::ModuleId;
 use crate::names::{ExportedName, HelperName, LocalName, Package, PackageName, Predeclared};
 use crate::primitive::{
-    Ability, Bitwise, Derived, Direction, Division, Ending, Equality, Integer, Logical, Operator,
-    Ordering, Sign, Stream, Units, Width,
+    Ability, Bitwise, Derived, Direction, Division, Ending, Equality, Float, Integer, Logical,
+    Operator, Ordering, Sign, Stream, Units, Width,
 };
 
 #[derive(Debug, PartialEq)]
@@ -143,6 +144,8 @@ impl From<ExportedName> for Instance {
 pub(crate) enum Type {
     Bool,
     Integer(Integer),
+    Float(Float),
+    Rune,
     String,
     Named(Instance),
     Option(Box<Type>),
@@ -342,6 +345,8 @@ pub(crate) enum Expr {
         sign: Sign,
         magnitude: u128,
     },
+    Float(Decimal),
+    Character(char),
     Text(String),
     Local(LocalName),
     Pointee(LocalName),
@@ -358,6 +363,11 @@ pub(crate) enum Expr {
         more: Box<AtLeastOne<Expr>>,
     },
     Concatenated {
+        left: Box<Expr>,
+        right: Box<Expr>,
+    },
+    OfFloats {
+        operator: FloatOperator,
         left: Box<Expr>,
         right: Box<Expr>,
     },
@@ -382,6 +392,7 @@ pub(crate) enum Expr {
     },
     Position(Box<Expr>),
     Complement(Box<Expr>),
+    Negative(Box<Expr>),
     Struct {
         item: Instance,
         fields: Vec<(ExportedName, Expr)>,
@@ -407,6 +418,14 @@ pub(crate) enum Expr {
     Formatted(Vec<Format>),
 }
 
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum FloatOperator {
+    Add,
+    Subtract,
+    Multiply,
+    Divide,
+}
+
 #[derive(Debug, PartialEq)]
 pub(crate) enum Printed {
     Value(Option<Expr>, Ending),
@@ -423,7 +442,9 @@ pub(crate) enum Format {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) enum Verb {
     Integer,
+    Character,
     Text,
+    TextUpTo(u16),
     Value,
 }
 
@@ -443,13 +464,14 @@ pub(crate) enum Callee {
     },
     Helper {
         helper: HelperName,
-        type_argument: Option<Integer>,
+        type_argument: Option<Type>,
     },
     Len,
     LenOfMap,
     Append,
     Delete,
     Repeat,
+    Mod,
     Sprint,
     Derived {
         derived: Derived,
@@ -713,6 +735,7 @@ impl Display for SharedFile<'_> {
             Shared::Library(LibraryType::Result) => f.write_str(RESULT),
             Shared::Library(LibraryType::Box) => f.write_str(BOX),
             Shared::Helper(helper) => {
+                f.write_str(helper.imports())?;
                 let (result, definition) = helper.definition();
                 writeln!(f, "\n// {helper} {result}\nfunc {helper}{definition}")
             }
@@ -882,6 +905,7 @@ impl Callee {
             | Callee::Derived { .. } => true,
             Callee::Len
             | Callee::LenOfMap
+            | Callee::Mod
             | Callee::Conversion(_)
             | Callee::Constructor { .. }
             | Callee::NewBox
@@ -900,8 +924,8 @@ impl Callee {
             }
             Callee::Helper {
                 helper,
-                type_argument: Some(integer),
-            } => write!(f, "{helper}[{}]", Type::Integer(*integer)),
+                type_argument: Some(ty),
+            } => write!(f, "{helper}[{ty}]"),
             Callee::Helper {
                 helper,
                 type_argument: None,
@@ -910,6 +934,7 @@ impl Callee {
             Callee::Append => write!(f, "{}", Predeclared::Append),
             Callee::Delete => write!(f, "{}", Predeclared::Delete),
             Callee::Repeat => write!(f, "{}.Repeat", Package::Slices),
+            Callee::Mod => write!(f, "{}.Mod", Package::Math),
             Callee::Sprint => write!(f, "{}.Sprint", Package::Fmt),
             Callee::Derived { derived, by } => f.write_str(&by.of_function(*derived)),
             Callee::Conversion(ty) => write!(f, "{ty}"),
@@ -928,6 +953,14 @@ impl Callee {
 }
 
 impl HelperName {
+    fn imports(self) -> &'static str {
+        match self {
+            HelperName::FormatFloat => "\nimport (\n\t\"math\"\n\t\"strconv\"\n\t\"strings\"\n)\n",
+            HelperName::FormatDecimals => "\nimport \"strconv\"\n",
+            _ => "",
+        }
+    }
+
     fn definition(self) -> (&'static str, &'static str) {
         match self {
             HelperName::Add => (
@@ -995,6 +1028,25 @@ impl HelperName {
 		return 1
 	}
 	return 0
+}"#,
+            ),
+            HelperName::FromFloat => (
+                "returns the value without its fraction, the nearest T if T cannot hold it, or 0 for NaN.",
+                r#"[T integer, F float32 | float64](value F) T {
+	var highest T
+	for bit := T(1); bit > 0; bit <<= 1 {
+		highest |= bit
+	}
+	switch lowest := ^highest; {
+	case value != value:
+		return 0
+	case float64(value) >= float64(highest):
+		return highest
+	case float64(value) <= float64(lowest):
+		return lowest
+	default:
+		return T(value)
+	}
 }"#,
             ),
             HelperName::Shl => (
@@ -1203,6 +1255,56 @@ impl HelperName {
 	return text
 }"#,
             ),
+            HelperName::PadZeros => (
+                "returns the number with zeros after its sign, up to a width in characters.",
+                r#"(number string, width int) string {
+	start := 0
+	if number[0] == '-' {
+		start = 1
+	}
+	for len(number) < width {
+		number = number[:start] + "0" + number[start:]
+	}
+	return number
+}"#,
+            ),
+            HelperName::FormatFloat => (
+                "returns the fewest digits that read back as the value. Of two that are as near,\n// Rust takes the larger, but strconv the even one.",
+                r#"[F float32 | float64](value F) string {
+	bits := 64
+	if _, isSingle := any(value).(float32); isSingle {
+		bits = 32
+	}
+	text := strconv.FormatFloat(float64(value), 'f', -1, bits)
+	switch text {
+	case "+Inf":
+		return "inf"
+	case "-Inf":
+		return "-inf"
+	}
+	last := len(text) - 1
+	decimals := len(text) - strings.Index(text, ".")
+	longer := strconv.FormatFloat(float64(value), 'f', decimals, 64)
+	isExact := math.Mod(float64(value), math.Ldexp(1, -decimals)) == 0
+	if isExact && longer == text+"5" {
+		return text[:last] + string(text[last]+1)
+	}
+	return text
+}"#,
+            ),
+            HelperName::FormatDecimals => (
+                "returns the value rounded to a number of decimals.",
+                r#"[F float32 | float64](value F, decimals int) string {
+	switch text := strconv.FormatFloat(float64(value), 'f', decimals, 64); text {
+	case "+Inf":
+		return "inf"
+	case "-Inf":
+		return "-inf"
+	default:
+		return text
+	}
+}"#,
+            ),
             HelperName::CheckedWidth => (
                 "returns the width, or panics if it is more than Rust can format.",
                 r#"(width uint) int {
@@ -1344,6 +1446,9 @@ impl Display for Type {
             Type::Integer(Integer::U32) => Predeclared::Uint32,
             Type::Integer(Integer::U64) => Predeclared::Uint64,
             Type::Integer(Integer::Usize) => Predeclared::Uint,
+            Type::Float(Float::F32) => Predeclared::Float32,
+            Type::Float(Float::F64) => Predeclared::Float64,
+            Type::Rune => Predeclared::Rune,
             Type::String => Predeclared::String,
             Type::Named(name) => return write!(f, "{name}"),
             Type::Option(value) => {
@@ -1773,6 +1878,15 @@ fn bitwise(operator: Bitwise) -> (Precedence, Precedence, &'static str) {
     }
 }
 
+fn of_floats(operator: FloatOperator) -> (Precedence, Precedence, &'static str) {
+    match operator {
+        FloatOperator::Add => (Precedence::Sum, Precedence::Product, "+"),
+        FloatOperator::Subtract => (Precedence::Sum, Precedence::Product, "-"),
+        FloatOperator::Multiply => (Precedence::Product, Precedence::Unary, "*"),
+        FloatOperator::Divide => (Precedence::Product, Precedence::Unary, "/"),
+    }
+}
+
 #[derive(Clone, Copy, PartialEq)]
 struct Depth(usize);
 
@@ -1824,7 +1938,11 @@ impl Infix<'_> {
         };
         write(f, self.first, precedence)?;
         for operand in &self.more {
-            write!(f, "{blank}{}{blank}", self.symbol)?;
+            let is_decrement = self.symbol == "-"
+                && operand.precedence() >= self.tighter
+                && operand.starts_with_minus();
+            let after = if is_decrement { " " } else { blank };
+            write!(f, "{blank}{}{after}", self.symbol)?;
             write(f, operand, self.tighter)?;
         }
         Ok(())
@@ -1843,10 +1961,11 @@ impl Display for Expr {
     }
 }
 
-fn write_escaped(f: &mut Formatter<'_>, text: &str) -> Result {
+fn write_escaped(f: &mut Formatter<'_>, quote: char, text: &str) -> Result {
     for character in text.chars() {
         match character {
-            '"' | '\\' => write!(f, "\\{character}")?,
+            '\\' => f.write_str("\\\\")?,
+            character if character == quote => write!(f, "\\{character}")?,
             '\n' => f.write_str("\\n")?,
             '\r' => f.write_str("\\r")?,
             '\t' => f.write_str("\\t")?,
@@ -1864,11 +1983,13 @@ fn write_escaped(f: &mut Formatter<'_>, text: &str) -> Result {
 
 impl Display for Verb {
     fn fmt(&self, f: &mut Formatter<'_>) -> Result {
-        f.write_str(match self {
-            Verb::Integer => "d",
-            Verb::Text => "s",
-            Verb::Value => "v",
-        })
+        match self {
+            Verb::Integer => f.write_str("d"),
+            Verb::Character => f.write_str("c"),
+            Verb::Text => f.write_str("s"),
+            Verb::TextUpTo(characters) => write!(f, ".{characters}s"),
+            Verb::Value => f.write_str("v"),
+        }
     }
 }
 
@@ -1876,7 +1997,7 @@ fn write_format(f: &mut Formatter<'_>, format: &[Format], depth: Depth) -> Resul
     f.write_str("\"")?;
     for part in format {
         match part {
-            Format::Text(text) => write_escaped(f, &text.replace('%', "%%"))?,
+            Format::Text(text) => write_escaped(f, '"', &text.replace('%', "%%"))?,
             Format::Value(verb, _) => write!(f, "%{verb}")?,
             Format::Padded(padded, width, verb, _) => {
                 let flag = match padded {
@@ -1958,6 +2079,8 @@ impl Expr {
             }
             Expr::Bool(_)
             | Expr::Integer { .. }
+            | Expr::Float(_)
+            | Expr::Character(_)
             | Expr::Text(_)
             | Expr::Local(_)
             | Expr::Pointee(_)
@@ -1990,6 +2113,15 @@ impl Expr {
                 left: changed(left),
                 right: changed(right),
             },
+            Expr::OfFloats {
+                operator,
+                left,
+                right,
+            } => Expr::OfFloats {
+                operator,
+                left: changed(left),
+                right: changed(right),
+            },
             Expr::Division {
                 operator,
                 dividend,
@@ -2019,6 +2151,7 @@ impl Expr {
             },
             Expr::Position(constant) => Expr::Position(changed(constant)),
             Expr::Complement(inside) => Expr::Complement(changed(inside)),
+            Expr::Negative(inside) => Expr::Negative(changed(inside)),
             Expr::Struct { item, fields } => {
                 let fields = fields.into_iter();
                 let fields = fields.map(|(field, value)| (field, value.with_calls_for_indexes()));
@@ -2052,6 +2185,8 @@ impl Expr {
                 part,
                 Expr::Bool(_)
                     | Expr::Integer { .. }
+                    | Expr::Float(_)
+                    | Expr::Character(_)
                     | Expr::Text(_)
                     | Expr::Constant(_)
                     | Expr::Not(_)
@@ -2080,6 +2215,8 @@ impl Expr {
         match self {
             Expr::Bool(_)
             | Expr::Integer { .. }
+            | Expr::Float(_)
+            | Expr::Character(_)
             | Expr::Text(_)
             | Expr::Local(_)
             | Expr::Pointee(_)
@@ -2087,10 +2224,12 @@ impl Expr {
             | Expr::Function { .. } => Vec::new(),
             Expr::Not(inside)
             | Expr::Complement(inside)
+            | Expr::Negative(inside)
             | Expr::Unboxed(inside)
             | Expr::Pointer(inside) => vec![inside],
             Expr::Binary { left, right, .. }
             | Expr::Bitwise { left, right, .. }
+            | Expr::OfFloats { left, right, .. }
             | Expr::Concatenated { left, right } => {
                 vec![left, right]
             }
@@ -2118,7 +2257,19 @@ impl Expr {
             Expr::Concatenated { .. } => Precedence::Sum,
             Expr::Division { .. } | Expr::Shifted { .. } => Precedence::Product,
             Expr::Bitwise { operator, .. } => bitwise(*operator).0,
+            Expr::OfFloats { operator, .. } => of_floats(*operator).0,
             _ => Precedence::Primary,
+        }
+    }
+
+    fn starts_with_minus(&self) -> bool {
+        match self {
+            Expr::Negative(_) => true,
+            Expr::Float(value) => value.to_string().starts_with('-'),
+            Expr::OfFloats { left, .. } if left.precedence() >= self.precedence() => {
+                left.starts_with_minus()
+            }
+            _ => false,
         }
     }
 
@@ -2148,8 +2299,13 @@ impl Expr {
             matches!(operator, Expr::Bitwise { operator: Bitwise::And, right, .. }
                 if matches!(**right, Expr::Complement(_)))
         };
+        let is_decrement = |operator: &&Expr| {
+            matches!(operator, Expr::OfFloats { operator: FloatOperator::Subtract, right, .. }
+                if right.precedence() == Precedence::Primary && right.starts_with_minus())
+        };
         let is_mixed = has(Precedence::Sum) && has(Precedence::Product);
         let has_blank = operators.iter().any(is_other_operator)
+            || precedence == Precedence::Sum && operators.iter().any(is_decrement)
             || depth == Depth::OUTSIDE && !(is_mixed && precedence == Precedence::Product);
         match has_blank {
             true => " ",
@@ -2182,9 +2338,15 @@ impl Expr {
                 sign: Sign::Negative,
                 magnitude,
             } => write!(f, "-{magnitude}"),
+            Expr::Float(value) => write!(f, "{value}"),
+            Expr::Character(value) => {
+                f.write_str("'")?;
+                write_escaped(f, '\'', &value.to_string())?;
+                f.write_str("'")
+            }
             Expr::Text(value) => {
                 f.write_str("\"")?;
-                write_escaped(f, value)?;
+                write_escaped(f, '"', value)?;
                 f.write_str("\"")
             }
             Expr::Local(name) => write!(f, "{name}"),
@@ -2241,6 +2403,21 @@ impl Expr {
                 };
                 infix.write(f, context, depth, place)
             }
+            Expr::OfFloats {
+                operator,
+                left,
+                right,
+            } => {
+                let (_, tighter, symbol) = of_floats(*operator);
+                let infix = Infix {
+                    whole: self,
+                    tighter,
+                    symbol,
+                    first: left,
+                    more: vec![right],
+                };
+                infix.write(f, context, depth, place)
+            }
             Expr::Shifted {
                 direction,
                 value,
@@ -2279,6 +2456,10 @@ impl Expr {
             }
             Expr::Complement(operand) => {
                 f.write_str("^")?;
+                operand.write(f, Precedence::Unary, depth, place)
+            }
+            Expr::Negative(operand) => {
+                f.write_str("-")?;
                 operand.write(f, Precedence::Unary, depth, place)
             }
             Expr::Concatenated { left, right } => {
@@ -2375,6 +2556,9 @@ mod tests {
             (Type::Integer(Integer::U32), "uint32"),
             (Type::Integer(Integer::U64), "uint64"),
             (Type::Integer(Integer::Usize), "uint"),
+            (Type::Float(Float::F32), "float32"),
+            (Type::Float(Float::F64), "float64"),
+            (Type::Rune, "rune"),
             (Type::String, "string"),
         ];
         for (ty, expected) in cases {
@@ -2762,6 +2946,23 @@ mod tests {
         ];
         for (value, expected) in cases {
             assert_eq!(Expr::Text(value.to_string()).to_string(), expected);
+        }
+    }
+
+    #[test]
+    fn when_display_with_character_then_returns_escapes_for_its_quote_only() {
+        let cases = [
+            ('a', "'a'"),
+            ('"', "'\"'"),
+            ('\'', r"'\''"),
+            ('\\', r"'\\'"),
+            ('\n', r"'\n'"),
+            ('\0', r"'\u0000'"),
+            ('\u{200d}', r"'\u200d'"),
+            ('😀', "'😀'"),
+        ];
+        for (value, expected) in cases {
+            assert_eq!(Expr::Character(value).to_string(), expected);
         }
     }
 
@@ -3480,6 +3681,7 @@ func F() {
             (HelperName::Rem, "rem"),
             (HelperName::Neg, "neg"),
             (HelperName::FromBool, "fromBool"),
+            (HelperName::FromFloat, "fromFloat"),
             (HelperName::Shl, "shl"),
             (HelperName::Shr, "shr"),
             (HelperName::StrictAnd, "strictAnd"),
@@ -3505,6 +3707,9 @@ func F() {
             (HelperName::PadStart, "padStart"),
             (HelperName::PadBoth, "padBoth"),
             (HelperName::PadEnd, "padEnd"),
+            (HelperName::PadZeros, "padZeros"),
+            (HelperName::FormatFloat, "formatFloat"),
+            (HelperName::FormatDecimals, "formatDecimals"),
             (HelperName::CheckedWidth, "checkedWidth"),
         ];
         for (helper, name) in cases {
@@ -3544,7 +3749,7 @@ func F() {
             (HelperName::Neg, "neg"),
         ];
         for (helper, name) in cases {
-            let byte = Integer::U8;
+            let byte = Type::Integer(Integer::U8);
             for (type_argument, expected) in [
                 (None, format!("{name}()")),
                 (Some(byte), format!("{name}[uint8]()")),
@@ -3586,6 +3791,56 @@ func F() {
             (called(vec![two()]), "F(a + b)"),
             (called(vec![two(), joined(two(), two())]), "F(a+b, a+b+a+b)"),
             (joined(called(vec![two()]), local("c")), "F(a+b) + c"),
+        ];
+        for (expr, expected) in cases {
+            assert_eq!(expr.to_string(), expected);
+        }
+    }
+
+    #[test]
+    fn when_display_with_floats_then_returns_the_spaces_of_gofmt() {
+        let of = |operator, left, right| Expr::OfFloats {
+            operator,
+            left: Box::new(left),
+            right: Box::new(right),
+        };
+        let add = |left, right| of(FloatOperator::Add, left, right);
+        let subtract = |left, right| of(FloatOperator::Subtract, left, right);
+        let multiply = |left, right| of(FloatOperator::Multiply, left, right);
+        let divide = |left, right| of(FloatOperator::Divide, left, right);
+        let local = |name| Expr::Local(Scope::default().introduce(name));
+        let (a, b, c) = (|| local("a"), || local("b"), || local("c"));
+        let below = || Expr::Negative(Box::new(b()));
+        let called = |first| Expr::Call {
+            callee: Callee::Mod,
+            arguments: vec![first, local("d")],
+        };
+        let literal = Decimal::try_from("1.5").unwrap().below_zero().unwrap();
+        let cases = [
+            (subtract(a(), below()), "a - -b"),
+            (subtract(a(), divide(below(), c())), "a - -b/c"),
+            (subtract(a(), subtract(b(), c())), "a - (b - c)"),
+            (add(a(), add(b(), c())), "a + (b + c)"),
+            (divide(multiply(a(), b()), c()), "a * b / c"),
+            (divide(a(), multiply(b(), c())), "a / (b * c)"),
+            (called(subtract(a(), below())), "math.Mod(a - -b, d)"),
+            (
+                called(subtract(a(), Expr::Float(literal))),
+                "math.Mod(a - -1.5, d)",
+            ),
+            (
+                called(subtract(a(), divide(below(), c()))),
+                "math.Mod(a- -b/c, d)",
+            ),
+            (
+                called(add(subtract(a(), below()), divide(a(), c()))),
+                "math.Mod(a - -b + a/c, d)",
+            ),
+            (
+                called(subtract(a(), subtract(below(), c()))),
+                "math.Mod(a-(-b-c), d)",
+            ),
+            (called(add(a(), below())), "math.Mod(a+-b, d)"),
         ];
         for (expr, expected) in cases {
             assert_eq!(expr.to_string(), expected);
@@ -3823,6 +4078,16 @@ func F() {
             ),
             (Expr::Not(boxed()), "!elementAt(a, b)"),
             (Expr::Complement(boxed()), "^elementAt(a, b)"),
+            (Expr::Negative(boxed()), "-elementAt(a, b)"),
+            (called(Callee::Mod), "math.Mod(elementAt(a, b))"),
+            (
+                Expr::OfFloats {
+                    operator: FloatOperator::Divide,
+                    left: boxed(),
+                    right: boxed(),
+                },
+                "elementAt(a, b) / elementAt(a, b)",
+            ),
             (Expr::Position(boxed()), "elementAt(a, b) - 1"),
             (Expr::Unboxed(boxed()), "elementAt(a, b).Get()"),
             (Expr::Pointer(boxed()), "&a[b]"),

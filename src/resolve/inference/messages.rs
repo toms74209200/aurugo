@@ -45,16 +45,19 @@ fn matched(source: &syntax::Message) -> Result<Matched<'_>, Error> {
             syntax::Piece::Placeholder(placeholder) => placeholder,
         };
         let id = referred(*line, argument)?;
-        let padding = match form {
-            PlaceholderForm::Plain => None,
-            PlaceholderForm::Padded(padding) => {
-                Some(padding.try_map(|width| referred(*line, width))?)
-            }
+        let (padding, precision) = match form {
+            PlaceholderForm::Supported { padding, precision } => (padding, *precision),
             PlaceholderForm::Unsupported(option) => {
                 return Err(error(*line, "format option", option.clone()));
             }
         };
-        Ok(Piece::Argument { id, padding })
+        let padding = padding.as_ref();
+        let padding = padding.map(|padding| padding.try_map(|width| referred(*line, width)));
+        Ok(Piece::Argument {
+            id,
+            padding: padding.transpose()?,
+            precision,
+        })
     });
     let pieces = pieces.collect::<Result<Vec<_>, _>>()?;
     let used: Vec<ArgumentId> = pieces.iter().flat_map(Piece::arguments).collect();
@@ -86,11 +89,19 @@ impl Inference<'_> {
         let arguments = sources.iter().map(|argument| self.expr(argument, None));
         let arguments = arguments.collect::<Result<Vec<_>, _>>()?;
         for piece in &pieces {
-            let Piece::Argument { id, padding } = piece else {
+            let Piece::Argument {
+                id,
+                padding,
+                precision,
+            } = piece
+            else {
                 continue;
             };
             let (line, ty) = (sources[id.0].line, arguments[id.0].ty);
             self.asked(Postponed::Shown { line, ty })?;
+            if precision.is_some() {
+                self.asked(Postponed::Precise { line, ty })?;
+            }
             if let Some(Width::Argument(id)) = padding.as_ref().map(|padding| padding.width) {
                 let (_, width) = self.unknowns.behind(arguments[id.0].ty);
                 let [width, size] = [width, Value::USIZE].map(Inferred::Value);

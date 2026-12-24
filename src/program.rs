@@ -3,12 +3,13 @@ use std::collections::{BTreeSet, HashSet};
 use std::rc::Rc;
 
 use crate::at_least_one::AtLeastOne;
+use crate::decimal::Decimal;
 use crate::library::{Constructor, LibraryType};
 use crate::modules::ModuleId;
 use crate::names::ExportedName;
 use crate::primitive::{
-    Ability, Arithmetic, Derived, Ending, Integer, Limit, Operator, Padding, Sign, Stream, Units,
-    Width,
+    Ability, Arithmetic, Derived, Ending, Float, Integer, Limit, Operator, Padding, Range, Sign,
+    Stream, Units, Width,
 };
 
 #[derive(Debug, PartialEq)]
@@ -255,6 +256,8 @@ impl Function {
 pub(crate) enum Type {
     Bool,
     Integer(Integer),
+    Float(Float),
+    Char,
     Str,
     String,
     Defined(TypeId, Vec<Rc<Type>>),
@@ -290,6 +293,8 @@ impl Type {
         match self {
             Type::Bool
             | Type::Integer(_)
+            | Type::Float(_)
+            | Type::Char
             | Type::Str
             | Type::String
             | Type::Object(_)
@@ -456,6 +461,7 @@ pub(crate) enum Piece {
     Argument {
         id: ArgumentId,
         padding: Option<Padding<ArgumentId>>,
+        precision: Option<u16>,
     },
 }
 
@@ -566,6 +572,8 @@ pub(crate) enum Kind<T, I = Integer> {
         sign: Sign,
         magnitude: u128,
     },
+    Float(Decimal),
+    Character(char),
     Text(String),
     Local(LocalId),
     Borrow(Box<Expr<T, I>>),
@@ -775,6 +783,8 @@ pub(crate) struct LastArm<T, I = Integer> {
 pub(crate) enum Constant {
     Bool(bool),
     Integer(Number),
+    Float(Decimal),
+    Character(char),
     Text(String),
     Unit(ExportedName),
 }
@@ -803,19 +813,16 @@ impl PartialOrd for Number {
 }
 
 #[derive(Debug, PartialEq)]
-pub(crate) enum Range {
-    From(Number),
-    To {
-        start: Option<Number>,
-        limit: Limit,
-        end: Number,
-    },
+pub(crate) enum Ends {
+    Integers(Range<Number>),
+    Floats(Range<Decimal>),
+    Characters(Range<char>),
 }
 
 #[derive(Debug, PartialEq)]
 pub(crate) enum Case<T> {
     Constant(Constant),
-    Range(Range),
+    Range(Ends),
     Constructed(Constructed<Box<Pattern<T>>, ()>),
     Variant {
         of: T,
@@ -1037,6 +1044,7 @@ impl Piece {
                         width: Width::Argument(width),
                         ..
                     }),
+                ..
             } => vec![*id, *width],
             Piece::Argument { id, .. } => vec![*id],
         }
@@ -1345,6 +1353,8 @@ impl<T, I> Expr<T, I> {
         let inside = match &self.kind {
             Kind::Bool(_)
             | Kind::Integer { .. }
+            | Kind::Float(_)
+            | Kind::Character(_)
             | Kind::Text(_)
             | Kind::Local(_)
             | Kind::Unit(_)
@@ -1419,6 +1429,8 @@ impl<T, I> Expr<T, I> {
                 sign,
                 magnitude,
             },
+            Kind::Float(value) => Kind::Float(value),
+            Kind::Character(value) => Kind::Character(value),
             Kind::Text(value) => Kind::Text(value),
             Kind::Local(local) => Kind::Local(local),
             Kind::Borrow(operand) => Kind::Borrow(Box::new(operand.map(ty, integer, read))),

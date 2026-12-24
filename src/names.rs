@@ -147,6 +147,8 @@ names_of_go!(Predeclared {
     Comparable "comparable",
     Delete "delete",
     False "false",
+    Float32 "float32",
+    Float64 "float64",
     Int "int",
     Int8 "int8",
     Int16 "int16",
@@ -155,6 +157,7 @@ names_of_go!(Predeclared {
     Len "len",
     New "new",
     Panic "panic",
+    Rune "rune",
     String "string",
     True "true",
     Uint "uint",
@@ -170,6 +173,7 @@ names_of_go!(
         Cmp "cmp",
         Fmt "fmt",
         Maps "maps",
+        Math "math",
         Os "os",
         Slices "slices",
     }
@@ -185,6 +189,7 @@ names_of_go!(
         Rem "rem",
         Neg "neg",
         FromBool "fromBool",
+        FromFloat "fromFloat",
         Shl "shl",
         Shr "shr",
         StrictAnd "strictAnd",
@@ -210,6 +215,9 @@ names_of_go!(
         PadStart "padStart",
         PadBoth "padBoth",
         PadEnd "padEnd",
+        PadZeros "padZeros",
+        FormatFloat "formatFloat",
+        FormatDecimals "formatDecimals",
         CheckedWidth "checkedWidth",
     }
 );
@@ -224,6 +232,7 @@ impl HelperName {
             | HelperName::Rem
             | HelperName::Neg
             | HelperName::FromBool
+            | HelperName::FromFloat
             | HelperName::Shl
             | HelperName::Shr => true,
             HelperName::StrictAnd
@@ -249,6 +258,9 @@ impl HelperName {
             | HelperName::PadStart
             | HelperName::PadBoth
             | HelperName::PadEnd
+            | HelperName::PadZeros
+            | HelperName::FormatFloat
+            | HelperName::FormatDecimals
             | HelperName::CheckedWidth => false,
         }
     }

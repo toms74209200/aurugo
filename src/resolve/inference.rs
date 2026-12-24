@@ -23,11 +23,12 @@ use crate::resolve::inference::postponed::{Assumed, Calculation, Compared, Compa
 use crate::resolve::inference::statements::{Enclosing, End, Evaluated};
 use crate::resolve::names::{FreeFunction, NamedItem, Namespace};
 use crate::resolve::unknowns::{
-    Demand, Inferred, Mismatch, Origin, Slot, Slots, Unknown, Unknowns, Unsolved, Value, Within,
+    Demand, Inferred, Mismatch, OpenNumbers, Origin, Slot, Slots, Unknown, Unknowns, Unsolved,
+    Value, Within,
 };
 use crate::resolve::{
     CalledFunction, Conversion, Declaration, DeclaredFunction, Field, HASH_MAP, Inside, Items, Own,
-    Owner, PathTarget, Signature, Source, Types, Variant, integer, ty, type_of_item,
+    Owner, PathTarget, Signature, Source, Types, Variant, float, integer, ty, type_of_item,
 };
 use crate::syntax;
 
@@ -131,7 +132,9 @@ fn without_derive(context: Context<'_>, derived: Derived, ty: &Type) -> Option<S
 fn refused_cast(context: Context<'_>, operand: &Type, target: &Type) -> Option<Reason> {
     let (construct, name) = match (operand, target) {
         (Type::Reference(_), _) => return Some(Reason::Types),
-        (Type::Bool | Type::Integer(_), Type::Integer(_)) => return None,
+        (Type::Bool | Type::Integer(_) | Type::Float(_) | Type::Char, Type::Integer(_))
+        | (Type::Integer(_) | Type::Float(_), Type::Float(_))
+        | (Type::Integer(Integer::U8) | Type::Char, Type::Char) => return None,
         (Type::Defined(id, _), Type::Integer(_))
             if matches!(context.declarations[id.0].inside, Inside::Units(_)) =>
         {
@@ -143,9 +146,9 @@ fn refused_cast(context: Context<'_>, operand: &Type, target: &Type) -> Option<R
     Some(Reason::Meaning { construct, name })
 }
 
-fn literal(expr: &OpenExpr) -> Option<Unknown> {
+fn literal(expr: &OpenExpr) -> Option<Inferred> {
     match &expr.kind {
-        Kind::Integer { ty, .. } => Some(*ty),
+        Kind::Integer { .. } | Kind::Float(_) => Some(expr.ty),
         Kind::Not(operand) | Kind::Negative(operand) => literal(operand),
         Kind::Control(Control::Block(block)) => block.value.as_deref().and_then(literal),
         _ => None,
@@ -751,7 +754,11 @@ impl<'a> Inference<'a> {
             (
                 _,
                 Value::Open(_),
-                Value::Integer(_) | Value::OpenInteger(_) | Value::Parameter(_),
+                Value::Integer(_)
+                | Value::OpenInteger(_)
+                | Value::Float(_)
+                | Value::OpenFloat(_)
+                | Value::Parameter(_),
             ) => Inferred::Value(operand),
             (_, Value::Open(_), _) => self.unknowns.open(line),
             (_, left_side, _) => Inferred::Value(left_side),
@@ -778,6 +785,13 @@ impl<'a> Inference<'a> {
             (_, Value::Open(_) | Value::Integer(_) | Value::OpenInteger(_))
             | (Arithmetic::Add, Value::String)
             | (Arithmetic::Bitwise(_), Value::Bool) => return Ok(value),
+            (
+                Arithmetic::Add
+                | Arithmetic::Subtract
+                | Arithmetic::Multiply
+                | Arithmetic::Divide(_),
+                Value::Float(_) | Value::OpenFloat(_),
+            ) => return Ok(value),
             (
                 Arithmetic::Add
                 | Arithmetic::Subtract
@@ -1006,14 +1020,14 @@ impl<'a> Inference<'a> {
         (construct, name): (&'static str, &'static str),
     ) -> Option<ExportedName> {
         let conversions = self.items.conversions.get(&into)?;
-        let fitting = |open_fits: fn(Integer) -> bool| {
+        let fitting = |open: OpenNumbers| {
             let conversions = conversions.iter().copied();
-            let conversions = conversions
-                .filter(|conversion| self.unknowns.fits(found, &conversion.from, &open_fits));
+            let conversions =
+                conversions.filter(|conversion| self.unknowns.fits(found, &conversion.from, &open));
             conversions.collect::<Vec<&Conversion<'_>>>()
         };
-        let every = fitting(|_| true);
-        let of_default = fitting(|integer| integer == Integer::I32);
+        let every = fitting(OpenNumbers::FitEveryType);
+        let of_default = fitting(OpenNumbers::FitTheFallback);
         let conversion = match (every.as_slice(), of_default.as_slice()) {
             ([conversion], _) => {
                 let from = &conversion.from;
@@ -1034,6 +1048,18 @@ impl<'a> Inference<'a> {
             _ => return None,
         };
         Some(conversion.function.name.clone())
+    }
+
+    fn open_float(&mut self, line: usize, suffix: Option<&String>) -> Result<Value, Error> {
+        let suffix = suffix.map(|suffix| {
+            float(suffix).ok_or_else(|| {
+                let construct = "type";
+                let name = suffix.clone();
+                let reason = Reason::Meaning { construct, name };
+                Error { line, reason }
+            })
+        });
+        Ok(self.unknowns.float(suffix.transpose()?))
     }
 
     fn dereferenced(&self, line: usize, operand: OpenExpr) -> Result<OpenExpr, Error> {
@@ -1305,6 +1331,14 @@ impl<'a> Inference<'a> {
                     },
                 })
             }
+            syntax::Kind::Float { value, suffix } => Ok(Expr {
+                ty: Inferred::Value(self.open_float(line, suffix.as_ref())?),
+                kind: Kind::Float(value.clone()),
+            }),
+            syntax::Kind::Character(value) => Ok(Expr {
+                ty: Inferred::Value(Value::Char),
+                kind: Kind::Character(*value),
+            }),
             syntax::Kind::Text(value) => Ok(Expr {
                 ty: Inferred::Value(Value::Str),
                 kind: Kind::Text(value.clone()),
@@ -1356,7 +1390,10 @@ impl<'a> Inference<'a> {
                         ty: Inferred::Value(value),
                         kind: Kind::Not(Box::new(operand)),
                     }),
-                    Value::Str
+                    Value::Float(_)
+                    | Value::OpenFloat(_)
+                    | Value::Char
+                    | Value::Str
                     | Value::String
                     | Value::Defined(..)
                     | Value::Object(_)
@@ -1373,7 +1410,10 @@ impl<'a> Inference<'a> {
                 let operand = self.expr(operand, None)?;
                 let (_, value) = self.unknowns.behind(operand.ty);
                 match value {
-                    Value::Integer(_) | Value::OpenInteger(_) => {}
+                    Value::Integer(_)
+                    | Value::OpenInteger(_)
+                    | Value::Float(_)
+                    | Value::OpenFloat(_) => {}
                     Value::Parameter(id) if self.ability(id) == Ability::Calculated => {}
                     _ => return mistyped(),
                 }
@@ -1386,6 +1426,14 @@ impl<'a> Inference<'a> {
                         ty,
                         sign: Sign::Negative,
                         magnitude,
+                    },
+                    Kind::Float(value) => match value.below_zero() {
+                        Some(below) => Kind::Float(below),
+                        None => {
+                            let kind = Kind::Float(value);
+                            let ty = operand.ty;
+                            Kind::Negative(Box::new(Expr { ty, kind }))
+                        }
                     },
                     _ => Kind::Negative(Box::new(operand)),
                 };
@@ -1401,14 +1449,15 @@ impl<'a> Inference<'a> {
                         self.unknowns.declared(line, &target, Within::Function)
                     }
                 };
-                let literal = literal(&operand).map(Value::OpenInteger);
-                let literal = literal.map(|ty| self.unknowns.found(Inferred::Value(ty)));
-                if let (
-                    Some(open @ Inferred::Value(Value::OpenInteger(_))),
-                    Inferred::Value(Value::Integer(_)),
-                ) = (literal, ty)
-                {
-                    self.same(line, open, ty)?;
+                let literal = literal(&operand).map(|ty| self.unknowns.found(ty));
+                if let (Some(Inferred::Value(literal)), Inferred::Value(target)) = (literal, ty) {
+                    let known = match (literal, target) {
+                        (Value::OpenInteger(_), Value::Integer(_))
+                        | (Value::OpenFloat(_), Value::Float(_)) => target,
+                        (Value::OpenInteger(_), Value::Char) => Value::Integer(Integer::U8),
+                        _ => literal,
+                    };
+                    self.same(line, Inferred::Value(literal), Inferred::Value(known))?;
                 }
                 self.casts.push(Cast {
                     line,
@@ -1535,6 +1584,8 @@ impl<'a> Inference<'a> {
                     Value::Parameter(_) => "field of a type parameter",
                     Value::Bool => "field of a bool",
                     Value::Integer(_) | Value::OpenInteger(_) => "field of an integer",
+                    Value::Float(_) | Value::OpenFloat(_) => "field of a float",
+                    Value::Char => "field of a char",
                     Value::Str | Value::String => "field of a string",
                     Value::Option(_) => "field of an Option",
                     Value::Result(..) => "field of a Result",
@@ -1841,6 +1892,9 @@ mod tests {
             ("E::from(o)", "EFromT"),
             ("a.into()", "EFromU8"),
             ("2.into()", "EFromI32"),
+            ("E::from('b')", "EFromChar"),
+            ("E::from(1.5f32)", "EFromF32"),
+            ("1.5.into()", "EFromF64"),
             ("{ if true { return a.into(); } E::A }", "EFromU8"),
         ];
         for (body, name) in cases {
@@ -1849,6 +1903,9 @@ mod tests {
                 fn f(a: u8, s: S, w: &[u8], r: Result<u8, bool>, m: HashMap<u8, bool>, o: &dyn T) -> E {{ {body} }}
                 impl From<u8> for E {{ fn from(a: u8) -> E {{ E::A }} }}
                 impl From<i32> for E {{ fn from(a: i32) -> Self {{ E::A }} }}
+                impl From<char> for E {{ fn from(a: char) -> Self {{ E::A }} }}
+                impl From<f32> for E {{ fn from(a: f32) -> Self {{ E::A }} }}
+                impl From<f64> for E {{ fn from(a: f64) -> Self {{ E::A }} }}
                 impl From<&str> for E {{ fn from(a: &str) -> Self {{ E::A }} }}
                 impl From<String> for E {{ fn from(a: String) -> Self {{ E::A }} }}
                 impl From<Option<u8>> for E {{ fn from(a: Option<u8>) -> Self {{ E::A }} }}
