@@ -146,3 +146,31 @@ pub fn collections() {
     weights.insert(Token::Letter('a'), 'z');
     println!("{}", weights[&Token::Letter('a')] == 'z');
 }
+
+fn next(c: char) -> char {
+    (c as u8 + 1) as char
+}
+
+fn digit(c: char) -> u32 {
+    c as u32 - '0' as u32
+}
+
+pub fn casts() {
+    for c in escapes() {
+        println!("{} {} {}", c as u8, c as i8, c as u16);
+        println!("{} {} {}", c as i16, c as u32, c as i32);
+        println!("{} {} {}", c as u64, c as i64, c as usize);
+        println!("{}", c as u8 as char as u32);
+    }
+    println!("{} {}", next('a') == 'b', digit('7'));
+    println!("{} {}", 97 as char == 'a', 233u8 as char == 'é');
+    println!("{} {} {}", 'é' as u8, 'é' as i8, '値' as u8);
+    println!("{} {}", '😀' as u16, '\u{10FFFF}' as isize);
+    println!("{}", !0u8 as char == '\u{ff}');
+    println!("{}", 'x' as char == 'x');
+    let mut all = Vec::new();
+    for code in 0..=255u8 {
+        all.push(code as char);
+    }
+    println!("{} {}", all[65] == 'A', all[255] as u32);
+}

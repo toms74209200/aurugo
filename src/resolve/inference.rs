@@ -131,7 +131,8 @@ fn without_derive(context: Context<'_>, derived: Derived, ty: &Type) -> Option<S
 fn refused_cast(context: Context<'_>, operand: &Type, target: &Type) -> Option<Reason> {
     let (construct, name) = match (operand, target) {
         (Type::Reference(_), _) => return Some(Reason::Types),
-        (Type::Bool | Type::Integer(_), Type::Integer(_)) => return None,
+        (Type::Bool | Type::Integer(_) | Type::Char, Type::Integer(_))
+        | (Type::Integer(Integer::U8) | Type::Char, Type::Char) => return None,
         (Type::Defined(id, _), Type::Integer(_))
             if matches!(context.declarations[id.0].inside, Inside::Units(_)) =>
         {
@@ -1408,12 +1409,15 @@ impl<'a> Inference<'a> {
                 };
                 let literal = literal(&operand).map(Value::OpenInteger);
                 let literal = literal.map(|ty| self.unknowns.found(Inferred::Value(ty)));
-                if let (
-                    Some(open @ Inferred::Value(Value::OpenInteger(_))),
-                    Inferred::Value(Value::Integer(_)),
-                ) = (literal, ty)
+                let of_literal = match ty {
+                    Inferred::Value(Value::Integer(integer)) => Some(integer),
+                    Inferred::Value(Value::Char) => Some(Integer::U8),
+                    _ => None,
+                };
+                if let (Some(open @ Inferred::Value(Value::OpenInteger(_))), Some(integer)) =
+                    (literal, of_literal)
                 {
-                    self.same(line, open, ty)?;
+                    self.same(line, open, Inferred::Value(Value::Integer(integer)))?;
                 }
                 self.casts.push(Cast {
                     line,

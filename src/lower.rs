@@ -799,6 +799,9 @@ impl Lowering<'_, '_> {
             }
             _ => match value {
                 go::Expr::Integer { sign, magnitude } => (value, Some((sign, magnitude))),
+                go::Expr::Character(character) => {
+                    (value, Some((Sign::Positive, u32::from(character).into())))
+                }
                 _ => (value, None),
             },
         };
@@ -806,6 +809,7 @@ impl Lowering<'_, '_> {
             (Some((sign, magnitude)), Type::Integer(integer)) if integer.holds(sign, magnitude) => {
                 value
             }
+            (Some(_), Type::Char) => value,
             _ if value.is_constant() => {
                 let type_argument = type_argument(from, std::slice::from_ref(&value));
                 self.helped(HelperName::Itself, type_argument, vec![value])
@@ -2549,6 +2553,26 @@ mod tests {
         ];
         for (cast, expected) in cases {
             let source = format!("fn f(a: i32, b: bool) -> u8 {{ {cast} }}");
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
+            let lowered = function(&mut Support::default(), &program.functions[0]);
+            let is_expected = matches!(&lowered.body[..], [go::Statement::Return(Some(value))] if value.to_string() == expected);
+            assert!(is_expected, "{cast}: {:?}", lowered.body);
+        }
+    }
+
+    #[test]
+    fn when_lower_with_cast_of_characters_then_returns_what_go_can_hold_as_a_constant() {
+        let cases = [
+            ("a as char", "rune(a)"),
+            ("97 as char", "rune(97)"),
+            ("a as char as char", "rune(rune(a))"),
+            ("c as u8 as char", "rune(uint8(c))"),
+            ("'a' as u8 as char", "rune(itself(uint8('a')))"),
+            ("'値' as u8 as char", "rune(uint8(itself('値')))"),
+            ("'é' as i8 as u8 as char", "rune(uint8(int8(itself('é'))))"),
+        ];
+        for (cast, expected) in cases {
+            let source = format!("fn f(a: u8, c: char) -> char {{ {cast} }}");
             let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
             let lowered = function(&mut Support::default(), &program.functions[0]);
             let is_expected = matches!(&lowered.body[..], [go::Statement::Return(Some(value))] if value.to_string() == expected);

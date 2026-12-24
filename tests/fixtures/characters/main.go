@@ -6,4 +6,5 @@ func main() {
 	sample.Matches()
 	sample.Comparisons()
 	sample.Collections()
+	sample.Casts()
 }
