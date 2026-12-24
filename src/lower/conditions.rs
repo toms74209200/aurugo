@@ -532,6 +532,16 @@ mod tests {
                 }",
             ),
             (
+                "if let Some(x) = a && matches!(g(x), Some(1)) { h(1) }",
+                "if a.some {
+                    var x uint8 = a.value
+                    var option Option[uint8] = G(x)
+                    if option.some && option.value == 1 {
+                        H(1)
+                    }
+                }",
+            ),
+            (
                 "if let Some(mut x) = a && x > 1 { x = 3 }",
                 "if a.some && a.value > 1 {
                     var x uint8 = a.value
@@ -817,6 +827,20 @@ mod tests {
                 }",
             ),
             (
+                "b && matches!((e, b), (E::A(_), true))",
+                "if b {
+                    _, isEA := e.(EA)
+                    return isEA && b
+                } else {
+                    return false
+                }",
+            ),
+            (
+                "matches!((b, g(1)).1, Some(1))",
+                "var option Option[uint8] = Tuple2[bool, Option[uint8]]{Field0: b, Field1: G(1)}.Field1
+                return option.some && option.value == 1",
+            ),
+            (
                 "matches!(g(1), Some(x) if x > 1)",
                 "var option Option[uint8] = G(1)
                 return option.some && option.value > 1",
@@ -901,5 +925,53 @@ mod tests {
         let package = format!("p{}", RandomState::new().hash_one("package"));
         let file = lower(&package.parse().unwrap(), &program).files[&ModuleId::ROOT].to_string();
         assert!(file.contains("{\n\treturn *self == EA\n}"), "{file}");
+    }
+
+    #[test]
+    fn when_matches_with_alternatives_inside_a_pattern_then_returns_the_guard_after_their_names() {
+        let cases = [
+            (
+                "b: bool",
+                "matches!((r, b), (Ok(x) | Err(x), true) if x > 1)",
+                "if (r.ok || !r.ok) && b {
+                    var x uint8
+                    switch {
+                    case r.ok:
+                        x = r.value
+                    default:
+                        x = r.err
+                    }",
+            ),
+            (
+                "e: E",
+                "matches!(e, E::A(Ok(x) | Err(x)) if x > 1)",
+                "asEA, isEA := e.(EA)
+                if isEA && (asEA.Field0.ok || !asEA.Field0.ok) {
+                    var x uint8
+                    switch {
+                    case asEA.Field0.ok:
+                        x = asEA.Field0.value
+                    default:
+                        x = asEA.Field0.err
+                    }",
+            ),
+        ];
+        for (parameter, value, expected) in cases {
+            let source = format!(
+                "enum E {{ A(Result<u8, u8>), B }}
+                fn f(r: Result<u8, u8>, {parameter}) -> bool {{ {value} }}"
+            );
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
+            let package = format!("p{}", RandomState::new().hash_one("package"));
+            let package: PackageName = package.parse().unwrap();
+            let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
+            let lines = file.lines().skip_while(|line| !line.starts_with("func F("));
+            let lines = lines.skip(1).take_while(|line| *line != "}");
+            let found: Vec<&str> = lines.map(str::trim).collect();
+            let expected = expected.lines().map(str::trim);
+            let end = ["return x > 1", "} else {", "return false", "}"];
+            let expected: Vec<&str> = expected.chain(end).collect();
+            assert_eq!(found, expected, "{value}");
+        }
     }
 }
