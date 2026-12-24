@@ -680,6 +680,12 @@ struct Binding {
     bound: Bound,
 }
 
+struct Conditions {
+    written: Vec<String>,
+    references: Vec<Binding>,
+    scope: Scope,
+}
+
 enum FieldPattern {
     Binding(String),
     Other(String),
@@ -952,24 +958,11 @@ impl Generator {
                 self.one_of(&[Type::Enum(id), Type::Enum(id), Type::Chain])
             }
         };
-        let subject = self.expr(matched, Literals::WithSuffix, scope, depth);
-        let (borrow, bound) = match matched {
-            Type::String
-            | Type::Struct(_)
-            | Type::Enum(_)
-            | Type::Collection(_)
-            | Type::Tuple(_)
-                if self.below(2) == 0 =>
-            {
-                ("&", Bound::Reference)
-            }
-            _ => ("", Bound::Value),
-        };
-        let subject = match NAMES.contains(&subject.as_str()) {
-            true => format!("{borrow}{subject}"),
-            false => format!("{borrow}({subject})"),
-        };
-        let first = (0..self.below(4)).map(|_| self.patterns(matched, bound, 3));
+        let (subject, bound) = self.subject(matched, scope, depth);
+        let first = (0..self.below(4)).map(|_| {
+            let names = self.shuffled(&NAMES);
+            self.patterns(matched, bound, names, 3)
+        });
         let first: Vec<Alternatives> = first.collect();
         let first = first.into_iter().map(|alternatives| {
             let Alternatives {
@@ -993,7 +986,10 @@ impl Generator {
             Type::Chain if self.below(3) > 0 => self.every_variant(CHAIN, Bound::Reference),
             _ => vec![self.irrefutable(matched, bound)],
         };
-        let never = (0..self.below(8) / 7).map(|_| self.patterns(matched, bound, 1));
+        let never = (0..self.below(8) / 7).map(|_| {
+            let names = self.shuffled(&NAMES);
+            self.patterns(matched, bound, names, 1)
+        });
         let never: Vec<Alternatives> = never.collect();
         let never = never.into_iter().map(|alternatives| {
             let Alternatives {
@@ -1023,14 +1019,7 @@ impl Generator {
             }
             let lets = self.copies(&bindings);
             let depth = depth.saturating_sub(1 + self.below(3) as u32);
-            let bindings = bindings.iter().map(|binding| {
-                let access = match binding.bound {
-                    Bound::Changing => Access::Assignable,
-                    Bound::Value | Bound::Reference => Access::ReadOnly,
-                };
-                (binding.name, binding.ty, access)
-            });
-            let scope = scope.iter().copied().chain(bindings).collect();
+            let scope = with(scope, &bindings);
             match lets.is_empty() && self.below(2) == 0 {
                 true => format!("{pattern} => {}, ", self.expr(ty, literals, &scope, depth)),
                 false => {
@@ -1044,6 +1033,108 @@ impl Generator {
             }
         });
         format!("match {subject} {{ {}}}", arms.collect::<String>())
+    }
+
+    fn subject(&mut self, ty: Type, scope: &Scope, depth: u32) -> (String, Bound) {
+        let (borrow, bound) = match ty {
+            Type::String
+            | Type::Struct(_)
+            | Type::Enum(_)
+            | Type::Collection(_)
+            | Type::Tuple(_)
+                if self.below(2) == 0 =>
+            {
+                ("&", Bound::Reference)
+            }
+            _ => ("", Bound::Value),
+        };
+        let places = variables(scope, ty);
+        if bound == Bound::Reference && !places.is_empty() && self.below(2) == 0 {
+            return (format!("&{}", self.one_of(&places)), bound);
+        }
+        let subject = self.expr(ty, Literals::WithSuffix, scope, depth);
+        let subject = match NAMES.contains(&subject.as_str()) {
+            true => format!("{borrow}{subject}"),
+            false => format!("{borrow}({subject})"),
+        };
+        (subject, bound)
+    }
+
+    fn matched(&mut self, scope: &Scope, taken: &[Binding], depth: u32) -> (String, Alternatives) {
+        let id = self.below(self.enums.len());
+        let any = self.one_of(&Type::all());
+        let ty = self.one_of(&[Type::Enum(id), Type::Enum(id), Type::Enum(id), any]);
+        let is_taken = |name: &str| taken.iter().any(|binding| binding.name == name);
+        let names = self.shuffled(&NAMES).into_iter();
+        let names: Vec<&str> = names.filter(|name| !is_taken(name)).collect();
+        let enums = taken.iter();
+        let enums = enums.filter(|binding| matches!(binding.ty, Type::Enum(_)));
+        let enums: Vec<&Binding> = enums.collect();
+        if !enums.is_empty() && self.below(2) == 0 {
+            let Binding { name, ty, bound } = self.one_of(&enums);
+            return (name.to_string(), self.patterns(*ty, *bound, names, 2));
+        }
+        let scope = scope.iter().filter(|(name, _, _)| !is_taken(name));
+        let (subject, bound) = self.subject(ty, &scope.copied().collect(), depth);
+        (subject, self.patterns(ty, bound, names, 2))
+    }
+
+    fn matches(&mut self, scope: &Scope, depth: u32) -> String {
+        let (subject, alternatives) = self.matched(scope, &[], depth);
+        let Alternatives {
+            pattern,
+            bindings,
+            guardable,
+        } = alternatives;
+        let guard = match guardable && (!bindings.is_empty() || self.below(3) == 0) {
+            true => format!(" if {}", self.guard(&bindings, scope)),
+            false => String::new(),
+        };
+        let pattern = match pattern.starts_with("..") {
+            true => format!("({pattern})"),
+            false => pattern,
+        };
+        let end = self.one_of(&["", ","]);
+        format!("matches!({subject}, {pattern}{guard}{end})")
+    }
+
+    fn conditions(&mut self, scope: &Scope, depth: u32) -> (String, String, Scope) {
+        if self.below(2) == 0 {
+            let condition = self.expr(Type::Bool, Literals::TypedByContext, scope, depth);
+            return (condition, String::new(), scope.clone());
+        }
+        let start = Conditions {
+            written: vec![],
+            references: vec![],
+            scope: scope.clone(),
+        };
+        let depth = depth.min(2);
+        let conditions = (0..1 + self.below(3)).fold(start, |mut conditions, _| {
+            let scope = match conditions.references.is_empty() {
+                true => conditions.scope.clone(),
+                false => read_only(&conditions.scope),
+            };
+            if self.below(3) == 0 {
+                let copies = self.copies(&conditions.references);
+                let condition = self.expr(Type::Bool, Literals::TypedByContext, &scope, depth);
+                conditions.written.push(match copies.is_empty() {
+                    true => format!("({condition})"),
+                    false => format!("{{ {copies}{condition} }}"),
+                });
+                return conditions;
+            }
+            let (subject, found) = self.matched(&scope, &conditions.references, depth);
+            conditions
+                .written
+                .push(format!("let {} = {subject}", found.pattern));
+            conditions.scope = with(&conditions.scope, &found.bindings);
+            let references = found.bindings.into_iter();
+            let references = references.filter(|binding| binding.bound == Bound::Reference);
+            conditions.references.extend(references);
+            conditions
+        });
+        let copies = self.copies(&conditions.references);
+        (conditions.written.join(" && "), copies, conditions.scope)
     }
 
     fn irrefutable(&mut self, ty: Type, bound: Bound) -> (String, Vec<Binding>) {
@@ -1107,8 +1198,13 @@ impl Generator {
         arms.collect()
     }
 
-    fn patterns(&mut self, ty: Type, bound: Bound, depth: u32) -> Alternatives {
-        let names = self.shuffled(&NAMES);
+    fn patterns(
+        &mut self,
+        ty: Type,
+        bound: Bound,
+        names: Vec<&'static str>,
+        depth: u32,
+    ) -> Alternatives {
         self.can_match_twice = false;
         let (pattern, bindings, _) = self.pattern(ty, bound, names, depth);
         let guardable = !self.can_match_twice;
@@ -1597,6 +1693,23 @@ impl Generator {
     }
 
     fn binding(&mut self, mut scope: Scope, depth: u32) -> (String, Scope) {
+        if self.below(8) == 0 {
+            let (subject, found) = self.matched(&scope, &[], depth);
+            let otherwise = self.leaving(&scope, depth);
+            let copies = self.copies(&found.bindings);
+            let pattern = match found.pattern.contains('|') {
+                true => format!("({})", found.pattern),
+                false => found.pattern,
+            };
+            let (before, subject) = match pattern.contains("ref ") {
+                true => (format!("let held = {subject}; "), "held".to_string()),
+                false => (String::new(), subject),
+            };
+            return (
+                format!("{before}let {pattern} = {subject} else {{ {otherwise} }}; {copies}"),
+                with(&scope, &found.bindings),
+            );
+        }
         if self.below(12) == 0 {
             let (ty, literals) = match self.below(2) {
                 0 => {
@@ -1791,9 +1904,7 @@ impl Generator {
         let typed = Literals::TypedByContext;
         let depth = depth.min(1);
         let first = self.expr(ty, Literals::WithSuffix, scope, depth);
-        let read_only = scope.iter();
-        let read_only = read_only.map(|(name, ty, _)| (*name, *ty, Access::ReadOnly));
-        let read_only: Scope = read_only.collect();
+        let read_only = read_only(scope);
         let (first, scope_of_second) = match self.below(2) {
             0 => (first, &read_only),
             _ => (format!("{{ let value = {first}; value }}"), scope),
@@ -2273,15 +2384,15 @@ impl Generator {
                 format!("{{ {body} }}")
             }
             5 => {
-                let condition = self.expr(Type::Bool, typed, scope, depth);
-                let then = self.body(Type::Unit, typed, scope, depth, Ending::MayLeave);
+                let (condition, copies, inside) = self.conditions(scope, depth);
+                let then = self.body(Type::Unit, typed, &inside, depth, Ending::MayLeave);
                 let more = self.else_ifs(Type::Unit, typed, scope, depth);
                 match self.below(2) {
-                    0 => format!("if {condition} {{ {then} }}{more}"),
+                    0 => format!("if {condition} {{ {copies}{then} }}{more}"),
                     _ => {
                         let ending = Ending::WithValue;
                         let otherwise = self.body(Type::Unit, typed, scope, depth, ending);
-                        format!("if {condition} {{ {then} }}{more} else {{ {otherwise} }}")
+                        format!("if {condition} {{ {copies}{then} }}{more} else {{ {otherwise} }}")
                     }
                 }
             }
@@ -2291,11 +2402,11 @@ impl Generator {
     }
 
     fn else_ifs(&mut self, ty: Type, literals: Literals, scope: &Scope, depth: u32) -> String {
-        let (typed, depth) = (Literals::TypedByContext, depth.min(2));
+        let depth = depth.min(2);
         let branches = (0..self.below(4).saturating_sub(1)).map(|_| {
-            let condition = self.expr(Type::Bool, typed, scope, depth);
-            let then = self.body(ty, literals, scope, depth, Ending::MayLeave);
-            format!(" else if {condition} {{ {then} }}")
+            let (condition, copies, inside) = self.conditions(scope, depth);
+            let then = self.body(ty, literals, &inside, depth, Ending::MayLeave);
+            format!(" else if {condition} {{ {copies}{then} }}")
         });
         branches.collect()
     }
@@ -2468,23 +2579,25 @@ impl Generator {
             _ => 0,
         };
         let outside = std::mem::take(&mut self.loops);
-        let (head, stop, variable) = match form {
+        let (head, stop, inside) = match form {
             0 => {
                 let last = match value {
                     Type::Unit => String::new(),
                     _ => self.expr(value, literals, scope, depth),
                 };
                 let stop = format!("if turns > {limit} {{ break {last}; }}");
-                ("loop".to_string(), stop, None)
+                ("loop".to_string(), stop, scope.clone())
             }
             1 => {
-                let condition =
-                    self.expr(Type::Bool, Literals::TypedByContext, scope, depth.min(2));
+                let (condition, copies, inside) = self.conditions(scope, depth.min(2));
                 let head = match self.below(2) {
                     0 => format!("while turns < {limit} && {condition}"),
+                    _ if condition.contains("let ") => {
+                        format!("while {condition} && turns < {limit}")
+                    }
                     _ => format!("while ({condition}) && turns < {limit}"),
                 };
-                (head, String::new(), None)
+                (head, copies, inside)
             }
             2 => return self.loop_over_elements(label, scope, depth, outside),
             _ => {
@@ -2524,18 +2637,18 @@ impl Generator {
                 });
                 let change = change.unwrap_or_default();
                 let stop = format!("if turns > 3 {{ break; }}{change}");
-                (format!("for {pattern} in {range}"), stop, variable)
+                let inside = scope.iter().copied().chain(variable).collect();
+                (format!("for {pattern} in {range}"), stop, inside)
             }
         };
         self.loops = outside;
-        let scope: Scope = scope.iter().copied().chain(variable).collect();
         self.loops.push(Enclosing {
             label,
             value,
             literals,
         });
         let typed = Literals::TypedByContext;
-        let body = self.body(Type::Unit, typed, &scope, depth, Ending::MayLeave);
+        let body = self.body(Type::Unit, typed, &inside, depth, Ending::MayLeave);
         self.loops.pop();
         let label = label.map(|label| format!("{label}: ")).unwrap_or_default();
         format!("{{ let mut turns = 0u8; {label}{head} {{ turns += 1; {stop} {body} }} }}")
@@ -2792,12 +2905,12 @@ impl Generator {
             }
             (25.., _) => self.looping(ty, literals, scope, depth),
             (9..=11, _) => {
-                let condition = self.expr(Type::Bool, typed, scope, depth);
-                let then = self.body(ty, literals, scope, depth, Ending::WithValue);
+                let (condition, copies, inside) = self.conditions(scope, depth);
+                let then = self.body(ty, literals, &inside, depth, Ending::WithValue);
                 let literals = literals.after_first();
                 let more = self.else_ifs(ty, literals, scope, depth);
                 let otherwise = self.body(ty, literals, scope, depth, Ending::MayLeave);
-                format!("if {condition} {{ {then} }}{more} else {{ {otherwise} }}")
+                format!("if {condition} {{ {copies}{then} }}{more} else {{ {otherwise} }}")
             }
             (12, _) => {
                 let written = ty.in_rust();
@@ -2817,6 +2930,7 @@ impl Generator {
                     ),
                 }
             }
+            (21 | 22, Type::Bool) => self.matches(scope, depth),
             (21.., _) => self.matching(ty, literals, scope, depth),
             (13.., Type::Str | Type::Chain) => self.leaf(ty, literals, scope),
             (13.., Type::Struct(id)) => self.literal(id, scope, depth.min(2)),
@@ -3291,6 +3405,23 @@ fn variables(scope: &Scope, ty: Type) -> Vec<&'static str> {
 fn without(scope: &Scope, name: &str) -> Scope {
     let others = scope.iter().filter(|(other, _, _)| *other != name);
     others.copied().collect()
+}
+
+fn with(scope: &Scope, bindings: &[Binding]) -> Scope {
+    let bindings = bindings.iter().map(|binding| {
+        let access = match binding.bound {
+            Bound::Changing => Access::Assignable,
+            Bound::Value | Bound::Reference => Access::ReadOnly,
+        };
+        (binding.name, binding.ty, access)
+    });
+    scope.iter().copied().chain(bindings).collect()
+}
+
+fn read_only(scope: &Scope) -> Scope {
+    let variables = scope.iter();
+    let variables = variables.map(|(name, ty, _)| (*name, *ty, Access::ReadOnly));
+    variables.collect()
 }
 
 fn while_borrowed(scope: &Scope) -> Scope {
