@@ -538,18 +538,28 @@ mod tests {
     }
 
     #[test]
-    fn when_functions_with_from_of_unit_then_returns_the_call_of_the_one_for_it() {
-        let source = "struct S; impl From<u8> for S { fn from(a: u8) -> S { S } }
-            impl From<()> for S { fn from(a: ()) -> S { S } } fn f() -> S { S::from(()) }
-            struct T; impl From<&()> for T { fn from(a: &()) -> T { T } }";
-        let program = resolve(&parse(0, source).unwrap().items.into()).unwrap();
-        let body = &program.functions.last().unwrap().body;
-        let value = body.value.as_deref().map(|value| &value.kind);
-        let expected = Invoked::Plain(ExportedName::from("SFromTuple"));
-        assert!(
-            matches!(value, Some(Kind::Call(call)) if call.callee == Callee::Function(expected)),
-            "{program:?}"
-        );
+    fn when_functions_with_from_of_unit_beside_tuples_then_returns_the_call_of_the_one_for_it() {
+        let cases = [
+            ("()", "SFromTuple"),
+            ("(1, true)", "SFromTupleU8Bool"),
+            ("(true,)", "SFromTupleBool"),
+        ];
+        for (argument, name) in cases {
+            let source = format!(
+                "struct S; impl From<()> for S {{ fn from(a: ()) -> S {{ S }} }}
+                impl From<(u8, bool)> for S {{ fn from(a: (u8, bool)) -> S {{ S }} }}
+                impl From<(bool,)> for S {{ fn from(a: (bool,)) -> S {{ S }} }}
+                fn f() -> S {{ S::from({argument}) }}"
+            );
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
+            let body = &program.functions.last().unwrap().body;
+            let value = body.value.as_deref().map(|value| &value.kind);
+            let expected = Invoked::Plain(ExportedName::from(name));
+            assert!(
+                matches!(value, Some(Kind::Call(call)) if call.callee == Callee::Function(expected)),
+                "{argument}: {program:?}"
+            );
+        }
     }
 
     #[test]

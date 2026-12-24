@@ -1895,6 +1895,19 @@ mod tests {
     }
 
     #[test]
+    fn when_resolve_with_unit_type_then_returns_it_beside_a_reference_to_it() {
+        let cases = [
+            ("()", Type::Unit),
+            ("&()", Type::Reference(Rc::new(Type::Unit))),
+        ];
+        for (written, expected) in cases {
+            let source = format!("fn f(a: {written}) {{}}");
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
+            assert_eq!(program.functions[0].locals[0].ty, expected, "{written}");
+        }
+    }
+
+    #[test]
     fn when_resolve_with_tuple_of_other_parts_then_returns_types() {
         for body in [
             "(a, true)",
@@ -3844,6 +3857,8 @@ mod tests {
             "E",
             "Option<K>",
             "Result<u8, E>",
+            "()",
+            "(u8, K)",
         ];
         for key in cases {
             let source = format!(
