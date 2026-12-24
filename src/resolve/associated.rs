@@ -3,12 +3,12 @@ use std::collections::{HashMap, HashSet};
 use crate::error::{Error, Reason};
 use crate::names::ExportedName;
 use crate::program::{FunctionId, Position, TraitId, Type};
-use crate::resolve::generics::bounds;
+use crate::resolve::generics::{BoundedParameter, bounds};
 use crate::resolve::names::{NamedItem, Names, Namespace};
 use crate::resolve::{
     AllItems, Associated, Conversion, Declaration, DeclaredFunction, DeclaredMethod, DeclaredTrait,
-    Own, Owner, Signature, Source, Types, WrittenMethod, WrittenTrait, generics, repeated, ty,
-    value_type, without_mutable,
+    Header, Own, Owner, Signature, Source, Types, WrittenMethod, WrittenTrait, generics, repeated,
+    ty, value_type, without_mutable,
 };
 use crate::syntax;
 
@@ -71,7 +71,8 @@ pub(super) fn written<'a>(
 }
 
 pub(super) fn traits<'a>(types: Types<'a>) -> Result<Vec<DeclaredTrait<'a>>, Error> {
-    let traits = types.written_traits.iter().map(|written| {
+    let traits = types.written_traits.iter().zip((0..).map(TraitId));
+    let traits = traits.map(|(written, id)| {
         let module = written.module;
         let types = types.at(module);
         let methods = written
@@ -99,8 +100,12 @@ pub(super) fn traits<'a>(types: Types<'a>) -> Result<Vec<DeclaredTrait<'a>>, Err
                         body,
                     },
                     receiver,
-                    name: name.clone(),
-                    signature: Signature::new(types, signature)?,
+                    header: Header {
+                        module,
+                        name: name.clone(),
+                        parameters: vec![BoundedParameter::itself(id)],
+                        signature: Signature::new(types, signature)?,
+                    },
                 })
             });
         Ok(DeclaredTrait {
@@ -161,7 +166,7 @@ pub(super) fn functions<'a>(
 
         let names = methods.clone().map(|method| {
             let rust_name = method.source.signature.name.text.as_str();
-            (rust_name, &method.name)
+            (rust_name, &method.header.name)
         });
         let names: HashMap<&str, &ExportedName> = names.collect();
         let written = implementation.functions.iter().map(|function| {
@@ -171,64 +176,63 @@ pub(super) fn functions<'a>(
                 signature,
                 body,
             };
-            (function.receiver, source)
+            (function.receiver, source, None)
         });
         let replaced = implementation.functions.iter();
         let replaced = replaced.map(|function| function.signature.name.text.as_str());
         let replaced: HashSet<&str> = replaced.collect();
         let provided = methods.filter_map(|method| {
-            let Source {
-                module,
-                signature,
-                body,
-            } = method.source;
-            let body = body.as_ref()?;
-            let is_replaced = replaced.contains(signature.name.text.as_str());
-            let source = Source {
-                module,
-                signature,
-                body,
-            };
-            (!is_replaced).then_some((Some(method.receiver), source))
+            let source = method.source.provided()?;
+            let is_replaced = replaced.contains(source.signature.name.text.as_str());
+            (!is_replaced).then_some((Some(method.receiver), source, implemented))
         });
-        let functions = written.chain(provided).map(|(receiver, source)| {
-            let rust_name = source.signature.name.text.as_str();
-            let generics = [&implementation.generics, &source.signature.generics];
-            let (parameters, signature) =
-                Signature::generic(types, declarations, &generics, &source)?;
-            let position = declaration.receiver_position(&arguments, &parameters);
-            let owner = Owner {
-                implemented,
-                ty,
-                parameters: implementation.generics.parameters.len(),
-                arguments: arguments.clone(),
-                receiver: receiver.map(|receiver| (receiver, position)),
-            };
-            let name = match (owner.receiver, names.get(rust_name)) {
-                (None | Some((_, Position::FirstParameter)), _) => {
-                    ExportedName::inside(&declaration.rust_name.text, rust_name)
-                }
-                (Some((_, Position::BeforeName)), Some(name)) => (*name).clone(),
-                (Some((_, Position::BeforeName)), None) => {
-                    method(&[types.definitions[ty.0].1], rust_name)
-                }
-            };
-            let function = move |id| DeclaredFunction {
-                module,
-                id,
-                name,
-                parameters,
-                signature,
-            };
-            Ok((source, owner, function))
-        });
+        let functions = written
+            .chain(provided)
+            .map(|(receiver, source, provided_by)| {
+                let rust_name = source.signature.name.text.as_str();
+                let generics = [&implementation.generics, &source.signature.generics];
+                let (parameters, signature) =
+                    Signature::generic(types, declarations, &generics, &source)?;
+                let position = declaration.receiver_position(&arguments, &parameters);
+                let owner = Owner {
+                    implemented,
+                    ty,
+                    parameters: implementation.generics.parameters.len(),
+                    arguments: arguments.clone(),
+                    receiver: receiver.map(|receiver| (receiver, position)),
+                };
+                let name = match (owner.receiver, names.get(rust_name)) {
+                    (None | Some((_, Position::FirstParameter)), _) => {
+                        ExportedName::inside(&declaration.rust_name.text, rust_name)
+                    }
+                    (Some((_, Position::BeforeName)), Some(name)) => (*name).clone(),
+                    (Some((_, Position::BeforeName)), None) => {
+                        method(&[types.definitions[ty.0].1], rust_name)
+                    }
+                };
+                let provided = provided_by.map(|implemented| {
+                    let itself = BoundedParameter::itself(implemented);
+                    parameters.iter().cloned().chain([itself]).collect()
+                });
+                let header = Header {
+                    module,
+                    name,
+                    parameters,
+                    signature,
+                };
+                Ok((source, owner, header, provided))
+            });
         functions.collect::<Result<Vec<_>, _>>()
     });
     let functions = functions.collect::<Result<Vec<_>, _>>()?;
     let functions = functions.into_iter().flatten().zip((0..).map(FunctionId));
-    let functions = functions.map(|((source, owner, function), id)| {
-        let function = function(id);
-        let associated = Associated { owner, function };
+    let functions = functions.map(|((source, owner, header, provided), id)| {
+        let function = DeclaredFunction { id, header };
+        let associated = Associated {
+            owner,
+            function,
+            provided,
+        };
         (source, associated)
     });
     Ok(functions.collect())
@@ -287,11 +291,13 @@ pub(super) fn conversions<'a>(
             from: without_mutable((from.line(), "From"), ty(types, from)?)?,
             into,
             function: DeclaredFunction {
-                module: types.module,
                 id,
-                name,
-                parameters,
-                signature,
+                header: Header {
+                    module: types.module,
+                    name,
+                    parameters,
+                    signature,
+                },
             },
         })
     });
@@ -357,10 +363,15 @@ fn method(definitions: &[&syntax::Definition], rust_name: &str) -> ExportedName 
 
 #[cfg(test)]
 mod tests {
+    use std::rc::Rc;
+
     use crate::error::{Error, Reason};
     use crate::names::ExportedName;
     use crate::parse::parse;
-    use crate::program::{Callee, Invoked, Kind, LocalId, Position, Receiver};
+    use crate::program::{
+        Call, Callee, Expr, FunctionId, Invoked, Kind, LocalId, ParameterId, Position, Receiver,
+        Type, TypeId,
+    };
     use crate::resolve::resolve;
 
     #[test]
@@ -545,6 +556,96 @@ mod tests {
                 expected,
                 "{source}"
             );
+        }
+    }
+
+    #[test]
+    fn when_functions_with_call_on_self_in_a_provided_one_then_returns_the_function_of_the_type() {
+        let plain = |name| Invoked::Plain(ExportedName::from(name));
+        let generic = || Invoked::Generic {
+            function: FunctionId(0),
+            type_arguments: vec![Type::Parameter(ParameterId(0))],
+        };
+        let cases = [
+            ("S", "S", plain("F"), Position::BeforeName),
+            ("E", "E", plain("EF"), Position::FirstParameter),
+            ("<U> G", "G<U>", generic(), Position::BeforeName),
+            ("<U> D", "D<U>", generic(), Position::FirstParameter),
+        ];
+        for (declared, ty, invoked, position) in cases {
+            let (parameters, name) = declared.split_once(' ').unwrap_or(("", declared));
+            let source = format!(
+                "trait T {{ fn f(&self) -> u8; fn g(&self) -> u8 {{ self.f() }} }}
+                struct S; enum E {{ A(u8) }} struct G<U> {{ a: U }} enum D<U> {{ A(U) }}
+                impl{parameters} T for {ty} {{ fn f(&self) -> u8 {{ 1 }} }}"
+            );
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
+            let definitions = program.definitions.iter();
+            let names: Vec<_> = definitions.map(|definition| &definition.name).collect();
+            let id = names.iter().position(|of| **of == ExportedName::from(name));
+            let arguments = match parameters {
+                "" => Vec::new(),
+                _ => vec![Rc::new(Type::Parameter(ParameterId(0)))],
+            };
+            let owner = Type::Defined(TypeId(id.unwrap()), arguments);
+            let itself = Expr {
+                ty: Type::Reference(Rc::new(owner)),
+                kind: Kind::Local(LocalId(0)),
+            };
+            let expected = match position {
+                Position::BeforeName => Call {
+                    callee: Callee::Method {
+                        receiver: Box::new(itself),
+                        method: invoked,
+                    },
+                    arguments: Vec::new(),
+                },
+                Position::FirstParameter => Call {
+                    callee: Callee::Function(invoked),
+                    arguments: vec![itself],
+                },
+            };
+            let value = program.functions[1].body.value.as_deref();
+            let kind = value.map(|value| &value.kind);
+            assert_eq!(kind, Some(&Kind::Call(expected)), "{source}");
+        }
+    }
+
+    #[test]
+    fn when_functions_with_unsupported_form_in_a_provided_one_then_returns_it_with_its_line() {
+        let implementations = [
+            "",
+            "impl T for S { fn g(&self) -> u8 { 1 } }",
+            "impl T for S {}",
+            "impl T for E {}",
+            "impl T for P<bool> {}",
+        ];
+        let cases = [
+            (
+                "(1u8)\n.rotate_left(1)",
+                "method of an integer",
+                "rotate_left",
+            ),
+            ("self\n.h()", "method of a type parameter", "h"),
+            ("self\n.clone(); 1", "clone of", "Self"),
+        ];
+        for implementation in implementations {
+            for (body, construct, name) in cases {
+                let source = format!(
+                    "#[derive(Clone)] struct S; #[derive(Clone)] enum E {{ A(u8) }}
+                    #[derive(Clone)] struct P<U> {{ a: U }} impl S {{ fn h(&self) -> u8 {{ 1 }} }}
+                    trait T {{ fn g(&self) -> u8 {{ {body} }} }}
+                    {implementation}"
+                );
+                let name = name.to_string();
+                let reason = Reason::Meaning { construct, name };
+                let expected = Err(Error { line: 4, reason });
+                assert_eq!(
+                    resolve(&parse(0, &source).unwrap().items.into()),
+                    expected,
+                    "{source}"
+                );
+            }
         }
     }
 

@@ -36,8 +36,9 @@ use crate::resolve::unknowns::{
     Unsolved, Value, Within,
 };
 use crate::resolve::{
-    CalledFunction, Conversion, Declaration, DeclaredFunction, Field, HASH_MAP, Inside, Items, Own,
-    Owner, PathTarget, Signature, Source, Types, Variant, float, integer, ty, type_of_item,
+    CalledFunction, Conversion, Declaration, DeclaredFunction, Field, HASH_MAP, Header, Inside,
+    Items, Own, Owner, PathTarget, Signature, Source, Types, Variant, float, integer, ty,
+    type_of_item,
 };
 use crate::syntax;
 
@@ -110,7 +111,6 @@ pub(super) struct TypedMethod {
 }
 
 pub(crate) struct Resolved<'a, Build> {
-    pub(super) id: FunctionId,
     pub(super) line: usize,
     pub(super) parameters: &'a [BoundedParameter],
     pub(super) method: Option<TypedMethod>,
@@ -128,12 +128,12 @@ pub(super) struct Mentioned {
 }
 
 impl<Build> Resolved<'_, Build> {
-    pub(super) fn node(&self, parameter: ParameterId) -> Node {
+    pub(super) fn node(&self, id: FunctionId, parameter: ParameterId) -> Node {
         let of_method = self.method.as_ref().and_then(|method| {
             let index = method.parameters.iter().position(|of| *of == parameter)?;
             Some(Node(Of::Type(method.of), ParameterId(index)))
         });
-        of_method.unwrap_or(Node(Of::Function(self.id), parameter))
+        of_method.unwrap_or(Node(Of::Function(id), parameter))
     }
 }
 
@@ -214,6 +214,7 @@ struct Inference<'a> {
     items: &'a Items<'a>,
     types: Types<'a>,
     parameters: &'a [BoundedParameter],
+    provided_for: Option<&'a Owner>,
     locals: Vec<(String, Inferred)>,
     reads: Vec<LocalId>,
     read_in_guards: Vec<LocalId>,
@@ -240,16 +241,50 @@ struct Inference<'a> {
     loops: Vec<Enclosing>,
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum Itself<'a> {
+    Nothing,
+    Owner(&'a Owner),
+    Provided {
+        owner: &'a Owner,
+        parameters: &'a [BoundedParameter],
+    },
+    Implementor(syntax::Receiver),
+}
+
+impl<'a> Itself<'a> {
+    fn owner(self) -> Option<&'a Owner> {
+        match self {
+            Itself::Nothing | Itself::Implementor(_) => None,
+            Itself::Owner(owner) | Itself::Provided { owner, .. } => Some(owner),
+        }
+    }
+
+    fn received(self) -> Option<(syntax::Receiver, Type)> {
+        let (receiver, ty) = match self {
+            Itself::Nothing => return None,
+            Itself::Owner(owner) => (owner.receiver, owner.itself()),
+            Itself::Provided { owner, .. } => {
+                (owner.receiver, Type::Parameter(owner.implementor()))
+            }
+            Itself::Implementor(receiver) => {
+                return Some((receiver, Type::Parameter(ParameterId(0))));
+            }
+        };
+        let (receiver, _) = receiver?;
+        Some((receiver, ty))
+    }
+}
+
 pub(super) fn function<'a>(
     items: &Items<'_>,
-    owner: Option<&Owner>,
-    DeclaredFunction {
+    itself: Itself<'_>,
+    Header {
         module,
-        id,
         name,
         parameters: type_parameters,
         signature,
-    }: &'a DeclaredFunction,
+    }: &'a Header,
     Source {
         module: written_in,
         signature: written,
@@ -257,15 +292,15 @@ pub(super) fn function<'a>(
     }: &Source<'_>,
 ) -> Result<Resolved<'a, impl FnOnce(PassedFunctions) -> Function + use<'a>>, Error> {
     let mut unknowns = Unknowns::default();
+    let owner = itself.owner();
     let receiver = owner.and_then(|owner| {
         let (_, position) = owner.receiver?;
         let local = LocalId(0);
         Some(Receiver { local, position })
     });
-    let own = owner.and_then(|owner| {
-        let (receiver, _) = owner.receiver?;
+    let received = itself.received().map(|(receiver, ty)| {
         let line = written.name.line;
-        let ty = unknowns.declared(line, &owner.itself(), Within::Function);
+        let ty = unknowns.declared(line, &ty, Within::Function);
         let ty = match receiver {
             syntax::Receiver::Value => ty,
             syntax::Receiver::Reference => unknowns.reference(line, ty),
@@ -273,25 +308,32 @@ pub(super) fn function<'a>(
                 Inferred::MutableReference(unknowns.mutable_reference(line, ty))
             }
         };
-        Some(("self".to_string(), ty))
+        ("self".to_string(), ty)
     });
-    let locals: Vec<(String, Inferred)> = own.into_iter().collect();
+    let locals: Vec<(String, Inferred)> = received.into_iter().collect();
     let visible = (0..locals.len()).map(LocalId).collect();
 
     let line = written.name.line;
     let result = signature.result.as_ref();
     let result = result.map(|ty| unknowns.declared(line, ty, Within::Function));
+    let (own, inside, provided_for) = match itself {
+        Itself::Nothing | Itself::Implementor(_) => (None, &type_parameters[..], None),
+        Itself::Owner(owner) => {
+            let Owner { ty, arguments, .. } = owner;
+            let own = Own { ty: *ty, arguments };
+            (Some(own), &type_parameters[..], None)
+        }
+        Itself::Provided { owner, parameters } => (None, parameters, Some(owner)),
+    };
     let mut inference = Inference {
         items,
         types: Types {
-            own: owner.map(|owner| Own {
-                ty: owner.ty,
-                arguments: &owner.arguments,
-            }),
-            parameters: type_parameters,
+            own,
+            parameters: inside,
             ..items.types.at(*written_in)
         },
-        parameters: type_parameters,
+        parameters: inside,
+        provided_for,
         locals,
         reads: Vec::new(),
         read_in_guards: Vec::new(),
@@ -338,7 +380,8 @@ pub(super) fn function<'a>(
     if let Some(error) = inference.left_open() {
         return Err(error);
     }
-    let solution = inference.unknowns.solve().map_err(|unsolved| {
+    let itself = provided_for.map(|owner| (owner.implementor(), owner.itself()));
+    let solution = inference.unknowns.solve(itself).map_err(|unsolved| {
         let (line, construct, name) = match unsolved {
             Unsolved::Argument(Origin { line, of }) => (line, "type argument of", of.to_string()),
             Unsolved::Size(Origin { line, of }) => {
@@ -503,7 +546,6 @@ pub(super) fn function<'a>(
         body,
     };
     Ok(Resolved {
-        id: *id,
         line: written.name.line,
         parameters: type_parameters,
         method: owner.and_then(Owner::of_method),
@@ -742,15 +784,18 @@ impl<'a> Inference<'a> {
     ) -> Result<(Within, Invoked<Inferred>), Error> {
         let (declared, owner) = match target {
             CalledFunction::OfTrait(method) => {
-                return Ok((Within::Function, Invoked::Plain(method.name.clone())));
+                return Ok((Within::Function, Invoked::Plain(method.header.name.clone())));
             }
             CalledFunction::Function(declared) => (declared, None),
             CalledFunction::Associated(associated) => {
                 (&associated.function, Some(&associated.owner))
             }
         };
-        let function = declared.id;
-        let of_function = Of::Function(function);
+        let DeclaredFunction {
+            id: function,
+            header: declared,
+        } = declared;
+        let of_function = Of::Function(*function);
         let slots = self
             .unknowns
             .instance(line, of_function, &declared.parameters);
@@ -786,7 +831,7 @@ impl<'a> Inference<'a> {
         let invoked = match type_arguments.is_empty() {
             true => Invoked::Plain(declared.name.clone()),
             false => Invoked::Generic {
-                function,
+                function: *function,
                 type_arguments,
             },
         };
@@ -1164,7 +1209,7 @@ impl<'a> Inference<'a> {
             }
             _ => return None,
         };
-        Some(conversion.function.name.clone())
+        Some(conversion.function.header.name.clone())
     }
 
     fn open_float(&mut self, line: usize, suffix: Option<&String>) -> Result<Value, Error> {

@@ -12,6 +12,7 @@ use crate::resolve::{
 };
 use crate::syntax;
 
+#[derive(Clone)]
 pub(super) struct BoundedParameter {
     pub(super) name: ParameterName,
     pub(super) copying: Copying,
@@ -19,7 +20,7 @@ pub(super) struct BoundedParameter {
     pub(super) constraint: Constraint,
 }
 
-#[derive(PartialEq, PartialOrd)]
+#[derive(Clone, Copy, PartialEq, PartialOrd)]
 pub(super) enum Copying {
     Never,
     WithClone,
@@ -27,6 +28,11 @@ pub(super) enum Copying {
 }
 
 impl BoundedParameter {
+    pub(super) fn itself(implemented: TraitId) -> Self {
+        let parameter = BoundedParameter::from(ParameterName::Named("Self".to_string()));
+        parameter.with(Meaning::Trait(implemented))
+    }
+
     pub(super) fn has(&self, derived: Derived) -> bool {
         match derived {
             Derived::Clone => self.copying > Copying::Never,
@@ -52,6 +58,17 @@ impl BoundedParameter {
             Meaning::Trait(bound) => self.constraint.traits.extend([bound]),
         }
         self
+    }
+}
+
+impl From<ParameterName> for BoundedParameter {
+    fn from(name: ParameterName) -> Self {
+        BoundedParameter {
+            name,
+            copying: Copying::Never,
+            is_compared: false,
+            constraint: Constraint::default(),
+        }
     }
 }
 
@@ -243,12 +260,7 @@ pub(super) fn parameters(
     });
     let parameters = named.chain(implementors);
     let parameters = parameters.map(|(name, bounds): (_, Bounds<'_>)| {
-        let parameter = BoundedParameter {
-            name: name.clone(),
-            copying: Copying::Never,
-            is_compared: false,
-            constraint: Constraint::default(),
-        };
+        let parameter = BoundedParameter::from(name.clone());
         let traits = bounds
             .iter()
             .filter_map(|bound| match types.item(&bound.name) {

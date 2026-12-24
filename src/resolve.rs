@@ -23,7 +23,7 @@ use crate::resolve::generics::{
     BoundedParameter, Context, Keyed, Node, Of, Passed, bounds, compared_in, function_type,
     grouped, growing, in_keys, mentions, raised, spread,
 };
-use crate::resolve::inference::{Resolved, TypedMethod};
+use crate::resolve::inference::{Itself, Resolved, TypedMethod};
 use crate::resolve::names::{NamedItem, Names, Namespace};
 use crate::syntax;
 
@@ -199,8 +199,12 @@ struct Signature {
 }
 
 struct DeclaredFunction {
-    module: ModuleId,
     id: FunctionId,
+    header: Header,
+}
+
+struct Header {
+    module: ModuleId,
     name: ExportedName,
     parameters: Vec<BoundedParameter>,
     signature: Signature,
@@ -216,9 +220,9 @@ enum CalledFunction<'a> {
 impl<'a> CalledFunction<'a> {
     fn signature(self) -> &'a Signature {
         match self {
-            CalledFunction::Function(function) => &function.signature,
-            CalledFunction::Associated(associated) => &associated.function.signature,
-            CalledFunction::OfTrait(method) => &method.signature,
+            CalledFunction::Function(function) => &function.header.signature,
+            CalledFunction::Associated(associated) => &associated.function.header.signature,
+            CalledFunction::OfTrait(method) => &method.header.signature,
         }
     }
 }
@@ -295,6 +299,16 @@ impl<'a> From<(ModuleId, &'a syntax::Function)> for Source<'a> {
     }
 }
 
+impl<'a> Source<'a, Option<syntax::Block>> {
+    fn provided(&self) -> Option<Source<'a>> {
+        Some(Source {
+            module: self.module,
+            signature: self.signature,
+            body: self.body.as_ref()?,
+        })
+    }
+}
+
 struct WrittenTrait<'a> {
     module: ModuleId,
     source: &'a syntax::Trait,
@@ -315,8 +329,7 @@ struct DeclaredTrait<'a> {
 struct DeclaredMethod<'a> {
     source: Source<'a, Option<syntax::Block>>,
     receiver: syntax::Receiver,
-    name: ExportedName,
-    signature: Signature,
+    header: Header,
 }
 
 impl DeclaredTrait<'_> {
@@ -337,9 +350,9 @@ impl From<DeclaredTrait<'_>> for Interface {
             methods,
         } = declared;
         let methods = methods.into_iter().map(|method| {
-            let DeclaredMethod {
+            let Header {
                 name, signature, ..
-            } = method;
+            } = method.header;
             let Signature { parameters, result } = signature;
             InterfaceMethod {
                 name,
@@ -358,6 +371,7 @@ impl From<DeclaredTrait<'_>> for Interface {
 struct Associated {
     owner: Owner,
     function: DeclaredFunction,
+    provided: Option<Vec<BoundedParameter>>,
 }
 
 struct Conversion<'a> {
@@ -378,6 +392,10 @@ struct Owner {
 impl Owner {
     fn itself(&self) -> Type {
         Type::Defined(self.ty, self.arguments.clone())
+    }
+
+    fn implementor(&self) -> ParameterId {
+        ParameterId(self.parameters)
     }
 
     fn of_method(&self) -> Option<TypedMethod> {
@@ -618,7 +636,7 @@ pub(crate) fn resolve(modules: &Modules) -> Result<Program, Error> {
         fields.map(move |field| ((Some(TypeId(id)), field.stored.name.clone()), field.line))
     });
     let converting = conversions.iter().map(|conversion| {
-        let name = conversion.function.name.clone();
+        let name = conversion.function.header.name.clone();
         ((None, name), conversion.source.signature.name.line)
     });
     let functions = associated.iter().map(|(source, associated)| {
@@ -629,7 +647,7 @@ pub(crate) fn resolve(modules: &Modules) -> Result<Program, Error> {
             Some((_, Position::BeforeName)) => Some(owner.ty),
             Some((_, Position::FirstParameter)) | None => None,
         };
-        let name = function.name.clone();
+        let name = function.header.name.clone();
         ((of, name), source.signature.name.line)
     });
     let names = names.chain(fields).chain(functions).chain(converting);
@@ -645,13 +663,13 @@ pub(crate) fn resolve(modules: &Modules) -> Result<Program, Error> {
             let generics = [&source.signature.generics];
             let (parameters, signature) =
                 Signature::generic(types, &declarations, &generics, &source)?;
-            Ok(DeclaredFunction {
+            let header = Header {
                 module,
-                id,
                 name,
                 parameters,
                 signature,
-            })
+            };
+            Ok(DeclaredFunction { id, header })
         })
         .collect::<Result<Vec<_>, _>>()?;
 
@@ -689,7 +707,8 @@ pub(crate) fn resolve(modules: &Modules) -> Result<Program, Error> {
     };
     let functions = source.functions.iter().zip(&declared);
     let functions = functions.map(|(function, declared)| {
-        inference::function(&items, None, declared, &Source::from(*function))
+        let source = Source::from(*function);
+        inference::function(&items, Itself::Nothing, &declared.header, &source)
     });
     let converting = conversions.iter().map(|conversion| {
         let owner = Owner {
@@ -699,13 +718,27 @@ pub(crate) fn resolve(modules: &Modules) -> Result<Program, Error> {
             arguments: Vec::new(),
             receiver: None,
         };
-        let function = &conversion.function;
-        inference::function(&items, Some(&owner), function, &conversion.source)
+        let header = &conversion.function.header;
+        inference::function(&items, Itself::Owner(&owner), header, &conversion.source)
     });
     let associated = associated.iter().map(|(source, associated)| {
-        let Associated { owner, function } = associated;
-        inference::function(&items, Some(owner), function, source)
+        let Associated {
+            owner,
+            function,
+            provided,
+        } = associated;
+        let itself = match provided {
+            None => Itself::Owner(owner),
+            Some(parameters) => Itself::Provided { owner, parameters },
+        };
+        inference::function(&items, itself, &function.header, source)
     });
+    let methods = traits.iter().flat_map(|declared| &declared.methods);
+    let provided = methods.filter_map(|method| Some((method, method.source.provided()?)));
+    for (method, source) in provided {
+        let itself = Itself::Implementor(method.receiver);
+        inference::function(&items, itself, &method.header, &source)?;
+    }
     let functions = associated.chain(converting).chain(functions);
     let functions = with_functions(&declarations, functions.collect::<Result<_, _>>()?)?;
     let Items {
@@ -1026,17 +1059,18 @@ fn with_functions(
 ) -> Result<Vec<Function>, Error> {
     let node = |Node(of, parameter)| match of {
         Of::Type(_) => Node(of, parameter),
-        Of::Function(FunctionId(id)) => resolved[id].node(parameter),
+        Of::Function(id) => resolved[id.0].node(id, parameter),
     };
-    let passed = resolved.iter().flat_map(|resolved| {
+    let ids = || (0..).map(FunctionId);
+    let passed = resolved.iter().zip(ids()).flat_map(|(resolved, id)| {
         let mentioned = resolved.mentioned.iter();
-        mentioned.map(|mentioned| Passed {
+        mentioned.map(move |mentioned| Passed {
             line: mentioned.line,
             name: resolved.parameters[mentioned.parameter.0]
                 .name
                 .written()
                 .to_string(),
-            from: resolved.node(mentioned.parameter),
+            from: resolved.node(id, mentioned.parameter),
             to: node(mentioned.by),
             is_inside: mentioned.is_inside,
         })
@@ -1045,23 +1079,23 @@ fn with_functions(
     if let Some(passed) = growing(&passed) {
         return Err(grown(passed));
     }
-    let callers = resolved.iter().flat_map(|resolved| {
+    let callers = resolved.iter().zip(ids()).flat_map(|(resolved, id)| {
         let mentioned = resolved.mentioned.iter();
-        mentioned.flat_map(|mentioned| {
-            let from = Node(Of::Function(resolved.id), mentioned.parameter);
+        mentioned.flat_map(move |mentioned| {
+            let from = Node(Of::Function(id), mentioned.parameter);
             let derived = mentioned.with_functions.iter();
             derived.map(move |derived| ((mentioned.by, *derived), (from, *derived)))
         })
     });
     let callers = grouped(callers);
-    let needed = resolved.iter().flat_map(|resolved| {
-        let of = Of::Function(resolved.id);
+    let needed = resolved.iter().zip(ids()).flat_map(|(resolved, id)| {
+        let of = Of::Function(id);
         let needed = resolved.needed.iter();
         needed.map(move |(parameter, derived)| (Node(of, *parameter), *derived))
     });
     let known = needed.fold(HashSet::new(), |known, need| spread(&callers, known, need));
-    let functions = resolved.into_iter().map(|resolved| {
-        let of = Of::Function(resolved.id);
+    let functions = resolved.into_iter().zip(ids()).map(|(resolved, id)| {
+        let of = Of::Function(id);
         let parameters = (0..resolved.parameters.len()).map(ParameterId);
         let functions = parameters.flat_map(|parameter| {
             let derived = [Derived::Clone, Derived::Equality].into_iter();

@@ -4,13 +4,13 @@ use crate::error::{Error, Reason};
 use crate::primitive::{Arithmetic, Derived};
 use crate::program::{
     ArgumentId, Call, Callee, Change, ChangingCall, Expr, Invoked, Kind, Lookup, Message, Piece,
-    Position, Size, Statement, Taking, TraitId, Type,
+    Position, Size, Statement, Taking, TraitId, Type, TypeId,
 };
 use crate::resolve::inference::postponed::Postponed;
 use crate::resolve::inference::references::{Holding, kept};
 use crate::resolve::inference::statements::{End, Evaluated};
 use crate::resolve::inference::{Inference, Obligation, OpenExpr, str_method};
-use crate::resolve::unknowns::{Inferred, Mismatch, Origin, Slot, Value};
+use crate::resolve::unknowns::{Inferred, Mismatch, Origin, Slot, Value, Within};
 use crate::resolve::{CalledFunction, Inside};
 use crate::syntax;
 
@@ -87,18 +87,16 @@ impl<'a> Inference<'a> {
                 (receiver, CalledFunction::OfTrait(declared))
             })
         };
-        let written = match value {
-            Value::Defined(id, _) => {
-                let associated = self.items.associated.get(&(id, name));
-                associated.and_then(|associated| {
-                    Some((
-                        associated.owner.receiver?,
-                        CalledFunction::Associated(associated),
-                    ))
-                })
-            }
-            Value::Object(id) => of_traits(&BTreeSet::from([id])),
-            Value::Parameter(id) => of_traits(&self.parameters[id.0].constraint.traits),
+        let of_type = |id: TypeId| {
+            let associated = self.items.associated.get(&(id, name))?;
+            let receiver = associated.owner.receiver?;
+            Some((receiver, CalledFunction::Associated(associated)))
+        };
+        let written = match (value, self.provided_for) {
+            (Value::Defined(id, _), _) => of_type(id),
+            (Value::Parameter(id), Some(owner)) if id == owner.implementor() => of_type(owner.ty),
+            (Value::Object(id), _) => of_traits(&BTreeSet::from([id])),
+            (Value::Parameter(id), _) => of_traits(&self.parameters[id.0].constraint.traits),
             _ => None,
         };
         if let Some(written) = written {
@@ -286,7 +284,14 @@ impl<'a> Inference<'a> {
     ) -> Result<Evaluated, Error> {
         let signature = target.signature();
         let (_, of) = self.unknowns.behind(receiver.ty);
-        let of = Some(Inferred::Value(of));
+        let of = match (of, self.provided_for) {
+            (Value::Parameter(id), Some(owner)) if id == owner.implementor() => {
+                let owner = owner.itself();
+                self.unknowns.declared(line, &owner, Within::Function)
+            }
+            _ => Inferred::Value(of),
+        };
+        let of = Some(of);
         let (within, method) = self.invoked(line, called, (target, of))?;
         let rust_name = called.name.text.as_str();
         let called = (signature, within);
