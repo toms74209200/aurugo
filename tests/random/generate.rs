@@ -147,38 +147,53 @@ const CHARACTERS: [&str; 12] = [
     r"'\u{10_FFFF}'",
 ];
 
-const SINGLES: [&str; 14] = [
+const SINGLES: [&str; 20] = [
     "-3.4028235e38",
     "-175812.125",
     "-1.5",
+    "-7e-46",
+    "-1e-46",
     "-0.0",
     "0.0",
+    "1e-46",
     "1e-45",
     "0.1",
     "0.5",
     "1.0",
+    "1.00000005960464477538",
+    "1.00000005960464477540",
     "2.5",
     "313797.625",
     "8388609.0",
     "1e21",
     "3.402_823_5E+38",
+    "3.40282356e38",
 ];
 
-const DOUBLES: [&str; 14] = [
+const DOUBLES: [&str; 23] = [
     "-1.7976931348623157e308",
     "-2147483649.5",
     "-1.5",
+    "-1e-46",
+    "-1e-50",
     "-0.0",
     "0.0",
     "5e-324",
+    "1e-50",
+    "1e-46",
     "0.000_01",
     "0.1",
     "0.5",
+    "1.00000005960464477538",
+    "1.00000005960464477540",
     "1.005",
     "255.99",
     "16777217.0",
     "9007199254740993.0",
     "1E+21",
+    "3.4028235677973366e38",
+    "1e39",
+    "1.7976931348623157e308",
 ];
 
 const NUMBERS: [i64; 13] = [
@@ -1052,11 +1067,17 @@ impl Generator {
     }
 
     fn range_of_ordered(&mut self, ty: Type, ordered: &[&str]) -> String {
-        let ordered = ordered.iter().filter(|text| **text != "-0.0");
-        let ordered: Vec<&str> = ordered.copied().collect();
         let start = self.below(ordered.len() - 1);
         let end = start + 1 + self.below(ordered.len() - 1 - start);
         let (start, end) = (ordered[start], ordered[end]);
+        let [least, most] = [start, end].map(|text| {
+            let digits = text.replace('_', "");
+            match ty {
+                Type::F32 => digits.parse::<f32>().map(f64::from),
+                _ => digits.parse::<f64>(),
+            }
+        });
+        let is_one_value = least.is_ok() && least == most;
         let suffix = match ty {
             Type::Char => String::new(),
             _ => self.one_of(&["", &ty.in_rust()]).to_string(),
@@ -1065,7 +1086,7 @@ impl Generator {
             0 => format!("{start}{suffix}.."),
             1 => format!("..={end}{suffix}"),
             2 => format!("..{end}"),
-            3 => format!("{start}..{end}{suffix}"),
+            3 if !is_one_value => format!("{start}..{end}{suffix}"),
             4 => format!("{start}{suffix}..={start}"),
             _ => format!("{start}{suffix}..={end}"),
         }
