@@ -242,6 +242,7 @@ impl<'a> Inference<'a> {
                 return Err(unsupported("method of a float"));
             }
             (Value::Char, _, _) => return Err(unsupported("method of a char")),
+            (Value::Function(..), _, _) => return Err(unsupported("method of a closure")),
             (Value::Unit | Value::Tuple(_), _, _) => return Err(unsupported("method of a tuple")),
             (Value::Option(inside), _, arguments) => {
                 self.method_of_option(&method.name, receiver, inside, arguments)?
@@ -283,10 +284,14 @@ impl<'a> Inference<'a> {
                 let reason = Reason::Meaning { construct, name };
                 Error { line, reason }
             })?;
+            let arguments = self.arguments(line, rust_name, called, arguments)?;
+            self.replaced(&place);
+            self.uses
+                .extend(arguments.iter().map(|argument| argument.ty));
             let call = ChangingCall {
                 position,
                 method,
-                arguments: self.arguments(line, rust_name, called, arguments)?,
+                arguments,
             };
             return Ok(match &signature.result {
                 None => {

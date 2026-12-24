@@ -61,13 +61,21 @@ impl Lowering<'_, '_> {
         let steps = self.evaluated(place, Form::Expression);
         let reached = self.reached(place, steps, Vec::new(), &[]);
         let mut steps = reached.steps.iter();
-        let is_in_place = steps.all(Settled::is_in_place);
+        let is_shared = self.is_shared(&go::Expr::from(&self.root(place.local)));
+        let is_in_place = steps.all(|step| {
+            let is_shared = match step {
+                Settled::Field(..) => false,
+                Settled::Element(index) => is_shared || self.is_shared(index),
+            };
+            step.is_in_place() && !is_shared
+        });
         let statements = if is_in_place && reached.before.is_empty() {
             let opened = self.opened(place, reached.steps);
             self.deliver(value, &Destination::Place(opened.target))
         } else {
             let lifted = self.value(value);
-            let Lifted { before, value } = self.before_place(&reached, &value.ty, lifted, started);
+            let Lifted { before, value } =
+                self.before_place((place, &reached), &value.ty, lifted, started);
             let stored = self.store(place, reached.steps, value);
             let before = before.into_iter().chain(reached.before);
             before.chain(stored).collect()
@@ -96,7 +104,7 @@ impl Lowering<'_, '_> {
                 let reached = self.reached(place, steps, Vec::new(), &[]);
                 let reached = self.without_calls(reached);
                 let Lifted { before, value } =
-                    self.before_place(&reached, &value.ty, lifted, read_at);
+                    self.before_place((place, &reached), &value.ty, lifted, read_at);
                 (before, reached, value)
             }
         };
@@ -297,14 +305,16 @@ impl Lowering<'_, '_> {
 
     fn before_place(
         &mut self,
-        reached: &Reached<'_>,
+        (place, reached): (&Place<Type>, &Reached<'_>),
         ty: &Type,
         value: Lifted,
         read_at: Moment,
     ) -> Lifted {
         let mut steps = reached.steps.iter();
         let has_index = steps.any(|step| matches!(step, Settled::Element(_)));
-        match has_index && value.value.has_effect() {
+        let root = go::Expr::from(&self.root(place.local));
+        let is_read_later = has_index || self.is_shared(&root);
+        match is_read_later && value.value.has_effect() {
             true => {
                 let (name, before) = self.local(ty, value);
                 let value = go::Expr::Local(name);

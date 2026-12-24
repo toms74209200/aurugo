@@ -1,0 +1,672 @@
+use std::collections::{BTreeSet, HashSet};
+use std::ops::Range;
+
+use crate::error::{Error, Reason};
+use crate::program::{
+    Call, Callee, Closure, Copied, Effect, Expr, Kind, LocalId, Place, Statement, Step, Usage,
+};
+use crate::resolve::inference::matching::Matched;
+use crate::resolve::inference::statements::Evaluated;
+use crate::resolve::inference::{Inference, OpenExpr};
+use crate::resolve::ty;
+use crate::resolve::unknowns::{FunctionSlots, Identity, Inferred, Unknown, Value, Within};
+use crate::syntax::{self, Capturing};
+
+#[derive(Clone, Copy)]
+pub(super) enum Due {
+    Nothing,
+    Value(Inferred),
+    Undecided,
+}
+
+impl Due {
+    pub(super) fn value(self) -> Option<Inferred> {
+        match self {
+            Due::Value(ty) => Some(ty),
+            Due::Nothing | Due::Undecided => None,
+        }
+    }
+}
+
+pub(super) struct Captured {
+    line: usize,
+    capturing: Capturing,
+    copied: Copied,
+    usage: Usage,
+    changes_inside: Range<usize>,
+    replaced_until: usize,
+    used_until: usize,
+    closure: Identity,
+}
+
+pub(super) struct Replaced {
+    local: LocalId,
+    used_before: Vec<usize>,
+}
+
+type OpenClosure = Closure<Inferred, Unknown>;
+
+impl Inference<'_> {
+    pub(super) fn local(&self, name: &str) -> Option<LocalId> {
+        let mut visible = self.visible.iter().rev();
+        visible.find(|id| self.locals[id.0].0 == name).copied()
+    }
+
+    pub(super) fn expected_function(&self, expected: Option<Inferred>) -> Option<FunctionSlots> {
+        match self.unknowns.found(expected?) {
+            Inferred::Value(Value::Function(slots, _)) => Some(slots),
+            _ => None,
+        }
+    }
+
+    pub(super) fn read(&mut self, line: usize, id: LocalId) -> Result<OpenExpr, Error> {
+        if self.moved.contains(&id) {
+            return Err(self.second_state(line, id));
+        }
+        self.reads.push(id);
+        let ty = self.locals[id.0].1;
+        self.uses.push(ty);
+        let kind = Kind::Local(id);
+        Ok(Expr { ty, kind })
+    }
+
+    fn second_state(&self, line: usize, id: LocalId) -> Error {
+        let construct = "copy of a closure that changes what it captured";
+        let name = self.locals[id.0].0.clone();
+        let reason = Reason::Meaning { construct, name };
+        Error { line, reason }
+    }
+
+    pub(super) fn moved(&mut self, line: usize, id: LocalId) -> Result<OpenExpr, Error> {
+        let read = self.read(line, id)?;
+        if let (_, Value::Function(_, Effect::OnlyItself)) = self.unknowns.behind(read.ty) {
+            let innermost = self.loops.last();
+            if id < innermost.map_or(self.outside, |enclosing| enclosing.outside) {
+                return Err(self.second_state(line, id));
+            }
+            self.moved.insert(id);
+        }
+        Ok(read)
+    }
+
+    pub(super) fn called_value(
+        &mut self,
+        line: usize,
+        name: &str,
+        callee: OpenExpr,
+        arguments: &[syntax::Expr],
+    ) -> Result<Evaluated, Error> {
+        let unsupported = |construct| {
+            let name = name.to_string();
+            let reason = Reason::Meaning { construct, name };
+            Err(Error { line, reason })
+        };
+        let open = |slot| Inferred::Value(Value::Open(slot));
+        let slots = match self.unknowns.behind(callee.ty).1 {
+            Value::Function(slots, _) => slots,
+            Value::Open(_) => return unsupported("call of a value without a known type"),
+            _ => {
+                let reason = Reason::Types;
+                return Err(Error { line, reason });
+            }
+        };
+        let types: Vec<Inferred> = slots.parameters.types().collect();
+        if types.len() != arguments.len() {
+            return unsupported("number of arguments for");
+        }
+        let arguments = arguments.iter().zip(types);
+        let arguments = arguments.map(|(argument, ty)| self.typed(argument, ty));
+        let arguments: Vec<OpenExpr> = arguments.collect::<Result<_, _>>()?;
+        self.uses.push(callee.ty);
+        let callee = Callee::Value(Box::new(callee));
+        let call = Call { callee, arguments };
+        Ok(match slots.result.map(open) {
+            None => Statement::Call(call).into(),
+            Some(ty) => {
+                let kind = Kind::Call(call);
+                Expr { ty, kind }.into()
+            }
+        })
+    }
+
+    pub(super) fn item(
+        &mut self,
+        path: &syntax::Path,
+        expected: FunctionSlots,
+    ) -> Result<OpenExpr, Error> {
+        let line = path.last.name.line;
+        let names = expected.parameters.types().enumerate();
+        let names: Vec<String> = names.map(|(position, _)| position.to_string()).collect();
+        let arguments = names.iter().map(|name| syntax::Expr {
+            line,
+            kind: syntax::Kind::Local(name.clone()),
+        });
+        let kind = syntax::Kind::Path {
+            path: path.clone(),
+            fields: syntax::Fields::Tuple(arguments.collect()),
+        };
+        let parameters = names.into_iter().map(|name| syntax::ClosureParameter {
+            pattern: syntax::Pattern {
+                line,
+                form: syntax::PatternForm::Binding(name),
+            },
+            ty: None,
+        });
+        let called = syntax::Closure {
+            capturing: Capturing::AsUsed,
+            parameters: parameters.collect(),
+            result: None,
+            body: Box::new(syntax::Expr { line, kind }),
+        };
+        let (ty, closure) = self.closure(line, &called, Some(expected))?;
+        for parameter in &closure.parameters {
+            self.locals[parameter.0].0 = "value".to_string();
+        }
+        let kind = Kind::Closure(closure);
+        Ok(Expr { ty, kind })
+    }
+
+    pub(super) fn value_of_local(
+        &mut self,
+        (line, name): (usize, &str),
+        id: LocalId,
+        expected: Option<Inferred>,
+    ) -> Result<OpenExpr, Error> {
+        let found = self.unknowns.found(self.locals[id.0].1);
+        let called = self.expected_function(expected).filter(|expected| {
+            matches!(found, Inferred::Value(Value::Function(slots, _))
+                if slots.result.is_some() != expected.result.is_some())
+        });
+        let Some(called) = called else {
+            return self.moved(line, id);
+        };
+        let text = name.to_string();
+        let path = syntax::Path::from(syntax::Name { line, text });
+        let calling = self.item(&path, called)?;
+        self.moved(line, id)?;
+        Ok(calling)
+    }
+
+    pub(super) fn copies(&self) -> Result<Vec<(Copied, Usage)>, Error> {
+        let copies = self.captured.iter().map(|captured| {
+            let of = captured.copied.of;
+            let changes = &captured.changes_inside;
+            let is_copied = match captured.capturing {
+                Capturing::ByMove => self.changes[changes.start..].contains(&of),
+                Capturing::AsUsed => self.is_replaced_while_used(captured),
+            };
+            let is_shared = captured.capturing == Capturing::AsUsed
+                && self.changes[changes.clone()].contains(&of);
+            if is_copied && is_shared {
+                let construct = "replacement before the last use of a closure that changes";
+                let name = self.locals[of.0].0.clone();
+                let reason = Reason::Meaning { construct, name };
+                let line = captured.line;
+                return Err(Error { line, reason });
+            }
+            Ok(is_copied.then_some((captured.copied, captured.usage)))
+        });
+        copies.filter_map(Result::transpose).collect()
+    }
+
+    fn is_replaced_while_used(&self, captured: &Captured) -> bool {
+        let mut replaced = self.replaced[captured.replaced_until..].iter();
+        replaced.any(|Replaced { local, used_before }| {
+            let since = used_before.iter().copied();
+            let since = since.filter(|before| *before >= captured.used_until).min();
+            let uses = since.map_or(&[][..], |before| &self.uses[before..]);
+            let mut uses = uses.iter();
+            *local == captured.copied.of && uses.any(|ty| self.is_or_holds(*ty, captured.closure))
+        })
+    }
+
+    fn is_or_holds(&self, ty: Inferred, closure: Identity) -> bool {
+        let (_, Value::Function(slots, _)) = self.unknowns.behind(ty) else {
+            return false;
+        };
+        let captured = self.captured.iter();
+        let captured = captured.filter(|captured| captured.closure == slots.identity);
+        let mut of = captured.map(|captured| captured.copied.of);
+        slots.identity == closure
+            || of.any(|local| self.is_or_holds(self.locals[local.0].1, closure))
+    }
+
+    pub(super) fn replaced(&mut self, place: &Place<Inferred, Unknown>) {
+        self.changes.push(place.local);
+        let mut steps = place.steps.iter();
+        if steps.all(|step| matches!(step, Step::Field(..))) {
+            let of_loops = self.loops.iter().map(|enclosing| enclosing.used_before);
+            self.replaced.push(Replaced {
+                local: place.local,
+                used_before: of_loops.chain([self.uses.len()]).collect(),
+            });
+        }
+    }
+
+    pub(super) fn parameter(
+        &mut self,
+        pattern: &syntax::Pattern,
+        ty: Inferred,
+    ) -> Result<(LocalId, Option<Statement<Inferred, Unknown>>), Error> {
+        let outside = self.visible.len();
+        let pattern = self.alternative(pattern, Matched::new(ty), outside)?;
+        let (local, taken_apart) = self.introduced(pattern, ty);
+        Ok((local.unwrap_or_else(|| self.hidden(ty)), taken_apart))
+    }
+
+    pub(super) fn closure(
+        &mut self,
+        line: usize,
+        source: &syntax::Closure,
+        expected: Option<FunctionSlots>,
+    ) -> Result<(Inferred, OpenClosure), Error> {
+        let unsupported = |construct| {
+            let name = "closure".to_string();
+            let reason = Reason::Meaning { construct, name };
+            Error { line, reason }
+        };
+        let parameters = source.parameters.iter();
+        let (types, due) = match expected {
+            Some(FunctionSlots {
+                parameters, result, ..
+            }) => {
+                let open = |slot| Inferred::Value(Value::Open(slot));
+                let due = result.map_or(Due::Nothing, |slot| Due::Value(open(slot)));
+                (parameters.types().collect(), due)
+            }
+            None => {
+                let open = parameters.map(|parameter| self.unknowns.open(parameter.pattern.line));
+                (open.collect::<Vec<_>>(), Due::Undecided)
+            }
+        };
+        if types.len() != source.parameters.len() {
+            return Err(unsupported("number of parameters for"));
+        }
+        let due = match &source.result {
+            None => due,
+            Some(written) => {
+                let written = ty(self.types, written)?;
+                let written = self.unknowns.declared(line, &written, Within::Function);
+                match (due, written) {
+                    (Due::Undecided, Inferred::UNIT) => Due::Nothing,
+                    (Due::Undecided, written) => Due::Value(written),
+                    (Due::Nothing | Due::Value(_), written) => {
+                        self.same(line, written, due.value().unwrap_or(Inferred::UNIT))?;
+                        due
+                    }
+                }
+            }
+        };
+
+        let visible = self.visible.len();
+        let changes_before = self.changes.len();
+        let replaced_before = self.replaced.len();
+        let first = LocalId(self.locals.len());
+        let outside = std::mem::replace(&mut self.outside, first);
+        let due = std::mem::replace(&mut self.due, due);
+        let loops = std::mem::take(&mut self.loops);
+        let reads = std::mem::take(&mut self.reads);
+        let parameters = source.parameters.iter().zip(&types);
+        let parameters = parameters.map(|(parameter, expected)| {
+            let line = parameter.pattern.line;
+            if let Some(written) = &parameter.ty {
+                let written = ty(self.types, written)?;
+                let written = self.unknowns.declared(line, &written, Within::Function);
+                self.same(line, written, *expected)?;
+            }
+            self.parameter(&parameter.pattern, *expected)
+        });
+        let parameters: Vec<_> = parameters.collect::<Result<_, _>>()?;
+        let (parameters, taken_apart): (_, Vec<_>) = parameters.into_iter().unzip();
+        let body = self.evaluated(&source.body, self.due.value())?;
+        let body = self.returned(source.body.line, body)?;
+        let reads = std::mem::replace(&mut self.reads, reads);
+        self.loops = loops;
+        let due = std::mem::replace(&mut self.due, due);
+        self.outside = outside;
+        self.visible.truncate(visible);
+
+        let replaced = self.replaced[replaced_before..].iter();
+        let replaced = replaced.map(|replaced| {
+            let of_loops = self.loops.iter().map(|enclosing| enclosing.used_before);
+            Replaced {
+                local: replaced.local,
+                used_before: of_loops.chain([self.uses.len()]).collect(),
+            }
+        });
+        let replaced: Vec<_> = replaced.collect();
+        self.replaced.extend(replaced);
+        let changes_inside = changes_before..self.changes.len();
+        let changed = self.changes[changes_inside.clone()].iter();
+        let used = reads.iter().chain(changed.clone());
+        let of_outside = |local: &&LocalId| **local < first;
+        let changing = self.changing;
+        let is_own = |local: &LocalId| changing != Some(*local);
+        let captured = used.filter(of_outside).copied();
+        let captured: BTreeSet<LocalId> = match source.capturing {
+            Capturing::AsUsed => captured.collect(),
+            Capturing::ByMove => captured.filter(is_own).collect(),
+        };
+        let changed: BTreeSet<LocalId> = changed.filter(of_outside).copied().collect();
+        let read: HashSet<LocalId> = reads.iter().copied().collect();
+        self.reads.extend(reads);
+        let (itself, others) = match source.capturing {
+            Capturing::AsUsed => (BTreeSet::new(), changed),
+            Capturing::ByMove => {
+                let mut captured = captured.iter();
+                captured.try_for_each(|local| self.moved(line, *local).map(drop))?;
+                changed.into_iter().partition(is_own)
+            }
+        };
+        let inside = captured.iter().map(|local| {
+            let (_, ty) = self.unknowns.behind(self.locals[local.0].1);
+            match ty {
+                Value::Function(_, effect) => effect,
+                _ => Effect::Nothing,
+            }
+        });
+        let direct = match (others.is_empty(), itself.is_empty()) {
+            (false, _) => Effect::Outside,
+            (true, false) => Effect::OnlyItself,
+            (true, true) => Effect::Nothing,
+        };
+        let effect = inside.fold(direct, Effect::max);
+        let slots = self.unknowns.function(line, types, due.value());
+        let copies = captured.into_iter().map(|of| {
+            let to = LocalId(self.locals.len());
+            self.locals.push(self.locals[of.0].clone());
+            let copied = Copied { of, to };
+            self.captured.push(Captured {
+                line,
+                capturing: source.capturing,
+                copied,
+                usage: match read.contains(&of) {
+                    true => Usage::Read,
+                    false => Usage::OnlyChanged,
+                },
+                changes_inside: changes_inside.clone(),
+                replaced_until: self.replaced.len(),
+                used_until: self.uses.len(),
+                closure: slots.identity,
+            });
+            copied
+        });
+        self.shared.extend(&others);
+        let taken_apart = taken_apart.into_iter().flatten();
+        let closure = Closure {
+            copies: copies.collect(),
+            parameters,
+            result: due.value(),
+            body: Evaluated {
+                statements: taken_apart.chain(body.statements).collect(),
+                end: body.end,
+            }
+            .into(),
+        };
+        let ty = Inferred::Value(Value::Function(slots, effect));
+        Ok((ty, closure))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::error::{Error, Reason};
+    use crate::parse::parse;
+    use crate::resolve::resolve;
+
+    #[test]
+    fn when_resolve_with_closure_then_returns_program_only_if_its_types_fit() {
+        let cases = [
+            ("let g = |a| a + 1; let b: u64 = g(2);", true),
+            ("let g = |a: u8, b| a + b; let c: u8 = g(1, n);", true),
+            ("let g = |a: u8, b| a + b; let c: i8 = g(1, n);", false),
+            ("let g = |a| -> u8 { a }; g(n);", true),
+            ("let g = |a| -> u8 { a }; g(true);", false),
+            ("let g = || -> () { n }; g();", false),
+            ("let g = || -> () { h(n) }; g();", true),
+            ("let g = || {}; let b: () = g();", true),
+            (
+                "let g = |a| { if a { return 1; } n }; let b: u8 = g(true);",
+                true,
+            ),
+            ("let g = |a| { if a { return true; } n };", false),
+            ("let g = |a| { if a { return; } n };", false),
+            ("let g = |a| { if a { return; } h(n) }; g(true);", true),
+            ("let g = |a| { if a { return n; } h(n) };", false),
+            ("let g = || panic!(); g();", true),
+            ("let g; g = |a: u8| a; g(n);", true),
+            (
+                "let g = |(a, b): (u8, bool)| if b { a } else { n }; g((1, true));",
+                true,
+            ),
+            ("let g = |&a: &u8| a; g(&n);", true),
+            ("let g = |_| n; g(true);", true),
+            ("let g = |a: u8| a; let i = &g; i(n); (*i)(n);", true),
+            ("t(|a| a + n);", true),
+            ("t(|a| { h(a); });", false),
+            ("t(|a: bool| n);", false),
+            ("t(|a| -> bool { true });", false),
+            ("t(|a| -> bool { panic!() });", false),
+            ("u(|a| -> u8 { panic!() });", false),
+            ("let g = |a: u8| -> () {}; u(g);", true),
+            ("let g = |z: u8| z; h(z);", false),
+            ("t(|a| { return a });", true),
+            ("u(|a| a == n);", false),
+            ("u(|a| -> () {});", true),
+            ("u(|a| -> u8 { a });", false),
+            ("u(|a| h(a));", true),
+            ("w(|| {});", true),
+            ("w(|| { return; });", true),
+            ("w(|| n);", true),
+            ("let g = |a: u8| a; t(&g);", true),
+            (
+                "let g = |a: u8| h(a); x(g); x(&g); x(if n == 1 { g } else { g });",
+                true,
+            ),
+            ("let g = |a: u8| m(()); u(g);", true),
+            ("let g = |a: u8| {}; t(g);", false),
+            ("t(k); t(S::of); t(m); u(h); w(|| ());", true),
+            ("t(h);", false),
+            ("u(k);", false),
+            ("let k = |a: u8| a == 1; let b: bool = k(n);", true),
+            (
+                "let g = |o: Option<u8>| -> Option<u8> { Some(o? + 1) }; g(None);",
+                true,
+            ),
+            ("let b = n; (b)(1);", false),
+            ("e(|| i += 1); i = 5; e(|| i += 1);", true),
+            (
+                "let mut a = || i += 1; let mut b = || a(); b(); i = 5; e(|| {});",
+                true,
+            ),
+            (
+                "let mut a = || i += 1; a(); i = 5; let mut b = || {}; b();",
+                true,
+            ),
+            (
+                "let mut a = || i += 1; let mut b = || a(); let mut c = || b(); c(); i = 5;",
+                true,
+            ),
+            (
+                "let mut a = || i += 1; let mut b = || a(); let mut c = || b(); i = 5; c();",
+                false,
+            ),
+            ("o.and_then(|a| { let b = o?; Some(a + b) });", true),
+            ("o.and_then(|a| { let b = r?; Some(a + b) });", false),
+        ];
+        for (body, is_resolved) in cases {
+            let source = format!(
+                "struct S(u8); impl S {{ fn of(a: u8) -> u8 {{ a }} }}
+                fn t(a: impl Fn(u8) -> u8) {{}} fn u(a: impl FnMut(u8)) {{}} fn w<T>(a: impl FnOnce() -> T) {{ let b: () = v(a()); }}
+                fn v<T>(a: T) {{}} fn x<T>(a: impl Fn(u8) -> T) {{}} fn h(a: u8) {{}} fn k(a: u8) -> u8 {{ a }} fn m<T>(a: T) -> T {{ a }}
+                fn e(mut a: impl FnMut()) {{}} fn f(n: u8, o: Option<u8>, r: Result<u8, u8>) {{ let mut i = 0;\n{body} }}"
+            );
+            let found = resolve(&parse(0, &source).unwrap().items.into());
+            assert_eq!(found.is_ok(), is_resolved, "{body}: {found:?}");
+        }
+    }
+
+    #[test]
+    fn when_resolve_with_unsupported_use_of_closure_then_returns_construct_with_its_line() {
+        let copy = "copy of a closure that changes what it captured";
+        let assignment = "replacement before the last use of a closure that changes";
+        let cases = [
+            (
+                "let own = move || n += 1; let a = own;\nown();",
+                copy,
+                "own",
+            ),
+            ("let own = move || n += 1; t(own);\nt(own);", copy, "own"),
+            (
+                "let own = move || n += 1; let a = own; t(a);\nt(a);",
+                copy,
+                "a",
+            ),
+            ("let own = move || n += 1; loop {\nt(own); }", copy, "own"),
+            ("let own = move || n += 1; let a = ||\nt(own);", copy, "own"),
+            (
+                "let own = move || n += 1; let a = move || own();\nown();",
+                copy,
+                "own",
+            ),
+            (
+                "let own = move || n += 1; let a = move || own(); t(a);\nt(a);",
+                copy,
+                "a",
+            ),
+            (
+                "let a =\n|| { v.push(1); v }; v = vec![]; a();",
+                assignment,
+                "v",
+            ),
+            (
+                "let a =\n|| { v.push(1); v }; let b = || a(); v = vec![]; b();",
+                assignment,
+                "v",
+            ),
+            (
+                "let a =\n|| { v.push(1); v }; let b = &a; v = vec![]; b();",
+                assignment,
+                "v",
+            ),
+            (
+                "m(\n|| { v.push(1); v }, { v = vec![]; 1 });",
+                assignment,
+                "v",
+            ),
+            (
+                "let a =\n|| { v.push(1); v }; m(a, { v = vec![]; 1 });",
+                assignment,
+                "v",
+            ),
+            (
+                "let a =\n|b: u8| { v.push(b); v }; a({ v = vec![]; 1 });",
+                assignment,
+                "v",
+            ),
+            (
+                "let a =\n|| { r.n = 1; r.q.a }; r.q.set(2); a();",
+                assignment,
+                "r",
+            ),
+            ("r.q.run(\n|| { r.n = 1; r.q.a });", assignment, "r"),
+            (
+                "let a =\n|| { r.n = 1; r.q.a }; loop { a(); let b = || r.q.a = 2; b(); }",
+                assignment,
+                "r",
+            ),
+            (
+                "let a = || {}; let b = &a;\ni(b);",
+                "result other than expected of a referenced",
+                "closure",
+            ),
+            (
+                "let own = move || { n += 1; }; i(own);\ni(own);",
+                copy,
+                "own",
+            ),
+            (
+                "let a =\n|| { v.push(1); v }; loop { a(); v = vec![]; }",
+                assignment,
+                "v",
+            ),
+            (
+                "let a =\n|| Some(v?);",
+                "operator in a closure without a known result",
+                "?",
+            ),
+            ("t(\n|a| a);", "number of parameters for", "closure"),
+            (
+                "let a = |b: u8| b;\na(1, 2);",
+                "number of arguments for",
+                "a",
+            ),
+            (
+                "let a = |b: u8| b;\n(a)();",
+                "number of arguments for",
+                "closure",
+            ),
+            (
+                "let a = |b| {\nb(1) };",
+                "call of a value without a known type",
+                "b",
+            ),
+            ("loop { let a = || {\nbreak }; }", "place of", "break"),
+            ("'b: loop { let a = || {\ncontinue 'b }; }", "label", "'b"),
+            ("let a = || n;\na.b();", "method of a closure", "b"),
+            ("let a = || n;\na.b;", "field of a closure", "b"),
+            ("let a = || n;\na.clone();", "clone of", "closure"),
+            ("let a = || n;\na == a;", "equality of", "closure"),
+            ("let a =\nSome(|| n);", "closure inside", "Some"),
+            ("let a =\n(1, || n);", "closure inside", "(..)"),
+            ("let a =\n|| || n;", "closure inside", "|..|"),
+            ("let a =\n|b| b; a(|| n);", "closure inside", "|..|"),
+            ("let a =\nt;", "function as a value", "t"),
+        ];
+        for (body, construct, name) in cases {
+            let source = format!(
+                "struct Q {{ a: u8 }} struct R {{ n: u8, q: Q }}
+                impl Q {{ fn set(&mut self, a: u8) {{}} fn run(&mut self, a: impl FnMut() -> u8) {{}} }}
+                fn m(a: impl FnMut() -> Vec<u8>, b: u8) {{}} fn i<T>(a: impl FnMut() -> T) {{}}
+                fn t(a: impl FnMut()) {{}} fn f(mut n: u8, mut v: Vec<u8>, mut r: R) {{ {body} }}"
+            );
+            let name = name.to_string();
+            let reason = Reason::Meaning { construct, name };
+            let found = resolve(&parse(0, &source).unwrap().items.into());
+            assert_eq!(found, Err(Error { line: 5, reason }), "{body}");
+        }
+    }
+
+    #[test]
+    fn when_resolve_with_repeated_use_of_closure_then_returns_program_if_it_has_no_state_of_its_own()
+     {
+        let cases = [
+            "let a = move || { n; }; let b = a; t(a); t(b); loop { t(a); }",
+            "let own = move || n += 1; own(); own(); (own)(); t(own);",
+            "let own = move || n += 1; loop { own(); }",
+            "loop { let own = move || n += 1; t(own); }",
+            "let a = || { let own = move || n += 1; t(own); }; a(); a();",
+            "let a = || { n = 1; h(n) }; let b = || a(); b();",
+            "loop { let own; own = move || n += 1; t(own); }",
+            "let a = move || { let mut b = n; b += 1; h(b) }; t(a); t(a);",
+            "let a = || v.push(1); a(); v = vec![]; v.push(2);",
+            "let a = || v.push(1); loop { a(); } loop { v = vec![]; }",
+            "loop { let a = || v.push(1); a(); v = vec![]; }",
+            "let a = || v.push(1); v[0] = 1; a();",
+        ];
+        for body in cases {
+            let source = format!(
+                "fn h(a: u8) {{}} fn t(a: impl FnMut()) {{}} fn f(mut n: u8, mut v: Vec<u8>) {{ {body} }}"
+            );
+            let found = resolve(&parse(0, &source).unwrap().items.into());
+            assert_eq!(found.err(), None, "{body}");
+        }
+    }
+
+    #[test]
+    fn when_resolve_with_closure_in_the_first_local_then_returns_program() {
+        let source = "fn t(a: impl FnMut()) {} fn f() { let own; let mut n = 0; own = move || n += 1; t(own); }";
+        let found = resolve(&parse(0, source).unwrap().items.into());
+        assert_eq!(found.err(), None);
+    }
+}

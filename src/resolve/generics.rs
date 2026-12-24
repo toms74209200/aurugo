@@ -3,9 +3,13 @@ use std::hash::Hash;
 
 use crate::error::{Error, Reason};
 use crate::primitive::{Ability, Derived};
-use crate::program::{Constraint, FunctionId, ParameterId, ParameterName, TraitId, Type, TypeId};
+use crate::program::{
+    Constraint, Effect, FunctionId, ParameterId, ParameterName, TooManyParts, TraitId, Type, TypeId,
+};
 use crate::resolve::names::NamedItem;
-use crate::resolve::{Declaration, Inside, Sharing, Types, WrittenMethod, repeated, written_tuple};
+use crate::resolve::{
+    Declaration, Inside, Sharing, Types, WrittenMethod, repeated, ty, written_tuple,
+};
 use crate::syntax;
 
 pub(super) struct BoundedParameter {
@@ -68,7 +72,9 @@ fn meaning(types: Types<'_>, of: &ParameterName, bound: &syntax::Bound) -> Resul
         Err(Error { line, reason })
     };
     let item = types.item(name);
-    if let (NamedItem::Trait(id), []) = (&item, arguments.as_slice()) {
+    if let (NamedItem::Trait(id), syntax::BoundArguments::Listed(listed)) = (&item, arguments)
+        && listed.is_empty()
+    {
         let mut methods = types.written_traits[id.0].methods.iter();
         let is_changing =
             |method: &WrittenMethod| method.source.receiver == Some(syntax::Receiver::Changing);
@@ -89,6 +95,9 @@ fn meaning(types: Types<'_>, of: &ParameterName, bound: &syntax::Bound) -> Resul
         }
         _ => false,
     };
+    let syntax::BoundArguments::Listed(arguments) = arguments else {
+        return unsupported("bound");
+    };
     match (known.unwrap_or(&library), arguments.as_slice()) {
         ("Debug" | "Send" | "Sized" | "Sync", []) => Ok(Meaning::Nothing),
         ("Clone", []) => Ok(Meaning::Copying(Copying::WithClone)),
@@ -107,11 +116,11 @@ fn meaning(types: Types<'_>, of: &ParameterName, bound: &syntax::Bound) -> Resul
     }
 }
 
-pub(super) fn parameters(
-    types: Types<'_>,
-    generics: &[&syntax::Generics],
-    parameters: &[syntax::Parameter],
-) -> Result<Vec<BoundedParameter>, Error> {
+pub(super) type Bounds<'a> = Vec<&'a syntax::Bound>;
+
+pub(super) fn bounds<'a>(
+    generics: &[&'a syntax::Generics],
+) -> Result<Vec<(&'a str, Bounds<'a>)>, Error> {
     let named = generics.iter().flat_map(|generics| &generics.parameters);
     let conditions = generics.iter().flat_map(|generics| &generics.conditions);
     let known = |condition: &&syntax::Bounded| {
@@ -126,28 +135,114 @@ pub(super) fn parameters(
         return Err(Error { line, reason });
     }
     let named = named.clone().map(|declared| {
-        let name = &declared.name.text;
+        let name = declared.name.text.as_str();
         let conditions = conditions.clone();
-        let conditions = conditions.filter(|condition| condition.name.text == *name);
+        let conditions = conditions.filter(|condition| condition.name.text == name);
         let bounds = std::iter::once(declared).chain(conditions);
         let bounds = bounds.flat_map(|bounded| &bounded.bounds);
-        (ParameterName::Named(name.clone()), bounds.collect())
+        (name, bounds.collect())
     });
+    Ok(named.collect())
+}
+
+pub(super) fn function_type<'a>(
+    bounds: &Bounds<'a>,
+) -> Option<(&'a syntax::Bound, &'a syntax::FunctionType)> {
+    let mut bounds = bounds.iter();
+    bounds.find_map(|bound| match &bound.arguments {
+        syntax::BoundArguments::Function(written) => Some((*bound, written)),
+        syntax::BoundArguments::Listed(_) => None,
+    })
+}
+
+enum Known {
+    Fn,
+    OtherFunction,
+    WithoutMethods,
+    Duplicate,
+}
+
+fn known(library: &str) -> Option<Known> {
+    match library {
+        "Fn" | "std::ops::Fn" => Some(Known::Fn),
+        "FnMut" | "FnOnce" | "std::ops::FnMut" | "std::ops::FnOnce" => Some(Known::OtherFunction),
+        "Send" | "Sync" | "Sized" => Some(Known::WithoutMethods),
+        "Clone" | "Copy" => Some(Known::Duplicate),
+        _ => None,
+    }
+}
+
+pub(super) fn function(types: Types<'_>, bounds: &Bounds<'_>) -> Result<Option<Type>, Error> {
+    let Some((called, syntax::FunctionType { parameters, result })) = function_type(bounds) else {
+        return Ok(None);
+    };
+    let unsupported = |construct, bound: &syntax::Bound| {
+        let line = bound.name.line;
+        let name = bound.name.to_string();
+        let reason = Reason::Meaning { construct, name };
+        Error { line, reason }
+    };
+    let named = |bound: &syntax::Bound| match types.item(&bound.name) {
+        NamedItem::Library(library) => known(&library),
+        _ => None,
+    };
+    let has_fixed_captures = match named(called) {
+        Some(Known::Fn) => true,
+        Some(Known::OtherFunction) => false,
+        _ => return Err(unsupported("bound", called)),
+    };
+    let mut others = bounds.iter().filter(|bound| !std::ptr::eq(**bound, called));
+    let other = others.find(|bound| match named(bound) {
+        Some(Known::WithoutMethods) => false,
+        Some(Known::Duplicate) => !has_fixed_captures,
+        Some(Known::Fn | Known::OtherFunction) | None => true,
+    });
+    if let Some(other) = other {
+        return Err(unsupported("bound", other));
+    }
+    let inside = |ty: Type| {
+        let inside = ty.inside();
+        inside.map_err(|TooManyParts| unsupported("size of the type inside", called))
+    };
+    let parameters = parameters.iter().map(|written| inside(ty(types, written)?));
+    let parameters = parameters.collect::<Result<_, _>>()?;
+    let result = result.as_ref().map(|written| ty(types, written));
+    let result = result.transpose()?.filter(|ty| *ty != Type::Unit);
+    let result = result.map(inside).transpose()?;
+    let effect = Effect::Nothing;
+    Ok(Some(Type::Function {
+        parameters,
+        result,
+        effect,
+    }))
+}
+
+pub(super) fn parameters(
+    types: Types<'_>,
+    named: Vec<(&str, Bounds<'_>)>,
+    parameters: &[syntax::Parameter],
+) -> Result<Vec<BoundedParameter>, Error> {
+    let named = named.into_iter();
+    let named = named.map(|(name, bounds)| (ParameterName::Named(name.to_string()), bounds));
     let implementors = parameters.iter().filter_map(|parameter| {
         let (syntax::ParameterType::Implementor(bounds)
         | syntax::ParameterType::ReferenceToImplementor(bounds)) = &parameter.ty
         else {
             return None;
         };
+        let bounds: Bounds<'_> = bounds.iter().collect();
+        if function_type(&bounds).is_some() {
+            return None;
+        }
         let names = bounds.iter().map(|bound| bound.name.to_string());
         let name = ParameterName::Implementor {
             parameter: parameter.pattern.name()?.to_string(),
             written: format!("impl {}", names.collect::<Vec<_>>().join(" + ")),
         };
-        Some((name, bounds.iter().collect()))
+        Some((name, bounds))
     });
     let parameters = named.chain(implementors);
-    let parameters = parameters.map(|(name, bounds): (_, Vec<&syntax::Bound>)| {
+    let parameters = parameters.map(|(name, bounds): (_, Bounds<'_>)| {
         let parameter = BoundedParameter {
             name: name.clone(),
             copying: Copying::Never,
@@ -266,6 +361,7 @@ impl Context<'_> {
             Type::HashMap(..) => "HashMap".to_string(),
             Type::Unit => "()".to_string(),
             Type::Tuple(parts) => written_tuple(parts.iter().count()),
+            Type::Function { .. } => "closure".to_string(),
         }
     }
 
@@ -354,7 +450,7 @@ impl Context<'_> {
             | Type::Tuple(_) => true,
             Type::Defined(id, _) => !self.sharing.when_compared.contains(id),
             Type::Parameter(id) => self.parameters[id.0].constraint.ability > Ability::Any,
-            Type::Vec(_) | Type::Slice(_) | Type::HashMap(..) => false,
+            Type::Vec(_) | Type::Slice(_) | Type::HashMap(..) | Type::Function { .. } => false,
         };
         let mut inside = ty.inside_of().into_iter();
         match is_plain {
@@ -548,6 +644,20 @@ mod tests {
                 "a",
             ),
             ("fn g(a: impl Add<Output = S>) {}", "bound", "Add"),
+            ("fn g(a: impl S(u8)) {}", "bound", "S"),
+            ("fn g(a: impl Hash(u8)) {}", "bound", "Hash"),
+            ("fn g(a: impl FnMut() + Clone) {}", "bound", "Clone"),
+            ("fn g(a: impl FnOnce() + Copy) {}", "bound", "Copy"),
+            ("fn g(a: impl A + Fn()) {}", "bound", "A"),
+            ("fn g(a: impl Fn() + FnMut()) {}", "bound", "FnMut"),
+            ("fn g(a: impl Fn) {}", "bound", "Fn"),
+            ("struct N<T: Fn()> { a: T }", "bound", "Fn"),
+            ("impl<T: FnMut(u8)> P<T> {}", "bound", "FnMut"),
+            (
+                "trait D { fn g<T: Fn()>(&self, a: T); }",
+                "type parameter of a trait function",
+                "T",
+            ),
             (
                 "fn g(_: impl A) {}",
                 "pattern for a parameter of type",
@@ -698,6 +808,15 @@ mod tests {
             "fn g<T: Sub<Output = T>>(a: T) -> T { sum(1u8); sum(-a) }",
             "fn g<T: SubAssign>(mut a: T, b: T) { a -= b; }",
             "fn g<T: Hash>(a: Option<&T>, b: S) { key(a); key(b); }",
+            "fn g(a: impl Fn(u8) -> bool + Send + Sync + Sized + 'static) -> bool { a(1) }",
+            "fn g(a: &impl Fn(u8) -> bool) -> bool { a(1) }",
+            "fn g(a: impl std::ops::Fn(u8) + Copy) { a(1); }",
+            "fn g<T, U, V: std::ops::FnOnce(T) -> U>(a: T, b: V) -> U { b(a) }",
+            "fn g<T, U>(a: T, mut b: U) where U: FnMut(&T) -> () { b(&a); }",
+            "fn g<T: Fn() + Copy>(a: T, b: impl Fn() + Clone) { let c = a; a(); c(); b(); }",
+            "trait D { fn g(&self, a: impl Fn(u8)); }",
+            "fn g(a: impl Fn() -> ()) { h(a); } fn h(a: impl Fn()) {}",
+            "fn g<T>(a: impl Fn() -> T, b: T) { h(a, b); } fn h<U>(a: impl Fn() -> U, b: U) {}",
             "use std::ops::Add; use std::hash::Hash; use std::ops::RemAssign; use std::fmt::Debug;",
         ];
         for source in cases {

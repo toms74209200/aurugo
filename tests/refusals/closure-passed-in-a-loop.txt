@@ -1,0 +1,1 @@
+line 11: unsupported: copy of a closure that changes what it captured `next`

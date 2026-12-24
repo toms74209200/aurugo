@@ -1,3 +1,4 @@
+mod closures;
 mod conditions;
 mod matching;
 mod messages;
@@ -16,12 +17,13 @@ use crate::primitive::{
     Ability, Arithmetic, Bitwise, Derived, Direction, Division, Integer, Operator, Sign,
 };
 use crate::program::{
-    Base, Block, Call, Callee, Constructed, Control, Expr, Failure, Function, FunctionId, Invoked,
-    Kind, Local, LocalId, Lookup, ParameterId, PassedFunctions, Passing, Receiver, Statement,
-    Storage, StoredField, StrMethod, Type, TypeId, TypeParameter, Usage,
+    Base, Block, Call, Callee, ChangedBy, Constructed, Control, Expr, Failure, Function,
+    FunctionId, Invoked, Kind, Local, LocalId, Lookup, ParameterId, PassedFunctions, Passing,
+    Receiver, Statement, Storage, StoredField, StrMethod, Type, TypeId, TypeParameter, Usage,
 };
 use crate::resolve::generics::{BoundedParameter, Context, Node, Of};
-use crate::resolve::inference::matching::{Matched, Overlap};
+use crate::resolve::inference::closures::{Captured, Due, Replaced};
+use crate::resolve::inference::matching::Overlap;
 use crate::resolve::inference::postponed::{Assumed, Calculation, Compared, Comparison, Postponed};
 use crate::resolve::inference::statements::{Enclosing, End, Evaluated};
 use crate::resolve::names::{FreeFunction, NamedItem, Namespace};
@@ -136,6 +138,7 @@ fn without_derive(context: Context<'_>, derived: Derived, ty: &Type) -> Option<S
         (Type::Reference(_) | Type::Slice(_), Derived::Clone) => return None,
         (Type::Defined(id, _), _) => context.declarations[id.0].derives.contains(&derived),
         (Type::Parameter(id), _) => context.parameters[id.0].has(derived),
+        (Type::Function { .. }, _) => false,
         _ => true,
     };
     let mut inside = ty.inside_of().into_iter();
@@ -212,6 +215,12 @@ struct Inference<'a> {
     reads: Vec<LocalId>,
     read_in_guards: Vec<LocalId>,
     changes: Vec<LocalId>,
+    replaced: Vec<Replaced>,
+    uses: Vec<Inferred>,
+    captured: Vec<Captured>,
+    shared: HashSet<LocalId>,
+    moved: HashSet<LocalId>,
+    outside: LocalId,
     overlaps: Option<Vec<Overlap>>,
     visible: Vec<LocalId>,
     unknowns: Unknowns<'a>,
@@ -220,7 +229,7 @@ struct Inference<'a> {
     debugged: Vec<(usize, Inferred)>,
     postponed: Vec<Postponed>,
     assumed: Vec<Assumed>,
-    result: Option<Inferred>,
+    due: Due,
     loops: Vec<Enclosing>,
 }
 
@@ -293,6 +302,12 @@ pub(super) fn function<'a>(
         reads: Vec::new(),
         read_in_guards: Vec::new(),
         changes: Vec::new(),
+        replaced: Vec::new(),
+        uses: Vec::new(),
+        captured: Vec::new(),
+        shared: HashSet::new(),
+        moved: HashSet::new(),
+        outside: LocalId(0),
         overlaps: None,
         visible,
         unknowns,
@@ -301,7 +316,7 @@ pub(super) fn function<'a>(
         debugged: Vec::new(),
         postponed: Vec::new(),
         assumed: Vec::new(),
-        result,
+        due: result.map_or(Due::Nothing, Due::Value),
         loops: Vec::new(),
     };
     let parameters = written.parameters.iter().zip(&signature.parameters);
@@ -309,11 +324,7 @@ pub(super) fn function<'a>(
         let declared = inference
             .unknowns
             .declared(pattern.line, ty, Within::Function);
-        let outside = inference.visible.len();
-        let pattern = inference.alternative(pattern, Matched::new(declared), outside)?;
-        let (local, taken_apart) = inference.introduced(pattern, declared);
-        let local = local.unwrap_or_else(|| inference.hidden(declared));
-        Ok((local, taken_apart))
+        inference.parameter(pattern, declared)
     });
     let parameters: Vec<_> = parameters.collect::<Result<_, _>>()?;
     let (parameters, taken_apart): (_, Vec<_>) = parameters.into_iter().unzip();
@@ -335,6 +346,7 @@ pub(super) fn function<'a>(
             Unsolved::Size(Origin { line, of }) => {
                 (line, "size of the type inside", of.to_string())
             }
+            Unsolved::Closure(Origin { line, of }) => (line, "closure inside", of.to_string()),
         };
         let reason = Reason::Meaning { construct, name };
         Error { line, reason }
@@ -384,6 +396,12 @@ pub(super) fn function<'a>(
     if let Some(without_text) = without_text {
         return Err(without_text);
     }
+    let copies = inference.copies()?;
+    let read_in_copies = copies
+        .iter()
+        .filter(|(_, usage)| *usage == Usage::Read)
+        .map(|(copied, _)| copied.to);
+    let changed_in_copies = copies.iter().map(|(copied, _)| copied.to);
     let needed = inference.obligations.into_iter().map(|obligation| {
         let Obligation { line, derived, ty } = obligation;
         let ty = solution.ty(ty);
@@ -426,8 +444,13 @@ pub(super) fn function<'a>(
         })
     });
     let mentioned = mentioned.collect();
-    let read: HashSet<LocalId> = inference.reads.into_iter().collect();
-    let changed: HashSet<LocalId> = inference.changes.into_iter().collect();
+    let read = inference.reads.into_iter();
+    let read: HashSet<LocalId> = read.chain(read_in_copies).collect();
+    let changed: HashSet<LocalId> = inference
+        .changes
+        .into_iter()
+        .chain(changed_in_copies)
+        .collect();
     let locals = (0..).map(LocalId).zip(inference.locals);
     let locals = locals.map(|(id, (name, ty))| Local {
         name,
@@ -436,6 +459,10 @@ pub(super) fn function<'a>(
             (true, _) => Usage::Read,
             (false, true) => Usage::OnlyChanged,
             (false, false) => Usage::NeverRead,
+        },
+        changed_by: match inference.shared.contains(&id) {
+            true => ChangedBy::Closures,
+            false => ChangedBy::Statements,
         },
     });
     let locals = locals.collect();
@@ -673,6 +700,19 @@ impl<'a> Inference<'a> {
         Some((called, arguments))
     }
 
+    fn called_local<'s>(
+        &self,
+        path: &syntax::Path,
+        fields: &'s syntax::Fields<syntax::Expr, (syntax::Name, syntax::Expr)>,
+    ) -> Option<(LocalId, &'s [syntax::Expr])> {
+        match (&path.of, path.last.arguments.as_slice(), fields) {
+            (None, [], syntax::Fields::Tuple(arguments)) => {
+                Some((self.local(&path.last.name.text)?, arguments))
+            }
+            _ => None,
+        }
+    }
+
     fn same(&mut self, line: usize, found: Inferred, expected: Inferred) -> Result<(), Error> {
         let equated = self.unknowns.equate(found, expected);
         equated.map_err(|Mismatch| Error {
@@ -775,7 +815,10 @@ impl<'a> Inference<'a> {
             let ty = self.unknowns.declared(argument.line, ty, within);
             self.typed(argument, ty)
         });
-        arguments.collect()
+        let arguments: Vec<OpenExpr> = arguments.collect::<Result<_, _>>()?;
+        self.uses
+            .extend(arguments.iter().map(|argument| argument.ty));
+        Ok(arguments)
     }
 
     fn calculated(
@@ -882,6 +925,19 @@ impl<'a> Inference<'a> {
             [(many, found), (few @ 1.., expected)] if few < many => {
                 (Inferred::Value(found), Inferred::Value(expected))
             }
+            [
+                (_, Value::Function(found, _)),
+                (_, Value::Function(expected, _)),
+            ] if found.result.is_some() != expected.result.is_some() => {
+                let construct = "result other than expected of a referenced";
+                let name = "closure".to_string();
+                let reason = Reason::Meaning { construct, name };
+                return Err(Error { line, reason });
+            }
+            [
+                (1.., found @ Value::Function(..)),
+                (0, expected @ Value::Function(..)),
+            ] => (Inferred::Value(found), Inferred::Value(expected)),
             _ => (found, expected),
         };
         let equated = self.unknowns.equate(found, expected);
@@ -1180,6 +1236,9 @@ impl<'a> Inference<'a> {
             let reason = Reason::Meaning { construct, name };
             Err(Error { line, reason })
         };
+        if let (syntax::Fields::Unit, Some(called)) = (fields, self.expected_function(expected)) {
+            return self.item(path, called);
+        }
         let namespace = match fields {
             syntax::Fields::Named(_) => Namespace::Types,
             syntax::Fields::Unit | syntax::Fields::Tuple(_) => Namespace::Values,
@@ -1413,8 +1472,7 @@ impl<'a> Inference<'a> {
             }),
             syntax::Kind::Tuple(sources) => self.tuple(line, sources, expected),
             syntax::Kind::Local(name) => {
-                let mut visible = self.visible.iter().rev();
-                let Some(id) = visible.find(|id| &self.locals[id.0].0 == name) else {
+                let Some(id) = self.local(name) else {
                     return match self.types.named(Namespace::Values, &[name]) {
                         NamedItem::Module(_) => unsupported("name", name),
                         NamedItem::Library(library) if Constructor::new(&library).is_none() => {
@@ -1427,15 +1485,12 @@ impl<'a> Inference<'a> {
                         }
                     };
                 };
-                self.reads.push(*id);
-                Ok(Expr {
-                    ty: self.locals[id.0].1,
-                    kind: Kind::Local(*id),
-                })
+                self.value_of_local((line, name), id, expected)
             }
             syntax::Kind::Borrow(operand) => {
                 let expected = match expected.map(|ty| self.unknowns.found(ty)) {
                     Some(Inferred::Reference(to)) => Some(Inferred::Value(Value::Open(to))),
+                    function @ Some(Inferred::Value(Value::Function(..))) => function,
                     _ => None,
                 };
                 let operand = self.expr(operand, expected)?;
@@ -1474,6 +1529,7 @@ impl<'a> Inference<'a> {
                     | Value::HashMap(..)
                     | Value::Unit
                     | Value::Tuple(_)
+                    | Value::Function(..)
                     | Value::Open(_) => mistyped(),
                 }
             }
@@ -1574,7 +1630,10 @@ impl<'a> Inference<'a> {
                 };
                 Ok(Expr { ty: bool, kind })
             }
-            syntax::Kind::Path { path, fields } if self.called_function(path, fields).is_none() => {
+            syntax::Kind::Path { path, fields }
+                if self.called_local(path, fields).is_none()
+                    && self.called_function(path, fields).is_none() =>
+            {
                 self.by_path(line, path, fields, expected)
             }
             syntax::Kind::Update { path, fields, base } => {
@@ -1667,6 +1726,7 @@ impl<'a> Inference<'a> {
                     Value::Slice(_) => "field of a slice",
                     Value::HashMap(..) => "field of a HashMap",
                     Value::Unit => "field of a tuple",
+                    Value::Function(..) => "field of a closure",
                     Value::Tuple(parts) => {
                         let found = positions(parts)
                             .into_iter()
@@ -1691,7 +1751,14 @@ impl<'a> Inference<'a> {
             syntax::Kind::Try { operand, line } => {
                 let operand = Box::new(self.expr(operand, None)?);
                 let found = self.unknowns.found(operand.ty);
-                let result = self.result.map(|ty| self.unknowns.found(ty));
+                if let Due::Undecided = self.due {
+                    let line = *line;
+                    let construct = "operator in a closure without a known result";
+                    let name = "?".to_string();
+                    let reason = Reason::Meaning { construct, name };
+                    return Err(Error { line, reason });
+                }
+                let result = self.due.value().map(|ty| self.unknowns.found(ty));
                 let (inside, failure) = match (found, result) {
                     (
                         Inferred::Value(Value::Option(inside)),
@@ -1732,6 +1799,12 @@ impl<'a> Inference<'a> {
                 let kind = Kind::Try { operand, failure };
                 Ok(Expr { ty, kind })
             }
+            syntax::Kind::Closure(closure) => {
+                let expected = self.expected_function(expected);
+                let (ty, closure) = self.closure(line, closure, expected)?;
+                let kind = Kind::Closure(closure);
+                Ok(Expr { ty, kind })
+            }
             syntax::Kind::Unit
             | syntax::Kind::Path { .. }
             | syntax::Kind::Macro(syntax::Macro::Print { .. } | syntax::Macro::Panic(_))
@@ -1744,7 +1817,8 @@ impl<'a> Inference<'a> {
             | syntax::Kind::Calculate { .. }
             | syntax::Kind::Loop { .. }
             | syntax::Kind::Break { .. }
-            | syntax::Kind::Continue { .. } => {
+            | syntax::Kind::Continue { .. }
+            | syntax::Kind::Call { .. } => {
                 let Evaluated { statements, end } = self.evaluated(source, expected)?;
                 let value = match end {
                     End::Value(value) => value,

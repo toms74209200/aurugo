@@ -20,8 +20,8 @@ use crate::program::{
     StoredField, TooManyParts, TraitId, Type, TypeId, TypeParameter,
 };
 use crate::resolve::generics::{
-    BoundedParameter, Context, Keyed, Node, Of, Passed, compared_in, grouped, growing, in_keys,
-    mentions, raised, spread,
+    BoundedParameter, Context, Keyed, Node, Of, Passed, bounds, compared_in, function_type,
+    grouped, growing, in_keys, mentions, raised, spread,
 };
 use crate::resolve::inference::{Resolved, TypedMethod};
 use crate::resolve::names::{NamedItem, Names, Namespace};
@@ -36,6 +36,7 @@ struct Types<'a> {
     definitions: &'a [(ModuleId, &'a syntax::Definition)],
     written_traits: &'a [WrittenTrait<'a>],
     parameters: &'a [BoundedParameter],
+    functions: &'a [(&'a str, Type)],
     own: Option<Own<'a>>,
 }
 
@@ -85,7 +86,10 @@ impl<'a> Types<'a> {
         found.map(ParameterId)
     }
 
-    fn implementor(&self, of: &syntax::Pattern) -> Result<Type, Error> {
+    fn implementor(&self, of: &syntax::Pattern, bounds: &[syntax::Bound]) -> Result<Type, Error> {
+        if let Some(function) = generics::function(*self, &bounds.iter().collect())? {
+            return Ok(function);
+        }
         let line = of.line;
         let unsupported = |construct, name: &str| {
             let name = name.to_string();
@@ -224,9 +228,11 @@ impl Signature {
         let parameters = source.parameters.iter();
         let parameters = parameters.map(|parameter| match &parameter.ty {
             syntax::ParameterType::Type(written) => ty(types, written),
-            syntax::ParameterType::Implementor(_) => types.implementor(&parameter.pattern),
-            syntax::ParameterType::ReferenceToImplementor(_) => Ok(Type::Reference(Rc::new(
-                types.implementor(&parameter.pattern)?,
+            syntax::ParameterType::Implementor(bounds) => {
+                types.implementor(&parameter.pattern, bounds)
+            }
+            syntax::ParameterType::ReferenceToImplementor(bounds) => Ok(Type::Reference(Rc::new(
+                types.implementor(&parameter.pattern, bounds)?,
             ))),
         });
         let result = source.result.as_ref();
@@ -244,10 +250,22 @@ impl Signature {
         source: &Source<'_>,
     ) -> Result<(Vec<BoundedParameter>, Self), Error> {
         let written = source.signature;
-        let parameters = generics::parameters(types, generics, &written.parameters)?;
+        let (named, functions): (Vec<_>, Vec<_>) = bounds(generics)?
+            .into_iter()
+            .partition(|(_, bounds)| function_type(bounds).is_none());
+        let parameters = generics::parameters(types, named, &written.parameters)?;
         let types = Types {
             parameters: &parameters,
             ..types.at(source.module)
+        };
+        let functions = functions.into_iter().filter_map(|(name, bounds)| {
+            let function = generics::function(types, &bounds).transpose()?;
+            Some(function.map(|ty| (name, ty)))
+        });
+        let functions: Vec<_> = functions.collect::<Result<_, _>>()?;
+        let types = Types {
+            functions: &functions,
+            ..types
         };
         let signature = Signature::new(types, written)?;
         let own = types
@@ -419,6 +437,7 @@ pub(crate) fn resolve(modules: &Modules) -> Result<Program, Error> {
         definitions: &source.definitions,
         written_traits: &written_traits,
         parameters: &[],
+        functions: &[],
         own: None,
     };
     let written = written.chain(
@@ -443,7 +462,7 @@ pub(crate) fn resolve(modules: &Modules) -> Result<Program, Error> {
         .map(|(module, definition)| {
             let types = types.at(*module);
             let derives = derived(&definition.derives)?;
-            let parameters = generics::parameters(types, &[&definition.generics], &[])?;
+            let parameters = generics::parameters(types, bounds(&[&definition.generics])?, &[])?;
             let types = Types {
                 parameters: &parameters,
                 ..types
@@ -1157,7 +1176,8 @@ fn defined(ty: &Type) -> Vec<TypeId> {
         | Type::Unit
         | Type::Vec(_)
         | Type::Slice(_)
-        | Type::HashMap(..) => Vec::new(),
+        | Type::HashMap(..)
+        | Type::Function { .. } => Vec::new(),
     }
 }
 
@@ -1179,7 +1199,8 @@ fn contained(ty: &Type) -> Vec<TypeId> {
         | Type::Result(..)
         | Type::Vec(_)
         | Type::Slice(_)
-        | Type::HashMap(..) => Vec::new(),
+        | Type::HashMap(..)
+        | Type::Function { .. } => Vec::new(),
     }
 }
 
@@ -1265,6 +1286,12 @@ fn value_type(
     name: &syntax::QualifiedName,
     arguments: &[syntax::Type],
 ) -> Result<Option<Type>, Error> {
+    let mut functions = types.functions.iter();
+    if let Some((_, function)) = functions.find(|(named, _)| name.segments() == [*named])
+        && arguments.is_empty()
+    {
+        return Ok(Some(function.clone()));
+    }
     match (types.parameter(name), types.own, arguments) {
         (Some(id), _, []) => Ok(Some(Type::Parameter(id))),
         (_, Some(own), []) if name.is_own() => {
@@ -1371,8 +1398,8 @@ mod tests {
     use crate::parse::parse;
     use crate::primitive::{Arithmetic, Equality, Logical, Operator, Ordering, Sign};
     use crate::program::{
-        Base, Block, Call, Callee, Checked, Condition, Constructed, Control, Expr, Failure,
-        FieldPath, Kind, Let, Local, LocalId, Statement, StrMethod, Usage,
+        Base, Block, Call, Callee, ChangedBy, Checked, Condition, Constructed, Control, Expr,
+        Failure, FieldPath, Kind, Let, Local, LocalId, Statement, StrMethod, Usage,
     };
 
     #[test]
@@ -1407,6 +1434,7 @@ mod tests {
                     name: "a".to_string(),
                     ty: ty.clone(),
                     usage: Usage::Read,
+                    changed_by: ChangedBy::Statements,
                 }],
                 result: Some(ty.clone()),
                 body: Block {
@@ -1482,6 +1510,8 @@ mod tests {
                 option,
             ),
             ("fn f(a: &Option<u8>) -> bool { true }", option),
+            ("fn f(a: impl Fn(Option<u8>)) {}", option),
+            ("fn f(a: impl Fn() -> Option<u8>) {}", option),
             (
                 "fn f(a: (Option<u8>, u8)) -> bool { true }",
                 &[LibraryType::Option, pair],

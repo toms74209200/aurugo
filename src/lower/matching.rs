@@ -991,7 +991,7 @@ impl Lowering<'_, '_> {
     }
 }
 
-fn discard(usage: Usage, name: &LocalName) -> Option<go::Statement> {
+pub(super) fn discard(usage: Usage, name: &LocalName) -> Option<go::Statement> {
     match usage {
         Usage::Read | Usage::NeverRead => None,
         Usage::OnlyChanged => Some(go::Statement::Discard(go::Expr::Local(name.clone()))),

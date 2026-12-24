@@ -265,6 +265,18 @@ pub(crate) enum Type {
     HashMap(Rc<Type>, Rc<Type>),
     Unit,
     Tuple(AtLeastOne<Rc<Type>>),
+    Function {
+        parameters: Vec<Rc<Type>>,
+        result: Option<Rc<Type>>,
+        effect: Effect,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub(crate) enum Effect {
+    Nothing,
+    OnlyItself,
+    Outside,
 }
 
 #[derive(Clone, PartialEq, Eq, Hash)]
@@ -298,6 +310,9 @@ impl Type {
             | Type::Unit => Vec::new(),
             Type::Defined(_, inside) => inside.iter().map(Rc::as_ref).collect(),
             Type::Tuple(parts) => parts.iter().map(Rc::as_ref).collect(),
+            Type::Function {
+                parameters, result, ..
+            } => parameters.iter().chain(result).map(Rc::as_ref).collect(),
             Type::Reference(inside)
             | Type::Option(inside)
             | Type::Vec(inside)
@@ -398,9 +413,22 @@ pub(crate) enum ExtractionWith {
     UnwrapOptionOr,
     UnwrapResultOr,
     OkOr,
+    MapOption,
+    MapResult,
+    MapErr,
+    AndThenOption,
+    AndThenResult,
+    UnwrapOptionOrElse,
+    UnwrapResultOrElse,
+    FilterOption,
+    OkOrElse,
+    OrElseOption,
+    OrElseResult,
+    IsSomeAnd,
+    IsOkAnd,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(crate) struct LocalId(pub(crate) usize);
 
 #[derive(Debug, PartialEq)]
@@ -408,6 +436,13 @@ pub(crate) struct Local<T> {
     pub(crate) name: String,
     pub(crate) ty: T,
     pub(crate) usage: Usage,
+    pub(crate) changed_by: ChangedBy,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum ChangedBy {
+    Statements,
+    Closures,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -498,6 +533,21 @@ pub(crate) enum Callee<T, I = Integer> {
         receiver: Box<Expr<T, I>>,
         method: Invoked<T>,
     },
+    Value(Box<Expr<T, I>>),
+}
+
+#[derive(Debug, PartialEq)]
+pub(crate) struct Closure<T, I = Integer> {
+    pub(crate) copies: Vec<Copied>,
+    pub(crate) parameters: Vec<LocalId>,
+    pub(crate) result: Option<T>,
+    pub(crate) body: Block<T, I>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Copied {
+    pub(crate) of: LocalId,
+    pub(crate) to: LocalId,
 }
 
 #[derive(Debug, PartialEq)]
@@ -699,6 +749,7 @@ pub(crate) enum Kind<T, I = Integer> {
         guard: Option<Box<Expr<T, I>>>,
     },
     Control(Control<T, I>),
+    Closure(Closure<T, I>),
 }
 
 #[derive(Debug, PartialEq)]
@@ -1186,20 +1237,21 @@ impl<T, I> Message<T, I> {
 
 impl<T, I> Call<T, I> {
     fn fold<A>(&self, start: A, add: &impl Fn(A, &T) -> A) -> A {
-        let (Callee::Function(invoked)
-        | Callee::Method {
-            method: invoked, ..
-        }) = &self.callee;
+        let found = match &self.callee {
+            Callee::Function(invoked)
+            | Callee::Method {
+                method: invoked, ..
+            } => invoked.fold(start, add),
+            Callee::Value(_) => start,
+        };
         let operands = self.operands().into_iter();
-        operands.fold(invoked.fold(start, add), |found, operand| {
-            operand.fold(found, add)
-        })
+        operands.fold(found, |found, operand| operand.fold(found, add))
     }
 
     pub(crate) fn operands(&self) -> Vec<&Expr<T, I>> {
         let receiver = match &self.callee {
             Callee::Function(_) => None,
-            Callee::Method { receiver, .. } => Some(&**receiver),
+            Callee::Method { receiver, .. } | Callee::Value(receiver) => Some(&**receiver),
         };
         receiver.into_iter().chain(&self.arguments).collect()
     }
@@ -1219,6 +1271,7 @@ impl<T, I> Call<T, I> {
                     receiver: Box::new(receiver.map(ty, integer, read)),
                     method: method.map(ty),
                 },
+                Callee::Value(value) => Callee::Value(Box::new(value.map(ty, integer, read))),
             },
             arguments: arguments.collect(),
         }
@@ -1615,6 +1668,7 @@ impl<T, I> Expr<T, I> {
                 guard.fold(found, |found, guard| guard.fold(found, add))
             }
             Kind::Control(control) => control.fold(found, add),
+            Kind::Closure(closure) => closure.body.fold(found, add),
         }
     }
 
@@ -1790,6 +1844,21 @@ impl<T, I> Expr<T, I> {
                 }
             }
             Kind::Control(control) => Kind::Control(control.map(ty, integer, read)),
+            Kind::Closure(Closure {
+                copies,
+                parameters,
+                result,
+                body,
+            }) => {
+                let copies = copies.into_iter();
+                let copies = copies.filter(|copied| read.contains(&copied.to));
+                Kind::Closure(Closure {
+                    copies: copies.collect(),
+                    parameters,
+                    result: result.map(ty),
+                    body: body.map(ty, integer, read),
+                })
+            }
         };
         Expr {
             ty: ty(self.ty),

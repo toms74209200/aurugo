@@ -18,12 +18,13 @@ use crate::primitive::{
     Range, Sign, Stream,
 };
 use crate::syntax::{
-    Argument, Arm, AssociatedFunction, Block, Bound, BoundArgument, Bounded, Capture, Condition,
-    Content, Definition, Elements, Expr, Field, FieldPatterns, Fields, File, Function, Generics,
-    Implementation, Imported, Init, Kind, Let, Listed, Literal, LoopForm, Macro, Matched, Message,
-    Module, ModuleBody, Name, NamedType, Number, Object, Over, Parameter, ParameterType, Path,
-    Pattern, PatternForm, Piece, QualifiedName, Receiver, Segment, Signature, Statement, Trait,
-    Type, Use, Variant, VariantForm, Visibility, Visible,
+    Argument, Arm, AssociatedFunction, Block, Bound, BoundArgument, BoundArguments, Bounded,
+    Capture, Capturing, Closure, ClosureParameter, Condition, Content, Definition, Elements, Expr,
+    Field, FieldPatterns, Fields, File, Function, FunctionType, Generics, Implementation, Imported,
+    Init, Kind, Let, Listed, Literal, LoopForm, Macro, Matched, Message, Module, ModuleBody, Name,
+    NamedType, Number, Object, Over, Parameter, ParameterType, Path, Pattern, PatternForm, Piece,
+    QualifiedName, Receiver, Segment, Signature, Statement, Trait, Type, Use, Variant, VariantForm,
+    Visibility, Visible,
 };
 
 enum Item {
@@ -294,13 +295,19 @@ fn listed_bounds(input: Input<'_>) -> Parsed<'_, Vec<Bound>> {
     let arguments = sequence((symbol("<"), arguments, closing), |(_, arguments, _)| {
         arguments
     });
-    let parts = (qualified_name, optional(arguments));
-    let bound = sequence(parts, |(name, arguments)| {
-        Some(Bound {
-            name,
-            arguments: arguments.unwrap_or_default(),
-        })
+    let parameters = enclosed("(", separated(ty, symbol(",")), ")");
+    let signature = (parameters, optional(result));
+    let signature = sequence(signature, |(parameters, result)| {
+        BoundArguments::Function(FunctionType { parameters, result })
     });
+    let arguments = either((map(arguments, BoundArguments::Listed), signature));
+    let bound = sequence(
+        (qualified_name, optional(arguments)),
+        |(name, arguments)| {
+            let arguments = arguments.unwrap_or_else(|| BoundArguments::Listed(Vec::new()));
+            Some(Bound { name, arguments })
+        },
+    );
     let bound = either((map(lifetime, |()| None), bound));
     map(separated(bound, symbol("+")), |bounds| {
         bounds.into_iter().flatten().collect()
@@ -432,8 +439,11 @@ impl From<Head<Vec<Parameter>>> for Signature {
     }
 }
 
+fn result(input: Input<'_>) -> Parsed<'_, Type> {
+    sequence((symbol("->"), ty), |(_, result)| result)(input)
+}
+
 fn head<'a, P>(parameters: impl Parser<'a, P>) -> impl Parser<'a, Head<P>> {
-    let result = sequence((symbol("->"), ty), |(_, result)| result);
     let parameters = enclosed("(", parameters, ")");
     sequence(
         (
@@ -1617,7 +1627,37 @@ fn unary(named: Rule<Kind>, input: Input<'_>) -> Parsed<'_, Expr> {
         let value = optional(nested(|input| assignment(named, input)));
         map(value, |value| value.map(Box::new))
     };
+    let parameter = (pattern, optional(sequence((symbol(":"), ty), |(_, ty)| ty)));
+    let parameter = sequence(parameter, |(pattern, ty)| ClosureParameter { pattern, ty });
+    let parameters = (symbol("|"), separated(parameter, symbol(",")), symbol("|"));
+    let parameters = either((
+        map(symbol("||"), |()| Vec::new()),
+        sequence(parameters, |(_, parameters, _)| parameters),
+    ));
+    let capturing = map(optional(keyword("move")), |moved| match moved {
+        None => Capturing::AsUsed,
+        Some(()) => Capturing::ByMove,
+    });
+    let located = sequence((line, block), |(line, block)| {
+        let kind = Kind::Block(block);
+        Expr { line, kind }
+    });
+    let with_result = sequence((result, located), |(result, body)| (Some(result), body));
+    let body = nested(|input| assignment(named, input));
+    let body = either((with_result, map(body, |body| (None, body))));
+    let closure = sequence(
+        (capturing, parameters, body),
+        |(capturing, parameters, (result, body))| {
+            Kind::Closure(Closure {
+                capturing,
+                parameters,
+                result,
+                body: Box::new(body),
+            })
+        },
+    );
     let left = either((
+        closure,
         sequence((keyword("return"), value()), |(_, value)| {
             Kind::Return(value)
         }),
@@ -1674,6 +1714,7 @@ fn unary(named: Rule<Kind>, input: Input<'_>) -> Parsed<'_, Expr> {
 }
 
 enum Step {
+    Call(Vec<Expr>),
     Method(Segment, Vec<Expr>),
     Field(Name),
     Try(usize),
@@ -1698,25 +1739,30 @@ fn step(input: Input<'_>) -> Parsed<'_, Step> {
     either((question, member))(input)
 }
 
-fn index(input: Input<'_>) -> Parsed<'_, Step> {
-    map(enclosed("[", expr, "]"), Step::Index)(input)
+fn step_after_value(input: Input<'_>) -> Parsed<'_, Step> {
+    let index = map(enclosed("[", expr, "]"), Step::Index);
+    either((step, index, map(arguments, Step::Call)))(input)
 }
 
 fn steps_after_block(input: Input<'_>) -> Parsed<'_, Vec<Step>> {
-    let steps = sequence((step, many(either((step, index)))), |(first, more)| {
+    let steps = sequence((step, many(step_after_value)), |(first, more)| {
         std::iter::once(first).chain(more).collect()
     });
     steps(input)
 }
 
 fn with_members<'a>(receiver: impl Parser<'a, Expr>) -> impl Parser<'a, Expr> {
-    chain(receiver, many(either((step, index))), member)
+    chain(receiver, many(step_after_value), member)
 }
 
 fn member(receiver: Expr, step: Step) -> Expr {
     let line = receiver.line;
     let receiver = Box::new(receiver);
     let kind = match step {
+        Step::Call(arguments) => Kind::Call {
+            callee: receiver,
+            arguments,
+        },
         Step::Method(method, arguments) => Kind::Method {
             receiver,
             method,

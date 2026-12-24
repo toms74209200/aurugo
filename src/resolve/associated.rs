@@ -3,6 +3,7 @@ use std::collections::{HashMap, HashSet};
 use crate::error::{Error, Reason};
 use crate::names::ExportedName;
 use crate::program::{FunctionId, Position, TraitId, Type};
+use crate::resolve::generics::bounds;
 use crate::resolve::names::{NamedItem, Names, Namespace};
 use crate::resolve::{
     AllItems, Associated, Conversion, Declaration, DeclaredFunction, DeclaredMethod, DeclaredTrait,
@@ -131,7 +132,7 @@ pub(super) fn functions<'a>(
         let methods = implemented
             .into_iter()
             .flat_map(|TraitId(id)| &traits[id].methods);
-        let parameters = generics::parameters(types, &[&implementation.generics], &[])?;
+        let parameters = generics::parameters(types, bounds(&[&implementation.generics])?, &[])?;
         let typed = Types {
             parameters: &parameters,
             ..types

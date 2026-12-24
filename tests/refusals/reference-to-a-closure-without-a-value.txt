@@ -1,0 +1,1 @@
+line 7: unsupported: result other than expected of a referenced `closure`
