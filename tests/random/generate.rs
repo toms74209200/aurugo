@@ -405,6 +405,14 @@ fn stepped(mut step: impl FnMut()) {
 fn made<T>(make: impl FnOnce() -> T) -> T {
     make()
 }
+fn exchanged<T: Clone>(held: &mut T, other: T) -> T {
+    let old = held.clone();
+    *held = other;
+    old
+}
+fn lent<T>(held: &mut T) -> &mut T {
+    held
+}
 ";
 
 const SHOWN_IN_RUST: &str = "\
@@ -710,6 +718,7 @@ enum Bound {
     Changing,
     Reference,
     Exclusive,
+    Kept,
 }
 
 #[derive(Clone, Copy)]
@@ -779,6 +788,13 @@ struct Generator {
     loops: Vec<Enclosing>,
     can_match_twice: bool,
     can_move: bool,
+    binding: Naming,
+}
+
+#[derive(Clone, Copy)]
+enum Naming {
+    ByMode,
+    ByKeyword,
 }
 
 fn path(id: usize, index: usize) -> String {
@@ -1235,7 +1251,7 @@ impl Generator {
         let fields = self.fields(ty).into_iter().zip(names);
         let parts = fields.map(|((_, ty), name)| {
             let (keyword, bound) = match bound {
-                Bound::Reference | Bound::Exclusive => ("", bound),
+                Bound::Reference | Bound::Exclusive | Bound::Kept => ("", bound),
                 Bound::Value | Bound::Changing => self.one_of(&[
                     ("", Bound::Value),
                     ("mut ", Bound::Changing),
@@ -1308,10 +1324,10 @@ impl Generator {
     fn copies(&mut self, bindings: &[Binding]) -> String {
         let references = bindings
             .iter()
-            .filter(|binding| matches!(binding.bound, Bound::Reference | Bound::Exclusive));
+            .filter(|binding| !matches!(binding.bound, Bound::Value | Bound::Changing));
         let lets = references.map(|Binding { name, ty, bound }| {
             let value = match (ty, self.below(3)) {
-                _ if *bound == Bound::Exclusive => self.copied_from_reference(*ty, name),
+                _ if *bound != Bound::Reference => self.copied_from_reference(*ty, name),
                 (Type::Bool, 0) => format!("!!{name}"),
                 (Type::U8 | Type::I8 | Type::I32 | Type::I64 | Type::Usize, 0) => {
                     format!("{name} - 0")
@@ -1450,11 +1466,14 @@ impl Generator {
             (0, _, _) => any(names),
             (1, _, [name, rest @ ..]) => {
                 let (name, rest) = (*name, rest.to_vec());
-                (name.to_string(), vec![Binding { name, ty, bound }], rest)
+                let written = self.named(name, bound);
+                (written, vec![Binding { name, ty, bound }], rest)
             }
             (2, _, [name, rest @ ..])
                 if let Some((id, bound)) = of_enum
-                    && let Some((pattern, ty)) = self.same_binding(id, name) =>
+                    && let bound = kept(bound)
+                    && let Some((pattern, ty)) =
+                        self.same_binding(id, &self.named(name, bound)) =>
             {
                 let (name, rest) = (*name, rest.to_vec());
                 (pattern, vec![Binding { name, ty, bound }], rest)
@@ -1474,7 +1493,7 @@ impl Generator {
                 };
                 let left = rest[..rest.len() - inside.len()].to_vec();
                 let first = Binding { name, ty, bound };
-                let start = format!("{name} @ ");
+                let start = format!("{} @ ", self.named(name, bound));
                 let (inside, more, names) = self.pattern(ty, bound, inside, depth);
                 let names = names.into_iter().chain(left).collect();
                 let bindings = [first].into_iter().chain(more).collect();
@@ -1536,6 +1555,14 @@ impl Generator {
                 }
                 _ => any(names),
             },
+        }
+    }
+
+    fn named(&self, name: &str, bound: Bound) -> String {
+        match (self.binding, bound) {
+            (Naming::ByKeyword, Bound::Exclusive) => format!("ref mut {name}"),
+            (Naming::ByKeyword, Bound::Kept) => format!("ref {name}"),
+            _ => name.to_string(),
         }
     }
 
@@ -2415,7 +2442,8 @@ impl Generator {
 
     fn unit(&mut self, scope: &Scope, depth: u32) -> String {
         let typed = Literals::TypedByContext;
-        match self.below(33) {
+        match self.below(37) {
+            33..=36 => self.changed_through_a_reference(scope),
             choice @ 29..=32 => {
                 let ty = self.one_of(&implementing());
                 let (name, value) = (ty.in_names(), self.expr(ty, typed, scope, depth.min(1)));
@@ -2578,6 +2606,194 @@ impl Generator {
              trace_u8({}, found); }}",
             self.calls
         )
+    }
+
+    fn changed_through_a_reference(&mut self, scope: &Scope) -> String {
+        let id = self.below(self.enums.len());
+        let any = self.one_of(&Type::all());
+        let ty = self.one_of(&[Type::Enum(id), Type::Enum(id), any]);
+        let name = ty.in_names();
+        let start = self.leaf(ty, Literals::WithSuffix, scope);
+        let copy = self.copied(ty, "seen");
+        let borrowed = self.one_of(&["&mut seen", "&mut seen", "lent(&mut seen)"]);
+        let steps = self.steps(ty, "held", scope, 3);
+        self.calls += 2;
+        let last = self.calls;
+        format!(
+            "{{ let by = 1; let mut seen = {start}; let old = {copy}; \
+             {{ let held = {borrowed}; {steps}}} trace_{name}({}, seen); trace_{name}({last}, old); }}",
+            last - 1
+        )
+    }
+
+    fn steps(&mut self, ty: Type, held: &str, scope: &Scope, depth: u32) -> String {
+        let steps = (0..1 + self.below(2)).map(|_| self.step(ty, held, scope, depth));
+        steps.collect()
+    }
+
+    fn step(&mut self, ty: Type, held: &str, scope: &Scope, depth: u32) -> String {
+        let next = self.leaf(ty, Literals::TypedByContext, scope);
+        let read = self.copied_from_reference(ty, held);
+        let name = ty.in_names();
+        let inside = depth.checked_sub(1);
+        match (self.below(9), inside) {
+            (0, _) => format!("*{held} = {next}; "),
+            (1, _) => {
+                self.calls += 1;
+                let given = self.one_of(&["", "&mut *"]);
+                let call = self.calls;
+                format!("trace_{name}({call}, exchanged({given}{held}, {next})); ")
+            }
+            (2, _) => {
+                self.calls += 3;
+                let last = self.calls;
+                format!(
+                    "let found = ({read}, exchanged({held}, {next}), {read}); \
+                     trace_{name}({}, found.0); trace_{name}({}, found.1); trace_{name}({last}, found.2); ",
+                    last - 2,
+                    last - 1
+                )
+            }
+            (3, Some(depth)) => {
+                let steps = self.steps(ty, held, scope, depth);
+                format!("{{ let mut change = || {{ {steps}}}; change(); change(); }} ")
+            }
+            (4, Some(depth)) => {
+                let steps = self.steps(ty, "again", scope, depth);
+                format!("{{ let again = &mut *{held}; {steps}}} ")
+            }
+            (_, inside) => match (ty, inside) {
+                (Type::Struct(_) | Type::Tuple(_), Some(depth)) if self.below(2) == 0 => {
+                    let fields = self.fields(ty).into_iter();
+                    let fields: Fields = fields.filter(|(_, ty)| *ty != Type::Unit).collect();
+                    let (field, of) = self.one_of(&fields);
+                    let steps = self.steps(of, "part", scope, depth);
+                    format!("{{ let part = &mut {held}.{field}; {steps}}} ")
+                }
+                (Type::Struct(_) | Type::Tuple(_) | Type::Enum(_), Some(depth)) => {
+                    self.step_by_pattern(ty, held, scope, depth)
+                }
+                (Type::Collection(id), Some(depth)) => {
+                    let element = COLLECTIONS[id].element();
+                    let added = self.leaf(element, Literals::TypedByContext, scope);
+                    match COLLECTIONS[id] {
+                        Collection::Vec(_) => {
+                            let steps = self.steps(element, "part", scope, depth);
+                            let index = self.one_of(&["0", "held_len - 1"]);
+                            format!(
+                                "{held}.push({added}); {{ let held_len = {held}.len(); \
+                                 let part = &mut {held}[{index}]; {steps}}} "
+                            )
+                        }
+                        Collection::Map(key, _) => {
+                            let key = self.key(key, &vec![], 0);
+                            format!("{held}.insert({key}, {added}); ")
+                        }
+                    }
+                }
+                (Type::String, _) => {
+                    let text = self.one_of(&TEXTS);
+                    match self.below(3) {
+                        0 => format!("{held}.push('b'); "),
+                        1 => format!("{held}.push_str({text}); "),
+                        _ => format!("*{held} += {text}; "),
+                    }
+                }
+                (Type::U8 | Type::I8 | Type::I32 | Type::I64 | Type::Usize | Type::Bool, _) => {
+                    let operator = self.one_of(&["^=", "|=", "&="]);
+                    format!("*{held} {operator} {next}; ")
+                }
+                _ => format!("*{held} = {next}; "),
+            },
+        }
+    }
+
+    fn step_by_pattern(&mut self, ty: Type, held: &str, scope: &Scope, depth: u32) -> String {
+        let (naming, subject) = self.one_of(&[
+            (Naming::ByMode, ""),
+            (Naming::ByMode, ""),
+            (Naming::ByMode, "&mut *"),
+            (Naming::ByKeyword, "*"),
+        ]);
+        let arms = (0..1 + self.below(3)).map(|_| {
+            let names = self.shuffled(&NAMES).into_iter();
+            let names = names.filter(|name| *name != held).collect();
+            self.binding = naming;
+            let found = match subject {
+                "" => self.patterns_on_receiver(ty, Bound::Exclusive, names),
+                _ => self.patterns(ty, Bound::Exclusive, names, 3),
+            };
+            self.binding = Naming::ByMode;
+            let guard = match found.guardable && self.below(3) == 0 {
+                true => Some(self.comparison_of_bindings(&found.bindings)),
+                false => None,
+            };
+            (
+                found.pattern,
+                guard,
+                self.changed_bindings(&found.bindings, (ty, held), scope, depth),
+            )
+        });
+        let arms: Vec<(String, Option<String>, String)> = arms.collect();
+        let (pattern, guard, body) = &arms[0];
+        let chained = guard.iter().map(|guard| format!(" && {guard}"));
+        let chained: String = chained.collect();
+        let subject = format!("{subject}{held}");
+        match self.below(5) {
+            0 => format!("if let {pattern} = {subject}{chained} {{ {body}}} "),
+            1 => format!(
+                "{{ let mut turns = 0; while let {pattern} = {subject}{chained} {{ \
+                 turns += 1; {body}if turns > 2 {{ break; }} }} }} "
+            ),
+            2 => format!("loop {{ let ({pattern}) = {subject} else {{ break; }}; {body}break; }} "),
+            _ => {
+                let arms = arms.iter().map(|(pattern, guard, body)| {
+                    let guard = guard.iter().map(|guard| format!(" if {guard}"));
+                    format!("{pattern}{} => {{ {body}}} ", guard.collect::<String>())
+                });
+                format!(
+                    "match {subject} {{ {}_ => {{}} }} ",
+                    arms.collect::<String>()
+                )
+            }
+        }
+    }
+
+    fn changed_bindings(
+        &mut self,
+        bindings: &[Binding],
+        (ty, held): (Type, &str),
+        scope: &Scope,
+        depth: u32,
+    ) -> String {
+        let names = bindings.iter();
+        let scope = names.fold(scope.clone(), |scope, binding| {
+            without(&scope, binding.name)
+        });
+        let known = bindings.iter().filter(|binding| binding.ty != Type::Unit);
+        let known: Vec<&Binding> = known.collect();
+        let changes = (0..self.below(4)).map(|_| {
+            if known.is_empty() {
+                return String::new();
+            }
+            let Binding { name, ty, bound } = self.one_of(&known);
+            match bound {
+                Bound::Exclusive => self.step(*ty, name, &scope, depth),
+                _ => {
+                    self.calls += 1;
+                    let read = self.copied_from_reference(*ty, name);
+                    format!("trace_{}({}, {read}); ", ty.in_names(), self.calls)
+                }
+            }
+        });
+        let changes: String = changes.collect();
+        match self.below(3) {
+            0 => {
+                let next = self.leaf(ty, Literals::TypedByContext, &scope);
+                format!("{changes}*{held} = {next}; ")
+            }
+            _ => changes,
+        }
     }
 
     fn replaced_while_used(&mut self) -> String {
@@ -2945,6 +3161,7 @@ impl Generator {
             Type::I32 | Type::F64 if !NAMES.contains(&operand.as_str()) => {
                 format!("{{ let value: {} = {operand}; value }}", from.in_rust())
             }
+            Type::U8 if ty == Type::Char => format!("{{ let value: u8 = {operand}; value }}"),
             _ => operand,
         };
         let [first, second] = [(); 2].map(|()| self.one_of(between));
@@ -3903,7 +4120,7 @@ impl Generator {
         let value = self.leaf(*ty, literals, &vec![]);
         let read = match bound {
             Bound::Value | Bound::Changing => "",
-            Bound::Reference | Bound::Exclusive => "*",
+            Bound::Reference | Bound::Exclusive | Bound::Kept => "*",
         };
         let operator = self.one_of(&["==", "!=", "!="]);
         format!("{read}{name} {operator} ({value})")
@@ -4151,6 +4368,13 @@ impl Generator {
     }
 }
 
+fn kept(bound: Bound) -> Bound {
+    match bound {
+        Bound::Exclusive => Bound::Kept,
+        _ => bound,
+    }
+}
+
 fn implementing() -> Vec<Type> {
     let structs = (0..STRUCTS).map(Type::Struct);
     structs.chain((0..ENUMS).map(Type::Enum)).collect()
@@ -4177,7 +4401,7 @@ fn with(scope: &Scope, bindings: &[Binding]) -> Scope {
     let bindings = bindings.iter().map(|binding| {
         let access = match binding.bound {
             Bound::Changing => Access::Assignable,
-            Bound::Value | Bound::Reference | Bound::Exclusive => Access::ReadOnly,
+            Bound::Value | Bound::Reference | Bound::Exclusive | Bound::Kept => Access::ReadOnly,
         };
         (binding.name, binding.ty, access)
     });
@@ -4228,6 +4452,7 @@ fn main() -> Result<(), Error> {
         loops: vec![],
         can_match_twice: false,
         can_move: true,
+        binding: Naming::ByMode,
     };
     for id in 0..ENUMS {
         let enumeration = generator.enumeration(id);
