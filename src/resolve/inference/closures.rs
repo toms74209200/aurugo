@@ -9,7 +9,7 @@ use crate::resolve::inference::matching::Matched;
 use crate::resolve::inference::statements::Evaluated;
 use crate::resolve::inference::{Inference, OpenExpr};
 use crate::resolve::ty;
-use crate::resolve::unknowns::{FunctionSlots, Inferred, Slot, Unknown, Value, Within};
+use crate::resolve::unknowns::{FunctionSlots, Inferred, Unknown, Value, Within};
 use crate::syntax::{self, Capturing};
 
 #[derive(Clone, Copy)]
@@ -45,10 +45,6 @@ pub(super) struct Replaced {
 }
 
 type OpenClosure = Closure<Inferred, Unknown>;
-
-pub(super) fn open(slot: Slot) -> Inferred {
-    Inferred::Value(Value::Open(slot))
-}
 
 impl Inference<'_> {
     pub(super) fn local(&self, name: &str) -> Option<LocalId> {
@@ -105,6 +101,7 @@ impl Inference<'_> {
             let reason = Reason::Meaning { construct, name };
             Err(Error { line, reason })
         };
+        let open = |slot| Inferred::Value(Value::Open(slot));
         let slots = match self.unknowns.behind(callee.ty).1 {
             Value::Function(slots, _) => slots,
             Value::Open(_) => return unsupported("call of a value without a known type"),
@@ -244,6 +241,7 @@ impl Inference<'_> {
         let parameters = source.parameters.iter();
         let (types, due) = match expected {
             Some(FunctionSlots { parameters, result }) => {
+                let open = |slot| Inferred::Value(Value::Open(slot));
                 let due = result.map_or(Due::Nothing, |slot| Due::Value(open(slot)));
                 (parameters.types().collect(), due)
             }
