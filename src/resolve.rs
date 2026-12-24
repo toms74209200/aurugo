@@ -1267,12 +1267,9 @@ fn with_functions(
             .filter(|(parameter, derived)| known.contains(&(Node(of, *parameter), *derived)));
         let functions: PassedFunctions = functions.collect();
         let is_of_interface = resolved.method.is_some_and(|method| method.is_of_interface);
-        let nothing = PassedFunctions::new();
-        let fixed = match is_of_interface {
-            true => Some(&nothing),
-            false => resolved.fixed.as_ref(),
-        };
-        let other = fixed.and_then(|fixed| functions.difference(fixed).next());
+        let other = functions.iter().find(|(_, derived)| {
+            is_of_interface || resolved.by_hand.is_some_and(|by_hand| by_hand != *derived)
+        });
         match other {
             Some((parameter, derived)) => {
                 let name = resolved.parameters[parameter.0].name.written().to_string();

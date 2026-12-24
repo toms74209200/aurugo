@@ -129,7 +129,7 @@ pub(crate) struct Resolved<'a, Build> {
     pub(super) needed: HashSet<(ParameterId, Derived)>,
     pub(super) mentioned: Vec<Mentioned>,
     pub(super) held: Vec<(Held, usize)>,
-    pub(super) fixed: Option<PassedFunctions>,
+    pub(super) by_hand: Option<Derived>,
 }
 
 pub(super) struct Mentioned {
@@ -546,19 +546,11 @@ pub(super) fn function<'a>(
         }
     });
     let needed = needed.collect::<Result<Vec<_>, _>>()?.into_iter().flatten();
-    let of_library = owner.and_then(|owner| match owner.belonging {
+    let by_hand = owner.and_then(|owner| match owner.belonging {
         Belonging::Library(library) => library.derived(),
         Belonging::Type(..) | Belonging::Trait(_) => None,
     });
-    let fixed = of_library.map(|derived| {
-        let parameters = type_parameters.iter().zip((0..).map(ParameterId));
-        let parameters = parameters.filter(|(parameter, _)| {
-            parameter.is(derived.into()) && context.needs_function(derived, parameter)
-        });
-        let functions = parameters.map(|(_, id)| (id, derived));
-        functions.collect::<PassedFunctions>()
-    });
-    let needed = needed.chain(fixed.iter().flatten().copied()).collect();
+    let needed = needed.collect();
     let mentions = mentions.map(|mention| {
         let arguments = mention.type_arguments.types();
         let arguments: Vec<_> = arguments.map(|argument| solution.ty(argument)).collect();
@@ -653,7 +645,7 @@ pub(super) fn function<'a>(
         needed,
         mentioned,
         held,
-        fixed,
+        by_hand,
     })
 }
 

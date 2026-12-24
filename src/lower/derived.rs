@@ -656,6 +656,13 @@ mod tests {
             ("a: OfS, b: OfS", "a == b", "a.equal(b)"),
             ("a: G<S>, b: G<S>", "a == b", "GEq[S](a, b, S.Eq)"),
             (
+                "a: G<u8>, b: G<u8>",
+                "a == b",
+                "GEq[uint8](a, b, same[uint8])",
+            ),
+            ("a: OfV, b: OfV", "a == b", "a.equal(b)"),
+            ("a: Any<Q>", "a.clone()", "a.clone(Q.Clone)"),
+            (
                 "a: Vec<G<S>>, b: Vec<G<S>>",
                 "a == b",
                 "equalSlices(func(a, b G[S]) bool { return GEq[S](a, b, S.Eq) })(a, b)",
@@ -663,11 +670,15 @@ mod tests {
         ];
         for (parameters, value, expected) in cases {
             let source = format!(
-                "#[derive(PartialEq)] struct Q {{ a: u8 }} impl Copy for Q {{}}
+                "#[derive(PartialEq)] struct Q {{ a: u8 }} impl std::marker::Copy for Q {{}}
                 impl Clone for Q {{ fn clone(&self) -> Q {{ *self }} }}
                 struct S {{ a: u8 }} impl Clone for S {{ fn clone(&self) -> S {{ S {{ a: 1 }} }} }}
                 impl PartialEq for S {{ fn eq(&self, b: &S) -> bool {{ true }} }}
-                enum N {{ A }} impl Clone for N {{ fn clone(&self) -> N {{ N::A }} }}
+                #[derive(Clone, Copy)] struct V {{ a: u8 }}
+                impl PartialEq for V {{ fn eq(&self, b: &V) -> bool {{ true }} }} impl std::cmp::Eq for V {{}}
+                #[derive(Clone, Copy, PartialEq)] struct OfV {{ v: V }}
+                #[derive(Clone, Copy)] struct Any<T> {{ a: T }}
+                enum N {{ A }} impl std::clone::Clone for N {{ fn clone(&self) -> N {{ N::A }} }}
                 impl PartialEq for N {{ fn eq(&self, b: &N) -> bool {{ true }} }}
                 enum E {{ A(u8) }} impl Clone for E {{ fn clone(&self) -> E {{ E::A(1) }} }}
                 impl PartialEq for E {{ fn eq(&self, b: &E) -> bool {{ true }} }}
@@ -696,6 +707,19 @@ mod tests {
             let (_, found) = line.unwrap().split_once(" = ").unwrap();
             assert_eq!(found, expected, "{parameters} {value}");
         }
+    }
+
+    #[test]
+    fn when_clone_with_impl_by_hand_without_a_bound_then_returns_no_function_for_the_parameter() {
+        let source = "struct A<T> { a: Vec<T> }
+            impl<T> Clone for A<T> { fn clone(&self) -> Self { A { a: Vec::new() } } }
+            fn f<T>(a: &A<T>) -> A<T> { a.clone() }";
+        let program = resolve(&parse(0, source).unwrap().items.into()).unwrap();
+        let package = format!("p{}", RandomState::new().hash_one("package"));
+        let package: PackageName = package.parse().unwrap();
+        let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
+        let expected = "F[T any](a A[T]) A[T] {\n\treturn a.Clone()\n";
+        assert!(file.contains(expected), "{file}");
     }
 
     #[test]
