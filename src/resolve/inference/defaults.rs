@@ -159,7 +159,13 @@ mod tests {
             ),
             ("H", "H::default()", "HDefault()"),
             ("E", "Default::default()", "EDefault()"),
+            ("Y", "Default::default()", "YDefault()"),
             ("O", "O::default()", "ODefault()"),
+            (
+                "usize",
+                "G::<u8, bool>::default().a.len()",
+                "uint(len(GDefault[bool, uint8]().A))",
+            ),
             (
                 "S<bool>",
                 "S::default()",
@@ -175,6 +181,8 @@ mod tests {
         for (ty, value, expected) in cases {
             let source = format!(
                 "use std::collections::HashMap; struct H; impl Default for H {{ fn default() -> Self {{ H }} }}
+                trait N {{ fn default(&self); }} struct Y; impl N for Y {{ fn default(&self) {{}} }}
+                impl Default for Y {{ fn default() -> Self {{ Y }} }}
                 enum E {{ A(u8) }} impl std::default::Default for E {{ fn default() -> E {{ E::A(1) }} }}
                 struct O; impl O {{ fn default() -> O {{ O }} }}
                 #[derive(Default)] struct S<T> {{ a: T, b: Vec<T>, h: H, n: Option<&'static S<u8>> }}

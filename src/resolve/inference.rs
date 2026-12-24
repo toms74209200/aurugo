@@ -1478,7 +1478,7 @@ impl<'a> Inference<'a> {
                     if self.items.declarations[id.0].has(LibraryTrait::Default) =>
                 {
                     let written = self.written((&item, &of.name), &of.arguments)?;
-                    let slots = self.instance(line, *id, written.or(expected));
+                    let slots = self.instance(line, *id, written);
                     let ty = Inferred::Value(Value::Defined(*id, slots));
                     return Ok(self.default(line, ty));
                 }

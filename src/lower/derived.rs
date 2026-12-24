@@ -59,10 +59,7 @@ impl Support<'_> {
                     .zip(arguments.iter().map(Rc::as_ref))
                     .collect();
                 let functions = function.functions.iter();
-                let functions = functions.map(|(id, _)| {
-                    let by = self.derivation(derived, given[id]);
-                    by.unwrap_or_else(|| self.plain(derived, given[id]))
-                });
+                let functions = functions.map(|(id, _)| self.passed(derived, given[id]));
                 let functions = functions.collect();
                 let name = function.name.clone();
                 let arguments = given.values().map(|argument| ty(self.named, argument));
@@ -173,9 +170,13 @@ impl Support<'_> {
         go::Derivation::Plain(ty(self.named, of))
     }
 
-    pub(super) fn function(&mut self, derived: Derived, of: &Type) -> go::Expr {
+    fn passed(&mut self, derived: Derived, of: &Type) -> go::Derivation {
         let by = self.derivation(derived, of);
-        let by = by.unwrap_or_else(|| self.plain(derived, of));
+        by.unwrap_or_else(|| self.plain(derived, of))
+    }
+
+    pub(super) fn function(&mut self, derived: Derived, of: &Type) -> go::Expr {
+        let by = self.passed(derived, of);
         go::Expr::Function { derived, by }
     }
 
@@ -395,9 +396,10 @@ fn is_compared_first(ty: &Type) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use crate::library::Shared;
     use crate::lower::lower;
     use crate::modules::ModuleId;
-    use crate::names::PackageName;
+    use crate::names::{HelperName, PackageName};
     use crate::parse::parse;
     use crate::resolve::resolve;
     use std::hash::{BuildHasher, RandomState};
@@ -661,7 +663,7 @@ mod tests {
                 "GEq[uint8](a, b, same[uint8])",
             ),
             ("a: OfV, b: OfV", "a == b", "a.equal(b)"),
-            ("a: Any<Q>", "a.clone()", "a.clone(Q.Clone)"),
+            ("a: Any<u8>", "a.clone()", "a.clone(itself[uint8])"),
             (
                 "a: Vec<G<S>>, b: Vec<G<S>>",
                 "a == b",
@@ -677,7 +679,7 @@ mod tests {
                 #[derive(Clone, Copy)] struct V {{ a: u8 }}
                 impl PartialEq for V {{ fn eq(&self, b: &V) -> bool {{ true }} }} impl std::cmp::Eq for V {{}}
                 #[derive(Clone, Copy, PartialEq)] struct OfV {{ v: V }}
-                #[derive(Clone, Copy)] struct Any<T> {{ a: T }}
+                #[derive(Clone, Copy)] struct Any<T> {{ a: T, q: Q }}
                 enum N {{ A }} impl std::clone::Clone for N {{ fn clone(&self) -> N {{ N::A }} }}
                 impl PartialEq for N {{ fn eq(&self, b: &N) -> bool {{ true }} }}
                 enum E {{ A(u8) }} impl Clone for E {{ fn clone(&self) -> E {{ E::A(1) }} }}
@@ -707,6 +709,19 @@ mod tests {
             let (_, found) = line.unwrap().split_once(" = ").unwrap();
             assert_eq!(found, expected, "{parameters} {value}");
         }
+    }
+
+    #[test]
+    fn when_comparison_with_an_argument_that_go_compares_then_returns_the_helper_for_it() {
+        let source = "enum G<T> { A(T) }
+            impl<T: PartialEq> PartialEq for G<T> {
+                fn eq(&self, b: &Self) -> bool { match self { G::A(a) => match b { G::A(b) => a == b } } }
+            }
+            fn f(a: &G<u8>) -> bool { a == a }";
+        let program = resolve(&parse(0, source).unwrap().items.into()).unwrap();
+        let package = format!("p{}", RandomState::new().hash_one("package"));
+        let shared = lower(&package.parse().unwrap(), &program).shared;
+        assert_eq!(shared, [Shared::Helper(HelperName::Same)].into());
     }
 
     #[test]
