@@ -299,7 +299,7 @@ impl<'a> Inference<'a> {
             })?;
             let arguments = self.arguments(line, rust_name, called, arguments)?;
             if let Some(Type::MutableReference(_)) = signature.result
-                && self.origin_of_place(&place).holding > Holding::InPlace
+                && self.provenance_of_place(&place).holding > Holding::InPlace
             {
                 return Err(kept(line));
             }

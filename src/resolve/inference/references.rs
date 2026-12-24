@@ -20,19 +20,19 @@ pub(super) enum Holding {
 }
 
 #[derive(Clone, Copy)]
-pub(super) struct Origin {
+pub(super) struct Provenance {
     pub(super) root: Option<LocalId>,
     pub(super) holding: Holding,
 }
 
-impl Origin {
-    pub(super) const OWN: Self = Origin {
+impl Provenance {
+    pub(super) const OWN: Self = Provenance {
         root: None,
         holding: Holding::InPlace,
     };
 
     pub(super) fn held(self, holding: Holding) -> Self {
-        Origin {
+        Provenance {
             holding: self.holding.max(holding),
             ..self
         }
@@ -43,7 +43,7 @@ pub(super) struct Bound {
     pub(super) line: usize,
     pub(super) local: LocalId,
     pub(super) reference: Slot,
-    pub(super) origin: Origin,
+    pub(super) provenance: Provenance,
 }
 
 pub(super) struct Unsettled {
@@ -90,8 +90,8 @@ pub(super) fn kept(line: usize) -> Error {
 }
 
 impl Inference<'_> {
-    fn origin_of_local(&self, local: LocalId) -> Origin {
-        Origin {
+    fn provenance_of_local(&self, local: LocalId) -> Provenance {
+        Provenance {
             root: Some(local),
             holding: match self.copied.contains_key(&local) {
                 true => Holding::ByCopy,
@@ -100,27 +100,29 @@ impl Inference<'_> {
         }
     }
 
-    pub(super) fn origin_of_place(&self, place: &OpenPlace) -> Origin {
+    pub(super) fn provenance_of_place(&self, place: &OpenPlace) -> Provenance {
         match place.root {
-            Root::Itself(_) => Origin::OWN,
-            Root::Behind(local) => self.origin_of_local(local),
+            Root::Itself(_) => Provenance::OWN,
+            Root::Behind(local) => self.provenance_of_local(local),
         }
     }
 
-    pub(super) fn origin(&self, expr: &OpenExpr) -> Origin {
+    pub(super) fn provenance(&self, expr: &OpenExpr) -> Provenance {
         match &expr.kind {
-            Kind::MutableBorrow(Lent::Place(place)) => self.origin_of_place(place),
+            Kind::MutableBorrow(Lent::Place(place)) => self.provenance_of_place(place),
             Kind::Dereference(operand) => match operand.kind {
-                Kind::Local(local) => self.origin_of_local(local),
-                _ => self.origin(operand),
+                Kind::Local(local) => self.provenance_of_local(local),
+                _ => self.provenance(operand),
             },
-            Kind::Field { receiver, .. } | Kind::Lookup { receiver, .. } => self.origin(receiver),
-            _ => Origin::OWN,
+            Kind::Field { receiver, .. } | Kind::Lookup { receiver, .. } => {
+                self.provenance(receiver)
+            }
+            _ => Provenance::OWN,
         }
     }
 
     fn is_copied(&self, expr: &OpenExpr) -> bool {
-        self.origin(expr).holding > Holding::InPlace
+        self.provenance(expr).holding > Holding::InPlace
     }
 
     pub(super) fn leaving(&self, line: usize, value: &OpenExpr) -> Result<(), Error> {
@@ -286,7 +288,7 @@ impl Inference<'_> {
     ) -> Result<(OpenExpr, Matched), Error> {
         self.staying(line, &value.itself)?;
         let value = self.behind(value);
-        let matched = Matched::new(ty).from(self.origin(&value));
+        let matched = Matched::new(ty).from(self.provenance(&value));
         Ok((value, matched))
     }
 
@@ -343,7 +345,7 @@ impl Inference<'_> {
         let bound = self.bound.iter().rev();
         let changed = bound.fold(changed, |mut changed, bound| {
             if changed.contains(&bound.local) {
-                changed.extend(bound.origin.root);
+                changed.extend(bound.provenance.root);
             }
             changed
         });
@@ -351,7 +353,7 @@ impl Inference<'_> {
         let mut bound = self.bound.iter().filter(is_changed);
         let refused = bound.find_map(|bound| {
             let of_same = self.bound.iter().filter(|other| other.local == bound.local);
-            let construct = match bound.origin.holding {
+            let construct = match bound.provenance.holding {
                 Holding::Apart => {
                     "change through a pattern inside an enum of one variant or a struct that contains itself of"
                 }

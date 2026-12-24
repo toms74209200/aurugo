@@ -12,7 +12,7 @@ use crate::program::{
     Arm, Binding, Case, Constant, Constructed, Control, Ends, Inside, Kind, LastArm, Let, LocalId,
     Number, Pattern, Statement, Storage, Tried,
 };
-use crate::resolve::inference::references::{Bound, Holding, Origin};
+use crate::resolve::inference::references::{Bound, Holding, Provenance};
 use crate::resolve::inference::statements::{End, Evaluated, discarded};
 use crate::resolve::inference::{Inference, OpenExpr, OpenField, OpenVariant, positions};
 use crate::resolve::names::{NamedItem, Namespace};
@@ -40,7 +40,7 @@ pub(super) struct Matched {
     ty: Inferred,
     mode: Mode,
     presence: Presence,
-    origin: Origin,
+    provenance: Provenance,
 }
 
 impl Matched {
@@ -49,12 +49,12 @@ impl Matched {
             ty,
             mode: Mode::Owned,
             presence: Presence::Always,
-            origin: Origin::OWN,
+            provenance: Provenance::OWN,
         }
     }
 
-    pub(super) fn from(self, origin: Origin) -> Self {
-        Matched { origin, ..self }
+    pub(super) fn from(self, provenance: Provenance) -> Self {
+        Matched { provenance, ..self }
     }
 
     fn behind_references(self, unknowns: &Unknowns) -> Self {
@@ -89,14 +89,14 @@ impl Matched {
             (Presence::InCase, Storage::Boxed) => Presence::InCaseBehindBox,
             (presence, _) => presence,
         };
-        let origin = match field.stored.storage {
-            Storage::Direct => self.origin,
-            Storage::Boxed => self.origin.held(Holding::Apart),
+        let provenance = match field.stored.storage {
+            Storage::Direct => self.provenance,
+            Storage::Boxed => self.provenance.held(Holding::Apart),
         };
         Matched {
             ty: field.ty,
             presence,
-            origin,
+            provenance,
             ..self
         }
     }
@@ -760,8 +760,8 @@ impl Inference<'_> {
                         }
                         let written = written(&declared)?;
                         let behind = behind.in_case();
-                        let origin = behind.origin.held(self.holding(ty));
-                        let behind = behind.from(origin);
+                        let provenance = behind.provenance.held(self.holding(ty));
+                        let behind = behind.from(provenance);
                         let (bindings, inside) = self.fields_of(written, behind, outside)?;
                         Case::Variant {
                             of: Inferred::Value(ty),
@@ -835,15 +835,15 @@ impl Inference<'_> {
         let reference = self.unknowns.mutable_reference(line, to);
         let ty = Inferred::MutableReference(reference);
         let local = self.introduce(line, name, ty, outside)?;
-        let origin = matched.origin;
+        let provenance = matched.provenance;
         self.bound.push(Bound {
             line,
             local,
             reference,
-            origin,
+            provenance,
         });
-        if origin.holding > Holding::InPlace {
-            self.copied.insert(local, origin.root);
+        if provenance.holding > Holding::InPlace {
+            self.copied.insert(local, provenance.root);
         }
         Ok(local)
     }
