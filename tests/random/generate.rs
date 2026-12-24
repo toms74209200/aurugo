@@ -7,7 +7,6 @@ const DEEPEST: u32 = 5;
 const UNNAMED: usize = 1;
 const POSITIONS: [&str; 4] = ["0", "1", "2", "3"];
 const STRUCTS: usize = 6;
-const FORMS: usize = 7;
 const HELD: [Type; 6] = [
     Type::U8,
     Type::String,
@@ -711,6 +710,41 @@ enum Bound {
     Changing,
     Reference,
     Exclusive,
+}
+
+#[derive(Clone, Copy)]
+enum Form {
+    IfLet,
+    ElseIfLet,
+    Chain,
+    WhileLet,
+    LetElse,
+    Matches,
+    Match,
+}
+
+impl Form {
+    const ALL: [Form; 7] = [
+        Form::IfLet,
+        Form::ElseIfLet,
+        Form::Chain,
+        Form::WhileLet,
+        Form::LetElse,
+        Form::Matches,
+        Form::Match,
+    ];
+
+    fn method(self) -> &'static str {
+        match self {
+            Form::IfLet => "by_if_let",
+            Form::ElseIfLet => "by_else_if_let",
+            Form::Chain => "by_chain",
+            Form::WhileLet => "by_while_let",
+            Form::LetElse => "by_let_else",
+            Form::Matches => "by_matches",
+            Form::Match => "by_match",
+        }
+    }
 }
 
 struct Alternatives {
@@ -2387,7 +2421,7 @@ impl Generator {
                 let (name, value) = (ty.in_names(), self.expr(ty, typed, scope, depth.min(1)));
                 let called = match choice {
                     29 | 30 => format!("seen_by({})", self.one_of(&["true", "false"])),
-                    _ => format!("tried{}({})", self.below(FORMS), self.below(4)),
+                    _ => format!("{}({})", self.one_of(&Form::ALL).method(), self.below(4)),
                 };
                 self.calls += 1;
                 let call = self.calls;
@@ -3793,8 +3827,8 @@ impl Generator {
             0 => format!("let found = size(); {changed} found * 10 + self.len()"),
             _ => format!("if is_changed {{ {changed} self.len() }} else {{ size() + size() }}"),
         };
-        let tried = (0..FORMS).map(|form| self.tried(ty, form));
-        let tried: String = tried.collect();
+        let tried = Form::ALL.map(|form| self.tried(ty, form));
+        let tried = tried.concat();
         let twice = match self.below(2) {
             0 => "",
             _ => {
@@ -3893,71 +3927,88 @@ impl Generator {
         format!("{copies}{change}{traced}trace_usize(5, {value}) + self.len()")
     }
 
-    fn tried(&mut self, ty: Type, form: usize) -> String {
-        let (subject, found) = self.found_in_receiver(ty);
-        let Alternatives {
-            pattern,
-            bindings,
-            guardable,
-        } = found;
-        let then = self.after_a_test(ty, &bindings);
-        let otherwise = self.after_a_test(ty, &[]);
-        let compared = self.comparison_of_bindings(&bindings);
-        let guard = match guardable && self.below(3) > 0 {
-            true => format!(" if {compared}"),
+    fn guard_of_bindings(&mut self, found: &Alternatives) -> String {
+        match found.guardable && self.below(3) > 0 {
+            true => format!(" if {}", self.comparison_of_bindings(&found.bindings)),
             false => String::new(),
-        };
+        }
+    }
+
+    fn tried(&mut self, ty: Type, form: Form) -> String {
         let body = match form {
-            0 => format!("if let {pattern} = {subject} {{ {then} }} else {{ {otherwise} }}"),
-            1 => {
-                let (other, next) = self.found_in_receiver(ty);
-                let last = self.after_a_test(ty, &next.bindings);
-                let next = next.pattern;
+            Form::IfLet => {
+                let (subject, found) = self.found_in_receiver(ty);
+                let then = self.after_a_test(ty, &found.bindings);
+                let otherwise = self.after_a_test(ty, &[]);
                 format!(
-                    "if by == 1 {{ self.len() }} else if let {pattern} = {subject} {{ {then} }} \
-                     else if let {next} = {other} {{ {last} }} else {{ {otherwise} }}"
+                    "if let {} = {subject} {{ {then} }} else {{ {otherwise} }}",
+                    found.pattern
                 )
             }
-            2 => {
+            Form::ElseIfLet => {
+                let tests = [(); 2].map(|()| {
+                    let (subject, found) = self.found_in_receiver(ty);
+                    let then = self.after_a_test(ty, &found.bindings);
+                    format!("else if let {} = {subject} {{ {then} }}", found.pattern)
+                });
+                let otherwise = self.after_a_test(ty, &[]);
+                format!(
+                    "if by == 1 {{ self.len() }} {} else {{ {otherwise} }}",
+                    tests.join(" ")
+                )
+            }
+            Form::Chain => {
                 let (other, bound, _) = self.subject_of_receiver(ty);
                 let first = self.patterns_on_receiver(ty, bound, vec![]).pattern;
                 let between = self.one_of(&["", " && self.turn(by) > 1", " && self.len() > 1"]);
+                let (subject, found) = self.found_in_receiver(ty);
+                let compared = self.comparison_of_bindings(&found.bindings);
+                let then = self.after_a_test(ty, &found.bindings);
+                let otherwise = self.after_a_test(ty, &[]);
                 format!(
-                    "if let {first} = {other}{between} && let {pattern} = {subject} && {compared} \
-                     {{ {then} }} else {{ {otherwise} }}"
+                    "if let {first} = {other}{between} && let {} = {subject} && {compared} \
+                     {{ {then} }} else {{ {otherwise} }}",
+                    found.pattern
                 )
             }
-            3 => {
+            Form::WhileLet => {
+                let (subject, found) = self.found_in_receiver(ty);
                 let chained = self.one_of(&["", " && turns < 2"]);
+                let then = self.after_a_test(ty, &found.bindings);
                 format!(
-                    "let mut turns = 0; let mut sum = 0; \
-                     while let {pattern} = {subject}{chained} {{ \
+                    "let mut turns = 0; let mut sum = 0; while let {} = {subject}{chained} {{ \
                      turns += 1; let found = {{ {then} }}; sum += found; \
-                     if turns > 2 {{ break; }} }} sum * 10 + turns"
+                     if turns > 2 {{ break; }} }} sum * 10 + turns",
+                    found.pattern
                 )
             }
-            4 => {
-                format!("let ({pattern}) = {subject} else {{ return {{ {otherwise} }}; }}; {then}")
-            }
-            5 => {
-                let (other, next) = self.found_in_receiver(ty);
-                let next = next.pattern;
-                let between = self.one_of(&["&&", "||", "&& self.turn(by) > 1 &&"]);
+            Form::LetElse => {
+                let (subject, found) = self.found_in_receiver(ty);
+                let otherwise = self.after_a_test(ty, &[]);
+                let then = self.after_a_test(ty, &found.bindings);
                 format!(
-                    "let found = matches!({subject}, {pattern}{guard}) {between} \
-                     !matches!({other}, {next}); trace_bool(6, found); {otherwise}"
+                    "let ({}) = {subject} else {{ return {{ {otherwise} }}; }}; {then}",
+                    found.pattern
                 )
             }
-            _ => {
+            Form::Matches => {
+                let (subject, found) = self.found_in_receiver(ty);
+                let guard = self.guard_of_bindings(&found);
+                let between = self.one_of(&["&&", "||", "&& self.turn(by) > 1 &&"]);
+                let (other, next) = self.found_in_receiver(ty);
+                let after = self.after_a_test(ty, &[]);
+                format!(
+                    "let found = matches!({subject}, {}{guard}) {between} \
+                     !matches!({other}, {}); trace_bool(6, found); {after}",
+                    found.pattern, next.pattern
+                )
+            }
+            Form::Match => {
                 let (subject, bound, names) = self.subject_of_receiver(ty);
                 let can_bind = !names.is_empty();
                 let first = (0..1 + self.below(3)).map(|_| {
                     let found = self.patterns_on_receiver(ty, bound, names.clone());
-                    let compared = self.comparison_of_bindings(&found.bindings);
-                    let guard = match found.guardable && self.below(2) == 0 {
-                        true => format!(" if {compared}"),
-                        false => String::new(),
-                    };
+                    let guard = self.guard_of_bindings(&found);
                     (format!("{}{guard}", found.pattern), found.bindings)
                 });
                 let first: Vec<(String, Vec<Binding>)> = first.collect();
@@ -3980,7 +4031,8 @@ impl Generator {
             ),
             _ => body,
         };
-        format!("    fn tried{form}(&mut self, by: u8) -> usize {{\n        {body}\n    }}\n")
+        let method = form.method();
+        format!("    fn {method}(&mut self, by: u8) -> usize {{\n        {body}\n    }}\n")
     }
 
     fn conversions(&mut self) -> String {
