@@ -362,6 +362,24 @@ where
 {
     (first - second) * first + second
 }
+fn applied<T, U>(value: T, change: impl Fn(T) -> U) -> U {
+    change(value)
+}
+fn passed<T, U>(value: T, change: &impl Fn(T) -> U) -> U {
+    change(value)
+}
+fn twice_changed<T, U, F>(first: T, second: T, mut change: F) -> (U, U)
+where
+    F: FnMut(T) -> U,
+{
+    (change(first), change(second))
+}
+fn unchanged<T>(value: T) -> T {
+    value
+}
+fn made<T>(make: impl FnOnce() -> T) -> T {
+    make()
+}
 ";
 
 const SHOWN_IN_RUST: &str = "\
@@ -699,6 +717,7 @@ struct Generator {
     result: Type,
     loops: Vec<Enclosing>,
     can_match_twice: bool,
+    can_move: bool,
 }
 
 fn path(id: usize, index: usize) -> String {
@@ -2113,7 +2132,7 @@ impl Generator {
         }
         let (id, name, ty, field) = whole[self.below(whole.len())].clone();
         let start = match self.below(3) {
-            0 => {
+            0 if self.can_move => {
                 let next = self.leaf(ty, Literals::TypedByContext, &without(scope, name));
                 format!("let mut other = {name}; {name} = {next}; ")
             }
@@ -2870,6 +2889,9 @@ impl Generator {
         {
             return found;
         }
+        if self.below(24) == 0 && ty != Type::Unit {
+            return self.called_closure(ty, scope, depth.min(2));
+        }
         if let 18 | 19 = choice
             && let Some(field) = self.field(ty, scope, depth)
         {
@@ -3224,13 +3246,28 @@ impl Generator {
         let typed = Literals::TypedByContext;
         if ty == Type::Bool && self.below(2) == 0 {
             let is_any = |library| !matches!(library, Library::Way(..));
-            let (library, _, place) = self.holding(scope, depth, is_any)?;
+            let (library, value, place) = self.holding(scope, depth, is_any)?;
+            if self.below(3) == 0 {
+                let (method, of) = match library {
+                    Library::Option(of) => ("is_some_and", of),
+                    Library::Result(of, _) | Library::Way(of, _) => ("is_ok_and", of),
+                };
+                let holds = self.closure((Some(of), Type::Bool), scope, depth);
+                return Some(format!("{value}.{method}({holds})"));
+            }
             let method = match library {
                 Library::Option(_) => self.one_of(&["is_some", "is_none"]),
                 _ => self.one_of(&["is_ok", "is_err"]),
             };
             let [before, after] = self.one_of(&[["", ""], ["!", ""], ["(&", ")"]]);
             return Some(format!("{before}{place}{after}.{method}()"));
+        }
+        if let Type::Enum(id) = ty
+            && self.below(3) == 0
+        {
+            let written = ty.in_rust();
+            let made = self.by_closures(id, scope, depth)?;
+            return Some(format!("{{ let value: {written} = {made}; value }}"));
         }
         if let Type::Enum(id) = ty
             && self.below(2) == 0
@@ -3283,11 +3320,252 @@ impl Generator {
                     false => format!("{found}.clone()"),
                 }
             }
+            (_, 4) => {
+                let failed = match library {
+                    Library::Result(_, failed) => Some(failed),
+                    Library::Option(_) | Library::Way(..) => None,
+                };
+                let other = self.closure((failed, ty), scope, depth);
+                format!("{value}.unwrap_or_else({other})")
+            }
             _ => {
                 let other = self.payload(ty, typed, scope, depth);
                 format!("{value}.unwrap_or({other})")
             }
         })
+    }
+
+    fn body_of_closure(&mut self, result: Type, scope: &Scope, depth: u32) -> String {
+        let outside = std::mem::replace(&mut self.result, result);
+        let loops = std::mem::take(&mut self.loops);
+        let can_move = std::mem::replace(&mut self.can_move, false);
+        let typed = Literals::TypedByContext;
+        let body = self.body(result, typed, scope, depth, Ending::MayLeave);
+        self.can_move = can_move;
+        self.loops = loops;
+        self.result = outside;
+        body
+    }
+
+    fn closure(
+        &mut self,
+        (parameter, result): (Option<Type>, Type),
+        scope: &Scope,
+        depth: u32,
+    ) -> String {
+        let name = self.one_of(&NAMES);
+        let is_apart = matches!(parameter, Some(Type::Struct(_) | Type::Tuple(_)));
+        let (pattern, copies, bound) = match (parameter, self.below(6)) {
+            (None, _) => (String::new(), String::new(), vec![]),
+            (Some(_), 0) => ("_".to_string(), String::new(), vec![]),
+            (Some(ty), 1..=3) if is_apart => {
+                let (pattern, bindings) = self.taken_apart(ty, Bound::Value);
+                let copies = self.copies(&bindings);
+                let bindings = bindings.iter();
+                let bindings =
+                    bindings.map(|Binding { name, ty, .. }| (*name, *ty, Access::ReadOnly));
+                (pattern, copies, bindings.collect())
+            }
+            (Some(ty), 1 | 2) => {
+                let bound = vec![(name, ty, Access::Assignable)];
+                (format!("mut {name}"), String::new(), bound)
+            }
+            (Some(ty), _) => {
+                let bound = vec![(name, ty, Access::ReadOnly)];
+                (name.to_string(), String::new(), bound)
+            }
+        };
+        let annotation = parameter.map(|ty| format!(": {}", ty.in_rust()));
+        let annotation = annotation.unwrap_or_default();
+        let scope = scope.iter().copied().chain(bound).collect();
+        let body = self.body_of_closure(result, &scope, depth.min(1));
+        let result = result.in_rust();
+        format!("|{pattern}{annotation}| -> {result} {{ {copies}{body} }}")
+    }
+
+    fn functions(&self, from: Type, to: Type) -> Vec<String> {
+        let variants = match to {
+            Type::Enum(id) if id < ENUMS => &self.enums[id][..],
+            _ => &[],
+        };
+        let variants = variants.iter().enumerate().filter_map(|(index, variant)| {
+            let is_same = matches!(variant, Variant::Tuple(types) if types[..] == [from]);
+            is_same.then(|| format!("{}::V{index}", to.in_rust()))
+        });
+        let others = match (from, to) {
+            (Type::Str, Type::String) => vec!["String::from".to_string()],
+            (from, Type::Enum(DATA)) if CONVERTED.iter().any(|(of, _)| *of == from) => {
+                vec![format!("E{DATA}::from")]
+            }
+            (from, Type::Enum(id)) if matches!(Library::of(id), Some(Library::Option(some)) if some == from) =>
+            {
+                vec!["Some".to_string()]
+            }
+            (from, Type::Enum(id)) if matches!(Library::of(id), Some(Library::Result(ok, _)) if ok == from) =>
+            {
+                vec!["Ok".to_string()]
+            }
+            (Type::Tuple(from), Type::Tuple(to)) if from == to => vec![format!("rebuilt_t{to}")],
+            (from, to) if from == to => vec!["unchanged".to_string()],
+            _ => vec![],
+        };
+        variants.chain(others).collect()
+    }
+
+    fn function_from(&mut self, (from, to): (Type, Type), scope: &Scope, depth: u32) -> String {
+        let functions = self.functions(from, to);
+        match functions.is_empty() || self.below(3) == 0 {
+            true => self.closure((Some(from), to), scope, depth),
+            false => functions[self.below(functions.len())].clone(),
+        }
+    }
+
+    fn predicate(&mut self, of: Type, scope: &Scope, depth: u32) -> String {
+        let name = self.one_of(&NAMES);
+        let bound = [(name, of, Access::ReadOnly)];
+        let scope = scope.iter().copied().chain(bound).collect();
+        let body = self.body_of_closure(Type::Bool, &scope, depth.min(1));
+        match self.is_copy(of) && self.below(2) == 0 {
+            true => format!("|&{name}| {{ {body} }}"),
+            false => {
+                let copied = self.copied_from_reference(of, name);
+                format!("|{name}| {{ let {name} = {copied}; {body} }}")
+            }
+        }
+    }
+
+    fn by_closures(&mut self, id: usize, scope: &Scope, depth: u32) -> Option<String> {
+        let to = Type::Enum(id);
+        Some(match (Library::of(id)?, self.below(5)) {
+            (Library::Way(..), _) => return None,
+            (Library::Option(some), 0) => {
+                let value = self.expr(to, Literals::WithSuffix, scope, depth);
+                format!("({value}).filter({})", self.predicate(some, scope, depth))
+            }
+            (Library::Option(_), 1) => {
+                let value = self.expr(to, Literals::WithSuffix, scope, depth);
+                format!(
+                    "({value}).or_else({})",
+                    self.closure((None, to), scope, depth)
+                )
+            }
+            (Library::Option(some), form) => {
+                let is_option = |library| matches!(library, Library::Option(_));
+                let (library, value, _) = self.holding(scope, depth, is_option)?;
+                let Library::Option(from) = library else {
+                    return None;
+                };
+                match form {
+                    2 => {
+                        let next = self.function_from((from, to), scope, depth);
+                        format!("{value}.and_then({next})")
+                    }
+                    _ => {
+                        let change = self.function_from((from, some), scope, depth);
+                        format!("{value}.map({change})")
+                    }
+                }
+            }
+            (Library::Result(ok, _), 0) => {
+                let is_of_ok = |library| matches!(library, Library::Option(of) if of == ok);
+                let (_, value, _) = self.holding(scope, depth, is_of_ok)?;
+                let Library::Result(_, err) = Library::of(id)? else {
+                    return None;
+                };
+                let error = self.closure((None, err), scope, depth);
+                format!("{value}.ok_or_else({error})")
+            }
+            (Library::Result(ok, err), form) => {
+                let (library, value, _) = self.holding(scope, depth, |library| match library {
+                    Library::Result(of, _) if form > 2 => of == ok,
+                    Library::Result(_, of) => of == err,
+                    Library::Option(_) | Library::Way(..) => false,
+                })?;
+                let Library::Result(from, failed) = library else {
+                    return None;
+                };
+                let (method, types) = match form {
+                    1 => ("map", (from, ok)),
+                    2 => ("and_then", (from, to)),
+                    3 => ("map_err", (failed, err)),
+                    _ => ("or_else", (failed, to)),
+                };
+                let function = self.function_from(types, scope, depth);
+                format!("{value}.{method}({function})")
+            }
+        })
+    }
+
+    fn called_closure(&mut self, ty: Type, scope: &Scope, depth: u32) -> String {
+        let typed = Literals::TypedByContext;
+        let types = Type::all();
+        let from = match self.below(3) {
+            0 => ty,
+            _ => self.one_of(&types),
+        };
+        let from = match from {
+            Type::Unit => Type::U8,
+            from => from,
+        };
+        let name = ty.in_names();
+        let which = self.one_of(&["true", "false"]);
+        match self.below(5) {
+            4 => {
+                let types = types.into_iter();
+                let types = types.filter(|from| !self.functions(*from, ty).is_empty());
+                let types: Vec<Type> = types.collect();
+                let from = self.one_of(&types);
+                let functions = self.functions(from, ty);
+                let function = &functions[self.below(functions.len())];
+                let value = self.payload(from, Literals::WithSuffix, scope, depth);
+                let written = ty.in_rust();
+                format!("{{ let value: {written} = applied({value}, {function}); value }}")
+            }
+            0 => {
+                let [first, second] = [(); 2].map(|()| self.expr(from, typed, scope, depth));
+                let step = self.closure((Some(from), ty), scope, depth);
+                let written = from.in_rust();
+                let calls = match self.below(2) {
+                    0 => "(step(first), step(second))",
+                    _ => "twice_changed(first, second, step)",
+                };
+                format!(
+                    "{{ let first: {written} = {first}; let second: {written} = {second}; \
+                     let mut step = {step}; let found = {calls}; \
+                     choose_{name}({which}, found.0, found.1) }}"
+                )
+            }
+            1 => {
+                let scope = &read_only(scope);
+                let step = self.closure((Some(from), ty), scope, depth);
+                let [first, second] = [(); 2].map(|()| self.expr(from, typed, scope, depth));
+                let [first, second] = [first, second].map(|value| match self.below(3) {
+                    0 => format!("step({value})"),
+                    1 => format!("applied({value}, step)"),
+                    _ => format!("passed({value}, &step)"),
+                });
+                format!("{{ let step = {step}; choose_{name}({which}, {first}, {second}) }}")
+            }
+            2 => {
+                let value = self.closure((None, ty), scope, depth);
+                format!("made({value})")
+            }
+            _ => {
+                let copied = innermost(scope).filter(|(_, ty, _)| self.is_copy(*ty));
+                let copied = copied.copied().collect();
+                let step = self.closure((Some(from), ty), &copied, depth);
+                let change = self.assignment(scope, 0);
+                let [first, second] = [(); 2].map(|()| self.leaf(from, typed, scope));
+                let calls = match self.below(2) {
+                    0 => format!("(step({first}), step({second}))"),
+                    _ => format!("twice_changed({first}, {second}, step)"),
+                };
+                format!(
+                    "{{ let mut step = move {step}; {change}; let found = {calls}; \
+                     choose_{name}({which}, found.0, found.1) }}"
+                )
+            }
+        }
     }
 
     fn cloning(&mut self, ty: Type) -> &'static str {
@@ -3566,6 +3844,7 @@ fn main() -> Result<(), Error> {
         result: Type::Bool,
         loops: vec![],
         can_match_twice: false,
+        can_move: true,
     };
     for id in 0..ENUMS {
         let enumeration = generator.enumeration(id);
