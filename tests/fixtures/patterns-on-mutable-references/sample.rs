@@ -202,6 +202,17 @@ fn either(result: &mut Result<i32, i32>) {
     *n += 1;
 }
 
+fn told(kind: &Shape, number: &mut Option<i32>) {
+    match *kind {
+        Shape::Circle(radius) => {
+            if let Some(n) = number {
+                *n += radius;
+            }
+        }
+        _ => *number = None,
+    }
+}
+
 pub fn options() {
     let mut number = Some(3);
     let mut good = Ok(1);
@@ -216,6 +227,11 @@ pub fn options() {
         text.push('?');
         println!("{text}");
     }
+    let mut told_of = Some(1);
+    told(&Shape::Circle(2), &mut told_of);
+    println!("{}", told_of.unwrap());
+    told(&Shape::Empty, &mut told_of);
+    println!("{}", told_of.is_none());
     let mut result = Err(4);
     either(&mut result);
     println!("{}", result == Err(5));

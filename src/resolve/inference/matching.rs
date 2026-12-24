@@ -420,11 +420,12 @@ impl Inference<'_> {
                 end: End::Never,
             });
         };
-        let bound_before = self.bound.len();
         let first = self.arm(first, matched, expected)?;
         let more = more.iter().map(|arm| self.arm(arm, matched, expected));
         let more: Vec<WrittenArm> = more.collect::<Result<_, _>>()?;
-        let subject = self.opened_by(line_of_subject, subject, bound_before)?;
+        let patterns = [&first].into_iter().chain(&more).map(|arm| &arm.pattern);
+        let bound: Vec<LocalId> = patterns.flat_map(Pattern::bindings).collect();
+        let subject = self.opened_by(line_of_subject, subject, &bound)?;
         let end = more.iter().try_fold(first.body.ty(), |end, arm| {
             self.joined(arm.line, end, arm.body.ty())
         })?;

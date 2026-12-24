@@ -346,9 +346,8 @@ impl<'a> Inference<'a> {
                 let value = Expr { ty: value.ty, kind };
                 let line = source.line;
                 let (value, matched) = self.subject(line, value, ty)?;
-                let bound_before = self.bound.len();
                 let pattern = self.alternative(source, matched, outside)?;
-                let value = self.opened_by(line, value, bound_before)?;
+                let value = self.opened_by(line, value, &pattern.bindings())?;
                 return Ok(vec![self.bound(pattern, value)]);
             }
         };

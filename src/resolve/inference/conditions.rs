@@ -37,9 +37,8 @@ impl Inference<'_> {
                             let ty = value.ty;
                             let (value, subject) = self.subject(line, value, ty)?;
                             let outside = self.visible.len();
-                            let bound_before = self.bound.len();
                             let pattern = self.pattern(alternatives, subject, outside)?;
-                            let value = self.opened_by(line, value, bound_before)?;
+                            let value = self.opened_by(line, value, &pattern.bindings())?;
                             match pattern {
                                 Pattern::Cases(cases) => {
                                     Checked::Matches(MatchedValue { value, cases })
@@ -124,9 +123,8 @@ impl Inference<'_> {
         let outside = self.visible.len();
         let line = pattern.line;
         let (value, subject) = self.subject(line, value, ty)?;
-        let bound_before = self.bound.len();
         let pattern = self.alternative(pattern, subject, outside)?;
-        let value = self.opened_by(line, value, bound_before)?;
+        let value = self.opened_by(line, value, &pattern.bindings())?;
         let statement = match pattern {
             Pattern::Cases(cases) => {
                 self.reads.extend(read_otherwise);

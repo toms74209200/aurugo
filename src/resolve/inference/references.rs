@@ -318,11 +318,12 @@ impl Inference<'_> {
         &mut self,
         line: usize,
         value: OpenExpr,
-        bound_before: usize,
+        bound: &[LocalId],
     ) -> Result<OpenExpr, Error> {
         let is_behind = matches!(&value.kind,
             Kind::Dereference(operand) if self.is_mutable(operand.ty));
-        if is_behind || self.bound.len() == bound_before {
+        let mut changeable = self.bound.iter();
+        if is_behind || !changeable.any(|binding| bound.contains(&binding.local)) {
             return Ok(value);
         }
         let borrowed = self.borrow((line, "ref mut"), value)?;
@@ -626,6 +627,29 @@ mod tests {
             );
             let program = resolve(&parse(0, &source).unwrap().items.into());
             assert!(program.is_ok(), "{body}: {program:?}");
+        }
+    }
+
+    #[test]
+    fn when_opened_by_with_changes_only_in_the_arms_then_returns_the_subject_itself() {
+        let cases = [
+            (
+                "match *a { 1 => { match b { Some(c) => *c = 1, _ => {} } } _ => {} }",
+                true,
+            ),
+            (
+                "match *a { 1 => { if let Some(c) = b { *c = 1; } } _ => {} }",
+                true,
+            ),
+            ("match *a { ref mut c => *c = 1 }", false),
+            ("if let ref mut c = *a { *c = 1; }", false),
+            ("let ref mut c = *a; *c = 1;", false),
+            ("let (ref mut c) = *a else { return; }; *c = 1;", false),
+        ];
+        for (body, is_resolved) in cases {
+            let source = format!("fn f(a: &u8, b: &mut Option<u8>) {{ {body} }}");
+            let program = resolve(&parse(0, &source).unwrap().items.into());
+            assert_eq!(program.is_ok(), is_resolved, "{body}: {program:?}");
         }
     }
 }
