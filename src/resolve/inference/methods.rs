@@ -874,6 +874,11 @@ mod tests {
                 "let a: Box<dyn T> = Box::new(P { a: 1u8 }); a.f()",
                 "let a: Box<dyn T> = Box::<P<u8>>::new(P { a: 1 }); a.f()",
             ),
+            (
+                "fn h()",
+                "let b = P { a: 1u8 }; let a: Box<dyn T> = Box::new(b); a.f()",
+                "let b = P { a: 1 }; let a: Box<dyn T> = Box::<P<u8>>::new(b); a.f()",
+            ),
         ];
         for (function, by_name, by_path) in cases {
             let [expected, found] = [by_name, by_path].map(|body| {
