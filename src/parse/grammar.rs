@@ -20,7 +20,7 @@ use crate::primitive::{
 use crate::syntax::{
     Argument, Arm, AssociatedFunction, Block, Bound, BoundArgument, Bounded, Capture, Condition,
     Content, Definition, Elements, Expr, Field, FieldPatterns, Fields, File, Function, Generics,
-    Implementation, Imported, Kind, Let, Listed, Literal, LoopForm, Macro, Matched, Message,
+    Implementation, Imported, Init, Kind, Let, Listed, Literal, LoopForm, Macro, Matched, Message,
     Module, ModuleBody, Name, NamedType, Number, Object, Over, Parameter, ParameterType, Path,
     Pattern, PatternForm, Piece, QualifiedName, Receiver, Segment, Signature, Statement, Trait,
     Type, Use, Variant, VariantForm, Visibility, Visible,
@@ -758,7 +758,9 @@ enum End {
 
 fn block(input: Input<'_>) -> Parsed<'_, Block> {
     let ty = sequence((symbol(":"), ty), |(_, ty)| ty);
-    let init = sequence((symbol("="), expr), |(_, init)| init);
+    let otherwise = sequence((keyword("else"), block), |(_, otherwise)| otherwise);
+    let init = (symbol("="), expr, optional(otherwise));
+    let init = sequence(init, |(_, value, otherwise)| Init { value, otherwise });
     let binding = sequence(
         (
             keyword("let"),

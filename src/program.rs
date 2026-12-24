@@ -413,6 +413,10 @@ pub(crate) enum Statement<T, I = Integer> {
         pattern: Pattern<T>,
         value: Expr<T, I>,
     },
+    Unless {
+        matched: MatchedValue<T, I>,
+        otherwise: Block<T, I>,
+    },
     Evaluate(Expr<T, I>),
     Call(Call<T, I>),
     Control(Control<T, I>),
@@ -1012,6 +1016,9 @@ impl<T, I> Statement<T, I> {
             Statement::Evaluate(value) | Statement::Destructure { value, .. } => {
                 value.fold(start, add)
             }
+            Statement::Unless { matched, otherwise } => {
+                otherwise.fold(matched.value.fold(start, add), add)
+            }
             Statement::Call(call) => call.fold(start, add),
             Statement::Control(control) => control.fold(start, add),
             Statement::Continue(_) | Statement::Impossible => start,
@@ -1046,6 +1053,10 @@ impl<T, I> Statement<T, I> {
             Statement::Destructure { pattern, value } => Statement::Destructure {
                 pattern: pattern.map(ty, read),
                 value: value.map(ty, integer, read),
+            },
+            Statement::Unless { matched, otherwise } => Statement::Unless {
+                matched: matched.map(ty, integer, read),
+                otherwise: otherwise.map(ty, integer, read),
             },
             Statement::Evaluate(value) => Statement::Evaluate(value.map(ty, integer, read)),
             Statement::Call(call) => Statement::Call(call.map(ty, integer, read)),

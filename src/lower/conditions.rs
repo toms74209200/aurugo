@@ -302,6 +302,27 @@ impl<'a, 'd> Lowering<'a, 'd> {
         let turn = self.binding(check.bound, &mut |lowering| lowering.turn(more, body));
         check.before.into_iter().chain([left]).chain(turn).collect()
     }
+
+    pub(super) fn unless(
+        &mut self,
+        matched: &MatchedValue<Type>,
+        otherwise: &Block<Type>,
+    ) -> Statements {
+        let check = self.matched(matched);
+        let otherwise = self.body(otherwise, &Destination::Discard);
+        let left = unless(joined(Logical::And, check.conditions), otherwise);
+        let Bound { in_place, apart } = check.bound;
+        let bound = in_place
+            .into_iter()
+            .flat_map(|(local, place)| self.bind(local, place, Introduction::New));
+        let bound: Vec<_> = bound.collect();
+        let apart = apart.iter();
+        let apart: Vec<_> = apart
+            .flat_map(|tests| self.alternatives(tests, Introduction::New))
+            .collect();
+        let checked = check.before.into_iter().chain([left]);
+        checked.chain(bound).chain(apart).collect()
+    }
 }
 
 #[cfg(test)]
@@ -596,6 +617,53 @@ mod tests {
             let source = format!(
                 "fn g(a: u8) -> Option<u8> {{ None }} fn f(mut a: Option<u8>) {{ {body} }}"
             );
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
+            let package = format!("p{}", RandomState::new().hash_one("package"));
+            let package: PackageName = package.parse().unwrap();
+            let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
+            let lines = file.lines().skip_while(|line| !line.starts_with("func F("));
+            let lines = lines.skip(1).take_while(|line| *line != "}");
+            let found: Vec<&str> = lines.map(str::trim).collect();
+            let expected: Vec<&str> = expected.lines().map(str::trim).collect();
+            assert_eq!(found, expected, "{body}");
+        }
+    }
+
+    #[test]
+    fn when_unless_with_pattern_then_returns_its_bindings_after_the_early_return() {
+        let cases = [
+            (
+                "let Some(x) = a else { return 1 }; x",
+                "if !a.some {
+                    return 1
+                }
+                var x uint8 = a.value
+                return x",
+            ),
+            (
+                "let None = a else { return 1 }; 2",
+                "if a.some {
+                    return 1
+                }
+                return 2",
+            ),
+            (
+                "let (Ok(x) | Err(x)) = r else { return 1 }; x",
+                "if !(r.ok || !r.ok) {
+                    return 1
+                }
+                var x uint8
+                switch {
+                case r.ok:
+                    x = r.value
+                default:
+                    x = r.err
+                }
+                return x",
+            ),
+        ];
+        for (body, expected) in cases {
+            let source = format!("fn f(a: Option<u8>, r: Result<u8, u8>) -> u8 {{ {body} }}");
             let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
             let package = format!("p{}", RandomState::new().hash_one("package"));
             let package: PackageName = package.parse().unwrap();

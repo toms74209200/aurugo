@@ -1,9 +1,9 @@
 use crate::at_least_one::AtLeastOne;
-use crate::error::Error;
+use crate::error::{Error, Reason};
 use crate::program::{Checked, Condition, Control, MatchedValue, Pattern, Statement};
-use crate::resolve::inference::Inference;
 use crate::resolve::inference::matching::Matched;
 use crate::resolve::inference::statements::{End, Evaluated, bound};
+use crate::resolve::inference::{Inference, OpenExpr};
 use crate::resolve::unknowns::{Inferred, Unknown, Value};
 use crate::syntax;
 
@@ -99,6 +99,33 @@ impl Inference<'_> {
         };
         Ok(Evaluated::of(control, end))
     }
+
+    pub(super) fn unless(
+        &mut self,
+        pattern: &syntax::Pattern,
+        (value, ty): (OpenExpr, Inferred),
+        otherwise: &syntax::Block,
+    ) -> Result<Evaluated, Error> {
+        let reads = std::mem::take(&mut self.reads);
+        let otherwise = self.block(otherwise, None)?;
+        let read_otherwise = std::mem::replace(&mut self.reads, reads);
+        let End::Never = otherwise.end else {
+            let line = pattern.line;
+            let reason = Reason::Types;
+            return Err(Error { line, reason });
+        };
+        let outside = self.visible.len();
+        let statement = match self.alternative(pattern, Matched::new(ty), outside)? {
+            Pattern::Cases(cases) => {
+                self.reads.extend(read_otherwise);
+                let matched = MatchedValue { value, cases };
+                let otherwise = otherwise.into();
+                Statement::Unless { matched, otherwise }
+            }
+            pattern @ Pattern::Anything(_) => bound(pattern, value),
+        };
+        Ok(statement.into())
+    }
 }
 
 #[cfg(test)]
@@ -116,6 +143,7 @@ mod tests {
             ("if let Some(b) = a { 1 } else {\nb }", 2),
             ("if let Some(b) = a {}\nb", 2),
             ("while let Some(b) = a {}\nb", 2),
+            ("let Some(b) = a else {\nreturn b };\n1", 2),
         ];
         for (body, line) in cases {
             let source = format!("fn f(a: Option<u8>) -> u8 {{ {body} }}");
@@ -133,6 +161,7 @@ mod tests {
             ("if a.0 && let Some(b) = a.1\n&& b {}", 2),
             ("if let Some(true)\n= a.1 {}", 1),
             ("while let Some(b) = a.1 &&\nb {}", 2),
+            ("let\nSome(b) = a.1 else {};", 2),
         ];
         for (body, line) in cases {
             let source = format!("fn f(a: (bool, Option<u8>)) {{ {body} }}");
@@ -156,6 +185,10 @@ mod tests {
             (
                 "while let b = a { if b > 1 { break; } c = b; } c",
                 "loop { let b = a; if b > 1 { break; } c = b; } c",
+            ),
+            (
+                "let d = c; let b = a else { return d }; b",
+                "let d = c; let b = a; b",
             ),
         ];
         for (body, same) in cases {

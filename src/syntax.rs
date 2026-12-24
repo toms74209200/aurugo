@@ -290,7 +290,13 @@ pub(crate) enum Statement {
 pub(crate) struct Let {
     pub(crate) pattern: Box<Pattern>,
     pub(crate) ty: Option<Type>,
-    pub(crate) init: Option<Expr>,
+    pub(crate) init: Option<Init>,
+}
+
+#[derive(Debug, PartialEq)]
+pub(crate) struct Init {
+    pub(crate) value: Expr,
+    pub(crate) otherwise: Option<Block>,
 }
 
 #[derive(Debug, PartialEq)]

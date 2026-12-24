@@ -98,6 +98,7 @@ impl Lowering<'_, '_> {
                 statements.into_iter().chain(discard).collect()
             }
             Statement::Destructure { pattern, value } => self.destructured(pattern, value),
+            Statement::Unless { matched, otherwise } => self.unless(matched, otherwise),
             Statement::Evaluate(value) => self.deliver(value, &Destination::Discard),
             Statement::Call(call) => {
                 let called = self.call(call);

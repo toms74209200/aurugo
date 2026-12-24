@@ -37,8 +37,8 @@ mod tests {
     };
     use crate::syntax::{
         Argument, Arm, Block, Bound, BoundArgument, Bounded, Capture, Condition, Content,
-        Definition, Elements, Expr, Field, Fields, Function, Generics, Imported, Kind, Let, Listed,
-        Literal, LoopForm, Macro, Matched, Message, Module, ModuleBody, ModuleItems, Name,
+        Definition, Elements, Expr, Field, Fields, Function, Generics, Imported, Init, Kind, Let,
+        Listed, Literal, LoopForm, Macro, Matched, Message, Module, ModuleBody, ModuleItems, Name,
         NamedType, Number, Object, Over, Parameter, ParameterType, Path, Pattern, PatternForm,
         Piece, QualifiedName, Receiver, Segment, Signature, Statement, Type, Use, Variant,
         VariantForm, Visibility, Visible,
@@ -95,7 +95,10 @@ mod tests {
                         form: PatternForm::Binding("b".to_string()),
                     }),
                     ty: Some(Type::Value(Box::new(named(2, "u8")))),
-                    init: Some(Expr { line: 2, kind: one }),
+                    init: Some(Init {
+                        value: Expr { line: 2, kind: one },
+                        otherwise: None,
+                    }),
                 })],
                 value: Some(Box::new(Expr { line: 3, kind: not })),
             },
@@ -2488,8 +2491,7 @@ mod tests {
         };
         let file = parse(0, "fn f() -> i8 { let a = { 1 } - 1; a }").unwrap();
         let found = &file.items.functions[0].item.body.statements[0];
-        let is_expected =
-            matches!(found, Statement::Let(Let { init: Some(init), .. }) if *init == difference);
+        let is_expected = matches!(found, Statement::Let(Let { init: Some(init), .. }) if init.value == difference);
         assert!(is_expected, "{found:?}");
     }
 
@@ -3128,5 +3130,29 @@ mod tests {
             let source = format!("fn f() {{ {written} }}");
             assert_eq!(parse(0, &source), Err(Error { line, reason }), "{written}");
         }
+    }
+
+    #[test]
+    fn when_parse_with_let_else_then_returns_the_block_apart_from_the_value() {
+        let local = |name: &str| Expr {
+            line: 1,
+            kind: Kind::Local(name.to_string()),
+        };
+        let file = parse(0, "fn f() { let a = b else { c }; }").unwrap();
+        let expected = Statement::Let(Let {
+            pattern: Box::new(Pattern {
+                line: 1,
+                form: PatternForm::Binding("a".to_string()),
+            }),
+            ty: None,
+            init: Some(Init {
+                value: local("b"),
+                otherwise: Some(Block {
+                    statements: vec![],
+                    value: Some(Box::new(local("c"))),
+                }),
+            }),
+        });
+        assert_eq!(file.items.functions[0].item.body.statements, [expected]);
     }
 }

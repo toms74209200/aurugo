@@ -149,7 +149,10 @@ impl Evaluated {
 
     pub(super) fn in_block(self) -> Self {
         let is_let = |statement: &OpenStatement| {
-            matches!(statement, Statement::Let(_) | Statement::Destructure { .. })
+            matches!(
+                statement,
+                Statement::Let(_) | Statement::Destructure { .. } | Statement::Unless { .. }
+            )
         };
         if !self.statements.iter().any(is_let) {
             return self;
@@ -277,25 +280,30 @@ impl<'a> Inference<'a> {
         let written = written.transpose()?;
         let declared = written.map(|ty| self.unknowns.declared(line, &ty, Within::Function));
         let (init, ty) = match (&source.init, declared) {
-            (Some(init), Some(ty)) => (Some(self.typed(init, ty)?), ty),
-            (Some(init), None) => {
-                let init = self.expr(init, None)?;
-                let ty = init.ty;
-                (Some(init), ty)
+            (Some(syntax::Init { value, otherwise }), Some(ty)) => {
+                (Some((self.typed(value, ty)?, otherwise)), ty)
+            }
+            (Some(syntax::Init { value, otherwise }), None) => {
+                let value = self.expr(value, None)?;
+                let ty = value.ty;
+                (Some((value, otherwise)), ty)
             }
             (None, Some(ty)) => (None, ty),
             (None, None) => (None, self.unknowns.open(line)),
         };
         let outside = self.visible.len();
-        if let Some(init) = init {
+        if let Some((value, otherwise)) = init {
+            if let Some(otherwise) = otherwise {
+                return self.unless(&source.pattern, (value, ty), otherwise);
+            }
             return Ok(Evaluated {
-                statements: self.bound_to(&source.pattern, (init, ty), outside)?,
+                statements: self.bound_to(&source.pattern, (value, ty), outside)?,
                 end: End::Unit,
             });
         }
         let pattern = self.alternative(&source.pattern, Matched::new(ty), outside)?;
         let statement = match pattern.whole() {
-            Whole::Named(local) => Statement::Let(Let { local, init }),
+            Whole::Named(local) => Statement::Let(Let { local, init: None }),
             Whole::Unnamed | Whole::TakenApart => {
                 let construct = "pattern without a value after";
                 let name = "let".to_string();
