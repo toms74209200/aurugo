@@ -461,6 +461,10 @@ pub(crate) enum Macro {
         message: Message,
     },
     Panic(Message),
+    Matches {
+        matched: Box<Matched>,
+        guard: Option<Box<Expr>>,
+    },
     Other(String),
 }
 

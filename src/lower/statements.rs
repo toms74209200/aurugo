@@ -23,7 +23,7 @@ impl Destination {
         }
     }
 
-    fn receive(&self, value: go::Expr, ty: go::Type) -> go::Statement {
+    pub(super) fn receive(&self, value: go::Expr, ty: go::Type) -> go::Statement {
         match self {
             Destination::Return => go::Statement::Return(Some(value)),
             Destination::Place(place) if value == go::Expr::from(place) => {
@@ -186,6 +186,18 @@ impl Lowering<'_, '_> {
                     otherwise: otherwise.into(),
                 }));
                 before.into_iter().chain([branches]).collect()
+            }
+            Kind::Matches {
+                matched,
+                guard: Some(guard),
+            } if form(source) == Form::Statements => {
+                let check = self.matched(matched);
+                let skipped = || destination.receive(go::Expr::Bool(false), go::Type::Bool);
+                self.satisfied(
+                    (check, &[]),
+                    &mut |lowering| lowering.deliver(guard, destination),
+                    &mut |_| vec![skipped()],
+                )
             }
             Kind::Try { .. } | Kind::Done(_) if matches!(destination, Destination::Discard) => {
                 self.value(source).before

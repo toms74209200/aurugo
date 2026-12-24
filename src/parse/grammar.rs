@@ -1319,6 +1319,19 @@ fn invocation<'a>(path: &Path, input: Input<'a>) -> Parsed<'a, Macro> {
                 Macro::Panic(message.unwrap_or_else(explicit))
             })(input)
         }
+        ["matches"] => {
+            let guard = sequence((keyword("if"), expr), |(_, guard)| Box::new(guard));
+            let end = optional(symbol(","));
+            let parts = (expr, symbol(","), alternatives, optional(guard), end);
+            let matches = sequence(parts, |(value, _, alternatives, guard, _)| Macro::Matches {
+                matched: Box::new(Matched {
+                    alternatives,
+                    value,
+                }),
+                guard,
+            });
+            delimited(matches)(input)
+        }
         _ => {
             let statement = sequence((enclosed("{", unread, "}"), unread), |_| ());
             let other = either((

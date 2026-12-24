@@ -3155,4 +3155,42 @@ mod tests {
         });
         assert_eq!(file.items.functions[0].item.body.statements, [expected]);
     }
+
+    #[test]
+    fn when_parse_with_matches_then_returns_its_pattern_with_its_guard() {
+        let local = |name: &str| Expr {
+            line: 1,
+            kind: Kind::Local(name.to_string()),
+        };
+        let pattern = |name: &str| Pattern {
+            line: 1,
+            form: PatternForm::Binding(name.to_string()),
+        };
+        let cases = [
+            ("matches!(a, b)", vec![], None),
+            ("matches!(a, b,)", vec![], None),
+            ("matches![a, b | c]", vec![pattern("c")], None),
+            ("matches! { a, b if d }", vec![], Some(local("d"))),
+            (
+                "matches!(a, b | c if d,)",
+                vec![pattern("c")],
+                Some(local("d")),
+            ),
+        ];
+        for (written, more, guard) in cases {
+            let file = parse(0, &format!("fn f() {{ ({written}) }}")).unwrap();
+            let first = pattern("b");
+            let matched = Matched {
+                alternatives: AtLeastOne { first, more },
+                value: local("a"),
+            };
+            let kind = Kind::Macro(Macro::Matches {
+                matched: Box::new(matched),
+                guard: guard.map(Box::new),
+            });
+            let expected = Some(Box::new(Expr { line: 1, kind }));
+            let found = &file.items.functions[0].item.body.value;
+            assert_eq!(*found, expected, "{written}");
+        }
+    }
 }

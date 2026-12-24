@@ -1,6 +1,8 @@
 use crate::at_least_one::AtLeastOne;
 use crate::error::{Error, Reason};
-use crate::program::{Checked, Condition, Control, MatchedValue, Pattern, Statement};
+use crate::program::{
+    Block, Checked, Condition, Control, Expr, Kind, MatchedValue, Pattern, Statement,
+};
 use crate::resolve::inference::matching::Matched;
 use crate::resolve::inference::statements::{End, Evaluated, bound};
 use crate::resolve::inference::{Inference, OpenExpr};
@@ -126,6 +128,38 @@ impl Inference<'_> {
         };
         Ok(statement.into())
     }
+
+    pub(super) fn matches(
+        &mut self,
+        syntax::Matched {
+            alternatives,
+            value,
+        }: &syntax::Matched,
+        guard: Option<&syntax::Expr>,
+    ) -> Result<OpenExpr, Error> {
+        let value = self.expr(value, None)?;
+        let outside = self.visible.len();
+        let (pattern, guard) = self.guarded(alternatives, guard, value.ty)?;
+        self.visible.truncate(outside);
+        let ty = Inferred::Value(Value::Bool);
+        let kind = match pattern {
+            Pattern::Cases(cases) => {
+                let matched = Box::new(MatchedValue { value, cases });
+                Kind::Matches { matched, guard }
+            }
+            pattern @ Pattern::Anything(_) => {
+                let always = || {
+                    let kind = Kind::Bool(true);
+                    Box::new(Expr { ty, kind })
+                };
+                Kind::Control(Control::Block(Block {
+                    statements: vec![bound(pattern, value)],
+                    value: Some(guard.unwrap_or_else(always)),
+                }))
+            }
+        };
+        Ok(Expr { ty, kind })
+    }
 }
 
 #[cfg(test)]
@@ -144,6 +178,10 @@ mod tests {
             ("if let Some(b) = a {}\nb", 2),
             ("while let Some(b) = a {}\nb", 2),
             ("let Some(b) = a else {\nreturn b };\n1", 2),
+            (
+                "if matches!(a, Some(b) if b > 1)\n&& b > 1 { 1 } else { 2 }",
+                2,
+            ),
         ];
         for (body, line) in cases {
             let source = format!("fn f(a: Option<u8>) -> u8 {{ {body} }}");
@@ -162,6 +200,8 @@ mod tests {
             ("if let Some(true)\n= a.1 {}", 1),
             ("while let Some(b) = a.1 &&\nb {}", 2),
             ("let\nSome(b) = a.1 else {};", 2),
+            ("let _ = matches!(a.1,\nOk(_));", 2),
+            ("let _ = matches!(a.1, Some(b)\nif b);", 2),
         ];
         for (body, line) in cases {
             let source = format!("fn f(a: (bool, Option<u8>)) {{ {body} }}");
@@ -169,6 +209,16 @@ mod tests {
             let found = resolve(&parse(0, &source).unwrap().items.into());
             assert_eq!(found, Err(Error { line, reason }), "{body}");
         }
+    }
+
+    #[test]
+    fn when_matches_with_alternatives_that_match_together_then_returns_error_for_their_guard() {
+        let source = "fn f(a: (u8, u8)) -> bool { matches!(a, (b, 1)\n| (1, b) if b > 1) }";
+        let construct = "guard after alternatives that can match together";
+        let name = "|".to_string();
+        let reason = Reason::Meaning { construct, name };
+        let expected = Err(Error { line: 2, reason });
+        assert_eq!(resolve(&parse(0, source).unwrap().items.into()), expected);
     }
 
     #[test]
@@ -189,6 +239,14 @@ mod tests {
             (
                 "let d = c; let b = a else { return d }; b",
                 "let d = c; let b = a; b",
+            ),
+            (
+                "if matches!(a, b) { 1 } else { c }",
+                "if { let b = a; true } { 1 } else { c }",
+            ),
+            (
+                "if matches!(a, b if b > 1) { 1 } else { c }",
+                "if { let b = a; b > 1 } { 1 } else { c }",
             ),
         ];
         for (body, same) in cases {

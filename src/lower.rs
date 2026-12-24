@@ -14,6 +14,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use crate::go;
 use crate::library::{Constructor, LibraryType, Shared, TupleSize};
 use crate::lower::changes::{Changes, Moment};
+use crate::lower::conditions::form_of_matches;
 use crate::lower::derived::Support;
 use crate::lower::generics::Applied;
 use crate::lower::loops::{Enclosing, Innermost};
@@ -484,6 +485,7 @@ fn form(source: &Expr<Type>) -> Form {
             payload.map_or(Form::Expression, |payload| form(payload))
         }
         Kind::Try { .. } | Kind::Taking { .. } => return Form::ExpressionAfterStatements,
+        Kind::Matches { matched, guard } => return form_of_matches(matched, guard.as_deref()),
         Kind::Control(_) => return Form::Statements,
     };
     operands.min(Form::ExpressionAfterStatements)
@@ -1053,6 +1055,12 @@ impl Lowering<'_, '_> {
                 };
                 Lifted { before, value }
             }
+            Kind::Matches { matched, guard } => match form(source) {
+                Form::Statements => self.held(source),
+                Form::Expression | Form::ExpressionAfterStatements => {
+                    self.matches(matched, guard.as_deref())
+                }
+            },
             Kind::Control(_) | Kind::Taking { .. } => self.held(source),
             Kind::Call(call) => {
                 let called = self.call(call);

@@ -664,6 +664,10 @@ pub(crate) enum Kind<T, I = Integer> {
         operand: Box<Expr<T, I>>,
         failure: Failure<T>,
     },
+    Matches {
+        matched: Box<MatchedValue<T, I>>,
+        guard: Option<Box<Expr<T, I>>>,
+    },
     Control(Control<T, I>),
 }
 
@@ -1564,6 +1568,11 @@ impl<T, I> Expr<T, I> {
                 let payload = constructed.payload().into_iter();
                 payload.fold(found, |found, payload| payload.fold(found, add))
             }
+            Kind::Matches { matched, guard } => {
+                let found = matched.value.fold(found, add);
+                let guard = guard.iter();
+                guard.fold(found, |found, guard| guard.fold(found, add))
+            }
             Kind::Control(control) => control.fold(found, add),
         }
     }
@@ -1709,6 +1718,13 @@ impl<T, I> Expr<T, I> {
                     },
                 },
             },
+            Kind::Matches { matched, guard } => {
+                let guard = guard.map(|guard| Box::new(guard.map(ty, integer, read)));
+                Kind::Matches {
+                    matched: Box::new(matched.map(ty, integer, read)),
+                    guard,
+                }
+            }
             Kind::Control(control) => Kind::Control(control.map(ty, integer, read)),
         };
         Expr {

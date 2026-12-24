@@ -68,6 +68,15 @@ fn has_variant(cases: &AtLeastOne<Case<Type>>) -> bool {
     })
 }
 
+pub(super) fn form_of_matches(matched: &MatchedValue<Type>, guard: Option<&Expr<Type>>) -> Form {
+    let MatchedValue { value, cases } = matched;
+    match guard {
+        Some(guard) if form(guard) > Form::Expression || is_bound_apart(cases) => Form::Statements,
+        _ if is_place(value) && !has_variant(cases) => Form::Expression,
+        _ => Form::ExpressionAfterStatements,
+    }
+}
+
 fn unless(condition: go::Expr, then: Statements) -> go::Statement {
     let condition = match condition {
         go::Expr::Not(holds) => *holds,
@@ -129,6 +138,22 @@ impl<'a, 'd> Lowering<'a, 'd> {
         match source {
             Checked::Holds(condition) => self.holding(condition),
             Checked::Matches(matched) => self.matched(matched),
+        }
+    }
+
+    pub(super) fn matches(
+        &mut self,
+        matched: &MatchedValue<Type>,
+        guard: Option<&Expr<Type>>,
+    ) -> Lifted {
+        let check = self.matched(matched);
+        let check = match guard {
+            Some(guard) => check.and(self.holding(guard)),
+            None => check,
+        };
+        Lifted {
+            before: check.before,
+            value: joined(Logical::And, check.conditions),
         }
     }
 
@@ -664,6 +689,99 @@ mod tests {
         ];
         for (body, expected) in cases {
             let source = format!("fn f(a: Option<u8>, r: Result<u8, u8>) -> u8 {{ {body} }}");
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
+            let package = format!("p{}", RandomState::new().hash_one("package"));
+            let package: PackageName = package.parse().unwrap();
+            let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
+            let lines = file.lines().skip_while(|line| !line.starts_with("func F("));
+            let lines = lines.skip(1).take_while(|line| *line != "}");
+            let found: Vec<&str> = lines.map(str::trim).collect();
+            let expected: Vec<&str> = expected.lines().map(str::trim).collect();
+            assert_eq!(found, expected, "{body}");
+        }
+    }
+
+    #[test]
+    fn when_matches_with_guard_then_returns_a_condition_unless_it_needs_statements() {
+        let cases = [
+            (
+                "matches!(a, Some(1 | 2))",
+                "return a.some && (a.value == 1 || a.value == 2)",
+            ),
+            (
+                "matches!(a, Some(x) if x > 1)",
+                "return a.some && a.value > 1",
+            ),
+            (
+                "b && !matches!((a, b), (Some(1), true))",
+                "return b && !(a.some && a.value == 1 && b)",
+            ),
+            (
+                "matches!(g(1), Some(x) if x > 1)",
+                "var option Option[uint8] = G(1)
+                return option.some && option.value > 1",
+            ),
+            (
+                "matches!(e, E::A(_))",
+                "_, isEA := e.(EA)
+                return isEA",
+            ),
+            (
+                "b && matches!(e, E::A(_))",
+                "if b {
+                    _, isEA := e.(EA)
+                    return isEA
+                } else {
+                    return false
+                }",
+            ),
+            (
+                "matches!(a, Some(x) if matches!(g(x), None))",
+                "if a.some {
+                    var x uint8 = a.value
+                    var option Option[uint8] = G(x)
+                    return !option.some
+                } else {
+                    return false
+                }",
+            ),
+            (
+                "let c = matches!(r, Ok(x) | Err(x) if x > 1); c",
+                "var c bool
+                if r.ok || !r.ok {
+                    var x uint8
+                    switch {
+                    case r.ok:
+                        x = r.value
+                    default:
+                        x = r.err
+                    }
+                    c = x > 1
+                } else {
+                    c = false
+                }
+                return c",
+            ),
+            (
+                "(matches!(a, Some(x) if { let y = x; y > 1 }), b).1",
+                "var value bool
+                if a.some {
+                    var x uint8 = a.value
+                    {
+                        var y uint8 = x
+                        value = y > 1
+                    }
+                } else {
+                    value = false
+                }
+                return Tuple2[bool, bool]{Field0: value, Field1: b}.Field1",
+            ),
+        ];
+        for (body, expected) in cases {
+            let source = format!(
+                "enum E {{ A(u8), B }} fn g(a: u8) -> Option<u8> {{ None }}
+                fn f(a: Option<u8>, r: Result<u8, u8>, e: &E, b: bool) -> bool {{ {body} }}"
+            );
             let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
             let package = format!("p{}", RandomState::new().hash_one("package"));
             let package: PackageName = package.parse().unwrap();

@@ -1557,6 +1557,9 @@ impl<'a> Inference<'a> {
                 self.updated(line, path, fields, base, expected)
             }
             syntax::Kind::Macro(syntax::Macro::Other(name)) => unsupported("macro", name),
+            syntax::Kind::Macro(syntax::Macro::Matches { matched, guard }) => {
+                self.matches(matched, guard.as_deref())
+            }
             syntax::Kind::Macro(syntax::Macro::Format(message)) => Ok(Expr {
                 ty: Inferred::Value(Value::String),
                 kind: Kind::Formatted(self.message(message)?),
