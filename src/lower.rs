@@ -19,7 +19,9 @@ use crate::lower::messages::form_of_message;
 use crate::lower::places::Taken;
 use crate::lower::statements::Destination;
 use crate::names::{ExportedName, HelperName, LocalName, Package, PackageName, Scope};
-use crate::primitive::{Ability, Arithmetic, Derived, Division, Equality, Integer, Operator, Sign};
+use crate::primitive::{
+    Ability, Arithmetic, Bitwise, Derived, Division, Equality, Integer, Logical, Operator, Sign,
+};
 use crate::program::{
     Base, Call, Callee, Content, Definition, Expr, Failure, FieldPath, Function, Interface, Kind,
     Local, LocalId, Lookup, ParameterId, Passing, Position, Program, Receiver, Size, Storage,
@@ -224,11 +226,13 @@ fn name_of_value(ty: &Type) -> &'static str {
     }
 }
 
-fn type_of_literal(source: &Expr<Type>) -> Option<Integer> {
-    match &source.kind {
-        Kind::Integer { ty, .. } => Some(*ty),
-        Kind::Borrow(operand) | Kind::Dereference(operand) | Kind::Clone(operand) => {
-            type_of_literal(operand)
+fn type_argument(calculated: &Type, operands: &[go::Expr]) -> Option<Integer> {
+    let mut operands = operands.iter();
+    match calculated {
+        Type::Integer(integer)
+            if operands.all(|operand| matches!(operand, go::Expr::Integer { .. })) =>
+        {
+            Some(*integer)
         }
         _ => None,
     }
@@ -639,10 +643,11 @@ impl Lowering<'_, '_> {
     fn calculation(
         &mut self,
         operator: Arithmetic,
-        type_argument: Option<Integer>,
-        left: go::Expr,
-        right: go::Expr,
+        calculated: &Type,
+        operands: [go::Expr; 2],
     ) -> go::Expr {
+        let type_argument = type_argument(calculated, &operands);
+        let [left, right] = operands;
         let helper = match (operator, &right, type_argument) {
             (Arithmetic::Divide(operator), go::Expr::Integer { sign, magnitude }, None)
                 if let Some(divisor) = go::Divisor::new(*sign, *magnitude) =>
@@ -651,6 +656,34 @@ impl Lowering<'_, '_> {
                     operator,
                     dividend: Box::new(left),
                     divisor,
+                };
+            }
+            (Arithmetic::Bitwise(operator), ..) if *calculated == Type::Bool => {
+                let (operator, helper) = match operator {
+                    Bitwise::And => (Operator::Logical(Logical::And), Some(HelperName::StrictAnd)),
+                    Bitwise::Or => (Operator::Logical(Logical::Or), Some(HelperName::StrictOr)),
+                    Bitwise::ExclusiveOr => (Operator::Equality(Equality::NotEqual), None),
+                };
+                match helper {
+                    Some(helper) if right.has_effect() => helper,
+                    _ => {
+                        return go::Expr::Binary {
+                            operator,
+                            left: Box::new(left),
+                            right: Box::new(right),
+                        };
+                    }
+                }
+            }
+            (Arithmetic::Bitwise(operator), ..) => {
+                let left = match type_argument {
+                    Some(integer) => converted(left, go::Type::Integer(integer)),
+                    None => left,
+                };
+                return go::Expr::Bitwise {
+                    operator,
+                    left: Box::new(left),
+                    right: Box::new(right),
                 };
             }
             (Arithmetic::Add, ..) => HelperName::Add,
@@ -688,17 +721,22 @@ impl Lowering<'_, '_> {
             Kind::Borrow(operand) | Kind::Dereference(operand) => self.value(operand),
             Kind::Not(operand) => {
                 let Lifted { before, value } = self.value(operand);
-                let value = go::Expr::Not(Box::new(value));
+                let value = match &source.ty {
+                    Type::Bool => go::Expr::Not(Box::new(value)),
+                    integer => {
+                        let value = converted(value, ty(self.support.named, integer));
+                        go::Expr::Complement(Box::new(value))
+                    }
+                };
                 Lifted { before, value }
             }
             Kind::Negative(operand) => {
-                let type_argument = type_of_literal(operand);
                 let helper = HelperName::Neg;
                 self.support.helpers.insert(helper);
                 let (before, arguments) = self.operands([&**operand]);
                 let callee = go::Callee::Helper {
                     helper,
-                    type_argument,
+                    type_argument: type_argument(&source.ty, &arguments),
                 };
                 let value = go::Expr::Call { callee, arguments };
                 Lifted { before, value }
@@ -708,15 +746,13 @@ impl Lowering<'_, '_> {
                 left,
                 right,
             } => {
-                let literals = type_of_literal(left).zip(type_of_literal(right));
-                let type_argument = literals.map(|(ty, _)| ty);
-                let (before, [left, right]) = self.pair(left, right);
-                let value = match source.ty {
-                    Type::String => go::Expr::Concatenated {
-                        left: Box::new(left),
-                        right: Box::new(right),
-                    },
-                    _ => self.calculation(*operator, type_argument, left, right),
+                let (before, operands) = self.pair(left, right);
+                let value = match &source.ty {
+                    Type::String => {
+                        let [left, right] = operands.map(Box::new);
+                        go::Expr::Concatenated { left, right }
+                    }
+                    calculated => self.calculation(*operator, calculated, operands),
                 };
                 Lifted { before, value }
             }
@@ -1027,21 +1063,24 @@ impl Lowering<'_, '_> {
     }
 
     fn index(&mut self, index: go::Expr) -> go::Expr {
-        match index {
+        let type_argument = match &index {
             go::Expr::Integer { magnitude, .. }
-                if magnitude > Integer::Isize.largest_on_every_platform() =>
+                if *magnitude > Integer::Isize.largest_on_every_platform() =>
             {
-                let helper = HelperName::Itself;
-                self.support.helpers.insert(helper);
-                go::Expr::Call {
-                    callee: go::Callee::Helper {
-                        helper,
-                        type_argument: Some(Integer::Usize),
-                    },
-                    arguments: vec![index],
-                }
+                Some(Integer::Usize)
             }
-            index => index,
+            go::Expr::Integer { .. } | go::Expr::Call { .. } => return index,
+            calculated if calculated.is_constant() => None,
+            _ => return index,
+        };
+        let helper = HelperName::Itself;
+        self.support.helpers.insert(helper);
+        go::Expr::Call {
+            callee: go::Callee::Helper {
+                helper,
+                type_argument,
+            },
+            arguments: vec![index],
         }
     }
 
@@ -2359,6 +2398,68 @@ mod tests {
                 },
             );
             assert_eq!(support.helpers, BTreeSet::from_iter(expected));
+        }
+    }
+
+    #[test]
+    fn when_lower_with_bitwise_operator_then_returns_a_type_only_for_a_constant() {
+        let cases = [
+            ("a & b", "a & b"),
+            ("&a | 1", "a | 1"),
+            ("1 ^ a", "1 ^ a"),
+            ("1 | 2", "uint8(1) | 2"),
+            ("1 | 2 ^ 3", "1 | (uint8(2) ^ 3)"),
+            ("!a", "^a"),
+            ("!&1", "^uint8(1)"),
+            ("!!1", "^^uint8(1)"),
+        ];
+        for (calculation, expected) in cases {
+            let source = format!("fn f(a: u8, b: u8) -> u8 {{ {calculation} }}");
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
+            let lowered = function(&mut Support::default(), &program.functions[0]);
+            let is_expected = matches!(&lowered.body[..], [go::Statement::Return(Some(value))] if value.to_string() == expected);
+            assert!(is_expected, "{calculation}: {:?}", lowered.body);
+        }
+    }
+
+    #[test]
+    fn when_lower_with_bitwise_operator_on_bool_then_returns_a_call_for_a_right_with_effect() {
+        let cases = [
+            ("a & b", "a && b"),
+            ("f(a, b, v) | b", "F(a, b, v) || b"),
+            ("a & v[0]", "strictAnd(a, v[0])"),
+            ("a | f(a, b, v)", "strictOr(a, F(a, b, v))"),
+            ("a ^ f(a, b, v)", "a != F(a, b, v)"),
+            (
+                "v[0] & f(a, b, v)",
+                "strictAnd(elementAt(v, 0), F(a, b, v))",
+            ),
+            ("a == b & !b", "a == (b && !b)"),
+        ];
+        for (calculation, expected) in cases {
+            let source = format!("fn f(a: bool, b: bool, v: &[bool]) -> bool {{ {calculation} }}");
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
+            let lowered = function(&mut Support::default(), &program.functions[0]);
+            let is_expected = matches!(&lowered.body[..], [go::Statement::Return(Some(value))] if value.to_string() == expected);
+            assert!(is_expected, "{calculation}: {:?}", lowered.body);
+        }
+    }
+
+    #[test]
+    fn when_lower_with_constant_index_then_returns_a_call_where_go_would_refuse_it() {
+        let cases = [
+            ("v[2]", "v[2]"),
+            ("v[1 | 2]", "v[itself(uint(1)|2)]"),
+            ("v[!0]", "v[itself(^uint(0))]"),
+            ("v[!0 & a]", "v[^uint(0)&a]"),
+            (r#"v["b".len()]"#, r#"v[uint(len("b"))]"#),
+        ];
+        for (read, expected) in cases {
+            let source = format!("fn f(a: usize, v: &[u8]) -> u8 {{ {read} }}");
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
+            let lowered = function(&mut Support::default(), &program.functions[0]);
+            let is_expected = matches!(&lowered.body[..], [go::Statement::Return(Some(value))] if value.to_string() == expected);
+            assert!(is_expected, "{read}: {:?}", lowered.body);
         }
     }
 

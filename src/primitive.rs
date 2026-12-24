@@ -82,6 +82,14 @@ pub(crate) enum Arithmetic {
     Subtract,
     Multiply,
     Divide(Division),
+    Bitwise(Bitwise),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum Bitwise {
+    And,
+    Or,
+    ExclusiveOr,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]

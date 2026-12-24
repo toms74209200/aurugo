@@ -7,8 +7,8 @@ use crate::library::{Constructor, LibraryType, NEW_BOX, Shared};
 use crate::modules::ModuleId;
 use crate::names::{ExportedName, HelperName, LocalName, Package, PackageName, Predeclared};
 use crate::primitive::{
-    Ability, Derived, Division, Ending, Equality, Integer, Logical, Operator, Ordering, Sign,
-    Stream, Width,
+    Ability, Bitwise, Derived, Division, Ending, Equality, Integer, Logical, Operator, Ordering,
+    Sign, Stream, Width,
 };
 
 #[derive(Debug, PartialEq)]
@@ -370,6 +370,12 @@ pub(crate) enum Expr {
         callee: Callee,
         arguments: Vec<Expr>,
     },
+    Bitwise {
+        operator: Bitwise,
+        left: Box<Expr>,
+        right: Box<Expr>,
+    },
+    Complement(Box<Expr>),
     Struct {
         item: Instance,
         fields: Vec<(ExportedName, Expr)>,
@@ -938,6 +944,18 @@ impl HelperName {
 		panic("attempt to negate with overflow")
 	}
 	return -a
+}"#,
+            ),
+            HelperName::StrictAnd => (
+                "returns whether a and b are true. Go evaluates both before the call.",
+                r#"(a, b bool) bool {
+	return a && b
+}"#,
+            ),
+            HelperName::StrictOr => (
+                "returns whether a or b is true. Go evaluates both before the call.",
+                r#"(a, b bool) bool {
+	return a || b
 }"#,
             ),
             HelperName::ElementAt => (
@@ -1678,6 +1696,14 @@ fn notation(operator: Operator) -> (Precedence, Precedence, &'static str) {
     }
 }
 
+fn bitwise(operator: Bitwise) -> (Precedence, Precedence, &'static str) {
+    match operator {
+        Bitwise::And => (Precedence::Product, Precedence::Unary, "&"),
+        Bitwise::Or => (Precedence::Sum, Precedence::Product, "|"),
+        Bitwise::ExclusiveOr => (Precedence::Sum, Precedence::Product, "^"),
+    }
+}
+
 #[derive(Clone, Copy, PartialEq)]
 struct Depth(usize);
 
@@ -1696,7 +1722,7 @@ impl Depth {
 }
 
 struct Infix<'a> {
-    precedence: Precedence,
+    whole: &'a Expr,
     tighter: Precedence,
     symbol: &'static str,
     first: &'a Expr,
@@ -1711,25 +1737,23 @@ impl Infix<'_> {
         depth: Depth,
         place: Place,
     ) -> Result {
-        if self.precedence < context {
+        let precedence = self.whole.precedence();
+        if precedence < context {
             f.write_str("(")?;
             let depth = depth.in_parentheses();
             self.write(f, Precedence::Lowest, depth, Place::Anywhere)?;
             return f.write_str(")");
         }
-        let blank = match self.precedence <= Precedence::Comparison || depth == Depth::OUTSIDE {
-            true => " ",
-            false => "",
-        };
+        let blank = self.whole.blank(depth);
         let write = |f: &mut Formatter<'_>, operand: &Expr, context| {
-            let continues = operand.precedence() == self.precedence && context == self.precedence;
+            let continues = operand.precedence() == precedence && context == precedence;
             let depth = match continues {
                 true => depth,
                 false => depth.inside(),
             };
             operand.write(f, context, depth, place)
         };
-        write(f, self.first, self.precedence)?;
+        write(f, self.first, precedence)?;
         for operand in &self.more {
             write!(f, "{blank}{}{blank}", self.symbol)?;
             write(f, operand, self.tighter)?;
@@ -1906,6 +1930,16 @@ impl Expr {
                 dividend: changed(dividend),
                 divisor,
             },
+            Expr::Bitwise {
+                operator,
+                left,
+                right,
+            } => Expr::Bitwise {
+                operator,
+                left: changed(left),
+                right: changed(right),
+            },
+            Expr::Complement(inside) => Expr::Complement(changed(inside)),
             Expr::Struct { item, fields } => {
                 let fields = fields.into_iter();
                 let fields = fields.map(|(field, value)| (field, value.with_calls_for_indexes()));
@@ -1933,6 +1967,29 @@ impl Expr {
         })
     }
 
+    pub(crate) fn is_constant(&self) -> bool {
+        !self.any(&|part| {
+            !matches!(
+                part,
+                Expr::Bool(_)
+                    | Expr::Integer { .. }
+                    | Expr::Text(_)
+                    | Expr::Constant(_)
+                    | Expr::Not(_)
+                    | Expr::Complement(_)
+                    | Expr::Binary { .. }
+                    | Expr::Joined { .. }
+                    | Expr::Bitwise { .. }
+                    | Expr::Concatenated { .. }
+                    | Expr::Division { .. }
+                    | Expr::Call {
+                        callee: Callee::Conversion(_) | Callee::Len,
+                        ..
+                    }
+            )
+        })
+    }
+
     pub(crate) fn any(&self, holds: &impl Fn(&Expr) -> bool) -> bool {
         let mut parts = self.parts().into_iter();
         parts.any(|part| part.any(holds)) || holds(self)
@@ -1947,8 +2004,13 @@ impl Expr {
             | Expr::Pointee(_)
             | Expr::Constant(_)
             | Expr::Function { .. } => Vec::new(),
-            Expr::Not(inside) | Expr::Unboxed(inside) | Expr::Pointer(inside) => vec![inside],
-            Expr::Binary { left, right, .. } | Expr::Concatenated { left, right } => {
+            Expr::Not(inside)
+            | Expr::Complement(inside)
+            | Expr::Unboxed(inside)
+            | Expr::Pointer(inside) => vec![inside],
+            Expr::Binary { left, right, .. }
+            | Expr::Bitwise { left, right, .. }
+            | Expr::Concatenated { left, right } => {
                 vec![left, right]
             }
             Expr::Joined { first, more, .. } => {
@@ -1972,7 +2034,43 @@ impl Expr {
             Expr::Joined { operator, .. } => notation(Operator::Logical(*operator)).0,
             Expr::Concatenated { .. } => Precedence::Sum,
             Expr::Division { .. } => Precedence::Product,
+            Expr::Bitwise { operator, .. } => bitwise(*operator).0,
             _ => Precedence::Primary,
+        }
+    }
+
+    fn without_parentheses(&self) -> Vec<&Expr> {
+        let precedence = self.precedence();
+        let parts = self.parts().into_iter().enumerate();
+        let inside = parts.filter(|(index, part)| {
+            let inside = part.precedence();
+            let continues = *index == 0 && inside == precedence;
+            inside < Precedence::Unary && (continues || inside > precedence)
+        });
+        let inside = inside.flat_map(|(_, part)| part.without_parentheses());
+        inside.chain([self]).collect()
+    }
+
+    fn blank(&self, depth: Depth) -> &'static str {
+        let precedence = self.precedence();
+        if precedence <= Precedence::Comparison {
+            return " ";
+        }
+        let operators = self.without_parentheses();
+        let has = |precedence| {
+            let mut operators = operators.iter();
+            operators.any(|operator| operator.precedence() == precedence)
+        };
+        let is_other_operator = |operator: &&Expr| {
+            matches!(operator, Expr::Bitwise { operator: Bitwise::And, right, .. }
+                if matches!(**right, Expr::Complement(_)))
+        };
+        let is_mixed = has(Precedence::Sum) && has(Precedence::Product);
+        let has_blank = operators.iter().any(is_other_operator)
+            || depth == Depth::OUTSIDE && !(is_mixed && precedence == Precedence::Product);
+        match has_blank {
+            true => " ",
+            false => "",
         }
     }
 
@@ -2020,9 +2118,9 @@ impl Expr {
                 left,
                 right,
             } => {
-                let (precedence, tighter, symbol) = notation(*operator);
+                let (_, tighter, symbol) = notation(*operator);
                 let infix = Infix {
-                    precedence,
+                    whole: self,
                     tighter,
                     symbol,
                     first: left,
@@ -2035,9 +2133,9 @@ impl Expr {
                 first,
                 more,
             } => {
-                let (precedence, tighter, symbol) = notation(Operator::Logical(*operator));
+                let (_, tighter, symbol) = notation(Operator::Logical(*operator));
                 let infix = Infix {
-                    precedence,
+                    whole: self,
                     tighter,
                     symbol,
                     first,
@@ -2045,9 +2143,28 @@ impl Expr {
                 };
                 infix.write(f, context, depth, place)
             }
+            Expr::Bitwise {
+                operator,
+                left,
+                right,
+            } => {
+                let (_, tighter, symbol) = bitwise(*operator);
+                let infix = Infix {
+                    whole: self,
+                    tighter,
+                    symbol,
+                    first: left,
+                    more: vec![right],
+                };
+                infix.write(f, context, depth, place)
+            }
+            Expr::Complement(operand) => {
+                f.write_str("^")?;
+                operand.write(f, Precedence::Unary, depth, place)
+            }
             Expr::Concatenated { left, right } => {
                 let infix = Infix {
-                    precedence: Precedence::Sum,
+                    whole: self,
                     tighter: Precedence::Sum,
                     symbol: "+",
                     first: left,
@@ -2063,7 +2180,7 @@ impl Expr {
                 let (sign, magnitude) = (*sign, *magnitude);
                 let divisor = Expr::Integer { sign, magnitude };
                 let infix = Infix {
-                    precedence: Precedence::Product,
+                    whole: self,
                     tighter: Precedence::Unary,
                     symbol: match operator {
                         Division::Quotient => "/",
@@ -3114,6 +3231,59 @@ func F() {
     }
 
     #[test]
+    fn when_display_with_bitwise_operators_then_returns_the_spaces_of_gofmt() {
+        let local = || Expr::Local(Scope::default().introduce("a"));
+        let calculated = |operator, left, right| Expr::Bitwise {
+            operator,
+            left: Box::new(left),
+            right: Box::new(right),
+        };
+        let and = |left, right| calculated(Bitwise::And, left, right);
+        let or = |left, right| calculated(Bitwise::Or, left, right);
+        let different = |left, right| calculated(Bitwise::ExclusiveOr, left, right);
+        let complement = |inside| Expr::Complement(Box::new(inside));
+        let called = |arguments| Expr::Call {
+            callee: Callee::Item(ExportedName::from("F").into()),
+            arguments,
+        };
+        let equal = |left, right| Expr::Binary {
+            operator: Operator::Equality(Equality::Equal),
+            left: Box::new(left),
+            right: Box::new(right),
+        };
+        let both = || and(local(), local());
+        let any = || or(local(), local());
+        let cases = [
+            (both(), "a & a"),
+            (and(both(), local()), "a & a & a"),
+            (or(both(), local()), "a&a | a"),
+            (or(local(), both()), "a | a&a"),
+            (different(any(), both()), "a | a ^ a&a"),
+            (or(local(), different(local(), local())), "a | (a ^ a)"),
+            (and(any(), local()), "(a | a) & a"),
+            (or(and(any(), local()), local()), "(a|a)&a | a"),
+            (equal(both(), or(both(), local())), "a&a == a&a|a"),
+            (equal(and(any(), local()), local()), "(a|a)&a == a"),
+            (called(vec![or(both(), local())]), "F(a&a | a)"),
+            (called(vec![or(both(), local()), local()]), "F(a&a|a, a)"),
+            (complement(any()), "^(a | a)"),
+            (and(local(), complement(local())), "a & ^a"),
+            (or(local(), complement(local())), "a | ^a"),
+            (or(and(local(), complement(local())), local()), "a & ^a | a"),
+            (
+                equal(
+                    and(local(), complement(local())),
+                    or(local(), complement(local())),
+                ),
+                "a & ^a == a|^a",
+            ),
+        ];
+        for (expr, expected) in cases {
+            assert_eq!(expr.to_string(), expected);
+        }
+    }
+
+    #[test]
     fn when_display_with_helper_then_returns_one_function_with_its_name() {
         let cases = [
             (HelperName::Add, "add"),
@@ -3122,6 +3292,8 @@ func F() {
             (HelperName::Div, "div"),
             (HelperName::Rem, "rem"),
             (HelperName::Neg, "neg"),
+            (HelperName::StrictAnd, "strictAnd"),
+            (HelperName::StrictOr, "strictOr"),
             (HelperName::ElementAt, "elementAt"),
             (HelperName::GetElement, "getElement"),
             (HelperName::ValueAt, "valueAt"),
@@ -3460,6 +3632,7 @@ func F() {
                 "F(a[b])",
             ),
             (Expr::Not(boxed()), "!elementAt(a, b)"),
+            (Expr::Complement(boxed()), "^elementAt(a, b)"),
             (Expr::Unboxed(boxed()), "elementAt(a, b).Get()"),
             (Expr::Pointer(boxed()), "&a[b]"),
             (field(boxed()), "elementAt(a, b).C"),
@@ -3470,6 +3643,14 @@ func F() {
                     right: boxed(),
                 },
                 "elementAt(a, b) == elementAt(a, b)",
+            ),
+            (
+                Expr::Bitwise {
+                    operator: Bitwise::And,
+                    left: boxed(),
+                    right: boxed(),
+                },
+                "elementAt(a, b) & elementAt(a, b)",
             ),
             (
                 Expr::Joined {

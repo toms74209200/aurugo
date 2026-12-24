@@ -12,7 +12,8 @@ use crate::parse::token::{
     position, string, symbol, word,
 };
 use crate::primitive::{
-    Arithmetic, Division, Ending, Equality, Limit, Logical, Operator, Ordering, Sign, Stream,
+    Arithmetic, Bitwise, Division, Ending, Equality, Limit, Logical, Operator, Ordering, Sign,
+    Stream,
 };
 use crate::syntax::{
     Argument, Arm, AssociatedFunction, Block, Bound, BoundArgument, Bounded, Capture, Content,
@@ -1242,8 +1243,13 @@ impl From<Name> for Segment {
 }
 
 fn assignment(named: Rule<Kind>, input: Input<'_>) -> Parsed<'_, Expr> {
-    let assigning = either((
-        map(symbol("="), |()| None),
+    let of_bits = |operator| move |()| Some(Arithmetic::Bitwise(operator));
+    let of_bits = either((
+        map(symbol("&="), of_bits(Bitwise::And)),
+        map(symbol("|="), of_bits(Bitwise::Or)),
+        map(symbol("^="), of_bits(Bitwise::ExclusiveOr)),
+    ));
+    let of_numbers = either((
         map(symbol("+="), |()| Some(Arithmetic::Add)),
         map(symbol("-="), |()| Some(Arithmetic::Subtract)),
         map(symbol("*="), |()| Some(Arithmetic::Multiply)),
@@ -1254,6 +1260,7 @@ fn assignment(named: Rule<Kind>, input: Input<'_>) -> Parsed<'_, Expr> {
             Some(Arithmetic::Divide(Division::Remainder))
         }),
     ));
+    let assigning = either((map(symbol("="), |()| None), of_numbers, of_bits));
     let value = nested(|input| assignment(named, input));
     let assigned = chain(
         |input| operators(named, input),
@@ -1275,8 +1282,63 @@ fn assignment(named: Rule<Kind>, input: Input<'_>) -> Parsed<'_, Expr> {
     assigned(input)
 }
 
-fn operators(named: Rule<Kind>, input: Input<'_>) -> Parsed<'_, Expr> {
+fn calculation(left: Expr, (operator, right): (Arithmetic, Expr)) -> Expr {
+    let line = left.line;
+    let [left, right] = [left, right].map(Box::new);
+    let kind = Kind::Arithmetic {
+        operator,
+        left,
+        right,
+    };
+    Expr { line, kind }
+}
+
+fn sum(named: Rule<Kind>, input: Input<'_>) -> Parsed<'_, Expr> {
     let unary = |input| unary(named, input);
+    let multiplying = either((
+        map(symbol("*"), |()| Arithmetic::Multiply),
+        map(symbol("/"), |()| Arithmetic::Divide(Division::Quotient)),
+        map(symbol("%"), |()| Arithmetic::Divide(Division::Remainder)),
+    ));
+    let adding = either((
+        map(symbol("+"), |()| Arithmetic::Add),
+        map(symbol("-"), |()| Arithmetic::Subtract),
+    ));
+    let product = chain(
+        &unary,
+        many(sequence((multiplying, &unary), identity)),
+        calculation,
+    );
+    let sum = chain(
+        &product,
+        many(sequence((adding, &product), identity)),
+        calculation,
+    );
+    sum(input)
+}
+
+fn bits(named: Rule<Kind>, input: Input<'_>) -> Parsed<'_, Expr> {
+    let sum = |input| sum(named, input);
+    let bitwise = |operator| move |()| Arithmetic::Bitwise(operator);
+    let and = map(symbol("&"), bitwise(Bitwise::And));
+    let exclusive_or = map(symbol("^"), bitwise(Bitwise::ExclusiveOr));
+    let or = map(symbol("|"), bitwise(Bitwise::Or));
+    let common = chain(&sum, many(sequence((and, &sum), identity)), calculation);
+    let different = chain(
+        &common,
+        many(sequence((exclusive_or, &common), identity)),
+        calculation,
+    );
+    let all = chain(
+        &different,
+        many(sequence((or, &different), identity)),
+        calculation,
+    );
+    all(input)
+}
+
+fn operators(named: Rule<Kind>, input: Input<'_>) -> Parsed<'_, Expr> {
+    let bits = |input| bits(named, input);
     let and = map(symbol("&&"), |()| Operator::Logical(Logical::And));
     let or = map(symbol("||"), |()| Operator::Logical(Logical::Or));
     let equality = |equality| move |()| Operator::Equality(equality);
@@ -1298,36 +1360,9 @@ fn operators(named: Rule<Kind>, input: Input<'_>) -> Parsed<'_, Expr> {
             right: Box::new(right),
         },
     };
-    let multiplying = either((
-        map(symbol("*"), |()| Arithmetic::Multiply),
-        map(symbol("/"), |()| Arithmetic::Divide(Division::Quotient)),
-        map(symbol("%"), |()| Arithmetic::Divide(Division::Remainder)),
-    ));
-    let adding = either((
-        map(symbol("+"), |()| Arithmetic::Add),
-        map(symbol("-"), |()| Arithmetic::Subtract),
-    ));
-    let calculation = |left: Expr, (operator, right)| Expr {
-        line: left.line,
-        kind: Kind::Arithmetic {
-            operator,
-            left: Box::new(left),
-            right: Box::new(right),
-        },
-    };
-    let product = chain(
-        &unary,
-        many(sequence((multiplying, &unary), identity)),
-        calculation,
-    );
-    let sum = chain(
-        &product,
-        many(sequence((adding, &product), identity)),
-        calculation,
-    );
     let comparison = chain(
-        &sum,
-        optional(sequence((comparing, &sum), identity)),
+        &bits,
+        optional(sequence((comparing, &bits), identity)),
         binary,
     );
     let conjunction = chain(

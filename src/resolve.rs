@@ -3209,8 +3209,6 @@ mod tests {
             ("fn f() -> bool { !{ let a = b; a } }", "name", "b"),
             ("fn f() -> bool { !{ let a = true; b } }", "name", "b"),
             ("fn f() -> bool { ({ let a = true; a }) == a }", "name", "a"),
-            ("fn f(a: u8) -> u8 { !a }", "operator on an integer", "!"),
-            ("fn f() -> u8 { !1 }", "operator on an integer", "!"),
             ("fn f() -> bool { true < false }", "ordering of", "bool"),
             (
                 r#"fn f() -> bool { &"a" == b }"#,
@@ -3372,6 +3370,21 @@ mod tests {
             let found = &program.functions[0].body.statements[0];
             let is_expected = matches!(found, Statement::Let(Let { init: Some(found), .. }) if *found == expected);
             assert!(is_expected, "{body}");
+        }
+    }
+
+    #[test]
+    fn when_resolve_with_not_then_returns_the_type_of_the_value() {
+        let cases = [
+            ("!a", Type::Integer(Integer::U8)),
+            ("!&a", Type::Integer(Integer::U8)),
+            ("!1", Type::Integer(Integer::I32)),
+            ("!b", Type::Bool),
+        ];
+        for (value, expected) in cases {
+            let source = format!("fn f(a: u8, b: &bool) {{ let c = {value}; }}");
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
+            assert_eq!(program.functions[0].locals[2].ty, expected, "{value}");
         }
     }
 

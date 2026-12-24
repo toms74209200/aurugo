@@ -31,7 +31,8 @@ mod tests {
     use crate::at_least_one::AtLeastOne;
     use crate::error::Reason;
     use crate::primitive::{
-        Arithmetic, Division, Ending, Equality, Limit, Logical, Operator, Ordering, Sign, Stream,
+        Arithmetic, Bitwise, Division, Ending, Equality, Limit, Logical, Operator, Ordering, Sign,
+        Stream,
     };
     use crate::syntax::{
         Argument, Arm, Block, Bound, BoundArgument, Bounded, Capture, Content, Definition,
@@ -316,7 +317,6 @@ mod tests {
             ("fn f() { _ = a; }", "_", "an expression"),
             ("fn f() -> bool { let (a, b) = c; true }", ",", ")"),
             ("fn f() -> bool { 'a' }", "'a'", "an expression"),
-            ("fn f() -> bool { a & b }", "&", "}"),
             ("fn f() -> bool { a == 1.0 }", "1.0", "an expression"),
             ("fn f() -> bool { a == | b }", "|", "an expression"),
             ("fn f() -> bool { loop }", "}", "{"),
@@ -543,6 +543,9 @@ mod tests {
             ("*=", Arithmetic::Multiply),
             ("/=", Arithmetic::Divide(Division::Quotient)),
             ("%=", Arithmetic::Divide(Division::Remainder)),
+            ("&=", Arithmetic::Bitwise(Bitwise::And)),
+            ("|=", Arithmetic::Bitwise(Bitwise::Or)),
+            ("^=", Arithmetic::Bitwise(Bitwise::ExclusiveOr)),
         ];
         for (symbol, operator) in cases {
             let file = parse(0, &format!("fn f() {{ a {symbol} b }}")).unwrap();
@@ -2079,6 +2082,47 @@ mod tests {
             ),
             ("-a * b", calculated(Arithmetic::Multiply, negative, b())),
             ("a + b < b - c", less),
+        ];
+        for (text, expected) in cases {
+            let functions = parse(0, &format!("fn f() -> i8 {{ {text} }}"))
+                .unwrap()
+                .items
+                .functions;
+            assert_eq!(functions[0].item.body.value, Some(expected), "{text}");
+        }
+    }
+
+    #[test]
+    fn when_parse_with_bitwise_operators_then_returns_the_grouping_of_rust() {
+        let expr = |kind| Box::new(Expr { line: 1, kind });
+        let [a, b, c] = ["a", "b", "c"].map(|name| move || expr(Kind::Local(name.to_string())));
+        let calculated = |operator, left, right| {
+            expr(Kind::Arithmetic {
+                operator,
+                left,
+                right,
+            })
+        };
+        let and = |left, right| calculated(Arithmetic::Bitwise(Bitwise::And), left, right);
+        let or = |left, right| calculated(Arithmetic::Bitwise(Bitwise::Or), left, right);
+        let different =
+            |left, right| calculated(Arithmetic::Bitwise(Bitwise::ExclusiveOr), left, right);
+        let sum = calculated(Arithmetic::Add, b(), c());
+        let equal = expr(Kind::Binary {
+            operator: Operator::Equality(Equality::Equal),
+            left: or(a(), b()),
+            right: and(b(), c()),
+        });
+        let cases = [
+            ("a & b + c", and(a(), sum)),
+            ("a ^ b & c", different(a(), and(b(), c()))),
+            ("a & b ^ c", different(and(a(), b()), c())),
+            ("a | b ^ c", or(a(), different(b(), c()))),
+            ("a ^ b | c", or(different(a(), b()), c())),
+            ("(a | b) & c", and(or(a(), b()), c())),
+            ("a | b == b & c", equal),
+            ("a & &b", and(a(), expr(Kind::Borrow(b())))),
+            ("!a & b", and(expr(Kind::Not(a())), b())),
         ];
         for (text, expected) in cases {
             let functions = parse(0, &format!("fn f() -> i8 {{ {text} }}"))

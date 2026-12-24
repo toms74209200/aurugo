@@ -9,7 +9,7 @@ use std::collections::HashSet;
 use crate::error::{Error, Reason};
 use crate::library::Constructor;
 use crate::names::ExportedName;
-use crate::primitive::{Ability, Arithmetic, Derived, Division, Integer, Operator, Sign};
+use crate::primitive::{Ability, Arithmetic, Bitwise, Derived, Division, Integer, Operator, Sign};
 use crate::program::{
     Base, Block, Call, Callee, Constructed, Control, Expr, Failure, Function, FunctionId, Invoked,
     Kind, Local, LocalId, Lookup, ParameterId, PassedFunctions, Passing, Receiver, Statement,
@@ -127,6 +127,9 @@ fn symbol(operator: Arithmetic) -> &'static str {
         Arithmetic::Multiply => "*",
         Arithmetic::Divide(Division::Quotient) => "/",
         Arithmetic::Divide(Division::Remainder) => "%",
+        Arithmetic::Bitwise(Bitwise::And) => "&",
+        Arithmetic::Bitwise(Bitwise::Or) => "|",
+        Arithmetic::Bitwise(Bitwise::ExclusiveOr) => "^",
     }
 }
 
@@ -725,10 +728,15 @@ impl<'a> Inference<'a> {
         let (_, value) = self.unknowns.behind(operand);
         let reason = match (operator, value) {
             (_, Value::Open(_) | Value::Integer(_) | Value::OpenInteger(_))
-            | (Arithmetic::Add, Value::String) => return Ok(value),
-            (_, Value::Parameter(id)) if self.ability(id) == Ability::Calculated => {
-                return Ok(value);
-            }
+            | (Arithmetic::Add, Value::String)
+            | (Arithmetic::Bitwise(_), Value::Bool) => return Ok(value),
+            (
+                Arithmetic::Add
+                | Arithmetic::Subtract
+                | Arithmetic::Multiply
+                | Arithmetic::Divide(_),
+                Value::Parameter(id),
+            ) if self.ability(id) == Ability::Calculated => return Ok(value),
             (_, Value::Parameter(id)) => Reason::Meaning {
                 construct: "calculation with",
                 name: self.parameters[id.0].name.written().to_string(),
@@ -1296,13 +1304,10 @@ impl<'a> Inference<'a> {
             syntax::Kind::Not(operand) => {
                 let operand = self.expr(operand, None)?;
                 match self.unknowns.behind(operand.ty).1 {
-                    Value::Bool => Ok(Expr {
-                        ty: bool,
+                    value @ (Value::Bool | Value::Integer(_) | Value::OpenInteger(_)) => Ok(Expr {
+                        ty: Inferred::Value(value),
                         kind: Kind::Not(Box::new(operand)),
                     }),
-                    Value::Integer(_) | Value::OpenInteger(_) => {
-                        unsupported("operator on an integer", "!")
-                    }
                     Value::Str
                     | Value::String
                     | Value::Defined(..)
