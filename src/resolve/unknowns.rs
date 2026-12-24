@@ -164,11 +164,6 @@ fn solved<N: Copy>(findings: &[Finding<N>], fallback: N) -> Vec<N> {
     })
 }
 
-pub(crate) enum OpenNumbers {
-    FitEveryType,
-    FitTheFallback,
-}
-
 struct Argument<'a> {
     origin: Origin<'a>,
     ty: Option<Inferred>,
@@ -459,49 +454,24 @@ impl<'a> Unknowns<'a> {
         }
     }
 
-    pub(crate) fn fits(&self, found: Inferred, ty: &Type, open: &OpenNumbers) -> bool {
-        let inside = |slot, ty: &Type| {
-            let found = Inferred::Value(Value::Open(slot));
-            self.fits(found, ty, open)
+    pub(crate) fn inside(&self, ty: Inferred) -> Vec<Inferred> {
+        let slots = match self.found(ty) {
+            Inferred::Reference(inside)
+            | Inferred::MutableReference(inside)
+            | Inferred::Value(Value::Option(inside) | Value::Vec(inside) | Value::Slice(inside)) => {
+                vec![inside]
+            }
+            Inferred::Value(Value::Result(first, second) | Value::HashMap(first, second)) => {
+                vec![first, second]
+            }
+            Inferred::Value(Value::Tuple(parts)) => parts.slots().into_iter().collect(),
+            Inferred::Value(Value::Defined(_, arguments)) => arguments.slots().collect(),
+            Inferred::Value(_) => Vec::new(),
         };
-        match (self.found(found), ty) {
-            (Inferred::Value(Value::Open(_)), _)
-            | (_, Type::Parameter(_))
-            | (Inferred::Value(Value::Bool), Type::Bool)
-            | (Inferred::Value(Value::Char), Type::Char)
-            | (Inferred::Value(Value::Str), Type::Str)
-            | (Inferred::Value(Value::String), Type::String)
-            | (Inferred::Value(Value::Unit), Type::Unit) => true,
-            (Inferred::Value(Value::OpenInteger(_)), Type::Integer(integer)) => match open {
-                OpenNumbers::FitEveryType => true,
-                OpenNumbers::FitTheFallback => *integer == Integer::FALLBACK,
-            },
-            (Inferred::Value(Value::OpenFloat(_)), Type::Float(float)) => match open {
-                OpenNumbers::FitEveryType => true,
-                OpenNumbers::FitTheFallback => *float == Float::FALLBACK,
-            },
-            (Inferred::Value(Value::Float(found)), Type::Float(float)) => found == *float,
-            (Inferred::Value(Value::Integer(found)), Type::Integer(integer)) => found == *integer,
-            (Inferred::Value(Value::Defined(found, slots)), Type::Defined(id, arguments)) => {
-                let mut arguments = slots.slots().zip(arguments);
-                found == *id && arguments.all(|(slot, ty)| inside(slot, ty))
-            }
-            (Inferred::Value(Value::Tuple(slots)), Type::Tuple(parts)) => {
-                let mut inside_of = slots.slots().into_iter().zip(parts.iter());
-                slots.more.count == parts.more.len() && inside_of.all(|(slot, ty)| inside(slot, ty))
-            }
-            (Inferred::Value(Value::Object(found)), Type::Object(id)) => found == *id,
-            (Inferred::Reference(found), Type::Reference(ty))
-            | (Inferred::MutableReference(found), Type::MutableReference(ty))
-            | (Inferred::Value(Value::Option(found)), Type::Option(ty))
-            | (Inferred::Value(Value::Vec(found)), Type::Vec(ty))
-            | (Inferred::Value(Value::Slice(found)), Type::Slice(ty)) => inside(found, ty),
-            (Inferred::Value(Value::Result(first, second)), Type::Result(left, right))
-            | (Inferred::Value(Value::HashMap(first, second)), Type::HashMap(left, right)) => {
-                inside(first, left) && inside(second, right)
-            }
-            _ => false,
-        }
+        let slots = slots.into_iter();
+        slots
+            .map(|slot| Inferred::Value(Value::Open(slot)))
+            .collect()
     }
 
     pub(crate) fn equate(&mut self, left: Inferred, right: Inferred) -> Result<(), Mismatch> {

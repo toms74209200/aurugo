@@ -12,7 +12,9 @@ use crate::resolve::inference::conditions::Tested;
 use crate::resolve::inference::matching::{Matched, Whole, in_order};
 use crate::resolve::inference::references::OpenPlace;
 use crate::resolve::inference::unsettled::Unsettled;
-use crate::resolve::inference::{ByPath, Inference, OpenExpr, OpenField, common, positions};
+use crate::resolve::inference::{
+    ByPath, Inference, MethodOf, OpenExpr, OpenField, common, positions,
+};
 use crate::resolve::unknowns::{Inferred, Unknown, Value, Within};
 use crate::resolve::{CalledFunction, ty, written_tuple};
 use crate::syntax;
@@ -837,16 +839,37 @@ impl<'a> Inference<'a> {
                 let target = (CalledFunction::Function(function), None);
                 self.called_with(line, called, target, arguments)
             }
-            ByPath::Associated(associated, of) => {
+            ByPath::OfType(id, of) => {
                 let item = self.types.item(&of.name);
                 let written = self.written((&item, &of.name), &of.arguments)?;
-                let slots = self.instance(line, associated.owner.ty, written);
-                let of = Value::Defined(associated.owner.ty, slots);
-                let target = CalledFunction::Associated(associated);
-                let target = (target, Some(Inferred::Value(of)));
-                self.called_with(line, called, target, arguments)
+                let associated = self.function_of_type(line, (id, written), &called.name.text)?;
+                let of = Value::Defined(id, self.instance(line, id, written));
+                let of = Some(Inferred::Value(of));
+                let method = match (
+                    associated.method(),
+                    associated.owner.belonging.implemented(),
+                ) {
+                    (None, _) => {
+                        let target = (CalledFunction::Associated(associated), of);
+                        return self.called_with(line, called, target, arguments);
+                    }
+                    (Some(_), Some(id)) => MethodOf::Trait(id),
+                    (Some(method), None) => MethodOf::Type(method),
+                };
+                self.method_by_path(line, called, (method, of), arguments)
             }
-            ByPath::Method(method) => self.method_by_path(line, called, method, arguments),
+            ByPath::OfParameter(id) => {
+                let of = Some(Inferred::Value(Value::Parameter(id)));
+                self.method_by_path(line, called, (MethodOf::Parameter, of), arguments)
+            }
+            ByPath::OfTrait(id, written) => {
+                let written = written.map(|written| ty(self.types, written)).transpose()?;
+                let of = written.map(|written| {
+                    let within = Within::Function;
+                    self.unknowns.declared(line, &written, within)
+                });
+                self.method_by_path(line, called, (MethodOf::Trait(id), of), arguments)
+            }
         }
     }
 

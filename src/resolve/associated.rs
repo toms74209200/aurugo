@@ -7,8 +7,9 @@ use crate::resolve::generics::{BoundedParameter, bounds, grouped};
 use crate::resolve::names::{NamedItem, Names, Namespace};
 use crate::resolve::{
     AllItems, Associated, Belonging, Conversion, Declaration, DeclaredFunction, DeclaredMethod,
-    DeclaredTrait, Header, Own, Owner, Signature, Source, Types, WrittenMethod, WrittenTrait,
-    generics, repeated, ty, value_type, without_mutable,
+    DeclaredTrait, Header, Implementor, Own, Owner, Signature, Source, Types,
+    WrittenImplementation, WrittenMethod, WrittenTrait, generics, repeated, ty, value_type,
+    without_mutable,
 };
 use crate::syntax;
 
@@ -151,18 +152,16 @@ pub(super) fn traits<'a>(types: Types<'a>) -> Result<Vec<DeclaredTrait<'a>>, Err
     traits.collect()
 }
 
-pub(super) fn functions<'a>(
+pub(super) fn implementations<'a>(
     types: Types<'_>,
-    declarations: &[Declaration<'_>],
-    traits: &[DeclaredTrait<'a>],
     source: &AllItems<'a>,
-) -> Result<Vec<(Source<'a>, Associated)>, Error> {
+) -> Result<Vec<WrittenImplementation<'a>>, Error> {
     let implementations = source.implementations.iter();
     let implementations = implementations.filter(|(module, implementation)| {
         let types = types.at(*module);
         converted(types, implementation).is_none()
     });
-    let functions = implementations.map(|&(module, implementation)| {
+    let implementations = implementations.map(|&(module, source)| {
         let types = types.at(module);
         let unsupported = |construct, name: &syntax::QualifiedName| {
             let line = name.line;
@@ -170,7 +169,7 @@ pub(super) fn functions<'a>(
             let reason = Reason::Meaning { construct, name };
             Error { line, reason }
         };
-        let implemented = implementation.implemented.as_ref();
+        let implemented = source.implemented.as_ref();
         let implemented = implemented.map(|syntax::NamedType { name, arguments }| {
             match (types.item(name), arguments.as_slice()) {
                 (NamedItem::Trait(id), []) => Ok(id),
@@ -178,21 +177,49 @@ pub(super) fn functions<'a>(
             }
         });
         let implemented = implemented.transpose()?;
-        let parameters = generics::parameters(types, bounds(&[&implementation.generics])?, &[])?;
-        let typed = Types {
+        let parameters = generics::parameters(types, bounds(&[&source.generics])?, &[])?;
+        let types = Types {
             parameters: &parameters,
             ..types
         };
-        let syntax::NamedType { name, arguments } = &implementation.of;
-        let of = value_type(typed, name, arguments)?;
-        let Some(Type::Defined(ty, arguments)) = of else {
+        let syntax::NamedType { name, arguments } = &source.of;
+        let Some(Type::Defined(ty, arguments)) = value_type(types, name, arguments)? else {
             return Err(unsupported("impl block for", name));
         };
-        let own = Some(Own {
-            ty,
-            arguments: &arguments,
-        });
-        let types = Types { own, ..types };
+        Ok(WrittenImplementation {
+            module,
+            source,
+            implemented,
+            of: Implementor {
+                ty,
+                parameters,
+                arguments,
+            },
+        })
+    });
+    implementations.collect()
+}
+
+pub(super) fn functions<'a>(
+    types: Types<'_>,
+    declarations: &[Declaration<'_>],
+    traits: &[DeclaredTrait<'a>],
+    implementations: &[WrittenImplementation<'a>],
+) -> Result<Vec<(Source<'a>, Associated)>, Error> {
+    let functions = implementations.iter().map(|implementation| {
+        let WrittenImplementation {
+            module,
+            source: implementation,
+            implemented,
+            of,
+        } = implementation;
+        let (module, implemented) = (*module, *implemented);
+        let Implementor { ty, arguments, .. } = of;
+        let own = Some(Own { ty: *ty, arguments });
+        let types = Types {
+            own,
+            ..types.at(module)
+        };
         let declaration = &declarations[ty.0];
 
         let names = implemented.into_iter();
@@ -237,12 +264,10 @@ pub(super) fn functions<'a>(
                 let generics = [&implementation.generics, &source.signature.generics];
                 let (parameters, signature) =
                     Signature::generic(types, declarations, &generics, &source)?;
-                let position = declaration.receiver_position(&arguments, &parameters);
+                let position = declaration.receiver_position(arguments, &parameters);
                 let owner = Owner {
                     belonging,
-                    ty,
-                    parameters: implementation.generics.parameters.len(),
-                    arguments: arguments.clone(),
+                    of: of.clone(),
                     receiver: receiver.map(|receiver| (receiver, position)),
                 };
                 let name = match (owner.receiver, names.get(rust_name)) {

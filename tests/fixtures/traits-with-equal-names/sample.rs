@@ -232,3 +232,161 @@ pub fn of_instances(a: u32) -> u32 {
     let other = Held { value: a > 2 };
     own.go() * 100 + other.go() + other.name()
 }
+
+trait Named {
+    fn named(&self) -> u32;
+}
+
+#[derive(Clone, Copy)]
+struct Label {
+    number: u32,
+}
+
+struct Secret {
+    number: u32,
+}
+
+struct Wrapped<T> {
+    inside: T,
+}
+
+impl Named for Label {
+    fn named(&self) -> u32 {
+        self.number + 1
+    }
+}
+
+impl<T: Named> Named for Wrapped<T> {
+    fn named(&self) -> u32 {
+        self.inside.named() * 2
+    }
+}
+
+struct Crate<T> {
+    content: T,
+}
+
+trait Weigh {
+    fn weigh(&self) -> u32;
+
+    fn weigh_twice(&self) -> u32 {
+        self.weigh() * 2
+    }
+}
+
+trait Measure {
+    fn weigh(&self) -> u32;
+
+    fn measured(&self) -> u32 {
+        self.weigh() + 5
+    }
+}
+
+trait Count {
+    fn weigh(&self) -> u32;
+}
+
+impl<T: Copy> Weigh for Crate<T> {
+    fn weigh(&self) -> u32 {
+        1
+    }
+}
+
+impl Weigh for Crate<Secret> {
+    fn weigh(&self) -> u32 {
+        self.content.number + 10
+    }
+}
+
+impl Measure for Crate<String> {
+    fn weigh(&self) -> u32 {
+        self.content.len() as u32 + 100
+    }
+}
+
+impl<T> Crate<Vec<T>>
+where
+    T: Clone + PartialEq,
+{
+    fn weigh(&self) -> u32 {
+        self.content.len() as u32 + 1000
+    }
+}
+
+impl Count for Crate<Vec<Secret>> {
+    fn weigh(&self) -> u32 {
+        self.content.len() as u32 + 2000
+    }
+}
+
+pub fn of_copied_types(a: u32) -> u32 {
+    let text = Crate {
+        content: String::from("ab"),
+    };
+    let label = Crate {
+        content: Label { number: a },
+    };
+    let secret = Crate {
+        content: Secret { number: a },
+    };
+    let own = text.weigh() + label.weigh() * 1000 + secret.weigh() * 10000;
+    own + text.measured() + label.weigh_twice() * 1000 + secret.weigh_twice() * 1000000
+}
+
+pub fn of_types_in_a_path(a: u32) -> u32 {
+    let label = Crate {
+        content: Label { number: a },
+    };
+    let secret = Crate {
+        content: Secret { number: a },
+    };
+    let own = Weigh::weigh(&label) + Crate::<Secret>::weigh(&secret) * 10;
+    let secrets = Some(secret);
+    let labels = Some(label);
+    let of_secrets = secrets.map(|kept| <Crate<Secret> as Weigh>::weigh(&kept));
+    let of_labels = labels.map(|kept| Weigh::weigh_twice(&kept));
+    own + of_secrets.unwrap_or(0) * 1000 + of_labels.unwrap_or(0) * 100000
+}
+
+pub fn of_types_inside(a: u32) -> u32 {
+    let numbers = Crate { content: vec![a] };
+    let secrets = Crate {
+        content: vec![Secret { number: a }],
+    };
+    let mut open = Crate { content: 250 };
+    let copied = open.weigh();
+    for _ in 0..a {
+        open.content = open.content ^ (open.content << 1);
+    }
+    let left: u8 = open.content;
+    numbers.weigh() + secrets.weigh() * 10 + copied * 100000 + left as u32 * 1000000
+}
+
+struct Shelf<T> {
+    held: T,
+}
+
+impl<T: Named> Weigh for Shelf<T> {
+    fn weigh(&self) -> u32 {
+        self.held.named()
+    }
+}
+
+impl<T> Measure for Shelf<Wrapped<T>> {
+    fn weigh(&self) -> u32 {
+        7
+    }
+}
+
+fn weigh_any<T: Named>(held: T) -> u32 {
+    Shelf { held }.weigh()
+}
+
+pub fn of_bounds_through_impls(a: u32) -> u32 {
+    let label = Label { number: a };
+    let secret = Wrapped {
+        inside: Secret { number: a },
+    };
+    let own = Shelf { held: label }.weigh() + Shelf { held: secret }.weigh() * 100;
+    own + weigh_any(label) * 1000
+}

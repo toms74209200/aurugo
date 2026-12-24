@@ -18,6 +18,10 @@ func main() {
 		{"first_by_change", sample.FirstByChange},
 		{"first_in_scope", sample.FirstInScope},
 		{"of_instances", sample.OfInstances},
+		{"of_copied_types", sample.OfCopiedTypes},
+		{"of_types_in_a_path", sample.OfTypesInAPath},
+		{"of_types_inside", sample.OfTypesInside},
+		{"of_bounds_through_impls", sample.OfBoundsThroughImpls},
 	}
 	for a := range uint32(8) {
 		for _, function := range functions {
