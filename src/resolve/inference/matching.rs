@@ -1516,6 +1516,19 @@ mod tests {
     }
 
     #[test]
+    fn when_matching_with_guard_that_is_never_reached_then_returns_no_binding_only_it_reads() {
+        let programs = ["_ => 0", "_ => 0, _ if c > 1 => 1"].map(|arms| {
+            let source = format!(
+                "fn f(a: Option<u8>, b: u8) -> u8 {{
+                    match a {{ Some(c) => match b {{ {arms} }}, None => 2 }}
+                }}"
+            );
+            resolve(&parse(0, &source).unwrap().items.into()).unwrap()
+        });
+        assert_eq!(programs[0], programs[1]);
+    }
+
+    #[test]
     fn when_matching_with_guard_after_alternatives_then_returns_program_if_it_runs_once() {
         let cases = [
             ("u8", "0 | 1 if g()"),
