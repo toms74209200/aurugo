@@ -839,10 +839,11 @@ impl<'a> Inference<'a> {
                 let target = (CalledFunction::Function(function), None);
                 self.called_with(line, called, target, arguments)
             }
-            ByPath::OfType(id, of) => {
+            ByPath::OfType(id, functions, of) => {
                 let item = self.types.item(&of.name);
                 let written = self.written((&item, &of.name), &of.arguments)?;
-                let associated = self.function_of_type(line, (id, written), &called.name.text)?;
+                let found = (functions, written);
+                let associated = self.function_of_type(line, found, &called.name.text)?;
                 let of = Value::Defined(id, self.instance(line, id, written));
                 let of = Some(Inferred::Value(of));
                 let method = match (

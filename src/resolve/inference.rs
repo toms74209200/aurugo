@@ -39,7 +39,7 @@ use crate::resolve::unknowns::{
     Value, Within,
 };
 use crate::resolve::{
-    CalledFunction, Conversion, Declaration, DeclaredFunction, Field, HASH_MAP, Header,
+    Associated, CalledFunction, Conversion, Declaration, DeclaredFunction, Field, HASH_MAP, Header,
     Implementor, Inside, Items, Method, Own, Owner, PathTarget, Signature, Source, Types, Variant,
     float, integer, ty, type_of_item,
 };
@@ -222,7 +222,7 @@ fn str_method(name: &str) -> Option<(StrMethod, Value)> {
 
 enum ByPath<'a, 's> {
     Function(&'a DeclaredFunction),
-    OfType(TypeId, &'s syntax::NamedType),
+    OfType(TypeId, AtLeastOne<&'a Associated>, &'s syntax::NamedType),
     OfParameter(ParameterId),
     OfTrait(TraitId, Option<&'s syntax::Type>),
 }
@@ -798,8 +798,8 @@ impl<'a> Inference<'a> {
                 ByPath::Function(&self.items.functions[index])
             }
             PathTarget::Inside(NamedItem::Defined(ty), of) => {
-                self.functions_of_type(ty, name).first()?;
-                ByPath::OfType(ty, of)
+                let functions = AtLeastOne::new(self.functions_of_type(ty, name))?;
+                ByPath::OfType(ty, functions, of)
             }
             PathTarget::Inside(NamedItem::Trait(id), _) => {
                 self.items.methods.get(&(id, name))?;

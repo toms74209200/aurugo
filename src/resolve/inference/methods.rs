@@ -1,5 +1,6 @@
 use std::cmp::Reverse;
 
+use crate::at_least_one::AtLeastOne;
 use crate::error::{Error, Reason};
 use crate::primitive::{Arithmetic, Derived};
 use crate::program::{
@@ -63,11 +64,8 @@ struct Candidate<'a, O> {
 fn first<'a, O: Ord>(
     line: usize,
     name: &str,
-    candidates: Vec<Candidate<'a, O>>,
-) -> Result<Option<&'a Associated>, Error> {
-    if candidates.is_empty() {
-        return Ok(None);
-    }
+    candidates: AtLeastOne<Candidate<'a, O>>,
+) -> Result<&'a Associated, Error> {
     let possible = candidates.iter();
     let possible = possible.filter(|candidate| candidate.fit > Fit::No);
     let count = possible.clone().count();
@@ -78,7 +76,7 @@ fn first<'a, O: Ord>(
             construct: "choice between impls with the method",
             name: name.to_string(),
         },
-        Some(first) => return Ok(Some(first.associated)),
+        Some(first) => return Ok(first.associated),
     };
     Err(Error { line, reason })
 }
@@ -336,8 +334,10 @@ impl<'a> Inference<'a> {
                         associated,
                     })
                 });
-                let first = first(line, name, candidates.collect())?;
-                Ok(first.and_then(Associated::method))
+                let Some(candidates) = AtLeastOne::new(candidates) else {
+                    return Ok(None);
+                };
+                Ok(first(line, name, candidates)?.method())
             }
             Value::Object(id) => self.method_of_trait(line, value, (id, name)),
             Value::Parameter(id) => {
@@ -354,19 +354,16 @@ impl<'a> Inference<'a> {
     pub(super) fn function_of_type(
         &self,
         line: usize,
-        (id, written): (TypeId, Option<Inferred>),
+        (functions, written): (AtLeastOne<&'a Associated>, Option<Inferred>),
         name: &str,
     ) -> Result<&'a Associated, Error> {
         let written = written.map(|written| self.unknowns.behind(written));
-        let functions = self.functions_of_type(id, name).into_iter();
         let candidates = functions.map(|associated| Candidate {
             fit: written.map_or(Fit::Yes, |(_, of)| self.fit_of(of, &associated.owner.of)),
             order: associated.owner.belonging.implemented().is_some(),
             associated,
         });
-        let first = first(line, name, candidates.collect())?;
-        let reason = Reason::Types;
-        first.ok_or(Error { line, reason })
+        first(line, name, candidates)
     }
 
     pub(super) fn functions_of_type(&self, id: TypeId, name: &str) -> Vec<&'a Associated> {
@@ -397,8 +394,10 @@ impl<'a> Inference<'a> {
                     order: (),
                     associated,
                 });
-                let first = first(line, name, candidates.collect())?;
-                Ok(first.and_then(Associated::method))
+                let Some(candidates) = AtLeastOne::new(candidates) else {
+                    return Ok(None);
+                };
+                Ok(first(line, name, candidates)?.method())
             }
             (Value::Parameter(_), Some(itself)) => self.method_of_trait(line, itself, (of, name)),
             (Value::Object(_) | Value::Parameter(_), _) => {
