@@ -209,7 +209,7 @@ mod tests {
         for (signature, body, expected) in cases {
             let source = format!(
                 "struct S(u8); #[derive(Clone, Copy)] struct P {{ a: u8, b: u8 }} impl P {{ fn add(&mut self, c: u8) {{ self.a += c; }} }}
-                fn q(mut a: impl FnMut() -> u8) -> u8 {{ a() }} fn h(a: u8) -> u8 {{ a }} fn w(a: u8) {{}} fn n2(a: u8, b: u8) -> u8 {{ a }}
+                fn q(mut a: impl FnMut() -> u8) -> u8 {{ a() }} fn h(a: u8) -> u8 {{ a }} fn w(a: u8) {{}} fn i<T>(a: impl Fn(u8) -> T) {{}} fn n2(a: u8, b: u8) -> u8 {{ a }}
                 fn t(a: impl Fn(u8) -> u8) {{}} fn u(a: impl FnMut(u8)) {{}}
                 fn f{signature} {{ {body} }}"
             );
@@ -259,11 +259,24 @@ mod tests {
                 "var b Option[Option[uint8]] = mapOption(o, func(value uint8) Option[uint8] { return Some(value) })
                         _ = b",
             ),
+            (
+                "(n: u8)",
+                "let b = |a: u8| w(a); i(b); i(&b);",
+                "var b func(uint8) = W
+                        I(func(value uint8) struct{} {
+                            b(value)
+                            return struct{}{}
+                        })
+                        I(func(value uint8) struct{} {
+                            b(value)
+                            return struct{}{}
+                        })",
+            ),
         ];
         for (signature, body, expected) in cases {
             let source = format!(
                 "struct S(u8); #[derive(Clone, Copy)] struct P {{ a: u8, b: u8 }} impl P {{ fn add(&mut self, c: u8) {{ self.a += c; }} }}
-                fn q(mut a: impl FnMut() -> u8) -> u8 {{ a() }} fn h(a: u8) -> u8 {{ a }} fn w(a: u8) {{}} fn n2(a: u8, b: u8) -> u8 {{ a }}
+                fn q(mut a: impl FnMut() -> u8) -> u8 {{ a() }} fn h(a: u8) -> u8 {{ a }} fn w(a: u8) {{}} fn i<T>(a: impl Fn(u8) -> T) {{}} fn n2(a: u8, b: u8) -> u8 {{ a }}
                 fn t(a: impl Fn(u8) -> u8) {{}} fn u(a: impl FnMut(u8)) {{}}
                 fn f{signature} {{ {body} }}"
             );
@@ -477,7 +490,7 @@ mod tests {
         for (signature, body, expected) in cases {
             let source = format!(
                 "struct S(u8); #[derive(Clone, Copy)] struct P {{ a: u8, b: u8 }} impl P {{ fn add(&mut self, c: u8) {{ self.a += c; }} }}
-                fn q(mut a: impl FnMut() -> u8) -> u8 {{ a() }} fn h(a: u8) -> u8 {{ a }} fn w(a: u8) {{}} fn n2(a: u8, b: u8) -> u8 {{ a }}
+                fn q(mut a: impl FnMut() -> u8) -> u8 {{ a() }} fn h(a: u8) -> u8 {{ a }} fn w(a: u8) {{}} fn i<T>(a: impl Fn(u8) -> T) {{}} fn n2(a: u8, b: u8) -> u8 {{ a }}
                 fn t(a: impl Fn(u8) -> u8) {{}} fn u(a: impl FnMut(u8)) {{}}
                 fn f{signature} {{ {body} }}"
             );
@@ -741,7 +754,7 @@ mod tests {
         for (signature, body, expected) in cases {
             let source = format!(
                 "struct S(u8); #[derive(Clone, Copy)] struct P {{ a: u8, b: u8 }} impl P {{ fn add(&mut self, c: u8) {{ self.a += c; }} }}
-                fn q(mut a: impl FnMut() -> u8) -> u8 {{ a() }} fn h(a: u8) -> u8 {{ a }} fn w(a: u8) {{}} fn n2(a: u8, b: u8) -> u8 {{ a }}
+                fn q(mut a: impl FnMut() -> u8) -> u8 {{ a() }} fn h(a: u8) -> u8 {{ a }} fn w(a: u8) {{}} fn i<T>(a: impl Fn(u8) -> T) {{}} fn n2(a: u8, b: u8) -> u8 {{ a }}
                 fn t(a: impl Fn(u8) -> u8) {{}} fn u(a: impl FnMut(u8)) {{}}
                 fn f{signature} {{ {body} }}"
             );
@@ -798,7 +811,7 @@ mod tests {
         for (signature, body, expected) in cases {
             let source = format!(
                 "struct S(u8); #[derive(Clone, Copy)] struct P {{ a: u8, b: u8 }} impl P {{ fn add(&mut self, c: u8) {{ self.a += c; }} }}
-                fn q(mut a: impl FnMut() -> u8) -> u8 {{ a() }} fn h(a: u8) -> u8 {{ a }} fn w(a: u8) {{}} fn n2(a: u8, b: u8) -> u8 {{ a }}
+                fn q(mut a: impl FnMut() -> u8) -> u8 {{ a() }} fn h(a: u8) -> u8 {{ a }} fn w(a: u8) {{}} fn i<T>(a: impl Fn(u8) -> T) {{}} fn n2(a: u8, b: u8) -> u8 {{ a }}
                 fn t(a: impl Fn(u8) -> u8) {{}} fn u(a: impl FnMut(u8)) {{}}
                 fn f{signature} {{ {body} }}"
             );

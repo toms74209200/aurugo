@@ -165,6 +165,27 @@ impl Inference<'_> {
         Ok(Expr { ty, kind })
     }
 
+    pub(super) fn value_of_local(
+        &mut self,
+        (line, name): (usize, &str),
+        id: LocalId,
+        expected: Option<Inferred>,
+    ) -> Result<OpenExpr, Error> {
+        let found = self.unknowns.found(self.locals[id.0].1);
+        let called = self.expected_function(expected).filter(|expected| {
+            matches!(found, Inferred::Value(Value::Function(slots, _))
+                if slots.result.is_some() != expected.result.is_some())
+        });
+        let Some(called) = called else {
+            return self.moved(line, id);
+        };
+        let text = name.to_string();
+        let path = syntax::Path::from(syntax::Name { line, text });
+        let calling = self.item(&path, called)?;
+        self.moved(line, id)?;
+        Ok(calling)
+    }
+
     pub(super) fn copies(&self) -> Result<Vec<(Copied, Usage)>, Error> {
         let copies = self.captured.iter().map(|captured| {
             let of = captured.copied.of;
@@ -415,6 +436,13 @@ mod tests {
             ("w(|| {});", true),
             ("w(|| { return; });", true),
             ("w(|| n);", true),
+            ("let g = |a: u8| a; t(&g);", true),
+            (
+                "let g = |a: u8| h(a); x(g); x(&g); x(if n == 1 { g } else { g });",
+                true,
+            ),
+            ("let g = |a: u8| m(()); u(g);", true),
+            ("let g = |a: u8| {}; t(g);", false),
             ("t(k); t(S::of); t(m); u(h); w(|| ());", true),
             ("t(h);", false),
             ("u(k);", false),
@@ -431,7 +459,7 @@ mod tests {
             let source = format!(
                 "struct S(u8); impl S {{ fn of(a: u8) -> u8 {{ a }} }}
                 fn t(a: impl Fn(u8) -> u8) {{}} fn u(a: impl FnMut(u8)) {{}} fn w<T>(a: impl FnOnce() -> T) {{ let b: () = v(a()); }}
-                fn v<T>(a: T) {{}} fn h(a: u8) {{}} fn k(a: u8) -> u8 {{ a }} fn m<T>(a: T) -> T {{ a }}
+                fn v<T>(a: T) {{}} fn x<T>(a: impl Fn(u8) -> T) {{}} fn h(a: u8) {{}} fn k(a: u8) -> u8 {{ a }} fn m<T>(a: T) -> T {{ a }}
                 fn f(n: u8, o: Option<u8>, r: Result<u8, u8>) {{\n{body} }}"
             );
             let found = resolve(&parse(0, &source).unwrap().items.into());
@@ -483,6 +511,16 @@ mod tests {
                 "v",
             ),
             (
+                "let a = || {}; let b = &a;\ni(b);",
+                "result other than expected of a referenced",
+                "closure",
+            ),
+            (
+                "let own = move || { n += 1; }; i(own);\ni(own);",
+                copy,
+                "own",
+            ),
+            (
                 "let a =\n|| { v.push(1); v }; loop { a(); v = vec![]; }",
                 assignment,
                 "v",
@@ -521,12 +559,16 @@ mod tests {
             ("let a =\nt;", "function as a value", "t"),
         ];
         for (body, construct, name) in cases {
-            let source =
-                format!("fn t(a: impl FnMut()) {{}} fn f(mut n: u8, mut v: Vec<u8>) {{ {body} }}");
+            let source = format!(
+                "struct Q {{ a: u8 }} struct R {{ n: u8, q: Q }}
+                impl Q {{ fn set(&mut self, a: u8) {{}} fn run(&mut self, a: impl FnMut() -> u8) {{}} }}
+                fn m(a: impl FnMut() -> Vec<u8>, b: u8) {{}} fn i<T>(a: impl FnMut() -> T) {{}}
+                fn t(a: impl FnMut()) {{}} fn f(mut n: u8, mut v: Vec<u8>, mut r: R) {{ {body} }}"
+            );
             let name = name.to_string();
             let reason = Reason::Meaning { construct, name };
             let found = resolve(&parse(0, &source).unwrap().items.into());
-            assert_eq!(found, Err(Error { line: 2, reason }), "{body}");
+            assert_eq!(found, Err(Error { line: 5, reason }), "{body}");
         }
     }
 

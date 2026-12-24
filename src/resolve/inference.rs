@@ -922,6 +922,19 @@ impl<'a> Inference<'a> {
             [(many, found), (few @ 1.., expected)] if few < many => {
                 (Inferred::Value(found), Inferred::Value(expected))
             }
+            [
+                (_, Value::Function(found, _)),
+                (_, Value::Function(expected, _)),
+            ] if found.result.is_some() != expected.result.is_some() => {
+                let construct = "result other than expected of a referenced";
+                let name = "closure".to_string();
+                let reason = Reason::Meaning { construct, name };
+                return Err(Error { line, reason });
+            }
+            [
+                (1.., found @ Value::Function(..)),
+                (0, expected @ Value::Function(..)),
+            ] => (Inferred::Value(found), Inferred::Value(expected)),
             _ => (found, expected),
         };
         let equated = self.unknowns.equate(found, expected);
@@ -1469,11 +1482,12 @@ impl<'a> Inference<'a> {
                         }
                     };
                 };
-                self.moved(line, id)
+                self.value_of_local((line, name), id, expected)
             }
             syntax::Kind::Borrow(operand) => {
                 let expected = match expected.map(|ty| self.unknowns.found(ty)) {
                     Some(Inferred::Reference(to)) => Some(Inferred::Value(Value::Open(to))),
+                    function @ Some(Inferred::Value(Value::Function(..))) => function,
                     _ => None,
                 };
                 let operand = self.expr(operand, expected)?;
