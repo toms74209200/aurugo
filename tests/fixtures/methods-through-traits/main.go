@@ -13,6 +13,7 @@ func main() {
 	}{
 		{"areas", sample.Areas},
 		{"changed_in_order", sample.ChangedInOrder},
+		{"set_by_a_written_type", sample.SetByAWrittenType},
 		{"passed", sample.Passed},
 		{"ends", sample.Ends},
 	}

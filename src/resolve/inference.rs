@@ -229,7 +229,7 @@ enum ByPath<'a, 's> {
 
 enum MethodOf<'a, 's> {
     Type(Method<'a>, &'s syntax::NamedType),
-    Trait(TraitId),
+    Trait(TraitId, Option<&'s syntax::Type>),
     Parameter(Method<'a>, ParameterId),
 }
 
@@ -689,7 +689,7 @@ impl<'a> Inference<'a> {
         let last = path.last.name.text.as_str();
         let (written, meant) = match self.types.target(namespace, path) {
             PathTarget::Item(item) => {
-                let qualifier = path.of.iter().flat_map(|of| of.name.segments());
+                let qualifier = path.qualifier().into_iter();
                 let written = syntax::QualifiedName {
                     line,
                     qualifier: qualifier.map(str::to_string).collect(),
@@ -748,7 +748,7 @@ impl<'a> Inference<'a> {
                 }
                 (written, meant)
             }
-            PathTarget::OfParameter(_) => return Ok(None),
+            PathTarget::OfImplementor(..) | PathTarget::OfParameter(_) => return Ok(None),
         };
         let Some(meant) = meant else {
             return Ok(None);
@@ -805,7 +805,11 @@ impl<'a> Inference<'a> {
             }
             PathTarget::Inside(NamedItem::Trait(id), _) => {
                 self.items.methods.get(&(id, name))?;
-                ByPath::Method(MethodOf::Trait(id))
+                ByPath::Method(MethodOf::Trait(id, None))
+            }
+            PathTarget::OfImplementor(NamedItem::Trait(id), written) => {
+                self.items.methods.get(&(id, name))?;
+                ByPath::Method(MethodOf::Trait(id, Some(written)))
             }
             PathTarget::OfParameter(id) => {
                 let method = self.method_by_name(Value::Parameter(id), Through::Nothing, name)?;
@@ -1406,7 +1410,18 @@ impl<'a> Inference<'a> {
                         && let Inferred::Value(Value::Object(object)) =
                             self.unknowns.found(expected)
                     {
-                        let value = self.expr(inside, Some(expected))?;
+                        let line_inside = inside.line;
+                        let value = match of.arguments.first() {
+                            None => self.expr(inside, Some(expected))?,
+                            Some(written) => {
+                                let written = ty(self.types, written)?;
+                                let within = Within::Function;
+                                let written = self.unknowns.declared(line, &written, within);
+                                let value = self.expr(inside, Some(written))?;
+                                self.same(line_inside, value.ty, written)?;
+                                self.as_expected(line_inside, value, Some(expected))?
+                            }
+                        };
                         if let (0, found @ Value::Open(_)) = self.unknowns.behind(value.ty) {
                             let into = (expected, object);
                             return Ok(self.as_object(inside.line, (value, found), into));

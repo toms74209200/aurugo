@@ -40,8 +40,9 @@ mod tests {
         Closure, ClosureParameter, Condition, Content, Definition, Elements, Expr, Field, Fields,
         Function, FunctionType, Generics, Imported, Init, Kind, Let, Listed, Literal, LoopForm,
         Macro, Matched, Message, Module, ModuleBody, ModuleItems, Name, NamedType, Number, Object,
-        Over, Parameter, ParameterType, Path, Pattern, PatternForm, Piece, QualifiedName, Receiver,
-        Segment, Signature, Statement, Type, Use, Variant, VariantForm, Visibility, Visible,
+        Over, Parameter, ParameterType, Path, PathOwner, Pattern, PatternForm, Piece,
+        QualifiedName, Receiver, Segment, Signature, Statement, Type, Use, Variant, VariantForm,
+        Visibility, Visible,
     };
     use std::hash::{BuildHasher, RandomState};
 
@@ -1791,15 +1792,22 @@ mod tests {
             text: text.to_string(),
         };
         let local = |name: &str| expr(Kind::Local(name.to_string()));
-        let variant = |fields| {
+        let named = |text, arguments| NamedType {
+            name: (name(text), vec![]).into(),
+            arguments,
+        };
+        let value = |text, arguments| Type::Value(Box::new(named(text, arguments)));
+        let of_owner = |of, fields| {
             let path = Path {
-                of: Some(NamedType {
-                    name: (name("E"), vec![]).into(),
-                    arguments: vec![],
-                }),
+                of: Some(of),
                 last: name("A").into(),
             };
             expr(Kind::Path { path, fields })
+        };
+        let variant = |fields| of_owner(PathOwner::Named(named("E", vec![])), fields);
+        let of_implementor = |ty, fields| {
+            let (ty, implemented) = (Box::new(ty), named("E", vec![]));
+            of_owner(PathOwner::Implementor { ty, implemented }, fields)
         };
         let cases = [
             ("E::A", variant(Fields::Unit)),
@@ -1813,9 +1821,13 @@ mod tests {
                 variant(Fields::Named(vec![(name("0"), local("c"))]))
             }),
             ("&E::A", expr(Kind::Borrow(Box::new(variant(Fields::Unit))))),
-            ("<S as E>::A", variant(Fields::Unit)),
-            ("<Vec<S<u8>> as E>::A(b, c)", {
-                variant(Fields::Tuple(vec![local("b"), local("c")]))
+            ("<S as E>::A", {
+                of_implementor(value("S", vec![]), Fields::Unit)
+            }),
+            ("<S<T> as E>::A(b, c)", {
+                let ty = value("S", vec![value("T", vec![])]);
+                let fields = Fields::Tuple(vec![local("b"), local("c")]);
+                of_implementor(ty, fields)
             }),
         ];
         for (text, expected) in cases {
@@ -1843,10 +1855,10 @@ mod tests {
             text: text.to_string(),
         };
         let path = Path {
-            of: Some(NamedType {
+            of: Some(PathOwner::Named(NamedType {
                 name: (name("E"), vec![]).into(),
                 arguments: vec![],
-            }),
+            })),
             last: name("A").into(),
         };
         let kind = Kind::Path {
@@ -1900,10 +1912,10 @@ mod tests {
         let to = |start, limit, end| PatternForm::Range(Range::To { start, limit, end });
         let variant = |fields| PatternForm::Path {
             path: Path {
-                of: Some(NamedType {
+                of: Some(PathOwner::Named(NamedType {
                     name: (name("E"), vec![]).into(),
                     arguments: vec![],
-                }),
+                })),
                 last: name("A").into(),
             },
             fields,
@@ -2000,10 +2012,10 @@ mod tests {
             }),
             ("E::A", variant(Fields::Unit)),
             ("a::E::A", {
-                let of = Some(NamedType {
+                let of = Some(PathOwner::Named(NamedType {
                     name: (name("a"), vec![name("E")]).into(),
                     arguments: vec![],
-                });
+                }));
                 let last = name("A").into();
                 PatternForm::Path {
                     path: Path { of, last },
@@ -2724,14 +2736,14 @@ mod tests {
             let path = Path { of, last };
             Kind::Path { path, fields }
         };
-        let of_module = NamedType {
+        let of_module = PathOwner::Named(NamedType {
             name: (name("a"), vec![name("S")]).into(),
             arguments: types(&["u8"]),
-        };
-        let of = NamedType {
+        });
+        let of = PathOwner::Named(NamedType {
             name: (name("S"), vec![]).into(),
             arguments: vec![],
-        };
+        });
         let cases = [
             (
                 "f::<u8, T>()",
@@ -2788,7 +2800,7 @@ mod tests {
                 arguments: vec![],
             };
             let path = Path {
-                of: Some(of),
+                of: Some(PathOwner::Named(of)),
                 last: name(last).into(),
             };
             let fields = Fields::Tuple(vec![]);

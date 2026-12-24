@@ -49,6 +49,7 @@ struct Own<'a> {
 enum PathTarget<'a, 'p> {
     Item(NamedItem<'a>),
     Inside(NamedItem<'a>, &'p syntax::NamedType),
+    OfImplementor(NamedItem<'a>, &'p syntax::Type),
     OfParameter(ParameterId),
 }
 
@@ -70,8 +71,12 @@ impl<'a> Types<'a> {
 
     fn target<'p>(&self, namespace: Namespace, path: &'p syntax::Path) -> PathTarget<'a, 'p> {
         let whole = || PathTarget::Item(self.named(namespace, &path.segments()));
-        let Some(of) = &path.of else {
-            return whole();
+        let of = match &path.of {
+            None => return whole(),
+            Some(syntax::PathOwner::Named(of)) => of,
+            Some(syntax::PathOwner::Implementor { ty, implemented }) => {
+                return PathTarget::OfImplementor(self.item(&implemented.name), ty);
+            }
         };
         match (self.parameter(&of.name), self.item(&of.name)) {
             (Some(id), _) => PathTarget::OfParameter(id),

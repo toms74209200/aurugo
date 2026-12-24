@@ -324,13 +324,30 @@ pub(crate) struct Expr {
 
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Path {
-    pub(crate) of: Option<NamedType>,
+    pub(crate) of: Option<PathOwner>,
     pub(crate) last: Segment,
 }
 
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum PathOwner {
+    Named(NamedType),
+    Implementor {
+        ty: Box<Type>,
+        implemented: NamedType,
+    },
+}
+
 impl Path {
+    pub(crate) fn qualifier(&self) -> Vec<&str> {
+        match &self.of {
+            None => Vec::new(),
+            Some(PathOwner::Named(of)) => of.name.segments(),
+            Some(PathOwner::Implementor { implemented, .. }) => implemented.name.segments(),
+        }
+    }
+
     pub(crate) fn segments(&self) -> Vec<&str> {
-        let of = self.of.iter().flat_map(|of| of.name.segments());
+        let of = self.qualifier().into_iter();
         of.chain([self.last.name.text.as_str()]).collect()
     }
 }

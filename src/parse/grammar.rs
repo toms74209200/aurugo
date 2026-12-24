@@ -22,9 +22,9 @@ use crate::syntax::{
     Capture, Capturing, Closure, ClosureParameter, Condition, Content, Definition, Elements, Expr,
     Field, FieldPatterns, Fields, File, Function, FunctionType, Generics, Implementation, Imported,
     Init, Kind, Let, Listed, Literal, LoopForm, Macro, Matched, Message, Module, ModuleBody, Name,
-    NamedType, Number, Object, Over, Parameter, ParameterType, Path, Pattern, PatternForm, Piece,
-    QualifiedName, Receiver, Segment, Signature, Statement, Trait, Type, Use, Variant, VariantForm,
-    Visibility, Visible,
+    NamedType, Number, Object, Over, Parameter, ParameterType, Path, PathOwner, Pattern,
+    PatternForm, Piece, QualifiedName, Receiver, Segment, Signature, Statement, Trait, Type, Use,
+    Variant, VariantForm, Visibility, Visible,
 };
 
 enum Item {
@@ -1115,12 +1115,12 @@ fn pattern(input: Input<'_>) -> Parsed<'_, Pattern> {
                 return PatternForm::captured(Capture::Itself, first, Some(inside));
             }
         };
-        let start = Path::from(first);
+        let start = NamedPath::from(first);
         let more = more.into_iter();
-        let path = more.fold(start, |path, name| Path {
+        let path = Path::from(more.fold(start, |path, name| NamedPath {
             of: Some(path.into()),
             last: name.into(),
-        });
+        }));
         match fields {
             None if path.of.is_none() => PatternForm::Binding(path.last.name.text),
             fields => {
@@ -1386,22 +1386,23 @@ fn with_name<'a>(values: impl Parser<'a, AfterPath>) -> impl Parser<'a, Kind> {
     let segment = either((arguments, map(either((name, outer)), AfterColons::Name)));
     let segment = sequence((symbol("::"), segment), |(_, segment)| segment);
     let path = sequence((either((name, own)), many(segment)), |(first, more)| {
-        let start = Path::from(first);
-        more.into_iter().fold(start, |path, segment| match segment {
+        let start = NamedPath::from(first);
+        let more = more.into_iter();
+        Path::from(more.fold(start, |path, segment| match segment {
             AfterColons::Arguments(arguments) => {
                 let last = Segment {
                     arguments,
                     ..path.last
                 };
-                Path { last, ..path }
+                NamedPath { last, ..path }
             }
-            AfterColons::Name(name) => Path {
+            AfterColons::Name(name) => NamedPath {
                 last: name.into(),
                 of: Some(path.into()),
             },
-        })
+        }))
     });
-    let implemented = sequence(
+    let implementor = sequence(
         (
             symbol("<"),
             ty,
@@ -1409,12 +1410,15 @@ fn with_name<'a>(values: impl Parser<'a, AfterPath>) -> impl Parser<'a, Kind> {
             named_type(identity),
             symbol(">"),
         ),
-        |(.., implemented, _)| implemented,
+        |(_, ty, _, implemented, _)| {
+            let ty = Box::new(ty);
+            PathOwner::Implementor { ty, implemented }
+        },
     );
-    let of_implementor = (implemented, symbol("::"), name);
-    let of_implementor = sequence(of_implementor, |(implemented, _, name)| Path {
+    let of_implementor = (implementor, symbol("::"), name);
+    let of_implementor = sequence(of_implementor, |(implementor, _, name)| Path {
         last: name.into(),
-        of: Some(implemented),
+        of: Some(implementor),
     });
     let path = either((of_implementor, path));
     let with_after = dependent(path, move |path, input| {
@@ -1443,8 +1447,13 @@ enum AfterColons {
     Arguments(Vec<Type>),
 }
 
-impl From<Path> for NamedType {
-    fn from(Path { of, last }: Path) -> Self {
+struct NamedPath {
+    of: Option<NamedType>,
+    last: Segment,
+}
+
+impl From<NamedPath> for NamedType {
+    fn from(NamedPath { of, last }: NamedPath) -> Self {
         let Segment { name, arguments } = last;
         let Some(of) = of else {
             let name = (name, Vec::new()).into();
@@ -1463,10 +1472,23 @@ impl From<Path> for NamedType {
     }
 }
 
-impl From<Name> for Path {
+impl From<NamedPath> for Path {
+    fn from(NamedPath { of, last }: NamedPath) -> Self {
+        let of = of.map(PathOwner::Named);
+        Path { of, last }
+    }
+}
+
+impl From<Name> for NamedPath {
     fn from(name: Name) -> Self {
         let last = name.into();
-        Path { of: None, last }
+        NamedPath { of: None, last }
+    }
+}
+
+impl From<Name> for Path {
+    fn from(name: Name) -> Self {
+        NamedPath::from(name).into()
     }
 }
 

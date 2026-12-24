@@ -9,7 +9,7 @@ use crate::resolve::inference::references::{Holding, kept};
 use crate::resolve::inference::statements::{End, Evaluated};
 use crate::resolve::inference::{Inference, Method, MethodOf, Obligation, OpenExpr, str_method};
 use crate::resolve::unknowns::{Inferred, Mismatch, OpenNumbers, Origin, Slot, Value, Within};
-use crate::resolve::{Associated, Belonging, CalledFunction, Inside, Types};
+use crate::resolve::{Associated, Belonging, CalledFunction, Inside, Types, ty};
 use crate::syntax;
 
 pub(super) struct Sought {
@@ -369,27 +369,34 @@ impl<'a> Inference<'a> {
         let receiver = self.unsettled(receiver, None)?;
         let receiver = self.behind(receiver);
         let (_, of) = self.unknowns.behind(receiver.ty);
-        let (method, written) = match method {
-            MethodOf::Type(method, of) => {
+        let written = match &method {
+            MethodOf::Type(_, of) => {
                 let item = self.types.item(&of.name);
-                let written = self.written((&item, &of.name), &of.arguments)?;
-                (method, written)
+                self.written((&item, &of.name), &of.arguments)?
             }
-            MethodOf::Parameter(method, id) => {
-                (method, Some(Inferred::Value(Value::Parameter(id))))
-            }
-            MethodOf::Trait(id) => {
-                if let Value::Open(_) = of {
-                    return Err(unsupported("method of a value without a known type"));
-                }
-                let method = self.method_of_trait(of, id, name);
-                let reason = Reason::Types;
-                (method.ok_or(Error { line, reason })?, None)
+            MethodOf::Parameter(_, id) => Some(Inferred::Value(Value::Parameter(*id))),
+            MethodOf::Trait(_, None) => None,
+            MethodOf::Trait(_, Some(written)) => {
+                let written = ty(self.types, written)?;
+                let within = Within::Function;
+                Some(self.unknowns.declared(line, &written, within))
             }
         };
         if let Some(written) = written {
             self.same(line, Inferred::Value(of), written)?;
         }
+        let (_, of) = self.unknowns.behind(receiver.ty);
+        let method = match method {
+            MethodOf::Type(method, _) | MethodOf::Parameter(method, _) => method,
+            MethodOf::Trait(id, _) => {
+                if let Value::Open(_) = of {
+                    return Err(unsupported("method of a value without a known type"));
+                }
+                let method = self.method_of_trait(of, id, name);
+                let reason = Reason::Types;
+                method.ok_or(Error { line, reason })?
+            }
+        };
         self.on(line, receiver, |inference, receiver| {
             inference.called_on(line, called, receiver, method, arguments)
         })
@@ -794,6 +801,21 @@ mod tests {
             ("fn h<U: V>(a: U)", "a.e()", "U::e(a)"),
             ("fn h<U: V + W>(a: &U)", "a.i()", "U::i(a)"),
             ("fn h<S: V>(a: S)", "a.e()", "S::e(a)"),
+            (
+                "fn h()",
+                "let a = P { a: 1u8 }; (&a).f()",
+                "let a = P { a: 1 }; <P<u8> as T>::f(&a)",
+            ),
+            (
+                "fn h()",
+                "let g = |a: S| (&a).f(); g(S)",
+                "let g = |a| <S as T>::f(&a); g(S)",
+            ),
+            (
+                "fn h()",
+                "let a: Box<dyn T> = Box::new(P { a: 1u8 }); a.f()",
+                "let a: Box<dyn T> = Box::<P<u8>>::new(P { a: 1 }); a.f()",
+            ),
         ];
         for (function, by_name, by_path) in cases {
             let [expected, found] = [by_name, by_path].map(|body| {

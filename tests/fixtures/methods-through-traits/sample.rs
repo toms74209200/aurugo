@@ -124,6 +124,25 @@ pub fn changed_in_order(a: u32) -> u32 {
     square_first + shape_last * 100 + twice * 10000
 }
 
+pub fn set_by_a_written_type(a: u32) -> u32 {
+    let mut pair = Pair {
+        first: 250,
+        count: a,
+    };
+    let mut boxed_first = 251;
+    let boxed: Box<dyn Area> = Box::<Pair<u8>>::new(Pair {
+        first: boxed_first,
+        count: a + 1,
+    });
+    let area = <Pair<u8> as Area>::area(&pair) + boxed.area();
+    for _ in 0..a {
+        pair.first = pair.first ^ (pair.first << 1);
+        boxed_first = boxed_first ^ (boxed_first << 1);
+    }
+    let end = |shape| <Shape as Ended>::end(shape);
+    area + pair.first as u32 * 100 + boxed_first as u32 * 100000 + end(Shape::Round(a))
+}
+
 pub fn passed(a: u32) -> u32 {
     let square = Square { side: a };
     let boxed: Box<dyn Area> = Box::new(square.clone());
