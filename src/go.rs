@@ -978,8 +978,7 @@ impl Callee {
         match self {
             Callee::Item(item) => write!(f, "{item}"),
             Callee::Method { receiver, method } => {
-                receiver.write_before_dot(f, depth, place)?;
-                write!(f, ".{method}")
+                receiver.write_before(f, Suffix::Method(method), depth, place)
             }
             Callee::Value(value) => value.write(f, Precedence::Primary, depth, place),
             Callee::Helper {
@@ -997,6 +996,9 @@ impl Callee {
             Callee::Mod => write!(f, "{}.Mod", Package::Math),
             Callee::Sprint => write!(f, "{}.Sprint", Package::Fmt),
             Callee::Derived { derived, by } => f.write_str(&by.of_function(*derived)),
+            Callee::Conversion(
+                ty @ (Type::Pointer(_) | Type::Function { .. } | Type::Closure { .. }),
+            ) => write!(f, "({ty})"),
             Callee::Conversion(ty) => write!(f, "{ty}"),
             Callee::Constructor {
                 constructor,
@@ -1843,8 +1845,8 @@ impl Display for Statement {
                 if let Some(name) = name {
                     write!(f, "{name} := ")?;
                 }
-                subject.write(f, Precedence::Primary, Depth::OUTSIDE, Place::BeforeBlock)?;
-                f.write_str(".(type)")?;
+                let (depth, place) = (Depth::OUTSIDE, Place::BeforeBlock);
+                subject.write_before(f, Suffix::TypeOfSwitch, depth, place)?;
                 write_cases(f, cases, otherwise)
             }
             Statement::ConditionSwitch { cases, otherwise } => {
@@ -1858,7 +1860,10 @@ impl Display for Statement {
                 variant,
             } => {
                 let value = value.as_ref().map_or("_".to_string(), LocalName::to_string);
-                writeln!(f, "{value}, {holds} := {subject}.({variant})")
+                write!(f, "{value}, {holds} := ")?;
+                let (depth, place) = (Depth::OUTSIDE, Place::Anywhere);
+                subject.write_before(f, Suffix::Assertion(variant), depth, place)?;
+                f.write_str("\n")
             }
             Statement::Panic(value) => writeln!(f, "{}({value})", Predeclared::Panic),
             Statement::Print { stream, printed } => {
@@ -1995,7 +2000,13 @@ impl Clause {
                 limit,
             } => {
                 let (saved, end) = match end {
-                    CountEnd::InPlace(end) => (None, end.to_string()),
+                    CountEnd::InPlace(end) => {
+                        let depth = Depth::OUTSIDE.inside();
+                        let end = std::fmt::from_fn(|f| {
+                            end.write(f, Precedence::Sum, depth, Place::BeforeBlock)
+                        });
+                        (None, end.to_string())
+                    }
                     CountEnd::Saved(name, value) => (Some((name, value)), name.to_string()),
                 };
                 let more = match limit {
@@ -2072,8 +2083,8 @@ fn write_call(
             },
             [receiver, others @ ..],
         ) => {
-            receiver.write(f, Precedence::Primary, depth, place)?;
-            write!(f, ".{derived}(")?;
+            receiver.write_before(f, Suffix::Derived(*derived), depth, place)?;
+            f.write_str("(")?;
             others
         }
         (
@@ -2201,20 +2212,8 @@ struct Infix<'a> {
 }
 
 impl Infix<'_> {
-    fn write(
-        &self,
-        f: &mut Formatter<'_>,
-        context: Precedence,
-        depth: Depth,
-        place: Place,
-    ) -> Result {
+    fn write(&self, f: &mut Formatter<'_>, depth: Depth, place: Place) -> Result {
         let precedence = self.whole.precedence();
-        if precedence < context {
-            f.write_str("(")?;
-            let depth = depth.in_parentheses();
-            self.write(f, Precedence::Lowest, depth, Place::Anywhere)?;
-            return f.write_str(")");
-        }
         let blank = self.whole.blank(depth);
         let write = |f: &mut Formatter<'_>, operand: &Expr, context| {
             let continues = operand.precedence() == precedence && context == precedence;
@@ -2241,6 +2240,16 @@ impl Infix<'_> {
 enum Place {
     Anywhere,
     BeforeBlock,
+}
+
+enum Suffix<'a> {
+    Field(&'a Member),
+    Method(&'a Instance),
+    Unboxing,
+    Derived(Derived),
+    Index(&'a Expr),
+    Assertion(&'a Instance),
+    TypeOfSwitch,
 }
 
 impl Display for Expr {
@@ -2569,7 +2578,29 @@ impl Expr {
             Expr::Division { .. } | Expr::Shifted { .. } => Precedence::Product,
             Expr::Bitwise { operator, .. } => bitwise(*operator).0,
             Expr::OfFloats { operator, .. } => of_floats(*operator).0,
-            _ => Precedence::Primary,
+            Expr::Position(_) => Precedence::Sum,
+            Expr::Integer { .. }
+            | Expr::Float(_)
+            | Expr::Pointee(_)
+            | Expr::Not(_)
+            | Expr::Complement(_)
+            | Expr::Negative(_)
+            | Expr::Pointer(_) => Precedence::Unary,
+            Expr::Bool(_)
+            | Expr::Character(_)
+            | Expr::Text(_)
+            | Expr::Local(_)
+            | Expr::Constant(_)
+            | Expr::Call { .. }
+            | Expr::Struct { .. }
+            | Expr::Field { .. }
+            | Expr::Unboxed(_)
+            | Expr::Literal { .. }
+            | Expr::Index { .. }
+            | Expr::Function { .. }
+            | Expr::Formatted(_)
+            | Expr::Item(_)
+            | Expr::Closure(_) => Precedence::Primary,
         }
     }
 
@@ -2612,7 +2643,7 @@ impl Expr {
         };
         let is_decrement = |operator: &&Expr| {
             matches!(operator, Expr::OfFloats { operator: FloatOperator::Subtract, right, .. }
-                if right.precedence() == Precedence::Primary && right.starts_with_minus())
+                if right.precedence() == Precedence::Unary && right.starts_with_minus())
         };
         let is_mixed = has(Precedence::Sum) && has(Precedence::Product);
         let has_blank = operators.iter().any(is_other_operator)
@@ -2624,10 +2655,32 @@ impl Expr {
         }
     }
 
-    fn write_before_dot(&self, f: &mut Formatter<'_>, depth: Depth, place: Place) -> Result {
-        match self {
-            Expr::Pointee(pointer) => write!(f, "{pointer}"),
-            _ => self.write(f, Precedence::Primary, depth, place),
+    fn write_before(
+        &self,
+        f: &mut Formatter<'_>,
+        suffix: Suffix<'_>,
+        depth: Depth,
+        place: Place,
+    ) -> Result {
+        match (self, &suffix) {
+            (Expr::Pointee(pointer), Suffix::Field(_) | Suffix::Method(_) | Suffix::Unboxing) => {
+                write!(f, "{pointer}")?
+            }
+            (_, Suffix::Index(_)) => self.write(f, Precedence::Primary, Depth::OUTSIDE, place)?,
+            _ => self.write(f, Precedence::Primary, depth, place)?,
+        }
+        match suffix {
+            Suffix::Field(field) => write!(f, ".{field}"),
+            Suffix::Method(method) => write!(f, ".{method}"),
+            Suffix::Unboxing => f.write_str(".Get()"),
+            Suffix::Derived(derived) => write!(f, ".{derived}"),
+            Suffix::Index(index) => {
+                f.write_str("[")?;
+                index.write(f, Precedence::Lowest, depth.inside(), Place::Anywhere)?;
+                f.write_str("]")
+            }
+            Suffix::Assertion(variant) => write!(f, ".({variant})"),
+            Suffix::TypeOfSwitch => f.write_str(".(type)"),
         }
     }
 
@@ -2638,6 +2691,14 @@ impl Expr {
         depth: Depth,
         place: Place,
     ) -> Result {
+        let is_taken_for_a_block =
+            place == Place::BeforeBlock && matches!(self, Expr::Struct { .. });
+        if self.precedence() < context || is_taken_for_a_block {
+            f.write_str("(")?;
+            let depth = depth.in_parentheses();
+            self.write(f, Precedence::Lowest, depth, Place::Anywhere)?;
+            return f.write_str(")");
+        }
         match self {
             Expr::Bool(true) => write!(f, "{}", Predeclared::True),
             Expr::Bool(false) => write!(f, "{}", Predeclared::False),
@@ -2661,7 +2722,6 @@ impl Expr {
                 f.write_str("\"")
             }
             Expr::Local(name) => write!(f, "{name}"),
-            Expr::Pointee(pointer) if context == Precedence::Primary => write!(f, "(*{pointer})"),
             Expr::Pointee(pointer) => write!(f, "*{pointer}"),
             Expr::Constant(name) | Expr::Item(name) => write!(f, "{name}"),
             Expr::Closure(closure) => closure.fmt(f),
@@ -2683,7 +2743,7 @@ impl Expr {
                     first: left,
                     more: vec![right],
                 };
-                infix.write(f, context, depth, place)
+                infix.write(f, depth, place)
             }
             Expr::Joined {
                 operator,
@@ -2698,7 +2758,7 @@ impl Expr {
                     first,
                     more: more.iter().collect(),
                 };
-                infix.write(f, context, depth, place)
+                infix.write(f, depth, place)
             }
             Expr::Bitwise {
                 operator,
@@ -2713,7 +2773,7 @@ impl Expr {
                     first: left,
                     more: vec![right],
                 };
-                infix.write(f, context, depth, place)
+                infix.write(f, depth, place)
             }
             Expr::OfFloats {
                 operator,
@@ -2728,7 +2788,7 @@ impl Expr {
                     first: left,
                     more: vec![right],
                 };
-                infix.write(f, context, depth, place)
+                infix.write(f, depth, place)
             }
             Expr::Shifted {
                 direction,
@@ -2750,7 +2810,7 @@ impl Expr {
                     first: value,
                     more: vec![&count],
                 };
-                infix.write(f, context, depth, place)
+                infix.write(f, depth, place)
             }
             Expr::Position(constant) => {
                 let one = Expr::Integer {
@@ -2764,7 +2824,7 @@ impl Expr {
                     first: constant,
                     more: vec![&one],
                 };
-                infix.write(f, context, depth, place)
+                infix.write(f, depth, place)
             }
             Expr::Complement(operand) => {
                 f.write_str("^")?;
@@ -2782,7 +2842,7 @@ impl Expr {
                     first: left,
                     more: vec![right],
                 };
-                infix.write(f, context, depth, place)
+                infix.write(f, depth, place)
             }
             Expr::Division {
                 operator,
@@ -2801,7 +2861,7 @@ impl Expr {
                     first: dividend,
                     more: vec![&divisor],
                 };
-                infix.write(f, context, depth, place)
+                infix.write(f, depth, place)
             }
             Expr::Call { callee, arguments } => write_call(f, callee, arguments, depth, place),
             Expr::Formatted(format) => {
@@ -2810,9 +2870,6 @@ impl Expr {
                 f.write_str(")")
             }
             Expr::Struct { item, fields } => {
-                if place == Place::BeforeBlock {
-                    return write!(f, "({self})");
-                }
                 write!(f, "{item}{{")?;
                 for (index, (name, value)) in fields.iter().enumerate() {
                     if index > 0 {
@@ -2823,27 +2880,20 @@ impl Expr {
                 f.write_str("}")
             }
             Expr::Field { receiver, field } => {
-                receiver.write_before_dot(f, depth, place)?;
-                write!(f, ".{field}")
+                receiver.write_before(f, Suffix::Field(field), depth, place)
             }
             Expr::Literal { ty, values } => {
                 let values: Vec<String> = values.iter().map(Expr::to_string).collect();
                 write!(f, "{ty}{{{}}}", values.join(", "))
             }
             Expr::Index { receiver, index } => {
-                receiver.write(f, Precedence::Unary, Depth::OUTSIDE, place)?;
-                f.write_str("[")?;
-                index.write(f, Precedence::Lowest, depth.inside(), Place::Anywhere)?;
-                f.write_str("]")
+                receiver.write_before(f, Suffix::Index(index), depth, place)
             }
             Expr::Pointer(inside) => {
                 f.write_str("&")?;
                 inside.write(f, Precedence::Unary, depth, place)
             }
-            Expr::Unboxed(inside) => {
-                inside.write(f, Precedence::Unary, depth, place)?;
-                f.write_str(".Get()")
-            }
+            Expr::Unboxed(inside) => inside.write_before(f, Suffix::Unboxing, depth, place),
         }
     }
 }
@@ -2952,6 +3002,16 @@ mod tests {
         let arguments = vec![];
         let call = Expr::Call { callee, arguments };
         assert_eq!(call.to_string(), "S{}.S()");
+        let assertion = Statement::Assert {
+            value: None,
+            holds: Scope::default().introduce("a"),
+            subject: Expr::Struct {
+                item: ExportedName::from("s").into(),
+                fields: vec![],
+            },
+            variant: ExportedName::from("s").into(),
+        };
+        assert_eq!(assertion.to_string(), "_, a := S{}.(S)\n");
         let statement = Statement::If(Box::new(If {
             condition: call,
             then: vec![],
@@ -3030,6 +3090,174 @@ mod tests {
         }
         let pointer = Type::Pointer(Box::new(Type::Bool));
         assert_eq!(pointer.to_string(), "*bool");
+    }
+
+    #[test]
+    fn when_display_with_suffix_then_returns_parentheses_around_an_operator_before_it() {
+        let name = format!("v{}", RandomState::new().hash_one("name"));
+        let local = Scope::default().introduce(&name);
+        let operand = || Box::new(Expr::Local(local.clone()));
+        let integer = Expr::Integer {
+            sign: Sign::Negative,
+            magnitude: 1,
+        };
+        let float = Expr::Float(Decimal::try_from("-1.5").unwrap());
+        let equal = Expr::Binary {
+            operator: Operator::Equality(Equality::Equal),
+            left: operand(),
+            right: operand(),
+        };
+        let call = Expr::Call {
+            callee: Callee::Value(operand()),
+            arguments: vec![],
+        };
+        let cases = [
+            (*operand(), name.clone(), name.clone()),
+            (call, format!("{name}()"), format!("{name}()")),
+            (
+                Expr::Pointee(local.clone()),
+                name.clone(),
+                format!("(*{name})"),
+            ),
+            (
+                Expr::Pointer(operand()),
+                format!("(&{name})"),
+                format!("(&{name})"),
+            ),
+            (
+                Expr::Not(operand()),
+                format!("(!{name})"),
+                format!("(!{name})"),
+            ),
+            (
+                Expr::Complement(operand()),
+                format!("(^{name})"),
+                format!("(^{name})"),
+            ),
+            (
+                Expr::Negative(operand()),
+                format!("(-{name})"),
+                format!("(-{name})"),
+            ),
+            (integer, "(-1)".to_string(), "(-1)".to_string()),
+            (float, "(-1.5)".to_string(), "(-1.5)".to_string()),
+            (
+                Expr::Position(operand()),
+                format!("({name} - 1)"),
+                format!("({name} - 1)"),
+            ),
+            (
+                equal,
+                format!("({name} == {name})"),
+                format!("({name} == {name})"),
+            ),
+        ];
+        for (expr, before_selector, before_others) in cases {
+            let receiver = || Box::new(expr.clone());
+            let item = || Instance::from(ExportedName::from("s"));
+            let method = Callee::Method {
+                receiver: receiver(),
+                method: item(),
+            };
+            let clone = Callee::Derived {
+                derived: Derived::Clone,
+                by: Derivation::Method {
+                    of: Type::Named(item()),
+                    functions: vec![],
+                },
+            };
+            let field = Expr::Field {
+                receiver: receiver(),
+                field: Member::Value,
+            };
+            let index = Expr::Index {
+                receiver: receiver(),
+                index: operand(),
+            };
+            let called = |callee, arguments| Expr::Call { callee, arguments };
+            let written = [
+                (field, format!("{before_selector}.value")),
+                (called(method, vec![]), format!("{before_selector}.S()")),
+                (
+                    Expr::Unboxed(receiver()),
+                    format!("{before_selector}.Get()"),
+                ),
+                (index, format!("{before_others}[{name}]")),
+                (
+                    called(Callee::Value(receiver()), vec![]),
+                    format!("{before_others}()"),
+                ),
+                (
+                    called(clone, vec![*receiver()]),
+                    format!("{before_others}.clone()"),
+                ),
+            ];
+            for (whole, expected) in written {
+                assert_eq!(whole.to_string(), expected);
+            }
+            let assertion = Statement::Assert {
+                value: None,
+                holds: local.clone(),
+                subject: *receiver(),
+                variant: item(),
+            };
+            let written = format!("_, {name} := {before_others}.(S)\n");
+            assert_eq!(assertion.to_string(), written);
+            let switch = Statement::TypeSwitch {
+                name: None,
+                subject: *receiver(),
+                cases: vec![],
+                otherwise: vec![],
+            };
+            let written = format!("switch {before_others}.(type) {{\ndefault:\n}}\n");
+            assert_eq!(switch.to_string(), written);
+        }
+    }
+
+    #[test]
+    fn when_display_with_prefix_then_returns_parentheses_only_around_an_infix() {
+        let pointee = || Box::new(Expr::Pointee(Scope::default().introduce("a")));
+        let cases = [
+            (Expr::Not(pointee()), "!*a"),
+            (Expr::Complement(pointee()), "^*a"),
+            (Expr::Negative(pointee()), "-*a"),
+            (Expr::Pointer(pointee()), "&*a"),
+            (Expr::Position(pointee()), "*a - 1"),
+            (
+                Expr::Complement(Box::new(Expr::Position(pointee()))),
+                "^(*a - 1)",
+            ),
+        ];
+        for (expr, expected) in cases {
+            assert_eq!(expr.to_string(), expected);
+        }
+    }
+
+    #[test]
+    fn when_display_with_conversion_then_returns_parentheses_around_pointers_and_functions() {
+        let bool = || Box::new(Type::Bool);
+        let equality = Type::Function {
+            derived: Derived::Equality,
+            of: bool(),
+        };
+        let closure = Type::Closure {
+            parameters: vec![],
+            result: None,
+        };
+        let cases = [
+            (Type::Pointer(bool()), "(*bool)(true)"),
+            (equality, "(func(a, b bool) bool)(true)"),
+            (closure, "(func())(true)"),
+            (Type::Slice(bool()), "[]bool(true)"),
+            (Type::Bool, "bool(true)"),
+        ];
+        for (ty, expected) in cases {
+            let expr = Expr::Call {
+                callee: Callee::Conversion(ty),
+                arguments: vec![Expr::Bool(true)],
+            };
+            assert_eq!(expr.to_string(), expected);
+        }
     }
 
     #[test]
@@ -3770,6 +3998,10 @@ func F() {
             callee: Callee::Item(ExportedName::from("f").into()),
             arguments: vec![*empty()],
         };
+        let index = Expr::Index {
+            receiver: empty(),
+            index: empty(),
+        };
         let half = Expr::Division {
             operator: Division::Quotient,
             dividend: Box::new(field(empty())),
@@ -3782,6 +4014,7 @@ func F() {
         let cases = [
             (equal(empty(), empty()), "(S{}) == (S{})"),
             (field(empty()), "(S{}).A"),
+            (index, "(S{})[S{}]"),
             (Expr::Not(Box::new(field(empty()))), "!(S{}).A"),
             (
                 field(Box::new(literal(vec![(a, *empty())]))),
@@ -4391,6 +4624,15 @@ func F() {
             end,
             limit,
         };
+        let empty = Expr::Struct {
+            item: ExportedName::from("s").into(),
+            fields: vec![],
+        };
+        let equal = Expr::Binary {
+            operator: Operator::Equality(Equality::Equal),
+            left: Box::new(Expr::Local(i.clone())),
+            right: Box::new(Expr::Local(i.clone())),
+        };
         let in_place = || CountEnd::InPlace(Expr::Local(end.clone()));
         let saved = || CountEnd::Saved(end.clone(), half());
         let largest = || CountLimit::IncludedLargest { more: more.clone() };
@@ -4406,6 +4648,18 @@ func F() {
             (
                 count(in_place(), CountLimit::Included),
                 "for i := i / 2; i <= end; i++ {",
+            ),
+            (
+                count(CountEnd::InPlace(half()), CountLimit::Excluded),
+                "for i := i / 2; i < i/2; i++ {",
+            ),
+            (
+                count(CountEnd::InPlace(empty), CountLimit::Excluded),
+                "for i := i / 2; i < (S{}); i++ {",
+            ),
+            (
+                count(CountEnd::InPlace(equal), CountLimit::Excluded),
+                "for i := i / 2; i < (i == i); i++ {",
             ),
             (
                 count(saved(), CountLimit::Excluded),

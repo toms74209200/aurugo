@@ -709,6 +709,42 @@ enum Bound {
     Value,
     Changing,
     Reference,
+    Exclusive,
+}
+
+#[derive(Clone, Copy)]
+enum Form {
+    IfLet,
+    ElseIfLet,
+    Chain,
+    WhileLet,
+    LetElse,
+    Matches,
+    Match,
+}
+
+impl Form {
+    const ALL: [Form; 7] = [
+        Form::IfLet,
+        Form::ElseIfLet,
+        Form::Chain,
+        Form::WhileLet,
+        Form::LetElse,
+        Form::Matches,
+        Form::Match,
+    ];
+
+    fn method(self) -> &'static str {
+        match self {
+            Form::IfLet => "by_if_let",
+            Form::ElseIfLet => "by_else_if_let",
+            Form::Chain => "by_chain",
+            Form::WhileLet => "by_while_let",
+            Form::LetElse => "by_let_else",
+            Form::Matches => "by_matches",
+            Form::Match => "by_match",
+        }
+    }
 }
 
 struct Alternatives {
@@ -1199,7 +1235,7 @@ impl Generator {
         let fields = self.fields(ty).into_iter().zip(names);
         let parts = fields.map(|((_, ty), name)| {
             let (keyword, bound) = match bound {
-                Bound::Reference => ("", bound),
+                Bound::Reference | Bound::Exclusive => ("", bound),
                 Bound::Value | Bound::Changing => self.one_of(&[
                     ("", Bound::Value),
                     ("mut ", Bound::Changing),
@@ -1272,9 +1308,10 @@ impl Generator {
     fn copies(&mut self, bindings: &[Binding]) -> String {
         let references = bindings
             .iter()
-            .filter(|binding| binding.bound == Bound::Reference);
-        let lets = references.map(|Binding { name, ty, .. }| {
+            .filter(|binding| matches!(binding.bound, Bound::Reference | Bound::Exclusive));
+        let lets = references.map(|Binding { name, ty, bound }| {
             let value = match (ty, self.below(3)) {
+                _ if *bound == Bound::Exclusive => self.copied_from_reference(*ty, name),
                 (Type::Bool, 0) => format!("!!{name}"),
                 (Type::U8 | Type::I8 | Type::I32 | Type::I64 | Type::Usize, 0) => {
                     format!("{name} - 0")
@@ -1430,9 +1467,10 @@ impl Generator {
                 (format!("{keyword} {name}"), vec![binding], rest)
             }
             (4, _, [name, rest @ ..]) => {
-                let inside = match bound == Bound::Reference || self.is_copy(ty) {
-                    true => rest.to_vec(),
-                    false => vec![],
+                let inside = match bound {
+                    Bound::Reference => rest.to_vec(),
+                    Bound::Value | Bound::Changing if self.is_copy(ty) => rest.to_vec(),
+                    _ => vec![],
                 };
                 let left = rest[..rest.len() - inside.len()].to_vec();
                 let first = Binding { name, ty, bound };
@@ -2377,17 +2415,20 @@ impl Generator {
 
     fn unit(&mut self, scope: &Scope, depth: u32) -> String {
         let typed = Literals::TypedByContext;
-        match self.below(31) {
-            29 | 30 => {
+        match self.below(33) {
+            choice @ 29..=32 => {
                 let ty = self.one_of(&implementing());
                 let (name, value) = (ty.in_names(), self.expr(ty, typed, scope, depth.min(1)));
-                let which = self.one_of(&["true", "false"]);
+                let called = match choice {
+                    29 | 30 => format!("seen_by({})", self.one_of(&["true", "false"])),
+                    _ => format!("{}({})", self.one_of(&Form::ALL).method(), self.below(4)),
+                };
                 self.calls += 1;
                 let call = self.calls;
                 self.calls += 1;
                 let last = self.calls;
                 format!(
-                    "{{ let mut seen = {value}; trace_usize({call}, seen.seen_by({which})); \
+                    "{{ let mut seen = {value}; trace_usize({call}, seen.{called}); \
                      trace_{name}({last}, seen); }}"
                 )
             }
@@ -3786,6 +3827,8 @@ impl Generator {
             0 => format!("let found = size(); {changed} found * 10 + self.len()"),
             _ => format!("if is_changed {{ {changed} self.len() }} else {{ size() + size() }}"),
         };
+        let tried = Form::ALL.map(|form| self.tried(ty, form));
+        let tried = tried.concat();
         let twice = match self.below(2) {
             0 => "",
             _ => {
@@ -3804,13 +3847,192 @@ impl Generator {
              let other: {written} = {next_seen};\n        \
              let inside = || {inside};\n        \
              let size = || inside() * 10 + {whole};\n        \
-             {used}\n    }}\n}}\n\
+             {used}\n    }}\n{tried}}}\n\
              impl Turn for {written} {{\n    \
              fn turn(&mut self, a: u8) -> u8 {{\n        \
              let old = self.exchange({next});\n        \
              if old == *self {{ trace_u8(2, {same}) }} else {{ trace_u8(3, {other}) }}\n    }}\n    \
              fn len(&self) -> usize {{\n        {len}\n    }}\n{twice}}}\n"
         )
+    }
+
+    fn subject_of_receiver(&mut self, ty: Type) -> (&'static str, Bound, Vec<&'static str>) {
+        let (subject, bound) = self.one_of(&[
+            ("self", Bound::Exclusive),
+            ("self", Bound::Exclusive),
+            ("&*self", Bound::Reference),
+            ("*self", Bound::Value),
+        ]);
+        let names = match bound == Bound::Value && !self.is_copy(ty) {
+            true => vec![],
+            false => self.shuffled(&NAMES),
+        };
+        (subject, bound, names)
+    }
+
+    fn patterns_on_receiver(
+        &mut self,
+        ty: Type,
+        bound: Bound,
+        names: Vec<&'static str>,
+    ) -> Alternatives {
+        let found = self.patterns(ty, bound, names, 2);
+        let mut bindings = found.bindings.iter();
+        match bound == Bound::Exclusive && bindings.any(|binding| binding.ty == ty) {
+            true => self.patterns(ty, bound, vec![], 2),
+            false => found,
+        }
+    }
+
+    fn found_in_receiver(&mut self, ty: Type) -> (&'static str, Alternatives) {
+        let (subject, bound, names) = self.subject_of_receiver(ty);
+        (subject, self.patterns_on_receiver(ty, bound, names))
+    }
+
+    fn comparison_of_bindings(&mut self, bindings: &[Binding]) -> String {
+        let known = bindings.iter().filter(|binding| binding.ty != Type::Unit);
+        let known: Vec<&Binding> = known.collect();
+        if known.is_empty() || self.below(3) == 0 {
+            return format!("by > {}", self.below(3));
+        }
+        let Binding { name, ty, bound } = self.one_of(&known);
+        let literals = match ty {
+            Type::Collection(_) => Literals::WithSuffix,
+            _ => Literals::TypedByContext,
+        };
+        let value = self.leaf(*ty, literals, &vec![]);
+        let read = match bound {
+            Bound::Value | Bound::Changing => "",
+            Bound::Reference | Bound::Exclusive => "*",
+        };
+        let operator = self.one_of(&["==", "!=", "!="]);
+        format!("{read}{name} {operator} ({value})")
+    }
+
+    fn after_a_test(&mut self, ty: Type, bindings: &[Binding]) -> String {
+        let copies = self.copies(bindings);
+        let scope = with(&vec![], bindings);
+        let next = self.leaf(ty, Literals::TypedByContext, &scope);
+        let change = match self.below(4) {
+            0 => String::new(),
+            1 => "self.turn(by); ".to_string(),
+            2 => format!("self.exchange({next}); "),
+            _ => format!("*self = {next}; "),
+        };
+        let known = bindings.iter().filter(|binding| binding.ty != Type::Unit);
+        let traced =
+            known.map(|Binding { name, ty, .. }| format!("trace_{}(4, {name}); ", ty.in_names()));
+        let traced: String = traced.collect();
+        let value = self.leaf(Type::Usize, Literals::TypedByContext, &vec![]);
+        format!("{copies}{change}{traced}trace_usize(5, {value}) + self.len()")
+    }
+
+    fn guard_of_bindings(&mut self, found: &Alternatives) -> String {
+        match found.guardable && self.below(3) > 0 {
+            true => format!(" if {}", self.comparison_of_bindings(&found.bindings)),
+            false => String::new(),
+        }
+    }
+
+    fn tried(&mut self, ty: Type, form: Form) -> String {
+        let body = match form {
+            Form::IfLet => {
+                let (subject, found) = self.found_in_receiver(ty);
+                let then = self.after_a_test(ty, &found.bindings);
+                let otherwise = self.after_a_test(ty, &[]);
+                format!(
+                    "if let {} = {subject} {{ {then} }} else {{ {otherwise} }}",
+                    found.pattern
+                )
+            }
+            Form::ElseIfLet => {
+                let tests = [(); 2].map(|()| {
+                    let (subject, found) = self.found_in_receiver(ty);
+                    let then = self.after_a_test(ty, &found.bindings);
+                    format!("else if let {} = {subject} {{ {then} }}", found.pattern)
+                });
+                let otherwise = self.after_a_test(ty, &[]);
+                format!(
+                    "if by == 1 {{ self.len() }} {} else {{ {otherwise} }}",
+                    tests.join(" ")
+                )
+            }
+            Form::Chain => {
+                let (other, bound, _) = self.subject_of_receiver(ty);
+                let first = self.patterns_on_receiver(ty, bound, vec![]).pattern;
+                let between = self.one_of(&["", " && self.turn(by) > 1", " && self.len() > 1"]);
+                let (subject, found) = self.found_in_receiver(ty);
+                let compared = self.comparison_of_bindings(&found.bindings);
+                let then = self.after_a_test(ty, &found.bindings);
+                let otherwise = self.after_a_test(ty, &[]);
+                format!(
+                    "if let {first} = {other}{between} && let {} = {subject} && {compared} \
+                     {{ {then} }} else {{ {otherwise} }}",
+                    found.pattern
+                )
+            }
+            Form::WhileLet => {
+                let (subject, found) = self.found_in_receiver(ty);
+                let chained = self.one_of(&["", " && turns < 2"]);
+                let then = self.after_a_test(ty, &found.bindings);
+                format!(
+                    "let mut turns = 0; let mut sum = 0; while let {} = {subject}{chained} {{ \
+                     turns += 1; let found = {{ {then} }}; sum += found; \
+                     if turns > 2 {{ break; }} }} sum * 10 + turns",
+                    found.pattern
+                )
+            }
+            Form::LetElse => {
+                let (subject, found) = self.found_in_receiver(ty);
+                let otherwise = self.after_a_test(ty, &[]);
+                let then = self.after_a_test(ty, &found.bindings);
+                format!(
+                    "let ({}) = {subject} else {{ return {{ {otherwise} }}; }}; {then}",
+                    found.pattern
+                )
+            }
+            Form::Matches => {
+                let (subject, found) = self.found_in_receiver(ty);
+                let guard = self.guard_of_bindings(&found);
+                let between = self.one_of(&["&&", "||", "&& self.turn(by) > 1 &&"]);
+                let (other, next) = self.found_in_receiver(ty);
+                let after = self.after_a_test(ty, &[]);
+                format!(
+                    "let found = matches!({subject}, {}{guard}) {between} \
+                     !matches!({other}, {}); trace_bool(6, found); {after}",
+                    found.pattern, next.pattern
+                )
+            }
+            Form::Match => {
+                let (subject, bound, names) = self.subject_of_receiver(ty);
+                let can_bind = !names.is_empty();
+                let first = (0..1 + self.below(3)).map(|_| {
+                    let found = self.patterns_on_receiver(ty, bound, names.clone());
+                    let guard = self.guard_of_bindings(&found);
+                    (format!("{}{guard}", found.pattern), found.bindings)
+                });
+                let first: Vec<(String, Vec<Binding>)> = first.collect();
+                let last = match ty {
+                    Type::Enum(id) if can_bind && self.below(2) == 0 => {
+                        self.every_variant(id, bound)
+                    }
+                    _ => vec![("_".to_string(), vec![])],
+                };
+                let arms = first.into_iter().chain(last).map(|(pattern, bindings)| {
+                    let body = self.after_a_test(ty, &bindings);
+                    format!("{pattern} => {{ {body} }} ")
+                });
+                format!("match {subject} {{ {}}}", arms.collect::<String>())
+            }
+        };
+        let body = match self.below(3) {
+            0 => format!(
+                "let mut tried = || {{ {body} }}; let first = tried(); first * 10 + tried()"
+            ),
+            _ => body,
+        };
+        let method = form.method();
+        format!("    fn {method}(&mut self, by: u8) -> usize {{\n        {body}\n    }}\n")
     }
 
     fn conversions(&mut self) -> String {
@@ -3955,7 +4177,7 @@ fn with(scope: &Scope, bindings: &[Binding]) -> Scope {
     let bindings = bindings.iter().map(|binding| {
         let access = match binding.bound {
             Bound::Changing => Access::Assignable,
-            Bound::Value | Bound::Reference => Access::ReadOnly,
+            Bound::Value | Bound::Reference | Bound::Exclusive => Access::ReadOnly,
         };
         (binding.name, binding.ty, access)
     });
