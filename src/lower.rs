@@ -1928,6 +1928,40 @@ mod tests {
     }
 
     #[test]
+    fn when_lower_with_pattern_in_a_block_of_the_unit_type_then_returns_its_names_in_a_scope() {
+        let source = "fn f(a: (u8, u8)) { let b = { let (c, _) = a; c; }; b; }";
+        let package = format!("p{}", RandomState::new().hash_one("package"));
+        let package: PackageName = package.parse().unwrap();
+        let program = resolve(&parse(0, source).unwrap().items.into()).unwrap();
+        let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
+        assert!(file.contains("\t{\n\t\tvar c uint8 = a.Field0\n"), "{file}");
+    }
+
+    #[test]
+    fn when_lower_with_unit_before_a_question_mark_then_returns_it_stored_as_a_value() {
+        let source = "fn i<T>(a: T) -> T { a }
+            fn f(a: Option<u8>) -> Option<((), u8)> { Some((i(()), a?)) }";
+        let package = format!("p{}", RandomState::new().hash_one("package"));
+        let package: PackageName = package.parse().unwrap();
+        let program = resolve(&parse(0, source).unwrap().items.into()).unwrap();
+        let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
+        let expected = "\tvar value struct{} = I(struct{}{})\n\tif !a.some {\n";
+        assert!(file.contains(expected), "{file}");
+    }
+
+    #[test]
+    fn when_lower_with_question_mark_in_a_tuple_after_a_condition_then_returns_it_inside_of_the_if()
+    {
+        let source =
+            "fn f(a: bool, b: Option<u8>) -> Option<bool> { Some(a && (b?, 1) == (2, 1)) }";
+        let package = format!("p{}", RandomState::new().hash_one("package"));
+        let package: PackageName = package.parse().unwrap();
+        let program = resolve(&parse(0, source).unwrap().items.into()).unwrap();
+        let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
+        assert!(file.contains("\tif a {\n\t\tif !b.some {\n"), "{file}");
+    }
+
+    #[test]
     fn when_lower_with_let_of_tuple_literal_then_returns_a_variable_for_each_name() {
         let cases = [
             (

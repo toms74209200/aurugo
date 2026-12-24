@@ -1787,11 +1787,28 @@ mod tests {
                 "_ = r
                 return 1",
             ),
+            (
+                "let ((One::A(_), true) | (_, false)) = pair; 1",
+                "_, isOneA := pair.Field0.(OneA)
+                if !(isOneA && pair.Field1 || !pair.Field1) {
+                panic(\"unreachable\")
+                }
+                return 1",
+            ),
+            (
+                "let ((One::A(_), true) | (_, false)) = (one, p.a == 1); 1",
+                "var value bool = p.A == 1
+                _, isOneA := one.(OneA)
+                if !(isOneA && value || !value) {
+                panic(\"unreachable\")
+                }
+                return 1",
+            ),
         ];
         for (body, expected) in cases {
             let source = format!(
                 "struct P {{ a: u8, b: u8 }} enum One {{ A(u8) }}
-                fn f(p: P, one: One, r: Result<u8, u8>) -> u8 {{ {body} }}"
+                fn f(p: P, one: One, r: Result<u8, u8>, pair: (One, bool)) -> u8 {{ {body} }}"
             );
             let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
             let package = format!("p{}", RandomState::new().hash_one("package"));
@@ -2020,6 +2037,7 @@ mod tests {
             ),
             ("(a, (b, a))", "(_, (_, 1)) => 0", "a == 1"),
             ("(a, (b, a))", "(1, (None, _)) => 0", "a == 1 && !b.some"),
+            ("((a, b), a)", "((x, _), y) if x == y => 0", "a == a"),
             (
                 "(a, b)",
                 "(x, Some(y)) if x == y => 0",
@@ -2066,6 +2084,24 @@ mod tests {
 \tswitch {
 ";
         assert!(file.contains(expected), "{file}");
+    }
+
+    #[test]
+    fn when_matching_with_parts_that_an_arm_reads_then_returns_none_discarded() {
+        let cases = [
+            "(b, 2) => b, _ => 3",
+            "(1, 2) if a == 0 => 1, _ => 3",
+            "(b, c) if b == 0 => c, _ => 3",
+        ];
+        for arms in cases {
+            let source = format!("fn f(a: u8) -> u8 {{ match (f(1), f(a)) {{ {arms} }} }}");
+            let package = format!("p{}", RandomState::new().hash_one("package"));
+            let package: PackageName = package.parse().unwrap();
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
+            let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
+            let expected = "\tvar value uint8 = F(1)\n\tvar value2 uint8 = F(a)\n\tswitch {\n";
+            assert!(file.contains(expected), "{arms} gives {file}");
+        }
     }
 
     #[test]

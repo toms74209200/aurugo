@@ -125,6 +125,16 @@ mod tests {
                 "a.Field0 > b.Field0 || a.Field0 == b.Field0 && a.Field1 >= b.Field1",
             ),
             (
+                "(u8, u8)",
+                "&a < &b",
+                "a.Field0 < b.Field0 || a.Field0 == b.Field0 && a.Field1 < b.Field1",
+            ),
+            (
+                "&((u8, u8),)",
+                "(*a).0 < (*b).0",
+                "a.Field0.Field0 < b.Field0.Field0 || a.Field0.Field0 == b.Field0.Field0 && a.Field0.Field1 < b.Field0.Field1",
+            ),
+            (
                 "((u8, char), &str)",
                 "a.0 < b.0",
                 "a.Field0.Field0 < b.Field0.Field0 || a.Field0.Field0 == b.Field0.Field0 && a.Field0.Field1 < b.Field0.Field1",
@@ -160,6 +170,61 @@ mod tests {
 \treturn value < value2 || value == value2 && a < value3
 ";
         assert!(file.contains(expected), "{file}");
+    }
+
+    #[test]
+    fn when_ordering_of_tuples_with_part_or_reference_of_a_call_then_returns_it_called_once() {
+        let cases = [
+            (
+                "&g() < &(b, b)",
+                "Tuple2[Tuple1[uint8], Tuple1[uint8]] = G()",
+            ),
+            ("g().0 < b", "Tuple1[uint8] = G().Field0"),
+        ];
+        for (compared, stored) in cases {
+            let source = format!(
+                "fn g() -> ((u8,), (u8,)) {{ ((1,), (2,)) }} fn f(b: (u8,)) -> bool {{ {compared} }}"
+            );
+            let package = format!("p{}", RandomState::new().hash_one("package"));
+            let package: PackageName = package.parse().unwrap();
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
+            let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
+            let expected = format!("\tvar value {stored}\n\treturn value.");
+            assert!(file.contains(&expected), "{file}");
+        }
+    }
+
+    #[test]
+    fn when_ordering_of_tuples_with_question_mark_then_returns_early_before_a_part_is_stored() {
+        let source = "fn f(a: Option<u8>, b: u8) -> Option<bool> { Some((b, 1) < (a?, 2)) }";
+        let package = format!("p{}", RandomState::new().hash_one("package"));
+        let package: PackageName = package.parse().unwrap();
+        let program = resolve(&parse(0, source).unwrap().items.into()).unwrap();
+        let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
+        let expected =
+            "\tif !a.some {\n\t\treturn None[bool]()\n\t}\n\tvar value uint8 = a.value\n";
+        assert!(file.contains(expected), "{file}");
+    }
+
+    #[test]
+    fn when_ordering_with_nothing_to_store_after_a_condition_then_returns_it_in_the_expression() {
+        let cases = [
+            (
+                "a < (1, 2)",
+                "(a.Field0 < 1 || a.Field0 == 1 && a.Field1 < 2)",
+            ),
+            ("c[0] < 1", "c[0] < 1"),
+        ];
+        for (compared, expected) in cases {
+            let package = format!("p{}", RandomState::new().hash_one("package"));
+            let package: PackageName = package.parse().unwrap();
+            let source =
+                format!("fn f(a: (u8, u8), b: bool, c: &[u8]) -> bool {{ b && {compared} }}");
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
+            let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
+            let expected = format!("\treturn b && {expected}\n");
+            assert!(file.contains(&expected), "{compared} gives {file}");
+        }
     }
 
     #[test]

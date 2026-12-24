@@ -821,6 +821,19 @@ mod tests {
                 }",
             ),
             (
+                "for _ in &m {}",
+                "for range m {
+                }",
+            ),
+            (
+                "for (1, b) | (_, b) in &m { a = b[0]; }",
+                "for value, value2 := range m {
+                _ = value
+                var b []uint8 = value2
+                a = b[0]
+                }",
+            ),
+            (
                 "for b in &m { a = *b.0; }",
                 "for value, value2 := range m {
                 var b Tuple2[uint8, []uint8] = Tuple2[uint8, []uint8]{Field0: value, Field1: value2}
