@@ -843,11 +843,11 @@ impl Callee {
 }
 
 impl Callee {
-    fn write(&self, f: &mut Formatter<'_>, spacing: Spacing, place: Place) -> Result {
+    fn write(&self, f: &mut Formatter<'_>, depth: Depth, place: Place) -> Result {
         match self {
             Callee::Item(item) => write!(f, "{item}"),
             Callee::Method { receiver, method } => {
-                receiver.write_before_dot(f, spacing, place)?;
+                receiver.write_before_dot(f, depth, place)?;
                 write!(f, ".{method}")
             }
             Callee::Helper {
@@ -1341,7 +1341,7 @@ impl Statement {
             Statement::Discard(value) => writeln!(f, "{indent}_ = {value}"),
             Statement::Call { callee, arguments } => {
                 f.write_str(&indent)?;
-                write_call(f, callee, arguments, Spacing::Wide, Place::Anywhere)?;
+                write_call(f, callee, arguments, Depth::OUTSIDE, Place::Anywhere)?;
                 f.write_str("\n")
             }
             Statement::Return(None) => writeln!(f, "{indent}return"),
@@ -1356,7 +1356,7 @@ impl Statement {
                 otherwise,
             } => {
                 write!(f, "{indent}switch ")?;
-                subject.write(f, Precedence::Lowest, Spacing::Wide, Place::BeforeBlock)?;
+                subject.write(f, Precedence::Lowest, Depth::OUTSIDE, Place::BeforeBlock)?;
                 write_cases(f, depth, cases, otherwise)
             }
             Statement::TypeSwitch {
@@ -1369,7 +1369,7 @@ impl Statement {
                 if let Some(name) = name {
                     write!(f, "{name} := ")?;
                 }
-                subject.write(f, Precedence::Primary, Spacing::Wide, Place::BeforeBlock)?;
+                subject.write(f, Precedence::Primary, Depth::OUTSIDE, Place::BeforeBlock)?;
                 f.write_str(".(type)")?;
                 write_cases(f, depth, cases, otherwise)
             }
@@ -1397,20 +1397,23 @@ impl Statement {
                     (Stream::Error, Printed::Format(_)) => "Fprintf",
                 };
                 write!(f, "{indent}{}.{name}(", Package::Fmt)?;
-                let (separator, spacing) = match stream {
-                    Stream::Output => ("", Spacing::Wide),
+                let (separator, depth) = match stream {
+                    Stream::Output => ("", Depth::OUTSIDE),
                     Stream::Error => {
                         write!(f, "{}.Stderr", Package::Os)?;
-                        (", ", Spacing::Tight)
+                        (", ", Depth::OUTSIDE.inside())
                     }
                 };
                 match printed {
                     Printed::Value(None, _) => {}
                     Printed::Value(Some(value), _) => {
                         f.write_str(separator)?;
-                        value.write(f, Precedence::Lowest, spacing, Place::Anywhere)?;
+                        value.write(f, Precedence::Lowest, depth, Place::Anywhere)?;
                     }
-                    Printed::Format(format) => write!(f, "{separator}{}", Arguments(format))?,
+                    Printed::Format(format) => {
+                        f.write_str(separator)?;
+                        write_format(f, format, depth)?;
+                    }
                 }
                 f.write_str(")\n")
             }
@@ -1450,7 +1453,7 @@ impl If {
         let indent = "\t".repeat(depth);
         let condition = &self.condition;
         f.write_str("if ")?;
-        condition.write(f, Precedence::Lowest, Spacing::Wide, Place::BeforeBlock)?;
+        condition.write(f, Precedence::Lowest, Depth::OUTSIDE, Place::BeforeBlock)?;
         f.write_str(" {\n")?;
         for statement in &self.then {
             statement.write(f, depth + 1)?;
@@ -1476,7 +1479,7 @@ impl If {
 impl Clause {
     fn write(&self, f: &mut Formatter<'_>) -> Result {
         let before_block = |f: &mut Formatter<'_>, expr: &Expr| {
-            expr.write(f, Precedence::Lowest, Spacing::Wide, Place::BeforeBlock)?;
+            expr.write(f, Precedence::Lowest, Depth::OUTSIDE, Place::BeforeBlock)?;
             f.write_str(" ")
         };
         match self {
@@ -1519,14 +1522,14 @@ impl Clause {
                     write!(f, ", {name}")?;
                 }
                 f.write_str(" := ")?;
-                let spacing = match more_variables().next() {
-                    None => Spacing::Wide,
-                    Some(_) => Spacing::Tight,
+                let depth = match more_variables().next() {
+                    None => Depth::OUTSIDE,
+                    Some(_) => Depth::OUTSIDE.inside(),
                 };
-                start.write(f, Precedence::Lowest, spacing, Place::BeforeBlock)?;
+                start.write(f, Precedence::Lowest, depth, Place::BeforeBlock)?;
                 for (_, value) in more_variables() {
                     f.write_str(", ")?;
-                    value.write(f, Precedence::Lowest, Spacing::Tight, Place::BeforeBlock)?;
+                    value.write(f, Precedence::Lowest, depth, Place::BeforeBlock)?;
                 }
                 match limit {
                     CountLimit::Excluded => write!(f, "; {counter} < {end}; {counter}++ "),
@@ -1567,12 +1570,19 @@ fn write_call(
     f: &mut Formatter<'_>,
     callee: &Callee,
     arguments: &[Expr],
-    spacing: Spacing,
+    depth: Depth,
     place: Place,
 ) -> Result {
-    let spacing = match arguments.len() {
-        0 | 1 => spacing,
-        _ => Spacing::Tight,
+    let written = match callee {
+        Callee::Derived {
+            by: Derivation::Method { functions, .. },
+            ..
+        } => functions.len() + arguments.len() - 1,
+        _ => arguments.len(),
+    };
+    let depth = match written {
+        0 | 1 => depth,
+        _ => depth.inside(),
     };
     let arguments = match (callee, arguments) {
         (
@@ -1582,7 +1592,7 @@ fn write_call(
             },
             [receiver, others @ ..],
         ) => {
-            receiver.write(f, Precedence::Primary, spacing, place)?;
+            receiver.write(f, Precedence::Primary, depth, place)?;
             write!(f, ".{derived}(")?;
             others
         }
@@ -1607,7 +1617,7 @@ fn write_call(
             arguments
         }
         _ => {
-            callee.write(f, spacing, place)?;
+            callee.write(f, depth, place)?;
             f.write_str("(")?;
             arguments
         }
@@ -1616,7 +1626,7 @@ fn write_call(
         if index > 0 {
             f.write_str(", ")?;
         }
-        argument.write(f, Precedence::Lowest, spacing, Place::Anywhere)?;
+        argument.write(f, Precedence::Lowest, depth, Place::Anywhere)?;
     }
     if let Callee::Derived {
         derived,
@@ -1633,12 +1643,14 @@ fn write_call(
     f.write_str(")")
 }
 
-#[derive(PartialEq, PartialOrd)]
+#[derive(Clone, Copy, PartialEq, PartialOrd)]
 enum Precedence {
     Lowest,
     Or,
     And,
     Comparison,
+    Sum,
+    Product,
     Unary,
     Primary,
 }
@@ -1652,7 +1664,7 @@ fn notation(operator: Operator) -> (Precedence, Precedence, &'static str) {
                 Equality::Equal => "==",
                 Equality::NotEqual => "!=",
             };
-            (Precedence::Comparison, Precedence::Unary, symbol)
+            (Precedence::Comparison, Precedence::Sum, symbol)
         }
         Operator::Ordering(ordering) => {
             let symbol = match ordering {
@@ -1661,15 +1673,69 @@ fn notation(operator: Operator) -> (Precedence, Precedence, &'static str) {
                 Ordering::Greater => ">",
                 Ordering::GreaterEqual => ">=",
             };
-            (Precedence::Comparison, Precedence::Unary, symbol)
+            (Precedence::Comparison, Precedence::Sum, symbol)
         }
     }
 }
 
-#[derive(Clone, Copy)]
-enum Spacing {
-    Wide,
-    Tight,
+#[derive(Clone, Copy, PartialEq)]
+struct Depth(usize);
+
+impl Depth {
+    const OUTSIDE: Self = Depth(1);
+
+    fn inside(self) -> Self {
+        let Depth(depth) = self;
+        Depth(depth + 1)
+    }
+
+    fn in_parentheses(self) -> Self {
+        let Depth(depth) = self;
+        Depth(depth.saturating_sub(1).max(1))
+    }
+}
+
+struct Infix<'a> {
+    precedence: Precedence,
+    tighter: Precedence,
+    symbol: &'static str,
+    first: &'a Expr,
+    more: Vec<&'a Expr>,
+}
+
+impl Infix<'_> {
+    fn write(
+        &self,
+        f: &mut Formatter<'_>,
+        context: Precedence,
+        depth: Depth,
+        place: Place,
+    ) -> Result {
+        if self.precedence < context {
+            f.write_str("(")?;
+            let depth = depth.in_parentheses();
+            self.write(f, Precedence::Lowest, depth, Place::Anywhere)?;
+            return f.write_str(")");
+        }
+        let blank = match self.precedence <= Precedence::Comparison || depth == Depth::OUTSIDE {
+            true => " ",
+            false => "",
+        };
+        let write = |f: &mut Formatter<'_>, operand: &Expr, context| {
+            let continues = operand.precedence() == self.precedence && context == self.precedence;
+            let depth = match continues {
+                true => depth,
+                false => depth.inside(),
+            };
+            operand.write(f, context, depth, place)
+        };
+        write(f, self.first, self.precedence)?;
+        for operand in &self.more {
+            write!(f, "{blank}{}{blank}", self.symbol)?;
+            write(f, operand, self.tighter)?;
+        }
+        Ok(())
+    }
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -1680,7 +1746,7 @@ enum Place {
 
 impl Display for Expr {
     fn fmt(&self, f: &mut Formatter<'_>) -> Result {
-        self.write(f, Precedence::Lowest, Spacing::Wide, Place::Anywhere)
+        self.write(f, Precedence::Lowest, Depth::OUTSIDE, Place::Anywhere)
     }
 }
 
@@ -1713,36 +1779,31 @@ impl Display for Verb {
     }
 }
 
-struct Arguments<'a>(&'a [Format]);
-
-impl Display for Arguments<'_> {
-    fn fmt(&self, f: &mut Formatter<'_>) -> Result {
-        let Arguments(format) = self;
-        f.write_str("\"")?;
-        for part in *format {
-            match part {
-                Format::Text(text) => write_escaped(f, &text.replace('%', "%%"))?,
-                Format::Value(verb, _) => write!(f, "%{verb}")?,
-                Format::Padded(padded, width, verb, _) => {
-                    let flag = match padded {
-                        Padded::Start => "",
-                        Padded::End => "-",
-                        Padded::Zeros => "0",
-                    };
-                    match width {
-                        Width::Literal(width) => write!(f, "%{flag}{width}{verb}")?,
-                        Width::Argument(_) => write!(f, "%{flag}*{verb}")?,
-                    }
+fn write_format(f: &mut Formatter<'_>, format: &[Format], depth: Depth) -> Result {
+    f.write_str("\"")?;
+    for part in format {
+        match part {
+            Format::Text(text) => write_escaped(f, &text.replace('%', "%%"))?,
+            Format::Value(verb, _) => write!(f, "%{verb}")?,
+            Format::Padded(padded, width, verb, _) => {
+                let flag = match padded {
+                    Padded::Start => "",
+                    Padded::End => "-",
+                    Padded::Zeros => "0",
+                };
+                match width {
+                    Width::Literal(width) => write!(f, "%{flag}{width}{verb}")?,
+                    Width::Argument(_) => write!(f, "%{flag}*{verb}")?,
                 }
             }
         }
-        f.write_str("\"")?;
-        for argument in format.iter().flat_map(Format::arguments) {
-            f.write_str(", ")?;
-            argument.write(f, Precedence::Lowest, Spacing::Tight, Place::Anywhere)?;
-        }
-        Ok(())
     }
+    f.write_str("\"")?;
+    for argument in format.iter().flat_map(Format::arguments) {
+        f.write_str(", ")?;
+        argument.write(f, Precedence::Lowest, depth.inside(), Place::Anywhere)?;
+    }
+    Ok(())
 }
 
 impl Format {
@@ -1905,10 +1966,20 @@ impl Expr {
         }
     }
 
-    fn write_before_dot(&self, f: &mut Formatter<'_>, spacing: Spacing, place: Place) -> Result {
+    fn precedence(&self) -> Precedence {
+        match self {
+            Expr::Binary { operator, .. } => notation(*operator).0,
+            Expr::Joined { operator, .. } => notation(Operator::Logical(*operator)).0,
+            Expr::Concatenated { .. } => Precedence::Sum,
+            Expr::Division { .. } => Precedence::Product,
+            _ => Precedence::Primary,
+        }
+    }
+
+    fn write_before_dot(&self, f: &mut Formatter<'_>, depth: Depth, place: Place) -> Result {
         match self {
             Expr::Pointee(pointer) => write!(f, "{pointer}"),
-            _ => self.write(f, Precedence::Primary, spacing, place),
+            _ => self.write(f, Precedence::Primary, depth, place),
         }
     }
 
@@ -1916,7 +1987,7 @@ impl Expr {
         &self,
         f: &mut Formatter<'_>,
         context: Precedence,
-        spacing: Spacing,
+        depth: Depth,
         place: Place,
     ) -> Result {
         match self {
@@ -1942,7 +2013,7 @@ impl Expr {
             Expr::Function { derived, by } => f.write_str(&by.of_function(*derived)),
             Expr::Not(operand) => {
                 f.write_str("!")?;
-                operand.write(f, Precedence::Unary, spacing, place)
+                operand.write(f, Precedence::Unary, depth, place)
             }
             Expr::Binary {
                 operator,
@@ -1950,66 +2021,64 @@ impl Expr {
                 right,
             } => {
                 let (precedence, tighter, symbol) = notation(*operator);
-                if precedence < context {
-                    return write!(f, "({self})");
-                }
-                left.write(f, precedence, Spacing::Tight, place)?;
-                write!(f, " {symbol} ")?;
-                right.write(f, tighter, Spacing::Tight, place)
+                let infix = Infix {
+                    precedence,
+                    tighter,
+                    symbol,
+                    first: left,
+                    more: vec![right],
+                };
+                infix.write(f, context, depth, place)
             }
             Expr::Joined {
                 operator,
                 first,
                 more,
             } => {
-                let operator = Operator::Logical(*operator);
-                let (precedence, _, symbol) = notation(operator);
-                if precedence < context {
-                    return write!(f, "({self})");
-                }
-                first.write(f, precedence, Spacing::Tight, place)?;
-                for operand in more.iter() {
-                    let (_, tighter, _) = notation(operator);
-                    write!(f, " {symbol} ")?;
-                    operand.write(f, tighter, Spacing::Tight, place)?;
-                }
-                Ok(())
+                let (precedence, tighter, symbol) = notation(Operator::Logical(*operator));
+                let infix = Infix {
+                    precedence,
+                    tighter,
+                    symbol,
+                    first,
+                    more: more.iter().collect(),
+                };
+                infix.write(f, context, depth, place)
             }
             Expr::Concatenated { left, right } => {
-                let around = |operand: &Expr| match operand {
-                    Expr::Concatenated { .. } => spacing,
-                    _ => Spacing::Tight,
+                let infix = Infix {
+                    precedence: Precedence::Sum,
+                    tighter: Precedence::Sum,
+                    symbol: "+",
+                    first: left,
+                    more: vec![right],
                 };
-                let symbol = match spacing {
-                    Spacing::Wide => " + ",
-                    Spacing::Tight => "+",
-                };
-                left.write(f, Precedence::Unary, around(left), place)?;
-                f.write_str(symbol)?;
-                right.write(f, Precedence::Unary, around(right), place)
+                infix.write(f, context, depth, place)
             }
             Expr::Division {
                 operator,
                 dividend,
                 divisor: Divisor { sign, magnitude },
             } => {
-                let around_dividend = match **dividend {
-                    Expr::Division { .. } => spacing,
-                    _ => Spacing::Tight,
-                };
-                dividend.write(f, Precedence::Unary, around_dividend, place)?;
-                let symbol = match (operator, spacing) {
-                    (Division::Quotient, Spacing::Wide) => " / ",
-                    (Division::Quotient, Spacing::Tight) => "/",
-                    (Division::Remainder, Spacing::Wide) => " % ",
-                    (Division::Remainder, Spacing::Tight) => "%",
-                };
                 let (sign, magnitude) = (*sign, *magnitude);
-                write!(f, "{symbol}{}", Expr::Integer { sign, magnitude })
+                let divisor = Expr::Integer { sign, magnitude };
+                let infix = Infix {
+                    precedence: Precedence::Product,
+                    tighter: Precedence::Unary,
+                    symbol: match operator {
+                        Division::Quotient => "/",
+                        Division::Remainder => "%",
+                    },
+                    first: dividend,
+                    more: vec![&divisor],
+                };
+                infix.write(f, context, depth, place)
             }
-            Expr::Call { callee, arguments } => write_call(f, callee, arguments, spacing, place),
+            Expr::Call { callee, arguments } => write_call(f, callee, arguments, depth, place),
             Expr::Formatted(format) => {
-                write!(f, "{}.Sprintf({})", Package::Fmt, Arguments(format))
+                write!(f, "{}.Sprintf(", Package::Fmt)?;
+                write_format(f, format, depth)?;
+                f.write_str(")")
             }
             Expr::Struct { item, fields } => {
                 if place == Place::BeforeBlock {
@@ -2025,7 +2094,7 @@ impl Expr {
                 f.write_str("}")
             }
             Expr::Field { receiver, field } => {
-                receiver.write_before_dot(f, spacing, place)?;
+                receiver.write_before_dot(f, depth, place)?;
                 write!(f, ".{field}")
             }
             Expr::Literal { ty, values } => {
@@ -2033,17 +2102,17 @@ impl Expr {
                 write!(f, "{ty}{{{}}}", values.join(", "))
             }
             Expr::Index { receiver, index } => {
-                receiver.write(f, Precedence::Unary, spacing, place)?;
+                receiver.write(f, Precedence::Unary, Depth::OUTSIDE, place)?;
                 f.write_str("[")?;
-                index.write(f, Precedence::Lowest, Spacing::Tight, Place::Anywhere)?;
+                index.write(f, Precedence::Lowest, depth.inside(), Place::Anywhere)?;
                 f.write_str("]")
             }
             Expr::Pointer(inside) => {
                 f.write_str("&")?;
-                inside.write(f, Precedence::Unary, spacing, place)
+                inside.write(f, Precedence::Unary, depth, place)
             }
             Expr::Unboxed(inside) => {
-                inside.write(f, Precedence::Unary, spacing, place)?;
+                inside.write(f, Precedence::Unary, depth, place)?;
                 f.write_str(".Get()")
             }
         }
@@ -3003,6 +3072,20 @@ func F() {
             receiver: Box::new(receiver),
             field: Member::Exported(ExportedName::from("a")),
         };
+        let indexed = |receiver, index| Expr::Index {
+            receiver: Box::new(receiver),
+            index: Box::new(index),
+        };
+        let compared = |other| Expr::Call {
+            callee: Callee::Derived {
+                derived: Derived::Equality,
+                by: Derivation::Method {
+                    of: Type::Bool,
+                    functions: vec![],
+                },
+            },
+            arguments: vec![local(), other],
+        };
         let cases = [
             (half(), "a / -2"),
             (halved(Division::Remainder, half()), "a / -2 % -2"),
@@ -3019,6 +3102,11 @@ func F() {
                 halved(Division::Remainder, field(called(vec![half()]))),
                 "F(a/-2).A % -2",
             ),
+            (
+                called(vec![indexed(called(vec![half()]), half()), local()]),
+                "F(F(a / -2)[a/-2], a)",
+            ),
+            (compared(called(vec![half()])), "a.equal(F(a / -2))"),
         ];
         for (expr, expected) in cases {
             assert_eq!(expr.to_string(), expected);
