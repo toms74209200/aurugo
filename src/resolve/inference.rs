@@ -829,8 +829,13 @@ impl<'a> Inference<'a> {
         let arguments: Vec<OpenExpr> = arguments.collect::<Result<_, _>>()?;
         self.uses
             .extend(arguments.iter().map(|argument| argument.ty));
-        let is_mutable = matches!(signature.result, Some(Type::MutableReference(_)));
-        self.passed(line, &arguments, is_mutable)?;
+        let check = match signature.result {
+            Some(Type::MutableReference(_)) => Self::leaving,
+            _ => Self::staying,
+        };
+        arguments
+            .iter()
+            .try_for_each(|argument| check(self, line, argument))?;
         Ok(arguments)
     }
 

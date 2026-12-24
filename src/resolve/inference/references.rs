@@ -134,19 +134,6 @@ impl Inference<'_> {
         }
     }
 
-    pub(super) fn passed(
-        &self,
-        line: usize,
-        arguments: &[OpenExpr],
-        returns_mutable: bool,
-    ) -> Result<(), Error> {
-        let mut arguments = arguments.iter();
-        arguments.try_for_each(|argument| match returns_mutable {
-            true => self.leaving(line, argument),
-            false => self.staying(line, argument),
-        })
-    }
-
     pub(super) fn is_mutable(&self, ty: Inferred) -> bool {
         matches!(self.unknowns.found(ty), Inferred::MutableReference(_))
     }
@@ -420,6 +407,7 @@ mod tests {
             "if let E::B(b) = g { let e =\nb.x(); }",
             "\nlet e = match g { E::N => d, E::B(_) => d, E::A(b) => b };",
             "let k = |v: &mut u8| {}; if let E::A(b) = g {\nk(if c { b } else { d }); }",
+            "let k = |v: &'a mut u8| -> &'a mut u8 { v }; if let E::A(b) = g { let e =\nk(b); }",
             "if let E::A(b) = g { match *b { ref mut e =>\nd = e } }",
             "if let E::B(b) = g { match b.n { ref mut e =>\nd = e } }",
             "let k = |h: &'a mut E| -> &'a mut u8 { if let E::A(b) = h {\nreturn b; } panic!() };",

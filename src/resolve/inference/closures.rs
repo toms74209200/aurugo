@@ -119,11 +119,17 @@ impl Inference<'_> {
         let arguments = arguments.map(|(argument, ty)| self.typed(argument, ty));
         let arguments: Vec<OpenExpr> = arguments.collect::<Result<_, _>>()?;
         self.uses.push(callee.ty);
-        let is_mutable = slots.result.is_some_and(|slot| self.is_mutable(open(slot)));
-        self.passed(line, &arguments, is_mutable)?;
+        let result = slots.result.map(open);
+        let check = match result.map(|ty| self.unknowns.found(ty)) {
+            Some(Inferred::MutableReference(_)) => Self::leaving,
+            _ => Self::staying,
+        };
+        arguments
+            .iter()
+            .try_for_each(|argument| check(self, line, argument))?;
         let callee = Callee::Value(Box::new(callee));
         let call = Call { callee, arguments };
-        Ok(match slots.result.map(open) {
+        Ok(match result {
             None => Statement::Call(call).into(),
             Some(ty) => {
                 let kind = Kind::Call(call);
