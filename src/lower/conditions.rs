@@ -1073,9 +1073,8 @@ mod tests {
         ];
         for (parameters, body, expected) in cases {
             let source = format!(
-                "enum E {{ A(u8), P {{ b: u8, c: D }}, N }} enum D {{ L(u8, u8), O }} struct S {{ e: E, n: u8, o: Option<D> }}
-                fn u(a: &mut u8) {{}} fn g(a: &mut u8) -> u8 {{ *a }} fn w(a: &mut u8, b: &mut u8) {{}}
-                fn k(a: &mut E) -> &mut E {{ a }} fn i(a: &mut u8) -> usize {{ 0 }} fn m() -> E {{ E::N }}
+                "enum E {{ A(u8), P {{ b: u8, c: D }}, N }} enum D {{ L(u8, u8), O }} struct S {{ o: Option<D> }}
+                fn u(a: &mut u8) {{}} fn w(a: &mut u8, b: &mut u8) {{}}
                 fn f({parameters}) {{ {body} }}"
             );
             let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
@@ -1119,7 +1118,7 @@ mod tests {
         ];
         for (parameters, body, expected) in cases {
             let source = format!(
-                "struct S {{ n: u8, o: Option<u8> }}
+                "struct S {{ o: Option<u8> }}
                 fn f({parameters}) {{ {body} }}"
             );
             let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();

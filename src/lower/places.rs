@@ -1357,8 +1357,8 @@ mod tests {
         ];
         for (parameters, body, expected) in cases {
             let source = format!(
-                "struct S {{ n: u8, t: String, v: Vec<u8> }} enum E {{ A(u8), B }}
-                fn g(a: &mut u8) -> u8 {{ *a }} fn h(a: u8, b: u8) -> u8 {{ a }} fn u(a: &mut u8) {{}}
+                "struct S {{ n: u8, v: Vec<u8> }} enum E {{ A(u8) }}
+                fn g(a: &mut u8) -> u8 {{ *a }} fn u(a: &mut u8) {{}}
                 fn i(a: &mut u8) -> usize {{ 0 }} fn k(a: &mut E) {{}} fn w(a: u8, b: &mut u8) {{}}
                 fn f({parameters}) {{ {body} }}"
             );
@@ -1398,7 +1398,7 @@ mod tests {
                 "*a = *b
                 *a = add(*a, *b)",
             ),
-            ("a: &mut E", "*a = E::B;", "*a = EB{}"),
+            ("a: &mut E", "*a = E::A(2);", "*a = EA{Field0: 2}"),
             (
                 "a: &mut String",
                 "let b = a.clone(); *a = b;",
@@ -1408,9 +1408,7 @@ mod tests {
         ];
         for (parameters, body, expected) in cases {
             let source = format!(
-                "struct S {{ n: u8, t: String, v: Vec<u8> }} enum E {{ A(u8), B }}
-                fn g(a: &mut u8) -> u8 {{ *a }} fn h(a: u8, b: u8) -> u8 {{ a }} fn u(a: &mut u8) {{}}
-                fn i(a: &mut u8) -> usize {{ 0 }} fn k(a: &mut E) {{}} fn w(a: u8, b: &mut u8) {{}}
+                "struct S {{ n: u8, t: String, v: Vec<u8> }} enum E {{ A(u8) }}
                 fn f({parameters}) {{ {body} }}"
             );
             let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
