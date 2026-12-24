@@ -10,4 +10,5 @@ func main() {
 	sample.Constants()
 	sample.Assignments()
 	sample.Patterns()
+	sample.Casts()
 }

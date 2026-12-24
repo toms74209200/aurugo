@@ -317,3 +317,80 @@ pub fn patterns() {
     println!("{}", match 0.1 + 0.2 { 0.3 => 1, 0.30000000000000004 => 2, _ => 3 });
     println!("{}", match 1.5f32 { 1.5 => 1, _ => 2 });
 }
+
+fn to_integers(a: f64) {
+    println!("{} {} {}", a as i8, a as i16, a as i32);
+    println!("{} {}", a as i64, a as isize);
+    println!("{} {} {}", a as u8, a as u16, a as u32);
+    println!("{} {}", a as u64, a as usize);
+}
+
+fn single_to_integers(a: f32) {
+    println!("{} {} {}", a as i8, a as i16, a as i32);
+    println!("{} {}", a as i64, a as isize);
+    println!("{} {} {}", a as u8, a as u16, a as u32);
+    println!("{} {}", a as u64, a as usize);
+}
+
+fn from_integers(a: u64) {
+    bits("u64", a as f64);
+    bits("i64", a as i64 as f64);
+    bits("u32", a as u32 as f64);
+    bits("i8", a as i8 as f64);
+    single_bits("u64", a as f32);
+    single_bits("i64", a as i64 as f32);
+    single_bits("usize", a as usize as f32);
+    single_bits("i32", a as i32 as f32);
+    single_bits("u16", a as u16 as f32);
+}
+
+pub fn casts() {
+    for a in special() {
+        to_integers(a);
+        single_bits("f32", a as f32);
+        bits("f64", a as f64);
+        bits("back", a as f32 as f64);
+    }
+    for a in vec![
+        127.9, 128.0, 255.9, 256.0, 2147483646.9, 2147483647.5, 2147483648.0, 4294967295.9,
+        9223372036854774784.0, 9223372036854775808.0, 18446744073709549568.0,
+        18446744073709551616.0, 0.9,
+    ] {
+        to_integers(a);
+        to_integers(-a);
+        single_to_integers(a as f32);
+        single_to_integers(-a as f32);
+    }
+    for a in special_singles() {
+        single_to_integers(a);
+        bits("f64", a as f64);
+        single_bits("f32", a as f32);
+    }
+    let numbers: Vec<u64> = vec![
+        0,
+        1,
+        16777217,
+        9007199254740993,
+        9007199791611905,
+        9223371761976868863,
+        18446743523953737727,
+        18446744073709551615,
+    ];
+    for a in numbers {
+        from_integers(a);
+    }
+    bits("literal", 1 as f64);
+    bits("large", 9007199254740993i64 as f64);
+    bits("complement", !0u8 as f64);
+    single_bits("literal", 0.1 as f32);
+    single_bits("negative", -1 as f32);
+    single_bits("rounded twice", 1.00000017881393432617187499f64 as f32);
+    single_bits("rounded once", 1.00000017881393432617187499);
+    single_bits("infinite", 1e300f64 as f32);
+    bits("f32", 0.1f32 as f64);
+    bits("f32 of literal", 1 as f32 as f64);
+    println!("{} {} {}", 1.9 as i32, -1.9 as u8, 1e10 as i32);
+    println!("{} {}", 300.7f32 as u8, (0.1 + 0.2) as i8);
+    println!("{}", (0.0 / 0.0) as i64);
+    println!("{}", 97.5 as u8 as char);
+}

@@ -132,7 +132,8 @@ fn without_derive(context: Context<'_>, derived: Derived, ty: &Type) -> Option<S
 fn refused_cast(context: Context<'_>, operand: &Type, target: &Type) -> Option<Reason> {
     let (construct, name) = match (operand, target) {
         (Type::Reference(_), _) => return Some(Reason::Types),
-        (Type::Bool | Type::Integer(_) | Type::Char, Type::Integer(_))
+        (Type::Bool | Type::Integer(_) | Type::Float(_) | Type::Char, Type::Integer(_))
+        | (Type::Integer(_) | Type::Float(_), Type::Float(_))
         | (Type::Integer(Integer::U8) | Type::Char, Type::Char) => return None,
         (Type::Defined(id, _), Type::Integer(_))
             if matches!(context.declarations[id.0].inside, Inside::Units(_)) =>

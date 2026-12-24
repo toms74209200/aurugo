@@ -2895,6 +2895,7 @@ mod tests {
                 "f16",
             ),
             ("fn f(a: bool) { a as f64; }", "cast to", "float"),
+            ("fn f(a: f64) { a as char; }", "cast to", "char"),
             ("fn f() { 1.5.b(); }", "method of a float", "b"),
             ("enum E { A(u128) }", "type", "u128"),
             ("fn f(a: Rc<u8>) -> bool { true }", "type", "Rc"),

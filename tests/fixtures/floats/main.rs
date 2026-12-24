@@ -8,4 +8,5 @@ fn main() {
     sample::constants();
     sample::assignments();
     sample::patterns();
+    sample::casts();
 }

@@ -853,6 +853,11 @@ impl Lowering<'_, '_> {
                 let type_argument = Some(go::Type::Integer(*integer));
                 return self.helped(HelperName::FromBool, type_argument, vec![value]);
             }
+            (Type::Float(float), Type::Integer(integer)) => {
+                let type_argument = Some(go::Type::Integer(*integer));
+                let value = converted(value, go::Type::Float(*float));
+                return self.helped(HelperName::FromFloat, type_argument, vec![value]);
+            }
             (Type::Defined(id, _), _) if let Content::Units(units) = &definitions[id.0].content => {
                 let known = match &value {
                     go::Expr::Constant(name) => units.number(name),
@@ -882,7 +887,8 @@ impl Lowering<'_, '_> {
             (Some((sign, magnitude)), Type::Integer(integer)) if integer.holds(sign, magnitude) => {
                 value
             }
-            (Some(_), Type::Char) => value,
+            (Some(_), Type::Char | Type::Float(_)) => value,
+            (None, Type::Float(_)) if from == to => value,
             _ => self.at_run_time(value, from),
         };
         go::Expr::Call {
@@ -2699,6 +2705,34 @@ mod tests {
         let package: PackageName = package.parse().unwrap();
         let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
         assert!(file.contains("import \"math\"\n"), "{file}");
+    }
+
+    #[test]
+    fn when_lower_with_cast_of_floats_then_returns_each_rounded_as_often_as_in_rust() {
+        let cases = [
+            ("i as f32", "float32(i)"),
+            ("1 as f32", "float32(1)"),
+            ("9007199254740993i64 as f32", "float32(9007199254740993)"),
+            ("!0u8 as f32", "float32(itself(^uint8(0)))"),
+            ("a as f32", "float32(a)"),
+            ("0.1 as f32", "float32(0.1)"),
+            ("-0.1 as f32", "float32(-0.1)"),
+            ("0.1f64 as f32", "float32(itself[float64](0.1))"),
+            ("0.1 as f64 as f32", "float32(itself(float64(0.1)))"),
+            ("a as u8 as f32", "float32(fromFloat[uint8](a))"),
+            ("1.5 as u8 as f32", "float32(fromFloat[uint8](1.5))"),
+            (
+                "1.5f32 as u8 as f32",
+                "float32(fromFloat[uint8](float32(1.5)))",
+            ),
+        ];
+        for (cast, expected) in cases {
+            let source = format!("fn f(a: f64, i: i64) -> f32 {{ {cast} }}");
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
+            let lowered = function(&mut Support::default(), &program.functions[0]);
+            let is_expected = matches!(&lowered.body[..], [go::Statement::Return(Some(value))] if value.to_string() == expected);
+            assert!(is_expected, "{cast}: {:?}", lowered.body);
+        }
     }
 
     #[test]

@@ -1020,6 +1020,25 @@ impl HelperName {
 	return 0
 }"#,
             ),
+            HelperName::FromFloat => (
+                "returns the value without its fraction, the nearest T if T cannot hold it, or 0 for NaN.",
+                r#"[T integer, F float32 | float64](value F) T {
+	var highest T
+	for bit := T(1); bit > 0; bit <<= 1 {
+		highest |= bit
+	}
+	switch lowest := ^highest; {
+	case value != value:
+		return 0
+	case float64(value) >= float64(highest):
+		return highest
+	case float64(value) <= float64(lowest):
+		return lowest
+	default:
+		return T(value)
+	}
+}"#,
+            ),
             HelperName::Shl => (
                 "returns a << count, or panics if T does not have more than count bits.",
                 r#"[T, N integer](a T, count N) T {
@@ -3601,6 +3620,7 @@ func F() {
             (HelperName::Rem, "rem"),
             (HelperName::Neg, "neg"),
             (HelperName::FromBool, "fromBool"),
+            (HelperName::FromFloat, "fromFloat"),
             (HelperName::Shl, "shl"),
             (HelperName::Shr, "shr"),
             (HelperName::StrictAnd, "strictAnd"),
