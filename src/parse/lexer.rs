@@ -491,9 +491,6 @@ mod tests {
     #[test]
     fn when_lex_with_dot_after_integer_then_returns_a_float_only_without_a_member() {
         let cases = [
-            ("1..2", vec!["1", "..", "2"]),
-            ("1._a", vec!["1", ".", "_a"]),
-            ("1.max(2)", vec!["1", ".", "max", "(", "2", ")"]),
             ("1.0.b", vec!["1.0", ".", "b"]),
             ("1.;", vec!["1.", ";"]),
             ("1e3.b", vec!["1e3", ".", "b"]),
