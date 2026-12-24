@@ -35,6 +35,14 @@ impl Integer {
         };
         (1 << bits) - 1
     }
+
+    pub(crate) fn holds(self, sign: Sign, magnitude: u128) -> bool {
+        let is_signed = match self {
+            Integer::I8 | Integer::I16 | Integer::I32 | Integer::I64 | Integer::Isize => true,
+            Integer::U8 | Integer::U16 | Integer::U32 | Integer::U64 | Integer::Usize => false,
+        };
+        (is_signed || sign == Sign::Positive) && magnitude <= self.largest_on_every_platform()
+    }
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
@@ -174,6 +182,24 @@ pub(crate) enum Ending {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn when_holds_with_number_then_returns_whether_the_type_has_it_on_every_platform() {
+        let cases = [
+            (Integer::U8, Sign::Positive, 255, true),
+            (Integer::U8, Sign::Positive, 256, false),
+            (Integer::U8, Sign::Negative, 1, false),
+            (Integer::I8, Sign::Positive, 128, false),
+            (Integer::I8, Sign::Negative, 127, true),
+            (Integer::Usize, Sign::Positive, u32::MAX.into(), true),
+            (Integer::Usize, Sign::Positive, 1 << 32, false),
+            (Integer::Isize, Sign::Negative, 1 << 31, false),
+        ];
+        for (integer, sign, magnitude, expected) in cases {
+            let is_held = integer.holds(sign, magnitude);
+            assert_eq!(is_held, expected, "{integer:?} {sign:?} {magnitude}");
+        }
+    }
 
     #[test]
     fn when_width_with_each_integer_then_returns_the_bits_of_rust() {

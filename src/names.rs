@@ -184,6 +184,7 @@ names_of_go!(
         Div "div",
         Rem "rem",
         Neg "neg",
+        FromBool "fromBool",
         Shl "shl",
         Shr "shr",
         StrictAnd "strictAnd",
@@ -222,6 +223,7 @@ impl HelperName {
             | HelperName::Div
             | HelperName::Rem
             | HelperName::Neg
+            | HelperName::FromBool
             | HelperName::Shl
             | HelperName::Shr => true,
             HelperName::StrictAnd

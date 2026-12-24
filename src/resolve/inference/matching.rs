@@ -362,6 +362,7 @@ fn is_same_each_time(guard: &OpenExpr) -> bool {
         | Kind::Dereference(operand)
         | Kind::Not(operand)
         | Kind::Negative(operand)
+        | Kind::Cast(operand)
         | Kind::Field {
             receiver: operand, ..
         } => is_same_each_time(operand),

@@ -303,6 +303,10 @@ pub(crate) enum Kind {
     Dereference(Box<Expr>),
     Not(Box<Expr>),
     Negative(Box<Expr>),
+    Cast {
+        operand: Box<Expr>,
+        target: Option<Type>,
+    },
     Arithmetic {
         operator: Arithmetic,
         left: Box<Expr>,

@@ -951,6 +951,15 @@ impl HelperName {
 	return -a
 }"#,
             ),
+            HelperName::FromBool => (
+                "returns 1 for true and 0 for false.",
+                r#"[T integer](value bool) T {
+	if value {
+		return 1
+	}
+	return 0
+}"#,
+            ),
             HelperName::Shl => (
                 "returns a << count, or panics if T does not have more than count bits.",
                 r#"[T, N integer](a T, count N) T {
@@ -3346,6 +3355,7 @@ func F() {
             (HelperName::Div, "div"),
             (HelperName::Rem, "rem"),
             (HelperName::Neg, "neg"),
+            (HelperName::FromBool, "fromBool"),
             (HelperName::Shl, "shl"),
             (HelperName::Shr, "shr"),
             (HelperName::StrictAnd, "strictAnd"),

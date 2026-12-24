@@ -68,6 +68,12 @@ struct Given<'a> {
     left: Vec<&'a OpenField>,
 }
 
+struct Cast {
+    line: usize,
+    operand: Inferred,
+    target: Inferred,
+}
+
 struct Obligation {
     line: usize,
     derived: Derived,
@@ -122,6 +128,25 @@ fn without_derive(context: Context<'_>, derived: Derived, ty: &Type) -> Option<S
     }
 }
 
+fn refused_cast(context: Context<'_>, operand: &Type, target: &Type) -> Option<Reason> {
+    let (construct, name) = match (operand, target) {
+        (Type::Reference(_), _) => return Some(Reason::Types),
+        (Type::Bool | Type::Integer(_), Type::Integer(_)) => return None,
+        (_, Type::Integer(_)) => ("cast of", context.name(operand)),
+        _ => ("cast to", context.name(target)),
+    };
+    Some(Reason::Meaning { construct, name })
+}
+
+fn literal(expr: &OpenExpr) -> Option<Unknown> {
+    match &expr.kind {
+        Kind::Integer { ty, .. } => Some(*ty),
+        Kind::Not(operand) | Kind::Negative(operand) => literal(operand),
+        Kind::Control(Control::Block(block)) => block.value.as_deref().and_then(literal),
+        _ => None,
+    }
+}
+
 fn symbol(operator: Arithmetic) -> &'static str {
     match operator {
         Arithmetic::Add => "+",
@@ -159,6 +184,7 @@ struct Inference<'a> {
     visible: Vec<LocalId>,
     unknowns: Unknowns<'a>,
     obligations: Vec<Obligation>,
+    casts: Vec<Cast>,
     postponed: Vec<Postponed>,
     assumed: Vec<Assumed>,
     result: Option<Inferred>,
@@ -238,6 +264,7 @@ pub(super) fn function<'a>(
         visible,
         unknowns,
         obligations: Vec::new(),
+        casts: Vec::new(),
         postponed: Vec::new(),
         assumed: Vec::new(),
         result,
@@ -300,6 +327,15 @@ pub(super) fn function<'a>(
     });
     if let Some(misfit) = misfit {
         return Err(misfit);
+    }
+    let refused = inference.casts.iter().find_map(|cast| {
+        let [operand, target] = [cast.operand, cast.target].map(|ty| solution.ty(ty));
+        let reason = refused_cast(context, &operand, &target)?;
+        let line = cast.line;
+        Some(Error { line, reason })
+    });
+    if let Some(refused) = refused {
+        return Err(refused);
     }
     let needed = inference.obligations.into_iter().map(|obligation| {
         let Obligation { line, derived, ty } = obligation;
@@ -1349,6 +1385,32 @@ impl<'a> Inference<'a> {
                     _ => Kind::Negative(Box::new(operand)),
                 };
                 let ty = Inferred::Value(value);
+                Ok(Expr { ty, kind })
+            }
+            syntax::Kind::Cast { operand, target } => {
+                let operand = self.expr(operand, None)?;
+                let ty = match target {
+                    None => self.unknowns.open(line),
+                    Some(target) => {
+                        let target = ty(self.types, target)?;
+                        self.unknowns.declared(line, &target, Within::Function)
+                    }
+                };
+                let literal = literal(&operand).map(Value::OpenInteger);
+                let literal = literal.map(|ty| self.unknowns.found(Inferred::Value(ty)));
+                if let (
+                    Some(open @ Inferred::Value(Value::OpenInteger(_))),
+                    Inferred::Value(Value::Integer(_)),
+                ) = (literal, ty)
+                {
+                    self.same(line, open, ty)?;
+                }
+                self.casts.push(Cast {
+                    line,
+                    operand: operand.ty,
+                    target: ty,
+                });
+                let kind = Kind::Cast(Box::new(operand));
                 Ok(Expr { ty, kind })
             }
             syntax::Kind::Arithmetic {

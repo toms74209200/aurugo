@@ -326,7 +326,7 @@ mod tests {
             ("fn f() { for [a] in a..b {} }", "[", "a pattern"),
             ("fn f() { for a b {} }", "b", "in"),
             ("fn f() { for () in b {} }", ")", "a pattern"),
-            ("fn f() { for a in b as c {} }", "as", "{"),
+            ("fn f() { for a in b as {} }", "{", "a type"),
             ("fn f() { for a in b.. {} }", "{", "the end of the range"),
             ("fn f() { for a in S { a: 1 }..b {} }", ":", "}"),
             ("fn f() -> bool { if a { true } else }", "}", "{"),
@@ -2112,6 +2112,10 @@ mod tests {
         let left = |value, count| calculated(Arithmetic::Shift(Direction::Left), value, count);
         let right = |value, count| calculated(Arithmetic::Shift(Direction::Right), value, count);
         let sum = || calculated(Arithmetic::Add, b(), c());
+        let as_other = |operand| {
+            let target = None;
+            expr(Kind::Cast { operand, target })
+        };
         let equal = expr(Kind::Binary {
             operator: Operator::Equality(Equality::Equal),
             left: or(a(), b()),
@@ -2132,6 +2136,53 @@ mod tests {
             ("a | b == b & c", equal),
             ("a & &b", and(a(), expr(Kind::Borrow(b())))),
             ("!a & b", and(expr(Kind::Not(a())), b())),
+            ("a & b as _", and(a(), as_other(b()))),
+            ("(a as _) << b as _", left(as_other(a()), as_other(b()))),
+        ];
+        for (text, expected) in cases {
+            let functions = parse(0, &format!("fn f() -> i8 {{ {text} }}"))
+                .unwrap()
+                .items
+                .functions;
+            assert_eq!(functions[0].item.body.value, Some(expected), "{text}");
+        }
+    }
+
+    #[test]
+    fn when_parse_with_cast_then_returns_it_around_the_operators_before_a_value() {
+        let expr = |kind| Expr { line: 1, kind };
+        let a = || Box::new(expr(Kind::Local("a".to_string())));
+        let cast = |operand, name: Option<&str>| {
+            let target = name.map(|name| {
+                Type::Value(Box::new(NamedType {
+                    name: QualifiedName {
+                        line: 1,
+                        qualifier: vec![],
+                        name: name.to_string(),
+                    },
+                    arguments: vec![],
+                }))
+            });
+            Box::new(expr(Kind::Cast { operand, target }))
+        };
+        let product = Kind::Arithmetic {
+            operator: Arithmetic::Multiply,
+            left: cast(a(), Some("u8")),
+            right: cast(a(), None),
+        };
+        let cases = [
+            ("a as u8", cast(a(), Some("u8"))),
+            ("a as u8 as _", cast(cast(a(), Some("u8")), None)),
+            (
+                "-a as u8",
+                cast(Box::new(expr(Kind::Negative(a()))), Some("u8")),
+            ),
+            ("!a as _", cast(Box::new(expr(Kind::Not(a()))), None)),
+            (
+                "-(a as u8)",
+                Box::new(expr(Kind::Negative(cast(a(), Some("u8"))))),
+            ),
+            ("a as u8 * a as _", Box::new(expr(product))),
         ];
         for (text, expected) in cases {
             let functions = parse(0, &format!("fn f() -> i8 {{ {text} }}"))

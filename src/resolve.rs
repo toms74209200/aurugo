@@ -2220,6 +2220,7 @@ mod tests {
             "b + b",
             "a - b",
             "1 + b",
+            "&1 as u8 == 1",
         ];
         for body in cases {
             let source = format!(
@@ -2770,6 +2771,12 @@ mod tests {
             ),
             ("use a::Vec;", "use of", "a::Vec"),
             ("fn f() -> usize { a!() }", "macro", "a"),
+            ("fn f(a: u8) { a as char; }", "type", "char"),
+            ("fn f(a: u8) { a as bool; }", "cast to", "bool"),
+            ("fn f<T>(a: u8) { a as T; }", "cast to", "T"),
+            ("fn f<T>(a: T) { a as u8; }", "cast of", "T"),
+            ("fn f(a: String) { a as u8; }", "cast of", "String"),
+            ("fn f() { let a = Some(1); a as u8; }", "cast of", "Option"),
             ("fn f() { a::println!() }", "macro", "a::println"),
             ("fn f() { format!(\"{:?}\", 1); }", "format option", "?"),
             ("fn f() { format!(\"{} {}\", 1); }", "missing argument", "1"),
@@ -3385,6 +3392,47 @@ mod tests {
             let source = format!("fn f(a: u8, b: &bool) {{ let c = {value}; }}");
             let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
             assert_eq!(program.functions[0].locals[2].ty, expected, "{value}");
+        }
+    }
+
+    #[test]
+    fn when_resolve_with_cast_of_literal_then_returns_the_type_of_the_literal() {
+        let cases = [
+            ("3000000000 as u64", Integer::U64),
+            ("-1 as i64", Integer::I64),
+            ("!0 as u16", Integer::U16),
+            ("- -1 as i16", Integer::I16),
+            ("{ 1 } as u8", Integer::U8),
+            ("{ let a = 1; 2 } as u8", Integer::U8),
+            ("300i64 as u8", Integer::I64),
+            ("(1 + 2) as u8", Integer::I32),
+            ("if true { 1 } else { 2 } as u8", Integer::I32),
+        ];
+        for (value, expected) in cases {
+            let source = format!("fn f() {{ let c = {value}; }}");
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
+            let is_expected = matches!(
+                &program.functions[0].body.statements[..],
+                [Statement::Let(Let { init: Some(Expr { kind: Kind::Cast(operand), .. }), .. })]
+                    if operand.ty == Type::Integer(expected)
+            );
+            assert!(is_expected, "{value}: {:?}", program.functions[0].body);
+        }
+    }
+
+    #[test]
+    fn when_resolve_with_cast_to_a_type_known_later_then_returns_that_type() {
+        let cases = [
+            "let c: u16 = a as _;",
+            "let c = a as _; g(c);",
+            "let c = a as _; let d: u16 = c;",
+            "let c; c = a as _; g(c);",
+        ];
+        for statements in cases {
+            let source = format!("fn g(a: u16) {{}} fn f(a: u8) {{ {statements} }}");
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
+            let expected = Type::Integer(Integer::U16);
+            assert_eq!(program.functions[1].locals[1].ty, expected, "{statements}");
         }
     }
 

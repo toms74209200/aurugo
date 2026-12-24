@@ -391,6 +391,7 @@ fn form(source: &Expr<Type>) -> Form {
         | Kind::Dereference(operand)
         | Kind::Not(operand)
         | Kind::Negative(operand)
+        | Kind::Cast(operand)
         | Kind::Object { value: operand, .. }
         | Kind::StrMethod {
             receiver: operand, ..
@@ -727,13 +728,22 @@ impl Lowering<'_, '_> {
             }
             _ => right,
         };
+        self.helped(helper, type_argument, vec![left, right])
+    }
+
+    fn helped(
+        &mut self,
+        helper: HelperName,
+        type_argument: Option<Integer>,
+        arguments: Vec<go::Expr>,
+    ) -> go::Expr {
         self.support.helpers.insert(helper);
         go::Expr::Call {
             callee: go::Callee::Helper {
                 helper,
                 type_argument,
             },
-            arguments: vec![left, right],
+            arguments,
         }
     }
 
@@ -766,14 +776,37 @@ impl Lowering<'_, '_> {
                 Lifted { before, value }
             }
             Kind::Negative(operand) => {
-                let helper = HelperName::Neg;
-                self.support.helpers.insert(helper);
                 let (before, arguments) = self.operands([&**operand]);
-                let callee = go::Callee::Helper {
-                    helper,
-                    type_argument: type_argument(&source.ty, &arguments),
+                let type_argument = type_argument(&source.ty, &arguments);
+                let value = self.helped(HelperName::Neg, type_argument, arguments);
+                Lifted { before, value }
+            }
+            Kind::Cast(operand) => {
+                let Lifted { before, value } = self.value(operand);
+                let value = match (&operand.ty, &source.ty) {
+                    (Type::Bool, Type::Integer(integer)) => {
+                        self.helped(HelperName::FromBool, Some(*integer), vec![value])
+                    }
+                    (from, to) => {
+                        let value = match (&value, to) {
+                            (go::Expr::Integer { sign, magnitude }, Type::Integer(integer))
+                                if integer.holds(*sign, *magnitude) =>
+                            {
+                                value
+                            }
+                            (constant, _) if constant.is_constant() => {
+                                let type_argument =
+                                    type_argument(from, std::slice::from_ref(&value));
+                                self.helped(HelperName::Itself, type_argument, vec![value])
+                            }
+                            _ => value,
+                        };
+                        go::Expr::Call {
+                            callee: go::Callee::Conversion(ty(self.support.named, to)),
+                            arguments: vec![value],
+                        }
+                    }
                 };
-                let value = go::Expr::Call { callee, arguments };
                 Lifted { before, value }
             }
             Kind::Arithmetic {
@@ -1108,15 +1141,7 @@ impl Lowering<'_, '_> {
             calculated if calculated.is_constant() => None,
             _ => return index,
         };
-        let helper = HelperName::Itself;
-        self.support.helpers.insert(helper);
-        go::Expr::Call {
-            callee: go::Callee::Helper {
-                helper,
-                type_argument,
-            },
-            arguments: vec![index],
-        }
+        self.helped(HelperName::Itself, type_argument, vec![index])
     }
 
     fn held(&mut self, source: &Expr<Type>) -> Lifted {
@@ -2454,6 +2479,29 @@ mod tests {
             let lowered = function(&mut Support::default(), &program.functions[0]);
             let is_expected = matches!(&lowered.body[..], [go::Statement::Return(Some(value))] if value.to_string() == expected);
             assert!(is_expected, "{calculation}: {:?}", lowered.body);
+        }
+    }
+
+    #[test]
+    fn when_lower_with_cast_then_returns_a_conversion_that_go_does_not_calculate() {
+        let cases = [
+            ("a as u8", "uint8(a)"),
+            ("a as i32 as u8", "uint8(int32(a))"),
+            ("(a & 1) as u8", "uint8(a & 1)"),
+            ("255 as u8", "uint8(255)"),
+            ("300i32 as u8", "uint8(itself[int32](300))"),
+            ("-1i8 as u8", "uint8(itself[int8](-1))"),
+            ("!0u16 as u8", "uint8(itself(^uint16(0)))"),
+            ("7u16 as i8 as u8", "uint8(itself(int8(7)))"),
+            ("b as u8", "fromBool[uint8](b)"),
+            ("true as u8", "fromBool[uint8](true)"),
+        ];
+        for (cast, expected) in cases {
+            let source = format!("fn f(a: i32, b: bool) -> u8 {{ {cast} }}");
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
+            let lowered = function(&mut Support::default(), &program.functions[0]);
+            let is_expected = matches!(&lowered.body[..], [go::Statement::Return(Some(value))] if value.to_string() == expected);
+            assert!(is_expected, "{cast}: {:?}", lowered.body);
         }
     }
 

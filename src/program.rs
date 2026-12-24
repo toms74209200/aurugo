@@ -571,6 +571,7 @@ pub(crate) enum Kind<T, I = Integer> {
     Dereference(Box<Expr<T, I>>),
     Not(Box<Expr<T, I>>),
     Negative(Box<Expr<T, I>>),
+    Cast(Box<Expr<T, I>>),
     Arithmetic {
         operator: Arithmetic,
         left: Box<Expr<T, I>>,
@@ -1361,6 +1362,7 @@ impl<T, I> Expr<T, I> {
             | Kind::Dereference(operand)
             | Kind::Not(operand)
             | Kind::Negative(operand)
+            | Kind::Cast(operand)
             | Kind::Object { value: operand, .. }
             | Kind::StrMethod {
                 receiver: operand, ..
@@ -1424,6 +1426,7 @@ impl<T, I> Expr<T, I> {
             }
             Kind::Not(operand) => Kind::Not(Box::new(operand.map(ty, integer, read))),
             Kind::Negative(operand) => Kind::Negative(Box::new(operand.map(ty, integer, read))),
+            Kind::Cast(operand) => Kind::Cast(Box::new(operand.map(ty, integer, read))),
             Kind::Arithmetic {
                 operator,
                 left,

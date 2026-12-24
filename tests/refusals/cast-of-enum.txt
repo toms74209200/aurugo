@@ -1,1 +1,1 @@
-line 6: unsupported: `as`, expected }
+line 6: unsupported: cast of `Level`

@@ -1299,8 +1299,26 @@ fn calculation(left: Expr, (operator, right): (Arithmetic, Expr)) -> Expr {
     Expr { line, kind }
 }
 
+fn cast(named: Rule<Kind>, input: Input<'_>) -> Parsed<'_, Expr> {
+    let target = either((map(keyword("_"), |()| None), map(ty, Some)));
+    let cast = chain(
+        |input| unary(named, input),
+        many(sequence(
+            (keyword("as"), expecting("a type", target)),
+            |(_, target)| target,
+        )),
+        |operand, target| {
+            let line = operand.line;
+            let operand = Box::new(operand);
+            let kind = Kind::Cast { operand, target };
+            Expr { line, kind }
+        },
+    );
+    cast(input)
+}
+
 fn sum(named: Rule<Kind>, input: Input<'_>) -> Parsed<'_, Expr> {
-    let unary = |input| unary(named, input);
+    let cast = |input| cast(named, input);
     let multiplying = either((
         map(symbol("*"), |()| Arithmetic::Multiply),
         map(symbol("/"), |()| Arithmetic::Divide(Division::Quotient)),
@@ -1311,8 +1329,8 @@ fn sum(named: Rule<Kind>, input: Input<'_>) -> Parsed<'_, Expr> {
         map(symbol("-"), |()| Arithmetic::Subtract),
     ));
     let product = chain(
-        &unary,
-        many(sequence((multiplying, &unary), identity)),
+        &cast,
+        many(sequence((multiplying, &cast), identity)),
         calculation,
     );
     let sum = chain(
