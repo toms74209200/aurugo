@@ -9,7 +9,9 @@ use std::collections::HashSet;
 use crate::error::{Error, Reason};
 use crate::library::Constructor;
 use crate::names::ExportedName;
-use crate::primitive::{Ability, Arithmetic, Derived, Division, Integer, Operator, Sign};
+use crate::primitive::{
+    Ability, Arithmetic, Bitwise, Derived, Direction, Division, Integer, Operator, Sign,
+};
 use crate::program::{
     Base, Block, Call, Callee, Constructed, Control, Expr, Failure, Function, FunctionId, Invoked,
     Kind, Local, LocalId, Lookup, ParameterId, PassedFunctions, Passing, Receiver, Statement,
@@ -66,6 +68,12 @@ struct Given<'a> {
     left: Vec<&'a OpenField>,
 }
 
+struct Cast {
+    line: usize,
+    operand: Inferred,
+    target: Inferred,
+}
+
 struct Obligation {
     line: usize,
     derived: Derived,
@@ -120,6 +128,30 @@ fn without_derive(context: Context<'_>, derived: Derived, ty: &Type) -> Option<S
     }
 }
 
+fn refused_cast(context: Context<'_>, operand: &Type, target: &Type) -> Option<Reason> {
+    let (construct, name) = match (operand, target) {
+        (Type::Reference(_), _) => return Some(Reason::Types),
+        (Type::Bool | Type::Integer(_), Type::Integer(_)) => return None,
+        (Type::Defined(id, _), Type::Integer(_))
+            if matches!(context.declarations[id.0].inside, Inside::Units(_)) =>
+        {
+            return None;
+        }
+        (_, Type::Integer(_)) => ("cast of", context.name(operand)),
+        _ => ("cast to", context.name(target)),
+    };
+    Some(Reason::Meaning { construct, name })
+}
+
+fn literal(expr: &OpenExpr) -> Option<Unknown> {
+    match &expr.kind {
+        Kind::Integer { ty, .. } => Some(*ty),
+        Kind::Not(operand) | Kind::Negative(operand) => literal(operand),
+        Kind::Control(Control::Block(block)) => block.value.as_deref().and_then(literal),
+        _ => None,
+    }
+}
+
 fn symbol(operator: Arithmetic) -> &'static str {
     match operator {
         Arithmetic::Add => "+",
@@ -127,6 +159,11 @@ fn symbol(operator: Arithmetic) -> &'static str {
         Arithmetic::Multiply => "*",
         Arithmetic::Divide(Division::Quotient) => "/",
         Arithmetic::Divide(Division::Remainder) => "%",
+        Arithmetic::Bitwise(Bitwise::And) => "&",
+        Arithmetic::Bitwise(Bitwise::Or) => "|",
+        Arithmetic::Bitwise(Bitwise::ExclusiveOr) => "^",
+        Arithmetic::Shift(Direction::Left) => "<<",
+        Arithmetic::Shift(Direction::Right) => ">>",
     }
 }
 
@@ -152,6 +189,7 @@ struct Inference<'a> {
     visible: Vec<LocalId>,
     unknowns: Unknowns<'a>,
     obligations: Vec<Obligation>,
+    casts: Vec<Cast>,
     postponed: Vec<Postponed>,
     assumed: Vec<Assumed>,
     result: Option<Inferred>,
@@ -231,6 +269,7 @@ pub(super) fn function<'a>(
         visible,
         unknowns,
         obligations: Vec::new(),
+        casts: Vec::new(),
         postponed: Vec::new(),
         assumed: Vec::new(),
         result,
@@ -293,6 +332,15 @@ pub(super) fn function<'a>(
     });
     if let Some(misfit) = misfit {
         return Err(misfit);
+    }
+    let refused = inference.casts.iter().find_map(|cast| {
+        let [operand, target] = [cast.operand, cast.target].map(|ty| solution.ty(ty));
+        let reason = refused_cast(context, &operand, &target)?;
+        let line = cast.line;
+        Some(Error { line, reason })
+    });
+    if let Some(refused) = refused {
+        return Err(refused);
     }
     let needed = inference.obligations.into_iter().map(|obligation| {
         let Obligation { line, derived, ty } = obligation;
@@ -698,12 +746,15 @@ impl<'a> Inference<'a> {
         let left_side = self.left_side(line, (operator, left))?;
         let right = self.expr(source, None)?;
         let (_, operand) = self.unknowns.behind(right.ty);
-        let ty = match (left_side, operand) {
-            (Value::Open(_), Value::Integer(_) | Value::OpenInteger(_) | Value::Parameter(_)) => {
-                Inferred::Value(operand)
-            }
-            (Value::Open(_), _) => self.unknowns.open(line),
-            (left_side, _) => Inferred::Value(left_side),
+        let ty = match (operator, left_side, operand) {
+            (Arithmetic::Shift(_), Value::Open(_), _) => self.unknowns.open(line),
+            (
+                _,
+                Value::Open(_),
+                Value::Integer(_) | Value::OpenInteger(_) | Value::Parameter(_),
+            ) => Inferred::Value(operand),
+            (_, Value::Open(_), _) => self.unknowns.open(line),
+            (_, left_side, _) => Inferred::Value(left_side),
         };
         self.asked(Postponed::Calculation(Calculation {
             line,
@@ -725,10 +776,15 @@ impl<'a> Inference<'a> {
         let (_, value) = self.unknowns.behind(operand);
         let reason = match (operator, value) {
             (_, Value::Open(_) | Value::Integer(_) | Value::OpenInteger(_))
-            | (Arithmetic::Add, Value::String) => return Ok(value),
-            (_, Value::Parameter(id)) if self.ability(id) == Ability::Calculated => {
-                return Ok(value);
-            }
+            | (Arithmetic::Add, Value::String)
+            | (Arithmetic::Bitwise(_), Value::Bool) => return Ok(value),
+            (
+                Arithmetic::Add
+                | Arithmetic::Subtract
+                | Arithmetic::Multiply
+                | Arithmetic::Divide(_),
+                Value::Parameter(id),
+            ) if self.ability(id) == Ability::Calculated => return Ok(value),
             (_, Value::Parameter(id)) => Reason::Meaning {
                 construct: "calculation with",
                 name: self.parameters[id.0].name.written().to_string(),
@@ -1296,13 +1352,10 @@ impl<'a> Inference<'a> {
             syntax::Kind::Not(operand) => {
                 let operand = self.expr(operand, None)?;
                 match self.unknowns.behind(operand.ty).1 {
-                    Value::Bool => Ok(Expr {
-                        ty: bool,
+                    value @ (Value::Bool | Value::Integer(_) | Value::OpenInteger(_)) => Ok(Expr {
+                        ty: Inferred::Value(value),
                         kind: Kind::Not(Box::new(operand)),
                     }),
-                    Value::Integer(_) | Value::OpenInteger(_) => {
-                        unsupported("operator on an integer", "!")
-                    }
                     Value::Str
                     | Value::String
                     | Value::Defined(..)
@@ -1337,6 +1390,32 @@ impl<'a> Inference<'a> {
                     _ => Kind::Negative(Box::new(operand)),
                 };
                 let ty = Inferred::Value(value);
+                Ok(Expr { ty, kind })
+            }
+            syntax::Kind::Cast { operand, target } => {
+                let operand = self.expr(operand, None)?;
+                let ty = match target {
+                    None => self.unknowns.open(line),
+                    Some(target) => {
+                        let target = ty(self.types, target)?;
+                        self.unknowns.declared(line, &target, Within::Function)
+                    }
+                };
+                let literal = literal(&operand).map(Value::OpenInteger);
+                let literal = literal.map(|ty| self.unknowns.found(Inferred::Value(ty)));
+                if let (
+                    Some(open @ Inferred::Value(Value::OpenInteger(_))),
+                    Inferred::Value(Value::Integer(_)),
+                ) = (literal, ty)
+                {
+                    self.same(line, open, ty)?;
+                }
+                self.casts.push(Cast {
+                    line,
+                    operand: operand.ty,
+                    target: ty,
+                });
+                let kind = Kind::Cast(Box::new(operand));
                 Ok(Expr { ty, kind })
             }
             syntax::Kind::Arithmetic {

@@ -8,11 +8,12 @@ use crate::parse::combinator::{
 };
 use crate::parse::format::format;
 use crate::parse::token::{
-    enclosed, end, integer, keyword, label, lifetime, line, name, no_bracket, outer, own, position,
-    string, symbol, word,
+    closing, enclosed, end, integer, keyword, label, lifetime, line, name, no_bracket, outer, own,
+    position, string, symbol, word,
 };
 use crate::primitive::{
-    Arithmetic, Division, Ending, Equality, Limit, Logical, Operator, Ordering, Sign, Stream,
+    Arithmetic, Bitwise, Direction, Division, Ending, Equality, Limit, Logical, Operator, Ordering,
+    Sign, Stream,
 };
 use crate::syntax::{
     Argument, Arm, AssociatedFunction, Block, Bound, BoundArgument, Bounded, Capture, Content,
@@ -20,7 +21,7 @@ use crate::syntax::{
     Implementation, Imported, Kind, Let, Listed, LoopForm, Macro, Message, Module, ModuleBody,
     Name, NamedType, Number, Object, Over, Parameter, ParameterType, Path, Pattern, PatternForm,
     Piece, QualifiedName, Range, Receiver, Segment, Signature, Statement, Trait, Type, Use,
-    Variables, Variant, Visibility, Visible,
+    Variables, Variant, VariantForm, Visibility, Visible,
 };
 
 enum Item {
@@ -284,7 +285,10 @@ fn definition(input: Input<'_>) -> Parsed<'_, Definition> {
 }
 
 fn listed_bounds(input: Input<'_>) -> Parsed<'_, Vec<Bound>> {
-    let arguments = enclosed("<", separated(argument, symbol(",")), ">");
+    let arguments = nested(separated(argument, symbol(",")));
+    let arguments = sequence((symbol("<"), arguments, closing), |(_, arguments, _)| {
+        arguments
+    });
     let parts = (qualified_name, optional(arguments));
     let bound = sequence(parts, |(name, arguments)| {
         Some(Bound {
@@ -338,8 +342,8 @@ fn bounded(input: Input<'_>) -> Parsed<'_, Option<Bounded>> {
 }
 
 fn type_parameters(input: Input<'_>) -> Parsed<'_, Vec<Bounded>> {
-    let parameters = enclosed("<", separated(bounded, symbol(",")), ">");
-    map(parameters, |parameters| {
+    let parameters = nested(separated(bounded, symbol(",")));
+    sequence((symbol("<"), parameters, closing), |(_, parameters, _)| {
         parameters.into_iter().flatten().collect()
     })(input)
 }
@@ -362,11 +366,20 @@ fn conditions(input: Input<'_>) -> Parsed<'_, Vec<Bounded>> {
 }
 
 fn variant(input: Input<'_>) -> Parsed<'_, Variant> {
-    let tuple = map(tuple_fields, Fields::Tuple);
-    let fields = either((tuple, map(named_fields, Fields::Named)));
-    let variant = sequence((name, optional(fields)), |(name, fields)| {
-        let fields = fields.unwrap_or(Fields::Unit);
-        Variant { name, fields }
+    let tuple = map(tuple_fields, |fields| {
+        VariantForm::Fields(Fields::Tuple(fields))
+    });
+    let named = map(named_fields, |fields| {
+        VariantForm::Fields(Fields::Named(fields))
+    });
+    let discriminant = expecting("an integer", number);
+    let numbered = sequence((symbol("="), discriminant), |(_, number)| {
+        VariantForm::Number(number)
+    });
+    let form = optional(either((tuple, named, numbered)));
+    let variant = sequence((name, form), |(name, form)| {
+        let form = form.unwrap_or(VariantForm::Fields(Fields::Unit));
+        Variant { name, form }
     });
     variant(input)
 }
@@ -618,7 +631,7 @@ fn borrow(input: Input<'_>) -> Parsed<'_, ()> {
 
 fn type_arguments(input: Input<'_>) -> Parsed<'_, Vec<Type>> {
     let types = nested(separated(ty, symbol(",")));
-    let parts = (symbol("<"), many(borrow), types, symbol(">"));
+    let parts = (symbol("<"), many(borrow), types, closing);
     sequence(parts, |(_, _, types, _)| types)(input)
 }
 
@@ -1239,8 +1252,19 @@ impl From<Name> for Segment {
 }
 
 fn assignment(named: Rule<Kind>, input: Input<'_>) -> Parsed<'_, Expr> {
-    let assigning = either((
-        map(symbol("="), |()| None),
+    let of_bits = |operator| move |()| Some(Arithmetic::Bitwise(operator));
+    let of_bits = either((
+        map(symbol("&="), of_bits(Bitwise::And)),
+        map(symbol("|="), of_bits(Bitwise::Or)),
+        map(symbol("^="), of_bits(Bitwise::ExclusiveOr)),
+    ));
+    let shift = |direction| move |()| Some(Arithmetic::Shift(direction));
+    let shift_right = sequence((symbol(">>="), symbol(">="), symbol("=")), |_| ());
+    let of_shifts = either((
+        map(symbol("<<="), shift(Direction::Left)),
+        map(shift_right, shift(Direction::Right)),
+    ));
+    let of_numbers = either((
         map(symbol("+="), |()| Some(Arithmetic::Add)),
         map(symbol("-="), |()| Some(Arithmetic::Subtract)),
         map(symbol("*="), |()| Some(Arithmetic::Multiply)),
@@ -1251,6 +1275,7 @@ fn assignment(named: Rule<Kind>, input: Input<'_>) -> Parsed<'_, Expr> {
             Some(Arithmetic::Divide(Division::Remainder))
         }),
     ));
+    let assigning = either((map(symbol("="), |()| None), of_numbers, of_bits, of_shifts));
     let value = nested(|input| assignment(named, input));
     let assigned = chain(
         |input| operators(named, input),
@@ -1272,31 +1297,37 @@ fn assignment(named: Rule<Kind>, input: Input<'_>) -> Parsed<'_, Expr> {
     assigned(input)
 }
 
-fn operators(named: Rule<Kind>, input: Input<'_>) -> Parsed<'_, Expr> {
-    let unary = |input| unary(named, input);
-    let and = map(symbol("&&"), |()| Operator::Logical(Logical::And));
-    let or = map(symbol("||"), |()| Operator::Logical(Logical::Or));
-    let equality = |equality| move |()| Operator::Equality(equality);
-    let ordering = |ordering| move |()| Operator::Ordering(ordering);
-    let greater = sequence((symbol(">"), optional(symbol("="))), |(_, equal)| {
-        let ordering = equal.map_or(Ordering::Greater, |()| Ordering::GreaterEqual);
-        Operator::Ordering(ordering)
-    });
-    let comparing = either((
-        map(symbol("=="), equality(Equality::Equal)),
-        map(symbol("!="), equality(Equality::NotEqual)),
-        map(symbol("<"), ordering(Ordering::Less)),
-        map(symbol("<="), ordering(Ordering::LessEqual)),
-        greater,
-    ));
-    let binary = |left: Expr, (operator, right)| Expr {
-        line: left.line,
-        kind: Kind::Binary {
-            operator,
-            left: Box::new(left),
-            right: Box::new(right),
-        },
+fn calculation(left: Expr, (operator, right): (Arithmetic, Expr)) -> Expr {
+    let line = left.line;
+    let [left, right] = [left, right].map(Box::new);
+    let kind = Kind::Arithmetic {
+        operator,
+        left,
+        right,
     };
+    Expr { line, kind }
+}
+
+fn cast(named: Rule<Kind>, input: Input<'_>) -> Parsed<'_, Expr> {
+    let target = either((map(keyword("_"), |()| None), map(ty, Some)));
+    let cast = chain(
+        |input| unary(named, input),
+        many(sequence(
+            (keyword("as"), expecting("a type", target)),
+            |(_, target)| target,
+        )),
+        |operand, target| {
+            let line = operand.line;
+            let operand = Box::new(operand);
+            let kind = Kind::Cast { operand, target };
+            Expr { line, kind }
+        },
+    );
+    cast(input)
+}
+
+fn sum(named: Rule<Kind>, input: Input<'_>) -> Parsed<'_, Expr> {
+    let cast = |input| cast(named, input);
     let multiplying = either((
         map(symbol("*"), |()| Arithmetic::Multiply),
         map(symbol("/"), |()| Arithmetic::Divide(Division::Quotient)),
@@ -1306,17 +1337,9 @@ fn operators(named: Rule<Kind>, input: Input<'_>) -> Parsed<'_, Expr> {
         map(symbol("+"), |()| Arithmetic::Add),
         map(symbol("-"), |()| Arithmetic::Subtract),
     ));
-    let calculation = |left: Expr, (operator, right)| Expr {
-        line: left.line,
-        kind: Kind::Arithmetic {
-            operator,
-            left: Box::new(left),
-            right: Box::new(right),
-        },
-    };
     let product = chain(
-        &unary,
-        many(sequence((multiplying, &unary), identity)),
+        &cast,
+        many(sequence((multiplying, &cast), identity)),
         calculation,
     );
     let sum = chain(
@@ -1324,9 +1347,69 @@ fn operators(named: Rule<Kind>, input: Input<'_>) -> Parsed<'_, Expr> {
         many(sequence((adding, &product), identity)),
         calculation,
     );
-    let comparison = chain(
+    sum(input)
+}
+
+fn bits(named: Rule<Kind>, input: Input<'_>) -> Parsed<'_, Expr> {
+    let sum = |input| sum(named, input);
+    let shift_right = sequence((symbol(">>"), symbol(">")), |_| ());
+    let shifting = either((
+        map(symbol("<<"), |()| Arithmetic::Shift(Direction::Left)),
+        map(shift_right, |()| Arithmetic::Shift(Direction::Right)),
+    ));
+    let bitwise = |operator| move |()| Arithmetic::Bitwise(operator);
+    let and = map(symbol("&"), bitwise(Bitwise::And));
+    let exclusive_or = map(symbol("^"), bitwise(Bitwise::ExclusiveOr));
+    let or = map(symbol("|"), bitwise(Bitwise::Or));
+    let shifted = chain(
         &sum,
-        optional(sequence((comparing, &sum), identity)),
+        many(sequence((shifting, &sum), identity)),
+        calculation,
+    );
+    let common = chain(
+        &shifted,
+        many(sequence((and, &shifted), identity)),
+        calculation,
+    );
+    let different = chain(
+        &common,
+        many(sequence((exclusive_or, &common), identity)),
+        calculation,
+    );
+    let all = chain(
+        &different,
+        many(sequence((or, &different), identity)),
+        calculation,
+    );
+    all(input)
+}
+
+fn operators(named: Rule<Kind>, input: Input<'_>) -> Parsed<'_, Expr> {
+    let bits = |input| bits(named, input);
+    let and = map(symbol("&&"), |()| Operator::Logical(Logical::And));
+    let or = map(symbol("||"), |()| Operator::Logical(Logical::Or));
+    let equality = |equality| move |()| Operator::Equality(equality);
+    let ordering = |ordering| move |()| Operator::Ordering(ordering);
+    let greater_equal = sequence((symbol(">="), symbol("=")), |_| ());
+    let comparing = either((
+        map(symbol("=="), equality(Equality::Equal)),
+        map(symbol("!="), equality(Equality::NotEqual)),
+        map(symbol("<"), ordering(Ordering::Less)),
+        map(symbol("<="), ordering(Ordering::LessEqual)),
+        map(symbol(">"), ordering(Ordering::Greater)),
+        map(greater_equal, ordering(Ordering::GreaterEqual)),
+    ));
+    let binary = |left: Expr, (operator, right)| Expr {
+        line: left.line,
+        kind: Kind::Binary {
+            operator,
+            left: Box::new(left),
+            right: Box::new(right),
+        },
+    };
+    let comparison = chain(
+        &bits,
+        optional(sequence((comparing, &bits), identity)),
         binary,
     );
     let conjunction = chain(

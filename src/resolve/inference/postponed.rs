@@ -169,12 +169,16 @@ impl Inference<'_> {
         } = calculation;
         let left_side = self.left_side(line, (operator, left))?;
         self.same(line, Inferred::Value(left_side), ty)?;
-        match left_side {
-            Value::String => self.coerce(line_of_right, right, Inferred::Value(Value::Str)),
-            _ => {
-                let (_, right) = self.unknowns.behind(right);
-                self.same(line_of_right, Inferred::Value(right), ty)
+        let (_, operand) = self.unknowns.behind(right);
+        match (operator, left_side, operand) {
+            (_, Value::String, _) => self.coerce(line_of_right, right, Inferred::Value(Value::Str)),
+            (Arithmetic::Shift(_), _, Value::Integer(_) | Value::OpenInteger(_)) => Ok(()),
+            (Arithmetic::Shift(_), ..) => {
+                let line = line_of_right;
+                let reason = Reason::Types;
+                Err(Error { line, reason })
             }
+            _ => self.same(line_of_right, Inferred::Value(operand), ty),
         }
     }
 
@@ -266,6 +270,11 @@ mod tests {
             ("b + n", "&n"),
             ("1 + b", "&n"),
             ("b + b", "n"),
+            ("b & n", "&n"),
+            ("b | false", "true"),
+            ("true ^ b", "true"),
+            ("b << n", "1i64"),
+            ("n >> b", "&1i64"),
             ("{ let mut d = b; d += 1; d }", "n"),
             ("b < n", "n"),
             ("b < b", "s"),
@@ -307,6 +316,27 @@ mod tests {
             let mut locals = program.functions[0].locals.iter();
             let found = locals.find(|local| local.name == "c").unwrap();
             assert_eq!(found.ty, Type::Integer(Integer::U8), "{value}");
+        }
+    }
+
+    #[test]
+    fn when_calculation_with_shift_then_returns_the_type_of_the_left_side() {
+        let cases = [
+            ("n << 1u8", Integer::I64),
+            ("&n >> &1u8", Integer::I64),
+            ("1 << n", Integer::I32),
+            ("b << n", Integer::U16),
+            ("n >> b", Integer::I64),
+        ];
+        for (value, expected) in cases {
+            let source = format!(
+                "fn f(n: i64) {{ let mut a = None;
+                match a {{ Some(b) => {{ let c = {value}; }}, None => {{}} }} a = Some(1u16); }}"
+            );
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
+            let mut locals = program.functions[0].locals.iter();
+            let found = locals.find(|local| local.name == "c").unwrap();
+            assert_eq!(found.ty, Type::Integer(expected), "{value}");
         }
     }
 
@@ -385,6 +415,12 @@ mod tests {
             ("let c = b * 1;", "*"),
             ("let c = b / 1;", "/"),
             ("let c = b % 1;", "%"),
+            ("let c = b & 1;", "&"),
+            ("let c = b | true;", "|"),
+            ("let c = n ^ b;", "^"),
+            ("let c = b << 1;", "<<"),
+            ("let c = n >> b;", ">>"),
+            ("let mut c = b; c >>= 1;", ">>="),
             ("let c = n + b;", "+"),
             ("let mut c = b; c += 1;", "+="),
         ];
@@ -435,6 +471,11 @@ mod tests {
             ("b + 1", "true", Reason::Types),
             ("n + b", "true", Reason::Types),
             ("b + p", "p", refused("calculation with", "T")),
+            ("b & p", "p", refused("calculation with", "T")),
+            ("b & 1", "true", Reason::Types),
+            ("b << 1", "true", Reason::Types),
+            ("n << b", "true", Reason::Types),
+            ("b >> 1", "p", refused("calculation with", "T")),
             ("b < b", "true", refused("ordering of", "bool")),
             ("b == s", "true", Reason::Types),
             ("&b", "&n", refused("operator on a reference", "&")),

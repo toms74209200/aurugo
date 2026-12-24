@@ -8,10 +8,11 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::hash::Hash;
 use std::rc::Rc;
 
+use crate::at_least_one::AtLeastOne;
 use crate::error::{Error, Reason};
 use crate::modules::{ModuleId, Modules};
 use crate::names::ExportedName;
-use crate::primitive::{Ability, Derived, Integer};
+use crate::primitive::{Ability, Derived, Integer, Units};
 use crate::program::{
     Content, Definition, DerivedMethod, Function, FunctionId, Interface, InterfaceMethod, Need,
     Needed, ParameterId, ParameterName, PassedFunctions, Passing, Position, Program, Storage,
@@ -170,7 +171,7 @@ impl Declaration<'_> {
 
 enum Inside<'a> {
     Struct(Vec<Field>),
-    Units(Vec<(&'a str, ExportedName)>),
+    Units(Units<(&'a str, ExportedName)>),
     Variants(Vec<(&'a str, ExportedName, Vec<Field>)>),
 }
 
@@ -447,23 +448,34 @@ pub(crate) fn resolve(modules: &Modules) -> Result<Program, Error> {
             };
             let inside = match &definition.content {
                 syntax::Content::Struct(written) => Inside::Struct(fields(types, written)?),
-                syntax::Content::Enum(variants) => {
-                    let variants = variants.iter().map(|variant| {
-                        let rust_name = variant.name.text.as_str();
-                        let name = ExportedName::inside(&definition.name.text, rust_name);
-                        Ok((rust_name, name, fields(types, &variant.fields)?))
+                syntax::Content::Enum(written) => {
+                    let name = |variant: &syntax::Variant| {
+                        ExportedName::inside(&definition.name.text, &variant.name.text)
+                    };
+                    let variants = written.iter().map(|variant| {
+                        let fields = match &variant.form {
+                            syntax::VariantForm::Fields(written) => fields(types, written)?,
+                            syntax::VariantForm::Number(_) => Vec::new(),
+                        };
+                        Ok((variant.name.text.as_str(), name(variant), fields))
                     });
                     let variants: Vec<_> = variants.collect::<Result<_, _>>()?;
-                    match variants.iter().all(|(_, _, fields)| fields.is_empty()) {
-                        true => {
-                            let units = variants.into_iter();
-                            Inside::Units(
-                                units
-                                    .map(|(rust_name, name, _)| (rust_name, name))
-                                    .collect(),
-                            )
+                    let has_fields = variants.iter().any(|(_, _, fields)| !fields.is_empty());
+                    match (has_fields, first_numbered(written), written.as_slice()) {
+                        (true, None, _) => Inside::Variants(variants),
+                        (true, Some(variant), _) => return Err(refused_discriminant(variant)),
+                        (false, Some(_), [first, more @ ..]) => {
+                            let units = numbered(first, more)?;
+                            let units = units.map(|(variant, number)| {
+                                ((variant.name.text.as_str(), name(variant)), number)
+                            });
+                            Inside::Units(Units::Numbered(units))
                         }
-                        false => Inside::Variants(variants),
+                        (false, ..) => {
+                            let names = variants.into_iter();
+                            let names = names.map(|(rust_name, name, _)| (rust_name, name));
+                            Inside::Units(Units::InOrder(names.collect()))
+                        }
                     }
                 }
             };
@@ -554,7 +566,7 @@ pub(crate) fn resolve(modules: &Modules) -> Result<Program, Error> {
         let variants: Vec<(&str, Variant<'_>)> = match &declaration.inside {
             Inside::Struct(_) => Vec::new(),
             Inside::Units(units) => {
-                let units = units.iter();
+                let units = units.names().into_iter();
                 units
                     .map(|(rust_name, name)| (*rust_name, Variant::Unit(name)))
                     .collect()
@@ -718,9 +730,7 @@ pub(crate) fn resolve(modules: &Modules) -> Result<Program, Error> {
                 let fields = fields.map(|field| (field.stored, field.ty)).collect();
                 Content::Struct { fields, methods }
             }
-            Inside::Units(units) => {
-                Content::Units(units.into_iter().map(|(_, name)| name).collect())
-            }
+            Inside::Units(units) => Content::Units(units.map(|(_, name)| name)),
             Inside::Variants(variants) => {
                 let variants = variants.into_iter();
                 let variants = variants.map(|(_, name, inside)| (name, fields(inside)));
@@ -769,6 +779,50 @@ pub(crate) fn resolve(modules: &Modules) -> Result<Program, Error> {
         }
         None => Ok(program),
     }
+}
+
+fn first_numbered(variants: &[syntax::Variant]) -> Option<&syntax::Variant> {
+    let mut variants = variants.iter();
+    variants.find(|variant| matches!(variant.form, syntax::VariantForm::Number(_)))
+}
+
+fn refused_discriminant(variant: &syntax::Variant) -> Error {
+    let construct = "discriminant of";
+    let name = variant.name.text.clone();
+    let reason = Reason::Meaning { construct, name };
+    let line = variant.name.line;
+    Error { line, reason }
+}
+
+fn number(variant: &syntax::Variant, next: Option<i64>) -> Result<i64, Error> {
+    let number = match &variant.form {
+        syntax::VariantForm::Fields(_) => next,
+        syntax::VariantForm::Number(written) => match written.suffix.as_deref() {
+            None | Some("isize") => written.value(),
+            Some(_) => {
+                let line = variant.name.line;
+                let reason = Reason::Types;
+                return Err(Error { line, reason });
+            }
+        },
+    };
+    number.ok_or_else(|| refused_discriminant(variant))
+}
+
+fn numbered<'a>(
+    first: &'a syntax::Variant,
+    more: &'a [syntax::Variant],
+) -> Result<AtLeastOne<(&'a syntax::Variant, i64)>, Error> {
+    let start = AtLeastOne {
+        first: (first, number(first, Some(0))?),
+        more: Vec::with_capacity(more.len()),
+    };
+    more.iter().try_fold(start, |mut numbered, variant| {
+        let (_, last) = numbered.more.last().unwrap_or(&numbered.first);
+        let number = number(variant, last.checked_add(1))?;
+        numbered.more.push((variant, number));
+        Ok(numbered)
+    })
 }
 
 fn variants_of(definition: &syntax::Definition) -> &[syntax::Variant] {
@@ -1813,11 +1867,11 @@ mod tests {
             (name("EC"), vec![(name("BC"), Type::Bool)]),
         ];
         let methods = vec![];
-        let units = ["FA", "FB", "FC"].map(name).into();
+        let units = Units::InOrder(["FA", "FB", "FC"].map(name).into());
         let contents = [
             ("E", Content::Variants { variants, methods }),
             ("F", Content::Units(units)),
-            ("G", Content::Units(vec![])),
+            ("G", Content::Units(Units::InOrder(vec![]))),
         ];
         let expected = contents.map(|(text, content)| Definition {
             module: ModuleId::ROOT,
@@ -1826,6 +1880,61 @@ mod tests {
             content,
         });
         assert_eq!(program.definitions, expected);
+    }
+
+    #[test]
+    fn when_resolve_with_discriminants_then_returns_the_number_of_each_variant() {
+        let cases = [
+            ("A = 1, B, C", [1, 2, 3]),
+            ("A, B, C = 0x10", [0, 1, 16]),
+            ("A, B = -5, C", [0, -5, -4]),
+            ("A = 7isize, B = 3, C = 9", [7, 3, 9]),
+            (
+                "A = -9223372036854775808, B = 9223372036854775806, C",
+                [i64::MIN, i64::MAX - 1, i64::MAX],
+            ),
+        ];
+        for (variants, numbers) in cases {
+            let source = format!("enum E {{ {variants} }}");
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
+            let names = ["EA", "EB", "EC"].map(ExportedName::from);
+            let units = AtLeastOne::new(names.into_iter().zip(numbers)).unwrap();
+            let units = Units::Numbered(units);
+            let expected = Content::Units(units);
+            assert_eq!(program.definitions[0].content, expected, "{variants}");
+        }
+    }
+
+    #[test]
+    fn when_resolve_with_discriminant_that_has_no_number_then_returns_its_variant() {
+        let cases = [
+            "A = 9223372036854775807,\nB",
+            "A,\nB = 9223372036854775808",
+            "A,\nB = -9223372036854775809",
+            "A,\nB = 18446744073709551616",
+            "A(u8),\nB = 1",
+        ];
+        for variants in cases {
+            let source = format!("enum E {{ {variants} }}");
+            let (construct, name) = ("discriminant of", "B".to_string());
+            let expected = Error {
+                line: 2,
+                reason: Reason::Meaning { construct, name },
+            };
+            let program = resolve(&parse(0, &source).unwrap().items.into());
+            assert_eq!(program, Err(expected), "{variants}");
+        }
+    }
+
+    #[test]
+    fn when_resolve_with_discriminant_of_another_type_then_returns_types_with_its_line() {
+        let source = "enum E { A,\nB = 1u8 }";
+        let expected = Error {
+            line: 2,
+            reason: Reason::Types,
+        };
+        let program = resolve(&parse(0, source).unwrap().items.into());
+        assert_eq!(program, Err(expected));
     }
 
     #[test]
@@ -2220,6 +2329,7 @@ mod tests {
             "b + b",
             "a - b",
             "1 + b",
+            "&1 as u8 == 1",
         ];
         for body in cases {
             let source = format!(
@@ -2770,6 +2880,15 @@ mod tests {
             ),
             ("use a::Vec;", "use of", "a::Vec"),
             ("fn f() -> usize { a!() }", "macro", "a"),
+            ("fn f(a: u8) { a as char; }", "type", "char"),
+            ("fn f(a: u8) { a as bool; }", "cast to", "bool"),
+            ("fn f<T>(a: u8) { a as T; }", "cast to", "T"),
+            ("fn f<T>(a: T) { a as u8; }", "cast of", "T"),
+            ("fn f(a: E) { a as u8; } enum E { A(u8) }", "cast of", "E"),
+            ("fn f(a: S) { a as u8; } struct S { a: u8 }", "cast of", "S"),
+            ("fn f(a: u8) { a as E; } enum E { A }", "cast to", "E"),
+            ("fn f(a: String) { a as u8; }", "cast of", "String"),
+            ("fn f() { let a = Some(1); a as u8; }", "cast of", "Option"),
             ("fn f() { a::println!() }", "macro", "a::println"),
             ("fn f() { format!(\"{:?}\", 1); }", "format option", "?"),
             ("fn f() { format!(\"{} {}\", 1); }", "missing argument", "1"),
@@ -3209,8 +3328,6 @@ mod tests {
             ("fn f() -> bool { !{ let a = b; a } }", "name", "b"),
             ("fn f() -> bool { !{ let a = true; b } }", "name", "b"),
             ("fn f() -> bool { ({ let a = true; a }) == a }", "name", "a"),
-            ("fn f(a: u8) -> u8 { !a }", "operator on an integer", "!"),
-            ("fn f() -> u8 { !1 }", "operator on an integer", "!"),
             ("fn f() -> bool { true < false }", "ordering of", "bool"),
             (
                 r#"fn f() -> bool { &"a" == b }"#,
@@ -3372,6 +3489,62 @@ mod tests {
             let found = &program.functions[0].body.statements[0];
             let is_expected = matches!(found, Statement::Let(Let { init: Some(found), .. }) if *found == expected);
             assert!(is_expected, "{body}");
+        }
+    }
+
+    #[test]
+    fn when_resolve_with_not_then_returns_the_type_of_the_value() {
+        let cases = [
+            ("!a", Type::Integer(Integer::U8)),
+            ("!&a", Type::Integer(Integer::U8)),
+            ("!1", Type::Integer(Integer::I32)),
+            ("!b", Type::Bool),
+        ];
+        for (value, expected) in cases {
+            let source = format!("fn f(a: u8, b: &bool) {{ let c = {value}; }}");
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
+            assert_eq!(program.functions[0].locals[2].ty, expected, "{value}");
+        }
+    }
+
+    #[test]
+    fn when_resolve_with_cast_of_literal_then_returns_the_type_of_the_literal() {
+        let cases = [
+            ("3000000000 as u64", Integer::U64),
+            ("-1 as i64", Integer::I64),
+            ("!0 as u16", Integer::U16),
+            ("- -1 as i16", Integer::I16),
+            ("{ 1 } as u8", Integer::U8),
+            ("{ let a = 1; 2 } as u8", Integer::U8),
+            ("300i64 as u8", Integer::I64),
+            ("(1 + 2) as u8", Integer::I32),
+            ("if true { 1 } else { 2 } as u8", Integer::I32),
+        ];
+        for (value, expected) in cases {
+            let source = format!("fn f() {{ let c = {value}; }}");
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
+            let is_expected = matches!(
+                &program.functions[0].body.statements[..],
+                [Statement::Let(Let { init: Some(Expr { kind: Kind::Cast(operand), .. }), .. })]
+                    if operand.ty == Type::Integer(expected)
+            );
+            assert!(is_expected, "{value}: {:?}", program.functions[0].body);
+        }
+    }
+
+    #[test]
+    fn when_resolve_with_cast_to_a_type_known_later_then_returns_that_type() {
+        let cases = [
+            "let c: u16 = a as _;",
+            "let c = a as _; g(c);",
+            "let c = a as _; let d: u16 = c;",
+            "let c; c = a as _; g(c);",
+        ];
+        for statements in cases {
+            let source = format!("fn g(a: u16) {{}} fn f(a: u8) {{ {statements} }}");
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
+            let expected = Type::Integer(Integer::U16);
+            assert_eq!(program.functions[1].locals[1].ty, expected, "{statements}");
         }
     }
 

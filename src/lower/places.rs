@@ -111,7 +111,7 @@ impl Lowering<'_, '_> {
             }
             _ => {
                 let read = self.read(place, &reached.steps);
-                let value = self.calculation(operator, None, read, value);
+                let value = self.calculation(operator, ty, [read, value]);
                 self.store(place, reached.steps, value)
             }
         };

@@ -1,3 +1,5 @@
+use crate::at_least_one::AtLeastOne;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum Integer {
     I8,
@@ -13,6 +15,15 @@ pub(crate) enum Integer {
 }
 
 impl Integer {
+    pub(crate) fn width(self) -> u128 {
+        match self {
+            Integer::I8 | Integer::U8 => 8,
+            Integer::I16 | Integer::U16 => 16,
+            Integer::I32 | Integer::U32 => 32,
+            Integer::I64 | Integer::U64 | Integer::Isize | Integer::Usize => 64,
+        }
+    }
+
     pub(crate) fn largest_on_every_platform(self) -> u128 {
         let bits = match self {
             Integer::I8 => 7,
@@ -25,6 +36,18 @@ impl Integer {
             Integer::U64 => 64,
         };
         (1 << bits) - 1
+    }
+
+    pub(crate) fn holds(self, sign: Sign, magnitude: u128) -> bool {
+        let is_signed = match self {
+            Integer::I8 | Integer::I16 | Integer::I32 | Integer::I64 | Integer::Isize => true,
+            Integer::U8 | Integer::U16 | Integer::U32 | Integer::U64 | Integer::Usize => false,
+        };
+        let largest = self.largest_on_every_platform();
+        match sign {
+            Sign::Positive => magnitude <= largest,
+            Sign::Negative => is_signed && magnitude <= largest + 1,
+        }
     }
 }
 
@@ -82,6 +105,60 @@ pub(crate) enum Arithmetic {
     Subtract,
     Multiply,
     Divide(Division),
+    Bitwise(Bitwise),
+    Shift(Direction),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum Bitwise {
+    And,
+    Or,
+    ExclusiveOr,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum Direction {
+    Left,
+    Right,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum Units<N> {
+    InOrder(Vec<N>),
+    Numbered(AtLeastOne<(N, i64)>),
+}
+
+impl<N> Units<N> {
+    pub(crate) fn names(&self) -> Vec<&N> {
+        match self {
+            Units::InOrder(names) => names.iter().collect(),
+            Units::Numbered(units) => units.iter().map(|(name, _)| name).collect(),
+        }
+    }
+
+    pub(crate) fn map<M>(self, change: impl Fn(N) -> M) -> Units<M> {
+        match self {
+            Units::InOrder(names) => Units::InOrder(names.into_iter().map(change).collect()),
+            Units::Numbered(units) => {
+                Units::Numbered(units.map(|(name, number)| (change(name), number)))
+            }
+        }
+    }
+}
+
+impl<N: PartialEq> Units<N> {
+    pub(crate) fn number(&self, name: &N) -> Option<i64> {
+        match self {
+            Units::InOrder(names) => {
+                let mut numbered = (0..).zip(names);
+                numbered.find_map(|(number, of)| (of == name).then_some(number))
+            }
+            Units::Numbered(units) => {
+                let mut units = units.iter();
+                units.find_map(|(of, number)| (of == name).then_some(*number))
+            }
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -150,6 +227,61 @@ pub(crate) enum Ending {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn when_holds_with_number_then_returns_whether_the_type_has_it_on_every_platform() {
+        let cases = [
+            (Integer::U8, Sign::Positive, 255, true),
+            (Integer::U8, Sign::Positive, 256, false),
+            (Integer::U8, Sign::Negative, 1, false),
+            (Integer::I8, Sign::Positive, 128, false),
+            (Integer::I8, Sign::Negative, 128, true),
+            (Integer::I8, Sign::Negative, 129, false),
+            (Integer::Usize, Sign::Positive, u32::MAX.into(), true),
+            (Integer::Usize, Sign::Positive, 1 << 32, false),
+            (Integer::Isize, Sign::Negative, (1 << 31) + 1, false),
+        ];
+        for (integer, sign, magnitude, expected) in cases {
+            let is_held = integer.holds(sign, magnitude);
+            assert_eq!(is_held, expected, "{integer:?} {sign:?} {magnitude}");
+        }
+    }
+
+    #[test]
+    fn when_number_with_units_then_returns_that_of_the_name_only() {
+        let numbered = AtLeastOne {
+            first: ("a", 7),
+            more: vec![("b", -3)],
+        };
+        let cases = [
+            (Units::InOrder(vec!["a", "b"]), "b", Some(1)),
+            (Units::InOrder(vec!["a", "b"]), "c", None),
+            (Units::Numbered(numbered.clone()), "b", Some(-3)),
+            (Units::Numbered(numbered), "c", None),
+        ];
+        for (units, name, expected) in cases {
+            assert_eq!(units.number(&name), expected, "{units:?} {name}");
+        }
+    }
+
+    #[test]
+    fn when_width_with_each_integer_then_returns_the_bits_of_rust() {
+        let cases = [
+            (Integer::I8, i8::BITS),
+            (Integer::U8, u8::BITS),
+            (Integer::I16, i16::BITS),
+            (Integer::U16, u16::BITS),
+            (Integer::I32, i32::BITS),
+            (Integer::U32, u32::BITS),
+            (Integer::I64, i64::BITS),
+            (Integer::U64, u64::BITS),
+            (Integer::Isize, isize::BITS),
+            (Integer::Usize, usize::BITS),
+        ];
+        for (integer, expected) in cases {
+            assert_eq!(integer.width(), expected.into(), "{integer:?}");
+        }
+    }
 
     #[test]
     fn when_largest_with_each_integer_then_returns_a_value_that_go_can_hold() {

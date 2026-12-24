@@ -31,15 +31,16 @@ mod tests {
     use crate::at_least_one::AtLeastOne;
     use crate::error::Reason;
     use crate::primitive::{
-        Arithmetic, Division, Ending, Equality, Limit, Logical, Operator, Ordering, Sign, Stream,
+        Arithmetic, Bitwise, Direction, Division, Ending, Equality, Limit, Logical, Operator,
+        Ordering, Sign, Stream,
     };
     use crate::syntax::{
         Argument, Arm, Block, Bound, BoundArgument, Bounded, Capture, Content, Definition,
         Elements, Expr, Field, Fields, Function, Generics, Imported, Kind, Let, Listed, LoopForm,
         Macro, Message, Module, ModuleBody, ModuleItems, Name, NamedType, Number, Object, Over,
         Parameter, ParameterType, Path, Pattern, PatternForm, Piece, QualifiedName, Range,
-        Receiver, Segment, Signature, Statement, Type, Use, Variables, Variant, Visibility,
-        Visible,
+        Receiver, Segment, Signature, Statement, Type, Use, Variables, Variant, VariantForm,
+        Visibility, Visible,
     };
     use std::hash::{BuildHasher, RandomState};
 
@@ -253,10 +254,17 @@ mod tests {
             ("struct S { a }", "}", ":"),
             ("struct S { a: T<u8 }", "}", ">"),
             ("fn f() -> T<u8>::A { a }", "::", "{"),
-            ("enum E { A = 1 }", "=", "}"),
+            ("enum E { A = }", "}", "an integer"),
+            ("enum E { A = B }", "B", "an integer"),
+            ("enum E { A = 1 + 1 }", "+", "}"),
+            ("enum E { A = 1 << 3 }", "<<", "}"),
+            ("enum E { A = - }", "}", "an integer"),
             ("enum E { A(T<u8) }", ")", ">"),
             ("enum E { A { a } }", "}", ":"),
             ("fn f() -> E { E:: }", "}", "a name"),
+            ("fn f() -> u8 { >> 1 }", ">>", "an expression"),
+            ("fn f(a: Vec<u8> >= 1) {}", ">=", ")"),
+            ("fn f(a: Vec<Vec<u8>>>= 1) {}", ">=", ")"),
             (
                 "fn f() -> u8 { if E::A { a: 1 } { 1 } else { 2 } }",
                 ":",
@@ -313,7 +321,6 @@ mod tests {
             ("fn f() { _ = a; }", "_", "an expression"),
             ("fn f() -> bool { let (a, b) = c; true }", ",", ")"),
             ("fn f() -> bool { 'a' }", "'a'", "an expression"),
-            ("fn f() -> bool { a & b }", "&", "}"),
             ("fn f() -> bool { a == 1.0 }", "1.0", "an expression"),
             ("fn f() -> bool { a == | b }", "|", "an expression"),
             ("fn f() -> bool { loop }", "}", "{"),
@@ -323,7 +330,7 @@ mod tests {
             ("fn f() { for [a] in a..b {} }", "[", "a pattern"),
             ("fn f() { for a b {} }", "b", "in"),
             ("fn f() { for () in b {} }", ")", "a pattern"),
-            ("fn f() { for a in b as c {} }", "as", "{"),
+            ("fn f() { for a in b as {} }", "{", "a type"),
             ("fn f() { for a in b.. {} }", "{", "the end of the range"),
             ("fn f() { for a in S { a: 1 }..b {} }", ":", "}"),
             ("fn f() -> bool { if a { true } else }", "}", "{"),
@@ -540,6 +547,11 @@ mod tests {
             ("*=", Arithmetic::Multiply),
             ("/=", Arithmetic::Divide(Division::Quotient)),
             ("%=", Arithmetic::Divide(Division::Remainder)),
+            ("&=", Arithmetic::Bitwise(Bitwise::And)),
+            ("|=", Arithmetic::Bitwise(Bitwise::Or)),
+            ("^=", Arithmetic::Bitwise(Bitwise::ExclusiveOr)),
+            ("<<=", Arithmetic::Shift(Direction::Left)),
+            (">>=", Arithmetic::Shift(Direction::Right)),
         ];
         for (symbol, operator) in cases {
             let file = parse(0, &format!("fn f() {{ a {symbol} b }}")).unwrap();
@@ -1534,7 +1546,7 @@ mod tests {
             name: name(4, "a"),
             ty: byte(4),
         };
-        let variants = [
+        let with_fields = [
             (2, "A", Fields::Unit),
             (3, "B", {
                 Fields::Tuple(vec![byte(3), Type::Reference(Box::new(named(3, "str")))])
@@ -1543,9 +1555,9 @@ mod tests {
             (5, "D", Fields::Tuple(vec![])),
             (5, "F", Fields::Named(vec![])),
         ];
-        let variants = variants.map(|(line, text, fields)| Variant {
+        let variants = with_fields.map(|(line, text, fields)| Variant {
             name: name(line, text),
-            fields,
+            form: VariantForm::Fields(fields),
         });
         let expected = Definition {
             generics: Generics::default(),
@@ -1555,6 +1567,27 @@ mod tests {
         };
         let definitions = parse(0, source).unwrap().items.definitions;
         assert_eq!(definitions[0].item, expected);
+    }
+
+    #[test]
+    fn when_parse_with_discriminant_then_returns_its_number() {
+        let number = |sign, magnitude, suffix: Option<&str>| Number {
+            sign,
+            magnitude,
+            suffix: suffix.map(str::to_string),
+        };
+        let cases = [
+            ("3", number(Sign::Positive, 3, None)),
+            ("0xffisize", number(Sign::Positive, 255, Some("isize"))),
+            ("-1", number(Sign::Negative, 1, None)),
+        ];
+        for (text, expected) in cases {
+            let file = parse(0, &format!("enum E {{ A, B = {text} }}")).unwrap();
+            let content = &file.items.definitions[0].item.content;
+            let is_expected = matches!(content, Content::Enum(variants)
+                if variants[1].form == VariantForm::Number(expected));
+            assert!(is_expected, "{text}: {content:?}");
+        }
     }
 
     #[test]
@@ -2076,6 +2109,105 @@ mod tests {
             ),
             ("-a * b", calculated(Arithmetic::Multiply, negative, b())),
             ("a + b < b - c", less),
+        ];
+        for (text, expected) in cases {
+            let functions = parse(0, &format!("fn f() -> i8 {{ {text} }}"))
+                .unwrap()
+                .items
+                .functions;
+            assert_eq!(functions[0].item.body.value, Some(expected), "{text}");
+        }
+    }
+
+    #[test]
+    fn when_parse_with_bitwise_operators_then_returns_the_grouping_of_rust() {
+        let expr = |kind| Box::new(Expr { line: 1, kind });
+        let [a, b, c] = ["a", "b", "c"].map(|name| move || expr(Kind::Local(name.to_string())));
+        let calculated = |operator, left, right| {
+            expr(Kind::Arithmetic {
+                operator,
+                left,
+                right,
+            })
+        };
+        let and = |left, right| calculated(Arithmetic::Bitwise(Bitwise::And), left, right);
+        let or = |left, right| calculated(Arithmetic::Bitwise(Bitwise::Or), left, right);
+        let different =
+            |left, right| calculated(Arithmetic::Bitwise(Bitwise::ExclusiveOr), left, right);
+        let left = |value, count| calculated(Arithmetic::Shift(Direction::Left), value, count);
+        let right = |value, count| calculated(Arithmetic::Shift(Direction::Right), value, count);
+        let sum = || calculated(Arithmetic::Add, b(), c());
+        let as_other = |operand| {
+            let target = None;
+            expr(Kind::Cast { operand, target })
+        };
+        let equal = expr(Kind::Binary {
+            operator: Operator::Equality(Equality::Equal),
+            left: or(a(), b()),
+            right: and(b(), c()),
+        });
+        let cases = [
+            ("a & b + c", and(a(), sum())),
+            ("a << b + c", left(a(), sum())),
+            ("a >> b << c", left(right(a(), b()), c())),
+            ("a & b >> c", and(a(), right(b(), c()))),
+            ("a << b & c", and(left(a(), b()), c())),
+            ("a >>b", right(a(), b())),
+            ("a ^ b & c", different(a(), and(b(), c()))),
+            ("a & b ^ c", different(and(a(), b()), c())),
+            ("a | b ^ c", or(a(), different(b(), c()))),
+            ("a ^ b | c", or(different(a(), b()), c())),
+            ("(a | b) & c", and(or(a(), b()), c())),
+            ("a | b == b & c", equal),
+            ("a & &b", and(a(), expr(Kind::Borrow(b())))),
+            ("!a & b", and(expr(Kind::Not(a())), b())),
+            ("a & b as _", and(a(), as_other(b()))),
+            ("(a as _) << b as _", left(as_other(a()), as_other(b()))),
+        ];
+        for (text, expected) in cases {
+            let functions = parse(0, &format!("fn f() -> i8 {{ {text} }}"))
+                .unwrap()
+                .items
+                .functions;
+            assert_eq!(functions[0].item.body.value, Some(expected), "{text}");
+        }
+    }
+
+    #[test]
+    fn when_parse_with_cast_then_returns_it_around_the_operators_before_a_value() {
+        let expr = |kind| Expr { line: 1, kind };
+        let a = || Box::new(expr(Kind::Local("a".to_string())));
+        let cast = |operand, name: Option<&str>| {
+            let target = name.map(|name| {
+                Type::Value(Box::new(NamedType {
+                    name: QualifiedName {
+                        line: 1,
+                        qualifier: vec![],
+                        name: name.to_string(),
+                    },
+                    arguments: vec![],
+                }))
+            });
+            Box::new(expr(Kind::Cast { operand, target }))
+        };
+        let product = Kind::Arithmetic {
+            operator: Arithmetic::Multiply,
+            left: cast(a(), Some("u8")),
+            right: cast(a(), None),
+        };
+        let cases = [
+            ("a as u8", cast(a(), Some("u8"))),
+            ("a as u8 as _", cast(cast(a(), Some("u8")), None)),
+            (
+                "-a as u8",
+                cast(Box::new(expr(Kind::Negative(a()))), Some("u8")),
+            ),
+            ("!a as _", cast(Box::new(expr(Kind::Not(a()))), None)),
+            (
+                "-(a as u8)",
+                Box::new(expr(Kind::Negative(cast(a(), Some("u8"))))),
+            ),
+            ("a as u8 * a as _", Box::new(expr(product))),
         ];
         for (text, expected) in cases {
             let functions = parse(0, &format!("fn f() -> i8 {{ {text} }}"))

@@ -7,7 +7,8 @@ use crate::library::{Constructor, LibraryType};
 use crate::modules::ModuleId;
 use crate::names::ExportedName;
 use crate::primitive::{
-    Ability, Arithmetic, Derived, Ending, Integer, Limit, Operator, Padding, Sign, Stream, Width,
+    Ability, Arithmetic, Derived, Ending, Integer, Limit, Operator, Padding, Sign, Stream, Units,
+    Width,
 };
 
 #[derive(Debug, PartialEq)]
@@ -38,7 +39,7 @@ impl Program {
         let definitions = self.definitions.iter().flat_map(|definition| {
             let inside: Vec<&ExportedName> = match &definition.content {
                 Content::Struct { .. } => Vec::new(),
-                Content::Units(units) => units.iter().collect(),
+                Content::Units(units) => units.names(),
                 Content::Variants { variants, .. } => {
                     variants.iter().map(|(name, _)| name).collect()
                 }
@@ -108,7 +109,7 @@ pub(crate) enum Content {
         fields: Vec<(StoredField, Type)>,
         methods: Vec<DerivedMethod>,
     },
-    Units(Vec<ExportedName>),
+    Units(Units<ExportedName>),
     Variants {
         variants: Vec<(ExportedName, Vec<(ExportedName, Type)>)>,
         methods: Vec<DerivedMethod>,
@@ -571,6 +572,7 @@ pub(crate) enum Kind<T, I = Integer> {
     Dereference(Box<Expr<T, I>>),
     Not(Box<Expr<T, I>>),
     Negative(Box<Expr<T, I>>),
+    Cast(Box<Expr<T, I>>),
     Arithmetic {
         operator: Arithmetic,
         left: Box<Expr<T, I>>,
@@ -1361,6 +1363,7 @@ impl<T, I> Expr<T, I> {
             | Kind::Dereference(operand)
             | Kind::Not(operand)
             | Kind::Negative(operand)
+            | Kind::Cast(operand)
             | Kind::Object { value: operand, .. }
             | Kind::StrMethod {
                 receiver: operand, ..
@@ -1424,6 +1427,7 @@ impl<T, I> Expr<T, I> {
             }
             Kind::Not(operand) => Kind::Not(Box::new(operand.map(ty, integer, read))),
             Kind::Negative(operand) => Kind::Negative(Box::new(operand.map(ty, integer, read))),
+            Kind::Cast(operand) => Kind::Cast(Box::new(operand.map(ty, integer, read))),
             Kind::Arithmetic {
                 operator,
                 left,

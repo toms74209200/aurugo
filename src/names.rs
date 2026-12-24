@@ -184,6 +184,11 @@ names_of_go!(
         Div "div",
         Rem "rem",
         Neg "neg",
+        FromBool "fromBool",
+        Shl "shl",
+        Shr "shr",
+        StrictAnd "strictAnd",
+        StrictOr "strictOr",
         ElementAt "elementAt",
         GetElement "getElement",
         ValueAt "valueAt",
@@ -217,8 +222,13 @@ impl HelperName {
             | HelperName::Mul
             | HelperName::Div
             | HelperName::Rem
-            | HelperName::Neg => true,
-            HelperName::ElementAt
+            | HelperName::Neg
+            | HelperName::FromBool
+            | HelperName::Shl
+            | HelperName::Shr => true,
+            HelperName::StrictAnd
+            | HelperName::StrictOr
+            | HelperName::ElementAt
             | HelperName::GetElement
             | HelperName::ValueAt
             | HelperName::GetValue

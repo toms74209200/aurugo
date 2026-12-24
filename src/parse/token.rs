@@ -155,6 +155,13 @@ pub(crate) fn end(input: Input<'_>) -> Parsed<'_, ()> {
     }
 }
 
+pub(crate) fn closing(input: Input<'_>) -> Parsed<'_, ()> {
+    let closing = token(">", |token| {
+        (token.kind == Kind::Symbol && token.text.starts_with('>')).then_some(())
+    });
+    closing(input)
+}
+
 pub(crate) fn enclosed<'a, T>(
     open: &'static str,
     inside: impl Parser<'a, T>,

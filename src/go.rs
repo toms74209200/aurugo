@@ -7,8 +7,8 @@ use crate::library::{Constructor, LibraryType, NEW_BOX, Shared};
 use crate::modules::ModuleId;
 use crate::names::{ExportedName, HelperName, LocalName, Package, PackageName, Predeclared};
 use crate::primitive::{
-    Ability, Derived, Division, Ending, Equality, Integer, Logical, Operator, Ordering, Sign,
-    Stream, Width,
+    Ability, Bitwise, Derived, Direction, Division, Ending, Equality, Integer, Logical, Operator,
+    Ordering, Sign, Stream, Units, Width,
 };
 
 #[derive(Debug, PartialEq)]
@@ -92,7 +92,7 @@ pub(crate) struct EqualMethod {
 #[derive(Debug, PartialEq)]
 pub(crate) enum Content {
     Struct(Vec<(ExportedName, Type)>),
-    Constants(Vec<ExportedName>),
+    Constants(Units<ExportedName>),
     Interface(Vec<(ExportedName, Vec<(ExportedName, Type)>)>),
     Methods(Vec<InterfaceMethod>),
 }
@@ -370,6 +370,18 @@ pub(crate) enum Expr {
         callee: Callee,
         arguments: Vec<Expr>,
     },
+    Bitwise {
+        operator: Bitwise,
+        left: Box<Expr>,
+        right: Box<Expr>,
+    },
+    Shifted {
+        direction: Direction,
+        value: Box<Expr>,
+        count: ShiftCount,
+    },
+    Position(Box<Expr>),
+    Complement(Box<Expr>),
     Struct {
         item: Instance,
         fields: Vec<(ExportedName, Expr)>,
@@ -503,6 +515,25 @@ impl Divisor {
     }
 }
 
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct ShiftCount(u128);
+
+impl ShiftCount {
+    pub(crate) fn new(shifted: Integer, sign: Sign, magnitude: u128) -> Option<Self> {
+        match sign {
+            Sign::Positive if magnitude < shifted.width() => Some(ShiftCount(magnitude)),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn largest_constant(&self, direction: Direction, magnitude: u128) -> u128 {
+        match direction {
+            Direction::Left => magnitude.saturating_mul(1 << self.0),
+            Direction::Right => magnitude,
+        }
+    }
+}
+
 impl Display for File {
     fn fmt(&self, f: &mut Formatter<'_>) -> Result {
         writeln!(f, "package {}", self.package)?;
@@ -538,12 +569,29 @@ impl Display for File {
                 }
                 Content::Constants(constants) => {
                     writeln!(f, "\ntype {name} int")?;
-                    if let [first, rest @ ..] = constants.as_slice() {
-                        writeln!(f, "\nconst (\n\t{first} {name} = iota + 1")?;
-                        for constant in rest {
-                            writeln!(f, "\t{constant}")?;
+                    let lines: Vec<String> = match constants {
+                        Units::InOrder(constants) => match constants.as_slice() {
+                            [] => Vec::new(),
+                            [first, rest @ ..] => {
+                                let first = format!("{first} {name} = iota + 1");
+                                let rest = rest.iter().map(ExportedName::to_string);
+                                std::iter::once(first).chain(rest).collect()
+                            }
+                        },
+                        Units::Numbered(constants) => {
+                            let width = |name: &ExportedName| name.to_string().chars().count();
+                            let AtLeastOne { first, more } = constants.borrowed();
+                            let more = more.iter().map(|(constant, _)| width(constant));
+                            let widest = more.fold(width(&first.0), usize::max);
+                            let constants = constants.iter().map(|(constant, number)| {
+                                let blank = " ".repeat(widest - width(constant));
+                                format!("{constant}{blank} {name} = {number}")
+                            });
+                            constants.collect()
                         }
-                        f.write_str(")\n")?;
+                    };
+                    if !lines.is_empty() {
+                        writeln!(f, "\nconst (\n\t{}\n)", lines.join("\n\t"))?;
                     }
                 }
                 Content::Methods(methods) if methods.is_empty() => {
@@ -843,11 +891,11 @@ impl Callee {
 }
 
 impl Callee {
-    fn write(&self, f: &mut Formatter<'_>, spacing: Spacing, place: Place) -> Result {
+    fn write(&self, f: &mut Formatter<'_>, depth: Depth, place: Place) -> Result {
         match self {
             Callee::Item(item) => write!(f, "{item}"),
             Callee::Method { receiver, method } => {
-                receiver.write_before_dot(f, spacing, place)?;
+                receiver.write_before_dot(f, depth, place)?;
                 write!(f, ".{method}")
             }
             Callee::Helper {
@@ -938,6 +986,45 @@ impl HelperName {
 		panic("attempt to negate with overflow")
 	}
 	return -a
+}"#,
+            ),
+            HelperName::FromBool => (
+                "returns 1 for true and 0 for false.",
+                r#"[T integer](value bool) T {
+	if value {
+		return 1
+	}
+	return 0
+}"#,
+            ),
+            HelperName::Shl => (
+                "returns a << count, or panics if T does not have more than count bits.",
+                r#"[T, N integer](a T, count N) T {
+	if count < 0 || T(1)<<count == 0 {
+		panic("attempt to shift left with overflow")
+	}
+	return a << count
+}"#,
+            ),
+            HelperName::Shr => (
+                "returns a >> count, or panics if T does not have more than count bits.",
+                r#"[T, N integer](a T, count N) T {
+	if count < 0 || T(1)<<count == 0 {
+		panic("attempt to shift right with overflow")
+	}
+	return a >> count
+}"#,
+            ),
+            HelperName::StrictAnd => (
+                "returns whether a and b are true. Go evaluates both before the call.",
+                r#"(a, b bool) bool {
+	return a && b
+}"#,
+            ),
+            HelperName::StrictOr => (
+                "returns whether a or b is true. Go evaluates both before the call.",
+                r#"(a, b bool) bool {
+	return a || b
 }"#,
             ),
             HelperName::ElementAt => (
@@ -1341,7 +1428,7 @@ impl Statement {
             Statement::Discard(value) => writeln!(f, "{indent}_ = {value}"),
             Statement::Call { callee, arguments } => {
                 f.write_str(&indent)?;
-                write_call(f, callee, arguments, Spacing::Wide, Place::Anywhere)?;
+                write_call(f, callee, arguments, Depth::OUTSIDE, Place::Anywhere)?;
                 f.write_str("\n")
             }
             Statement::Return(None) => writeln!(f, "{indent}return"),
@@ -1356,7 +1443,7 @@ impl Statement {
                 otherwise,
             } => {
                 write!(f, "{indent}switch ")?;
-                subject.write(f, Precedence::Lowest, Spacing::Wide, Place::BeforeBlock)?;
+                subject.write(f, Precedence::Lowest, Depth::OUTSIDE, Place::BeforeBlock)?;
                 write_cases(f, depth, cases, otherwise)
             }
             Statement::TypeSwitch {
@@ -1369,7 +1456,7 @@ impl Statement {
                 if let Some(name) = name {
                     write!(f, "{name} := ")?;
                 }
-                subject.write(f, Precedence::Primary, Spacing::Wide, Place::BeforeBlock)?;
+                subject.write(f, Precedence::Primary, Depth::OUTSIDE, Place::BeforeBlock)?;
                 f.write_str(".(type)")?;
                 write_cases(f, depth, cases, otherwise)
             }
@@ -1397,20 +1484,23 @@ impl Statement {
                     (Stream::Error, Printed::Format(_)) => "Fprintf",
                 };
                 write!(f, "{indent}{}.{name}(", Package::Fmt)?;
-                let (separator, spacing) = match stream {
-                    Stream::Output => ("", Spacing::Wide),
+                let (separator, depth) = match stream {
+                    Stream::Output => ("", Depth::OUTSIDE),
                     Stream::Error => {
                         write!(f, "{}.Stderr", Package::Os)?;
-                        (", ", Spacing::Tight)
+                        (", ", Depth::OUTSIDE.inside())
                     }
                 };
                 match printed {
                     Printed::Value(None, _) => {}
                     Printed::Value(Some(value), _) => {
                         f.write_str(separator)?;
-                        value.write(f, Precedence::Lowest, spacing, Place::Anywhere)?;
+                        value.write(f, Precedence::Lowest, depth, Place::Anywhere)?;
                     }
-                    Printed::Format(format) => write!(f, "{separator}{}", Arguments(format))?,
+                    Printed::Format(format) => {
+                        f.write_str(separator)?;
+                        write_format(f, format, depth)?;
+                    }
                 }
                 f.write_str(")\n")
             }
@@ -1450,7 +1540,7 @@ impl If {
         let indent = "\t".repeat(depth);
         let condition = &self.condition;
         f.write_str("if ")?;
-        condition.write(f, Precedence::Lowest, Spacing::Wide, Place::BeforeBlock)?;
+        condition.write(f, Precedence::Lowest, Depth::OUTSIDE, Place::BeforeBlock)?;
         f.write_str(" {\n")?;
         for statement in &self.then {
             statement.write(f, depth + 1)?;
@@ -1476,7 +1566,7 @@ impl If {
 impl Clause {
     fn write(&self, f: &mut Formatter<'_>) -> Result {
         let before_block = |f: &mut Formatter<'_>, expr: &Expr| {
-            expr.write(f, Precedence::Lowest, Spacing::Wide, Place::BeforeBlock)?;
+            expr.write(f, Precedence::Lowest, Depth::OUTSIDE, Place::BeforeBlock)?;
             f.write_str(" ")
         };
         match self {
@@ -1519,14 +1609,14 @@ impl Clause {
                     write!(f, ", {name}")?;
                 }
                 f.write_str(" := ")?;
-                let spacing = match more_variables().next() {
-                    None => Spacing::Wide,
-                    Some(_) => Spacing::Tight,
+                let depth = match more_variables().next() {
+                    None => Depth::OUTSIDE,
+                    Some(_) => Depth::OUTSIDE.inside(),
                 };
-                start.write(f, Precedence::Lowest, spacing, Place::BeforeBlock)?;
+                start.write(f, Precedence::Lowest, depth, Place::BeforeBlock)?;
                 for (_, value) in more_variables() {
                     f.write_str(", ")?;
-                    value.write(f, Precedence::Lowest, Spacing::Tight, Place::BeforeBlock)?;
+                    value.write(f, Precedence::Lowest, depth, Place::BeforeBlock)?;
                 }
                 match limit {
                     CountLimit::Excluded => write!(f, "; {counter} < {end}; {counter}++ "),
@@ -1567,12 +1657,19 @@ fn write_call(
     f: &mut Formatter<'_>,
     callee: &Callee,
     arguments: &[Expr],
-    spacing: Spacing,
+    depth: Depth,
     place: Place,
 ) -> Result {
-    let spacing = match arguments.len() {
-        0 | 1 => spacing,
-        _ => Spacing::Tight,
+    let written = match callee {
+        Callee::Derived {
+            by: Derivation::Method { functions, .. },
+            ..
+        } => functions.len() + arguments.len() - 1,
+        _ => arguments.len(),
+    };
+    let depth = match written {
+        0 | 1 => depth,
+        _ => depth.inside(),
     };
     let arguments = match (callee, arguments) {
         (
@@ -1582,7 +1679,7 @@ fn write_call(
             },
             [receiver, others @ ..],
         ) => {
-            receiver.write(f, Precedence::Primary, spacing, place)?;
+            receiver.write(f, Precedence::Primary, depth, place)?;
             write!(f, ".{derived}(")?;
             others
         }
@@ -1607,7 +1704,7 @@ fn write_call(
             arguments
         }
         _ => {
-            callee.write(f, spacing, place)?;
+            callee.write(f, depth, place)?;
             f.write_str("(")?;
             arguments
         }
@@ -1616,7 +1713,7 @@ fn write_call(
         if index > 0 {
             f.write_str(", ")?;
         }
-        argument.write(f, Precedence::Lowest, spacing, Place::Anywhere)?;
+        argument.write(f, Precedence::Lowest, depth, Place::Anywhere)?;
     }
     if let Callee::Derived {
         derived,
@@ -1633,12 +1730,14 @@ fn write_call(
     f.write_str(")")
 }
 
-#[derive(PartialEq, PartialOrd)]
+#[derive(Clone, Copy, PartialEq, PartialOrd)]
 enum Precedence {
     Lowest,
     Or,
     And,
     Comparison,
+    Sum,
+    Product,
     Unary,
     Primary,
 }
@@ -1652,7 +1751,7 @@ fn notation(operator: Operator) -> (Precedence, Precedence, &'static str) {
                 Equality::Equal => "==",
                 Equality::NotEqual => "!=",
             };
-            (Precedence::Comparison, Precedence::Unary, symbol)
+            (Precedence::Comparison, Precedence::Sum, symbol)
         }
         Operator::Ordering(ordering) => {
             let symbol = match ordering {
@@ -1661,15 +1760,75 @@ fn notation(operator: Operator) -> (Precedence, Precedence, &'static str) {
                 Ordering::Greater => ">",
                 Ordering::GreaterEqual => ">=",
             };
-            (Precedence::Comparison, Precedence::Unary, symbol)
+            (Precedence::Comparison, Precedence::Sum, symbol)
         }
     }
 }
 
-#[derive(Clone, Copy)]
-enum Spacing {
-    Wide,
-    Tight,
+fn bitwise(operator: Bitwise) -> (Precedence, Precedence, &'static str) {
+    match operator {
+        Bitwise::And => (Precedence::Product, Precedence::Unary, "&"),
+        Bitwise::Or => (Precedence::Sum, Precedence::Product, "|"),
+        Bitwise::ExclusiveOr => (Precedence::Sum, Precedence::Product, "^"),
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+struct Depth(usize);
+
+impl Depth {
+    const OUTSIDE: Self = Depth(1);
+
+    fn inside(self) -> Self {
+        let Depth(depth) = self;
+        Depth(depth + 1)
+    }
+
+    fn in_parentheses(self) -> Self {
+        let Depth(depth) = self;
+        Depth(depth.saturating_sub(1).max(1))
+    }
+}
+
+struct Infix<'a> {
+    whole: &'a Expr,
+    tighter: Precedence,
+    symbol: &'static str,
+    first: &'a Expr,
+    more: Vec<&'a Expr>,
+}
+
+impl Infix<'_> {
+    fn write(
+        &self,
+        f: &mut Formatter<'_>,
+        context: Precedence,
+        depth: Depth,
+        place: Place,
+    ) -> Result {
+        let precedence = self.whole.precedence();
+        if precedence < context {
+            f.write_str("(")?;
+            let depth = depth.in_parentheses();
+            self.write(f, Precedence::Lowest, depth, Place::Anywhere)?;
+            return f.write_str(")");
+        }
+        let blank = self.whole.blank(depth);
+        let write = |f: &mut Formatter<'_>, operand: &Expr, context| {
+            let continues = operand.precedence() == precedence && context == precedence;
+            let depth = match continues {
+                true => depth,
+                false => depth.inside(),
+            };
+            operand.write(f, context, depth, place)
+        };
+        write(f, self.first, precedence)?;
+        for operand in &self.more {
+            write!(f, "{blank}{}{blank}", self.symbol)?;
+            write(f, operand, self.tighter)?;
+        }
+        Ok(())
+    }
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -1680,7 +1839,7 @@ enum Place {
 
 impl Display for Expr {
     fn fmt(&self, f: &mut Formatter<'_>) -> Result {
-        self.write(f, Precedence::Lowest, Spacing::Wide, Place::Anywhere)
+        self.write(f, Precedence::Lowest, Depth::OUTSIDE, Place::Anywhere)
     }
 }
 
@@ -1713,36 +1872,31 @@ impl Display for Verb {
     }
 }
 
-struct Arguments<'a>(&'a [Format]);
-
-impl Display for Arguments<'_> {
-    fn fmt(&self, f: &mut Formatter<'_>) -> Result {
-        let Arguments(format) = self;
-        f.write_str("\"")?;
-        for part in *format {
-            match part {
-                Format::Text(text) => write_escaped(f, &text.replace('%', "%%"))?,
-                Format::Value(verb, _) => write!(f, "%{verb}")?,
-                Format::Padded(padded, width, verb, _) => {
-                    let flag = match padded {
-                        Padded::Start => "",
-                        Padded::End => "-",
-                        Padded::Zeros => "0",
-                    };
-                    match width {
-                        Width::Literal(width) => write!(f, "%{flag}{width}{verb}")?,
-                        Width::Argument(_) => write!(f, "%{flag}*{verb}")?,
-                    }
+fn write_format(f: &mut Formatter<'_>, format: &[Format], depth: Depth) -> Result {
+    f.write_str("\"")?;
+    for part in format {
+        match part {
+            Format::Text(text) => write_escaped(f, &text.replace('%', "%%"))?,
+            Format::Value(verb, _) => write!(f, "%{verb}")?,
+            Format::Padded(padded, width, verb, _) => {
+                let flag = match padded {
+                    Padded::Start => "",
+                    Padded::End => "-",
+                    Padded::Zeros => "0",
+                };
+                match width {
+                    Width::Literal(width) => write!(f, "%{flag}{width}{verb}")?,
+                    Width::Argument(_) => write!(f, "%{flag}*{verb}")?,
                 }
             }
         }
-        f.write_str("\"")?;
-        for argument in format.iter().flat_map(Format::arguments) {
-            f.write_str(", ")?;
-            argument.write(f, Precedence::Lowest, Spacing::Tight, Place::Anywhere)?;
-        }
-        Ok(())
     }
+    f.write_str("\"")?;
+    for argument in format.iter().flat_map(Format::arguments) {
+        f.write_str(", ")?;
+        argument.write(f, Precedence::Lowest, depth.inside(), Place::Anywhere)?;
+    }
+    Ok(())
 }
 
 impl Format {
@@ -1845,6 +1999,26 @@ impl Expr {
                 dividend: changed(dividend),
                 divisor,
             },
+            Expr::Bitwise {
+                operator,
+                left,
+                right,
+            } => Expr::Bitwise {
+                operator,
+                left: changed(left),
+                right: changed(right),
+            },
+            Expr::Shifted {
+                direction,
+                value,
+                count,
+            } => Expr::Shifted {
+                direction,
+                value: changed(value),
+                count,
+            },
+            Expr::Position(constant) => Expr::Position(changed(constant)),
+            Expr::Complement(inside) => Expr::Complement(changed(inside)),
             Expr::Struct { item, fields } => {
                 let fields = fields.into_iter();
                 let fields = fields.map(|(field, value)| (field, value.with_calls_for_indexes()));
@@ -1872,6 +2046,31 @@ impl Expr {
         })
     }
 
+    pub(crate) fn is_constant(&self) -> bool {
+        !self.any(&|part| {
+            !matches!(
+                part,
+                Expr::Bool(_)
+                    | Expr::Integer { .. }
+                    | Expr::Text(_)
+                    | Expr::Constant(_)
+                    | Expr::Not(_)
+                    | Expr::Complement(_)
+                    | Expr::Position(_)
+                    | Expr::Binary { .. }
+                    | Expr::Joined { .. }
+                    | Expr::Bitwise { .. }
+                    | Expr::Concatenated { .. }
+                    | Expr::Division { .. }
+                    | Expr::Shifted { .. }
+                    | Expr::Call {
+                        callee: Callee::Conversion(_) | Callee::Len,
+                        ..
+                    }
+            )
+        })
+    }
+
     pub(crate) fn any(&self, holds: &impl Fn(&Expr) -> bool) -> bool {
         let mut parts = self.parts().into_iter();
         parts.any(|part| part.any(holds)) || holds(self)
@@ -1886,14 +2085,21 @@ impl Expr {
             | Expr::Pointee(_)
             | Expr::Constant(_)
             | Expr::Function { .. } => Vec::new(),
-            Expr::Not(inside) | Expr::Unboxed(inside) | Expr::Pointer(inside) => vec![inside],
-            Expr::Binary { left, right, .. } | Expr::Concatenated { left, right } => {
+            Expr::Not(inside)
+            | Expr::Complement(inside)
+            | Expr::Unboxed(inside)
+            | Expr::Pointer(inside) => vec![inside],
+            Expr::Binary { left, right, .. }
+            | Expr::Bitwise { left, right, .. }
+            | Expr::Concatenated { left, right } => {
                 vec![left, right]
             }
             Expr::Joined { first, more, .. } => {
                 std::iter::once(&**first).chain(more.iter()).collect()
             }
             Expr::Division { dividend, .. } => vec![dividend],
+            Expr::Shifted { value, .. } => vec![value],
+            Expr::Position(constant) => vec![constant],
             Expr::Formatted(format) => format.iter().flat_map(Format::arguments).collect(),
             Expr::Struct { fields, .. } => fields.iter().map(|(_, value)| value).collect(),
             Expr::Field { receiver, .. } => vec![receiver],
@@ -1905,10 +2111,56 @@ impl Expr {
         }
     }
 
-    fn write_before_dot(&self, f: &mut Formatter<'_>, spacing: Spacing, place: Place) -> Result {
+    fn precedence(&self) -> Precedence {
+        match self {
+            Expr::Binary { operator, .. } => notation(*operator).0,
+            Expr::Joined { operator, .. } => notation(Operator::Logical(*operator)).0,
+            Expr::Concatenated { .. } => Precedence::Sum,
+            Expr::Division { .. } | Expr::Shifted { .. } => Precedence::Product,
+            Expr::Bitwise { operator, .. } => bitwise(*operator).0,
+            _ => Precedence::Primary,
+        }
+    }
+
+    fn without_parentheses(&self) -> Vec<&Expr> {
+        let precedence = self.precedence();
+        let parts = self.parts().into_iter().enumerate();
+        let inside = parts.filter(|(index, part)| {
+            let inside = part.precedence();
+            let continues = *index == 0 && inside == precedence;
+            inside < Precedence::Unary && (continues || inside > precedence)
+        });
+        let inside = inside.flat_map(|(_, part)| part.without_parentheses());
+        inside.chain([self]).collect()
+    }
+
+    fn blank(&self, depth: Depth) -> &'static str {
+        let precedence = self.precedence();
+        if precedence <= Precedence::Comparison {
+            return " ";
+        }
+        let operators = self.without_parentheses();
+        let has = |precedence| {
+            let mut operators = operators.iter();
+            operators.any(|operator| operator.precedence() == precedence)
+        };
+        let is_other_operator = |operator: &&Expr| {
+            matches!(operator, Expr::Bitwise { operator: Bitwise::And, right, .. }
+                if matches!(**right, Expr::Complement(_)))
+        };
+        let is_mixed = has(Precedence::Sum) && has(Precedence::Product);
+        let has_blank = operators.iter().any(is_other_operator)
+            || depth == Depth::OUTSIDE && !(is_mixed && precedence == Precedence::Product);
+        match has_blank {
+            true => " ",
+            false => "",
+        }
+    }
+
+    fn write_before_dot(&self, f: &mut Formatter<'_>, depth: Depth, place: Place) -> Result {
         match self {
             Expr::Pointee(pointer) => write!(f, "{pointer}"),
-            _ => self.write(f, Precedence::Primary, spacing, place),
+            _ => self.write(f, Precedence::Primary, depth, place),
         }
     }
 
@@ -1916,7 +2168,7 @@ impl Expr {
         &self,
         f: &mut Formatter<'_>,
         context: Precedence,
-        spacing: Spacing,
+        depth: Depth,
         place: Place,
     ) -> Result {
         match self {
@@ -1942,74 +2194,127 @@ impl Expr {
             Expr::Function { derived, by } => f.write_str(&by.of_function(*derived)),
             Expr::Not(operand) => {
                 f.write_str("!")?;
-                operand.write(f, Precedence::Unary, spacing, place)
+                operand.write(f, Precedence::Unary, depth, place)
             }
             Expr::Binary {
                 operator,
                 left,
                 right,
             } => {
-                let (precedence, tighter, symbol) = notation(*operator);
-                if precedence < context {
-                    return write!(f, "({self})");
-                }
-                left.write(f, precedence, Spacing::Tight, place)?;
-                write!(f, " {symbol} ")?;
-                right.write(f, tighter, Spacing::Tight, place)
+                let (_, tighter, symbol) = notation(*operator);
+                let infix = Infix {
+                    whole: self,
+                    tighter,
+                    symbol,
+                    first: left,
+                    more: vec![right],
+                };
+                infix.write(f, context, depth, place)
             }
             Expr::Joined {
                 operator,
                 first,
                 more,
             } => {
-                let operator = Operator::Logical(*operator);
-                let (precedence, _, symbol) = notation(operator);
-                if precedence < context {
-                    return write!(f, "({self})");
-                }
-                first.write(f, precedence, Spacing::Tight, place)?;
-                for operand in more.iter() {
-                    let (_, tighter, _) = notation(operator);
-                    write!(f, " {symbol} ")?;
-                    operand.write(f, tighter, Spacing::Tight, place)?;
-                }
-                Ok(())
+                let (_, tighter, symbol) = notation(Operator::Logical(*operator));
+                let infix = Infix {
+                    whole: self,
+                    tighter,
+                    symbol,
+                    first,
+                    more: more.iter().collect(),
+                };
+                infix.write(f, context, depth, place)
+            }
+            Expr::Bitwise {
+                operator,
+                left,
+                right,
+            } => {
+                let (_, tighter, symbol) = bitwise(*operator);
+                let infix = Infix {
+                    whole: self,
+                    tighter,
+                    symbol,
+                    first: left,
+                    more: vec![right],
+                };
+                infix.write(f, context, depth, place)
+            }
+            Expr::Shifted {
+                direction,
+                value,
+                count,
+            } => {
+                let ShiftCount(magnitude) = *count;
+                let count = Expr::Integer {
+                    sign: Sign::Positive,
+                    magnitude,
+                };
+                let infix = Infix {
+                    whole: self,
+                    tighter: Precedence::Unary,
+                    symbol: match direction {
+                        Direction::Left => "<<",
+                        Direction::Right => ">>",
+                    },
+                    first: value,
+                    more: vec![&count],
+                };
+                infix.write(f, context, depth, place)
+            }
+            Expr::Position(constant) => {
+                let one = Expr::Integer {
+                    sign: Sign::Positive,
+                    magnitude: 1,
+                };
+                let infix = Infix {
+                    whole: self,
+                    tighter: Precedence::Product,
+                    symbol: "-",
+                    first: constant,
+                    more: vec![&one],
+                };
+                infix.write(f, context, depth, place)
+            }
+            Expr::Complement(operand) => {
+                f.write_str("^")?;
+                operand.write(f, Precedence::Unary, depth, place)
             }
             Expr::Concatenated { left, right } => {
-                let around = |operand: &Expr| match operand {
-                    Expr::Concatenated { .. } => spacing,
-                    _ => Spacing::Tight,
+                let infix = Infix {
+                    whole: self,
+                    tighter: Precedence::Sum,
+                    symbol: "+",
+                    first: left,
+                    more: vec![right],
                 };
-                let symbol = match spacing {
-                    Spacing::Wide => " + ",
-                    Spacing::Tight => "+",
-                };
-                left.write(f, Precedence::Unary, around(left), place)?;
-                f.write_str(symbol)?;
-                right.write(f, Precedence::Unary, around(right), place)
+                infix.write(f, context, depth, place)
             }
             Expr::Division {
                 operator,
                 dividend,
                 divisor: Divisor { sign, magnitude },
             } => {
-                let around_dividend = match **dividend {
-                    Expr::Division { .. } => spacing,
-                    _ => Spacing::Tight,
-                };
-                dividend.write(f, Precedence::Unary, around_dividend, place)?;
-                let symbol = match (operator, spacing) {
-                    (Division::Quotient, Spacing::Wide) => " / ",
-                    (Division::Quotient, Spacing::Tight) => "/",
-                    (Division::Remainder, Spacing::Wide) => " % ",
-                    (Division::Remainder, Spacing::Tight) => "%",
-                };
                 let (sign, magnitude) = (*sign, *magnitude);
-                write!(f, "{symbol}{}", Expr::Integer { sign, magnitude })
+                let divisor = Expr::Integer { sign, magnitude };
+                let infix = Infix {
+                    whole: self,
+                    tighter: Precedence::Unary,
+                    symbol: match operator {
+                        Division::Quotient => "/",
+                        Division::Remainder => "%",
+                    },
+                    first: dividend,
+                    more: vec![&divisor],
+                };
+                infix.write(f, context, depth, place)
             }
-            Expr::Call { callee, arguments } => write_call(f, callee, arguments, spacing, place),
+            Expr::Call { callee, arguments } => write_call(f, callee, arguments, depth, place),
             Expr::Formatted(format) => {
-                write!(f, "{}.Sprintf({})", Package::Fmt, Arguments(format))
+                write!(f, "{}.Sprintf(", Package::Fmt)?;
+                write_format(f, format, depth)?;
+                f.write_str(")")
             }
             Expr::Struct { item, fields } => {
                 if place == Place::BeforeBlock {
@@ -2025,7 +2330,7 @@ impl Expr {
                 f.write_str("}")
             }
             Expr::Field { receiver, field } => {
-                receiver.write_before_dot(f, spacing, place)?;
+                receiver.write_before_dot(f, depth, place)?;
                 write!(f, ".{field}")
             }
             Expr::Literal { ty, values } => {
@@ -2033,17 +2338,17 @@ impl Expr {
                 write!(f, "{ty}{{{}}}", values.join(", "))
             }
             Expr::Index { receiver, index } => {
-                receiver.write(f, Precedence::Unary, spacing, place)?;
+                receiver.write(f, Precedence::Unary, Depth::OUTSIDE, place)?;
                 f.write_str("[")?;
-                index.write(f, Precedence::Lowest, Spacing::Tight, Place::Anywhere)?;
+                index.write(f, Precedence::Lowest, depth.inside(), Place::Anywhere)?;
                 f.write_str("]")
             }
             Expr::Pointer(inside) => {
                 f.write_str("&")?;
-                inside.write(f, Precedence::Unary, spacing, place)
+                inside.write(f, Precedence::Unary, depth, place)
             }
             Expr::Unboxed(inside) => {
-                inside.write(f, Precedence::Unary, spacing, place)?;
+                inside.write(f, Precedence::Unary, depth, place)?;
                 f.write_str(".Get()")
             }
         }
@@ -2311,7 +2616,7 @@ mod tests {
             Definition {
                 type_parameters: Vec::new(),
                 name: ExportedName::from(name),
-                content: Content::Constants(constants.collect()),
+                content: Content::Constants(Units::InOrder(constants.collect())),
                 derived: vec![],
             }
         });
@@ -2331,6 +2636,40 @@ mod tests {
             "const (",
             "\tColorRed Color = iota + 1",
             "\tColorBlue",
+            ")",
+            "",
+        ];
+        assert_eq!(file.to_string(), expected.join("\n"));
+    }
+
+    #[test]
+    fn when_display_with_numbered_constants_then_returns_their_numbers_in_one_column() {
+        let package = format!("p{}", RandomState::new().hash_one("package"));
+        let constants = AtLeastOne {
+            first: ("LevelLow", -1),
+            more: vec![("LevelHéé", 10), ("LevelMiddle", 0)],
+        };
+        let constants = constants.map(|(name, number)| (ExportedName::from(name), number));
+        let file = File {
+            package: package.parse().unwrap(),
+            definitions: vec![Definition {
+                type_parameters: Vec::new(),
+                name: ExportedName::from("Level"),
+                content: Content::Constants(Units::Numbered(constants)),
+                derived: vec![],
+            }],
+            functions: vec![],
+            packages: BTreeSet::new(),
+        };
+        let expected = [
+            &format!("package {package}"),
+            "",
+            "type Level int",
+            "",
+            "const (",
+            "\tLevelLow    Level = -1",
+            "\tLevelHéé    Level = 10",
+            "\tLevelMiddle Level = 0",
             ")",
             "",
         ];
@@ -3003,6 +3342,20 @@ func F() {
             receiver: Box::new(receiver),
             field: Member::Exported(ExportedName::from("a")),
         };
+        let indexed = |receiver, index| Expr::Index {
+            receiver: Box::new(receiver),
+            index: Box::new(index),
+        };
+        let compared = |other| Expr::Call {
+            callee: Callee::Derived {
+                derived: Derived::Equality,
+                by: Derivation::Method {
+                    of: Type::Bool,
+                    functions: vec![],
+                },
+            },
+            arguments: vec![local(), other],
+        };
         let cases = [
             (half(), "a / -2"),
             (halved(Division::Remainder, half()), "a / -2 % -2"),
@@ -3019,6 +3372,98 @@ func F() {
                 halved(Division::Remainder, field(called(vec![half()]))),
                 "F(a/-2).A % -2",
             ),
+            (
+                called(vec![indexed(called(vec![half()]), half()), local()]),
+                "F(F(a / -2)[a/-2], a)",
+            ),
+            (compared(called(vec![half()])), "a.equal(F(a / -2))"),
+        ];
+        for (expr, expected) in cases {
+            assert_eq!(expr.to_string(), expected);
+        }
+    }
+
+    #[test]
+    fn when_new_shift_count_with_number_then_returns_none_without_that_many_bits() {
+        let cases = [
+            (Integer::U8, Sign::Positive, 0, true),
+            (Integer::U8, Sign::Positive, 7, true),
+            (Integer::U8, Sign::Positive, 8, false),
+            (Integer::U8, Sign::Negative, 1, false),
+            (Integer::Isize, Sign::Positive, 63, true),
+            (Integer::Isize, Sign::Positive, 64, false),
+        ];
+        for (shifted, sign, magnitude, expected) in cases {
+            let count = ShiftCount::new(shifted, sign, magnitude);
+            assert_eq!(
+                count.is_some(),
+                expected,
+                "{shifted:?} {sign:?} {magnitude}"
+            );
+        }
+    }
+
+    #[test]
+    fn when_largest_constant_with_direction_then_returns_the_result_only_if_it_is_larger() {
+        let cases = [
+            (Direction::Left, 3, 24),
+            (Direction::Right, 24, 24),
+            (Direction::Left, u128::MAX, u128::MAX),
+        ];
+        let count = ShiftCount::new(Integer::U8, Sign::Positive, 3).unwrap();
+        for (direction, magnitude, expected) in cases {
+            let largest = count.largest_constant(direction, magnitude);
+            assert_eq!(largest, expected, "{direction:?} {magnitude}");
+        }
+    }
+
+    #[test]
+    fn when_display_with_bitwise_operators_then_returns_the_spaces_of_gofmt() {
+        let local = || Expr::Local(Scope::default().introduce("a"));
+        let calculated = |operator, left, right| Expr::Bitwise {
+            operator,
+            left: Box::new(left),
+            right: Box::new(right),
+        };
+        let and = |left, right| calculated(Bitwise::And, left, right);
+        let or = |left, right| calculated(Bitwise::Or, left, right);
+        let different = |left, right| calculated(Bitwise::ExclusiveOr, left, right);
+        let complement = |inside| Expr::Complement(Box::new(inside));
+        let called = |arguments| Expr::Call {
+            callee: Callee::Item(ExportedName::from("F").into()),
+            arguments,
+        };
+        let equal = |left, right| Expr::Binary {
+            operator: Operator::Equality(Equality::Equal),
+            left: Box::new(left),
+            right: Box::new(right),
+        };
+        let both = || and(local(), local());
+        let any = || or(local(), local());
+        let cases = [
+            (both(), "a & a"),
+            (and(both(), local()), "a & a & a"),
+            (or(both(), local()), "a&a | a"),
+            (or(local(), both()), "a | a&a"),
+            (different(any(), both()), "a | a ^ a&a"),
+            (or(local(), different(local(), local())), "a | (a ^ a)"),
+            (and(any(), local()), "(a | a) & a"),
+            (or(and(any(), local()), local()), "(a|a)&a | a"),
+            (equal(both(), or(both(), local())), "a&a == a&a|a"),
+            (equal(and(any(), local()), local()), "(a|a)&a == a"),
+            (called(vec![or(both(), local())]), "F(a&a | a)"),
+            (called(vec![or(both(), local()), local()]), "F(a&a|a, a)"),
+            (complement(any()), "^(a | a)"),
+            (and(local(), complement(local())), "a & ^a"),
+            (or(local(), complement(local())), "a | ^a"),
+            (or(and(local(), complement(local())), local()), "a & ^a | a"),
+            (
+                equal(
+                    and(local(), complement(local())),
+                    or(local(), complement(local())),
+                ),
+                "a & ^a == a|^a",
+            ),
         ];
         for (expr, expected) in cases {
             assert_eq!(expr.to_string(), expected);
@@ -3034,6 +3479,11 @@ func F() {
             (HelperName::Div, "div"),
             (HelperName::Rem, "rem"),
             (HelperName::Neg, "neg"),
+            (HelperName::FromBool, "fromBool"),
+            (HelperName::Shl, "shl"),
+            (HelperName::Shr, "shr"),
+            (HelperName::StrictAnd, "strictAnd"),
+            (HelperName::StrictOr, "strictOr"),
             (HelperName::ElementAt, "elementAt"),
             (HelperName::GetElement, "getElement"),
             (HelperName::ValueAt, "valueAt"),
@@ -3372,6 +3822,8 @@ func F() {
                 "F(a[b])",
             ),
             (Expr::Not(boxed()), "!elementAt(a, b)"),
+            (Expr::Complement(boxed()), "^elementAt(a, b)"),
+            (Expr::Position(boxed()), "elementAt(a, b) - 1"),
             (Expr::Unboxed(boxed()), "elementAt(a, b).Get()"),
             (Expr::Pointer(boxed()), "&a[b]"),
             (field(boxed()), "elementAt(a, b).C"),
@@ -3382,6 +3834,22 @@ func F() {
                     right: boxed(),
                 },
                 "elementAt(a, b) == elementAt(a, b)",
+            ),
+            (
+                Expr::Bitwise {
+                    operator: Bitwise::And,
+                    left: boxed(),
+                    right: boxed(),
+                },
+                "elementAt(a, b) & elementAt(a, b)",
+            ),
+            (
+                Expr::Shifted {
+                    direction: Direction::Right,
+                    value: boxed(),
+                    count: ShiftCount::new(Integer::U8, Sign::Positive, 2).unwrap(),
+                },
+                "elementAt(a, b) >> 2",
             ),
             (
                 Expr::Joined {
