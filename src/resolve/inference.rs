@@ -2379,17 +2379,17 @@ mod tests {
             "match b.pop() { Some(c) => h(\nBox::new(c)), None => {} }",
             "match b.pop() { Some(c) => g(\n&c), None => {} }",
         ];
-        let types: &dyn Fn() -> Option<Reason> = &|| Some(Reason::Types);
+        let [fits, types]: [&dyn Fn() -> Option<Reason>; 2] = [&|| None, &|| Some(Reason::Types)];
         let more = [
             (
                 "Box<dyn T>",
                 "match b.pop() { Some(c) => h(\nc), None => {} }",
-                values[0].1,
+                fits,
             ),
             (
                 "&dyn T",
                 "let v: Vec<&dyn T> = vec![]; for mut d in &v { for c in &b { d = \nc; } }",
-                values[0].1,
+                fits,
             ),
             (
                 "S",
