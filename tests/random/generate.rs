@@ -415,6 +415,30 @@ fn lent<T>(held: &mut T) -> &mut T {
 }
 ";
 
+const TRAITS: &str = "\
+trait Turn {
+    fn turn(&mut self, by: u8) -> u8;
+    fn len(&self) -> usize;
+    fn twice(&mut self, by: u8) -> u8 {
+        self.turn(by) / 2 + self.turn(by) / 2
+    }
+}
+trait Pace {
+    fn turn(&self, by: u8) -> u8;
+    fn with(&self, by: u8) -> u8 {
+        self.turn(by) / 2 + Self::turn(self, 9) / 2
+    }
+}
+fn len_of(turn: &dyn Turn) -> usize {
+    turn.len()
+}
+fn pace_of(pace: &dyn Pace, by: u8) -> u8 {
+    pace.turn(by) / 2 + pace.with(by) / 2
+}
+fn pace_in<T: Pace + Clone, U: Pace>(turn: &T, pace: U, by: u8) -> usize {
+    T::with(turn, by) as usize * 1000 + (<U as Pace>::with(&pace, by) ^ U::turn(&pace, 1)) as usize
+}
+";
 const SHOWN_IN_RUST: &str = "\
 impl<T: Show> Show for Held<T> {
     fn show(&self) -> String {
@@ -2442,7 +2466,26 @@ impl Generator {
 
     fn unit(&mut self, scope: &Scope, depth: u32) -> String {
         let typed = Literals::TypedByContext;
-        match self.below(37) {
+        match self.below(41) {
+            37 => {
+                self.calls += 1;
+                let (call, first) = (self.calls, self.leaf(Type::U8, typed, scope));
+                format!("{{ trace_u8({call}, {}); }}", self.passed_later(&first))
+            }
+            38..=40 => {
+                let ty = self.one_of(&implementing());
+                let (name, value) = (ty.in_names(), self.expr(ty, typed, scope, depth.min(1)));
+                let by = self.leaf(Type::U8, typed, scope);
+                let method = self.one_of(&["turn", "twice"]);
+                let [first, second] =
+                    [(); 2].map(|()| self.through_a_trait(ty, ("seen", method), &by));
+                self.calls += 2;
+                let (call, last) = (self.calls - 1, self.calls);
+                format!(
+                    "{{ let mut seen = {value}; trace_u8({call}, {first} / 3 + {second} / 3); \
+                     trace_{name}({last}, seen); }}"
+                )
+            }
             33..=36 => self.changed_through_a_reference(scope),
             choice @ 29..=32 => {
                 let ty = self.one_of(&implementing());
@@ -3627,13 +3670,19 @@ impl Generator {
                 let Some((place, scope)) = self.receiver(of, scope, depth) else {
                     let value = self.expr(of, typed, scope, depth);
                     let [first, next] = [(); 2].map(|()| self.expr(ty, typed, scope, depth));
+                    let through = self.through_a_trait(of, ("other", method), &first);
                     return Some(format!(
                         "{{ let mut other = {value}; \
-                         other.{method}({first}) / 3 + other.turn({next}) / 3 }}"
+                         {through} / 3 + other.turn({next}) / 3 }}"
                     ));
                 };
-                let by = self.expr(ty, typed, &scope, depth);
-                Some(format!("{place}.{method}({by})"))
+                if self.below(2) == 0 {
+                    let by = self.expr(ty, typed, &scope, depth);
+                    return Some(format!("{place}.{method}({by})"));
+                }
+                let root = place.split(['.', '[']).next().unwrap_or(&place);
+                let by = self.expr(ty, typed, &without(&scope, root), depth);
+                Some(self.through_a_trait(of, (&place, method), &by))
             }
             (Type::U8, 1) => {
                 let boxed = (0..2).map(|_| {
@@ -3648,6 +3697,10 @@ impl Generator {
                     "{{ let mut boxes: Vec<Box<dyn Turn>> = vec![{boxed}]; \
                      boxes[{index}].twice({first}) / 3 + boxes[0].turn({second}) / 3 }}"
                 ))
+            }
+            (Type::U8, _) if self.below(3) == 0 => {
+                let first = self.expr(ty, typed, scope, depth);
+                Some(self.passed_later(&first))
             }
             (Type::U8, _) => {
                 let of = self.boxed_type();
@@ -3665,6 +3718,13 @@ impl Generator {
                     "{{ {start}let mut boxed: Box<dyn Turn> = Box::new({value}); \
                      boxed.turn({first}) / 3 + boxed.turn({second}) / 3 }}"
                 ))
+            }
+            (Type::Usize, 0) if self.below(2) == 0 => {
+                let [turn, pace] = [(); 2].map(|()| self.bounded_type());
+                let turn = self.expr(turn, typed, scope, depth);
+                let pace = self.expr(pace, typed, &read_only(scope), depth);
+                let by = self.expr(Type::U8, typed, scope, depth);
+                Some(format!("pace_in(&{turn}, {pace}, {by})"))
             }
             (Type::Usize, 0) => {
                 let of = self.boxed_type();
@@ -4050,7 +4110,43 @@ impl Generator {
         }
     }
 
+    fn through_a_trait(&mut self, of: Type, (place, method): (&str, &str), by: &str) -> String {
+        let written = of.in_rust();
+        match self.below(5) {
+            0 => format!("Turn::{method}(&mut {place}, {by})"),
+            1 => format!("<{written} as Turn>::{method}(&mut {place}, {by})"),
+            2 => format!("Pace::with(&{place}, {by})"),
+            3 => format!("<{written} as Pace>::turn(&{place}, {by})"),
+            _ => format!("pace_of(&{place}, {by})"),
+        }
+    }
+
+    fn passed_later(&mut self, first: &str) -> String {
+        let of = self.one_of(&implementing());
+        let value = self.leaf(of, Literals::TypedByContext, &vec![]);
+        let found = match self.below(4) {
+            0 => {
+                "waiting.pop() { Some(found) => { let mut boxed: Box<dyn Turn> = Box::new(found); \
+                 last = boxed.turn(last) / 2 + boxed.twice(last) / 2; }"
+            }
+            1 => {
+                "waiting.pop() { Some(found) => { let boxed: Box<dyn Pace> = Box::new(found); \
+                 last = boxed.with(last); }"
+            }
+            2 => "waiting.pop() { Some(found) => last = pace_of(&found, last),",
+            _ => "waiting.get(0) { Some(found) => last = pace_of(found, last),",
+        };
+        format!(
+            "{{ let mut last = {first}; let mut waiting = Vec::new(); for _ in 0..3 {{ \
+             match {found} None => {{}} }} waiting.push({value}); }} last }}"
+        )
+    }
+
     fn boxed_type(&mut self) -> Type {
+        self.one_of(&implementing())
+    }
+
+    fn bounded_type(&mut self) -> Type {
         let unit = [Type::Enum(UNITS)];
         let types = (0..STRUCTS).map(Type::Struct).chain(unit);
         let types: Vec<Type> = types.collect();
@@ -4084,7 +4180,7 @@ impl Generator {
         let scope = vec![("a", Type::U8, Access::ReadOnly)];
         let [next, compared] = [&scope, &vec![]].map(|scope| self.leaf(ty, typed, scope));
         let next_seen = self.leaf(ty, typed, &vec![]);
-        let [same, other] = [(); 2].map(|()| self.leaf(Type::U8, typed, &scope));
+        let [same, other, seen] = [(); 3].map(|()| self.leaf(Type::U8, typed, &scope));
         let size = match ty {
             Type::Struct(id) => {
                 let mut fields = self.structs[id].iter();
@@ -4119,6 +4215,14 @@ impl Generator {
                  self.turn(first) / 2 + first / 2\n    }\n"
             }
         };
+        let with = match self.below(2) {
+            0 => "",
+            _ => {
+                "    fn with(&self, by: u8) -> u8 {\n        \
+                 let own = self.clone().with(self.clone());\n        \
+                 own.turn(by) / 2 + by / 3\n    }\n"
+            }
+        };
         format!(
             "impl {written} {{\n    \
              fn exchange(&mut self, other: Self) -> {written} {{\n        \
@@ -4134,7 +4238,11 @@ impl Generator {
              fn turn(&mut self, a: u8) -> u8 {{\n        \
              let old = self.exchange({next});\n        \
              if old == *self {{ trace_u8(2, {same}) }} else {{ trace_u8(3, {other}) }}\n    }}\n    \
-             fn len(&self) -> usize {{\n        {len}\n    }}\n{twice}}}\n"
+             fn len(&self) -> usize {{\n        {len}\n    }}\n{twice}}}\n\
+             impl Pace for {written} {{\n    \
+             fn turn(&self, a: u8) -> u8 {{\n        \
+             if *self == ({compared}) {{ trace_u8(4, {seen}) }} \
+             else {{ (Turn::len(self) % 99) as u8 }}\n    }}\n{with}}}\n"
         )
     }
 
@@ -4546,14 +4654,7 @@ fn main() -> Result<(), Error> {
     let [beside, within, inline, listed] = std::array::from_fn(|_| random.next().unwrap());
     let methods = implementing().into_iter();
     let methods: String = methods.map(|ty| generator.methods(ty)).collect();
-    let methods = "trait Turn {\n    fn turn(&mut self, by: u8) -> u8;\n    \
-         fn len(&self) -> usize;\n    \
-         fn twice(&mut self, by: u8) -> u8 {\n        \
-         self.turn(by) / 2 + self.turn(by) / 2\n    }\n}\n\
-         fn len_of(turn: &dyn Turn) -> usize {\n    turn.len()\n}\n"
-        .to_string()
-        + &methods
-        + &generator.conversions();
+    let methods = TRAITS.to_string() + &methods + &generator.conversions();
     let reads = (0..generator.structs.len()).map(|id| {
         let written = Type::Struct(id).in_rust();
         let equal = format!(
