@@ -1495,6 +1495,13 @@ mod tests {
                 &[],
             ),
             ("fn f(a: (u8, u8)) { let b = { a; }; }", &[pair]),
+            ("fn f() -> Option<u8> { loop {} }", option),
+            (
+                "fn f(a: bool) -> bool { if a { return None == Some(a); } a }",
+                option,
+            ),
+            ("trait T { fn f(&self, a: Option<u8>); }", option),
+            ("trait T { fn f(&self) -> Result<u8, u8>; }", result),
         ];
         for (source, expected) in cases {
             let program = resolve(&parse(0, source).unwrap().items.into()).unwrap();
@@ -2811,6 +2818,83 @@ mod tests {
             let source = format!("struct S {{ a: bool }} fn f(s: S) -> S {{ {body} }}");
             let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
             assert_eq!(program.library(), [LibraryType::Option].into(), "{body}");
+        }
+    }
+
+    #[test]
+    fn when_library_with_type_in_one_place_then_returns_it() {
+        let cases = [
+            "g::<Result<u8, bool>>();",
+            "s.h::<Result<u8, bool>>(a);",
+            "let b = s.h::<Result<u8, bool>>(a); b;",
+            "t(Ok(1u8) == Err(true));",
+            "t(a); t(Ok(1u8) == Err(true));",
+            "Ok(1u8) == Err(true);",
+            "return t(Ok(1u8) == Err(true));",
+            "return { Ok(1u8) == Err(true); };",
+            "a = Ok(1u8) == Err(true);",
+            "v[if Ok(1u8) == Err(true) { 1 } else { 0 }] = a;",
+            "v[if Ok(1u8) == Err(true) { 1 } else { 0 }] ^= a;",
+            "a ^= Ok(1u8) == Err(true);",
+            "n += if Ok(1u8) == Err(true) { 1 } else { 0 };",
+            "v.push(Ok(1u8) == Err(true));",
+            "w[if Ok(1u8) == Err(true) { 1 } else { 0 }].push(a);",
+            "m.insert(Ok(1u8) == Err(true), a);",
+            "m.insert(a, Ok(1u8) == Err(true));",
+            "m.remove(&(Ok(1u8) == Err(true)));",
+            "s.h::<u8>(Ok(1u8) == Err(true));",
+            "s.k(Ok(1u8) == Err(true));",
+            "let b = m.insert(Ok(1u8) == Err(true), a); b;",
+            "let b = m.insert(a, Ok(1u8) == Err(true)); b;",
+            "let b = m.remove(&(Ok(1u8) == Err(true))); b;",
+            "let b = s.h::<u8>(Ok(1u8) == Err(true)); b;",
+            "let b = w[if Ok(1u8) == Err(true) { 1 } else { 0 }].pop(); b;",
+            "if Ok(1u8) == Err(true) {}",
+            "if a { t(Ok(1u8) == Err(true)); }",
+            "if a {} else { t(Ok(1u8) == Err(true)); }",
+            "match Ok(1u8) == Err(true) { true => {} false => {} }",
+            "match a { true => t(Ok(1u8) == Err(true)), false => {} }",
+            "match a { true if Ok(1u8) == Err(true) => {} _ => {} }",
+            "match a { true => {} _ => t(Ok(1u8) == Err(true)) }",
+            "while Ok(1u8) == Err(true) {}",
+            "while a { t(Ok(1u8) == Err(true)); }",
+            "loop { t(Ok(1u8) == Err(true)); }",
+            "let b = loop { break Ok(1u8) == Err(true); }; b;",
+            "for i in if Ok(1u8) == Err(true) { 1 } else { 0 }..2u8 { i; }",
+            "for i in 0..id(if Ok(1u8) == Err(true) { 1 } else { 0 }) { i; }",
+            "for b in &vec![Ok(1u8) == Err(true)] { b; }",
+            "{ let b = Ok(1u8) == Err(true); b; }",
+            r#"println!("{}", Ok(1u8) == Err(true));"#,
+            r#"panic!("{}", Ok(1u8) == Err(true));"#,
+            r#"let b = format!("{}", Ok(1u8) == Err(true)); b;"#,
+            "let b = (Ok(1u8) == Err(true), a); b;",
+            "let (b, _) = id((Ok(1u8) == Err(true), a)); b;",
+            "let b = Some(Ok(1u8) == Err(true)); b;",
+            "let b = vec![Ok(1u8) == Err(true)]; b;",
+            "let b = vec![Ok(1u8) == Err(true); 2]; b;",
+            "let b = Some(t(Ok(1u8) == Err(true))); b;",
+            "let b = Some({ t(Ok(1u8) == Err(true)); }); b;",
+            "let b = &(Ok(1u8) == Err(true)); b;",
+            "let b = !(Ok(1u8) == Err(true)); b;",
+            "let b = v[if Ok(1u8) == Err(true) { 1 } else { 0 }]; b;",
+            "let b = (Ok(1u8) == Err(true)) as u8; b;",
+            "let b = (if Ok(1u8) == Err(true) { 1 } else { 0 }) + n; b;",
+            "let b = n + (if Ok(1u8) == Err(true) { 1 } else { 0 }); b;",
+            "let b = S { a: Ok(1u8) == Err(true) }; b;",
+            "(s, n) = (S { a: Ok(1u8) == Err(true) }, 1);",
+            "s = S { ..if Ok(1u8) == Err(true) { s } else { S { a } } };",
+        ];
+        for body in cases {
+            let source = format!(
+                "use std::collections::HashMap; struct S {{ a: bool }}
+                impl S {{ fn h<T>(&mut self, a: bool) -> bool {{ a }} fn k(&mut self, a: bool) {{}} }}
+                fn g<T>() {{}} fn id<T>(a: T) -> T {{ a }} fn t(a: bool) {{}}
+                fn f(mut a: bool, mut n: u8, mut s: S, mut v: Vec<bool>, mut w: Vec<Vec<bool>>,
+                    mut m: HashMap<bool, bool>) {{ {body} }}"
+            );
+            let program = resolve(&parse(0, &source).unwrap().items.into());
+            let used = program.map(|program| program.library().contains(&LibraryType::Result));
+            assert_eq!(used, Ok(true), "{body}");
         }
     }
 
