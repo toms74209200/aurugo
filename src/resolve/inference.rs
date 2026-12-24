@@ -24,8 +24,8 @@ use crate::resolve::inference::postponed::{Assumed, Calculation, Compared, Compa
 use crate::resolve::inference::statements::{Enclosing, End, Evaluated};
 use crate::resolve::names::{FreeFunction, NamedItem, Namespace};
 use crate::resolve::unknowns::{
-    Demand, Inferred, Mismatch, OpenNumbers, Origin, Slot, Slots, Unknown, Unknowns, Unsolved,
-    Value, Within,
+    Demand, Inferred, Mismatch, OpenNumbers, Origin, Slot, Slots, TupleSlots, Unknown, Unknowns,
+    Unsolved, Value, Within,
 };
 use crate::resolve::{
     CalledFunction, Conversion, Declaration, DeclaredFunction, Field, HASH_MAP, Inside, Items, Own,
@@ -52,8 +52,8 @@ struct OpenField {
     ty: Inferred,
 }
 
-fn positions(parts: Slots) -> Vec<OpenField> {
-    let parts = parts.types().enumerate();
+fn positions(parts: TupleSlots) -> Vec<OpenField> {
+    let parts = parts.types().into_iter().enumerate();
     let parts = parts.map(|(position, ty)| OpenField {
         rust_name: position.to_string(),
         stored: StoredField {
@@ -1311,20 +1311,22 @@ impl<'a> Inference<'a> {
         expected: Option<Inferred>,
     ) -> Result<OpenExpr, Error> {
         let expected = expected.and_then(|ty| match self.unknowns.found(ty) {
-            Inferred::Value(Value::Tuple(slots)) if slots.count() == sources.iter().count() => {
+            Inferred::Value(Value::Tuple(slots))
+                if slots.types().more.len() == sources.more.len() =>
+            {
                 Some(slots)
             }
             _ => None,
         });
-        let mut types = expected.into_iter().flat_map(Slots::types);
+        let mut types = expected.into_iter().flat_map(TupleSlots::types);
         let parts = sources.borrowed().map(|source| match types.next() {
             Some(ty) => self.typed(source, ty),
             None => self.expr(source, None),
         });
         let parts = parts.transposed()?;
         let slots = expected.unwrap_or_else(|| {
-            let types = parts.iter().map(|part| Some(part.ty));
-            self.unknowns.tuple(line, types.collect())
+            let types = parts.borrowed().map(|part| Some(part.ty));
+            self.unknowns.tuple(line, types)
         });
         let kind = Kind::Tuple(Box::new(parts));
         let ty = Inferred::Value(Value::Tuple(slots));
@@ -1445,6 +1447,7 @@ impl<'a> Inference<'a> {
                     | Value::Vec(_)
                     | Value::Slice(_)
                     | Value::HashMap(..)
+                    | Value::Unit
                     | Value::Tuple(_)
                     | Value::Open(_) => mistyped(),
                 }
@@ -1635,6 +1638,7 @@ impl<'a> Inference<'a> {
                     Value::Vec(_) => "field of a Vec",
                     Value::Slice(_) => "field of a slice",
                     Value::HashMap(..) => "field of a HashMap",
+                    Value::Unit => "field of a tuple",
                     Value::Tuple(parts) => {
                         let found = positions(parts)
                             .into_iter()

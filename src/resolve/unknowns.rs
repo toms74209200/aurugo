@@ -15,7 +15,7 @@ pub(crate) enum Inferred {
 }
 
 impl Inferred {
-    pub(crate) const UNIT: Self = Inferred::Value(Value::Tuple(Slots { first: 0, count: 0 }));
+    pub(crate) const UNIT: Self = Inferred::Value(Value::Unit);
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -36,7 +36,8 @@ pub(crate) enum Value {
     Vec(Slot),
     Slice(Slot),
     HashMap(Slot, Slot),
-    Tuple(Slots),
+    Unit,
+    Tuple(TupleSlots),
     Open(Slot),
 }
 
@@ -65,11 +66,27 @@ impl Slots {
         (self.first..self.first + self.count).map(Slot)
     }
 
-    pub(crate) fn count(self) -> usize {
-        self.count
+    pub(crate) fn types(self) -> impl Iterator<Item = Inferred> {
+        let slots = self.slots();
+        slots.map(|slot| Inferred::Value(Value::Open(slot)))
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct TupleSlots {
+    first: Slot,
+    more: Slots,
+}
+
+impl TupleSlots {
+    fn slots(self) -> AtLeastOne<Slot> {
+        AtLeastOne {
+            first: self.first,
+            more: self.more.slots().collect(),
+        }
     }
 
-    pub(crate) fn types(self) -> impl Iterator<Item = Inferred> {
+    pub(crate) fn types(self) -> AtLeastOne<Inferred> {
         let slots = self.slots();
         slots.map(|slot| Inferred::Value(Value::Open(slot)))
     }
@@ -247,10 +264,13 @@ impl<'a> Unknowns<'a> {
         self.arguments(line, instantiated, arguments.collect())
     }
 
-    pub(crate) fn tuple(&mut self, line: usize, parts: Vec<Option<Inferred>>) -> Slots {
+    pub(crate) fn tuple(&mut self, line: usize, parts: AtLeastOne<Option<Inferred>>) -> TupleSlots {
         let origin = Origin { line, of: "(..)" };
-        let parts = parts.into_iter().map(|ty| Argument { origin, ty });
-        self.added(parts)
+        let AtLeastOne { first, more } = parts.map(|ty| Argument { origin, ty });
+        TupleSlots {
+            first: self.slot(first.origin, first.ty),
+            more: self.added(more),
+        }
     }
 
     fn added(&mut self, arguments: impl IntoIterator<Item = Argument<'a>>) -> Slots {
@@ -344,9 +364,8 @@ impl<'a> Unknowns<'a> {
             }
             Type::Unit => Inferred::UNIT,
             Type::Tuple(parts) => {
-                let parts = parts.iter();
+                let parts = parts.borrowed();
                 let parts = parts.map(|part| Some(self.declared(line, part, within)));
-                let parts = parts.collect();
                 Inferred::Value(Value::Tuple(self.tuple(line, parts)))
             }
         }
@@ -391,7 +410,8 @@ impl<'a> Unknowns<'a> {
             | (Inferred::Value(Value::Bool), Type::Bool)
             | (Inferred::Value(Value::Char), Type::Char)
             | (Inferred::Value(Value::Str), Type::Str)
-            | (Inferred::Value(Value::String), Type::String) => true,
+            | (Inferred::Value(Value::String), Type::String)
+            | (Inferred::Value(Value::Unit), Type::Unit) => true,
             (Inferred::Value(Value::OpenInteger(_)), Type::Integer(integer)) => match open {
                 OpenNumbers::FitEveryType => true,
                 OpenNumbers::FitTheFallback => *integer == Integer::FALLBACK,
@@ -406,10 +426,9 @@ impl<'a> Unknowns<'a> {
                 let mut arguments = slots.slots().zip(arguments);
                 found == *id && arguments.all(|(slot, ty)| inside(slot, ty))
             }
-            (Inferred::Value(Value::Tuple(slots)), Type::Unit) => slots.count == 0,
             (Inferred::Value(Value::Tuple(slots)), Type::Tuple(parts)) => {
-                let mut inside_of = slots.slots().zip(parts.iter());
-                slots.count == parts.iter().count() && inside_of.all(|(slot, ty)| inside(slot, ty))
+                let mut inside_of = slots.slots().into_iter().zip(parts.iter());
+                slots.more.count == parts.more.len() && inside_of.all(|(slot, ty)| inside(slot, ty))
             }
             (Inferred::Value(Value::Object(found)), Type::Object(id)) => found == *id,
             (Inferred::Reference(found), Type::Reference(ty))
@@ -468,9 +487,10 @@ impl<'a> Unknowns<'a> {
                 Inferred::Value(Value::Defined(right, others)),
             ) if left == right => self.link_each(slots, others),
             (Inferred::Value(Value::Tuple(parts)), Inferred::Value(Value::Tuple(others)))
-                if parts.count == others.count =>
+                if parts.more.count == others.more.count =>
             {
-                self.link_each(parts, others)
+                self.link(parts.first, others.first)?;
+                self.link_each(parts.more, others.more)
             }
             (Inferred::Value(Value::Open(open)), ty) | (ty, Inferred::Value(Value::Open(open))) => {
                 self.assign(open, ty)
@@ -605,10 +625,9 @@ impl Inferred {
             Inferred::Value(Value::Vec(element)) => Type::Vec(slot(element)?),
             Inferred::Value(Value::Slice(element)) => Type::Slice(slot(element)?),
             Inferred::Value(Value::HashMap(key, value)) => Type::HashMap(slot(key)?, slot(value)?),
+            Inferred::Value(Value::Unit) => Type::Unit,
             Inferred::Value(Value::Tuple(slots)) => {
-                let parts = slots.slots().map(slot);
-                let parts = parts.collect::<Result<Vec<_>, _>>()?;
-                AtLeastOne::new(parts).map_or(Type::Unit, Type::Tuple)
+                Type::Tuple(slots.slots().map(slot).transposed()?)
             }
             Inferred::Value(Value::Open(found)) => slot(found)?.as_ref().clone(),
         })

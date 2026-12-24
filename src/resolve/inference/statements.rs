@@ -323,7 +323,7 @@ impl<'a> Inference<'a> {
                 return Ok(vec![bound(pattern, value)]);
             }
         };
-        let positions: Vec<usize> = (0..slots.count()).collect();
+        let positions: Vec<usize> = (0..=parts.more.len()).collect();
         let name = written_tuple(positions.len());
         let written = in_order(source.line, &name, &positions, written)?;
         let written: HashMap<_, _> = written.into_iter().collect();
@@ -514,7 +514,10 @@ impl<'a> Inference<'a> {
             let taken_apart = first.into_iter().chain(second);
             return Ok((Parts::Entry { key, value }, taken_apart.collect()));
         }
-        let parts = vec![Some(key), Some(value)];
+        let parts = AtLeastOne {
+            first: Some(key),
+            more: vec![Some(value)],
+        };
         let ty = Inferred::Value(Value::Tuple(self.unknowns.tuple(first.line, parts)));
         let pattern = self.pattern(pattern, Matched::new(ty), outside)?;
         let locals = [key, value].map(|ty| (self.hidden(ty), ty));
@@ -655,9 +658,9 @@ impl<'a> Inference<'a> {
             let (place, ty) = self.place(source, "=")?;
             return Ok((Target::Place(place), ty));
         };
-        let parts = parts.iter().map(|part| self.target_of(part));
-        let parts = parts.collect::<Result<Vec<_>, _>>()?;
-        let types = parts.iter().map(|(_, ty)| Some(*ty)).collect();
+        let parts = parts.borrowed().map(|part| self.target_of(part));
+        let parts = parts.transposed()?;
+        let types = parts.borrowed().map(|(_, ty)| Some(*ty));
         let slots = self.unknowns.tuple(source.line, types);
         let targets = parts.into_iter().map(|(target, _)| target);
         let fields = positions(slots).into_iter().zip(targets).collect();

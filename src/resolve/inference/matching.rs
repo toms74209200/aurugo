@@ -670,14 +670,18 @@ impl Inference<'_> {
                 return Ok(Pattern::Anything(vec![Binding { path, local }]));
             }
             syntax::PatternForm::Tuple(written) => {
-                let slots = match self.unknowns.found(expected) {
-                    Inferred::Value(Value::Tuple(slots)) => slots,
-                    _ => {
-                        let parts = written.iter().filter_map(|listed| match listed {
-                            syntax::Listed::Field(_) => Some(None),
-                            syntax::Listed::Rest => None,
-                        });
-                        let slots = self.unknowns.tuple(line, parts.collect());
+                let parts = written.iter().filter_map(|listed| match listed {
+                    syntax::Listed::Field(_) => Some(None),
+                    syntax::Listed::Rest => None,
+                });
+                let slots = match (self.unknowns.found(expected), AtLeastOne::new(parts)) {
+                    (Inferred::Value(Value::Tuple(slots)), _) => slots,
+                    (_, None) => {
+                        self.coerce(line, Inferred::UNIT, expected)?;
+                        return Ok(Pattern::Anything(Vec::new()));
+                    }
+                    (_, Some(parts)) => {
+                        let slots = self.unknowns.tuple(line, parts);
                         let ty = Inferred::Value(Value::Tuple(slots));
                         self.coerce(line, ty, expected)?;
                         slots
@@ -2062,6 +2066,14 @@ mod tests {
         let more = vec![Rc::new(Type::Bool)];
         let expected = Type::Option(Rc::new(Type::Tuple(AtLeastOne { first, more })));
         assert_eq!(program.functions[0].locals[1].ty, expected);
+    }
+
+    #[test]
+    fn when_matching_with_unit_pattern_on_open_type_then_returns_the_unit_type() {
+        let source = "fn f() { let t = None; match t { Some(()) => {} None => {} } }";
+        let program = resolve(&parse(0, source).unwrap().items.into()).unwrap();
+        let expected = Type::Option(Rc::new(Type::Unit));
+        assert_eq!(program.functions[0].locals[0].ty, expected);
     }
 
     #[test]

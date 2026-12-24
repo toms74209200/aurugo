@@ -3085,6 +3085,8 @@ mod tests {
             ("fn f(a: (u8, Vec<u8>)) { a < a; }", "ordering of", "Vec"),
             ("fn f(a: (u8,)) { a.max(a); }", "method of a tuple", "max"),
             ("fn f(a: (u8, u8)) { a.2; }", "field of a tuple", "2"),
+            ("fn f(a: ()) { a.max(a); }", "method of a tuple", "max"),
+            ("fn f(a: ()) { a.0; }", "field of a tuple", "0"),
             ("fn f(a: &[u8]) { a < a; }", "ordering of", "&[_]"),
             (
                 "fn f(a: Vec<(u8, u8)>) { for (b,) in a {} }",

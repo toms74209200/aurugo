@@ -268,9 +268,9 @@ impl Inference<'_> {
             Value::Option(_) => "Option",
             Value::Result(..) => "Result",
             Value::Vec(_) => "Vec",
-            Value::Tuple(parts) if parts.count() == 0 => "()",
+            Value::Unit => "()",
             Value::Tuple(parts) => {
-                let mut parts = parts.types();
+                let mut parts = parts.types().into_iter();
                 return parts.try_for_each(|ty| self.asked(Postponed::Ordering { line, ty }));
             }
             Value::Slice(_) => "&[_]",
