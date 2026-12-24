@@ -511,7 +511,9 @@ pub(super) fn spread<N: Clone + Eq + Hash>(
     users_of.fold(known, |known, user| spread(users, known, user))
 }
 
-pub(super) fn grouped<N: Eq + Hash>(edges: impl IntoIterator<Item = (N, N)>) -> HashMap<N, Vec<N>> {
+pub(super) fn grouped<N: Eq + Hash, M>(
+    edges: impl IntoIterator<Item = (N, M)>,
+) -> HashMap<N, Vec<M>> {
     let edges = edges.into_iter();
     edges.fold(HashMap::new(), |mut grouped, (from, to)| {
         grouped.entry(from).or_insert_with(Vec::new).push(to);

@@ -129,7 +129,8 @@ mod tests {
             let file = parse(0, &source).unwrap();
             let implementations = file.items.implementations.iter();
             let functions = implementations.flat_map(|block| &block.functions);
-            let found = functions.map(|found| (found.receiver, found.signature.parameters.len()));
+            let found =
+                functions.map(|found| (found.item.receiver, found.item.signature.parameters.len()));
             let found: Vec<_> = found.collect();
             assert_eq!(found, [(receiver, others)], "{source}");
         }
@@ -3007,7 +3008,7 @@ mod tests {
         for (written, form) in cases {
             let source = format!("impl S {{ fn f(\n{written}: u8) {{}} }}");
             let found = parse(0, &source).unwrap().items.implementations;
-            let parameters = &found[0].functions[0].signature.parameters;
+            let parameters = &found[0].functions[0].item.signature.parameters;
             assert_eq!(parameters[0].pattern, pattern(form), "{written}");
         }
     }

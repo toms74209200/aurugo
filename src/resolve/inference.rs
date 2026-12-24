@@ -27,6 +27,7 @@ use crate::program::{
 use crate::resolve::generics::{BoundedParameter, Context, Node, Of};
 use crate::resolve::inference::closures::{Captured, Due, Replaced};
 use crate::resolve::inference::matching::Overlap;
+use crate::resolve::inference::methods::Through;
 use crate::resolve::inference::postponed::{Assumed, Calculation, Compared, Comparison, Postponed};
 use crate::resolve::inference::references::{Bound, dereference};
 use crate::resolve::inference::statements::{Enclosing, End, Evaluated};
@@ -259,6 +260,7 @@ struct Inference<'a> {
 #[derive(Clone, Copy)]
 pub(super) enum Itself<'a> {
     Nothing,
+    Converted(TypeId),
     Owner(&'a Owner),
     Provided {
         owner: &'a Owner,
@@ -270,14 +272,14 @@ pub(super) enum Itself<'a> {
 impl<'a> Itself<'a> {
     fn owner(self) -> Option<&'a Owner> {
         match self {
-            Itself::Nothing | Itself::Implementor(_) => None,
+            Itself::Nothing | Itself::Converted(_) | Itself::Implementor(_) => None,
             Itself::Owner(owner) | Itself::Provided { owner, .. } => Some(owner),
         }
     }
 
     fn received(self) -> Option<(syntax::Receiver, Type)> {
         let (receiver, ty) = match self {
-            Itself::Nothing => return None,
+            Itself::Nothing | Itself::Converted(_) => return None,
             Itself::Owner(owner) => (owner.receiver, owner.itself()),
             Itself::Provided { owner, .. } => {
                 (owner.receiver, Type::Parameter(owner.implementor()))
@@ -333,6 +335,10 @@ pub(super) fn function<'a>(
     let result = result.map(|ty| unknowns.declared(line, ty, Within::Function));
     let (own, inside, provided_for) = match itself {
         Itself::Nothing | Itself::Implementor(_) => (None, &type_parameters[..], None),
+        Itself::Converted(ty) => {
+            let arguments = &[];
+            (Some(Own { ty, arguments }), &type_parameters[..], None)
+        }
         Itself::Owner(owner) => {
             let Owner { ty, arguments, .. } = owner;
             let own = Own { ty: *ty, arguments };
@@ -764,7 +770,7 @@ impl<'a> Inference<'a> {
                 ByPath::Function(&self.items.functions[index])
             }
             PathTarget::Inside(NamedItem::Defined(ty), of) => {
-                let associated = self.items.associated.get(&(ty, name))?;
+                let associated = self.function_of_type(ty, name)?;
                 match associated.owner.receiver {
                     None => ByPath::Associated(associated, of),
                     Some(receiver) => {
@@ -778,7 +784,7 @@ impl<'a> Inference<'a> {
                 ByPath::Method(MethodOf::Trait(id))
             }
             PathTarget::OfParameter(id) => {
-                let method = self.method_by_name(Value::Parameter(id), name)?;
+                let method = self.method_by_name(Value::Parameter(id), Through::Nothing, name)?;
                 ByPath::Method(MethodOf::Parameter(method, id))
             }
             _ => return None,

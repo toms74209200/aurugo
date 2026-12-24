@@ -1,1 +1,0 @@
-line 20: unsupported: second field or method named in Go `Go`; the first is in tests/refusals/two-traits-with-the-same-method.rs: line 14

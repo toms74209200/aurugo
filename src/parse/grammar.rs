@@ -529,7 +529,10 @@ fn implementation(input: Input<'_>) -> Parsed<'_, Implementation> {
         map(
             sequence(
                 (optional(visibility), associated_function(block)),
-                |(_, function)| function,
+                |(visibility, item)| {
+                    let visibility = visibility.unwrap_or(Visibility::Module);
+                    Visible { visibility, item }
+                },
             ),
             Some,
         ),

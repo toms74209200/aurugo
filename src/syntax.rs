@@ -197,7 +197,7 @@ pub(crate) struct Implementation {
     pub(crate) generics: Generics,
     pub(crate) of: NamedType,
     pub(crate) implemented: Option<NamedType>,
-    pub(crate) functions: Vec<AssociatedFunction>,
+    pub(crate) functions: Vec<Visible<AssociatedFunction>>,
 }
 
 #[derive(Debug, PartialEq)]

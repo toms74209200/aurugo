@@ -114,7 +114,7 @@ struct Items<'a> {
     declarations: &'a [Declaration<'a>],
     variants: HashMap<(TypeId, &'a str), Variant<'a>>,
     functions: &'a [DeclaredFunction],
-    associated: HashMap<(TypeId, &'a str), &'a Associated>,
+    associated: HashMap<(TypeId, &'a str), Vec<&'a Associated>>,
     conversions: HashMap<TypeId, Vec<&'a Conversion<'a>>>,
     traits: &'a [DeclaredTrait<'a>],
     methods: HashMap<(TraitId, &'a str), &'a DeclaredMethod<'a>>,
@@ -319,6 +319,7 @@ struct WrittenTrait<'a> {
 
 struct WrittenMethod<'a> {
     source: &'a syntax::AssociatedFunction<Option<syntax::Block>>,
+    written: String,
     name: ExportedName,
 }
 
@@ -383,8 +384,22 @@ struct Conversion<'a> {
     function: DeclaredFunction,
 }
 
+enum Belonging {
+    Type(ModuleId, syntax::Visibility),
+    Trait(TraitId),
+}
+
+impl Belonging {
+    fn implemented(&self) -> Option<TraitId> {
+        match self {
+            Belonging::Type(..) => None,
+            Belonging::Trait(id) => Some(*id),
+        }
+    }
+}
+
 struct Owner {
-    implemented: Option<TraitId>,
+    belonging: Belonging,
     ty: TypeId,
     parameters: usize,
     arguments: Vec<Rc<Type>>,
@@ -406,7 +421,7 @@ impl Owner {
         (position == Position::BeforeName).then(|| TypedMethod {
             of: self.ty,
             parameters: arguments.flat_map(|ty| ty.mentioned()).collect(),
-            is_of_interface: self.implemented.is_some(),
+            is_of_interface: self.belonging.implemented().is_some(),
         })
     }
 }
@@ -582,7 +597,7 @@ pub(crate) fn resolve(modules: &Modules) -> Result<Program, Error> {
     let by_functions = associated.iter().filter_map(|(_, associated)| {
         let Associated { owner, .. } = associated;
         match owner.receiver? {
-            (_, Position::FirstParameter) => Some((owner.ty, owner.implemented?)),
+            (_, Position::FirstParameter) => Some((owner.ty, owner.belonging.implemented()?)),
             (_, Position::BeforeName) => None,
         }
     });
@@ -682,28 +697,21 @@ pub(crate) fn resolve(modules: &Modules) -> Result<Program, Error> {
             let methods = declared.methods.iter();
             methods.map(move |method| ((id, method.source.signature.name.text.as_str()), method))
         });
-    let by_result = conversions
-        .iter()
-        .fold(HashMap::new(), |mut by_result, conversion| {
-            let conversions = by_result.entry(conversion.into).or_insert_with(Vec::new);
-            conversions.push(conversion);
-            by_result
-        });
+    let by_result = conversions.iter();
+    let by_result = by_result.map(|conversion| (conversion.into, conversion));
+    let by_name = associated.iter().map(|(source, associated)| {
+        let name = source.signature.name.text.as_str();
+        ((associated.owner.ty, name), associated)
+    });
     let items = Items {
         types,
-        conversions: by_result,
+        conversions: grouped(by_result),
         traits: &traits,
         methods: methods.collect(),
         declarations: &declarations,
         variants,
         functions: &declared,
-        associated: associated
-            .iter()
-            .map(|(source, associated)| {
-                let name = source.signature.name.text.as_str();
-                ((associated.owner.ty, name), associated)
-            })
-            .collect(),
+        associated: grouped(by_name),
         sharing,
         by_functions,
     };
@@ -713,15 +721,9 @@ pub(crate) fn resolve(modules: &Modules) -> Result<Program, Error> {
         inference::function(&items, Itself::Nothing, &declared.header, &source)
     });
     let converting = conversions.iter().map(|conversion| {
-        let owner = Owner {
-            implemented: None,
-            ty: conversion.into,
-            parameters: 0,
-            arguments: Vec::new(),
-            receiver: None,
-        };
+        let itself = Itself::Converted(conversion.into);
         let header = &conversion.function.header;
-        inference::function(&items, Itself::Owner(&owner), header, &conversion.source)
+        inference::function(&items, itself, header, &conversion.source)
     });
     let associated = associated.iter().map(|(source, associated)| {
         let Associated {

@@ -1,5 +1,3 @@
-use std::collections::BTreeSet;
-
 use crate::error::{Error, Reason};
 use crate::primitive::{Arithmetic, Derived};
 use crate::program::{
@@ -11,13 +9,41 @@ use crate::resolve::inference::references::{Holding, kept};
 use crate::resolve::inference::statements::{End, Evaluated};
 use crate::resolve::inference::{Inference, Method, MethodOf, Obligation, OpenExpr, str_method};
 use crate::resolve::unknowns::{Inferred, Mismatch, Origin, Slot, Value, Within};
-use crate::resolve::{CalledFunction, Inside};
+use crate::resolve::{Associated, Belonging, CalledFunction, Inside, Types};
 use crate::syntax;
 
 pub(super) struct Sought {
     line: usize,
     found: Inferred,
     pub(super) expected: Inferred,
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum Through {
+    Nothing,
+    Reference,
+    MutableReference,
+}
+
+impl From<Inferred> for Through {
+    fn from(ty: Inferred) -> Self {
+        match ty {
+            Inferred::Value(_) => Through::Nothing,
+            Inferred::Reference(_) => Through::Reference,
+            Inferred::MutableReference(_) => Through::MutableReference,
+        }
+    }
+}
+
+impl Through {
+    fn order(self) -> [syntax::Receiver; 3] {
+        use syntax::Receiver::{Changing, Reference, Value};
+        match self {
+            Through::Nothing => [Value, Reference, Changing],
+            Through::Reference => [Reference, Value, Changing],
+            Through::MutableReference => [Changing, Value, Reference],
+        }
+    }
 }
 
 pub(super) enum Returned {
@@ -43,15 +69,16 @@ impl<'a> Inference<'a> {
         expected: Option<Inferred>,
     ) -> Result<Evaluated, Error> {
         let read_before = self.reads.len();
-        let receiver = self.receiver(receiver)?;
+        let (receiver, through) = self.receiver(receiver)?;
         self.on(method.name.line, receiver, |inference, receiver| {
-            inference.method_of((receiver, read_before), method, arguments, expected)
+            let receiver = (receiver, through, read_before);
+            inference.method_of(receiver, method, arguments, expected)
         })
     }
 
     fn method_of(
         &mut self,
-        (receiver, read_before): (OpenExpr, usize),
+        (receiver, through, read_before): (OpenExpr, Through, usize),
         method: &syntax::Segment,
         arguments: &[syntax::Expr],
         expected: Option<Inferred>,
@@ -80,7 +107,7 @@ impl<'a> Inference<'a> {
         };
         let (_, value) = self.unknowns.behind(receiver.ty);
         let name = method.name.text.as_str();
-        if let Some(written) = self.method_by_name(value, name) {
+        if let Some(written) = self.method_by_name(value, through, name) {
             return self.called_on(line, method, receiver, written, arguments);
         }
         if let ("into", [], Some(expected)) = (name, arguments, expected)
@@ -255,32 +282,74 @@ impl<'a> Inference<'a> {
         Ok(Expr { ty, kind }.into())
     }
 
-    pub(super) fn method_by_name(&self, value: Value, name: &str) -> Option<Method<'a>> {
-        let of_traits = |traits: &BTreeSet<TraitId>| {
-            let mut traits = traits.iter();
-            traits.find_map(|id| self.method_of_trait(*id, name))
+    pub(super) fn method_by_name(
+        &self,
+        value: Value,
+        through: Through,
+        name: &str,
+    ) -> Option<Method<'a>> {
+        let sought = |((receiver, _), _): &Method<'_>| {
+            let mut order = through.order().into_iter();
+            order.position(|sought| sought == *receiver)
         };
-        match (value, self.provided_for) {
-            (Value::Defined(id, _), _) => self.method_of_type(id, name),
-            (Value::Parameter(id), Some(owner)) if id == owner.implementor() => {
-                self.method_of_type(owner.ty, name)
+        match value {
+            Value::Defined(id, _) => {
+                let methods = self.functions_of_type(id, name).into_iter();
+                let methods = methods.filter_map(|associated| {
+                    let receiver = associated.owner.receiver?;
+                    let implemented = associated.owner.belonging.implemented();
+                    let method = (receiver, CalledFunction::Associated(associated));
+                    Some((method, implemented.is_some()))
+                });
+                let first =
+                    methods.min_by_key(|(method, is_of_trait)| (sought(method), *is_of_trait));
+                first.map(|(method, _)| method)
             }
-            (Value::Object(id), _) => self.method_of_trait(id, name),
-            (Value::Parameter(id), _) => of_traits(&self.parameters[id.0].constraint.traits),
+            Value::Object(id) => self.method_of_trait(value, id, name),
+            Value::Parameter(id) => {
+                let traits = self.parameters[id.0].constraint.traits.iter();
+                let methods = traits.filter_map(|id| self.method_of_trait(value, *id, name));
+                methods.min_by_key(sought)
+            }
             _ => None,
         }
     }
 
-    fn method_of_type(&self, id: TypeId, name: &str) -> Option<Method<'a>> {
-        let associated = self.items.associated.get(&(id, name))?;
-        let receiver = associated.owner.receiver?;
-        Some((receiver, CalledFunction::Associated(associated)))
+    pub(super) fn function_of_type(&self, id: TypeId, name: &str) -> Option<&'a Associated> {
+        let functions = self.functions_of_type(id, name).into_iter();
+        functions.min_by_key(|associated| associated.owner.belonging.implemented().is_some())
     }
 
-    fn method_of_trait(&self, id: TraitId, name: &str) -> Option<Method<'a>> {
-        let declared = self.items.methods.get(&(id, name))?;
-        let receiver = (declared.receiver, Position::BeforeName);
-        Some((receiver, CalledFunction::OfTrait(declared)))
+    fn functions_of_type(&self, id: TypeId, name: &str) -> Vec<&'a Associated> {
+        let functions = self.items.associated.get(&(id, name));
+        let functions = functions.map_or(&[][..], Vec::as_slice);
+        if let [function] = functions {
+            return vec![function];
+        }
+        let Types { names, module, .. } = self.types;
+        let is_visible = |associated: &&&Associated| match associated.owner.belonging {
+            Belonging::Type(of, visibility) => names.reaches(module, (of, visibility)),
+            Belonging::Trait(id) => names.has_in_scope(module, id),
+        };
+        functions.iter().filter(is_visible).copied().collect()
+    }
+
+    fn method_of_trait(&self, value: Value, of: TraitId, name: &str) -> Option<Method<'a>> {
+        let ty = match (value, self.provided_for) {
+            (Value::Defined(ty, _), _) => ty,
+            (Value::Parameter(id), Some(owner)) if id == owner.implementor() => owner.ty,
+            (Value::Object(_) | Value::Parameter(_), _) => {
+                let declared = self.items.methods.get(&(of, name))?;
+                let receiver = (declared.receiver, Position::BeforeName);
+                return Some((receiver, CalledFunction::OfTrait(declared)));
+            }
+            _ => return None,
+        };
+        let mut functions = self.items.associated.get(&(ty, name))?.iter();
+        let implemented =
+            functions.find(|associated| associated.owner.belonging.implemented() == Some(of))?;
+        let receiver = implemented.owner.receiver?;
+        Some((receiver, CalledFunction::Associated(implemented)))
     }
 
     pub(super) fn method_by_path(
@@ -312,17 +381,10 @@ impl<'a> Inference<'a> {
                 (method, Some(Inferred::Value(Value::Parameter(id))))
             }
             MethodOf::Trait(id) => {
-                let method = match (of, self.provided_for) {
-                    (Value::Open(_), _) => {
-                        return Err(unsupported("method of a value without a known type"));
-                    }
-                    (Value::Defined(ty, _), _) => self.method_of_type(ty, name),
-                    (Value::Parameter(ty), Some(owner)) if ty == owner.implementor() => {
-                        self.method_of_type(owner.ty, name)
-                    }
-                    (Value::Object(_) | Value::Parameter(_), _) => self.method_of_trait(id, name),
-                    _ => None,
-                };
+                if let Value::Open(_) = of {
+                    return Err(unsupported("method of a value without a known type"));
+                }
+                let method = self.method_of_trait(of, id, name);
                 let reason = Reason::Types;
                 (method.ok_or(Error { line, reason })?, None)
             }
@@ -405,16 +467,19 @@ impl<'a> Inference<'a> {
         Ok(self.called(line, signature, within, call))
     }
 
-    fn receiver(&mut self, source: &syntax::Expr) -> Result<OpenExpr, Error> {
+    fn receiver(&mut self, source: &syntax::Expr) -> Result<(OpenExpr, Through), Error> {
         let syntax::Kind::Dereference(operand) = &source.kind else {
             let receiver = self.unsettled(source, None)?;
-            return Ok(self.behind(receiver));
+            let through = Through::from(self.unknowns.found(receiver.expr().ty));
+            return Ok((self.behind(receiver), through));
         };
         let operand = self.unsettled(operand, None)?;
-        match self.unknowns.found(operand.expr().ty) {
-            Inferred::Value(Value::Str | Value::String) => Ok(operand.itself()),
-            _ => self.dereferenced(source.line, operand),
-        }
+        let receiver = match self.unknowns.found(operand.expr().ty) {
+            Inferred::Value(Value::Str | Value::String) => operand.itself(),
+            _ => self.dereferenced(source.line, operand)?,
+        };
+        let through = Through::from(self.unknowns.found(receiver.ty));
+        Ok((receiver, through))
     }
 
     fn cloned(&mut self, line: usize, receiver: OpenExpr) -> OpenExpr {
@@ -470,6 +535,7 @@ impl<'a> Inference<'a> {
 
 #[cfg(test)]
 mod tests {
+    use std::path::Path;
     use std::rc::Rc;
 
     use crate::error::{Error, Reason};
@@ -480,6 +546,7 @@ mod tests {
         Statement, Type, TypeId,
     };
     use crate::resolve::resolve;
+    use crate::sources::{Refusal, load};
 
     #[test]
     fn when_method_with_collections_then_returns_a_value_of_its_type() {
@@ -569,6 +636,87 @@ mod tests {
             );
             let program = resolve(&parse(0, &source).unwrap().items.into());
             assert_eq!(program.is_ok(), is_resolved, "{value}: {program:?}");
+        }
+    }
+
+    #[test]
+    fn when_method_by_name_with_equal_names_then_returns_the_first_that_rust_tries() {
+        let of_type = "impl S { pub fn f(&self) {} }";
+        let hidden = "impl S { fn f(&self) {} }";
+        let cases = [
+            ("&self", of_type, "use a::T;", "a: S", "a.f()", "F"),
+            ("&self", of_type, "use a::T;", "a: S", "S::f(&a)", "F"),
+            ("&self", of_type, "use a::T;", "a: S", "T::f(&a)", "TF"),
+            ("&self", hidden, "use a::T;", "a: S", "a.f()", "TF"),
+            ("&self", hidden, "use a::T;", "a: S", "S::f(&a)", "TF"),
+            ("&self", hidden, "use a::T as _;", "a: S", "a.f()", "TF"),
+            ("self", of_type, "use a::T;", "a: S", "a.f()", "TF"),
+            ("self", of_type, "use a::T as V;", "a: S", "a.f()", "TF"),
+            ("self", of_type, "use a::T as _;", "a: S", "a.f()", "TF"),
+            ("self", of_type, "use a::*;", "a: S", "a.f()", "TF"),
+            ("self", of_type, "use b::*;", "a: S", "a.f()", "TF"),
+            ("self", of_type, "use c::*;", "a: S", "a.f()", "F"),
+            ("self", of_type, "", "a: S", "a.f()", "F"),
+            ("self", of_type, "use a::T;", "a: &S", "a.f()", "F"),
+            ("self", of_type, "use a::T;", "a: &S", "(*a).f()", "TF"),
+            ("self", of_type, "use a::T;", "a: &mut S", "a.f()", "TF"),
+            ("&mut self", of_type, "use a::T;", "mut a: S", "a.f()", "F"),
+            (
+                "&mut self",
+                of_type,
+                "use a::T;",
+                "a: &mut S",
+                "a.f()",
+                "TF",
+            ),
+            (
+                "&mut self",
+                of_type,
+                "use a::T;",
+                "a: &mut S",
+                "(*a).f()",
+                "F",
+            ),
+        ];
+        for (receiver, implementation, used, parameter, body, expected) in cases {
+            let source = format!(
+                "mod a {{ pub struct S; {implementation} pub trait T {{ fn f({receiver}); }}
+                impl T for S {{ fn f({receiver}) {{}} }} }}
+                mod b {{ pub use super::a::T as _; }} mod c {{ use super::a::T as _; }}
+                use a::S; {used} fn h({parameter}) {{ {body}; }}"
+            );
+            let file = Path::new("a.rs");
+            let (_, modules) = load::<Refusal>(file, &source, &|_| Ok(None)).unwrap();
+            let program = resolve(&modules).unwrap();
+            let statement = program.functions[2].body.statements.first();
+            let expected = Invoked::Plain(ExportedName::from(expected));
+            assert!(
+                matches!(statement, Some(
+                    Statement::Call(Call { callee: Callee::Method { method, .. }, .. })
+                    | Statement::Change { change: Change::Call(ChangingCall { method, .. }), .. }
+                ) if *method == expected),
+                "{source}: {statement:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn when_method_by_name_with_equal_names_of_bounds_then_returns_the_first_that_rust_tries() {
+        let cases = [("a: U", "TF"), ("a: &U", "VF")];
+        for (parameter, expected) in cases {
+            let source = format!(
+                "struct S; trait T {{ fn f(self); }} trait V {{ fn f(&self); }}
+                impl T for S {{ fn f(self) {{}} }} impl V for S {{ fn f(&self) {{}} }}
+                fn h<U: T + V>({parameter}) {{ a.f(); }}"
+            );
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
+            let statement = program.functions[2].body.statements.first();
+            let expected = Invoked::Plain(ExportedName::from(expected));
+            assert!(
+                matches!(statement, Some(Statement::Call(call))
+                    if matches!(&call.callee, Callee::Method { method, .. } if *method == expected)),
+                "{parameter}: {statement:?}"
+            );
         }
     }
 
