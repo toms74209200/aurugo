@@ -141,3 +141,18 @@ pub fn last_error(a: u8) -> () {
 pub fn same(a: Option<()>, b: Result<(), u8>) -> (bool, bool) {
     (a == Some(()), b == Err(1))
 }
+
+pub fn blocks_with_variables(a: u8) -> (u8, Option<()>) {
+    let mut n = a;
+    let value = Some({
+        println!("{}", if a == 3 { "three" } else { "other" });
+        let b = a + 1;
+        n += b;
+    });
+    let second = ({
+        let b = a * 2;
+        n += b;
+    },);
+    let () = second.0;
+    (n, value)
+}

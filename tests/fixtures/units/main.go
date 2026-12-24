@@ -61,4 +61,6 @@ func main() {
 			fmt.Println("same", same.Field0, same.Field1)
 		}
 	}
+	blocks := sample.BlocksWithVariables(3)
+	fmt.Println("blocks_with_variables", blocks.Field0, blocks.Field1 == sample.Some(struct{}{}))
 }

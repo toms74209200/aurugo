@@ -44,4 +44,6 @@ fn main() {
             println!("same {first} {second}");
         }
     }
+    let (n, first) = sample::blocks_with_variables(3);
+    println!("blocks_with_variables {n} {}", first == Some(()));
 }

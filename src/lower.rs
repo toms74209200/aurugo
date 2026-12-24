@@ -1182,9 +1182,7 @@ impl Lowering<'_, '_> {
                 Lifted { before, value }
             }
             Kind::Done(statements) => {
-                let outside = self.scope.enter();
                 let before = self.statements(statements);
-                self.scope.leave(outside);
                 let (ty, values) = (go::Type::Empty, Vec::new());
                 let value = go::Expr::Literal { ty, values };
                 Lifted { before, value }
@@ -1886,6 +1884,19 @@ mod tests {
             let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
             let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
             assert!(file.contains(&format!("\t_ = {expected}\n")), "{file}");
+        }
+    }
+
+    #[test]
+    fn when_lower_with_value_stored_in_a_block_of_the_unit_type_then_returns_its_name_once() {
+        let source =
+            "fn f(a: u8) { let value = Some({ println!(\"{}\", if a == 1 { 2 } else { 3 }); }); }";
+        let package = format!("p{}", RandomState::new().hash_one("package"));
+        let package: PackageName = package.parse().unwrap();
+        let program = resolve(&parse(0, source).unwrap().items.into()).unwrap();
+        let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
+        for expected in ["\tvar value int32\n", "\tvar value2 Option[struct{}] = "] {
+            assert!(file.contains(expected), "{file}");
         }
     }
 
