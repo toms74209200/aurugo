@@ -9,4 +9,5 @@ fn main() {
     sample::conditions();
     sample::methods();
     sample::closures();
+    sample::early_returns();
 }

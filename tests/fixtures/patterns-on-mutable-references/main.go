@@ -11,4 +11,5 @@ func main() {
 	sample.Conditions()
 	sample.Methods()
 	sample.Closures()
+	sample.EarlyReturns()
 }

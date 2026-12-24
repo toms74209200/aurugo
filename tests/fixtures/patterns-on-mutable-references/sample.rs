@@ -461,3 +461,42 @@ pub fn closures() {
     add(2);
     println!("{}", left.unwrap());
 }
+
+fn halved(a: &mut i32) -> Result<i32, String> {
+    *a /= 2;
+    if *a % 2 == 0 {
+        Ok(*a)
+    } else {
+        Err(format!("{a} is odd"))
+    }
+}
+
+fn halved_twice(shape: &mut Shape) -> Result<i32, String> {
+    match shape {
+        Shape::Circle(radius) => {
+            halved(radius)?;
+            let half = halved(radius)?;
+            *radius += half;
+            halved(radius)
+        }
+        Shape::Rect { width, height } => {
+            *width = halved(height)?;
+            Ok(*width + halved(width)?)
+        }
+        Shape::Empty => Ok(0),
+    }
+}
+
+pub fn early_returns() {
+    let rect = Shape::Rect {
+        width: 1,
+        height: 8,
+    };
+    for shape in vec![Shape::Circle(16), Shape::Circle(6), Shape::Circle(12), rect] {
+        let mut shape = shape;
+        match halved_twice(&mut shape) {
+            Ok(half) => println!("{half} {}", number(&shape)),
+            Err(text) => println!("{text} {}", number(&shape)),
+        }
+    }
+}
