@@ -552,3 +552,26 @@ pub fn levels() {
         index += 1;
     }
 }
+
+fn filled(radius: &mut i32) {
+    *radius = 7;
+}
+
+fn radius_or_filled(from: &mut Shape, to: &mut Shape) -> i32 {
+    match to {
+        Shape::Circle(radius) => {
+            let Shape::Circle(other) = from else {
+                filled(radius);
+                return 0;
+            };
+            *other
+        }
+        _ => -1,
+    }
+}
+
+pub fn changes_in_else() {
+    let mut to = Shape::Circle(1);
+    println!("{} {}", radius_or_filled(&mut Shape::Circle(3), &mut to), number(&to));
+    println!("{} {}", radius_or_filled(&mut Shape::Empty, &mut to), number(&to));
+}

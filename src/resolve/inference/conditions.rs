@@ -3,6 +3,7 @@ use crate::error::{Error, Reason};
 use crate::program::{
     Block, Checked, Condition, Control, Expr, Kind, MatchedValue, Pattern, Statement,
 };
+use crate::resolve::inference::references::Unsettled;
 use crate::resolve::inference::statements::{End, Evaluated};
 use crate::resolve::inference::{Inference, OpenExpr};
 use crate::resolve::unknowns::{Inferred, Unknown, Value};
@@ -33,8 +34,8 @@ impl Inference<'_> {
                                 value,
                             } = &**matched;
                             let line = value.line;
-                            let value = self.expr(value, None)?;
-                            let ty = value.ty;
+                            let value = self.unsettled(value, None)?;
+                            let ty = value.itself.ty;
                             let (value, subject) = self.subject(line, value, ty)?;
                             let outside = self.visible.len();
                             let pattern = self.pattern(alternatives, subject, outside)?;
@@ -109,7 +110,7 @@ impl Inference<'_> {
     pub(super) fn unless(
         &mut self,
         pattern: &syntax::Pattern,
-        (value, ty): (OpenExpr, Inferred),
+        (value, ty): (Unsettled, Inferred),
         otherwise: &syntax::Block,
     ) -> Result<Evaluated, Error> {
         let reads = std::mem::take(&mut self.reads);
@@ -146,8 +147,8 @@ impl Inference<'_> {
         guard: Option<&syntax::Expr>,
     ) -> Result<OpenExpr, Error> {
         let line = value.line;
-        let value = self.expr(value, None)?;
-        let ty = value.ty;
+        let value = self.unsettled(value, None)?;
+        let ty = value.itself.ty;
         let (value, subject) = self.subject(line, value, ty)?;
         let outside = self.visible.len();
         let (pattern, guard) = self.guarded(alternatives, guard, subject)?;

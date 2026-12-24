@@ -11,4 +11,5 @@ fn main() {
     sample::closures();
     sample::early_returns();
     sample::levels();
+    sample::changes_in_else();
 }

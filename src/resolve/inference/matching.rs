@@ -411,8 +411,8 @@ impl Inference<'_> {
         expected: Option<Inferred>,
     ) -> Result<Evaluated, Error> {
         let line_of_subject = subject.line;
-        let subject = self.expr(subject, None)?;
-        let ty = subject.ty;
+        let subject = self.unsettled(subject, None)?;
+        let ty = subject.itself.ty;
         let (subject, matched) = self.subject(line_of_subject, subject, ty)?;
         let [first, more @ ..] = arms else {
             return Ok(Evaluated {

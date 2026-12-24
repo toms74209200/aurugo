@@ -1497,6 +1497,12 @@ mod tests {
                 var a uint8 = *value
                 _ = a",
             ),
+            (
+                "s: &mut S",
+                "p(s.x());",
+                "var value *uint8 = s.X()
+                P(*value)",
+            ),
             ("mut v: Vec<u8>", "(&mut v).push(1);", "v = append(v, 1)"),
             (
                 "v: &mut Vec<u8>",
@@ -1509,7 +1515,7 @@ mod tests {
             let source = format!(
                 "struct S {{ n: u8, t: String, v: Vec<u8> }} fn r() -> u8 {{ 1 }} fn d() -> &'static str {{ \"\" }}
                 impl S {{ fn x(&mut self) -> &mut u8 {{ &mut self.n }} fn y(&mut self) -> &mut S {{ self }} fn z(&mut self) -> &mut Vec<u8> {{ &mut self.v }} }}
-                fn w(a: &mut u8, b: u8) {{}} fn q(s: &mut S) -> &mut String {{ &mut s.t }}
+                fn w(a: &mut u8, b: u8) {{}} fn p(a: &u8) {{}} fn q(s: &mut S) -> &mut String {{ &mut s.t }}
                 fn f({parameters}) {{ {body} }}"
             );
             let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();

@@ -46,6 +46,10 @@ pub(super) struct Bound {
     pub(super) origin: Origin,
 }
 
+pub(super) struct Unsettled {
+    pub(super) itself: OpenExpr,
+}
+
 fn is_temporary(expr: &OpenExpr) -> bool {
     match &expr.kind {
         Kind::Local(_) | Kind::Dereference(_) => false,
@@ -190,30 +194,14 @@ impl Inference<'_> {
         Ok(self.lent(line, place, ty))
     }
 
-    pub(super) fn behind(&mut self, expr: OpenExpr) -> OpenExpr {
-        match self.unknowns.found(expr.ty) {
+    pub(super) fn behind(&self, unsettled: Unsettled) -> OpenExpr {
+        match self.unknowns.found(unsettled.itself.ty) {
             Inferred::MutableReference(to) => Expr {
                 ty: Inferred::Value(Value::Open(to)),
-                kind: Kind::Dereference(Box::new(self.itself(expr))),
+                kind: Kind::Dereference(Box::new(unsettled.itself)),
             },
-            Inferred::Reference(_) | Inferred::Value(_) => expr,
+            Inferred::Reference(_) | Inferred::Value(_) => unsettled.itself,
         }
-    }
-
-    pub(super) fn itself(&mut self, Expr { ty, kind }: OpenExpr) -> OpenExpr {
-        let kind = match kind {
-            Kind::MutableBorrow(Lent::Place(Place {
-                root: Root::Behind(local),
-                steps,
-            })) if steps.is_empty() => {
-                self.changes.pop();
-                self.replaced.pop();
-                self.borrowed.pop();
-                Kind::Local(local)
-            }
-            kind => kind,
-        };
-        Expr { ty, kind }
     }
 
     pub(super) fn rooted(
@@ -279,11 +267,11 @@ impl Inference<'_> {
         (Statement::Let(Let { local, init }), Kind::Local(local))
     }
 
-    pub(super) fn as_shared(&mut self, line: usize, expr: OpenExpr) -> OpenExpr {
-        if !self.is_mutable(expr.ty) {
-            return expr;
+    pub(super) fn as_shared(&mut self, line: usize, unsettled: Unsettled) -> OpenExpr {
+        if !self.is_mutable(unsettled.itself.ty) {
+            return unsettled.itself;
         }
-        let behind = self.behind(expr);
+        let behind = self.behind(unsettled);
         Expr {
             ty: self.unknowns.reference(line, behind.ty),
             kind: Kind::Borrow(Box::new(behind)),
@@ -291,14 +279,15 @@ impl Inference<'_> {
     }
 
     pub(super) fn subject(
-        &mut self,
+        &self,
         line: usize,
-        value: OpenExpr,
+        value: Unsettled,
         ty: Inferred,
     ) -> Result<(OpenExpr, Matched), Error> {
-        self.staying(line, &value)?;
+        self.staying(line, &value.itself)?;
+        let value = self.behind(value);
         let matched = Matched::new(ty).from(self.origin(&value));
-        Ok((self.behind(value), matched))
+        Ok((value, matched))
     }
 
     pub(super) fn opened_by(
@@ -314,7 +303,7 @@ impl Inference<'_> {
             return Ok(value);
         }
         let borrowed = self.borrow((line, "ref mut"), value)?;
-        Ok(self.behind(borrowed))
+        Ok(self.behind(Unsettled { itself: borrowed }))
     }
 
     pub(super) fn reassigned(
@@ -597,6 +586,78 @@ mod tests {
                 let is_mutable = matches!(found, Type::MutableReference(_));
                 assert_eq!(is_mutable, is_changed, "{pattern} {body}");
             }
+        }
+    }
+
+    #[test]
+    fn when_unsettled_with_each_use_then_returns_whether_it_changes_the_binding() {
+        let cases = [
+            ("let c = *b == *d;", false),
+            ("let c = b.clone();", false),
+            ("let c = (*b).clone();", false),
+            ("let c = b.n;", false),
+            ("let c = b.v[0];", false),
+            ("let c = b.v.len();", false),
+            ("let c = b.p();", false),
+            ("let c = (*b).p();", false),
+            ("let c = S::p(b);", false),
+            ("let c = b == d;", false),
+            ("let c = d == b;", false),
+            ("let c = |e| e == b; c(d);", false),
+            ("let c: &S = b;", false),
+            ("let S { n, .. } = b;", false),
+            ("let S { n, .. }: &mut S = b;", false),
+            ("let S { n: 1, .. } = b else { return; };", false),
+            ("if let S { n: 1, .. } = b {}", false),
+            ("let c = matches!(b, S { n: 1, .. });", false),
+            ("match b { S { n: 1, .. } => {} _ => {} }", false),
+            ("r(b);", false),
+            ("let c = |e: &S| {}; c(b);", false),
+            ("b.q();", true),
+            ("S::q(b);", true),
+            ("u(b);", true),
+            ("let c = |e: &mut S| {}; c(b);", true),
+            ("let c = b;", true),
+            ("let c: &mut S = b;", true),
+            ("let S { n, .. } = b; *n = 1;", true),
+            ("let 1 = k else { u(b); return; };", true),
+            ("let 1 = *k else { b.q(); return; };", true),
+        ];
+        for (body, is_changed) in cases {
+            let source = format!(
+                "#[derive(Clone, PartialEq)] struct S {{ n: u8, v: Vec<u8> }}
+                impl S {{ fn p(&self) -> u8 {{ 1 }} fn q(&mut self) {{}} }} enum E {{ A(S), N }}
+                fn u(a: &mut S) {{}} fn r(a: &S) {{}}
+                fn f(a: &mut E, d: &mut S, k: &mut u8) {{ if let E::A(b) = a {{ {body} }} }}"
+            );
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
+            let mut locals = program.functions.last().unwrap().locals.iter();
+            let found = locals.find(|local| local.name == "b").unwrap();
+            let is_mutable = matches!(found.ty, Type::MutableReference(_));
+            assert_eq!(is_mutable, is_changed, "{body}");
+        }
+    }
+
+    #[test]
+    fn when_unsettled_with_each_type_then_returns_a_binding_that_is_only_read() {
+        let cases = [
+            ("usize", "let c = m.get(b);"),
+            ("usize", "let c = format!(\"{b}\");"),
+            ("usize", "let c = v[*b];"),
+            ("String", "t(b);"),
+            ("Vec<u8>", "s(b);"),
+        ];
+        for (ty, body) in cases {
+            let source = format!(
+                "enum E {{ A({ty}), N }} fn t(a: &str) {{}} fn s(a: &[u8]) {{}}
+                fn f(a: &mut E, m: &std::collections::HashMap<usize, u8>, v: &[u8]) {{
+                    if let E::A(b) = a {{ {body} }}
+                }}"
+            );
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
+            let mut locals = program.functions.last().unwrap().locals.iter();
+            let found = locals.find(|local| local.name == "b").unwrap();
+            assert!(matches!(found.ty, Type::Reference(_)), "{body}");
         }
     }
 

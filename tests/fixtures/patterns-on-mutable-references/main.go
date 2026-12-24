@@ -13,4 +13,5 @@ func main() {
 	sample.Closures()
 	sample.EarlyReturns()
 	sample.Levels()
+	sample.ChangesInElse()
 }

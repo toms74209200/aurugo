@@ -341,12 +341,12 @@ impl<'a> Inference<'a> {
 
     fn receiver(&mut self, source: &syntax::Expr) -> Result<OpenExpr, Error> {
         let syntax::Kind::Dereference(operand) = &source.kind else {
-            let receiver = self.expr(source, None)?;
+            let receiver = self.unsettled(source, None)?;
             return Ok(self.behind(receiver));
         };
-        let operand = self.expr(operand, None)?;
-        match self.unknowns.found(operand.ty) {
-            Inferred::Value(Value::Str | Value::String) => Ok(operand),
+        let operand = self.unsettled(operand, None)?;
+        match self.unknowns.found(operand.itself.ty) {
+            Inferred::Value(Value::Str | Value::String) => Ok(operand.itself),
             _ => self.dereferenced(source.line, operand),
         }
     }
@@ -371,7 +371,7 @@ impl<'a> Inference<'a> {
         let expr = match &source.kind {
             syntax::Kind::Borrow(sought) => self.expr(sought, Some(ty))?,
             _ => {
-                let expr = self.expr(source, None)?;
+                let expr = self.unsettled(source, None)?;
                 let expr = self.as_shared(line, expr);
                 let (1.., _) = self.unknowns.behind(expr.ty) else {
                     let reason = Reason::Types;
