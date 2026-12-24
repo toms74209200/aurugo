@@ -82,6 +82,28 @@ pub fn order(numbers: &[u8]) -> Vec<String> {
     ]
 }
 
+fn traced(call: u8) -> u8 {
+    println!("call {call}");
+    call
+}
+
+fn joined(first: u8, second: String) -> String {
+    format!("{first} {second}")
+}
+
+pub fn order_of_operands(number: u8, width: usize) -> Vec<String> {
+    vec![
+        joined(traced(1), format!("{1} {0}", traced(2), traced(3))),
+        joined(traced(1), format!("{0:1$}", traced(2), width)),
+        joined(traced(1), format!("{0} {0}", traced(2))),
+        joined(traced(1), format!("{1} {0}", number, traced(2))),
+    ]
+}
+
+pub fn text_after_a_condition(which: bool) -> bool {
+    which && format!("{1} {0}", traced(1), traced(2)) == "2 1"
+}
+
 pub fn known_later(which: bool) -> Vec<String> {
     let mut last = None;
     let mut all = Vec::new();

@@ -1,8 +1,7 @@
 use std::io::Error;
-use std::path::PathBuf;
+use std::path::Path;
 
-const SEED: u64 = 5;
-const FUNCTIONS: usize = 2000;
+const FUNCTIONS: usize = 500;
 const MODULES: usize = 4;
 const DEEPEST: u32 = 5;
 const UNNAMED: usize = 1;
@@ -130,7 +129,7 @@ const TEXTS: [&str; 10] = [
 const LIMITS: [i32; 8] = [i32::MIN, i32::MIN + 2, -1, 0, 1, 2, i32::MAX - 2, i32::MAX];
 
 const WAY: &str = "\
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Way<T, U> {
     V0,
     V1(T),
@@ -422,7 +421,17 @@ impl Type {
 #[derive(Clone, Copy)]
 enum Literals {
     WithSuffix,
+    TypedElsewhere,
     TypedByContext,
+}
+
+impl Literals {
+    fn after_first(self) -> Literals {
+        match self {
+            Literals::WithSuffix | Literals::TypedElsewhere => Literals::TypedElsewhere,
+            Literals::TypedByContext => Literals::TypedByContext,
+        }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -440,6 +449,7 @@ enum Ending {
 struct Enclosing {
     label: Option<&'static str>,
     value: Type,
+    literals: Literals,
 }
 
 type Scope = Vec<(&'static str, Type, Access)>;
@@ -641,7 +651,7 @@ impl Generator {
     }
 
     fn typed_variant(&mut self, id: usize, scope: &Scope, depth: u32) -> String {
-        let value = self.variant(id, scope, depth);
+        let value = self.variant(id, Literals::TypedByContext, scope, depth);
         let ty = Type::Enum(id).in_rust();
         match Library::of(id) {
             None => value,
@@ -649,13 +659,17 @@ impl Generator {
         }
     }
 
-    fn variant(&mut self, id: usize, scope: &Scope, depth: u32) -> String {
+    fn variant(&mut self, id: usize, literals: Literals, scope: &Scope, depth: u32) -> String {
+        let literals = match Library::of(id) {
+            None => Literals::TypedByContext,
+            Some(_) => literals,
+        };
         let index = self.below(self.enums[id].len());
         let variant = self.enums[id][index].clone();
         let types = variant.types();
         let values = types
             .into_iter()
-            .map(|ty| self.expr(ty, Literals::TypedByContext, scope, depth));
+            .map(|ty| self.expr(ty, literals, scope, depth));
         let values: Vec<String> = values.collect();
         format!("{}{}", path(id, index), variant.with(&values))
     }
@@ -696,7 +710,7 @@ impl Generator {
         let types = variant.types().into_iter();
         let values = types.map(|ty| match ty {
             Type::Chain => self.chain(depth - 1),
-            Type::Enum(id) => self.variant(id, &vec![], 0),
+            Type::Enum(id) => self.variant(id, Literals::TypedByContext, &vec![], 0),
             _ => self.leaf(ty, Literals::TypedByContext, &vec![]),
         });
         let values: Vec<String> = values.collect();
@@ -765,16 +779,17 @@ impl Generator {
                 is_static && binding.bound == Bound::Reference
             });
             let is_last = index + 1 == count;
-            if let Some(Binding { name, .. }) = references.next()
+            let literals = match index {
+                0 => literals,
+                _ => literals.after_first(),
+            };
+            if (index > 0 || matches!(literals, Literals::TypedByContext))
+                && let Some(Binding { name, .. }) = references.next()
                 && !is_last
                 && self.below(2) == 0
             {
                 return format!("{pattern} => {name}, ");
             }
-            let literals = match index {
-                0 => literals,
-                _ => Literals::TypedByContext,
-            };
             let lets = self.copies(&bindings);
             let depth = depth.saturating_sub(1 + self.below(3) as u32);
             let bindings = bindings.iter().map(|binding| {
@@ -1273,7 +1288,7 @@ impl Generator {
         let text = match self.below(10) {
             8 | 9 => {
                 let typed = Literals::TypedByContext;
-                let init = self.expr(ty, typed, &scope, depth);
+                let init = self.expr(ty, Literals::TypedElsewhere, &scope, depth);
                 if Type::INTEGERS.contains(&ty) && self.below(2) == 0 {
                     scope.push((name, ty, Access::Assignable));
                     return (format!("let mut {name} = {init}; "), scope);
@@ -1311,14 +1326,16 @@ impl Generator {
         let targets = self.loops.iter().enumerate();
         let targets = targets
             .filter(|(index, Enclosing { label, .. })| *index == innermost || label.is_some());
-        let targets = targets.map(|(index, Enclosing { label, value })| {
+        let targets = targets.map(|(index, target)| {
+            let label = target.label;
             let label = label.filter(|_| index != innermost || depth.is_multiple_of(2));
             (
                 label.map(|label| format!(" {label}")).unwrap_or_default(),
-                *value,
+                target.value,
+                target.literals.after_first(),
             )
         });
-        let targets: Vec<(String, Type)> = targets.collect();
+        let targets: Vec<(String, Type, Literals)> = targets.collect();
         let depth = depth.min(2);
         let end = self.one_of(&["", ";"]);
         if self.below(20) == 0 {
@@ -1326,30 +1343,29 @@ impl Generator {
             return format!("panic!({}){end}", self.message(ty, scope, depth));
         }
         if targets.is_empty() || self.below(5) == 0 {
-            let value = self.carried(self.result, scope, depth);
+            let value = self.carried(self.result, Literals::TypedByContext, scope, depth);
             return format!("return {value}{end}");
         }
-        let (label, value) = targets[self.below(targets.len())].clone();
+        let (label, value, literals) = targets[self.below(targets.len())].clone();
         match (self.below(2), value) {
             (0, _) => format!("continue{label}{end}"),
             (_, Type::Unit) => format!("break{label}{end}"),
             _ => {
-                let value = self.carried(value, scope, depth);
+                let value = self.carried(value, literals, scope, depth);
                 format!("break{label} {value}{end}")
             }
         }
     }
 
-    fn carried(&mut self, ty: Type, scope: &Scope, depth: u32) -> String {
-        let typed = Literals::TypedByContext;
+    fn carried(&mut self, ty: Type, literals: Literals, scope: &Scope, depth: u32) -> String {
         match depth.checked_sub(1) {
             Some(depth) if self.below(3) == 0 => {
-                let condition = self.expr(Type::Bool, typed, scope, depth);
+                let condition = self.expr(Type::Bool, Literals::TypedByContext, scope, depth);
                 let inner = self.leaving(scope, depth);
-                let last = self.body(ty, typed, scope, depth, Ending::MayLeave);
+                let last = self.body(ty, literals, scope, depth, Ending::MayLeave);
                 format!("{{ if {condition} {{ {inner} }} {last} }}")
             }
-            _ => self.expr(ty, typed, scope, depth),
+            _ => self.expr(ty, literals, scope, depth),
         }
     }
 
@@ -1870,7 +1886,7 @@ impl Generator {
             5 => {
                 let condition = self.expr(Type::Bool, typed, scope, depth);
                 let then = self.body(Type::Unit, typed, scope, depth, Ending::MayLeave);
-                let more = self.else_ifs(Type::Unit, scope, depth);
+                let more = self.else_ifs(Type::Unit, typed, scope, depth);
                 match self.below(2) {
                     0 => format!("if {condition} {{ {then} }}{more}"),
                     _ => {
@@ -1885,11 +1901,11 @@ impl Generator {
         }
     }
 
-    fn else_ifs(&mut self, ty: Type, scope: &Scope, depth: u32) -> String {
+    fn else_ifs(&mut self, ty: Type, literals: Literals, scope: &Scope, depth: u32) -> String {
         let (typed, depth) = (Literals::TypedByContext, depth.min(2));
         let branches = (0..self.below(4).saturating_sub(1)).map(|_| {
             let condition = self.expr(Type::Bool, typed, scope, depth);
-            let then = self.body(ty, typed, scope, depth, Ending::MayLeave);
+            let then = self.body(ty, literals, scope, depth, Ending::MayLeave);
             format!(" else if {condition} {{ {then} }}")
         });
         branches.collect()
@@ -2014,7 +2030,11 @@ impl Generator {
         let typed = Literals::TypedByContext;
         let limit = 1 + self.below(3);
         let depth = depth.min(2);
-        self.loops.push(Enclosing { label: None, value });
+        self.loops.push(Enclosing {
+            label: None,
+            value,
+            literals,
+        });
         let stop = self.expr(self.result, typed, scope, depth);
         let body = self.body(Type::Unit, typed, scope, depth, Ending::WithValue);
         let condition = self.expr(Type::Bool, typed, scope, depth);
@@ -2100,7 +2120,11 @@ impl Generator {
         };
         self.loops = outside;
         let scope: Scope = scope.iter().copied().chain(variable).collect();
-        self.loops.push(Enclosing { label, value });
+        self.loops.push(Enclosing {
+            label,
+            value,
+            literals,
+        });
         let typed = Literals::TypedByContext;
         let body = self.body(Type::Unit, typed, &scope, depth, Ending::MayLeave);
         self.loops.pop();
@@ -2139,8 +2163,12 @@ impl Generator {
         let variable = [(name, element, Access::Assignable)];
         let scope: Scope = scope.into_iter().chain(variable).collect();
         let value = Type::Unit;
-        self.loops.push(Enclosing { label, value });
         let typed = Literals::TypedByContext;
+        self.loops.push(Enclosing {
+            label,
+            value,
+            literals: typed,
+        });
         let body = self.body(Type::Unit, typed, &scope, depth, Ending::MayLeave);
         self.loops.pop();
         let label = label.map(|label| format!("{label}: ")).unwrap_or_default();
@@ -2205,16 +2233,22 @@ impl Generator {
             (9..=11, _) => {
                 let condition = self.expr(Type::Bool, typed, scope, depth);
                 let then = self.body(ty, literals, scope, depth, Ending::WithValue);
-                let more = self.else_ifs(ty, scope, depth);
-                let otherwise = self.body(ty, typed, scope, depth, Ending::MayLeave);
+                let literals = literals.after_first();
+                let more = self.else_ifs(ty, literals, scope, depth);
+                let otherwise = self.body(ty, literals, scope, depth, Ending::MayLeave);
                 format!("if {condition} {{ {then} }}{more} else {{ {otherwise} }}")
             }
             (12, _) => {
                 let written = ty.in_rust();
                 let which = self.expr(Type::Bool, typed, scope, depth);
-                let first = self.expr(ty, typed, scope, depth);
-                let second = self.expr(ty, typed, scope, depth);
-                match self.below(3) {
+                let form = self.below(3);
+                let literals = match form {
+                    0 | 1 => Literals::TypedByContext,
+                    _ => Literals::TypedElsewhere,
+                };
+                let first = self.expr(ty, literals, scope, depth);
+                let second = self.expr(ty, literals, scope, depth);
+                match form {
                     0 => format!("choose_{}({which}, {first}, {second})", ty.in_names()),
                     1 => format!("choose::<{written}>({which}, {first}, {second})"),
                     _ => format!(
@@ -2227,11 +2261,11 @@ impl Generator {
             (13.., Type::Struct(id)) => self.literal(id, scope, depth.min(2)),
             (13.., Type::Enum(id)) => match literals {
                 Literals::WithSuffix => self.typed_variant(id, scope, depth.min(2)),
-                Literals::TypedByContext => self.variant(id, scope, depth.min(2)),
+                _ => self.variant(id, literals, scope, depth.min(2)),
             },
             (13.., Type::Collection(id)) => match literals {
                 Literals::WithSuffix => self.typed_collection(id, scope, depth),
-                Literals::TypedByContext => self.collection(id, scope, depth),
+                _ => self.collection(id, scope, depth),
             },
             (18, Type::Usize) => self.counted(scope, depth),
             (19, Type::Bool) => {
@@ -2259,7 +2293,7 @@ impl Generator {
                 1 => {
                     let (borrow, from) =
                         self.one_of(&[("", Type::Str), ("", Type::String), ("&", Type::String)]);
-                    let text = self.expr(from, typed, scope, depth);
+                    let text = self.expr(from, Literals::WithSuffix, scope, depth);
                     format!("String::from({borrow}({text}))")
                 }
                 2 | 3 => self.displayed(scope, depth),
@@ -2506,7 +2540,7 @@ impl Generator {
     fn conversions(&mut self) -> String {
         let conversions = CONVERTED.into_iter().map(|(ty, name)| {
             let scope = vec![(name, ty, Access::ReadOnly)];
-            let value = self.variant(DATA, &scope, 0);
+            let value = self.variant(DATA, Literals::TypedByContext, &scope, 0);
             let written = ty.in_rust();
             format!(
                 "impl From<{written}> for E{DATA} {{\n    fn from({name}: {written}) -> Self {{\n        \
@@ -2518,24 +2552,23 @@ impl Generator {
     }
 
     fn text(&mut self, scope: &Scope, depth: u32) -> String {
-        let typed = Literals::TypedByContext;
+        let untyped = Literals::WithSuffix;
         let strings = variables(scope, Type::String);
         match self.below(4) {
             0 | 1 if !strings.is_empty() => {
                 let borrow = self.one_of(&["", "&"]);
                 format!("({borrow}{})", self.one_of(&strings))
             }
-            0 | 1 => format!("({})", self.expr(Type::Str, typed, scope, depth)),
-            2 => format!("({})", self.expr(Type::String, typed, scope, depth)),
-            _ => format!("(&{})", self.expr(Type::String, typed, scope, depth)),
+            0 | 1 => format!("({})", self.expr(Type::Str, untyped, scope, depth)),
+            2 => format!("({})", self.expr(Type::String, untyped, scope, depth)),
+            _ => format!("(&{})", self.expr(Type::String, untyped, scope, depth)),
         }
     }
 
     fn comparison_of_text(&mut self, scope: &Scope, depth: u32) -> String {
         let scope = &while_borrowed(scope);
-        let typed = Literals::TypedByContext;
-        let str = self.expr(Type::Str, typed, scope, depth);
-        let string = self.expr(Type::String, typed, scope, depth);
+        let [str, string] =
+            [Type::Str, Type::String].map(|ty| self.expr(ty, Literals::WithSuffix, scope, depth));
         let any = self.text(scope, depth);
         match self.below(4) {
             0 => format!("(({str}) == {any})"),
@@ -2559,7 +2592,7 @@ impl Generator {
         }
         let suffix = match literals {
             Literals::WithSuffix => ty.in_rust(),
-            Literals::TypedByContext => String::new(),
+            _ => String::new(),
         };
         match ty {
             Type::Unit => self.assignment(scope, 0),
@@ -2572,7 +2605,7 @@ impl Generator {
             Type::Struct(id) => self.literal(id, scope, 0),
             Type::Enum(id) => match literals {
                 Literals::WithSuffix => self.typed_variant(id, scope, 0),
-                Literals::TypedByContext => self.variant(id, scope, 0),
+                _ => self.variant(id, literals, scope, 0),
             },
             Type::Collection(id) => {
                 let count = self.below(3);
@@ -2586,8 +2619,8 @@ impl Generator {
                     Collection::Map(..) => "HashMap::new()".to_string(),
                 };
                 match literals {
-                    Literals::TypedByContext => literal,
                     Literals::WithSuffix => format!("{{ let value: {suffix} = {literal}; value }}"),
+                    _ => literal,
                 }
             }
             Type::Chain => {
@@ -2640,8 +2673,12 @@ fn while_borrowed(scope: &Scope) -> Scope {
 }
 
 fn main() -> Result<(), Error> {
-    let directory = std::env::args_os().nth(1).map(PathBuf::from);
-    let directory = directory.ok_or(Error::other("usage: random_programs <directory>"))?;
+    let arguments: Vec<String> = std::env::args().skip(1).collect();
+    let [directory, seed] = arguments.as_slice() else {
+        return Err(Error::other("usage: random_programs <directory> <seed>"));
+    };
+    let directory = Path::new(directory);
+    let seed = seed.parse().map_err(Error::other)?;
 
     let types = Type::all();
     let known = types.iter().map(|ty| {
@@ -2655,7 +2692,7 @@ fn main() -> Result<(), Error> {
     let mut generator = Generator {
         structs: vec![],
         enums: vec![],
-        state: SEED,
+        state: seed,
         calls: 0,
         result: Type::Bool,
         loops: vec![],
