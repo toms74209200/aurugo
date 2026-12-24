@@ -6,6 +6,7 @@ mod matching;
 mod messages;
 mod places;
 mod statements;
+mod tuples;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
@@ -15,9 +16,10 @@ use crate::lower::changes::{Changes, Moment};
 use crate::lower::derived::Support;
 use crate::lower::generics::Applied;
 use crate::lower::loops::{Enclosing, Innermost};
-use crate::lower::messages::form_of_message;
+use crate::lower::messages::{form_of_message, without_references};
 use crate::lower::places::Taken;
 use crate::lower::statements::Destination;
+use crate::lower::tuples::is_read_in_place;
 use crate::names::{ExportedName, HelperName, LocalName, Package, PackageName, Scope};
 use crate::primitive::{
     Ability, Arithmetic, Bitwise, Derived, Direction, Division, Equality, Float, Integer, Logical,
@@ -423,6 +425,15 @@ fn form(source: &Expr<Type>) -> Form {
             value: left,
             count: right,
         } => form(left).max(form(right)),
+        Kind::Binary {
+            operator: Operator::Ordering(_),
+            left,
+            right,
+        } if matches!(without_references(&left.ty), Type::Tuple(_))
+            && !(is_read_in_place(left) && is_read_in_place(right)) =>
+        {
+            return Form::ExpressionAfterStatements;
+        }
         Kind::Binary {
             operator,
             left,
@@ -1009,6 +1020,17 @@ impl Lowering<'_, '_> {
                         Equality::NotEqual => go::Expr::Not(Box::new(equal)),
                     };
                     return Lifted { before, value };
+                }
+                if let (Operator::Ordering(ordering), Type::Tuple(_)) =
+                    (operator, without_references(compared))
+                {
+                    let [first, second] = sides;
+                    let sides = [(left.as_ref(), first), (right.as_ref(), second)];
+                    let compared = self.ordering_of_tuples(*ordering, sides);
+                    return Lifted {
+                        before: before.into_iter().chain(compared.before).collect(),
+                        value: compared.value,
+                    };
                 }
                 let [left, right] = sides;
                 let left = match (&right, ty(self.support.named, compared)) {

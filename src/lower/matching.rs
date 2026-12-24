@@ -300,7 +300,7 @@ fn can_be_impossible(case: &Case<Type>) -> bool {
 }
 
 #[derive(Clone, Copy)]
-enum Reading {
+pub(super) enum Reading {
     Stored,
     InPlace,
 }
@@ -437,7 +437,12 @@ impl Lowering<'_, '_> {
         before.into_iter().chain(switch).collect()
     }
 
-    fn apart(&mut self, of: &Type, Lifted { before, value }: Lifted, reading: Reading) -> Lifted {
+    pub(super) fn apart(
+        &mut self,
+        of: &Type,
+        Lifted { before, value }: Lifted,
+        reading: Reading,
+    ) -> Lifted {
         match (value, of) {
             (go::Expr::Struct { item, fields }, Type::Tuple(parts)) => {
                 let fields = fields.into_iter().zip(parts).map(|((name, value), of)| {
@@ -986,7 +991,7 @@ fn discard(usage: Usage, name: &LocalName) -> Option<go::Statement> {
     }
 }
 
-fn part(of: &go::Expr, path: &[StoredField]) -> go::Expr {
+pub(super) fn part(of: &go::Expr, path: &[StoredField]) -> go::Expr {
     match (of, path) {
         (go::Expr::Struct { fields, .. }, [field, path @ ..])
             if let Some((_, value)) = fields.iter().find(|(name, _)| *name == field.name) =>

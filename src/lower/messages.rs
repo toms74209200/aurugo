@@ -31,7 +31,7 @@ impl From<Vec<go::Format>> for Shown {
     }
 }
 
-fn without_references(ty: &Type) -> &Type {
+pub(super) fn without_references(ty: &Type) -> &Type {
     match ty {
         Type::Reference(to) => without_references(to),
         ty => ty,

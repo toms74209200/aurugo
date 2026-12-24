@@ -4,11 +4,11 @@ use crate::program::Type;
 use crate::resolve::inference::methods::Sought;
 use crate::resolve::inference::{Inference, Obligation};
 use crate::resolve::unknowns::{Inferred, OpenNumbers, Value, Within};
-use crate::resolve::written_tuple;
 
 pub(super) enum Postponed {
     Key(Sought),
     Comparison(Comparison),
+    Ordering { line: usize, ty: Inferred },
     Calculation(Calculation),
     Borrow { line: usize, operand: Inferred },
     Shown { line: usize, ty: Inferred },
@@ -56,6 +56,7 @@ impl Inference<'_> {
         match postponed {
             Postponed::Key(sought) => self.found_by(&sought),
             Postponed::Comparison(comparison) => self.comparison(comparison),
+            Postponed::Ordering { line, ty } => self.ordering(line, ty),
             Postponed::Calculation(calculation) => self.calculation(calculation),
             Postponed::Borrow { line, operand } => match self.unknowns.behind(operand) {
                 (0, _) => Ok(()),
@@ -119,7 +120,9 @@ impl Inference<'_> {
                 }
             }
             Postponed::Borrow { operand, .. } => is_open(*operand),
-            Postponed::Shown { ty, .. } | Postponed::Precise { ty, .. } => is_open(*ty),
+            Postponed::Ordering { ty, .. }
+            | Postponed::Shown { ty, .. }
+            | Postponed::Precise { ty, .. } => is_open(*ty),
         }
     }
 
@@ -146,6 +149,7 @@ impl Inference<'_> {
             }),
             Postponed::Key(_)
             | Postponed::Comparison(_)
+            | Postponed::Ordering { .. }
             | Postponed::Borrow { .. }
             | Postponed::Shown { .. }
             | Postponed::Precise { .. } => None,
@@ -230,45 +234,47 @@ impl Inference<'_> {
             }
             _ => self.coerce(line_of_right, right, left)?,
         }
-        let (_, compared) = self.unknowns.behind(left);
-        let tuple;
-        let refused = match (by, compared) {
-            (Compared::Equality, _) => {
+        match by {
+            Compared::Equality => {
+                let (_, compared) = self.unknowns.behind(left);
                 self.obligations.push(Obligation {
                     line,
                     derived: Derived::Equality,
                     ty: Inferred::Value(compared),
                 });
-                return Ok(());
+                Ok(())
             }
-            (Compared::Ordering, Value::Parameter(id)) if self.ability(id) < Ability::Ordered => {
+            Compared::Ordering => self.asked(Postponed::Ordering { line, ty: left }),
+        }
+    }
+
+    fn ordering(&mut self, line: usize, ty: Inferred) -> Result<(), Error> {
+        let (_, compared) = self.unknowns.behind(ty);
+        let refused = match compared {
+            Value::Parameter(id) if self.ability(id) < Ability::Ordered => {
                 self.parameters[id.0].name.written()
             }
-            (
-                Compared::Ordering,
-                Value::Integer(_)
-                | Value::OpenInteger(_)
-                | Value::Float(_)
-                | Value::OpenFloat(_)
-                | Value::Char
-                | Value::Str
-                | Value::String
-                | Value::Parameter(_)
-                | Value::Open(_),
-            ) => return Ok(()),
-            (Compared::Ordering, Value::Bool) => "bool",
-            (Compared::Ordering, Value::Defined(id, _)) => {
-                &self.items.declarations[id.0].rust_name.text
+            Value::Integer(_)
+            | Value::OpenInteger(_)
+            | Value::Float(_)
+            | Value::OpenFloat(_)
+            | Value::Char
+            | Value::Str
+            | Value::String
+            | Value::Parameter(_)
+            | Value::Open(_) => return Ok(()),
+            Value::Bool => "bool",
+            Value::Defined(id, _) => &self.items.declarations[id.0].rust_name.text,
+            Value::Option(_) => "Option",
+            Value::Result(..) => "Result",
+            Value::Vec(_) => "Vec",
+            Value::Tuple(parts) if parts.count() == 0 => "()",
+            Value::Tuple(parts) => {
+                let mut parts = parts.types();
+                return parts.try_for_each(|ty| self.asked(Postponed::Ordering { line, ty }));
             }
-            (Compared::Ordering, Value::Option(_)) => "Option",
-            (Compared::Ordering, Value::Result(..)) => "Result",
-            (Compared::Ordering, Value::Vec(_)) => "Vec",
-            (Compared::Ordering, Value::Tuple(parts)) => {
-                tuple = written_tuple(parts.count());
-                &tuple
-            }
-            (Compared::Ordering, Value::Slice(_)) => "&[_]",
-            (Compared::Ordering, Value::HashMap(..) | Value::Object(_)) => {
+            Value::Slice(_) => "&[_]",
+            Value::HashMap(..) | Value::Object(_) => {
                 let reason = Reason::Types;
                 return Err(Error { line, reason });
             }
@@ -507,6 +513,9 @@ mod tests {
             ("n << b", "true", Reason::Types),
             ("b >> 1", "p", refused("calculation with", "T")),
             ("b < b", "true", refused("ordering of", "bool")),
+            ("(1, b) < (1, b)", "true", refused("ordering of", "bool")),
+            ("((b,),) >= ((b,),)", "p", refused("ordering of", "T")),
+            ("b < b", "()", refused("ordering of", "()")),
             ("b == s", "true", Reason::Types),
             ("&b", "&n", refused("operator on a reference", "&")),
             ("format!(\"{b}\")", "p", Reason::Types),
