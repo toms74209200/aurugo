@@ -74,7 +74,7 @@ fn items(input: Input<'_>) -> Parsed<'_, File> {
             expecting("a struct or an enum", definition),
         ),
         |(first, _, more, visibility, definition)| {
-            let derives = std::iter::once(first).chain(more).flatten().collect();
+            let derives = std::iter::once(first).chain(more).collect();
             let definition = Definition {
                 derives,
                 ..definition

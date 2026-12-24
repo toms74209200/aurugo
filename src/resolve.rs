@@ -549,7 +549,7 @@ pub(crate) fn resolve(modules: &Modules) -> Result<Program, Error> {
     let declarations = declarations
         .map(|(module, definition)| {
             let types = types.at(*module);
-            let derives = derived(&definition.derives)?;
+            let derives = derived(definition.derives.iter().flatten())?;
             let parameters = generics::parameters(types, bounds(&[&definition.generics])?, &[])?;
             let types = Types {
                 parameters: &parameters,
@@ -1045,8 +1045,10 @@ fn repeated<Name: Eq + Hash>(
     taken.err()
 }
 
-fn derived(derives: &[syntax::Name]) -> Result<Vec<LibraryTrait>, Error> {
-    let derives = derives.iter().filter(|derive| derive.text != "Default");
+fn derived<'a>(
+    derives: impl Iterator<Item = &'a syntax::Name>,
+) -> Result<Vec<LibraryTrait>, Error> {
+    let derives = derives.filter(|derive| derive.text != "Default");
     let known = derives.map(|derive| {
         LibraryTrait::new(&derive.text).ok_or_else(|| Error {
             line: derive.line,

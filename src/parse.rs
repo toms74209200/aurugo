@@ -1560,17 +1560,17 @@ mod tests {
     }
 
     #[test]
-    fn when_parse_with_derives_then_returns_all_of_them_in_order() {
+    fn when_parse_with_derives_then_returns_those_of_each_attribute_in_order() {
         let name = |line, text: &str| Name {
             line,
             text: text.to_string(),
         };
         let [a, b, c] = [(1, "A"), (1, "B"), (2, "C")].map(|(line, text)| name(line, text));
         let cases = [
-            ("#[derive()] struct S {}", vec![]),
+            ("#[derive()] struct S {}", vec![vec![]]),
             (
                 "#[derive(A, B,)]\n#[derive(C)] pub struct S {}",
-                vec![a, b, c],
+                vec![vec![a, b], vec![c]],
             ),
         ];
         for (source, expected) in cases {
@@ -1755,7 +1755,7 @@ mod tests {
         });
         let expected = Definition {
             generics: Generics::default(),
-            derives: vec![name(1, "C")],
+            derives: vec![vec![name(1, "C")]],
             name: name(1, "E"),
             content: Content::Enum(variants.into()),
         };
