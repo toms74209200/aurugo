@@ -1812,6 +1812,10 @@ mod tests {
                 variant(Fields::Named(vec![(name("0"), local("c"))]))
             }),
             ("&E::A", expr(Kind::Borrow(Box::new(variant(Fields::Unit))))),
+            ("<S as E>::A", variant(Fields::Unit)),
+            ("<Vec<S<u8>> as E>::A(b, c)", {
+                variant(Fields::Tuple(vec![local("b"), local("c")]))
+            }),
         ];
         for (text, expected) in cases {
             let file = parse(0, &format!("fn f() -> bool {{ {text} }}")).unwrap();

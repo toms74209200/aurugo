@@ -9,7 +9,7 @@ use crate::program::{
 use crate::resolve::inference::postponed::Postponed;
 use crate::resolve::inference::references::{Holding, kept};
 use crate::resolve::inference::statements::{End, Evaluated};
-use crate::resolve::inference::{Inference, Obligation, OpenExpr, str_method};
+use crate::resolve::inference::{Inference, Method, MethodOf, Obligation, OpenExpr, str_method};
 use crate::resolve::unknowns::{Inferred, Mismatch, Origin, Slot, Value, Within};
 use crate::resolve::{CalledFunction, Inside};
 use crate::syntax;
@@ -80,26 +80,7 @@ impl<'a> Inference<'a> {
         };
         let (_, value) = self.unknowns.behind(receiver.ty);
         let name = method.name.text.as_str();
-        let of_traits = |traits: &BTreeSet<TraitId>| {
-            let methods = traits.iter().map(|id| self.items.methods.get(&(*id, name)));
-            methods.flatten().next().map(|declared| {
-                let receiver = (declared.receiver, Position::BeforeName);
-                (receiver, CalledFunction::OfTrait(declared))
-            })
-        };
-        let of_type = |id: TypeId| {
-            let associated = self.items.associated.get(&(id, name))?;
-            let receiver = associated.owner.receiver?;
-            Some((receiver, CalledFunction::Associated(associated)))
-        };
-        let written = match (value, self.provided_for) {
-            (Value::Defined(id, _), _) => of_type(id),
-            (Value::Parameter(id), Some(owner)) if id == owner.implementor() => of_type(owner.ty),
-            (Value::Object(id), _) => of_traits(&BTreeSet::from([id])),
-            (Value::Parameter(id), _) => of_traits(&self.parameters[id.0].constraint.traits),
-            _ => None,
-        };
-        if let Some(written) = written {
+        if let Some(written) = self.method_by_name(value, name) {
             return self.called_on(line, method, receiver, written, arguments);
         }
         if let ("into", [], Some(expected)) = (name, arguments, expected)
@@ -274,12 +255,92 @@ impl<'a> Inference<'a> {
         Ok(Expr { ty, kind }.into())
     }
 
+    pub(super) fn method_by_name(&self, value: Value, name: &str) -> Option<Method<'a>> {
+        let of_traits = |traits: &BTreeSet<TraitId>| {
+            let mut traits = traits.iter();
+            traits.find_map(|id| self.method_of_trait(*id, name))
+        };
+        match (value, self.provided_for) {
+            (Value::Defined(id, _), _) => self.method_of_type(id, name),
+            (Value::Parameter(id), Some(owner)) if id == owner.implementor() => {
+                self.method_of_type(owner.ty, name)
+            }
+            (Value::Object(id), _) => self.method_of_trait(id, name),
+            (Value::Parameter(id), _) => of_traits(&self.parameters[id.0].constraint.traits),
+            _ => None,
+        }
+    }
+
+    fn method_of_type(&self, id: TypeId, name: &str) -> Option<Method<'a>> {
+        let associated = self.items.associated.get(&(id, name))?;
+        let receiver = associated.owner.receiver?;
+        Some((receiver, CalledFunction::Associated(associated)))
+    }
+
+    fn method_of_trait(&self, id: TraitId, name: &str) -> Option<Method<'a>> {
+        let declared = self.items.methods.get(&(id, name))?;
+        let receiver = (declared.receiver, Position::BeforeName);
+        Some((receiver, CalledFunction::OfTrait(declared)))
+    }
+
+    pub(super) fn method_by_path(
+        &mut self,
+        line: usize,
+        called: &syntax::Segment,
+        method: MethodOf<'a, '_>,
+        arguments: &[syntax::Expr],
+    ) -> Result<Evaluated, Error> {
+        let name = called.name.text.as_str();
+        let unsupported = |construct| {
+            let name = name.to_string();
+            let reason = Reason::Meaning { construct, name };
+            Error { line, reason }
+        };
+        let [receiver, arguments @ ..] = arguments else {
+            return Err(unsupported("number of arguments for"));
+        };
+        let receiver = self.unsettled(receiver, None)?;
+        let receiver = self.behind(receiver);
+        let (_, of) = self.unknowns.behind(receiver.ty);
+        let (method, written) = match method {
+            MethodOf::Type(method, of) => {
+                let item = self.types.item(&of.name);
+                let written = self.written((&item, &of.name), &of.arguments)?;
+                (method, written)
+            }
+            MethodOf::Parameter(method, id) => {
+                (method, Some(Inferred::Value(Value::Parameter(id))))
+            }
+            MethodOf::Trait(id) => {
+                let method = match (of, self.provided_for) {
+                    (Value::Open(_), _) => {
+                        return Err(unsupported("method of a value without a known type"));
+                    }
+                    (Value::Defined(ty, _), _) => self.method_of_type(ty, name),
+                    (Value::Parameter(ty), Some(owner)) if ty == owner.implementor() => {
+                        self.method_of_type(owner.ty, name)
+                    }
+                    (Value::Object(_) | Value::Parameter(_), _) => self.method_of_trait(id, name),
+                    _ => None,
+                };
+                let reason = Reason::Types;
+                (method.ok_or(Error { line, reason })?, None)
+            }
+        };
+        if let Some(written) = written {
+            self.same(line, Inferred::Value(of), written)?;
+        }
+        self.on(line, receiver, |inference, receiver| {
+            inference.called_on(line, called, receiver, method, arguments)
+        })
+    }
+
     pub(super) fn called_on(
         &mut self,
         line: usize,
         called: &syntax::Segment,
         receiver: OpenExpr,
-        ((passed, position), target): ((syntax::Receiver, Position), CalledFunction<'a>),
+        ((passed, position), target): Method<'a>,
         arguments: &[syntax::Expr],
     ) -> Result<Evaluated, Error> {
         let signature = target.signature();
@@ -409,6 +470,8 @@ impl<'a> Inference<'a> {
 
 #[cfg(test)]
 mod tests {
+    use std::rc::Rc;
+
     use crate::error::{Error, Reason};
     use crate::names::ExportedName;
     use crate::parse::parse;
@@ -506,6 +569,112 @@ mod tests {
             );
             let program = resolve(&parse(0, &source).unwrap().items.into());
             assert_eq!(program.is_ok(), is_resolved, "{value}: {program:?}");
+        }
+    }
+
+    #[test]
+    fn when_method_by_path_with_its_trait_then_returns_the_same_as_with_the_method() {
+        let cases = [
+            (
+                "fn h(mut a: S)",
+                "(&a).f() + (&mut a).g(1)",
+                "T::f(&a) + T::g(&mut a, 1)",
+            ),
+            (
+                "fn h(mut a: E)",
+                "(&a).f() + (&mut a).g(1)",
+                "T::f(&a) + T::g(&mut a, 1)",
+            ),
+            (
+                "fn h(mut a: P<bool>)",
+                "(&a).f() + (&mut a).g(1)",
+                "T::f(&a) + T::g(&mut a, 1)",
+            ),
+            (
+                "fn h(mut a: S)",
+                "(&a).f() + (&mut a).g(1)",
+                "<S as T>::f(&a) + <S as T>::g(&mut a, 1)",
+            ),
+            ("fn h(a: &mut E)", "a.f() + a.g(1)", "T::f(a) + T::g(a, 1)"),
+            ("fn h(a: S)", "a.e()", "V::e(a)"),
+            ("fn h(a: &dyn T)", "a.f()", "T::f(a)"),
+            ("fn h<U: V>(a: U)", "a.e()", "V::e(a)"),
+            ("fn h<U: V>(a: U)", "a.e()", "U::e(a)"),
+            ("fn h<U: V + W>(a: &U)", "a.i()", "U::i(a)"),
+            ("fn h<S: V>(a: S)", "a.e()", "S::e(a)"),
+        ];
+        for (function, by_name, by_path) in cases {
+            let [expected, found] = [by_name, by_path].map(|body| {
+                let source = format!(
+                    "trait T {{ fn f(&self) -> u8; fn g(&mut self, b: u8) -> u8 {{ b }} }}
+                    trait V {{ fn e(self) -> u8; }} trait W {{ fn i(&self) -> u8; }}
+                    struct S; enum E {{ A(u8) }} struct P<X> {{ a: X }}
+                    impl T for S {{ fn f(&self) -> u8 {{ 1 }} }} impl V for S {{ fn e(self) -> u8 {{ 1 }} }}
+                    impl T for E {{ fn f(&self) -> u8 {{ 1 }} }}
+                    impl<X> T for P<X> {{ fn f(&self) -> u8 {{ 1 }} }}
+                    {function} -> u8 {{ {body} }}"
+                );
+                resolve(&parse(0, &source).unwrap().items.into()).unwrap()
+            });
+            assert_eq!(found, expected, "{by_path}");
+        }
+    }
+
+    #[test]
+    fn when_method_by_path_with_self_in_a_provided_one_then_returns_the_function_of_the_type() {
+        for body in ["Self::f(self)", "T::f(self)", "<Self as T>::f(self)"] {
+            let source = format!(
+                "enum E {{ A(u8) }} impl T for E {{ fn f(&self) -> u8 {{ 1 }} }}
+                trait T {{ fn f(&self) -> u8; fn g(&self) -> u8 {{ {body} }} }}"
+            );
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
+            let value = program.functions[1].body.value.as_deref().unwrap();
+            let itself = Expr {
+                ty: Type::Reference(Rc::new(Type::Defined(TypeId(0), Vec::new()))),
+                kind: Kind::Local(LocalId(0)),
+            };
+            let expected = Kind::Call(Call {
+                callee: Callee::Function(Invoked::Plain(ExportedName::from("EF"))),
+                arguments: vec![itself],
+            });
+            assert_eq!(value.kind, expected, "{body}");
+        }
+    }
+
+    #[test]
+    fn when_method_by_path_with_other_arguments_then_returns_its_line() {
+        let meaning = |construct, name: &str| {
+            let name = name.to_string();
+            Reason::Meaning { construct, name }
+        };
+        let count = "number of arguments for";
+        let open = "method of a value without a known type";
+        let cases = [
+            ("T::f()", meaning(count, "f")),
+            ("S::f()", meaning(count, "f")),
+            ("U::f()", meaning(count, "f")),
+            ("T::f(b, 1)", meaning(count, "f")),
+            ("T::g(b)", meaning("path", "T::g")),
+            ("<S as T>::g(b)", meaning("path", "T::g")),
+            ("U::g(b)", meaning("path", "U::g")),
+            ("U::A", meaning("path", "U::A")),
+            (
+                "{ let c = None; if let Some(d) = c { T::f(d); } c = Some(b); 1 }",
+                meaning(open, "f"),
+            ),
+            ("U::f(b)", Reason::Types),
+            ("S::f(a)", Reason::Types),
+            ("T::f(1u8)", Reason::Types),
+        ];
+        for (body, reason) in cases {
+            let source = format!(
+                "struct S; trait T {{ fn f(&self) -> u8; }} impl T for S {{ fn f(&self) -> u8 {{ 1 }} }}
+                fn h<U: T>(a: &U, b: &S) -> u8 {{
+                {body} }}"
+            );
+            let expected = Err(Error { line: 3, reason });
+            let resolved = resolve(&parse(0, &source).unwrap().items.into());
+            assert_eq!(resolved, expected, "{body}");
         }
     }
 

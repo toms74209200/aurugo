@@ -1398,6 +1398,22 @@ fn with_name<'a>(values: impl Parser<'a, AfterPath>) -> impl Parser<'a, Kind> {
             },
         })
     });
+    let implemented = sequence(
+        (
+            symbol("<"),
+            ty,
+            keyword("as"),
+            named_type(identity),
+            symbol(">"),
+        ),
+        |(.., implemented, _)| implemented,
+    );
+    let of_implementor = (implemented, symbol("::"), name);
+    let of_implementor = sequence(of_implementor, |(implemented, _, name)| Path {
+        last: name.into(),
+        of: Some(implemented),
+    });
+    let path = either((of_implementor, path));
     let with_after = dependent(path, move |path, input| {
         let invocation = |input| invocation(path, input);
         let invoked = sequence((symbol("!"), invocation), |(_, invoked)| {

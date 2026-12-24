@@ -20,8 +20,9 @@ use crate::primitive::{
 };
 use crate::program::{
     Base, Block, Call, Callee, ChangedBy, Constructed, Control, Expr, Failure, Function,
-    FunctionId, Invoked, Kind, Local, LocalId, Lookup, ParameterId, PassedFunctions, Receiver,
-    Root, Statement, Storage, StoredField, StrMethod, Type, TypeId, TypeParameter, Usage,
+    FunctionId, Invoked, Kind, Local, LocalId, Lookup, ParameterId, PassedFunctions, Position,
+    Receiver, Root, Statement, Storage, StoredField, StrMethod, TraitId, Type, TypeId,
+    TypeParameter, Usage,
 };
 use crate::resolve::generics::{BoundedParameter, Context, Node, Of};
 use crate::resolve::inference::closures::{Captured, Due, Replaced};
@@ -36,8 +37,8 @@ use crate::resolve::unknowns::{
     Unsolved, Value, Within,
 };
 use crate::resolve::{
-    CalledFunction, Conversion, Declaration, DeclaredFunction, Field, HASH_MAP, Header, Inside,
-    Items, Own, Owner, PathTarget, Signature, Source, Types, Variant, float, integer, ty,
+    Associated, CalledFunction, Conversion, Declaration, DeclaredFunction, Field, HASH_MAP, Header,
+    Inside, Items, Own, Owner, PathTarget, Signature, Source, Types, Variant, float, integer, ty,
     type_of_item,
 };
 use crate::syntax;
@@ -208,6 +209,20 @@ fn str_method(name: &str) -> Option<(StrMethod, Value)> {
         "to_string" => Some((StrMethod::ToString, Value::String)),
         _ => None,
     }
+}
+
+type Method<'a> = ((syntax::Receiver, Position), CalledFunction<'a>);
+
+enum ByPath<'a, 's> {
+    Function(&'a DeclaredFunction),
+    Associated(&'a Associated, &'s syntax::NamedType),
+    Method(MethodOf<'a, 's>),
+}
+
+enum MethodOf<'a, 's> {
+    Type(Method<'a>, &'s syntax::NamedType),
+    Trait(TraitId),
+    Parameter(Method<'a>, ParameterId),
 }
 
 struct Inference<'a> {
@@ -703,6 +718,7 @@ impl<'a> Inference<'a> {
                 }
                 (written, meant)
             }
+            PathTarget::OfParameter(_) => return Ok(None),
         };
         let Some(meant) = meant else {
             return Ok(None);
@@ -736,23 +752,38 @@ impl<'a> Inference<'a> {
 
     fn called_function<'s>(
         &self,
-        path: &syntax::Path,
+        path: &'s syntax::Path,
         fields: &'s syntax::Fields<syntax::Expr, (syntax::Name, syntax::Expr)>,
-    ) -> Option<(CalledFunction<'a>, &'s [syntax::Expr])> {
+    ) -> Option<(ByPath<'a, 's>, &'s [syntax::Expr])> {
         let syntax::Fields::Tuple(arguments) = fields else {
             return None;
         };
-        let called = match self.types.target(Namespace::Values, path) {
+        let name = path.last.name.text.as_str();
+        let reached = match self.types.target(Namespace::Values, path) {
             PathTarget::Item(NamedItem::Function(FreeFunction(index))) => {
-                CalledFunction::Function(&self.items.functions[index])
+                ByPath::Function(&self.items.functions[index])
             }
-            PathTarget::Inside(NamedItem::Defined(ty), _) => {
-                let name = path.last.name.text.as_str();
-                CalledFunction::Associated(self.items.associated.get(&(ty, name))?)
+            PathTarget::Inside(NamedItem::Defined(ty), of) => {
+                let associated = self.items.associated.get(&(ty, name))?;
+                match associated.owner.receiver {
+                    None => ByPath::Associated(associated, of),
+                    Some(receiver) => {
+                        let method = (receiver, CalledFunction::Associated(associated));
+                        ByPath::Method(MethodOf::Type(method, of))
+                    }
+                }
+            }
+            PathTarget::Inside(NamedItem::Trait(id), _) => {
+                self.items.methods.get(&(id, name))?;
+                ByPath::Method(MethodOf::Trait(id))
+            }
+            PathTarget::OfParameter(id) => {
+                let method = self.method_by_name(Value::Parameter(id), name)?;
+                ByPath::Method(MethodOf::Parameter(method, id))
             }
             _ => return None,
         };
-        Some((called, arguments))
+        Some((reached, arguments))
     }
 
     fn called_local<'s>(

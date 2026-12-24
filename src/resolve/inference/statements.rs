@@ -12,7 +12,7 @@ use crate::resolve::inference::conditions::Tested;
 use crate::resolve::inference::matching::{Matched, Whole, in_order};
 use crate::resolve::inference::references::OpenPlace;
 use crate::resolve::inference::unsettled::Unsettled;
-use crate::resolve::inference::{Inference, OpenExpr, OpenField, common, positions};
+use crate::resolve::inference::{ByPath, Inference, OpenExpr, OpenField, common, positions};
 use crate::resolve::unknowns::{Inferred, Unknown, Value, Within};
 use crate::resolve::{CalledFunction, ty, written_tuple};
 use crate::syntax;
@@ -825,6 +825,31 @@ impl<'a> Inference<'a> {
         Ok(self.called(line, signature, within, Call { callee, arguments }))
     }
 
+    fn called_by_path(
+        &mut self,
+        line: usize,
+        called: &syntax::Segment,
+        reached: ByPath<'a, '_>,
+        arguments: &[syntax::Expr],
+    ) -> Result<Evaluated, Error> {
+        match reached {
+            ByPath::Function(function) => {
+                let target = (CalledFunction::Function(function), None);
+                self.called_with(line, called, target, arguments)
+            }
+            ByPath::Associated(associated, of) => {
+                let item = self.types.item(&of.name);
+                let written = self.written((&item, &of.name), &of.arguments)?;
+                let slots = self.instance(line, associated.owner.ty, written);
+                let of = Value::Defined(associated.owner.ty, slots);
+                let target = CalledFunction::Associated(associated);
+                let target = (target, Some(Inferred::Value(of)));
+                self.called_with(line, called, target, arguments)
+            }
+            ByPath::Method(method) => self.method_by_path(line, called, method, arguments),
+        }
+    }
+
     fn evaluated_as_written(
         &mut self,
         source: &syntax::Expr,
@@ -866,40 +891,9 @@ impl<'a> Inference<'a> {
                 self.called_value(line, "closure", callee, arguments)
             }
             syntax::Kind::Path { path, fields }
-                if let Some((target, arguments)) = self.called_function(path, fields) =>
+                if let Some((reached, arguments)) = self.called_function(path, fields) =>
             {
-                let called = &path.last;
-                let (Some(of), CalledFunction::Associated(associated)) = (&path.of, target) else {
-                    return self.called_with(line, called, (target, None), arguments);
-                };
-                let item = self.types.item(&of.name);
-                let written = self.written((&item, &of.name), &of.arguments)?;
-                match (associated.owner.receiver, arguments) {
-                    (None, _) => {
-                        let slots = self.instance(line, associated.owner.ty, written);
-                        let of = Value::Defined(associated.owner.ty, slots);
-                        let target = (target, Some(Inferred::Value(of)));
-                        self.called_with(line, called, target, arguments)
-                    }
-                    (Some(passed), [receiver, arguments @ ..]) => {
-                        let receiver = self.unsettled(receiver, None)?;
-                        let receiver = self.behind(receiver);
-                        if let Some(written) = written {
-                            let (_, of) = self.unknowns.behind(receiver.ty);
-                            self.same(line, Inferred::Value(of), written)?;
-                        }
-                        let target = (passed, target);
-                        self.on(line, receiver, |inference, receiver| {
-                            inference.called_on(line, called, receiver, target, arguments)
-                        })
-                    }
-                    (Some(_), []) => {
-                        let construct = "number of arguments for";
-                        let name = called.name.text.clone();
-                        let reason = Reason::Meaning { construct, name };
-                        Err(Error { line, reason })
-                    }
-                }
+                self.called_by_path(line, &path.last, reached, arguments)
             }
             syntax::Kind::Return(value) => {
                 let line = value.as_ref().map_or(line, |value| value.line);

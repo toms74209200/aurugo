@@ -49,6 +49,7 @@ struct Own<'a> {
 enum PathTarget<'a, 'p> {
     Item(NamedItem<'a>),
     Inside(NamedItem<'a>, &'p syntax::NamedType),
+    OfParameter(ParameterId),
 }
 
 impl<'a> Types<'a> {
@@ -72,9 +73,10 @@ impl<'a> Types<'a> {
         let Some(of) = &path.of else {
             return whole();
         };
-        match self.item(&of.name) {
-            NamedItem::Module(_) => whole(),
-            item => PathTarget::Inside(item, of),
+        match (self.parameter(&of.name), self.item(&of.name)) {
+            (Some(id), _) => PathTarget::OfParameter(id),
+            (None, NamedItem::Module(_)) => whole(),
+            (None, item) => PathTarget::Inside(item, of),
         }
     }
 
