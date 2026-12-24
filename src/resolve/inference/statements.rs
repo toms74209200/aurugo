@@ -316,7 +316,13 @@ impl<'a> Inference<'a> {
                 ) = (behind, variables)
                 else {
                     let line = start.line;
-                    let reason = Reason::Types;
+                    let reason = match behind {
+                        (0, Value::Char) => Reason::Meaning {
+                            construct: "loop over a range of",
+                            name: "char".to_string(),
+                        },
+                        _ => Reason::Types,
+                    };
                     return Err(Error { line, reason });
                 };
                 self.loops.push(enclosing(End::Unit));

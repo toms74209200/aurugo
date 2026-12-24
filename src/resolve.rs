@@ -3291,6 +3291,11 @@ mod tests {
             ("fn f(a: char) -> bool { a.b }", "field of a char", "b"),
             ("fn f(a: char) { a.b(); }", "method of a char", "b"),
             (
+                "fn f(a: char) { for b in a..a {} }",
+                "loop over a range of",
+                "char",
+            ),
+            (
                 "fn f(a: char<u8>) {}",
                 "number of type arguments for",
                 "char",
