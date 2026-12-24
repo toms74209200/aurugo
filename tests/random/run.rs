@@ -96,6 +96,24 @@ impl<T: Show, E: Show> Show for Result<T, E> {
     }
 }
 
+impl Show for () {
+    fn show(&self) -> String {
+        shown("", &[])
+    }
+}
+
+macro_rules! show_tuples {
+    ($(($($ty:ident $position:tt)*))*) => {
+        $(impl<$($ty: Show),*> Show for ($($ty,)*) {
+            fn show(&self) -> String {
+                shown("", &[$(self.$position.show()),*])
+            }
+        })*
+    };
+}
+
+show_tuples!((A 0) (A 0 B 1) (A 0 B 1 C 2) (A 0 B 1 C 2 D 3));
+
 impl<T: Show> Show for Vec<T> {
     fn show(&self) -> String {
         let elements: Vec<String> = self.iter().map(Show::show).collect();
