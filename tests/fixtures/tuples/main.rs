@@ -76,4 +76,5 @@ fn main() {
     let (first, second) = sample::totals(4);
     println!("totals {} {}", first.0, second.0);
     println!("chained {}", sample::chained());
+    println!("across {}", sample::across(&sample::corners_of((3, 4))));
 }

@@ -1569,6 +1569,55 @@ mod tests {
     }
 
     #[test]
+    fn when_parse_with_parentheses_after_pub_then_returns_the_type_of_the_field() {
+        let named = |line, text: &str| {
+            let name = (
+                Name {
+                    line,
+                    text: text.to_string(),
+                },
+                vec![],
+            )
+                .into();
+            Type::Value(Box::new(NamedType {
+                name,
+                arguments: vec![],
+            }))
+        };
+        let cases = [
+            ("(a)", named(1, "a")),
+            ("(crate) a", named(1, "a")),
+            (
+                "(self) (a,)",
+                Type::Tuple {
+                    line: 1,
+                    parts: vec![named(1, "a")],
+                },
+            ),
+            (
+                "(\na, b)",
+                Type::Tuple {
+                    line: 1,
+                    parts: vec![named(2, "a"), named(2, "b")],
+                },
+            ),
+            (
+                "()",
+                Type::Tuple {
+                    line: 1,
+                    parts: vec![],
+                },
+            ),
+        ];
+        for (written, expected) in cases {
+            let source = format!("struct S(pub {written});");
+            let definitions = parse(0, &source).unwrap().items.definitions;
+            let expected = Content::Struct(Fields::Tuple(vec![expected]));
+            assert_eq!(definitions[0].item.content, expected, "{source}");
+        }
+    }
+
+    #[test]
     fn when_parse_with_unit_struct_then_returns_that_it_has_no_fields() {
         let definitions = parse(0, "struct S;").unwrap().items.definitions;
         assert_eq!(definitions[0].item.content, Content::Struct(Fields::Unit));

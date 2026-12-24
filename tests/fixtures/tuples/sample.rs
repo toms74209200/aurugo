@@ -204,3 +204,13 @@ pub fn chained() -> u8 {
         1,
     )
 }
+
+pub struct Corners(pub (u8, u8), pub(crate) (u8, u8));
+
+pub fn corners_of(from: (u8, u8)) -> Corners {
+    Corners(from, (from.1, from.0))
+}
+
+pub fn across(corners: &Corners) -> u8 {
+    corners.1.0 * 10 + corners.0.0
+}

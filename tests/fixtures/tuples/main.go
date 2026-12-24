@@ -103,4 +103,5 @@ func main() {
 	totals := sample.Totals(4)
 	fmt.Println("totals", totals.Field0.Field0, totals.Field1.Field0)
 	fmt.Println("chained", sample.Chained())
+	fmt.Println("across", sample.Across(sample.CornersOf(sample.Tuple2[uint8, uint8]{Field0: 3, Field1: 4})))
 }

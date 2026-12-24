@@ -234,12 +234,15 @@ fn tests(input: Input<'_>) -> Parsed<'_, ()> {
     sequence((start, body), |_| ())(input)
 }
 
-fn visibility(input: Input<'_>) -> Parsed<'_, Visibility> {
-    let scope = either((
+fn scope(input: Input<'_>) -> Parsed<'_, Visibility> {
+    either((
         map(keyword("crate"), |()| Visibility::Crate),
         map(keyword("super"), |()| Visibility::Parent),
         map(keyword("self"), |()| Visibility::Module),
-    ));
+    ))(input)
+}
+
+fn visibility(input: Input<'_>) -> Parsed<'_, Visibility> {
     let scope = expecting("crate, super or self", scope);
     let visibility = sequence(
         (keyword("pub"), optional(enclosed("(", scope, ")"))),
@@ -387,7 +390,19 @@ fn variant(input: Input<'_>) -> Parsed<'_, Variant> {
 }
 
 fn tuple_fields(input: Input<'_>) -> Parsed<'_, Vec<Type>> {
-    let field = sequence((optional(visibility), ty), |(_, ty)| ty);
+    let scoped = sequence((scope, symbol(")"), ty), |(_, _, ty)| {
+        Parenthesized::Grouped(ty)
+    });
+    let tuple = sequence((nested(in_parentheses(ty)), symbol(")")), |(parts, _)| {
+        parts
+    });
+    let after_parenthesis = sequence(
+        (line, symbol("("), either((scoped, tuple))),
+        |(line, _, parts)| grouped(line, parts),
+    );
+    let public = (keyword("pub"), either((after_parenthesis, ty)));
+    let public = sequence(public, |(_, ty)| ty);
+    let field = either((public, ty));
     enclosed("(", separated(field, symbol(",")), ")")(input)
 }
 
@@ -624,7 +639,7 @@ enum Parenthesized<T> {
     Tuple(AtLeastOne<T>),
 }
 
-fn parenthesized<'a, T>(part: impl Parser<'a, T> + Copy) -> impl Parser<'a, Parenthesized<T>> {
+fn in_parentheses<'a, T>(part: impl Parser<'a, T> + Copy) -> impl Parser<'a, Parenthesized<T>> {
     let nothing = |()| Parenthesized::Nothing;
     let more = sequence((symbol(","), separated(part, symbol(","))), |(_, more)| {
         more
@@ -633,13 +648,15 @@ fn parenthesized<'a, T>(part: impl Parser<'a, T> + Copy) -> impl Parser<'a, Pare
         None => Parenthesized::Grouped(first),
         Some(more) => Parenthesized::Tuple(AtLeastOne { first, more }),
     });
-    let inside = either((map(ahead(symbol(")")), nothing), parts));
-    enclosed("(", inside, ")")
+    either((map(ahead(symbol(")")), nothing), parts))
 }
 
-fn type_in_parentheses(input: Input<'_>) -> Parsed<'_, Type> {
-    let parts = (line, parenthesized(ty));
-    sequence(parts, |(line, parts)| match parts {
+fn parenthesized<'a, T>(part: impl Parser<'a, T> + Copy) -> impl Parser<'a, Parenthesized<T>> {
+    enclosed("(", in_parentheses(part), ")")
+}
+
+fn grouped(line: usize, parts: Parenthesized<Type>) -> Type {
+    match parts {
         Parenthesized::Nothing => {
             let parts = Vec::new();
             Type::Tuple { line, parts }
@@ -649,7 +666,12 @@ fn type_in_parentheses(input: Input<'_>) -> Parsed<'_, Type> {
             let parts = parts.into_iter().collect();
             Type::Tuple { line, parts }
         }
-    })(input)
+    }
+}
+
+fn type_in_parentheses(input: Input<'_>) -> Parsed<'_, Type> {
+    let parts = (line, parenthesized(ty));
+    sequence(parts, |(line, parts)| grouped(line, parts))(input)
 }
 
 fn ty(input: Input<'_>) -> Parsed<'_, Type> {
