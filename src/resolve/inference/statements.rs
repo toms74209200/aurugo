@@ -90,6 +90,35 @@ impl Evaluated {
         }
     }
 
+    pub(super) fn in_block(self) -> Self {
+        let is_let = |statement: &OpenStatement| {
+            matches!(statement, Statement::Let(_) | Statement::Destructure { .. })
+        };
+        if !self.statements.iter().any(is_let) {
+            return self;
+        }
+        let end = match self.end {
+            End::Never => End::Never,
+            End::Value(_) | End::Unit => End::Unit,
+        };
+        Evaluated {
+            statements: vec![Statement::Control(Control::Block(self.into()))],
+            end,
+        }
+    }
+
+    pub(super) fn without_value(self) -> Self {
+        let (value, end) = match self.end {
+            End::Value(value) => (Some(discarded(value)), End::Unit),
+            End::Unit => (None, End::Unit),
+            End::Never => (None, End::Never),
+        };
+        Evaluated {
+            statements: self.statements.into_iter().chain(value).collect(),
+            end,
+        }
+    }
+
     fn leaving(self, leave: impl FnOnce(Option<OpenExpr>) -> OpenStatement) -> Self {
         let last = match self.end {
             End::Value(value) => Some(leave(Some(value))),
@@ -181,23 +210,7 @@ impl<'a> Inference<'a> {
         if let Some(end) = end {
             self.joined(expr.line, evaluated.ty(), end)?;
         }
-        let end = match evaluated.end {
-            End::Never => End::Never,
-            End::Value(_) | End::Unit => End::Unit,
-        };
-        let is_let = |statement: &OpenStatement| {
-            matches!(statement, Statement::Let(_) | Statement::Destructure { .. })
-        };
-        let statements = if evaluated.statements.iter().any(is_let) {
-            vec![Statement::Control(Control::Block(evaluated.into()))]
-        } else {
-            let value = match evaluated.end {
-                End::Value(value) => Some(discarded(value)),
-                End::Unit | End::Never => None,
-            };
-            evaluated.statements.into_iter().chain(value).collect()
-        };
-        Ok(Evaluated { statements, end })
+        Ok(evaluated.in_block().without_value())
     }
 
     fn binding(&mut self, source: &syntax::Let) -> Result<Evaluated, Error> {
@@ -247,22 +260,26 @@ impl<'a> Inference<'a> {
             }
             (End::Never, end) | (end, End::Never) => Ok(end),
             (End::Unit, End::Unit) => Ok(End::Unit),
-            (End::Value(_), End::Unit) | (End::Unit, End::Value(_)) => {
-                let reason = Reason::Types;
-                Err(Error { line, reason })
+            (End::Value(ty), End::Unit) | (End::Unit, End::Value(ty)) => {
+                self.coerce(line, ty, Inferred::UNIT)?;
+                Ok(End::Unit)
             }
         }
     }
 
-    pub(super) fn returned(&mut self, line: usize, found: End<Inferred>) -> Result<(), Error> {
-        match (found, self.result) {
-            (End::Value(found), Some(expected)) => self.coerce(line, found, expected),
-            (End::Unit, None) | (End::Never, _) => Ok(()),
-            (End::Value(_), None) | (End::Unit, Some(_)) => {
-                let reason = Reason::Types;
-                Err(Error { line, reason })
-            }
+    pub(super) fn returned(&mut self, line: usize, found: Evaluated) -> Result<Evaluated, Error> {
+        let Some(expected) = self.result else {
+            self.joined(line, found.ty(), End::Unit)?;
+            return Ok(found.without_value());
+        };
+        if let End::Value(ty) = found.ty() {
+            self.coerce(line, ty, expected)?;
         }
+        if let End::Unit = found.end {
+            let reason = Reason::Types;
+            return Err(Error { line, reason });
+        }
+        Ok(found)
     }
 
     fn looping(
@@ -343,7 +360,8 @@ impl<'a> Inference<'a> {
         self.visible.truncate(outside);
         let end = self.loops[depth].end;
         self.loops.truncate(depth);
-        let body = taken_apart.into_iter().chain(body.statements).collect();
+        let body = body.without_value().statements;
+        let body = taken_apart.into_iter().chain(body).collect();
         Ok(Evaluated::of(Control::Loop { label, form, body }, end))
     }
 
@@ -548,6 +566,7 @@ impl<'a> Inference<'a> {
     ) -> Result<Evaluated, Error> {
         let line = source.line;
         match &source.kind {
+            syntax::Kind::Unit => Ok(Evaluated::default()),
             syntax::Kind::If {
                 condition,
                 then,
@@ -612,7 +631,7 @@ impl<'a> Inference<'a> {
                     Some(value) => self.evaluated(value, self.result)?,
                     None => Evaluated::default(),
                 };
-                self.returned(line, returned.ty())?;
+                let returned = self.returned(line, returned)?;
                 Ok(returned.leaving(Statement::Return))
             }
             syntax::Kind::Assign { place, value } => {
@@ -763,6 +782,7 @@ mod tests {
             "return { return a };",
             "return a; return b",
             "if true { return a } else { return a } b",
+            "{ let c = a; return c } b",
         ];
         for body in cases {
             let source = format!("fn g(a: u8) {{}} fn f(a: u8, b: u8) -> u8 {{ {body} }}");
@@ -1287,7 +1307,7 @@ mod tests {
     }
 
     #[test]
-    fn when_evaluated_with_unit_where_a_value_is_needed_then_returns_its_line() {
+    fn when_evaluated_with_unit_where_another_type_is_needed_then_returns_its_line() {
         let cases = [
             "let a =\n g(); a",
             "let a =\n if true {}; a",
@@ -1298,16 +1318,86 @@ mod tests {
             let source = format!("fn g() {{}} fn h(a: u8) -> u8 {{ a }} fn f() -> u8 {{ {body} }}");
             let expected = Error {
                 line: 2,
-                reason: Reason::Meaning {
-                    construct: "value of type",
-                    name: "()".to_string(),
-                },
+                reason: Reason::Types,
             };
             assert_eq!(
                 resolve(&parse(0, &source).unwrap().items.into()),
                 Err(expected),
                 "{body}"
             );
+        }
+    }
+
+    #[test]
+    fn when_evaluated_with_unit_as_a_value_then_returns_it_after_its_statements() {
+        let call = || {
+            let function = Invoked::Plain(ExportedName::from("g"));
+            Statement::Call(Call {
+                callee: Callee::Function(function),
+                arguments: vec![],
+            })
+        };
+        let cases = [
+            ("()", vec![]),
+            ("g()", vec![call()]),
+            ("{ g(); g() }", vec![call(), call()]),
+        ];
+        for (value, statements) in cases {
+            let source = format!("fn g() {{}} fn f(a: bool) {{ let b = {value}; }}");
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
+            let init = Expr {
+                ty: Type::Tuple(vec![]),
+                kind: Kind::Done(statements),
+            };
+            let expected = Statement::Let(Let {
+                local: LocalId(1),
+                init: Some(init),
+            });
+            let found = &program.functions.last().unwrap().body.statements;
+            assert_eq!(found, &[expected], "{value}");
+        }
+    }
+
+    #[test]
+    fn when_joined_with_unit_and_value_of_its_type_then_returns_a_statement() {
+        let cases = [
+            "if b { a } else { g() }",
+            "if b { g() } else { a }",
+            "match b { true => a, false => {} }",
+            "loop { if b { break a } break }",
+            "loop { if b { break } break a }",
+        ];
+        for value in cases {
+            let source = format!("fn g() {{}} fn f(a: (), b: bool) {{ {value} }}");
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
+            let Block { statements, value } = &program.functions[1].body;
+            let is_statement = matches!(statements[..], [Statement::Control(_)]);
+            assert!(is_statement && value.is_none(), "{source}");
+        }
+    }
+
+    #[test]
+    fn when_returned_with_value_of_unit_type_then_returns_it_as_a_statement() {
+        let read = || {
+            let kind = Kind::Local(LocalId(0));
+            Statement::Evaluate(Expr {
+                ty: Type::Tuple(vec![]),
+                kind,
+            })
+        };
+        let leave = || Statement::Return(None);
+        let cases = [
+            ("a", vec![read()]),
+            ("return a", vec![read(), leave()]),
+            ("return ()", vec![leave()]),
+            ("()", vec![]),
+        ];
+        for (body, statements) in cases {
+            let source = format!("fn f(a: ()) -> () {{ {body} }}");
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
+            let value = None;
+            let expected = Block { statements, value };
+            assert_eq!(program.functions[0].body, expected, "{body}");
         }
     }
 

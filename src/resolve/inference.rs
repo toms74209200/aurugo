@@ -6,6 +6,7 @@ mod statements;
 
 use std::collections::HashSet;
 
+use crate::at_least_one::AtLeastOne;
 use crate::error::{Error, Reason};
 use crate::library::Constructor;
 use crate::names::ExportedName;
@@ -306,7 +307,7 @@ pub(super) fn function<'a>(
     let (parameters, taken_apart): (_, Vec<_>) = parameters.into_iter().unzip();
     let body = inference.block(source, result)?;
     let line = source.value.as_ref().map_or(line, |value| value.line);
-    inference.returned(line, body.ty())?;
+    let body = inference.returned(line, body)?;
 
     inference.settled()?;
     for assumed in std::mem::take(&mut inference.assumed) {
@@ -1360,15 +1361,19 @@ impl<'a> Inference<'a> {
                 let expected = expected.map(|ty| self.unknowns.found(ty));
                 let slots = match expected {
                     Some(Inferred::Value(Value::Tuple(slots)))
-                        if slots.count() == sources.len() =>
+                        if slots.count() == sources.iter().count() =>
                     {
                         slots
                     }
-                    _ => self.unknowns.tuple(line, vec![None; sources.len()]),
+                    _ => self
+                        .unknowns
+                        .tuple(line, sources.iter().map(|_| None).collect()),
                 };
-                let parts = slots.types().zip(sources);
+                let parts = slots.types().zip(sources.iter());
                 let parts = parts.map(|(ty, source)| self.typed(source, ty));
-                let kind = Kind::Tuple(parts.collect::<Result<_, _>>()?);
+                let parts = parts.collect::<Result<Vec<_>, _>>()?;
+                let parts = AtLeastOne::new(parts).map(Box::new);
+                let kind = parts.map_or(Kind::Done(Vec::new()), Kind::Tuple);
                 let ty = Inferred::Value(Value::Tuple(slots));
                 Ok(Expr { ty, kind })
             }
@@ -1687,7 +1692,8 @@ impl<'a> Inference<'a> {
                 let kind = Kind::Try { operand, failure };
                 Ok(Expr { ty, kind })
             }
-            syntax::Kind::Path { .. }
+            syntax::Kind::Unit
+            | syntax::Kind::Path { .. }
             | syntax::Kind::Macro(syntax::Macro::Print { .. } | syntax::Macro::Panic(_))
             | syntax::Kind::If { .. }
             | syntax::Kind::Match { .. }
@@ -1702,7 +1708,13 @@ impl<'a> Inference<'a> {
                 let Evaluated { statements, end } = self.evaluated(source, expected)?;
                 let value = match end {
                     End::Value(value) => value,
-                    End::Unit => return unsupported("value of type", "()"),
+                    End::Unit => {
+                        let evaluated = Evaluated { statements, end }.in_block();
+                        return Ok(Expr {
+                            ty: Inferred::UNIT,
+                            kind: Kind::Done(evaluated.statements),
+                        });
+                    }
                     End::Never => return unsupported("value of type", "!"),
                 };
                 if statements.is_empty() {

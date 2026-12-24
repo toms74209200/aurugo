@@ -914,6 +914,13 @@ mod tests {
                     parts: vec![byte(), byte()],
                 },
             ),
+            (
+                "&()",
+                Type::ReferenceToTuple {
+                    line: 1,
+                    parts: vec![],
+                },
+            ),
         ];
         for (written, expected) in cases {
             let functions = parse(0, &format!("fn f() -> {written} {{ a }}"))
@@ -1110,13 +1117,14 @@ mod tests {
     fn when_parse_with_parentheses_then_returns_a_tuple_unless_one_value_is_alone() {
         let expr = |kind| Expr { line: 1, kind };
         let local = |name: &str| expr(Kind::Local(name.to_string()));
+        let tuple = |first, more| expr(Kind::Tuple(Box::new(AtLeastOne { first, more })));
         let cases = [
             ("(b)", local("b")),
-            ("()", expr(Kind::Tuple(vec![]))),
-            ("(b,)", expr(Kind::Tuple(vec![local("b")]))),
+            ("()", expr(Kind::Unit)),
+            ("(b,)", tuple(local("b"), vec![])),
             ("((b, c), b,)", {
-                let inside = expr(Kind::Tuple(vec![local("b"), local("c")]));
-                expr(Kind::Tuple(vec![inside, local("b")]))
+                let inside = tuple(local("b"), vec![local("c")]);
+                tuple(inside, vec![local("b")])
             }),
         ];
         for (body, expected) in cases {

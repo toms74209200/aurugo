@@ -13,6 +13,10 @@ pub(crate) enum Inferred {
     Value(Value),
 }
 
+impl Inferred {
+    pub(crate) const UNIT: Self = Inferred::Value(Value::Tuple(Slots { first: 0, count: 0 }));
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) enum Value {
     Bool,

@@ -201,21 +201,14 @@ fn ty(named: Named<'_>, written: &Type) -> go::Type {
         }
         Type::Tuple(parts) => match TupleSize::new(parts.len()) {
             None => go::Type::Empty,
-            Some(size) => {
-                let name = LibraryType::Tuple(size).to_string();
-                let parts = parts.iter().map(|part| ty(named, part));
-                go::Type::Named(go::Instance {
-                    name: ExportedName::from(name.as_str()),
-                    arguments: parts.collect(),
-                })
-            }
+            Some(size) => go::Type::Named(item(named, written, &LibraryType::Tuple(size).name())),
         },
     }
 }
 
 fn item(named: Named<'_>, of: &Type, name: &ExportedName) -> go::Instance {
     let arguments = match of {
-        Type::Defined(_, arguments) => &arguments[..],
+        Type::Defined(_, arguments) | Type::Tuple(arguments) => &arguments[..],
         _ => &[],
     };
     let arguments = arguments.iter();
@@ -445,7 +438,13 @@ fn form(source: &Expr<Type>) -> Form {
             forms.max().unwrap_or(Form::Expression)
         }
         Kind::Formatted(message) => form_of_message(message),
-        Kind::List(values) | Kind::Tuple(values) => {
+        Kind::Done(statements) if statements.is_empty() => Form::Expression,
+        Kind::Done(_) => return Form::ExpressionAfterStatements,
+        Kind::Tuple(parts) => {
+            let forms = parts.iter().map(form);
+            forms.fold(Form::Expression, Form::max)
+        }
+        Kind::List(values) => {
             let forms = values.iter().map(form);
             forms.max().unwrap_or(Form::Expression)
         }
@@ -1160,18 +1159,22 @@ impl Lowering<'_, '_> {
                 let value = go::Expr::Literal { ty, values };
                 Lifted { before, value }
             }
+            Kind::Done(statements) => {
+                let outside = self.scope.enter();
+                let before = self.statements(statements);
+                self.scope.leave(outside);
+                let (ty, values) = (go::Type::Empty, Vec::new());
+                let value = go::Expr::Literal { ty, values };
+                Lifted { before, value }
+            }
             Kind::Tuple(parts) => {
-                let (before, values) = self.operands(parts);
-                let value = match ty(self.support.named, &source.ty) {
-                    go::Type::Named(item) => {
-                        let fields = values.into_iter().enumerate();
-                        let fields = fields
-                            .map(|(position, value)| (ExportedName::unnamed(position), value));
-                        let fields = fields.collect();
-                        go::Expr::Struct { item, fields }
-                    }
-                    ty => go::Expr::Literal { ty, values },
-                };
+                let (before, values) = self.operands(parts.iter());
+                let size = TupleSize::of(parts);
+                let name = LibraryType::Tuple(size).name();
+                let item = item(self.support.named, &source.ty, &name);
+                let names = size.positions().map(ExportedName::unnamed);
+                let fields = names.zip(values).collect();
+                let value = go::Expr::Struct { item, fields };
                 Lifted { before, value }
             }
             Kind::Size { size, receiver } => {

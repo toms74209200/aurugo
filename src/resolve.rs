@@ -230,9 +230,10 @@ impl Signature {
             ))),
         });
         let result = source.result.as_ref();
+        let result = result.map(|result| ty(types, result)).transpose()?;
         Ok(Signature {
             parameters: parameters.collect::<Result<_, _>>()?,
-            result: result.map(|result| ty(types, result)).transpose()?,
+            result: result.filter(|ty| *ty != Type::Tuple(Vec::new())),
         })
     }
 
@@ -1486,6 +1487,7 @@ mod tests {
                 "enum E { A, B } struct S {} fn f(a: E) -> u8 { 1 + 2 }",
                 &[],
             ),
+            ("fn f(a: (u8, u8)) { let b = { a; }; }", &[pair]),
         ];
         for (source, expected) in cases {
             let program = resolve(&parse(0, source).unwrap().items.into()).unwrap();

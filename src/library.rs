@@ -1,5 +1,6 @@
 use std::num::NonZeroUsize;
 
+use crate::at_least_one::AtLeastOne;
 use crate::names::{ExportedName, HelperName};
 use crate::primitive::Derived;
 
@@ -17,6 +18,10 @@ pub(crate) struct TupleSize(NonZeroUsize);
 impl TupleSize {
     pub(crate) fn new(parts: usize) -> Option<Self> {
         NonZeroUsize::new(parts).map(TupleSize)
+    }
+
+    pub(crate) fn of<T>(parts: &AtLeastOne<T>) -> Self {
+        TupleSize(NonZeroUsize::MIN.saturating_add(parts.more.len()))
     }
 
     pub(crate) fn positions(self) -> std::ops::Range<usize> {
@@ -70,10 +75,13 @@ impl LibraryType {
     pub(crate) const WITH_CONSTRUCTORS: [Self; 3] =
         [LibraryType::Option, LibraryType::Result, LibraryType::Box];
 
+    pub(crate) fn name(self) -> ExportedName {
+        ExportedName::from(self.to_string().as_str())
+    }
+
     pub(crate) fn names(self) -> Vec<ExportedName> {
         let functions = self.functions().into_iter().map(ExportedName::from);
-        let own = ExportedName::from(self.to_string().as_str());
-        functions.chain([own]).collect()
+        functions.chain([self.name()]).collect()
     }
 
     pub(crate) fn functions(self) -> Vec<&'static str> {

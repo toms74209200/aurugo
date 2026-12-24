@@ -72,7 +72,11 @@ fn next(calls: &str, n: i32) -> i32 {
 }
 
 pub fn in_order(a: i32) -> (i32, i32, i32) {
-    (next("first", 1), if a > 1 { next("second", a) } else { 0 }, next("third", 3))
+    (
+        next("first", 1),
+        if a > 1 { next("second", a) } else { 0 },
+        next("third", 3),
+    )
 }
 
 pub fn same(a: &(i32, String), b: &(i32, String)) -> bool {
@@ -112,7 +116,10 @@ pub fn counted(words: Vec<(u8, u8)>) -> HashMap<(u8, u8), Vec<(i32, bool)>> {
 }
 
 pub fn new_reading(first: u8) -> Reading {
-    Reading { at: (first, -1), names: (String::from("n"), vec![1, 2]) }
+    Reading {
+        at: (first, -1),
+        names: (String::from("n"), vec![1, 2]),
+    }
 }
 
 pub fn changed_copy(reading: &Reading) -> (Reading, bool) {
@@ -185,5 +192,15 @@ pub fn last(chain: &Chain, found: u8) -> u8 {
 }
 
 pub fn chained() -> u8 {
-    last(&Chain { next: Some(&(Chain { next: Some(&(Chain { next: None }, 3)) }, 2)) }, 1)
+    last(
+        &Chain {
+            next: Some(&(
+                Chain {
+                    next: Some(&(Chain { next: None }, 3)),
+                },
+                2,
+            )),
+        },
+        1,
+    )
 }

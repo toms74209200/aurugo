@@ -613,7 +613,8 @@ pub(crate) enum Kind<T, I = Integer> {
         value: Box<Expr<T, I>>,
     },
     List(Vec<Expr<T, I>>),
-    Tuple(Vec<Expr<T, I>>),
+    Tuple(Box<AtLeastOne<Expr<T, I>>>),
+    Done(Vec<Statement<T, I>>),
     Repeated {
         value: Box<Expr<T, I>>,
         count: Box<Expr<T, I>>,
@@ -1420,7 +1421,15 @@ impl<T, I> Expr<T, I> {
             } => right.fold(left.fold(found, add), add),
             Kind::Call(call) => call.fold(found, add),
             Kind::Formatted(message) => message.fold(found, add),
-            Kind::List(values) | Kind::Tuple(values) => {
+            Kind::Done(statements) => {
+                let statements = statements.iter();
+                statements.fold(found, |found, statement| statement.fold(found, add))
+            }
+            Kind::Tuple(parts) => {
+                let parts = parts.iter();
+                parts.fold(found, |found, part| part.fold(found, add))
+            }
+            Kind::List(values) => {
                 let values = values.iter();
                 values.fold(found, |found, value| value.fold(found, add))
             }
@@ -1547,9 +1556,13 @@ impl<T, I> Expr<T, I> {
                 Kind::List(elements.collect())
             }
             Kind::Tuple(parts) => {
-                let parts = parts.into_iter();
                 let parts = parts.map(|part| part.map(ty, integer, read));
-                Kind::Tuple(parts.collect())
+                Kind::Tuple(Box::new(parts))
+            }
+            Kind::Done(statements) => {
+                let statements = statements.into_iter();
+                let statements = statements.map(|statement| statement.map(ty, integer, read));
+                Kind::Done(statements.collect())
             }
             Kind::Size { size, receiver } => Kind::Size {
                 size,

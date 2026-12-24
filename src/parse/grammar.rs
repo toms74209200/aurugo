@@ -619,21 +619,19 @@ fn associated_function<'a, B>(body: impl Parser<'a, B>) -> impl Parser<'a, Assoc
 }
 
 enum Parenthesized<T> {
+    Nothing,
     Grouped(T),
-    Tuple(Vec<T>),
+    Tuple(AtLeastOne<T>),
 }
 
 fn parenthesized<'a, T>(part: impl Parser<'a, T> + Copy) -> impl Parser<'a, Parenthesized<T>> {
-    let nothing = |()| Parenthesized::Tuple(Vec::new());
+    let nothing = |()| Parenthesized::Nothing;
     let more = sequence((symbol(","), separated(part, symbol(","))), |(_, more)| {
         more
     });
     let parts = sequence((part, optional(more)), |(first, more)| match more {
         None => Parenthesized::Grouped(first),
-        Some(more) => {
-            let parts = std::iter::once(first).chain(more);
-            Parenthesized::Tuple(parts.collect())
-        }
+        Some(more) => Parenthesized::Tuple(AtLeastOne { first, more }),
     });
     let inside = either((map(ahead(symbol(")")), nothing), parts));
     enclosed("(", inside, ")")
@@ -642,8 +640,15 @@ fn parenthesized<'a, T>(part: impl Parser<'a, T> + Copy) -> impl Parser<'a, Pare
 fn type_in_parentheses(input: Input<'_>) -> Parsed<'_, Type> {
     let parts = (line, parenthesized(ty));
     sequence(parts, |(line, parts)| match parts {
+        Parenthesized::Nothing => {
+            let parts = Vec::new();
+            Type::Tuple { line, parts }
+        }
         Parenthesized::Grouped(inside) => inside,
-        Parenthesized::Tuple(parts) => Type::Tuple { line, parts },
+        Parenthesized::Tuple(parts) => {
+            let parts = parts.into_iter().collect();
+            Type::Tuple { line, parts }
+        }
     })(input)
 }
 
@@ -703,7 +708,14 @@ fn tuple_behind_reference(input: Input<'_>) -> Parsed<'_, Type> {
             let reason = Reason::Meaning { construct, name };
             Err(Error { line, reason })
         }
-        Parenthesized::Tuple(parts) => Ok(Type::ReferenceToTuple { line, parts }),
+        Parenthesized::Nothing => {
+            let parts = Vec::new();
+            Ok(Type::ReferenceToTuple { line, parts })
+        }
+        Parenthesized::Tuple(parts) => {
+            let parts = parts.into_iter().collect();
+            Ok(Type::ReferenceToTuple { line, parts })
+        }
     });
     checked(parts)(input)
 }
@@ -1544,9 +1556,13 @@ fn unary(named: Rule<Kind>, input: Input<'_>) -> Parsed<'_, Expr> {
     let prefixed = sequence((line, prefixed), |(line, kind)| Expr { line, kind });
     let located = sequence((line, kind), |(line, kind)| Expr { line, kind });
     let parts = sequence((line, parenthesized(expr)), |(line, parts)| match parts {
+        Parenthesized::Nothing => {
+            let kind = Kind::Unit;
+            Expr { line, kind }
+        }
         Parenthesized::Grouped(inside) => inside,
         Parenthesized::Tuple(parts) => {
-            let kind = Kind::Tuple(parts);
+            let kind = Kind::Tuple(Box::new(parts));
             Expr { line, kind }
         }
     });
