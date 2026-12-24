@@ -6,7 +6,7 @@ use crate::library::{TupleFunction, TupleSize};
 use crate::lower::matching::joined;
 use crate::lower::{Named, boxed, member, ty};
 use crate::names::{ExportedName, HelperName, LocalName, Package, Scope};
-use crate::primitive::{Derived, Equality, Logical, Operator};
+use crate::primitive::{Derived, Equality, Integer, Logical, Operator};
 use crate::program::{
     Content, Definition, DerivedMethod, Needed, ParameterId, PassedFunctions, Storage, StoredField,
     Type,
@@ -319,7 +319,9 @@ impl Support<'_> {
         sides: [&LocalName; 2],
         fields: &[(StoredField, &Type)],
     ) -> Vec<go::Expr> {
-        let equal = fields.iter().map(|(field, ty)| {
+        let (first, then): (Vec<_>, Vec<_>) =
+            fields.iter().partition(|(_, ty)| is_compared_first(ty));
+        let equal = first.into_iter().chain(then).map(|(field, ty)| {
             let sides = sides.map(|side| go::Expr::Local(side.clone()));
             let derived = Derived::Equality;
             if let Some(by) = self.derivation(derived, ty) {
@@ -342,6 +344,15 @@ impl Support<'_> {
             }
         });
         equal.collect()
+    }
+}
+
+fn is_compared_first(ty: &Type) -> bool {
+    match ty {
+        Type::Bool | Type::Char | Type::Float(_) => true,
+        Type::Integer(integer) => !matches!(integer, Integer::Isize | Integer::Usize),
+        Type::Reference(to) => is_compared_first(to),
+        _ => false,
     }
 }
 
@@ -532,6 +543,33 @@ mod tests {
             let found: Vec<&str> = lines.map(str::trim).collect();
             let expected: Vec<&str> = expected.lines().map(str::trim).collect();
             assert_eq!(found, expected, "{body}");
+        }
+    }
+
+    #[test]
+    fn when_equal_with_fields_then_returns_numbers_of_a_fixed_size_before_the_others() {
+        let cases = [
+            ("bool", "a.B == b.B && a.A.equal(b.A)"),
+            ("char", "a.B == b.B && a.A.equal(b.A)"),
+            ("f32", "a.B == b.B && a.A.equal(b.A)"),
+            ("i64", "a.B == b.B && a.A.equal(b.A)"),
+            ("&'static u8", "a.B == b.B && a.A.equal(b.A)"),
+            ("isize", "a.A.equal(b.A) && a.B == b.B"),
+            ("usize", "a.A.equal(b.A) && a.B == b.B"),
+            ("String", "a.A.equal(b.A) && a.B == b.B"),
+            ("Option<u8>", "a.A.equal(b.A) && a.B == b.B"),
+        ];
+        for (ty, expected) in cases {
+            let source = format!(
+                "#[derive(PartialEq)] struct S {{ v: Vec<u8> }}
+                #[derive(PartialEq)] struct A {{ a: S, b: {ty} }}"
+            );
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
+            let package = format!("p{}", RandomState::new().hash_one("package"));
+            let package: PackageName = package.parse().unwrap();
+            let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
+            let expected = format!("func (a A) equal(b A) bool {{\n\treturn {expected}\n}}\n");
+            assert!(file.contains(&expected), "{file}");
         }
     }
 
