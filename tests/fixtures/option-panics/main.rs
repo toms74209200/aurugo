@@ -2,13 +2,16 @@ mod sample;
 
 use std::panic::{AssertUnwindSafe, catch_unwind, set_hook};
 
-const TEXTS: [&str; 7] = [
+const TEXTS: [&str; 10] = [
     "",
     "plain é 値",
     "\0\t\r\n\u{7} \" ' \\ \u{7f}",
     "\u{a0}\u{ad}\u{200b}\u{feff}\u{2028}",
     "e\u{301} \u{301} \u{e0001}",
     "\u{1f600} \u{e000} \u{10ffff}",
+    "\u{20dd}",
+    "\u{9be}",
+    "\u{3164}",
     "%d {}",
 ];
 

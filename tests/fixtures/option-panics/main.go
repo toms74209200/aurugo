@@ -29,6 +29,9 @@ func main() {
 		"\u00a0\u00ad\u200b\ufeff\u2028",
 		"e\u0301 \u0301 \U000e0001",
 		"\U0001f600 \ue000 \U0010ffff",
+		"\u20dd",
+		"\u09be",
+		"\u3164",
 		"%d {}",
 	}
 	for _, text := range texts {
