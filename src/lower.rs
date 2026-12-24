@@ -29,10 +29,10 @@ use crate::primitive::{
     Operator, Sign, Units,
 };
 use crate::program::{
-    Base, Call, Callee, Closure, Content, Definition, Effect, Expr, Extraction, ExtractionWith,
-    Failure, FieldPath, Function, FunctionId, Held, Holder, Interface, Kind, Lent, Local, LocalId,
-    Lookup, ParameterId, Passing, Place, Position, Program, Receiver, Size, Step, Storage,
-    StoredField, StrMethod, Type,
+    Base, Call, Callee, Closure, Content, DefaultId, Definition, Effect, Expr, Extraction,
+    ExtractionWith, Failure, FieldPath, Function, FunctionId, Held, Holder, Interface, Kind, Lent,
+    Local, LocalId, Lookup, ParameterId, Passing, Place, Position, Program, Receiver, Size, Step,
+    Storage, StoredField, StrMethod, Type,
 };
 
 pub(crate) fn lower(package: &PackageName, program: &Program) -> go::Output {
@@ -422,6 +422,7 @@ fn function(support: &mut Support<'_>, source: &Function) -> go::Function {
     let mut lowering = Lowering {
         support,
         locals: &source.locals,
+        defaults: &source.defaults,
         names,
         matched: HashMap::new(),
         read: HashSet::new(),
@@ -447,6 +448,7 @@ fn function(support: &mut Support<'_>, source: &Function) -> go::Function {
 struct Lowering<'a, 'd> {
     support: &'a mut Support<'d>,
     locals: &'a [Local<Type>],
+    defaults: &'a [Expr<Type>],
     names: HashMap<LocalId, LocalName>,
     matched: HashMap<LocalId, go::Expr>,
     read: HashSet<LocalId>,
@@ -510,7 +512,8 @@ fn form(source: &Expr<Type>) -> Form {
         | Kind::Character(_)
         | Kind::Text(_)
         | Kind::Unit(_)
-        | Kind::EmptyMap => Form::Expression,
+        | Kind::EmptyMap
+        | Kind::Default(_) => Form::Expression,
         Kind::Local(_) => form_of_closure(&source.ty),
         Kind::MutableBorrow(Lent::Place(place)) => form_of_place(place),
         Kind::MutableBorrow(Lent::Value(operand))
@@ -1363,6 +1366,7 @@ impl Lowering<'_, '_> {
                 };
                 Lifted { before, value }
             }
+            Kind::Default(DefaultId(id)) => self.value(&self.defaults[*id]),
             Kind::EmptyMap => plain(go::Expr::Literal {
                 ty: ty(self.support.named, &source.ty),
                 values: Vec::new(),
@@ -1679,6 +1683,7 @@ mod tests {
                 name: ExportedName::from("f"),
                 type_parameters: vec![],
                 functions: BTreeSet::new(),
+                defaults: vec![],
                 receiver: None,
                 parameters: vec![LocalId(0), LocalId(1)],
                 locals: vec![
@@ -1918,6 +1923,7 @@ mod tests {
                     name: name.clone(),
                     type_parameters: vec![],
                     functions: BTreeSet::new(),
+                    defaults: vec![],
                     receiver: Some(Receiver {
                         local: LocalId(0),
                         position,
@@ -2018,6 +2024,7 @@ mod tests {
                     name: ExportedName::from("f"),
                     type_parameters: vec![],
                     functions: BTreeSet::new(),
+                    defaults: vec![],
                     receiver: None,
                     parameters: vec![],
                     locals: vec![],
@@ -2527,6 +2534,7 @@ mod tests {
                 name: ExportedName::from("f"),
                 type_parameters: vec![],
                 functions: BTreeSet::new(),
+                defaults: vec![],
                 receiver: None,
                 parameters: vec![],
                 locals: vec![],
@@ -2636,6 +2644,7 @@ mod tests {
                 name: ExportedName::from("f"),
                 type_parameters: vec![],
                 functions: BTreeSet::new(),
+                defaults: vec![],
                 receiver: None,
                 parameters: vec![],
                 locals: vec![],
@@ -2685,6 +2694,7 @@ mod tests {
                 name: ExportedName::from("f"),
                 type_parameters: vec![],
                 functions: BTreeSet::new(),
+                defaults: vec![],
                 receiver: None,
                 parameters: vec![],
                 locals: vec![],
@@ -2792,6 +2802,7 @@ mod tests {
                     name: ExportedName::from("f"),
                     type_parameters: vec![],
                     functions: BTreeSet::new(),
+                    defaults: vec![],
                     receiver: None,
                     parameters: vec![LocalId(0)],
                     locals: vec![Local {
@@ -2833,6 +2844,7 @@ mod tests {
                     name: ExportedName::from("f"),
                     type_parameters: vec![],
                     functions: BTreeSet::new(),
+                    defaults: vec![],
                     receiver: None,
                     parameters: vec![],
                     locals: vec![Local {
@@ -2887,6 +2899,7 @@ mod tests {
                 name: ExportedName::from("f"),
                 type_parameters: vec![],
                 functions: BTreeSet::new(),
+                defaults: vec![],
                 receiver: None,
                 parameters: vec![first],
                 locals: [first, second, third]
@@ -3022,6 +3035,7 @@ mod tests {
                     name: ExportedName::from("f"),
                     type_parameters: vec![],
                     functions: BTreeSet::new(),
+                    defaults: vec![],
                     receiver: None,
                     parameters: vec![LocalId(0)],
                     locals: vec![Local {
@@ -3068,6 +3082,7 @@ mod tests {
                 name: ExportedName::from("f"),
                 type_parameters: vec![],
                 functions: BTreeSet::new(),
+                defaults: vec![],
                 receiver: None,
                 parameters: vec![],
                 locals: vec![],
@@ -3160,6 +3175,7 @@ mod tests {
                     name: ExportedName::from("f"),
                     type_parameters: vec![],
                     functions: BTreeSet::new(),
+                    defaults: vec![],
                     receiver: None,
                     parameters: vec![LocalId(0)],
                     locals: vec![Local {
@@ -3498,6 +3514,7 @@ mod tests {
                     name: ExportedName::from("f"),
                     type_parameters: vec![],
                     functions: BTreeSet::new(),
+                    defaults: vec![],
                     receiver: None,
                     parameters: vec![LocalId(0)],
                     locals: vec![Local {
@@ -3546,6 +3563,7 @@ mod tests {
                 name: ExportedName::from("f"),
                 type_parameters: vec![],
                 functions: BTreeSet::new(),
+                defaults: vec![],
                 receiver: None,
                 parameters: vec![first],
                 locals: ["a", "b"]
@@ -3688,6 +3706,7 @@ mod tests {
                     name: ExportedName::from("f"),
                     type_parameters: vec![],
                     functions: BTreeSet::new(),
+                    defaults: vec![],
                     receiver: None,
                     parameters: vec![],
                     locals: vec![Local {
@@ -3780,6 +3799,7 @@ mod tests {
                 name: ExportedName::from("f"),
                 type_parameters: vec![],
                 functions: BTreeSet::new(),
+                defaults: vec![],
                 receiver: None,
                 parameters: vec![LocalId(0)],
                 locals: vec![Local {
@@ -3878,6 +3898,7 @@ mod tests {
                 name: ExportedName::from("f"),
                 type_parameters: vec![],
                 functions: BTreeSet::new(),
+                defaults: vec![],
                 receiver: None,
                 parameters: vec![],
                 locals: vec![],
@@ -3990,6 +4011,7 @@ mod tests {
                         name: ExportedName::from("f"),
                         type_parameters: vec![],
                         functions: BTreeSet::new(),
+                        defaults: vec![],
                         receiver: None,
                         parameters: vec![first],
                         locals: ["a", "b"]
@@ -4037,6 +4059,7 @@ mod tests {
                 name: ExportedName::from("f"),
                 type_parameters: vec![],
                 functions: BTreeSet::new(),
+                defaults: vec![],
                 receiver: None,
                 parameters: vec![first],
                 locals: ["a", "a"]
@@ -4161,6 +4184,7 @@ mod tests {
                     name: ExportedName::from("f"),
                     type_parameters: vec![],
                     functions: BTreeSet::new(),
+                    defaults: vec![],
                     receiver: None,
                     parameters: vec![LocalId(0)],
                     locals: vec![Local {
@@ -4283,6 +4307,7 @@ mod tests {
                 name: ExportedName::from("f"),
                 type_parameters: vec![],
                 functions: BTreeSet::new(),
+                defaults: vec![],
                 receiver: None,
                 parameters: vec![],
                 locals: vec![],

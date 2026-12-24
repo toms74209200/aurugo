@@ -1,0 +1,1 @@
+line 4: unsupported: impl of a library trait for some instances of `Shelf`

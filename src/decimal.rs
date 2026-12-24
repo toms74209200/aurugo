@@ -49,6 +49,14 @@ impl std::fmt::Display for Decimal {
 }
 
 impl Decimal {
+    pub(crate) fn zero() -> Self {
+        Decimal {
+            written: "0.0".to_string(),
+            single: 0.0,
+            double: 0.0,
+        }
+    }
+
     pub(crate) fn below_zero(&self) -> Option<Self> {
         (self.single > 0.0).then(|| self.compared_below_zero())
     }

@@ -26,6 +26,7 @@ pub(super) enum LibraryTrait {
     Clone,
     Copy,
     Debug,
+    Default,
     Eq,
     Hash,
     Ord,
@@ -42,6 +43,7 @@ impl LibraryTrait {
             "Clone" => Some(LibraryTrait::Clone),
             "Copy" => Some(LibraryTrait::Copy),
             "Debug" => Some(LibraryTrait::Debug),
+            "Default" => Some(LibraryTrait::Default),
             "Eq" => Some(LibraryTrait::Eq),
             "Hash" => Some(LibraryTrait::Hash),
             "Ord" => Some(LibraryTrait::Ord),
@@ -60,10 +62,12 @@ impl LibraryTrait {
     }
 
     pub(super) fn method(self) -> Option<&'static str> {
-        self.derived().map(|derived| match derived {
-            Derived::Clone => "clone",
-            Derived::Equality => "eq",
-        })
+        match self {
+            LibraryTrait::Clone => Some("clone"),
+            LibraryTrait::Default => Some("default"),
+            LibraryTrait::PartialEq => Some("eq"),
+            _ => None,
+        }
     }
 
     fn ability(self) -> Ability {
@@ -183,8 +187,8 @@ fn meaning(types: Types<'_>, of: &ParameterName, bound: &syntax::Bound) -> Resul
             Ok(Meaning::Library(LibraryTrait::Calculated))
         }
         (library, []) => match LibraryTrait::new(library) {
+            Some(LibraryTrait::Default) | None => unsupported("bound"),
             Some(bound) => Ok(Meaning::Library(bound)),
-            None => unsupported("bound"),
         },
         _ => unsupported("bound"),
     }

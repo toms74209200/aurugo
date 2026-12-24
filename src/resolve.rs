@@ -450,6 +450,7 @@ impl Implemented {
                 let implemented = match name.as_str() {
                     "Clone" | "std::clone::Clone" => LibraryTrait::Clone,
                     "Copy" | "std::marker::Copy" => LibraryTrait::Copy,
+                    "Default" | "std::default::Default" => LibraryTrait::Default,
                     "Eq" | "std::cmp::Eq" => LibraryTrait::Eq,
                     "PartialEq" | "std::cmp::PartialEq" => LibraryTrait::PartialEq,
                     _ => return None,
@@ -1135,7 +1136,6 @@ fn repeated<Name: Eq + Hash>(
 fn derived<'a>(
     derives: impl Iterator<Item = &'a syntax::Name>,
 ) -> Result<Vec<LibraryTrait>, Error> {
-    let derives = derives.filter(|derive| derive.text != "Default");
     let known = derives.map(|derive| {
         LibraryTrait::new(&derive.text).ok_or_else(|| Error {
             line: derive.line,
@@ -1671,6 +1671,7 @@ mod tests {
                 name: ExportedName::from("f"),
                 type_parameters: vec![],
                 functions: BTreeSet::new(),
+                defaults: vec![],
                 receiver: None,
                 parameters: vec![LocalId(0)],
                 locals: vec![Local {

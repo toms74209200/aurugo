@@ -1,5 +1,6 @@
 mod closures;
 mod conditions;
+mod defaults;
 mod fitting;
 mod matching;
 mod messages;
@@ -25,8 +26,9 @@ use crate::program::{
     Receiver, Root, Statement, Storage, StoredField, StrMethod, TraitId, Type, TypeId,
     TypeParameter, Usage,
 };
-use crate::resolve::generics::{BoundedParameter, Context, Node, Of};
+use crate::resolve::generics::{BoundedParameter, Context, LibraryTrait, Node, Of};
 use crate::resolve::inference::closures::{Captured, Due, Replaced};
+use crate::resolve::inference::defaults::Defaulted;
 use crate::resolve::inference::fitting::{Fit, OpenNumbers};
 use crate::resolve::inference::matching::Overlap;
 use crate::resolve::inference::postponed::{Assumed, Calculation, Compared, Comparison, Postponed};
@@ -268,6 +270,7 @@ struct Inference<'a> {
     obligations: Vec<Obligation>,
     casts: Vec<Cast>,
     debugged: Vec<(usize, Inferred)>,
+    defaults: Vec<Defaulted>,
     objects: Vec<IntoObject>,
     postponed: Vec<Postponed>,
     assumed: Vec<Assumed>,
@@ -397,6 +400,7 @@ pub(super) fn function<'a>(
         obligations: Vec::new(),
         casts: Vec::new(),
         debugged: Vec::new(),
+        defaults: Vec::new(),
         objects: Vec::new(),
         postponed: Vec::new(),
         assumed: Vec::new(),
@@ -484,6 +488,18 @@ pub(super) fn function<'a>(
     if let Some(without_text) = without_text {
         return Err(without_text);
     }
+    let defaults = inference.defaults.iter().map(|Defaulted { line, ty }| {
+        items.default(solution.ty(*ty)).map_err(|without| {
+            let construct = "default of";
+            let name = context.name(&without);
+            let reason = Reason::Meaning { construct, name };
+            Error {
+                line: *line,
+                reason,
+            }
+        })
+    });
+    let defaults: Vec<_> = defaults.collect::<Result<_, _>>()?;
     let held = inference.objects.iter().filter_map(|into| {
         let line = into.line;
         let held = match solution.ty(Inferred::Value(into.value)) {
@@ -543,27 +559,40 @@ pub(super) fn function<'a>(
         functions.collect::<PassedFunctions>()
     });
     let needed = needed.chain(fixed.iter().flatten().copied()).collect();
-    let mentioned = mentions.flat_map(|mention| {
-        let arguments = mention.type_arguments.types().enumerate();
-        arguments.flat_map(|(index, argument)| {
-            let ty = solution.ty(argument);
-            let derived = [Derived::Clone, Derived::Equality];
-            let by_function =
-                derived.map(|derived| (derived, context.with_functions(derived, &ty)));
-            let mentioned = ty.mentioned().into_iter().map(|parameter| Mentioned {
-                line: mention.line,
-                parameter,
-                by: Node(mention.of, ParameterId(index)),
-                is_inside: !matches!(ty, Type::Parameter(_)),
-                with_functions: by_function
-                    .iter()
-                    .filter(|(_, parameters)| parameters.contains(&parameter))
-                    .map(|(derived, _)| *derived)
-                    .collect(),
-            });
-            mentioned.collect::<Vec<_>>()
-        })
+    let mentions = mentions.map(|mention| {
+        let arguments = mention.type_arguments.types();
+        let arguments: Vec<_> = arguments.map(|argument| solution.ty(argument)).collect();
+        (mention.line, mention.of, arguments)
     });
+    let lines = inference.defaults.iter().map(|defaulted| defaulted.line);
+    let in_defaults = lines.zip(&defaults).flat_map(|(line, default)| {
+        let called = defaults::called(default).into_iter();
+        called.map(move |(function, arguments)| (line, Of::Function(function), arguments.to_vec()))
+    });
+    let mentioned = mentions
+        .chain(in_defaults)
+        .flat_map(|(line, of, arguments)| {
+            arguments
+                .into_iter()
+                .enumerate()
+                .flat_map(move |(index, ty)| {
+                    let derived = [Derived::Clone, Derived::Equality];
+                    let by_function =
+                        derived.map(|derived| (derived, context.with_functions(derived, &ty)));
+                    let mentioned = ty.mentioned().into_iter().map(|parameter| Mentioned {
+                        line,
+                        parameter,
+                        by: Node(of, ParameterId(index)),
+                        is_inside: !matches!(ty, Type::Parameter(_)),
+                        with_functions: by_function
+                            .iter()
+                            .filter(|(_, parameters)| parameters.contains(&parameter))
+                            .map(|(derived, _)| *derived)
+                            .collect(),
+                    });
+                    mentioned.collect::<Vec<_>>()
+                })
+        });
     let mentioned = mentioned.collect();
     let read = inference.reads.into_iter();
     let read: HashSet<LocalId> = read.chain(read_in_copies).collect();
@@ -611,6 +640,7 @@ pub(super) fn function<'a>(
         receiver,
         parameters,
         functions,
+        defaults,
         locals,
         result: signature.result.clone(),
         body,
@@ -1452,14 +1482,33 @@ impl<'a> Inference<'a> {
                         return Ok(value);
                     }
                 }
-                (NamedItem::Library(library), "new", []) if library == "Vec" => {
+                (NamedItem::Defined(id), "default", [])
+                    if self.items.declarations[id.0].has(LibraryTrait::Default) =>
+                {
+                    let written = self.written((&item, &of.name), &of.arguments)?;
+                    let slots = self.instance(line, *id, written.or(expected));
+                    let ty = Inferred::Value(Value::Defined(*id, slots));
+                    return Ok(self.default(line, ty));
+                }
+                (NamedItem::Library(library), "default", [])
+                    if ["Default", "std::default::Default"].contains(&library.as_str())
+                        && of.arguments.is_empty() =>
+                {
+                    let ty = expected.unwrap_or_else(|| {
+                        let of = "Default";
+                        let ty = self.unknowns.slot(Origin { line, of }, None);
+                        Inferred::Value(Value::Open(ty))
+                    });
+                    return Ok(self.default(line, ty));
+                }
+                (NamedItem::Library(library), "new" | "default", []) if library == "Vec" => {
                     let written = self.written((&item, &of.name), &of.arguments)?;
                     let element = self.unknowns.vec(line, written.or(expected));
                     let ty = Inferred::Value(Value::Vec(element));
                     let kind = Kind::List(Vec::new());
                     return Ok(Expr { ty, kind });
                 }
-                (NamedItem::Library(library), "new", [])
+                (NamedItem::Library(library), "new" | "default", [])
                     if ["HashMap", HASH_MAP].contains(&library.as_str()) =>
                 {
                     let written = self.written((&item, &of.name), &of.arguments)?;
@@ -1472,6 +1521,12 @@ impl<'a> Inference<'a> {
                     let ty = Inferred::Value(Value::String);
                     let kind = Kind::Text(String::new());
                     return Ok(Expr { ty, kind });
+                }
+                (NamedItem::Library(_), "default", [])
+                    if let Some(ty) = type_of_item(self.types, &item, &of.name, &of.arguments)? =>
+                {
+                    let ty = self.unknowns.declared(line, &ty, Within::Function);
+                    return Ok(self.default(line, ty));
                 }
                 (NamedItem::Library(library), "from", [text]) if library == "String" => {
                     let receiver = Box::new(self.expr(text, None)?);
