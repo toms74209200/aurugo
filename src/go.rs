@@ -488,8 +488,9 @@ pub(crate) enum Callee {
 
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Derivation {
-    Method {
+    Defined {
         of: Type,
+        by: Box<Definer>,
         functions: Vec<Derivation>,
     },
     Slice(Type),
@@ -498,6 +499,13 @@ pub(crate) enum Derivation {
     Tuple(Box<AtLeastOne<Derivation>>),
     Function(LocalName),
     Plain(Type),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum Definer {
+    Derived,
+    Method(ExportedName),
+    Function(Instance),
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -1679,23 +1687,29 @@ fn of_package(package: Package, derived: Derived) -> String {
 impl Derivation {
     fn of_function(&self, derived: Derived) -> String {
         match (self, derived) {
-            (Derivation::Method { of, functions }, _) if functions.is_empty() => {
-                format!("{of}.{derived}")
-            }
-            (Derivation::Method { of, functions }, _) => {
+            (Derivation::Defined { of, by, functions }, _) if functions.is_empty() => match &**by {
+                Definer::Derived => format!("{of}.{derived}"),
+                Definer::Method(name) => format!("{of}.{name}"),
+                Definer::Function(item) => item.to_string(),
+            },
+            (Derivation::Defined { of, by, functions }, _) => {
                 let functions = functions.iter().map(|by| by.of_function(derived));
-                let functions: Vec<String> = functions.collect();
-                let functions = functions.join(", ");
-                let (head, only) = match derived {
-                    Derived::Clone => (
-                        format!("func(a {of}) {of} "),
-                        format!("return a.clone({functions})"),
-                    ),
-                    Derived::Equality => (
-                        format!("func(a, b {of}) bool "),
-                        format!("return a.equal(b, {functions})"),
-                    ),
+                let (head, other) = match derived {
+                    Derived::Clone => (format!("func(a {of}) {of} "), None),
+                    Derived::Equality => (format!("func(a, b {of}) bool "), Some("b".to_string())),
                 };
+                let receiver = match **by {
+                    Definer::Derived | Definer::Method(_) => None,
+                    Definer::Function(_) => Some("a".to_string()),
+                };
+                let arguments = receiver.into_iter().chain(other).chain(functions);
+                let arguments: Vec<String> = arguments.collect();
+                let called = match &**by {
+                    Definer::Derived => format!("a.{derived}"),
+                    Definer::Method(name) => format!("a.{name}"),
+                    Definer::Function(item) => item.to_string(),
+                };
+                let only = format!("return {called}({})", arguments.join(", "));
                 match Closure::is_one_line(&head, &only) {
                     true => format!("{head}{{ {only} }}"),
                     false => format!("{head}{{\n\t{}\n}}", only.replace('\n', "\n\t")),
@@ -2082,9 +2096,15 @@ fn write_call(
 ) -> Result {
     let written = match callee {
         Callee::Derived {
-            by: Derivation::Method { functions, .. },
+            by: Derivation::Defined { by, functions, .. },
             ..
-        } => functions.len() + arguments.len() - 1,
+        } => {
+            let before_name = match **by {
+                Definer::Derived | Definer::Method(_) => 1,
+                Definer::Function(_) => 0,
+            };
+            functions.len() + arguments.len() - before_name
+        }
         _ => arguments.len(),
     };
     let depth = match written {
@@ -2095,11 +2115,19 @@ fn write_call(
         (
             Callee::Derived {
                 derived,
-                by: Derivation::Method { .. },
+                by: Derivation::Defined { by, .. },
             },
             [receiver, others @ ..],
         ) => {
-            receiver.write_before(f, Suffix::Derived(*derived), depth, place)?;
+            let method = match &**by {
+                Definer::Derived => Suffix::Derived(*derived),
+                Definer::Method(name) => Suffix::Method(&name.clone().into()),
+                Definer::Function(item) => {
+                    write!(f, "{item}(")?;
+                    return write_arguments(f, callee, arguments, depth);
+                }
+            };
+            receiver.write_before(f, method, depth, place)?;
             f.write_str("(")?;
             others
         }
@@ -2129,6 +2157,15 @@ fn write_call(
             arguments
         }
     };
+    write_arguments(f, callee, arguments, depth)
+}
+
+fn write_arguments(
+    f: &mut Formatter<'_>,
+    callee: &Callee,
+    arguments: &[Expr],
+    depth: Depth,
+) -> Result {
     for (index, argument) in arguments.iter().enumerate() {
         if index > 0 {
             f.write_str(", ")?;
@@ -2137,7 +2174,7 @@ fn write_call(
     }
     if let Callee::Derived {
         derived,
-        by: Derivation::Method { functions, .. },
+        by: Derivation::Defined { functions, .. },
     } = callee
     {
         for (index, by) in functions.iter().enumerate() {
@@ -3081,7 +3118,8 @@ mod tests {
         };
         let clone = Callee::Derived {
             derived: Derived::Clone,
-            by: Derivation::Method {
+            by: Derivation::Defined {
+                by: Box::new(Definer::Derived),
                 of: Type::Named(name.clone().into()),
                 functions: vec![],
             },
@@ -3196,7 +3234,8 @@ mod tests {
             };
             let clone = Callee::Derived {
                 derived: Derived::Clone,
-                by: Derivation::Method {
+                by: Derivation::Defined {
+                    by: Box::new(Definer::Derived),
                     of: Type::Named(item()),
                     functions: vec![],
                 },
@@ -4125,10 +4164,11 @@ func F() {
             receiver: Box::new(receiver),
             index: Box::new(index),
         };
-        let compared = |other| Expr::Call {
+        let compared = |by, other| Expr::Call {
             callee: Callee::Derived {
                 derived: Derived::Equality,
-                by: Derivation::Method {
+                by: Derivation::Defined {
+                    by: Box::new(by),
                     of: Type::Bool,
                     functions: vec![],
                 },
@@ -4155,7 +4195,24 @@ func F() {
                 called(vec![indexed(called(vec![half()]), half()), local()]),
                 "F(F(a / -2)[a/-2], a)",
             ),
-            (compared(called(vec![half()])), "a.equal(F(a / -2))"),
+            (
+                compared(Definer::Derived, called(vec![half()])),
+                "a.equal(F(a / -2))",
+            ),
+            (
+                compared(
+                    Definer::Method(ExportedName::from("e")),
+                    called(vec![half()]),
+                ),
+                "a.E(F(a / -2))",
+            ),
+            (
+                compared(
+                    Definer::Function(ExportedName::from("e").into()),
+                    called(vec![half()]),
+                ),
+                "E(a, F(a/-2))",
+            ),
         ];
         for (expr, expected) in cases {
             assert_eq!(expr.to_string(), expected);
@@ -4977,9 +5034,22 @@ func F() {
     #[test]
     fn when_of_function_with_each_length_then_returns_the_form_of_gofmt() {
         let of = |layers| (0..layers).fold(Type::Bool, |of, _| Type::Slice(Box::new(of)));
-        let method = |layers, inside| Derivation::Method {
+        let method = |layers, inside| Derivation::Defined {
+            by: Box::new(Definer::Derived),
             of: of(layers),
             functions: vec![inside],
+        };
+        let by_hand = |by, functions| Derivation::Defined {
+            by: Box::new(by),
+            of: Type::Bool,
+            functions,
+        };
+        let name = || ExportedName::from("f");
+        let function = || {
+            Definer::Function(Instance {
+                name: name(),
+                arguments: vec![Type::Bool],
+            })
         };
         let plain = || Derivation::Plain(Type::Bool);
         let [eight, nine, fifteen, sixteen] =
@@ -5012,6 +5082,26 @@ func F() {
                     "func(a bool) bool {{\n\treturn a.clone(func(a {nine}) {nine} {{\n\t\t\
                      return a.clone(itself[bool])\n\t}})\n}}"
                 ),
+            ),
+            (
+                by_hand(Definer::Method(name()), vec![]),
+                Derived::Clone,
+                "bool.F".to_string(),
+            ),
+            (
+                by_hand(function(), vec![]),
+                Derived::Equality,
+                "F[bool]".to_string(),
+            ),
+            (
+                by_hand(Definer::Method(name()), vec![plain()]),
+                Derived::Equality,
+                "func(a, b bool) bool { return a.F(b, same[bool]) }".to_string(),
+            ),
+            (
+                by_hand(function(), vec![plain(), plain()]),
+                Derived::Equality,
+                "func(a, b bool) bool { return F[bool](a, b, same[bool], same[bool]) }".to_string(),
             ),
         ];
         for (derivation, derived, expected) in cases {

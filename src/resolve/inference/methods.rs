@@ -339,9 +339,7 @@ impl<'a> Inference<'a> {
                     })
                 });
                 let is_of_library = match name {
-                    "clone" => self.items.declarations[id.0]
-                        .derives
-                        .contains(&LibraryTrait::Clone),
+                    "clone" => self.items.declarations[id.0].has(LibraryTrait::Clone),
                     name => name == "into",
                 };
                 let found = first(line, name, candidates, usize::from(is_of_library))?;
@@ -383,6 +381,7 @@ impl<'a> Inference<'a> {
         let is_visible = |associated: &&&Associated| match associated.owner.belonging {
             Belonging::Type(of, visibility) => names.reaches(module, (of, visibility)),
             Belonging::Trait(id) => names.has_in_scope(module, id),
+            Belonging::Library(_) => false,
         };
         functions.iter().filter(is_visible).copied().collect()
     }

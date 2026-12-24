@@ -39,9 +39,9 @@ use crate::resolve::unknowns::{
     Value, Within,
 };
 use crate::resolve::{
-    Associated, CalledFunction, Conversion, Declaration, DeclaredFunction, Field, HASH_MAP, Header,
-    Implementor, Inside, Items, Method, Own, Owner, PathTarget, Signature, Source, Types, Variant,
-    float, integer, ty, type_of_item,
+    Associated, Belonging, CalledFunction, Conversion, Declaration, DeclaredFunction, Field,
+    HASH_MAP, Header, Implementor, Inside, Items, Method, Own, Owner, PathTarget, Signature,
+    Source, Types, Variant, float, integer, ty, type_of_item,
 };
 use crate::syntax;
 
@@ -127,6 +127,7 @@ pub(crate) struct Resolved<'a, Build> {
     pub(super) needed: HashSet<(ParameterId, Derived)>,
     pub(super) mentioned: Vec<Mentioned>,
     pub(super) held: Vec<(Held, usize)>,
+    pub(super) fixed: Option<PassedFunctions>,
 }
 
 pub(super) struct Mentioned {
@@ -150,6 +151,15 @@ impl<Build> Resolved<'_, Build> {
 fn without_derive(context: Context<'_>, derived: Derived, ty: &Type) -> Option<String> {
     let has = match (ty, derived) {
         (Type::Reference(_) | Type::Slice(_), Derived::Clone) => return None,
+        (Type::Defined(id, arguments), _)
+            if let Some(parameters) = context.declarations[id.0].by_hand.get(&derived.into()) =>
+        {
+            let mut arguments = arguments.iter().zip(parameters);
+            return arguments.find_map(|(ty, parameter)| match parameter.is(derived.into()) {
+                true => without_derive(context, derived, ty),
+                false => None,
+            });
+        }
         (Type::Defined(id, _), _) => context.declarations[id.0].derives.contains(&derived.into()),
         (Type::Parameter(id), _) => context.parameters[id.0].is(derived.into()),
         (Type::Function { .. }, _) => false,
@@ -520,7 +530,19 @@ pub(super) fn function<'a>(
         }
     });
     let needed = needed.collect::<Result<Vec<_>, _>>()?.into_iter().flatten();
-    let needed = needed.collect();
+    let of_library = owner.and_then(|owner| match owner.belonging {
+        Belonging::Library(library) => library.derived(),
+        Belonging::Type(..) | Belonging::Trait(_) => None,
+    });
+    let fixed = of_library.map(|derived| {
+        let parameters = type_parameters.iter().zip((0..).map(ParameterId));
+        let parameters = parameters.filter(|(parameter, _)| {
+            parameter.is(derived.into()) && context.needs_function(derived, parameter)
+        });
+        let functions = parameters.map(|(_, id)| (id, derived));
+        functions.collect::<PassedFunctions>()
+    });
+    let needed = needed.chain(fixed.iter().flatten().copied()).collect();
     let mentioned = mentions.flat_map(|mention| {
         let arguments = mention.type_arguments.types().enumerate();
         arguments.flat_map(|(index, argument)| {
@@ -601,6 +623,7 @@ pub(super) fn function<'a>(
         needed,
         mentioned,
         held,
+        fixed,
     })
 }
 

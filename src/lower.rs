@@ -1737,6 +1737,7 @@ mod tests {
             holders: vec![],
             definitions: vec![
                 Definition {
+                    by_hand: vec![],
                     module: ModuleId::ROOT,
                     type_parameters: Vec::new(),
                     name: first.clone(),
@@ -1761,6 +1762,7 @@ mod tests {
                     },
                 },
                 Definition {
+                    by_hand: vec![],
                     module: ModuleId::ROOT,
                     type_parameters: Vec::new(),
                     name: second.clone(),
@@ -1811,12 +1813,14 @@ mod tests {
             holders: vec![],
             definitions: vec![
                 Definition {
+                    by_hand: vec![],
                     module: ModuleId::ROOT,
                     type_parameters: Vec::new(),
                     name: first.clone(),
                     content: Content::Units(Units::InOrder(vec![a.clone(), b.clone()])),
                 },
                 Definition {
+                    by_hand: vec![],
                     module: ModuleId::ROOT,
                     type_parameters: Vec::new(),
                     name: second.clone(),
@@ -1902,6 +1906,7 @@ mod tests {
             let program = Program {
                 holders: vec![],
                 definitions: vec![Definition {
+                    by_hand: vec![],
                     module: ModuleId::ROOT,
                     type_parameters: Vec::new(),
                     name: of.clone(),
@@ -1953,6 +1958,7 @@ mod tests {
         let [name, of_enum] = ["s", "e"].map(ExportedName::from);
         let definitions = [
             Definition {
+                by_hand: vec![],
                 module: ModuleId::ROOT,
                 type_parameters: Vec::new(),
                 name: name.clone(),
@@ -1962,6 +1968,7 @@ mod tests {
                 },
             },
             Definition {
+                by_hand: vec![],
                 module: ModuleId::ROOT,
                 type_parameters: Vec::new(),
                 name: of_enum.clone(),
@@ -2438,6 +2445,7 @@ mod tests {
         let of_struct = Type::Defined(TypeId(0), Vec::new());
         let [name, first, second, third] = ["s", "c", "b", "a"].map(ExportedName::from);
         let definitions = [Definition {
+            by_hand: vec![],
             module: ModuleId::ROOT,
             type_parameters: Vec::new(),
             name: name.clone(),
@@ -2572,6 +2580,7 @@ mod tests {
     fn when_lower_with_block_in_struct_literal_then_returns_the_call_before_it_stored() {
         let [name, field] = ["s", "a"].map(ExportedName::from);
         let definitions = [Definition {
+            by_hand: vec![],
             module: ModuleId::ROOT,
             type_parameters: Vec::new(),
             name: name.clone(),
@@ -2653,6 +2662,7 @@ mod tests {
         let of_struct = Type::Defined(TypeId(0), Vec::new());
         let name = ExportedName::from("s");
         let definitions = [Definition {
+            by_hand: vec![],
             module: ModuleId::ROOT,
             type_parameters: Vec::new(),
             name: name.clone(),

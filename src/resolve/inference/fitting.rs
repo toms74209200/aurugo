@@ -166,6 +166,12 @@ impl Inference<'_> {
             | (Inferred::Value(Value::Float(_) | Value::OpenFloat(_)), Eq | Hash | Ord) => {
                 return Fit::No;
             }
+            (Inferred::Value(Value::Defined(id, slots)), bound)
+                if let Some(parameters) = self.items.declarations[id.0].by_hand.get(&bound) =>
+            {
+                let arguments = slots.types().zip(parameters);
+                return Fit::of_every(arguments.map(|(ty, parameter)| self.meets(ty, parameter)));
+            }
             (Inferred::Value(Value::Defined(id, _)), bound)
                 if !self.items.declarations[id.0].derives.contains(&bound) =>
             {
@@ -186,7 +192,7 @@ mod tests {
 
     #[test]
     fn when_fit_of_with_bounds_then_returns_whether_the_type_argument_meets_them() {
-        let [own, of_trait] = [FunctionId(0), FunctionId(1)];
+        let [own, of_trait] = [FunctionId(1), FunctionId(2)];
         let cases = [
             ("", "Sized", "R", own),
             ("", "Clone", "String", own),
@@ -245,6 +251,10 @@ mod tests {
             ("", "N", "G<C>", own),
             ("", "N", "G<D>", of_trait),
             ("", "Clone + N", "D", of_trait),
+            ("", "Clone", "I<C>", own),
+            ("", "Clone", "I<R>", of_trait),
+            ("", "Copy", "I<C>", own),
+            ("", "PartialEq", "I<C>", of_trait),
             ("<Y>", "Sized", "Y", own),
             ("<Y>", "Clone", "Y", of_trait),
             ("<Y: Clone>", "Clone", "Y", own),
@@ -266,7 +276,9 @@ mod tests {
                 "use std::{{collections::HashMap, fmt::Debug, hash::Hash, ops::{{Add, AddAssign, Neg}}}};
                 #[derive(Clone, Copy, Debug)] struct C; struct R; #[derive(Clone)] struct D;
                 #[derive(Clone, Copy)] struct G<X> {{ g: X }} trait N {{ fn n(&self); }}
-                struct P<X> {{ a: X }} trait U {{ fn f(&self); }} trait V {{}}
+                struct P<X> {{ a: X }} trait U {{ fn f(&self); }} trait V {{}} struct I<X> {{ i: X }}
+                impl<X: Clone> Clone for I<X> {{ fn clone(&self) -> Self {{ loop {{}} }} }}
+                impl<X> Copy for I<X> {{}}
                 impl<X: {bound}> P<X> {{ fn f(&self) {{}} }} impl<X> U for P<X> {{ fn f(&self) {{}} }}
                 impl<X: Copy> N for G<X> {{ fn n(&self) {{}} }} impl N for C {{ fn n(&self) {{}} }}
                 fn h{generics}(a: P<{argument}>) {{ a.f(); }}"

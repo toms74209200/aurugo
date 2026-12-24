@@ -94,6 +94,22 @@ pub(crate) struct Definition {
     pub(crate) name: ExportedName,
     pub(crate) type_parameters: Vec<TypeParameter>,
     pub(crate) content: Content,
+    pub(crate) by_hand: Vec<ByHand>,
+}
+
+impl Definition {
+    pub(crate) fn by_hand(&self, derived: Derived) -> Option<&ByHand> {
+        let mut by_hand = self.by_hand.iter();
+        by_hand.find(|by_hand| by_hand.derived == derived)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct ByHand {
+    pub(crate) derived: Derived,
+    pub(crate) function: FunctionId,
+    pub(crate) position: Position,
+    pub(crate) parameters: Vec<ParameterId>,
 }
 
 #[derive(Debug, PartialEq)]
