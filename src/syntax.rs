@@ -219,11 +219,26 @@ pub(crate) enum ParameterType {
 pub(crate) enum Type {
     Value(Box<NamedType>),
     Reference(Box<NamedType>),
-    Slice { line: usize, element: Box<Type> },
+    Slice {
+        line: usize,
+        element: Box<Type>,
+    },
     Object(Box<Object>),
     ReferenceToObject(Box<Object>),
-    Tuple { line: usize, parts: Vec<Type> },
-    ReferenceToTuple { line: usize, parts: Vec<Type> },
+    Unit {
+        line: usize,
+    },
+    ReferenceToUnit {
+        line: usize,
+    },
+    Tuple {
+        line: usize,
+        parts: Box<AtLeastOne<Type>>,
+    },
+    ReferenceToTuple {
+        line: usize,
+        parts: Box<AtLeastOne<Type>>,
+    },
 }
 
 #[derive(Debug, PartialEq)]
@@ -237,6 +252,8 @@ impl Type {
         match self {
             Type::Value(named) | Type::Reference(named) => named.name.line,
             Type::Slice { line, .. }
+            | Type::Unit { line }
+            | Type::ReferenceToUnit { line }
             | Type::Tuple { line, .. }
             | Type::ReferenceToTuple { line, .. } => *line,
             Type::Object(object) | Type::ReferenceToObject(object) => object.of.name.line,

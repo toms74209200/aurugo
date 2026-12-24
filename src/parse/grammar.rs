@@ -657,13 +657,10 @@ fn parenthesized<'a, T>(part: impl Parser<'a, T> + Copy) -> impl Parser<'a, Pare
 
 fn grouped(line: usize, parts: Parenthesized<Type>) -> Type {
     match parts {
-        Parenthesized::Nothing => {
-            let parts = Vec::new();
-            Type::Tuple { line, parts }
-        }
+        Parenthesized::Nothing => Type::Unit { line },
         Parenthesized::Grouped(inside) => inside,
         Parenthesized::Tuple(parts) => {
-            let parts = parts.into_iter().collect();
+            let parts = Box::new(parts);
             Type::Tuple { line, parts }
         }
     }
@@ -730,12 +727,9 @@ fn tuple_behind_reference(input: Input<'_>) -> Parsed<'_, Type> {
             let reason = Reason::Meaning { construct, name };
             Err(Error { line, reason })
         }
-        Parenthesized::Nothing => {
-            let parts = Vec::new();
-            Ok(Type::ReferenceToTuple { line, parts })
-        }
+        Parenthesized::Nothing => Ok(Type::ReferenceToUnit { line }),
         Parenthesized::Tuple(parts) => {
-            let parts = parts.into_iter().collect();
+            let parts = Box::new(parts);
             Ok(Type::ReferenceToTuple { line, parts })
         }
     });

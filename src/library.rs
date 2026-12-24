@@ -16,10 +16,6 @@ pub(crate) enum LibraryType {
 pub(crate) struct TupleSize(NonZeroUsize);
 
 impl TupleSize {
-    pub(crate) fn new(parts: usize) -> Option<Self> {
-        NonZeroUsize::new(parts).map(TupleSize)
-    }
-
     pub(crate) fn of<T>(parts: &AtLeastOne<T>) -> Self {
         TupleSize(NonZeroUsize::MIN.saturating_add(parts.more.len()))
     }

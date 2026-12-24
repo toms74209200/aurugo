@@ -3,6 +3,7 @@ use std::convert::Infallible;
 use std::marker::PhantomData;
 use std::rc::Rc;
 
+use crate::at_least_one::AtLeastOne;
 use crate::primitive::{Ability, Float, Integer};
 use crate::program::{Constraint, ParameterId, TooManyParts, TraitId, Type, TypeId};
 use crate::resolve::generics::{BoundedParameter, Of};
@@ -341,6 +342,7 @@ impl<'a> Unknowns<'a> {
                 self.key(line, key);
                 Inferred::Value(Value::HashMap(key, value))
             }
+            Type::Unit => Inferred::UNIT,
             Type::Tuple(parts) => {
                 let parts = parts.iter();
                 let parts = parts.map(|part| Some(self.declared(line, part, within)));
@@ -404,9 +406,10 @@ impl<'a> Unknowns<'a> {
                 let mut arguments = slots.slots().zip(arguments);
                 found == *id && arguments.all(|(slot, ty)| inside(slot, ty))
             }
+            (Inferred::Value(Value::Tuple(slots)), Type::Unit) => slots.count == 0,
             (Inferred::Value(Value::Tuple(slots)), Type::Tuple(parts)) => {
-                let mut inside_of = slots.slots().zip(parts);
-                slots.count == parts.len() && inside_of.all(|(slot, ty)| inside(slot, ty))
+                let mut inside_of = slots.slots().zip(parts.iter());
+                slots.count == parts.iter().count() && inside_of.all(|(slot, ty)| inside(slot, ty))
             }
             (Inferred::Value(Value::Object(found)), Type::Object(id)) => found == *id,
             (Inferred::Reference(found), Type::Reference(ty))
@@ -604,7 +607,8 @@ impl Inferred {
             Inferred::Value(Value::HashMap(key, value)) => Type::HashMap(slot(key)?, slot(value)?),
             Inferred::Value(Value::Tuple(slots)) => {
                 let parts = slots.slots().map(slot);
-                Type::Tuple(parts.collect::<Result<_, _>>()?)
+                let parts = parts.collect::<Result<Vec<_>, _>>()?;
+                AtLeastOne::new(parts).map_or(Type::Unit, Type::Tuple)
             }
             Inferred::Value(Value::Open(found)) => slot(found)?.as_ref().clone(),
         })
@@ -731,7 +735,9 @@ mod tests {
         let option = |inside: &Rc<Type>| Type::Option(Rc::clone(inside));
         let result =
             |value: &Rc<Type>, error: &Rc<Type>| Type::Result(Rc::clone(value), Rc::clone(error));
-        let tuple = |parts: &[&Rc<Type>]| Type::Tuple(parts.iter().copied().cloned().collect());
+        let tuple = |parts: &[&Rc<Type>]| {
+            AtLeastOne::new(parts.iter().copied().cloned()).map_or(Type::Unit, Type::Tuple)
+        };
         let cases = [
             (option(&byte), option(&byte), Ok(())),
             (option(&byte), option(&bool), Err(Mismatch)),
@@ -863,7 +869,10 @@ mod tests {
         let line = RandomState::new().hash_one("line") as usize;
         let option = Type::Option(Rc::new(reference(&byte)));
         let result = Type::Result(Rc::new(option.clone()), Rc::new(Type::Str));
-        let tuple = Type::Tuple(vec![Rc::new(option.clone()), Rc::new(byte.clone())]);
+        let tuple = Type::Tuple(AtLeastOne {
+            first: Rc::new(option.clone()),
+            more: vec![Rc::new(byte.clone())],
+        });
         for ty in [
             reference(&byte),
             reference(&reference(&byte)),

@@ -201,19 +201,21 @@ fn ty(named: Named<'_>, written: &Type) -> go::Type {
             let [key, value] = [key, value].map(|inside| Box::new(ty(named, inside)));
             go::Type::Map(key, value)
         }
-        Type::Tuple(parts) => match TupleSize::new(parts.len()) {
-            None => go::Type::Empty,
-            Some(size) => go::Type::Named(item(named, written, &LibraryType::Tuple(size).name())),
-        },
+        Type::Unit => go::Type::Empty,
+        Type::Tuple(parts) => {
+            let name = LibraryType::Tuple(TupleSize::of(parts)).name();
+            go::Type::Named(item(named, written, &name))
+        }
     }
 }
 
 fn item(named: Named<'_>, of: &Type, name: &ExportedName) -> go::Instance {
     let arguments = match of {
-        Type::Defined(_, arguments) | Type::Tuple(arguments) => &arguments[..],
-        _ => &[],
+        Type::Defined(_, arguments) => arguments.iter().collect(),
+        Type::Tuple(parts) => parts.iter().collect(),
+        _ => Vec::new(),
     };
-    let arguments = arguments.iter();
+    let arguments = arguments.into_iter();
     go::Instance {
         name: name.clone(),
         arguments: arguments.map(|argument| ty(named, argument)).collect(),
@@ -237,6 +239,7 @@ fn name_of_value(ty: &Type) -> &'static str {
         | Type::Vec(_)
         | Type::Slice(_)
         | Type::HashMap(..)
+        | Type::Unit
         | Type::Tuple(_) => "value",
     }
 }
@@ -1352,6 +1355,7 @@ impl Lowering<'_, '_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::at_least_one::AtLeastOne;
     use crate::library::TupleFunction;
     use crate::modules::ModuleId;
     use crate::parse::parse;
@@ -1800,7 +1804,10 @@ mod tests {
     fn when_lower_with_use_of_shared_declarations_then_returns_each_once() {
         let [option, result] = [LibraryType::Option, LibraryType::Result].map(Shared::Library);
         let [add, neg] = [HelperName::Add, HelperName::Neg].map(Shared::Helper);
-        let size = TupleSize::new(2).unwrap();
+        let size = TupleSize::of(&AtLeastOne {
+            first: (),
+            more: vec![()],
+        });
         let pair = Shared::Library(LibraryType::Tuple(size));
         let derived = Derived::Clone;
         let clone_pair = Shared::TupleFunction(TupleFunction { derived, size });

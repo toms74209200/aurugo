@@ -264,7 +264,8 @@ impl Context<'_> {
             Type::Vec(_) => "Vec".to_string(),
             Type::Slice(_) => "&[_]".to_string(),
             Type::HashMap(..) => "HashMap".to_string(),
-            Type::Tuple(parts) => written_tuple(parts.len()),
+            Type::Unit => "()".to_string(),
+            Type::Tuple(parts) => written_tuple(parts.iter().count()),
         }
     }
 
@@ -349,6 +350,7 @@ impl Context<'_> {
             | Type::Reference(_)
             | Type::Option(_)
             | Type::Result(..)
+            | Type::Unit
             | Type::Tuple(_) => true,
             Type::Defined(id, _) => !self.sharing.when_compared.contains(id),
             Type::Parameter(id) => self.parameters[id.0].constraint.ability > Ability::Any,
@@ -578,6 +580,7 @@ mod tests {
             ("fn g(a: Vec<u8>) { key(a); }", "key of a HashMap", "Vec"),
             ("fn g(a: bool) { less(a); }", "ordering of", "bool"),
             ("fn g(a: (u8, u8)) { less(a); }", "ordering of", "(_, _)"),
+            ("fn g(a: ()) { less(a); }", "ordering of", "()"),
             ("fn g(a: &S) { less(a); }", "ordering of", "S"),
             ("fn g<T: Hash>(a: T) { less(a); }", "ordering of", "T"),
             ("fn g(a: &dyn A) { less(a); }", "ordering of", "dyn"),

@@ -233,7 +233,7 @@ impl Signature {
         let result = result.map(|result| ty(types, result)).transpose()?;
         Ok(Signature {
             parameters: parameters.collect::<Result<_, _>>()?,
-            result: result.filter(|ty| *ty != Type::Tuple(Vec::new())),
+            result: result.filter(|ty| *ty != Type::Unit),
         })
     }
 
@@ -1154,6 +1154,7 @@ fn defined(ty: &Type) -> Vec<TypeId> {
         | Type::String
         | Type::Object(_)
         | Type::Parameter(_)
+        | Type::Unit
         | Type::Vec(_)
         | Type::Slice(_)
         | Type::HashMap(..) => Vec::new(),
@@ -1173,6 +1174,7 @@ fn contained(ty: &Type) -> Vec<TypeId> {
         | Type::String
         | Type::Object(_)
         | Type::Parameter(_)
+        | Type::Unit
         | Type::Option(_)
         | Type::Result(..)
         | Type::Vec(_)
@@ -1214,11 +1216,11 @@ fn ty(types: Types<'_>, written: &syntax::Type) -> Result<Type, Error> {
             Error { line, reason }
         })
     };
-    let tuple = |line, parts: &[syntax::Type]| {
-        let name = written_tuple(parts.len());
-        let parts = parts.iter();
+    let tuple = |line, parts: &AtLeastOne<syntax::Type>| {
+        let name = written_tuple(parts.iter().count());
+        let parts = parts.borrowed();
         let parts = parts.map(|part| inside((line, name.clone()), ty(types, part)?));
-        Ok(Type::Tuple(parts.collect::<Result<_, _>>()?))
+        Ok(Type::Tuple(parts.transposed()?))
     };
     match written {
         syntax::Type::Value(named) => {
@@ -1241,6 +1243,8 @@ fn ty(types: Types<'_>, written: &syntax::Type) -> Result<Type, Error> {
         }
         syntax::Type::Object(written) => object(written),
         syntax::Type::ReferenceToObject(written) => Ok(Type::Reference(Rc::new(object(written)?))),
+        syntax::Type::Unit { .. } => Ok(Type::Unit),
+        syntax::Type::ReferenceToUnit { .. } => Ok(Type::Reference(Rc::new(Type::Unit))),
         syntax::Type::Tuple { line, parts } => tuple(*line, parts),
         syntax::Type::ReferenceToTuple { line, parts } => {
             let to = inside((*line, "&".to_string()), tuple(*line, parts)?)?;
@@ -1447,7 +1451,10 @@ mod tests {
 
     #[test]
     fn when_resolve_with_types_of_the_library_then_returns_which_are_used() {
-        let pair = LibraryType::Tuple(TupleSize::new(2).unwrap());
+        let pair = LibraryType::Tuple(TupleSize::of(&AtLeastOne {
+            first: (),
+            more: vec![()],
+        }));
         let option = &[LibraryType::Option][..];
         let result = &[LibraryType::Result][..];
         let both = &[LibraryType::Option, LibraryType::Result][..];

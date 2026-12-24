@@ -445,12 +445,15 @@ impl Lowering<'_, '_> {
     ) -> Lifted {
         match (value, of) {
             (go::Expr::Struct { item, fields }, Type::Tuple(parts)) => {
-                let fields = fields.into_iter().zip(parts).map(|((name, value), of)| {
-                    let before = Vec::new();
-                    let Lifted { before, value } =
-                        self.apart(of, Lifted { before, value }, reading);
-                    (before, (name, value))
-                });
+                let fields = fields
+                    .into_iter()
+                    .zip(parts.iter())
+                    .map(|((name, value), of)| {
+                        let before = Vec::new();
+                        let Lifted { before, value } =
+                            self.apart(of, Lifted { before, value }, reading);
+                        (before, (name, value))
+                    });
                 let (stored, fields): (Vec<_>, _) = fields.unzip();
                 Lifted {
                     before: before

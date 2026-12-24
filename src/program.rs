@@ -263,7 +263,8 @@ pub(crate) enum Type {
     Vec(Rc<Type>),
     Slice(Rc<Type>),
     HashMap(Rc<Type>, Rc<Type>),
-    Tuple(Vec<Rc<Type>>),
+    Unit,
+    Tuple(AtLeastOne<Rc<Type>>),
 }
 
 #[derive(Clone, PartialEq, Eq, Hash)]
@@ -293,10 +294,10 @@ impl Type {
             | Type::Str
             | Type::String
             | Type::Object(_)
-            | Type::Parameter(_) => Vec::new(),
-            Type::Defined(_, inside) | Type::Tuple(inside) => {
-                inside.iter().map(Rc::as_ref).collect()
-            }
+            | Type::Parameter(_)
+            | Type::Unit => Vec::new(),
+            Type::Defined(_, inside) => inside.iter().map(Rc::as_ref).collect(),
+            Type::Tuple(parts) => parts.iter().map(Rc::as_ref).collect(),
             Type::Reference(inside)
             | Type::Option(inside)
             | Type::Vec(inside)
@@ -319,7 +320,7 @@ impl Type {
         used.extend(match self {
             Type::Option(_) => Some(LibraryType::Option),
             Type::Result(..) => Some(LibraryType::Result),
-            Type::Tuple(parts) => TupleSize::new(parts.len()).map(LibraryType::Tuple),
+            Type::Tuple(parts) => Some(LibraryType::Tuple(TupleSize::of(parts))),
             _ => None,
         });
         let inside = self.inside_of().into_iter();

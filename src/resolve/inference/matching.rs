@@ -2058,8 +2058,9 @@ mod tests {
         let source =
             "fn f(a: u8) { let t = None; match t { Some((b, true)) => b == a, _ => true }; t; }";
         let program = resolve(&parse(0, source).unwrap().items.into()).unwrap();
-        let parts = [Type::Integer(Integer::U8), Type::Bool].map(Rc::new);
-        let expected = Type::Option(Rc::new(Type::Tuple(parts.into())));
+        let first = Rc::new(Type::Integer(Integer::U8));
+        let more = vec![Rc::new(Type::Bool)];
+        let expected = Type::Option(Rc::new(Type::Tuple(AtLeastOne { first, more })));
         assert_eq!(program.functions[0].locals[1].ty, expected);
     }
 

@@ -894,6 +894,7 @@ impl<'a> Inference<'a> {
 
 #[cfg(test)]
 mod tests {
+    use crate::at_least_one::AtLeastOne;
     use crate::error::{Error, Reason};
     use crate::names::ExportedName;
     use crate::parse::parse;
@@ -1546,7 +1547,7 @@ mod tests {
             let source = format!("fn g() {{}} fn f(a: bool) {{ let b = {value}; }}");
             let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
             let init = Expr {
-                ty: Type::Tuple(vec![]),
+                ty: Type::Unit,
                 kind: Kind::Done(statements),
             };
             let expected = Statement::Let(Let {
@@ -1581,7 +1582,7 @@ mod tests {
         let read = || {
             let kind = Kind::Local(LocalId(0));
             Statement::Evaluate(Expr {
-                ty: Type::Tuple(vec![]),
+                ty: Type::Unit,
                 kind,
             })
         };
@@ -1654,11 +1655,13 @@ mod tests {
     #[test]
     fn when_looping_with_entry_as_a_whole_then_returns_the_types_of_what_is_bound() {
         let byte = || Type::Integer(Integer::U8);
-        let of_value = || Type::Tuple([byte(), Type::Bool].map(Rc::new).into());
-        let of_reference = || {
-            let parts = [byte(), Type::Bool].map(|part| Type::Reference(Rc::new(part)));
-            Type::Tuple(parts.map(Rc::new).into())
+        let pair = |[first, second]: [Type; 2]| {
+            let first = Rc::new(first);
+            let more = vec![Rc::new(second)];
+            Type::Tuple(AtLeastOne { first, more })
         };
+        let of_value = || pair([byte(), Type::Bool]);
+        let of_reference = || pair([byte(), Type::Bool].map(|part| Type::Reference(Rc::new(part))));
         let cases = [
             ("b", "m", vec![of_value()]),
             ("b", "&m", vec![of_reference()]),

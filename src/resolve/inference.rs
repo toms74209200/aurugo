@@ -1304,6 +1304,33 @@ impl<'a> Inference<'a> {
         Ok(Expr { ty, kind })
     }
 
+    fn tuple(
+        &mut self,
+        line: usize,
+        sources: &AtLeastOne<syntax::Expr>,
+        expected: Option<Inferred>,
+    ) -> Result<OpenExpr, Error> {
+        let expected = expected.and_then(|ty| match self.unknowns.found(ty) {
+            Inferred::Value(Value::Tuple(slots)) if slots.count() == sources.iter().count() => {
+                Some(slots)
+            }
+            _ => None,
+        });
+        let mut types = expected.into_iter().flat_map(Slots::types);
+        let parts = sources.borrowed().map(|source| match types.next() {
+            Some(ty) => self.typed(source, ty),
+            None => self.expr(source, None),
+        });
+        let parts = parts.transposed()?;
+        let slots = expected.unwrap_or_else(|| {
+            let types = parts.iter().map(|part| Some(part.ty));
+            self.unknowns.tuple(line, types.collect())
+        });
+        let kind = Kind::Tuple(Box::new(parts));
+        let ty = Inferred::Value(Value::Tuple(slots));
+        Ok(Expr { ty, kind })
+    }
+
     fn as_written(
         &mut self,
         source: &syntax::Expr,
@@ -1357,26 +1384,7 @@ impl<'a> Inference<'a> {
                 ty: Inferred::Value(Value::Str),
                 kind: Kind::Text(value.clone()),
             }),
-            syntax::Kind::Tuple(sources) => {
-                let expected = expected.map(|ty| self.unknowns.found(ty));
-                let slots = match expected {
-                    Some(Inferred::Value(Value::Tuple(slots)))
-                        if slots.count() == sources.iter().count() =>
-                    {
-                        slots
-                    }
-                    _ => self
-                        .unknowns
-                        .tuple(line, sources.iter().map(|_| None).collect()),
-                };
-                let parts = slots.types().zip(sources.iter());
-                let parts = parts.map(|(ty, source)| self.typed(source, ty));
-                let parts = parts.collect::<Result<Vec<_>, _>>()?;
-                let parts = AtLeastOne::new(parts).map(Box::new);
-                let kind = parts.map_or(Kind::Done(Vec::new()), Kind::Tuple);
-                let ty = Inferred::Value(Value::Tuple(slots));
-                Ok(Expr { ty, kind })
-            }
+            syntax::Kind::Tuple(sources) => self.tuple(line, sources, expected),
             syntax::Kind::Local(name) => {
                 let mut visible = self.visible.iter().rev();
                 let Some(id) = visible.find(|id| &self.locals[id.0].0 == name) else {

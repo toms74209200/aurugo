@@ -484,7 +484,7 @@ pub(crate) enum Derivation {
     Slice(Type),
     Map(Type, Type),
     Parts(Whole),
-    Tuple(TupleSize, Vec<Derivation>),
+    Tuple(Box<AtLeastOne<Derivation>>),
     Function(LocalName),
     Plain(Type),
 }
@@ -1455,8 +1455,8 @@ impl Derivation {
                 let function = of_package(Package::Maps, derived);
                 format!("{function}[map[{key}]{value}, map[{key}]{value}]")
             }
-            (Derivation::Tuple(size, functions), _) => {
-                let size = *size;
+            (Derivation::Tuple(functions), _) => {
+                let size = TupleSize::of(functions);
                 let functions = functions.iter().map(|by| by.of_function(derived));
                 let functions: Vec<String> = functions.collect();
                 format!(
@@ -2772,8 +2772,11 @@ mod tests {
 
     #[test]
     fn when_display_with_each_library_type_then_returns_a_definition_of_its_names() {
-        let tuple = TupleSize::new(2).map(LibraryType::Tuple);
-        for library in LibraryType::WITH_CONSTRUCTORS.into_iter().chain(tuple) {
+        let tuple = LibraryType::Tuple(TupleSize::of(&AtLeastOne {
+            first: (),
+            more: vec![()],
+        }));
+        for library in LibraryType::WITH_CONSTRUCTORS.into_iter().chain([tuple]) {
             let package = format!("p{}", RandomState::new().hash_one("package"));
             let file = SharedFile {
                 package: &package.parse().unwrap(),
@@ -3763,7 +3766,10 @@ func F() {
         ];
         for (size, expected) in cases {
             let package = format!("p{}", RandomState::new().hash_one("package"));
-            let size = TupleSize::new(size).unwrap();
+            let size = TupleSize::of(&AtLeastOne {
+                first: (),
+                more: vec![(); size - 1],
+            });
             let file = SharedFile {
                 package: &package.parse().unwrap(),
                 shared: Shared::Library(LibraryType::Tuple(size)),
@@ -3797,7 +3803,10 @@ func F() {
         ];
         for ((derived, size), expected) in cases {
             let package = format!("p{}", RandomState::new().hash_one("package"));
-            let size = TupleSize::new(size).unwrap();
+            let size = TupleSize::of(&AtLeastOne {
+                first: (),
+                more: vec![(); size - 1],
+            });
             let file = SharedFile {
                 package: &package.parse().unwrap(),
                 shared: Shared::TupleFunction(TupleFunction { derived, size }),

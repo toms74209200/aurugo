@@ -875,48 +875,45 @@ mod tests {
             ("&str", Type::Reference(Box::new(named("str")))),
             ("&'static str", Type::Reference(Box::new(named("str")))),
             ("&'_ String", Type::Reference(Box::new(named("String")))),
-            (
-                "()",
-                Type::Tuple {
-                    line: 1,
-                    parts: vec![],
-                },
-            ),
+            ("()", Type::Unit { line: 1 }),
             ("(u8)", byte()),
             (
                 "(u8,)",
                 Type::Tuple {
                     line: 1,
-                    parts: vec![byte()],
+                    parts: Box::new(AtLeastOne {
+                        first: byte(),
+                        more: vec![],
+                    }),
                 },
             ),
             (
                 "(u8, (u8,),)",
                 Type::Tuple {
                     line: 1,
-                    parts: vec![
-                        byte(),
-                        Type::Tuple {
+                    parts: Box::new(AtLeastOne {
+                        first: byte(),
+                        more: vec![Type::Tuple {
                             line: 1,
-                            parts: vec![byte()],
-                        },
-                    ],
+                            parts: Box::new(AtLeastOne {
+                                first: byte(),
+                                more: vec![],
+                            }),
+                        }],
+                    }),
                 },
             ),
             (
                 "&(u8, u8)",
                 Type::ReferenceToTuple {
                     line: 1,
-                    parts: vec![byte(), byte()],
+                    parts: Box::new(AtLeastOne {
+                        first: byte(),
+                        more: vec![byte()],
+                    }),
                 },
             ),
-            (
-                "&()",
-                Type::ReferenceToTuple {
-                    line: 1,
-                    parts: vec![],
-                },
-            ),
+            ("&()", Type::ReferenceToUnit { line: 1 }),
         ];
         for (written, expected) in cases {
             let functions = parse(0, &format!("fn f() -> {written} {{ a }}"))
@@ -1591,23 +1588,23 @@ mod tests {
                 "(self) (a,)",
                 Type::Tuple {
                     line: 1,
-                    parts: vec![named(1, "a")],
+                    parts: Box::new(AtLeastOne {
+                        first: named(1, "a"),
+                        more: vec![],
+                    }),
                 },
             ),
             (
                 "(\na, b)",
                 Type::Tuple {
                     line: 1,
-                    parts: vec![named(2, "a"), named(2, "b")],
+                    parts: Box::new(AtLeastOne {
+                        first: named(2, "a"),
+                        more: vec![named(2, "b")],
+                    }),
                 },
             ),
-            (
-                "()",
-                Type::Tuple {
-                    line: 1,
-                    parts: vec![],
-                },
-            ),
+            ("()", Type::Unit { line: 1 }),
         ];
         for (written, expected) in cases {
             let source = format!("struct S(pub {written});");

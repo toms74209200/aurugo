@@ -1,3 +1,5 @@
+use std::rc::Rc;
+
 use crate::at_least_one::AtLeastOne;
 use crate::go;
 use crate::lower::matching::{Reading, joined, part};
@@ -21,24 +23,21 @@ pub(super) fn is_read_in_place(source: &Expr<Type>) -> bool {
 }
 
 fn compared_parts(ty: &Type, sides: [go::Expr; 2]) -> AtLeastOne<[go::Expr; 2]> {
-    let parts = match without_references(ty) {
-        Type::Tuple(parts) => AtLeastOne::new(parts.iter().enumerate()),
-        _ => None,
-    };
-    let Some(parts) = parts else {
+    let Type::Tuple(parts) = without_references(ty) else {
         return AtLeastOne {
             first: sides,
             more: Vec::new(),
         };
     };
-    let AtLeastOne { first, more } = parts.map(|(position, ty)| {
+    let compared = |(position, ty): (usize, &Rc<Type>)| {
         let field = [StoredField {
             name: ExportedName::unnamed(position),
             storage: Storage::Direct,
         }];
         compared_parts(ty, sides.each_ref().map(|side| part(side, &field)))
-    });
-    more.into_iter().fold(first, AtLeastOne::followed_by)
+    };
+    let more = (1..).zip(&parts.more).map(compared);
+    more.fold(compared((0, &parts.first)), AtLeastOne::followed_by)
 }
 
 fn first_difference(ordering: Ordering, parts: AtLeastOne<[go::Expr; 2]>) -> go::Expr {

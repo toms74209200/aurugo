@@ -31,7 +31,8 @@ impl Support<'_> {
                 | Type::Char
                 | Type::Str
                 | Type::String
-                | Type::Object(_),
+                | Type::Object(_)
+                | Type::Unit,
                 _,
             )
             | (Type::Reference(_) | Type::Slice(_), Derived::Clone) => return None,
@@ -78,16 +79,14 @@ impl Support<'_> {
                 go::Derivation::Parts(go::Whole::Result(value, error))
             }
             (Type::Tuple(parts), _) => {
-                let size = TupleSize::new(parts.len())?;
-                let functions = parts.iter().map(|part| self.derivation(derived, part));
-                let functions: Vec<_> = functions.collect();
-                if functions.iter().all(Option::is_none) {
+                let functions = parts.borrowed();
+                let functions = functions.map(|part| (part, self.derivation(derived, part)));
+                if functions.iter().all(|(_, by)| by.is_none()) {
                     return None;
                 }
-                let functions = parts.iter().zip(functions);
                 let functions =
                     functions.map(|(part, by)| by.unwrap_or_else(|| self.plain(derived, part)));
-                go::Derivation::Tuple(size, functions.collect())
+                go::Derivation::Tuple(Box::new(functions))
             }
             (Type::Vec(element), _) | (Type::Slice(element), Derived::Equality) => {
                 match self.derivation(derived, element) {
@@ -116,8 +115,8 @@ impl Support<'_> {
             go::Derivation::Map(..) => {
                 self.packages.insert(Package::Maps);
             }
-            go::Derivation::Tuple(size, _) => {
-                let size = *size;
+            go::Derivation::Tuple(functions) => {
+                let size = TupleSize::of(functions);
                 self.of_tuples.insert(TupleFunction { derived, size });
             }
             go::Derivation::Parts(whole) => {

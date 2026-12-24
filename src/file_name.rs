@@ -131,6 +131,7 @@ impl std::fmt::Display for UnfitName {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::at_least_one::AtLeastOne;
     use crate::library::{LibraryType, TupleFunction, TupleSize};
     use crate::names::HelperName;
     use crate::primitive::Derived;
@@ -216,7 +217,10 @@ mod tests {
     fn when_from_with_each_shared_declaration_then_returns_a_file_that_go_builds() {
         let clone = TupleFunction {
             derived: Derived::Clone,
-            size: TupleSize::new(2).unwrap(),
+            size: TupleSize::of(&AtLeastOne {
+                first: (),
+                more: vec![()],
+            }),
         };
         let cases = [
             (Shared::Integer, "aurugo-integer.go"),
