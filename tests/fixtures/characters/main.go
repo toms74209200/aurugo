@@ -7,4 +7,5 @@ func main() {
 	sample.Comparisons()
 	sample.Collections()
 	sample.Casts()
+	sample.Texts()
 }

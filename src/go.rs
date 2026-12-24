@@ -425,6 +425,7 @@ pub(crate) enum Format {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) enum Verb {
     Integer,
+    Character,
     Text,
     Value,
 }
@@ -1870,6 +1871,7 @@ impl Display for Verb {
     fn fmt(&self, f: &mut Formatter<'_>) -> Result {
         f.write_str(match self {
             Verb::Integer => "d",
+            Verb::Character => "c",
             Verb::Text => "s",
             Verb::Value => "v",
         })

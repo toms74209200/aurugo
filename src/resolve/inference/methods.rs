@@ -52,6 +52,13 @@ impl<'a> Inference<'a> {
             place.ok_or_else(|| unsupported("target of the method"))
         };
         let open = |slot| Inferred::Value(Value::Open(slot));
+        let shown = |value| {
+            let (id, padding) = (ArgumentId(0), None);
+            Kind::Formatted(Message {
+                arguments: vec![value],
+                pieces: vec![Piece::Argument { id, padding }],
+            })
+        };
         let read_before = self.reads.len();
         let receiver = self.receiver(receiver)?;
         let (_, value) = self.unknowns.behind(receiver.ty);
@@ -101,6 +108,18 @@ impl<'a> Inference<'a> {
                     ty: Inferred::Value(value),
                     operator: Arithmetic::Add,
                     value: self.typed(text, Inferred::Value(Value::Str))?,
+                };
+                return Ok(change.into());
+            }
+            (Value::String, "push", [character]) => {
+                let place = changed(self, receiver)?;
+                let kind = shown(self.typed(character, Inferred::Value(Value::Char))?);
+                let ty = Inferred::Value(value);
+                let change = Statement::Calculate {
+                    place,
+                    ty,
+                    operator: Arithmetic::Add,
+                    value: Expr { ty, kind },
                 };
                 return Ok(change.into());
             }
@@ -201,14 +220,11 @@ impl<'a> Inference<'a> {
             (Value::Parameter(_), _, _) => {
                 return Err(unsupported("method of a type parameter"));
             }
-            (Value::Bool | Value::Integer(_) | Value::OpenInteger(_), "to_string", []) => {
-                let (id, padding) = (ArgumentId(0), None);
-                let kind = Kind::Formatted(Message {
-                    arguments: vec![receiver],
-                    pieces: vec![Piece::Argument { id, padding }],
-                });
-                (Returned::Value(Value::String), kind)
-            }
+            (
+                Value::Bool | Value::Integer(_) | Value::OpenInteger(_) | Value::Char,
+                "to_string",
+                [],
+            ) => (Returned::Value(Value::String), shown(receiver)),
             (Value::Bool, _, _) => return Err(unsupported("method of a bool")),
             (Value::Integer(_) | Value::OpenInteger(_), _, _) => {
                 return Err(unsupported("method of an integer"));
@@ -633,6 +649,7 @@ mod tests {
     fn when_method_with_other_types_then_returns_the_line_of_the_argument() {
         let cases = [
             "v.push(\ntrue);",
+            "t.push(\n1);",
             "t.push_str(\n1);",
             "t.push_str(\nt);",
             "v.get(\ntrue);",
@@ -668,6 +685,7 @@ mod tests {
             ("m.clone().remove(&1);", "remove"),
             ("m.clone().clear();", "clear"),
             ("t.clone().push_str(\"a\");", "push_str"),
+            ("t.clone().push('a');", "push"),
             ("t.clone().clear();", "clear"),
             ("r.push_str(\"a\");", "push_str"),
         ];

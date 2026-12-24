@@ -69,6 +69,7 @@ impl Inference<'_> {
                 Value::Bool
                 | Value::Integer(_)
                 | Value::OpenInteger(_)
+                | Value::Char
                 | Value::Str
                 | Value::String => Ok(()),
                 _ => {

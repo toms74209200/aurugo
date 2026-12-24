@@ -5,4 +5,5 @@ fn main() {
     sample::comparisons();
     sample::collections();
     sample::casts();
+    sample::texts();
 }

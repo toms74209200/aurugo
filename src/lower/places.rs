@@ -623,6 +623,12 @@ mod tests {
             ("t += &(b.to_string() + b)", "t += b + b"),
             ("v[0] += b", "v[0] += b"),
             ("s.t.push_str(b)", "s.T += b"),
+            ("s.t.push('b')", "s.T += \"b\""),
+            (
+                "v[c(a)].push(a as u8 as char)",
+                "var index uint = C(a)
+                v[index] += string(rune(uint8(a)))",
+            ),
             (
                 "v[c(a)] += d(b)",
                 "var index uint = C(a)

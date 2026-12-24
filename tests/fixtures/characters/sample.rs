@@ -14,6 +14,20 @@ struct Cursor {
     before: Option<char>,
 }
 
+trait Label {
+    fn label(&self) -> String;
+}
+
+impl Label for Token {
+    fn label(&self) -> String {
+        match self {
+            Token::End => "end".to_string(),
+            Token::Letter(c) => c.to_string(),
+            Token::Between { first, last } => format!("{first}-{last}"),
+        }
+    }
+}
+
 fn escapes() -> Vec<char> {
     vec![
         'a', '"', '\'', '\\', '\n', '\r', '\t', '\0', '\x41', '\x7f', '\u{e9}', '値', '😀',
@@ -173,4 +187,53 @@ pub fn casts() {
         all.push(code as char);
     }
     println!("{} {}", all[65] == 'A', all[255] as u32);
+}
+
+fn joined(all: &[char]) -> String {
+    let mut text = String::new();
+    for c in all {
+        text.push(*c);
+        text.push(',');
+    }
+    text
+}
+
+fn alphabet() -> String {
+    let mut text = String::new();
+    for code in b_a()..=b_a() + 25 {
+        text.push(code as char);
+    }
+    text
+}
+
+fn b_a() -> u8 {
+    'a' as u8
+}
+
+pub fn texts() {
+    let c = '値';
+    let e = &'é';
+    println!("{c}");
+    println!("{}", '\n');
+    println!("{} {}{e}", c, 'x');
+    print!("{c}");
+    println!("[{c:4}] [{c:<4}] [{c:>4}] [{c:^4}] [{c:*^4}] [{c:04}]");
+    let width = 3;
+    println!("[{:width$}] [{:>1$}] [{:->width$}]", 'a', 5, 'b');
+    println!("{} {}", c.to_string() + "!", 'x'.to_string());
+    println!("{}", format!("{}{}", e, 98 as char) + &e.to_string());
+    println!("{} {}", joined(&escapes()), alphabet());
+    println!("{} {}", 65 as char, 65u8);
+    for token in vec![
+        Token::End,
+        Token::Letter('%'),
+        Token::Between { first: '"', last: '\\' },
+    ] {
+        println!("{}", token.label());
+    }
+    let mut words = vec![String::new(), "b".to_string()];
+    words[0].push(c);
+    words[1].push('!');
+    println!("{} {}", words[0], words[1]);
+    eprintln!("{c}");
 }

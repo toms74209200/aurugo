@@ -15,6 +15,13 @@ impl From<Vec<go::Format>> for Shown {
         match <[go::Format; 1]>::try_from(format) {
             Ok([go::Format::Text(text)]) => Shown::Text(go::Expr::Text(text)),
             Ok([go::Format::Value(go::Verb::Text, value)]) => Shown::Text(value),
+            Ok([go::Format::Value(_, go::Expr::Character(character))]) => {
+                Shown::Text(go::Expr::Text(character.to_string()))
+            }
+            Ok([go::Format::Value(go::Verb::Character, value)]) => Shown::Text(go::Expr::Call {
+                callee: go::Callee::Conversion(go::Type::String),
+                arguments: vec![value],
+            }),
             Ok([go::Format::Value(_, value)]) => Shown::Value(value),
             Ok(padded) => Shown::Format(padded.into()),
             Err(format) if format.is_empty() => Shown::Text(go::Expr::Text(String::new())),
@@ -27,6 +34,7 @@ fn verb(ty: &Type) -> go::Verb {
     match ty {
         Type::Reference(to) => verb(to),
         Type::Integer(_) => go::Verb::Integer,
+        Type::Char => go::Verb::Character,
         Type::Str | Type::String => go::Verb::Text,
         _ => go::Verb::Value,
     }
@@ -44,7 +52,11 @@ fn is_in_order<V>(pieces: &[Piece], values: &[V], has_effect: impl Fn(&V) -> boo
 
 fn may_have_effect(source: &Expr<Type>) -> bool {
     match &source.kind {
-        Kind::Bool(_) | Kind::Integer { .. } | Kind::Text(_) | Kind::Local(_) => false,
+        Kind::Bool(_)
+        | Kind::Integer { .. }
+        | Kind::Character(_)
+        | Kind::Text(_)
+        | Kind::Local(_) => false,
         Kind::Borrow(operand)
         | Kind::Dereference(operand)
         | Kind::Field {
@@ -324,6 +336,33 @@ mod tests {
     }
 
     #[test]
+    fn when_text_with_characters_then_returns_them_as_text_and_not_as_numbers() {
+        let cases = [
+            ("a.to_string()", "string(a)"),
+            ("'b'.to_string()", "\"b\""),
+            ("(97 as char).to_string()", "string(rune(97))"),
+            (r#"format!("{a}")"#, "string(a)"),
+            (
+                r#"format!("{a}{}", &'b')"#,
+                r#"fmt.Sprintf("%c%c", a, 'b')"#,
+            ),
+            (r#"format!("{a:3}")"#, r#"fmt.Sprintf("%-3c", a)"#),
+            (r#"format!("{a:>3}")"#, r#"fmt.Sprintf("%3c", a)"#),
+            (r#"format!("{a:03}")"#, r#"fmt.Sprintf("%-3c", a)"#),
+            (r#"format!("{a:^3}")"#, r#"padBoth(string(a), 3, " ")"#),
+        ];
+        for (body, expected) in cases {
+            let source = format!("fn f(a: char) -> String {{ {body} }}");
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
+            let package = format!("p{}", RandomState::new().hash_one("package"));
+            let package: PackageName = package.parse().unwrap();
+            let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
+            let expected = format!("func F(a rune) string {{\n\treturn {expected}\n}}\n");
+            assert!(file.contains(&expected), "{body}: {file}");
+        }
+    }
+
+    #[test]
     fn when_print_with_each_macro_then_returns_the_function_that_writes_the_same() {
         let cases = [
             ("println!()", "fmt.Println()"),
@@ -364,6 +403,7 @@ mod tests {
             ("print!(\"5%\")", "fmt.Printf(\"5%%\")"),
             ("println!(\"a\\n\")", "fmt.Printf(\"a\\n\\n\")"),
             ("print!(\"a\\n\")", "fmt.Print(\"a\\n\")"),
+            ("println!(\"{}\", '\\n')", "fmt.Printf(\"\\n\\n\")"),
         ];
         for (body, expected) in cases {
             let source = format!("fn f(a: i32, b: bool, c: String, d: usize) {{ {body} }}");
