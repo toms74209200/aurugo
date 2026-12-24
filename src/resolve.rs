@@ -1462,6 +1462,7 @@ mod tests {
         ];
         for (source, expected) in cases {
             let program = resolve(&parse(0, source).unwrap().items.into()).unwrap();
+            let expected = expected.iter().copied().collect();
             assert_eq!(program.library(), expected, "{source}");
         }
     }
@@ -2698,7 +2699,7 @@ mod tests {
         for body in cases {
             let source = format!("struct S {{ a: bool }} fn f(s: S) -> S {{ {body} }}");
             let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
-            assert_eq!(program.library(), [LibraryType::Option], "{body}");
+            assert_eq!(program.library(), [LibraryType::Option].into(), "{body}");
         }
     }
 
