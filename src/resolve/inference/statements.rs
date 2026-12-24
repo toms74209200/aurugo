@@ -5,10 +5,10 @@ use crate::error::{Error, Reason};
 use crate::primitive::{Arithmetic, Bitwise, Direction, Division};
 use crate::program::{
     Block, Call, Callee, Change, Control, Expr, Kind, Let, LocalId, Lookup, LoopForm, LoopId,
-    Parts, Pattern, Place, Statement, Step, Taking,
+    Parts, Pattern, Place, Statement, Step, StoredField, Taking,
 };
 use crate::resolve::inference::matching::{Matched, Whole, in_order};
-use crate::resolve::inference::{Inference, OpenExpr, common};
+use crate::resolve::inference::{Inference, OpenExpr, OpenField, common, positions};
 use crate::resolve::unknowns::{Inferred, Unknown, Value, Within};
 use crate::resolve::{CalledFunction, ty, written_tuple};
 use crate::syntax;
@@ -49,6 +49,48 @@ pub(super) fn discarded(value: OpenExpr) -> OpenStatement {
             Statement::Change { place, change }
         }
         kind => Statement::Evaluate(Expr { ty, kind }),
+    }
+}
+
+enum Target {
+    Place(Place<Inferred, Unknown>),
+    Parts(Vec<(OpenField, Target)>),
+}
+
+struct Stored {
+    local: LocalId,
+    init: OpenExpr,
+    target: Target,
+}
+
+impl Target {
+    fn assigned(
+        self,
+        (local, ty): (LocalId, Inferred),
+        path: &[(StoredField, Inferred)],
+    ) -> Vec<OpenStatement> {
+        match self {
+            Target::Place(place) => {
+                let kind = Kind::Local(local);
+                let value = path
+                    .iter()
+                    .fold(Expr { ty, kind }, |receiver, (field, ty)| Expr {
+                        ty: *ty,
+                        kind: Kind::Field {
+                            receiver: Box::new(receiver),
+                            field: field.clone(),
+                        },
+                    });
+                vec![Statement::Assign { place, value }]
+            }
+            Target::Parts(targets) => {
+                let targets = targets.into_iter().flat_map(|(field, target)| {
+                    let path = path.iter().cloned().chain([(field.stored, field.ty)]);
+                    target.assigned((local, ty), &path.collect::<Vec<_>>())
+                });
+                targets.collect()
+            }
+        }
     }
 }
 
@@ -608,6 +650,41 @@ impl<'a> Inference<'a> {
         Ok((place, ty))
     }
 
+    fn target_of(&mut self, source: &syntax::Expr) -> Result<(Target, Inferred), Error> {
+        let syntax::Kind::Tuple(parts) = &source.kind else {
+            let (place, ty) = self.place(source, "=")?;
+            return Ok((Target::Place(place), ty));
+        };
+        let parts = parts.iter().map(|part| self.target_of(part));
+        let parts = parts.collect::<Result<Vec<_>, _>>()?;
+        let types = parts.iter().map(|(_, ty)| Some(*ty)).collect();
+        let slots = self.unknowns.tuple(source.line, types);
+        let targets = parts.into_iter().map(|(target, _)| target);
+        let fields = positions(slots).into_iter().zip(targets).collect();
+        Ok((Target::Parts(fields), Inferred::Value(Value::Tuple(slots))))
+    }
+
+    fn stored(&mut self, target: Target, init: OpenExpr) -> Vec<Stored> {
+        let Expr { ty, kind } = init;
+        match (target, kind) {
+            (Target::Parts(targets), Kind::Tuple(parts)) => {
+                let stored = targets.into_iter().zip(*parts);
+                let stored = stored.flat_map(|((_, target), part)| self.stored(target, part));
+                stored.collect()
+            }
+            (target, kind) => {
+                let local = self.hidden(ty);
+                self.reads.push(local);
+                let init = Expr { ty, kind };
+                vec![Stored {
+                    local,
+                    init,
+                    target,
+                }]
+            }
+        }
+    }
+
     pub(super) fn assigned(&mut self, place: &Place<Inferred, Unknown>, read_before: usize) {
         let mut steps = place.steps.iter();
         if steps.all(|step| matches!(step, Step::Field(..))) {
@@ -718,6 +795,28 @@ impl<'a> Inference<'a> {
                 };
                 let returned = self.returned(line, returned)?;
                 Ok(returned.leaving(Statement::Return))
+            }
+            syntax::Kind::Assign { place, value } if let syntax::Kind::Tuple(_) = place.kind => {
+                let (target, ty) = self.target_of(place)?;
+                let value = self.typed(value, ty)?;
+                let stored = self.stored(target, value).into_iter();
+                let stored = stored.map(
+                    |Stored {
+                         local,
+                         init,
+                         target,
+                     }| {
+                        let assigned = target.assigned((local, init.ty), &[]);
+                        let init = Some(init);
+                        (Statement::Let(Let { local, init }), assigned)
+                    },
+                );
+                let (before, assigned): (Vec<_>, Vec<_>) = stored.unzip();
+                let assigned = assigned.into_iter().flatten();
+                Ok(Evaluated {
+                    statements: before.into_iter().chain(assigned).collect(),
+                    end: End::Unit,
+                })
             }
             syntax::Kind::Assign { place, value } => {
                 let (place, ty) = self.place(place, "=")?;
@@ -966,8 +1065,24 @@ mod tests {
     }
 
     #[test]
+    fn when_assigned_with_tuple_of_places_then_returns_their_types_for_the_value() {
+        let source =
+            "fn f(mut a: u8, mut b: (i64, char)) { let c = 1; (a, (b.0, b.1)) = (c, (2, 'd')); }";
+        let program = resolve(&parse(0, source).unwrap().items.into()).unwrap();
+        let locals = program.functions[0].locals[2..].iter();
+        let found: Vec<Type> = locals.map(|local| local.ty.clone()).collect();
+        let expected = [
+            Type::Integer(Integer::U8),
+            Type::Integer(Integer::U8),
+            Type::Integer(Integer::I64),
+            Type::Char,
+        ];
+        assert_eq!(found, expected);
+    }
+
+    #[test]
     fn when_place_with_other_expression_then_returns_the_operator_with_its_line() {
-        for place in ["g()", "*b", "1", "({ a }).c", "None"] {
+        for place in ["g()", "*b", "1", "({ a }).c", "None", "(a.c, *b)"] {
             let source = format!(
                 "struct S {{ c: u8 }} fn g() -> u8 {{ 1 }} fn f(a: S, b: &S) {{\n{place} = 1; }}"
             );

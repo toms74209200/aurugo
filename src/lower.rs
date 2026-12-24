@@ -1947,6 +1947,36 @@ mod tests {
     }
 
     #[test]
+    fn when_lower_with_assignment_to_a_tuple_then_returns_each_part_stored_before_the_first_changes()
+     {
+        let cases = [
+            (
+                "(a, b) = (b, a)",
+                "\t\tvar value uint8 = b\n\t\tvar value2 uint8 = a\n\t\ta = value\n\t\tb = value2\n",
+            ),
+            (
+                "(a, (d.0, b)) = (1, g())",
+                "\t\tvar value uint8 = 1\n\t\tvar value2 Tuple2[uint8, uint8] = G()\n\t\ta = value\n\t\td.Field0 = value2.Field0\n\t\tb = value2.Field1\n",
+            ),
+            (
+                "((a, b), (d,)) = h()",
+                "\t\ta = value.Field0.Field0\n\t\tb = value.Field0.Field1\n\t\td = value.Field1.Field0\n",
+            ),
+        ];
+        for (assignment, expected) in cases {
+            let package = format!("p{}", RandomState::new().hash_one("package"));
+            let package: PackageName = package.parse().unwrap();
+            let source = format!(
+                "fn g() -> (u8, u8) {{ (1, 2) }} fn h() -> ((u8, u8), ((u8, u8),)) {{ (g(), (g(),)) }}
+                fn f(mut a: u8, mut b: u8, mut d: (u8, u8)) {{ {assignment}; a; b; d; }}"
+            );
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
+            let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
+            assert!(file.contains(expected), "{assignment} gives {file}");
+        }
+    }
+
+    #[test]
     fn when_lower_with_question_mark_then_returns_early_before_what_comes_after_it() {
         let cases = [
             (
