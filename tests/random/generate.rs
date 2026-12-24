@@ -3942,9 +3942,9 @@ impl Generator {
             5 => {
                 let (other, next) = self.found_in_receiver(ty);
                 let next = next.pattern;
-                let operator = self.one_of(&["&&", "||"]);
+                let between = self.one_of(&["&&", "||", "&& self.turn(by) > 1 &&"]);
                 format!(
-                    "let found = matches!({subject}, {pattern}{guard}) {operator} \
+                    "let found = matches!({subject}, {pattern}{guard}) {between} \
                      !matches!({other}, {next}); trace_bool(6, found); {otherwise}"
                 )
             }
