@@ -7,6 +7,7 @@ use crate::program::{
     Block, Call, Callee, Change, Control, Expr, Kind, Let, LocalId, Lookup, LoopForm, LoopId,
     Parts, Pattern, Place, Statement, Step, StoredField, Taking,
 };
+use crate::resolve::inference::conditions::Tested;
 use crate::resolve::inference::matching::{Matched, Whole, in_order};
 use crate::resolve::inference::{Inference, OpenExpr, OpenField, common, positions};
 use crate::resolve::unknowns::{Inferred, Unknown, Value, Within};
@@ -94,7 +95,7 @@ impl Target {
     }
 }
 
-fn bound(pattern: Pattern<Inferred>, value: OpenExpr) -> OpenStatement {
+pub(super) fn bound(pattern: Pattern<Inferred>, value: OpenExpr) -> OpenStatement {
     match pattern.whole() {
         Whole::Unnamed => discarded(value),
         Whole::Named(local) => {
@@ -400,11 +401,14 @@ impl<'a> Inference<'a> {
                 self.loops.push(enclosing(End::Never));
                 (LoopForm::Endless, Vec::new())
             }
-            syntax::LoopForm::While(condition) => {
+            syntax::LoopForm::While(conditions) => {
                 self.loops.push(enclosing(End::Unit));
-                let bool = Inferred::Value(Value::Bool);
-                let condition = Box::new(self.typed(condition, bool)?);
-                (LoopForm::While(condition), Vec::new())
+                let Tested { conditions, bound } = self.conditions(conditions)?;
+                let form = match conditions {
+                    Some(conditions) => LoopForm::While(Box::new(conditions)),
+                    None => LoopForm::Endless,
+                };
+                (form, bound)
             }
             syntax::LoopForm::For {
                 pattern,
@@ -733,22 +737,12 @@ impl<'a> Inference<'a> {
         match &source.kind {
             syntax::Kind::Unit => Ok(Evaluated::default()),
             syntax::Kind::If {
-                condition,
+                conditions,
                 then,
                 otherwise,
             } => {
-                let bool = Inferred::Value(Value::Bool);
-                let condition = Box::new(self.typed(condition, bool)?);
                 let line = otherwise.value.as_ref().map_or(line, |value| value.line);
-                let then = self.block(then, expected)?;
-                let otherwise = self.block(otherwise, expected)?;
-                let end = self.joined(line, then.ty(), otherwise.ty())?;
-                let control = Control::If {
-                    condition,
-                    then: then.into(),
-                    otherwise: otherwise.into(),
-                };
-                Ok(Evaluated::of(control, end))
+                self.branches(line, conditions, [then, otherwise], expected)
             }
             syntax::Kind::Method {
                 receiver,

@@ -1,4 +1,5 @@
 mod changes;
+mod conditions;
 mod derived;
 mod generics;
 mod loops;
@@ -8,7 +9,7 @@ mod places;
 mod statements;
 mod tuples;
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use crate::go;
 use crate::library::{Constructor, LibraryType, Shared, TupleSize};
@@ -337,6 +338,7 @@ fn function(support: &mut Support<'_>, source: &Function) -> go::Function {
         locals: &source.locals,
         names,
         matched: HashMap::new(),
+        read: HashSet::new(),
         pointer: match source.receiver {
             Some(Receiver {
                 local,
@@ -366,6 +368,7 @@ struct Lowering<'a, 'd> {
     locals: &'a [Local<Type>],
     names: HashMap<LocalId, LocalName>,
     matched: HashMap<LocalId, go::Expr>,
+    read: HashSet<LocalId>,
     pointer: Option<LocalId>,
     scope: Scope,
     changes: Changes,
@@ -1360,7 +1363,9 @@ mod tests {
     use crate::modules::ModuleId;
     use crate::parse::parse;
     use crate::primitive::{Logical, Sign};
-    use crate::program::{Block, Control, Invoked, Let, Statement, TypeId, Usage};
+    use crate::program::{
+        Block, Checked, Condition, Control, Invoked, Let, Statement, TypeId, Usage,
+    };
     use crate::resolve::resolve;
     use std::hash::{BuildHasher, RandomState};
     use std::rc::Rc;
@@ -2555,7 +2560,13 @@ mod tests {
                 body: Block {
                     statements: vec![],
                     value: Some(Box::new(bool(Kind::Control(Control::If {
-                        condition: Box::new(bool(Kind::Local(first))),
+                        conditions: Box::new(AtLeastOne {
+                            first: Condition {
+                                before: vec![],
+                                checked: Checked::Holds(bool(Kind::Local(first))),
+                            },
+                            more: vec![],
+                        }),
                         then: branch(second),
                         otherwise: branch(third),
                     })))),
@@ -3205,7 +3216,13 @@ mod tests {
                     statements: vec![Statement::Let(Let {
                         local: second,
                         init: Some(bool(Kind::Control(Control::If {
-                            condition: Box::new(bool(Kind::Local(first))),
+                            conditions: Box::new(AtLeastOne {
+                                first: Condition {
+                                    before: vec![],
+                                    checked: Checked::Holds(bool(Kind::Local(first))),
+                                },
+                                more: vec![],
+                            }),
                             then: branch(true),
                             otherwise: branch(false),
                         }))),
@@ -3254,9 +3271,15 @@ mod tests {
             Box::new(Expr {
                 ty: ty.clone(),
                 kind: Kind::Control(Control::If {
-                    condition: Box::new(Expr {
-                        ty: Type::Bool,
-                        kind: Kind::Bool(true),
+                    conditions: Box::new(AtLeastOne {
+                        first: Condition {
+                            before: vec![],
+                            checked: Checked::Holds(Expr {
+                                ty: Type::Bool,
+                                kind: Kind::Bool(true),
+                            }),
+                        },
+                        more: vec![],
                     }),
                     then: branch(positive),
                     otherwise: branch(negative),
@@ -3388,7 +3411,13 @@ mod tests {
             value: Some(Box::new(bool(Kind::Bool(value)))),
         };
         let branches = Kind::Control(Control::If {
-            condition: Box::new(bool(local())),
+            conditions: Box::new(AtLeastOne {
+                first: Condition {
+                    before: vec![],
+                    checked: Checked::Holds(bool(local())),
+                },
+                more: vec![],
+            }),
             then: branch(true),
             otherwise: branch(false),
         });
@@ -3482,7 +3511,13 @@ mod tests {
             right: bool(Kind::Binary {
                 operator: Operator::Logical(Logical::And),
                 left: bool(Kind::Control(Control::If {
-                    condition: bool(Kind::Bool(true)),
+                    conditions: Box::new(AtLeastOne {
+                        first: Condition {
+                            before: vec![],
+                            checked: Checked::Holds(*bool(Kind::Bool(true))),
+                        },
+                        more: vec![],
+                    }),
                     then: branch(true),
                     otherwise: branch(false),
                 })),
@@ -3667,7 +3702,13 @@ mod tests {
                 body: Block {
                     statements: vec![],
                     value: Some(Box::new(bool(Kind::Control(Control::If {
-                        condition: Box::new(bool(condition)),
+                        conditions: Box::new(AtLeastOne {
+                            first: Condition {
+                                before: vec![],
+                                checked: Checked::Holds(bool(condition)),
+                            },
+                            more: vec![],
+                        }),
                         then: branch(true),
                         otherwise: branch(false),
                     })))),
@@ -3874,7 +3915,13 @@ mod tests {
         let receiver = Box::new(Expr {
             ty: str.clone(),
             kind: Kind::Control(Control::If {
-                condition: Box::new(condition),
+                conditions: Box::new(AtLeastOne {
+                    first: Condition {
+                        before: vec![],
+                        checked: Checked::Holds(condition),
+                    },
+                    more: vec![],
+                }),
                 then: branch("a"),
                 otherwise: branch("b"),
             }),

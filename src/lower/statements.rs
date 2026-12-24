@@ -135,18 +135,10 @@ impl Lowering<'_, '_> {
     fn control(&mut self, source: &Control<Type>, destination: &Destination) -> Vec<go::Statement> {
         match source {
             Control::If {
-                condition,
+                conditions,
                 then,
                 otherwise,
-            } => {
-                let Lifted { before, value } = self.value(condition);
-                let branches = go::Statement::If(Box::new(go::If {
-                    condition: value,
-                    then: self.body(then, destination),
-                    otherwise: self.body(otherwise, destination).into(),
-                }));
-                before.into_iter().chain([branches]).collect()
-            }
+            } => self.branches(conditions, then, otherwise, destination),
             Control::Match {
                 subject,
                 arms,

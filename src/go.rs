@@ -2201,6 +2201,14 @@ impl Expr {
         })
     }
 
+    pub(crate) fn is_place(&self) -> bool {
+        match self {
+            Expr::Local(_) | Expr::Pointee(_) => true,
+            Expr::Field { receiver, .. } | Expr::Unboxed(receiver) => receiver.is_place(),
+            _ => false,
+        }
+    }
+
     pub(crate) fn is_constant(&self) -> bool {
         !self.any(&|part| {
             !matches!(

@@ -380,7 +380,7 @@ pub(crate) enum Kind {
         line: usize,
     },
     If {
-        condition: Box<Expr>,
+        conditions: Box<AtLeastOne<Condition>>,
         then: Block,
         otherwise: Block,
     },
@@ -414,9 +414,21 @@ pub(crate) enum Kind {
 }
 
 #[derive(Debug, PartialEq)]
+pub(crate) enum Condition {
+    Holds(Expr),
+    Matches(Box<Matched>),
+}
+
+#[derive(Debug, PartialEq)]
+pub(crate) struct Matched {
+    pub(crate) alternatives: AtLeastOne<Pattern>,
+    pub(crate) value: Expr,
+}
+
+#[derive(Debug, PartialEq)]
 pub(crate) enum LoopForm {
     Endless,
-    While(Box<Expr>),
+    While(Box<AtLeastOne<Condition>>),
     For {
         pattern: Box<AtLeastOne<Pattern>>,
         over: Over,

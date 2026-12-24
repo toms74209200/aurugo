@@ -243,10 +243,13 @@ impl Lowering<'_, '_> {
         }
     }
 
-    pub(super) fn value_of(&self, local: LocalId) -> go::Expr {
+    pub(super) fn value_of(&mut self, local: LocalId) -> go::Expr {
         match self.matched.get(&local) {
             Some(place) if !self.names.contains_key(&local) => place.clone(),
-            _ => go::Expr::from(&self.root(local)),
+            _ => {
+                self.read.insert(local);
+                go::Expr::from(&self.root(local))
+            }
         }
     }
 

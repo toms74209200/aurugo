@@ -552,6 +552,24 @@ pub(crate) enum Taking<T, I = Integer> {
 }
 
 #[derive(Debug, PartialEq)]
+pub(crate) struct Condition<T, I = Integer> {
+    pub(crate) before: Vec<Statement<T, I>>,
+    pub(crate) checked: Checked<T, I>,
+}
+
+#[derive(Debug, PartialEq)]
+pub(crate) enum Checked<T, I = Integer> {
+    Holds(Expr<T, I>),
+    Matches(MatchedValue<T, I>),
+}
+
+#[derive(Debug, PartialEq)]
+pub(crate) struct MatchedValue<T, I = Integer> {
+    pub(crate) value: Expr<T, I>,
+    pub(crate) cases: AtLeastOne<Case<T>>,
+}
+
+#[derive(Debug, PartialEq)]
 pub(crate) struct Let<T, I = Integer> {
     pub(crate) local: LocalId,
     pub(crate) init: Option<Expr<T, I>>,
@@ -660,7 +678,7 @@ pub(crate) enum Base<T, I = Integer> {
 #[derive(Debug, PartialEq)]
 pub(crate) enum Control<T, I = Integer> {
     If {
-        condition: Box<Expr<T, I>>,
+        conditions: Box<AtLeastOne<Condition<T, I>>>,
         then: Block<T, I>,
         otherwise: Block<T, I>,
     },
@@ -680,7 +698,7 @@ pub(crate) enum Control<T, I = Integer> {
 #[derive(Debug, PartialEq)]
 pub(crate) enum LoopForm<T, I = Integer> {
     Endless,
-    While(Box<Expr<T, I>>),
+    While(Box<AtLeastOne<Condition<T, I>>>),
     For {
         variable: Option<LocalId>,
         start: Box<Expr<T, I>>,
@@ -861,6 +879,17 @@ fn needed(bindings: Vec<Binding>, read: &HashSet<LocalId>) -> Vec<Binding> {
     needed.collect()
 }
 
+fn first_binding<'a, T: 'a>(
+    bindings: &[Binding],
+    inside: impl IntoIterator<Item = &'a Inside<T>>,
+) -> Option<LocalId> {
+    let cases = inside
+        .into_iter()
+        .flat_map(|Inside { cases, .. }| cases.iter());
+    let bound = bindings.iter().map(|binding| binding.local);
+    bound.chain(cases.filter_map(Case::first_binding)).next()
+}
+
 impl<T> Inside<T> {
     fn map<U>(self, ty: &impl Fn(T) -> U, read: &HashSet<LocalId>) -> Inside<U> {
         Inside {
@@ -871,6 +900,13 @@ impl<T> Inside<T> {
 }
 
 impl<T> Pattern<T> {
+    pub(crate) fn first_binding(&self) -> Option<LocalId> {
+        match self {
+            Pattern::Anything(bindings) => bindings.first().map(|binding| binding.local),
+            Pattern::Cases(cases) => cases.iter().find_map(Case::first_binding),
+        }
+    }
+
     pub(crate) fn cases(&self) -> Vec<&Case<T>> {
         match self {
             Pattern::Anything(_) => Vec::new(),
@@ -887,6 +923,29 @@ impl<T> Pattern<T> {
 }
 
 impl<T> Case<T> {
+    pub(crate) fn inside(&self) -> Vec<&AtLeastOne<Case<T>>> {
+        match self {
+            Case::Constant(_) | Case::Range(_) => Vec::new(),
+            Case::Constructed(constructed) => match constructed.payload().map(Box::as_ref) {
+                None | Some(Pattern::Anything(_)) => Vec::new(),
+                Some(Pattern::Cases(cases)) => vec![cases],
+            },
+            Case::Variant { inside, .. } => inside.iter().map(|inside| &*inside.cases).collect(),
+            Case::Parts { inside, .. } => inside.iter().map(|inside| &*inside.cases).collect(),
+        }
+    }
+
+    pub(crate) fn first_binding(&self) -> Option<LocalId> {
+        match self {
+            Case::Constant(_) | Case::Range(_) => None,
+            Case::Constructed(constructed) => constructed.payload()?.first_binding(),
+            Case::Variant {
+                bindings, inside, ..
+            } => first_binding(bindings, inside),
+            Case::Parts { bindings, inside } => first_binding(bindings, inside.iter()),
+        }
+    }
+
     fn map<U>(self, ty: &impl Fn(T) -> U, read: &HashSet<LocalId>) -> Case<U> {
         match self {
             Case::Constant(value) => Case::Constant(value),
@@ -1175,11 +1234,11 @@ impl<T, I> Control<T, I> {
     fn fold<A>(&self, start: A, add: &impl Fn(A, &T) -> A) -> A {
         match self {
             Control::If {
-                condition,
+                conditions,
                 then,
                 otherwise,
             } => {
-                let found = then.fold(condition.fold(start, add), add);
+                let found = then.fold(conditions.fold(start, add), add);
                 otherwise.fold(found, add)
             }
             Control::Match {
@@ -1209,11 +1268,11 @@ impl<T, I> Control<T, I> {
     ) -> Control<U, J> {
         match self {
             Control::If {
-                condition,
+                conditions,
                 then,
                 otherwise,
             } => Control::If {
-                condition: Box::new(condition.map(ty, integer, read)),
+                conditions: Box::new(conditions.map(|condition| condition.map(ty, integer, read))),
                 then: then.map(ty, integer, read),
                 otherwise: otherwise.map(ty, integer, read),
             },
@@ -1242,6 +1301,51 @@ impl<T, I> Control<T, I> {
                     body: body.collect(),
                 }
             }
+        }
+    }
+}
+
+impl<T, I> AtLeastOne<Condition<T, I>> {
+    fn fold<A>(&self, start: A, add: &impl Fn(A, &T) -> A) -> A {
+        self.iter().fold(start, |found, condition| {
+            let before = condition.before.iter();
+            let found = before.fold(found, |found, statement| statement.fold(found, add));
+            let (Checked::Holds(value) | Checked::Matches(MatchedValue { value, .. })) =
+                &condition.checked;
+            value.fold(found, add)
+        })
+    }
+}
+
+impl<T, I> Condition<T, I> {
+    fn map<U, J>(
+        self,
+        ty: &impl Fn(T) -> U,
+        integer: &impl Fn(I) -> J,
+        read: &HashSet<LocalId>,
+    ) -> Condition<U, J> {
+        let before = self.before.into_iter();
+        let before = before.map(|statement| statement.map(ty, integer, read));
+        Condition {
+            before: before.collect(),
+            checked: match self.checked {
+                Checked::Holds(value) => Checked::Holds(value.map(ty, integer, read)),
+                Checked::Matches(matched) => Checked::Matches(matched.map(ty, integer, read)),
+            },
+        }
+    }
+}
+
+impl<T, I> MatchedValue<T, I> {
+    fn map<U, J>(
+        self,
+        ty: &impl Fn(T) -> U,
+        integer: &impl Fn(I) -> J,
+        read: &HashSet<LocalId>,
+    ) -> MatchedValue<U, J> {
+        MatchedValue {
+            value: self.value.map(ty, integer, read),
+            cases: self.cases.map(|case| case.map(ty, read)),
         }
     }
 }
@@ -1317,7 +1421,7 @@ impl<T, I> LoopForm<T, I> {
     fn fold<A>(&self, start: A, add: &impl Fn(A, &T) -> A) -> A {
         match self {
             LoopForm::Endless => start,
-            LoopForm::While(condition) => condition.fold(start, add),
+            LoopForm::While(conditions) => conditions.fold(start, add),
             LoopForm::For {
                 start: first, end, ..
             } => end.fold(first.fold(start, add), add),
@@ -1333,8 +1437,9 @@ impl<T, I> LoopForm<T, I> {
     ) -> LoopForm<U, J> {
         match self {
             LoopForm::Endless => LoopForm::Endless,
-            LoopForm::While(condition) => {
-                LoopForm::While(Box::new(condition.map(ty, integer, read)))
+            LoopForm::While(conditions) => {
+                let conditions = conditions.map(|condition| condition.map(ty, integer, read));
+                LoopForm::While(Box::new(conditions))
             }
             LoopForm::For {
                 variable,

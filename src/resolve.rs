@@ -1371,8 +1371,8 @@ mod tests {
     use crate::parse::parse;
     use crate::primitive::{Arithmetic, Equality, Logical, Operator, Ordering, Sign};
     use crate::program::{
-        Base, Block, Call, Callee, Constructed, Control, Expr, Failure, FieldPath, Kind, Let,
-        Local, LocalId, Statement, StrMethod, Usage,
+        Base, Block, Call, Callee, Checked, Condition, Constructed, Control, Expr, Failure,
+        FieldPath, Kind, Let, Local, LocalId, Statement, StrMethod, Usage,
     };
 
     #[test]
@@ -2378,7 +2378,13 @@ mod tests {
             value: Some(Box::new(Expr {
                 ty: Type::Bool,
                 kind: Kind::Control(Control::If {
-                    condition: Box::new(local(1)),
+                    conditions: Box::new(AtLeastOne {
+                        first: Condition {
+                            before: vec![],
+                            checked: Checked::Holds(local(1)),
+                        },
+                        more: vec![],
+                    }),
                     then,
                     otherwise: Block {
                         statements: vec![],
@@ -3866,7 +3872,13 @@ mod tests {
         let source = "fn f(a: i64) -> bool { let b = if true { 1 } else { 2 }; a == b }";
         let program = resolve(&parse(0, source).unwrap().items.into()).unwrap();
         let kind = Kind::Control(Control::If {
-            condition: Box::new(bool(true)),
+            conditions: Box::new(AtLeastOne {
+                first: Condition {
+                    before: vec![],
+                    checked: Checked::Holds(bool(true)),
+                },
+                more: vec![],
+            }),
             then: block(1),
             otherwise: block(2),
         });
