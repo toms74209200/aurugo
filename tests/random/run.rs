@@ -21,6 +21,57 @@ macro_rules! show_as_displayed {
 
 show_as_displayed!(bool u8 i8 i32 i64 usize str String);
 
+impl Show for char {
+    fn show(&self) -> String {
+        u32::from(*self).to_string()
+    }
+}
+
+macro_rules! show_floats_as_go {
+    ($($ty:ty)*) => {
+        $(impl Show for $ty {
+            fn show(&self) -> String {
+                if self.is_infinite() {
+                    return format!("{self:+}").replace("inf", "Inf");
+                }
+                let shortest = format!("{self:e}");
+                let (digits, _) = shortest.split_once('e').unwrap_or_default();
+                let digits = digits.trim_start_matches('-').replace('.', "");
+                let even = format!("{self:.*e}", digits.len().saturating_sub(1));
+                let is_same = even.parse() == Ok(*self);
+                as_go(if is_same { &even } else { &shortest })
+            }
+        })*
+    };
+}
+
+show_floats_as_go!(f32 f64);
+
+fn as_go(scientific: &str) -> String {
+    let Some((mantissa, exponent)) = scientific.split_once('e') else {
+        return scientific.to_string();
+    };
+    let exponent: i32 = exponent.parse().unwrap();
+    let (sign, digits) = match mantissa.strip_prefix('-') {
+        Some(digits) => ("-", digits.replace('.', "")),
+        None => ("", mantissa.replace('.', "")),
+    };
+    match exponent {
+        -4..0 => {
+            let zeros = "0".repeat(exponent.unsigned_abs() as usize - 1);
+            format!("{sign}0.{zeros}{digits}")
+        }
+        0..6 => {
+            let whole = exponent as usize + 1;
+            let padded = format!("{digits:0<whole$}");
+            let (whole, decimals) = padded.split_at(whole);
+            let point = if decimals.is_empty() { "" } else { "." };
+            format!("{sign}{whole}{point}{decimals}")
+        }
+        _ => format!("{mantissa}e{exponent:+03}"),
+    }
+}
+
 impl<T: Show + ?Sized> Show for &T {
     fn show(&self) -> String {
         (**self).show()

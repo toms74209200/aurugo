@@ -7,11 +7,12 @@ const DEEPEST: u32 = 5;
 const UNNAMED: usize = 1;
 const POSITIONS: [&str; 4] = ["0", "1", "2", "3"];
 const STRUCTS: usize = 6;
-const HELD: [Type; 4] = [
+const HELD: [Type; 5] = [
     Type::U8,
     Type::String,
     Type::Collection(BYTES),
     Type::Struct(0),
+    Type::F64,
 ];
 const FIELDS: [&str; 9] = [
     "a",
@@ -53,8 +54,8 @@ const OPTION_OF_BYTE: usize = ENUMS;
 const OPTION_OF_OPTION: usize = ENUMS + 1;
 const OPTION_OF_STRING: usize = ENUMS + 7;
 const RESULT_WITH_STRING: usize = ENUMS + 8;
-const WAYS: usize = ENUMS + 16;
-const LIBRARY: [Library; 19] = [
+const WAYS: usize = ENUMS + 18;
+const LIBRARY: [Library; 21] = [
     Library::Option(Type::U8),
     Library::Option(Type::Enum(OPTION_OF_BYTE)),
     Library::Option(Type::Enum(UNITS)),
@@ -71,6 +72,8 @@ const LIBRARY: [Library; 19] = [
     Library::Option(Type::Collection(BYTES)),
     Library::Result(Type::Collection(BYTES), Type::String),
     Library::Result(Type::U8, Type::Enum(DATA)),
+    Library::Option(Type::Char),
+    Library::Result(Type::F32, Type::F64),
     Library::Way(Type::U8, Type::String),
     Library::Way(Type::Collection(BYTES), Type::Bool),
     Library::Way(Type::Struct(0), Type::Enum(UNITS)),
@@ -82,7 +85,7 @@ const CONVERTED: [(Type, &str); 3] = [
 ];
 const BYTES: usize = 0;
 const OF_STRINGS: usize = 4;
-const COLLECTIONS: [Collection; 7] = [
+const COLLECTIONS: [Collection; 9] = [
     Collection::Vec(Type::U8),
     Collection::Vec(Type::Collection(BYTES)),
     Collection::Map(Type::U8, Type::Collection(BYTES)),
@@ -90,6 +93,8 @@ const COLLECTIONS: [Collection; 7] = [
     Collection::Vec(Type::String),
     Collection::Vec(Type::Struct(0)),
     Collection::Vec(Type::Enum(DATA)),
+    Collection::Vec(Type::F64),
+    Collection::Vec(Type::Char),
 ];
 const _: () = assert!(matches!(
     COLLECTIONS[OF_STRINGS],
@@ -127,6 +132,55 @@ const TEXTS: [&str; 10] = [
         ""#,
 ];
 
+const CHARACTERS: [&str; 12] = [
+    r"'\0'",
+    r"'\n'",
+    "' '",
+    r"'\''",
+    "'0'",
+    r"'\x41'",
+    "'a'",
+    "'z'",
+    "'é'",
+    "'値'",
+    r"'\u{ffff}'",
+    r"'\u{10_FFFF}'",
+];
+
+const SINGLES: [&str; 14] = [
+    "-3.4028235e38",
+    "-175812.125",
+    "-1.5",
+    "-0.0",
+    "0.0",
+    "1e-45",
+    "0.1",
+    "0.5",
+    "1.0",
+    "2.5",
+    "313797.625",
+    "8388609.0",
+    "1e21",
+    "3.402_823_5E+38",
+];
+
+const DOUBLES: [&str; 14] = [
+    "-1.7976931348623157e308",
+    "-2147483649.5",
+    "-1.5",
+    "-0.0",
+    "0.0",
+    "5e-324",
+    "0.000_01",
+    "0.1",
+    "0.5",
+    "1.005",
+    "255.99",
+    "16777217.0",
+    "9007199254740993.0",
+    "1E+21",
+];
+
 const NUMBERS: [i64; 13] = [
     i64::MIN,
     -70_000,
@@ -143,7 +197,7 @@ const NUMBERS: [i64; 13] = [
     i64::MAX - 1,
 ];
 
-const CONSTANTS: [&str; 10] = [
+const CONSTANTS: [&str; 17] = [
     "100",
     "300i32",
     "-1i32",
@@ -153,6 +207,13 @@ const CONSTANTS: [&str; 10] = [
     "!5i16",
     "(1 & 3 | 0x1f0)",
     "7u8 as i8",
+    "'値'",
+    "'\\u{7f}'",
+    "-129.99",
+    "3e9f32",
+    "(0.1f32 + 0.2) as f64",
+    "(0.0 / 0.0)",
+    "(-1.0f32 / 0.0)",
     "true",
 ];
 
@@ -293,6 +354,9 @@ enum Type {
     I32,
     I64,
     Usize,
+    F32,
+    F64,
+    Char,
     Str,
     String,
     Struct(usize),
@@ -347,17 +411,21 @@ impl Library {
 }
 
 impl Type {
-    const BASIC: [Type; 8] = [
+    const BASIC: [Type; 11] = [
         Type::Bool,
         Type::U8,
         Type::I8,
         Type::I32,
         Type::I64,
         Type::Usize,
+        Type::F32,
+        Type::F64,
+        Type::Char,
         Type::Str,
         Type::String,
     ];
     const INTEGERS: [Type; 5] = [Type::U8, Type::I8, Type::I32, Type::I64, Type::Usize];
+    const FLOATS: [Type; 2] = [Type::F32, Type::F64];
 
     fn all() -> Vec<Type> {
         let structs = (0..STRUCTS + HELD.len()).map(Type::Struct);
@@ -380,6 +448,9 @@ impl Type {
             Type::I32 => "i32".to_string(),
             Type::I64 => "i64".to_string(),
             Type::Usize => "usize".to_string(),
+            Type::F32 => "f32".to_string(),
+            Type::F64 => "f64".to_string(),
+            Type::Char => "char".to_string(),
             Type::Str => "&'static str".to_string(),
             Type::String => "String".to_string(),
             Type::Struct(id) => match id.checked_sub(STRUCTS) {
@@ -415,6 +486,9 @@ impl Type {
             Type::I32 => "int32".to_string(),
             Type::I64 => "int64".to_string(),
             Type::Usize => "uint".to_string(),
+            Type::F32 => "float32".to_string(),
+            Type::F64 => "float64".to_string(),
+            Type::Char => "rune".to_string(),
             Type::Str | Type::String => "string".to_string(),
             Type::Struct(id) => match id.checked_sub(STRUCTS) {
                 None => format!("sample.S{id}"),
@@ -951,6 +1025,8 @@ impl Generator {
                     format!("{name} - 0")
                 }
                 (Type::I64, 1) => format!("0 + {name}"),
+                (Type::F32 | Type::F64, 0) => format!("{name} - 0.0"),
+                (Type::F32 | Type::F64, 1) => format!("-0.0 + {name}"),
                 _ => self.copied_from_reference(*ty, name),
             };
             format!("let {name} = {value}; ")
@@ -972,6 +1048,26 @@ impl Generator {
         match copies.is_empty() {
             true => condition,
             false => format!("{{ {copies}{condition} }}"),
+        }
+    }
+
+    fn range_of_ordered(&mut self, ty: Type, ordered: &[&str]) -> String {
+        let ordered = ordered.iter().filter(|text| **text != "-0.0");
+        let ordered: Vec<&str> = ordered.copied().collect();
+        let start = self.below(ordered.len() - 1);
+        let end = start + 1 + self.below(ordered.len() - 1 - start);
+        let (start, end) = (ordered[start], ordered[end]);
+        let suffix = match ty {
+            Type::Char => String::new(),
+            _ => self.one_of(&["", &ty.in_rust()]).to_string(),
+        };
+        match self.below(6) {
+            0 => format!("{start}{suffix}.."),
+            1 => format!("..={end}{suffix}"),
+            2 => format!("..{end}"),
+            3 => format!("{start}..{end}{suffix}"),
+            4 => format!("{start}{suffix}..={start}"),
+            _ => format!("{start}{suffix}..={end}"),
         }
     }
 
@@ -1070,6 +1166,14 @@ impl Generator {
             (5 | 6, Type::U8 | Type::I8 | Type::I32 | Type::I64 | Type::Usize, _) => {
                 (self.range(ty), vec![], names)
             }
+            (5..=7, Type::F32 | Type::F64 | Type::Char, _) => {
+                let ordered: &[&str] = match ty {
+                    Type::F32 => &SINGLES,
+                    Type::F64 => &DOUBLES,
+                    _ => &CHARACTERS,
+                };
+                (self.range_of_ordered(ty, ordered), vec![], names)
+            }
             (_, Type::Struct(id), _) if depth > 0 => {
                 let types = self.structs[id].clone().into_iter();
                 let start = (vec![], vec![], names);
@@ -1083,10 +1187,12 @@ impl Generator {
                 (self.parts(id, &patterns), bindings, names)
             }
             (_, Type::Str, _) => (self.one_of(&TEXTS).to_string(), vec![], names),
-            (_, Type::Bool | Type::U8 | Type::I8 | Type::I32 | Type::I64 | Type::Usize, _) => {
+            (_, Type::Bool | Type::Char, _)
+            | (_, Type::F32 | Type::F64, _)
+            | (_, Type::U8 | Type::I8 | Type::I32 | Type::I64 | Type::Usize, _) => {
                 let literals = self.one_of(&[Literals::WithSuffix, Literals::TypedByContext]);
                 let literals = match ty {
-                    Type::Bool => Literals::TypedByContext,
+                    Type::Bool | Type::Char => Literals::TypedByContext,
                     _ => literals,
                 };
                 (self.leaf(ty, literals, &vec![]), vec![], names)
@@ -1435,6 +1541,9 @@ impl Generator {
                 "=", "=", "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=", "<<=", ">>=",
             ]),
             false if ty == Type::Bool => self.one_of(&["=", "=", "&=", "|=", "^="]),
+            false if Type::FLOATS.contains(&ty) => {
+                self.one_of(&["=", "=", "+=", "-=", "*=", "/=", "%="])
+            }
             false => "=",
         };
         let value = match operator {
@@ -1445,9 +1554,14 @@ impl Generator {
     }
 
     fn change_of_text(&mut self, place: &str, scope: &Scope, depth: u32) -> String {
-        let form = self.below(5);
+        let form = self.below(6);
         if form == 0 {
             return format!("{place}.clear()");
+        }
+        if form == 5 {
+            let scope = while_borrowed(scope);
+            let added = self.expr(Type::Char, Literals::TypedByContext, &scope, depth);
+            return format!("{place}.push({added})");
         }
         let added = self.added_text(&while_borrowed(scope), depth);
         match form {
@@ -1467,8 +1581,10 @@ impl Generator {
     }
 
     fn displayed(&mut self, scope: &Scope, depth: u32) -> String {
-        let ty = match self.below(4) {
-            0 => Type::Bool,
+        let ty = match self.below(8) {
+            0 | 1 => Type::Bool,
+            2 => Type::Char,
+            3 | 4 => self.one_of(&Type::FLOATS),
             _ => self.one_of(&Type::INTEGERS),
         };
         match self.below(3) {
@@ -1491,9 +1607,12 @@ impl Generator {
             0 => (first, &read_only),
             _ => (format!("{{ let value = {first}; value }}"), scope),
         };
-        let second = match self.below(3) {
-            0 => self.expr(Type::Bool, typed, scope_of_second, depth),
-            _ => self.one_of(&TEXTS).to_string(),
+        let (type_of_second, second) = match self.below(3) {
+            0 => {
+                let value = self.expr(Type::Bool, typed, scope_of_second, depth);
+                (Type::Bool, value)
+            }
+            _ => (Type::Str, self.one_of(&TEXTS).to_string()),
         };
         let width = match self.below(4) {
             0 => self.expr(Type::Usize, typed, &read_only, depth),
@@ -1501,19 +1620,28 @@ impl Generator {
         };
         let [before, between, after] =
             [(); 3].map(|()| self.one_of(&["", "", " ", "5% ", "{{", "}}", "é\\n"]));
-        let [first_padding, second_padding] = [(); 2].map(|()| {
+        let (places, types) = match self.below(3) {
+            0 => (["", ""], [ty, type_of_second]),
+            1 => (["1", "0"], [type_of_second, ty]),
+            _ => (["0", "1"], [ty, type_of_second]),
+        };
+        let [first_form, second_form] = types.map(|ty| {
             let alignment = self.one_of(&["", "", "<", "^", ">", "*<", "é^", "0>"]);
             let zeros = self.one_of(&["", "", "0"]);
             let width = self.one_of(&["1", "4", "9", "width$"]);
-            match self.below(2) {
-                0 => String::new(),
-                _ => format!(":{alignment}{zeros}{width}"),
+            let precision = match ty {
+                Type::Bool | Type::Char => "",
+                _ => self.one_of(&["", ".0", ".1", ".2", ".20"]),
+            };
+            match (self.below(2), precision) {
+                (0, "") => String::new(),
+                (0, _) => format!(":{precision}"),
+                _ => format!(":{alignment}{zeros}{width}{precision}"),
             }
         });
-        let places = self.one_of(&[["", ""], ["1", "0"], ["0", "1"]]);
         let [first_place, second_place] = places;
         format!(
-            "\"{before}{{{first_place}{first_padding}}}{between}{{{second_place}{second_padding}}}{after}{{width}}\", \
+            "\"{before}{{{first_place}{first_form}}}{between}{{{second_place}{second_form}}}{after}{{width}}\", \
              {first}, {second}, width = {width}"
         )
     }
@@ -1906,7 +2034,23 @@ impl Generator {
 
     fn unit(&mut self, scope: &Scope, depth: u32) -> String {
         let typed = Literals::TypedByContext;
-        match self.below(20) {
+        match self.below(24) {
+            22 | 23 => {
+                let ty = self.one_of(&Type::BASIC[1..9]);
+                self.calls += 1;
+                let (name, call) = (ty.in_names(), self.calls);
+                let value = self.cast(ty, scope, depth.min(2));
+                format!("{{ trace_{name}({call}, {value}); }}")
+            }
+            20 | 21 => {
+                let added = self.expr(Type::Char, typed, scope, depth.min(2));
+                let shown = self.displayed(scope, depth.min(2));
+                self.calls += 1;
+                format!(
+                    "{{ let mut shown = {shown}; shown.push({added}); trace_owned({}, shown); }}",
+                    self.calls
+                )
+            }
             18 | 19 => {
                 let ty = self.one_of(&Type::BASIC[..6]);
                 self.calls += 1;
@@ -1917,7 +2061,7 @@ impl Generator {
                 )
             }
             17 => {
-                let ty = self.one_of(&Type::INTEGERS);
+                let ty = self.one_of(&Type::BASIC[1..9]);
                 let message = self.message(ty, scope, depth);
                 format!("{}!({message})", self.one_of(&["print", "println"]))
             }
@@ -2058,9 +2202,24 @@ impl Generator {
     }
 
     fn left_open(&mut self) -> String {
-        let [start, other] = [(); 2].map(|()| self.one_of(&LIMITS));
-        let [first, second] = [(); 2]
-            .map(|()| self.one_of(&["+ 1", "- 1", "- 2", "* 2", "/ -1", "^ 5", "& 6", ">> 1u8"]));
+        let (numbers, changes): (Vec<String>, &[&str]) = match self.below(3) {
+            0 => {
+                let numbers = DOUBLES.map(String::from).to_vec();
+                (
+                    numbers,
+                    &["+ 0.1", "- 1e21", "* -2.5", "/ 0.0", "/ -3.0", "% 0.7"],
+                )
+            }
+            _ => {
+                let numbers = LIMITS.map(|limit| limit.to_string()).to_vec();
+                (
+                    numbers,
+                    &["+ 1", "- 1", "- 2", "* 2", "/ -1", "^ 5", "& 6", ">> 1u8"],
+                )
+            }
+        };
+        let [start, other] = [(); 2].map(|()| numbers[self.below(numbers.len())].clone());
+        let [first, second] = [(); 2].map(|()| self.one_of(changes));
         let turns = 1 + self.below(3);
         let value = match self.below(3) {
             0 => format!(
@@ -2239,22 +2398,28 @@ impl Generator {
 
     fn cast(&mut self, ty: Type, scope: &Scope, depth: u32) -> String {
         let written = ty.in_rust();
-        if self.below(6) == 0 {
+        if self.below(6) == 0 && Type::INTEGERS.contains(&ty) {
             let constant = self.one_of(&CONSTANTS);
             return format!("({constant} as {written})");
         }
         let units = [UNITS, NUMBERED, NUMBERED].map(Type::Enum);
-        let others = [Type::Bool].into_iter().chain(units);
-        let from: Vec<Type> = Type::INTEGERS.into_iter().chain(others).collect();
+        let others = [Type::Bool, Type::Char].into_iter().chain(units);
+        let floats = [Type::FLOATS, Type::FLOATS].concat();
+        let (from, between): (Vec<Type>, &[&str]) = match ty {
+            Type::Char => (vec![Type::U8], &["u8"]),
+            Type::F32 | Type::F64 => ([&Type::INTEGERS[..], &floats].concat(), &WIDTHS),
+            _ if self.below(3) == 0 => (floats, &["f32", "f64", "u16", "i16", "u32", "u64"]),
+            _ => (Type::INTEGERS.into_iter().chain(others).collect(), &WIDTHS),
+        };
         let from = self.one_of(&from);
         let operand = self.expr(from, Literals::WithSuffix, scope, depth);
         let operand = match from {
-            Type::I32 if !NAMES.contains(&operand.as_str()) => {
-                format!("{{ let value: i32 = {operand}; value }}")
+            Type::I32 | Type::F64 if !NAMES.contains(&operand.as_str()) => {
+                format!("{{ let value: {} = {operand}; value }}", from.in_rust())
             }
             _ => operand,
         };
-        let [first, second] = [(); 2].map(|()| self.one_of(&WIDTHS));
+        let [first, second] = [(); 2].map(|()| self.one_of(between));
         match self.below(6) {
             0 | 1 => format!("({operand} as {written})"),
             2 => format!("{{ let value: {written} = {operand} as _; value }}"),
@@ -2454,6 +2619,7 @@ impl Generator {
             (15 | 16, Type::U8 | Type::I8 | Type::I32 | Type::I64 | Type::Usize) => {
                 self.cast(ty, scope, depth)
             }
+            (15 | 16, Type::F32 | Type::F64) | (13..=20, Type::Char) => self.cast(ty, scope, depth),
             (17 | 20, Type::U8 | Type::I8 | Type::I32 | Type::I64 | Type::Usize) => {
                 self.bits(ty, literals, scope, depth)
             }
@@ -2471,14 +2637,21 @@ impl Generator {
             (20, Type::Bool) => self.comparison_of_definitions(scope, depth),
             (13, Type::Bool) => format!("!{}", self.expr(ty, typed, scope, depth)),
             (14, Type::Bool) => {
-                let operand = self.one_of(&Type::INTEGERS);
+                let operand = match self.below(8) {
+                    0 => Type::Char,
+                    1..=3 => self.one_of(&Type::FLOATS),
+                    _ => self.one_of(&Type::INTEGERS),
+                };
                 let left = self.expr(operand, Literals::WithSuffix, scope, depth);
                 let operator = self.one_of(&["==", "!=", "<", "<=", ">", ">="]);
                 let right = self.expr(operand, typed, scope, depth);
                 match self.below(3) {
-                    0 => {
+                    0 if operand != Type::Char => {
                         let more = self.expr(operand, typed, scope, depth.min(1));
-                        let bitwise = self.one_of(&["&", "|", "^"]);
+                        let bitwise = match Type::FLOATS.contains(&operand) {
+                            true => self.one_of(&["+", "-", "*", "/", "%"]),
+                            false => self.one_of(&["&", "|", "^"]),
+                        };
                         format!("({left} {bitwise} {more} {operator} {right})")
                     }
                     _ => format!("({left} {operator} {right})"),
@@ -2502,6 +2675,17 @@ impl Generator {
             (15, Type::Bool) => self.comparison_of_text(scope, depth),
             (16, Type::Bool) => format!("{}.is_empty()", self.text(scope, depth)),
             (14.., Type::Usize) => format!("{}.len()", self.text(scope, depth)),
+            (17, Type::F32 | Type::F64) => {
+                let suffix = match literals {
+                    Literals::WithSuffix => ty.in_rust(),
+                    _ => String::new(),
+                };
+                let number = self.one_of(&["0.0", "0.0", "1.0", "-1.0"]);
+                format!("({number}{suffix} / 0.0)")
+            }
+            (13, Type::F32 | Type::F64) => {
+                format!("-{}", self.expr(ty, literals, scope, depth))
+            }
             (13, Type::U8 | Type::I8 | Type::I32 | Type::I64 | Type::Usize) => {
                 let operator = match ty {
                     Type::U8 | Type::Usize => "!",
@@ -2529,7 +2713,7 @@ impl Generator {
                     _ => format!("({left} {operator} {right})"),
                 }
             }
-            (_, Type::U8 | Type::I8 | Type::I32 | Type::I64) => {
+            (_, Type::U8 | Type::I8 | Type::I32 | Type::I64 | Type::F32 | Type::F64) => {
                 let left = self.expr(ty, literals, scope, depth);
                 let operator = self.one_of(&["+", "-", "*", "/", "%"]);
                 let right = self.expr(ty, typed, scope, depth);
@@ -2566,6 +2750,9 @@ impl Generator {
             | Type::I32
             | Type::I64
             | Type::Usize
+            | Type::F32
+            | Type::F64
+            | Type::Char
             | Type::Str
             | Type::String => {
                 let [first, second] = [(); 2].map(|()| self.expr(ty, typed, scope, depth));
@@ -2811,6 +2998,12 @@ impl Generator {
         match ty {
             Type::Unit => self.assignment(scope, 0),
             Type::Bool => self.one_of(&["true", "false"]).to_string(),
+            Type::Char => self.one_of(&CHARACTERS).to_string(),
+            Type::F32 => format!("{}{suffix}", self.one_of(&SINGLES)),
+            Type::F64 => {
+                let suffix = self.one_of(&["", "", &suffix]);
+                format!("{}{suffix}", self.one_of(&DOUBLES))
+            }
             Type::Str => self.one_of(&TEXTS).to_string(),
             Type::String => match self.below(6) {
                 0 => "String::new()".to_string(),
@@ -2878,7 +3071,8 @@ fn without(scope: &Scope, name: &str) -> Scope {
 fn while_borrowed(scope: &Scope) -> Scope {
     let variables = scope.iter().map(|(name, ty, access)| {
         let access = match ty {
-            Type::Bool | Type::U8 | Type::I8 | Type::I32 | Type::I64 | Type::Usize => *access,
+            Type::Bool | Type::Char | Type::F32 | Type::F64 => *access,
+            Type::U8 | Type::I8 | Type::I32 | Type::I64 | Type::Usize => *access,
             _ => Access::ReadOnly,
         };
         (*name, *ty, access)

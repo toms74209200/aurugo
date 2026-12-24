@@ -54,7 +54,7 @@ compare() {
 	go=$?
 	[ "$rust" -eq 0 ] || return "$rust"
 	[ "$go" -eq 0 ] || return "$go"
-	if ! diff -U 5 "$1/expected.txt" "$1/actual.txt"; then
+	if ! diff --text -U 5 "$1/expected.txt" "$1/actual.txt"; then
 		echo "FAIL Go gives other results or another order of calls than rustc"
 		return 1
 	fi
