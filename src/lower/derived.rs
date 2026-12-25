@@ -191,7 +191,6 @@ impl Support<'_> {
 
     fn plain(&mut self, derived: Derived, of: &Type) -> go::Derivation {
         let argument = || Some(ty(self.named, of));
-        let refused_by_go = (HelperName::DebugUnit, None);
         let (helper, of) = match (derived, of) {
             (Derived::Clone, _) => (HelperName::Itself, argument()),
             (Derived::Equality, _) => (HelperName::Same, argument()),
@@ -200,11 +199,11 @@ impl Support<'_> {
             (Derived::Debug, Type::Float(_)) => (HelperName::DebugFloat, argument()),
             (Derived::Debug, Type::Char) => (HelperName::DebugChar, None),
             (Derived::Debug, Type::Str | Type::String) => (HelperName::DebugString, None),
-            (Derived::Debug, Type::Unit) => (HelperName::DebugUnit, None),
             (Derived::Debug, Type::Reference(to)) => return self.plain(derived, to),
             (
                 Derived::Debug,
-                Type::Parameter(_)
+                Type::Unit
+                | Type::Parameter(_)
                 | Type::Defined(..)
                 | Type::Object(_)
                 | Type::MutableReference(_)
@@ -217,7 +216,7 @@ impl Support<'_> {
                 | Type::Tuple(_)
                 | Type::Function { .. }
                 | Type::Iterator(..),
-            ) => refused_by_go,
+            ) => (HelperName::DebugUnit, None),
         };
         self.helpers.insert(helper);
         go::Derivation::Plain { helper, of }

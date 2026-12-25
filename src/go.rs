@@ -1848,7 +1848,7 @@ func (f debugFormat) joined(start string, parts []string, end string) string {
             HelperName::EscapeChar => (
                 "returns a character, or what Rust writes for it where it cannot be seen.",
                 r#"(c rune) string {
-	i, isEnd := slices.BinarySearch(escapedRunes, c)
+	i, isListed := slices.BinarySearch(escapedRunes, c)
 	switch {
 	case c == 0:
 		return `\0`
@@ -1860,7 +1860,7 @@ func (f debugFormat) joined(start string, parts []string, end string) string {
 		return `\r`
 	case c == '"' || c == '\'' || c == '\\':
 		return `\` + string(c)
-	case (i%2 == 0) == isEnd:
+	case (i%2 == 0) == isListed:
 		return fmt.Sprintf(`\u{%x}`, c)
 	default:
 		return string(c)
