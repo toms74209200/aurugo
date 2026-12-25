@@ -292,6 +292,7 @@ pub(crate) struct Segment {
 
 #[derive(Debug, PartialEq)]
 pub(crate) struct Block {
+    pub(crate) uses: Vec<Use>,
     pub(crate) statements: Vec<Statement>,
     pub(crate) value: Option<Box<Expr>>,
 }

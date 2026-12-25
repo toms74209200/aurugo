@@ -35,7 +35,7 @@ use crate::resolve::inference::postponed::{Assumed, Calculation, Compared, Compa
 use crate::resolve::inference::references::{Bound, dereference, unboxed};
 use crate::resolve::inference::statements::{Enclosing, End, Evaluated};
 use crate::resolve::inference::unsettled::Unsettled;
-use crate::resolve::names::{FreeFunction, NamedItem, Namespace};
+use crate::resolve::names::{BlockNames, FreeFunction, NamedItem, Namespace, Scope};
 use crate::resolve::unknowns::{
     Demand, Inferred, Mismatch, Origin, Slot, Slots, TupleSlots, Unknown, Unknowns, Unsolved,
     Value, Within,
@@ -248,6 +248,7 @@ enum MethodOf<'a> {
 struct Inference<'a> {
     items: &'a Items<'a>,
     types: Types<'a>,
+    blocks: Vec<BlockNames>,
     parameters: &'a [BoundedParameter],
     provided_for: Option<Value>,
     locals: Vec<(String, Inferred)>,
@@ -379,6 +380,7 @@ pub(super) fn function<'a>(
             parameters: inside,
             ..items.types.at(*written_in)
         },
+        blocks: Vec::new(),
         parameters: inside,
         provided_for: implementor.map(|ty| unknowns.behind(ty).1),
         locals,
@@ -661,6 +663,18 @@ impl<'a> Inference<'a> {
         }
     }
 
+    fn types(&self) -> Types<'_> {
+        let blocks = &self.blocks;
+        let scope = Scope {
+            blocks,
+            ..self.types.scope
+        };
+        Types {
+            scope,
+            ..self.types
+        }
+    }
+
     fn written(
         &mut self,
         (item, name): (&NamedItem, &syntax::QualifiedName),
@@ -670,7 +684,7 @@ impl<'a> Inference<'a> {
         let ty = match self.types.own {
             Some(own) if name.is_own() => Some(Type::Defined(own.ty, own.arguments.to_vec())),
             _ if arguments.is_empty() => return Ok(None),
-            _ => type_of_item(self.types, item, name, arguments)?,
+            _ => type_of_item(self.types(), item, name, arguments)?,
         };
         let ty = ty.ok_or_else(|| {
             let construct = "type";
@@ -738,7 +752,7 @@ impl<'a> Inference<'a> {
         expected: Option<Inferred>,
     ) -> Result<Option<(Value, OpenVariant)>, Error> {
         let last = path.last.name.text.as_str();
-        let (written, meant) = match self.types.target(namespace, path) {
+        let (written, meant) = match self.types().target(namespace, path) {
             PathTarget::Item(item) => {
                 let qualifier = path.qualifier().into_iter();
                 let written = syntax::QualifiedName {
@@ -840,7 +854,7 @@ impl<'a> Inference<'a> {
             return None;
         };
         let name = path.last.name.text.as_str();
-        let reached = match self.types.target(Namespace::Values, path) {
+        let reached = match self.types().target(Namespace::Values, path) {
             PathTarget::Item(NamedItem::Function(FreeFunction(index))) => {
                 ByPath::Function(&self.items.functions[index])
             }
@@ -939,7 +953,7 @@ impl<'a> Inference<'a> {
             return misfit();
         }
         for (written, slot) in called.arguments.iter().zip(named) {
-            let written = ty(self.types, written)?;
+            let written = ty(self.types(), written)?;
             let written = self.unknowns.declared(line, &written, Within::Function);
             self.same(line, slot, written)?;
         }
@@ -1470,7 +1484,7 @@ impl<'a> Inference<'a> {
             syntax::Fields::Named(_) => Namespace::Types,
             syntax::Fields::Unit | syntax::Fields::Tuple(_) => Namespace::Values,
         };
-        if let PathTarget::Inside(item, of) = self.types.target(namespace, path)
+        if let PathTarget::Inside(item, of) = self.types().target(namespace, path)
             && let syntax::Fields::Tuple(arguments) = fields
             && path.last.arguments.is_empty()
         {
@@ -1534,7 +1548,8 @@ impl<'a> Inference<'a> {
                     return Ok(Expr { ty, kind });
                 }
                 (NamedItem::Library(_), "default", [])
-                    if let Some(ty) = type_of_item(self.types, &item, &of.name, &of.arguments)? =>
+                    if let Some(ty) =
+                        type_of_item(self.types(), &item, &of.name, &of.arguments)? =>
                 {
                     let ty = self.unknowns.declared(line, &ty, Within::Function);
                     return Ok(self.default(line, ty));
@@ -1553,7 +1568,7 @@ impl<'a> Inference<'a> {
             }
         }
         if let (PathTarget::Item(NamedItem::Defined(id)), syntax::Fields::Unit) =
-            (self.types.target(namespace, path), fields)
+            (self.types().target(namespace, path), fields)
             && let (_, definition) = self.types.definitions[id.0]
             && let syntax::Content::Struct(syntax::Fields::Tuple(_)) = definition.content
         {
@@ -1737,7 +1752,7 @@ impl<'a> Inference<'a> {
             syntax::Kind::Tuple(sources) => self.tuple(line, sources, expected),
             syntax::Kind::Local(name) => {
                 let Some(id) = self.local(name) else {
-                    return match self.types.named(Namespace::Values, &[name]) {
+                    return match self.types().named(Namespace::Values, &[name]) {
                         NamedItem::Module(_) => unsupported("name", name),
                         NamedItem::Library(library) if Constructor::new(&library).is_none() => {
                             unsupported("name", name)
@@ -1841,7 +1856,7 @@ impl<'a> Inference<'a> {
                 let ty = match target {
                     None => self.unknowns.open(line),
                     Some(target) => {
-                        let target = ty(self.types, target)?;
+                        let target = ty(self.types(), target)?;
                         self.unknowns.declared(line, &target, Within::Function)
                     }
                 };

@@ -24,13 +24,13 @@ use crate::resolve::generics::{
     function_type, grouped, growing, in_keys, mentions, raised, spread,
 };
 use crate::resolve::inference::{Itself, Resolved, TypedMethod};
-use crate::resolve::names::{NamedItem, Names, Namespace};
+use crate::resolve::names::{NamedItem, Names, Namespace, Scope};
 use crate::syntax;
 
 #[derive(Clone, Copy)]
 struct Types<'a> {
     names: &'a Names<'a>,
-    module: ModuleId,
+    scope: Scope<'a>,
     definitions: &'a [(ModuleId, &'a syntax::Definition)],
     written_traits: &'a [WrittenTrait<'a>],
     parameters: &'a [BoundedParameter],
@@ -53,13 +53,14 @@ enum PathTarget<'p> {
 
 impl<'a> Types<'a> {
     fn at(self, module: ModuleId) -> Self {
-        Types { module, ..self }
+        let scope = module.into();
+        Types { scope, ..self }
     }
 
     fn named(&self, namespace: Namespace, path: &[&str]) -> NamedItem {
         match self.own {
             Some(own) if path == ["Self"] => NamedItem::Defined(own.ty),
-            _ => self.names.item(self.module, namespace, path),
+            _ => self.names.item(self.scope, namespace, path),
         }
     }
 
@@ -84,11 +85,19 @@ impl<'a> Types<'a> {
     }
 
     fn parameter(&self, name: &syntax::QualifiedName) -> Option<ParameterId> {
+        if self.is_used_in_block(name) {
+            return None;
+        }
         let mut parameters = self.parameters.iter();
         let found = parameters.position(|parameter| {
             matches!(&parameter.name, ParameterName::Named(other) if name.segments() == [other])
         });
         found.map(ParameterId)
+    }
+
+    fn is_used_in_block(&self, name: &syntax::QualifiedName) -> bool {
+        let block = self.scope.block_with(Namespace::Types, &name.to_string());
+        block.is_some()
     }
 
     fn implementor(&self, of: &syntax::Pattern, bounds: &[syntax::Bound]) -> Result<Type, Error> {
@@ -559,7 +568,7 @@ pub(crate) fn resolve(modules: &Modules) -> Result<Program, Error> {
     let written_traits = associated::written(&known, &source)?;
     let types = Types {
         names: &known,
-        module: ModuleId::ROOT,
+        scope: ModuleId::ROOT.into(),
         definitions: &source.definitions,
         written_traits: &written_traits,
         parameters: &[],
@@ -1531,6 +1540,7 @@ fn value_type(
     let mut functions = types.functions.iter();
     if let Some((_, function)) = functions.find(|(named, _)| name.segments() == [*named])
         && arguments.is_empty()
+        && !types.is_used_in_block(name)
     {
         return Ok(Some(function.clone()));
     }

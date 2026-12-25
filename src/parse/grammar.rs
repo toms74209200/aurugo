@@ -43,8 +43,7 @@ pub(crate) fn file(input: Input<'_>) -> Parsed<'_, File> {
 }
 
 fn items(input: Input<'_>) -> Parsed<'_, File> {
-    let used = (keyword("use"), used, symbol(";"));
-    let used = sequence(used, |(_, uses, _)| Item::Use(uses));
+    let used = map(uses, Item::Use);
     let end = expecting(AN_ITEM, symbol("}"));
     let here = (symbol("{"), nested(items), end);
     let here = sequence(here, |(_, file, _)| ModuleBody::Here(file));
@@ -122,6 +121,11 @@ enum Beyond {
 enum AfterUsed {
     Beyond(Vec<Beyond>),
     As(Imported),
+}
+
+fn uses(input: Input<'_>) -> Parsed<'_, Vec<Use>> {
+    let uses = (keyword("use"), used, symbol(";"));
+    sequence(uses, |(_, uses, _)| uses)(input)
 }
 
 fn used(input: Input<'_>) -> Parsed<'_, Vec<Use>> {
@@ -806,6 +810,28 @@ enum End {
     Block,
 }
 
+enum Part {
+    Uses(Vec<Use>),
+    Statement(Box<Statement>),
+}
+
+impl From<(Vec<Part>, Option<Box<Expr>>)> for Block {
+    fn from((parts, value): (Vec<Part>, Option<Box<Expr>>)) -> Self {
+        let block = Block {
+            uses: Vec::new(),
+            statements: Vec::new(),
+            value,
+        };
+        parts.into_iter().fold(block, |mut block, part| {
+            match part {
+                Part::Uses(uses) => block.uses.extend(uses),
+                Part::Statement(statement) => block.statements.push(*statement),
+            }
+            block
+        })
+    }
+}
+
 fn block(input: Input<'_>) -> Parsed<'_, Block> {
     let ty = sequence((symbol(":"), ty), |(_, ty)| ty);
     let otherwise = sequence((keyword("else"), block), |(_, otherwise)| otherwise);
@@ -821,7 +847,8 @@ fn block(input: Input<'_>) -> Parsed<'_, Block> {
         ),
         |(_, pattern, ty, init, _)| {
             let pattern = Box::new(pattern);
-            ControlFlow::Continue(Statement::Let(Let { pattern, ty, init }))
+            let binding = Statement::Let(Let { pattern, ty, init });
+            ControlFlow::Continue(Part::Statement(Box::new(binding)))
         },
     );
     let end = either((
@@ -830,7 +857,9 @@ fn block(input: Input<'_>) -> Parsed<'_, Block> {
     ));
     let end = expecting("}", end);
     let ended = |(expr, end)| match end {
-        End::Statement => ControlFlow::Continue(Statement::Expression(expr)),
+        End::Statement => {
+            ControlFlow::Continue(Part::Statement(Box::new(Statement::Expression(expr))))
+        }
         End::Block => ControlFlow::Break(Some(Box::new(expr))),
     };
     let members = sequence((steps_after_block, ahead(&end)), |(steps, ())| steps);
@@ -838,18 +867,17 @@ fn block(input: Input<'_>) -> Parsed<'_, Block> {
     let whole = sequence(
         (chain(whole, steps, member), optional(&end)),
         |(expr, end)| match end {
-            None => ControlFlow::Continue(Statement::Unit(expr)),
+            None => ControlFlow::Continue(Part::Statement(Box::new(Statement::Unit(expr)))),
             Some(end) => ended((expr, end)),
         },
     );
     let value = sequence((expr, &end), ended);
     let empty = map(symbol("}"), |()| ControlFlow::Break(None));
-    let item = expecting("an expression", either((empty, binding, whole, value)));
+    let uses = map(uses, |uses| ControlFlow::Continue(Part::Uses(uses)));
+    let item = either((empty, uses, binding, whole, value));
+    let item = expecting("an expression", item);
     let items = nested(until_break(item));
-    let block = sequence((symbol("{"), items), |(_, (statements, value))| Block {
-        statements,
-        value,
-    });
+    let block = sequence((symbol("{"), items), |(_, parts)| Block::from(parts));
     block(input)
 }
 
@@ -1171,12 +1199,14 @@ fn pattern(input: Input<'_>) -> Parsed<'_, Pattern> {
 
 fn condition(input: Input<'_>) -> Parsed<'_, Kind> {
     let chained = sequence((line, condition), |(line, kind)| Block {
+        uses: Vec::new(),
         statements: Vec::new(),
         value: Some(Box::new(Expr { line, kind })),
     });
     let otherwise = nested(either((chained, block)));
     let otherwise = sequence((keyword("else"), otherwise), |(_, otherwise)| otherwise);
     let nothing = || Block {
+        uses: Vec::new(),
         statements: Vec::new(),
         value: None,
     };

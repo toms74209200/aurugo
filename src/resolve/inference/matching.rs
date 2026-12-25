@@ -653,7 +653,7 @@ impl Inference<'_> {
                 });
             }
             syntax::PatternForm::Binding(name) => {
-                let is_case = match self.types.named(Namespace::Values, &[name]) {
+                let is_case = match self.types().named(Namespace::Values, &[name]) {
                     NamedItem::Library(library) => Constructor::new(&library).is_some(),
                     NamedItem::Variant(..) | NamedItem::Defined(_) => true,
                     NamedItem::Module(_) | NamedItem::Trait(_) | NamedItem::Function(_) => false,

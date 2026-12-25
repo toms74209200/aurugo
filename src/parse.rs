@@ -90,6 +90,7 @@ mod tests {
                 result: Some(Type::Value(Box::new(named(1, "bool")))),
             },
             body: Block {
+                uses: vec![],
                 statements: vec![Statement::Let(Let {
                     pattern: Box::new(Pattern {
                         line: 2,
@@ -460,6 +461,7 @@ mod tests {
         let block = |text| Expr {
             line: 1,
             kind: Kind::Block(Block {
+                uses: vec![],
                 statements: vec![],
                 value: Some(Box::new(local(text))),
             }),
@@ -489,7 +491,11 @@ mod tests {
         for (body, statements, value) in cases {
             let file = parse(0, &format!("fn f() {{ {body} }}")).unwrap();
             let value = value.map(Box::new);
-            let expected = Block { statements, value };
+            let expected = Block {
+                uses: vec![],
+                statements,
+                value,
+            };
             assert_eq!(file.items.functions[0].item.body, expected, "{body}");
         }
     }
@@ -614,6 +620,7 @@ mod tests {
         for (text, label, form) in cases {
             let file = parse(0, &format!("fn f() {{ {text} }}")).unwrap();
             let body = Block {
+                uses: vec![],
                 statements: vec![],
                 value: None,
             };
@@ -656,6 +663,7 @@ mod tests {
                 },
             };
             let body = Block {
+                uses: vec![],
                 statements: vec![],
                 value: None,
             };
@@ -845,6 +853,7 @@ mod tests {
     fn when_parse_with_if_without_else_then_returns_an_empty_block_for_it() {
         let file = parse(0, "fn f() { if a {} }").unwrap();
         let empty = || Block {
+            uses: vec![],
             statements: vec![],
             value: None,
         };
@@ -1075,6 +1084,7 @@ mod tests {
             })
         };
         let block = expr(Kind::Block(Block {
+            uses: vec![],
             statements: vec![],
             value: Some(local("a")),
         }));
@@ -1123,6 +1133,7 @@ mod tests {
             expr(Kind::Field { receiver, field })
         };
         let block = expr(Kind::Block(Block {
+            uses: vec![],
             statements: vec![],
             value: Some(local("a")),
         }));
@@ -1178,6 +1189,7 @@ mod tests {
             fields: Fields::Tuple(vec![]),
         });
         let block = expr(Kind::Block(Block {
+            uses: vec![],
             statements: vec![],
             value: Some(local("a")),
         }));
@@ -1347,10 +1359,12 @@ mod tests {
                     more: vec![],
                 }),
                 then: Block {
+                    uses: vec![],
                     statements: vec![],
                     value: Some(local("c")),
                 },
                 otherwise: Block {
+                    uses: vec![],
                     statements: vec![],
                     value: Some(local("d")),
                 },
@@ -1381,10 +1395,12 @@ mod tests {
             fields: Fields::Tuple(vec![*literal()]),
         };
         let block = Kind::Block(Block {
+            uses: vec![],
             statements: vec![],
             value: Some(literal()),
         });
         let branch = |value| Block {
+            uses: vec![],
             statements: vec![],
             value: Some(Box::new(Expr {
                 line: 1,
@@ -1510,6 +1526,7 @@ mod tests {
             },
         };
         let block = || Block {
+            uses: vec![],
             statements: vec![],
             value: Some(Box::new(nine())),
         };
@@ -1569,6 +1586,7 @@ mod tests {
     fn when_parse_with_else_if_then_returns_the_second_condition_in_a_block() {
         let value = |kind| Box::new(Expr { line: 1, kind });
         let block = |kind| Block {
+            uses: vec![],
             statements: Vec::new(),
             value: Some(value(kind)),
         };
@@ -1936,6 +1954,7 @@ mod tests {
             fields: Fields::Unit,
         };
         let branch = |name: &str| Block {
+            uses: vec![],
             statements: vec![],
             value: Some(Box::new(Expr {
                 line: 1,
@@ -2211,6 +2230,7 @@ mod tests {
         let block = |line, name| Expr {
             line,
             kind: Kind::Block(Block {
+                uses: vec![],
                 statements: vec![],
                 value: Some(Box::new(local(line, name))),
             }),
@@ -2317,6 +2337,7 @@ mod tests {
                     result: None,
                 };
                 let body = Block {
+                    uses: vec![],
                     statements: vec![],
                     value: None,
                 };
@@ -2573,6 +2594,7 @@ mod tests {
             Box::new(Expr { line: 1, kind })
         };
         let left = Kind::Block(Block {
+            uses: vec![],
             statements: vec![],
             value: Some(one()),
         });
@@ -2603,6 +2625,7 @@ mod tests {
             Box::new(Expr { line: 1, kind })
         };
         let left = Kind::Block(Block {
+            uses: vec![],
             statements: vec![],
             value: Some(one()),
         });
@@ -2696,6 +2719,19 @@ mod tests {
         let uses = parse(0, "use a::{\nb,\nc::d,\n*};").unwrap().items.uses;
         let lines = uses.iter().map(|used| used.item.path.line);
         assert_eq!(lines.collect::<Vec<_>>(), [2, 3, 4]);
+    }
+
+    #[test]
+    fn when_parse_with_uses_in_a_block_then_returns_them_beside_its_statements() {
+        let source = "fn f() { a; use b::c; { use d; } use {e as g, h::*}; i }";
+        let file = parse(0, source).unwrap();
+        let body = &file.items.functions[0].item.body;
+        let uses: Vec<String> = body.uses.iter().map(Use::to_string).collect();
+        assert_eq!(uses, ["b::c", "e", "h::*"]);
+        let expected = parse(0, "fn f() { a; { use d; } i }").unwrap();
+        let expected = &expected.items.functions[0].item.body;
+        assert_eq!(body.statements, expected.statements);
+        assert_eq!(body.value, expected.value);
     }
 
     #[test]
@@ -3062,6 +3098,7 @@ mod tests {
             let over = Over::Items(Box::new(Expr { line: 1, kind }));
             let form = LoopForm::For { pattern, over };
             let body = Block {
+                uses: vec![],
                 statements: vec![],
                 value: None,
             };
@@ -3257,6 +3294,7 @@ mod tests {
             init: Some(Init {
                 value: local("b"),
                 otherwise: Some(Block {
+                    uses: vec![],
                     statements: vec![],
                     value: Some(Box::new(local("c"))),
                 }),
@@ -3322,6 +3360,7 @@ mod tests {
         let block = |value: Expr| Expr {
             line: 1,
             kind: Kind::Block(Block {
+                uses: vec![],
                 statements: vec![],
                 value: Some(Box::new(value)),
             }),
