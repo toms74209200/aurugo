@@ -1,7 +1,7 @@
 use crate::error::{Error, Reason};
 use crate::library::Constructor;
 use crate::primitive::Derived;
-use crate::program::{Effect, Extraction, ExtractionWith, Kind};
+use crate::program::{Effect, Extraction, ExtractionWith, Kind, Side};
 use crate::resolve::inference::methods::Returned;
 use crate::resolve::inference::{Inference, Obligation, OpenExpr};
 use crate::resolve::unknowns::{Inferred, Origin, Slot, Unknown, Value};
@@ -22,6 +22,29 @@ impl<'a> Inference<'a> {
             extraction,
             receiver,
             argument: Box::new(self.typed(function, expected)?),
+        })
+    }
+
+    fn unwrapped(
+        &mut self,
+        line: usize,
+        receiver: Box<OpenExpr>,
+        (side, shown): (Side, Value),
+        message: Option<&syntax::Expr>,
+    ) -> Result<Kind<Inferred, Unknown>, Error> {
+        let (derived, shown) = (Derived::Debug, Inferred::Value(shown));
+        self.obligations.push(Obligation {
+            line,
+            derived,
+            ty: shown,
+        });
+        let text = Inferred::Value(Value::Str);
+        let message = message.map(|message| self.typed(message, text));
+        Ok(Kind::Unwrapped {
+            side,
+            shown,
+            receiver,
+            message: message.transpose()?.map(Box::new),
         })
     }
 
@@ -194,47 +217,23 @@ impl<'a> Inference<'a> {
                 (Returned::Value(Value::Bool), kind)
             }
             ("unwrap", []) => {
-                let ty = Inferred::Value(error);
-                let derived = Derived::Debug;
-                self.obligations.push(Obligation { line, derived, ty });
-                let extraction = Extraction::UnwrapResult;
-                let kind = Kind::Extracted {
-                    extraction,
-                    receiver,
-                };
+                let sides = (Side::Ok, error);
+                let kind = self.unwrapped(line, receiver, sides, None)?;
                 (Returned::Value(value), kind)
             }
             ("unwrap_err", []) => {
-                let ty = Inferred::Value(value);
-                let derived = Derived::Debug;
-                self.obligations.push(Obligation { line, derived, ty });
-                let extraction = Extraction::UnwrapErr;
-                let kind = Kind::Extracted {
-                    extraction,
-                    receiver,
-                };
+                let sides = (Side::Err, value);
+                let kind = self.unwrapped(line, receiver, sides, None)?;
                 (Returned::Value(error), kind)
             }
             ("expect", [message]) => {
-                let ty = Inferred::Value(error);
-                let derived = Derived::Debug;
-                self.obligations.push(Obligation { line, derived, ty });
-                let kind = Kind::ExtractedWith {
-                    extraction: ExtractionWith::ExpectResult,
-                    receiver,
-                    argument: Box::new(self.typed(message, Inferred::Value(Value::Str))?),
-                };
+                let sides = (Side::Ok, error);
+                let kind = self.unwrapped(line, receiver, sides, Some(message))?;
                 (Returned::Value(value), kind)
             }
             ("expect_err", [message]) => {
-                let ty = Inferred::Value(value);
-                let derived = Derived::Debug;
-                self.obligations.push(Obligation { line, derived, ty });
-                let kind = Kind::ExtractedWith {
-                    extraction: ExtractionWith::ExpectErr,
-                    receiver,
-                    argument: Box::new(self.typed(message, Inferred::Value(Value::Str))?),
-                };
+                let sides = (Side::Err, value);
+                let kind = self.unwrapped(line, receiver, sides, Some(message))?;
                 (Returned::Value(error), kind)
             }
             ("unwrap_or", [other]) => {

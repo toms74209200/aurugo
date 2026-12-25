@@ -229,7 +229,8 @@ impl Content {
         methods.iter().find_map(|method| match (method, derived) {
             (DerivedMethod::Clone(needed), Derived::Clone)
             | (DerivedMethod::Equality(needed), Derived::Equality) => Some(needed),
-            _ => None,
+            (DerivedMethod::Clone(_), Derived::Equality | Derived::Debug)
+            | (DerivedMethod::Equality(_), Derived::Clone | Derived::Debug) => None,
         })
     }
 }
@@ -503,10 +504,14 @@ pub(crate) enum Lookup {
 }
 
 #[derive(Debug, PartialEq)]
+pub(crate) enum Side {
+    Ok,
+    Err,
+}
+
+#[derive(Debug, PartialEq)]
 pub(crate) enum Extraction {
     UnwrapOption,
-    UnwrapResult,
-    UnwrapErr,
     Ok,
     Err,
 }
@@ -514,8 +519,6 @@ pub(crate) enum Extraction {
 #[derive(Debug, PartialEq)]
 pub(crate) enum ExtractionWith {
     ExpectOption,
-    ExpectResult,
-    ExpectErr,
     UnwrapOptionOr,
     UnwrapResultOr,
     OkOr,
@@ -879,6 +882,12 @@ pub(crate) enum Kind<T, I = Integer> {
         extraction: ExtractionWith,
         receiver: Box<Expr<T, I>>,
         argument: Box<Expr<T, I>>,
+    },
+    Unwrapped {
+        side: Side,
+        shown: T,
+        receiver: Box<Expr<T, I>>,
+        message: Option<Box<Expr<T, I>>>,
     },
     Field {
         receiver: Box<Expr<T, I>>,
@@ -1872,6 +1881,14 @@ impl<T, I> Expr<T, I> {
                 value: left,
                 count: right,
             } => right.fold(left.fold(found, add), add),
+            Kind::Unwrapped {
+                receiver, message, ..
+            } => {
+                let message = message.iter();
+                message.fold(receiver.fold(found, add), |found, message| {
+                    message.fold(found, add)
+                })
+            }
             Kind::Call(call) => call.fold(found, add),
             Kind::Formatted(message) => message.fold(found, add),
             Kind::Done(statements) => {
@@ -2075,6 +2092,17 @@ impl<T, I> Expr<T, I> {
                 extraction,
                 receiver: Box::new(receiver.map(ty, integer, read)),
                 argument: Box::new(argument.map(ty, integer, read)),
+            },
+            Kind::Unwrapped {
+                side,
+                shown,
+                receiver,
+                message,
+            } => Kind::Unwrapped {
+                side,
+                shown: ty(shown),
+                receiver: Box::new(receiver.map(ty, integer, read)),
+                message: message.map(|message| Box::new(message.map(ty, integer, read))),
             },
             Kind::Field { receiver, field } => Kind::Field {
                 receiver: Box::new(receiver.map(ty, integer, read)),

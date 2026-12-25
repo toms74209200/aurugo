@@ -33,8 +33,8 @@ use crate::primitive::{
 use crate::program::{
     Base, Call, Callee, Closure, Content, DefaultId, Definition, Effect, Expr, Extraction,
     ExtractionWith, Failure, FieldPath, Function, FunctionId, Held, Holder, Interface, Kind, Lent,
-    Local, LocalId, Lookup, ParameterId, Passing, Place, Position, Program, Receiver, Size, Step,
-    Storage, StoredField, StrMethod, Type, TypeId,
+    Local, LocalId, Lookup, ParameterId, Passing, Place, Position, Program, Receiver, Side, Size,
+    Step, Storage, StoredField, StrMethod, Type, TypeId,
 };
 
 pub(crate) fn lower(package: &PackageName, program: &Program) -> go::Output {
@@ -643,6 +643,12 @@ fn form(source: &Expr<Type>) -> Form {
             value: left,
             count: right,
         } => form(left).max(form(right)),
+        Kind::Unwrapped {
+            receiver, message, ..
+        } => {
+            let forms = message.iter().map(|message| form(message));
+            forms.fold(form(receiver), Form::max)
+        }
         Kind::Binary {
             operator: Operator::Ordering(_),
             left,
@@ -1612,19 +1618,10 @@ impl Lowering<'_, '_> {
                 let Lifted { before, value } = self.value(receiver);
                 let helper = match extraction {
                     Extraction::UnwrapOption => HelperName::UnwrapOption,
-                    Extraction::UnwrapResult => HelperName::UnwrapResult,
-                    Extraction::UnwrapErr => HelperName::UnwrapErr,
                     Extraction::Ok => HelperName::OkOption,
                     Extraction::Err => HelperName::ErrOption,
                 };
-                let shown = match (extraction, &receiver.ty) {
-                    (Extraction::UnwrapResult, Type::Result(_, error)) => Some(error),
-                    (Extraction::UnwrapErr, Type::Result(value, _)) => Some(value),
-                    _ => None,
-                };
-                let shown = shown.map(|ty| self.support.function(Derived::Debug, ty));
-                let arguments = [value].into_iter().chain(shown).collect();
-                let value = self.helped(helper, None, arguments);
+                let value = self.helped(helper, None, vec![value]);
                 Lifted { before, value }
             }
             Kind::ExtractedWith {
@@ -1636,8 +1633,6 @@ impl Lowering<'_, '_> {
                 let (before, [value, argument]) = self.pair(receiver, argument);
                 let (helper, argument) = match extraction {
                     ExtractionWith::ExpectOption => (HelperName::ExpectOption, argument),
-                    ExtractionWith::ExpectResult => (HelperName::ExpectResult, argument),
-                    ExtractionWith::ExpectErr => (HelperName::ExpectErr, argument),
                     ExtractionWith::UnwrapOptionOr => {
                         (HelperName::UnwrapOptionOr, self.generic(of, argument))
                     }
@@ -1666,13 +1661,33 @@ impl Lowering<'_, '_> {
                     ExtractionWith::IsSomeAnd => (HelperName::IsSomeAnd, argument),
                     ExtractionWith::IsOkAnd => (HelperName::IsOkAnd, argument),
                 };
-                let shown = match (extraction, &receiver.ty) {
-                    (ExtractionWith::ExpectResult, Type::Result(_, error)) => Some(error),
-                    (ExtractionWith::ExpectErr, Type::Result(value, _)) => Some(value),
-                    _ => None,
+                let value = self.helped(helper, None, vec![value, argument]);
+                Lifted { before, value }
+            }
+            Kind::Unwrapped {
+                side,
+                shown,
+                receiver,
+                message,
+            } => {
+                let helper = match (side, message) {
+                    (Side::Ok, None) => HelperName::UnwrapResult,
+                    (Side::Ok, Some(_)) => HelperName::ExpectResult,
+                    (Side::Err, None) => HelperName::UnwrapErr,
+                    (Side::Err, Some(_)) => HelperName::ExpectErr,
                 };
-                let shown = shown.map(|ty| self.support.function(Derived::Debug, ty));
-                let arguments = [value, argument].into_iter().chain(shown).collect();
+                let (before, arguments) = match message {
+                    None => {
+                        let Lifted { before, value } = self.value(receiver);
+                        (before, vec![value])
+                    }
+                    Some(message) => {
+                        let (before, arguments) = self.pair(receiver, message);
+                        (before, arguments.into())
+                    }
+                };
+                let shown = self.support.function(Derived::Debug, shown);
+                let arguments = arguments.into_iter().chain([shown]).collect();
                 let value = self.helped(helper, None, arguments);
                 Lifted { before, value }
             }
@@ -4807,6 +4822,42 @@ mod tests {
             let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
             let mut lines = file.lines().skip_while(|line| !line.starts_with("func F("));
             assert_eq!(lines.nth(1), Some(format!("\tH({expected})").as_str()));
+        }
+    }
+
+    #[test]
+    fn when_lower_with_result_behind_a_reference_then_returns_the_function_that_shows_it() {
+        let cases = [
+            ("a", "*a"),
+            ("b", "b"),
+            ("c", "*c"),
+            ("d.as_ref().unwrap()", "unwrapOption(d)"),
+        ];
+        for (receiver, value) in cases {
+            for (method, expected) in [
+                ("unwrap()", format!("unwrapResult({value}, debugBool)")),
+                (
+                    "expect(\"e\")",
+                    format!("expectResult({value}, \"e\", debugBool)"),
+                ),
+                ("unwrap_err()", format!("unwrapErr({value}, debugChar)")),
+                (
+                    "expect_err(\"e\")",
+                    format!("expectErr({value}, \"e\", debugChar)"),
+                ),
+            ] {
+                let source = format!(
+                    "fn f(a: &mut Result<char, bool>, b: &Result<char, bool>,
+                        c: Box<Result<char, bool>>, d: Option<&Result<char, bool>>) {{ h({receiver}.{method}); }}
+                    fn h<T>(value: T) {{}}"
+                );
+                let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
+                let package = format!("p{}", RandomState::new().hash_one("package"));
+                let package: PackageName = package.parse().unwrap();
+                let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
+                let mut lines = file.lines().skip_while(|line| !line.starts_with("func F("));
+                assert_eq!(lines.nth(1), Some(format!("\tH({expected})").as_str()));
+            }
         }
     }
 
