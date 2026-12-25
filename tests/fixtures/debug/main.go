@@ -34,6 +34,8 @@ func main() {
 	sample.Types()
 	sample.Maps()
 	sample.Referred(&sample.Point{X: 4, Type: 0.25}, 6, 9)
+	sample.Names(sample.KindMatch{Field0: 3})
+	sample.Names(sample.KindLoop{Fn: 4})
 	sample.InOrder(&[]uint8{})
 	sample.TooWide(3)
 	for which := range uint8(10) {

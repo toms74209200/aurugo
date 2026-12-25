@@ -375,6 +375,7 @@ impl<T: Clone, U: Clone> Way<T, U> {
 ";
 
 const GENERIC: &str = "\
+use std::fmt::Debug;
 use std::ops::Add;
 use std::ops::Mul;
 use std::ops::Sub;
@@ -432,6 +433,9 @@ impl Held<&'static str> {
 }
 fn followed(size: impl Fn(usize) -> usize, after: usize) -> usize {
     size(after) * 10 + after
+}
+fn debugged<T: Debug>(value: T, width: usize) -> String {
+    format!(\"{value:?} {:#?} {value:>+width$.1?}\", Some(&value))
 }
 fn paired<T: Clone, U>(first: T, second: U) -> (T, U) {
     let pair = (first, second);
@@ -2431,7 +2435,60 @@ impl Generator {
         }
     }
 
+    fn is_in_order(&self, ty: Type) -> bool {
+        let mut reached = vec![ty];
+        let mut next = 0;
+        while let Some(ty) = reached.get(next) {
+            let inside = match ty {
+                Type::Struct(_) | Type::Tuple(_) => {
+                    let fields = self.fields(*ty).into_iter();
+                    fields.map(|(_, ty)| ty).collect()
+                }
+                Type::Enum(id) => self.enums[*id].iter().flat_map(Variant::types).collect(),
+                Type::Collection(id) => match COLLECTIONS[*id] {
+                    Collection::Vec(element) => vec![element],
+                    Collection::Map(..) => return false,
+                },
+                Type::Box(id) => vec![BOXES[*id]],
+                Type::Chain => vec![Type::Enum(CHAIN)],
+                _ => vec![],
+            };
+            let new = inside.into_iter().filter(|ty| !reached.contains(ty));
+            let new: Vec<Type> = new.collect();
+            reached.extend(new);
+            next += 1;
+        }
+        true
+    }
+
+    fn debugged(&mut self, scope: &Scope, depth: u32) -> String {
+        let types = Type::all().into_iter();
+        let types: Vec<Type> = types.filter(|ty| self.is_in_order(*ty)).collect();
+        let ty = self.one_of(&types);
+        let written = ty.in_rust();
+        let typed = Literals::TypedByContext;
+        let value = self.expr(ty, typed, scope, depth.min(1));
+        let form = self.one_of(&[
+            "", "", "#", "5", "é^+#9.2", "+.1", "+08", "<#4", "*>width$", ".0",
+        ]);
+        let shown = match self.below(4) {
+            0 => "debugged(value, 6)".to_string(),
+            1 => {
+                let key = self.key(Type::String, &vec![], 0);
+                format!(
+                    "{{ let mut shown = HashMap::new(); shown.insert({key}, value); \
+                     format!(\"{{shown:{form}?}}{{width}}\", width = 7) }}"
+                )
+            }
+            _ => format!("format!(\"{{value:{form}?}}{{width}}\", width = 7)"),
+        };
+        format!("{{ let value: {written} = {value}; {shown} }}")
+    }
+
     fn displayed(&mut self, scope: &Scope, depth: u32) -> String {
+        if self.below(3) == 0 {
+            return self.debugged(scope, depth);
+        }
         let ty = match self.below(8) {
             0 | 1 => Type::Bool,
             2 => Type::Char,
@@ -4857,11 +4914,15 @@ impl Generator {
             Library::Way(..) => false,
         })?;
         let borrowed = while_borrowed(scope);
+        let is_shown = match library {
+            Library::Result(_, error) => self.is_in_order(error),
+            Library::Option(_) | Library::Way(..) => true,
+        };
         Some(match (library, self.below(6)) {
-            (Library::Option(_) | Library::Result(_, Type::Str | Type::String), 0) => {
+            (_, 0) if is_shown => {
                 format!("{value}.unwrap()")
             }
-            (Library::Option(_) | Library::Result(_, Type::Str | Type::String), 1) => {
+            (_, 1) if is_shown => {
                 let message = self.expr(Type::Str, typed, scope, depth);
                 format!("{value}.expect({message})")
             }

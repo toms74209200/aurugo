@@ -36,7 +36,10 @@ pub enum Shape<T> {
     Dot,
     Empty(),
     Circle(T, Option<Box<Shape<T>>>),
-    Rect { width: u8, corners: Vec<Pair<T, char>> },
+    Rect {
+        width: u8,
+        corners: Vec<Pair<T, char>>,
+    },
 }
 
 #[derive(Debug, Clone)]
@@ -55,7 +58,9 @@ pub struct Borrowed<'a> {
 pub fn every<T: Debug>(value: T) {
     println!("{value:?}");
     println!("{value:#?}");
-    println!("{value:5?}|{value:<5?}|{value:^5?}|{value:>5?}|{value:*<5?}|{value:値^6?}|{value:\n>5?}|");
+    println!(
+        "{value:5?}|{value:<5?}|{value:^5?}|{value:>5?}|{value:*<5?}|{value:値^6?}|{value:\n>5?}|"
+    );
     println!("{value:05?}|{value:*^05?}|{value:+?}|{value:+06?}|{value:+08.2?}|");
     println!("{value:.0?}|{value:.1?}|{value:7.3?}|{value:*>7.1?}|");
     println!("{value:#5?}|{value:+#08.1?}|{value:\n^#4?}|");
@@ -66,8 +71,14 @@ fn inside<T: Debug + Clone>(value: T) {
     every(Err::<u8, _>(value.clone()));
     every(vec![value.clone(), value.clone()]);
     every(Pair(value.clone(), (value.clone(),)));
-    every(Shape::Rect { width: 7, corners: vec![Pair(value.clone(), '\'')] });
-    every(Shape::Circle(value.clone(), Some(Box::new(Shape::Circle(value, None)))));
+    every(Shape::Rect {
+        width: 7,
+        corners: vec![Pair(value.clone(), '\'')],
+    });
+    every(Shape::Circle(
+        value.clone(),
+        Some(Box::new(Shape::Circle(value, None))),
+    ));
 }
 
 pub fn leaves() {
@@ -121,11 +132,25 @@ pub fn types() {
     every(vec![vec![], vec![1u8], vec![2, 3]]);
     every((1u8, 'b', "c", (), Named {}));
     every(Box::new(Box::new(3i64)));
-    every(List { value: 1, next: Some(Box::new(List { value: -2, next: None })) });
+    every(List {
+        value: 1,
+        next: Some(Box::new(List {
+            value: -2,
+            next: None,
+        })),
+    });
     let points = vec![point.clone(), point];
     let level = Level::Low;
-    every(Borrowed { name: "n", points: &points, level: &level });
-    every(Borrowed { name: "", points: &Vec::new(), level: &level });
+    every(Borrowed {
+        name: "n",
+        points: &points,
+        level: &level,
+    });
+    every(Borrowed {
+        name: "",
+        points: &Vec::new(),
+        level: &level,
+    });
 }
 
 pub fn maps() {
@@ -143,7 +168,13 @@ pub fn maps() {
 
 pub fn referred(first: &mut Point, width: usize, value: u8) {
     first.x += 1;
-    println!("{first:?} {0:?} {value:1$?} {:>w$?} {2:0width$?}", first.x, width, 'c', w = width);
+    println!(
+        "{first:?} {0:?} {value:1$?} {:>w$?} {2:0width$?}",
+        first.x,
+        width,
+        'c',
+        w = width
+    );
     let list = vec![first.x, 3];
     eprintln!("{list:?} {:?}", list.len() == 2);
     let text = format!("{:?}{}", Some(&*first), "%d");
@@ -153,6 +184,45 @@ pub fn referred(first: &mut Point, width: usize, value: u8) {
     }
     let shown = |level: Level| format!("{level:?}");
     println!("{}", shown(Level::Low) + &shown(Level::high_level));
+}
+
+#[derive(Debug)]
+pub struct Café {
+    pub é: u8,
+    pub debug: bool,
+    pub 大きさ: Option<char>,
+}
+
+impl Café {
+    pub fn debug(&self) -> String {
+        format!("{self:?}")
+    }
+}
+
+#[derive(Debug)]
+pub enum r#Kind {
+    r#Match(u8),
+    r#Loop { r#fn: u8 },
+}
+
+pub fn names(mut kind: Kind) {
+    let café = Café {
+        é: 1,
+        debug: false,
+        大きさ: Some('e'),
+    };
+    println!("{} {:?}", café.debug(), café.大きさ);
+    match &mut kind {
+        Kind::Match(number) => {
+            *number += 1;
+            println!("{number:?} {number:+?}");
+        }
+        other => println!("{other:?}"),
+    }
+    match &kind {
+        Kind::Match(number) => println!("{:?} {:+?}", Some(number), (number,)),
+        Kind::Loop { r#fn } => println!("{:#?}", (r#fn, &kind)),
+    }
 }
 
 pub fn in_order(trace: &mut Vec<u8>) {
