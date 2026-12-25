@@ -194,7 +194,9 @@ impl<'a> Inference<'a> {
                 (Returned::Value(Value::Bool), kind)
             }
             ("unwrap", []) => {
-                self.debugged.push((line, Inferred::Value(error)));
+                let ty = Inferred::Value(error);
+                let derived = Derived::Debug;
+                self.obligations.push(Obligation { line, derived, ty });
                 let extraction = Extraction::UnwrapResult;
                 let kind = Kind::Extracted {
                     extraction,
@@ -202,14 +204,38 @@ impl<'a> Inference<'a> {
                 };
                 (Returned::Value(value), kind)
             }
+            ("unwrap_err", []) => {
+                let ty = Inferred::Value(value);
+                let derived = Derived::Debug;
+                self.obligations.push(Obligation { line, derived, ty });
+                let extraction = Extraction::UnwrapErr;
+                let kind = Kind::Extracted {
+                    extraction,
+                    receiver,
+                };
+                (Returned::Value(error), kind)
+            }
             ("expect", [message]) => {
-                self.debugged.push((line, Inferred::Value(error)));
+                let ty = Inferred::Value(error);
+                let derived = Derived::Debug;
+                self.obligations.push(Obligation { line, derived, ty });
                 let kind = Kind::ExtractedWith {
                     extraction: ExtractionWith::ExpectResult,
                     receiver,
                     argument: Box::new(self.typed(message, Inferred::Value(Value::Str))?),
                 };
                 (Returned::Value(value), kind)
+            }
+            ("expect_err", [message]) => {
+                let ty = Inferred::Value(value);
+                let derived = Derived::Debug;
+                self.obligations.push(Obligation { line, derived, ty });
+                let kind = Kind::ExtractedWith {
+                    extraction: ExtractionWith::ExpectErr,
+                    receiver,
+                    argument: Box::new(self.typed(message, Inferred::Value(Value::Str))?),
+                };
+                (Returned::Value(error), kind)
             }
             ("unwrap_or", [other]) => {
                 let kind = Kind::ExtractedWith {
@@ -397,22 +423,30 @@ mod tests {
     }
 
     #[test]
-    fn when_unwrap_with_error_then_returns_program_only_for_known_debug_text() {
+    fn when_unwrap_with_value_to_show_then_returns_program_only_with_its_debug_text() {
         let cases = [
-            ("bool", None),
-            ("i64", None),
             ("&String", None),
-            ("String", None),
             ("()", None),
-            ("char", Some("char")),
-            ("f64", Some("float")),
+            ("char", None),
+            ("f64", None),
+            ("D", None),
+            ("&Option<(D, Vec<D>)>", None),
             ("S", Some("S")),
-            ("&Option<u8>", Some("Option")),
+            ("Box<S>", Some("S")),
+            ("Vec<Option<S>>", Some("S")),
+            ("HashMap<S, u8>", Some("S")),
+            ("Box<dyn T>", Some("dyn")),
         ];
-        for (error, refused) in cases {
-            for call in ["unwrap()", "expect(\"b\")"] {
-                let source =
-                    format!("struct S {{}} fn f(r: Result<u8, {error}>) {{ r\n.{call}; }}");
+        for (shown, refused) in cases {
+            for (of, call) in [
+                (format!("u8, {shown}"), "unwrap()"),
+                (format!("u8, {shown}"), "expect(\"b\")"),
+                (format!("{shown}, u8"), "unwrap_err()"),
+                (format!("{shown}, u8"), "expect_err(\"b\")"),
+            ] {
+                let source = format!(
+                    "use std::collections::HashMap; trait T {{}} struct S {{}} #[derive(Debug)] enum D {{ A(u8) }} fn f(r: Result<{of}>) {{ r\n.{call}; }}"
+                );
                 let found = resolve(&parse(0, &source).unwrap().items.into());
                 let refused = refused.map(|name| {
                     let construct = "Debug text of";
@@ -420,7 +454,7 @@ mod tests {
                     let reason = Reason::Meaning { construct, name };
                     Error { line: 2, reason }
                 });
-                assert_eq!(found.err(), refused, "{error} {call}");
+                assert_eq!(found.err(), refused, "{of} {call}");
             }
         }
     }

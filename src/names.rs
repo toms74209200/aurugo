@@ -225,6 +225,8 @@ names_of_go!(
         UnwrapResult "unwrapResult",
         ExpectOption "expectOption",
         ExpectResult "expectResult",
+        UnwrapErr "unwrapErr",
+        ExpectErr "expectErr",
         UnwrapOptionOr "unwrapOptionOr",
         UnwrapResultOr "unwrapResultOr",
         OkOption "okOption",
@@ -243,7 +245,21 @@ names_of_go!(
         OkOrElse "okOrElse",
         IsSomeAnd "isSomeAnd",
         IsOkAnd "isOkAnd",
-        DebugText "debugText",
+        DebugFormat "debugFormat",
+        DebugFields "debugFields",
+        DebugValues "debugValues",
+        DebugBool "debugBool",
+        DebugInteger "debugInteger",
+        DebugFloat "debugFloat",
+        DebugChar "debugChar",
+        DebugString "debugString",
+        DebugUnit "debugUnit",
+        DebugOptions "debugOptions",
+        DebugResults "debugResults",
+        DebugSlices "debugSlices",
+        DebugMaps "debugMaps",
+        DebugBoxes "debugBoxes",
+        EscapeChar "escapeChar",
         Same "same",
         EqualSlices "equalSlices",
         EqualMaps "equalMaps",
@@ -292,7 +308,8 @@ impl HelperName {
             | HelperName::FromFloat
             | HelperName::Shl
             | HelperName::Shr
-            | HelperName::SumIter => true,
+            | HelperName::SumIter
+            | HelperName::DebugInteger => true,
             HelperName::StrictAnd
             | HelperName::StrictOr
             | HelperName::ElementAt
@@ -307,6 +324,8 @@ impl HelperName {
             | HelperName::UnwrapResult
             | HelperName::ExpectOption
             | HelperName::ExpectResult
+            | HelperName::UnwrapErr
+            | HelperName::ExpectErr
             | HelperName::UnwrapOptionOr
             | HelperName::UnwrapResultOr
             | HelperName::OkOption
@@ -325,7 +344,20 @@ impl HelperName {
             | HelperName::OkOrElse
             | HelperName::IsSomeAnd
             | HelperName::IsOkAnd
-            | HelperName::DebugText
+            | HelperName::DebugFormat
+            | HelperName::DebugFields
+            | HelperName::DebugValues
+            | HelperName::DebugBool
+            | HelperName::DebugFloat
+            | HelperName::DebugChar
+            | HelperName::DebugString
+            | HelperName::DebugUnit
+            | HelperName::DebugOptions
+            | HelperName::DebugResults
+            | HelperName::DebugSlices
+            | HelperName::DebugMaps
+            | HelperName::DebugBoxes
+            | HelperName::EscapeChar
             | HelperName::Same
             | HelperName::EqualSlices
             | HelperName::EqualMaps
@@ -351,6 +383,38 @@ impl HelperName {
             | HelperName::MapIter
             | HelperName::FilterIter
             | HelperName::CollectIter => false,
+        }
+    }
+
+    pub(crate) fn needed(self) -> &'static [HelperName] {
+        match self {
+            HelperName::DebugFormat => &[
+                HelperName::PadStart,
+                HelperName::PadEnd,
+                HelperName::PadZeros,
+            ],
+            HelperName::DebugFields
+            | HelperName::DebugValues
+            | HelperName::DebugBool
+            | HelperName::DebugInteger
+            | HelperName::DebugUnit
+            | HelperName::DebugSlices
+            | HelperName::DebugMaps
+            | HelperName::DebugBoxes
+            | HelperName::UnwrapResult
+            | HelperName::ExpectResult
+            | HelperName::UnwrapErr
+            | HelperName::ExpectErr => &[HelperName::DebugFormat],
+            HelperName::DebugFloat => &[
+                HelperName::DebugFormat,
+                HelperName::FormatFloat,
+                HelperName::FormatDecimals,
+            ],
+            HelperName::DebugChar | HelperName::DebugString => {
+                &[HelperName::DebugFormat, HelperName::EscapeChar]
+            }
+            HelperName::DebugOptions | HelperName::DebugResults => &[HelperName::DebugValues],
+            _ => &[],
         }
     }
 }
@@ -381,7 +445,7 @@ pub(crate) struct Outside(usize);
 
 impl Scope {
     pub(crate) fn introduce(&mut self, rust_name: &str) -> LocalName {
-        let mut of_tuples = [Derived::Clone, Derived::Equality]
+        let mut of_tuples = [Derived::Clone, Derived::Equality, Derived::Debug]
             .map(|derived| format!("{derived}Tuple"))
             .into_iter();
         let reserved = KEYWORDS.contains(&rust_name)

@@ -95,7 +95,27 @@ pub(crate) struct Definition {
     pub(crate) name: ExportedName,
     pub(crate) type_parameters: Vec<TypeParameter>,
     pub(crate) content: Content,
+    pub(crate) debugged: Option<Debugged>,
     pub(crate) by_hand: Vec<ByHand>,
+}
+
+#[derive(Debug, PartialEq)]
+pub(crate) enum Debugged {
+    Struct(Written),
+    Units(Vec<(ExportedName, String)>),
+    Variants(Vec<(ExportedName, Written)>),
+}
+
+#[derive(Debug, PartialEq)]
+pub(crate) struct Written {
+    pub(crate) name: String,
+    pub(crate) fields: WrittenFields,
+}
+
+#[derive(Debug, PartialEq)]
+pub(crate) enum WrittenFields {
+    Unnamed(Vec<(StoredField, Type)>),
+    Named(Vec<(String, StoredField, Type)>),
 }
 
 impl Definition {
@@ -486,6 +506,7 @@ pub(crate) enum Lookup {
 pub(crate) enum Extraction {
     UnwrapOption,
     UnwrapResult,
+    UnwrapErr,
     Ok,
     Err,
 }
@@ -494,6 +515,7 @@ pub(crate) enum Extraction {
 pub(crate) enum ExtractionWith {
     ExpectOption,
     ExpectResult,
+    ExpectErr,
     UnwrapOptionOr,
     UnwrapResultOr,
     OkOr,

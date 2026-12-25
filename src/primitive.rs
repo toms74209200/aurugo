@@ -100,6 +100,7 @@ pub(crate) enum Ability {
 pub(crate) enum Derived {
     Clone,
     Equality,
+    Debug,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]

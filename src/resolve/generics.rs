@@ -57,7 +57,7 @@ impl LibraryTrait {
     }
 
     pub(super) fn derived(self) -> Option<Derived> {
-        let mut derived = [Derived::Clone, Derived::Equality].into_iter();
+        let mut derived = [Derived::Clone, Derived::Equality, Derived::Debug].into_iter();
         derived.find(|derived| LibraryTrait::from(*derived) == self)
     }
 
@@ -99,6 +99,7 @@ impl From<Derived> for LibraryTrait {
         match derived {
             Derived::Clone => LibraryTrait::Clone,
             Derived::Equality => LibraryTrait::PartialEq,
+            Derived::Debug => LibraryTrait::Debug,
         }
     }
 }
@@ -559,6 +560,7 @@ impl Context<'_> {
 
     pub(super) fn with_functions(self, derived: Derived, ty: &Type) -> HashSet<ParameterId> {
         match (ty, derived) {
+            (_, Derived::Debug) => ty.mentioned().into_iter().collect(),
             (Type::Parameter(id), _) => {
                 let needs = self.needs_function(derived, &self.parameters[id.0]);
                 needs.then_some(*id).into_iter().collect()
@@ -941,6 +943,11 @@ mod tests {
             (
                 "impl<T: PartialEq> D for P<T> { fn g(&self) { self.a == self.a; } }",
                 "equality in a trait function of",
+                "T",
+            ),
+            (
+                "impl<T: std::fmt::Debug> D for P<T> { fn g(&self) { Err::<u8, _>(&self.a).unwrap(); } }",
+                "Debug text in a trait function of",
                 "T",
             ),
             (

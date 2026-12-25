@@ -67,26 +67,30 @@ pub(crate) struct Definition {
     pub(crate) derived: Vec<DerivedMethods>,
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) struct DerivedMethods {
     pub(crate) functions: Vec<(LocalName, Type)>,
     pub(crate) methods: Methods,
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Methods {
     Clone(Vec<Method>),
     Equality(Vec<EqualMethod>),
+    Debug {
+        format: LocalName,
+        methods: Vec<Method>,
+    },
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Method {
     pub(crate) of: Instance,
     pub(crate) receiver: LocalName,
     pub(crate) body: Vec<Statement>,
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) struct EqualMethod {
     pub(crate) other: LocalName,
     pub(crate) method: Method,
@@ -511,7 +515,10 @@ pub(crate) enum Derivation {
     Parts(Whole),
     Tuple(Box<AtLeastOne<Derivation>>),
     Function(LocalName),
-    Plain(Type),
+    Plain {
+        helper: HelperName,
+        of: Option<Type>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -527,7 +534,13 @@ pub(crate) enum Whole {
     Result(Box<Derivation>, Box<Derivation>),
     Slice(Box<Derivation>),
     Box(Box<Derivation>),
-    Map { key: Type, value: Box<Derivation> },
+    Map { key: Key, value: Box<Derivation> },
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum Key {
+    Type(Type),
+    Function(Box<Derivation>),
 }
 
 impl Whole {
@@ -535,14 +548,19 @@ impl Whole {
         match (self, derived) {
             (Whole::Option(_), Derived::Clone) => HelperName::CloneOptions,
             (Whole::Option(_), Derived::Equality) => HelperName::EqualOptions,
+            (Whole::Option(_), Derived::Debug) => HelperName::DebugOptions,
             (Whole::Result(..), Derived::Clone) => HelperName::CloneResults,
             (Whole::Result(..), Derived::Equality) => HelperName::EqualResults,
+            (Whole::Result(..), Derived::Debug) => HelperName::DebugResults,
             (Whole::Slice(_), Derived::Clone) => HelperName::CloneSlices,
             (Whole::Slice(_), Derived::Equality) => HelperName::EqualSlices,
+            (Whole::Slice(_), Derived::Debug) => HelperName::DebugSlices,
             (Whole::Box(_), Derived::Clone) => HelperName::CloneBoxes,
             (Whole::Box(_), Derived::Equality) => HelperName::EqualBoxes,
+            (Whole::Box(_), Derived::Debug) => HelperName::DebugBoxes,
             (Whole::Map { .. }, Derived::Clone) => HelperName::CloneMaps,
             (Whole::Map { .. }, Derived::Equality) => HelperName::EqualMaps,
+            (Whole::Map { .. }, Derived::Debug) => HelperName::DebugMaps,
         }
     }
 }
@@ -711,6 +729,12 @@ impl Display for File {
                                 let parameters: Vec<String> = parameters.chain(functions).collect();
                                 writeln!(f, "\tequal({}) bool", parameters.join(", "))?;
                             }
+                            Methods::Debug { .. } => {
+                                let parameters =
+                                    std::iter::once(HelperName::DebugFormat.to_string());
+                                let parameters: Vec<String> = parameters.chain(functions).collect();
+                                writeln!(f, "\tdebug({}) string", parameters.join(", "))?;
+                            }
                         }
                     }
                     f.write_str("}\n")?;
@@ -742,6 +766,15 @@ impl Display for File {
                             let parameters: Vec<String> = parameters.collect();
                             (method, format!("equal({}) bool", parameters.join(", ")))
                         });
+                        methods.collect()
+                    }
+                    Methods::Debug { format, methods } => {
+                        let parameters =
+                            std::iter::once(format!("{format} {}", HelperName::DebugFormat));
+                        let parameters: Vec<String> = parameters.chain(functions).collect();
+                        let signature = format!("debug({}) string", parameters.join(", "));
+                        let methods = methods.iter();
+                        let methods = methods.map(|method| (method, signature.clone()));
                         methods.collect()
                     }
                 };
@@ -812,6 +845,10 @@ impl Display for SharedFile<'_> {
                         format!("clone{position} func(value T{position}) T{position}")
                     }
                     Derived::Equality => format!("equal{position} func(a, b T{position}) bool"),
+                    Derived::Debug => {
+                        let options = HelperName::DebugFormat;
+                        format!("debug{position} func(value T{position}, f {options}) string")
+                    }
                 });
                 let functions: Vec<String> = functions.collect();
                 let functions = functions.join(", ");
@@ -840,12 +877,33 @@ impl Display for SharedFile<'_> {
                         writeln!(f, "\treturn func(a, b {of}) bool {{")?;
                         writeln!(f, "\t\treturn {}\n\t}}\n}}", equal.join(" && "))
                     }
+                    Derived::Debug => {
+                        let shown = fields
+                            .map(|(position, field)| format!("debug{position}(t.{field}, f)"));
+                        let shown: Vec<String> = shown.collect();
+                        let end = match shown.as_slice() {
+                            [_] => ",)",
+                            _ => ")",
+                        };
+                        let does = "returns a function that shows a tuple for debugging, and each part with its function.";
+                        let taken = format!("func(t {of}, f {}) string", HelperName::DebugFormat);
+                        writeln!(f, "\n// {function} {does}")?;
+                        writeln!(f, "func {function}{parameters} {taken} {{")?;
+                        writeln!(f, "\treturn {taken} {{")?;
+                        let parts = format!("[]string{{{}}}", shown.join(", "));
+                        writeln!(f, "\t\treturn f.joined(\"(\", {parts}, \"{end}\")")?;
+                        f.write_str("\t}\n}\n")
+                    }
                 }
             }
             Shared::Helper(helper) => {
                 f.write_str(helper.imports())?;
                 let (result, definition) = helper.definition();
-                writeln!(f, "\n// {helper} {result}\nfunc {helper}{definition}")
+                let keyword = match helper {
+                    HelperName::DebugFormat => "type",
+                    _ => "func",
+                };
+                writeln!(f, "\n// {helper} {result}\n{keyword} {helper}{definition}")
             }
         }
     }
@@ -1101,7 +1159,11 @@ impl HelperName {
             HelperName::Clamp => "\nimport \"fmt\"\n",
             HelperName::FormatDecimals => "\nimport \"strconv\"\n",
             HelperName::ValuesOf => "\nimport \"iter\"\n",
-            HelperName::DebugText => "\nimport (\n\t\"fmt\"\n\t\"strings\"\n\t\"unicode\"\n)\n",
+            HelperName::DebugFormat => "\nimport (\n\t\"cmp\"\n\t\"strings\"\n)\n",
+            HelperName::DebugBool | HelperName::DebugInteger => "\nimport \"fmt\"\n",
+            HelperName::DebugFloat => "\nimport (\n\t\"fmt\"\n\t\"math\"\n\t\"strings\"\n)\n",
+            HelperName::DebugString => "\nimport \"strings\"\n",
+            HelperName::EscapeChar => "\nimport (\n\t\"fmt\"\n\t\"unicode\"\n)\n",
             _ => "",
         }
     }
@@ -1382,9 +1444,9 @@ impl HelperName {
             ),
             HelperName::UnwrapResult => (
                 "returns the value, or panics with the error.",
-                r#"[T, E any](r Result[T, E]) T {
+                r#"[T, E any](r Result[T, E], debug func(err E, f debugFormat) string) T {
 	if !r.ok {
-		panic("called `Result::unwrap()` on an `Err` value: " + debugText(r.err))
+		panic("called `Result::unwrap()` on an `Err` value: " + debug(r.err, debugFormat{}))
 	}
 	return r.value
 }"#,
@@ -1400,11 +1462,29 @@ impl HelperName {
             ),
             HelperName::ExpectResult => (
                 "returns the value, or panics with the message and the error.",
-                r#"[T, E any](r Result[T, E], message string) T {
+                r#"[T, E any](r Result[T, E], message string, debug func(err E, f debugFormat) string) T {
 	if !r.ok {
-		panic(message + ": " + debugText(r.err))
+		panic(message + ": " + debug(r.err, debugFormat{}))
 	}
 	return r.value
+}"#,
+            ),
+            HelperName::UnwrapErr => (
+                "returns the error, or panics with the value.",
+                r#"[T, E any](r Result[T, E], debug func(value T, f debugFormat) string) E {
+	if r.ok {
+		panic("called `Result::unwrap_err()` on an `Ok` value: " + debug(r.value, debugFormat{}))
+	}
+	return r.err
+}"#,
+            ),
+            HelperName::ExpectErr => (
+                "returns the error, or panics with the message and the value.",
+                r#"[T, E any](r Result[T, E], message string, debug func(value T, f debugFormat) string) E {
+	if r.ok {
+		panic(message + ": " + debug(r.value, debugFormat{}))
+	}
+	return r.err
 }"#,
             ),
             HelperName::UnwrapOptionOr => (
@@ -1563,37 +1643,209 @@ impl HelperName {
 	return r.ok && holds(r.value)
 }"#,
             ),
-            HelperName::DebugText => (
-                "returns how Rust shows a number, a bool, a string or () for debugging.",
-                r#"(value any) string {
-	if value == struct{}{} {
-		return "()"
+            HelperName::DebugFormat => (
+                "says how Rust shows the values inside another one for debugging.",
+                r#" struct {
+	isIndented bool
+	hasSign    bool
+	hasZeros   bool
+	width      int
+	fill       string
+	pad        func(text string, width int, fill string) string
+	precision  *int
+}
+
+func (f debugFormat) number(text string) string {
+	if f.hasSign && text[0] != '-' && text != "NaN" {
+		text = "+" + text
 	}
-	text, isText := value.(string)
-	if !isText {
-		return fmt.Sprint(value)
+	if f.hasZeros {
+		return padZeros(text, f.width)
 	}
+	return f.padded(text, padStart)
+}
+
+func (f debugFormat) word(text string) string {
+	if f.precision != nil {
+		text = text[:min(*f.precision, len(text))]
+	}
+	return f.padded(text, padEnd)
+}
+
+func (f debugFormat) padded(text string, pad func(text string, width int, fill string) string) string {
+	if f.pad != nil {
+		pad = f.pad
+	}
+	return pad(text, f.width, cmp.Or(f.fill, " "))
+}
+
+func (f debugFormat) joined(start string, parts []string, end string) string {
+	if !f.isIndented || len(parts) == 0 {
+		return start + strings.Join(parts, ", ") + end
+	}
+	var lines strings.Builder
+	lines.WriteString(strings.TrimRight(start, " ") + "\n")
+	for _, part := range parts {
+		lines.WriteString("    " + strings.ReplaceAll(part, "\n", "\n    ") + ",\n")
+	}
+	return lines.String() + strings.TrimLeft(end, " ,")
+}"#,
+            ),
+            HelperName::DebugFields => (
+                "returns how Rust shows a struct with named fields for debugging.",
+                r#"(f debugFormat, name string, fields ...string) string {
+	return f.joined(name+" { ", fields, " }")
+}"#,
+            ),
+            HelperName::DebugValues => (
+                "returns how Rust shows a struct with unnamed fields for debugging.",
+                r#"(f debugFormat, name string, values ...string) string {
+	return f.joined(name+"(", values, ")")
+}"#,
+            ),
+            HelperName::DebugBool => (
+                "returns how Rust shows a bool for debugging.",
+                r#"(value bool, f debugFormat) string {
+	return f.word(fmt.Sprint(value))
+}"#,
+            ),
+            HelperName::DebugInteger => (
+                "returns how Rust shows an integer for debugging.",
+                r#"[T integer](value T, f debugFormat) string {
+	return f.number(fmt.Sprint(value))
+}"#,
+            ),
+            HelperName::DebugFloat => (
+                "returns how Rust shows a float for debugging: with an exponent if it is large or small.",
+                r#"[F float32 | float64](value F, f debugFormat) string {
+	if f.precision != nil {
+		return f.number(formatDecimals(value, *f.precision))
+	}
+	text := formatFloat(value)
+	size := max(value, -value)
+	switch {
+	case value != value || math.IsInf(float64(value), 0):
+		return f.number(text)
+	case 0 < size && size < 1e-4 || size >= 1e16:
+		whole, decimals, _ := strings.Cut(strings.TrimPrefix(text, "-"), ".")
+		digits := strings.TrimLeft(whole+decimals, "0")
+		exponent := len(digits) - len(decimals) - 1
+		digits = strings.TrimRight(digits, "0")
+		if len(digits) > 1 {
+			digits = digits[:1] + "." + digits[1:]
+		}
+		if value < 0 {
+			digits = "-" + digits
+		}
+		text = fmt.Sprintf("%se%d", digits, exponent)
+	case !strings.Contains(text, "."):
+		text += ".0"
+	}
+	return f.number(text)
+}"#,
+            ),
+            HelperName::DebugChar => (
+                "returns how Rust shows a char for debugging.",
+                r#"(value rune, _ debugFormat) string {
+	if value == '"' {
+		return `'"'`
+	}
+	return "'" + escapeChar(value) + "'"
+}"#,
+            ),
+            HelperName::DebugString => (
+                "returns how Rust shows a string for debugging.",
+                r#"(value string, _ debugFormat) string {
 	var shown strings.Builder
-	for _, c := range text {
-		switch {
-		case c == 0:
-			shown.WriteString(`\0`)
-		case c == '\t':
-			shown.WriteString(`\t`)
-		case c == '\n':
-			shown.WriteString(`\n`)
-		case c == '\r':
-			shown.WriteString(`\r`)
-		case c == '"' || c == '\\':
-			shown.WriteRune('\\')
+	for _, c := range value {
+		if c == '\'' {
 			shown.WriteRune(c)
-		case unicode.IsPrint(c) && !unicode.In(c, unicode.Mn, unicode.Me, unicode.Other_Grapheme_Extend, unicode.Other_Default_Ignorable_Code_Point):
-			shown.WriteRune(c)
-		default:
-			fmt.Fprintf(&shown, `\u{%x}`, c)
+		} else {
+			shown.WriteString(escapeChar(c))
 		}
 	}
 	return `"` + shown.String() + `"`
+}"#,
+            ),
+            HelperName::DebugUnit => (
+                "returns how Rust shows () for debugging.",
+                r#"(_ struct{}, f debugFormat) string {
+	return f.word("()")
+}"#,
+            ),
+            HelperName::DebugOptions => (
+                "returns a function that shows Options for debugging, and their values with debug.",
+                r#"[T any](debug func(value T, f debugFormat) string) func(o Option[T], f debugFormat) string {
+	return func(o Option[T], f debugFormat) string {
+		if o.some {
+			return debugValues(f, "Some", debug(o.value, f))
+		}
+		return "None"
+	}
+}"#,
+            ),
+            HelperName::DebugResults => (
+                "returns a function that shows Results for debugging, and what is inside with the two functions.",
+                r#"[T, E any](debug func(value T, f debugFormat) string, debugErr func(err E, f debugFormat) string) func(r Result[T, E], f debugFormat) string {
+	return func(r Result[T, E], f debugFormat) string {
+		if r.ok {
+			return debugValues(f, "Ok", debug(r.value, f))
+		}
+		return debugValues(f, "Err", debugErr(r.err, f))
+	}
+}"#,
+            ),
+            HelperName::DebugSlices => (
+                "returns a function that shows slices for debugging, and their values with debug.",
+                r#"[T any](debug func(value T, f debugFormat) string) func(values []T, f debugFormat) string {
+	return func(values []T, f debugFormat) string {
+		parts := make([]string, len(values))
+		for i, value := range values {
+			parts[i] = debug(value, f)
+		}
+		return f.joined("[", parts, "]")
+	}
+}"#,
+            ),
+            HelperName::DebugMaps => (
+                "returns a function that shows maps for debugging, and what is inside with the two functions.",
+                r#"[K comparable, V any](debugKey func(key K, f debugFormat) string, debug func(value V, f debugFormat) string) func(values map[K]V, f debugFormat) string {
+	return func(values map[K]V, f debugFormat) string {
+		var parts []string
+		for key, value := range values {
+			parts = append(parts, debugKey(key, f)+": "+debug(value, f))
+		}
+		return f.joined("{", parts, "}")
+	}
+}"#,
+            ),
+            HelperName::DebugBoxes => (
+                "returns a function that shows what a pointer points to for debugging with debug.",
+                r#"[T any](debug func(value T, f debugFormat) string) func(pointer *T, f debugFormat) string {
+	return func(pointer *T, f debugFormat) string {
+		return debug(*pointer, f)
+	}
+}"#,
+            ),
+            HelperName::EscapeChar => (
+                "returns a character, or what Rust writes for it where it cannot be seen.",
+                r#"(c rune) string {
+	switch {
+	case c == 0:
+		return `\0`
+	case c == '\t':
+		return `\t`
+	case c == '\n':
+		return `\n`
+	case c == '\r':
+		return `\r`
+	case c == '"' || c == '\'' || c == '\\':
+		return `\` + string(c)
+	case unicode.IsPrint(c) && !unicode.In(c, unicode.Mn, unicode.Me, unicode.Other_Grapheme_Extend, unicode.Other_Default_Ignorable_Code_Point):
+		return string(c)
+	default:
+		return fmt.Sprintf(`\u{%x}`, c)
+	}
 }"#,
             ),
             HelperName::Same => (
@@ -1798,7 +2050,7 @@ func (it filteredIter[T]) Next() Option[T] {
                 "returns the number with zeros after its sign, up to a width in characters.",
                 r#"(number string, width int) string {
 	start := 0
-	if number[0] == '-' {
+	if number[0] == '-' || number[0] == '+' {
 		start = 1
 	}
 	for len(number) < width {
@@ -1930,15 +2182,14 @@ impl Display for Derived {
         f.write_str(match self {
             Derived::Clone => "clone",
             Derived::Equality => "equal",
+            Derived::Debug => "debug",
         })
     }
 }
 
 fn of_package(package: Package, derived: Derived) -> String {
-    match derived {
-        Derived::Clone => format!("{package}.Clone"),
-        Derived::Equality => format!("{package}.Equal"),
-    }
+    let function = ExportedName::from(derived.to_string().as_str());
+    format!("{package}.{function}")
 }
 
 impl Derivation {
@@ -1954,6 +2205,10 @@ impl Derivation {
                 let (head, other) = match derived {
                     Derived::Clone => (format!("func(a {of}) {of} "), None),
                     Derived::Equality => (format!("func(a, b {of}) bool "), Some("b".to_string())),
+                    Derived::Debug => {
+                        let head = format!("func(a {of}, f {}) string ", HelperName::DebugFormat);
+                        (head, Some("f".to_string()))
+                    }
                 };
                 let receiver = match **by {
                     Definer::Derived | Definer::Method(_) => None,
@@ -1979,7 +2234,7 @@ impl Derivation {
                 let function = of_package(Package::Maps, derived);
                 format!("{function}[map[{key}]{value}]")
             }
-            (Derivation::Map(key, value), Derived::Equality) => {
+            (Derivation::Map(key, value), _) => {
                 let function = of_package(Package::Maps, derived);
                 format!("{function}[map[{key}]{value}, map[{key}]{value}]")
             }
@@ -1994,8 +2249,14 @@ impl Derivation {
                 )
             }
             (Derivation::Function(name), _) => name.to_string(),
-            (Derivation::Plain(ty), Derived::Clone) => format!("{}[{ty}]", HelperName::Itself),
-            (Derivation::Plain(ty), Derived::Equality) => format!("{}[{ty}]", HelperName::Same),
+            (Derivation::Plain { helper, of: None }, _) => helper.to_string(),
+            (
+                Derivation::Plain {
+                    helper,
+                    of: Some(of),
+                },
+                _,
+            ) => format!("{helper}[{of}]"),
             (Derivation::Parts(whole), _) => {
                 let helper = whole.helper(derived);
                 match whole {
@@ -2007,7 +2268,13 @@ impl Derivation {
                         format!("{helper}({value}, {error})")
                     }
                     Whole::Map { key, value } => {
-                        format!("{helper}[{key}]({})", value.of_function(derived))
+                        let value = value.of_function(derived);
+                        match key {
+                            Key::Type(key) => format!("{helper}[{key}]({value})"),
+                            Key::Function(key) => {
+                                format!("{helper}({}, {value})", key.of_function(derived))
+                            }
+                        }
                     }
                 }
             }
@@ -2048,6 +2315,10 @@ impl Display for Type {
                 return match derived {
                     Derived::Clone => write!(f, "func({of}) {of}"),
                     Derived::Equality => write!(f, "func(a, b {of}) {}", Predeclared::Bool),
+                    Derived::Debug => {
+                        let (options, text) = (HelperName::DebugFormat, Predeclared::String);
+                        write!(f, "func({of}, {options}) {text}")
+                    }
                 };
             }
             Type::Closure { parameters, result } => {
@@ -2406,6 +2677,16 @@ fn write_call(
             arguments,
         ) => {
             write!(f, "{}(", of_package(Package::Maps, *derived))?;
+            arguments
+        }
+        (
+            Callee::Derived {
+                by: Derivation::Plain { helper, .. },
+                ..
+            },
+            arguments,
+        ) => {
+            write!(f, "{helper}(")?;
             arguments
         }
         _ => {
@@ -4713,6 +4994,8 @@ func F() {
             (HelperName::UnwrapResult, "unwrapResult"),
             (HelperName::ExpectOption, "expectOption"),
             (HelperName::ExpectResult, "expectResult"),
+            (HelperName::UnwrapErr, "unwrapErr"),
+            (HelperName::ExpectErr, "expectErr"),
             (HelperName::UnwrapOptionOr, "unwrapOptionOr"),
             (HelperName::UnwrapResultOr, "unwrapResultOr"),
             (HelperName::OkOption, "okOption"),
@@ -4731,7 +5014,20 @@ func F() {
             (HelperName::OkOrElse, "okOrElse"),
             (HelperName::IsSomeAnd, "isSomeAnd"),
             (HelperName::IsOkAnd, "isOkAnd"),
-            (HelperName::DebugText, "debugText"),
+            (HelperName::DebugFields, "debugFields"),
+            (HelperName::DebugValues, "debugValues"),
+            (HelperName::DebugBool, "debugBool"),
+            (HelperName::DebugInteger, "debugInteger"),
+            (HelperName::DebugFloat, "debugFloat"),
+            (HelperName::DebugChar, "debugChar"),
+            (HelperName::DebugString, "debugString"),
+            (HelperName::DebugUnit, "debugUnit"),
+            (HelperName::DebugOptions, "debugOptions"),
+            (HelperName::DebugResults, "debugResults"),
+            (HelperName::DebugSlices, "debugSlices"),
+            (HelperName::DebugMaps, "debugMaps"),
+            (HelperName::DebugBoxes, "debugBoxes"),
+            (HelperName::EscapeChar, "escapeChar"),
             (HelperName::Same, "same"),
             (HelperName::EqualSlices, "equalSlices"),
             (HelperName::EqualMaps, "equalMaps"),
@@ -4780,6 +5076,10 @@ func F() {
         let cases = [
             (HelperName::Clamp, "\nimport \"fmt\"\n"),
             (HelperName::FormatDecimals, "\nimport \"strconv\"\n"),
+            (
+                HelperName::DebugFormat,
+                "\nimport (\n\t\"cmp\"\n\t\"strings\"\n)\n",
+            ),
             (HelperName::ValuesOf, "\nimport \"iter\"\n"),
         ];
         for (helper, expected) in cases {
@@ -4790,6 +5090,17 @@ func F() {
             };
             assert!(file.to_string().contains(expected), "{file}");
         }
+    }
+
+    #[test]
+    fn when_display_with_format_for_debugging_then_returns_a_type() {
+        let package = format!("p{}", RandomState::new().hash_one("package"));
+        let file = SharedFile {
+            package: &package.parse().unwrap(),
+            shared: Shared::Helper(HelperName::DebugFormat),
+        };
+        let expected = "\ntype debugFormat struct {\n";
+        assert!(file.to_string().contains(expected), "{file}");
     }
 
     #[test]
@@ -4834,6 +5145,24 @@ func F() {
                 "func equalTuple2[T0, T1 any](equal0 func(a, b T0) bool, equal1 func(a, b T1) bool) func(a, b Tuple2[T0, T1]) bool {
 \treturn func(a, b Tuple2[T0, T1]) bool {
 \t\treturn equal0(a.Field0, b.Field0) && equal1(a.Field1, b.Field1)
+\t}
+}
+",
+            ),
+            (
+                (Derived::Debug, 1),
+                "func debugTuple1[T0 any](debug0 func(value T0, f debugFormat) string) func(t Tuple1[T0], f debugFormat) string {
+\treturn func(t Tuple1[T0], f debugFormat) string {
+\t\treturn f.joined(\"(\", []string{debug0(t.Field0, f)}, \",)\")
+\t}
+}
+",
+            ),
+            (
+                (Derived::Debug, 2),
+                "func debugTuple2[T0, T1 any](debug0 func(value T0, f debugFormat) string, debug1 func(value T1, f debugFormat) string) func(t Tuple2[T0, T1], f debugFormat) string {
+\treturn func(t Tuple2[T0, T1], f debugFormat) string {
+\t\treturn f.joined(\"(\", []string{debug0(t.Field0, f), debug1(t.Field1, f)}, \")\")
 \t}
 }
 ",
@@ -5483,32 +5812,37 @@ func F() {
                 arguments: vec![Type::Bool],
             })
         };
-        let plain = || Derivation::Plain(Type::Bool);
+        let plain = |helper| Derivation::Plain {
+            helper,
+            of: Some(Type::Bool),
+        };
+        let [itself, same] =
+            [HelperName::Itself, HelperName::Same].map(|helper| move || plain(helper));
         let [eight, nine, fifteen, sixteen] =
             [8, 9, 15, 16].map(|layers| format!("{}bool", "[]".repeat(layers)));
         let cases = [
             (
-                method(8, plain()),
+                method(8, itself()),
                 Derived::Clone,
                 format!("func(a {eight}) {eight} {{ return a.clone(itself[bool]) }}"),
             ),
             (
-                method(9, plain()),
+                method(9, itself()),
                 Derived::Clone,
                 format!("func(a {nine}) {nine} {{\n\treturn a.clone(itself[bool])\n}}"),
             ),
             (
-                method(15, plain()),
+                method(15, same()),
                 Derived::Equality,
                 format!("func(a, b {fifteen}) bool {{ return a.equal(b, same[bool]) }}"),
             ),
             (
-                method(16, plain()),
+                method(16, same()),
                 Derived::Equality,
                 format!("func(a, b {sixteen}) bool {{\n\treturn a.equal(b, same[bool])\n}}"),
             ),
             (
-                method(0, method(9, plain())),
+                method(0, method(9, itself())),
                 Derived::Clone,
                 format!(
                     "func(a bool) bool {{\n\treturn a.clone(func(a {nine}) {nine} {{\n\t\t\
@@ -5526,12 +5860,12 @@ func F() {
                 "F[bool]".to_string(),
             ),
             (
-                by_hand(Definer::Method(name()), vec![plain()]),
+                by_hand(Definer::Method(name()), vec![same()]),
                 Derived::Equality,
                 "func(a, b bool) bool { return a.F(b, same[bool]) }".to_string(),
             ),
             (
-                by_hand(function(), vec![plain(), plain()]),
+                by_hand(function(), vec![same(), same()]),
                 Derived::Equality,
                 "func(a, b bool) bool { return F[bool](a, b, same[bool], same[bool]) }".to_string(),
             ),

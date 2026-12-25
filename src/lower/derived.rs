@@ -4,13 +4,14 @@ use std::rc::Rc;
 use crate::at_least_one::AtLeastOne;
 use crate::go;
 use crate::library::{TupleFunction, TupleSize};
-use crate::lower::matching::joined;
+use crate::lower::matching::{impossible, joined};
+use crate::lower::messages::without_references;
 use crate::lower::{Named, boxed, member, ty};
 use crate::names::{ExportedName, HelperName, LocalName, Package, Scope};
 use crate::primitive::{Derived, Equality, Integer, Logical, Operator};
 use crate::program::{
-    ByHand, Content, Definition, DerivedMethod, Needed, ParameterId, PassedFunctions, Position,
-    Storage, StoredField, Type,
+    ByHand, Content, Debugged, Definition, DerivedMethod, Needed, ParameterId, PassedFunctions,
+    Position, Storage, StoredField, Type, TypeId, Written, WrittenFields,
 };
 
 #[derive(Default)]
@@ -20,6 +21,7 @@ pub(super) struct Support<'a> {
     pub(super) packages: BTreeSet<Package>,
     pub(super) of_tuples: BTreeSet<TupleFunction>,
     pub(super) functions: HashMap<(ParameterId, Derived), LocalName>,
+    pub(super) debugged: BTreeSet<TypeId>,
 }
 
 impl Support<'_> {
@@ -40,6 +42,7 @@ impl Support<'_> {
                 _,
             )
             | (Type::Reference(_) | Type::Slice(_), Derived::Clone) => return None,
+
             (Type::Parameter(id), _) => {
                 let function = self.functions.get(&(*id, derived))?;
                 go::Derivation::Function(function.clone())
@@ -76,6 +79,15 @@ impl Support<'_> {
                     functions,
                 }
             }
+            (Type::Defined(id, arguments), Derived::Debug) => {
+                self.debugged.insert(*id);
+                let functions = arguments.iter().map(|ty| self.passed(derived, ty));
+                go::Derivation::Defined {
+                    by: Box::new(go::Definer::Derived),
+                    functions: functions.collect(),
+                    of: ty(self.named, of),
+                }
+            }
             (Type::Defined(id, arguments), _) => {
                 let needed = self.named.definitions[id.0].content.needed(derived)?;
                 let functions = needed.functions().into_iter().map(|ParameterId(index)| {
@@ -97,43 +109,47 @@ impl Support<'_> {
                     of: ty(self.named, of),
                 }
             }
-            (Type::Reference(to), Derived::Equality) => return self.derivation(derived, to),
+            (Type::Reference(to), Derived::Equality | Derived::Debug) => {
+                return self.derivation(derived, to);
+            }
             (Type::Box(inside), _) => {
                 let inside = self.passed(derived, inside);
                 go::Derivation::Parts(go::Whole::Box(Box::new(inside)))
             }
             (Type::Option(value), _) => {
-                let value = self.derivation(derived, value)?;
-                go::Derivation::Parts(go::Whole::Option(Box::new(value)))
+                let [value] = self.parts(derived, [value])?;
+                go::Derivation::Parts(go::Whole::Option(value))
             }
             (Type::Result(value, error), _) => {
-                let parts = [value, error].map(|part| (part, self.derivation(derived, part)));
-                if let [(_, None), (_, None)] = parts {
-                    return None;
-                }
-                let [value, error] = parts
-                    .map(|(part, by)| Box::new(by.unwrap_or_else(|| self.plain(derived, part))));
+                let [value, error] = self.parts(derived, [value, error])?;
                 go::Derivation::Parts(go::Whole::Result(value, error))
             }
             (Type::Tuple(parts), _) => {
                 let functions = parts.borrowed();
                 let functions = functions.map(|part| (part, self.derivation(derived, part)));
-                if functions.iter().all(|(_, by)| by.is_none()) {
+                if derived != Derived::Debug && functions.iter().all(|(_, by)| by.is_none()) {
                     return None;
                 }
                 let functions =
                     functions.map(|(part, by)| by.unwrap_or_else(|| self.plain(derived, part)));
                 go::Derivation::Tuple(Box::new(functions))
             }
-            (Type::Vec(element), _) | (Type::Slice(element), Derived::Equality) => {
-                match self.derivation(derived, element) {
-                    Some(element) => go::Derivation::Parts(go::Whole::Slice(Box::new(element))),
+            (Type::Vec(element), _)
+            | (Type::Slice(element), Derived::Equality | Derived::Debug) => {
+                match self.parts(derived, [element]) {
+                    Some([element]) => go::Derivation::Parts(go::Whole::Slice(element)),
                     None => go::Derivation::Slice(ty(self.named, element)),
                 }
             }
+            (Type::HashMap(key, value), Derived::Debug) => {
+                let [key, value] =
+                    [key, value].map(|inside| Box::new(self.passed(derived, inside)));
+                let key = go::Key::Function(key);
+                go::Derivation::Parts(go::Whole::Map { key, value })
+            }
             (Type::HashMap(key, value), _) => match self.derivation(derived, value) {
                 Some(value) => go::Derivation::Parts(go::Whole::Map {
-                    key: ty(self.named, key),
+                    key: go::Key::Type(ty(self.named, key)),
                     value: Box::new(value),
                 }),
                 None => {
@@ -145,7 +161,7 @@ impl Support<'_> {
         match &by {
             go::Derivation::Defined { .. }
             | go::Derivation::Function(_)
-            | go::Derivation::Plain(_) => {}
+            | go::Derivation::Plain { .. } => {}
             go::Derivation::Slice(_) => {
                 self.packages.insert(Package::Slices);
             }
@@ -163,12 +179,36 @@ impl Support<'_> {
         Some(by)
     }
 
+    fn parts<const N: usize>(
+        &mut self,
+        derived: Derived,
+        parts: [&Type; N],
+    ) -> Option<[Box<go::Derivation>; N]> {
+        let parts = parts.map(|part| (part, self.derivation(derived, part)));
+        let is_plain = derived != Derived::Debug && parts.iter().all(|(_, by)| by.is_none());
+        (!is_plain).then(|| {
+            parts.map(|(part, by)| Box::new(by.unwrap_or_else(|| self.plain(derived, part))))
+        })
+    }
+
     fn plain(&mut self, derived: Derived, of: &Type) -> go::Derivation {
-        self.helpers.insert(match derived {
-            Derived::Clone => HelperName::Itself,
-            Derived::Equality => HelperName::Same,
-        });
-        go::Derivation::Plain(ty(self.named, of))
+        let of = match derived {
+            Derived::Clone | Derived::Equality => of,
+            Derived::Debug => without_references(of),
+        };
+        let argument = || Some(ty(self.named, of));
+        let (helper, of) = match (derived, of) {
+            (Derived::Clone, _) => (HelperName::Itself, argument()),
+            (Derived::Equality, _) => (HelperName::Same, argument()),
+            (Derived::Debug, Type::Bool) => (HelperName::DebugBool, None),
+            (Derived::Debug, Type::Integer(_)) => (HelperName::DebugInteger, argument()),
+            (Derived::Debug, Type::Float(_)) => (HelperName::DebugFloat, argument()),
+            (Derived::Debug, Type::Char) => (HelperName::DebugChar, None),
+            (Derived::Debug, Type::Str | Type::String) => (HelperName::DebugString, None),
+            (Derived::Debug, _) => (HelperName::DebugUnit, None),
+        };
+        self.helpers.insert(helper);
+        go::Derivation::Plain { helper, of }
     }
 
     fn passed(&mut self, derived: Derived, of: &Type) -> go::Derivation {
@@ -286,6 +326,103 @@ impl Support<'_> {
                 });
                 methods.collect()
             }
+        }
+    }
+
+    pub(super) fn debug_methods(
+        &mut self,
+        definition: &Definition,
+        debugged: &Debugged,
+    ) -> go::DerivedMethods {
+        let parameters = self.named.parameters.iter().cloned();
+        let parameters = parameters.map(|name| go::Type::Named(name.into()));
+        let parameters: Vec<go::Type> = parameters.collect();
+        let item = |name: &ExportedName| go::Instance {
+            name: name.clone(),
+            arguments: parameters.clone(),
+        };
+        let functions = (0..parameters.len()).map(|index| (ParameterId(index), Derived::Debug));
+        let functions = self.taken(&mut Scope::default(), &functions.collect());
+        let mut scope = Scope::default();
+        let [receiver, format] = ["a", "f"].map(|name| scope.introduce(name));
+        let mut method = |name: &ExportedName, written: &Written| go::Method {
+            of: item(name),
+            receiver: receiver.clone(),
+            body: vec![go::Statement::Return(Some(
+                self.debug_text([&receiver, &format], written),
+            ))],
+        };
+        let methods = match debugged {
+            Debugged::Struct(written) => vec![method(&definition.name, written)],
+            Debugged::Units(units) => {
+                let cases = units.iter().map(|(unit, name)| {
+                    let shown = go::Statement::Return(Some(go::Expr::Text(name.clone())));
+                    let unit = go::Expr::Constant(unit.clone());
+                    let more = Vec::new();
+                    (AtLeastOne { first: unit, more }, vec![shown])
+                });
+                let cases: Vec<_> = cases.collect();
+                let body = match cases.is_empty() {
+                    true => impossible(),
+                    false => go::Statement::Switch {
+                        subject: go::Expr::Local(receiver.clone()),
+                        cases,
+                        otherwise: vec![impossible()],
+                    },
+                };
+                vec![go::Method {
+                    of: item(&definition.name),
+                    receiver,
+                    body: vec![body],
+                }]
+            }
+            Debugged::Variants(variants) => {
+                let variants = variants.iter();
+                let methods = variants.map(|(name, written)| method(name, written));
+                methods.collect()
+            }
+        };
+        let methods = go::Methods::Debug { format, methods };
+        go::DerivedMethods { functions, methods }
+    }
+
+    fn debug_text(&mut self, [receiver, format]: [&LocalName; 2], written: &Written) -> go::Expr {
+        let mut text = |(field, ty): (&StoredField, &Type)| go::Expr::Call {
+            callee: go::Callee::Derived {
+                derived: Derived::Debug,
+                by: self.passed(Derived::Debug, ty),
+            },
+            arguments: vec![
+                member(go::Expr::Local(receiver.clone()), field),
+                go::Expr::Local(format.clone()),
+            ],
+        };
+        let (helper, texts): (_, Vec<go::Expr>) = match &written.fields {
+            WrittenFields::Unnamed(fields) => {
+                let texts = fields.iter().map(|(field, ty)| text((field, ty)));
+                (HelperName::DebugValues, texts.collect())
+            }
+            WrittenFields::Named(fields) => {
+                let texts = fields.iter().map(|(name, field, ty)| {
+                    let left = Box::new(go::Expr::Text(format!("{name}: ")));
+                    let right = Box::new(text((field, ty)));
+                    go::Expr::Concatenated { left, right }
+                });
+                (HelperName::DebugFields, texts.collect())
+            }
+        };
+        let name = go::Expr::Text(written.name.clone());
+        if texts.is_empty() {
+            return name;
+        }
+        self.helpers.insert(helper);
+        let format = go::Expr::Local(format.clone());
+        go::Expr::Call {
+            callee: go::Callee::Helper {
+                helper,
+                type_argument: None,
+            },
+            arguments: [format, name].into_iter().chain(texts).collect(),
         }
     }
 
@@ -891,5 +1028,166 @@ mod tests {
             let expected: Vec<&str> = expected.lines().map(str::trim).collect();
             assert_eq!(found, expected, "{definition}");
         }
+    }
+
+    #[test]
+    fn when_unwrap_with_error_of_each_type_then_returns_the_function_that_shows_it() {
+        let cases = [
+            ("bool", "debugBool"),
+            ("u8", "debugInteger[uint8]"),
+            ("f32", "debugFloat[float32]"),
+            ("char", "debugChar"),
+            ("&'static str", "debugString"),
+            ("&'static String", "debugString"),
+            ("()", "debugUnit"),
+            ("U", "U.debug"),
+            ("&'static S", "S.debug"),
+            ("Box<u8>", "debugBoxes(debugInteger[uint8])"),
+            ("Option<U>", "debugOptions(U.debug)"),
+            (
+                "Result<u8, S>",
+                "debugResults(debugInteger[uint8], S.debug)",
+            ),
+            ("Vec<char>", "debugSlices(debugChar)"),
+            ("&'static [Vec<()>]", "debugSlices(debugSlices(debugUnit))"),
+            ("HashMap<U, S>", "debugMaps(U.debug, S.debug)"),
+            ("(char,)", "debugTuple1(debugChar)"),
+            ("(bool, S)", "debugTuple2(debugBool, S.debug)"),
+            ("T", "debugT"),
+            ("Option<T>", "debugOptions(debugT)"),
+            (
+                "G<T, S>",
+                "func(a G[T, S], f debugFormat) string { return a.debug(f, debugT, S.debug) }",
+            ),
+        ];
+        for (error, expected) in cases {
+            let source = format!(
+                "use std::collections::HashMap;
+                #[derive(Debug)] struct S {{ v: Vec<u8> }}
+                #[derive(Debug, PartialEq, Eq, Hash)] enum U {{ A, B }}
+                #[derive(Debug)] struct G<A, B>(A, B);
+                fn f<T: std::fmt::Debug>(a: Result<u8, {error}>) -> u8 {{ a.unwrap() }}"
+            );
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
+            let package = format!("p{}", RandomState::new().hash_one("package"));
+            let package: PackageName = package.parse().unwrap();
+            let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
+            let expected = format!("\treturn unwrapResult(a, {expected})\n");
+            assert!(
+                file.ends_with(&format!("{expected}}}\n")),
+                "{error}: {file}"
+            );
+        }
+    }
+
+    #[test]
+    fn when_lower_with_type_that_is_shown_then_returns_a_method_with_its_names_in_rust() {
+        let cases = [
+            (
+                "struct A;",
+                "func (a A) debug(f debugFormat) string {
+                return \"A\"
+                }",
+            ),
+            (
+                "struct A {}",
+                "func (a A) debug(f debugFormat) string {
+                return \"A\"
+                }",
+            ),
+            (
+                "struct A(u8, Box<A>);",
+                "func (a A) debug(f debugFormat) string {
+                return debugValues(f, \"A\", debugInteger(a.Field0, f), debugBoxes(A.debug)(a.Field1, f))
+                }",
+            ),
+            (
+                "struct A { r#type: String, a_b: Option<A> }",
+                "func (a A) debug(f debugFormat) string {
+                return debugFields(f, \"A\", \"type: \"+debugString(a.Type, f), \"a_b: \"+debugOptions(A.debug)(a.AB.Get(), f))
+                }",
+            ),
+            (
+                "enum A { B, C() }",
+                "func (a A) debug(f debugFormat) string {
+                switch a {
+                case AB:
+                return \"B\"
+                case AC:
+                return \"C\"
+                default:
+                panic(\"unreachable\")
+                }
+                }",
+            ),
+            (
+                "enum A {}",
+                "func (a A) debug(f debugFormat) string {
+                panic(\"unreachable\")
+                }",
+            ),
+            (
+                "enum A { B, C(u8), D { a: char } }",
+                "func (a AB) debug(f debugFormat) string {
+                return \"B\"
+                }
+
+                func (a AC) debug(f debugFormat) string {
+                return debugValues(f, \"C\", debugInteger(a.Field0, f))
+                }
+
+                func (a AD) debug(f debugFormat) string {
+                return debugFields(f, \"D\", \"a: \"+debugChar(a.A, f))
+                }",
+            ),
+        ];
+        for (definition, expected) in cases {
+            let source = format!(
+                "#[derive(Debug)] {definition} fn f(a: Result<u8, A>) -> u8 {{ a.unwrap() }}"
+            );
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
+            let package = format!("p{}", RandomState::new().hash_one("package"));
+            let package: PackageName = package.parse().unwrap();
+            let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
+            let lines: Vec<&str> = file.lines().map(str::trim).collect();
+            let expected: Vec<&str> = expected.lines().map(str::trim).collect();
+            let found = lines.windows(expected.len()).any(|lines| lines == expected);
+            assert!(found, "{definition}: {file}");
+        }
+    }
+
+    #[test]
+    fn when_lower_with_generic_type_that_is_shown_then_returns_a_function_for_each_parameter() {
+        let source = "#[derive(Debug)] enum E<T, U> { A(T), B { u: Vec<U> } }
+            fn f<T: std::fmt::Debug>(a: Result<u8, E<T, bool>>) -> u8 { a.unwrap() }";
+        let program = resolve(&parse(0, source).unwrap().items.into()).unwrap();
+        let package = format!("p{}", RandomState::new().hash_one("package"));
+        let file = &lower(&package.parse().unwrap(), &program).files[&ModuleId::ROOT];
+        let taken = "debugT func(T, debugFormat) string, debugU func(U, debugFormat) string";
+        let expected = [
+            "\tdebug(debugFormat, func(T, debugFormat) string, func(U, debugFormat) string) string\n",
+            &format!("func (a EA[T, U]) debug(f debugFormat, {taken}) string {{\n"),
+            "\treturn debugValues(f, \"A\", debugT(a.Field0, f))\n",
+            &format!("func (a EB[T, U]) debug(f debugFormat, {taken}) string {{\n"),
+            "\treturn debugFields(f, \"B\", \"u: \"+debugSlices(debugU)(a.U, f))\n",
+        ];
+        for expected in expected {
+            assert!(file.to_string().contains(expected), "{expected}: {file}");
+        }
+    }
+
+    #[test]
+    fn when_lower_with_types_then_returns_debug_methods_only_of_those_that_are_shown() {
+        let source = "#[derive(Debug)] struct A { b: Vec<B> }
+            #[derive(Debug)] struct B(u8);
+            #[derive(Debug)] struct C(A);
+            #[derive(Debug)] struct D(u8);
+            fn f(a: Result<D, A>, c: C) -> D { a.unwrap() }";
+        let program = resolve(&parse(0, source).unwrap().items.into()).unwrap();
+        let package = format!("p{}", RandomState::new().hash_one("package"));
+        let package: PackageName = package.parse().unwrap();
+        let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
+        let shown = ["A", "B", "C", "D"].map(|of| file.contains(&format!("func (a {of}) debug(")));
+        assert_eq!(shown, [true, true, false, false], "{file}");
     }
 }
