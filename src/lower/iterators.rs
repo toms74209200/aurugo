@@ -202,6 +202,37 @@ mod tests {
                 G(value, value2, n)",
             ),
             (
+                "let mut b = v.iter().map(|a| { n += a; n }); k(b.next(), n);",
+                "var iterator Iterator[uint8] = iterSlice(v)
+                var b Iterator[uint8] = mapIter(iterator, func(a uint8) uint8 {
+                n = add(n, a)
+                return n
+                })
+                var option Option[uint8] = b.Next()
+                K(option, n)",
+            ),
+            (
+                "let mut b = v.iter().map(|a| { n += a; n }); let mut c = || b.next(); k(c(), n);",
+                "var iterator Iterator[uint8] = iterSlice(v)
+                var b Iterator[uint8] = mapIter(iterator, func(a uint8) uint8 {
+                n = add(n, a)
+                return n
+                })
+                var c func() Option[uint8] = func() Option[uint8] { return b.Next() }
+                var option Option[uint8] = c()
+                K(option, n)",
+            ),
+            (
+                "let b = v.iter().filter(|a| { n += 1; true }).map(|a| *a); g(1, b.sum(), n);",
+                "var iterator Iterator[uint8] = iterSlice(v)
+                var b Iterator[uint8] = mapIter(filterIter(iterator, func(a uint8) bool {
+                n = add(n, 1)
+                return true
+                }), func(a uint8) uint8 { return a })
+                var value uint8 = sumIter(b)
+                G(1, value, n)",
+            ),
+            (
                 "h(n, v.iter().filter(|a| { n += 1; **a > 1 }).next(), n);",
                 "var value uint8 = n
                 var iterator Iterator[uint8] = iterSlice(v)
@@ -215,6 +246,7 @@ mod tests {
         for (body, expected) in cases {
             let source = format!(
                 "fn g(a: u8, b: u8, c: u8) {{}} fn h(a: u8, b: Option<&u8>, c: u8) {{}}
+                fn k(a: Option<u8>, b: u8) {{}}
                 fn f(v: Vec<u8>, mut n: u8) {{ {body} }}"
             );
             let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
