@@ -3997,6 +3997,12 @@ impl Generator {
         depth: u32,
     ) -> String {
         let (written, typed) = (ty.in_rust(), Literals::TypedByContext);
+        if ty == Type::Bool && self.below(4) > 0 {
+            self.calls += 1;
+            let call = self.calls;
+            let value = self.method_of_integer(Type::I64, typed, scope, depth);
+            return format!("(trace_i64({call}, {value}) > 3)");
+        }
         let signed = self.one_of(&SIGNED_WIDTHS);
         let width = self.one_of(&WIDTHS);
         let [first, second] = [(); 2].map(|()| {
@@ -4055,7 +4061,7 @@ impl Generator {
                 }
             }
             6 => {
-                let exponent = self.one_of(&["& 3", "& 7", "& 64"]);
+                let exponent = self.one_of(&["& 3", "& 7 | 2", "& 7 | 2", "& 64"]);
                 format!("(({first} as {width}).pow({second} as u32 {exponent}) as {written})")
             }
             7 => {
