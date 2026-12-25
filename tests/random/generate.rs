@@ -4861,6 +4861,35 @@ impl Generator {
         Some((*library, format!("({value})"), format!("({value})")))
     }
 
+    fn by_reference(&mut self, library: Library, value: String) -> String {
+        let types = library.variants().into_iter();
+        let is_copy = types
+            .flat_map(|variant| variant.types())
+            .all(|ty| self.is_copy(ty));
+        match is_copy && self.below(2) == 0 {
+            true => format!("(&{value})"),
+            false => value,
+        }
+    }
+
+    fn of_error(&mut self, ty: Type, scope: &Scope, depth: u32) -> Option<String> {
+        let types = Type::all().into_iter();
+        let shown: Vec<Type> = types.filter(|ty| self.is_in_order(*ty)).collect();
+        let is_wanted = |library| {
+            matches!(library, Library::Result(ok, error)
+                if error == ty && (ok == Type::Unit || shown.contains(&ok)))
+        };
+        let (library, value, _) = self.holding(scope, depth, is_wanted)?;
+        let value = self.by_reference(library, value);
+        Some(match self.below(2) {
+            0 => format!("{value}.unwrap_err()"),
+            _ => {
+                let message = self.expr(Type::Str, Literals::TypedByContext, scope, depth);
+                format!("{value}.expect_err({message})")
+            }
+        })
+    }
+
     fn of_library(&mut self, ty: Type, scope: &Scope, depth: u32) -> Option<String> {
         let typed = Literals::TypedByContext;
         if ty == Type::Bool && self.below(2) == 0 {
@@ -4914,6 +4943,11 @@ impl Generator {
                 Library::Way(..) => None,
             };
         }
+        if self.below(3) == 0
+            && let Some(error) = self.of_error(ty, scope, depth)
+        {
+            return Some(error);
+        }
         let (library, value, place) = self.holding(scope, depth, |library| match library {
             Library::Option(of) | Library::Result(of, _) => of == ty,
             Library::Way(..) => false,
@@ -4925,10 +4959,11 @@ impl Generator {
         };
         Some(match (library, self.below(6)) {
             (_, 0) if is_shown => {
-                format!("{value}.unwrap()")
+                format!("{}.unwrap()", self.by_reference(library, value))
             }
             (_, 1) if is_shown => {
                 let message = self.expr(Type::Str, typed, scope, depth);
+                let value = self.by_reference(library, value);
                 format!("{value}.expect({message})")
             }
             (Library::Option(Type::String), 2) => {
