@@ -10,6 +10,7 @@ cargo build --quiet || exit 2
 aurugo="$root/target/debug/aurugo"
 work=$(mktemp -d) || exit 2
 trap 'rm -rf "$work"' EXIT
+trap 'exit 2' INT TERM
 cd "$work" || exit 2
 
 result=0
@@ -21,11 +22,12 @@ fail() {
 expect() {
 	local name=$1 status=$2 stderr=$3
 	shift 3
-	"$aurugo" "$@" >stdout.txt 2>stderr.txt
+	"$root/scripts/limit.sh" "$aurugo" "$@" >stdout.txt 2>stderr.txt
 	local actual=$?
 	[ "$actual" -eq "$status" ] || fail "$name: exit status $actual, expected $status"
 	[ ! -s stdout.txt ] || fail "$name: standard output is not empty: $(<stdout.txt)"
 	[ "$(<stderr.txt)" = "$stderr" ] || fail "$name: standard error is \"$(<stderr.txt)\", expected \"$stderr\""
+	[ "$actual" -ne 124 ] || exit "$result"
 }
 
 usage='usage: aurugo <file.rs> <outdir>
@@ -181,7 +183,7 @@ for source in tallest.rs sums.rs blocks.rs borrows.rs methods.rs literals.rs con
 import resource, subprocess, sys
 subprocess.run(sys.argv[1:], stderr=subprocess.DEVNULL)
 print(resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss)
-' "$aurugo" "$source" new/nested) || exit 2
+' "$root/scripts/limit.sh" "$aurugo" "$source" new/nested) || exit 2
 	[ "$peak" -le "$quarter_of_stack" ] || fail "$source: needs $peak KiB of memory, at most $quarter_of_stack expected"
 done
 
