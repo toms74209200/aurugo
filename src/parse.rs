@@ -144,9 +144,12 @@ mod tests {
             qualifier: qualifier.iter().map(|module| module.to_string()).collect(),
             name: name.to_string(),
         };
-        let object = |name, more| {
+        let named = |name| {
             let arguments = vec![];
-            let of = NamedType { name, arguments };
+            NamedType { name, arguments }
+        };
+        let object = |name, more| {
+            let of = named(name);
             Box::new(Object { of, more })
         };
         let boxed = |object| {
@@ -171,7 +174,7 @@ mod tests {
                 "Box<dyn T + 'a + m::U + V>",
                 boxed(Type::Object(object(
                     name(&[], "T"),
-                    vec![name(&["m"], "U"), name(&[], "V")],
+                    vec![named(name(&["m"], "U")), named(name(&[], "V"))],
                 ))),
             ),
             (
@@ -216,7 +219,8 @@ mod tests {
             ..
         } = parse(0, source).unwrap().items;
         let found = &traits[0].item;
-        let supertraits = found.supertraits.iter().map(QualifiedName::to_string);
+        let supertraits = found.supertraits.iter();
+        let supertraits = supertraits.map(|supertrait| supertrait.name.to_string());
         assert_eq!(supertraits.collect::<Vec<_>>(), ["b::B", "C"]);
         let functions = found.functions.iter();
         let functions = functions.map(|function| (function.receiver, function.body.is_some()));
@@ -699,9 +703,71 @@ mod tests {
             ("impl T<'_> for S<'_> {}", "impl T for S {}"),
             ("trait T<'a> {}", "trait T {}"),
             ("fn f(a: B<dyn T<'_> + 'static>) {}", "fn f(a: B<dyn T>) {}"),
+            ("fn f(a: B<dyn 'a + 'b + T>) {}", "fn f(a: B<dyn T>) {}"),
+            ("fn f(a: &dyn for<'a> T<'a>) {}", "fn f(a: &dyn T) {}"),
+            (
+                "fn f(a: &dyn T + for<'a> U<'a, u8>) {}",
+                "fn f(a: &dyn T + U<u8>) {}",
+            ),
+            ("fn f<'a, T: A<'a>>() {}", "fn f<T: A>() {}"),
+            (
+                "fn f<T: 'a + A<'a, 'static, u8, B = C<'a>> + D<'a,>>() {}",
+                "fn f<T: A<u8, B = C> + D>() {}",
+            ),
+            (
+                "fn f<T: for<> A + for<'a, 'b,> B<'a, 'b>>() {}",
+                "fn f<T: A + B>() {}",
+            ),
+            (
+                "fn f<T>() where T: 'a + A<'a>, for<'b> T: B<'b> {}",
+                "fn f<T>() where T: A, T: B {}",
+            ),
+            (
+                "fn f(a: impl A<'_> + 'a, b: &'a impl A<'a>) {}",
+                "fn f(a: impl A, b: &impl A) {}",
+            ),
+            (
+                "fn f(a: impl for<'a> Fn(&'a A<'a>) -> &'a A<'a>) {}",
+                "fn f(a: impl Fn(&A) -> &A) {}",
+            ),
+            ("struct S<'a, T: A<'a>>(T);", "struct S<T: A>(T);"),
+            ("enum E<T> where T: A<'a> {}", "enum E<T> where T: A {}"),
+            (
+                "impl<T: A<'a>> B<'a> for S<T> {}",
+                "impl<T: A> B for S<T> {}",
+            ),
+            ("trait T<'a>: 'a + 'static {}", "trait T {}"),
+            ("trait T: {}", "trait T {}"),
+            ("trait T<'a>: A<'a> + for<'b> B<'b> {}", "trait T: A + B {}"),
+            (
+                "fn f() { A::<'a>::g::<'a, u8>(b.h::<'a, 'b>()) }",
+                "fn f() { A::g::<u8>(b.h()) }",
+            ),
+            (
+                "fn f() { <S<'a> as A<'a>>::g() }",
+                "fn f() { <S as A>::g() }",
+            ),
         ];
         for (with, without) in cases {
             assert_eq!(parse(0, with), parse(0, without), "{with}");
+        }
+    }
+
+    #[test]
+    fn when_parse_with_lifetime_out_of_place_then_returns_what_fits_there() {
+        let cases = [
+            ("fn f<T: A<u8, 'a>>() {}", "'a", ">"),
+            ("fn f<T: A<B = u8, 'a>>() {}", "'a", ">"),
+            ("fn f<T: for 'a>() {}", "'a", "<"),
+            ("fn f<T: for<u8> A>() {}", "u8", ">"),
+            ("fn f<T: for<'a> 'a>() {}", "'a", "a name"),
+            ("fn f(a: &dyn 'a) {}", ")", "+"),
+        ];
+        for (source, found, expected) in cases {
+            let found = found.to_string();
+            let reason = Reason::Syntax { found, expected };
+            let expected = Err(Error { line: 1, reason });
+            assert_eq!(parse(0, source), expected, "{source}");
         }
     }
 

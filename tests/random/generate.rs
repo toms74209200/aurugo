@@ -460,6 +460,45 @@ fn pace_of(pace: &dyn Pace, by: u8) -> u8 {
 fn pace_in<T: Pace + Clone, U: Pace>(turn: &T, pace: U, by: u8) -> usize {
     T::with(turn, by) as usize * 1000 + (<U as Pace>::with(&pace, by) ^ U::turn(&pace, 1)) as usize
 }
+trait Read<'a>: 'a {
+    fn read(&self, by: u8) -> &'a str;
+    fn size(&self) -> usize {
+        self.read(9).len()
+    }
+}
+pub struct Word<'a> {
+    pub text: &'a str,
+}
+impl<'a> Word<'a> {
+    fn kept<T>(&self, value: T, seen: &impl Clone) -> T {
+        kept::<T>(value, seen.clone())
+    }
+}
+pub struct Words<'a, T: Read<'a>> {
+    pub first: T,
+    pub more: &'a str,
+}
+impl<'a> Read<'a> for Word<'a> {
+    fn read(&self, _by: u8) -> &'a str {
+        self.text
+    }
+}
+impl<'a, T: 'a + Read<'a>> Read<'a> for Words<'a, T> {
+    fn read(&self, by: u8) -> &'a str {
+        if by < 9 { <T as Read<'a>>::read(&self.first, by) } else { self.more }
+    }
+}
+fn read_by<'a, U: PartialOrd, T>(from: &T, first: U, second: U, other: impl Read<'a>) -> &'a str
+where
+    T: Read<'a> + 'a,
+{
+    let shown: &dyn Read<'a> = from;
+    if first < second && shown.size() < other.size() { from.read(1) } else { other.read(1) }
+}
+fn kept<T>(value: T, seen: impl Clone) -> T {
+    let _copies = vec![seen; 2];
+    value
+}
 ";
 const CHOICES: &str = "\
 trait Named {
@@ -4010,12 +4049,25 @@ impl Generator {
             (12, _) => {
                 let written = ty.in_rust();
                 let which = self.expr(Type::Bool, typed, scope, depth);
-                let form = self.below(3);
+                let form = self.below(5);
                 let literals = match form {
-                    0 | 1 => Literals::TypedByContext,
-                    _ => Literals::TypedElsewhere,
+                    2 => Literals::TypedElsewhere,
+                    _ => Literals::TypedByContext,
                 };
                 let first = self.expr(ty, literals, scope, depth);
+                if let 3 | 4 = form {
+                    let types = Type::all()
+                        .into_iter()
+                        .filter(|other| form == 3 || !matches!(other, Type::Str | Type::Chain));
+                    let other = self.one_of(&types.collect::<Vec<_>>());
+                    let seen = self.expr(other, Literals::WithSuffix, scope, depth);
+                    return match form {
+                        3 => format!("kept::<{written}>({first}, {seen})"),
+                        _ => {
+                            format!("(Word {{ text: \"\" }}).kept::<{written}>({first}, &({seen}))")
+                        }
+                    };
+                }
                 let second = self.expr(ty, literals, scope, depth);
                 match form {
                     0 => format!("choose_{}({which}, {first}, {second})", ty.in_names()),
@@ -4173,6 +4225,17 @@ impl Generator {
                 let sought = self.expr(element, typed, scope, depth);
                 let element = element.in_rust();
                 Some(format!("place_in::<{element}>(&{from}, &({sought}))"))
+            }
+            Type::Str if self.below(2) == 0 => {
+                let texts = [(); 3].map(|()| self.expr(ty, typed, scope, depth));
+                let [text, first, more] = texts;
+                let by = self.one_of(&[Type::U8, Type::I64, Type::F64, Type::Str]);
+                let [low, high] = [(); 2].map(|()| self.expr(by, typed, scope, depth));
+                let by = by.in_rust();
+                Some(format!(
+                    "read_by::<{by}, Word<'static>>(&Word {{ text: {text} }}, {low}, {high}, \
+                     Words {{ first: Word {{ text: {first} }}, more: {more} }})"
+                ))
             }
             Type::U8
             | Type::I8

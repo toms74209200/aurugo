@@ -49,7 +49,7 @@ struct Own<'a> {
 enum PathTarget<'a, 'p> {
     Item(NamedItem<'a>),
     Inside(NamedItem<'a>, &'p syntax::NamedType),
-    OfImplementor(NamedItem<'a>, &'p syntax::Type),
+    OfImplementor(NamedItem<'a>, &'p syntax::NamedType, &'p syntax::Type),
     OfParameter(ParameterId),
 }
 
@@ -75,13 +75,13 @@ impl<'a> Types<'a> {
             None => return whole(),
             Some(syntax::PathOwner::Named(of)) => of,
             Some(syntax::PathOwner::Implementor { ty, implemented }) => {
-                return PathTarget::OfImplementor(self.item(&implemented.name), ty);
+                return PathTarget::OfImplementor(self.item(&implemented.name), implemented, ty);
             }
         };
         match (self.parameter(&of.name), self.item(&of.name)) {
-            (Some(id), _) => PathTarget::OfParameter(id),
-            (None, NamedItem::Module(_)) => whole(),
-            (None, item) => PathTarget::Inside(item, of),
+            (Some(id), _) if of.arguments.is_empty() => PathTarget::OfParameter(id),
+            (_, NamedItem::Module(_)) if of.arguments.is_empty() => whole(),
+            (_, item) => PathTarget::Inside(item, of),
         }
     }
 
@@ -1423,8 +1423,8 @@ fn ty(types: Types<'_>, written: &syntax::Type) -> Result<Type, Error> {
     let object = |syntax::Object { of, more }: &syntax::Object| {
         let name = &of.name;
         if !more.is_empty() {
-            let traits = std::iter::once(name).chain(more);
-            let traits: Vec<String> = traits.map(|name| name.to_string()).collect();
+            let traits = std::iter::once(of).chain(more);
+            let traits: Vec<String> = traits.map(|of| of.name.to_string()).collect();
             let construct = "dyn of several traits";
             let (line, name) = (name.line, traits.join(" + "));
             let reason = Reason::Meaning { construct, name };

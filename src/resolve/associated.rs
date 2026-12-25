@@ -63,7 +63,7 @@ pub(super) fn written<'a>(
             let name = &source_of_trait.name;
             return unsupported("generic trait", name.line, name.text.clone());
         }
-        if let Some(name) = source_of_trait.supertraits.first() {
+        if let Some(syntax::Bound { name, .. }) = source_of_trait.supertraits.first() {
             return unsupported("supertrait", name.line, name.to_string());
         }
         let implementing = implementations.iter();
@@ -915,6 +915,11 @@ mod tests {
     fn when_traits_with_unsupported_form_then_returns_it_with_its_line() {
         let cases = [
             ("trait T:\nU {} trait U {}", "supertrait", "U"),
+            (
+                "trait T<'a>: 'a +\nU<'a> {} trait U<'a> {}",
+                "supertrait",
+                "U",
+            ),
             ("trait T {\nfn f(); }", "trait function without self", "f"),
             ("trait T { fn f(&self,\na: Self); }", "type", "Self"),
             ("trait T { fn f(&self) ->\nV; }", "type", "V"),

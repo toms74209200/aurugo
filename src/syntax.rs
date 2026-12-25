@@ -188,7 +188,7 @@ pub(crate) enum BoundArgument {
 pub(crate) struct Trait {
     pub(crate) name: Name,
     pub(crate) generics: Generics,
-    pub(crate) supertraits: Vec<QualifiedName>,
+    pub(crate) supertraits: Vec<Bound>,
     pub(crate) functions: Vec<AssociatedFunction<Option<Block>>>,
 }
 
@@ -260,7 +260,7 @@ pub(crate) enum Type {
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Object {
     pub(crate) of: NamedType,
-    pub(crate) more: Vec<QualifiedName>,
+    pub(crate) more: Vec<NamedType>,
 }
 
 impl Type {

@@ -22,9 +22,9 @@ use crate::primitive::{
 };
 use crate::program::{
     Base, Block, Call, Callee, ChangedBy, Constructed, Control, Expr, Failure, Function,
-    FunctionId, Held, Invoked, Kind, Local, LocalId, Lookup, ParameterId, PassedFunctions,
-    Receiver, Root, Statement, Storage, StoredField, StrMethod, TraitId, Type, TypeId,
-    TypeParameter, Usage,
+    FunctionId, Held, Invoked, Kind, Local, LocalId, Lookup, ParameterId, ParameterName,
+    PassedFunctions, Receiver, Root, Statement, Storage, StoredField, StrMethod, TraitId, Type,
+    TypeId, TypeParameter, Usage,
 };
 use crate::resolve::generics::{BoundedParameter, Context, LibraryTrait, Node, Of};
 use crate::resolve::inference::closures::{Captured, Due, Replaced};
@@ -848,11 +848,13 @@ impl<'a> Inference<'a> {
                 let functions = AtLeastOne::new(self.functions_of_type(ty, name))?;
                 ByPath::OfType(ty, functions, of)
             }
-            PathTarget::Inside(NamedItem::Trait(id), _) => {
+            PathTarget::Inside(NamedItem::Trait(id), of) if of.arguments.is_empty() => {
                 self.items.methods.get(&(id, name))?;
                 ByPath::OfTrait(id, None)
             }
-            PathTarget::OfImplementor(NamedItem::Trait(id), written) => {
+            PathTarget::OfImplementor(NamedItem::Trait(id), of, written)
+                if of.arguments.is_empty() =>
+            {
                 self.items.methods.get(&(id, name))?;
                 ByPath::OfTrait(id, Some(written))
             }
@@ -893,7 +895,14 @@ impl<'a> Inference<'a> {
         called: &syntax::Segment,
         (target, of): (CalledFunction<'a>, Option<Inferred>),
     ) -> Result<(Within, Invoked<Inferred>), Error> {
+        let misfit = || {
+            let construct = "number of type arguments for";
+            let name = called.name.text.clone();
+            let reason = Reason::Meaning { construct, name };
+            Err(Error { line, reason })
+        };
         let (declared, owner) = match target {
+            CalledFunction::OfTrait(_) if !called.arguments.is_empty() => return misfit(),
             CalledFunction::OfTrait(method) => {
                 return Ok((Within::Function, Invoked::Plain(method.header.name.clone())));
             }
@@ -919,17 +928,17 @@ impl<'a> Inference<'a> {
             });
         }
         let within = Within::Instance(slots);
-        let own = slots
-            .types()
-            .skip(owner.map_or(0, |owner| owner.of.parameters.len()));
-        let own: Vec<Inferred> = own.collect();
-        if !called.arguments.is_empty() && called.arguments.len() != own.len() {
-            let construct = "number of type arguments for";
-            let name = called.name.text.clone();
-            let reason = Reason::Meaning { construct, name };
-            return Err(Error { line, reason });
+        let own = slots.types().zip(&declared.parameters);
+        let own = own.skip(owner.map_or(0, |owner| owner.of.parameters.len()));
+        let named = own.filter_map(|(ty, parameter)| match parameter.name {
+            ParameterName::Named(_) => Some(ty),
+            ParameterName::Implementor { .. } => None,
+        });
+        let named: Vec<Inferred> = named.collect();
+        if !called.arguments.is_empty() && called.arguments.len() != named.len() {
+            return misfit();
         }
-        for (written, slot) in called.arguments.iter().zip(own) {
+        for (written, slot) in called.arguments.iter().zip(named) {
             let written = ty(self.types, written)?;
             let written = self.unknowns.declared(line, &written, Within::Function);
             self.same(line, slot, written)?;
@@ -1463,6 +1472,7 @@ impl<'a> Inference<'a> {
         };
         if let PathTarget::Inside(item, of) = self.types.target(namespace, path)
             && let syntax::Fields::Tuple(arguments) = fields
+            && path.last.arguments.is_empty()
         {
             let last = path.last.name.text.as_str();
             match (&item, last, arguments.as_slice()) {
@@ -2154,6 +2164,7 @@ mod tests {
         let cases = [
             ("a::g;", "path", "a::g"),
             ("a::h();", "path", "a::h"),
+            ("a::<u8>::g();", "type", "a"),
             ("E {};", "struct", "E"),
             ("a::T {};", "path", "a::T"),
             ("a;", "name", "a"),

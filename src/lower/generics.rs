@@ -218,12 +218,25 @@ mod tests {
             ("s.with(5u8);", "s.With[uint8](5)"),
             ("s.change(5u8);", "s.Change[uint8](5)"),
             ("e.put(5u8);", "EPut[uint8](&e, 5)"),
+            ("any(a);", "Any(a)"),
+            ("any(5u8);", "Any[uint8](5)"),
+            ("beside::<u8>(a, a);", "Beside(a, a)"),
+            ("beside::<u8>(5, a);", "Beside[uint8, uint8](5, a)"),
+            ("beside::<u8>(a, 5);", "Beside[uint8, int32](a, 5)"),
+            (
+                "beside::<Option<u8>>(None, E::A);",
+                "Beside[Option[uint8], E](None[uint8](), EA{})",
+            ),
+            ("made::<u8>(5);", "Made[uint8, int32](5)"),
+            ("s.near::<u16>(1, &a);", "s.Near[uint16, uint8](1, a)"),
         ];
         for (body, expected) in cases {
             let source = format!(
                 "enum E {{ A, B(u8) }} struct S {{}}
                 fn one<T>(a: T) {{}} fn two<T>(a: T, b: T) {{}} fn empty<T>() -> Option<T> {{ None }}
-                impl S {{ fn with<T>(&self, a: T) {{}} fn change<T>(&mut self, a: T) {{}} }}
+                fn any(a: impl Sized) {{}} fn beside<T>(a: T, b: impl Sized) {{}}
+                fn made<T>(a: impl Sized) -> Option<T> {{ None }}
+                impl S {{ fn near<T>(&self, a: T, b: &impl Sized) {{}} fn with<T>(&self, a: T) {{}} fn change<T>(&mut self, a: T) {{}} }}
                 impl E {{ fn put<T>(&mut self, a: T) {{}} }}
                 fn f(a: u8, mut s: S, mut e: E) {{ {body} }}"
             );

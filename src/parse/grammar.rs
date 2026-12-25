@@ -291,19 +291,20 @@ fn definition(input: Input<'_>) -> Parsed<'_, Definition> {
 }
 
 fn listed_bounds(input: Input<'_>) -> Parsed<'_, Vec<Bound>> {
-    let arguments = nested(separated(argument, symbol(",")));
-    let arguments = sequence((symbol("<"), arguments, closing), |(_, arguments, _)| {
-        arguments
-    });
     let parameters = enclosed("(", separated(ty, symbol(",")), ")");
     let signature = (parameters, optional(result));
     let signature = sequence(signature, |(parameters, result)| {
         BoundArguments::Function(FunctionType { parameters, result })
     });
-    let arguments = either((map(arguments, BoundArguments::Listed), signature));
+    let listed = map(after_lifetimes(argument), BoundArguments::Listed);
+    let arguments = either((listed, signature));
     let bound = sequence(
-        (qualified_name, optional(arguments)),
-        |(name, arguments)| {
+        (
+            optional(every_lifetime),
+            qualified_name,
+            optional(arguments),
+        ),
+        |(_, name, arguments)| {
             let arguments = arguments.unwrap_or_else(|| BoundArguments::Listed(Vec::new()));
             Some(Bound { name, arguments })
         },
@@ -370,7 +371,9 @@ impl Generics {
 }
 
 fn conditions(input: Input<'_>) -> Parsed<'_, Vec<Bounded>> {
-    let conditions = (keyword("where"), separated(bounded, symbol(",")));
+    let condition = (optional(every_lifetime), bounded);
+    let condition = sequence(condition, |(_, bounded)| bounded);
+    let conditions = (keyword("where"), separated(condition, symbol(",")));
     let conditions = sequence(conditions, |(_, conditions)| {
         conditions.into_iter().flatten().collect()
     });
@@ -495,18 +498,13 @@ fn function(input: Input<'_>) -> Parsed<'_, Function> {
 }
 
 fn definition_of_trait(input: Input<'_>) -> Parsed<'_, Trait> {
-    let another = sequence((symbol("+"), qualified_name), |(_, name)| name);
-    let supertraits = (symbol(":"), qualified_name, many(another));
-    let supertraits = sequence(supertraits, |(_, first, more)| {
-        std::iter::once(first).chain(more).collect::<Vec<_>>()
-    });
     let body = either((map(symbol(";"), |()| None), map(block, Some)));
     let functions = members(associated_function(body));
     let parts = (
         keyword("trait"),
         name,
         optional(type_parameters),
-        optional(supertraits),
+        optional(bounds),
         optional(conditions),
         functions,
     );
@@ -703,10 +701,19 @@ fn borrow(input: Input<'_>) -> Parsed<'_, ()> {
     sequence((lifetime, optional(symbol(","))), |(_, _)| ())(input)
 }
 
+fn every_lifetime(input: Input<'_>) -> Parsed<'_, ()> {
+    let parts = (keyword("for"), symbol("<"), many(borrow), closing);
+    sequence(parts, |_| ())(input)
+}
+
+fn after_lifetimes<'a, T>(argument: impl Parser<'a, T>) -> impl Parser<'a, Vec<T>> {
+    let arguments = nested(separated(argument, symbol(",")));
+    let parts = (symbol("<"), many(borrow), arguments, closing);
+    sequence(parts, |(_, _, arguments, _)| arguments)
+}
+
 fn type_arguments(input: Input<'_>) -> Parsed<'_, Vec<Type>> {
-    let types = nested(separated(ty, symbol(",")));
-    let parts = (symbol("<"), many(borrow), types, closing);
-    sequence(parts, |(_, _, types, _)| types)(input)
+    after_lifetimes(ty)(input)
 }
 
 fn named_type<'a, T>(build: impl Fn(NamedType) -> T) -> impl Parser<'a, T> {
@@ -720,10 +727,13 @@ fn named_type<'a, T>(build: impl Fn(NamedType) -> T) -> impl Parser<'a, T> {
 }
 
 fn object(input: Input<'_>) -> Parsed<'_, Box<Object>> {
-    let another = either((map(lifetime, |()| None), map(qualified_name, Some)));
+    let implemented = (optional(every_lifetime), named_type(identity));
+    let implemented = sequence(implemented, |(_, implemented)| implemented);
+    let another = either((map(lifetime, |()| None), map(&implemented, Some)));
     let another = sequence((symbol("+"), another), |(_, another)| another);
-    let parts = (keyword("dyn"), named_type(identity), many(another));
-    sequence(parts, |(_, of, more)| {
+    let outlived = many(sequence((lifetime, symbol("+")), |_| ()));
+    let parts = (keyword("dyn"), outlived, &implemented, many(another));
+    sequence(parts, |(_, _, of, more)| {
         let more = more.into_iter().flatten().collect();
         Box::new(Object { of, more })
     })(input)
