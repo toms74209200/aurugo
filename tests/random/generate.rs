@@ -244,21 +244,83 @@ const DOUBLES: [&str; 23] = [
     "1.7976931348623157e308",
 ];
 
-const NUMBERS: [i64; 13] = [
-    i64::MIN,
+const NUMBERS: [i128; 18] = [
+    i64::MIN as i128,
     -70_000,
     -300,
     -129,
+    -127,
     -2,
     0,
     3,
+    50,
     100,
     127,
     200,
     255,
     1000,
-    i64::MAX - 1,
+    40_000,
+    65_535,
+    i64::MAX as i128 - 1,
+    u64::MAX as i128 - 1,
 ];
+
+const REPRESENTATIONS: [(&str, i128, i128); 7] = [
+    ("", i64::MIN as i128, i64::MAX as i128),
+    ("#[repr(i8)]\n", i8::MIN as i128, i8::MAX as i128),
+    ("#[repr(u8)]\n", 0, u8::MAX as i128),
+    ("#[repr(i16)]\n", i16::MIN as i128, i16::MAX as i128),
+    ("#[repr(u32)]\n", 0, u32::MAX as i128),
+    ("#[repr(i64)]\n", i64::MIN as i128, i64::MAX as i128),
+    ("#[repr(u64)]\n", 0, u64::MAX as i128),
+];
+
+const SCOPES: &str = "\
+pub mod near {
+    pub use self::{bend_near as bend, fold_near as fold};
+    pub fn bend_near(value: u8) -> u8 {
+        value / 2 + 3
+    }
+    pub fn fold_near(value: u8) -> u8 {
+        value ^ 85
+    }
+    pub mod inner {
+        pub use self::{bend_near_inner as bend, fold_near_inner as fold};
+        pub fn bend_near_inner(value: u8) -> u8 {
+            value % 16 * 3 + 2
+        }
+        pub fn fold_near_inner(value: u8) -> u8 {
+            value / 3 + 100
+        }
+    }
+}
+pub mod far {
+    pub use self::{bend_far as bend, fold_far as fold};
+    pub fn bend_far(value: u8) -> u8 {
+        value ^ 240
+    }
+    pub fn fold_far(value: u8) -> u8 {
+        value % 100 + 31
+    }
+    pub mod inner {
+        pub use self::{bend_far_inner as bend, fold_far_inner as fold};
+        pub fn bend_far_inner(value: u8) -> u8 {
+            value ^ 15
+        }
+        pub fn fold_far_inner(value: u8) -> u8 {
+            value / 5 * 4 + 1
+        }
+    }
+}
+fn bend(value: u8) -> u8 {
+    value ^ 129
+}
+#[cfg(test)]
+use far::fold;
+fn fold(value: u8) -> u8 {
+    value / 7 + 9
+}
+";
 
 const CONSTANTS: [&str; 17] = [
     "100",
@@ -854,7 +916,7 @@ type Fields = Vec<(&'static str, Type)>;
 #[derive(Clone)]
 enum Variant {
     Unit,
-    Numbered(i64),
+    Numbered(i128),
     Tuple(Vec<Type>),
     Named(Fields),
 }
@@ -1002,6 +1064,7 @@ struct Generator {
     can_match_twice: bool,
     can_move: bool,
     binding: Naming,
+    representation: &'static str,
 }
 
 #[derive(Clone, Copy)]
@@ -1085,7 +1148,12 @@ impl Generator {
                 return vec![Variant::Unit, tuple, named, Variant::Unit];
             }
             NUMBERED => {
-                let numbers = self.shuffled(&NUMBERS).into_iter().take(4);
+                let (representation, least, most) = self.one_of(&REPRESENTATIONS);
+                self.representation = representation;
+                let numbers = self.shuffled(&NUMBERS).into_iter();
+                let numbers = numbers
+                    .filter(|number| (least..most).contains(number))
+                    .take(4);
                 let numbered = numbers.map(Variant::Numbered);
                 return numbered
                     .flat_map(|number| [number, Variant::Unit])
@@ -3040,9 +3108,53 @@ impl Generator {
         )
     }
 
+    fn names_in_a_scope(&mut self, depth: usize) -> String {
+        let modules = ["near", "far", "near::inner", "far::inner"];
+        let names = ["bend", "fold"];
+        let mut parts = vec![];
+        if self.below(4) == 0 {
+            parts.push(
+                self.one_of(&["use far as near;", "use near as far;"])
+                    .to_string(),
+            );
+        }
+        if self.below(4) == 0 {
+            parts.push(format!("use {}::*;", self.one_of(&modules)));
+        }
+        for name in names {
+            let (module, other) = (self.one_of(&modules), self.one_of(&names));
+            match self.below(6) {
+                0 => parts.push(format!("use {module}::{name};")),
+                1 => parts.push(format!("use {module}::{{{other} as {name}}};")),
+                2 => parts.push(format!("#[cfg(test)] use {module}::{{self, {name}}};")),
+                _ => {}
+            }
+        }
+        for _ in 0..2 + self.below(3) {
+            let (name, number) = (self.one_of(&names), self.below(256));
+            parts.push(match self.below(8) {
+                0 | 1 => format!("let {name} = |value: u8| value ^ {number};"),
+                2 | 3 if depth > 0 => format!("{{ {} }}", self.names_in_a_scope(depth - 1)),
+                4 => format!("#[cfg(test)] let {name} = {number};"),
+                5 => format!("#[warn(unused)] if seen > {number} {{ seen = {name}(seen); }}"),
+                _ => format!("seen = {name}(seen ^ {number});"),
+            });
+        }
+        let order: Vec<usize> = (0..parts.len()).collect();
+        let order = self.shuffled(&order).into_iter();
+        let parts = order.map(|index| parts[index].as_str());
+        parts.collect::<Vec<_>>().join(" ")
+    }
+
     fn unit(&mut self, scope: &Scope, depth: u32) -> String {
         let typed = Literals::TypedByContext;
-        match self.below(49) {
+        match self.below(52) {
+            49..=51 => {
+                self.calls += 1;
+                let (call, value) = (self.calls, self.below(256));
+                let scope = self.names_in_a_scope(2);
+                format!("{{ let mut seen: u8 = {value}; {scope} trace_u8({call}, seen); }}")
+            }
             45..=48 => {
                 self.calls += 1;
                 let (call, seen) = (self.calls, self.named_as_in_the_library());
@@ -5289,6 +5401,7 @@ fn main() -> Result<(), Error> {
         can_match_twice: false,
         can_move: true,
         binding: Naming::ByMode,
+        representation: "",
     };
     for id in 0..ENUMS {
         let enumeration = generator.enumeration(id);
@@ -5356,6 +5469,11 @@ fn main() -> Result<(), Error> {
             UNNAMED => format!("    {visibility}{},\n", ty.in_rust()),
             _ => format!("    {visibility}{name}: {},\n", ty.in_rust()),
         });
+        let left_out = match id {
+            UNNAMED => "    #[cfg(test)] String,\n",
+            _ => "    #[cfg(test)]\n    left_out: String,\n",
+        };
+        let fields = [left_out.to_string()].into_iter().chain(fields);
         let fields: String = fields.collect();
         let fields = match id {
             UNNAMED => format!("(\n{fields});"),
@@ -5374,13 +5492,21 @@ fn main() -> Result<(), Error> {
                 Variant::Numbered(number) => format!(" = {number}"),
                 _ => String::new(),
             };
-            format!("    V{index}{}{number},\n", variant.with(&types))
+            let left_out = match index % 3 {
+                1 => format!("    #[cfg(test)]\n    V{index} = 90,\n"),
+                _ => String::new(),
+            };
+            format!("{left_out}    V{index}{}{number},\n", variant.with(&types))
         });
         let variants: String = variants.collect();
         let name = format!("e{id}");
+        let representation = match id {
+            NUMBERED => generator.representation,
+            _ => "",
+        };
         let definition = match Library::of(id) {
             Some(Library::Way(..)) if id == WAYS => WAY.to_string(),
-            None => format!("{derives}pub enum E{id} {{\n{variants}}}\n"),
+            None => format!("{derives}{representation}pub enum E{id} {{\n{variants}}}\n"),
             Some(_) => String::new(),
         };
         let ty = Type::Enum(id).in_rust();
@@ -5420,6 +5546,7 @@ fn main() -> Result<(), Error> {
         + &collections.collect::<String>()
         + &boxes.collect::<String>()
         + GENERIC
+        + SCOPES
         + &structs
         + &enums
         + &by_hand
@@ -5428,7 +5555,7 @@ fn main() -> Result<(), Error> {
     let names = shared.lines().filter_map(|line| {
         let line = line.strip_prefix("pub ").unwrap_or(line);
         let (kind, rest) = line.split_once(' ')?;
-        let is_item = matches!(kind, "fn" | "struct" | "enum" | "trait");
+        let is_item = matches!(kind, "fn" | "struct" | "enum" | "trait" | "mod");
         let name = rest.split(['(', '<', ' ', ';']).next()?;
         is_item.then_some(name)
     });
