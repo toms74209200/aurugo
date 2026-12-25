@@ -2164,6 +2164,7 @@ mod tests {
         let cases = [
             ("a::g;", "path", "a::g"),
             ("a::h();", "path", "a::h"),
+            ("a::<u8>::g();", "type", "a"),
             ("E {};", "struct", "E"),
             ("a::T {};", "path", "a::T"),
             ("a;", "name", "a"),

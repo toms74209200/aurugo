@@ -877,11 +877,6 @@ mod tests {
             ),
             ("fn g<T: D>(a: &T) { T::<u8>::g(a); }", "type", "T"),
             (
-                "fn g() { m::<u8>::h(); } mod m { pub fn h() {} }",
-                "type",
-                "m",
-            ),
-            (
                 "fn g(a: Option<u8>) { a.ok_or::<u64>(1); }",
                 "type arguments of the method",
                 "ok_or",
