@@ -39,19 +39,19 @@ fn main() -> ExitCode {
 }
 
 fn run(args: &Args) -> Result<(), Failure> {
+    let at = |path: &Path, error: &dyn Display| {
+        let text = format!("{}: {error}", path.display());
+        Failure::from(text)
+    };
     let input = &args.input;
-    let source = std::fs::read_to_string(input).map_err(|error| at(input, error))?;
+    let source = std::fs::read_to_string(input).map_err(|error| at(input, &error))?;
     let translation =
         aurugo::transpile(args, &source, |path| match std::fs::read_to_string(path) {
             Ok(source) => Ok(Some(source)),
             Err(error) if matches!(error.kind(), NotFound | NotADirectory) => Ok(None),
-            Err(error) => Err(at(path, error)),
+            Err(error) => Err(at(path, &error)),
         })?;
-    write(args, translation).map_err(|error| at(input, error))
-}
-
-fn at(path: &Path, error: impl Display) -> Failure {
-    format!("{}: {error}", path.display()).into()
+    write(args, translation).map_err(|error| at(input, &error))
 }
 
 fn write(args: &Args, translation: Translation) -> Result<(), Failure> {
@@ -68,7 +68,7 @@ fn write(args: &Args, translation: Translation) -> Result<(), Failure> {
     let present = present.collect::<std::io::Result<Vec<OsString>>>()?;
     let plan = translation.plan(&root, present, |name| {
         let path = outdir.join(name);
-        look(&path).map_err(|error| at(&path, error))
+        look(&path).map_err(|error| Failure::from(format!("{}: {error}", path.display())))
     })?;
 
     let staging = outdir.join(format!(".aurugo-{}", std::process::id()));
