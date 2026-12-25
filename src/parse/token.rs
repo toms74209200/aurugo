@@ -63,6 +63,13 @@ pub(crate) fn name(input: Input<'_>) -> Parsed<'_, syntax::Name> {
     either((refused(A_NAME_IN_GO, not_in_go), name))(input)
 }
 
+pub(crate) fn inner_attribute(input: Input<'_>) -> Parsed<'_, ()> {
+    let start = token("#!", |token| {
+        (token.kind == Kind::InnerAttribute).then_some(())
+    });
+    start(input)
+}
+
 pub(crate) fn keyword_among<'a>(keywords: &'static [&'static str]) -> impl Parser<'a, ()> {
     token("a keyword", |token| {
         (token.kind == Kind::Keyword && keywords.contains(&token.text)).then_some(())

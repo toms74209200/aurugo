@@ -26,6 +26,7 @@ pub(crate) enum Kind<'a> {
     Lifetime(Result<Spelling, NotInGo>),
     Keyword,
     Symbol,
+    InnerAttribute,
     Unknown,
 }
 
@@ -116,10 +117,7 @@ impl<'a> Rest<'a> {
         self,
         kind: impl Fn(&'a str) -> Option<(Kind<'a>, &'a str)>,
     ) -> Option<(Token<'a>, Self)> {
-        let trivia = std::iter::successors(Some(self), |rest| {
-            Some(rest.after(trivia_length(rest.text)?))
-        });
-        let start = trivia.last()?;
+        let start = self.after(self.text.len() - after_trivia(self.text).len());
         let (kind, text) = kind(start.text)?;
         let length = match text.starts_with('>') {
             true => 1,
@@ -138,6 +136,11 @@ impl<'a> Rest<'a> {
         let line = self.line + passed.matches('\n').count();
         Rest { line, text }
     }
+}
+
+fn after_trivia(text: &str) -> &str {
+    let rests = std::iter::successors(Some(text), |rest| Some(&rest[trivia_length(rest)?..]));
+    rests.last().unwrap_or(text)
 }
 
 fn trivia_length(text: &str) -> Option<usize> {
@@ -200,6 +203,11 @@ fn first_kind(text: &str) -> Option<(Kind<'_>, &str)> {
     }
     if !word.is_empty() {
         return Some((name(word), word));
+    }
+    let after_hash = text.strip_prefix('#').map(after_trivia);
+    if let Some(rest) = after_hash.and_then(|after| after.strip_prefix('!')) {
+        let start = &text[..text.len() - rest.len()];
+        return Some((Kind::InnerAttribute, start));
     }
     match SYMBOLS.into_iter().find(|symbol| text.starts_with(symbol)) {
         Some(symbol) => Some((Kind::Symbol, symbol)),
@@ -393,6 +401,39 @@ mod tests {
                 }],
                 "{text}"
             );
+        }
+    }
+
+    #[test]
+    fn when_lex_with_start_of_inner_attribute_then_returns_one_token_with_the_trivia_inside() {
+        let cases = [
+            (
+                "#![",
+                vec![(1, "#!", Kind::InnerAttribute), (1, "[", Kind::Symbol)],
+            ),
+            (
+                "#\n // !\n /* ! */ !\n[",
+                vec![
+                    (1, "#\n // !\n /* ! */ !", Kind::InnerAttribute),
+                    (4, "[", Kind::Symbol),
+                ],
+            ),
+            (
+                "#[!",
+                vec![
+                    (1, "#", Kind::Symbol),
+                    (1, "[", Kind::Symbol),
+                    (1, "!", Kind::Symbol),
+                ],
+            ),
+            ("# // !", vec![(1, "#", Kind::Symbol)]),
+        ];
+        for (source, expected) in cases {
+            let tokens = lex(source).into_iter();
+            let seen: Vec<_> = tokens
+                .map(|token| (token.line, token.text, token.kind))
+                .collect();
+            assert_eq!(seen, expected, "{source}");
         }
     }
 

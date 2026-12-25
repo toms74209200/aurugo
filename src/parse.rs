@@ -248,7 +248,17 @@ mod tests {
     #[test]
     fn when_parse_with_unsupported_syntax_then_returns_what_it_found() {
         let cases = [
-            ("fn f() {} #![allow(a)]", "!", "["),
+            (
+                "fn f() {} #![allow(a)]",
+                "#!",
+                "a function, a struct, an enum, a trait, an impl block or a module",
+            ),
+            (
+                "#[inline] #![allow(a)] fn f() {}",
+                "#!",
+                "a function, a struct, an enum, a trait, an impl block or a module",
+            ),
+            ("fn f() { a; #![allow(a)] }", "#!", "an expression"),
             ("#![allow(a)", "end of file", "]"),
             ("#[]", "]", "a name"),
             ("struct S { #[allow(a)] }", "}", "a name"),
@@ -1745,7 +1755,7 @@ mod tests {
             "# impl S { # fn f() { # } }",
         ];
         for case in cases {
-            let sources = ["#![allow(a)] #![doc = \"a\"]", ""];
+            let sources = ["#![allow(a)] # /* a */ ! [doc = \"a\"]", ""];
             let sources = sources.map(|used| case.replace('#', used));
             let [found, expected] = sources.map(|source| parse(0, &source));
             assert!(expected.is_ok(), "{case}: {expected:?}");

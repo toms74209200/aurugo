@@ -6,12 +6,13 @@ use crate::decimal::Decimal;
 use crate::error::{Error, Reason};
 use crate::parse::combinator::{
     Input, Parsed, Parser, ahead, chain, checked, dependent, either, expecting, many, map, nested,
-    optional, separated, sequence, together, token, until_break,
+    optional, separated, sequence, token, until_break,
 };
 use crate::parse::format::format;
 use crate::parse::token::{
-    BRACKETS, character, closing, enclosed, end, float, integer, keyword, keyword_among, label,
-    lifetime, line, name, other_than, outer, own, position, string, symbol, word,
+    BRACKETS, character, closing, enclosed, end, float, inner_attribute, integer, keyword,
+    keyword_among, label, lifetime, line, name, other_than, outer, own, position, string, symbol,
+    word,
 };
 use crate::primitive::{
     Arithmetic, Bitwise, Direction, Division, Ending, Equality, Limit, Logical, Operator, Ordering,
@@ -311,8 +312,7 @@ fn attribute(input: Input<'_>) -> Parsed<'_, Attribute> {
 }
 
 fn inner_attributes(input: Input<'_>) -> Parsed<'_, ()> {
-    let start = sequence((symbol("#"), symbol("!")), |_| ());
-    let inner = (together("#!", start), attribute);
+    let inner = (inner_attribute, attribute);
     let inner = sequence(inner, |(_, Attribute { name, meaning })| match meaning {
         Meaning::WithoutEffect => Ok(()),
         Meaning::InTests | Meaning::OfDefinition(_) | Meaning::Unsupported => {
