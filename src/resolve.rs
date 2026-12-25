@@ -36,13 +36,43 @@ struct Types<'a> {
     parameters: &'a [BoundedParameter],
     functions: &'a [(&'a str, Type)],
     own: Option<Own<'a>>,
-    omitted: Option<ParameterId>,
 }
 
 #[derive(Clone, Copy)]
 struct Own<'a> {
     ty: TypeId,
     arguments: &'a [Rc<Type>],
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum WrittenParameter {
+    Named(ParameterId),
+    Omitted,
+}
+
+impl From<ParameterId> for WrittenParameter {
+    fn from(id: ParameterId) -> Self {
+        WrittenParameter::Named(id)
+    }
+}
+
+trait Omittable: From<ParameterId> {
+    fn omitted(line: usize) -> Result<Self, Error>;
+}
+
+impl Omittable for ParameterId {
+    fn omitted(line: usize) -> Result<Self, Error> {
+        let construct = "type in a declaration";
+        let name = "_".to_string();
+        let reason = Reason::Meaning { construct, name };
+        Err(Error { line, reason })
+    }
+}
+
+impl Omittable for WrittenParameter {
+    fn omitted(_line: usize) -> Result<Self, Error> {
+        Ok(WrittenParameter::Omitted)
+    }
 }
 
 enum PathTarget<'p> {
@@ -571,7 +601,6 @@ pub(crate) fn resolve(modules: &Modules) -> Result<Program, Error> {
         parameters: &[],
         functions: &[],
         own: None,
-        omitted: None,
     };
     let written = written.chain(
         source
@@ -1459,7 +1488,7 @@ fn contained(ty: &Type) -> Vec<TypeId> {
     }
 }
 
-fn ty(types: Types<'_>, written: &syntax::Type) -> Result<Type, Error> {
+fn ty<P: Omittable>(types: Types<'_>, written: &syntax::Type) -> Result<Type<P>, Error> {
     let unsupported = |construct, name: &syntax::QualifiedName| {
         let line = name.line;
         let name = name.to_string();
@@ -1485,7 +1514,7 @@ fn ty(types: Types<'_>, written: &syntax::Type) -> Result<Type, Error> {
         }
     };
     let too_large = "size of the type inside";
-    let inside = |(line, name): (usize, String), inside: Type| {
+    let inside = |(line, name): (usize, String), inside: Type<P>| {
         let inside = without_mutable((line, &name), inside)?;
         inside.inside().map_err(|TooManyParts| {
             let construct = too_large;
@@ -1499,14 +1528,7 @@ fn ty(types: Types<'_>, written: &syntax::Type) -> Result<Type, Error> {
         let parts = parts.map(|part| inside((line, name.clone()), ty(types, part)?));
         Ok(Type::Tuple(parts.transposed()?))
     };
-    let omitted = |line| {
-        types.omitted.map(Type::Parameter).ok_or_else(|| {
-            let construct = "type in a declaration";
-            let name = "_".to_string();
-            let reason = Reason::Meaning { construct, name };
-            Error { line, reason }
-        })
-    };
+    let omitted = |line| P::omitted(line).map(Type::Parameter);
     match written {
         syntax::Type::Value(named) => {
             let found = value_type(types, &named.name, &named.arguments)?;
@@ -1560,7 +1582,7 @@ fn ty(types: Types<'_>, written: &syntax::Type) -> Result<Type, Error> {
     }
 }
 
-fn without_mutable((line, holder): (usize, &str), inside: Type) -> Result<Type, Error> {
+fn without_mutable<P>((line, holder): (usize, &str), inside: Type<P>) -> Result<Type<P>, Error> {
     match inside {
         Type::MutableReference(_) => {
             let construct = "mutable reference inside";
@@ -1579,39 +1601,41 @@ fn written_tuple(parts: usize) -> String {
     }
 }
 
-fn value_type(
+fn value_type<P: Omittable>(
     types: Types<'_>,
     name: &syntax::QualifiedName,
     arguments: &[syntax::Type],
-) -> Result<Option<Type>, Error> {
+) -> Result<Option<Type<P>>, Error> {
+    let named = |id: &ParameterId| Type::Parameter(P::from(*id));
     let mut functions = types.functions.iter();
     if let Some((_, function)) = functions.find(|(named, _)| name.segments() == [*named])
         && arguments.is_empty()
     {
-        return Ok(Some(function.clone()));
+        return Ok(Some(function.given(&named)));
     }
     match (types.parameter(name), types.own, arguments) {
-        (Some(id), _, []) => Ok(Some(Type::Parameter(id))),
+        (Some(id), _, []) => Ok(Some(named(&id))),
         (_, Some(own), []) if name.is_own() => {
-            Ok(Some(Type::Defined(own.ty, own.arguments.to_vec())))
+            let own = Type::Defined(own.ty, own.arguments.to_vec());
+            Ok(Some(own.given(&named)))
         }
         _ => type_of_item(types, &types.item(name), name, arguments),
     }
 }
 
-fn type_of_item(
+fn type_of_item<P: Omittable>(
     types: Types<'_>,
     item: &NamedItem,
     name: &syntax::QualifiedName,
     arguments: &[syntax::Type],
-) -> Result<Option<Type>, Error> {
+) -> Result<Option<Type<P>>, Error> {
     let unsupported = |construct| {
         let line = name.line;
         let name = name.to_string();
         let reason = Reason::Meaning { construct, name };
         Error { line, reason }
     };
-    let inside = |ty: Type| {
+    let inside = |ty: Type<P>| {
         let inside = without_mutable((name.line, &name.to_string()), ty)?.inside();
         inside.map_err(|TooManyParts| unsupported("size of the type inside"))
     };

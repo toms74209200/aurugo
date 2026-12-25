@@ -6,6 +6,7 @@ use std::rc::Rc;
 use crate::at_least_one::AtLeastOne;
 use crate::primitive::{Ability, Float, Integer};
 use crate::program::{Constraint, Effect, ParameterId, TooManyParts, TraitId, Type, TypeId};
+use crate::resolve::WrittenParameter;
 use crate::resolve::generics::{BoundedParameter, Of};
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -116,7 +117,6 @@ pub(crate) struct Running {
 #[derive(Clone, Copy)]
 pub(crate) enum Within {
     Function,
-    Body { omitted: ParameterId },
     Instance(Slots),
 }
 
@@ -409,7 +409,12 @@ impl<'a> Unknowns<'a> {
         }
     }
 
-    pub(crate) fn declared(&mut self, line: usize, ty: &Type, within: Within) -> Inferred {
+    pub(crate) fn declared<P: Copy + Into<WrittenParameter>>(
+        &mut self,
+        line: usize,
+        ty: &Type<P>,
+        within: Within,
+    ) -> Inferred {
         match ty {
             Type::Bool => Inferred::Value(Value::Bool),
             Type::Integer(integer) => Inferred::Value(Value::Integer(*integer)),
@@ -428,13 +433,15 @@ impl<'a> Unknowns<'a> {
                 Inferred::Value(Value::Defined(*id, arguments))
             }
             Type::Object(id) => Inferred::Value(Value::Object(*id)),
-            Type::Parameter(id) => match within {
-                Within::Body { omitted } if omitted == *id => {
+            Type::Parameter(parameter) => match ((*parameter).into(), within) {
+                (WrittenParameter::Omitted, _) => {
                     let origin = Origin { line, of: "_" };
                     Inferred::Value(Value::Open(self.slot(origin, None)))
                 }
-                Within::Function | Within::Body { .. } => Inferred::Value(Value::Parameter(*id)),
-                Within::Instance(arguments) => arguments.at(*id),
+                (WrittenParameter::Named(id), Within::Function) => {
+                    Inferred::Value(Value::Parameter(id))
+                }
+                (WrittenParameter::Named(id), Within::Instance(arguments)) => arguments.at(id),
             },
             Type::Reference(to) => {
                 let to = self.declared(line, to, within);
@@ -1036,7 +1043,7 @@ mod tests {
         let origin = Origin { line, of: "Some" };
         let mut unknowns = Unknowns::default();
         let expected =
-            unknowns.declared(line, &Type::Option(Rc::new(Type::Bool)), Within::Function);
+            unknowns.declared(line, &<Type>::Option(Rc::new(Type::Bool)), Within::Function);
         let inside = unknowns.option(origin, Some(expected));
         assert_eq!(Inferred::Value(Value::Option(inside)), expected);
     }

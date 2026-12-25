@@ -46,7 +46,7 @@ use crate::resolve::unknowns::{
 use crate::resolve::{
     Associated, Belonging, CalledFunction, Conversion, Declaration, DeclaredFunction, Field,
     Header, Implementor, Inside, Items, Method, Own, Owner, PathTarget, Signature, Source, Types,
-    Variant, float, integer, ty, type_of_item,
+    Variant, WrittenParameter, float, integer, ty, type_of_item,
 };
 use crate::syntax;
 
@@ -251,7 +251,6 @@ enum MethodOf<'a> {
 struct Inference<'a> {
     items: &'a Items<'a>,
     types: Types<'a>,
-    within: Within,
     blocks: Vec<BlockNames>,
     parameters: &'a [BoundedParameter],
     provided_for: Option<Value>,
@@ -377,18 +376,15 @@ pub(super) fn function<'a>(
         let ty = owner.of.itself();
         unknowns.declared(line, &ty, Within::Function)
     });
-    let omitted = ParameterId(inside.len());
     let mut inference = Inference {
         items,
         types: Types {
             own,
             parameters: inside,
-            omitted: Some(omitted),
             ..items.types.at(*written_in)
         },
         blocks: Vec::new(),
         parameters: inside,
-        within: Within::Body { omitted },
         provided_for: implementor.map(|ty| unknowns.behind(ty).1),
         locals,
         reads: Vec::new(),
@@ -690,9 +686,12 @@ impl<'a> Inference<'a> {
     ) -> Result<Option<Inferred>, Error> {
         let line = name.line;
         let ty = match self.types.own {
-            Some(own) if name.is_own() => Some(Type::Defined(own.ty, own.arguments.to_vec())),
+            Some(own) if name.is_own() => {
+                let own = Type::Defined(own.ty, own.arguments.to_vec());
+                return Ok(Some(self.unknowns.declared(line, &own, Within::Function)));
+            }
             _ if arguments.is_empty() => return Ok(None),
-            _ => type_of_item(self.types(), item, name, arguments)?,
+            _ => type_of_item::<WrittenParameter>(self.types(), item, name, arguments)?,
         };
         let ty = ty.ok_or_else(|| {
             let construct = "type";
@@ -700,12 +699,14 @@ impl<'a> Inference<'a> {
             let reason = Reason::Meaning { construct, name };
             Error { line, reason }
         })?;
-        Ok(Some(self.unknowns.declared(line, &ty, self.within)))
+        Ok(Some(self.unknowns.declared(line, &ty, Within::Function)))
     }
 
     fn written_type(&mut self, written: &syntax::Type) -> Result<Inferred, Error> {
-        let ty = ty(self.types(), written)?;
-        Ok(self.unknowns.declared(written.line(), &ty, self.within))
+        let ty = ty::<WrittenParameter>(self.types(), written)?;
+        Ok(self
+            .unknowns
+            .declared(written.line(), &ty, Within::Function))
     }
 
     fn instance(&mut self, line: usize, id: TypeId, expected: Option<Inferred>) -> Slots {
@@ -1501,7 +1502,7 @@ impl<'a> Inference<'a> {
             && path.last.arguments.is_empty()
             && let Some(constant) = IntegerConstant::named(&path.last.name.text)
             && let Some(Type::Integer(of)) =
-                type_of_item(self.types(), &item, &of.name, &of.arguments)?
+                type_of_item::<WrittenParameter>(self.types(), &item, &of.name, &of.arguments)?
         {
             let ty = Inferred::Value(Value::Integer(match constant {
                 IntegerConstant::Extreme(_) => of,
@@ -1525,7 +1526,7 @@ impl<'a> Inference<'a> {
                     let Some(name) = self.conversion(line, *id, argument.ty, refused) else {
                         return unsupported(construct, "from".to_string());
                     };
-                    let ty = Type::Defined(*id, Vec::new());
+                    let ty = <Type>::Defined(*id, Vec::new());
                     let ty = self.unknowns.declared(line, &ty, Within::Function);
                     let callee = Callee::Function(Invoked::Plain(name));
                     let arguments = vec![argument];
@@ -1574,16 +1575,24 @@ impl<'a> Inference<'a> {
                     return Ok(Expr { ty, kind });
                 }
                 (NamedItem::Library(_), "default", [])
-                    if let Some(ty) =
-                        type_of_item(self.types(), &item, &of.name, &of.arguments)? =>
+                    if let Some(ty) = type_of_item::<WrittenParameter>(
+                        self.types(),
+                        &item,
+                        &of.name,
+                        &of.arguments,
+                    )? =>
                 {
-                    let ty = self.unknowns.declared(line, &ty, self.within);
+                    let ty = self.unknowns.declared(line, &ty, Within::Function);
                     return Ok(self.default(line, ty));
                 }
                 (NamedItem::Library(_), name, [receiver, arguments @ ..])
                     if let Some(declared) = Declared::named(name)
-                        && let Some(Type::Integer(integer)) =
-                            type_of_item(self.types(), &item, &of.name, &of.arguments)? =>
+                        && let Some(Type::Integer(integer)) = type_of_item::<WrittenParameter>(
+                            self.types(),
+                            &item,
+                            &of.name,
+                            &of.arguments,
+                        )? =>
                 {
                     let of = self.unknowns.integer(Some(integer));
                     let itself = Inferred::Value(Value::OpenInteger(of));
