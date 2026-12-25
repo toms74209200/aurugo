@@ -840,6 +840,26 @@ mod tests {
                 "less",
             ),
             (
+                "fn g(a: S) { any::<S>(a); }",
+                "number of type arguments for",
+                "any",
+            ),
+            (
+                "fn g(a: S) { with::<u8, S>(1, a); }",
+                "number of type arguments for",
+                "with",
+            ),
+            (
+                "fn g<T, U>(a: T, b: U, c: impl Sized) { g::<u8>(1, 2, 3); }",
+                "number of type arguments for",
+                "g",
+            ),
+            (
+                "impl<T> P<T> { fn g(a: T, b: impl Sized) { P::g::<T>(a, b); } }",
+                "number of type arguments for",
+                "g",
+            ),
+            (
                 "fn g(a: &dyn D) { a.g::<u8>(); }",
                 "number of type arguments for",
                 "g",
@@ -949,7 +969,8 @@ mod tests {
                 trait A {} trait C { fn c(&mut self); } struct S {} enum E { A(u8) } impl A for E {}
                 enum O<T> { A(T) } impl A for O<u8> {}
                 fn key<T: Hash>(a: T) {} fn less<T: Ord>(a: T) {} fn sum<T: Add<Output = T>>(a: T) {}
-                fn of_a<T: A>(a: T) {} fn none<N>() {}";
+                fn of_a<T: A>(a: T) {} fn none<N>() {}
+                fn any(a: impl Sized) {} fn with<T>(a: T, b: impl Sized) {}";
             let above = "\n".repeat(before);
             let name = name.to_string();
             let reason = Reason::Meaning { construct, name };
@@ -985,6 +1006,13 @@ mod tests {
             "fn g(a: impl Fn() -> ()) { h(a); } fn h(a: impl Fn()) {}",
             "fn g(a: Box<S>) -> Box<dyn A> { h(Some(a)); Box::new(S {}) } fn h<T>(a: Option<Box<T>>) {}",
             "fn g<T>(a: impl Fn() -> T, b: T) { h(a, b); } fn h<U>(a: impl Fn() -> U, b: U) {}",
+            "fn g(a: S) { h::<u8>(1, a); } fn h<T>(a: T, b: impl A) { h::<T>(a, b); }",
+            "fn g<T, U>(a: T, b: impl Fn(T) -> U) -> U { b(a) } fn h() { let a = g::<u8, u16>(1, |a| 5); }",
+            "impl S { fn g<T>(&self, a: T, b: &impl A) { self.g::<bool>(true, b); S::g::<u8>(self, 1, b); } }",
+            "impl<'a, T> P<'a, T> { fn g<U>(a: U, b: impl Sized) { P::<'a, T>::g::<U>(a, b); } } struct P<'a, T> { a: &'a T }",
+            "fn g(a: S) { any::<'static>(a); } fn any<'a: 'a>(a: impl Sized + 'a) {}",
+            "fn g(a: Option<S>) { a.map(any); } fn any(a: impl Sized) {}",
+            "fn g(a: Option<S>, b: impl Fn(u8, S)) { g(a, h::<u8>); } fn h<T>(a: T, b: impl A) {}",
             "use std::ops::Add; use std::hash::Hash; use std::ops::RemAssign; use std::fmt::Debug;",
         ];
         for source in cases {
@@ -1005,13 +1033,15 @@ mod tests {
             "let b: P<bool> = P::new(1);",
             "P::<bool>::new(1);",
             "P::<u8>::h::<bool>(1);",
+            "with::<bool>(1, a);",
+            "with::<u8>(a, 1);",
             "P::<bool>::g(a);",
         ];
         for body in cases {
             let source = format!(
                 "struct P<T> {{ a: T }} impl P<u8> {{ fn g(self) {{}} }}
                 impl<T> P<T> {{ fn new(a: T) -> Self {{ P {{ a }} }} fn h<U>(a: U) {{}} }}
-                fn f(a: P<u16>) {{\n{body} }}"
+                fn with<T>(a: T, b: impl Sized) {{}} fn f(a: P<u16>) {{\n{body} }}"
             );
             let reason = Reason::Types;
             let expected = Error { line: 4, reason };

@@ -22,9 +22,9 @@ use crate::primitive::{
 };
 use crate::program::{
     Base, Block, Call, Callee, ChangedBy, Constructed, Control, Expr, Failure, Function,
-    FunctionId, Held, Invoked, Kind, Local, LocalId, Lookup, ParameterId, PassedFunctions,
-    Receiver, Root, Statement, Storage, StoredField, StrMethod, TraitId, Type, TypeId,
-    TypeParameter, Usage,
+    FunctionId, Held, Invoked, Kind, Local, LocalId, Lookup, ParameterId, ParameterName,
+    PassedFunctions, Receiver, Root, Statement, Storage, StoredField, StrMethod, TraitId, Type,
+    TypeId, TypeParameter, Usage,
 };
 use crate::resolve::generics::{BoundedParameter, Context, LibraryTrait, Node, Of};
 use crate::resolve::inference::closures::{Captured, Due, Replaced};
@@ -928,14 +928,17 @@ impl<'a> Inference<'a> {
             });
         }
         let within = Within::Instance(slots);
-        let own = slots
-            .types()
-            .skip(owner.map_or(0, |owner| owner.of.parameters.len()));
-        let own: Vec<Inferred> = own.collect();
-        if !called.arguments.is_empty() && called.arguments.len() != own.len() {
+        let own = slots.types().zip(&declared.parameters);
+        let own = own.skip(owner.map_or(0, |owner| owner.of.parameters.len()));
+        let named = own.filter_map(|(ty, parameter)| match parameter.name {
+            ParameterName::Named(_) => Some(ty),
+            ParameterName::Implementor { .. } => None,
+        });
+        let named: Vec<Inferred> = named.collect();
+        if !called.arguments.is_empty() && called.arguments.len() != named.len() {
             return misfit();
         }
-        for (written, slot) in called.arguments.iter().zip(own) {
+        for (written, slot) in called.arguments.iter().zip(named) {
             let written = ty(self.types, written)?;
             let written = self.unknowns.declared(line, &written, Within::Function);
             self.same(line, slot, written)?;
