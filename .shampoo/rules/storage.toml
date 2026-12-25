@@ -1,0 +1,4 @@
+rule = "What the work leaves on the disk, which is target/, out/, the temporary directory and the caches of the user, takes at most 5 GiB together. Remove what is not needed any more; do not raise the limit."
+check = "storage"
+transitions = ["edit", "task"]
+judge = { exit = { 1 = "task-failure", other = "workflow-failure" } }
