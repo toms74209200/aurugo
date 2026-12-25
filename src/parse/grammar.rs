@@ -131,17 +131,15 @@ fn used(input: Input<'_>) -> Parsed<'_, Vec<Use>> {
         });
         everything(input)
     };
-    let inner = |input| {
-        let inner = map(nested(used), |uses| {
-            uses.into_iter().map(Beyond::Used).collect::<Vec<_>>()
-        });
-        inner(input)
-    };
-    let listed = separated(either((everything, inner)), symbol(","));
+    let inner_uses = |input| nested(used)(input);
+    let inner = map(inner_uses, |uses| {
+        uses.into_iter().map(Beyond::Used).collect::<Vec<_>>()
+    });
+    let listed = separated(either((everything, &inner)), symbol(","));
     let listed = map(enclosed("{", listed, "}"), |listed| {
         listed.into_iter().flatten().collect()
     });
-    let beyond = either((everything, listed, inner));
+    let beyond = either((everything, listed, &inner));
     let beyond = sequence((symbol("::"), beyond), |(_, beyond)| {
         AfterUsed::Beyond(beyond)
     });
@@ -150,7 +148,11 @@ fn used(input: Input<'_>) -> Parsed<'_, Vec<Use>> {
         map(keyword("_"), |()| Imported::Nothing),
     ));
     let other = sequence((keyword("as"), other), |(_, other)| AfterUsed::As(other));
-    let parts = (either((name, own)), optional(either((beyond, other))));
+    let several = separated(inner_uses, symbol(","));
+    let several = map(enclosed("{", several, "}"), |uses| {
+        uses.into_iter().flatten().collect()
+    });
+    let parts = (start_of_path, optional(either((beyond, other))));
     let used = sequence(parts, |(first, after)| {
         let imported = match after {
             Some(AfterUsed::Beyond(beyond)) => {
@@ -181,7 +183,7 @@ fn used(input: Input<'_>) -> Parsed<'_, Vec<Use>> {
         let path = QualifiedName::from((first, Vec::new()));
         vec![Use { path, imported }]
     });
-    used(input)
+    either((several, used))(input)
 }
 
 fn after_name(input: Input<'_>) -> Parsed<'_, Name> {
@@ -189,8 +191,19 @@ fn after_name(input: Input<'_>) -> Parsed<'_, Name> {
     sequence((symbol("::"), name), |(_, name)| name)(input)
 }
 
+fn root(input: Input<'_>) -> Parsed<'_, Name> {
+    sequence((line, ahead(symbol("::"))), |(line, ())| {
+        let text = String::new();
+        Name { line, text }
+    })(input)
+}
+
+fn start_of_path(input: Input<'_>) -> Parsed<'_, Name> {
+    either((root, name, own))(input)
+}
+
 fn qualified_name(input: Input<'_>) -> Parsed<'_, QualifiedName> {
-    let parts = (either((name, own)), many(after_name));
+    let parts = (start_of_path, many(after_name));
     sequence(parts, QualifiedName::from)(input)
 }
 
@@ -210,8 +223,8 @@ impl From<(Name, Vec<Name>)> for QualifiedName {
     }
 }
 
-fn derive(input: Input<'_>) -> Parsed<'_, Vec<Name>> {
-    let traits = enclosed("(", separated(name, symbol(",")), ")");
+fn derive(input: Input<'_>) -> Parsed<'_, Vec<QualifiedName>> {
+    let traits = enclosed("(", separated(qualified_name, symbol(",")), ")");
     let derive = sequence((word("derive"), traits), |(_, traits)| traits);
     derive(input)
 }
@@ -330,7 +343,7 @@ fn argument(input: Input<'_>) -> Parsed<'_, BoundArgument> {
         (many(after_name), optional(type_arguments)),
         |(more, arguments)| ArgumentRest::Path(more, arguments.unwrap_or_default()),
     );
-    let named = (either((name, own)), either((assigned, path)));
+    let named = (start_of_path, either((assigned, path)));
     let named = sequence(named, |(first, after)| match after {
         ArgumentRest::Assigned(ty) => BoundArgument::Assigned(first, ty),
         ArgumentRest::Path(more, arguments) => {
@@ -1118,7 +1131,7 @@ fn pattern(input: Input<'_>) -> Parsed<'_, Pattern> {
         map(inside_of_name, AfterStart::Captured),
         map(parts, |(more, fields)| AfterStart::Path(more, fields)),
     ));
-    let named = sequence((either((name, own)), after), |(first, after)| {
+    let named = sequence((start_of_path, after), |(first, after)| {
         let (more, fields) = match after {
             AfterStart::Path(more, fields) => (more, fields),
             AfterStart::Captured(inside) => {
@@ -1395,7 +1408,7 @@ fn with_name<'a>(values: impl Parser<'a, AfterPath>) -> impl Parser<'a, Kind> {
     let arguments = map(type_arguments, AfterColons::Arguments);
     let segment = either((arguments, map(either((name, outer)), AfterColons::Name)));
     let segment = sequence((symbol("::"), segment), |(_, segment)| segment);
-    let path = sequence((either((name, own)), many(segment)), |(first, more)| {
+    let path = sequence((start_of_path, many(segment)), |(first, more)| {
         let start = NamedPath::from(first);
         let more = more.into_iter();
         Path::from(more.fold(start, |path, segment| match segment {

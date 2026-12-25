@@ -254,7 +254,7 @@ mod tests {
                 "a struct or an enum",
             ),
             ("#[derive(Debug)] #[repr(C)] struct S {}", "repr", "derive"),
-            ("#[derive(a::B)] struct S {}", "::", ")"),
+            ("#[derive(a::1)] struct S {}", "1", "a name"),
             ("#[derive] struct S {}", "]", "("),
             (
                 "mod a { fn f() {} 1 }",
@@ -330,7 +330,9 @@ mod tests {
             ("fn f(a: &mut) -> bool { true }", ")", "a name"),
             ("fn f(a: &[u8; 1]) -> bool { true }", ";", "]"),
             ("fn f(a: [u8]) -> bool { true }", "[", "a name"),
-            ("use {a, b};", "{", "a name"),
+            ("use {a b};", "b", "}"),
+            ("use {*};", "*", "}"),
+            ("use ::;", ";", "a name"),
             ("use a::{b c};", "c", "}"),
             ("use *;", "*", "a name"),
             ("use a as self;", "self", "_"),
@@ -1627,15 +1629,17 @@ mod tests {
 
     #[test]
     fn when_parse_with_derives_then_returns_those_of_each_attribute_in_order() {
-        let name = |line, text: &str| Name {
+        let name = |line, qualifier: &[&str], name: &str| QualifiedName {
             line,
-            text: text.to_string(),
+            qualifier: qualifier.iter().map(|module| module.to_string()).collect(),
+            name: name.to_string(),
         };
-        let [a, b, c] = [(1, "A"), (1, "B"), (2, "C")].map(|(line, text)| name(line, text));
+        let [a, b] = ["A", "B"].map(|text| name(1, &[], text));
+        let c = name(2, &["", "a"], "C");
         let cases = [
             ("#[derive()] struct S {}", vec![vec![]]),
             (
-                "#[derive(A, B,)]\n#[derive(C)] pub struct S {}",
+                "#[derive(A, B,)]\n#[derive(::a::C)] pub struct S {}",
                 vec![vec![a, b], vec![c]],
             ),
         ];
@@ -1821,7 +1825,7 @@ mod tests {
         });
         let expected = Definition {
             generics: Generics::default(),
-            derives: vec![vec![name(1, "C")]],
+            derives: vec![vec![(name(1, "C"), vec![]).into()]],
             name: name(1, "E"),
             content: Content::Enum(variants.into()),
         };
@@ -2656,6 +2660,13 @@ mod tests {
             ("a as b", vec![("a", named("b"))]),
             ("a::b as _", vec![("a::b", Imported::Nothing)]),
             ("a::{}", vec![]),
+            ("{}", vec![]),
+            ("{a, b as c}", vec![("a", named("a")), ("b", named("c"))]),
+            ("::a", vec![("::a", named("a"))]),
+            (
+                "::{a::b, c::*}",
+                vec![("::a::b", named("b")), ("::c::*", Imported::Everything)],
+            ),
             ("a::{self}", vec![("a::self", named("a"))]),
             ("crate::{self as b}", vec![("crate::self", named("b"))]),
             (
@@ -2723,6 +2734,7 @@ mod tests {
                 &["std", "collections"],
                 "HashMap",
             ),
+            ("::a::T", &["", "a"], "T"),
         ];
         for (text, qualifier, name) in cases {
             let file = parse(0, &format!("fn f() -> {text} {{ a }}")).unwrap();

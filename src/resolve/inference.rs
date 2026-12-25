@@ -42,8 +42,8 @@ use crate::resolve::unknowns::{
 };
 use crate::resolve::{
     Associated, Belonging, CalledFunction, Conversion, Declaration, DeclaredFunction, Field,
-    HASH_MAP, Header, Implementor, Inside, Items, Method, Own, Owner, PathTarget, Signature,
-    Source, Types, Variant, float, integer, ty, type_of_item,
+    Header, Implementor, Inside, Items, Method, Own, Owner, PathTarget, Signature, Source, Types,
+    Variant, float, integer, ty, type_of_item,
 };
 use crate::syntax;
 
@@ -663,7 +663,7 @@ impl<'a> Inference<'a> {
 
     fn written(
         &mut self,
-        (item, name): (&NamedItem<'_>, &syntax::QualifiedName),
+        (item, name): (&NamedItem, &syntax::QualifiedName),
         arguments: &[syntax::Type],
     ) -> Result<Option<Inferred>, Error> {
         let line = name.line;
@@ -755,7 +755,7 @@ impl<'a> Inference<'a> {
                         (item, written, Meant::Struct(id, name, fields))
                     }
                     NamedItem::Variant(id, rust_name) => {
-                        let variant = self.items.variants[&(id, rust_name)];
+                        let variant = self.items.variants[&(id, rust_name.as_str())];
                         (NamedItem::Defined(id), written, Meant::Variant(id, variant))
                     }
                     NamedItem::Library(name) => {
@@ -1505,8 +1505,7 @@ impl<'a> Inference<'a> {
                     return Ok(self.default(line, ty));
                 }
                 (NamedItem::Library(library), "default", [])
-                    if ["Default", "std::default::Default"].contains(&library.as_str())
-                        && of.arguments.is_empty() =>
+                    if library == "Default" && of.arguments.is_empty() =>
                 {
                     let ty = expected.unwrap_or_else(|| {
                         let of = "Default";
@@ -1522,9 +1521,7 @@ impl<'a> Inference<'a> {
                     let kind = Kind::List(Vec::new());
                     return Ok(Expr { ty, kind });
                 }
-                (NamedItem::Library(library), "new" | "default", [])
-                    if ["HashMap", HASH_MAP].contains(&library.as_str()) =>
-                {
+                (NamedItem::Library(library), "new" | "default", []) if library == "HashMap" => {
                     let written = self.written((&item, &of.name), &of.arguments)?;
                     let (key, value) = self.unknowns.hash_map(line, written.or(expected));
                     let ty = Inferred::Value(Value::HashMap(key, value));

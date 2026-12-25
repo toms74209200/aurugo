@@ -448,11 +448,7 @@ fn converted<'a>(
 ) -> Option<&'a syntax::Type> {
     let syntax::NamedType { name, arguments } = implementation.implemented.as_ref()?;
     match (types.item(name), arguments.as_slice()) {
-        (NamedItem::Library(name), [from])
-            if ["From", "std::convert::From"].contains(&name.as_str()) =>
-        {
-            Some(from)
-        }
+        (NamedItem::Library(name), [from]) if name == "From" => Some(from),
         _ => None,
     }
 }

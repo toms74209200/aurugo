@@ -97,7 +97,7 @@ pub(crate) enum Visibility {
 
 #[derive(Debug, PartialEq)]
 pub(crate) struct Definition {
-    pub(crate) derives: Vec<Vec<Name>>,
+    pub(crate) derives: Vec<Vec<QualifiedName>>,
     pub(crate) name: Name,
     pub(crate) generics: Generics,
     pub(crate) content: Content,

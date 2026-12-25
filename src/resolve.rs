@@ -27,8 +27,6 @@ use crate::resolve::inference::{Itself, Resolved, TypedMethod};
 use crate::resolve::names::{NamedItem, Names, Namespace};
 use crate::syntax;
 
-const HASH_MAP: &str = "std::collections::HashMap";
-
 #[derive(Clone, Copy)]
 struct Types<'a> {
     names: &'a Names<'a>,
@@ -46,10 +44,10 @@ struct Own<'a> {
     arguments: &'a [Rc<Type>],
 }
 
-enum PathTarget<'a, 'p> {
-    Item(NamedItem<'a>),
-    Inside(NamedItem<'a>, &'p syntax::NamedType),
-    OfImplementor(NamedItem<'a>, &'p syntax::NamedType, &'p syntax::Type),
+enum PathTarget<'p> {
+    Item(NamedItem),
+    Inside(NamedItem, &'p syntax::NamedType),
+    OfImplementor(NamedItem, &'p syntax::NamedType, &'p syntax::Type),
     OfParameter(ParameterId),
 }
 
@@ -58,18 +56,18 @@ impl<'a> Types<'a> {
         Types { module, ..self }
     }
 
-    fn named(&self, namespace: Namespace, path: &[&str]) -> NamedItem<'a> {
+    fn named(&self, namespace: Namespace, path: &[&str]) -> NamedItem {
         match self.own {
             Some(own) if path == ["Self"] => NamedItem::Defined(own.ty),
             _ => self.names.item(self.module, namespace, path),
         }
     }
 
-    fn item(&self, name: &syntax::QualifiedName) -> NamedItem<'a> {
+    fn item(&self, name: &syntax::QualifiedName) -> NamedItem {
         self.named(Namespace::Types, &name.segments())
     }
 
-    fn target<'p>(&self, namespace: Namespace, path: &'p syntax::Path) -> PathTarget<'a, 'p> {
+    fn target<'p>(&self, namespace: Namespace, path: &'p syntax::Path) -> PathTarget<'p> {
         let whole = || PathTarget::Item(self.named(namespace, &path.segments()));
         let of = match &path.of {
             None => return whole(),
@@ -443,16 +441,16 @@ enum Implemented {
 }
 
 impl Implemented {
-    fn new(item: &NamedItem<'_>, arguments: &[syntax::Type]) -> Option<Self> {
+    fn new(item: &NamedItem, arguments: &[syntax::Type]) -> Option<Self> {
         match (item, arguments) {
             (NamedItem::Trait(id), []) => Some(Implemented::Trait(*id)),
             (NamedItem::Library(name), []) => {
                 let implemented = match name.as_str() {
-                    "Clone" | "std::clone::Clone" => LibraryTrait::Clone,
-                    "Copy" | "std::marker::Copy" => LibraryTrait::Copy,
-                    "Default" | "std::default::Default" => LibraryTrait::Default,
-                    "Eq" | "std::cmp::Eq" => LibraryTrait::Eq,
-                    "PartialEq" | "std::cmp::PartialEq" => LibraryTrait::PartialEq,
+                    "Clone" => LibraryTrait::Clone,
+                    "Copy" => LibraryTrait::Copy,
+                    "Default" => LibraryTrait::Default,
+                    "Eq" => LibraryTrait::Eq,
+                    "PartialEq" => LibraryTrait::PartialEq,
                     _ => return None,
                 };
                 Some(Implemented::Library(implemented))
@@ -589,17 +587,14 @@ pub(crate) fn resolve(modules: &Modules) -> Result<Program, Error> {
     let declarations = declarations
         .map(|(module, definition)| {
             let types = types.at(*module);
-            let derives = derived(definition.derives.iter().flatten())?;
-            let attribute = |sought: &str| {
-                let attributes = &definition.derives;
-                let attributes = attributes
-                    .iter()
-                    .map(|derives| derives.iter().any(|derive| derive.text == sought));
-                attributes
-                    .zip(0..)
-                    .find_map(|(is_there, index)| is_there.then_some(index))
-            };
-            let copying = match (attribute("Copy"), attribute("Clone")) {
+            let derives = definition.derives.iter();
+            let derives = derives.map(|written| derived(types, written));
+            let derives = derives.collect::<Result<Vec<Vec<LibraryTrait>>, _>>()?;
+            let attribute = |sought| derives.iter().position(|derives| derives.contains(&sought));
+            let copying = match (
+                attribute(LibraryTrait::Copy),
+                attribute(LibraryTrait::Clone),
+            ) {
                 (Some(copy), Some(clone))
                     if copy <= clone && definition.generics.parameters.is_empty() =>
                 {
@@ -651,7 +646,7 @@ pub(crate) fn resolve(modules: &Modules) -> Result<Program, Error> {
                 name: ExportedName::from(definition.name.text.as_str()),
                 parameters,
                 inside,
-                derives,
+                derives: derives.concat(),
                 copying,
                 by_hand: BTreeMap::new(),
             })
@@ -1133,15 +1128,20 @@ fn repeated<Name: Eq + Hash>(
     taken.err()
 }
 
-fn derived<'a>(
-    derives: impl Iterator<Item = &'a syntax::Name>,
+fn derived(
+    types: Types<'_>,
+    derives: &[syntax::QualifiedName],
 ) -> Result<Vec<LibraryTrait>, Error> {
-    let known = derives.map(|derive| {
-        LibraryTrait::new(&derive.text).ok_or_else(|| Error {
+    let known = derives.iter().map(|derive| {
+        let known = match types.named(Namespace::Macros, &derive.segments()) {
+            NamedItem::Library(name) => LibraryTrait::new(&name),
+            _ => None,
+        };
+        known.ok_or_else(|| Error {
             line: derive.line,
             reason: Reason::Meaning {
                 construct: "derive of",
-                name: derive.text.clone(),
+                name: derive.to_string(),
             },
         })
     });
@@ -1545,7 +1545,7 @@ fn value_type(
 
 fn type_of_item(
     types: Types<'_>,
-    item: &NamedItem<'_>,
+    item: &NamedItem,
     name: &syntax::QualifiedName,
     arguments: &[syntax::Type],
 ) -> Result<Option<Type>, Error> {
@@ -1592,18 +1592,14 @@ fn type_of_item(
                 _ => Type::Vec(inside),
             }
         }
-        ("HashMap" | HASH_MAP | "Result", _, [first, second]) => {
+        ("HashMap" | "Result", _, [first, second]) => {
             let (first, second) = (argument(first)?, argument(second)?);
             match library {
                 "Result" => Type::Result(first, second),
                 _ => Type::HashMap(first, second),
             }
         }
-        (
-            "bool" | "char" | "String" | "Box" | "Option" | "Result" | "Vec" | "HashMap" | HASH_MAP,
-            _,
-            _,
-        )
+        ("bool" | "char" | "String" | "Box" | "Option" | "Result" | "Vec" | "HashMap", _, _)
         | (_, Some(_), _) => return Err(unsupported("number of type arguments for")),
         _ => return Ok(None),
     };

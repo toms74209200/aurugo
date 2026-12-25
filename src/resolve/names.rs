@@ -4,22 +4,23 @@ use std::ops::ControlFlow;
 use crate::error::{Error, Reason};
 use crate::modules::{ModuleId, Modules};
 use crate::program::{TraitId, TypeId};
-use crate::resolve::{HASH_MAP, variants_of};
+use crate::resolve::variants_of;
 use crate::syntax::{self, Content, Fields, Imported, Visibility, Visible};
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub(super) enum Namespace {
     Types,
     Values,
+    Macros,
 }
 
 #[derive(Clone, PartialEq)]
-pub(super) enum NamedItem<'a> {
+pub(super) enum NamedItem {
     Module(ModuleId),
     Defined(TypeId),
     Trait(TraitId),
     Function(FreeFunction),
-    Variant(TypeId, &'a str),
+    Variant(TypeId, String),
     Library(String),
 }
 
@@ -27,8 +28,8 @@ pub(super) enum NamedItem<'a> {
 pub(super) struct FreeFunction(pub(super) usize);
 
 #[derive(Clone, PartialEq)]
-struct Known<'a> {
-    item: NamedItem<'a>,
+struct Known {
+    item: NamedItem,
     reach: ModuleId,
 }
 
@@ -38,9 +39,47 @@ enum Entry<'a> {
     Unnamed(TraitId),
 }
 
-type Table<'a> = HashMap<ModuleId, HashMap<Entry<'a>, Known<'a>>>;
+type Table<'a> = HashMap<ModuleId, HashMap<Entry<'a>, Known>>;
 
-const NAMESPACES: [Namespace; 2] = [Namespace::Types, Namespace::Values];
+const NAMESPACES: [Namespace; 3] = [Namespace::Types, Namespace::Values, Namespace::Macros];
+const OF_TYPES_WITH_VALUES: [Namespace; 2] = [Namespace::Types, Namespace::Values];
+
+const CRATES: &str = "";
+const STD: &str = "std";
+const LIBRARY: [(&str, &[&str]); 14] = [
+    ("std::boxed", &["Box"]),
+    ("std::clone", &["Clone"]),
+    ("std::cmp", &["Eq", "Ord", "PartialEq", "PartialOrd"]),
+    ("std::collections", &["HashMap"]),
+    ("std::convert", &["From"]),
+    ("std::default", &["Default"]),
+    ("std::fmt", &["Debug"]),
+    ("std::hash", &["Hash"]),
+    ("std::marker", &["Copy", "Send", "Sized", "Sync"]),
+    (
+        "std::ops",
+        &[
+            "Add",
+            "AddAssign",
+            "Div",
+            "DivAssign",
+            "Fn",
+            "FnMut",
+            "FnOnce",
+            "Mul",
+            "MulAssign",
+            "Neg",
+            "Rem",
+            "RemAssign",
+            "Sub",
+            "SubAssign",
+        ],
+    ),
+    ("std::option", &["Option"]),
+    ("std::result", &["Result"]),
+    ("std::string", &["String"]),
+    ("std::vec", &["Vec"]),
+];
 
 pub(super) struct Names<'a> {
     modules: &'a Modules,
@@ -69,7 +108,7 @@ impl<'a> TryFrom<&'a Modules> for Names<'a> {
         let types = types.flat_map(|((module, Visible { visibility, item }), id)| {
             let name = &item.name.text;
             let namespaces = match item.content {
-                Content::Struct(Fields::Unit | Fields::Tuple(_)) => &NAMESPACES[..],
+                Content::Struct(Fields::Unit | Fields::Tuple(_)) => &OF_TYPES_WITH_VALUES[..],
                 Content::Struct(Fields::Named(_)) | Content::Enum(_) => &[Namespace::Types],
             };
             let namespaces = namespaces.iter();
@@ -151,7 +190,7 @@ struct KnownUse<'a> {
 
 fn known<'a>(
     start: Table<'a>,
-    more: impl IntoIterator<Item = (ModuleId, Entry<'a>, Known<'a>)>,
+    more: impl IntoIterator<Item = (ModuleId, Entry<'a>, Known)>,
 ) -> Table<'a> {
     let more = more.into_iter();
     more.fold(start, |mut table, (module, name, known)| {
@@ -161,47 +200,49 @@ fn known<'a>(
     })
 }
 
-fn is_known(library: &str) -> bool {
-    let operators = ["Add", "Sub", "Mul", "Div", "Rem", "Neg"].into_iter();
-    let mut operators = operators.flat_map(|name| [name.to_string(), format!("{name}Assign")]);
-    match library {
-        HASH_MAP | "std::fmt::Debug" | "std::hash::Hash" => true,
-        name => name
-            .strip_prefix("std::ops::")
-            .is_some_and(|name| operators.any(|operator| operator == name)),
+fn library(namespace: Namespace, of: &str, name: &str) -> Option<NamedItem> {
+    let path = match (of, name) {
+        (CRATES, STD | "core") => STD.to_string(),
+        _ => format!("{of}::{name}"),
+    };
+    let is_module = path == STD || LIBRARY.iter().any(|(module, _)| *module == path);
+    let mut modules = LIBRARY.iter();
+    let is_item = modules.any(|(module, items)| *module == of && items.contains(&name));
+    match namespace {
+        Namespace::Types if is_module => Some(NamedItem::Library(path)),
+        Namespace::Types | Namespace::Macros if is_item => {
+            Some(NamedItem::Library(name.to_string()))
+        }
+        _ => None,
     }
 }
 
 impl<'a> Names<'a> {
-    pub(super) fn item(
-        &self,
-        from: ModuleId,
-        namespace: Namespace,
-        path: &[&str],
-    ) -> NamedItem<'a> {
+    pub(super) fn item(&self, from: ModuleId, namespace: Namespace, path: &[&str]) -> NamedItem {
         let found = self.found(from, namespace, path);
         found.unwrap_or_else(|| NamedItem::Library(path.join("::")))
     }
 
-    fn found(&self, from: ModuleId, namespace: Namespace, path: &[&str]) -> Option<NamedItem<'a>> {
+    fn found(&self, from: ModuleId, namespace: Namespace, path: &[&str]) -> Option<NamedItem> {
         let Some((name, of @ [_, ..])) = path.split_last() else {
             let name = path.concat();
             return match name.as_str() {
                 "crate" => Some(NamedItem::Module(ModuleId::ROOT)),
                 "self" => Some(NamedItem::Module(from)),
                 "super" => self.modules.parent(from).map(NamedItem::Module),
+                CRATES => Some(NamedItem::Library(name)),
                 text => {
                     let known = self.known.get(&from);
                     let known = known.and_then(|known| known.get(&Entry::Named(namespace, text)));
                     let known = known.map(|known| known.item.clone());
-                    Some(known.unwrap_or(NamedItem::Library(name)))
+                    known.or_else(|| library(namespace, CRATES, text))
                 }
             };
         };
         if *name == "self" {
             return match namespace {
                 Namespace::Types => self.found(from, namespace, of),
-                Namespace::Values => None,
+                Namespace::Values | Namespace::Macros => None,
             };
         }
         match self.found(from, Namespace::Types, of)? {
@@ -215,9 +256,9 @@ impl<'a> Names<'a> {
             NamedItem::Defined(id) => {
                 let mut variants = variants_of(self.definitions[id.0]).iter();
                 let variant = variants.find(|variant| variant.name.text == *name)?;
-                Some(NamedItem::Variant(id, &variant.name.text))
+                Some(NamedItem::Variant(id, variant.name.text.clone()))
             }
-            NamedItem::Library(of) => Some(NamedItem::Library(format!("{of}::{name}"))),
+            NamedItem::Library(of) => library(namespace, &of, name),
             NamedItem::Trait(_) | NamedItem::Function(_) | NamedItem::Variant(..) => None,
         }
     }
@@ -240,7 +281,7 @@ impl<'a> Names<'a> {
         outwards.any(|id| id == reach)
     }
 
-    fn everything(&self, from: ModuleId, path: &[&str]) -> Option<Vec<(Entry<'a>, Known<'a>)>> {
+    fn everything(&self, from: ModuleId, path: &[&str]) -> Option<Vec<(Entry<'a>, Known)>> {
         match self.found(from, Namespace::Types, path)? {
             NamedItem::Module(id) => {
                 let known = self.known.get(&id).into_iter().flatten();
@@ -251,10 +292,11 @@ impl<'a> Names<'a> {
                 let variants = variants_of(self.definitions[id.0]).iter();
                 let variants = variants.flat_map(|variant| {
                     let name = variant.name.text.as_str();
-                    let item = NamedItem::Variant(id, name);
+                    let item = NamedItem::Variant(id, name.to_string());
                     let reach = ModuleId::ROOT;
                     let known = Known { item, reach };
-                    NAMESPACES.map(|namespace| (Entry::Named(namespace, name), known.clone()))
+                    OF_TYPES_WITH_VALUES
+                        .map(|namespace| (Entry::Named(namespace, name), known.clone()))
                 });
                 Some(variants.collect())
             }
@@ -302,12 +344,7 @@ impl<'a> Names<'a> {
             Imported::Everything => self.everything(module, &path).map(|_| ()),
             Imported::Named(_) | Imported::Nothing => {
                 let found = NAMESPACES.map(|namespace| self.found(module, namespace, &path));
-                let found = found.into_iter().flatten().next();
-                let found = found.filter(|item| match item {
-                    NamedItem::Library(name) => is_known(name),
-                    _ => true,
-                });
-                found.map(|_| ())
+                found.into_iter().flatten().next().map(|_| ())
             }
         };
         found.ok_or_else(|| Error {
@@ -402,6 +439,160 @@ mod tests {
     }
 
     #[test]
+    fn when_resolve_with_path_to_an_item_of_the_library_then_returns_the_same_as_for_its_name() {
+        let cases = [
+            ("use std::boxed;", "a: boxed::Box<u8>", "a: Box<u8>"),
+            ("use std::option;", "a: option::Option<u8>", "a: Option<u8>"),
+            ("use std::string;", "a: string::String", "a: String"),
+            ("use std::vec;", "a: vec::Vec<u8>", "a: Vec<u8>"),
+            (
+                "use std::{result, collections as c};",
+                "a: result::Result<u8, c::HashMap<u8, u8>>",
+                "a: Result<u8, HashMap<u8, u8>>",
+            ),
+            (
+                "use std::collections::{self, HashMap};",
+                "a: HashMap<u8, u8>, b: collections::HashMap<u8, u8>",
+                "a: HashMap<u8, u8>, b: HashMap<u8, u8>",
+            ),
+            ("", "a: std::vec::Vec<u8>", "a: Vec<u8>"),
+            ("", "a: core::option::Option<u8>", "a: Option<u8>"),
+            (
+                "use core as c;",
+                "a: c::option::Option<u8>",
+                "a: Option<u8>",
+            ),
+            ("use std::vec::Vec as V;", "a: V<u8>", "a: Vec<u8>"),
+            ("mod std {}", "a: ::std::vec::Vec<u8>", "a: Vec<u8>"),
+            (
+                "mod std {} use ::std::vec;",
+                "a: vec::Vec<u8>",
+                "a: Vec<u8>",
+            ),
+            (
+                "struct Vec {}",
+                "a: ::core::vec::Vec<u8>",
+                "a: std::vec::Vec<u8>",
+            ),
+            (
+                "use a::v; mod a { pub use std::vec as v; }",
+                "a: v::Vec<u8>",
+                "a: Vec<u8>",
+            ),
+            (
+                "use std::clone;",
+                "a: impl clone::Clone + std::fmt::Debug",
+                "a: impl Clone + Debug",
+            ),
+            ("use std::cmp;", "a: impl cmp::Eq", "a: impl Eq"),
+            ("use std::cmp;", "a: impl cmp::Ord", "a: impl Ord"),
+            (
+                "use std::cmp;",
+                "a: impl cmp::PartialEq",
+                "a: impl PartialEq",
+            ),
+            (
+                "use std::cmp;",
+                "a: impl cmp::PartialOrd",
+                "a: impl PartialOrd",
+            ),
+            ("use std::hash;", "a: impl hash::Hash", "a: impl Hash"),
+            ("use std::marker;", "a: impl marker::Copy", "a: impl Copy"),
+            (
+                "use std::marker;",
+                "a: impl marker::Send + marker::Sync + marker::Sized",
+                "a: impl Send + Sync + Sized",
+            ),
+            (
+                "use std::ops;",
+                "a: impl ops::AddAssign + ops::SubAssign + ops::MulAssign",
+                "a: impl AddAssign + SubAssign + MulAssign",
+            ),
+            (
+                "use std::ops;",
+                "a: impl ops::DivAssign + ops::RemAssign",
+                "a: impl DivAssign + RemAssign",
+            ),
+            ("use std::ops;", "a: impl ops::Fn(u8)", "a: impl Fn(u8)"),
+            (
+                "use std::ops;",
+                "a: impl ops::FnMut(u8)",
+                "a: impl FnMut(u8)",
+            ),
+            (
+                "use std::ops;",
+                "a: impl ops::FnOnce(u8)",
+                "a: impl FnOnce(u8)",
+            ),
+        ];
+        for (used, written, expected) in cases {
+            let programs = [written, expected].map(|parameters| {
+                let source = format!("{used} fn f({parameters}) {{}}");
+                let file = Path::new("a.rs");
+                let (_, modules) = load::<Refusal>(file, &source, &|_| Ok(None)).unwrap();
+                resolve(&modules).unwrap()
+            });
+            let [found, expected] = programs.each_ref().map(|program| {
+                let locals = program.functions[0].locals.iter();
+                let types: Vec<&Type> = locals.map(|local| &local.ty).collect();
+                let parameters = program.functions[0].type_parameters.iter();
+                let constraints: Vec<_> = parameters.map(|declared| &declared.constraint).collect();
+                (types, constraints)
+            });
+            assert_eq!(found, expected, "{used} {written}");
+        }
+    }
+
+    #[test]
+    fn when_resolve_with_operators_of_the_library_by_path_then_returns_the_same_as_for_their_names()
+    {
+        for name in ["Add", "Sub", "Mul", "Div", "Rem", "Neg"] {
+            let programs = ["ops::", ""].map(|module| {
+                let source = format!(
+                    "use std::ops; use std::ops::{name};
+                    fn f<T: {module}{name}<Output = T>>(a: T) {{}}"
+                );
+                let file = Path::new("a.rs");
+                let (_, modules) = load::<Refusal>(file, &source, &|_| Ok(None)).unwrap();
+                resolve(&modules).unwrap()
+            });
+            let [found, expected] = &programs;
+            assert_eq!(found, expected, "{name}");
+        }
+    }
+
+    #[test]
+    fn when_resolve_with_path_in_a_derive_then_returns_the_same_as_for_the_name_of_the_trait() {
+        let cases = [
+            ("", "std::clone::Clone, ::std::marker::Copy", "Clone, Copy"),
+            ("use std::clone;", "clone::Clone", "Clone"),
+            ("use std::cmp::PartialEq as Same;", "Same", "PartialEq"),
+            (
+                "use std::cmp::PartialEq as Clone;",
+                "Clone",
+                "::std::cmp::PartialEq",
+            ),
+            (
+                "use a::*; mod a { pub use std::clone::Clone as C; }",
+                "C",
+                "Clone",
+            ),
+            ("trait Clone {}", "Clone", "std::clone::Clone"),
+            ("use E::*; enum E { Clone }", "Clone", "std::clone::Clone"),
+        ];
+        for (used, written, expected) in cases {
+            let programs = [written, expected].map(|derives| {
+                let source = format!("{used} #[derive({derives})] struct S {{ a: Vec<u8> }}");
+                let file = Path::new("a.rs");
+                let (_, modules) = load::<Refusal>(file, &source, &|_| Ok(None)).unwrap();
+                resolve(&modules).unwrap()
+            });
+            let [found, expected] = &programs;
+            assert_eq!(found, expected, "{used} {written}");
+        }
+    }
+
+    #[test]
     fn when_resolve_with_path_in_a_module_then_returns_the_struct_it_names() {
         let cases = [
             ("super::S", "S"),
@@ -442,6 +633,12 @@ mod tests {
             ("trait T {}", "T::S"),
             ("enum E { A }", "E::A"),
             ("enum E { A }", "E::B"),
+            ("use std::fmt;", "fmt::Formatter"),
+            ("use std::fmt;", "fmt::vec::Vec"),
+            ("mod std {}", "std::vec::Vec"),
+            ("mod fmt {}", "fmt::Debug"),
+            ("mod a {}", "::a"),
+            ("mod a {}", "::std::a"),
         ];
         for (source, path) in cases {
             let source = format!("{source} fn f(\na: {path}) {{}}");
@@ -469,6 +666,14 @@ mod tests {
             "a::A as _",
             "a::b as B",
             "super::S",
+            "Vec as V",
+            "std::vec::Vec::new",
+            "std::rc",
+            "std::fmt::Display",
+            "std::fmt::*",
+            "std::option::Option::Some",
+            "::a",
+            "::*",
         ];
         for path in cases {
             let source = format!("mod a {{ struct A {{}} }}\nuse {path};");
