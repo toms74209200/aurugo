@@ -761,6 +761,10 @@ mod tests {
             ("mod fmt {}", "fmt::Debug"),
             ("mod a {}", "::a"),
             ("mod a {}", "::std::a"),
+            (
+                "mod a { pub struct A {} } mod b { use super::a::*; }",
+                "b::A",
+            ),
         ];
         for (source, path) in cases {
             let source = format!("{source} fn f(\na: {path}) {{}}");
@@ -908,6 +912,7 @@ mod tests {
                 pub use self::xa as x;
                 pub fn xa() -> u8 { 1 }
                 pub struct T(pub u8);
+                pub struct N { pub n: u8 }
                 pub enum E { P, Q }
                 pub mod a { pub use self::xaa as x; pub fn xaa() -> u8 { 2 } }
             }
@@ -950,6 +955,10 @@ mod tests {
             (
                 "use a::T; let y: T = T(z); y.0",
                 "let y: a::T = a::T(z); y.0",
+            ),
+            (
+                "use a::N as T; let y: T = T { n: z }; y.n",
+                "let y: a::N = a::N { n: z }; y.n",
             ),
             (
                 "use a::T as F; let y: F = F(z); y.0",
