@@ -345,18 +345,16 @@ impl<'a> Inference<'a> {
                 };
                 (Returned::Value(Value::Bool), kind)
             }
-            (Value::Vec(element) | Value::Slice(element), "iter", []) => {
-                let item = Inferred::Reference(element);
-                return Ok(self.iterated(line, receiver, item).into());
-            }
-            (Value::Vec(element) | Value::Slice(element), "into_iter", [])
-                if !self.is_mutable(receiver.ty) =>
+            (Value::Vec(element) | Value::Slice(element), "iter" | "into_iter", [])
+                if name == "iter" || !self.is_mutable(receiver.ty) =>
             {
-                let item = match self.unknowns.behind(receiver.ty) {
-                    (0, _) => open(element),
+                let item = match (name, self.unknowns.behind(receiver.ty)) {
+                    ("into_iter", (0, _)) => open(element),
                     _ => Inferred::Reference(element),
                 };
-                return Ok(self.iterated(line, receiver, item).into());
+                let ty = self.unknowns.iterator(line, item, &[]);
+                let kind = Kind::Iterated(Box::new(receiver));
+                return Ok(Expr { ty, kind }.into());
             }
             (Value::Vec(_), _, _) => return Err(unsupported("method of a Vec")),
             (Value::Slice(_), _, _) => return Err(unsupported("method of a slice")),

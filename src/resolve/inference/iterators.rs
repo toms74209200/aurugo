@@ -7,13 +7,6 @@ use crate::resolve::unknowns::{Inferred, Origin, Slot, Value};
 use crate::syntax;
 
 impl Inference<'_> {
-    pub(super) fn iterated(&mut self, line: usize, source: OpenExpr, item: Inferred) -> OpenExpr {
-        Expr {
-            ty: self.unknowns.iterator(line, item, &[]),
-            kind: Kind::Iterated(Box::new(source)),
-        }
-    }
-
     pub(super) fn method_of_iterator(
         &mut self,
         method: &syntax::Segment,
@@ -27,42 +20,43 @@ impl Inference<'_> {
         let open = |slot| Inferred::Value(Value::Open(slot));
         let name = method.name.text.as_str();
         let (ty, consumer) = match (name, method.arguments.as_slice(), arguments) {
-            ("map", [], [change]) => {
-                let changed = open(self.unknowns.slot(Origin { line, of: "map" }, None));
-                let change = self.run_by_iterator(change, open(item), changed)?;
-                let made_of = [itself, change.ty];
-                let adapter = Adapter::Map(Box::new(change));
+            ("map" | "filter", [], [function]) => {
+                let (parameter, result, made, adapter): (_, _, _, fn(_) -> _) = match name {
+                    "filter" => {
+                        let holds = Inferred::Value(Value::Bool);
+                        let parameter = Inferred::Reference(item);
+                        (parameter, holds, open(item), Adapter::Filter)
+                    }
+                    _ => {
+                        let changed = open(self.unknowns.slot(Origin { line, of: "map" }, None));
+                        (open(item), changed, changed, Adapter::Map)
+                    }
+                };
+                let (at, parameters) = (function.line, vec![parameter]);
+                let slots = self.unknowns.function(at, parameters, Some(result));
+                let expected = Value::Function(slots, Effect::Nothing);
+                let function = self.typed(function, Inferred::Value(expected))?;
+                let made_of = [itself, function.ty];
+                let adapter = adapter(Box::new(function));
                 return Ok(Expr {
-                    ty: self.unknowns.iterator(line, changed, &made_of),
+                    ty: self.unknowns.iterator(line, made, &made_of),
                     kind: Kind::Adapted { iterator, adapter },
                 });
             }
-            ("filter", [], [holds]) => {
-                let bool = Inferred::Value(Value::Bool);
-                let holds = self.run_by_iterator(holds, Inferred::Reference(item), bool)?;
-                let made_of = [itself, holds.ty];
-                let adapter = Adapter::Filter(Box::new(holds));
-                return Ok(Expr {
-                    ty: self.unknowns.iterator(line, open(item), &made_of),
-                    kind: Kind::Adapted { iterator, adapter },
-                });
-            }
-            ("copied", [], []) => {
-                let item = self.behind_reference(line, "copied", item)?;
-                return Ok(Expr {
-                    ty: self.unknowns.iterator(line, item, &[itself]),
-                    kind: iterator.kind,
-                });
-            }
-            ("cloned", [], []) => {
-                let ty = self.behind_reference(line, "cloned", item)?;
-                let derived = Derived::Clone;
-                self.obligations.push(Obligation { line, derived, ty });
-                let adapter = Adapter::Cloned;
-                return Ok(Expr {
-                    ty: self.unknowns.iterator(line, ty, &[itself]),
-                    kind: Kind::Adapted { iterator, adapter },
-                });
+            ("copied" | "cloned", [], []) => {
+                let to = self.unknowns.slot(Origin { line, of: "&" }, None);
+                self.same(line, open(item), Inferred::Reference(to))?;
+                let kind = match name {
+                    "copied" => iterator.kind,
+                    _ => {
+                        let (derived, ty) = (Derived::Clone, open(to));
+                        self.obligations.push(Obligation { line, derived, ty });
+                        let adapter = Adapter::Cloned;
+                        Kind::Adapted { iterator, adapter }
+                    }
+                };
+                let ty = self.unknowns.iterator(line, open(to), &[itself]);
+                return Ok(Expr { ty, kind });
             }
             ("next", [], []) => (Inferred::Value(Value::Option(item)), Consumer::Next),
             ("sum", written @ ([] | [_]), []) => {
@@ -104,30 +98,6 @@ impl Inference<'_> {
                 Ok(Inferred::Value(Value::Open(into)))
             }
         }
-    }
-
-    fn run_by_iterator(
-        &mut self,
-        function: &syntax::Expr,
-        parameter: Inferred,
-        result: Inferred,
-    ) -> Result<OpenExpr, Error> {
-        let (line, parameters) = (function.line, vec![parameter]);
-        let slots = self.unknowns.function(line, parameters, Some(result));
-        let expected = Value::Function(slots, Effect::Nothing);
-        self.typed(function, Inferred::Value(expected))
-    }
-
-    fn behind_reference(
-        &mut self,
-        line: usize,
-        of: &'static str,
-        item: Slot,
-    ) -> Result<Inferred, Error> {
-        let to = self.unknowns.slot(Origin { line, of }, None);
-        let item = Inferred::Value(Value::Open(item));
-        self.same(line, item, Inferred::Reference(to))?;
-        Ok(Inferred::Value(Value::Open(to)))
     }
 
     pub(super) fn sum(&mut self, gathered: &Gathered) -> Result<(), Error> {
