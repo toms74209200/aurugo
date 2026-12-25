@@ -729,6 +729,13 @@ mod tests {
             ("fn g<T: Into<u8>>(a: T) {}", "bound", "Into"),
             ("fn g<T: S>(a: T) {}", "bound", "S"),
             ("fn g<T: Add<Output = u8>>(a: T) {}", "bound", "Add"),
+            ("fn g<T: A<'static, u8>>(a: T) {}", "bound", "A"),
+            ("fn g(a: impl A<'_, u8>) {}", "bound", "A"),
+            (
+                "fn g<T>(a: T) where for<'a> T: PartialEq<&'a T> {}",
+                "bound",
+                "PartialEq",
+            ),
             ("fn g<T: Add<Output = &T>>(a: T) {}", "bound", "Add"),
             (
                 "fn g<T: C>(a: T) {}",
@@ -747,6 +754,11 @@ mod tests {
                 "fn g(a: Box<dyn A + m::Send>) {}",
                 "dyn of several traits",
                 "A + m::Send",
+            ),
+            (
+                "fn g<'a>(a: Box<dyn A + for<'b> F<'b> + 'a>) {}",
+                "dyn of several traits",
+                "A + F",
             ),
             (
                 "trait D { fn g(&self, a: &impl A); }",

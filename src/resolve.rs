@@ -1423,8 +1423,8 @@ fn ty(types: Types<'_>, written: &syntax::Type) -> Result<Type, Error> {
     let object = |syntax::Object { of, more }: &syntax::Object| {
         let name = &of.name;
         if !more.is_empty() {
-            let traits = std::iter::once(name).chain(more);
-            let traits: Vec<String> = traits.map(|name| name.to_string()).collect();
+            let traits = std::iter::once(of).chain(more);
+            let traits: Vec<String> = traits.map(|of| of.name.to_string()).collect();
             let construct = "dyn of several traits";
             let (line, name) = (name.line, traits.join(" + "));
             let reason = Reason::Meaning { construct, name };
