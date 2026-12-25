@@ -302,6 +302,7 @@ mod tests {
     use crate::names::{HelperName, PackageName};
     use crate::parse::parse;
     use crate::resolve::resolve;
+    use std::collections::BTreeSet;
     use std::hash::{BuildHasher, RandomState};
 
     #[test]
@@ -708,19 +709,52 @@ mod tests {
 
     #[test]
     fn when_text_with_debug_then_returns_the_helpers_it_calls() {
-        let source = "fn f(a: char) -> String { format!(\"{a:*^5?}\") }";
-        let program = resolve(&parse(0, source).unwrap().items.into()).unwrap();
-        let package = format!("p{}", RandomState::new().hash_one("package"));
-        let expected = [
+        let every_format = [
             HelperName::DebugFormat,
-            HelperName::DebugChar,
-            HelperName::EscapeChar,
             HelperName::PadStart,
-            HelperName::PadBoth,
             HelperName::PadEnd,
             HelperName::PadZeros,
         ];
-        let shared = lower(&package.parse().unwrap(), &program).shared;
-        assert_eq!(shared, expected.map(Shared::Helper).into());
+        let cases = [
+            (
+                "char",
+                "*^5?",
+                vec![
+                    HelperName::DebugChar,
+                    HelperName::EscapeChar,
+                    HelperName::PadBoth,
+                ],
+            ),
+            (
+                "f32",
+                "?",
+                vec![
+                    HelperName::DebugFloat,
+                    HelperName::FormatFloat,
+                    HelperName::FormatDecimals,
+                ],
+            ),
+            (
+                "Result<(), ()>",
+                "?",
+                vec![
+                    HelperName::DebugResults,
+                    HelperName::DebugValues,
+                    HelperName::DebugUnit,
+                ],
+            ),
+        ];
+        for (ty, form, expected) in cases {
+            let source = format!("fn f(a: {ty}) -> String {{ format!(\"{{a:{form}}}\") }}");
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
+            let package = format!("p{}", RandomState::new().hash_one("package"));
+            let shared = lower(&package.parse().unwrap(), &program).shared;
+            let helpers = shared.into_iter().filter_map(|shared| match shared {
+                Shared::Helper(helper) => Some(helper),
+                _ => None,
+            });
+            let expected = expected.into_iter().chain(every_format);
+            assert_eq!(helpers.collect::<BTreeSet<_>>(), expected.collect(), "{ty}");
+        }
     }
 }
