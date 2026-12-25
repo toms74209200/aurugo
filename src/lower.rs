@@ -5015,6 +5015,17 @@ mod tests {
             ),
             ("mut a: u8, mut s: S", "s.n = g(&mut a);", "s.N = G(&a)"),
             (
+                "mut a: u8, r: Result<u8, bool>",
+                "h(a, r.expect({ u(&mut a); \"b\" }));",
+                "var value2 uint8 = a
+                var value string
+                {
+                    U(&a)
+                    value = \"b\"
+                }
+                H(value2, expectResult(r, value, debugBool))",
+            ),
+            (
                 "a: &mut u8",
                 "if g(a) == 1 && g(a) == 2 { u(a); }",
                 "var value bool

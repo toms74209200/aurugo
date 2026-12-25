@@ -1926,6 +1926,10 @@ mod tests {
                     LibraryType::Result,
                 ],
             ),
+            (
+                "fn f() -> u8 { Ok::<u8, u8>(1).expect(Some(\"b\").unwrap()) }",
+                both,
+            ),
             ("trait T { fn f(&self, a: Option<u8>); }", option),
             ("trait T { fn f(&self) -> Result<u8, u8>; }", result),
         ];
