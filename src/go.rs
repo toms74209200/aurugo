@@ -2733,6 +2733,8 @@ impl Expr {
         let is_other_operator = |operator: &&Expr| {
             matches!(operator, Expr::Bitwise { operator: Bitwise::And, right, .. }
                 if matches!(**right, Expr::Complement(_)))
+                || matches!(operator, Expr::OfFloats { operator: FloatOperator::Divide, right, .. }
+                    if matches!(**right, Expr::Pointee(_)))
         };
         let is_decrement = |operator: &&Expr| {
             matches!(operator, Expr::OfFloats { operator: FloatOperator::Subtract, right, .. }
@@ -2817,7 +2819,7 @@ impl Expr {
             Expr::Local(name) => write!(f, "{name}"),
             Expr::Pointee(pointer) => {
                 f.write_str("*")?;
-                pointer.write(f, Precedence::Unary, depth, place)
+                pointer.write(f, Precedence::Unary, Depth::OUTSIDE, place)
             }
             Expr::Constant(name) | Expr::Item(name) => write!(f, "{name}"),
             Expr::Closure(closure) => closure.fmt(f),
@@ -4590,6 +4592,11 @@ func F() {
             callee: Callee::Mod,
             arguments: vec![first, local("d")],
         };
+        let pointee = |pointer| Expr::Pointee(Box::new(pointer));
+        let allocated = |value| Expr::Call {
+            callee: Callee::New,
+            arguments: vec![value],
+        };
         let literal = Decimal::try_from("1.5").unwrap().below_zero().unwrap();
         let cases = [
             (subtract(a(), below()), "a - -b"),
@@ -4616,6 +4623,16 @@ func F() {
                 "math.Mod(a-(-b-c), d)",
             ),
             (called(add(a(), below())), "math.Mod(a+-b, d)"),
+            (called(divide(a(), pointee(b()))), "math.Mod(a / *b, d)"),
+            (
+                called(subtract(a(), divide(multiply(a(), c()), pointee(b())))),
+                "math.Mod(a - a*c / *b, d)",
+            ),
+            (called(multiply(a(), pointee(b()))), "math.Mod(a**b, d)"),
+            (
+                called(multiply(pointee(allocated(add(a(), b()))), c())),
+                "math.Mod(*new(a + b)*c, d)",
+            ),
         ];
         for (expr, expected) in cases {
             assert_eq!(expr.to_string(), expected);

@@ -1,8 +1,9 @@
 mod sample;
 
 fn main() {
-    let functions: [(&str, fn(i32) -> String); 7] = [
+    let functions: [(&str, fn(i32) -> String); 8] = [
         ("operators", sample::operators),
+        ("ratios", sample::ratios),
         ("moves", sample::moves),
         ("copies", sample::copies),
         ("conversions", sample::conversions),

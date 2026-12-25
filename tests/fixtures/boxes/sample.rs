@@ -60,6 +60,20 @@ pub fn operators(a: i32) -> String {
     format!("{d} {is_even} {either} {} {} {:.2} {b:>4}", b == c, *b < *c, half)
 }
 
+fn sum(a: f64, b: f64) -> f64 {
+    a + b
+}
+
+fn halved(a: f64, by: &mut f64) -> f64 {
+    sum(a / *by, 1.0)
+}
+
+pub fn ratios(a: i32) -> String {
+    let mut b = Box::new(a as f64 + 0.5);
+    let c = sum(3.0 / *b, 2.0 * *b) + sum(1.0 - *b, *Box::new(*b + 1.0));
+    format!("{c} {} {}", halved(9.0, &mut b), sum(*b - 8.0 / *b, 1.0))
+}
+
 pub fn moves(a: i32) -> String {
     let mut b = Box::new(a);
     let c = *b;

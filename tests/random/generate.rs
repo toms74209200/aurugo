@@ -20,7 +20,7 @@ const HELD: [Type; 7] = [
 const OF_ITSELF: usize = 0;
 const OF_BYTE: usize = 1;
 const OF_TEXT: usize = 2;
-const BOXES: [Type; 7] = [
+const BOXES: [Type; 8] = [
     Type::Enum(WITH_STRUCTS),
     Type::U8,
     Type::String,
@@ -28,6 +28,7 @@ const BOXES: [Type; 7] = [
     Type::Collection(BYTES),
     Type::Tuple(WITH_STRING),
     Type::Box(OF_BYTE),
+    Type::F64,
 ];
 const FIELDS: [&str; 9] = [
     "a",

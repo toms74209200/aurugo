@@ -12,6 +12,7 @@ func main() {
 		call func(int32) string
 	}{
 		{"operators", sample.Operators},
+		{"ratios", sample.Ratios},
 		{"moves", sample.Moves},
 		{"copies", sample.Copies},
 		{"conversions", sample.Conversions},
