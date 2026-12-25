@@ -83,8 +83,8 @@ impl Translation {
                     origin: Origin::Module(path),
                     root: of,
                 } if of == *root => {
-                    let file = path.go_file().ok()?;
-                    (file.as_ref() == Path::new(&name)).then_some(Ok(name))
+                    let is_its_file = path.go_file().as_ref() == Path::new(&name);
+                    is_its_file.then_some(Ok(name))
                 }
                 Mark::Own { .. } | Mark::Shared => None,
             }
@@ -128,7 +128,7 @@ mod tests {
                 (name("a"), Origin::Root, "package a\n".to_string()),
                 (
                     name("b.c"),
-                    Origin::Module(ModulePath::from("b::c")),
+                    Origin::Module(ModulePath::parse("b::c").unwrap()),
                     "package b\n".to_string(),
                 ),
             ],
@@ -176,12 +176,12 @@ mod tests {
                 (name("a"), Origin::Root, String::new()),
                 (
                     name("b"),
-                    Origin::Module(ModulePath::from("b")),
+                    Origin::Module(ModulePath::parse("b").unwrap()),
                     String::new(),
                 ),
                 (
                     name("c"),
-                    Origin::Module(ModulePath::from("c")),
+                    Origin::Module(ModulePath::parse("c").unwrap()),
                     String::new(),
                 ),
             ],
@@ -202,7 +202,7 @@ mod tests {
             let root = root(name);
             Mark::Own { origin, root }
         };
-        let module = |path| Origin::Module(ModulePath::from(path));
+        let module = |path| Origin::Module(ModulePath::parse(path).unwrap());
         let marked = |mark| {
             let go = String::new();
             let text = MarkedFile { mark, go }.to_string();
@@ -280,6 +280,7 @@ mod tests {
                 true,
             ),
             ("copy.go", gone, false),
+            ("x.y.go", "from module `x.y` of \"../src/a.rs\"", false),
             ("Gone.go", gone, false),
             ("gone.txt", gone, false),
             ("gone", gone, false),
@@ -354,7 +355,7 @@ mod tests {
     #[test]
     fn when_display_with_taken_place_then_returns_both_origins() {
         let of = |name| {
-            let origin = Origin::Module(ModulePath::from("b"));
+            let origin = Origin::Module(ModulePath::parse("b").unwrap());
             let root = Root::new(OsStr::new(name), Path::new("/src"), Path::new("/out"));
             Mark::Own { origin, root }
         };
