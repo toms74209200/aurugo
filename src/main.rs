@@ -59,7 +59,11 @@ fn write(args: &Args, translation: Translation) -> Result<(), Failure> {
     std::fs::create_dir_all(outdir)?;
     let directory = Path::new(".").join(args.input.with_file_name(""));
     let directory = std::fs::canonicalize(directory)?;
-    let root = Root::new(&args.name, &directory, &std::fs::canonicalize(outdir)?);
+    let root = Root::new(
+        &args.input_name,
+        &directory,
+        &std::fs::canonicalize(outdir)?,
+    );
     let present = std::fs::read_dir(outdir)?.map(|entry| Ok(entry?.file_name()));
     let present = present.collect::<std::io::Result<Vec<OsString>>>()?;
     let plan = translation.plan(&root, present, |name| {

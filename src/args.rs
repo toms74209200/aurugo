@@ -7,7 +7,7 @@ use crate::names::PackageName;
 #[derive(Debug, PartialEq)]
 pub struct Args {
     pub input: PathBuf,
-    pub name: OsString,
+    pub input_name: OsString,
     pub outdir: PathBuf,
     pub file: GoFileName,
     pub package: PackageName,
@@ -36,7 +36,7 @@ impl Args {
             return Err(Usage::Arguments);
         };
         let input = PathBuf::from(input);
-        let source = input.file_name().ok_or(Usage::Arguments)?.to_os_string();
+        let input_name = input.file_name().ok_or(Usage::Arguments)?.to_os_string();
         let stem = input.file_stem().ok_or(Usage::Arguments)?;
         let outdir = PathBuf::from(outdir);
         let name = outdir.file_name().ok_or(Usage::Arguments)?;
@@ -47,7 +47,7 @@ impl Args {
         let file = GoFileName::try_from(stem).map_err(Usage::FileName)?;
         Ok(Args {
             input,
-            name: source,
+            input_name,
             outdir,
             file,
             package,
@@ -69,7 +69,7 @@ mod tests {
         let args = [format!("src/{stem}.rs"), format!("out/{package}")].map(OsString::from);
         let expected = Args {
             input: PathBuf::from(format!("src/{stem}.rs")),
-            name: OsString::from(format!("{stem}.rs")),
+            input_name: OsString::from(format!("{stem}.rs")),
             outdir: PathBuf::from(format!("out/{package}")),
             file: GoFileName::try_from(stem.as_ref()).unwrap(),
             package: package.parse().unwrap(),
