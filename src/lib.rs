@@ -10,6 +10,7 @@ mod library;
 mod lower;
 mod modules;
 mod names;
+mod output;
 mod parse;
 mod primitive;
 mod program;
@@ -24,7 +25,9 @@ use modules::Modules;
 pub use args::{Args, Usage};
 pub use clean_up::after_clean_up;
 pub use file_name::GoFileName;
+pub use go::mark::Root;
 pub use names::PackageName;
+pub use output::{Found, Plan, Taken, Translation};
 pub use sources::Refusal;
 
 use std::path::Path;
@@ -33,7 +36,7 @@ pub fn transpile<E: From<Refusal>>(
     args: &Args,
     source: &str,
     read: impl Fn(&Path) -> Result<Option<String>, E>,
-) -> Result<Vec<(GoFileName, String)>, E> {
+) -> Result<Translation, E> {
     let (sources, modules) = sources::load(&args.input, source, &read)?;
     let translated = translated(&args.package, &args.file, &modules);
     translated.map_err(|error| Refusal { sources, error }.into())
@@ -43,7 +46,7 @@ fn translated(
     package: &PackageName,
     file: &GoFileName,
     modules: &Modules,
-) -> Result<Vec<(GoFileName, String)>, Error> {
+) -> Result<Translation, Error> {
     let names = modules.go_files(file)?;
     let program = resolve::resolve(modules)?;
     let mut output = lower::lower(package, &program);
@@ -51,18 +54,22 @@ fn translated(
         let text = go::SharedFile { package, shared }.to_string();
         (GoFileName::from(shared), text)
     });
-    let written = names.into_iter().map(|(id, name)| {
+    let own = names.into_iter().map(|(id, origin, name)| {
         let file = output.files.remove(&id);
         let file = file.unwrap_or_else(|| go::File::from(package));
-        (name, file.to_string())
+        (name, origin, file.to_string())
     });
-    Ok(shared.chain(written).collect())
+    Ok(Translation {
+        shared: shared.collect(),
+        own: own.collect(),
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::library::{LibraryType, Shared};
+    use crate::modules::Origin;
     use crate::names::HelperName;
     use std::hash::{BuildHasher, RandomState};
     use std::path::PathBuf;
@@ -79,19 +86,22 @@ mod tests {
             "package {package_name}\n\nfunc LargerOf(a uint8, b uint8) uint8 {{\n\tif a < b {{\n\t\treturn b\n\t}} else {{\n\t\treturn a\n\t}}\n}}\n"
         );
 
-        let expected = [(args.file.clone(), expected)];
-        let files = transpile::<Refusal>(&args, source, |_| Ok(None)).unwrap();
-        assert_eq!(files, expected);
+        let expected = Translation {
+            shared: Vec::new(),
+            own: vec![(args.file.clone(), Origin::Root, expected)],
+        };
+        let translation = transpile::<Refusal>(&args, source, |_| Ok(None)).unwrap();
+        assert_eq!(translation, expected);
     }
 
     #[test]
-    fn when_transpile_with_shared_declarations_then_returns_a_file_for_each_before_the_source() {
+    fn when_transpile_with_shared_declarations_then_returns_a_file_for_each_beside_the_source() {
         let package_name = format!("p{}", RandomState::new().hash_one("package"));
         let args = ["a.rs".into(), format!("out/{package_name}").into()];
         let args = Args::parse(&args).unwrap();
 
         let source = "fn f(a: u8, b: Option<u8>) -> u8 { a + 1 }";
-        let files = transpile::<Refusal>(&args, source, |_| Ok(None)).unwrap();
+        let translation = transpile::<Refusal>(&args, source, |_| Ok(None)).unwrap();
         let shared = [
             Shared::Integer,
             Shared::Library(LibraryType::Option),
@@ -102,9 +112,9 @@ mod tests {
             let text = go::SharedFile { package, shared }.to_string();
             (GoFileName::from(shared), text)
         });
-        assert_eq!(files[..3], expected);
-        assert_eq!(files[3].0, args.file);
-        assert_eq!(files.len(), 4);
+        assert_eq!(translation.shared, expected);
+        assert_eq!(translation.own.len(), 1);
+        assert_eq!(translation.own[0].0, args.file);
     }
 
     #[test]
@@ -117,8 +127,9 @@ mod tests {
             mod d { fn h<T: Ord>(a: T) {} }";
         let files = transpile::<Refusal>(&args, source, |_| Ok(None))
             .unwrap()
+            .own
             .into_iter();
-        let files = files.map(|(name, go)| (name.as_ref().to_path_buf(), go));
+        let files = files.map(|(name, _, go)| (name.as_ref().to_path_buf(), go));
         let expected = [
             ("a.go", "\nfunc F() {\n}\n"),
             (
@@ -148,8 +159,8 @@ mod tests {
             ("b.go", "package p\n\nfunc G() {\n}\n"),
         ];
         let expected = expected.map(|(name, go)| (PathBuf::from(name), go.to_string()));
-        let files = files.into_iter();
-        let files = files.map(|(name, go)| (name.as_ref().to_path_buf(), go));
+        let files = files.own.into_iter();
+        let files = files.map(|(name, _, go)| (name.as_ref().to_path_buf(), go));
         assert_eq!(files.collect::<Vec<_>>(), expected);
     }
 
