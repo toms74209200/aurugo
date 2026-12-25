@@ -1,6 +1,10 @@
 package main
 
-import "fmt"
+import (
+	"fmt"
+
+	"fixture/sample"
+)
 
 type function[T any] struct {
 	number int
@@ -23,7 +27,7 @@ func attempt[T any](function function[T], a uint8, b int8, c bool, d string) {
 		}
 	}()
 	fmt.Printf("f%d %d %d %t %s\n", function.number, a, b, c, d)
-	fmt.Println("=", function.call(a, b, c, d))
+	fmt.Println("=", sample.Shown(function.call(a, b, c, d)))
 }
 
 func main() {
