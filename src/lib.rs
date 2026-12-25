@@ -27,7 +27,7 @@ pub use clean_up::after_clean_up;
 pub use file_name::GoFileName;
 pub use go::mark::Root;
 pub use names::PackageName;
-pub use output::Translation;
+pub use output::{Found, Plan, Taken, Translation};
 pub use sources::Refusal;
 
 use std::path::Path;

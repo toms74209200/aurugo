@@ -1,3 +1,6 @@
+use std::ffi::{OsStr, OsString};
+use std::path::Path;
+
 use crate::file_name::GoFileName;
 use crate::go::mark::{Mark, MarkedFile, Root};
 use crate::modules::Origin;
@@ -8,29 +11,111 @@ pub struct Translation {
     pub(crate) own: Vec<(GoFileName, Origin, String)>,
 }
 
+#[derive(Debug, PartialEq)]
+pub enum Found {
+    Nothing,
+    File(Vec<u8>),
+    Other,
+}
+
+#[derive(Debug, PartialEq)]
+pub struct Plan {
+    pub written: Vec<(GoFileName, String)>,
+    pub removed: Vec<OsString>,
+}
+
+#[derive(Debug, PartialEq)]
+pub struct Taken {
+    file: GoFileName,
+    needed: Mark,
+    found: Option<Mark>,
+}
+
 impl Translation {
-    pub fn files(self, root: &Root) -> Vec<(GoFileName, String)> {
+    pub fn plan<E: From<Taken>>(
+        self,
+        root: &Root,
+        present: Vec<OsString>,
+        look: impl Fn(&Path) -> Result<Found, E>,
+    ) -> Result<Plan, E> {
         let shared = self.shared.into_iter();
         let shared = shared.map(|(name, go)| (name, Mark::Shared, go));
         let own = self.own.into_iter().map(|(name, origin, go)| {
             let root = root.clone();
             (name, Mark::Own { origin, root }, go)
         });
-        let marked = shared.chain(own);
-        let marked = marked.map(|(name, mark, go)| (name, MarkedFile { mark, go }.to_string()));
-        marked.collect()
+        let written = shared.chain(own).map(|(file, needed, go)| {
+            let found = match look(file.as_ref())? {
+                Found::Nothing => Some(needed.clone()),
+                Found::File(content) => Mark::of(&content),
+                Found::Other => None,
+            };
+            match found {
+                Some(mark) if mark == needed => Ok((file, MarkedFile { mark, go }.to_string())),
+                found => Err(E::from(Taken {
+                    file,
+                    needed,
+                    found,
+                })),
+            }
+        });
+        let written = written.collect::<Result<Vec<_>, E>>()?;
+
+        let others = present.into_iter().filter(|name| {
+            let name = Path::new(name);
+            name.extension() == Some(OsStr::new("go"))
+                && written.iter().all(|(file, _)| file.as_ref() != name)
+        });
+        let removed = others.filter_map(|name| {
+            let content = match look(name.as_ref()) {
+                Ok(Found::File(content)) => content,
+                Ok(Found::Nothing | Found::Other) => return None,
+                Err(error) => return Some(Err(error)),
+            };
+            match Mark::of(&content)? {
+                Mark::Own {
+                    origin: Origin::Module(path),
+                    root: of,
+                } if of == *root => {
+                    let file = path.go_file().ok()?;
+                    (file.as_ref() == Path::new(&name)).then_some(Ok(name))
+                }
+                Mark::Own { .. } | Mark::Shared => None,
+            }
+        });
+        let removed = removed.collect::<Result<Vec<_>, E>>()?;
+        Ok(Plan { written, removed })
     }
 }
+
+impl std::fmt::Display for Taken {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let Taken {
+            file,
+            needed,
+            found,
+        } = self;
+        let file = file.as_ref().display();
+        let there = match found {
+            Some(mark) => format!("generated {mark} (paths as seen from there)"),
+            None => "without a mark of aurugo; remove it to let aurugo write its own".to_string(),
+        };
+        write!(
+            f,
+            "`{file}` is to be generated {needed}, but the output directory has one {there}"
+        )
+    }
+}
+
+impl std::error::Error for Taken {}
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::modules::ModulePath;
-    use std::ffi::OsStr;
-    use std::path::Path;
 
     #[test]
-    fn when_files_with_translation_then_returns_each_after_its_mark() {
+    fn when_plan_with_empty_directory_then_returns_each_file_after_its_mark() {
         let name = |stem| GoFileName::try_from(OsStr::new(stem)).unwrap();
         let root = Root::new(OsStr::new("a.rs"), Path::new("/src"), Path::new("/out"));
         let translation = Translation {
@@ -59,6 +144,213 @@ mod tests {
             ),
         ];
         let expected = expected.map(|(name, go)| (name, go.to_string()));
-        assert_eq!(translation.files(&root), expected);
+        let expected = Plan {
+            written: expected.into(),
+            removed: Vec::new(),
+        };
+        let plan = translation.plan::<Taken>(&root, Vec::new(), |_| Ok(Found::Nothing));
+        assert_eq!(plan, Ok(expected));
+    }
+
+    #[test]
+    fn when_plan_with_files_of_the_same_origins_then_returns_them_as_written() {
+        let name = |stem| GoFileName::try_from(OsStr::new(stem)).unwrap();
+        let root = Root::new(OsStr::new("a.rs"), Path::new("/src"), Path::new("/out"));
+        let present = |path: &Path| {
+            let origin = match path.to_str().unwrap() {
+                "s.go" => "for every file translated into this directory",
+                "a.go" => "from \"../src/a.rs\"",
+                "b.go" => "from module `b` of \"../src/a.rs\"",
+                _ => return Ok(Found::Nothing),
+            };
+            let edited = format!("// Code generated by aurugo {origin}. DO NOT EDIT.\nedited");
+            Ok(Found::File(edited.into_bytes()))
+        };
+        let translation = Translation {
+            shared: vec![(name("s"), String::new())],
+            own: vec![
+                (name("a"), Origin::Root, String::new()),
+                (
+                    name("b"),
+                    Origin::Module(ModulePath::from("b")),
+                    String::new(),
+                ),
+                (
+                    name("c"),
+                    Origin::Module(ModulePath::from("c")),
+                    String::new(),
+                ),
+            ],
+        };
+        let names = ["a.go", "b.go", "s.go"].map(OsString::from);
+        let plan = translation.plan::<Taken>(&root, names.into(), present);
+        let Plan { written, removed } = plan.unwrap();
+        let written: Vec<GoFileName> = written.into_iter().map(|(name, _)| name).collect();
+        assert_eq!(written, ["s", "a", "b", "c"].map(name));
+        assert_eq!(removed, Vec::<OsString>::new());
+    }
+
+    #[test]
+    fn when_plan_with_place_that_is_taken_then_returns_what_is_there() {
+        let file = GoFileName::try_from(OsStr::new("b")).unwrap();
+        let root = |name| Root::new(OsStr::new(name), Path::new("/src"), Path::new("/out"));
+        let own = |origin, name| {
+            let root = root(name);
+            Mark::Own { origin, root }
+        };
+        let module = |path| Origin::Module(ModulePath::from(path));
+        let marked = |mark| {
+            let go = String::new();
+            let text = MarkedFile { mark, go }.to_string();
+            Found::File(text.into_bytes())
+        };
+        let origins = [Origin::Root, module("b")];
+        for origin in origins {
+            let cases = [
+                (Found::Other, None),
+                (Found::File(Vec::new()), None),
+                (Found::File(b"package p\n".into()), None),
+                (Found::File(b"\xff".into()), None),
+                (marked(Mark::Shared), Some(Mark::Shared)),
+                (
+                    marked(own(Origin::Root, "c.rs")),
+                    Some(own(Origin::Root, "c.rs")),
+                ),
+                (
+                    marked(own(module("b"), "c.rs")),
+                    Some(own(module("b"), "c.rs")),
+                ),
+                (
+                    marked(own(module("B"), "b.rs")),
+                    Some(own(module("B"), "b.rs")),
+                ),
+            ];
+            for (there, found) in cases {
+                let translation = Translation {
+                    shared: Vec::new(),
+                    own: vec![(file.clone(), origin.clone(), String::new())],
+                };
+                let there = std::cell::Cell::new(Some(there));
+                let plan = translation
+                    .plan::<Taken>(&root("b.rs"), Vec::new(), |_| Ok(there.take().unwrap()));
+                let expected = Taken {
+                    file: file.clone(),
+                    needed: own(origin.clone(), "b.rs"),
+                    found,
+                };
+                assert_eq!(plan, Err(expected));
+            }
+        }
+    }
+
+    #[test]
+    fn when_plan_with_shared_file_without_a_mark_then_returns_it_as_taken() {
+        let file = GoFileName::try_from(OsStr::new("s")).unwrap();
+        let root = Root::new(OsStr::new("a.rs"), Path::new("/src"), Path::new("/out"));
+        let translation = Translation {
+            shared: vec![(file.clone(), String::new())],
+            own: Vec::new(),
+        };
+        let look = |_: &Path| Ok(Found::File(b"package p\n".into()));
+        let expected = Taken {
+            file,
+            needed: Mark::Shared,
+            found: None,
+        };
+        assert_eq!(
+            translation.plan::<Taken>(&root, Vec::new(), look),
+            Err(expected)
+        );
+    }
+
+    #[test]
+    fn when_plan_with_files_of_no_part_then_returns_those_of_former_modules_as_removed() {
+        let root = Root::new(OsStr::new("a.rs"), Path::new("/src"), Path::new("/out"));
+        let gone = "from module `gone` of \"../src/a.rs\"";
+        let cases = [
+            ("gone.go", gone, true),
+            (
+                "gone.inner.go",
+                "from module `gone::inner` of \"../src/a.rs\"",
+                true,
+            ),
+            ("copy.go", gone, false),
+            ("Gone.go", gone, false),
+            ("gone.txt", gone, false),
+            ("gone", gone, false),
+            ("other.go", "from module `other` of \"../src/b.rs\"", false),
+            ("a.go", "from \"../src/a.rs\"", false),
+            (
+                "aurugo-add.go",
+                "for every file translated into this directory",
+                false,
+            ),
+        ];
+        let look = |path: &Path| {
+            let marked = cases.iter().find(|(name, ..)| Path::new(name) == path);
+            Ok(marked.map_or(Found::Other, |(_, origin, _)| {
+                let text = format!("// Code generated by aurugo {origin}. DO NOT EDIT.\n");
+                Found::File(text.into_bytes())
+            }))
+        };
+        let translation = Translation {
+            shared: Vec::new(),
+            own: Vec::new(),
+        };
+        let present = cases.iter().map(|(name, ..)| OsString::from(name));
+        let present = present.chain([OsString::from("directory.go")]).collect();
+        let Plan { removed, .. } = translation.plan::<Taken>(&root, present, look).unwrap();
+        let expected = cases.iter().filter(|(.., removed)| *removed);
+        let expected: Vec<OsString> = expected.map(|(name, ..)| OsString::from(name)).collect();
+        assert_eq!(removed, expected);
+    }
+
+    #[test]
+    fn when_plan_with_file_that_cannot_be_read_then_returns_its_error() {
+        let file = GoFileName::try_from(OsStr::new("a")).unwrap();
+        let root = Root::new(OsStr::new("a.rs"), Path::new("/src"), Path::new("/out"));
+        for unreadable in ["a.go", "b.go"] {
+            let translation = Translation {
+                shared: Vec::new(),
+                own: vec![(file.clone(), Origin::Root, String::new())],
+            };
+            let look = |path: &Path| match path == unreadable {
+                true => Err(Box::<dyn std::error::Error>::from(unreadable)),
+                false => Ok(Found::Nothing),
+            };
+            let present = ["a.go", "b.go"].map(OsString::from);
+            let error = translation.plan(&root, present.into(), look).unwrap_err();
+            assert_eq!(error.to_string(), unreadable);
+        }
+    }
+
+    #[test]
+    fn when_display_with_taken_place_then_returns_both_origins() {
+        let of = |name| {
+            let origin = Origin::Module(ModulePath::from("b"));
+            let root = Root::new(OsStr::new(name), Path::new("/src"), Path::new("/out"));
+            Mark::Own { origin, root }
+        };
+        let cases = [
+            (
+                Some(of("c.rs")),
+                "generated from module `b` of \"../src/c.rs\" (paths as seen from there)",
+            ),
+            (
+                None,
+                "without a mark of aurugo; remove it to let aurugo write its own",
+            ),
+        ];
+        for (found, there) in cases {
+            let taken = Taken {
+                file: GoFileName::try_from(OsStr::new("b")).unwrap(),
+                needed: of("a.rs"),
+                found,
+            };
+            let expected = format!(
+                "`b.go` is to be generated from module `b` of \"../src/a.rs\", but the output directory has one {there}"
+            );
+            assert_eq!(taken.to_string(), expected);
+        }
     }
 }

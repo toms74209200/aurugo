@@ -30,6 +30,18 @@ expect() {
 	[ "$actual" -ne 124 ] || exit "$result"
 }
 
+contents() {
+	find "$1" -printf '%P %y %l %i %T@\n' | sort || exit 2
+	find "$1" -type f -exec cksum {} + | sort || exit 2
+}
+
+refuse() {
+	local name=$1 stderr=$2 directory=$4 before
+	before=$(contents "$directory") || exit 2
+	expect "$name" 1 "$stderr" "$3" "$directory"
+	[ "$(contents "$directory")" = "$before" ] || fail "$name: the output directory is changed"
+}
+
 usage='usage: aurugo <file.rs> <outdir>
 the last part of <outdir> names the Go package: lowercase letters and digits, not a Go keyword, `main` or `documentation`'
 
@@ -139,8 +151,14 @@ expect "missing file" 1 "missing.rs: No such file or directory (os error 2)" mis
 [ ! -e out ] || fail "missing file: the output directory is created"
 
 expect "output directory below a file" 1 "supported.rs: Not a directory (os error 20)" supported.rs occupied/out
-expect "output file taken by a directory" 1 "supported.rs: Is a directory (os error 21)" supported.rs blocked
-[ "$(ls -A blocked)" = supported.go ] || fail "output file taken by a directory: files are left: $(ls -A blocked)"
+unmarked='without a mark of aurugo; remove it to let aurugo write its own'
+refuse "output file taken by a directory" "supported.rs: \`supported.go\` is to be generated from \"../supported.rs\", but the output directory has one $unmarked" supported.rs blocked
+mkdir -p long/out || exit 2
+long="long/$(repeat ./ 2033)out"
+expect "output directory before a failure" 0 "" supported.rs long/out
+before=$(ls -Ai long/out && cksum long/out/*) || exit 2
+expect "output directory with a path too long for a new file" 1 "supported.rs: File name too long (os error 36)" supported.rs "$long"
+[ "$(ls -Ai long/out && cksum long/out/*)" = "$before" ] || fail "output directory with a path too long for a new file: the files are changed: $(ls -A long/out)"
 
 expect "supported file" 0 "" supported.rs new/nested
 [ "$(ls -A new/nested)" = supported.go ] || fail "supported file: the files are $(ls -A new/nested)"
