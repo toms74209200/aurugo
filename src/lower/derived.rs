@@ -5,7 +5,6 @@ use crate::at_least_one::AtLeastOne;
 use crate::go;
 use crate::library::{TupleFunction, TupleSize};
 use crate::lower::matching::{impossible, joined};
-use crate::lower::messages::without_references;
 use crate::lower::{Named, boxed, member, ty};
 use crate::names::{ExportedName, HelperName, LocalName, Package, Scope};
 use crate::primitive::{Derived, Equality, Integer, Logical, Operator};
@@ -42,7 +41,6 @@ impl Support<'_> {
                 _,
             )
             | (Type::Reference(_) | Type::Slice(_), Derived::Clone) => return None,
-
             (Type::Parameter(id), _) => {
                 let function = self.functions.get(&(*id, derived))?;
                 go::Derivation::Function(function.clone())
@@ -192,11 +190,8 @@ impl Support<'_> {
     }
 
     fn plain(&mut self, derived: Derived, of: &Type) -> go::Derivation {
-        let of = match derived {
-            Derived::Clone | Derived::Equality => of,
-            Derived::Debug => without_references(of),
-        };
         let argument = || Some(ty(self.named, of));
+        let refused_by_go = (HelperName::DebugUnit, None);
         let (helper, of) = match (derived, of) {
             (Derived::Clone, _) => (HelperName::Itself, argument()),
             (Derived::Equality, _) => (HelperName::Same, argument()),
@@ -205,7 +200,24 @@ impl Support<'_> {
             (Derived::Debug, Type::Float(_)) => (HelperName::DebugFloat, argument()),
             (Derived::Debug, Type::Char) => (HelperName::DebugChar, None),
             (Derived::Debug, Type::Str | Type::String) => (HelperName::DebugString, None),
-            (Derived::Debug, _) => (HelperName::DebugUnit, None),
+            (Derived::Debug, Type::Unit) => (HelperName::DebugUnit, None),
+            (Derived::Debug, Type::Reference(to)) => return self.plain(derived, to),
+            (
+                Derived::Debug,
+                Type::Parameter(_)
+                | Type::Defined(..)
+                | Type::Object(_)
+                | Type::MutableReference(_)
+                | Type::Slice(_)
+                | Type::Vec(_)
+                | Type::HashMap(..)
+                | Type::Option(_)
+                | Type::Result(..)
+                | Type::Box(_)
+                | Type::Tuple(_)
+                | Type::Function { .. }
+                | Type::Iterator(..),
+            ) => refused_by_go,
         };
         self.helpers.insert(helper);
         go::Derivation::Plain { helper, of }

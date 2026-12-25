@@ -962,7 +962,17 @@ pub(crate) fn resolve(modules: &Modules) -> Result<Program, Error> {
             LibraryTrait::PartialEq => {
                 needed(Derived::Equality, &sharing.when_compared).map(DerivedMethod::Equality)
             }
-            _ => None,
+            LibraryTrait::Calculated
+            | LibraryTrait::Copy
+            | LibraryTrait::Debug
+            | LibraryTrait::Default
+            | LibraryTrait::Eq
+            | LibraryTrait::Hash
+            | LibraryTrait::Ord
+            | LibraryTrait::PartialOrd
+            | LibraryTrait::Send
+            | LibraryTrait::Sized
+            | LibraryTrait::Sync => None,
         });
         methods.collect::<Vec<_>>()
     });
