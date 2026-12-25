@@ -7,12 +7,18 @@ file_mib=16
 [ $# -ge 1 ] || { echo "usage: limit.sh <command> [args...]" >&2; exit 2; }
 errors=$(mktemp) || exit 2
 trap 'rm -f "$errors"' EXIT
-prlimit --core=1 --data=$((memory_mib << 20)) --fsize=$((file_mib << 20)) \
-	timeout --foreground "$seconds" "$@" 2>"$errors"
+exec 3>&1
+exec 4< <(exec 5>&1 >&3 3>&- && exec setpriv --pdeathsig KILL \
+	prlimit --core=1 --data=$((memory_mib << 20)) --fsize=$((file_mib << 20)) "$@" 2>"$errors")
+program=$!
+read -r -t "$seconds" -u 4
+ended=$?
+[ "$ended" -le 128 ] || kill -KILL "$program"
+wait "$program"
 status=$?
 full=$(find -L "/proc/$$/fd/1" "$errors" -size +$(((file_mib << 20) - 1))c) || exit 2
 reached=''
-if [ "$status" -eq 124 ]; then
+if [ "$ended" -gt 128 ]; then
 	reached="$seconds seconds"
 elif [ "$status" -eq 153 ] || [ -n "$full" ]; then
 	reached="$file_mib MiB in a file"
