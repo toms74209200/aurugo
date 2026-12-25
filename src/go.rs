@@ -291,7 +291,7 @@ pub(crate) enum CountLimit {
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Target {
     Variable(LocalName),
-    Pointee(LocalName),
+    Pointee(Box<Target>),
     Field { of: Box<Target>, field: Member },
     Element { of: Box<Target>, index: Expr },
 }
@@ -306,7 +306,7 @@ impl From<&Target> for Expr {
     fn from(target: &Target) -> Self {
         match target {
             Target::Variable(name) => Expr::Local(name.clone()),
-            Target::Pointee(name) => Expr::Pointee(name.clone()),
+            Target::Pointee(pointer) => Expr::Pointee(Box::new(Expr::from(pointer.as_ref()))),
             Target::Field { of, field } => Expr::Field {
                 receiver: Box::new(Expr::from(of.as_ref())),
                 field: field.clone(),
@@ -339,7 +339,7 @@ pub(crate) enum Expr {
     Character(char),
     Text(String),
     Local(LocalName),
-    Pointee(LocalName),
+    Pointee(Box<Expr>),
     Constant(ExportedName),
     Not(Box<Expr>),
     Binary {
@@ -2433,7 +2433,6 @@ impl Expr {
             | Expr::Character(_)
             | Expr::Text(_)
             | Expr::Local(_)
-            | Expr::Pointee(_)
             | Expr::Constant(_)
             | Expr::Pointer(_)
             | Expr::Function { .. }
@@ -2442,6 +2441,7 @@ impl Expr {
             | Expr::Closure(_)
             | Expr::Call { .. } => self,
             Expr::Not(inside) => Expr::Not(changed(inside)),
+            Expr::Pointee(pointer) => Expr::Pointee(changed(pointer)),
             Expr::Unboxed(inside) => Expr::Unboxed(changed(inside)),
             Expr::Binary {
                 operator,
@@ -2534,7 +2534,7 @@ impl Expr {
     pub(crate) fn target(&self) -> Option<Target> {
         match self {
             Expr::Local(name) => Some(Target::Variable(name.clone())),
-            Expr::Pointee(name) => Some(Target::Pointee(name.clone())),
+            Expr::Pointee(pointer) => Some(Target::Pointee(Box::new(pointer.target()?))),
             Expr::Field { receiver, field } => Some(Target::Field {
                 of: Box::new(receiver.target()?),
                 field: field.clone(),
@@ -2545,15 +2545,17 @@ impl Expr {
 
     pub(crate) fn address(self) -> Expr {
         match self {
-            Expr::Pointee(pointer) => Expr::Local(pointer),
+            Expr::Pointee(pointer) => *pointer,
             place => Expr::Pointer(Box::new(place)),
         }
     }
 
     pub(crate) fn is_place(&self) -> bool {
         match self {
-            Expr::Local(_) | Expr::Pointee(_) => true,
-            Expr::Field { receiver, .. } | Expr::Unboxed(receiver) => receiver.is_place(),
+            Expr::Local(_) => true,
+            Expr::Field { receiver, .. } | Expr::Unboxed(receiver) | Expr::Pointee(receiver) => {
+                receiver.is_place()
+            }
             _ => false,
         }
     }
@@ -2605,7 +2607,6 @@ impl Expr {
             | Expr::Character(_)
             | Expr::Text(_)
             | Expr::Local(_)
-            | Expr::Pointee(_)
             | Expr::Constant(_)
             | Expr::Function { .. }
             | Expr::Item(_)
@@ -2613,6 +2614,7 @@ impl Expr {
             Expr::Not(inside)
             | Expr::Complement(inside)
             | Expr::Negative(inside)
+            | Expr::Pointee(inside)
             | Expr::Unboxed(inside)
             | Expr::Pointer(inside) => vec![inside],
             Expr::Binary { left, right, .. }
@@ -2736,7 +2738,7 @@ impl Expr {
     ) -> Result {
         match (self, &suffix) {
             (Expr::Pointee(pointer), Suffix::Field(_) | Suffix::Method(_) | Suffix::Unboxing) => {
-                write!(f, "{pointer}")?
+                pointer.write(f, Precedence::Primary, depth, place)?
             }
             (_, Suffix::Index(_)) => self.write(f, Precedence::Primary, Depth::OUTSIDE, place)?,
             _ => self.write(f, Precedence::Primary, depth, place)?,
@@ -2794,7 +2796,10 @@ impl Expr {
                 f.write_str("\"")
             }
             Expr::Local(name) => write!(f, "{name}"),
-            Expr::Pointee(pointer) => write!(f, "*{pointer}"),
+            Expr::Pointee(pointer) => {
+                f.write_str("*")?;
+                pointer.write(f, Precedence::Unary, depth, place)
+            }
             Expr::Constant(name) | Expr::Item(name) => write!(f, "{name}"),
             Expr::Closure(closure) => closure.fmt(f),
             Expr::Function { derived, by } => f.write_str(&by.of_function(*derived)),
@@ -3110,7 +3115,15 @@ mod tests {
     #[test]
     fn when_display_with_pointee_then_returns_the_star_only_where_go_needs_it() {
         let mut scope = Scope::default();
-        let pointee = || Box::new(Expr::Pointee(Scope::default().introduce("a")));
+        let pointee = || {
+            Box::new(Expr::Pointee(Box::new(Expr::Local(
+                Scope::default().introduce("a"),
+            ))))
+        };
+        let field = || Expr::Field {
+            receiver: pointee(),
+            field: Member::Value,
+        };
         let name = ExportedName::from("s");
         let method = Callee::Method {
             receiver: pointee(),
@@ -3126,6 +3139,14 @@ mod tests {
         };
         let cases = [
             (*pointee(), "*a"),
+            (Expr::Pointee(Box::new(field())), "*a.value"),
+            (
+                Expr::Field {
+                    receiver: Box::new(Expr::Pointee(Box::new(field()))),
+                    field: Member::Exported(name.clone()),
+                },
+                "a.value.S",
+            ),
             (
                 Expr::Field {
                     receiver: pointee(),
@@ -3159,7 +3180,8 @@ mod tests {
         for (expr, expected) in cases {
             assert_eq!(expr.to_string(), expected);
             assert_eq!(expr.clone().with_calls_for_indexes(), expr);
-            assert!(expr.is_path() == (expected == "a.S" || expected == "*a"));
+            let is_path = !expected.contains(['(', '=']);
+            assert_eq!(expr.is_path(), is_path, "{expected}");
         }
         let pointer = Type::Pointer(Box::new(Type::Bool));
         assert_eq!(pointer.to_string(), "*bool");
@@ -3188,7 +3210,7 @@ mod tests {
             (*operand(), name.clone(), name.clone()),
             (call, format!("{name}()"), format!("{name}()")),
             (
-                Expr::Pointee(local.clone()),
+                Expr::Pointee(Box::new(Expr::Local(local.clone()))),
                 name.clone(),
                 format!("(*{name})"),
             ),
@@ -3290,7 +3312,11 @@ mod tests {
 
     #[test]
     fn when_display_with_prefix_then_returns_parentheses_only_around_an_infix() {
-        let pointee = || Box::new(Expr::Pointee(Scope::default().introduce("a")));
+        let pointee = || {
+            Box::new(Expr::Pointee(Box::new(Expr::Local(
+                Scope::default().introduce("a"),
+            ))))
+        };
         let cases = [
             (Expr::Not(pointee()), "!*a"),
             (Expr::Complement(pointee()), "^*a"),
@@ -4993,7 +5019,7 @@ func F() {
     #[test]
     fn when_target_with_each_expression_then_returns_it_only_for_places() {
         let local = || Expr::Local(Scope::default().introduce("a"));
-        let pointee = || Expr::Pointee(Scope::default().introduce("a"));
+        let pointee = || Expr::Pointee(Box::new(Expr::Local(Scope::default().introduce("a"))));
         let field = |receiver| Expr::Field {
             receiver: Box::new(receiver),
             field: Member::Value,
@@ -5003,6 +5029,8 @@ func F() {
             (pointee(), true),
             (field(field(local())), true),
             (field(pointee()), true),
+            (Expr::Pointee(Box::new(field(pointee()))), true),
+            (Expr::Pointee(Box::new(Expr::Bool(true))), false),
             (Expr::Bool(true), false),
             (field(Expr::Unboxed(Box::new(local()))), false),
         ];
@@ -5017,10 +5045,10 @@ func F() {
         let name = || Scope::default().introduce("a");
         let cases = [
             (Expr::Local(name()), "&a"),
-            (Expr::Pointee(name()), "a"),
+            (Expr::Pointee(Box::new(Expr::Local(name()))), "a"),
             (
                 Expr::Field {
-                    receiver: Box::new(Expr::Pointee(name())),
+                    receiver: Box::new(Expr::Pointee(Box::new(Expr::Local(name())))),
                     field: Member::Value,
                 },
                 "&a.value",

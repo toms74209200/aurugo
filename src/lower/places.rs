@@ -261,7 +261,7 @@ impl Lowering<'_, '_> {
     pub(super) fn value_behind(&mut self, local: LocalId) -> go::Expr {
         let value = self.value_of(local);
         match (self.is_pointer(local), value) {
-            (true, go::Expr::Local(pointer)) => go::Expr::Pointee(pointer),
+            (true, pointer @ go::Expr::Local(_)) => go::Expr::Pointee(Box::new(pointer)),
             (true, go::Expr::Pointer(place)) => *place,
             (_, value) => value,
         }
@@ -273,10 +273,10 @@ impl Lowering<'_, '_> {
     }
 
     pub(super) fn root(&self, root: Root) -> go::Target {
-        let name = self.names[&root.local()].clone();
+        let variable = go::Target::Variable(self.names[&root.local()].clone());
         match root {
-            Root::Behind(_) => go::Target::Pointee(name),
-            Root::Itself(_) => go::Target::Variable(name),
+            Root::Behind(_) => go::Target::Pointee(Box::new(variable)),
+            Root::Itself(_) => variable,
         }
     }
 
@@ -305,7 +305,7 @@ impl Lowering<'_, '_> {
                 let before = lifted.before;
                 let (name, before) = self.local(&operand.ty, Lifted { before, value });
                 self.changes.pointing(name.clone());
-                let value = go::Expr::Pointee(name);
+                let value = go::Expr::Pointee(Box::new(go::Expr::Local(name)));
                 Lifted { before, value }
             }
             (_, value) => Lifted {

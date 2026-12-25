@@ -514,7 +514,7 @@ impl Lowering<'_, '_> {
             value: lifted.value.address(),
         };
         let (name, before) = self.stored("value", &operand.ty, lifted);
-        let value = go::Expr::Pointee(name);
+        let value = go::Expr::Pointee(Box::new(go::Expr::Local(name)));
         (Lifted { before, value }, assertions)
     }
 
