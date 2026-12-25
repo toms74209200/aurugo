@@ -5,6 +5,9 @@ edition = "2024"
 
 [workspace]
 
+[profile.dev]
+debug = "line-tables-only"
+
 [lints.rust]
 unsafe_code = "forbid"
 
