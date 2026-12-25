@@ -254,6 +254,10 @@ mod tests {
             ),
             ("for a in v.iter().map(|b| b + *r) { r = o; }", true),
             (
+                "v.iter().map(|b| b + *r).map({ r = o; |b| b }).sum::<u8>();",
+                true,
+            ),
+            (
                 "let a = v.iter().map(|b| b + *r).collect::<Vec<u8>>(); r = o;",
                 false,
             ),
