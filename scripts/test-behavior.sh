@@ -65,8 +65,9 @@ done
 for source in tests/refusals/*.rs; do
 	name=$(basename "$source" .rs)
 	expected=$(<"${source%.rs}.txt") || exit 2
-	message=$(scripts/limit.sh target/debug/aurugo "$source" "$work/refused" 2>&1)
+	scripts/limit.sh target/debug/aurugo "$source" "$work/refused" >"$work/output.txt" 2>"$work/errors.txt"
 	status=$?
+	message=$(cat "$work/errors.txt" "$work/output.txt") || exit 2
 	[ "$status" -eq 1 ] || { echo "FAIL $name: exit status $status, expected 1"; result=1; }
 	[ "$message" = "$source: $expected" ] || { echo "FAIL $name: \"$message\", expected \"$source: $expected\""; result=1; }
 	[ "$status" -ne 124 ] || exit "$result"
@@ -75,8 +76,9 @@ done
 platforms=$(sed -n 's/^\t"\(.*\)": *true,$/\1/p' "$(go env GOROOT)/src/internal/syslist/syslist.go") || exit 2
 [ -n "$platforms" ] || { echo "test-behavior: Go lists no system or architecture" >&2; exit 2; }
 for platform in $platforms; do
-	message=$(scripts/limit.sh target/debug/aurugo "$work/a_$platform.rs" "$work/refused" 2>&1)
+	scripts/limit.sh target/debug/aurugo "$work/a_$platform.rs" "$work/refused" >"$work/output.txt" 2>"$work/errors.txt"
 	status=$?
+	message=$(cat "$work/errors.txt" "$work/output.txt") || exit 2
 	[ "$status" -eq 2 ] || { echo "FAIL a_$platform.rs: aurugo accepts a file that Go builds only for $platform: $message"; result=1; }
 	[ "$status" -ne 124 ] || exit "$result"
 done
