@@ -1428,7 +1428,8 @@ fn defined(ty: &Type) -> Vec<TypeId> {
         | Type::Vec(_)
         | Type::Slice(_)
         | Type::HashMap(..)
-        | Type::Function { .. } => Vec::new(),
+        | Type::Function { .. }
+        | Type::Iterator(..) => Vec::new(),
     }
 }
 
@@ -1453,7 +1454,8 @@ fn contained(ty: &Type) -> Vec<TypeId> {
         | Type::Vec(_)
         | Type::Slice(_)
         | Type::HashMap(..)
-        | Type::Function { .. } => Vec::new(),
+        | Type::Function { .. }
+        | Type::Iterator(..) => Vec::new(),
     }
 }
 

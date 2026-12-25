@@ -1,0 +1,370 @@
+use crate::error::{Error, Reason};
+use crate::primitive::Derived;
+use crate::program::{Adapter, Consumer, Effect, Expr, Kind};
+use crate::resolve::inference::postponed::{Gathered, Postponed};
+use crate::resolve::inference::{Inference, Obligation, OpenExpr};
+use crate::resolve::unknowns::{Inferred, Origin, Slot, Value};
+use crate::syntax;
+
+impl Inference<'_> {
+    pub(super) fn iterated(&mut self, line: usize, source: OpenExpr, item: Inferred) -> OpenExpr {
+        Expr {
+            ty: self.unknowns.iterator(line, item, &[]),
+            kind: Kind::Iterated(Box::new(source)),
+        }
+    }
+
+    pub(super) fn method_of_iterator(
+        &mut self,
+        method: &syntax::Segment,
+        (iterator, item): (OpenExpr, Slot),
+        arguments: &[syntax::Expr],
+        expected: Option<Inferred>,
+    ) -> Result<OpenExpr, Error> {
+        let line = method.name.line;
+        let itself = iterator.ty;
+        let iterator = Box::new(iterator);
+        let open = |slot| Inferred::Value(Value::Open(slot));
+        let name = method.name.text.as_str();
+        let (ty, consumer) = match (name, method.arguments.as_slice(), arguments) {
+            ("map", [], [change]) => {
+                let changed = open(self.unknowns.slot(Origin { line, of: "map" }, None));
+                let change = self.run_by_iterator(change, open(item), changed)?;
+                let made_of = [itself, change.ty];
+                let adapter = Adapter::Map(Box::new(change));
+                return Ok(Expr {
+                    ty: self.unknowns.iterator(line, changed, &made_of),
+                    kind: Kind::Adapted { iterator, adapter },
+                });
+            }
+            ("filter", [], [holds]) => {
+                let bool = Inferred::Value(Value::Bool);
+                let holds = self.run_by_iterator(holds, Inferred::Reference(item), bool)?;
+                let made_of = [itself, holds.ty];
+                let adapter = Adapter::Filter(Box::new(holds));
+                return Ok(Expr {
+                    ty: self.unknowns.iterator(line, open(item), &made_of),
+                    kind: Kind::Adapted { iterator, adapter },
+                });
+            }
+            ("copied", [], []) => {
+                let item = self.behind_reference(line, "copied", item)?;
+                return Ok(Expr {
+                    ty: self.unknowns.iterator(line, item, &[itself]),
+                    kind: iterator.kind,
+                });
+            }
+            ("cloned", [], []) => {
+                let ty = self.behind_reference(line, "cloned", item)?;
+                let derived = Derived::Clone;
+                self.obligations.push(Obligation { line, derived, ty });
+                let adapter = Adapter::Cloned;
+                return Ok(Expr {
+                    ty: self.unknowns.iterator(line, ty, &[itself]),
+                    kind: Kind::Adapted { iterator, adapter },
+                });
+            }
+            ("next", [], []) => (Inferred::Value(Value::Option(item)), Consumer::Next),
+            ("sum", written @ ([] | [_]), []) => {
+                let into = self.gathered_into(line, "sum", written, expected)?;
+                let item = open(item);
+                self.asked(Postponed::Sum(Gathered { line, item, into }))?;
+                (into, Consumer::Sum)
+            }
+            ("collect", written @ ([] | [_]), []) => {
+                let into = self.gathered_into(line, "collect", written, expected)?;
+                let item = open(item);
+                self.asked(Postponed::Collected(Gathered { line, item, into }))?;
+                (into, Consumer::Collect)
+            }
+            _ => {
+                let construct = "method of an iterator";
+                let name = name.to_string();
+                let reason = Reason::Meaning { construct, name };
+                return Err(Error { line, reason });
+            }
+        };
+        self.uses.push(itself);
+        let kind = Kind::Consumed { iterator, consumer };
+        Ok(Expr { ty, kind })
+    }
+
+    fn gathered_into(
+        &mut self,
+        line: usize,
+        of: &'static str,
+        written: &[syntax::Type],
+        expected: Option<Inferred>,
+    ) -> Result<Inferred, Error> {
+        match (written.first(), expected) {
+            (Some(written), _) => self.written_type(written),
+            (None, Some(expected)) => Ok(expected),
+            (None, None) => {
+                let into = self.unknowns.slot(Origin { line, of }, None);
+                Ok(Inferred::Value(Value::Open(into)))
+            }
+        }
+    }
+
+    fn run_by_iterator(
+        &mut self,
+        function: &syntax::Expr,
+        parameter: Inferred,
+        result: Inferred,
+    ) -> Result<OpenExpr, Error> {
+        let (line, parameters) = (function.line, vec![parameter]);
+        let slots = self.unknowns.function(line, parameters, Some(result));
+        let expected = Value::Function(slots, Effect::Nothing);
+        self.typed(function, Inferred::Value(expected))
+    }
+
+    fn behind_reference(
+        &mut self,
+        line: usize,
+        of: &'static str,
+        item: Slot,
+    ) -> Result<Inferred, Error> {
+        let to = self.unknowns.slot(Origin { line, of }, None);
+        let item = Inferred::Value(Value::Open(item));
+        self.same(line, item, Inferred::Reference(to))?;
+        Ok(Inferred::Value(Value::Open(to)))
+    }
+
+    pub(super) fn sum(&mut self, gathered: &Gathered) -> Result<(), Error> {
+        let Gathered { line, item, into } = *gathered;
+        match (self.unknowns.behind(item), self.unknowns.found(into)) {
+            (
+                (0 | 1, summed),
+                into @ Inferred::Value(Value::Integer(_) | Value::OpenInteger(_)),
+            ) => self.same(line, Inferred::Value(summed), into),
+            (_, into) => Err(refused(line, "sum into", into)),
+        }
+    }
+
+    pub(super) fn collected(&mut self, gathered: &Gathered) -> Result<(), Error> {
+        let Gathered { line, item, into } = *gathered;
+        match self.unknowns.found(into) {
+            Inferred::Value(Value::Vec(element)) => {
+                self.same(line, item, Inferred::Value(Value::Open(element)))
+            }
+            into => Err(refused(line, "collect into", into)),
+        }
+    }
+}
+
+fn refused(line: usize, construct: &'static str, into: Inferred) -> Error {
+    let name = match into {
+        Inferred::Value(Value::Float(_) | Value::OpenFloat(_)) => "float",
+        Inferred::Value(Value::String) => "String",
+        Inferred::Value(Value::Option(_)) => "Option",
+        Inferred::Value(Value::Result(..)) => "Result",
+        Inferred::Value(Value::HashMap(..)) => "HashMap",
+        Inferred::Value(Value::Box(_)) => "Box",
+        Inferred::Value(Value::Unit) => "()",
+        _ => {
+            let reason = Reason::Types;
+            return Error { line, reason };
+        }
+    };
+    let name = name.to_string();
+    let reason = Reason::Meaning { construct, name };
+    Error { line, reason }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::error::{Error, Reason};
+    use crate::parse::parse;
+    use crate::program::Type;
+    use crate::resolve::{Integer, resolve};
+
+    #[test]
+    fn when_resolve_with_consumer_then_returns_the_type_that_rust_gives() {
+        let (byte, int, long) = (Integer::U8, Integer::I32, Integer::U64);
+        let cases = [
+            ("let b = v.iter().sum::<u8>();", byte),
+            ("let b: u8 = v.iter().sum();", byte),
+            ("let b = v.iter().sum(); k(b);", byte),
+            ("let b = v.iter().map(|a| 1).sum::<i32>();", int),
+            ("let b = v.iter().map(|a| *a as u64).sum::<u64>();", long),
+            ("let b = vec![1, 2].iter().copied().sum(); l(b);", long),
+            (
+                "let c = vec![1, 2]; let b = c.iter().map(|a| a + 1).sum(); l(b);",
+                long,
+            ),
+            (
+                "let c = vec![1, 2]; let b = c[0]; let d: u64 = c.iter().sum();",
+                long,
+            ),
+            (
+                "let b = v.iter().map(|&a| a).filter(|a| *a > 1).next().unwrap();",
+                byte,
+            ),
+            ("let b = v.iter().map(|a| 1).collect::<Vec<_>>()[0];", int),
+            (
+                "let c: Vec<u64> = v.iter().map(|a| 1).collect(); let b = c[0];",
+                long,
+            ),
+            (
+                "let c: Vec<_> = v.iter().map(|a| 1).collect(); let b = c[0]; l(b);",
+                long,
+            ),
+            (
+                "let c = v.iter().map(|a| 1).collect(); m(&c); let b = c[0];",
+                long,
+            ),
+            (
+                "let b = w.iter().filter(|(a, _)| *a).map(|(_, a)| *a).next().unwrap();",
+                long,
+            ),
+            (
+                "let b = w.into_iter().map(|(_, a)| a).next().unwrap();",
+                long,
+            ),
+        ];
+        for (body, expected) in cases {
+            let source = format!(
+                "fn k(a: u8) {{}} fn l(a: u64) {{}} fn m(a: &Vec<u64>) {{}}
+                fn f(v: Vec<u8>, w: Vec<(bool, u64)>) {{ {body} }}"
+            );
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
+            let mut locals = program.functions[3].locals.iter();
+            let b = locals.rfind(|local| local.name == "b").unwrap();
+            assert_eq!(b.ty, Type::Integer(expected), "{body}");
+        }
+    }
+
+    #[test]
+    fn when_resolve_with_what_iterators_do_not_do_then_returns_its_name_with_its_line() {
+        let of_iterator = "method of an iterator";
+        let cases = [
+            ("v.iter()\n.rev();", of_iterator, "rev"),
+            ("v.iter()\n.clone();", of_iterator, "clone"),
+            ("v.iter()\n.map();", of_iterator, "map"),
+            ("v.iter()\n.map::<u8, u8>(|a| *a);", of_iterator, "map"),
+            ("v.iter()\n.next(1);", of_iterator, "next"),
+            ("v.iter()\n.sum::<u8, u8>();", of_iterator, "sum"),
+            ("v\n.iter_mut();", "method of a Vec", "iter_mut"),
+            ("(&mut v)\n.into_iter();", "method of a Vec", "into_iter"),
+            ("v\n.len::<u8>();", "type arguments of the method", "len"),
+            (
+                "let a: f64 = v.iter().map(|a| 1.0)\n.sum();",
+                "sum into",
+                "float",
+            ),
+            (
+                "let mut a = 1.0; a = v.iter().map(|a| 1.0)\n.sum();",
+                "sum into",
+                "float",
+            ),
+            (
+                "let a: Option<u8> = v.iter().map(|a| Some(1))\n.sum();",
+                "sum into",
+                "Option",
+            ),
+            (
+                "let a: String = v.iter().map(|a| 'a')\n.collect();",
+                "collect into",
+                "String",
+            ),
+            (
+                "let a: Option<Vec<u8>> = v.iter().map(|a| Some(1))\n.collect();",
+                "collect into",
+                "Option",
+            ),
+            (
+                "let a: Result<Vec<u8>, u8> = v.iter().map(|a| Ok(1))\n.collect();",
+                "collect into",
+                "Result",
+            ),
+            (
+                "let a: HashMap<_, _> = v.iter().map(|a| (1, 2))\n.collect();",
+                "collect into",
+                "HashMap",
+            ),
+            (
+                "let a: Box<Vec<u8>> = v.into_iter()\n.collect();",
+                "collect into",
+                "Box",
+            ),
+            (
+                "let a: () = v.iter().map(|a| ())\n.collect();",
+                "collect into",
+                "()",
+            ),
+            ("let a = v.iter()\n.sum();", "type argument of", "sum"),
+            (
+                "let a = v.iter()\n.collect();",
+                "type argument of",
+                "collect",
+            ),
+            ("let a =\nSome(v.iter());", "iterator inside", "Some"),
+            ("let a =\nvec![v.iter()];", "iterator inside", "Vec"),
+            ("let a =\nv.iter() == v.iter();", "equality of", "Iterator"),
+            ("let a =\nv.iter() < v.iter();", "", ""),
+            ("let a = v.iter();\n!a;", "", ""),
+            ("let a = v.iter(); a\n.b;", "field of an iterator", "b"),
+        ];
+        for (body, construct, name) in cases {
+            let source =
+                format!("use std::collections::HashMap; fn f(mut v: Vec<u8>) {{ {body} }}");
+            let name = name.to_string();
+            let reason = match construct {
+                "" => Reason::Types,
+                construct => Reason::Meaning { construct, name },
+            };
+            let found = resolve(&parse(0, &source).unwrap().items.into());
+            assert_eq!(found.err(), Some(Error { line: 2, reason }), "{body}");
+        }
+    }
+
+    #[test]
+    fn when_resolve_with_items_of_another_type_then_returns_error_with_its_line() {
+        let cases = [
+            "v.into_iter()\n.copied();",
+            "v.into_iter()\n.cloned();",
+            "v.iter().map(\n1);",
+            "v.iter().filter(|a|\n1);",
+            "let a: u16 = v.iter()\n.sum();",
+            "let a: bool = v.iter()\n.sum();",
+            "w.iter()\n.sum::<u8>();",
+            "let a: Vec<u8> = v.iter()\n.collect();",
+            "let a: Vec<u8> = v.iter().map(|a| true)\n.collect();",
+            "let a: bool = v.iter()\n.collect();",
+        ];
+        for body in cases {
+            let source = format!("fn f(v: Vec<u8>, w: Vec<&u8>) {{ {body} }}");
+            let (line, reason) = (2, Reason::Types);
+            let found = resolve(&parse(0, &source).unwrap().items.into());
+            assert_eq!(found, Err(Error { line, reason }), "{body}");
+        }
+    }
+
+    #[test]
+    fn when_resolve_with_cloned_value_without_clone_then_returns_error_with_its_line() {
+        let source = "struct S {} fn f(v: Vec<S>) { v.iter()\n.cloned(); }";
+        let construct = "clone of";
+        let name = "S".to_string();
+        let reason = Reason::Meaning { construct, name };
+        let found = resolve(&parse(0, source).unwrap().items.into());
+        assert_eq!(found, Err(Error { line: 2, reason }));
+    }
+
+    #[test]
+    fn when_resolve_with_item_named_iterator_then_returns_error_only_beside_iterators() {
+        let construct = "second item named in Go";
+        let name = "Iterator".to_string();
+        let clash = Reason::Meaning { construct, name };
+        let cases = [
+            ("v.iter().next();", Some(clash)),
+            ("for a in v.iter() {}", None),
+            ("v.len();", None),
+        ];
+        for (body, expected) in cases {
+            let source = format!("fn f(v: Vec<u8>) {{ {body} }}\nstruct Iterator {{}}");
+            let found = resolve(&parse(0, &source).unwrap().items.into());
+            let found = found.err().map(|error| (error.line, error.reason));
+            assert_eq!(found, expected.map(|reason| (2, reason)), "{body}");
+        }
+    }
+}

@@ -261,14 +261,11 @@ impl Inference<'_> {
     }
 
     fn is_or_holds(&self, ty: Inferred, closure: Identity) -> bool {
-        let (_, Value::Function(slots, _)) = self.unknowns.behind(ty) else {
-            return false;
-        };
+        let run = self.unknowns.functions_run_by(ty);
         let captured = self.captured.iter();
-        let captured = captured.filter(|captured| captured.closure == slots.identity);
+        let captured = captured.filter(|captured| run.contains(&captured.closure));
         let mut of = captured.map(|captured| captured.copied.of);
-        slots.identity == closure
-            || of.any(|local| self.is_or_holds(self.locals[local.0].1, closure))
+        run.contains(&closure) || of.any(|local| self.is_or_holds(self.locals[local.0].1, closure))
     }
 
     pub(super) fn replaced(&mut self, place: &OpenPlace) {
@@ -399,13 +396,8 @@ impl Inference<'_> {
                 (changed, behind)
             }
         };
-        let inside = captured.iter().map(|local| {
-            let (_, ty) = self.unknowns.behind(self.locals[local.0].1);
-            match ty {
-                Value::Function(_, effect) => effect,
-                _ => Effect::Nothing,
-            }
-        });
+        let inside = captured.iter();
+        let inside = inside.map(|local| self.unknowns.effect(self.locals[local.0].1));
         let direct = match (others.is_empty(), itself.is_empty()) {
             (false, _) => Effect::Outside,
             (true, false) => Effect::OnlyItself,

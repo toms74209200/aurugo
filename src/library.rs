@@ -9,6 +9,7 @@ pub(crate) enum LibraryType {
     Option,
     Result,
     Box,
+    Iterator,
     Tuple(TupleSize),
 }
 
@@ -62,6 +63,7 @@ impl std::fmt::Display for LibraryType {
             LibraryType::Option => f.write_str("Option"),
             LibraryType::Result => f.write_str("Result"),
             LibraryType::Box => f.write_str("Box"),
+            LibraryType::Iterator => f.write_str("Iterator"),
             LibraryType::Tuple(TupleSize(parts)) => write!(f, "Tuple{parts}"),
         }
     }
@@ -85,7 +87,7 @@ impl LibraryType {
             LibraryType::Option => &[Constructor::Some, Constructor::None],
             LibraryType::Result => &[Constructor::Ok, Constructor::Err],
             LibraryType::Box => return vec![NEW_BOX],
-            LibraryType::Tuple(_) => &[],
+            LibraryType::Iterator | LibraryType::Tuple(_) => &[],
         };
         let names = constructors.iter();
         names.map(|constructor| constructor.name()).collect()

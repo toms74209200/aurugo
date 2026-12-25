@@ -3,6 +3,7 @@ mod conditions;
 mod defaults;
 mod fitting;
 mod integers;
+mod iterators;
 mod matching;
 mod messages;
 mod methods;
@@ -166,7 +167,7 @@ fn without_derive(context: Context<'_>, derived: Derived, ty: &Type) -> Option<S
         }
         (Type::Defined(id, _), _) => context.declarations[id.0].derives.contains(&derived.into()),
         (Type::Parameter(id), _) => context.parameters[id.0].is(derived.into()),
-        (Type::Function { .. } | Type::Object(_), _) => false,
+        (Type::Function { .. } | Type::Object(_) | Type::Iterator(..), _) => false,
         _ => true,
     };
     let mut inside = ty.inside_of().into_iter();
@@ -446,6 +447,7 @@ pub(super) fn function<'a>(
                 (line, "size of the type inside", of.to_string())
             }
             Unsolved::Closure(Origin { line, of }) => (line, "closure inside", of.to_string()),
+            Unsolved::Iterator(Origin { line, of }) => (line, "iterator inside", of.to_string()),
             Unsolved::MutableReference(Origin { line, of }) => {
                 (line, "mutable reference inside", of.to_string())
             }
@@ -1849,6 +1851,7 @@ impl<'a> Inference<'a> {
                     | Value::Unit
                     | Value::Tuple(_)
                     | Value::Function(..)
+                    | Value::Iterator(..)
                     | Value::Open(_) => mistyped(),
                 }
             }
@@ -2042,6 +2045,7 @@ impl<'a> Inference<'a> {
                     Value::HashMap(..) => "field of a HashMap",
                     Value::Unit => "field of a tuple",
                     Value::Function(..) => "field of a closure",
+                    Value::Iterator(..) => "field of an iterator",
                     Value::Tuple(parts) => {
                         let found = positions(parts)
                             .into_iter()

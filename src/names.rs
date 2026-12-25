@@ -264,6 +264,12 @@ names_of_go!(
         FormatFloat "formatFloat",
         FormatDecimals "formatDecimals",
         CheckedWidth "checkedWidth",
+        ValuesOf "valuesOf",
+        IterSlice "iterSlice",
+        MapIter "mapIter",
+        FilterIter "filterIter",
+        SumIter "sumIter",
+        CollectIter "collectIter",
     }
 );
 
@@ -285,7 +291,8 @@ impl HelperName {
             | HelperName::FromBool
             | HelperName::FromFloat
             | HelperName::Shl
-            | HelperName::Shr => true,
+            | HelperName::Shr
+            | HelperName::SumIter => true,
             HelperName::StrictAnd
             | HelperName::StrictOr
             | HelperName::ElementAt
@@ -338,7 +345,12 @@ impl HelperName {
             | HelperName::PadZeros
             | HelperName::FormatFloat
             | HelperName::FormatDecimals
-            | HelperName::CheckedWidth => false,
+            | HelperName::CheckedWidth
+            | HelperName::ValuesOf
+            | HelperName::IterSlice
+            | HelperName::MapIter
+            | HelperName::FilterIter
+            | HelperName::CollectIter => false,
         }
     }
 }

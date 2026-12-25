@@ -41,6 +41,7 @@ pub(crate) enum Value {
     Unit,
     Tuple(TupleSlots),
     Function(FunctionSlots, Effect),
+    Iterator(Slot, Running),
     Open(Slot),
 }
 
@@ -105,6 +106,13 @@ pub(crate) struct FunctionSlots {
     pub(crate) result: Option<Slot>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Running {
+    effect: Effect,
+    first: usize,
+    count: usize,
+}
+
 #[derive(Clone, Copy)]
 pub(crate) enum Within {
     Function,
@@ -118,6 +126,7 @@ pub(crate) struct Unknowns<'a> {
     floats: Vec<Finding<Float>>,
     slots: Vec<Argument<'a>>,
     functions: usize,
+    run: Vec<Identity>,
     pub(crate) demands: Vec<Demand>,
     pub(crate) mentions: Vec<Mention>,
 }
@@ -204,6 +213,7 @@ pub(crate) enum Unsolved<'a> {
     Argument(Origin<'a>),
     Size(Origin<'a>),
     Closure(Origin<'a>),
+    Iterator(Origin<'a>),
     MutableReference(Origin<'a>),
 }
 
@@ -331,6 +341,44 @@ impl<'a> Unknowns<'a> {
         }
     }
 
+    pub(crate) fn iterator(
+        &mut self,
+        line: usize,
+        item: Inferred,
+        made_of: &[Inferred],
+    ) -> Inferred {
+        let of = "Iterator";
+        let item = self.slot(Origin { line, of }, Some(item));
+        let effects = made_of.iter().map(|ty| self.effect(*ty));
+        let effect = effects.fold(Effect::Nothing, Effect::max);
+        let run = made_of.iter().flat_map(|ty| self.functions_run_by(*ty));
+        let run: Vec<Identity> = run.collect();
+        let running = Running {
+            effect,
+            first: self.run.len(),
+            count: run.len(),
+        };
+        self.run.extend(run);
+        Inferred::Value(Value::Iterator(item, running))
+    }
+
+    pub(crate) fn effect(&self, ty: Inferred) -> Effect {
+        match self.behind(ty).1 {
+            Value::Function(_, effect) | Value::Iterator(_, Running { effect, .. }) => effect,
+            _ => Effect::Nothing,
+        }
+    }
+
+    pub(crate) fn functions_run_by(&self, ty: Inferred) -> Vec<Identity> {
+        match self.behind(ty).1 {
+            Value::Function(slots, _) => vec![slots.identity],
+            Value::Iterator(_, Running { first, count, .. }) => {
+                self.run[first..first + count].to_vec()
+            }
+            _ => Vec::new(),
+        }
+    }
+
     fn added(&mut self, arguments: impl IntoIterator<Item = Argument<'a>>) -> Slots {
         let first = self.slots.len();
         self.slots.extend(arguments);
@@ -452,6 +500,17 @@ impl<'a> Unknowns<'a> {
                 let slots = self.function(line, parameters, result);
                 Inferred::Value(Value::Function(slots, *effect))
             }
+            Type::Iterator(item, effect) => {
+                let item = self.declared(line, item, within);
+                let of = "Iterator";
+                let item = self.slot(Origin { line, of }, Some(item));
+                let running = Running {
+                    effect: *effect,
+                    first: 0,
+                    count: 0,
+                };
+                Inferred::Value(Value::Iterator(item, running))
+            }
         }
     }
 
@@ -508,7 +567,8 @@ impl<'a> Unknowns<'a> {
                 Value::Box(inside)
                 | Value::Option(inside)
                 | Value::Vec(inside)
-                | Value::Slice(inside),
+                | Value::Slice(inside)
+                | Value::Iterator(inside, _),
             ) => vec![inside],
             Inferred::Value(Value::Result(first, second) | Value::HashMap(first, second)) => {
                 vec![first, second]
@@ -561,9 +621,11 @@ impl<'a> Unknowns<'a> {
             | (Inferred::Value(Value::Box(left)), Inferred::Value(Value::Box(right)))
             | (Inferred::Value(Value::Option(left)), Inferred::Value(Value::Option(right)))
             | (Inferred::Value(Value::Vec(left)), Inferred::Value(Value::Vec(right)))
-            | (Inferred::Value(Value::Slice(left)), Inferred::Value(Value::Slice(right))) => {
-                self.link(left, right)
-            }
+            | (Inferred::Value(Value::Slice(left)), Inferred::Value(Value::Slice(right)))
+            | (
+                Inferred::Value(Value::Iterator(left, _)),
+                Inferred::Value(Value::Iterator(right, _)),
+            ) => self.link(left, right),
             (
                 Inferred::Value(Value::Defined(left, slots)),
                 Inferred::Value(Value::Defined(right, others)),
@@ -667,6 +729,9 @@ impl<'a> Unknowns<'a> {
                 Type::Function { .. } if !["let", "_", "&"].contains(&origin.of) => {
                     Err(Unsolved::Closure(origin))
                 }
+                Type::Iterator(..) if !["let", "_", "&mut"].contains(&origin.of) => {
+                    Err(Unsolved::Iterator(origin))
+                }
                 Type::MutableReference(_) if !["let", "_", "|..|"].contains(&origin.of) => {
                     Err(Unsolved::MutableReference(origin))
                 }
@@ -751,6 +816,9 @@ impl Inferred {
                 result: slots.result.map(slot).transpose()?,
                 effect,
             },
+            Inferred::Value(Value::Iterator(item, Running { effect, .. })) => {
+                Type::Iterator(slot(item)?, effect)
+            }
             Inferred::Value(Value::Open(found)) => slot(found)?.as_ref().clone(),
         })
     }
@@ -1058,6 +1126,7 @@ mod tests {
             option,
             result,
             tuple,
+            Type::Iterator(Rc::new(byte), Effect::Outside),
         ] {
             let mut unknowns = Unknowns::default();
             let declared = unknowns.declared(line, &ty, Within::Function);

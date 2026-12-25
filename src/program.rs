@@ -304,6 +304,7 @@ pub(crate) enum Type {
         result: Option<Rc<Type>>,
         effect: Effect,
     },
+    Iterator(Rc<Type>, Effect),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -352,7 +353,8 @@ impl Type {
             | Type::Box(inside)
             | Type::Option(inside)
             | Type::Vec(inside)
-            | Type::Slice(inside) => vec![inside],
+            | Type::Slice(inside)
+            | Type::Iterator(inside, _) => vec![inside],
             Type::Result(first, second) | Type::HashMap(first, second) => vec![first, second],
         }
     }
@@ -388,6 +390,7 @@ impl Type {
             Type::Slice(element) => Type::Slice(given(element)),
             Type::Result(value, error) => Type::Result(given(value), given(error)),
             Type::HashMap(key, value) => Type::HashMap(given(key), given(value)),
+            Type::Iterator(item, effect) => Type::Iterator(given(item), *effect),
         }
     }
 
@@ -403,10 +406,11 @@ impl Type {
 
     fn with_library(&self, mut used: BTreeSet<LibraryType>) -> BTreeSet<LibraryType> {
         used.extend(match self {
-            Type::Option(_) => Some(LibraryType::Option),
-            Type::Result(..) => Some(LibraryType::Result),
-            Type::Tuple(parts) => Some(LibraryType::Tuple(TupleSize::of(parts))),
-            _ => None,
+            Type::Option(_) => vec![LibraryType::Option],
+            Type::Result(..) => vec![LibraryType::Result],
+            Type::Tuple(parts) => vec![LibraryType::Tuple(TupleSize::of(parts))],
+            Type::Iterator(..) => vec![LibraryType::Iterator, LibraryType::Option],
+            _ => Vec::new(),
         });
         let inside = self.inside_of().into_iter();
         inside.fold(used, |used, ty| ty.with_library(used))
@@ -859,6 +863,46 @@ pub(crate) enum Kind<T, I = Integer> {
     },
     Control(Control<T, I>),
     Closure(Closure<T, I>),
+    Iterated(Box<Expr<T, I>>),
+    Adapted {
+        iterator: Box<Expr<T, I>>,
+        adapter: Adapter<Box<Expr<T, I>>>,
+    },
+    Consumed {
+        iterator: Box<Expr<T, I>>,
+        consumer: Consumer,
+    },
+}
+
+#[derive(Debug, PartialEq)]
+pub(crate) enum Adapter<F> {
+    Map(F),
+    Filter(F),
+    Cloned,
+}
+
+impl<F> Adapter<F> {
+    pub(crate) fn function(&self) -> Option<&F> {
+        match self {
+            Adapter::Map(function) | Adapter::Filter(function) => Some(function),
+            Adapter::Cloned => None,
+        }
+    }
+
+    fn map<G>(self, change: impl FnOnce(F) -> G) -> Adapter<G> {
+        match self {
+            Adapter::Map(function) => Adapter::Map(change(function)),
+            Adapter::Filter(function) => Adapter::Filter(change(function)),
+            Adapter::Cloned => Adapter::Cloned,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum Consumer {
+    Next,
+    Sum,
+    Collect,
 }
 
 #[derive(Debug, PartialEq)]
@@ -906,6 +950,10 @@ pub(crate) enum LoopForm<T, I = Integer> {
     Each {
         parts: Parts,
         items: Box<Expr<T, I>>,
+    },
+    Values {
+        variable: Option<LocalId>,
+        iterator: Box<Expr<T, I>>,
     },
 }
 
@@ -1654,6 +1702,7 @@ impl<T, I> LoopForm<T, I> {
                 start: first, end, ..
             } => end.fold(first.fold(start, add), add),
             LoopForm::Each { items, .. } => items.fold(start, add),
+            LoopForm::Values { iterator, .. } => iterator.fold(start, add),
         }
     }
 
@@ -1683,6 +1732,10 @@ impl<T, I> LoopForm<T, I> {
             LoopForm::Each { parts, items } => LoopForm::Each {
                 parts,
                 items: Box::new(items.map(ty, integer, read)),
+            },
+            LoopForm::Values { variable, iterator } => LoopForm::Values {
+                variable,
+                iterator: Box::new(iterator.map(ty, integer, read)),
             },
         }
     }
@@ -1761,7 +1814,17 @@ impl<T, I> Expr<T, I> {
             | Kind::Field {
                 receiver: operand, ..
             }
-            | Kind::Try { operand, .. } => operand.fold(found, add),
+            | Kind::Try { operand, .. }
+            | Kind::Iterated(operand)
+            | Kind::Consumed {
+                iterator: operand, ..
+            } => operand.fold(found, add),
+            Kind::Adapted { iterator, adapter } => {
+                let function = adapter.function().into_iter();
+                function.fold(iterator.fold(found, add), |found, function| {
+                    function.fold(found, add)
+                })
+            }
             Kind::Arithmetic { left, right, .. }
             | Kind::Binary { left, right, .. }
             | Kind::Lookup {
@@ -2005,6 +2068,15 @@ impl<T, I> Expr<T, I> {
                 }
             }
             Kind::Control(control) => Kind::Control(control.map(ty, integer, read)),
+            Kind::Iterated(source) => Kind::Iterated(Box::new(source.map(ty, integer, read))),
+            Kind::Adapted { iterator, adapter } => Kind::Adapted {
+                iterator: Box::new(iterator.map(ty, integer, read)),
+                adapter: adapter.map(|function| Box::new(function.map(ty, integer, read))),
+            },
+            Kind::Consumed { iterator, consumer } => Kind::Consumed {
+                iterator: Box::new(iterator.map(ty, integer, read)),
+                consumer,
+            },
             Kind::Closure(Closure {
                 copies,
                 parameters,
@@ -2064,6 +2136,10 @@ mod tests {
             (Type::Option(second()), Type::Option(char())),
             (Type::Vec(first()), Type::Vec(bool())),
             (Type::Slice(second()), Type::Slice(char())),
+            (
+                Type::Iterator(first(), Effect::Outside),
+                Type::Iterator(bool(), Effect::Outside),
+            ),
             (
                 Type::Result(second(), first()),
                 Type::Result(char(), bool()),

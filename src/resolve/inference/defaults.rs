@@ -98,7 +98,8 @@ impl Items<'_> {
             | Type::Reference(_)
             | Type::MutableReference(_)
             | Type::Result(..)
-            | Type::Function { .. } => return Err(ty),
+            | Type::Function { .. }
+            | Type::Iterator(..) => return Err(ty),
         };
         Ok(Expr { ty, kind })
     }

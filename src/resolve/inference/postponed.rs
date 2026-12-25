@@ -14,6 +14,14 @@ pub(super) enum Postponed {
     Borrow { line: usize, operand: Inferred },
     Shown { line: usize, ty: Inferred },
     Precise { line: usize, ty: Inferred },
+    Sum(Gathered),
+    Collected(Gathered),
+}
+
+pub(super) struct Gathered {
+    pub(super) line: usize,
+    pub(super) item: Inferred,
+    pub(super) into: Inferred,
 }
 
 #[derive(Clone, Copy)]
@@ -94,6 +102,8 @@ impl Inference<'_> {
                 let reason = Reason::Meaning { construct, name };
                 Err(Error { line, reason })
             }
+            Postponed::Sum(gathered) => self.sum(&gathered),
+            Postponed::Collected(gathered) => self.collected(&gathered),
         }
     }
 
@@ -125,6 +135,8 @@ impl Inference<'_> {
             Postponed::Shown { ty, .. } | Postponed::Precise { ty, .. } => {
                 matches!(self.unknowns.steps(*ty).value, Value::Open(_))
             }
+            Postponed::Sum(Gathered { item, into, .. }) => is_open(*item) || is_open(*into),
+            Postponed::Collected(Gathered { into, .. }) => is_open(*into),
         }
     }
 
@@ -154,7 +166,9 @@ impl Inference<'_> {
             | Postponed::Ordering { .. }
             | Postponed::Borrow { .. }
             | Postponed::Shown { .. }
-            | Postponed::Precise { .. } => None,
+            | Postponed::Precise { .. }
+            | Postponed::Sum(_)
+            | Postponed::Collected(_) => None,
         })
     }
 
@@ -275,7 +289,7 @@ impl Inference<'_> {
                 return parts.try_for_each(|ty| self.asked(Postponed::Ordering { line, ty }));
             }
             Value::Slice(_) => "&[_]",
-            Value::HashMap(..) | Value::Object(_) | Value::Function(..) => {
+            Value::HashMap(..) | Value::Object(_) | Value::Function(..) | Value::Iterator(..) => {
                 let reason = Reason::Types;
                 return Err(Error { line, reason });
             }

@@ -476,9 +476,7 @@ impl<'a> Inference<'a> {
                 let line = items.line;
                 let items = self.expr(items, None)?;
                 self.loops.push(enclosing(End::Unit));
-                let (parts, taken_apart) = self.parts(line, items.ty, pattern)?;
-                let items = Box::new(items);
-                (LoopForm::Each { parts, items }, taken_apart)
+                self.over(line, items, pattern)?
             }
             syntax::LoopForm::For {
                 pattern,
@@ -513,12 +511,43 @@ impl<'a> Inference<'a> {
         let line = body.value.as_ref().map_or(line, |value| value.line);
         let body = self.block(body, None)?;
         self.joined(line, body.ty(), End::Unit)?;
+        if let LoopForm::Values { iterator, .. } = &form {
+            self.uses.push(iterator.ty);
+        }
         self.visible.truncate(outside);
         let end = self.loops[depth].end;
         self.loops.truncate(depth);
         let body = body.without_value().statements;
         let body = taken_apart.into_iter().chain(body).collect();
         Ok(Evaluated::of(Control::Loop { label, form, body }, end))
+    }
+
+    fn over(
+        &mut self,
+        line: usize,
+        items: OpenExpr,
+        pattern: &AtLeastOne<syntax::Pattern>,
+    ) -> Result<(LoopForm<Inferred, Unknown>, Vec<OpenStatement>), Error> {
+        let (_, Value::Iterator(item, _)) = self.unknowns.behind(items.ty) else {
+            let (parts, taken_apart) = self.parts(line, items.ty, pattern)?;
+            let items = Box::new(items);
+            return Ok((LoopForm::Each { parts, items }, taken_apart));
+        };
+        let iterator = self.behind(items.into());
+        let item = Inferred::Value(Value::Open(item));
+        let pattern = self.pattern(pattern, Matched::new(item), self.visible.len())?;
+        let (variable, taken_apart) = self.introduced(pattern, item);
+        let form = match iterator.kind {
+            Kind::Iterated(items) => LoopForm::Each {
+                parts: Parts::Element(variable),
+                items,
+            },
+            _ => LoopForm::Values {
+                variable,
+                iterator: Box::new(iterator),
+            },
+        };
+        Ok((form, taken_apart.into_iter().collect()))
     }
 
     fn parts(

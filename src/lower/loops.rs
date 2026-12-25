@@ -1,7 +1,7 @@
 use crate::go;
 use crate::lower::statements::Destination;
 use crate::lower::{Lifted, Lowering, converted, ty};
-use crate::names::LocalName;
+use crate::names::{HelperName, LocalName};
 use crate::primitive::{Limit, Sign};
 use crate::program::{Expr, Local, LocalId, LoopForm, LoopId, Parts, Statement, Type, Usage};
 
@@ -49,9 +49,30 @@ impl Lowering<'_, '_> {
                 }]
             }
             LoopForm::Each { parts, items } => {
-                let Lifted { before, value } = self.value(items);
-                let (label, (clause, body)) =
-                    self.turns(enclosing, |lowering| lowering.each(parts, value, body));
+                let Lifted {
+                    before,
+                    value: items,
+                } = self.value(items);
+                let parts = match *parts {
+                    Parts::Element(element) => [None, element],
+                    Parts::Entry { key, value } => [key, value],
+                };
+                let (label, ([key, value], body)) =
+                    self.turns(enclosing, |lowering| lowering.each(parts, body));
+                let clause = go::Clause::Each { key, value, items };
+                let turns = go::Statement::For {
+                    label,
+                    clause,
+                    body,
+                };
+                before.into_iter().chain([turns]).collect()
+            }
+            LoopForm::Values { variable, iterator } => {
+                let Lifted { before, value } = self.value(iterator);
+                let over = self.helped(HelperName::ValuesOf, None, vec![value]);
+                let (label, ([variable], body)) =
+                    self.turns(enclosing, |lowering| lowering.each([*variable], body));
+                let clause = go::Clause::Range { variable, over };
                 let turns = go::Statement::For {
                     label,
                     clause,
@@ -80,18 +101,13 @@ impl Lowering<'_, '_> {
         }
     }
 
-    fn each(
+    fn each<const N: usize>(
         &mut self,
-        parts: &Parts,
-        items: go::Expr,
+        parts: [Option<LocalId>; N],
         body: &[Statement<Type>],
-    ) -> (go::Clause, Vec<go::Statement>) {
-        let (key, value) = match parts {
-            Parts::Element(element) => (&None, element),
-            Parts::Entry { key, value } => (key, value),
-        };
+    ) -> ([Option<LocalName>; N], Vec<go::Statement>) {
         let locals = self.locals;
-        let [key, value] = [key, value].map(|part| {
+        let variables = parts.map(|part| {
             part.map(|local| {
                 let Local { name, usage, .. } = &locals[local.0];
                 let name = self.scope.introduce(name);
@@ -102,20 +118,16 @@ impl Lowering<'_, '_> {
         let inside = self.scope.enter();
         let body = self.statements(body);
         self.scope.leave(inside);
-        let [key, value] = [key, value].map(|part| {
-            let (name, usage) = part?;
+        let discards = variables.iter().flatten().filter_map(|(name, usage)| {
             let variable = go::Expr::Local(name.clone());
-            match usage {
-                Usage::Read => Some((name, None)),
-                Usage::OnlyChanged => Some((name, Some(go::Statement::Discard(variable)))),
-                Usage::NeverRead => None,
-            }
+            (*usage == Usage::OnlyChanged).then_some(go::Statement::Discard(variable))
         });
-        let (key, discard_key) = key.unzip();
-        let (value, discard_value) = value.unzip();
-        let discards = [discard_key, discard_value].into_iter().flatten().flatten();
-        let clause = go::Clause::Each { key, value, items };
-        (clause, discards.chain(body).collect())
+        let body = discards.chain(body).collect();
+        let variables = variables.map(|variable| {
+            let used = variable.filter(|(_, usage)| *usage != Usage::NeverRead);
+            used.map(|(name, _)| name)
+        });
+        (variables, body)
     }
 
     fn turns<T>(
@@ -162,7 +174,7 @@ impl Lowering<'_, '_> {
         if let (Limit::Excluded, true) = (limit, from_zero) {
             let clause = go::Clause::Range {
                 variable: (is_read || is_changed).then_some(name),
-                count: converted(end, ty),
+                over: converted(end, ty),
             };
             return (clause, discard.into_iter().chain(body).collect());
         }

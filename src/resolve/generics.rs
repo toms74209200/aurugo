@@ -432,6 +432,7 @@ impl Context<'_> {
             Type::Unit => "()".to_string(),
             Type::Tuple(parts) => written_tuple(parts.iter().count()),
             Type::Function { .. } => "closure".to_string(),
+            Type::Iterator(..) => "Iterator".to_string(),
         }
     }
 
@@ -540,7 +541,8 @@ impl Context<'_> {
             | Type::Vec(_)
             | Type::Slice(_)
             | Type::HashMap(..)
-            | Type::Function { .. } => false,
+            | Type::Function { .. }
+            | Type::Iterator(..) => false,
         };
         let mut inside = ty.inside_of().into_iter();
         match is_plain {

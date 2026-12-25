@@ -1,0 +1,274 @@
+use crate::go;
+use crate::lower::{Lifted, Lowering};
+use crate::names::{ExportedName, HelperName};
+use crate::primitive::Derived;
+use crate::program::{Adapter, Consumer, Expr, Type};
+
+impl Lowering<'_, '_> {
+    pub(super) fn adapted(
+        &mut self,
+        into: &Type,
+        iterator: &Expr<Type>,
+        adapter: &Adapter<Box<Expr<Type>>>,
+    ) -> Lifted {
+        let (before, helper, values) = match adapter {
+            Adapter::Map(change) => {
+                let (before, values) = self.pair(iterator, change);
+                (before, HelperName::MapIter, values)
+            }
+            Adapter::Filter(holds) => {
+                let (before, values) = self.pair(iterator, holds);
+                (before, HelperName::FilterIter, values)
+            }
+            Adapter::Cloned => {
+                let source = self.value(iterator);
+                let derived = Derived::Clone;
+                let items = into.inside_of();
+                let by = items
+                    .into_iter()
+                    .find_map(|item| self.support.derivation(derived, item));
+                let Some(by) = by else {
+                    return source;
+                };
+                let clone = go::Expr::Function { derived, by };
+                (source.before, HelperName::MapIter, [source.value, clone])
+            }
+        };
+        let value = self.helped(helper, None, values.into());
+        Lifted { before, value }
+    }
+
+    pub(super) fn consumed(&mut self, iterator: &Expr<Type>, consumer: Consumer) -> Lifted {
+        let Lifted { before, value } = self.value(iterator);
+        let value = match consumer {
+            Consumer::Next => go::Expr::Call {
+                callee: go::Callee::Method {
+                    receiver: Box::new(self.called_on(&iterator.ty, value)),
+                    method: ExportedName::from("next").into(),
+                },
+                arguments: Vec::new(),
+            },
+            Consumer::Sum => self.helped(HelperName::SumIter, None, vec![value]),
+            Consumer::Collect => self.helped(HelperName::CollectIter, None, vec![value]),
+        };
+        Lifted { before, value }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::hash::{BuildHasher, RandomState};
+
+    use crate::lower::lower;
+    use crate::modules::ModuleId;
+    use crate::names::PackageName;
+    use crate::parse::parse;
+    use crate::resolve::resolve;
+
+    #[test]
+    fn when_lower_with_chain_then_returns_a_helper_for_each_part() {
+        let cases = [
+            (
+                "let b = v.iter().map(|a| *a > n).next();",
+                "var b Option[bool] = mapIter(iterSlice(v), func(a uint8) bool { return a > n }).Next()
+                _ = b",
+            ),
+            (
+                "let b: Vec<u8> = v.into_iter().filter(|a| *a > n).collect();",
+                "var b []uint8 = collectIter(filterIter(iterSlice(v), func(a uint8) bool { return a > n }))
+                _ = b",
+            ),
+            (
+                "let b: Vec<&Vec<u8>> = (&w).into_iter().collect();",
+                "var b [][]uint8 = collectIter(iterSlice(w))
+                _ = b",
+            ),
+            (
+                "let b = v.iter().copied().sum::<u8>();",
+                "var b uint8 = sumIter(iterSlice(v))
+                _ = b",
+            ),
+            (
+                "let b = v.iter().cloned().sum::<u8>();",
+                "var b uint8 = sumIter(iterSlice(v))
+                _ = b",
+            ),
+            (
+                "let b: Vec<Vec<u8>> = w.iter().cloned().collect();",
+                "var b [][]uint8 = collectIter(mapIter(iterSlice(w), slices.Clone[[]uint8]))
+                _ = b",
+            ),
+            (
+                "let mut b = v.iter(); let c = &mut b; c.next();",
+                "var b Iterator[uint8] = iterSlice(v)
+                var c *Iterator[uint8] = &b
+                Iterator[uint8](*c).Next()",
+            ),
+            (
+                "let mut b = v.iter(); (&mut b).next();",
+                "var b Iterator[uint8] = iterSlice(v)
+                b.Next()",
+            ),
+        ];
+        for (body, expected) in cases {
+            let source = format!("fn f(v: Vec<u8>, w: Vec<Vec<u8>>, n: u8) {{ {body} }}");
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
+            let package = format!("p{}", RandomState::new().hash_one("package"));
+            let package: PackageName = package.parse().unwrap();
+            let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
+            let lines = file.lines().skip_while(|line| !line.starts_with("func F("));
+            let lines = lines.skip(1).take_while(|line| *line != "}");
+            let found: Vec<&str> = lines.map(str::trim).collect();
+            let expected: Vec<&str> = expected.lines().map(str::trim).collect();
+            assert_eq!(found, expected, "{body}");
+        }
+    }
+
+    #[test]
+    fn when_lower_with_loop_over_chain_then_returns_a_range_over_its_values() {
+        let cases = [
+            (
+                "for a in v.iter() { n = *a; }",
+                "for _, a := range v {
+                n = a
+                }",
+            ),
+            (
+                "for a in v.iter().copied() { n = a; }",
+                "for _, a := range v {
+                n = a
+                }",
+            ),
+            (
+                "for a in v.iter().filter(|a| **a > 1) { n = *a; }",
+                "for a := range valuesOf(filterIter(iterSlice(v), func(a uint8) bool { return a > 1 })) {
+                n = a
+                }",
+            ),
+            (
+                "for _ in v.iter().filter(|a| **a > 1) {}",
+                "for range valuesOf(filterIter(iterSlice(v), func(a uint8) bool { return a > 1 })) {
+                }",
+            ),
+            (
+                "let mut b = v.iter(); 'c: for a in &mut b { for d in &mut b { if d > a { break 'c; } } }",
+                "var b Iterator[uint8] = iterSlice(v)
+                c:
+                for a := range valuesOf(b) {
+                for d := range valuesOf(b) {
+                if d > a {
+                break c
+                }
+                }
+                }",
+            ),
+            (
+                "for a in { n = 1; v.iter().map(|a| a + 1) } { n = a; }",
+                "var iterator Iterator[uint8]
+                {
+                n = 1
+                iterator = mapIter(iterSlice(v), func(a uint8) uint8 { return add(a, 1) })
+                }
+                for a := range valuesOf(iterator) {
+                n = a
+                }",
+            ),
+        ];
+        for (body, expected) in cases {
+            let source = format!("fn f(v: Vec<u8>, mut n: u8) {{ {body} }}");
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
+            let package = format!("p{}", RandomState::new().hash_one("package"));
+            let package: PackageName = package.parse().unwrap();
+            let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
+            let lines = file.lines().skip_while(|line| !line.starts_with("func F("));
+            let lines = lines.skip(1).take_while(|line| *line != "}");
+            let found: Vec<&str> = lines.map(str::trim).collect();
+            let expected: Vec<&str> = expected.lines().map(str::trim).collect();
+            assert_eq!(found, expected, "{body}");
+        }
+    }
+
+    #[test]
+    fn when_lower_with_closure_that_changes_locals_then_returns_values_in_the_order_of_rust() {
+        let cases = [
+            (
+                "g(n, v.iter().map(|a| { n += a; n }).sum(), n);",
+                "var value uint8 = n
+                var iterator Iterator[uint8] = iterSlice(v)
+                var value2 uint8 = sumIter(mapIter(iterator, func(a uint8) uint8 {
+                n = add(n, a)
+                return n
+                }))
+                G(value, value2, n)",
+            ),
+            (
+                "h(n, v.iter().filter(|a| { n += 1; **a > 1 }).next(), n);",
+                "var value uint8 = n
+                var iterator Iterator[uint8] = iterSlice(v)
+                var option Option[uint8] = filterIter(iterator, func(a uint8) bool {
+                n = add(n, 1)
+                return a > 1
+                }).Next()
+                H(value, option, n)",
+            ),
+        ];
+        for (body, expected) in cases {
+            let source = format!(
+                "fn g(a: u8, b: u8, c: u8) {{}} fn h(a: u8, b: Option<&u8>, c: u8) {{}}
+                fn f(v: Vec<u8>, mut n: u8) {{ {body} }}"
+            );
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
+            let package = format!("p{}", RandomState::new().hash_one("package"));
+            let package: PackageName = package.parse().unwrap();
+            let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
+            let lines = file.lines().skip_while(|line| !line.starts_with("func F("));
+            let lines = lines.skip(1).take_while(|line| *line != "}");
+            let found: Vec<&str> = lines.map(str::trim).collect();
+            let expected: Vec<&str> = expected.lines().map(str::trim).collect();
+            assert_eq!(found, expected, "{body}");
+        }
+    }
+
+    #[test]
+    fn when_lower_with_replaced_reference_then_returns_a_copy_while_an_iterator_uses_it() {
+        let cases = [
+            (
+                "let mut a = v.iter().map(|b| b + *r); r = o; a.next();",
+                true,
+            ),
+            (
+                "let b = |b: &u8| b + *r; let mut a = v.iter().map(b); r = o; a.next();",
+                true,
+            ),
+            (
+                "let a = v.iter().map(|b| b + *r).filter(|b| *b > 1); r = o; a.sum::<u8>();",
+                true,
+            ),
+            (
+                "let mut a = v.iter().map(|b| b + *r); let mut c = || a.next(); r = o; c();",
+                true,
+            ),
+            (
+                "let mut a = v.iter().map(|b| b + *r); let c = &mut a; r = o; c.next();",
+                true,
+            ),
+            ("for a in v.iter().map(|b| b + *r) { r = o; }", true),
+            (
+                "let a = v.iter().map(|b| b + *r).collect::<Vec<u8>>(); r = o;",
+                false,
+            ),
+            (
+                "let mut a = v.iter().map(|b| b + *r); a.next(); r = o;",
+                false,
+            ),
+        ];
+        for (body, is_copied) in cases {
+            let source = format!("fn f(v: Vec<u8>, mut r: &u8, o: &u8) {{ {body} }}");
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
+            let package = format!("p{}", RandomState::new().hash_one("package"));
+            let package: PackageName = package.parse().unwrap();
+            let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
+            assert_eq!(file.contains("var r2 uint8 = r\n"), is_copied, "{file}");
+        }
+    }
+}
