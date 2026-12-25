@@ -466,10 +466,10 @@ impl<'a> Inference<'a> {
     pub(super) fn functions_of_type(&self, id: TypeId, name: &str) -> Vec<&'a Associated> {
         let functions = self.items.associated.get(&(id, name));
         let functions = functions.map_or(&[][..], Vec::as_slice);
-        let Types { names, module, .. } = self.types;
+        let Types { names, scope, .. } = self.types();
         let is_visible = |associated: &&&Associated| match associated.owner.belonging {
-            Belonging::Type(of, visibility) => names.reaches(module, (of, visibility)),
-            Belonging::Trait(id) => names.has_in_scope(module, id),
+            Belonging::Type(of, visibility) => names.reaches(scope.module, (of, visibility)),
+            Belonging::Trait(id) => names.has_in_scope(scope, id),
             Belonging::Library(_) => false,
         };
         functions.iter().filter(is_visible).copied().collect()

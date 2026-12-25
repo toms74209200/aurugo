@@ -1,3 +1,5 @@
+use std::ops::RangeInclusive;
+
 use crate::at_least_one::AtLeastOne;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -40,15 +42,27 @@ impl Integer {
         (1 << bits) - 1
     }
 
-    pub(crate) fn holds(self, sign: Sign, magnitude: u128) -> bool {
-        let is_signed = match self {
+    fn is_signed(self) -> bool {
+        match self {
             Integer::I8 | Integer::I16 | Integer::I32 | Integer::I64 | Integer::Isize => true,
             Integer::U8 | Integer::U16 | Integer::U32 | Integer::U64 | Integer::Usize => false,
+        }
+    }
+
+    pub(crate) fn numbers(self) -> RangeInclusive<i128> {
+        let count = 1 << self.width();
+        let start = match self.is_signed() {
+            true => -count / 2,
+            false => 0,
         };
+        start..=start + count - 1
+    }
+
+    pub(crate) fn holds(self, sign: Sign, magnitude: u128) -> bool {
         let largest = self.largest_on_every_platform();
         match sign {
             Sign::Positive => magnitude <= largest,
-            Sign::Negative => is_signed && magnitude <= largest + 1,
+            Sign::Negative => self.is_signed() && magnitude <= largest + 1,
         }
     }
 }
@@ -167,35 +181,35 @@ pub(crate) enum Direction {
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Units<N> {
     InOrder(Vec<N>),
-    Numbered(AtLeastOne<(N, i64)>),
+    Numbered(Integer, AtLeastOne<(N, i128)>),
 }
 
 impl<N> Units<N> {
     pub(crate) fn names(&self) -> Vec<&N> {
         match self {
             Units::InOrder(names) => names.iter().collect(),
-            Units::Numbered(units) => units.iter().map(|(name, _)| name).collect(),
+            Units::Numbered(_, units) => units.iter().map(|(name, _)| name).collect(),
         }
     }
 
     pub(crate) fn map<M>(self, change: impl Fn(N) -> M) -> Units<M> {
         match self {
             Units::InOrder(names) => Units::InOrder(names.into_iter().map(change).collect()),
-            Units::Numbered(units) => {
-                Units::Numbered(units.map(|(name, number)| (change(name), number)))
+            Units::Numbered(of, units) => {
+                Units::Numbered(of, units.map(|(name, number)| (change(name), number)))
             }
         }
     }
 }
 
 impl<N: PartialEq> Units<N> {
-    pub(crate) fn number(&self, name: &N) -> Option<i64> {
+    pub(crate) fn number(&self, name: &N) -> Option<i128> {
         match self {
             Units::InOrder(names) => {
                 let mut numbered = (0..).zip(names);
                 numbered.find_map(|(number, of)| (of == name).then_some(number))
             }
-            Units::Numbered(units) => {
+            Units::Numbered(_, units) => {
                 let mut units = units.iter();
                 units.find_map(|(of, number)| (of == name).then_some(*number))
             }
@@ -290,6 +304,25 @@ mod tests {
     }
 
     #[test]
+    fn when_numbers_with_each_integer_then_returns_those_of_rust() {
+        let cases = [
+            (Integer::I8, i8::MIN.into()..=i8::MAX.into()),
+            (Integer::U8, u8::MIN.into()..=u8::MAX.into()),
+            (Integer::I16, i16::MIN.into()..=i16::MAX.into()),
+            (Integer::U16, u16::MIN.into()..=u16::MAX.into()),
+            (Integer::I32, i32::MIN.into()..=i32::MAX.into()),
+            (Integer::U32, u32::MIN.into()..=u32::MAX.into()),
+            (Integer::I64, i64::MIN.into()..=i64::MAX.into()),
+            (Integer::U64, u64::MIN.into()..=u64::MAX.into()),
+            (Integer::Isize, i64::MIN.into()..=i64::MAX.into()),
+            (Integer::Usize, u64::MIN.into()..=u64::MAX.into()),
+        ];
+        for (integer, numbers) in cases {
+            assert_eq!(integer.numbers(), numbers, "{integer:?}");
+        }
+    }
+
+    #[test]
     fn when_number_with_units_then_returns_that_of_the_name_only() {
         let numbered = AtLeastOne {
             first: ("a", 7),
@@ -298,8 +331,12 @@ mod tests {
         let cases = [
             (Units::InOrder(vec!["a", "b"]), "b", Some(1)),
             (Units::InOrder(vec!["a", "b"]), "c", None),
-            (Units::Numbered(numbered.clone()), "b", Some(-3)),
-            (Units::Numbered(numbered), "c", None),
+            (
+                Units::Numbered(Integer::I8, numbered.clone()),
+                "b",
+                Some(-3),
+            ),
+            (Units::Numbered(Integer::I8, numbered), "c", None),
         ];
         for (units, name, expected) in cases {
             assert_eq!(units.number(&name), expected, "{units:?} {name}");

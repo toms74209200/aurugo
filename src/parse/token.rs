@@ -63,6 +63,19 @@ pub(crate) fn name(input: Input<'_>) -> Parsed<'_, syntax::Name> {
     either((refused(A_NAME_IN_GO, not_in_go), name))(input)
 }
 
+pub(crate) fn inner_attribute(input: Input<'_>) -> Parsed<'_, ()> {
+    let start = token("#!", |token| {
+        (token.kind == Kind::InnerAttribute).then_some(())
+    });
+    start(input)
+}
+
+pub(crate) fn keyword_among<'a>(keywords: &'static [&'static str]) -> impl Parser<'a, ()> {
+    token("a keyword", |token| {
+        (token.kind == Kind::Keyword && keywords.contains(&token.text)).then_some(())
+    })
+}
+
 fn keyword_as_name<'a>(keywords: &'static [&'static str]) -> impl Parser<'a, syntax::Name> {
     token("a name", |token| {
         let is_name = token.kind == Kind::Keyword && keywords.contains(&token.text);
@@ -81,12 +94,12 @@ pub(crate) fn outer(input: Input<'_>) -> Parsed<'_, syntax::Name> {
     keyword_as_name(&["super"])(input)
 }
 
-pub(crate) fn no_bracket(input: Input<'_>) -> Parsed<'_, ()> {
-    let no_bracket = token("no bracket", |token| {
-        let is_bracket = ["(", ")", "[", "]", "{", "}"].contains(&token.text);
-        (token.kind != Kind::Symbol || !is_bracket).then_some(())
-    });
-    no_bracket(input)
+pub(crate) const BRACKETS: [&str; 6] = ["(", ")", "[", "]", "{", "}"];
+
+pub(crate) fn other_than<'a>(symbols: &'static [&'static str]) -> impl Parser<'a, ()> {
+    token("another token", |token| {
+        (token.kind != Kind::Symbol || !symbols.contains(&token.text)).then_some(())
+    })
 }
 
 pub(crate) fn integer(input: Input<'_>) -> Parsed<'_, (u128, Option<String>)> {
@@ -216,6 +229,35 @@ mod tests {
                 matched,
                 "{source}"
             );
+        }
+    }
+
+    #[test]
+    fn when_keyword_among_with_words_then_returns_whether_one_is_first() {
+        for (source, matched) in [
+            ("fn f", true),
+            ("mod f", true),
+            ("use", false),
+            ("r#fn", false),
+        ] {
+            let tokens = lex(source);
+            let is_first = keyword_among(&["mod", "fn"])(Input::new(&tokens)).is_ok();
+            assert_eq!(is_first, matched, "{source}");
+        }
+    }
+
+    #[test]
+    fn when_other_than_with_tokens_then_returns_whether_the_first_is_none_of_the_symbols() {
+        for (source, matched) in [
+            ("(", false),
+            (";", false),
+            (")", true),
+            ("a", true),
+            ("", false),
+        ] {
+            let tokens = lex(source);
+            let is_first = other_than(&["(", ";"])(Input::new(&tokens)).is_ok();
+            assert_eq!(is_first, matched, "{source}");
         }
     }
 

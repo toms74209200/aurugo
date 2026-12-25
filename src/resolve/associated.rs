@@ -20,7 +20,7 @@ pub(super) fn written<'a>(
     let implementations = source.implementations.iter();
     let implementations = implementations.filter_map(|&(module, implementation)| {
         let item = |named: &syntax::NamedType| {
-            names.item(module, Namespace::Types, &named.name.segments())
+            names.item(module.into(), Namespace::Types, &named.name.segments())
         };
         let NamedItem::Defined(of) = item(&implementation.of) else {
             return None;
@@ -416,7 +416,7 @@ pub(super) fn conversions<'a>(
         let types = Types { own, ..types };
         let (signature, body) = (&function.signature, &function.body);
         let source = Source {
-            module: types.module,
+            module: types.scope.module,
             signature,
             body,
         };
@@ -431,7 +431,7 @@ pub(super) fn conversions<'a>(
             function: DeclaredFunction {
                 id,
                 header: Header {
-                    module: types.module,
+                    module: types.scope.module,
                     name,
                     parameters,
                     signature,
@@ -448,11 +448,7 @@ fn converted<'a>(
 ) -> Option<&'a syntax::Type> {
     let syntax::NamedType { name, arguments } = implementation.implemented.as_ref()?;
     match (types.item(name), arguments.as_slice()) {
-        (NamedItem::Library(name), [from])
-            if ["From", "std::convert::From"].contains(&name.as_str()) =>
-        {
-            Some(from)
-        }
+        (NamedItem::Library(name), [from]) if name == "From" => Some(from),
         _ => None,
     }
 }

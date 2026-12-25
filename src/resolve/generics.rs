@@ -163,9 +163,6 @@ fn meaning(types: Types<'_>, of: &ParameterName, bound: &syntax::Bound) -> Resul
     let NamedItem::Library(library) = item else {
         return unsupported("bound");
     };
-    let modules = ["std::ops::", "std::cmp::", "std::hash::", "std::fmt::"];
-    let mut modules = modules.into_iter();
-    let known = modules.find_map(|module| library.strip_prefix(module));
     let is_own = |ty: &syntax::Type| match ty {
         syntax::Type::Value(named) => {
             named.arguments.is_empty() && *of == ParameterName::Named(named.name.to_string())
@@ -175,8 +172,7 @@ fn meaning(types: Types<'_>, of: &ParameterName, bound: &syntax::Bound) -> Resul
     let syntax::BoundArguments::Listed(arguments) = arguments else {
         return unsupported("bound");
     };
-    let library = known.unwrap_or(&library);
-    match (library, arguments.as_slice()) {
+    match (library.as_str(), arguments.as_slice()) {
         (
             "Add" | "Sub" | "Mul" | "Div" | "Rem" | "Neg",
             [syntax::BoundArgument::Assigned(output, ty)],
@@ -242,8 +238,8 @@ enum Known {
 
 fn known(library: &str) -> Option<Known> {
     match library {
-        "Fn" | "std::ops::Fn" => Some(Known::Fn),
-        "FnMut" | "FnOnce" | "std::ops::FnMut" | "std::ops::FnOnce" => Some(Known::OtherFunction),
+        "Fn" => Some(Known::Fn),
+        "FnMut" | "FnOnce" => Some(Known::OtherFunction),
         "Send" | "Sync" | "Sized" => Some(Known::WithoutMethods),
         "Clone" | "Copy" => Some(Known::Duplicate),
         _ => None,

@@ -10,6 +10,7 @@ use crate::resolve::inference::references::OpenPlace;
 use crate::resolve::inference::statements::Evaluated;
 use crate::resolve::inference::unsettled::Unsettled;
 use crate::resolve::inference::{Inference, OpenExpr};
+use crate::resolve::names::Namespace;
 use crate::resolve::ty;
 use crate::resolve::unknowns::{FunctionSlots, Identity, Inferred, Unknown, Value, Within};
 use crate::syntax::{self, Capturing};
@@ -51,7 +52,9 @@ type OpenClosure = Closure<Inferred, Unknown>;
 
 impl Inference<'_> {
     pub(super) fn local(&self, name: &str) -> Option<LocalId> {
-        let mut visible = self.visible.iter().rev();
+        let block = self.types().scope.block_with(Namespace::Values, name);
+        let hidden = block.map_or(0, |block| block.outside);
+        let mut visible = self.visible[hidden..].iter().rev();
         visible.find(|id| self.locals[id.0].0 == name).copied()
     }
 
@@ -324,7 +327,7 @@ impl Inference<'_> {
         let due = match &source.result {
             None => due,
             Some(written) => {
-                let written = ty(self.types, written)?;
+                let written = ty(self.types(), written)?;
                 let written = self.unknowns.declared(line, &written, Within::Function);
                 match (due, written) {
                     (Due::Undecided, Inferred::UNIT) => Due::Nothing,
@@ -349,7 +352,7 @@ impl Inference<'_> {
         let parameters = parameters.map(|(parameter, expected)| {
             let line = parameter.pattern.line;
             if let Some(written) = &parameter.ty {
-                let written = ty(self.types, written)?;
+                let written = ty(self.types(), written)?;
                 let written = self.unknowns.declared(line, &written, Within::Function);
                 self.same(line, written, *expected)?;
             }

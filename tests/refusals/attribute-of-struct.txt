@@ -1,1 +1,1 @@
-line 2: unsupported: `repr`, expected derive
+line 2: unsupported: representation `C`

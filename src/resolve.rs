@@ -24,15 +24,13 @@ use crate::resolve::generics::{
     function_type, grouped, growing, in_keys, mentions, raised, spread,
 };
 use crate::resolve::inference::{Itself, Resolved, TypedMethod};
-use crate::resolve::names::{NamedItem, Names, Namespace};
+use crate::resolve::names::{NamedItem, Names, Namespace, Scope};
 use crate::syntax;
-
-const HASH_MAP: &str = "std::collections::HashMap";
 
 #[derive(Clone, Copy)]
 struct Types<'a> {
     names: &'a Names<'a>,
-    module: ModuleId,
+    scope: Scope<'a>,
     definitions: &'a [(ModuleId, &'a syntax::Definition)],
     written_traits: &'a [WrittenTrait<'a>],
     parameters: &'a [BoundedParameter],
@@ -46,30 +44,31 @@ struct Own<'a> {
     arguments: &'a [Rc<Type>],
 }
 
-enum PathTarget<'a, 'p> {
-    Item(NamedItem<'a>),
-    Inside(NamedItem<'a>, &'p syntax::NamedType),
-    OfImplementor(NamedItem<'a>, &'p syntax::NamedType, &'p syntax::Type),
+enum PathTarget<'p> {
+    Item(NamedItem),
+    Inside(NamedItem, &'p syntax::NamedType),
+    OfImplementor(NamedItem, &'p syntax::NamedType, &'p syntax::Type),
     OfParameter(ParameterId),
 }
 
 impl<'a> Types<'a> {
     fn at(self, module: ModuleId) -> Self {
-        Types { module, ..self }
+        let scope = module.into();
+        Types { scope, ..self }
     }
 
-    fn named(&self, namespace: Namespace, path: &[&str]) -> NamedItem<'a> {
+    fn named(&self, namespace: Namespace, path: &[&str]) -> NamedItem {
         match self.own {
             Some(own) if path == ["Self"] => NamedItem::Defined(own.ty),
-            _ => self.names.item(self.module, namespace, path),
+            _ => self.names.item(self.scope, namespace, path),
         }
     }
 
-    fn item(&self, name: &syntax::QualifiedName) -> NamedItem<'a> {
+    fn item(&self, name: &syntax::QualifiedName) -> NamedItem {
         self.named(Namespace::Types, &name.segments())
     }
 
-    fn target<'p>(&self, namespace: Namespace, path: &'p syntax::Path) -> PathTarget<'a, 'p> {
+    fn target<'p>(&self, namespace: Namespace, path: &'p syntax::Path) -> PathTarget<'p> {
         let whole = || PathTarget::Item(self.named(namespace, &path.segments()));
         let of = match &path.of {
             None => return whole(),
@@ -86,6 +85,10 @@ impl<'a> Types<'a> {
     }
 
     fn parameter(&self, name: &syntax::QualifiedName) -> Option<ParameterId> {
+        let of_block = self.scope.block_with(Namespace::Types, &name.to_string());
+        if of_block.is_some() {
+            return None;
+        }
         let mut parameters = self.parameters.iter();
         let found = parameters.position(|parameter| {
             matches!(&parameter.name, ParameterName::Named(other) if name.segments() == [other])
@@ -443,16 +446,16 @@ enum Implemented {
 }
 
 impl Implemented {
-    fn new(item: &NamedItem<'_>, arguments: &[syntax::Type]) -> Option<Self> {
+    fn new(item: &NamedItem, arguments: &[syntax::Type]) -> Option<Self> {
         match (item, arguments) {
             (NamedItem::Trait(id), []) => Some(Implemented::Trait(*id)),
             (NamedItem::Library(name), []) => {
                 let implemented = match name.as_str() {
-                    "Clone" | "std::clone::Clone" => LibraryTrait::Clone,
-                    "Copy" | "std::marker::Copy" => LibraryTrait::Copy,
-                    "Default" | "std::default::Default" => LibraryTrait::Default,
-                    "Eq" | "std::cmp::Eq" => LibraryTrait::Eq,
-                    "PartialEq" | "std::cmp::PartialEq" => LibraryTrait::PartialEq,
+                    "Clone" => LibraryTrait::Clone,
+                    "Copy" => LibraryTrait::Copy,
+                    "Default" => LibraryTrait::Default,
+                    "Eq" => LibraryTrait::Eq,
+                    "PartialEq" => LibraryTrait::PartialEq,
                     _ => return None,
                 };
                 Some(Implemented::Library(implemented))
@@ -561,7 +564,7 @@ pub(crate) fn resolve(modules: &Modules) -> Result<Program, Error> {
     let written_traits = associated::written(&known, &source)?;
     let types = Types {
         names: &known,
-        module: ModuleId::ROOT,
+        scope: ModuleId::ROOT.into(),
         definitions: &source.definitions,
         written_traits: &written_traits,
         parameters: &[],
@@ -589,17 +592,14 @@ pub(crate) fn resolve(modules: &Modules) -> Result<Program, Error> {
     let declarations = declarations
         .map(|(module, definition)| {
             let types = types.at(*module);
-            let derives = derived(definition.derives.iter().flatten())?;
-            let attribute = |sought: &str| {
-                let attributes = &definition.derives;
-                let attributes = attributes
-                    .iter()
-                    .map(|derives| derives.iter().any(|derive| derive.text == sought));
-                attributes
-                    .zip(0..)
-                    .find_map(|(is_there, index)| is_there.then_some(index))
-            };
-            let copying = match (attribute("Copy"), attribute("Clone")) {
+            let derives = definition.derives.iter();
+            let derives = derives.map(|written| derived(types, written));
+            let derives = derives.collect::<Result<Vec<Vec<LibraryTrait>>, _>>()?;
+            let attribute = |sought| derives.iter().position(|derives| derives.contains(&sought));
+            let copying = match (
+                attribute(LibraryTrait::Copy),
+                attribute(LibraryTrait::Clone),
+            ) {
                 (Some(copy), Some(clone))
                     if copy <= clone && definition.generics.parameters.is_empty() =>
                 {
@@ -612,6 +612,7 @@ pub(crate) fn resolve(modules: &Modules) -> Result<Program, Error> {
                 parameters: &parameters,
                 ..types
             };
+            let representation = represented(definition)?;
             let inside = match &definition.content {
                 syntax::Content::Struct(written) => Inside::Struct(fields(types, written)?),
                 syntax::Content::Enum(written) => {
@@ -626,16 +627,20 @@ pub(crate) fn resolve(modules: &Modules) -> Result<Program, Error> {
                         Ok((variant.name.text.as_str(), name(variant), fields))
                     });
                     let variants: Vec<_> = variants.collect::<Result<_, _>>()?;
-                    let has_fields = variants.iter().any(|(_, _, fields)| !fields.is_empty());
-                    match (has_fields, first_numbered(written), written.as_slice()) {
-                        (true, None, _) => Inside::Variants(variants),
-                        (true, Some(variant), _) => return Err(refused_discriminant(variant)),
-                        (false, Some(_), [first, more @ ..]) => {
-                            let units = numbered(first, more)?;
+                    let has_fields = written.iter().any(has_fields);
+                    let first_numbered = first_numbered(written);
+                    let of = first_numbered.map(|_| Integer::Isize);
+                    match (has_fields, representation.or(of), written.as_slice()) {
+                        (true, ..) => match first_numbered {
+                            None => Inside::Variants(variants),
+                            Some(variant) => return Err(refused_discriminant(variant)),
+                        },
+                        (false, Some(of), [first, more @ ..]) => {
+                            let units = numbered(first, more, of)?;
                             let units = units.map(|(variant, number)| {
                                 ((variant.name.text.as_str(), name(variant)), number)
                             });
-                            Inside::Units(Units::Numbered(units))
+                            Inside::Units(Units::Numbered(of, units))
                         }
                         (false, ..) => {
                             let names = variants.into_iter();
@@ -651,7 +656,7 @@ pub(crate) fn resolve(modules: &Modules) -> Result<Program, Error> {
                 name: ExportedName::from(definition.name.text.as_str()),
                 parameters,
                 inside,
-                derives,
+                derives: derives.concat(),
                 copying,
                 by_hand: BTreeMap::new(),
             })
@@ -1008,32 +1013,64 @@ fn refused_discriminant(variant: &syntax::Variant) -> Error {
     Error { line, reason }
 }
 
-fn number(variant: &syntax::Variant, next: Option<i64>) -> Result<i64, Error> {
+fn represented(definition: &syntax::Definition) -> Result<Option<Integer>, Error> {
+    let mut hints = definition.representation.iter();
+    let first = hints.next();
+    let known = first.and_then(|hint| integer(&hint.text));
+    let refused = match (known, &definition.content) {
+        (Some(_), syntax::Content::Enum(variants)) if !variants.iter().any(has_fields) => {
+            hints.next()
+        }
+        _ => first,
+    };
+    match refused {
+        None => Ok(known),
+        Some(hint) => {
+            let construct = "representation";
+            let name = hint.text.clone();
+            let reason = Reason::Meaning { construct, name };
+            let line = hint.line;
+            Err(Error { line, reason })
+        }
+    }
+}
+
+fn has_fields(variant: &syntax::Variant) -> bool {
+    match &variant.form {
+        syntax::VariantForm::Fields(syntax::Fields::Tuple(fields)) => !fields.is_empty(),
+        syntax::VariantForm::Fields(syntax::Fields::Named(fields)) => !fields.is_empty(),
+        syntax::VariantForm::Fields(syntax::Fields::Unit) | syntax::VariantForm::Number(_) => false,
+    }
+}
+
+fn number(variant: &syntax::Variant, next: i128, of: Integer) -> Result<i128, Error> {
     let number = match &variant.form {
-        syntax::VariantForm::Fields(_) => next,
-        syntax::VariantForm::Number(written) => match written.suffix.as_deref() {
-            None | Some("isize") => written.value(),
-            Some(_) => {
+        syntax::VariantForm::Fields(_) => Some(next),
+        syntax::VariantForm::Number(written) => match written.suffix.as_deref().map(integer) {
+            Some(suffix) if suffix != Some(of) => {
                 let line = variant.name.line;
                 let reason = Reason::Types;
                 return Err(Error { line, reason });
             }
+            _ => written.value(),
         },
     };
+    let number = number.filter(|number| of.numbers().contains(number));
     number.ok_or_else(|| refused_discriminant(variant))
 }
 
 fn numbered<'a>(
     first: &'a syntax::Variant,
     more: &'a [syntax::Variant],
-) -> Result<AtLeastOne<(&'a syntax::Variant, i64)>, Error> {
+    of: Integer,
+) -> Result<AtLeastOne<(&'a syntax::Variant, i128)>, Error> {
     let start = AtLeastOne {
-        first: (first, number(first, Some(0))?),
+        first: (first, number(first, 0, of)?),
         more: Vec::with_capacity(more.len()),
     };
     more.iter().try_fold(start, |mut numbered, variant| {
         let (_, last) = numbered.more.last().unwrap_or(&numbered.first);
-        let number = number(variant, last.checked_add(1))?;
+        let number = number(variant, last + 1, of)?;
         numbered.more.push((variant, number));
         Ok(numbered)
     })
@@ -1133,15 +1170,20 @@ fn repeated<Name: Eq + Hash>(
     taken.err()
 }
 
-fn derived<'a>(
-    derives: impl Iterator<Item = &'a syntax::Name>,
+fn derived(
+    types: Types<'_>,
+    derives: &[syntax::QualifiedName],
 ) -> Result<Vec<LibraryTrait>, Error> {
-    let known = derives.map(|derive| {
-        LibraryTrait::new(&derive.text).ok_or_else(|| Error {
+    let known = derives.iter().map(|derive| {
+        let known = match types.named(Namespace::Macros, &derive.segments()) {
+            NamedItem::Library(name) => LibraryTrait::new(&name),
+            _ => None,
+        };
+        known.ok_or_else(|| Error {
             line: derive.line,
             reason: Reason::Meaning {
                 construct: "derive of",
-                name: derive.text.clone(),
+                name: derive.to_string(),
             },
         })
     });
@@ -1545,7 +1587,7 @@ fn value_type(
 
 fn type_of_item(
     types: Types<'_>,
-    item: &NamedItem<'_>,
+    item: &NamedItem,
     name: &syntax::QualifiedName,
     arguments: &[syntax::Type],
 ) -> Result<Option<Type>, Error> {
@@ -1592,18 +1634,14 @@ fn type_of_item(
                 _ => Type::Vec(inside),
             }
         }
-        ("HashMap" | HASH_MAP | "Result", _, [first, second]) => {
+        ("HashMap" | "Result", _, [first, second]) => {
             let (first, second) = (argument(first)?, argument(second)?);
             match library {
                 "Result" => Type::Result(first, second),
                 _ => Type::HashMap(first, second),
             }
         }
-        (
-            "bool" | "char" | "String" | "Box" | "Option" | "Result" | "Vec" | "HashMap" | HASH_MAP,
-            _,
-            _,
-        )
+        ("bool" | "char" | "String" | "Box" | "Option" | "Result" | "Vec" | "HashMap", _, _)
         | (_, Some(_), _) => return Err(unsupported("number of type arguments for")),
         _ => return Ok(None),
     };
@@ -2321,7 +2359,7 @@ mod tests {
             ("A = 7isize, B = 3, C = 9", [7, 3, 9]),
             (
                 "A = -9223372036854775808, B = 9223372036854775806, C",
-                [i64::MIN, i64::MAX - 1, i64::MAX],
+                [-(1 << 63), (1 << 63) - 2, (1 << 63) - 1],
             ),
         ];
         for (variants, numbers) in cases {
@@ -2329,23 +2367,107 @@ mod tests {
             let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
             let names = ["EA", "EB", "EC"].map(ExportedName::from);
             let units = AtLeastOne::new(names.into_iter().zip(numbers)).unwrap();
-            let units = Units::Numbered(units);
+            let units = Units::Numbered(Integer::Isize, units);
             let expected = Content::Units(units);
             assert_eq!(program.definitions[0].content, expected, "{variants}");
         }
     }
 
     #[test]
+    fn when_resolve_with_representation_then_returns_its_type_with_the_numbers() {
+        let cases = [
+            ("i8", "A = -128, B = 126, C", Integer::I8, [-128, 126, 127]),
+            (
+                "i16",
+                "A = -32768, B = 32767, C = 0",
+                Integer::I16,
+                [-32768, 32767, 0],
+            ),
+            (
+                "i32",
+                "A = -2147483648, B, C = 2147483647",
+                Integer::I32,
+                [-(1 << 31), 1 - (1 << 31), (1 << 31) - 1],
+            ),
+            (
+                "i64",
+                "A = -9223372036854775808, B, C",
+                Integer::I64,
+                [-(1 << 63), 1 - (1 << 63), 2 - (1 << 63)],
+            ),
+            ("isize", "A, B, C = 7isize", Integer::Isize, [0, 1, 7]),
+            ("u8", "A, B = 254, C", Integer::U8, [0, 254, 255]),
+            ("u8", "A = 200u8, B(), C {}", Integer::U8, [200, 201, 202]),
+            ("u8", "A, B, C", Integer::U8, [0, 1, 2]),
+            ("u16", "A = 65535, B = 0, C", Integer::U16, [65535, 0, 1]),
+            (
+                "u32",
+                "A = 4294967294, B, C = 0",
+                Integer::U32,
+                [4_294_967_294, 4_294_967_295, 0],
+            ),
+            (
+                "u64",
+                "A = 9223372036854775807, B, C = 18446744073709551615",
+                Integer::U64,
+                [(1 << 63) - 1, 1 << 63, (1 << 64) - 1],
+            ),
+            ("usize", "A, B = 1usize, C", Integer::Usize, [0, 1, 2]),
+        ];
+        for (hint, variants, of, numbers) in cases {
+            let source = format!("#[repr({hint})] enum E {{ {variants} }}");
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
+            let names = ["EA", "EB", "EC"].map(ExportedName::from);
+            let units = AtLeastOne::new(names.into_iter().zip(numbers)).unwrap();
+            let expected = Content::Units(Units::Numbered(of, units));
+            assert_eq!(program.definitions[0].content, expected, "{source}");
+        }
+    }
+
+    #[test]
+    fn when_resolve_with_unsupported_representation_then_returns_its_hint_with_its_line() {
+        let cases = [
+            ("#[repr(\nC)] struct S { a: u8 }", "C"),
+            ("#[repr(\ntransparent)] struct S(u8);", "transparent"),
+            ("#[repr(\nu8)] struct S(u8);", "u8"),
+            ("#[repr(\nC)] enum E { A }", "C"),
+            ("#[repr(\nalign(8), u8)] enum E { A }", "align"),
+            ("#[repr(u8,\nC)] enum E { A }", "C"),
+            ("#[repr(u8,\nu8)] enum E { A }", "u8"),
+            ("#[repr(\nu8)] enum E { A(u8) }", "u8"),
+            ("#[repr(\ni8)] enum E { A, B { a: u8 } }", "i8"),
+            ("#[repr(\nu128)] enum E { A }", "u128"),
+        ];
+        for (source, name) in cases {
+            let expected = Error {
+                line: 2,
+                reason: Reason::Meaning {
+                    construct: "representation",
+                    name: name.to_string(),
+                },
+            };
+            let program = resolve(&parse(0, source).unwrap().items.into());
+            assert_eq!(program, Err(expected), "{source}");
+        }
+    }
+
+    #[test]
     fn when_resolve_with_discriminant_that_has_no_number_then_returns_its_variant() {
         let cases = [
-            "A = 9223372036854775807,\nB",
-            "A,\nB = 9223372036854775808",
-            "A,\nB = -9223372036854775809",
-            "A,\nB = 18446744073709551616",
-            "A(u8),\nB = 1",
+            ("", "A = 9223372036854775807,\nB"),
+            ("", "A,\nB = 9223372036854775808"),
+            ("", "A,\nB = -9223372036854775809"),
+            ("", "A,\nB = 340282366920938463463374607431768211455"),
+            ("", "A(u8),\nB = 1"),
+            ("#[repr(u8)]", "A = 255,\nB"),
+            ("#[repr(u8)]", "A,\nB = 256"),
+            ("#[repr(u8)]", "A,\nB = -1"),
+            ("#[repr(i8)]", "A = 127,\nB"),
+            ("#[repr(i8)]", "A,\nB = -129"),
+            ("#[repr(u64)]", "A = 18446744073709551615,\nB"),
         ];
-        for variants in cases {
-            let source = format!("enum E {{ {variants} }}");
+        for (representation, variants) in cases {
+            let source = format!("{representation} enum E {{ {variants} }}");
             let (construct, name) = ("discriminant of", "B".to_string());
             let expected = Error {
                 line: 2,
@@ -2358,13 +2480,20 @@ mod tests {
 
     #[test]
     fn when_resolve_with_discriminant_of_another_type_then_returns_types_with_its_line() {
-        let source = "enum E { A,\nB = 1u8 }";
-        let expected = Error {
-            line: 2,
-            reason: Reason::Types,
-        };
-        let program = resolve(&parse(0, source).unwrap().items.into());
-        assert_eq!(program, Err(expected));
+        let cases = [
+            "enum E { A,\nB = 1u8 }",
+            "#[repr(u8)] enum E { A,\nB = 1i8 }",
+            "#[repr(u8)] enum E { A,\nB = 1isize }",
+            "#[repr(u8)] enum E { A,\nB = 1u128 }",
+        ];
+        for source in cases {
+            let expected = Error {
+                line: 2,
+                reason: Reason::Types,
+            };
+            let program = resolve(&parse(0, source).unwrap().items.into());
+            assert_eq!(program, Err(expected), "{source}");
+        }
     }
 
     #[test]
@@ -3693,6 +3822,7 @@ mod tests {
             ),
             ("enum E { A { a: u128 } }", "type", "u128"),
             ("#[derive(Serialize)] enum E {}", "derive of", "Serialize"),
+            ("#[derive(crate)] enum E {}", "derive of", "crate"),
             (
                 "enum E { A } fn f(a: E) -> bool { a == a }",
                 "equality of",

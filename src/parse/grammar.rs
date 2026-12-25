@@ -10,8 +10,9 @@ use crate::parse::combinator::{
 };
 use crate::parse::format::format;
 use crate::parse::token::{
-    character, closing, enclosed, end, float, integer, keyword, label, lifetime, line, name,
-    no_bracket, outer, own, position, string, symbol, word,
+    BRACKETS, character, closing, enclosed, end, float, inner_attribute, integer, keyword,
+    keyword_among, label, lifetime, line, name, other_than, outer, own, position, string, symbol,
+    word,
 };
 use crate::primitive::{
     Arithmetic, Bitwise, Direction, Division, Ending, Equality, Limit, Logical, Operator, Ordering,
@@ -36,6 +37,28 @@ enum Item {
     Function(Function),
 }
 
+impl Item {
+    fn marked(self, marks: &[Mark]) -> Result<Self, Error> {
+        match (self, marks) {
+            (Item::Definition(definition), marks) => {
+                let marks = marks.iter();
+                let definition = marks.fold(definition, |mut definition, mark| {
+                    match &mark.meaning {
+                        OfDefinition::Derives(traits) => definition.derives.push(traits.clone()),
+                        OfDefinition::Representation(hints) => {
+                            definition.representation.extend_from_slice(hints);
+                        }
+                    }
+                    definition
+                });
+                Ok(Item::Definition(definition))
+            }
+            (item, []) => Ok(item),
+            (_, [mark, ..]) => Err(unsupported(&mark.name)),
+        }
+    }
+}
+
 const AN_ITEM: &str = "a function, a struct, an enum, a trait, an impl block or a module";
 
 pub(crate) fn file(input: Input<'_>) -> Parsed<'_, File> {
@@ -43,8 +66,7 @@ pub(crate) fn file(input: Input<'_>) -> Parsed<'_, File> {
 }
 
 fn items(input: Input<'_>) -> Parsed<'_, File> {
-    let used = (keyword("use"), used, symbol(";"));
-    let used = sequence(used, |(_, uses, _)| Item::Use(uses));
+    let used = map(uses, Item::Use);
     let end = expecting(AN_ITEM, symbol("}"));
     let here = (symbol("{"), nested(items), end);
     let here = sequence(here, |(_, file, _)| ModuleBody::Here(file));
@@ -61,33 +83,19 @@ fn items(input: Input<'_>) -> Parsed<'_, File> {
         map(function, Item::Function),
     ));
     let kind = expecting(AN_ITEM, kind);
-    let plain = (optional(visibility), kind);
-    let more = sequence((symbol("#"), enclosed("[", derive, "]")), |(_, traits)| {
-        traits
+    let kept = sequence((optional(visibility), kind), identity);
+    let item = dependent(attributes, move |presence, input| match presence {
+        Presence::LeftOut => map(left_out_item, |()| None)(input),
+        Presence::Kept(marks) => {
+            let marked = map(&kept, |(visibility, item)| {
+                Ok(Some((visibility, item.marked(marks)?)))
+            });
+            checked(marked)(input)
+        }
     });
-    let derived = sequence(
-        (
-            derive,
-            symbol("]"),
-            many(more),
-            optional(visibility),
-            expecting("a struct or an enum", definition),
-        ),
-        |(first, _, more, visibility, definition)| {
-            let derives = std::iter::once(first).chain(more).collect();
-            let definition = Definition {
-                derives,
-                ..definition
-            };
-            Some((visibility, Item::Definition(definition)))
-        },
-    );
-    let after_bracket = either((derived, map(tests, |()| None)));
-    let after_bracket = expecting("derive or cfg(test)", after_bracket);
-    let start = (symbol("#"), symbol("["));
-    let attributed = sequence((sequence(start, |_| ()), after_bracket), |(_, item)| item);
-    let item = either((attributed, sequence(plain, Some)));
-    map(many(item), |items| {
+    let item = map(item, |(_, item)| item);
+    let items = sequence((inner_attributes, many(item)), |(_, items)| items);
+    map(items, |items| {
         items
             .into_iter()
             .flatten()
@@ -124,6 +132,11 @@ enum AfterUsed {
     As(Imported),
 }
 
+fn uses(input: Input<'_>) -> Parsed<'_, Vec<Use>> {
+    let uses = (keyword("use"), used, symbol(";"));
+    sequence(uses, |(_, uses, _)| uses)(input)
+}
+
 fn used(input: Input<'_>) -> Parsed<'_, Vec<Use>> {
     let everything = |input| {
         let everything = sequence((line, symbol("*")), |(line, _)| {
@@ -131,17 +144,15 @@ fn used(input: Input<'_>) -> Parsed<'_, Vec<Use>> {
         });
         everything(input)
     };
-    let inner = |input| {
-        let inner = map(nested(used), |uses| {
-            uses.into_iter().map(Beyond::Used).collect::<Vec<_>>()
-        });
-        inner(input)
-    };
-    let listed = separated(either((everything, inner)), symbol(","));
+    let inner_uses = |input| nested(used)(input);
+    let inner = map(inner_uses, |uses| {
+        uses.into_iter().map(Beyond::Used).collect::<Vec<_>>()
+    });
+    let listed = separated(either((everything, &inner)), symbol(","));
     let listed = map(enclosed("{", listed, "}"), |listed| {
         listed.into_iter().flatten().collect()
     });
-    let beyond = either((everything, listed, inner));
+    let beyond = either((everything, listed, &inner));
     let beyond = sequence((symbol("::"), beyond), |(_, beyond)| {
         AfterUsed::Beyond(beyond)
     });
@@ -150,7 +161,11 @@ fn used(input: Input<'_>) -> Parsed<'_, Vec<Use>> {
         map(keyword("_"), |()| Imported::Nothing),
     ));
     let other = sequence((keyword("as"), other), |(_, other)| AfterUsed::As(other));
-    let parts = (either((name, own)), optional(either((beyond, other))));
+    let several = separated(inner_uses, symbol(","));
+    let several = map(enclosed("{", several, "}"), |uses| {
+        uses.into_iter().flatten().collect()
+    });
+    let parts = (start_of_path, optional(either((beyond, other))));
     let used = sequence(parts, |(first, after)| {
         let imported = match after {
             Some(AfterUsed::Beyond(beyond)) => {
@@ -181,7 +196,7 @@ fn used(input: Input<'_>) -> Parsed<'_, Vec<Use>> {
         let path = QualifiedName::from((first, Vec::new()));
         vec![Use { path, imported }]
     });
-    used(input)
+    either((several, used))(input)
 }
 
 fn after_name(input: Input<'_>) -> Parsed<'_, Name> {
@@ -189,8 +204,19 @@ fn after_name(input: Input<'_>) -> Parsed<'_, Name> {
     sequence((symbol("::"), name), |(_, name)| name)(input)
 }
 
+fn root(input: Input<'_>) -> Parsed<'_, Name> {
+    sequence((line, ahead(symbol("::"))), |(line, ())| {
+        let text = String::new();
+        Name { line, text }
+    })(input)
+}
+
+fn start_of_path(input: Input<'_>) -> Parsed<'_, Name> {
+    either((root, name, own))(input)
+}
+
 fn qualified_name(input: Input<'_>) -> Parsed<'_, QualifiedName> {
-    let parts = (either((name, own)), many(after_name));
+    let parts = (start_of_path, many(after_name));
     sequence(parts, QualifiedName::from)(input)
 }
 
@@ -210,29 +236,178 @@ impl From<(Name, Vec<Name>)> for QualifiedName {
     }
 }
 
-fn derive(input: Input<'_>) -> Parsed<'_, Vec<Name>> {
-    let traits = enclosed("(", separated(name, symbol(",")), ")");
-    let derive = sequence((word("derive"), traits), |(_, traits)| traits);
-    derive(input)
+const WITHOUT_EFFECT: [&str; 16] = [
+    "allow",
+    "automatically_derived",
+    "cold",
+    "deny",
+    "deprecated",
+    "doc",
+    "expect",
+    "forbid",
+    "ignore",
+    "inline",
+    "must_use",
+    "non_exhaustive",
+    "recursion_limit",
+    "should_panic",
+    "type_length_limit",
+    "warn",
+];
+
+const TOOLS: [&str; 5] = ["clippy", "diagnostic", "miri", "rust_analyzer", "rustfmt"];
+
+struct Attribute {
+    name: QualifiedName,
+    meaning: Meaning,
+}
+
+enum Meaning {
+    WithoutEffect,
+    InTests,
+    OfDefinition(OfDefinition),
+    Unsupported,
+}
+
+enum OfDefinition {
+    Derives(Vec<QualifiedName>),
+    Representation(Vec<Name>),
+}
+
+struct Mark {
+    name: QualifiedName,
+    meaning: OfDefinition,
+}
+
+fn unsupported(attribute: &QualifiedName) -> Error {
+    let construct = "attribute";
+    let name = attribute.to_string();
+    let reason = Reason::Meaning { construct, name };
+    let line = attribute.line;
+    Error { line, reason }
+}
+
+fn attribute(input: Input<'_>) -> Parsed<'_, Attribute> {
+    let attribute = dependent(qualified_name, |of, input| match of.segments()[..] {
+        ["derive"] => {
+            let traits = enclosed("(", separated(qualified_name, symbol(",")), ")");
+            let derives = map(traits, OfDefinition::Derives);
+            map(derives, Meaning::OfDefinition)(input)
+        }
+        ["repr"] => {
+            let detail = optional(enclosed("(", unread, ")"));
+            let hint = sequence((name, detail), |(hint, _)| hint);
+            let hints = enclosed("(", separated(hint, symbol(",")), ")");
+            let representation = map(hints, OfDefinition::Representation);
+            map(representation, Meaning::OfDefinition)(input)
+        }
+        ["cfg"] => {
+            let tests = map(word("test"), |()| Meaning::InTests);
+            let others = (word("not"), enclosed("(", word("test"), ")"));
+            let others = sequence(others, |_| Meaning::WithoutEffect);
+            let condition = expecting("test or not(test)", either((tests, others)));
+            enclosed("(", condition, ")")(input)
+        }
+        ["test"] => Ok((Meaning::InTests, input)),
+        [name] if WITHOUT_EFFECT.contains(&name) => map(unread, |()| Meaning::WithoutEffect)(input),
+        [tool, _, ..] if TOOLS.contains(&tool) => map(unread, |()| Meaning::WithoutEffect)(input),
+        _ => map(unread, |()| Meaning::Unsupported)(input),
+    });
+    let attribute = map(attribute, |(name, meaning)| Attribute { name, meaning });
+    enclosed("[", attribute, "]")(input)
+}
+
+fn inner_attributes(input: Input<'_>) -> Parsed<'_, ()> {
+    let inner = (inner_attribute, attribute);
+    let inner = sequence(inner, |(_, Attribute { name, meaning })| match meaning {
+        Meaning::WithoutEffect => Ok(()),
+        Meaning::InTests | Meaning::OfDefinition(_) | Meaning::Unsupported => {
+            Err(unsupported(&name))
+        }
+    });
+    map(many(checked(inner)), |_| ())(input)
+}
+
+enum Presence<Marks> {
+    Kept(Marks),
+    LeftOut,
+}
+
+fn attributes(input: Input<'_>) -> Parsed<'_, Presence<Vec<Mark>>> {
+    let outer = sequence((symbol("#"), attribute), |(_, attribute)| attribute);
+    let marks = map(many(outer), |attributes| {
+        let mut meanings = attributes.iter().map(|attribute| &attribute.meaning);
+        if meanings.any(|meaning| matches!(meaning, Meaning::InTests)) {
+            return Ok(Presence::LeftOut);
+        }
+        let marks = attributes.into_iter().filter_map(|attribute| {
+            let Attribute { name, meaning } = attribute;
+            match meaning {
+                Meaning::WithoutEffect | Meaning::InTests => None,
+                Meaning::OfDefinition(meaning) => Some(Ok(Mark { name, meaning })),
+                Meaning::Unsupported => Some(Err(unsupported(&name))),
+            }
+        });
+        marks.collect::<Result<_, _>>().map(Presence::Kept)
+    });
+    checked(marks)(input)
+}
+
+fn presence(input: Input<'_>) -> Parsed<'_, Presence<()>> {
+    let presence = map(attributes, |presence| match presence {
+        Presence::LeftOut => Ok(Presence::LeftOut),
+        Presence::Kept(marks) => match marks.first() {
+            None => Ok(Presence::Kept(())),
+            Some(mark) => Err(unsupported(&mark.name)),
+        },
+    });
+    checked(presence)(input)
+}
+
+fn attributed<'a, T>(part: impl Parser<'a, T>) -> impl Parser<'a, Option<T>> {
+    sequence((presence, part), |(presence, part)| match presence {
+        Presence::Kept(()) => Some(part),
+        Presence::LeftOut => None,
+    })
+}
+
+fn listed_with_attributes<'a, T>(part: impl Parser<'a, T>) -> impl Parser<'a, Vec<T>> {
+    let parts = separated(attributed(part), symbol(","));
+    map(parts, |parts| parts.into_iter().flatten().collect())
+}
+
+fn left_out_item(input: Input<'_>) -> Parsed<'_, ()> {
+    let word = || other_than(&["(", ")", "[", "]", "{", "}", ";"]);
+    let round = || enclosed("(", unread, ")");
+    let square = || enclosed("[", unread, "]");
+    let curly = || enclosed("{", unread, "}");
+    let head = || many(either((word(), round(), square())));
+    let with_body = || sequence((head(), either((symbol(";"), curly()))), |_| ());
+    let value = || {
+        let value = many(either((word(), round(), square(), curly())));
+        sequence((value, symbol(";")), |_| ())
+    };
+    let constant = either((
+        sequence((either((map(name, |_| ()), keyword("_"))), value()), |_| ()),
+        with_body(),
+    ));
+    let public = sequence((keyword("pub"), optional(round())), |_| ());
+    let item = either((
+        sequence((keyword_among(&["static", "type", "use"]), value()), |_| ()),
+        sequence((keyword("const"), constant), |_| ()),
+        with_body(),
+    ));
+    sequence((optional(public), item), |_| ())(input)
 }
 
 fn unread(input: Input<'_>) -> Parsed<'_, ()> {
     let unread = either((
-        no_bracket,
+        other_than(&BRACKETS),
         enclosed("(", unread, ")"),
         enclosed("[", unread, "]"),
         enclosed("{", unread, "}"),
     ));
     map(many(unread), |_| ())(input)
-}
-
-fn tests(input: Input<'_>) -> Parsed<'_, ()> {
-    let condition = (word("cfg"), enclosed("(", word("test"), ")"), symbol("]"));
-    let condition = sequence(condition, |_| ());
-    let start = (condition, optional(visibility), keyword("mod"), name);
-    let start = sequence(start, |_| ());
-    let body = either((symbol(";"), enclosed("{", unread, "}")));
-    sequence((start, body), |_| ())(input)
 }
 
 fn scope(input: Input<'_>) -> Parsed<'_, Visibility> {
@@ -255,6 +430,7 @@ fn visibility(input: Input<'_>) -> Parsed<'_, Visibility> {
 fn definition(input: Input<'_>) -> Parsed<'_, Definition> {
     let build = |name, declared, conditions, content| Definition {
         derives: Vec::new(),
+        representation: Vec::new(),
         name,
         generics: Generics::new(declared, conditions),
         content,
@@ -267,7 +443,7 @@ fn definition(input: Input<'_>) -> Parsed<'_, Definition> {
     let other = either((map(named_fields, Fields::Named), unit));
     let other = (optional(conditions), expecting("fields or ;", other));
     let fields = either((tuple, sequence(other, identity)));
-    let variants = enclosed("{", separated(variant, symbol(",")), "}");
+    let variants = enclosed("{", listed_with_attributes(variant), "}");
     let variants = map(variants, Content::Enum);
     let definition = either((
         sequence(
@@ -330,7 +506,7 @@ fn argument(input: Input<'_>) -> Parsed<'_, BoundArgument> {
         (many(after_name), optional(type_arguments)),
         |(more, arguments)| ArgumentRest::Path(more, arguments.unwrap_or_default()),
     );
-    let named = (either((name, own)), either((assigned, path)));
+    let named = (start_of_path, either((assigned, path)));
     let named = sequence(named, |(first, after)| match after {
         ArgumentRest::Assigned(ty) => BoundArgument::Assigned(first, ty),
         ArgumentRest::Path(more, arguments) => {
@@ -355,7 +531,7 @@ fn bounded(input: Input<'_>) -> Parsed<'_, Option<Bounded>> {
 }
 
 fn type_parameters(input: Input<'_>) -> Parsed<'_, Vec<Bounded>> {
-    let parameters = nested(separated(bounded, symbol(",")));
+    let parameters = nested(listed_with_attributes(bounded));
     sequence((symbol("<"), parameters, closing), |(_, parameters, _)| {
         parameters.into_iter().flatten().collect()
     })(input)
@@ -413,7 +589,7 @@ fn tuple_fields(input: Input<'_>) -> Parsed<'_, Vec<Type>> {
     let public = (keyword("pub"), either((after_parenthesis, ty)));
     let public = sequence(public, |(_, ty)| ty);
     let field = either((public, ty));
-    enclosed("(", separated(field, symbol(",")), ")")(input)
+    enclosed("(", listed_with_attributes(field), ")")(input)
 }
 
 fn named_fields(input: Input<'_>) -> Parsed<'_, Vec<Field>> {
@@ -421,7 +597,7 @@ fn named_fields(input: Input<'_>) -> Parsed<'_, Vec<Field>> {
         (optional(visibility), name, symbol(":"), ty),
         |(_, name, _, ty)| Field { name, ty },
     );
-    enclosed("{", separated(field, symbol(",")), "}")(input)
+    enclosed("{", listed_with_attributes(field), "}")(input)
 }
 
 struct Head<P> {
@@ -489,7 +665,7 @@ fn parameter(input: Input<'_>) -> Parsed<'_, Parameter> {
 }
 
 fn function(input: Input<'_>) -> Parsed<'_, Function> {
-    let parameters = separated(parameter, symbol(","));
+    let parameters = listed_with_attributes(parameter);
     let function = sequence((head(parameters), block), |(head, body)| Function {
         signature: head.into(),
         body,
@@ -563,10 +739,17 @@ fn implementation(input: Input<'_>) -> Parsed<'_, Implementation> {
 
 fn members<'a, T>(member: impl Parser<'a, T>) -> impl Parser<'a, Vec<T>> {
     let end = expecting("a function", symbol("}"));
-    sequence(
-        (symbol("{"), nested(many(member)), end),
-        |(_, members, _)| members,
-    )
+    let member = dependent(presence, move |presence, input| match presence {
+        Presence::Kept(()) => map(&member, Some)(input),
+        Presence::LeftOut => map(left_out_item, |()| None)(input),
+    });
+    let members = sequence((inner_attributes, many(member)), |(_, members)| {
+        let members = members.into_iter();
+        members.filter_map(|(_, member)| member).collect()
+    });
+    sequence((symbol("{"), nested(members), end), |(_, members, _)| {
+        members
+    })
 }
 
 enum First {
@@ -614,14 +797,16 @@ fn associated_function<'a, B>(body: impl Parser<'a, B>) -> impl Parser<'a, Assoc
         other,
     ));
     let more = sequence(
-        (symbol(","), separated(parameter, symbol(","))),
+        (symbol(","), listed_with_attributes(parameter)),
         |(_, more)| more,
     );
-    let parameters = sequence((line, first, optional(more)), |(line, first, more)| {
+    let first = attributed(sequence((line, first), identity));
+    let parameters = sequence((first, optional(more)), |(first, more)| {
         let more = more.unwrap_or_default();
         match first {
-            First::Receiver(receiver) => (Some(receiver), more),
-            First::Parameter(form, ty) => {
+            None => (None, more),
+            Some((_, First::Receiver(receiver))) => (Some(receiver), more),
+            Some((line, First::Parameter(form, ty))) => {
                 let pattern = Pattern { line, form: *form };
                 let first = Parameter { pattern, ty };
                 (None, std::iter::once(first).chain(more).collect())
@@ -793,6 +978,41 @@ enum End {
     Block,
 }
 
+enum Part {
+    Uses(Vec<Use>),
+    Statement(Box<Statement>),
+    Unit(Expr),
+}
+
+impl From<(Vec<Option<Part>>, Option<Box<Expr>>)> for Block {
+    fn from((parts, value): (Vec<Option<Part>>, Option<Box<Expr>>)) -> Self {
+        let mut parts: Vec<Part> = parts.into_iter().flatten().collect();
+        let (value, last) = match (value, parts.pop()) {
+            (None, Some(Part::Unit(expr))) => (Some(Box::new(expr)), None),
+            unchanged => unchanged,
+        };
+        let block = Block {
+            uses: Vec::new(),
+            statements: Vec::new(),
+            value,
+        };
+        let parts = parts.into_iter().chain(last);
+        parts.fold(block, |mut block, part| {
+            match part {
+                Part::Uses(uses) => block.uses.extend(uses),
+                Part::Statement(statement) => block.statements.push(*statement),
+                Part::Unit(expr) => block.statements.push(Statement::Unit(expr)),
+            }
+            block
+        })
+    }
+}
+
+const ITEM_IN_FUNCTION: [&str; 13] = [
+    "async", "const", "enum", "extern", "fn", "impl", "mod", "pub", "static", "struct", "trait",
+    "type", "unsafe",
+];
+
 fn block(input: Input<'_>) -> Parsed<'_, Block> {
     let ty = sequence((symbol(":"), ty), |(_, ty)| ty);
     let otherwise = sequence((keyword("else"), block), |(_, otherwise)| otherwise);
@@ -808,7 +1028,8 @@ fn block(input: Input<'_>) -> Parsed<'_, Block> {
         ),
         |(_, pattern, ty, init, _)| {
             let pattern = Box::new(pattern);
-            ControlFlow::Continue(Statement::Let(Let { pattern, ty, init }))
+            let binding = Statement::Let(Let { pattern, ty, init });
+            ControlFlow::Continue(Part::Statement(Box::new(binding)))
         },
     );
     let end = either((
@@ -817,7 +1038,9 @@ fn block(input: Input<'_>) -> Parsed<'_, Block> {
     ));
     let end = expecting("}", end);
     let ended = |(expr, end)| match end {
-        End::Statement => ControlFlow::Continue(Statement::Expression(expr)),
+        End::Statement => {
+            ControlFlow::Continue(Part::Statement(Box::new(Statement::Expression(expr))))
+        }
         End::Block => ControlFlow::Break(Some(Box::new(expr))),
     };
     let members = sequence((steps_after_block, ahead(&end)), |(steps, ())| steps);
@@ -825,18 +1048,29 @@ fn block(input: Input<'_>) -> Parsed<'_, Block> {
     let whole = sequence(
         (chain(whole, steps, member), optional(&end)),
         |(expr, end)| match end {
-            None => ControlFlow::Continue(Statement::Unit(expr)),
+            None => ControlFlow::Continue(Part::Unit(expr)),
             Some(end) => ended((expr, end)),
         },
     );
     let value = sequence((expr, &end), ended);
     let empty = map(symbol("}"), |()| ControlFlow::Break(None));
-    let item = expecting("an expression", either((empty, binding, whole, value)));
-    let items = nested(until_break(item));
-    let block = sequence((symbol("{"), items), |(_, (statements, value))| Block {
-        statements,
-        value,
+    let uses = map(uses, |uses| ControlFlow::Continue(Part::Uses(uses)));
+    let part = either((uses, binding, whole, value));
+    let kept = map(&part, |part| part.map_continue(Some));
+    let item = (ahead(keyword_among(&ITEM_IN_FUNCTION)), left_out_item);
+    let item = sequence(item, |_| ControlFlow::Continue(None));
+    let other = map(&part, |part| {
+        part.map_continue(|_| None).map_break(|_| None)
     });
+    let left_out = either((item, other));
+    let part = dependent(presence, move |presence, input| match presence {
+        Presence::Kept(()) => kept(input),
+        Presence::LeftOut => left_out(input),
+    });
+    let part = either((empty, map(part, |(_, part)| part)));
+    let parts = nested(until_break(expecting("an expression", part)));
+    let block = (symbol("{"), inner_attributes, parts);
+    let block = sequence(block, |(_, _, parts)| Block::from(parts));
     block(input)
 }
 
@@ -901,8 +1135,12 @@ fn matching(input: Input<'_>) -> Parsed<'_, Kind> {
         });
         arm(input)
     };
-    let arms = sequence((arm, many(arm)), |(first, more)| {
-        [first].into_iter().chain(more).collect()
+    let arm = attributed(arm);
+    let arms = sequence((&arm, many(&arm)), |(first, more)| {
+        first
+            .into_iter()
+            .chain(more.into_iter().flatten())
+            .collect()
     });
     let arms = either((map(ahead(symbol("}")), |()| Vec::new()), arms));
     let arms = enclosed("{", arms, "}");
@@ -1104,7 +1342,7 @@ fn pattern(input: Input<'_>) -> Parsed<'_, Pattern> {
         field,
         at_position,
     ));
-    let with_names = separated(with_name, symbol(","));
+    let with_names = listed_with_attributes(with_name);
     let fields = either((
         map(tuple, Fields::Tuple),
         map(enclosed("{", with_names, "}"), Fields::Named),
@@ -1118,7 +1356,7 @@ fn pattern(input: Input<'_>) -> Parsed<'_, Pattern> {
         map(inside_of_name, AfterStart::Captured),
         map(parts, |(more, fields)| AfterStart::Path(more, fields)),
     ));
-    let named = sequence((either((name, own)), after), |(first, after)| {
+    let named = sequence((start_of_path, after), |(first, after)| {
         let (more, fields) = match after {
             AfterStart::Path(more, fields) => (more, fields),
             AfterStart::Captured(inside) => {
@@ -1158,12 +1396,14 @@ fn pattern(input: Input<'_>) -> Parsed<'_, Pattern> {
 
 fn condition(input: Input<'_>) -> Parsed<'_, Kind> {
     let chained = sequence((line, condition), |(line, kind)| Block {
+        uses: Vec::new(),
         statements: Vec::new(),
         value: Some(Box::new(Expr { line, kind })),
     });
     let otherwise = nested(either((chained, block)));
     let otherwise = sequence((keyword("else"), otherwise), |(_, otherwise)| otherwise);
     let nothing = || Block {
+        uses: Vec::new(),
         statements: Vec::new(),
         value: None,
     };
@@ -1275,9 +1515,8 @@ enum AfterPath {
 
 fn elements(input: Input<'_>) -> Parsed<'_, Elements> {
     let count = sequence((symbol(";"), expr), |(_, count)| AfterFirst::Count(count));
-    let more = sequence((symbol(","), separated(expr, symbol(","))), |(_, more)| {
-        AfterFirst::More(more)
-    });
+    let more = (symbol(","), listed_with_attributes(expr));
+    let more = sequence(more, |(_, more)| AfterFirst::More(more));
     let after_first = optional(either((count, more)));
     let first = sequence((expr, after_first), |(first, after)| match after {
         None => Elements::Listed(vec![first]),
@@ -1289,8 +1528,11 @@ fn elements(input: Input<'_>) -> Parsed<'_, Elements> {
             count: Box::new(count),
         },
     });
+    let with_attribute = (ahead(symbol("#")), listed_with_attributes(expr));
+    let with_attribute = sequence(with_attribute, |(_, listed)| Elements::Listed(listed));
     let nothing = || Elements::Listed(Vec::new());
-    map(optional(first), move |first| first.unwrap_or_else(nothing))(input)
+    let elements = optional(either((with_attribute, first)));
+    map(elements, move |elements| elements.unwrap_or_else(nothing))(input)
 }
 
 enum AfterFirst {
@@ -1395,7 +1637,7 @@ fn with_name<'a>(values: impl Parser<'a, AfterPath>) -> impl Parser<'a, Kind> {
     let arguments = map(type_arguments, AfterColons::Arguments);
     let segment = either((arguments, map(either((name, outer)), AfterColons::Name)));
     let segment = sequence((symbol("::"), segment), |(_, segment)| segment);
-    let path = sequence((either((name, own)), many(segment)), |(first, more)| {
+    let path = sequence((start_of_path, many(segment)), |(first, more)| {
         let start = NamedPath::from(first);
         let more = more.into_iter();
         Path::from(more.fold(start, |path, segment| match segment {
@@ -1704,7 +1946,7 @@ fn unary(named: Rule<Kind>, input: Input<'_>) -> Parsed<'_, Expr> {
     };
     let parameter = (pattern, optional(sequence((symbol(":"), ty), |(_, ty)| ty)));
     let parameter = sequence(parameter, |(pattern, ty)| ClosureParameter { pattern, ty });
-    let parameters = (symbol("|"), separated(parameter, symbol(",")), symbol("|"));
+    let parameters = (symbol("|"), listed_with_attributes(parameter), symbol("|"));
     let parameters = either((
         map(symbol("||"), |()| Vec::new()),
         sequence(parameters, |(_, parameters, _)| parameters),
@@ -1877,21 +2119,23 @@ fn values(input: Input<'_>) -> Parsed<'_, AfterPath> {
         (name, value)
     });
     let end = either((symbol(","), ahead(symbol("}"))));
-    let field = sequence((either((field, at_position)), end), |(field, ())| {
-        ControlFlow::Continue(field)
-    });
+    let field = attributed(either((field, at_position)));
+    let field = sequence((field, end), |(field, ())| ControlFlow::Continue(field));
     let base = sequence((symbol(".."), expr, symbol("}")), |((), base, ())| {
         ControlFlow::Break(Some(Box::new(base)))
     });
     let end = map(symbol("}"), |()| ControlFlow::Break(None));
     let fields = nested(until_break(either((field, base, end))));
-    let values = sequence((symbol("{"), fields), |(_, (fields, base))| match base {
-        None => AfterPath::Fields(Fields::Named(fields)),
-        Some(base) => AfterPath::Update(fields, base),
+    let values = sequence((symbol("{"), fields), |(_, (fields, base))| {
+        let fields = fields.into_iter().flatten().collect();
+        match base {
+            None => AfterPath::Fields(Fields::Named(fields)),
+            Some(base) => AfterPath::Update(fields, base),
+        }
     });
     values(input)
 }
 
 fn arguments(input: Input<'_>) -> Parsed<'_, Vec<Expr>> {
-    enclosed("(", separated(expr, symbol(",")), ")")(input)
+    enclosed("(", listed_with_attributes(expr), ")")(input)
 }

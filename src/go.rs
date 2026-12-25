@@ -602,7 +602,11 @@ impl Display for File {
                     write!(f, "\n{structure}")?;
                 }
                 Content::Constants(constants) => {
-                    writeln!(f, "\ntype {name} int")?;
+                    let of = match constants {
+                        Units::InOrder(_) => Integer::Isize,
+                        Units::Numbered(of, _) => *of,
+                    };
+                    writeln!(f, "\ntype {name} {}", Type::Integer(of))?;
                     let lines: Vec<String> = match constants {
                         Units::InOrder(constants) => match constants.as_slice() {
                             [] => Vec::new(),
@@ -612,7 +616,7 @@ impl Display for File {
                                 std::iter::once(first).chain(rest).collect()
                             }
                         },
-                        Units::Numbered(constants) => {
+                        Units::Numbered(_, constants) => {
                             let width = |name: &ExportedName| name.to_string().chars().count();
                             let AtLeastOne { first, more } = constants.borrowed();
                             let more = more.iter().map(|(constant, _)| width(constant));
@@ -3515,7 +3519,7 @@ mod tests {
             definitions: vec![Definition {
                 type_parameters: Vec::new(),
                 name: ExportedName::from("Level"),
-                content: Content::Constants(Units::Numbered(constants)),
+                content: Content::Constants(Units::Numbered(Integer::I8, constants)),
                 derived: vec![],
             }],
             functions: vec![],
@@ -3524,7 +3528,7 @@ mod tests {
         let expected = [
             &format!("package {package}"),
             "",
-            "type Level int",
+            "type Level int8",
             "",
             "const (",
             "\tLevelLow    Level = -1",

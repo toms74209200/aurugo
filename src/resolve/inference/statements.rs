@@ -16,7 +16,7 @@ use crate::resolve::inference::{
     ByPath, Inference, MethodOf, OpenExpr, OpenField, common, positions,
 };
 use crate::resolve::unknowns::{Inferred, Unknown, Value, Within};
-use crate::resolve::{CalledFunction, ty, written_tuple};
+use crate::resolve::{CalledFunction, Types, ty, written_tuple};
 use crate::syntax;
 
 pub(super) type OpenStatement = Statement<Inferred, Unknown>;
@@ -249,6 +249,11 @@ impl<'a> Inference<'a> {
         expected: Option<Inferred>,
     ) -> Result<Evaluated, Error> {
         let outside = self.visible.len();
+        let blocks = self.blocks.len();
+        if !source.uses.is_empty() {
+            let Types { names, scope, .. } = self.types();
+            self.blocks.push(names.block(scope, &source.uses, outside)?);
+        }
         let mut statements = source.statements.iter();
         let before = statements.try_fold(Evaluated::default(), |before, statement| {
             self.followed(before, |inference| inference.statement(statement))
@@ -260,6 +265,7 @@ impl<'a> Inference<'a> {
             }
         };
         self.visible.truncate(outside);
+        self.blocks.truncate(blocks);
         Ok(block)
     }
 
@@ -296,7 +302,7 @@ impl<'a> Inference<'a> {
     fn binding(&mut self, source: &syntax::Let) -> Result<Evaluated, Error> {
         let line = source.pattern.line;
         let written = source.ty.as_ref();
-        let written = written.map(|written| ty(self.types, written));
+        let written = written.map(|written| ty(self.types(), written));
         let written = written.transpose()?;
         let declared = written.map(|ty| self.unknowns.declared(line, &ty, Within::Function));
         let (init, ty) = match (&source.init, declared) {
@@ -857,7 +863,7 @@ impl<'a> Inference<'a> {
                 self.called_with(line, called, target, arguments)
             }
             ByPath::OfType(id, functions, of) => {
-                let item = self.types.item(&of.name);
+                let item = self.types().item(&of.name);
                 let written = self.written((&item, &of.name), &of.arguments)?;
                 let found = (functions, written);
                 let associated = self.function_of_type(line, found, &called.name.text)?;
@@ -881,7 +887,8 @@ impl<'a> Inference<'a> {
                 self.method_by_path(line, called, (MethodOf::Parameter, of), arguments)
             }
             ByPath::OfTrait(id, written) => {
-                let written = written.map(|written| ty(self.types, written)).transpose()?;
+                let written = written.map(|written| ty(self.types(), written));
+                let written = written.transpose()?;
                 let of = written.map(|written| {
                     let within = Within::Function;
                     self.unknowns.declared(line, &written, within)
