@@ -28,7 +28,13 @@ pub struct Plan {
 pub struct Taken {
     file: GoFileName,
     needed: Mark,
-    found: Option<Mark>,
+    by: Occupant,
+}
+
+#[derive(Debug, PartialEq)]
+enum Occupant {
+    Unmarked,
+    Marked(Box<Mark>),
 }
 
 impl Translation {
@@ -45,18 +51,18 @@ impl Translation {
             (name, Mark::Own { origin, root }, go)
         });
         let written = shared.chain(own).map(|(file, needed, go)| {
-            let found = match look(file.as_ref())? {
-                Found::Nothing => Some(needed.clone()),
-                Found::File(content) => Mark::of(&content),
-                Found::Other => None,
+            let occupant = match look(file.as_ref())? {
+                Found::Nothing => None,
+                Found::File(content) => match Mark::of(&content) {
+                    Some(mark) if mark == needed => None,
+                    Some(mark) => Some(Occupant::Marked(Box::new(mark))),
+                    None => Some(Occupant::Unmarked),
+                },
+                Found::Other => Some(Occupant::Unmarked),
             };
-            match found {
-                Some(mark) if mark == needed => Ok((file, MarkedFile { mark, go }.to_string())),
-                found => Err(E::from(Taken {
-                    file,
-                    needed,
-                    found,
-                })),
+            match occupant {
+                None => Ok((file, MarkedFile { mark: needed, go }.to_string())),
+                Some(by) => Err(E::from(Taken { file, needed, by })),
             }
         });
         let written = written.collect::<Result<Vec<_>, E>>()?;
@@ -90,15 +96,13 @@ impl Translation {
 
 impl std::fmt::Display for Taken {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let Taken {
-            file,
-            needed,
-            found,
-        } = self;
+        let Taken { file, needed, by } = self;
         let file = file.as_ref().display();
-        let there = match found {
-            Some(mark) => format!("generated {mark} (paths as seen from there)"),
-            None => "without a mark of aurugo; remove it to let aurugo write its own".to_string(),
+        let there = match by {
+            Occupant::Marked(mark) => format!("generated {mark} (paths as seen from there)"),
+            Occupant::Unmarked => {
+                "without a mark of aurugo; remove it to let aurugo write its own".to_string()
+            }
         };
         write!(
             f,
@@ -204,28 +208,29 @@ mod tests {
             let text = MarkedFile { mark, go }.to_string();
             Found::File(text.into_bytes())
         };
+        let marked_by = |mark| Occupant::Marked(Box::new(mark));
         let origins = [Origin::Root, module("b")];
         for origin in origins {
             let cases = [
-                (Found::Other, None),
-                (Found::File(Vec::new()), None),
-                (Found::File(b"package p\n".into()), None),
-                (Found::File(b"\xff".into()), None),
-                (marked(Mark::Shared), Some(Mark::Shared)),
+                (Found::Other, Occupant::Unmarked),
+                (Found::File(Vec::new()), Occupant::Unmarked),
+                (Found::File(b"package p\n".into()), Occupant::Unmarked),
+                (Found::File(b"\xff".into()), Occupant::Unmarked),
+                (marked(Mark::Shared), marked_by(Mark::Shared)),
                 (
                     marked(own(Origin::Root, "c.rs")),
-                    Some(own(Origin::Root, "c.rs")),
+                    marked_by(own(Origin::Root, "c.rs")),
                 ),
                 (
                     marked(own(module("b"), "c.rs")),
-                    Some(own(module("b"), "c.rs")),
+                    marked_by(own(module("b"), "c.rs")),
                 ),
                 (
                     marked(own(module("B"), "b.rs")),
-                    Some(own(module("B"), "b.rs")),
+                    marked_by(own(module("B"), "b.rs")),
                 ),
             ];
-            for (there, found) in cases {
+            for (there, by) in cases {
                 let translation = Translation {
                     shared: Vec::new(),
                     own: vec![(file.clone(), origin.clone(), String::new())],
@@ -236,7 +241,7 @@ mod tests {
                 let expected = Taken {
                     file: file.clone(),
                     needed: own(origin.clone(), "b.rs"),
-                    found,
+                    by,
                 };
                 assert_eq!(plan, Err(expected));
             }
@@ -255,7 +260,7 @@ mod tests {
         let expected = Taken {
             file,
             needed: Mark::Shared,
-            found: None,
+            by: Occupant::Unmarked,
         };
         assert_eq!(
             translation.plan::<Taken>(&root, Vec::new(), look),
@@ -355,19 +360,19 @@ mod tests {
         };
         let cases = [
             (
-                Some(of("c.rs")),
+                Occupant::Marked(Box::new(of("c.rs"))),
                 "generated from module `b` of \"../src/c.rs\" (paths as seen from there)",
             ),
             (
-                None,
+                Occupant::Unmarked,
                 "without a mark of aurugo; remove it to let aurugo write its own",
             ),
         ];
-        for (found, there) in cases {
+        for (by, there) in cases {
             let taken = Taken {
                 file: GoFileName::try_from(OsStr::new("b")).unwrap(),
                 needed: of("a.rs"),
-                found,
+                by,
             };
             let expected = format!(
                 "`b.go` is to be generated from module `b` of \"../src/a.rs\", but the output directory has one {there}"
