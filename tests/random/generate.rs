@@ -480,6 +480,7 @@ impl<T> Weight for Set<T> {
 }
 ";
 const GENERICS: usize = 6;
+const SHARED: usize = 12;
 const ARGUMENTS: [Argument; 7] = [
     Argument {
         written: "u8",
@@ -909,7 +910,24 @@ struct Implemented {
     measured: &'static Argument,
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum Cloned {
+    Not,
+    Derived,
+    ByHand,
+}
+
+#[derive(Clone, Copy)]
+struct Shared {
+    cloned: Cloned,
+    clone: &'static str,
+    clone_of: &'static str,
+    into: &'static str,
+    into_of: &'static str,
+}
+
 struct Generator {
+    shared: Vec<Shared>,
     by_hand: Vec<(Type, &'static str)>,
     implemented: Vec<Implemented>,
     structs: Vec<Fields>,
@@ -2788,6 +2806,116 @@ impl Generator {
         }
     }
 
+    fn shared(&mut self) -> Shared {
+        let cloned = self.one_of(&[Cloned::Not, Cloned::Derived, Cloned::ByHand]);
+        let clone = match cloned {
+            Cloned::ByHand => self.one_of(&["self", "&mut self"]),
+            Cloned::Not | Cloned::Derived => self.one_of(&["self", "&self", "&mut self"]),
+        };
+        let into = self.one_of(&["self", "&self", "&mut self"]);
+        let owners = ["", "Named for "];
+        Shared {
+            cloned,
+            clone,
+            clone_of: match (cloned, clone) {
+                (Cloned::ByHand, _) => "Named for ",
+                (Cloned::Derived, "&self") => "",
+                _ => self.one_of(&owners),
+            },
+            into,
+            into_of: match into {
+                "self" => "",
+                _ => self.one_of(&owners),
+            },
+        }
+    }
+
+    fn sharing(&self, id: usize) -> String {
+        let Shared {
+            cloned,
+            clone,
+            clone_of,
+            into,
+            into_of,
+        } = self.shared[id];
+        let derives = match cloned {
+            Cloned::Derived => "#[derive(Clone, Copy)]\n",
+            Cloned::Not | Cloned::ByHand => "",
+        };
+        let by_hand = match cloned {
+            Cloned::ByHand => format!(
+                "impl Clone for N{id} {{\n    fn clone(&self) -> N{id} {{\n        \
+                 N{id} {{ value: self.value ^ 1 }}\n    }}\n}}\n"
+            ),
+            Cloned::Not | Cloned::Derived => String::new(),
+        };
+        let method = |name: &str, receiver: &str, of: &str, result: String, mark: u8| {
+            let change = match receiver {
+                "&mut self" => "        self.value ^= 16;\n",
+                _ => "",
+            };
+            let signature = format!("fn {name}({receiver}) -> {result}");
+            let (declared, of) = match of {
+                "" => (String::new(), String::new()),
+                of => {
+                    let of = of.replace(" for", &format!("{id}{name} for"));
+                    let declared = format!("trait Named{id}{name} {{\n    {signature};\n}}\n");
+                    (declared, of)
+                }
+            };
+            format!(
+                "{declared}impl {of}N{id} {{\n    {signature} {{\n{change}        \
+                 {result} {{ value: self.value ^ {mark} }}\n    }}\n}}\n"
+            )
+        };
+        format!(
+            "{derives}pub struct N{id} {{\n    pub value: u8,\n}}\n\
+             pub struct M{id} {{\n    pub value: u8,\n}}\n\
+             impl From<N{id}> for M{id} {{\n    fn from(from: N{id}) -> M{id} {{\n        \
+             M{id} {{ value: from.value ^ 8 }}\n    }}\n}}\n{by_hand}{}{}",
+            method("clone", clone, clone_of, format!("N{id}"), 2),
+            method("into", into, into_of, format!("M{id}"), 4),
+        )
+    }
+
+    fn named_as_in_the_library(&mut self) -> String {
+        let id = self.below(SHARED);
+        let Shared {
+            cloned,
+            clone,
+            into,
+            into_of,
+            ..
+        } = self.shared[id];
+        let value = self.below(256);
+        let kept = format!("let mut kept = N{id} {{ value: {value} }};");
+        if self.below(3) == 0 {
+            let receiver = match (into, into_of) {
+                ("&self", "") => self.one_of(&["kept", "(&kept)"]),
+                ("&mut self", "") => self.one_of(&["kept", "(&mut kept)"]),
+                _ => "kept",
+            };
+            return format!("{{ {kept} let seen: M{id} = {receiver}.into(); seen.value }}");
+        }
+        let is_kept = clone != "self" || cloned == Cloned::Derived;
+        let of_value = "kept.clone().value";
+        let of_reference = "(&kept).clone().value";
+        let of_changing = "(&mut kept).clone().value";
+        let twice = "match Some(&kept).as_ref() { Some(twice) => twice.clone().value, None => 0 }";
+        let seen: &[&str] = match (cloned, clone) {
+            (Cloned::Not, "self") => &[of_value],
+            (Cloned::Not, "&self") => &[of_value, of_reference, of_changing],
+            (Cloned::Not, _) => &[of_value, of_changing],
+            (Cloned::ByHand, "self") => &[of_value, of_reference, twice],
+            _ => &[of_value, of_reference, of_changing, twice],
+        };
+        let seen = self.one_of(seen);
+        match is_kept {
+            true => format!("{{ {kept} let seen = {seen}; seen ^ kept.value }}"),
+            false => format!("{{ {kept} {seen} }}"),
+        }
+    }
+
     fn set_by_a_path(&mut self, call: usize) -> String {
         let ty = self.one_of(&[Type::U8, Type::I8, Type::I32, Type::I64, Type::Usize]);
         let written = ty.in_rust();
@@ -2809,7 +2937,12 @@ impl Generator {
 
     fn unit(&mut self, scope: &Scope, depth: u32) -> String {
         let typed = Literals::TypedByContext;
-        match self.below(45) {
+        match self.below(49) {
+            45..=48 => {
+                self.calls += 1;
+                let (call, seen) = (self.calls, self.named_as_in_the_library());
+                format!("{{ trace_u8({call}, {seen}); }}")
+            }
             41 | 42 => {
                 self.calls += 1;
                 let (call, chosen) = (self.calls, self.chosen());
@@ -4994,6 +5127,7 @@ fn main() -> Result<(), Error> {
         )
     });
     let mut generator = Generator {
+        shared: vec![],
         by_hand: vec![],
         implemented: vec![],
         structs: vec![],
@@ -5029,6 +5163,10 @@ fn main() -> Result<(), Error> {
         let implemented = generator.implemented();
         generator.implemented.push(implemented);
     }
+    for _ in 0..SHARED {
+        let shared = generator.shared();
+        generator.shared.push(shared);
+    }
     let random: Vec<String> = (0..FUNCTIONS)
         .map(|number| generator.function(number))
         .collect();
@@ -5039,7 +5177,9 @@ fn main() -> Result<(), Error> {
     let methods = implementing().into_iter();
     let methods: String = methods.map(|ty| generator.methods(ty)).collect();
     let counted: String = (0..GENERICS).map(|id| generator.impls(id)).collect();
+    let shared: String = (0..SHARED).map(|id| generator.sharing(id)).collect();
     let methods = TRAITS.to_string() + &methods + &generator.conversions() + CHOICES + &counted;
+    let methods = methods + &shared;
     let reads = (0..generator.structs.len()).map(|id| {
         let written = Type::Struct(id).in_rust();
         let equal = format!(
