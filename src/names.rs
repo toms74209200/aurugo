@@ -156,6 +156,8 @@ names_of_go!(Predeclared {
     Int32 "int32",
     Int64 "int64",
     Len "len",
+    Max "max",
+    Min "min",
     New "new",
     Panic "panic",
     Rune "rune",
@@ -175,10 +177,20 @@ names_of_go!(
         Fmt "fmt",
         Maps "maps",
         Math "math",
+        Bits "bits",
         Os "os",
         Slices "slices",
     }
 );
+
+impl Package {
+    pub(crate) fn path(&self) -> String {
+        match self {
+            Package::Bits => format!("{}/{self}", Package::Math),
+            _ => self.to_string(),
+        }
+    }
+}
 
 names_of_go!(
     #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -189,6 +201,12 @@ names_of_go!(
         Div "div",
         Rem "rem",
         Neg "neg",
+        Abs "abs",
+        AbsDiff "absDiff",
+        Clamp "clamp",
+        DivEuclid "divEuclid",
+        Pow "pow",
+        RemEuclid "remEuclid",
         FromBool "fromBool",
         FromFloat "fromFloat",
         Shl "shl",
@@ -258,6 +276,12 @@ impl HelperName {
             | HelperName::Div
             | HelperName::Rem
             | HelperName::Neg
+            | HelperName::Abs
+            | HelperName::AbsDiff
+            | HelperName::Clamp
+            | HelperName::DivEuclid
+            | HelperName::Pow
+            | HelperName::RemEuclid
             | HelperName::FromBool
             | HelperName::FromFloat
             | HelperName::Shl
@@ -425,6 +449,14 @@ mod tests {
                 Err(InvalidPackageName),
                 "{text}"
             );
+        }
+    }
+
+    #[test]
+    fn when_path_with_package_then_returns_the_directories_before_its_name() {
+        let cases = [(Package::Math, "math"), (Package::Bits, "math/bits")];
+        for (package, expected) in cases {
+            assert_eq!(package.path(), expected);
         }
     }
 

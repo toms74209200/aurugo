@@ -2,6 +2,7 @@ use std::cmp::Reverse;
 
 use crate::at_least_one::AtLeastOne;
 use crate::error::{Error, Reason};
+use crate::integers;
 use crate::primitive::{Arithmetic, Derived};
 use crate::program::{
     ArgumentId, Call, Callee, Change, ChangingCall, Expr, Invoked, Kind, Lookup, Message, Piece,
@@ -148,6 +149,15 @@ impl<'a> Inference<'a> {
             });
         }
         let written = self.method_by_name(line, &steps, name)?;
+        if let (Value::Integer(_) | Value::OpenInteger(_), [_, ..]) =
+            (steps.value, steps.layers.as_slice())
+            && let Some(integers::Declared::Ord(_)) = integers::Declared::named(name)
+        {
+            let construct = "method of a reference or a Box";
+            let name = name.to_string();
+            let reason = Reason::Meaning { construct, name };
+            return Err(Error { line, reason });
+        }
         let receiver = match (&written, name, arguments) {
             (None, "clone" | "into", []) => self.behind(receiver),
             _ => self.innermost(receiver.itself()),
@@ -337,8 +347,14 @@ impl<'a> Inference<'a> {
                 [],
             ) => (Returned::Value(Value::String), shown(receiver)),
             (Value::Bool, _, _) => return Err(unsupported("method of a bool")),
-            (Value::Integer(_) | Value::OpenInteger(_), _, _) => {
-                return Err(unsupported("method of an integer"));
+            (Value::Integer(integer), _, arguments) => {
+                let of = self.unknowns.integer(Some(integer));
+                let called = self.method_of_integer(&method.name, (receiver, of), arguments)?;
+                return Ok(called.into());
+            }
+            (Value::OpenInteger(of), _, arguments) => {
+                let called = self.method_of_integer(&method.name, (receiver, of), arguments)?;
+                return Ok(called.into());
             }
             (Value::Float(_) | Value::OpenFloat(_), _, _) => {
                 return Err(unsupported("method of a float"));

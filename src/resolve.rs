@@ -4041,11 +4041,15 @@ mod tests {
             ),
             ("fn f(a: String) -> String { a + b }", "name", "b"),
             (
-                "fn f(a: u8) -> u8 { a.pow(b) }",
+                "fn f(a: u8) -> u8 { a.isqrt(b) }",
                 "method of an integer",
+                "isqrt",
+            ),
+            (
+                "fn f() -> i32 { 1.pow(2) }",
+                "method of an integer without a known type",
                 "pow",
             ),
-            ("fn f() -> i32 { 1.pow(2) }", "method of an integer", "pow"),
             (
                 "fn f<T>(a: T) -> String { a.to_string() }",
                 "method of a type parameter",

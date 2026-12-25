@@ -3,6 +3,7 @@ mod closures;
 mod conditions;
 mod derived;
 mod generics;
+mod integers;
 mod loops;
 mod matching;
 mod messages;
@@ -339,8 +340,12 @@ fn name_of_value(ty: &Type) -> &'static str {
 }
 
 fn type_argument(calculated: &go::Type, operands: &[go::Expr]) -> Option<go::Type> {
-    let is_literal =
-        |operand: &go::Expr| matches!(operand, go::Expr::Integer { .. } | go::Expr::Float(_));
+    let is_literal = |operand: &go::Expr| {
+        matches!(
+            operand,
+            go::Expr::Integer { .. } | go::Expr::Named(_) | go::Expr::Float(_)
+        )
+    };
     let is_untyped = operands.iter().all(is_literal);
     is_untyped.then(|| calculated.clone())
 }
@@ -385,7 +390,9 @@ fn member(receiver: go::Expr, field: &StoredField) -> go::Expr {
 
 fn is_exact(value: &go::Expr, expected: &go::Type) -> bool {
     match value {
-        go::Expr::Integer { .. } => *expected == go::Type::Integer(Integer::Isize),
+        go::Expr::Integer { .. } | go::Expr::Named(_) => {
+            *expected == go::Type::Integer(Integer::Isize)
+        }
         go::Expr::Float(_) => *expected == go::Type::Float(Float::F64),
         go::Expr::Character(_) => *expected == go::Type::Rune,
         go::Expr::Struct { item, .. } => *expected == go::Type::Named(item.clone()),
@@ -524,6 +531,7 @@ fn form(source: &Expr<Type>) -> Form {
     let operands = match &source.kind {
         Kind::Bool(_)
         | Kind::Integer { .. }
+        | Kind::IntegerConstant { .. }
         | Kind::Float(_)
         | Kind::Character(_)
         | Kind::Text(_)
@@ -557,6 +565,15 @@ fn form(source: &Expr<Type>) -> Form {
         | Kind::Field {
             receiver: operand, ..
         } => form(operand),
+        Kind::IntegerMethod {
+            receiver, method, ..
+        } => {
+            let forms = method
+                .arguments()
+                .into_iter()
+                .map(|argument| form(argument));
+            forms.fold(form(receiver), Form::max)
+        }
         Kind::Arithmetic { left, right, .. }
         | Kind::Lookup {
             receiver: left,
@@ -1046,6 +1063,10 @@ impl Lowering<'_, '_> {
                         };
                         converted(count, go::Type::Integer(integer))
                     }
+                    go::Expr::Named(go::NamedNumber::Limit(limit)) => {
+                        let of = go::Type::Integer(limit.of());
+                        converted(count, of)
+                    }
                     _ => count,
                 };
                 let helper = match direction {
@@ -1086,6 +1107,13 @@ impl Lowering<'_, '_> {
 
     fn cast(&mut self, value: go::Expr, from: &Type, to: &Type) -> go::Expr {
         let definitions = self.support.named.definitions;
+        let signed = |number: i128| {
+            let sign = match number {
+                0.. => Sign::Positive,
+                _ => Sign::Negative,
+            };
+            (sign, number.unsigned_abs())
+        };
         let (value, known) = match (from, to) {
             (Type::Bool, Type::Integer(integer)) => {
                 let type_argument = Some(go::Type::Integer(*integer));
@@ -1101,13 +1129,7 @@ impl Lowering<'_, '_> {
                     go::Expr::Constant(name) => units.number(name),
                     _ => None,
                 };
-                let known = known.map(|number| {
-                    let sign = match number {
-                        0.. => Sign::Positive,
-                        _ => Sign::Negative,
-                    };
-                    (sign, number.unsigned_abs())
-                });
+                let known = known.map(signed);
                 match units {
                     Units::InOrder(_) => (go::Expr::Position(Box::new(value)), known),
                     Units::Numbered(..) => (value, known),
@@ -1115,6 +1137,9 @@ impl Lowering<'_, '_> {
             }
             _ => match value {
                 go::Expr::Integer { sign, magnitude } => (value, Some((sign, magnitude))),
+                go::Expr::Named(go::NamedNumber::Limit(limit)) => {
+                    (value, limit.number().map(signed))
+                }
                 go::Expr::Character(character) => {
                     (value, Some((Sign::Positive, u32::from(character).into())))
                 }
@@ -1148,6 +1173,14 @@ impl Lowering<'_, '_> {
                 sign: *sign,
                 magnitude: *magnitude,
             }),
+            Kind::IntegerConstant { constant, of } => {
+                plain(self.constant_of_integer(*constant, *of))
+            }
+            Kind::IntegerMethod {
+                of,
+                receiver,
+                method,
+            } => self.method_of_integer(*of, receiver, method),
             Kind::Float(value) => plain(go::Expr::Float(value.clone())),
             Kind::Character(value) => plain(go::Expr::Character(*value)),
             Kind::Text(value) => plain(go::Expr::Text(value.clone())),
@@ -1659,6 +1692,11 @@ impl Lowering<'_, '_> {
             {
                 Some(go::Type::Integer(Integer::Usize))
             }
+            go::Expr::Named(go::NamedNumber::Limit(limit)) => Some(go::Type::Integer(limit.of())),
+            go::Expr::Call {
+                callee: go::Callee::Extreme(_),
+                ..
+            } if index.is_constant() => None,
             go::Expr::Integer { .. } | go::Expr::Call { .. } => return index,
             calculated if calculated.is_constant() => None,
             _ => return index,

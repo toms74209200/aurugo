@@ -1,3 +1,3 @@
-fn square(a: u8) -> u8 {
-    a.pow(2)
+fn root(a: u8) -> u8 {
+    a.isqrt()
 }

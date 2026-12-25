@@ -10,8 +10,8 @@ use crate::library::{Constructor, LibraryType, NEW_BOX, Shared, TupleFunction, T
 use crate::modules::ModuleId;
 use crate::names::{ExportedName, HelperName, LocalName, Package, PackageName, Predeclared};
 use crate::primitive::{
-    Ability, Bitwise, Derived, Direction, Division, Ending, Equality, Float, Integer, Logical,
-    Operator, Ordering, Sign, Stream, Units, Width,
+    Ability, Bitwise, Derived, Direction, Division, Ending, Equality, Extreme, Float, Integer,
+    Logical, Operator, Ordering, Sign, Stream, Units, Width,
 };
 
 #[derive(Debug, PartialEq)]
@@ -337,6 +337,7 @@ pub(crate) enum Expr {
         sign: Sign,
         magnitude: u128,
     },
+    Named(NamedNumber),
     Float(Decimal),
     Character(char),
     Text(String),
@@ -470,6 +471,9 @@ pub(crate) enum Callee {
     },
     Len,
     LenOfMap,
+    Extreme(Extreme),
+    Compare,
+    Bits(BitsFunction, Integer),
     Append,
     Delete,
     Repeat,
@@ -486,6 +490,13 @@ pub(crate) enum Callee {
     },
     NewBox,
     New,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum BitsFunction {
+    OnesCount,
+    LeadingZeros,
+    TrailingZeros,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -536,6 +547,42 @@ impl Whole {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum NamedNumber {
+    Limit(Limit),
+    UintSize,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Limit {
+    extreme: Extreme,
+    of: Integer,
+}
+
+impl Limit {
+    pub(crate) fn new(extreme: Extreme, of: Integer) -> Option<Self> {
+        match extreme {
+            Extreme::Min if !of.is_signed() => None,
+            _ => Some(Limit { extreme, of }),
+        }
+    }
+
+    pub(crate) fn of(self) -> Integer {
+        self.of
+    }
+
+    pub(crate) fn number(self) -> Option<i128> {
+        let numbers = match self.of {
+            Integer::Isize | Integer::Usize => return None,
+            of => of.numbers(),
+        };
+        Some(match self.extreme {
+            Extreme::Min => *numbers.start(),
+            Extreme::Max => *numbers.end(),
+        })
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Divisor {
     sign: Sign,
@@ -573,7 +620,7 @@ impl ShiftCount {
 impl Display for File {
     fn fmt(&self, f: &mut Formatter<'_>) -> Result {
         writeln!(f, "package {}", self.package)?;
-        let packages: Vec<String> = self.packages.iter().map(Package::to_string).collect();
+        let packages: Vec<String> = self.packages.iter().map(Package::path).collect();
         match packages.as_slice() {
             [] => {}
             [package] => writeln!(f, "\nimport \"{package}\"")?,
@@ -975,6 +1022,9 @@ impl Callee {
             | Callee::Derived { .. } => true,
             Callee::Len
             | Callee::LenOfMap
+            | Callee::Extreme(_)
+            | Callee::Compare
+            | Callee::Bits(..)
             | Callee::Mod
             | Callee::Conversion(_)
             | Callee::Constructor { .. }
@@ -1001,6 +1051,21 @@ impl Callee {
                 type_argument: None,
             } => write!(f, "{helper}"),
             Callee::Len | Callee::LenOfMap => write!(f, "{}", Predeclared::Len),
+            Callee::Extreme(Extreme::Min) => write!(f, "{}", Predeclared::Min),
+            Callee::Extreme(Extreme::Max) => write!(f, "{}", Predeclared::Max),
+            Callee::Compare => write!(f, "{}.Compare", Package::Cmp),
+            Callee::Bits(function, of) => {
+                let name = match function {
+                    BitsFunction::OnesCount => "OnesCount",
+                    BitsFunction::LeadingZeros => "LeadingZeros",
+                    BitsFunction::TrailingZeros => "TrailingZeros",
+                };
+                write!(f, "{}.{name}", Package::Bits)?;
+                match of {
+                    Integer::Isize | Integer::Usize => Ok(()),
+                    _ => write!(f, "{}", of.width()),
+                }
+            }
             Callee::Append => write!(f, "{}", Predeclared::Append),
             Callee::Delete => write!(f, "{}", Predeclared::Delete),
             Callee::Repeat => write!(f, "{}.Repeat", Package::Slices),
@@ -1029,6 +1094,7 @@ impl HelperName {
     fn imports(self) -> &'static str {
         match self {
             HelperName::FormatFloat => "\nimport (\n\t\"math\"\n\t\"strconv\"\n\t\"strings\"\n)\n",
+            HelperName::Clamp => "\nimport \"fmt\"\n",
             HelperName::FormatDecimals => "\nimport \"strconv\"\n",
             HelperName::DebugText => "\nimport (\n\t\"fmt\"\n\t\"strings\"\n\t\"unicode\"\n)\n",
             _ => "",
@@ -1093,6 +1159,78 @@ impl HelperName {
 		panic("attempt to negate with overflow")
 	}
 	return -a
+}"#,
+            ),
+            HelperName::Abs => (
+                "returns a without its sign, or panics if T cannot hold it.",
+                r#"[T integer](a T) T {
+	if a < 0 {
+		return neg(a)
+	}
+	return a
+}"#,
+            ),
+            HelperName::AbsDiff => (
+                "returns how far a and b are apart. U is T without a sign.",
+                r#"[U, T integer](a, b T) U {
+	return U(max(a, b)) - U(min(a, b))
+}"#,
+            ),
+            HelperName::Clamp => (
+                "returns a or the limit that it is beyond, or panics if lowest > highest.",
+                r#"[T integer](a, lowest, highest T) T {
+	if lowest > highest {
+		panic(fmt.Sprintf("min > max. min = %d, max = %d", lowest, highest))
+	}
+	return min(max(a, lowest), highest)
+}"#,
+            ),
+            HelperName::DivEuclid => (
+                "returns a / b, rounded so that a - b*quotient is not negative, or panics as div does.",
+                r#"[T integer](a, b T) T {
+	quotient := div(a, b)
+	switch {
+	case a%b >= 0:
+		return quotient
+	case b > 0:
+		return quotient - 1
+	default:
+		return quotient + 1
+	}
+}"#,
+            ),
+            HelperName::Pow => (
+                "returns a to the power of the exponent, or panics if T cannot hold it.",
+                r#"[T integer](a T, exponent uint32) T {
+	var power, factor T
+	switch {
+	case exponent == 0:
+		return 1
+	case exponent%2 == 1:
+		power, factor = pow(a, exponent-1), a
+	default:
+		power = pow(a, exponent/2)
+		factor = power
+	}
+	result := power * factor
+	if factor != 0 && result/factor != power {
+		panic("attempt to exponentiate with overflow")
+	}
+	return result
+}"#,
+            ),
+            HelperName::RemEuclid => (
+                "returns what is left of a after divEuclid, which is not negative, or panics as rem does.",
+                r#"[T integer](a, b T) T {
+	remainder := rem(a, b)
+	switch {
+	case remainder >= 0:
+		return remainder
+	case b > 0:
+		return remainder + b
+	default:
+		return remainder - b
+	}
 }"#,
             ),
             HelperName::FromBool => (
@@ -2454,6 +2592,7 @@ impl Expr {
             }
             Expr::Bool(_)
             | Expr::Integer { .. }
+            | Expr::Named(_)
             | Expr::Float(_)
             | Expr::Character(_)
             | Expr::Text(_)
@@ -2551,7 +2690,11 @@ impl Expr {
         !self.any(&|part| {
             !matches!(
                 part,
-                Expr::Integer { .. } | Expr::Local(_) | Expr::Pointee(_) | Expr::Field { .. }
+                Expr::Integer { .. }
+                    | Expr::Named(_)
+                    | Expr::Local(_)
+                    | Expr::Pointee(_)
+                    | Expr::Field { .. }
             )
         })
     }
@@ -2591,6 +2734,7 @@ impl Expr {
                 part,
                 Expr::Bool(_)
                     | Expr::Integer { .. }
+                    | Expr::Named(_)
                     | Expr::Float(_)
                     | Expr::Character(_)
                     | Expr::Text(_)
@@ -2605,7 +2749,7 @@ impl Expr {
                     | Expr::Division { .. }
                     | Expr::Shifted { .. }
                     | Expr::Call {
-                        callee: Callee::Conversion(_) | Callee::Len,
+                        callee: Callee::Conversion(_) | Callee::Len | Callee::Extreme(_),
                         ..
                     }
             )
@@ -2628,6 +2772,7 @@ impl Expr {
         match self {
             Expr::Bool(_)
             | Expr::Integer { .. }
+            | Expr::Named(_)
             | Expr::Float(_)
             | Expr::Character(_)
             | Expr::Text(_)
@@ -2686,6 +2831,7 @@ impl Expr {
             | Expr::Negative(_)
             | Expr::Pointer(_) => Precedence::Unary,
             Expr::Bool(_)
+            | Expr::Named(_)
             | Expr::Character(_)
             | Expr::Text(_)
             | Expr::Local(_)
@@ -2811,6 +2957,15 @@ impl Expr {
                 sign: Sign::Negative,
                 magnitude,
             } => write!(f, "-{magnitude}"),
+            Expr::Named(NamedNumber::Limit(Limit { extreme, of })) => {
+                let extreme = match extreme {
+                    Extreme::Min => "Min",
+                    Extreme::Max => "Max",
+                };
+                let of = ExportedName::from(Type::Integer(*of).to_string().as_str());
+                write!(f, "{}.{extreme}{of}", Package::Math)
+            }
+            Expr::Named(NamedNumber::UintSize) => write!(f, "{}.UintSize", Package::Bits),
             Expr::Float(value) => write!(f, "{value}"),
             Expr::Character(value) => {
                 f.write_str("'")?;
@@ -3408,6 +3563,9 @@ mod tests {
             (callee(Constructor::Err, Some(Type::Bool)), "Err[bool]()"),
             (Callee::NewBox, "NewBox()"),
             (Callee::New, "new()"),
+            (Callee::Compare, "cmp.Compare()"),
+            (Callee::Extreme(Extreme::Min), "min()"),
+            (Callee::Extreme(Extreme::Max), "max()"),
         ];
         for (callee, expected) in cases {
             let arguments = vec![];
@@ -3577,6 +3735,66 @@ mod tests {
             "",
         ];
         assert_eq!(file.to_string(), expected.join("\n"));
+    }
+
+    #[test]
+    fn when_display_with_bits_then_returns_the_function_of_the_width() {
+        let cases = [
+            (BitsFunction::OnesCount, Integer::I8, "bits.OnesCount8()"),
+            (BitsFunction::OnesCount, Integer::Isize, "bits.OnesCount()"),
+            (
+                BitsFunction::LeadingZeros,
+                Integer::U16,
+                "bits.LeadingZeros16()",
+            ),
+            (
+                BitsFunction::TrailingZeros,
+                Integer::Usize,
+                "bits.TrailingZeros()",
+            ),
+        ];
+        for (function, of, expected) in cases {
+            let call = Expr::Call {
+                callee: Callee::Bits(function, of),
+                arguments: vec![],
+            };
+            assert_eq!(call.to_string(), expected);
+        }
+    }
+
+    #[test]
+    fn when_new_limit_with_each_integer_then_returns_its_name_and_number_unless_it_is_zero() {
+        let cases = [
+            (Integer::I8, Some(("math.MinInt8", Some(-128)))),
+            (Integer::U8, None),
+            (Integer::Isize, Some(("math.MinInt", None))),
+            (Integer::Usize, None),
+        ];
+        for (of, expected) in cases {
+            let limit = Limit::new(Extreme::Min, of);
+            let named = limit.map(|limit| {
+                let name = Expr::Named(NamedNumber::Limit(limit)).to_string();
+                (name, limit.number())
+            });
+            let expected = expected.map(|(name, number)| (name.to_string(), number));
+            assert_eq!(named, expected, "{of:?}");
+        }
+        let cases = [
+            (Integer::I16, "math.MaxInt16", Some(32767)),
+            (
+                Integer::U64,
+                "math.MaxUint64",
+                Some(18_446_744_073_709_551_615),
+            ),
+            (Integer::Usize, "math.MaxUint", None),
+        ];
+        for (of, name, number) in cases {
+            let limit = Limit::new(Extreme::Max, of).unwrap();
+            let named = Expr::Named(NamedNumber::Limit(limit));
+            assert_eq!(named.to_string(), name);
+            assert_eq!(limit.number(), number, "{name}");
+            assert_eq!(limit.of(), of);
+        }
     }
 
     #[test]
@@ -4376,6 +4594,12 @@ func F() {
             (HelperName::Div, "div"),
             (HelperName::Rem, "rem"),
             (HelperName::Neg, "neg"),
+            (HelperName::Abs, "abs"),
+            (HelperName::AbsDiff, "absDiff"),
+            (HelperName::Clamp, "clamp"),
+            (HelperName::DivEuclid, "divEuclid"),
+            (HelperName::Pow, "pow"),
+            (HelperName::RemEuclid, "remEuclid"),
             (HelperName::FromBool, "fromBool"),
             (HelperName::FromFloat, "fromFloat"),
             (HelperName::Shl, "shl"),

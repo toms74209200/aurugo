@@ -42,10 +42,20 @@ impl Integer {
         (1 << bits) - 1
     }
 
-    fn is_signed(self) -> bool {
+    pub(crate) fn is_signed(self) -> bool {
         match self {
             Integer::I8 | Integer::I16 | Integer::I32 | Integer::I64 | Integer::Isize => true,
             Integer::U8 | Integer::U16 | Integer::U32 | Integer::U64 | Integer::Usize => false,
+        }
+    }
+
+    pub(crate) fn unsigned(self) -> Self {
+        match self {
+            Integer::I8 | Integer::U8 => Integer::U8,
+            Integer::I16 | Integer::U16 => Integer::U16,
+            Integer::I32 | Integer::U32 => Integer::U32,
+            Integer::I64 | Integer::U64 => Integer::U64,
+            Integer::Isize | Integer::Usize => Integer::Usize,
         }
     }
 
@@ -223,6 +233,12 @@ pub(crate) enum Division {
     Remainder,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum Extreme {
+    Min,
+    Max,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum Sign {
     Positive,
@@ -359,6 +375,25 @@ mod tests {
         ];
         for (integer, expected) in cases {
             assert_eq!(integer.width(), expected.into(), "{integer:?}");
+        }
+    }
+
+    #[test]
+    fn when_unsigned_with_each_integer_then_returns_the_one_of_the_same_width() {
+        let cases = [
+            (Integer::I8, Integer::U8),
+            (Integer::U8, Integer::U8),
+            (Integer::I16, Integer::U16),
+            (Integer::U16, Integer::U16),
+            (Integer::I32, Integer::U32),
+            (Integer::U32, Integer::U32),
+            (Integer::I64, Integer::U64),
+            (Integer::U64, Integer::U64),
+            (Integer::Isize, Integer::Usize),
+            (Integer::Usize, Integer::Usize),
+        ];
+        for (integer, expected) in cases {
+            assert_eq!(integer.unsigned(), expected, "{integer:?}");
         }
     }
 
