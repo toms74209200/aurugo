@@ -168,15 +168,6 @@ struct Sharing {
     has_copies_cloned_by_hand: bool,
 }
 
-impl Sharing {
-    fn of(&self, derived: Derived) -> &HashSet<TypeId> {
-        match derived {
-            Derived::Clone => &self.when_cloned,
-            Derived::Equality => &self.when_compared,
-        }
-    }
-}
-
 struct Declaration<'a> {
     module: ModuleId,
     rust_name: &'a syntax::Name,
@@ -949,19 +940,27 @@ pub(crate) fn resolve(modules: &Modules) -> Result<Program, Error> {
             by_functions: &by_functions,
             parameters: &declaration.parameters,
         };
-        let methods = declaration.derives.iter().filter_map(|written| {
-            let derived = written.derived()?;
+        let needed = |derived, always: &HashSet<TypeId>| {
             let fields = declaration.fields().into_iter();
             let used = fields.flat_map(|field| context.with_functions(derived, &field.ty));
             let functions: BTreeSet<ParameterId> = used.collect();
-            let needed = match sharing.of(derived).contains(&TypeId(id)) {
-                true => Needed::Always(functions),
-                false => Needed::WithFunctions {
+            match always.contains(&TypeId(id)) {
+                true => Some(Needed::Always(functions)),
+                false => Some(Needed::WithFunctions {
                     first: functions.first().copied()?,
                     more: functions.into_iter().skip(1).collect(),
-                },
-            };
-            Some(DerivedMethod { derived, needed })
+                }),
+            }
+        };
+        let methods = declaration.derives.iter();
+        let methods = methods.filter_map(|written| match written {
+            LibraryTrait::Clone => {
+                needed(Derived::Clone, &sharing.when_cloned).map(DerivedMethod::Clone)
+            }
+            LibraryTrait::PartialEq => {
+                needed(Derived::Equality, &sharing.when_compared).map(DerivedMethod::Equality)
+            }
+            _ => None,
         });
         methods.collect::<Vec<_>>()
     });
@@ -4521,7 +4520,7 @@ mod tests {
             let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
             let content = &program.definitions[0].content;
             let derives = [Derived::Clone, Derived::Equality].into_iter();
-            let methods = derives.filter(|derived| content.method(*derived).is_some());
+            let methods = derives.filter(|derived| content.needed(*derived).is_some());
             assert_eq!(methods.collect::<Vec<_>>(), expected, "{source}");
         }
     }

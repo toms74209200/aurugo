@@ -532,8 +532,7 @@ impl Context<'_> {
             | Type::Unit
             | Type::Tuple(_) => true,
             Type::Defined(id, _) => {
-                let mut derived = [Derived::Clone, Derived::Equality].into_iter();
-                derived.all(|derived| !self.sharing.of(derived).contains(id))
+                !self.sharing.when_cloned.contains(id) && !self.sharing.when_compared.contains(id)
             }
             Type::Parameter(id) => self.parameters[id.0].constraint.ability > Ability::Any,
             Type::MutableReference(_)

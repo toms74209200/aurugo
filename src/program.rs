@@ -141,9 +141,9 @@ pub(crate) enum Content {
 }
 
 #[derive(Debug, PartialEq)]
-pub(crate) struct DerivedMethod {
-    pub(crate) derived: Derived,
-    pub(crate) needed: Needed,
+pub(crate) enum DerivedMethod {
+    Clone(Needed),
+    Equality(Needed),
 }
 
 #[derive(Debug, PartialEq)]
@@ -201,12 +201,16 @@ impl Content {
         }
     }
 
-    pub(crate) fn method(&self, derived: Derived) -> Option<&DerivedMethod> {
+    pub(crate) fn needed(&self, derived: Derived) -> Option<&Needed> {
         let methods = match self {
             Content::Struct { methods, .. } | Content::Variants { methods, .. } => &methods[..],
             Content::Units(_) => &[],
         };
-        methods.iter().find(|method| method.derived == derived)
+        methods.iter().find_map(|method| match (method, derived) {
+            (DerivedMethod::Clone(needed), Derived::Clone)
+            | (DerivedMethod::Equality(needed), Derived::Equality) => Some(needed),
+            _ => None,
+        })
     }
 }
 

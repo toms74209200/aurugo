@@ -77,17 +77,13 @@ impl Support<'_> {
                 }
             }
             (Type::Defined(id, arguments), _) => {
-                let method = self.named.definitions[id.0].content.method(derived)?;
-                let functions = method
-                    .needed
-                    .functions()
-                    .into_iter()
-                    .map(|ParameterId(index)| {
-                        let argument = &arguments[index];
-                        (argument, self.derivation(derived, argument))
-                    });
+                let needed = self.named.definitions[id.0].content.needed(derived)?;
+                let functions = needed.functions().into_iter().map(|ParameterId(index)| {
+                    let argument = &arguments[index];
+                    (argument, self.derivation(derived, argument))
+                });
                 let functions: Vec<_> = functions.collect();
-                if matches!(method.needed, Needed::WithFunctions { .. })
+                if matches!(needed, Needed::WithFunctions { .. })
                     && functions.iter().all(|(_, by)| by.is_none())
                 {
                     return None;
@@ -232,25 +228,29 @@ impl Support<'_> {
             Content::Struct { fields, methods } => {
                 let fields = fields.iter();
                 let fields: Vec<_> = fields.map(|(field, ty)| (field.clone(), ty)).collect();
-                let methods = methods.iter().map(|method| {
-                    let functions = self.taken_by(method);
-                    let methods = match method.derived {
-                        Derived::Clone => go::Methods::Clone(vec![self.clone_method(of, &fields)]),
-                        Derived::Equality => {
-                            let mut scope = Scope::default();
-                            let [receiver, other] = ["a", "b"].map(|name| scope.introduce(name));
-                            let equal = self.equal_fields([&receiver, &other], &fields);
-                            let equal = AtLeastOne::new(equal);
-                            let equal = equal.map(|equal| joined(Logical::And, equal));
-                            let method = go::Method {
-                                of: of.clone(),
-                                receiver,
-                                body: vec![go::Statement::Return(equal)],
-                            };
-                            go::Methods::Equality(vec![go::EqualMethod { other, method }])
-                        }
-                    };
-                    go::DerivedMethods { functions, methods }
+                let methods = methods.iter().map(|method| match method {
+                    DerivedMethod::Clone(needed) => {
+                        let functions = self.taken_by(Derived::Clone, needed);
+                        let method = self.clone_method(of, &fields);
+                        let methods = go::Methods::Clone(vec![method]);
+                        go::DerivedMethods { functions, methods }
+                    }
+                    DerivedMethod::Equality(needed) => {
+                        let functions = self.taken_by(Derived::Equality, needed);
+                        let mut scope = Scope::default();
+                        let [receiver, other] = ["a", "b"].map(|name| scope.introduce(name));
+                        let equal = self.equal_fields([&receiver, &other], &fields);
+                        let equal = AtLeastOne::new(equal);
+                        let equal = equal.map(|equal| joined(Logical::And, equal));
+                        let method = go::Method {
+                            of: of.clone(),
+                            receiver,
+                            body: vec![go::Statement::Return(equal)],
+                        };
+                        let method = go::EqualMethod { other, method };
+                        let methods = go::Methods::Equality(vec![method]);
+                        go::DerivedMethods { functions, methods }
+                    }
                 });
                 methods.collect()
             }
@@ -266,33 +266,31 @@ impl Support<'_> {
                 });
                 let variants: Vec<_> = variants.collect();
                 let methods = methods.iter().map(|method| {
-                    let functions = self.taken_by(method);
                     let variants = variants.iter();
-                    let methods = match method.derived {
-                        Derived::Clone => {
+                    match method {
+                        DerivedMethod::Clone(needed) => {
+                            let functions = self.taken_by(Derived::Clone, needed);
                             let methods =
                                 variants.map(|(name, fields)| self.clone_method(name, fields));
-                            go::Methods::Clone(methods.collect())
+                            let methods = go::Methods::Clone(methods.collect());
+                            go::DerivedMethods { functions, methods }
                         }
-                        Derived::Equality => {
+                        DerivedMethod::Equality(needed) => {
+                            let functions = self.taken_by(Derived::Equality, needed);
                             let methods =
                                 variants.map(|(name, fields)| self.equal_variant(name, fields));
-                            go::Methods::Equality(methods.collect())
+                            let methods = go::Methods::Equality(methods.collect());
+                            go::DerivedMethods { functions, methods }
                         }
-                    };
-                    go::DerivedMethods { functions, methods }
+                    }
                 });
                 methods.collect()
             }
         }
     }
 
-    fn taken_by(&mut self, method: &DerivedMethod) -> Vec<(LocalName, go::Type)> {
-        let functions = method
-            .needed
-            .functions()
-            .into_iter()
-            .map(|id| (id, method.derived));
+    fn taken_by(&mut self, derived: Derived, needed: &Needed) -> Vec<(LocalName, go::Type)> {
+        let functions = needed.functions().into_iter().map(|id| (id, derived));
         let functions: PassedFunctions = functions.collect();
         self.taken(&mut Scope::default(), &functions)
     }
