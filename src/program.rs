@@ -279,32 +279,32 @@ impl Function {
 }
 
 #[derive(Debug, Clone, PartialEq)]
-pub(crate) enum Type {
+pub(crate) enum Type<P = ParameterId> {
     Bool,
     Integer(Integer),
     Float(Float),
     Char,
     Str,
     String,
-    Defined(TypeId, Vec<Rc<Type>>),
+    Defined(TypeId, Vec<Rc<Type<P>>>),
     Object(TraitId),
-    Parameter(ParameterId),
-    Reference(Rc<Type>),
-    MutableReference(Rc<Type>),
-    Box(Rc<Type>),
-    Option(Rc<Type>),
-    Result(Rc<Type>, Rc<Type>),
-    Vec(Rc<Type>),
-    Slice(Rc<Type>),
-    HashMap(Rc<Type>, Rc<Type>),
+    Parameter(P),
+    Reference(Rc<Type<P>>),
+    MutableReference(Rc<Type<P>>),
+    Box(Rc<Type<P>>),
+    Option(Rc<Type<P>>),
+    Result(Rc<Type<P>>, Rc<Type<P>>),
+    Vec(Rc<Type<P>>),
+    Slice(Rc<Type<P>>),
+    HashMap(Rc<Type<P>>, Rc<Type<P>>),
     Unit,
-    Tuple(AtLeastOne<Rc<Type>>),
+    Tuple(AtLeastOne<Rc<Type<P>>>),
     Function {
-        parameters: Vec<Rc<Type>>,
-        result: Option<Rc<Type>>,
+        parameters: Vec<Rc<Type<P>>>,
+        result: Option<Rc<Type<P>>>,
         effect: Effect,
     },
-    Iterator(Rc<Type>, Effect),
+    Iterator(Rc<Type<P>>, Effect),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -324,15 +324,17 @@ pub(crate) struct TooManyParts;
 
 impl Type {
     pub(crate) const MOST_PARTS: usize = 128;
+}
 
-    pub(crate) fn inside(self) -> Result<Rc<Type>, TooManyParts> {
-        match self.parts() <= Type::MOST_PARTS {
+impl<P> Type<P> {
+    pub(crate) fn inside(self) -> Result<Rc<Self>, TooManyParts> {
+        match self.parts() <= <Type>::MOST_PARTS {
             true => Ok(Rc::new(self)),
             false => Err(TooManyParts),
         }
     }
 
-    pub(crate) fn inside_of(&self) -> Vec<&Type> {
+    pub(crate) fn inside_of(&self) -> Vec<&Self> {
         match self {
             Type::Bool
             | Type::Integer(_)
@@ -359,18 +361,18 @@ impl Type {
         }
     }
 
-    pub(crate) fn given(&self, arguments: &[Rc<Type>]) -> Type {
-        let given = |ty: &Rc<Type>| Rc::new(ty.given(arguments));
+    pub(crate) fn given<Q>(&self, argument: &impl Fn(&P) -> Type<Q>) -> Type<Q> {
+        let given = |ty: &Rc<Self>| Rc::new(ty.given(argument));
         match self {
-            Type::Bool
-            | Type::Integer(_)
-            | Type::Float(_)
-            | Type::Char
-            | Type::Str
-            | Type::String
-            | Type::Object(_)
-            | Type::Unit => self.clone(),
-            Type::Parameter(id) => arguments[id.0].as_ref().clone(),
+            Type::Bool => Type::Bool,
+            Type::Integer(integer) => Type::Integer(*integer),
+            Type::Float(float) => Type::Float(*float),
+            Type::Char => Type::Char,
+            Type::Str => Type::Str,
+            Type::String => Type::String,
+            Type::Object(id) => Type::Object(*id),
+            Type::Unit => Type::Unit,
+            Type::Parameter(parameter) => argument(parameter),
             Type::Defined(id, inside) => Type::Defined(*id, inside.iter().map(given).collect()),
             Type::Tuple(parts) => Type::Tuple(parts.borrowed().map(given)),
             Type::Function {
@@ -394,6 +396,13 @@ impl Type {
         }
     }
 
+    fn parts(&self) -> usize {
+        let inside = self.inside_of().into_iter();
+        1 + inside.map(Type::parts).sum::<usize>()
+    }
+}
+
+impl Type {
     pub(crate) fn mentioned(&self) -> Vec<ParameterId> {
         match self {
             Type::Parameter(id) => vec![*id],
@@ -414,11 +423,6 @@ impl Type {
         });
         let inside = self.inside_of().into_iter();
         inside.fold(used, |used, ty| ty.with_library(used))
-    }
-
-    fn parts(&self) -> usize {
-        let inside = self.inside_of().into_iter();
-        1 + inside.map(Type::parts).sum::<usize>()
     }
 
     pub(crate) fn needs(&self, derived: Derived) -> Vec<Need> {
@@ -2117,6 +2121,14 @@ mod tests {
         };
         let cases = [
             (Type::Bool, Type::Bool),
+            (Type::Integer(Integer::U16), Type::Integer(Integer::U16)),
+            (Type::Float(Float::F32), Type::Float(Float::F32)),
+            (Type::Char, Type::Char),
+            (Type::Str, Type::Str),
+            (Type::String, Type::String),
+            (Type::Object(TraitId(3)), Type::Object(TraitId(3))),
+            (Type::Unit, Type::Unit),
+            (Type::Box(second()), Type::Box(char())),
             (Type::Parameter(ParameterId(0)), Type::Bool),
             (Type::Parameter(ParameterId(1)), Type::Char),
             (
@@ -2150,7 +2162,11 @@ mod tests {
             ),
         ];
         for (ty, expected) in cases {
-            assert_eq!(ty.given(&[bool(), char()]), expected, "{ty:?}");
+            assert_eq!(
+                ty.given(&|id| [Type::Bool, Type::Char][id.0].clone()),
+                expected,
+                "{ty:?}"
+            );
         }
     }
 }

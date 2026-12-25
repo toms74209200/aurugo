@@ -82,7 +82,10 @@ impl Items<'_> {
                     let itself = std::iter::once(ty.clone());
                     let outside: Vec<_> = outside.iter().cloned().chain(itself).collect();
                     let fields = fields.iter().map(|field| {
-                        let value = self.default(field.ty.given(arguments), &outside)?;
+                        let value = self.default(
+                            field.ty.given(&|id| arguments[id.0].as_ref().clone()),
+                            &outside,
+                        )?;
                         Ok((field.stored.clone(), value))
                     });
                     Kind::Struct {
