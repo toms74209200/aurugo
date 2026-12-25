@@ -167,8 +167,7 @@ expect "missing file" 1 "missing.rs: No such file or directory (os error 2)" mis
 [ ! -e out ] || fail "missing file: the output directory is created"
 
 expect "output directory below a file" 1 "supported.rs: Not a directory (os error 20)" supported.rs occupied/out
-unmarked='without a mark of aurugo; remove it to let aurugo write its own'
-refuse "output file taken by a directory" "supported.rs: \`supported.go\` is to be generated from \"../supported.rs\", but the output directory has one $unmarked" supported.rs blocked
+refuse "output file taken by a directory" 'supported.rs: `supported.go` is to be generated from "../supported.rs", but the output directory has one without a mark of aurugo; remove it to let aurugo write its own' supported.rs blocked
 mkdir -p long/out || exit 2
 long="long/$(repeat ./ 2033)out"
 expect "output directory before a failure" 0 "" supported.rs long/out
@@ -270,26 +269,22 @@ after=$(checksums out/p) || exit 2
 [ "$after" = "$before" ] || fail "same root in other spellings: the files are changed"
 files "same root in other spellings" out/p "${all[@]}"
 
-foreign() {
-	refuse "$1" "b.rs: \`${2##*/}\` is to be generated $3, but the output directory has one $unmarked" b.rs "${2%/*}"
-}
-from='from "../../b.rs"'
 mkdir -p out/plain out/empty out/bytes out/link out/dangling out/shared out/unreadable out/stale || exit 2
 printf 'package plain\n' >out/plain/b.go || exit 2
-foreign "Go file without a mark" out/plain/b.go "$from"
+refuse "Go file without a mark" 'b.rs: `b.go` is to be generated from "../../b.rs", but the output directory has one without a mark of aurugo; remove it to let aurugo write its own' b.rs out/plain
 printf '' >out/empty/b.go || exit 2
-foreign "empty file" out/empty/b.go "$from"
+refuse "empty file" 'b.rs: `b.go` is to be generated from "../../b.rs", but the output directory has one without a mark of aurugo; remove it to let aurugo write its own' b.rs out/empty
 printf '\xff\n' >out/bytes/b.go || exit 2
-foreign "file outside Unicode" out/bytes/b.go "$from"
+refuse "file outside Unicode" 'b.rs: `b.go` is to be generated from "../../b.rs", but the output directory has one without a mark of aurugo; remove it to let aurugo write its own' b.rs out/bytes
 sed 's/^package .*/package link/' out/module/b.go >target.go || exit 2
 ln -s ../../target.go out/link/b.go || exit 2
-foreign "link to a file with the mark" out/link/b.go "$from"
+refuse "link to a file with the mark" 'b.rs: `b.go` is to be generated from "../../b.rs", but the output directory has one without a mark of aurugo; remove it to let aurugo write its own' b.rs out/link
 grep -q '^package link$' target.go || fail "link to a file with the mark: the file is changed"
 ln -s ../../missing.go out/dangling/b.go || exit 2
-foreign "link to a missing file" out/dangling/b.go "$from"
+refuse "link to a missing file" 'b.rs: `b.go` is to be generated from "../../b.rs", but the output directory has one without a mark of aurugo; remove it to let aurugo write its own' b.rs out/dangling
 [ ! -e missing.go ] || fail "link to a missing file: the file is created"
 printf 'package shared\n' >out/shared/aurugo-integer.go || exit 2
-foreign "shared file without a mark" out/shared/aurugo-integer.go "for every file translated into this directory"
+refuse "shared file without a mark" 'b.rs: `aurugo-integer.go` is to be generated for every file translated into this directory, but the output directory has one without a mark of aurugo; remove it to let aurugo write its own' b.rs out/shared
 
 for place in unreadable/b.go stale/other.go; do
 	name="file that cannot be read, $place"
