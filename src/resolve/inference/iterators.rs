@@ -185,6 +185,7 @@ mod tests {
             ("let b = v.iter().sum::<u8>();", byte),
             ("let b: u8 = v.iter().sum();", byte),
             ("let b = v.iter().sum(); k(b);", byte),
+            ("let b = n(&v.iter().map(|a| 1).collect::<Vec<_>>());", long),
             ("let b = v.iter().sum::<_>(); k(b);", byte),
             (
                 "let mut c = Vec::new(); let b: u8 = c.iter().copied().sum(); c.push(&b);",
@@ -231,11 +232,11 @@ mod tests {
         ];
         for (body, expected) in cases {
             let source = format!(
-                "fn k(a: u8) {{}} fn l(a: u64) {{}} fn m(a: &Vec<u64>) {{}}
+                "fn k(a: u8) {{}} fn l(a: u64) {{}} fn m(a: &Vec<u64>) {{}} fn n(a: &[u64]) -> u64 {{ 1 }}
                 fn f(v: Vec<u8>, w: Vec<(bool, u64)>) {{ {body} }}"
             );
             let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
-            let mut locals = program.functions[3].locals.iter();
+            let mut locals = program.functions[4].locals.iter();
             let b = locals.rfind(|local| local.name == "b").unwrap();
             assert_eq!(b.ty, Type::Integer(expected), "{body}");
         }
@@ -334,6 +335,7 @@ mod tests {
             "v.iter().map(\n1);",
             "v.iter().filter(|a|\n1);",
             "let a: u16 = v.iter()\n.sum();",
+            "let a: u8 =\nv.iter().map(|a| 1).sum::<u64>();",
             "let a: bool = v.iter()\n.sum();",
             "w.iter()\n.sum::<u8>();",
             "let a: Vec<u8> = v.iter()\n.collect();",
