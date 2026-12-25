@@ -6,6 +6,7 @@ mod decimal;
 mod error;
 mod file_name;
 mod go;
+mod integers;
 mod library;
 mod lower;
 mod modules;

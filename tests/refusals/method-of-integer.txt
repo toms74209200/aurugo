@@ -1,1 +1,1 @@
-line 2: unsupported: method of an integer `pow`
+line 2: unsupported: method of an integer `isqrt`

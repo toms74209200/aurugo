@@ -2,6 +2,7 @@ mod closures;
 mod conditions;
 mod defaults;
 mod fitting;
+mod integers;
 mod matching;
 mod messages;
 mod methods;
@@ -15,6 +16,7 @@ use std::collections::{HashMap, HashSet};
 
 use crate::at_least_one::AtLeastOne;
 use crate::error::{Error, Reason};
+use crate::integers::{Declared, IntegerConstant};
 use crate::library::Constructor;
 use crate::names::ExportedName;
 use crate::primitive::{
@@ -1485,6 +1487,20 @@ impl<'a> Inference<'a> {
             syntax::Fields::Unit | syntax::Fields::Tuple(_) => Namespace::Values,
         };
         if let PathTarget::Inside(item, of) = self.types().target(namespace, path)
+            && let syntax::Fields::Unit = fields
+            && path.last.arguments.is_empty()
+            && let Some(constant) = IntegerConstant::named(&path.last.name.text)
+            && let Some(Type::Integer(of)) =
+                type_of_item(self.types(), &item, &of.name, &of.arguments)?
+        {
+            let ty = Inferred::Value(Value::Integer(match constant {
+                IntegerConstant::Extreme(_) => of,
+                IntegerConstant::Bits => Integer::U32,
+            }));
+            let kind = Kind::IntegerConstant { constant, of };
+            return Ok(Expr { ty, kind });
+        }
+        if let PathTarget::Inside(item, of) = self.types().target(namespace, path)
             && let syntax::Fields::Tuple(arguments) = fields
             && path.last.arguments.is_empty()
         {
@@ -1553,6 +1569,17 @@ impl<'a> Inference<'a> {
                 {
                     let ty = self.unknowns.declared(line, &ty, Within::Function);
                     return Ok(self.default(line, ty));
+                }
+                (NamedItem::Library(_), name, [receiver, arguments @ ..])
+                    if let Some(declared) = Declared::named(name)
+                        && let Some(Type::Integer(integer)) =
+                            type_of_item(self.types(), &item, &of.name, &of.arguments)? =>
+                {
+                    let of = self.unknowns.integer(Some(integer));
+                    let itself = Inferred::Value(Value::OpenInteger(of));
+                    let receiver = self.typed(receiver, itself)?;
+                    let method = (declared, &path.last.name);
+                    return self.method_of_integer(method, (receiver, of), arguments);
                 }
                 (NamedItem::Library(library), "from", [text]) if library == "String" => {
                     let receiver = Box::new(self.expr(text, None)?);

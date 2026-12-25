@@ -2,6 +2,7 @@ use std::cmp::Reverse;
 
 use crate::at_least_one::AtLeastOne;
 use crate::error::{Error, Reason};
+use crate::integers;
 use crate::primitive::{Arithmetic, Derived};
 use crate::program::{
     ArgumentId, Call, Callee, Change, ChangingCall, Expr, Invoked, Kind, Lookup, Message, Piece,
@@ -148,13 +149,40 @@ impl<'a> Inference<'a> {
             });
         }
         let written = self.method_by_name(line, &steps, name)?;
+        let of_integer = match (steps.value, written_types) {
+            (Value::Integer(integer), []) => integers::Declared::named(name)
+                .map(|declared| (declared, self.unknowns.integer(Some(integer)))),
+            (Value::OpenInteger(of), []) => {
+                integers::Declared::named(name).map(|declared| (declared, of))
+            }
+            _ => None,
+        };
+        if let (Some((integers::Declared::Ord(_), _)), [_, ..]) =
+            (&of_integer, steps.layers.as_slice())
+        {
+            let construct = "method of a reference or a Box";
+            let name = name.to_string();
+            let reason = Reason::Meaning { construct, name };
+            return Err(Error { line, reason });
+        }
         let receiver = match (&written, name, arguments) {
             (None, "clone" | "into", []) => self.behind(receiver),
             _ => self.innermost(receiver.itself()),
         };
-        self.on(line, receiver, |inference, receiver| match written {
-            Some(written) => inference.called_on(line, method, receiver, written, arguments),
-            None => inference.method_of((receiver, read_before), method, arguments, expected),
+        self.on(line, receiver, |inference, receiver| {
+            match (written, of_integer) {
+                (Some(written), _) => {
+                    inference.called_on(line, method, receiver, written, arguments)
+                }
+                (None, Some((declared, of))) => {
+                    let method = (declared, &method.name);
+                    let called = inference.method_of_integer(method, (receiver, of), arguments)?;
+                    Ok(called.into())
+                }
+                (None, None) => {
+                    inference.method_of((receiver, read_before), method, arguments, expected)
+                }
+            }
         })
     }
 

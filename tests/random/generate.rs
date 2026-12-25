@@ -346,6 +346,8 @@ const WIDTHS: [&str; 10] = [
     "u8", "i8", "u16", "i16", "u32", "i32", "u64", "i64", "usize", "isize",
 ];
 
+const SIGNED_WIDTHS: [&str; 5] = ["i8", "i16", "i32", "i64", "isize"];
+
 const LIMITS: [i32; 8] = [i32::MIN, i32::MIN + 2, -1, 0, 1, 2, i32::MAX - 2, i32::MAX];
 
 const WAY: &str = "\
@@ -3987,6 +3989,97 @@ impl Generator {
         }
     }
 
+    fn method_of_integer(
+        &mut self,
+        ty: Type,
+        literals: Literals,
+        scope: &Scope,
+        depth: u32,
+    ) -> String {
+        let (written, typed) = (ty.in_rust(), Literals::TypedByContext);
+        if ty == Type::Bool && self.below(4) > 0 {
+            self.calls += 1;
+            let call = self.calls;
+            let value = self.method_of_integer(Type::I64, typed, scope, depth);
+            return format!("(trace_i64({call}, {value}) > 3)");
+        }
+        let signed = self.one_of(&SIGNED_WIDTHS);
+        let width = self.one_of(&WIDTHS);
+        let [first, second] = [(); 2].map(|()| {
+            let from = self.one_of(&Type::INTEGERS);
+            let value = self.expr(from, Literals::WithSuffix, scope, depth);
+            format!("{{ let value: {} = {value}; value }}", from.in_rust())
+        });
+        if ty == Type::Bool {
+            let method = self.one_of(&["is_positive", "is_negative"]);
+            return match self.below(2) {
+                0 => format!("({first} as {signed}).{method}()"),
+                _ => format!("{signed}::{method}({first} as {signed})"),
+            };
+        }
+        match self.below(11) {
+            0 => format!("{written}::{}", self.one_of(&["MAX", "MIN"])),
+            1 => {
+                let constant = self.one_of(&["MAX", "MIN", "BITS"]);
+                format!("({width}::{constant} as {written})")
+            }
+            2 | 3 => {
+                let receiver = self.expr(ty, literals, scope, depth);
+                let method = self.one_of(&["min", "max"]);
+                let argument = self.expr(ty, typed, scope, depth);
+                format!("({receiver}).{method}({argument})")
+            }
+            4 => {
+                let [value, lowest, highest] =
+                    [(); 3].map(|()| self.expr(ty, typed, scope, depth.min(1)));
+                match self.below(4) {
+                    0 => format!("{written}::clamp({value}, {lowest}, {highest})"),
+                    _ => format!(
+                        "{written}::clamp({value}, ({lowest}).min(50), ({highest}).max(50))"
+                    ),
+                }
+            }
+            9 => {
+                let method = self.one_of(&["div_euclid", "rem_euclid"]);
+                let divisor = self.one_of(&[-7, -7, -3, -1, 0, 3, 7]);
+                let not = self.one_of(&["", "!", "!"]);
+                format!("(({not}({first} as {signed})).{method}({divisor}) as {written})")
+            }
+            10 => format!(
+                "{{ let value = ({first} as {width}).abs_diff({second} as {width}); \
+                 value as {written} }}"
+            ),
+            5 => {
+                let method = self.one_of(&["div_euclid", "rem_euclid", "abs_diff"]);
+                match self.below(2) {
+                    0 => {
+                        format!("(({first} as {width}).{method}({second} as {width}) as {written})")
+                    }
+                    _ => format!(
+                        "({width}::{method}({first} as {width}, {second} as {width}) as {written})"
+                    ),
+                }
+            }
+            6 => {
+                let exponent = self.one_of(&["& 3", "& 7 | 2", "& 7 | 2", "& 64"]);
+                format!("(({first} as {width}).pow({second} as u32 {exponent}) as {written})")
+            }
+            7 => {
+                let method = self.one_of(&["abs", "signum"]);
+                format!("(({first} as {signed}).{method}() as {written})")
+            }
+            _ => {
+                let method = self.one_of(&[
+                    "count_ones",
+                    "count_zeros",
+                    "leading_zeros",
+                    "trailing_zeros",
+                ]);
+                format!("(({first} as {width}).{method}() as {written})")
+            }
+        }
+    }
+
     fn mask(&mut self, ty: Type, literals: Literals) -> String {
         let (width, values): (u32, &[&str]) = match ty {
             Type::U8 => (8, &["1", "3", "255"]),
@@ -4130,6 +4223,9 @@ impl Generator {
             && let Some(inside) = self.unboxed(ty, scope, depth)
         {
             return inside;
+        }
+        if self.below(8) == 0 && (ty == Type::Bool || Type::INTEGERS.contains(&ty)) {
+            return self.method_of_integer(ty, literals, scope, depth);
         }
         if self.below(12) == 0
             && let Some(called) = self.generic_call(ty, scope, depth.min(2))
@@ -4669,6 +4765,9 @@ impl Generator {
                 vec!["Ok".to_string()]
             }
             (Type::Tuple(from), Type::Tuple(to)) if from == to => vec![format!("rebuilt_t{to}")],
+            (Type::I8 | Type::I32 | Type::I64, to) if from == to => {
+                vec!["unchanged".to_string(), format!("{}::abs", to.in_rust())]
+            }
             (from, to) if from == to => vec!["unchanged".to_string()],
             _ => vec![],
         };

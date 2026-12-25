@@ -817,6 +817,7 @@ impl Lowering<'_, '_> {
         match (&lifted.value, is_bound) {
             (
                 go::Expr::Integer { .. }
+                | go::Expr::Named(_)
                 | go::Expr::Float(_)
                 | go::Expr::Character(_)
                 | go::Expr::Struct { .. },
