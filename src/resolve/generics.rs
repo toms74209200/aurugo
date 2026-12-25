@@ -840,6 +840,43 @@ mod tests {
                 "less",
             ),
             (
+                "fn g(a: &dyn D) { a.g::<u8>(); }",
+                "number of type arguments for",
+                "g",
+            ),
+            (
+                "fn g<T: D>(a: &T) { D::g::<u8>(a); }",
+                "number of type arguments for",
+                "g",
+            ),
+            ("fn g(a: &dyn D) { D::<u8>::g(a); }", "type", "D"),
+            (
+                "fn g(a: P<u8>) { <P<u8> as F<u8>>::f(&a); }",
+                "path",
+                "F::f",
+            ),
+            ("fn g<T: D>(a: &T) { T::<u8>::g(a); }", "type", "T"),
+            (
+                "fn g() { m::<u8>::h(); } mod m { pub fn h() {} }",
+                "type",
+                "m",
+            ),
+            (
+                "fn g(a: Option<u8>) { a.ok_or::<u64>(1); }",
+                "type arguments of the method",
+                "ok_or",
+            ),
+            (
+                "fn g(a: Box<u8>) { a.as_ref::<u8>(); }",
+                "type arguments of the method",
+                "as_ref",
+            ),
+            (
+                "fn g() { String::from::<u8>(\"\"); }",
+                "type arguments after",
+                "from",
+            ),
+            (
                 "fn g() { None::<u8, u8>; }",
                 "number of type arguments for",
                 "Option",

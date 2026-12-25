@@ -49,7 +49,7 @@ struct Own<'a> {
 enum PathTarget<'a, 'p> {
     Item(NamedItem<'a>),
     Inside(NamedItem<'a>, &'p syntax::NamedType),
-    OfImplementor(NamedItem<'a>, &'p syntax::Type),
+    OfImplementor(NamedItem<'a>, &'p syntax::NamedType, &'p syntax::Type),
     OfParameter(ParameterId),
 }
 
@@ -75,13 +75,13 @@ impl<'a> Types<'a> {
             None => return whole(),
             Some(syntax::PathOwner::Named(of)) => of,
             Some(syntax::PathOwner::Implementor { ty, implemented }) => {
-                return PathTarget::OfImplementor(self.item(&implemented.name), ty);
+                return PathTarget::OfImplementor(self.item(&implemented.name), implemented, ty);
             }
         };
         match (self.parameter(&of.name), self.item(&of.name)) {
-            (Some(id), _) => PathTarget::OfParameter(id),
-            (None, NamedItem::Module(_)) => whole(),
-            (None, item) => PathTarget::Inside(item, of),
+            (Some(id), _) if of.arguments.is_empty() => PathTarget::OfParameter(id),
+            (_, NamedItem::Module(_)) if of.arguments.is_empty() => whole(),
+            (_, item) => PathTarget::Inside(item, of),
         }
     }
 

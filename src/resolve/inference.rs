@@ -848,11 +848,13 @@ impl<'a> Inference<'a> {
                 let functions = AtLeastOne::new(self.functions_of_type(ty, name))?;
                 ByPath::OfType(ty, functions, of)
             }
-            PathTarget::Inside(NamedItem::Trait(id), _) => {
+            PathTarget::Inside(NamedItem::Trait(id), of) if of.arguments.is_empty() => {
                 self.items.methods.get(&(id, name))?;
                 ByPath::OfTrait(id, None)
             }
-            PathTarget::OfImplementor(NamedItem::Trait(id), written) => {
+            PathTarget::OfImplementor(NamedItem::Trait(id), of, written)
+                if of.arguments.is_empty() =>
+            {
                 self.items.methods.get(&(id, name))?;
                 ByPath::OfTrait(id, Some(written))
             }
@@ -893,7 +895,14 @@ impl<'a> Inference<'a> {
         called: &syntax::Segment,
         (target, of): (CalledFunction<'a>, Option<Inferred>),
     ) -> Result<(Within, Invoked<Inferred>), Error> {
+        let misfit = || {
+            let construct = "number of type arguments for";
+            let name = called.name.text.clone();
+            let reason = Reason::Meaning { construct, name };
+            Err(Error { line, reason })
+        };
         let (declared, owner) = match target {
+            CalledFunction::OfTrait(_) if !called.arguments.is_empty() => return misfit(),
             CalledFunction::OfTrait(method) => {
                 return Ok((Within::Function, Invoked::Plain(method.header.name.clone())));
             }
@@ -924,10 +933,7 @@ impl<'a> Inference<'a> {
             .skip(owner.map_or(0, |owner| owner.of.parameters.len()));
         let own: Vec<Inferred> = own.collect();
         if !called.arguments.is_empty() && called.arguments.len() != own.len() {
-            let construct = "number of type arguments for";
-            let name = called.name.text.clone();
-            let reason = Reason::Meaning { construct, name };
-            return Err(Error { line, reason });
+            return misfit();
         }
         for (written, slot) in called.arguments.iter().zip(own) {
             let written = ty(self.types, written)?;
@@ -1463,6 +1469,7 @@ impl<'a> Inference<'a> {
         };
         if let PathTarget::Inside(item, of) = self.types.target(namespace, path)
             && let syntax::Fields::Tuple(arguments) = fields
+            && path.last.arguments.is_empty()
         {
             let last = path.last.name.text.as_str();
             match (&item, last, arguments.as_slice()) {

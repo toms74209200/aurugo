@@ -134,7 +134,10 @@ impl<'a> Inference<'a> {
         let read_before = self.reads.len();
         let receiver = self.receiver(receiver)?;
         let steps = self.unknowns.steps(receiver.expr().ty);
-        if let ("as_ref" | "as_mut", [], boxes @ 1..) = (name, arguments, steps.boxes()) {
+        let written_types = method.arguments.as_slice();
+        if let ("as_ref" | "as_mut", [], [], boxes @ 1..) =
+            (name, written_types, arguments, steps.boxes())
+        {
             let inside = self.behind_boxes(boxes - 1, receiver.itself());
             return self.on(line, inside, |inference, inside| {
                 let borrowed = match name {
@@ -168,6 +171,9 @@ impl<'a> Inference<'a> {
             let reason = Reason::Meaning { construct, name };
             Error { line, reason }
         };
+        if !method.arguments.is_empty() {
+            return Err(unsupported("type arguments of the method"));
+        }
         let changed = |inference: &mut Self, receiver| {
             let place = inference.changed_inside(receiver);
             place.ok_or_else(|| unsupported("target of the method"))
