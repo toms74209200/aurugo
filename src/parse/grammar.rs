@@ -873,16 +873,12 @@ fn type_in_parentheses(input: Input<'_>) -> Parsed<'_, Type> {
     sequence(parts, |(line, parts)| grouped(line, parts))(input)
 }
 
-fn omitted<'a>(build: impl Fn(usize) -> Type) -> impl Parser<'a, Type> {
-    sequence((line, keyword("_")), move |(line, ())| build(line))
-}
-
 fn ty(input: Input<'_>) -> Parsed<'_, Type> {
     either((
         reference,
         map(object, Type::Object),
         type_in_parentheses,
-        omitted(|line| Type::Omitted { line }),
+        sequence((line, keyword("_")), |(line, ())| Type::Omitted { line }),
         named_type(|named| Type::Value(Box::new(named))),
     ))(input)
 }
@@ -960,7 +956,9 @@ fn referred(input: Input<'_>) -> Parsed<'_, Type> {
         slice,
         tuple_behind_reference,
         map(object, Type::ReferenceToObject),
-        omitted(|line| Type::ReferenceToOmitted { line }),
+        sequence((line, keyword("_")), |(line, ())| {
+            Type::ReferenceToOmitted { line }
+        }),
         named_type(|named| Type::Reference(Box::new(named))),
     ));
     expecting("a name", referred)(input)
