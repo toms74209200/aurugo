@@ -411,13 +411,6 @@ impl Type {
         inside.fold(used, |used, ty| ty.with_library(used))
     }
 
-    pub(crate) fn boxed(&self) -> Option<&Type> {
-        match self {
-            Type::Box(inside) if !matches!(**inside, Type::Object(_)) => Some(inside),
-            _ => None,
-        }
-    }
-
     fn parts(&self) -> usize {
         let inside = self.inside_of().into_iter();
         1 + inside.map(Type::parts).sum::<usize>()
@@ -426,8 +419,9 @@ impl Type {
     pub(crate) fn needs(&self, derived: Derived) -> Vec<Need> {
         match (self, derived) {
             (Type::Reference(_) | Type::Slice(_), Derived::Clone) => Vec::new(),
-            (Type::Vec(_) | Type::HashMap(..) | Type::Slice(_), _) => vec![Need::Storage],
-            (ty, _) if ty.boxed().is_some() => vec![Need::Storage],
+            (Type::Box(_) | Type::Vec(_) | Type::HashMap(..) | Type::Slice(_), _) => {
+                vec![Need::Storage]
+            }
             _ => {
                 let own = match self {
                     Type::Defined(id, _) => Some(Need::Definition(*id)),

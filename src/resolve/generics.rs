@@ -798,6 +798,7 @@ mod tests {
             ),
             ("fn g<T>(a: T) { key(a); }", "key of a HashMap", "T"),
             ("fn g(a: Vec<u8>) { key(a); }", "key of a HashMap", "Vec"),
+            ("fn g(a: Box<u8>) { key(a); }", "key of a HashMap", "Box"),
             ("fn g(a: bool) { less(a); }", "ordering of", "bool"),
             ("fn g(a: (u8, u8)) { less(a); }", "ordering of", "(_, _)"),
             ("fn g(a: ()) { less(a); }", "ordering of", "()"),

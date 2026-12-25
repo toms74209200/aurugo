@@ -240,15 +240,10 @@ impl Inference<'_> {
         self.behind(self.behind_boxes(0, expr).into())
     }
 
-    fn is_reference(&self, ty: Inferred) -> bool {
-        self.expects_shared(ty) || self.is_mutable(ty)
-    }
-
     pub(super) fn is_behind_more_boxes(&self, found: Inferred, expected: Inferred) -> bool {
         let steps = self.unknowns.steps(expected);
         !matches!(steps.value, Value::Open(_))
-            && self.is_reference(found)
-            && self.is_reference(expected)
+            && !matches!(self.unknowns.found(found), Inferred::Value(_))
             && self.unknowns.steps(found).boxes() > steps.boxes()
     }
 
@@ -791,6 +786,10 @@ mod tests {
             ("let c: &mut u8 = &mut a;", true),
             ("let c: &mut u8 = b.a.as_mut();", true),
             ("let c: &str = &t; let e: &[u8] = &v;", true),
+            ("let c: &mut S = b;", true),
+            ("let c = g(&a); let e: Box<u8> = c;", true),
+            ("let c: &u8 = a;", false),
+            ("let c: u8 = &a;", false),
             ("let c: &bool = &a;", false),
             ("let c: &Box<bool> = &a;", false),
             ("let c: &Box<Box<u8>> = &a;", false),
@@ -802,6 +801,7 @@ mod tests {
         for (body, is_resolved) in cases {
             let source = format!(
                 "struct S {{ a: Box<u8> }}
+                fn g<T: Clone>(a: &T) -> T {{ a.clone() }}
                 fn f(mut a: Box<u8>, b: &mut Box<S>, d: Box<Box<u8>>, t: Box<String>, v: Box<Vec<u8>>) {{ {body} }}"
             );
             let program = resolve(&parse(0, &source).unwrap().items.into());

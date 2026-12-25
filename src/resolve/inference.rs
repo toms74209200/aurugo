@@ -2571,6 +2571,11 @@ mod tests {
             ("let b: Box<dyn T> = Box::<S>::new(s);", true),
             ("let b = Box::new(s); let c: Box<dyn T> = b;", true),
             ("let b: Box<dyn T> = a;", true),
+            ("let b: Box<dyn T> = p;", true),
+            (
+                "let b = |c| { let d = Box::new(c); let e: Box<dyn T> = d; let g: S = c; }; b(s);",
+                true,
+            ),
             ("let b: Vec<Box<dyn T>> = vec![a, Box::new(s)];", true),
             (
                 "let b = |c| { let d = Box::new(c); let e: Box<dyn T> = d; }; b(s);",
@@ -2591,7 +2596,7 @@ mod tests {
         ];
         for (body, is_resolved) in cases {
             let source = format!(
-                "trait T {{}} struct S; impl T for S {{}} fn f(s: S, a: Box<S>, c: Box<dyn T>) {{ {body} }}"
+                "trait T {{}} struct S; impl T for S {{}} fn f<P: T>(s: S, a: Box<S>, c: Box<dyn T>, p: Box<P>) {{ {body} }}"
             );
             let program = resolve(&parse(0, &source).unwrap().items.into());
             assert_eq!(program.is_ok(), is_resolved, "{body}: {program:?}");

@@ -3160,6 +3160,14 @@ mod tests {
             (*pointee(), "*a"),
             (Expr::Pointee(Box::new(field())), "*a.value"),
             (
+                Expr::Pointee(Box::new(Expr::Binary {
+                    operator: Operator::Equality(Equality::Equal),
+                    left: pointee(),
+                    right: pointee(),
+                })),
+                "*(*a == *a)",
+            ),
+            (
                 Expr::Field {
                     receiver: Box::new(Expr::Pointee(Box::new(field()))),
                     field: Member::Exported(name.clone()),

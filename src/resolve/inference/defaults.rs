@@ -243,6 +243,7 @@ mod tests {
             ("let a: H<S> = Default::default();", "default of", "S"),
             ("let a: Box<S> = Default::default();", "default of", "S"),
             ("let a: B = Default::default();", "default of", "B"),
+            ("let a: C = Default::default();", "default of", "C"),
             (
                 "let a: Result<u8, u8> = Default::default();",
                 "default of",
@@ -255,12 +256,13 @@ mod tests {
         for (statement, construct, name) in cases {
             let source = format!(
                 "struct S; #[derive(Default)] enum E {{ A }} #[derive(Default)] struct B {{ a: (u8, Box<B>) }} #[derive(Default)] struct H<T> {{ a: T }}
+                #[derive(Default)] struct C {{ a: Box<H<C>> }}
                 fn f() {{\n{statement} }}"
             );
             let name = name.to_string();
             let reason = Reason::Meaning { construct, name };
             let found = resolve(&parse(0, &source).unwrap().items.into());
-            assert_eq!(found, Err(Error { line: 3, reason }), "{statement}");
+            assert_eq!(found, Err(Error { line: 4, reason }), "{statement}");
         }
     }
 }

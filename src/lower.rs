@@ -4982,6 +4982,22 @@ mod tests {
                 _ = c",
             ),
             (
+                "mut n: u8",
+                "let a = n > 1 && *Box::new({ n += 1; n > 2 });",
+                "var a bool
+                if n > 1 {
+                var value bool
+                {
+                n = add(n, 1)
+                value = n > 2
+                }
+                a = *new(value)
+                } else {
+                a = false
+                }
+                _ = a",
+            ),
+            (
                 "a: Box<S>",
                 "let c = S { n: 1, ..*a };",
                 "var value S = *a

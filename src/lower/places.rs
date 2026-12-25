@@ -384,14 +384,9 @@ impl Lowering<'_, '_> {
         let target = go::Expr::from(&opened.target);
         let (callee, first) = match call.position {
             Position::BeforeName => {
-                let of_root = match &self.locals[place.root.local().0].ty {
-                    Type::MutableReference(of) => of,
-                    of => of,
-                };
                 let receiver = Box::new(match place.steps.last() {
-                    None => self.called_on(of_root, target),
                     Some(Step::Unboxed(inside)) => self.called_on(inside, target),
-                    Some(Step::Field(..) | Step::Element(_)) => target,
+                    _ => target,
                 });
                 (go::Callee::Method { receiver, method }, None)
             }
@@ -586,8 +581,9 @@ impl Lowering<'_, '_> {
         mut steps: Vec<Settled<'_>>,
         value: go::Expr,
     ) -> Vec<go::Statement> {
-        let into_box =
-            steps.pop_if(|step| matches!(step, Settled::Field(..)) && !step.is_in_place());
+        let into_box = steps.pop_if(
+            |step| matches!(step, Settled::Field(field, _) if field.storage == Storage::Boxed),
+        );
         let opened = self.opened(place, steps);
         let (place, value) = match into_box {
             Some(Settled::Field(field, _)) => {
@@ -1641,6 +1637,20 @@ mod tests {
                 **b = d",
             ),
             (
+                "a: &mut S, b: &mut Box<S>",
+                "x(a.i(), &mut *b); l(b).j(); l(b).b = Box::new(1);",
+                "X(a.I(), *b)
+                {
+                var value **S = L(b)
+                (*value).J()
+                }
+                {
+                var value *uint8 = new(uint8(1))
+                var value2 **S = L(b)
+                (*value2).B = value
+                }",
+            ),
+            (
                 "mut a: Vec<Box<u8>>, mut b: Box<Vec<u8>>",
                 "*a[0] = 1; b[0] = 2; b.push(b[1]); *a[1] += b[0]; b.clear();",
                 "*a[0] = 1
@@ -1704,8 +1714,9 @@ mod tests {
         ];
         for (parameters, body, expected) in cases {
             let source = format!(
-                "struct S {{ n: u8, b: Box<u8>, c: (Box<u8>, u8) }} impl S {{ fn i(&self) {{}} fn j(&mut self) {{}} fn k(self) {{}} }}
+                "struct S {{ n: u8, b: Box<u8>, c: (Box<u8>, u8) }} impl S {{ fn i(&self) -> u8 {{ 1 }} fn j(&mut self) {{}} fn k(self) {{}} }}
                 fn r(a: &S) {{}} fn u(a: &mut S) {{}} fn v(a: &mut Box<S>) {{}} fn w(a: &mut u8) -> u8 {{ *a }}
+                fn x(a: u8, b: &mut S) {{}} fn l(a: &mut Box<S>) -> &mut Box<S> {{ a }}
                 fn f({parameters}) {{ {body} }}"
             );
             let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();

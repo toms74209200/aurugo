@@ -326,6 +326,7 @@ mod tests {
             ("format!(\"{b}\")", "&t"),
             ("format!(\"{b}\")", "Box::new(n)"),
             ("b == b", "Box::new(s)"),
+            ("{ let d = Box::new(b); format!(\"{d}\") }", "n"),
             ("format!(\"{b}\")", "true"),
             ("format!(\"{:b$}\", s)", "s.len()"),
         ];

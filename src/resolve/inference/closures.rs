@@ -675,6 +675,11 @@ mod tests {
                 in_box,
                 "b",
             ),
+            (
+                "let mut b = Box::new((n, 1)); let a =\n|| b.0; loop { a(); let mut c = || b.1 = 2; c(); }",
+                in_box,
+                "b",
+            ),
             ("let a = Box::new(n);\na();", "call of a Box", "a"),
             ("let a = || n;\na.b();", "method of a closure", "b"),
             ("let a = || n;\na.b;", "field of a closure", "b"),

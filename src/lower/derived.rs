@@ -101,8 +101,8 @@ impl Support<'_> {
                 }
             }
             (Type::Reference(to), Derived::Equality) => return self.derivation(derived, to),
-            (Type::Box(_), _) => {
-                let inside = self.passed(derived, of.boxed()?);
+            (Type::Box(inside), _) => {
+                let inside = self.passed(derived, inside);
                 go::Derivation::Parts(go::Whole::Box(Box::new(inside)))
             }
             (Type::Option(value), _) => {
@@ -854,6 +854,24 @@ mod tests {
                 "func (a A) clone() A {
                 a.B = NewBox(a.B.Get().clone())
                 return a
+                }",
+            ),
+            (
+                "#[derive(Clone, PartialEq)] enum A { B, C(Box<A>) }",
+                "func (a AB) clone() A {
+                return a
+                }
+                func (a AC) clone() A {
+                a.Field0 = cloneBoxes(A.clone)(a.Field0)
+                return a
+                }
+                func (a AB) equal(other A) bool {
+                _, isAB := other.(AB)
+                return isAB
+                }
+                func (a AC) equal(other A) bool {
+                b, isAC := other.(AC)
+                return isAC && equalBoxes(A.equal)(a.Field0, b.Field0)
                 }",
             ),
             ("struct A { s: S }", ""),
