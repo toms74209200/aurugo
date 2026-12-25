@@ -325,20 +325,25 @@ mod tests {
     }
 
     #[test]
-    fn when_plan_with_unreadable_file_that_is_not_go_then_returns_nothing_to_remove() {
+    fn when_plan_with_other_files_beside_go_files_then_returns_after_a_look_at_go_files_only() {
         let root = Root::new(OsStr::new("a.rs"), Path::new("/src"), Path::new("/out"));
         let translation = Translation {
             shared: Vec::new(),
             own: Vec::new(),
         };
-        let present = ["notes.txt", "go", ".go"].map(OsString::from);
-        let look = |path: &Path| Err(Box::<dyn std::error::Error>::from(path.to_str().unwrap()));
-        let plan = translation.plan(&root, present.into(), look).unwrap();
+        let present = ["notes.txt", "b.go", "go", ".go"].map(OsString::from);
+        let seen = std::cell::RefCell::new(Vec::new());
+        let look = |path: &Path| {
+            seen.borrow_mut().push(path.to_path_buf());
+            Ok(Found::Nothing)
+        };
+        let plan = translation.plan::<Taken>(&root, present.into(), look);
         let expected = Plan {
             written: Vec::new(),
             removed: Vec::new(),
         };
-        assert_eq!(plan, expected);
+        assert_eq!(plan, Ok(expected));
+        assert_eq!(seen.into_inner(), [Path::new("b.go")]);
     }
 
     #[test]
