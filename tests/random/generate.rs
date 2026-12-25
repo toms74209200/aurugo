@@ -2464,29 +2464,34 @@ impl Generator {
     fn debugged(&mut self, scope: &Scope, depth: u32) -> String {
         let types = Type::all().into_iter();
         let types: Vec<Type> = types.filter(|ty| self.is_in_order(*ty)).collect();
-        let ty = self.one_of(&types);
+        let ty = match self.below(3) {
+            0 => self.one_of(&Type::BASIC),
+            _ => self.one_of(&types),
+        };
         let written = ty.in_rust();
         let typed = Literals::TypedByContext;
         let value = self.expr(ty, typed, scope, depth.min(1));
-        let form = self.one_of(&[
-            "", "", "#", "5", "é^+#9.2", "+.1", "+08", "<#4", "*>width$", ".0",
-        ]);
+        let [form, other] = [(); 2].map(|()| {
+            self.one_of(&[
+                "", "", "#", "5", "é^+#9.2", "+.1", "+08", "<#4", "*>width$", ".0",
+            ])
+        });
         let shown = match self.below(4) {
             0 => "debugged(value, 6)".to_string(),
             1 => {
                 let key = self.key(Type::String, &vec![], 0);
                 format!(
                     "{{ let mut shown = HashMap::new(); shown.insert({key}, value); \
-                     format!(\"{{shown:{form}?}}{{width}}\", width = 7) }}"
+                     format!(\"{{shown:{form}?}} {{shown:{other}?}}{{width}}\", width = 7) }}"
                 )
             }
-            _ => format!("format!(\"{{value:{form}?}}{{width}}\", width = 7)"),
+            _ => format!("format!(\"{{value:{form}?}} {{value:{other}?}}{{width}}\", width = 7)"),
         };
         format!("{{ let value: {written} = {value}; {shown} }}")
     }
 
     fn displayed(&mut self, scope: &Scope, depth: u32) -> String {
-        if self.below(3) == 0 {
+        if self.below(2) == 0 {
             return self.debugged(scope, depth);
         }
         let ty = match self.below(8) {
