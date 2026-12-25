@@ -427,6 +427,7 @@ impl Context<'_> {
             Type::Object(_) => "dyn".to_string(),
             Type::Parameter(id) => self.parameters[id.0].name.written().to_string(),
             Type::Reference(to) | Type::MutableReference(to) => self.name(to),
+            Type::Box(_) => "Box".to_string(),
             Type::Option(_) => "Option".to_string(),
             Type::Result(..) => "Result".to_string(),
             Type::Vec(_) => "Vec".to_string(),
@@ -539,6 +540,7 @@ impl Context<'_> {
             }
             Type::Parameter(id) => self.parameters[id.0].constraint.ability > Ability::Any,
             Type::MutableReference(_)
+            | Type::Box(_)
             | Type::Vec(_)
             | Type::Slice(_)
             | Type::HashMap(..)
@@ -796,6 +798,7 @@ mod tests {
             ),
             ("fn g<T>(a: T) { key(a); }", "key of a HashMap", "T"),
             ("fn g(a: Vec<u8>) { key(a); }", "key of a HashMap", "Vec"),
+            ("fn g(a: Box<u8>) { key(a); }", "key of a HashMap", "Box"),
             ("fn g(a: bool) { less(a); }", "ordering of", "bool"),
             ("fn g(a: (u8, u8)) { less(a); }", "ordering of", "(_, _)"),
             ("fn g(a: ()) { less(a); }", "ordering of", "()"),
@@ -931,6 +934,7 @@ mod tests {
             "fn g<T: Fn() + Copy>(a: T, b: impl Fn() + Clone) { let c = a; a(); c(); b(); }",
             "trait D { fn g(&self, a: impl Fn(u8)); }",
             "fn g(a: impl Fn() -> ()) { h(a); } fn h(a: impl Fn()) {}",
+            "fn g(a: Box<S>) -> Box<dyn A> { h(Some(a)); Box::new(S {}) } fn h<T>(a: Option<Box<T>>) {}",
             "fn g<T>(a: impl Fn() -> T, b: T) { h(a, b); } fn h<U>(a: impl Fn() -> U, b: U) {}",
             "use std::ops::Add; use std::hash::Hash; use std::ops::RemAssign; use std::fmt::Debug;",
         ];

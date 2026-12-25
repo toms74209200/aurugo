@@ -31,10 +31,9 @@ impl Changes {
         let Moment(read_at) = read_at;
         read_at < self.made
             && value.any(&|part| match part {
-                Expr::Pointee(name) if self.pointers.contains(name) => true,
-                Expr::Local(name) | Expr::Pointee(name) => {
-                    self.last.get(name).is_some_and(|last| *last > read_at)
-                }
+                Expr::Pointee(pointer) => matches!(&**pointer, Expr::Local(name)
+                    if self.pointers.contains(name)),
+                Expr::Local(name) => self.last.get(name).is_some_and(|last| *last > read_at),
                 _ => false,
             })
     }
@@ -85,7 +84,7 @@ mod tests {
                 .for_each(|name| changes.pointing((*name).clone()));
             let read_at = changes.now();
             changes.add(changed.clone());
-            let value = Expr::Pointee(pointer.clone());
+            let value = Expr::Pointee(Box::new(Expr::Local(pointer.clone())));
             let found = changes.reach(read_at, &value);
             assert_eq!(found, expected, "{pointing:?} {changed:?}");
         }

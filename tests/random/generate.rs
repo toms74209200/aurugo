@@ -5,15 +5,30 @@ const FUNCTIONS: usize = 500;
 const MODULES: usize = 4;
 const DEEPEST: u32 = 5;
 const UNNAMED: usize = 1;
+const OF_BOXES: usize = 2;
 const POSITIONS: [&str; 4] = ["0", "1", "2", "3"];
 const STRUCTS: usize = 6;
-const HELD: [Type; 6] = [
+const HELD: [Type; 7] = [
     Type::U8,
     Type::String,
     Type::Collection(BYTES),
     Type::Struct(0),
     Type::F64,
     Type::Tuple(PAIR),
+    Type::Box(OF_ITSELF),
+];
+const OF_ITSELF: usize = 0;
+const OF_BYTE: usize = 1;
+const OF_TEXT: usize = 2;
+const BOXES: [Type; 8] = [
+    Type::Enum(WITH_STRUCTS),
+    Type::U8,
+    Type::String,
+    Type::Struct(0),
+    Type::Collection(BYTES),
+    Type::Tuple(WITH_STRING),
+    Type::Box(OF_BYTE),
+    Type::F64,
 ];
 const FIELDS: [&str; 9] = [
     "a",
@@ -55,8 +70,8 @@ const OPTION_OF_BYTE: usize = ENUMS;
 const OPTION_OF_OPTION: usize = ENUMS + 1;
 const OPTION_OF_STRING: usize = ENUMS + 7;
 const RESULT_WITH_STRING: usize = ENUMS + 8;
-const WAYS: usize = ENUMS + 23;
-const LIBRARY: [Library; 26] = [
+const WAYS: usize = ENUMS + 25;
+const LIBRARY: [Library; 28] = [
     Library::Option(Type::U8),
     Library::Option(Type::Enum(OPTION_OF_BYTE)),
     Library::Option(Type::Enum(UNITS)),
@@ -80,6 +95,8 @@ const LIBRARY: [Library; 26] = [
     Library::Option(Type::Tuple(PAIR)),
     Library::Result(Type::Tuple(WITH_STRING), Type::String),
     Library::Result(Type::Unit, Type::String),
+    Library::Option(Type::Box(OF_ITSELF)),
+    Library::Result(Type::Box(OF_BYTE), Type::Box(OF_TEXT)),
     Library::Way(Type::U8, Type::String),
     Library::Way(Type::Collection(BYTES), Type::Bool),
     Library::Way(Type::Struct(0), Type::Enum(UNITS)),
@@ -111,7 +128,7 @@ const TUPLES: [&[Type]; 9] = [
 ];
 const BYTES: usize = 0;
 const OF_STRINGS: usize = 4;
-const COLLECTIONS: [Collection; 12] = [
+const COLLECTIONS: [Collection; 14] = [
     Collection::Vec(Type::U8),
     Collection::Vec(Type::Collection(BYTES)),
     Collection::Map(Type::U8, Type::Collection(BYTES)),
@@ -124,6 +141,8 @@ const COLLECTIONS: [Collection; 12] = [
     Collection::Vec(Type::Tuple(PAIR)),
     Collection::Vec(Type::Tuple(WITH_STRING)),
     Collection::Map(Type::Tuple(PAIR), Type::Tuple(PAIR)),
+    Collection::Vec(Type::Box(OF_ITSELF)),
+    Collection::Map(Type::U8, Type::Box(OF_TEXT)),
 ];
 const _: () = assert!(matches!(
     COLLECTIONS[OF_STRINGS],
@@ -546,12 +565,12 @@ func (WayV0[T, U]) String() string { return \"WayV0{}\" }
 
 func (shown WayV1[T, U]) String() string {
 	type fields WayV1[T, U]
-	return fmt.Sprintf(\"WayV1%v\", fields(shown))
+	return \"WayV1\" + Shown(fields(shown))
 }
 
 func (shown WayV2[T, U]) String() string {
 	type fields WayV2[T, U]
-	return fmt.Sprintf(\"WayV2%v\", fields(shown))
+	return \"WayV2\" + Shown(fields(shown))
 }
 ";
 
@@ -572,6 +591,7 @@ enum Type {
     Enum(usize),
     Collection(usize),
     Tuple(usize),
+    Box(usize),
     Chain,
     Unit,
 }
@@ -648,6 +668,7 @@ impl Type {
             .chain(enums)
             .chain(collections)
             .chain((0..TUPLES.len()).map(Type::Tuple))
+            .chain((0..BOXES.len()).map(Type::Box))
             .collect()
     }
 
@@ -684,6 +705,7 @@ impl Type {
                     format!("HashMap<{}, {}>", key.in_rust(), value.in_rust())
                 }
             },
+            Type::Box(id) => format!("Box<{}>", BOXES[id].in_rust()),
             Type::Chain => format!("&'static E{CHAIN}"),
             Type::Tuple(id) => match TUPLES[id] {
                 [only] => format!("({},)", only.in_rust()),
@@ -726,6 +748,7 @@ impl Type {
                 Collection::Vec(element) => format!("[]{}", element.in_go()),
                 Collection::Map(key, value) => format!("map[{}]{}", key.in_go(), value.in_go()),
             },
+            Type::Box(id) => format!("*{}", BOXES[id].in_go()),
             Type::Chain => format!("sample.E{CHAIN}"),
             Type::Tuple(id) => {
                 let parts = TUPLES[id].iter().map(|part| part.in_go());
@@ -744,6 +767,7 @@ impl Type {
             Type::Enum(id) => format!("e{id}"),
             Type::Collection(id) => format!("c{id}"),
             Type::Tuple(id) => format!("t{id}"),
+            Type::Box(id) => format!("b{id}"),
             Type::Chain => "chain".to_string(),
             _ => self.in_rust(),
         }
@@ -986,18 +1010,25 @@ impl Generator {
         let inner = inner.chain([UNITS, NUMBERED, DATA].map(Type::Enum));
         let library = (ENUMS..=RESULT_WITH_STRING).map(Type::Enum);
         let collections = (0..COLLECTIONS.len()).map(Type::Collection);
+        let boxes = (0..BOXES.len()).filter(|of| id > 0 || BOXES[*of] != Type::Struct(0));
+        let boxes = boxes.map(Type::Box);
         let types: Vec<Type> = Type::BASIC
             .into_iter()
             .chain(inner.clone())
             .chain(inner)
             .chain(library)
             .chain(collections)
+            .chain(boxes)
             .chain(
                 (0..TUPLES.len())
                     .filter(|of| id > 1 || *of != WITH_STRUCT)
                     .map(Type::Tuple),
             )
             .collect();
+        let types = match id {
+            OF_BOXES => vec![Type::U8, Type::Box(OF_BYTE), Type::Box(OF_TEXT)],
+            _ => types,
+        };
         let names = match id {
             UNNAMED => POSITIONS.to_vec(),
             _ => self.shuffled(&FIELDS),
@@ -1034,8 +1065,9 @@ impl Generator {
                 let structs = (0..2).map(Type::Struct);
                 let library = (ENUMS..ENUMS + LIBRARY.len()).map(Type::Enum);
                 let tuples = (0..TUPLES.len()).map(Type::Tuple);
+                let boxes = (0..BOXES.len()).map(Type::Box);
                 let types = structs.chain(inner).chain(tuples).chain(Type::BASIC);
-                types.chain(library).collect()
+                types.chain(library).chain(boxes).collect()
             }
             _ => {
                 let inner = [Type::Enum(UNITS), Type::Chain, Type::Chain];
@@ -1045,7 +1077,9 @@ impl Generator {
             }
         };
         let filled = (0..4).map(|index| {
-            let types: Vec<Type> = (0..=index % 3).map(|_| self.one_of(&types)).collect();
+            let types = (0..=index % 3).map(|_| self.one_of(&types));
+            let itself = (id == WITH_STRUCTS && index % 2 == 0).then_some(Type::Box(OF_ITSELF));
+            let types: Vec<Type> = itself.into_iter().chain(types).collect();
             match index % 2 {
                 0 => Variant::Tuple(types),
                 _ => {
@@ -1067,7 +1101,7 @@ impl Generator {
 
     fn is_copy(&self, ty: Type) -> bool {
         match ty {
-            Type::String | Type::Collection(_) => false,
+            Type::String | Type::Collection(_) | Type::Box(_) => false,
             Type::Tuple(id) => TUPLES[id].iter().all(|ty| self.is_copy(*ty)),
             Type::Struct(id) => self.structs[id].iter().all(|(_, ty)| self.is_copy(*ty)),
             Type::Enum(id) => {
@@ -1421,6 +1455,7 @@ impl Generator {
             | Type::Enum(_)
             | Type::Collection(_)
             | Type::Tuple(_)
+            | Type::Box(_)
                 if self.below(2) == 0 =>
             {
                 ("&", Bound::Reference)
@@ -2013,14 +2048,15 @@ impl Generator {
 
     fn comparison_of_definitions(&mut self, scope: &Scope, depth: u32) -> String {
         let scope = &while_borrowed(scope);
-        let ty = match self.below(7) {
+        let ty = match self.below(8) {
+            7 => Type::Box(self.below(BOXES.len())),
             0 => Type::Struct(self.below(self.structs.len())),
             5 | 6 => Type::Tuple(self.below(TUPLES.len())),
             1 | 2 => Type::Collection(self.below(COLLECTIONS.len())),
             _ => Type::Enum(self.below(self.enums.len())),
         };
         let right = match ty {
-            Type::Collection(_) => Literals::WithSuffix,
+            Type::Collection(_) | Type::Box(_) => Literals::WithSuffix,
             _ => Literals::TypedByContext,
         };
         let [left, right] =
@@ -2213,11 +2249,7 @@ impl Generator {
 
     fn assignment(&mut self, scope: &Scope, depth: u32) -> String {
         let assignable = innermost(scope).filter(|(_, _, access)| *access == Access::Assignable);
-        let whole = assignable.flat_map(|(name, ty, _)| {
-            let fields = self.fields(*ty).into_iter();
-            let fields = fields.map(move |(field, ty)| (format!("{name}.{field}"), ty));
-            [(name.to_string(), *ty)].into_iter().chain(fields)
-        });
+        let whole = assignable.flat_map(|(name, ty, _)| self.places_within(name, *ty));
         let places: Vec<(String, Type)> = whole.collect();
         if places.is_empty() {
             return "{}".to_string();
@@ -2344,12 +2376,46 @@ impl Generator {
         )
     }
 
+    fn places_within(&self, name: &str, ty: Type) -> Vec<(String, Type)> {
+        let unboxed = |(place, ty): (String, Type)| {
+            let inside = match ty {
+                Type::Box(id) => Some((format!("(*{place})"), BOXES[id])),
+                _ => None,
+            };
+            [(place, ty)].into_iter().chain(inside)
+        };
+        let wholes: Vec<(String, Type)> = unboxed((name.to_string(), ty)).collect();
+        let fields = wholes.iter().flat_map(|(place, ty)| {
+            let fields = self.fields(*ty).into_iter();
+            fields.map(move |(field, ty)| (format!("{place}.{field}"), ty))
+        });
+        let fields: Vec<(String, Type)> = fields.flat_map(unboxed).collect();
+        [wholes, fields].concat()
+    }
+
+    fn unboxed(&mut self, ty: Type, scope: &Scope, depth: u32) -> Option<String> {
+        let boxes = (0..BOXES.len())
+            .filter(|id| BOXES[*id] == ty)
+            .map(Type::Box);
+        let boxes: Vec<Type> = boxes.collect();
+        if boxes.is_empty() {
+            return None;
+        }
+        let of = self.one_of(&boxes);
+        let variables = variables(scope, of);
+        Some(match variables.is_empty() || self.below(4) == 0 {
+            true => format!("(*({}))", self.expr(of, Literals::WithSuffix, scope, depth)),
+            false => {
+                let variable = self.one_of(&variables);
+                self.copied(ty, &format!("(*{variable})"))
+            }
+        })
+    }
+
     fn places(&self, scope: &Scope, ty: Type) -> Vec<(&'static str, String)> {
         let assignable = innermost(scope).filter(|(_, _, access)| *access == Access::Assignable);
         let places = assignable.flat_map(|(name, whole, _)| {
-            let fields = self.fields(*whole).into_iter();
-            let fields = fields.map(move |(field, ty)| (format!("{name}.{field}"), ty));
-            let places = [(name.to_string(), *whole)].into_iter().chain(fields);
+            let places = self.places_within(name, *whole).into_iter();
             let places = places.filter(move |(_, other)| *other == ty);
             places.map(|(place, _)| (*name, place))
         });
@@ -3233,6 +3299,10 @@ impl Generator {
                 (Type::Struct(_) | Type::Tuple(_) | Type::Enum(_), Some(depth)) => {
                     self.step_by_pattern(ty, held, scope, depth)
                 }
+                (Type::Box(id), Some(depth)) => {
+                    let steps = self.steps(BOXES[id], "part", scope, depth);
+                    format!("{{ let part = &mut **{held}; {steps}}} ")
+                }
                 (Type::Collection(id), Some(depth)) => {
                     let element = COLLECTIONS[id].element();
                     let added = self.leaf(element, Literals::TypedByContext, scope);
@@ -3905,6 +3975,11 @@ impl Generator {
         {
             return taken;
         }
+        if self.below(10) == 0
+            && let Some(inside) = self.unboxed(ty, scope, depth)
+        {
+            return inside;
+        }
         if self.below(12) == 0
             && let Some(called) = self.generic_call(ty, scope, depth.min(2))
         {
@@ -3953,6 +4028,9 @@ impl Generator {
             (21 | 22, Type::Bool) => self.matches(scope, depth),
             (21.., _) => self.matching(ty, literals, scope, depth),
             (13.., Type::Str | Type::Chain) => self.leaf(ty, literals, scope),
+            (13.., Type::Box(id)) => {
+                format!("Box::new({})", self.expr(BOXES[id], literals, scope, depth))
+            }
             (13.., Type::Struct(id)) => self.literal(id, scope, depth.min(2)),
             (13.., Type::Tuple(id)) => self.tuple(id, literals, scope, depth.min(2)),
             (13.., Type::Enum(id)) => match literals {
@@ -4609,16 +4687,21 @@ impl Generator {
     fn passed_later(&mut self, first: &str) -> String {
         let of = self.one_of(&implementing());
         let value = self.leaf(of, Literals::TypedByContext, &vec![]);
-        let found = match self.below(4) {
+        let found = match self.below(5) {
             0 => {
                 "waiting.pop() { Some(found) => { let mut boxed: Box<dyn Turn> = Box::new(found); \
                  last = boxed.turn(last) / 2 + boxed.twice(last) / 2; }"
             }
             1 => {
+                "waiting.pop() { Some(found) => { let known = Box::new(found); \
+                 let mut boxed: Box<dyn Turn> = known; \
+                 last = boxed.turn(last) / 2 + boxed.twice(last) / 2; }"
+            }
+            2 => {
                 "waiting.pop() { Some(found) => { let boxed: Box<dyn Pace> = Box::new(found); \
                  last = boxed.with(last); }"
             }
-            2 => "waiting.pop() { Some(found) => last = pace_of(&found, last),",
+            3 => "waiting.pop() { Some(found) => last = pace_of(&found, last),",
             _ => "waiting.get(0) { Some(found) => last = pace_of(found, last),",
         };
         format!(
@@ -4993,6 +5076,8 @@ impl Generator {
                 0 => "String::new()".to_string(),
                 _ => format!("{}.to_string()", self.one_of(&TEXTS)),
             },
+            Type::Box(OF_ITSELF) => format!("Box::new(E{WITH_STRUCTS}::V0)"),
+            Type::Box(id) => format!("Box::new({})", self.leaf(BOXES[id], literals, scope)),
             Type::Struct(id) => self.literal(id, scope, 0),
             Type::Tuple(id) => {
                 let parts = TUPLES[id].iter();
@@ -5043,10 +5128,12 @@ fn defaulted(ty: Type, literals: Literals) -> String {
     match ty {
         Type::Struct(_) => format!("{}::default()", name.replacen('<', "::<", 1)),
         Type::Enum(id) if id < ENUMS => format!("{name}::default()"),
-        Type::Str | Type::Enum(_) | Type::Collection(_) | Type::Tuple(_) => match literals {
-            Literals::TypedByContext if ty != Type::Str => "Default::default()".to_string(),
-            _ => format!("{{ let value: {name} = Default::default(); value }}"),
-        },
+        Type::Str | Type::Enum(_) | Type::Collection(_) | Type::Tuple(_) | Type::Box(_) => {
+            match literals {
+                Literals::TypedByContext if ty != Type::Str => "Default::default()".to_string(),
+                _ => format!("{{ let value: {name} = Default::default(); value }}"),
+            }
+        }
         _ => format!("{name}::default()"),
     }
 }
@@ -5244,6 +5331,10 @@ fn main() -> Result<(), Error> {
         let ty = Type::Collection(id).in_rust();
         format!("fn same_c{id}(first: &{ty}, second: &{ty}) -> bool {{\n    first == second\n}}\n")
     });
+    let boxes = (0..BOXES.len()).map(|id| {
+        let ty = Type::Box(id).in_rust();
+        format!("fn same_b{id}(first: &{ty}, second: &{ty}) -> bool {{\n    first == second\n}}\n")
+    });
     let tuples = (0..TUPLES.len()).map(|id| {
         let written = Type::Tuple(id).in_rust();
         let names: String = (0..TUPLES[id].len()).map(|part| format!("v{part}, ")).collect();
@@ -5264,6 +5355,7 @@ fn main() -> Result<(), Error> {
         + &tuples.collect::<String>()
         + &known.collect::<String>()
         + &collections.collect::<String>()
+        + &boxes.collect::<String>()
         + GENERIC
         + &structs
         + &enums
@@ -5343,12 +5435,12 @@ fn main() -> Result<(), Error> {
             let name = format!("E{id}V{index}");
             format!(
                 "\nfunc (shown {name}) String() string {{\n\ttype fields {name}\n\t\
-                 return fmt.Sprintf(\"{name}%v\", fields(shown))\n}}\n"
+                 return \"{name}\" + Shown(fields(shown))\n}}\n"
             )
         })
     });
     let in_go = format!(
-        "package sample\n\nimport \"fmt\"\n\n{units}{}{SHOWN_IN_GO}",
+        "package sample\n\n{units}{}{SHOWN_IN_GO}",
         variants.collect::<String>()
     );
     std::fs::write(directory.join("shown.go"), in_go)?;

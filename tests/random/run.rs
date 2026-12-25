@@ -78,6 +78,12 @@ impl<T: Show + ?Sized> Show for &T {
     }
 }
 
+impl<T: Show> Show for Box<T> {
+    fn show(&self) -> String {
+        (**self).show()
+    }
+}
+
 impl<T: Show> Show for Option<T> {
     fn show(&self) -> String {
         match self {

@@ -32,7 +32,7 @@ use crate::resolve::inference::defaults::Defaulted;
 use crate::resolve::inference::fitting::{Fit, OpenNumbers};
 use crate::resolve::inference::matching::Overlap;
 use crate::resolve::inference::postponed::{Assumed, Calculation, Compared, Comparison, Postponed};
-use crate::resolve::inference::references::{Bound, dereference};
+use crate::resolve::inference::references::{Bound, dereference, unboxed};
 use crate::resolve::inference::statements::{Enclosing, End, Evaluated};
 use crate::resolve::inference::unsettled::Unsettled;
 use crate::resolve::names::{FreeFunction, NamedItem, Namespace};
@@ -164,7 +164,7 @@ fn without_derive(context: Context<'_>, derived: Derived, ty: &Type) -> Option<S
         }
         (Type::Defined(id, _), _) => context.declarations[id.0].derives.contains(&derived.into()),
         (Type::Parameter(id), _) => context.parameters[id.0].is(derived.into()),
-        (Type::Function { .. }, _) => false,
+        (Type::Function { .. } | Type::Object(_), _) => false,
         _ => true,
     };
     let mut inside = ty.inside_of().into_iter();
@@ -254,6 +254,7 @@ struct Inference<'a> {
     reads: Vec<LocalId>,
     read_in_guards: Vec<LocalId>,
     changes: Vec<Root>,
+    replaced_behind: HashSet<LocalId>,
     replaced: Vec<Replaced>,
     bound: Vec<Bound>,
     copied: HashMap<LocalId, Option<LocalId>>,
@@ -384,6 +385,7 @@ pub(super) fn function<'a>(
         reads: Vec::new(),
         read_in_guards: Vec::new(),
         changes: Vec::new(),
+        replaced_behind: HashSet::new(),
         replaced: Vec::new(),
         bound: Vec::new(),
         copied: HashMap::new(),
@@ -489,7 +491,7 @@ pub(super) fn function<'a>(
         return Err(without_text);
     }
     let defaults = inference.defaults.iter().map(|Defaulted { line, ty }| {
-        items.default(solution.ty(*ty)).map_err(|without| {
+        items.default(solution.ty(*ty), &[]).map_err(|without| {
             let construct = "default of";
             let name = context.name(&without);
             let reason = Reason::Meaning { construct, name };
@@ -1337,7 +1339,7 @@ impl<'a> Inference<'a> {
         let reason = match self.unknowns.found(operand.expr().ty) {
             Inferred::MutableReference(_) => return Ok(self.behind(operand)),
             Inferred::Reference(to) => return Ok(dereference(to, operand.itself())),
-            Inferred::Value(Value::Object(_)) => return Ok(operand.itself()),
+            Inferred::Value(Value::Box(inside)) => return Ok(unboxed(inside, operand.itself())),
             Inferred::Value(Value::Str) => Reason::Meaning {
                 construct: "operator on a string",
                 name: "*".to_string(),
@@ -1372,12 +1374,20 @@ impl<'a> Inference<'a> {
         let Some(expected) = expected else {
             return Ok(expr);
         };
+        let expr = self.behind_fewer_boxes(line, expr, expected)?;
         let expr = match self.unknowns.found(expr.ty) {
             Inferred::MutableReference(to) if self.expects_shared(expected) => {
                 self.shared(line, dereference(to, expr))
             }
             _ => expr,
         };
+        if let Some((inside, found, object)) = self.object_for_box(expr.ty, expected) {
+            let value = match expr.kind {
+                Kind::Boxed(value) => *value,
+                kind => unboxed(inside, Expr { kind, ..expr }),
+            };
+            return Ok(self.as_object(line, (value, found), (expected, object)));
+        }
         let references = [expr.ty, expected].map(|ty| self.unknowns.behind(ty));
         let (found, object) = match references {
             [
@@ -1391,6 +1401,29 @@ impl<'a> Inference<'a> {
             _ => return Ok(expr),
         };
         Ok(self.as_object(line, (expr, found), (expected, object)))
+    }
+
+    fn object_for_box(
+        &self,
+        found: Inferred,
+        expected: Inferred,
+    ) -> Option<(Slot, Value, TraitId)> {
+        let [found, expected] = [found, expected].map(|ty| self.unknowns.found(ty));
+        let (Inferred::Value(Value::Box(inside)), Inferred::Value(Value::Box(object))) =
+            (found, expected)
+        else {
+            return None;
+        };
+        let types = [inside, object].map(|slot| Inferred::Value(Value::Open(slot)));
+        match types.map(|ty| self.unknowns.found(ty)) {
+            [
+                Inferred::Value(
+                    found @ (Value::Defined(..) | Value::Parameter(_) | Value::Open(_)),
+                ),
+                Inferred::Value(Value::Object(object)),
+            ] => Some((inside, found, object)),
+            _ => None,
+        }
     }
 
     fn as_object(
@@ -1450,29 +1483,8 @@ impl<'a> Inference<'a> {
                     return Ok(Expr { ty, kind });
                 }
                 (NamedItem::Library(library), "new", [inside]) if library == "Box" => {
-                    if let Some(expected) = expected
-                        && let Inferred::Value(Value::Object(object)) =
-                            self.unknowns.found(expected)
-                    {
-                        let line_inside = inside.line;
-                        let value = match of.arguments.first() {
-                            None => self.expr(inside, Some(expected))?,
-                            Some(written) => {
-                                let written = ty(self.types, written)?;
-                                let within = Within::Function;
-                                let written = self.unknowns.declared(line, &written, within);
-                                let value = self.expr(inside, Some(written))?;
-                                self.same(line_inside, value.ty, written)?;
-                                self.as_expected(line_inside, value, Some(expected))?
-                            }
-                        };
-                        if let (0, found @ Value::Open(_)) = self.unknowns.behind(value.ty) {
-                            let into = (expected, object);
-                            return Ok(self.as_object(inside.line, (value, found), into));
-                        }
-                        self.coerce(inside.line, value.ty, expected)?;
-                        return Ok(value);
-                    }
+                    let written = self.written((&item, &of.name), &of.arguments)?;
+                    return self.new_box((line, inside), written, expected);
                 }
                 (NamedItem::Defined(id), "default", [])
                     if self.items.declarations[id.0].has(LibraryTrait::Default) =>
@@ -1578,6 +1590,31 @@ impl<'a> Inference<'a> {
         };
         let ty = Inferred::Value(ty);
         Ok(Expr { ty, kind })
+    }
+
+    fn new_box(
+        &mut self,
+        (line, source): (usize, &syntax::Expr),
+        written: Option<Inferred>,
+        expected: Option<Inferred>,
+    ) -> Result<OpenExpr, Error> {
+        let expected = expected.map(|ty| self.unknowns.found(ty));
+        let slot = match written.or(expected) {
+            Some(Inferred::Value(Value::Box(inside))) => inside,
+            _ => self.unknowns.slot(Origin { line, of: "Box" }, None),
+        };
+        let inside = Inferred::Value(Value::Open(slot));
+        let ty = Inferred::Value(Value::Box(slot));
+        let Inferred::Value(Value::Object(object)) = self.unknowns.found(inside) else {
+            let kind = Kind::Boxed(Box::new(self.typed(source, inside)?));
+            return Ok(Expr { ty, kind });
+        };
+        let value = self.expr(source, Some(inside))?;
+        if let (0, found @ Value::Open(_)) = self.unknowns.behind(value.ty) {
+            return Ok(self.as_object(source.line, (value, found), (ty, object)));
+        }
+        self.coerce(source.line, value.ty, inside)?;
+        Ok(Expr { ty, ..value })
     }
 
     fn updated(
@@ -1746,6 +1783,7 @@ impl<'a> Inference<'a> {
                     | Value::Defined(..)
                     | Value::Object(_)
                     | Value::Parameter(_)
+                    | Value::Box(_)
                     | Value::Option(_)
                     | Value::Result(..)
                     | Value::Vec(_)
@@ -1898,7 +1936,7 @@ impl<'a> Inference<'a> {
             }
             syntax::Kind::Index { receiver, index } => {
                 let receiver = self.unsettled(receiver, None)?;
-                let receiver = Box::new(self.behind(receiver));
+                let receiver = Box::new(self.innermost(receiver.itself()));
                 let (_, value) = self.unknowns.behind(receiver.ty);
                 let (lookup, element, sought) = match value {
                     Value::Vec(element) | Value::Slice(element) => {
@@ -1919,7 +1957,7 @@ impl<'a> Inference<'a> {
             }
             syntax::Kind::Field { receiver, field } => {
                 let receiver = self.unsettled(receiver, None)?;
-                let receiver = self.behind(receiver);
+                let receiver = self.innermost(receiver.itself());
                 let construct = match self.unknowns.behind(receiver.ty).1 {
                     Value::Defined(id, slots) => match &self.items.declarations[id.0].inside {
                         Inside::Struct(declared) => {
@@ -1965,7 +2003,7 @@ impl<'a> Inference<'a> {
                         }
                         "field of a tuple"
                     }
-                    Value::Open(_) => "field of a value without a known type",
+                    Value::Box(_) | Value::Open(_) => "field of a value without a known type",
                 };
                 let name = field.text.clone();
                 let reason = Reason::Meaning { construct, name };
@@ -2520,6 +2558,48 @@ mod tests {
                 expected,
                 "{value}"
             );
+        }
+    }
+
+    #[test]
+    fn when_new_box_with_each_type_expected_then_returns_program_only_if_its_value_fits() {
+        let cases = [
+            ("let b = Box::new(1); let c: u8 = *b;", true),
+            ("let b = Box::<u8>::new(1); let c: u8 = *b;", true),
+            ("let b: Box<u8> = Box::new(1);", true),
+            ("let b: Box<dyn T> = Box::new(s);", true),
+            ("let b: Box<dyn T> = Box::<S>::new(s);", true),
+            ("let b = Box::new(s); let c: Box<dyn T> = b;", true),
+            ("let b: Box<dyn T> = a;", true),
+            ("let b: Box<dyn T> = p;", true),
+            (
+                "let b = |c| { let d = Box::new(c); let e: Box<dyn T> = d; let g: S = c; }; b(s);",
+                true,
+            ),
+            ("let b: Vec<Box<dyn T>> = vec![a, Box::new(s)];", true),
+            (
+                "let b = |c| { let d = Box::new(c); let e: Box<dyn T> = d; }; b(s);",
+                true,
+            ),
+            ("let b: Box<Box<dyn T>> = Box::new(Box::new(s));", true),
+            ("let b = Box::<bool>::new(1);", false),
+            ("let b: Box<bool> = Box::new(1);", false),
+            ("let b: Box<bool> = Box::<u8>::new(1);", false),
+            ("let b: Box<dyn T> = Box::new(1);", false),
+            ("let b: Box<dyn T> = s;", false),
+            ("let b: Box<dyn T> = Box::<u8>::new(s);", false),
+            ("let b: Box<S> = c;", false),
+            (
+                "let b = |c| { let d = Box::new(c); let e: Box<dyn T> = d; }; b(1);",
+                false,
+            ),
+        ];
+        for (body, is_resolved) in cases {
+            let source = format!(
+                "trait T {{}} struct S; impl T for S {{}} fn f<P: T>(s: S, a: Box<S>, c: Box<dyn T>, p: Box<P>) {{ {body} }}"
+            );
+            let program = resolve(&parse(0, &source).unwrap().items.into());
+            assert_eq!(program.is_ok(), is_resolved, "{body}: {program:?}");
         }
     }
 }

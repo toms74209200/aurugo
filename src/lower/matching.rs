@@ -514,7 +514,7 @@ impl Lowering<'_, '_> {
             value: lifted.value.address(),
         };
         let (name, before) = self.stored("value", &operand.ty, lifted);
-        let value = go::Expr::Pointee(name);
+        let value = go::Expr::Pointee(Box::new(go::Expr::Local(name)));
         (Lifted { before, value }, assertions)
     }
 
@@ -2662,6 +2662,130 @@ mod tests {
         for (parameters, body, expected) in cases {
             let source = format!(
                 "enum E {{ B(M), P {{ b: u8, c: D }}, V(Vec<u8>), A(u8), N }} enum D {{ L(u8, u8), O }} struct M {{ n: u8, d: D }} struct S; impl S {{ fn k(&mut self, a: &mut u8) {{}} }}
+                fn f({parameters}) {{ {body} }}"
+            );
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
+            let package = format!("p{}", RandomState::new().hash_one("package"));
+            let package: PackageName = package.parse().unwrap();
+            let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
+            let lines = file.lines().skip_while(|line| !line.starts_with("func F("));
+            let lines = lines.skip(1).take_while(|line| *line != "}");
+            let found: Vec<&str> = lines.map(str::trim).collect();
+            let expected: Vec<&str> = expected.lines().map(str::trim).collect();
+            assert_eq!(found, expected, "{body}");
+        }
+    }
+
+    #[test]
+    fn when_matching_with_box_then_returns_the_variant_stored_only_after_changes_outside_of_it() {
+        let cases = [
+            (
+                "b: Box<X>",
+                "let a = match *b { X::A(a) => 1, X::B(n, _) => n };",
+                "var a uint8
+                switch variant := (*b).(type) {
+                case XA:
+                a = 1
+                case XB:
+                var n uint8 = variant.Field0
+                a = n
+                default:
+                panic(\"unreachable\")
+                }
+                _ = a",
+            ),
+            (
+                "mut b: Box<X>",
+                "match &mut *b { X::B(n, _) => *n = 1, X::A(a) => {} }",
+                "switch variant := (*b).(type) {
+                case XB:
+                var n *uint8 = &variant.Field0
+                *n = 1
+                *b = variant
+                case XA:
+                default:
+                panic(\"unreachable\")
+                }",
+            ),
+            (
+                "x: &mut X",
+                "match x { X::A(a) => *a = Box::new(X::B(1, Box::new(2))), X::B(n, b) => { *n = 1; **b = 2; } }",
+                "switch variant := (*x).(type) {
+                case XA:
+                var a **X = &variant.Field0
+                *a = new(X(XB{Field0: 1, Field1: new(uint8(2))}))
+                *x = variant
+                case XB:
+                var n *uint8 = &variant.Field0
+                var b *uint8 = variant.Field1
+                *n = 1
+                *x = variant
+                *b = 2
+                default:
+                panic(\"unreachable\")
+                }",
+            ),
+            (
+                "x: &mut X",
+                "match x { X::A(a) => e(a), X::B(n, b) => { w(b); w(n); } }",
+                "switch variant := (*x).(type) {
+                case XA:
+                var a *X = variant.Field0
+                E(a)
+                case XB:
+                var n *uint8 = &variant.Field0
+                var b *uint8 = variant.Field1
+                W(b)
+                W(n)
+                *x = variant
+                default:
+                panic(\"unreachable\")
+                }",
+            ),
+            (
+                "x: &mut X",
+                "match x { X::A(a) => **a = X::B(1, Box::new(2)), X::B(n, b) => { *n += **b; } }",
+                "switch variant := (*x).(type) {
+                case XA:
+                var a *X = variant.Field0
+                *a = XB{Field0: 1, Field1: new(uint8(2))}
+                case XB:
+                var n *uint8 = &variant.Field0
+                var b *uint8 = variant.Field1
+                *n = add(*n, *b)
+                *x = variant
+                default:
+                panic(\"unreachable\")
+                }",
+            ),
+            (
+                "x: &mut X",
+                "match x { X::A(a) => { a.as_mut(); } X::B(n, b) => { let c = b; **c = 1; } }",
+                "switch variant := (*x).(type) {
+                case XA:
+                var a *X = variant.Field0
+                _ = a
+                case XB:
+                var b **uint8 = &variant.Field1
+                var c **uint8 = b
+                **c = 1
+                default:
+                panic(\"unreachable\")
+                }",
+            ),
+            (
+                "mut a: Vec<Option<Box<u8>>>",
+                "match &mut a[0] { Some(b) => **b = 1, None => {} }",
+                "var option Option[*uint8] = a[0]
+                if option.some {
+                var b *uint8 = option.value
+                *b = 1
+                }",
+            ),
+        ];
+        for (parameters, body, expected) in cases {
+            let source = format!(
+                "enum X {{ A(Box<X>), B(u8, Box<u8>) }} fn e(a: &mut X) {{}} fn w(a: &mut u8) {{}}
                 fn f({parameters}) {{ {body} }}"
             );
             let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();

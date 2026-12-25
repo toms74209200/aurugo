@@ -1379,6 +1379,7 @@ fn defined(ty: &Type) -> Vec<TypeId> {
         | Type::Object(_)
         | Type::Parameter(_)
         | Type::MutableReference(_)
+        | Type::Box(_)
         | Type::Unit
         | Type::Vec(_)
         | Type::Slice(_)
@@ -1401,6 +1402,7 @@ fn contained(ty: &Type) -> Vec<TypeId> {
         | Type::Object(_)
         | Type::Parameter(_)
         | Type::MutableReference(_)
+        | Type::Box(_)
         | Type::Unit
         | Type::Option(_)
         | Type::Result(..)
@@ -1582,10 +1584,10 @@ fn type_of_item(
         ("char", _, []) => Type::Char,
         ("String", _, []) => Type::String,
         (_, Some(number), []) => number,
-        ("Box", _, [object @ syntax::Type::Object(_)]) => return ty(types, object).map(Some),
-        ("Option" | "Vec", _, [inside]) => {
+        ("Box" | "Option" | "Vec", _, [inside]) => {
             let inside = argument(inside)?;
             match library {
+                "Box" => Type::Box(inside),
                 "Option" => Type::Option(inside),
                 _ => Type::Vec(inside),
             }
@@ -1597,7 +1599,11 @@ fn type_of_item(
                 _ => Type::HashMap(first, second),
             }
         }
-        ("bool" | "char" | "String" | "Option" | "Result" | "Vec" | "HashMap" | HASH_MAP, _, _)
+        (
+            "bool" | "char" | "String" | "Box" | "Option" | "Result" | "Vec" | "HashMap" | HASH_MAP,
+            _,
+            _,
+        )
         | (_, Some(_), _) => return Err(unsupported("number of type arguments for")),
         _ => return Ok(None),
     };
@@ -1705,11 +1711,14 @@ mod tests {
     fn when_resolve_with_type_of_the_library_then_returns_it_with_its_arguments() {
         let byte = Rc::new(Type::Integer(Integer::U8));
         let option = Rc::new(Type::Option(byte.clone()));
+        let boxed = Type::Option(Rc::new(Type::Box(option.clone())));
         let cases = [
             ("Option<u8>", Type::Option(byte.clone())),
             ("&Option<u8>", Type::Reference(option.clone())),
             ("Option<Option<u8>>", Type::Option(option.clone())),
             ("Option<&str>", Type::Option(Rc::new(Type::Str))),
+            ("Box<u8>", Type::Box(byte.clone())),
+            ("Option<Box<Option<u8>>>", boxed),
             ("Result<Option<u8>, u8>", Type::Result(option, byte)),
         ];
         for (written, ty) in cases {

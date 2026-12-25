@@ -224,7 +224,11 @@ fn forwarding(holder: &Holder, name: &ExportedName, called: &go::Function) -> go
 }
 
 fn holder<'a>(named: Named<'a>, value: &Type, object: &Type) -> Option<&'a Holder> {
-    let [value, object] = [value, object].map(without_references);
+    let value = without_references(value);
+    let object = match object {
+        Type::Box(object) | Type::Reference(object) => object,
+        object => object,
+    };
     let mut holders = named.holders.iter();
     holders.find(|Holder { held, .. }| match (value, object) {
         (Type::Defined(ty, _), Type::Object(by)) => *held == Held { ty: *ty, by: *by },
@@ -264,6 +268,10 @@ fn ty(named: Named<'_>, written: &Type) -> go::Type {
         Type::Parameter(id) => go::Type::Named(named.parameters[id.0].clone().into()),
         Type::Reference(to) => ty(named, to),
         Type::MutableReference(to) => go::Type::Pointer(Box::new(ty(named, to))),
+        Type::Box(inside) => match &**inside {
+            object @ Type::Object(_) => ty(named, object),
+            inside => go::Type::Pointer(Box::new(ty(named, inside))),
+        },
         Type::Option(value) => go::Type::Option(Box::new(ty(named, value))),
         Type::Result(value, error) => {
             let [value, error] = [value, error].map(|inside| Box::new(ty(named, inside)));
@@ -320,6 +328,7 @@ fn name_of_value(ty: &Type) -> &'static str {
         | Type::Object(_)
         | Type::Parameter(_)
         | Type::MutableReference(_)
+        | Type::Box(_)
         | Type::Vec(_)
         | Type::Slice(_)
         | Type::HashMap(..)
@@ -353,6 +362,13 @@ fn boxed(value: go::Expr) -> go::Expr {
     go::Expr::Call {
         callee: go::Callee::NewBox,
         arguments: vec![value],
+    }
+}
+
+fn inside_box(inside: &Type, pointer: go::Expr) -> go::Expr {
+    match inside {
+        Type::Object(_) => pointer,
+        _ => go::Expr::Pointee(Box::new(pointer)),
     }
 }
 
@@ -498,7 +514,7 @@ fn is_changing(call: &Call<Type>) -> bool {
 
 fn form_of_place(place: &Place<Type>) -> Form {
     let forms = place.steps.iter().map(|step| match step {
-        Step::Field(..) => Form::Expression,
+        Step::Field(..) | Step::Unboxed(_) => Form::Expression,
         Step::Element(index) => form(index),
     });
     forms.max().unwrap_or(Form::Expression)
@@ -520,6 +536,8 @@ fn form(source: &Expr<Type>) -> Form {
         | Kind::Borrow(operand)
         | Kind::Clone(operand)
         | Kind::Dereference(operand)
+        | Kind::Boxed(operand)
+        | Kind::Unboxed(operand)
         | Kind::Not(operand)
         | Kind::Negative(operand)
         | Kind::Cast(operand)
@@ -1141,6 +1159,12 @@ impl Lowering<'_, '_> {
                 value
             }
             Kind::MutableBorrow(lent) => self.lent(lent),
+            Kind::Boxed(inside) => self.allocated(inside),
+            Kind::Unboxed(operand) => {
+                let Lifted { before, value } = self.value(operand);
+                let value = inside_box(&source.ty, value);
+                Lifted { before, value }
+            }
             Kind::Not(operand) => {
                 let Lifted { before, value } = self.value(operand);
                 let value = match &source.ty {
@@ -4921,5 +4945,141 @@ mod tests {
         let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
         let expected = "return add(X(*a).N(), b.N())";
         assert!(file.lines().any(|line| line.trim() == expected), "{file}");
+    }
+
+    #[test]
+    fn when_lower_with_box_then_returns_what_its_pointer_points_to() {
+        let cases = [
+            (
+                "n: u8",
+                "let a = Box::new(n); let b = Box::new(1); let c = *a + *b; let d = c == 2;",
+                "var a *uint8 = new(n)
+                var b *uint8 = new(uint8(1))
+                var c uint8 = add(*a, *b)
+                var d bool = c == 2
+                _ = d",
+            ),
+            (
+                "a: Box<S>, b: &Box<S>, c: &mut Box<S>",
+                "a.i(); b.i(); c.i(); r(&a); r(b); r(&**b); r(c); r(a.as_ref()); a.k();",
+                "a.I()
+                b.I()
+                (*c).I()
+                R(*a)
+                R(*b)
+                R(*b)
+                R(**c)
+                R(*a)
+                a.K()",
+            ),
+            (
+                "a: Box<Box<S>>, b: &Box<Box<S>>",
+                "a.i(); r(&a); r(b); let c = a.n + b.c.1;",
+                "(*a).I()
+                R(**a)
+                R(**b)
+                var c uint8 = add((*a).N, (*b).C.Field1)
+                _ = c",
+            ),
+            (
+                "mut n: u8",
+                "let a = n > 1 && *Box::new({ n += 1; n > 2 });",
+                "var a bool
+                if n > 1 {
+                var value bool
+                {
+                n = add(n, 1)
+                value = n > 2
+                }
+                a = *new(value)
+                } else {
+                a = false
+                }
+                _ = a",
+            ),
+            (
+                "a: Box<S>",
+                "let c = S { n: 1, ..*a };",
+                "var value S = *a
+                var c S = S{N: 1, B: value.B, C: value.C}
+                _ = c",
+            ),
+            (
+                "a: &Option<Box<S>>",
+                "let b = a; while let Some(c) = b { r(c); }",
+                "var b Option[*S] = a
+                for b.some {
+                var c *S = b.value
+                R(*c)
+                }",
+            ),
+        ];
+        for (parameters, body, expected) in cases {
+            let source = format!(
+                "struct S {{ n: u8, b: Box<u8>, c: (Box<u8>, u8) }} impl S {{ fn i(&self) {{}} fn k(self) {{}} }}
+                fn r(a: &S) {{}}
+                fn f({parameters}) {{ {body} }}"
+            );
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
+            let package = format!("p{}", RandomState::new().hash_one("package"));
+            let package: PackageName = package.parse().unwrap();
+            let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
+            let lines = file.lines().skip_while(|line| !line.starts_with("func F("));
+            let lines = lines.skip(1).take_while(|line| *line != "}");
+            let found: Vec<&str> = lines.map(str::trim).collect();
+            let expected: Vec<&str> = expected.lines().map(str::trim).collect();
+            assert_eq!(found, expected, "{body}");
+        }
+    }
+
+    #[test]
+    fn when_lower_with_dyn_value_in_a_box_then_returns_the_interface_itself() {
+        let cases = [
+            (
+                "a: Box<dyn T>, mut b: Box<dyn T>, c: &Box<dyn T>",
+                "a.g(); (*a).g(); b.h(); o(&*a); o(c.as_ref()); d(a); m(&mut b);",
+                "a.G()
+                a.G()
+                b.H()
+                O(a)
+                O(c)
+                D(a)
+                M(&b)",
+            ),
+            (
+                "a: Box<S>, b: S, mut c: Box<Box<dyn T>>",
+                "d(a); d(Box::new(b)); c.h(); c.g(); (*c).h(); d(*c);",
+                "D(T(new(*a)))
+                D(T(new(b)))
+                T(*c).H()
+                T(*c).G()
+                T(*c).H()
+                D(*c)",
+            ),
+            (
+                "a: &Box<dyn T>, b: &Box<dyn T>",
+                "let c = a.clone(); let d = b; o(&**c); o(&**d);",
+                "var c T = a
+                var d T = b
+                O(c)
+                O(d)",
+            ),
+        ];
+        for (parameters, body, expected) in cases {
+            let source = format!(
+                "trait T {{ fn g(&self); fn h(&mut self); }} struct S; impl T for S {{ fn g(&self) {{}} fn h(&mut self) {{}} }}
+                fn d(a: Box<dyn T>) {{}} fn o(a: &dyn T) {{}} fn m(a: &mut Box<dyn T>) {{}}
+                fn f({parameters}) {{ {body} }}"
+            );
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
+            let package = format!("p{}", RandomState::new().hash_one("package"));
+            let package: PackageName = package.parse().unwrap();
+            let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
+            let lines = file.lines().skip_while(|line| !line.starts_with("func F("));
+            let lines = lines.skip(1).take_while(|line| *line != "}");
+            let found: Vec<&str> = lines.map(str::trim).collect();
+            let expected: Vec<&str> = expected.lines().map(str::trim).collect();
+            assert_eq!(found, expected, "{body}");
+        }
     }
 }

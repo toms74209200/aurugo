@@ -231,12 +231,14 @@ names_of_go!(
         EqualMaps "equalMaps",
         EqualOptions "equalOptions",
         EqualResults "equalResults",
+        EqualBoxes "equalBoxes",
         Itself "itself",
         CloneRepeated "cloneRepeated",
         CloneSlices "cloneSlices",
         CloneMaps "cloneMaps",
         CloneOptions "cloneOptions",
         CloneResults "cloneResults",
+        CloneBoxes "cloneBoxes",
         PadStart "padStart",
         PadBoth "padBoth",
         PadEnd "padEnd",
@@ -298,12 +300,14 @@ impl HelperName {
             | HelperName::EqualMaps
             | HelperName::EqualOptions
             | HelperName::EqualResults
+            | HelperName::EqualBoxes
             | HelperName::Itself
             | HelperName::CloneRepeated
             | HelperName::CloneSlices
             | HelperName::CloneMaps
             | HelperName::CloneOptions
             | HelperName::CloneResults
+            | HelperName::CloneBoxes
             | HelperName::PadStart
             | HelperName::PadBoth
             | HelperName::PadEnd

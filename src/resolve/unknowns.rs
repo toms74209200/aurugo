@@ -32,6 +32,7 @@ pub(crate) enum Value {
     Defined(TypeId, Slots),
     Object(TraitId),
     Parameter(ParameterId),
+    Box(Slot),
     Option(Slot),
     Result(Slot, Slot),
     Vec(Slot),
@@ -176,15 +177,21 @@ pub(crate) struct Origin<'a> {
 }
 
 pub(crate) struct Steps {
-    pub(crate) references: Vec<Inferred>,
+    pub(crate) layers: Vec<Inferred>,
     pub(crate) value: Value,
 }
 
 impl Steps {
     pub(crate) fn every(&self) -> Vec<Inferred> {
-        let references = self.references.iter().copied();
+        let layers = self.layers.iter().copied();
         let value = std::iter::once(Inferred::Value(self.value));
-        references.chain(value).collect()
+        layers.chain(value).collect()
+    }
+
+    pub(crate) fn boxes(&self) -> usize {
+        let layers = self.layers.iter();
+        let boxes = layers.filter(|layer| matches!(layer, Inferred::Value(_)));
+        boxes.count()
     }
 }
 
@@ -384,6 +391,11 @@ impl<'a> Unknowns<'a> {
                 let to = self.declared(line, to, within);
                 Inferred::MutableReference(self.mutable_reference(line, to))
             }
+            Type::Box(inside) => {
+                let inside = self.declared(line, inside, within);
+                let origin = Origin { line, of: "Box" };
+                Inferred::Value(Value::Box(self.slot(origin, Some(inside))))
+            }
             Type::Option(inside) => {
                 let of = "Option";
                 let origin = Origin { line, of };
@@ -468,25 +480,31 @@ impl<'a> Unknowns<'a> {
     }
 
     pub(crate) fn steps(&self, ty: Inferred) -> Steps {
-        let (_, value) = self.behind(ty);
-        let to = |ty| match ty {
-            Inferred::Reference(to) | Inferred::MutableReference(to) => {
-                Some(self.found(Inferred::Value(Value::Open(to))))
+        match self.found(ty) {
+            layer @ (Inferred::Reference(to)
+            | Inferred::MutableReference(to)
+            | Inferred::Value(Value::Box(to))) => {
+                let Steps { layers, value } = self.steps(Inferred::Value(Value::Open(to)));
+                let layers = [layer].into_iter().chain(layers).collect();
+                Steps { layers, value }
             }
-            Inferred::Value(_) => None,
-        };
-        let every = std::iter::successors(Some(self.found(ty)), |ty| to(*ty));
-        let references = every.take_while(|ty| to(*ty).is_some()).collect();
-        Steps { references, value }
+            Inferred::Value(value) => {
+                let layers = Vec::new();
+                Steps { layers, value }
+            }
+        }
     }
 
     pub(crate) fn inside(&self, ty: Inferred) -> Vec<Inferred> {
         let slots = match self.found(ty) {
             Inferred::Reference(inside)
             | Inferred::MutableReference(inside)
-            | Inferred::Value(Value::Option(inside) | Value::Vec(inside) | Value::Slice(inside)) => {
-                vec![inside]
-            }
+            | Inferred::Value(
+                Value::Box(inside)
+                | Value::Option(inside)
+                | Value::Vec(inside)
+                | Value::Slice(inside),
+            ) => vec![inside],
             Inferred::Value(Value::Result(first, second) | Value::HashMap(first, second)) => {
                 vec![first, second]
             }
@@ -535,6 +553,7 @@ impl<'a> Unknowns<'a> {
             (Inferred::Value(Value::Open(left)), Inferred::Value(Value::Open(right)))
             | (Inferred::Reference(left), Inferred::Reference(right))
             | (Inferred::MutableReference(left), Inferred::MutableReference(right))
+            | (Inferred::Value(Value::Box(left)), Inferred::Value(Value::Box(right)))
             | (Inferred::Value(Value::Option(left)), Inferred::Value(Value::Option(right)))
             | (Inferred::Value(Value::Vec(left)), Inferred::Value(Value::Vec(right)))
             | (Inferred::Value(Value::Slice(left)), Inferred::Value(Value::Slice(right))) => {
@@ -706,6 +725,7 @@ impl Inferred {
                 Some((itself, ty)) if *itself == id => ty.clone(),
                 _ => Type::Parameter(id),
             },
+            Inferred::Value(Value::Box(inside)) => Type::Box(slot(inside)?),
             Inferred::Value(Value::Option(inside)) => Type::Option(slot(inside)?),
             Inferred::Value(Value::Result(value, error)) => {
                 Type::Result(slot(value)?, slot(error)?)
@@ -849,6 +869,7 @@ mod tests {
     fn when_equate_with_types_of_the_library_then_returns_whether_all_arguments_are_equal() {
         let [byte, bool] = [Type::Integer(Integer::U8), Type::Bool].map(Rc::new);
         let option = |inside: &Rc<Type>| Type::Option(Rc::clone(inside));
+        let boxed = |inside: &Rc<Type>| Type::Box(Rc::clone(inside));
         let result =
             |value: &Rc<Type>, error: &Rc<Type>| Type::Result(Rc::clone(value), Rc::clone(error));
         let tuple = |parts: &[&Rc<Type>]| {
@@ -890,6 +911,9 @@ mod tests {
             ),
             (option(&byte), option(&byte), Ok(())),
             (option(&byte), option(&bool), Err(Mismatch)),
+            (boxed(&byte), boxed(&byte), Ok(())),
+            (boxed(&byte), boxed(&bool), Err(Mismatch)),
+            (boxed(&byte), option(&byte), Err(Mismatch)),
             (option(&byte), result(&byte, &byte), Err(Mismatch)),
             (result(&byte, &bool), result(&byte, &bool), Ok(())),
             (result(&byte, &bool), result(&bool, &bool), Err(Mismatch)),
@@ -1025,6 +1049,7 @@ mod tests {
         for ty in [
             reference(&byte),
             reference(&reference(&byte)),
+            Type::Box(Rc::new(reference(&byte))),
             option,
             result,
             tuple,

@@ -101,6 +101,10 @@ impl Support<'_> {
                 }
             }
             (Type::Reference(to), Derived::Equality) => return self.derivation(derived, to),
+            (Type::Box(inside), _) => {
+                let inside = self.passed(derived, inside);
+                go::Derivation::Parts(go::Whole::Box(Box::new(inside)))
+            }
             (Type::Option(value), _) => {
                 let value = self.derivation(derived, value)?;
                 go::Derivation::Parts(go::Whole::Option(Box::new(value)))
@@ -435,6 +439,14 @@ mod tests {
                 _ = b"),
             ("Result<Vec<u8>, u8>", "var b Result[[]uint8, uint8] = cloneResults(slices.Clone[[]uint8], itself[uint8])(a)
                 _ = b"),
+            ("Box<u8>", "var b *uint8 = cloneBoxes(itself[uint8])(a)
+                _ = b"),
+            ("&Box<S>", "var b *S = cloneBoxes(S.clone)(a)
+                _ = b"),
+            ("Option<Box<Vec<u8>>>", "var b Option[*[]uint8] = cloneOptions(cloneBoxes(slices.Clone[[]uint8]))(a)
+                _ = b"),
+            ("&Box<dyn T>", "var b T = a
+                _ = b"),
             ("HashMap<u8, bool>", "var b map[uint8]bool = maps.Clone(a)
                 _ = b"),
             ("HashMap<u8, Vec<u8>>", "var b map[uint8][]uint8 = cloneMaps[uint8](slices.Clone[[]uint8])(a)
@@ -456,7 +468,7 @@ mod tests {
         ];
         for (body, expected) in cases {
             let source = format!(
-                "use std::collections::HashMap; #[derive(Clone, PartialEq)] struct S {{ v: Vec<u8> }} #[derive(Clone, PartialEq)] enum U {{ A, B }} fn f(a: {body}) {{ let b = a.clone(); }}"
+                "use std::collections::HashMap; #[derive(Clone, PartialEq)] struct S {{ v: Vec<u8> }} #[derive(Clone, PartialEq)] enum U {{ A, B }} trait T {{}} fn f(a: {body}) {{ let b = a.clone(); }}"
             );
             let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
             let package = format!("p{}", RandomState::new().hash_one("package"));
@@ -501,6 +513,16 @@ mod tests {
             (
                 "&[u8]",
                 "var c bool = slices.Equal(a, b)
+                _ = c",
+            ),
+            (
+                "Box<u8>",
+                "var c bool = equalBoxes(same[uint8])(a, b)
+                _ = c",
+            ),
+            (
+                "Option<Box<S>>",
+                "var c bool = equalOptions(equalBoxes(S.equal))(a, b)
                 _ = c",
             ),
             (
@@ -832,6 +854,24 @@ mod tests {
                 "func (a A) clone() A {
                 a.B = NewBox(a.B.Get().clone())
                 return a
+                }",
+            ),
+            (
+                "#[derive(Clone, PartialEq)] enum A { B, C(Box<A>) }",
+                "func (a AB) clone() A {
+                return a
+                }
+                func (a AC) clone() A {
+                a.Field0 = cloneBoxes(A.clone)(a.Field0)
+                return a
+                }
+                func (a AB) equal(other A) bool {
+                _, isAB := other.(AB)
+                return isAB
+                }
+                func (a AC) equal(other A) bool {
+                b, isAC := other.(AC)
+                return isAC && equalBoxes(A.equal)(a.Field0, b.Field0)
                 }",
             ),
             ("struct A { s: S }", ""),

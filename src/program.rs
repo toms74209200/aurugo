@@ -290,6 +290,7 @@ pub(crate) enum Type {
     Parameter(ParameterId),
     Reference(Rc<Type>),
     MutableReference(Rc<Type>),
+    Box(Rc<Type>),
     Option(Rc<Type>),
     Result(Rc<Type>, Rc<Type>),
     Vec(Rc<Type>),
@@ -347,6 +348,7 @@ impl Type {
             } => parameters.iter().chain(result).map(Rc::as_ref).collect(),
             Type::Reference(inside)
             | Type::MutableReference(inside)
+            | Type::Box(inside)
             | Type::Option(inside)
             | Type::Vec(inside)
             | Type::Slice(inside) => vec![inside],
@@ -379,6 +381,7 @@ impl Type {
             },
             Type::Reference(to) => Type::Reference(given(to)),
             Type::MutableReference(to) => Type::MutableReference(given(to)),
+            Type::Box(inside) => Type::Box(given(inside)),
             Type::Option(inside) => Type::Option(given(inside)),
             Type::Vec(element) => Type::Vec(given(element)),
             Type::Slice(element) => Type::Slice(given(element)),
@@ -416,7 +419,9 @@ impl Type {
     pub(crate) fn needs(&self, derived: Derived) -> Vec<Need> {
         match (self, derived) {
             (Type::Reference(_) | Type::Slice(_), Derived::Clone) => Vec::new(),
-            (Type::Vec(_) | Type::HashMap(..) | Type::Slice(_), _) => vec![Need::Storage],
+            (Type::Box(_) | Type::Vec(_) | Type::HashMap(..) | Type::Slice(_), _) => {
+                vec![Need::Storage]
+            }
             _ => {
                 let own = match self {
                     Type::Defined(id, _) => Some(Need::Definition(*id)),
@@ -690,6 +695,7 @@ pub(crate) enum Lent<T, I = Integer> {
 pub(crate) enum Step<T, I = Integer> {
     Field(StoredField, T),
     Element(Expr<T, I>),
+    Unboxed(T),
 }
 
 #[derive(Debug, PartialEq)]
@@ -756,6 +762,8 @@ pub(crate) enum Kind<T, I = Integer> {
     Borrow(Box<Expr<T, I>>),
     MutableBorrow(Lent<T, I>),
     Dereference(Box<Expr<T, I>>),
+    Boxed(Box<Expr<T, I>>),
+    Unboxed(Box<Expr<T, I>>),
     Not(Box<Expr<T, I>>),
     Negative(Box<Expr<T, I>>),
     Cast(Box<Expr<T, I>>),
@@ -1402,10 +1410,15 @@ impl<T, I> ChangingCall<T, I> {
 }
 
 impl<T, I> Place<T, I> {
+    pub(crate) fn is_in_box(&self) -> bool {
+        let mut steps = self.steps.iter();
+        steps.any(|step| matches!(step, Step::Unboxed(_)))
+    }
+
     fn fold<A>(&self, start: A, add: &impl Fn(A, &T) -> A) -> A {
         let steps = self.steps.iter();
         steps.fold(start, |found, step| match step {
-            Step::Field(..) => found,
+            Step::Field(..) | Step::Unboxed(_) => found,
             Step::Element(index) => index.fold(found, add),
         })
     }
@@ -1418,6 +1431,7 @@ impl<T, I> Place<T, I> {
     ) -> Place<U, J> {
         let steps = self.steps.into_iter().map(|step| match step {
             Step::Field(field, found) => Step::Field(field, ty(found)),
+            Step::Unboxed(inside) => Step::Unboxed(ty(inside)),
             Step::Element(index) => Step::Element(index.map(ty, integer, read)),
         });
         Place {
@@ -1707,6 +1721,8 @@ impl<T, I> Expr<T, I> {
             Kind::Borrow(operand)
             | Kind::Clone(operand)
             | Kind::Dereference(operand)
+            | Kind::Boxed(operand)
+            | Kind::Unboxed(operand)
             | Kind::Not(operand)
             | Kind::Negative(operand)
             | Kind::Cast(operand)
@@ -1810,6 +1826,8 @@ impl<T, I> Expr<T, I> {
             Kind::Dereference(operand) => {
                 Kind::Dereference(Box::new(operand.map(ty, integer, read)))
             }
+            Kind::Boxed(operand) => Kind::Boxed(Box::new(operand.map(ty, integer, read))),
+            Kind::Unboxed(operand) => Kind::Unboxed(Box::new(operand.map(ty, integer, read))),
             Kind::Not(operand) => Kind::Not(Box::new(operand.map(ty, integer, read))),
             Kind::Negative(operand) => Kind::Negative(Box::new(operand.map(ty, integer, read))),
             Kind::Cast(operand) => Kind::Cast(Box::new(operand.map(ty, integer, read))),

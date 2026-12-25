@@ -43,6 +43,7 @@ pub(super) struct Captured {
 
 pub(super) struct Replaced {
     local: LocalId,
+    is_in_box: bool,
     used_before: Vec<usize>,
 }
 
@@ -107,6 +108,7 @@ impl Inference<'_> {
         let slots = match self.unknowns.behind(callee.ty).1 {
             Value::Function(slots, _) => slots,
             Value::Open(_) => return unsupported("call of a value without a known type"),
+            Value::Box(_) => return unsupported("call of a Box"),
             _ => {
                 let reason = Reason::Types;
                 return Err(Error { line, reason });
@@ -194,8 +196,13 @@ impl Inference<'_> {
                 Inferred::MutableReference(_) if is_shared => {
                     self.as_shared(line, Unsettled::local(id, read.ty))
                 }
-                Inferred::MutableReference(_) => self.reborrowed(id, read.ty),
-                Inferred::Reference(_) | Inferred::Value(_) => read,
+                Inferred::MutableReference(_)
+                    if !expected
+                        .is_some_and(|expected| self.is_behind_more_boxes(read.ty, expected)) =>
+                {
+                    self.reborrowed(id, read.ty)
+                }
+                _ => read,
             });
         };
         let text = name.to_string();
@@ -209,33 +216,45 @@ impl Inference<'_> {
         let copies = self.captured.iter().map(|captured| {
             let of = captured.copied.of;
             let changes = &captured.changes_inside;
+            let unsupported = |construct| {
+                let name = self.locals[of.0].0.clone();
+                let reason = Reason::Meaning { construct, name };
+                let line = captured.line;
+                Error { line, reason }
+            };
             let is_copied = match captured.capturing {
                 Capturing::ByMove => self.changes[changes.start..].contains(&Root::Itself(of)),
-                Capturing::AsUsed => self.is_replaced_while_used(captured),
+                Capturing::AsUsed => {
+                    let mut replaced = self.replaced_while_used(captured);
+                    if replaced.clone().any(|replaced| replaced.is_in_box) {
+                        return Err(unsupported(
+                            "change in a Box before the last use of a closure",
+                        ));
+                    }
+                    replaced.next().is_some()
+                }
             };
             let mut changed = self.changes[changes.clone()].iter();
             let is_shared =
                 captured.capturing == Capturing::AsUsed && changed.any(|root| root.local() == of);
             if is_copied && is_shared {
                 let construct = "replacement before the last use of a closure that changes";
-                let name = self.locals[of.0].0.clone();
-                let reason = Reason::Meaning { construct, name };
-                let line = captured.line;
-                return Err(Error { line, reason });
+                return Err(unsupported(construct));
             }
             Ok(is_copied.then_some((captured.copied, captured.usage)))
         });
         copies.filter_map(Result::transpose).collect()
     }
 
-    fn is_replaced_while_used(&self, captured: &Captured) -> bool {
-        let mut replaced = self.replaced[captured.replaced_until..].iter();
-        replaced.any(|Replaced { local, used_before }| {
-            let since = used_before.iter().copied();
+    fn replaced_while_used(&self, captured: &Captured) -> impl Iterator<Item = &Replaced> + Clone {
+        let replaced = self.replaced[captured.replaced_until..].iter();
+        replaced.filter(|replaced| {
+            let since = replaced.used_before.iter().copied();
             let since = since.filter(|before| *before >= captured.used_until).min();
             let uses = since.map_or(&[][..], |before| &self.uses[before..]);
             let mut uses = uses.iter();
-            *local == captured.copied.of && uses.any(|ty| self.is_or_holds(*ty, captured.closure))
+            replaced.local == captured.copied.of
+                && uses.any(|ty| self.is_or_holds(*ty, captured.closure))
         })
     }
 
@@ -251,12 +270,13 @@ impl Inference<'_> {
     }
 
     pub(super) fn replaced(&mut self, place: &OpenPlace) {
-        self.changes.push(place.root);
+        self.changing(place);
         let mut steps = place.steps.iter();
-        if steps.all(|step| matches!(step, Step::Field(..))) {
+        if steps.all(|step| matches!(step, Step::Field(..) | Step::Unboxed(_))) {
             let of_loops = self.loops.iter().map(|enclosing| enclosing.used_before);
             self.replaced.push(Replaced {
                 local: place.root.local(),
+                is_in_box: place.is_in_box(),
                 used_before: of_loops.chain([self.uses.len()]).collect(),
             });
         }
@@ -350,6 +370,7 @@ impl Inference<'_> {
             let of_loops = self.loops.iter().map(|enclosing| enclosing.used_before);
             Replaced {
                 local: replaced.local,
+                is_in_box: replaced.is_in_box,
                 used_before: of_loops.chain([self.uses.len()]).collect(),
             }
         });
@@ -535,6 +556,7 @@ mod tests {
     fn when_resolve_with_unsupported_use_of_closure_then_returns_construct_with_its_line() {
         let copy = "copy of a closure that changes what it captured";
         let assignment = "replacement before the last use of a closure that changes";
+        let in_box = "change in a Box before the last use of a closure";
         let cases = [
             (
                 "let own = move || n += 1; let a = own;\nown();",
@@ -638,6 +660,27 @@ mod tests {
             ),
             ("loop { let a = || {\nbreak }; }", "place of", "break"),
             ("'b: loop { let a = || {\ncontinue 'b }; }", "label", "'b"),
+            (
+                "let mut b = Box::new(&n); let a =\n|| **b; *b = &1; a();",
+                in_box,
+                "b",
+            ),
+            (
+                "let mut b = Box::new((n, 1)); loop { let a =\n|| b.0; b.1 = 2; a(); }",
+                in_box,
+                "b",
+            ),
+            (
+                "let mut b = Box::new((n, 1)); let b = &mut b; let a =\n|| b.0; let c = &mut b.1; a();",
+                in_box,
+                "b",
+            ),
+            (
+                "let mut b = Box::new((n, 1)); let a =\n|| b.0; loop { a(); let mut c = || b.1 = 2; c(); }",
+                in_box,
+                "b",
+            ),
+            ("let a = Box::new(n);\na();", "call of a Box", "a"),
             ("let a = || n;\na.b();", "method of a closure", "b"),
             ("let a = || n;\na.b;", "field of a closure", "b"),
             ("let a = || n;\na.clone();", "clone of", "closure"),

@@ -47,7 +47,7 @@ impl Lowering<'_, '_> {
             named.any(|(local, _)| self.locals[local.0].changed_by == ChangedBy::Closures)
         };
         value.any(&|part| match part {
-            go::Expr::Local(name) | go::Expr::Pointee(name) => is_shared(name),
+            go::Expr::Local(name) => is_shared(name),
             _ => false,
         })
     }
