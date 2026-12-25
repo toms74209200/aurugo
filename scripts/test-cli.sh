@@ -30,16 +30,25 @@ expect() {
 	[ "$actual" -ne 124 ] || exit "$result"
 }
 
+checksums() {
+	local found
+	found=$(find "$1" -type f -exec cksum {} +) || exit 2
+	sort <<<"$found" || exit 2
+}
+
 contents() {
-	find "$1" -printf '%P %y %l %i %T@\n' | sort || exit 2
-	find "$1" -type f -exec cksum {} + | sort || exit 2
+	local found
+	found=$(find "$1" -printf '%P %y %l %i %T@\n') || exit 2
+	sort <<<"$found" || exit 2
+	checksums "$1"
 }
 
 refuse() {
-	local name=$1 stderr=$2 directory=$4 before
+	local name=$1 stderr=$2 directory=$4 before after
 	before=$(contents "$directory") || exit 2
 	expect "$name" 1 "$stderr" "$3" "$directory"
-	[ "$(contents "$directory")" = "$before" ] || fail "$name: the output directory is changed"
+	after=$(contents "$directory") || exit 2
+	[ "$after" = "$before" ] || fail "$name: the output directory is changed"
 }
 
 files() {
@@ -163,9 +172,10 @@ refuse "output file taken by a directory" "supported.rs: \`supported.go\` is to 
 mkdir -p long/out || exit 2
 long="long/$(repeat ./ 2033)out"
 expect "output directory before a failure" 0 "" supported.rs long/out
-before=$(ls -Ai long/out && cksum long/out/*) || exit 2
+before=$(ls -Ai long/out && checksums long/out) || exit 2
 expect "output directory with a path too long for a new file" 1 "supported.rs: File name too long (os error 36)" supported.rs "$long"
-[ "$(ls -Ai long/out && cksum long/out/*)" = "$before" ] || fail "output directory with a path too long for a new file: the files are changed: $(ls -A long/out)"
+after=$(ls -Ai long/out && checksums long/out) || exit 2
+[ "$after" = "$before" ] || fail "output directory with a path too long for a new file: the files are changed: $(ls -A long/out)"
 
 expect "supported file" 0 "" supported.rs new/nested
 [ "$(ls -A new/nested)" = supported.go ] || fail "supported file: the files are $(ls -A new/nested)"
@@ -237,23 +247,27 @@ ln -s only.go out/p/link.go || exit 2
 mkdir out/p/kept.go || exit 2
 printf 'edited\n' | tee -a out/p/p1.go >>out/p/aurugo-add.go || exit 2
 others='(^| out/p/)(b|copy|kept|link|own|notes)\.(go|txt)( |$)'
-before=$(contents out/p | grep -E "$others") || exit 2
+before=$(contents out/p) || exit 2
+before=$(grep -E "$others" <<<"$before") || exit 2
 ln -s "$PWD" ../linked || exit 2
 printf 'mod util;\nfn l(a: u8) -> u8 { a + 1 }\n' >p1.rs || exit 2
 all=(aurugo-add.go aurugo-integer.go b.go copy.go kept.go link.go notes.txt own.go p1.go util.go)
 expect "same root without one of its modules" 0 "" p1.rs out/p
 files "same root without one of its modules" out/p "${all[@]}"
 grep -q 'func L(' out/p/p1.go || fail "same root without one of its modules: its Go file is not replaced"
-[ "$(contents out/p | grep -E "$others")" = "$before" ] || fail "same root without one of its modules: a file of another origin is changed"
+after=$(contents out/p) || exit 2
+after=$(grep -E "$others" <<<"$after") || exit 2
+[ "$after" = "$before" ] || fail "same root without one of its modules: a file of another origin is changed"
 ! grep -q edited out/p/p1.go out/p/aurugo-add.go || fail "same root without one of its modules: an edit is kept"
-translated=$(cksum out/p/*.go 2>/dev/null)
+before=$(checksums out/p) || exit 2
 for spelling in ./p1.rs "$PWD/p1.rs" one/../p1.rs ../linked/p1.rs; do
 	expect "same root as $spelling" 0 "" "$spelling" out/p
 done
 cd other || exit 2
 expect "same root from another working directory" 0 "" ../p1.rs ../../linked/out/p
 cd .. || exit 2
-[ "$(cksum out/p/*.go 2>/dev/null)" = "$translated" ] || fail "same root in other spellings: the files are changed"
+after=$(checksums out/p) || exit 2
+[ "$after" = "$before" ] || fail "same root in other spellings: the files are changed"
 files "same root in other spellings" out/p "${all[@]}"
 
 foreign() {
@@ -284,7 +298,8 @@ for place in unreadable/b.go stale/other.go; do
 	chmod 000 "out/$place" || exit 2
 	expect "$name" 1 "b.rs: out/$place: Permission denied (os error 13)" b.rs "out/${place%/*}"
 	chmod 644 "out/$place" || exit 2
-	[ "$(contents "out/${place%/*}")" = "$before" ] || fail "$name: the output directory is changed"
+	after=$(contents "out/${place%/*}") || exit 2
+	[ "$after" = "$before" ] || fail "$name: the output directory is changed"
 done
 
 mkdir lines $'lines\n' $'lines\xff' 'lines\n' || exit 2
