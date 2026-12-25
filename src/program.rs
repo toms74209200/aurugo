@@ -279,31 +279,32 @@ impl Function {
 }
 
 #[derive(Debug, Clone, PartialEq)]
-pub(crate) enum Type {
+pub(crate) enum Type<P = ParameterId> {
     Bool,
     Integer(Integer),
     Float(Float),
     Char,
     Str,
     String,
-    Defined(TypeId, Vec<Rc<Type>>),
+    Defined(TypeId, Vec<Rc<Type<P>>>),
     Object(TraitId),
-    Parameter(ParameterId),
-    Reference(Rc<Type>),
-    MutableReference(Rc<Type>),
-    Box(Rc<Type>),
-    Option(Rc<Type>),
-    Result(Rc<Type>, Rc<Type>),
-    Vec(Rc<Type>),
-    Slice(Rc<Type>),
-    HashMap(Rc<Type>, Rc<Type>),
+    Parameter(P),
+    Reference(Rc<Type<P>>),
+    MutableReference(Rc<Type<P>>),
+    Box(Rc<Type<P>>),
+    Option(Rc<Type<P>>),
+    Result(Rc<Type<P>>, Rc<Type<P>>),
+    Vec(Rc<Type<P>>),
+    Slice(Rc<Type<P>>),
+    HashMap(Rc<Type<P>>, Rc<Type<P>>),
     Unit,
-    Tuple(AtLeastOne<Rc<Type>>),
+    Tuple(AtLeastOne<Rc<Type<P>>>),
     Function {
-        parameters: Vec<Rc<Type>>,
-        result: Option<Rc<Type>>,
+        parameters: Vec<Rc<Type<P>>>,
+        result: Option<Rc<Type<P>>>,
         effect: Effect,
     },
+    Iterator(Rc<Type<P>>, Effect),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -323,15 +324,17 @@ pub(crate) struct TooManyParts;
 
 impl Type {
     pub(crate) const MOST_PARTS: usize = 128;
+}
 
-    pub(crate) fn inside(self) -> Result<Rc<Type>, TooManyParts> {
-        match self.parts() <= Type::MOST_PARTS {
+impl<P> Type<P> {
+    pub(crate) fn inside(self) -> Result<Rc<Self>, TooManyParts> {
+        match self.parts() <= <Type>::MOST_PARTS {
             true => Ok(Rc::new(self)),
             false => Err(TooManyParts),
         }
     }
 
-    pub(crate) fn inside_of(&self) -> Vec<&Type> {
+    pub(crate) fn inside_of(&self) -> Vec<&Self> {
         match self {
             Type::Bool
             | Type::Integer(_)
@@ -352,23 +355,24 @@ impl Type {
             | Type::Box(inside)
             | Type::Option(inside)
             | Type::Vec(inside)
-            | Type::Slice(inside) => vec![inside],
+            | Type::Slice(inside)
+            | Type::Iterator(inside, _) => vec![inside],
             Type::Result(first, second) | Type::HashMap(first, second) => vec![first, second],
         }
     }
 
-    pub(crate) fn given(&self, arguments: &[Rc<Type>]) -> Type {
-        let given = |ty: &Rc<Type>| Rc::new(ty.given(arguments));
+    pub(crate) fn given<Q>(&self, argument: &impl Fn(&P) -> Type<Q>) -> Type<Q> {
+        let given = |ty: &Rc<Self>| Rc::new(ty.given(argument));
         match self {
-            Type::Bool
-            | Type::Integer(_)
-            | Type::Float(_)
-            | Type::Char
-            | Type::Str
-            | Type::String
-            | Type::Object(_)
-            | Type::Unit => self.clone(),
-            Type::Parameter(id) => arguments[id.0].as_ref().clone(),
+            Type::Bool => Type::Bool,
+            Type::Integer(integer) => Type::Integer(*integer),
+            Type::Float(float) => Type::Float(*float),
+            Type::Char => Type::Char,
+            Type::Str => Type::Str,
+            Type::String => Type::String,
+            Type::Object(id) => Type::Object(*id),
+            Type::Unit => Type::Unit,
+            Type::Parameter(parameter) => argument(parameter),
             Type::Defined(id, inside) => Type::Defined(*id, inside.iter().map(given).collect()),
             Type::Tuple(parts) => Type::Tuple(parts.borrowed().map(given)),
             Type::Function {
@@ -388,9 +392,17 @@ impl Type {
             Type::Slice(element) => Type::Slice(given(element)),
             Type::Result(value, error) => Type::Result(given(value), given(error)),
             Type::HashMap(key, value) => Type::HashMap(given(key), given(value)),
+            Type::Iterator(item, effect) => Type::Iterator(given(item), *effect),
         }
     }
 
+    fn parts(&self) -> usize {
+        let inside = self.inside_of().into_iter();
+        1 + inside.map(Type::parts).sum::<usize>()
+    }
+}
+
+impl Type {
     pub(crate) fn mentioned(&self) -> Vec<ParameterId> {
         match self {
             Type::Parameter(id) => vec![*id],
@@ -403,18 +415,14 @@ impl Type {
 
     fn with_library(&self, mut used: BTreeSet<LibraryType>) -> BTreeSet<LibraryType> {
         used.extend(match self {
-            Type::Option(_) => Some(LibraryType::Option),
-            Type::Result(..) => Some(LibraryType::Result),
-            Type::Tuple(parts) => Some(LibraryType::Tuple(TupleSize::of(parts))),
-            _ => None,
+            Type::Option(_) => vec![LibraryType::Option],
+            Type::Result(..) => vec![LibraryType::Result],
+            Type::Tuple(parts) => vec![LibraryType::Tuple(TupleSize::of(parts))],
+            Type::Iterator(..) => vec![LibraryType::Iterator, LibraryType::Option],
+            _ => Vec::new(),
         });
         let inside = self.inside_of().into_iter();
         inside.fold(used, |used, ty| ty.with_library(used))
-    }
-
-    fn parts(&self) -> usize {
-        let inside = self.inside_of().into_iter();
-        1 + inside.map(Type::parts).sum::<usize>()
     }
 
     pub(crate) fn needs(&self, derived: Derived) -> Vec<Need> {
@@ -859,6 +867,46 @@ pub(crate) enum Kind<T, I = Integer> {
     },
     Control(Control<T, I>),
     Closure(Closure<T, I>),
+    Iterated(Box<Expr<T, I>>),
+    Adapted {
+        iterator: Box<Expr<T, I>>,
+        adapter: Adapter<Box<Expr<T, I>>>,
+    },
+    Consumed {
+        iterator: Box<Expr<T, I>>,
+        consumer: Consumer,
+    },
+}
+
+#[derive(Debug, PartialEq)]
+pub(crate) enum Adapter<F> {
+    Map(F),
+    Filter(F),
+    Cloned,
+}
+
+impl<F> Adapter<F> {
+    pub(crate) fn function(&self) -> Option<&F> {
+        match self {
+            Adapter::Map(function) | Adapter::Filter(function) => Some(function),
+            Adapter::Cloned => None,
+        }
+    }
+
+    fn map<G>(self, change: impl FnOnce(F) -> G) -> Adapter<G> {
+        match self {
+            Adapter::Map(function) => Adapter::Map(change(function)),
+            Adapter::Filter(function) => Adapter::Filter(change(function)),
+            Adapter::Cloned => Adapter::Cloned,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum Consumer {
+    Next,
+    Sum,
+    Collect,
 }
 
 #[derive(Debug, PartialEq)]
@@ -906,6 +954,10 @@ pub(crate) enum LoopForm<T, I = Integer> {
     Each {
         parts: Parts,
         items: Box<Expr<T, I>>,
+    },
+    Values {
+        variable: Option<LocalId>,
+        iterator: Box<Expr<T, I>>,
     },
 }
 
@@ -1654,6 +1706,7 @@ impl<T, I> LoopForm<T, I> {
                 start: first, end, ..
             } => end.fold(first.fold(start, add), add),
             LoopForm::Each { items, .. } => items.fold(start, add),
+            LoopForm::Values { iterator, .. } => iterator.fold(start, add),
         }
     }
 
@@ -1683,6 +1736,10 @@ impl<T, I> LoopForm<T, I> {
             LoopForm::Each { parts, items } => LoopForm::Each {
                 parts,
                 items: Box::new(items.map(ty, integer, read)),
+            },
+            LoopForm::Values { variable, iterator } => LoopForm::Values {
+                variable,
+                iterator: Box::new(iterator.map(ty, integer, read)),
             },
         }
     }
@@ -1761,7 +1818,17 @@ impl<T, I> Expr<T, I> {
             | Kind::Field {
                 receiver: operand, ..
             }
-            | Kind::Try { operand, .. } => operand.fold(found, add),
+            | Kind::Try { operand, .. }
+            | Kind::Iterated(operand)
+            | Kind::Consumed {
+                iterator: operand, ..
+            } => operand.fold(found, add),
+            Kind::Adapted { iterator, adapter } => {
+                let function = adapter.function().into_iter();
+                function.fold(iterator.fold(found, add), |found, function| {
+                    function.fold(found, add)
+                })
+            }
             Kind::Arithmetic { left, right, .. }
             | Kind::Binary { left, right, .. }
             | Kind::Lookup {
@@ -2005,6 +2072,15 @@ impl<T, I> Expr<T, I> {
                 }
             }
             Kind::Control(control) => Kind::Control(control.map(ty, integer, read)),
+            Kind::Iterated(source) => Kind::Iterated(Box::new(source.map(ty, integer, read))),
+            Kind::Adapted { iterator, adapter } => Kind::Adapted {
+                iterator: Box::new(iterator.map(ty, integer, read)),
+                adapter: adapter.map(|function| Box::new(function.map(ty, integer, read))),
+            },
+            Kind::Consumed { iterator, consumer } => Kind::Consumed {
+                iterator: Box::new(iterator.map(ty, integer, read)),
+                consumer,
+            },
             Kind::Closure(Closure {
                 copies,
                 parameters,
@@ -2045,6 +2121,14 @@ mod tests {
         };
         let cases = [
             (Type::Bool, Type::Bool),
+            (Type::Integer(Integer::U16), Type::Integer(Integer::U16)),
+            (Type::Float(Float::F32), Type::Float(Float::F32)),
+            (Type::Char, Type::Char),
+            (Type::Str, Type::Str),
+            (Type::String, Type::String),
+            (Type::Object(TraitId(3)), Type::Object(TraitId(3))),
+            (Type::Unit, Type::Unit),
+            (Type::Box(second()), Type::Box(char())),
             (Type::Parameter(ParameterId(0)), Type::Bool),
             (Type::Parameter(ParameterId(1)), Type::Char),
             (
@@ -2065,6 +2149,10 @@ mod tests {
             (Type::Vec(first()), Type::Vec(bool())),
             (Type::Slice(second()), Type::Slice(char())),
             (
+                Type::Iterator(first(), Effect::Outside),
+                Type::Iterator(bool(), Effect::Outside),
+            ),
+            (
                 Type::Result(second(), first()),
                 Type::Result(char(), bool()),
             ),
@@ -2074,7 +2162,11 @@ mod tests {
             ),
         ];
         for (ty, expected) in cases {
-            assert_eq!(ty.given(&[bool(), char()]), expected, "{ty:?}");
+            assert_eq!(
+                ty.given(&|id| [Type::Bool, Type::Char][id.0].clone()),
+                expected,
+                "{ty:?}"
+            );
         }
     }
 }

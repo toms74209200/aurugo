@@ -4,6 +4,7 @@ mod conditions;
 mod derived;
 mod generics;
 mod integers;
+mod iterators;
 mod loops;
 mod matching;
 mod messages;
@@ -298,6 +299,7 @@ fn ty(named: Named<'_>, written: &Type) -> go::Type {
                 result: result.map(|result| Box::new(ty(named, result))),
             }
         }
+        Type::Iterator(..) => go::Type::Named(item(named, written, &LibraryType::Iterator.name())),
     }
 }
 
@@ -305,6 +307,7 @@ fn item(named: Named<'_>, of: &Type, name: &ExportedName) -> go::Instance {
     let arguments = match of {
         Type::Defined(_, arguments) => arguments.iter().collect(),
         Type::Tuple(parts) => parts.iter().collect(),
+        Type::Iterator(item, _) => vec![item],
         _ => Vec::new(),
     };
     let arguments = arguments.into_iter();
@@ -319,6 +322,7 @@ fn name_of_value(ty: &Type) -> &'static str {
         Type::Reference(to) => name_of_value(to),
         Type::Option(_) => "option",
         Type::Result(..) => "result",
+        Type::Iterator(..) => "iterator",
         Type::Bool
         | Type::Integer(_)
         | Type::Float(_)
@@ -504,12 +508,13 @@ enum Form {
     Statements,
 }
 
-fn form_of_closure(ty: &Type) -> Form {
+fn form_by_effect(ty: &Type) -> Form {
     match ty {
         Type::Function {
             effect: Effect::Outside,
             ..
-        } => Form::ExpressionAfterStatements,
+        }
+        | Type::Iterator(_, Effect::Outside) => Form::ExpressionAfterStatements,
         _ => Form::Expression,
     }
 }
@@ -538,7 +543,7 @@ fn form(source: &Expr<Type>) -> Form {
         | Kind::Unit(_)
         | Kind::EmptyMap
         | Kind::Default(_) => Form::Expression,
-        Kind::Local(_) => form_of_closure(&source.ty),
+        Kind::Local(_) => form_by_effect(&source.ty),
         Kind::MutableBorrow(Lent::Place(place)) => form_of_place(place),
         Kind::MutableBorrow(Lent::Value(operand))
         | Kind::Borrow(operand)
@@ -564,7 +569,16 @@ fn form(source: &Expr<Type>) -> Form {
         }
         | Kind::Field {
             receiver: operand, ..
+        }
+        | Kind::Iterated(operand)
+        | Kind::Consumed {
+            iterator: operand, ..
         } => form(operand),
+        Kind::Adapted { iterator, adapter } => {
+            let function = adapter.function().into_iter();
+            let forms = function.map(|function| form(function));
+            forms.fold(form(iterator), Form::max)
+        }
         Kind::IntegerMethod {
             receiver, method, ..
         } => {
@@ -648,7 +662,7 @@ fn form(source: &Expr<Type>) -> Form {
         Kind::Closure(Closure { copies, .. }) if !copies.is_empty() => {
             return Form::ExpressionAfterStatements;
         }
-        Kind::Closure(_) => form_of_closure(&source.ty),
+        Kind::Closure(_) => form_by_effect(&source.ty),
     };
     operands.min(Form::ExpressionAfterStatements)
 }
@@ -830,12 +844,13 @@ impl Lowering<'_, '_> {
 
     fn called_on(&self, of: &Type, receiver: go::Expr) -> go::Expr {
         match (of, receiver) {
-            (Type::Object(_) | Type::Parameter(_), receiver @ go::Expr::Pointee(_)) => {
-                go::Expr::Call {
-                    callee: go::Callee::Conversion(ty(self.support.named, of)),
-                    arguments: vec![receiver],
-                }
-            }
+            (
+                Type::Object(_) | Type::Parameter(_) | Type::Iterator(..),
+                receiver @ go::Expr::Pointee(_),
+            ) => go::Expr::Call {
+                callee: go::Callee::Conversion(ty(self.support.named, of)),
+                arguments: vec![receiver],
+            },
             (_, receiver) => receiver,
         }
     }
@@ -1316,6 +1331,13 @@ impl Lowering<'_, '_> {
             Kind::Control(_) | Kind::Taking { .. } => self.held(source),
             Kind::Call(call) if is_changing(call) => self.held(source),
             Kind::Closure(closure) => self.closure(closure),
+            Kind::Iterated(source) => {
+                let Lifted { before, value } = self.value(source);
+                let value = self.helped(HelperName::IterSlice, None, vec![value]);
+                Lifted { before, value }
+            }
+            Kind::Adapted { iterator, adapter } => self.adapted(&source.ty, iterator, adapter),
+            Kind::Consumed { iterator, consumer } => self.consumed(iterator, *consumer),
             Kind::Call(call) => {
                 let called = self.call(call);
                 let (callee, arguments) = (called.callee, called.arguments);
@@ -2212,7 +2234,10 @@ mod tests {
     #[test]
     fn when_lower_with_use_of_shared_declarations_then_returns_each_once() {
         let [option, result] = [LibraryType::Option, LibraryType::Result].map(Shared::Library);
+        let iterator = Shared::Library(LibraryType::Iterator);
         let [add, neg] = [HelperName::Add, HelperName::Neg].map(Shared::Helper);
+        let helpers = [HelperName::IterSlice, HelperName::SumIter];
+        let [iter_slice, sum_iter] = helpers.map(Shared::Helper);
         let size = TupleSize::of(&AtLeastOne {
             first: (),
             more: vec![()],
@@ -2236,6 +2261,10 @@ mod tests {
                 vec![option, Shared::Helper(HelperName::GetElement)]
             }),
             ("fn f(a: (u8, u8)) { a.clone(); }", vec![pair]),
+            (
+                "fn f(a: Vec<u8>) { a.iter().sum::<u8>(); }",
+                vec![Shared::Integer, option, iterator, iter_slice, sum_iter],
+            ),
             (
                 "fn f(a: (Vec<u8>, ())) { a.clone(); }",
                 vec![pair, clone_pair, Shared::Helper(HelperName::Itself)],

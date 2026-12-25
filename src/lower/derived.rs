@@ -35,7 +35,8 @@ impl Support<'_> {
                 | Type::Object(_)
                 | Type::MutableReference(_)
                 | Type::Unit
-                | Type::Function { .. },
+                | Type::Function { .. }
+                | Type::Iterator(..),
                 _,
             )
             | (Type::Reference(_) | Type::Slice(_), Derived::Clone) => return None,

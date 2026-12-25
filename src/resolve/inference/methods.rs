@@ -167,6 +167,7 @@ impl<'a> Inference<'a> {
         }
         let receiver = match (&written, name, arguments) {
             (None, "clone" | "into", []) => self.behind(receiver),
+            (None, "into_iter", []) => self.behind_boxes(0, receiver.itself()),
             _ => self.innermost(receiver.itself()),
         };
         self.on(line, receiver, |inference, receiver| {
@@ -199,7 +200,8 @@ impl<'a> Inference<'a> {
             let reason = Reason::Meaning { construct, name };
             Error { line, reason }
         };
-        if !method.arguments.is_empty() {
+        let (_, value) = self.unknowns.behind(receiver.ty);
+        if !method.arguments.is_empty() && !matches!(value, Value::Iterator(..)) {
             return Err(unsupported("type arguments of the method"));
         }
         let changed = |inference: &mut Self, receiver| {
@@ -218,7 +220,6 @@ impl<'a> Inference<'a> {
                 }],
             })
         };
-        let (_, value) = self.unknowns.behind(receiver.ty);
         let name = method.name.text.as_str();
         if let ("into", [], Some(expected)) = (name, arguments, expected)
             && let Inferred::Value(Value::Defined(id, _)) = self.unknowns.found(expected)
@@ -232,6 +233,11 @@ impl<'a> Inference<'a> {
         let (returned, kind) = match (value, method.name.text.as_str(), arguments) {
             (Value::Open(_), _, _) => {
                 return Err(unsupported("method of a value without a known type"));
+            }
+            (Value::Iterator(item, _), _, _) => {
+                let iterator = (receiver, item);
+                let called = self.method_of_iterator(method, iterator, arguments, expected)?;
+                return Ok(called.into());
             }
             (_, "clone", []) => return Ok(self.cloned(line, receiver).into()),
             (Value::String, "push_str", [text]) => {
@@ -338,6 +344,17 @@ impl<'a> Inference<'a> {
                     sought: Box::new(self.key(sought, key)?),
                 };
                 (Returned::Value(Value::Bool), kind)
+            }
+            (Value::Vec(element) | Value::Slice(element), "iter" | "into_iter", [])
+                if !self.is_mutable(receiver.ty) =>
+            {
+                let item = match (name, self.unknowns.behind(receiver.ty)) {
+                    ("into_iter", (0, _)) => open(element),
+                    _ => Inferred::Reference(element),
+                };
+                let ty = self.unknowns.iterator(line, item, &[]);
+                let kind = Kind::Iterated(Box::new(receiver));
+                return Ok(Expr { ty, kind }.into());
             }
             (Value::Vec(_), _, _) => return Err(unsupported("method of a Vec")),
             (Value::Slice(_), _, _) => return Err(unsupported("method of a slice")),

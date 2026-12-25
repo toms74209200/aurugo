@@ -15,8 +15,8 @@ use crate::resolve::inference::unsettled::Unsettled;
 use crate::resolve::inference::{
     ByPath, Inference, MethodOf, OpenExpr, OpenField, common, positions,
 };
-use crate::resolve::unknowns::{Inferred, Unknown, Value, Within};
-use crate::resolve::{CalledFunction, Types, ty, written_tuple};
+use crate::resolve::unknowns::{Inferred, Unknown, Value};
+use crate::resolve::{CalledFunction, Types, written_tuple};
 use crate::syntax;
 
 pub(super) type OpenStatement = Statement<Inferred, Unknown>;
@@ -302,9 +302,8 @@ impl<'a> Inference<'a> {
     fn binding(&mut self, source: &syntax::Let) -> Result<Evaluated, Error> {
         let line = source.pattern.line;
         let written = source.ty.as_ref();
-        let written = written.map(|written| ty(self.types(), written));
-        let written = written.transpose()?;
-        let declared = written.map(|ty| self.unknowns.declared(line, &ty, Within::Function));
+        let declared = written.map(|written| self.written_type(written));
+        let declared = declared.transpose()?;
         let (init, ty) = match (&source.init, declared) {
             (Some(syntax::Init { value, otherwise }), Some(ty)) => {
                 let line = value.line;
@@ -477,9 +476,7 @@ impl<'a> Inference<'a> {
                 let line = items.line;
                 let items = self.expr(items, None)?;
                 self.loops.push(enclosing(End::Unit));
-                let (parts, taken_apart) = self.parts(line, items.ty, pattern)?;
-                let items = Box::new(items);
-                (LoopForm::Each { parts, items }, taken_apart)
+                self.over(line, items, pattern)?
             }
             syntax::LoopForm::For {
                 pattern,
@@ -514,12 +511,43 @@ impl<'a> Inference<'a> {
         let line = body.value.as_ref().map_or(line, |value| value.line);
         let body = self.block(body, None)?;
         self.joined(line, body.ty(), End::Unit)?;
+        if let LoopForm::Values { iterator, .. } = &form {
+            self.uses.push(iterator.ty);
+        }
         self.visible.truncate(outside);
         let end = self.loops[depth].end;
         self.loops.truncate(depth);
         let body = body.without_value().statements;
         let body = taken_apart.into_iter().chain(body).collect();
         Ok(Evaluated::of(Control::Loop { label, form, body }, end))
+    }
+
+    fn over(
+        &mut self,
+        line: usize,
+        items: OpenExpr,
+        pattern: &AtLeastOne<syntax::Pattern>,
+    ) -> Result<(LoopForm<Inferred, Unknown>, Vec<OpenStatement>), Error> {
+        let (_, Value::Iterator(item, _)) = self.unknowns.behind(items.ty) else {
+            let (parts, taken_apart) = self.parts(line, items.ty, pattern)?;
+            let items = Box::new(items);
+            return Ok((LoopForm::Each { parts, items }, taken_apart));
+        };
+        let iterator = self.behind(items.into());
+        let item = Inferred::Value(Value::Open(item));
+        let pattern = self.pattern(pattern, Matched::new(item), self.visible.len())?;
+        let (variable, taken_apart) = self.introduced(pattern, item);
+        let form = match iterator.kind {
+            Kind::Iterated(items) => LoopForm::Each {
+                parts: Parts::Element(variable),
+                items,
+            },
+            _ => LoopForm::Values {
+                variable,
+                iterator: Box::new(iterator),
+            },
+        };
+        Ok((form, taken_apart.into_iter().collect()))
     }
 
     fn parts(
@@ -887,12 +915,8 @@ impl<'a> Inference<'a> {
                 self.method_by_path(line, called, (MethodOf::Parameter, of), arguments)
             }
             ByPath::OfTrait(id, written) => {
-                let written = written.map(|written| ty(self.types(), written));
-                let written = written.transpose()?;
-                let of = written.map(|written| {
-                    let within = Within::Function;
-                    self.unknowns.declared(line, &written, within)
-                });
+                let of = written.map(|written| self.written_type(written));
+                let of = of.transpose()?;
                 self.method_by_path(line, called, (MethodOf::Trait(id), of), arguments)
             }
         }

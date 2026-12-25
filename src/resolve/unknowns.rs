@@ -6,6 +6,7 @@ use std::rc::Rc;
 use crate::at_least_one::AtLeastOne;
 use crate::primitive::{Ability, Float, Integer};
 use crate::program::{Constraint, Effect, ParameterId, TooManyParts, TraitId, Type, TypeId};
+use crate::resolve::WrittenParameter;
 use crate::resolve::generics::{BoundedParameter, Of};
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -41,6 +42,7 @@ pub(crate) enum Value {
     Unit,
     Tuple(TupleSlots),
     Function(FunctionSlots, Effect),
+    Iterator(Slot, Running),
     Open(Slot),
 }
 
@@ -105,6 +107,13 @@ pub(crate) struct FunctionSlots {
     pub(crate) result: Option<Slot>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Running {
+    effect: Effect,
+    first: usize,
+    count: usize,
+}
+
 #[derive(Clone, Copy)]
 pub(crate) enum Within {
     Function,
@@ -117,6 +126,7 @@ pub(crate) struct Unknowns<'a> {
     floats: Vec<Finding<Float>>,
     slots: Vec<Argument<'a>>,
     functions: usize,
+    run: Vec<Identity>,
     pub(crate) demands: Vec<Demand>,
     pub(crate) mentions: Vec<Mention>,
 }
@@ -203,6 +213,7 @@ pub(crate) enum Unsolved<'a> {
     Argument(Origin<'a>),
     Size(Origin<'a>),
     Closure(Origin<'a>),
+    Iterator(Origin<'a>),
     MutableReference(Origin<'a>),
 }
 
@@ -330,6 +341,44 @@ impl<'a> Unknowns<'a> {
         }
     }
 
+    pub(crate) fn iterator(
+        &mut self,
+        line: usize,
+        item: Inferred,
+        made_of: &[Inferred],
+    ) -> Inferred {
+        let of = "Iterator";
+        let item = self.slot(Origin { line, of }, Some(item));
+        let effects = made_of.iter().map(|ty| self.effect(*ty));
+        let effect = effects.fold(Effect::Nothing, Effect::max);
+        let run = made_of.iter().flat_map(|ty| self.functions_run_by(*ty));
+        let run: Vec<Identity> = run.collect();
+        let running = Running {
+            effect,
+            first: self.run.len(),
+            count: run.len(),
+        };
+        self.run.extend(run);
+        Inferred::Value(Value::Iterator(item, running))
+    }
+
+    pub(crate) fn effect(&self, ty: Inferred) -> Effect {
+        match self.behind(ty).1 {
+            Value::Function(_, effect) | Value::Iterator(_, Running { effect, .. }) => effect,
+            _ => Effect::Nothing,
+        }
+    }
+
+    pub(crate) fn functions_run_by(&self, ty: Inferred) -> Vec<Identity> {
+        match self.behind(ty).1 {
+            Value::Function(slots, _) => vec![slots.identity],
+            Value::Iterator(_, Running { first, count, .. }) => {
+                self.run[first..first + count].to_vec()
+            }
+            _ => Vec::new(),
+        }
+    }
+
     fn added(&mut self, arguments: impl IntoIterator<Item = Argument<'a>>) -> Slots {
         let first = self.slots.len();
         self.slots.extend(arguments);
@@ -360,7 +409,12 @@ impl<'a> Unknowns<'a> {
         }
     }
 
-    pub(crate) fn declared(&mut self, line: usize, ty: &Type, within: Within) -> Inferred {
+    pub(crate) fn declared<P: Copy + Into<WrittenParameter>>(
+        &mut self,
+        line: usize,
+        ty: &Type<P>,
+        within: Within,
+    ) -> Inferred {
         match ty {
             Type::Bool => Inferred::Value(Value::Bool),
             Type::Integer(integer) => Inferred::Value(Value::Integer(*integer)),
@@ -379,9 +433,15 @@ impl<'a> Unknowns<'a> {
                 Inferred::Value(Value::Defined(*id, arguments))
             }
             Type::Object(id) => Inferred::Value(Value::Object(*id)),
-            Type::Parameter(id) => match within {
-                Within::Function => Inferred::Value(Value::Parameter(*id)),
-                Within::Instance(arguments) => arguments.at(*id),
+            Type::Parameter(parameter) => match ((*parameter).into(), within) {
+                (WrittenParameter::Omitted, _) => {
+                    let origin = Origin { line, of: "_" };
+                    Inferred::Value(Value::Open(self.slot(origin, None)))
+                }
+                (WrittenParameter::Named(id), Within::Function) => {
+                    Inferred::Value(Value::Parameter(id))
+                }
+                (WrittenParameter::Named(id), Within::Instance(arguments)) => arguments.at(id),
             },
             Type::Reference(to) => {
                 let to = self.declared(line, to, within);
@@ -447,6 +507,17 @@ impl<'a> Unknowns<'a> {
                 let slots = self.function(line, parameters, result);
                 Inferred::Value(Value::Function(slots, *effect))
             }
+            Type::Iterator(item, effect) => {
+                let item = self.declared(line, item, within);
+                let of = "Iterator";
+                let item = self.slot(Origin { line, of }, Some(item));
+                let running = Running {
+                    effect: *effect,
+                    first: 0,
+                    count: 0,
+                };
+                Inferred::Value(Value::Iterator(item, running))
+            }
         }
     }
 
@@ -503,7 +574,8 @@ impl<'a> Unknowns<'a> {
                 Value::Box(inside)
                 | Value::Option(inside)
                 | Value::Vec(inside)
-                | Value::Slice(inside),
+                | Value::Slice(inside)
+                | Value::Iterator(inside, _),
             ) => vec![inside],
             Inferred::Value(Value::Result(first, second) | Value::HashMap(first, second)) => {
                 vec![first, second]
@@ -556,9 +628,11 @@ impl<'a> Unknowns<'a> {
             | (Inferred::Value(Value::Box(left)), Inferred::Value(Value::Box(right)))
             | (Inferred::Value(Value::Option(left)), Inferred::Value(Value::Option(right)))
             | (Inferred::Value(Value::Vec(left)), Inferred::Value(Value::Vec(right)))
-            | (Inferred::Value(Value::Slice(left)), Inferred::Value(Value::Slice(right))) => {
-                self.link(left, right)
-            }
+            | (Inferred::Value(Value::Slice(left)), Inferred::Value(Value::Slice(right)))
+            | (
+                Inferred::Value(Value::Iterator(left, _)),
+                Inferred::Value(Value::Iterator(right, _)),
+            ) => self.link(left, right),
             (
                 Inferred::Value(Value::Defined(left, slots)),
                 Inferred::Value(Value::Defined(right, others)),
@@ -659,10 +733,13 @@ impl<'a> Unknowns<'a> {
             let ty = self.closed(&known, &mut closed, slot, Type::MOST_PARTS)?;
             let origin = self.slots[slot.0].origin;
             match *ty {
-                Type::Function { .. } if !["let", "&"].contains(&origin.of) => {
+                Type::Function { .. } if !["let", "_", "&"].contains(&origin.of) => {
                     Err(Unsolved::Closure(origin))
                 }
-                Type::MutableReference(_) if !["let", "|..|"].contains(&origin.of) => {
+                Type::Iterator(..) if !["let", "_", "&mut"].contains(&origin.of) => {
+                    Err(Unsolved::Iterator(origin))
+                }
+                Type::MutableReference(_) if !["let", "_", "|..|"].contains(&origin.of) => {
                     Err(Unsolved::MutableReference(origin))
                 }
                 _ => Ok(ty),
@@ -746,6 +823,9 @@ impl Inferred {
                 result: slots.result.map(slot).transpose()?,
                 effect,
             },
+            Inferred::Value(Value::Iterator(item, Running { effect, .. })) => {
+                Type::Iterator(slot(item)?, effect)
+            }
             Inferred::Value(Value::Open(found)) => slot(found)?.as_ref().clone(),
         })
     }
@@ -963,7 +1043,7 @@ mod tests {
         let origin = Origin { line, of: "Some" };
         let mut unknowns = Unknowns::default();
         let expected =
-            unknowns.declared(line, &Type::Option(Rc::new(Type::Bool)), Within::Function);
+            unknowns.declared(line, &<Type>::Option(Rc::new(Type::Bool)), Within::Function);
         let inside = unknowns.option(origin, Some(expected));
         assert_eq!(Inferred::Value(Value::Option(inside)), expected);
     }
@@ -1053,6 +1133,7 @@ mod tests {
             option,
             result,
             tuple,
+            Type::Iterator(Rc::new(byte), Effect::Outside),
         ] {
             let mut unknowns = Unknowns::default();
             let declared = unknowns.declared(line, &ty, Within::Function);

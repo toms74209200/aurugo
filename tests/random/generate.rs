@@ -127,6 +127,7 @@ const TUPLES: [&[Type]; 9] = [
     ],
 ];
 const BYTES: usize = 0;
+const OF_BYTES: usize = 1;
 const OF_STRINGS: usize = 4;
 const COLLECTIONS: [Collection; 14] = [
     Collection::Vec(Type::U8),
@@ -145,8 +146,11 @@ const COLLECTIONS: [Collection; 14] = [
     Collection::Map(Type::U8, Type::Box(OF_TEXT)),
 ];
 const _: () = assert!(matches!(
-    COLLECTIONS[OF_STRINGS],
-    Collection::Vec(Type::String)
+    (COLLECTIONS[OF_STRINGS], COLLECTIONS[OF_BYTES]),
+    (
+        Collection::Vec(Type::String),
+        Collection::Vec(Type::Collection(BYTES))
+    )
 ));
 const _: () = assert!(
     matches!(LIBRARY[WAYS - ENUMS - 1], Library::Result(..))
@@ -903,6 +907,12 @@ enum Access {
 enum Ending {
     WithValue,
     MayLeave,
+}
+
+struct Items {
+    vector: usize,
+    element: Type,
+    is_reference: bool,
 }
 
 struct Enclosing {
@@ -3150,7 +3160,8 @@ impl Generator {
 
     fn unit(&mut self, scope: &Scope, depth: u32) -> String {
         let typed = Literals::TypedByContext;
-        match self.below(52) {
+        match self.below(56) {
+            52..=55 => self.chained(scope, depth),
             49..=51 => {
                 self.calls += 1;
                 let (call, value) = (self.calls, self.below(256));
@@ -3909,6 +3920,199 @@ impl Generator {
         }
     }
 
+    fn vector(&mut self) -> (usize, Type) {
+        let vectors = COLLECTIONS.iter().enumerate();
+        let vectors = vectors.filter_map(|(id, collection)| match collection {
+            Collection::Vec(element) => Some((id, *element)),
+            Collection::Map(..) => None,
+        });
+        let vectors: Vec<(usize, Type)> = vectors.collect();
+        self.one_of(&vectors)
+    }
+
+    fn chained(&mut self, scope: &Scope, depth: u32) -> String {
+        let scope = &read_only(scope);
+        let source = match self.below(3) {
+            0 => (OF_BYTES, Type::Collection(BYTES)),
+            _ => self.vector(),
+        };
+        let from = match (self.below(3), source.1) {
+            (0, _) => format!("{}.clone()", self.whole(source.0, scope, depth.min(2))),
+            (_, element) => {
+                let elements = (0..1 + self.below(3)).map(|_| match element {
+                    Type::Collection(BYTES) => {
+                        format!("vec![{}, {}]", self.below(256), self.below(256))
+                    }
+                    _ => self.expr(element, Literals::TypedByContext, scope, depth.min(1)),
+                });
+                format!("vec![{}]", elements.collect::<Vec<_>>().join(", "))
+            }
+        };
+        let written = Type::Collection(source.0).in_rust();
+        let (chain, items) = self.steps_of_chain(source, scope);
+        let uses = (0..self.below(3)).map(|_| match self.below(2) {
+            0 => {
+                let shown = self.shown_item(&items);
+                format!("if let Some(item) = iter.next() {{ {shown} }}")
+            }
+            _ => {
+                let shown = self.shown_item(&items);
+                let stop = self.one_of(&["break", "continue"]);
+                let limit = self.below(3);
+                format!(
+                    "let mut turns = 0; for item in &mut iter {{ turns += 1; \
+                     if turns > {limit} {{ {stop}; }} {shown} }}"
+                )
+            }
+        });
+        let uses: Vec<String> = uses.collect();
+        let last = match (self.below(4), items.element) {
+            (0, _) => String::new(),
+            (1, _) => format!("for item in iter {{ {} }}", self.shown_item(&items)),
+            (2, Type::U8) => {
+                self.calls += 1;
+                let sum = self.one_of(&["iter.sum()", "iter.sum::<u8>()"]);
+                format!("trace_u8({}, {sum});", self.calls)
+            }
+            _ => {
+                let own = match items.is_reference {
+                    true => format!(".{}()", self.cloning(items.element)),
+                    false => String::new(),
+                };
+                let written = items.element.in_rust();
+                let collected = match self.below(3) {
+                    0 => format!("let mut rest: Vec<{written}> = iter{own}.collect();"),
+                    1 => format!("let mut rest: Vec<_> = iter{own}.collect();"),
+                    _ => format!("let mut rest = iter{own}.collect::<Vec<_>>();"),
+                };
+                let change = match items.element {
+                    Type::Collection(BYTES) => {
+                        "if rest.len() > 0 && rest[0].len() > 0 { rest[0][0] ^= 85; }"
+                    }
+                    _ => "",
+                };
+                self.calls += 1;
+                format!(
+                    "{collected} {change} trace_c{}({}, rest);",
+                    items.vector, self.calls
+                )
+            }
+        };
+        let (beside, _) = self.steps_of_chain(source, scope);
+        let asked = self.one_of(&["next().is_some()", "collect::<Vec<_>>().is_empty()"]);
+        let [first, second] = [(); 2].map(|()| self.one_of(&TEXTS));
+        self.calls += 5;
+        let call = self.calls;
+        format!(
+            "{{ let source: {written} = {from}; let mut seen = {first}; \
+             let mut count0 = 0; let mut count1 = 0; let mut count2 = 0; \
+             {{ let mut iter = {chain}; seen = {second}; trace_usize({}, seen.len()); {} {last} }} \
+             trace_usize({}, count0 + count1 * 100 + count2 * 10000); \
+             let found = (count0, {beside}.{asked}, count0); \
+             trace_usize({}, found.0); trace_bool({}, found.1); trace_usize({call}, found.2); \
+             trace_c{}({call}, source); }}",
+            call - 4,
+            uses.join(" "),
+            call - 3,
+            call - 2,
+            call - 1,
+            source.0,
+        )
+    }
+
+    fn steps_of_chain(&mut self, source: (usize, Type), scope: &Scope) -> (String, Items) {
+        let is_reference = self.below(2) == 0;
+        let start = match is_reference {
+            true => "source.iter()",
+            false => "source.clone().into_iter()",
+        };
+        let (vector, element) = source;
+        let items = Items {
+            vector,
+            element,
+            is_reference,
+        };
+        let start = (start.to_string(), items);
+        (0..1 + self.below(3)).fold(start, |(chain, items), step| {
+            let layers = usize::from(items.is_reference);
+            match (self.below(3), items.is_reference) {
+                (0, true) => {
+                    let own = self.cloning(items.element);
+                    let is_reference = false;
+                    let items = Items {
+                        is_reference,
+                        ..items
+                    };
+                    (format!("{chain}.{own}()"), items)
+                }
+                (0 | 1, _) => {
+                    let of = (items.element, layers + 1);
+                    let holds = self.step_of_chain(step, of, Type::Bool, scope);
+                    (format!("{chain}.filter({holds})"), items)
+                }
+                _ => {
+                    let (vector, element) = self.vector();
+                    let change = self.step_of_chain(step, (items.element, layers), element, scope);
+                    let items = Items {
+                        vector,
+                        element,
+                        is_reference: false,
+                    };
+                    (format!("{chain}.map({change})"), items)
+                }
+            }
+        })
+    }
+
+    fn step_of_chain(
+        &mut self,
+        step: usize,
+        (from, layers): (Type, usize),
+        to: Type,
+        scope: &Scope,
+    ) -> String {
+        let name = self.one_of(&NAMES);
+        let bound = [(name, from, Access::ReadOnly)];
+        let scope = scope.iter().copied().chain(bound).collect();
+        let body = self.body_of_closure(to, &scope, 1);
+        let (pattern, own) = match layers {
+            0 => (name.to_string(), String::new()),
+            _ if self.is_copy(from) && self.below(2) == 0 => {
+                (format!("{}{name}", "&".repeat(layers)), String::new())
+            }
+            _ => {
+                let outer = format!("let {name} = *{name}; ").repeat(layers - 1);
+                let copied = self.copied_from_reference(from, name);
+                (name.to_string(), format!("{outer}let {name} = {copied}; "))
+            }
+        };
+        self.calls += 1;
+        let (written, asked) = (to.in_rust(), from.in_names());
+        let shown = self.copied(from, name);
+        format!(
+            "|{pattern}| -> {written} {{ {own}count{step} += 1 + seen.len(); \
+             trace_{asked}({}, {shown}); {body} }}",
+            self.calls
+        )
+    }
+
+    fn shown_item(&mut self, items: &Items) -> String {
+        let own = match items.is_reference {
+            true => self.copied_from_reference(items.element, "item"),
+            false => "item".to_string(),
+        };
+        let change = match items.element {
+            Type::Collection(BYTES) => "if own.len() > 0 { own[0] ^= 85; }",
+            _ => "",
+        };
+        self.calls += 1;
+        let name = items.element.in_names();
+        format!(
+            "let mut own = {own}; {change} trace_{name}({}, own);",
+            self.calls
+        )
+    }
+
     fn loop_over_elements(
         &mut self,
         label: Option<&'static str>,
@@ -3916,13 +4120,7 @@ impl Generator {
         depth: u32,
         outside: Vec<Enclosing>,
     ) -> String {
-        let vectors = COLLECTIONS.iter().enumerate();
-        let vectors = vectors.filter_map(|(id, collection)| match collection {
-            Collection::Vec(element) => Some((id, *element)),
-            Collection::Map(..) => None,
-        });
-        let vectors: Vec<(usize, Type)> = vectors.collect();
-        let (id, element) = self.one_of(&vectors);
+        let (id, element) = self.vector();
         let from = self.whole(id, scope, depth.min(2));
         self.loops = outside;
         let name = self.one_of(&NAMES);

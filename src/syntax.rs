@@ -256,6 +256,12 @@ pub(crate) enum Type {
         line: usize,
         to: Box<Type>,
     },
+    Omitted {
+        line: usize,
+    },
+    ReferenceToOmitted {
+        line: usize,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -273,7 +279,9 @@ impl Type {
             | Type::ReferenceToUnit { line }
             | Type::Tuple { line, .. }
             | Type::ReferenceToTuple { line, .. }
-            | Type::MutableReference { line, .. } => *line,
+            | Type::MutableReference { line, .. }
+            | Type::Omitted { line }
+            | Type::ReferenceToOmitted { line } => *line,
             Type::Object(object) | Type::ReferenceToObject(object) => object.of.name.line,
         }
     }
@@ -383,7 +391,7 @@ pub(crate) enum Kind {
     Negative(Box<Expr>),
     Cast {
         operand: Box<Expr>,
-        target: Option<Type>,
+        target: Type,
     },
     Arithmetic {
         operator: Arithmetic,

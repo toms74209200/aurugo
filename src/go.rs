@@ -262,7 +262,7 @@ pub(crate) enum Clause {
     While(Expr),
     Range {
         variable: Option<LocalName>,
-        count: Expr,
+        over: Expr,
     },
     Each {
         key: Option<LocalName>,
@@ -791,6 +791,7 @@ impl Display for SharedFile<'_> {
             Shared::Library(LibraryType::Option) => f.write_str(OPTION),
             Shared::Library(LibraryType::Result) => f.write_str(RESULT),
             Shared::Library(LibraryType::Box) => f.write_str(BOX),
+            Shared::Library(LibraryType::Iterator) => f.write_str(ITERATOR),
             Shared::Library(library @ LibraryType::Tuple(size)) => {
                 let is = "is a tuple. Its parts are numbered from 0.";
                 writeln!(f, "\n// {library} {is}")?;
@@ -917,6 +918,13 @@ func NewBox[T any](inside T) Box[T] {
 // Get returns the value inside.
 func (b Box[T]) Get() T {
 	return b.inside.(T)
+}
+";
+
+const ITERATOR: &str = "
+// Iterator returns its next value each time it is asked, and None at the end.
+type Iterator[T any] interface {
+	Next() Option[T]
 }
 ";
 
@@ -1092,6 +1100,7 @@ impl HelperName {
             HelperName::FormatFloat => "\nimport (\n\t\"math\"\n\t\"strconv\"\n\t\"strings\"\n)\n",
             HelperName::Clamp => "\nimport \"fmt\"\n",
             HelperName::FormatDecimals => "\nimport \"strconv\"\n",
+            HelperName::ValuesOf => "\nimport \"iter\"\n",
             HelperName::DebugText => "\nimport (\n\t\"fmt\"\n\t\"strings\"\n\t\"unicode\"\n)\n",
             _ => "",
         }
@@ -1659,6 +1668,95 @@ impl HelperName {
 	}
 }"#,
             ),
+            HelperName::ValuesOf => (
+                "returns the values that are left, for a loop to range over.",
+                r#"[T any](it Iterator[T]) iter.Seq[T] {
+	return func(yield func(T) bool) {
+		for next := it.Next(); next.some && yield(next.value); next = it.Next() {
+		}
+	}
+}"#,
+            ),
+            HelperName::IterSlice => (
+                "returns an iterator over the elements of a slice.",
+                r#"[T any](values []T) Iterator[T] {
+	return &sliceIter[T]{rest: values}
+}
+
+type sliceIter[T any] struct {
+	rest []T
+}
+
+func (it *sliceIter[T]) Next() Option[T] {
+	if len(it.rest) == 0 {
+		return None[T]()
+	}
+	next := it.rest[0]
+	it.rest = it.rest[1:]
+	return Some(next)
+}"#,
+            ),
+            HelperName::MapIter => (
+                "returns an iterator over what the function makes of each value when asked for it.",
+                r#"[T, U any](it Iterator[T], change func(T) U) Iterator[U] {
+	return mappedIter[T, U]{source: it, change: change}
+}
+
+type mappedIter[T, U any] struct {
+	source Iterator[T]
+	change func(T) U
+}
+
+func (it mappedIter[T, U]) Next() Option[U] {
+	if next := it.source.Next(); next.some {
+		return Some(it.change(next.value))
+	}
+	return None[U]()
+}"#,
+            ),
+            HelperName::FilterIter => (
+                "returns an iterator over the values for which the function holds.",
+                r#"[T any](it Iterator[T], holds func(T) bool) Iterator[T] {
+	return filteredIter[T]{source: it, holds: holds}
+}
+
+type filteredIter[T any] struct {
+	source Iterator[T]
+	holds  func(T) bool
+}
+
+func (it filteredIter[T]) Next() Option[T] {
+	next := it.source.Next()
+	for next.some && !it.holds(next.value) {
+		next = it.source.Next()
+	}
+	return next
+}"#,
+            ),
+            HelperName::SumIter => (
+                "returns the sum of the values that are left, or panics if T cannot hold it.",
+                r#"[T integer](it Iterator[T]) T {
+	var sum T
+	for next := it.Next(); next.some; next = it.Next() {
+		before := sum
+		sum += next.value
+		if (sum < before) != (next.value < 0) {
+			panic("attempt to add with overflow")
+		}
+	}
+	return sum
+}"#,
+            ),
+            HelperName::CollectIter => (
+                "returns a slice of the values that are left.",
+                r#"[T any](it Iterator[T]) []T {
+	values := []T{}
+	for next := it.Next(); next.some; next = it.Next() {
+		values = append(values, next.value)
+	}
+	return values
+}"#,
+            ),
             HelperName::Itself => (
                 "returns its argument.",
                 r#"[T any](value T) T {
@@ -2165,12 +2263,12 @@ impl Clause {
         match self {
             Clause::Endless => Ok(()),
             Clause::While(condition) => before_block(f, condition),
-            Clause::Range { variable, count } => {
+            Clause::Range { variable, over } => {
                 if let Some(variable) = variable {
                     write!(f, "{variable} := ")?;
                 }
                 f.write_str("range ")?;
-                before_block(f, count)
+                before_block(f, over)
             }
             Clause::Each { key, value, items } => {
                 match (key, value) {
@@ -3576,7 +3674,8 @@ mod tests {
             first: (),
             more: vec![()],
         }));
-        for library in LibraryType::WITH_CONSTRUCTORS.into_iter().chain([tuple]) {
+        let others = [LibraryType::Iterator, tuple];
+        for library in LibraryType::WITH_CONSTRUCTORS.into_iter().chain(others) {
             let package = format!("p{}", RandomState::new().hash_one("package"));
             let file = SharedFile {
                 package: &package.parse().unwrap(),
@@ -4653,6 +4752,12 @@ func F() {
             (HelperName::FormatFloat, "formatFloat"),
             (HelperName::FormatDecimals, "formatDecimals"),
             (HelperName::CheckedWidth, "checkedWidth"),
+            (HelperName::ValuesOf, "valuesOf"),
+            (HelperName::IterSlice, "iterSlice"),
+            (HelperName::MapIter, "mapIter"),
+            (HelperName::FilterIter, "filterIter"),
+            (HelperName::SumIter, "sumIter"),
+            (HelperName::CollectIter, "collectIter"),
         ];
         for (helper, name) in cases {
             let package = format!("p{}", RandomState::new().hash_one("package"));
@@ -4662,6 +4767,7 @@ func F() {
             };
             let text = file.to_string();
             let functions = text.lines().filter(|line| line.starts_with("func "));
+            let functions = functions.filter(|line| !line.starts_with("func ("));
             let names: Vec<_> = functions
                 .filter_map(|line| line.split(['[', '(']).next())
                 .collect();
@@ -4674,6 +4780,7 @@ func F() {
         let cases = [
             (HelperName::Clamp, "\nimport \"fmt\"\n"),
             (HelperName::FormatDecimals, "\nimport \"strconv\"\n"),
+            (HelperName::ValuesOf, "\nimport \"iter\"\n"),
         ];
         for (helper, expected) in cases {
             let package = format!("p{}", RandomState::new().hash_one("package"));
@@ -5023,7 +5130,7 @@ func F() {
         };
         let range = |variable| Clause::Range {
             variable,
-            count: half(),
+            over: half(),
         };
         let count = |end, limit| Clause::Count {
             counter: i.clone(),

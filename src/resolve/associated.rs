@@ -466,6 +466,7 @@ fn words(ty: &syntax::Type) -> String {
             object.of.name.name.clone()
         }
         syntax::Type::Unit { .. } | syntax::Type::ReferenceToUnit { .. } => "tuple".to_string(),
+        syntax::Type::Omitted { .. } | syntax::Type::ReferenceToOmitted { .. } => "_".to_string(),
         syntax::Type::Tuple { parts, .. } | syntax::Type::ReferenceToTuple { parts, .. } => {
             let parts = parts.iter().map(words);
             let words = std::iter::once("tuple".to_string()).chain(parts);

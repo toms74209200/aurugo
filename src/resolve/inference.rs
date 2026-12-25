@@ -3,6 +3,7 @@ mod conditions;
 mod defaults;
 mod fitting;
 mod integers;
+mod iterators;
 mod matching;
 mod messages;
 mod methods;
@@ -45,7 +46,7 @@ use crate::resolve::unknowns::{
 use crate::resolve::{
     Associated, Belonging, CalledFunction, Conversion, Declaration, DeclaredFunction, Field,
     Header, Implementor, Inside, Items, Method, Own, Owner, PathTarget, Signature, Source, Types,
-    Variant, float, integer, ty, type_of_item,
+    Variant, WrittenParameter, float, integer, ty, type_of_item,
 };
 use crate::syntax;
 
@@ -166,7 +167,7 @@ fn without_derive(context: Context<'_>, derived: Derived, ty: &Type) -> Option<S
         }
         (Type::Defined(id, _), _) => context.declarations[id.0].derives.contains(&derived.into()),
         (Type::Parameter(id), _) => context.parameters[id.0].is(derived.into()),
-        (Type::Function { .. } | Type::Object(_), _) => false,
+        (Type::Function { .. } | Type::Object(_) | Type::Iterator(..), _) => false,
         _ => true,
     };
     let mut inside = ty.inside_of().into_iter();
@@ -442,6 +443,7 @@ pub(super) fn function<'a>(
                 (line, "size of the type inside", of.to_string())
             }
             Unsolved::Closure(Origin { line, of }) => (line, "closure inside", of.to_string()),
+            Unsolved::Iterator(Origin { line, of }) => (line, "iterator inside", of.to_string()),
             Unsolved::MutableReference(Origin { line, of }) => {
                 (line, "mutable reference inside", of.to_string())
             }
@@ -684,9 +686,12 @@ impl<'a> Inference<'a> {
     ) -> Result<Option<Inferred>, Error> {
         let line = name.line;
         let ty = match self.types.own {
-            Some(own) if name.is_own() => Some(Type::Defined(own.ty, own.arguments.to_vec())),
+            Some(own) if name.is_own() => {
+                let own = Type::Defined(own.ty, own.arguments.to_vec());
+                return Ok(Some(self.unknowns.declared(line, &own, Within::Function)));
+            }
             _ if arguments.is_empty() => return Ok(None),
-            _ => type_of_item(self.types(), item, name, arguments)?,
+            _ => type_of_item::<WrittenParameter>(self.types(), item, name, arguments)?,
         };
         let ty = ty.ok_or_else(|| {
             let construct = "type";
@@ -695,6 +700,13 @@ impl<'a> Inference<'a> {
             Error { line, reason }
         })?;
         Ok(Some(self.unknowns.declared(line, &ty, Within::Function)))
+    }
+
+    fn written_type(&mut self, written: &syntax::Type) -> Result<Inferred, Error> {
+        let ty = ty::<WrittenParameter>(self.types(), written)?;
+        Ok(self
+            .unknowns
+            .declared(written.line(), &ty, Within::Function))
     }
 
     fn instance(&mut self, line: usize, id: TypeId, expected: Option<Inferred>) -> Slots {
@@ -955,8 +967,7 @@ impl<'a> Inference<'a> {
             return misfit();
         }
         for (written, slot) in called.arguments.iter().zip(named) {
-            let written = ty(self.types(), written)?;
-            let written = self.unknowns.declared(line, &written, Within::Function);
+            let written = self.written_type(written)?;
             self.same(line, slot, written)?;
         }
         if let (Some(owner), Some(of)) = (owner, of) {
@@ -1491,7 +1502,7 @@ impl<'a> Inference<'a> {
             && path.last.arguments.is_empty()
             && let Some(constant) = IntegerConstant::named(&path.last.name.text)
             && let Some(Type::Integer(of)) =
-                type_of_item(self.types(), &item, &of.name, &of.arguments)?
+                type_of_item::<WrittenParameter>(self.types(), &item, &of.name, &of.arguments)?
         {
             let ty = Inferred::Value(Value::Integer(match constant {
                 IntegerConstant::Extreme(_) => of,
@@ -1515,7 +1526,7 @@ impl<'a> Inference<'a> {
                     let Some(name) = self.conversion(line, *id, argument.ty, refused) else {
                         return unsupported(construct, "from".to_string());
                     };
-                    let ty = Type::Defined(*id, Vec::new());
+                    let ty = <Type>::Defined(*id, Vec::new());
                     let ty = self.unknowns.declared(line, &ty, Within::Function);
                     let callee = Callee::Function(Invoked::Plain(name));
                     let arguments = vec![argument];
@@ -1564,16 +1575,24 @@ impl<'a> Inference<'a> {
                     return Ok(Expr { ty, kind });
                 }
                 (NamedItem::Library(_), "default", [])
-                    if let Some(ty) =
-                        type_of_item(self.types(), &item, &of.name, &of.arguments)? =>
+                    if let Some(ty) = type_of_item::<WrittenParameter>(
+                        self.types(),
+                        &item,
+                        &of.name,
+                        &of.arguments,
+                    )? =>
                 {
                     let ty = self.unknowns.declared(line, &ty, Within::Function);
                     return Ok(self.default(line, ty));
                 }
                 (NamedItem::Library(_), name, [receiver, arguments @ ..])
                     if let Some(declared) = Declared::named(name)
-                        && let Some(Type::Integer(integer)) =
-                            type_of_item(self.types(), &item, &of.name, &of.arguments)? =>
+                        && let Some(Type::Integer(integer)) = type_of_item::<WrittenParameter>(
+                            self.types(),
+                            &item,
+                            &of.name,
+                            &of.arguments,
+                        )? =>
                 {
                     let of = self.unknowns.integer(Some(integer));
                     let itself = Inferred::Value(Value::OpenInteger(of));
@@ -1841,6 +1860,7 @@ impl<'a> Inference<'a> {
                     | Value::Unit
                     | Value::Tuple(_)
                     | Value::Function(..)
+                    | Value::Iterator(..)
                     | Value::Open(_) => mistyped(),
                 }
             }
@@ -1880,13 +1900,7 @@ impl<'a> Inference<'a> {
             }
             syntax::Kind::Cast { operand, target } => {
                 let operand = self.expr(operand, None)?;
-                let ty = match target {
-                    None => self.unknowns.open(line),
-                    Some(target) => {
-                        let target = ty(self.types(), target)?;
-                        self.unknowns.declared(line, &target, Within::Function)
-                    }
-                };
+                let ty = self.written_type(target)?;
                 let literal = literal(&operand).map(|ty| self.unknowns.found(ty));
                 if let (Some(Inferred::Value(literal)), Inferred::Value(target)) = (literal, ty) {
                     let known = match (literal, target) {
@@ -2040,6 +2054,7 @@ impl<'a> Inference<'a> {
                     Value::HashMap(..) => "field of a HashMap",
                     Value::Unit => "field of a tuple",
                     Value::Function(..) => "field of a closure",
+                    Value::Iterator(..) => "field of an iterator",
                     Value::Tuple(parts) => {
                         let found = positions(parts)
                             .into_iter()
