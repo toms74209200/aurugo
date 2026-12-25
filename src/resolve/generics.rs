@@ -934,7 +934,7 @@ mod tests {
             "fn g<T: Fn() + Copy>(a: T, b: impl Fn() + Clone) { let c = a; a(); c(); b(); }",
             "trait D { fn g(&self, a: impl Fn(u8)); }",
             "fn g(a: impl Fn() -> ()) { h(a); } fn h(a: impl Fn()) {}",
-            "fn g(a: Box<S>, b: Box<dyn A>) -> Box<dyn A> { h(Some(a)); of_a(S {}); Box::new(S {}) } fn h<T>(a: Option<Box<T>>) {}",
+            "fn g(a: Box<S>) -> Box<dyn A> { h(Some(a)); Box::new(S {}) } fn h<T>(a: Option<Box<T>>) {}",
             "fn g<T>(a: impl Fn() -> T, b: T) { h(a, b); } fn h<U>(a: impl Fn() -> U, b: U) {}",
             "use std::ops::Add; use std::hash::Hash; use std::ops::RemAssign; use std::fmt::Debug;",
         ];

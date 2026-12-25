@@ -2785,7 +2785,7 @@ mod tests {
         ];
         for (parameters, body, expected) in cases {
             let source = format!(
-                "struct S {{ n: u8 }} enum X {{ A(Box<X>), B(u8, Box<u8>) }} fn e(a: &mut X) {{}} fn w(a: &mut u8) {{}}
+                "enum X {{ A(Box<X>), B(u8, Box<u8>) }} fn e(a: &mut X) {{}} fn w(a: &mut u8) {{}}
                 fn f({parameters}) {{ {body} }}"
             );
             let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();

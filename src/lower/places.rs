@@ -1714,8 +1714,8 @@ mod tests {
         ];
         for (parameters, body, expected) in cases {
             let source = format!(
-                "struct S {{ n: u8, b: Box<u8>, c: (Box<u8>, u8) }} impl S {{ fn i(&self) -> u8 {{ 1 }} fn j(&mut self) {{}} fn k(self) {{}} }}
-                fn r(a: &S) {{}} fn u(a: &mut S) {{}} fn v(a: &mut Box<S>) {{}} fn w(a: &mut u8) -> u8 {{ *a }}
+                "struct S {{ n: u8, b: Box<u8>, c: (Box<u8>, u8) }} impl S {{ fn i(&self) -> u8 {{ 1 }} fn j(&mut self) {{}} }}
+                fn u(a: &mut S) {{}} fn v(a: &mut Box<S>) {{}} fn w(a: &mut u8) -> u8 {{ *a }}
                 fn x(a: u8, b: &mut S) {{}} fn l(a: &mut Box<S>) -> &mut Box<S> {{ a }}
                 fn f({parameters}) {{ {body} }}"
             );

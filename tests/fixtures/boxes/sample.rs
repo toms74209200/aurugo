@@ -65,6 +65,7 @@ fn sum(a: f64, b: f64) -> f64 {
 }
 
 fn halved(a: f64, by: &mut f64) -> f64 {
+    *by *= 2.0;
     sum(a / *by, 1.0)
 }
 

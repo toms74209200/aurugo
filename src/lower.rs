@@ -5006,7 +5006,7 @@ mod tests {
             ),
             (
                 "a: &Option<Box<S>>",
-                "let mut b = a; while let Some(c) = b { r(c); }",
+                "let b = a; while let Some(c) = b { r(c); }",
                 "var b Option[*S] = a
                 for b.some {
                 var c *S = b.value
@@ -5016,8 +5016,8 @@ mod tests {
         ];
         for (parameters, body, expected) in cases {
             let source = format!(
-                "struct S {{ n: u8, b: Box<u8>, c: (Box<u8>, u8) }} impl S {{ fn i(&self) {{}} fn j(&mut self) {{}} fn k(self) {{}} }}
-                fn r(a: &S) {{}} fn u(a: &mut S) {{}} fn v(a: &mut Box<S>) {{}} fn w(a: &mut u8) -> u8 {{ *a }}
+                "struct S {{ n: u8, b: Box<u8>, c: (Box<u8>, u8) }} impl S {{ fn i(&self) {{}} fn k(self) {{}} }}
+                fn r(a: &S) {{}}
                 fn f({parameters}) {{ {body} }}"
             );
             let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
@@ -5067,7 +5067,7 @@ mod tests {
         ];
         for (parameters, body, expected) in cases {
             let source = format!(
-                "trait T {{ fn g(&self) -> u8; fn h(&mut self); }} struct S {{ n: u8 }} impl T for S {{ fn g(&self) -> u8 {{ self.n }} fn h(&mut self) {{}} }}
+                "trait T {{ fn g(&self); fn h(&mut self); }} struct S; impl T for S {{ fn g(&self) {{}} fn h(&mut self) {{}} }}
                 fn d(a: Box<dyn T>) {{}} fn o(a: &dyn T) {{}} fn m(a: &mut Box<dyn T>) {{}}
                 fn f({parameters}) {{ {body} }}"
             );
