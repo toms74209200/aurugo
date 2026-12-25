@@ -5139,6 +5139,15 @@ func F() {
             (Expr::Complement(boxed()), "^elementAt(a, b)"),
             (Expr::Negative(boxed()), "-elementAt(a, b)"),
             (called(Callee::Mod), "math.Mod(elementAt(a, b))"),
+            (called(Callee::Compare), "cmp.Compare(elementAt(a, b))"),
+            (
+                called(Callee::Bits(BitsFunction::OnesCount, Integer::U8)),
+                "bits.OnesCount8(elementAt(a, b))",
+            ),
+            (
+                called(Callee::Extreme(Extreme::Min)),
+                "min(elementAt(a, b))",
+            ),
             (
                 Expr::OfFloats {
                     operator: FloatOperator::Divide,
