@@ -3936,7 +3936,19 @@ impl Generator {
             0 => (OF_BYTES, Type::Collection(BYTES)),
             _ => self.vector(),
         };
-        let from = self.whole(source.0, scope, depth.min(2));
+        let from = match (self.below(3), source.1) {
+            (0, _) => format!("{}.clone()", self.whole(source.0, scope, depth.min(2))),
+            (_, element) => {
+                let elements = (0..1 + self.below(3)).map(|_| match element {
+                    Type::Collection(BYTES) => {
+                        format!("vec![{}, {}]", self.below(256), self.below(256))
+                    }
+                    _ => self.expr(element, Literals::TypedByContext, scope, depth.min(1)),
+                });
+                format!("vec![{}]", elements.collect::<Vec<_>>().join(", "))
+            }
+        };
+        let written = Type::Collection(source.0).in_rust();
         let (chain, items) = self.steps_of_chain(source, scope);
         let uses = (0..self.below(3)).map(|_| match self.below(2) {
             0 => {
@@ -3992,7 +4004,7 @@ impl Generator {
         self.calls += 5;
         let call = self.calls;
         format!(
-            "{{ let source = {from}.clone(); let mut seen = {first}; \
+            "{{ let source: {written} = {from}; let mut seen = {first}; \
              let mut count0 = 0; let mut count1 = 0; let mut count2 = 0; \
              {{ let mut iter = {chain}; seen = {second}; trace_usize({}, seen.len()); {} {last} }} \
              trace_usize({}, count0 + count1 * 100 + count2 * 10000); \
