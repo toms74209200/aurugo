@@ -5,7 +5,7 @@ use std::panic::resume_unwind;
 use std::path::Path;
 use std::process::ExitCode;
 
-use aurugo::{Args, GoFileName};
+use aurugo::{Args, GoFileName, Root, Translation};
 
 const STACK_SIZE: usize = 1 << 30;
 
@@ -39,20 +39,26 @@ fn run(args: &Args) -> Result<(), Box<dyn Error + Send + Sync>> {
     let at = |path: &Path, error: std::io::Error| format!("{}: {error}", path.display());
     let input = &args.input;
     let source = std::fs::read_to_string(input).map_err(|error| at(input, error))?;
-    let files = aurugo::transpile(args, &source, |path| match std::fs::read_to_string(path) {
-        Ok(source) => Ok(Some(source)),
-        Err(error) if matches!(error.kind(), NotFound | NotADirectory) => Ok(None),
-        Err(error) => Err(Box::<dyn Error + Send + Sync>::from(at(path, error))),
-    })?;
-    write(&args.outdir, &files).map_err(|error| at(input, error))?;
+    let translation =
+        aurugo::transpile(args, &source, |path| match std::fs::read_to_string(path) {
+            Ok(source) => Ok(Some(source)),
+            Err(error) if matches!(error.kind(), NotFound | NotADirectory) => Ok(None),
+            Err(error) => Err(Box::<dyn Error + Send + Sync>::from(at(path, error))),
+        })?;
+    write(args, translation).map_err(|error| at(input, error))?;
     Ok(())
 }
 
-fn write(outdir: &Path, files: &[(GoFileName, String)]) -> std::io::Result<()> {
+fn write(args: &Args, translation: Translation) -> std::io::Result<()> {
+    let outdir = &args.outdir;
     std::fs::create_dir_all(outdir)?;
+    let directory = Path::new(".").join(args.input.with_file_name(""));
+    let directory = std::fs::canonicalize(directory)?;
+    let root = Root::new(&args.name, &directory, &std::fs::canonicalize(outdir)?);
+    let files = translation.files(&root);
     let staging = outdir.join(format!(".aurugo-{}", std::process::id()));
     std::fs::create_dir(&staging)?;
-    let written = replace(outdir, &staging, files);
+    let written = replace(outdir, &staging, &files);
     aurugo::after_clean_up(written, std::fs::remove_dir_all(&staging))
 }
 
