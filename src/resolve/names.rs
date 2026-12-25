@@ -918,6 +918,7 @@ mod tests {
             ),
             ("use c::a::x; use b as c; x()", "b::a::xba()"),
             ("use d::x; use c::a as d; use b as c; x()", "b::a::xba()"),
+            ("use a::T as _; z", "z"),
             ("use a::*; x()", "a::xa()"),
             ("use a::x; use b::a::*; x()", "a::xa()"),
             ("use b::a::*; use a::a::x; x()", "a::a::xaa()"),

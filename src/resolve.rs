@@ -3699,6 +3699,7 @@ mod tests {
             ),
             ("enum E { A { a: u128 } }", "type", "u128"),
             ("#[derive(Serialize)] enum E {}", "derive of", "Serialize"),
+            ("#[derive(crate)] enum E {}", "derive of", "crate"),
             (
                 "enum E { A } fn f(a: E) -> bool { a == a }",
                 "equality of",

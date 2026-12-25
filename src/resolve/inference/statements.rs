@@ -887,9 +887,8 @@ impl<'a> Inference<'a> {
                 self.method_by_path(line, called, (MethodOf::Parameter, of), arguments)
             }
             ByPath::OfTrait(id, written) => {
-                let written = written
-                    .map(|written| ty(self.types(), written))
-                    .transpose()?;
+                let written = written.map(|written| ty(self.types(), written));
+                let written = written.transpose()?;
                 let of = written.map(|written| {
                     let within = Within::Function;
                     self.unknowns.declared(line, &written, within)
