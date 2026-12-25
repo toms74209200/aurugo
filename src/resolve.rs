@@ -85,7 +85,8 @@ impl<'a> Types<'a> {
     }
 
     fn parameter(&self, name: &syntax::QualifiedName) -> Option<ParameterId> {
-        if self.is_used_in_block(name) {
+        let of_block = self.scope.block_with(Namespace::Types, &name.to_string());
+        if of_block.is_some() {
             return None;
         }
         let mut parameters = self.parameters.iter();
@@ -93,11 +94,6 @@ impl<'a> Types<'a> {
             matches!(&parameter.name, ParameterName::Named(other) if name.segments() == [other])
         });
         found.map(ParameterId)
-    }
-
-    fn is_used_in_block(&self, name: &syntax::QualifiedName) -> bool {
-        let block = self.scope.block_with(Namespace::Types, &name.to_string());
-        block.is_some()
     }
 
     fn implementor(&self, of: &syntax::Pattern, bounds: &[syntax::Bound]) -> Result<Type, Error> {
@@ -1577,7 +1573,6 @@ fn value_type(
     let mut functions = types.functions.iter();
     if let Some((_, function)) = functions.find(|(named, _)| name.segments() == [*named])
         && arguments.is_empty()
-        && !types.is_used_in_block(name)
     {
         return Ok(Some(function.clone()));
     }

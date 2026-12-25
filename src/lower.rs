@@ -3407,11 +3407,15 @@ mod tests {
             ("Level::Low as u8", "uint8(LevelLow)"),
             ("Level::High as u8", "uint8(itself(LevelHigh))"),
             ("Level::Below as u8", "uint8(itself(LevelBelow))"),
+            ("Huge::Top as u64", "uint64(HugeTop)"),
+            ("Huge::Top as i64", "int64(itself(HugeTop))"),
         ];
         for (cast, expected) in cases {
+            let ty = cast.rsplit(' ').next().unwrap();
             let source = format!(
-                "enum Color {{ Red, Blue }} enum Level {{ Low = 255, High, Below = -1 }}
-                fn f(a: Color, b: Level) -> u8 {{ {cast} }}"
+                "#[repr(u64)] enum Huge {{ Top = 18446744073709551615 }}
+                enum Color {{ Red, Blue }} enum Level {{ Low = 255, High, Below = -1 }}
+                fn f(a: Color, b: Level) -> {ty} {{ {cast} }}"
             );
             let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
             let mut support = Support {

@@ -1766,6 +1766,8 @@ mod tests {
                 "",
             ),
             ("@const fn f() {} @const async fn f() {}", ""),
+            ("@fn f() -> [u8; { 1 }] { [1] }", ""),
+            ("@pub(crate) const A: u8 = { 1 }; struct S;", "struct S;"),
             ("@pub use a::{b, c}; @use a; struct S;", "struct S;"),
             (
                 "@const A: S = S { a: 1 }; @const _: () = { a }; struct S;",
@@ -1836,7 +1838,7 @@ mod tests {
                 "fn f() { b }",
             ),
             (
-                "fn f() { @pub mod a {} @enum E {} @trait A {} @impl S {} b }",
+                "fn f() { @pub mod a {} @mod a {} @enum E {} @trait A {} @impl S {} b }",
                 "fn f() { b }",
             ),
             (

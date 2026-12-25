@@ -416,10 +416,7 @@ impl Names<'_> {
                 false => ControlFlow::Continue(next),
             }
         });
-        let found = match (found, uses.as_slice()) {
-            (ControlFlow::Continue(_), [first, ..]) => return Err(unresolved(first)),
-            (ControlFlow::Break(found) | ControlFlow::Continue(found), _) => found,
-        };
+        let (ControlFlow::Break(found) | ControlFlow::Continue(found)) = found;
         uses.iter().enumerate().try_for_each(|(index, used)| {
             let blocks = &around(&found, index);
             self.check(Scope { blocks, ..from }, used)
@@ -661,6 +658,28 @@ mod tests {
             });
             let [found, expected] = &programs;
             assert_eq!(found, expected, "{name}");
+        }
+    }
+
+    #[test]
+    fn when_resolve_with_path_to_the_trait_of_an_impl_then_returns_the_same_as_for_its_name() {
+        let cases = [
+            ("clone::Clone", "Clone", "fn clone(&self) -> S { S }"),
+            ("convert::From<u8>", "From<u8>", "fn from(a: u8) -> S { S }"),
+            ("default::Default", "Default", "fn default() -> S { S }"),
+        ];
+        for (written, name, method) in cases {
+            let programs = [written, name].map(|implemented| {
+                let source = format!(
+                    "use std::{{clone, convert, default}}; struct S;
+                    impl {implemented} for S {{ {method} }}"
+                );
+                let file = Path::new("a.rs");
+                let (_, modules) = load::<Refusal>(file, &source, &|_| Ok(None)).unwrap();
+                resolve(&modules).unwrap()
+            });
+            let [found, expected] = &programs;
+            assert_eq!(found, expected, "{written}");
         }
     }
 
@@ -909,6 +928,12 @@ mod tests {
                 "let y = z; { { a::xa() } }",
             ),
             ("use a::x as y; let y = z; y", "let y = z; y"),
+            (
+                "use a::x as y; let y = z; { use a::x as y; y() }",
+                "let y = z; { a::xa() }",
+            ),
+            ("let a = z; { use a::a; a }", "let a = z; { a }"),
+            ("let fmt = z; { use std::fmt; fmt }", "let fmt = z; { fmt }"),
             ("use a::a; a::x()", "a::a::xaa()"),
             ("use b::a; use a::x; x()", "b::a::xba()"),
             ("use a::x; use b::a; x()", "b::a::xba()"),

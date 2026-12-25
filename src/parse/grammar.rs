@@ -1000,9 +1000,9 @@ impl From<(Vec<Option<Part>>, Option<Box<Expr>>)> for Block {
     }
 }
 
-const ITEM_IN_FUNCTION: [&str; 14] = [
+const ITEM_IN_FUNCTION: [&str; 13] = [
     "async", "const", "enum", "extern", "fn", "impl", "mod", "pub", "static", "struct", "trait",
-    "type", "unsafe", "use",
+    "type", "unsafe",
 ];
 
 fn block(input: Input<'_>) -> Parsed<'_, Block> {
