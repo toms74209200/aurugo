@@ -556,7 +556,7 @@ pub(crate) enum NamedNumber {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct Limit {
     extreme: Extreme,
-    of: Integer,
+    pub(crate) of: Integer,
 }
 
 impl Limit {
@@ -565,10 +565,6 @@ impl Limit {
             Extreme::Min if !of.is_signed() => None,
             _ => Some(Limit { extreme, of }),
         }
-    }
-
-    pub(crate) fn of(self) -> Integer {
-        self.of
     }
 
     pub(crate) fn number(self) -> Option<i128> {
@@ -3793,7 +3789,7 @@ mod tests {
             let named = Expr::Named(NamedNumber::Limit(limit));
             assert_eq!(named.to_string(), name);
             assert_eq!(limit.number(), number, "{name}");
-            assert_eq!(limit.of(), of);
+            assert_eq!(limit.of, of);
         }
     }
 

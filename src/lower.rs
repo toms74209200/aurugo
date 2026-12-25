@@ -1064,7 +1064,7 @@ impl Lowering<'_, '_> {
                         converted(count, go::Type::Integer(integer))
                     }
                     go::Expr::Named(go::NamedNumber::Limit(limit)) => {
-                        let of = go::Type::Integer(limit.of());
+                        let of = go::Type::Integer(limit.of);
                         converted(count, of)
                     }
                     _ => count,
@@ -1692,7 +1692,7 @@ impl Lowering<'_, '_> {
             {
                 Some(go::Type::Integer(Integer::Usize))
             }
-            go::Expr::Named(go::NamedNumber::Limit(limit)) => Some(go::Type::Integer(limit.of())),
+            go::Expr::Named(_) => Some(go::Type::Integer(Integer::Usize)),
             go::Expr::Call {
                 callee: go::Callee::Extreme(_),
                 ..

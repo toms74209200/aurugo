@@ -5,13 +5,6 @@ use crate::names::{HelperName, Package};
 use crate::primitive::{Arithmetic, Division, Integer, Operator, Ordering, Sign};
 use crate::program::{Expr, Type};
 
-fn number(magnitude: u128) -> go::Expr {
-    go::Expr::Integer {
-        sign: Sign::Positive,
-        magnitude,
-    }
-}
-
 fn typed(of: Integer, operands: [go::Expr; 2]) -> [go::Expr; 2] {
     let ty = type_argument(&go::Type::Integer(of), &operands);
     let [first, second] = operands;
@@ -27,22 +20,28 @@ impl Lowering<'_, '_> {
         constant: IntegerConstant,
         of: Integer,
     ) -> go::Expr {
-        match constant {
-            IntegerConstant::Extreme(extreme) => match go::Limit::new(extreme, of) {
-                Some(limit) => {
-                    self.support.packages.insert(Package::Math);
-                    go::Expr::Named(go::NamedNumber::Limit(limit))
+        let (package, named) = match (constant, of) {
+            (IntegerConstant::Extreme(extreme), _) => match go::Limit::new(extreme, of) {
+                Some(limit) => (Package::Math, go::NamedNumber::Limit(limit)),
+                None => {
+                    return go::Expr::Integer {
+                        sign: Sign::Positive,
+                        magnitude: 0,
+                    };
                 }
-                None => number(0),
             },
-            IntegerConstant::Bits => match of {
-                Integer::Isize | Integer::Usize => {
-                    self.support.packages.insert(Package::Bits);
-                    go::Expr::Named(go::NamedNumber::UintSize)
-                }
-                _ => number(of.width()),
-            },
-        }
+            (IntegerConstant::Bits, Integer::Isize | Integer::Usize) => {
+                (Package::Bits, go::NamedNumber::UintSize)
+            }
+            (IntegerConstant::Bits, _) => {
+                return go::Expr::Integer {
+                    sign: Sign::Positive,
+                    magnitude: of.width(),
+                };
+            }
+        };
+        self.support.packages.insert(package);
+        go::Expr::Named(named)
     }
 
     pub(super) fn method_of_integer(
@@ -73,6 +72,10 @@ impl Lowering<'_, '_> {
 
     fn alone(&mut self, of: Integer, method: Alone, value: go::Expr) -> go::Expr {
         let itself = go::Type::Integer(of);
+        let zero = go::Expr::Integer {
+            sign: Sign::Positive,
+            magnitude: 0,
+        };
         match method {
             Alone::Abs => {
                 self.support.helpers.insert(HelperName::Neg);
@@ -83,7 +86,7 @@ impl Lowering<'_, '_> {
                 self.support.packages.insert(Package::Cmp);
                 let compared = go::Expr::Call {
                     callee: go::Callee::Compare,
-                    arguments: vec![converted(value, itself.clone()), number(0)],
+                    arguments: vec![converted(value, itself.clone()), zero],
                 };
                 go::Expr::Call {
                     callee: go::Callee::Conversion(itself),
@@ -96,7 +99,7 @@ impl Lowering<'_, '_> {
                     Sign::Negative => Ordering::Less,
                 }),
                 left: Box::new(value),
-                right: Box::new(number(0)),
+                right: Box::new(zero),
             },
             Alone::Count(count) => self.counted_bits(of, count, value),
         }
