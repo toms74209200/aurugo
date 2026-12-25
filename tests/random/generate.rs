@@ -5,6 +5,7 @@ const FUNCTIONS: usize = 500;
 const MODULES: usize = 4;
 const DEEPEST: u32 = 5;
 const UNNAMED: usize = 1;
+const OF_BOXES: usize = 2;
 const POSITIONS: [&str; 4] = ["0", "1", "2", "3"];
 const STRUCTS: usize = 6;
 const HELD: [Type; 7] = [
@@ -1023,6 +1024,10 @@ impl Generator {
                     .map(Type::Tuple),
             )
             .collect();
+        let types = match id {
+            OF_BOXES => vec![Type::U8, Type::Box(OF_BYTE), Type::Box(OF_TEXT)],
+            _ => types,
+        };
         let names = match id {
             UNNAMED => POSITIONS.to_vec(),
             _ => self.shuffled(&FIELDS),
