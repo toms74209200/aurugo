@@ -4303,6 +4303,26 @@ mod tests {
     }
 
     #[test]
+    fn when_resolve_with_own_type_of_generic_struct_then_returns_the_arguments_of_the_impl() {
+        let cases = [
+            "let b = Self { a: None };",
+            "let b = Self::g();",
+            "let b: Self = S { a: None };",
+        ];
+        for statement in cases {
+            let source = format!(
+                "struct S<T> {{ a: Option<T> }} impl<T> S<T> {{ fn g() -> S<T> {{ S {{ a: None }} }} }}
+                impl S<u16> {{ fn f() {{ {statement} }} }}"
+            );
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
+            let mut locals = program.functions.iter().flat_map(|f| f.locals.iter());
+            let local = locals.find(|local| local.name == "b").unwrap();
+            let expected = Type::Defined(TypeId(0), vec![Rc::new(Type::Integer(Integer::U16))]);
+            assert_eq!(local.ty, expected, "{statement}");
+        }
+    }
+
+    #[test]
     fn when_resolve_with_omitted_type_in_a_body_then_returns_what_its_use_sets() {
         let number = Rc::new(Type::Integer(Integer::U16));
         let cases = [
