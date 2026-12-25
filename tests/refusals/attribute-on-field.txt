@@ -1,1 +1,1 @@
-line 2: unsupported: `#`, expected )
+line 2: unsupported: `unix`, expected test or not(test)

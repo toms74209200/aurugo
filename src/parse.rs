@@ -248,13 +248,20 @@ mod tests {
     #[test]
     fn when_parse_with_unsupported_syntax_then_returns_what_it_found() {
         let cases = [
-            ("#![allow(a)]", "!", "["),
+            ("fn f() {} #![allow(a)]", "!", "["),
+            ("#![allow(a)", "end of file", "]"),
+            ("#[]", "]", "a name"),
+            ("struct S { #[allow(a)] }", "}", "a name"),
+            ("fn f() { #[allow(a)] }", "}", "an expression"),
+            ("fn f() { #[cfg(test)] }", "}", "an expression"),
+            ("fn f() { a(#[allow(a)]) }", ")", "an expression"),
+            ("fn f() { (#[cfg(test)] a, b) }", "#", "an expression"),
+            ("fn f() { a + #[cfg(test)] b }", "#", "an expression"),
             (
-                "#[derive(Debug)] fn f() -> u8 { 1 }",
-                "fn",
-                "a struct or an enum",
+                "#[allow(a)] mod a { #[allow(a)] }",
+                "}",
+                "a function, a struct, an enum, a trait, an impl block or a module",
             ),
-            ("#[derive(Debug)] #[repr(C)] struct S {}", "repr", "derive"),
             ("#[derive(a::1)] struct S {}", "1", "a name"),
             ("#[derive] struct S {}", "]", "("),
             (
@@ -291,13 +298,13 @@ mod tests {
                 ":",
                 "}",
             ),
-            (
-                "#[inline] fn f() -> bool { true }",
-                "inline",
-                "derive or cfg(test)",
-            ),
-            ("#[cfg(unix)] mod a {}", "unix", "test"),
-            ("#[cfg(test)] fn f() {}", "fn", "mod"),
+            ("#[cfg(unix)] mod a {}", "unix", "test or not(test)"),
+            ("#[cfg(not(unix))] mod a {}", "unix", "test"),
+            ("#[cfg(all(test))] mod a {}", "all", "test or not(test)"),
+            ("#[cfg(test, a)] mod a {}", ",", ")"),
+            ("#[cfg(test)]", "end of file", "{"),
+            ("#[cfg(test)] fn f()", "end of file", "{"),
+            ("#[cfg(test)] const A: u8 = { 1 }", "end of file", ";"),
             ("#[cfg(test)] mod a { ( }", "}", ")"),
             (
                 "#[cfg(test)] mod a { } }",
@@ -1664,6 +1671,251 @@ mod tests {
         for (source, expected) in cases {
             let file = parse(0, source).unwrap();
             assert_eq!(file.items.definitions[0].item.derives, expected, "{source}");
+        }
+    }
+
+    #[test]
+    fn when_parse_with_attributes_without_effect_then_returns_the_same_as_without_them() {
+        let attributes = [
+            "#[allow(unused, clippy::all)]",
+            "#[automatically_derived]",
+            "#[cold]",
+            "#[deny(unused)]",
+            "#[deprecated(since = \"1\", note = \"}\")]",
+            "#[doc = \"a\"]",
+            "#[expect(unused, reason = \"[\")]",
+            "#[forbid(unsafe_code)]",
+            "#[ignore = \"a\"]",
+            "#[inline]",
+            "#[inline(always)]",
+            "#[must_use = \"a\"]",
+            "#[non_exhaustive]",
+            "#[recursion_limit = \"256\"]",
+            "#[should_panic(expected = \"a\")]",
+            "#[type_length_limit = \"256\"]",
+            "#[warn(unused)]",
+            "#[clippy::too_many_lines]",
+            "#[diagnostic::on_unimplemented(message = \"a\")]",
+            "#[miri::a]",
+            "#[rust_analyzer::skip]",
+            "#[rustfmt::skip]",
+            "#[cfg(not(test))]",
+            "#[allow(a)] #[inline] #[cfg(not(test))]",
+        ];
+        for attribute in attributes {
+            let source = format!("{attribute} fn f() {{}}");
+            let expected = parse(0, "fn f() {}").unwrap();
+            assert_eq!(parse(0, &source), Ok(expected), "{attribute}");
+        }
+        let cases = [
+            "# mod a {}",
+            "# pub mod a { # fn f() {} }",
+            "# use a::b;",
+            "# struct S { # a: u8, # pub b: u8 }",
+            "# struct S(# u8, # pub u8);",
+            "# enum E { # A, # B(# u8), # C { # a: u8 }, # D }",
+            "# trait A { # fn f(# &self, # a: u8); # fn g() {} }",
+            "# impl<# 'a, # T> A for S<T> { # type B = u8; # pub fn f(# self) {} # fn g(# a: u8) {} }",
+            "# fn f<# T>(# a: T, # b: u8) {}",
+            "fn f() { # use a::b; # let c = 1; # c(# d, # e); # c; # if c {} # c.d() }",
+            "fn f() { # a { # b: c, # d, ..e } }",
+            "fn f() { # a { # b, } }",
+            "fn f() { # { # return a; } }",
+            "fn f() { match a { # b => { # c }, # d => e } }",
+            "fn f() { match a { b { # c, # d: e, .. } => f, } }",
+            "fn f() { (vec![# b, # c], vec![c, # d], vec![# e]) }",
+            "fn f() { let a = |# b, # c: u8| d; }",
+        ];
+        for case in cases {
+            let sources = ["#[inline] #[expect(a)]", ""].map(|used| case.replace('#', used));
+            let [found, expected] = sources.map(|source| parse(0, &source));
+            assert!(expected.is_ok(), "{case}: {expected:?}");
+            assert_eq!(found, expected, "{case}");
+        }
+    }
+
+    #[test]
+    fn when_parse_with_inner_attributes_then_returns_the_same_as_without_them() {
+        let cases = [
+            "# mod a { # fn f() { # a; b } }",
+            "# trait A { # fn f(); }",
+            "# impl S { # fn f() { # } }",
+        ];
+        for case in cases {
+            let sources = ["#![allow(a)] #![doc = \"a\"]", ""];
+            let sources = sources.map(|used| case.replace('#', used));
+            let [found, expected] = sources.map(|source| parse(0, &source));
+            assert!(expected.is_ok(), "{case}: {expected:?}");
+            assert_eq!(found, expected, "{case}");
+        }
+    }
+
+    #[test]
+    fn when_parse_with_parts_for_tests_then_returns_the_same_as_without_them() {
+        let cases = [
+            ("@fn f() {} fn g() {}", "fn g() {}"),
+            (
+                "@pub(crate) const unsafe fn f<T>(a: [u8; { 1 }]) -> T where T: A {} fn g() {}",
+                "fn g() {}",
+            ),
+            (
+                "@async fn f() {} @unsafe fn f() {} @extern \"C\" fn f() {}",
+                "",
+            ),
+            ("@const fn f() {} @const async fn f() {}", ""),
+            ("@pub use a::{b, c}; @use a; struct S;", "struct S;"),
+            (
+                "@const A: S = S { a: 1 }; @const _: () = { a }; struct S;",
+                "struct S;",
+            ),
+            (
+                "@pub static mut A: [u8; 2] = [{ 1 }, 2]; struct S;",
+                "struct S;",
+            ),
+            ("@type A = B<{ 1 }>; struct S;", "struct S;"),
+            (
+                "@struct S; @struct S(u8); @struct S { a: u8 } struct S;",
+                "struct S;",
+            ),
+            (
+                "@pub enum S { A } @union S { a: u8 } struct S;",
+                "struct S;",
+            ),
+            (
+                "@trait A { fn f(); } @unsafe impl<T> A for (T, [T]) {} struct S;",
+                "struct S;",
+            ),
+            (
+                "@mod a; @mod a { ; } @extern crate a; @extern \"C\" { } struct S;",
+                "struct S;",
+            ),
+            (
+                "@macro_rules! a { () => {} } @a!(;); @a! { ; } struct S;",
+                "struct S;",
+            ),
+            (
+                "struct S { @a: u8, b: u8, @pub a: S }",
+                "struct S { b: u8 }",
+            ),
+            ("struct S(@pub u8, u16, @u8);", "struct S(u16);"),
+            (
+                "enum E { @A = 1, B, @A(u8), C { @a: u8, } }",
+                "enum E { B, C {} }",
+            ),
+            (
+                "trait A { @const B: u8 = 1; @type T; @fn f(); fn g(); }",
+                "trait A { fn g(); }",
+            ),
+            (
+                "impl S { @const A: u8 = 1; @pub fn f() {} fn g() {} }",
+                "impl S { fn g() {} }",
+            ),
+            (
+                "impl S { fn f(@&self, a: u8, @b: u8) {} }",
+                "impl S { fn f(a: u8) {} }",
+            ),
+            ("impl S { fn f(@&self) {} }", "impl S { fn f() {} }"),
+            ("fn f<@T, U>(a: u8, @b: T) {}", "fn f<U>(a: u8) {}"),
+            (
+                "fn f() { @use a; @let b = 1; @c(); d; @e }",
+                "fn f() { d; }",
+            ),
+            (
+                "fn f() { @if a { b } else { c } @for a in b {} @{ e } d }",
+                "fn f() { d }",
+            ),
+            (
+                "fn f() { @fn g() {} @const A: u8 = 1; @struct S; a }",
+                "fn f() { a }",
+            ),
+            (
+                "fn f() { @const { a } @unsafe { a } @static A: u8 = { 1 }; b }",
+                "fn f() { b }",
+            ),
+            (
+                "fn f() { @pub mod a {} @enum E {} @trait A {} @impl S {} b }",
+                "fn f() { b }",
+            ),
+            (
+                "fn f() { @type A = u8; @async fn g() {} @extern fn g() {} b }",
+                "fn f() { b }",
+            ),
+            ("fn f() { { 1 } @{ 2 } }", "fn f() { { 1 } }"),
+            ("fn f() { { 1 } @a(); @b }", "fn f() { { 1 } }"),
+            ("fn f() { a; { 1 } @use b; }", "fn f() { a; { 1 } }"),
+            ("fn f() { { 1 } @use b; c }", "fn f() { { 1 } c }"),
+            ("fn f() { a; @{ 2 } }", "fn f() { a; }"),
+            (
+                "fn f() { match a { @b => c, d => e, @f => {} } }",
+                "fn f() { match a { d => e } }",
+            ),
+            ("fn f() { match a { @b => c } }", "fn f() { match a { } }"),
+            (
+                "fn f() { match a { b { @c, d, @e: f, .. } => g } }",
+                "fn f() { match a { b { d, .. } => g } }",
+            ),
+            ("fn f() { a { @b: c, d, @e, } }", "fn f() { a { d } }"),
+            ("fn f() { a { @b: c, ..d } }", "fn f() { a { ..d } }"),
+            ("fn f() { a(@b, c, @d) }", "fn f() { a(c) }"),
+            ("fn f() { a.b(@b, c) }", "fn f() { a.b(c) }"),
+            (
+                "fn f() { (vec![@b, c, @d], vec![b, @c], vec![@a]) }",
+                "fn f() { (vec![c], vec![b], vec![]) }",
+            ),
+            (
+                "fn f() { let a = |@b, c, @d: u8| e; }",
+                "fn f() { let a = |c| e; }",
+            ),
+        ];
+        for (written, expected) in cases {
+            let expected = parse(0, expected);
+            assert!(expected.is_ok(), "{written}: {expected:?}");
+            for attribute in ["#[cfg(test)]", "#[inline] #[test] #[path = \"a\"]"] {
+                let source = written.replace('@', attribute);
+                assert_eq!(parse(0, &source), expected, "{source}");
+            }
+        }
+    }
+
+    #[test]
+    fn when_parse_with_unsupported_attribute_then_returns_its_name_with_its_line() {
+        let cases = [
+            ("#[path = \"a\"] mod a;", "path"),
+            ("#[inline] #[macro_use] mod a {}", "macro_use"),
+            ("#[cfg_attr(test, a)] fn f() {}", "cfg_attr"),
+            ("#[track_caller] fn f() {}", "track_caller"),
+            ("#[no_mangle] #[a] fn f() {}", "no_mangle"),
+            ("#[global_allocator] fn f() {}", "global_allocator"),
+            ("#[clippy] fn f() {}", "clippy"),
+            ("#[a::inline] fn f() {}", "a::inline"),
+            ("#[derive(A)] fn f() {}", "derive"),
+            ("#[derive()] use a;", "derive"),
+            ("#[derive(A)] #[a] struct S;", "a"),
+            ("struct S(#[derive(A)] u8);", "derive"),
+            ("enum E { #[default] A }", "default"),
+            ("impl S { #[derive(A)] fn f() {} }", "derive"),
+            ("fn f() { #[a] b; }", "a"),
+            ("fn f() { #[a] b }", "a"),
+            ("fn f(#[a] b: u8) {}", "a"),
+            ("#![no_std]", "no_std"),
+            ("#![cfg(test)]", "cfg"),
+            ("#![derive(A)]", "derive"),
+            ("mod a { #![path = \"a\"] }", "path"),
+        ];
+        for (source, name) in cases {
+            let source = format!(
+                "
+{source}
+"
+            );
+            let expected = Error {
+                line: 2,
+                reason: Reason::Meaning {
+                    construct: "attribute",
+                    name: name.to_string(),
+                },
+            };
+            assert_eq!(parse(0, &source), Err(expected), "{source}");
         }
     }
 

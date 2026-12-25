@@ -1,4 +1,4 @@
 pub fn f() {}
 
-#[cfg(test)]
+#[cfg(any(test, unix))]
 fn g() {}

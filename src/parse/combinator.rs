@@ -198,6 +198,16 @@ pub(crate) fn optional<'a, T>(parser: impl Parser<'a, T>) -> impl Parser<'a, Opt
     }
 }
 
+pub(crate) fn together<'a, T>(
+    expected: &'static str,
+    parser: impl Parser<'a, T>,
+) -> impl Parser<'a, T> {
+    move |input: Input<'a>| {
+        let unread = input.tokens.len();
+        parser(input).map_err(|_| Failure::Declined(Unexpected { unread, expected }))
+    }
+}
+
 pub(crate) fn ahead<'a, T>(parser: impl Parser<'a, T>) -> impl Parser<'a, ()> {
     move |input: Input<'a>| {
         parser(input)?;
@@ -537,6 +547,24 @@ mod tests {
             let parsed = pairs(Input::new(&tokens));
             let parsed = parsed.map(|(values, rest)| (values.len(), rest.tokens.len()));
             assert_eq!(parsed, expected, "{source}");
+        }
+    }
+
+    #[test]
+    fn when_together_with_tokens_then_returns_all_of_them_or_declines_at_the_first() {
+        let declined = || {
+            let expected = "both";
+            Err(Failure::Declined(Unexpected {
+                unread: 2,
+                expected,
+            }))
+        };
+        for (source, expected) in [("( ;", Ok(0)), ("( )", declined()), ("; (", declined())] {
+            let tokens = lex(source);
+            let both = together("both", sequence((symbol("("), symbol(";")), |_| ()));
+            let parsed = both(Input::new(&tokens));
+            let unread = parsed.map(|(_, rest)| rest.tokens.len());
+            assert_eq!(unread, expected, "{source}");
         }
     }
 
