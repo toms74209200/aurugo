@@ -2234,7 +2234,10 @@ mod tests {
     #[test]
     fn when_lower_with_use_of_shared_declarations_then_returns_each_once() {
         let [option, result] = [LibraryType::Option, LibraryType::Result].map(Shared::Library);
+        let iterator = Shared::Library(LibraryType::Iterator);
         let [add, neg] = [HelperName::Add, HelperName::Neg].map(Shared::Helper);
+        let helpers = [HelperName::IterSlice, HelperName::SumIter];
+        let [iter_slice, sum_iter] = helpers.map(Shared::Helper);
         let size = TupleSize::of(&AtLeastOne {
             first: (),
             more: vec![()],
@@ -2258,6 +2261,10 @@ mod tests {
                 vec![option, Shared::Helper(HelperName::GetElement)]
             }),
             ("fn f(a: (u8, u8)) { a.clone(); }", vec![pair]),
+            (
+                "fn f(a: Vec<u8>) { a.iter().sum::<u8>(); }",
+                vec![Shared::Integer, option, iterator, iter_slice, sum_iter],
+            ),
             (
                 "fn f(a: (Vec<u8>, ())) { a.clone(); }",
                 vec![pair, clone_pair, Shared::Helper(HelperName::Itself)],

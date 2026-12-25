@@ -1790,6 +1790,7 @@ mod tests {
         let option = &[LibraryType::Option][..];
         let result = &[LibraryType::Result][..];
         let both = &[LibraryType::Option, LibraryType::Result][..];
+        let iterator = &[LibraryType::Iterator, LibraryType::Option][..];
         let cases = [
             ("struct S { a: u8 }", &[][..]),
             ("struct S { a: Option<u8> }", option),
@@ -1833,6 +1834,18 @@ mod tests {
             (
                 "fn f(a: bool) -> bool { if a { return None == Some(a); } a }",
                 option,
+            ),
+            (
+                "fn f(a: Vec<u8>) { for b in a.iter().map(|c| c) {} }",
+                iterator,
+            ),
+            (
+                "fn f() { vec![Ok(1u8) == Err(true)].iter().map(|a| 1).next(); }",
+                &[
+                    LibraryType::Iterator,
+                    LibraryType::Option,
+                    LibraryType::Result,
+                ],
             ),
             ("trait T { fn f(&self, a: Option<u8>); }", option),
             ("trait T { fn f(&self) -> Result<u8, u8>; }", result),

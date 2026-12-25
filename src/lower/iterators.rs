@@ -84,6 +84,11 @@ mod tests {
                 _ = b",
             ),
             (
+                "let b: Vec<Vec<u8>> = Box::new(w).into_iter().collect();",
+                "var b [][]uint8 = collectIter(iterSlice(*new(w)))
+                _ = b",
+            ),
+            (
                 "let b = v.iter().copied().sum::<u8>();",
                 "var b uint8 = sumIter(iterSlice(v))
                 _ = b",
@@ -285,6 +290,22 @@ mod tests {
                 true,
             ),
             ("for a in v.iter().map(|b| b + *r) { r = o; }", true),
+            (
+                "v.iter().map(|b| b).next(); let mut a = v.iter().map(|b| b + *r); r = o; a.next();",
+                true,
+            ),
+            (
+                "let mut a = v.iter().map(|b| b + 1).map(|b| b + *r); r = o; a.next();",
+                true,
+            ),
+            (
+                "let mut a = v.iter().filter(|b| **b > *r).copied(); r = o; a.next();",
+                true,
+            ),
+            (
+                "let mut a = v.iter().filter(|b| **b > *r).cloned(); r = o; a.next();",
+                true,
+            ),
             (
                 "v.iter().map(|b| b + *r).map({ r = o; |b| b }).sum::<u8>();",
                 true,
