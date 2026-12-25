@@ -346,7 +346,7 @@ impl<'a> Inference<'a> {
                 (Returned::Value(Value::Bool), kind)
             }
             (Value::Vec(element) | Value::Slice(element), "iter" | "into_iter", [])
-                if name == "iter" || !self.is_mutable(receiver.ty) =>
+                if !self.is_mutable(receiver.ty) =>
             {
                 let item = match (name, self.unknowns.behind(receiver.ty)) {
                     ("into_iter", (0, _)) => open(element),

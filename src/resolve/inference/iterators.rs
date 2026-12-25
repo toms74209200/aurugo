@@ -32,8 +32,7 @@ impl Inference<'_> {
                         (open(item), changed, changed, Adapter::Map)
                     }
                 };
-                let (at, parameters) = (function.line, vec![parameter]);
-                let slots = self.unknowns.function(at, parameters, Some(result));
+                let slots = self.unknowns.function(line, vec![parameter], Some(result));
                 let expected = Value::Function(slots, Effect::Nothing);
                 let function = self.typed(function, Inferred::Value(expected))?;
                 let made_of = [itself, function.ty];
@@ -163,6 +162,10 @@ mod tests {
             ),
             ("let mut a: _ = v.iter(); let b = *a.next().unwrap();", byte),
             ("let mut a; a = v.iter(); let b = *a.next().unwrap();", byte),
+            (
+                "let mut a = v; let b = *(&mut a).iter().next().unwrap();",
+                byte,
+            ),
             ("let b = v.iter().map(|a| 1).sum::<i32>();", int),
             ("let b = v.iter().map(|a| *a as u64).sum::<u64>();", long),
             ("let b = vec![1, 2].iter().copied().sum(); l(b);", long),
