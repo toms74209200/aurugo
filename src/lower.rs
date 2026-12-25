@@ -1106,11 +1106,11 @@ impl Lowering<'_, '_> {
                         0.. => Sign::Positive,
                         _ => Sign::Negative,
                     };
-                    (sign, number.unsigned_abs().into())
+                    (sign, number.unsigned_abs())
                 });
                 match units {
                     Units::InOrder(_) => (go::Expr::Position(Box::new(value)), known),
-                    Units::Numbered(_) => (value, known),
+                    Units::Numbered(..) => (value, known),
                 }
             }
             _ => match value {

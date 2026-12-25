@@ -71,12 +71,16 @@ fn items(input: Input<'_>) -> Parsed<'_, File> {
         };
         let item = match (item, marks.first()) {
             (Item::Definition(definition), _) => {
-                let derives = marks.into_iter().map(|Mark { derives, .. }| derives);
-                let derives = derives.collect();
-                Item::Definition(Definition {
-                    derives,
-                    ..definition
-                })
+                let marks = marks.into_iter();
+                Item::Definition(marks.fold(definition, |mut definition, mark| {
+                    match mark.meaning {
+                        OfDefinition::Derives(traits) => definition.derives.push(traits),
+                        OfDefinition::Representation(hints) => {
+                            definition.representation.extend(hints);
+                        }
+                    }
+                    definition
+                }))
             }
             (item, None) => item,
             (_, Some(mark)) => return Err(unsupported(&mark.name)),
@@ -254,13 +258,18 @@ struct Attribute {
 enum Meaning {
     WithoutEffect,
     InTests,
-    Derive(Vec<QualifiedName>),
+    OfDefinition(OfDefinition),
     Unsupported,
+}
+
+enum OfDefinition {
+    Derives(Vec<QualifiedName>),
+    Representation(Vec<Name>),
 }
 
 struct Mark {
     name: QualifiedName,
-    derives: Vec<QualifiedName>,
+    meaning: OfDefinition,
 }
 
 fn unsupported(attribute: &QualifiedName) -> Error {
@@ -272,10 +281,18 @@ fn unsupported(attribute: &QualifiedName) -> Error {
 }
 
 fn attribute(input: Input<'_>) -> Parsed<'_, Attribute> {
-    let attribute = dependent(qualified_name, |name, input| match name.segments()[..] {
+    let attribute = dependent(qualified_name, |of, input| match of.segments()[..] {
         ["derive"] => {
             let traits = enclosed("(", separated(qualified_name, symbol(",")), ")");
-            map(traits, Meaning::Derive)(input)
+            let derives = map(traits, OfDefinition::Derives);
+            map(derives, Meaning::OfDefinition)(input)
+        }
+        ["repr"] => {
+            let detail = optional(enclosed("(", unread, ")"));
+            let hint = sequence((name, detail), |(hint, _)| hint);
+            let hints = enclosed("(", separated(hint, symbol(",")), ")");
+            let representation = map(hints, OfDefinition::Representation);
+            map(representation, Meaning::OfDefinition)(input)
         }
         ["cfg"] => {
             let tests = map(word("test"), |()| Meaning::InTests);
@@ -298,7 +315,9 @@ fn inner_attributes(input: Input<'_>) -> Parsed<'_, ()> {
     let inner = (together("#!", start), attribute);
     let inner = sequence(inner, |(_, Attribute { name, meaning })| match meaning {
         Meaning::WithoutEffect => Ok(()),
-        Meaning::InTests | Meaning::Derive(_) | Meaning::Unsupported => Err(unsupported(&name)),
+        Meaning::InTests | Meaning::OfDefinition(_) | Meaning::Unsupported => {
+            Err(unsupported(&name))
+        }
     });
     map(many(checked(inner)), |_| ())(input)
 }
@@ -314,7 +333,7 @@ fn attributes(input: Input<'_>) -> Parsed<'_, Option<Vec<Mark>>> {
             let Attribute { name, meaning } = attribute;
             match meaning {
                 Meaning::WithoutEffect | Meaning::InTests => None,
-                Meaning::Derive(derives) => Some(Ok(Mark { name, derives })),
+                Meaning::OfDefinition(meaning) => Some(Ok(Mark { name, meaning })),
                 Meaning::Unsupported => Some(Err(unsupported(&name))),
             }
         });
@@ -403,6 +422,7 @@ fn visibility(input: Input<'_>) -> Parsed<'_, Visibility> {
 fn definition(input: Input<'_>) -> Parsed<'_, Definition> {
     let build = |name, declared, conditions, content| Definition {
         derives: Vec::new(),
+        representation: Vec::new(),
         name,
         generics: Generics::new(declared, conditions),
         content,

@@ -98,6 +98,7 @@ pub(crate) enum Visibility {
 #[derive(Debug, PartialEq)]
 pub(crate) struct Definition {
     pub(crate) derives: Vec<Vec<QualifiedName>>,
+    pub(crate) representation: Vec<Name>,
     pub(crate) name: Name,
     pub(crate) generics: Generics,
     pub(crate) content: Content,
@@ -646,12 +647,12 @@ pub(crate) struct Number {
 }
 
 impl Number {
-    pub(crate) fn value(&self) -> Option<i64> {
-        let magnitude = u64::try_from(self.magnitude).ok()?;
-        match self.sign {
-            Sign::Positive => 0i64.checked_add_unsigned(magnitude),
-            Sign::Negative => 0i64.checked_sub_unsigned(magnitude),
-        }
+    pub(crate) fn value(&self) -> Option<i128> {
+        let magnitude = i128::try_from(self.magnitude).ok()?;
+        Some(match self.sign {
+            Sign::Positive => magnitude,
+            Sign::Negative => -magnitude,
+        })
     }
 }
 

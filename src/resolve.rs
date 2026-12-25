@@ -616,6 +616,7 @@ pub(crate) fn resolve(modules: &Modules) -> Result<Program, Error> {
                 parameters: &parameters,
                 ..types
             };
+            let representation = represented(definition)?;
             let inside = match &definition.content {
                 syntax::Content::Struct(written) => Inside::Struct(fields(types, written)?),
                 syntax::Content::Enum(written) => {
@@ -630,16 +631,20 @@ pub(crate) fn resolve(modules: &Modules) -> Result<Program, Error> {
                         Ok((variant.name.text.as_str(), name(variant), fields))
                     });
                     let variants: Vec<_> = variants.collect::<Result<_, _>>()?;
-                    let has_fields = variants.iter().any(|(_, _, fields)| !fields.is_empty());
-                    match (has_fields, first_numbered(written), written.as_slice()) {
-                        (true, None, _) => Inside::Variants(variants),
-                        (true, Some(variant), _) => return Err(refused_discriminant(variant)),
-                        (false, Some(_), [first, more @ ..]) => {
-                            let units = numbered(first, more)?;
+                    let has_fields = written.iter().any(has_fields);
+                    let first_numbered = first_numbered(written);
+                    let of = first_numbered.map(|_| Integer::Isize);
+                    match (has_fields, representation.or(of), written.as_slice()) {
+                        (true, ..) => match first_numbered {
+                            None => Inside::Variants(variants),
+                            Some(variant) => return Err(refused_discriminant(variant)),
+                        },
+                        (false, Some(of), [first, more @ ..]) => {
+                            let units = numbered(first, more, of)?;
                             let units = units.map(|(variant, number)| {
                                 ((variant.name.text.as_str(), name(variant)), number)
                             });
-                            Inside::Units(Units::Numbered(units))
+                            Inside::Units(Units::Numbered(of, units))
                         }
                         (false, ..) => {
                             let names = variants.into_iter();
@@ -1012,32 +1017,64 @@ fn refused_discriminant(variant: &syntax::Variant) -> Error {
     Error { line, reason }
 }
 
-fn number(variant: &syntax::Variant, next: Option<i64>) -> Result<i64, Error> {
+fn represented(definition: &syntax::Definition) -> Result<Option<Integer>, Error> {
+    let mut hints = definition.representation.iter();
+    let first = hints.next();
+    let known = first.and_then(|hint| integer(&hint.text));
+    let refused = match (known, &definition.content) {
+        (Some(_), syntax::Content::Enum(variants)) if !variants.iter().any(has_fields) => {
+            hints.next()
+        }
+        _ => first,
+    };
+    match refused {
+        None => Ok(known),
+        Some(hint) => {
+            let construct = "representation";
+            let name = hint.text.clone();
+            let reason = Reason::Meaning { construct, name };
+            let line = hint.line;
+            Err(Error { line, reason })
+        }
+    }
+}
+
+fn has_fields(variant: &syntax::Variant) -> bool {
+    match &variant.form {
+        syntax::VariantForm::Fields(syntax::Fields::Tuple(fields)) => !fields.is_empty(),
+        syntax::VariantForm::Fields(syntax::Fields::Named(fields)) => !fields.is_empty(),
+        syntax::VariantForm::Fields(syntax::Fields::Unit) | syntax::VariantForm::Number(_) => false,
+    }
+}
+
+fn number(variant: &syntax::Variant, next: i128, of: Integer) -> Result<i128, Error> {
     let number = match &variant.form {
-        syntax::VariantForm::Fields(_) => next,
-        syntax::VariantForm::Number(written) => match written.suffix.as_deref() {
-            None | Some("isize") => written.value(),
-            Some(_) => {
+        syntax::VariantForm::Fields(_) => Some(next),
+        syntax::VariantForm::Number(written) => match written.suffix.as_deref().map(integer) {
+            Some(suffix) if suffix != Some(of) => {
                 let line = variant.name.line;
                 let reason = Reason::Types;
                 return Err(Error { line, reason });
             }
+            _ => written.value(),
         },
     };
+    let number = number.filter(|number| of.numbers().contains(number));
     number.ok_or_else(|| refused_discriminant(variant))
 }
 
 fn numbered<'a>(
     first: &'a syntax::Variant,
     more: &'a [syntax::Variant],
-) -> Result<AtLeastOne<(&'a syntax::Variant, i64)>, Error> {
+    of: Integer,
+) -> Result<AtLeastOne<(&'a syntax::Variant, i128)>, Error> {
     let start = AtLeastOne {
-        first: (first, number(first, Some(0))?),
+        first: (first, number(first, 0, of)?),
         more: Vec::with_capacity(more.len()),
     };
     more.iter().try_fold(start, |mut numbered, variant| {
         let (_, last) = numbered.more.last().unwrap_or(&numbered.first);
-        let number = number(variant, last.checked_add(1))?;
+        let number = number(variant, last + 1, of)?;
         numbered.more.push((variant, number));
         Ok(numbered)
     })
@@ -2327,7 +2364,7 @@ mod tests {
             ("A = 7isize, B = 3, C = 9", [7, 3, 9]),
             (
                 "A = -9223372036854775808, B = 9223372036854775806, C",
-                [i64::MIN, i64::MAX - 1, i64::MAX],
+                [-(1 << 63), (1 << 63) - 2, (1 << 63) - 1],
             ),
         ];
         for (variants, numbers) in cases {
@@ -2335,23 +2372,107 @@ mod tests {
             let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
             let names = ["EA", "EB", "EC"].map(ExportedName::from);
             let units = AtLeastOne::new(names.into_iter().zip(numbers)).unwrap();
-            let units = Units::Numbered(units);
+            let units = Units::Numbered(Integer::Isize, units);
             let expected = Content::Units(units);
             assert_eq!(program.definitions[0].content, expected, "{variants}");
         }
     }
 
     #[test]
+    fn when_resolve_with_representation_then_returns_its_type_with_the_numbers() {
+        let cases = [
+            ("i8", "A = -128, B = 126, C", Integer::I8, [-128, 126, 127]),
+            (
+                "i16",
+                "A = -32768, B = 32767, C = 0",
+                Integer::I16,
+                [-32768, 32767, 0],
+            ),
+            (
+                "i32",
+                "A = -2147483648, B, C = 2147483647",
+                Integer::I32,
+                [-(1 << 31), 1 - (1 << 31), (1 << 31) - 1],
+            ),
+            (
+                "i64",
+                "A = -9223372036854775808, B, C",
+                Integer::I64,
+                [-(1 << 63), 1 - (1 << 63), 2 - (1 << 63)],
+            ),
+            ("isize", "A, B, C = 7isize", Integer::Isize, [0, 1, 7]),
+            ("u8", "A, B = 254, C", Integer::U8, [0, 254, 255]),
+            ("u8", "A = 200u8, B(), C {}", Integer::U8, [200, 201, 202]),
+            ("u8", "A, B, C", Integer::U8, [0, 1, 2]),
+            ("u16", "A = 65535, B = 0, C", Integer::U16, [65535, 0, 1]),
+            (
+                "u32",
+                "A = 4294967294, B, C = 0",
+                Integer::U32,
+                [4_294_967_294, 4_294_967_295, 0],
+            ),
+            (
+                "u64",
+                "A = 9223372036854775807, B, C = 18446744073709551615",
+                Integer::U64,
+                [(1 << 63) - 1, 1 << 63, (1 << 64) - 1],
+            ),
+            ("usize", "A, B = 1usize, C", Integer::Usize, [0, 1, 2]),
+        ];
+        for (hint, variants, of, numbers) in cases {
+            let source = format!("#[repr({hint})] enum E {{ {variants} }}");
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
+            let names = ["EA", "EB", "EC"].map(ExportedName::from);
+            let units = AtLeastOne::new(names.into_iter().zip(numbers)).unwrap();
+            let expected = Content::Units(Units::Numbered(of, units));
+            assert_eq!(program.definitions[0].content, expected, "{source}");
+        }
+    }
+
+    #[test]
+    fn when_resolve_with_unsupported_representation_then_returns_its_hint_with_its_line() {
+        let cases = [
+            ("#[repr(\nC)] struct S { a: u8 }", "C"),
+            ("#[repr(\ntransparent)] struct S(u8);", "transparent"),
+            ("#[repr(\nu8)] struct S(u8);", "u8"),
+            ("#[repr(\nC)] enum E { A }", "C"),
+            ("#[repr(\nalign(8), u8)] enum E { A }", "align"),
+            ("#[repr(u8,\nC)] enum E { A }", "C"),
+            ("#[repr(u8,\nu8)] enum E { A }", "u8"),
+            ("#[repr(\nu8)] enum E { A(u8) }", "u8"),
+            ("#[repr(\ni8)] enum E { A, B { a: u8 } }", "i8"),
+            ("#[repr(\nu128)] enum E { A }", "u128"),
+        ];
+        for (source, name) in cases {
+            let expected = Error {
+                line: 2,
+                reason: Reason::Meaning {
+                    construct: "representation",
+                    name: name.to_string(),
+                },
+            };
+            let program = resolve(&parse(0, source).unwrap().items.into());
+            assert_eq!(program, Err(expected), "{source}");
+        }
+    }
+
+    #[test]
     fn when_resolve_with_discriminant_that_has_no_number_then_returns_its_variant() {
         let cases = [
-            "A = 9223372036854775807,\nB",
-            "A,\nB = 9223372036854775808",
-            "A,\nB = -9223372036854775809",
-            "A,\nB = 18446744073709551616",
-            "A(u8),\nB = 1",
+            ("", "A = 9223372036854775807,\nB"),
+            ("", "A,\nB = 9223372036854775808"),
+            ("", "A,\nB = -9223372036854775809"),
+            ("", "A,\nB = 340282366920938463463374607431768211455"),
+            ("", "A(u8),\nB = 1"),
+            ("#[repr(u8)]", "A = 255,\nB"),
+            ("#[repr(u8)]", "A,\nB = 256"),
+            ("#[repr(u8)]", "A,\nB = -1"),
+            ("#[repr(i8)]", "A = 127,\nB"),
+            ("#[repr(i8)]", "A,\nB = -129"),
+            ("#[repr(u64)]", "A = 18446744073709551615,\nB"),
         ];
-        for variants in cases {
-            let source = format!("enum E {{ {variants} }}");
+        for (representation, variants) in cases {
+            let source = format!("{representation} enum E {{ {variants} }}");
             let (construct, name) = ("discriminant of", "B".to_string());
             let expected = Error {
                 line: 2,
@@ -2364,13 +2485,20 @@ mod tests {
 
     #[test]
     fn when_resolve_with_discriminant_of_another_type_then_returns_types_with_its_line() {
-        let source = "enum E { A,\nB = 1u8 }";
-        let expected = Error {
-            line: 2,
-            reason: Reason::Types,
-        };
-        let program = resolve(&parse(0, source).unwrap().items.into());
-        assert_eq!(program, Err(expected));
+        let cases = [
+            "enum E { A,\nB = 1u8 }",
+            "#[repr(u8)] enum E { A,\nB = 1i8 }",
+            "#[repr(u8)] enum E { A,\nB = 1isize }",
+            "#[repr(u8)] enum E { A,\nB = 1u128 }",
+        ];
+        for source in cases {
+            let expected = Error {
+                line: 2,
+                reason: Reason::Types,
+            };
+            let program = resolve(&parse(0, source).unwrap().items.into());
+            assert_eq!(program, Err(expected), "{source}");
+        }
     }
 
     #[test]

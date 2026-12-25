@@ -264,6 +264,8 @@ mod tests {
             ),
             ("#[derive(a::1)] struct S {}", "1", "a name"),
             ("#[derive] struct S {}", "]", "("),
+            ("#[repr = 1] struct S {}", "=", "("),
+            ("#[repr(1)] struct S {}", "1", ")"),
             (
                 "mod a { fn f() {} 1 }",
                 "1",
@@ -1638,6 +1640,7 @@ mod tests {
         let expected = Definition {
             generics: Generics::default(),
             derives: vec![],
+            representation: vec![],
             name: Name {
                 line: 1,
                 text: "S".to_string(),
@@ -1890,6 +1893,8 @@ mod tests {
             ("#[a::inline] fn f() {}", "a::inline"),
             ("#[derive(A)] fn f() {}", "derive"),
             ("#[derive()] use a;", "derive"),
+            ("#[repr(u8)] fn f() {}", "repr"),
+            ("enum E { #[repr(u8)] A }", "repr"),
             ("#[derive(A)] #[a] struct S;", "a"),
             ("struct S(#[derive(A)] u8);", "derive"),
             ("enum E { #[default] A }", "default"),
@@ -1916,6 +1921,25 @@ mod tests {
                 },
             };
             assert_eq!(parse(0, &source), Err(expected), "{source}");
+        }
+    }
+
+    #[test]
+    fn when_parse_with_representations_then_returns_their_hints_in_order() {
+        let cases = [
+            ("#[repr()] enum E {}", vec![]),
+            ("#[repr(u8)] pub enum E {}", vec!["u8"]),
+            ("#[repr(C, align(8),)] struct S;", vec!["C", "align"]),
+            (
+                "#[repr(u8)] #[derive(A)] #[repr(C)] enum E {}",
+                vec!["u8", "C"],
+            ),
+        ];
+        for (source, expected) in cases {
+            let definitions = parse(0, source).unwrap().items.definitions;
+            let hints = definitions[0].item.representation.iter();
+            let hints: Vec<&str> = hints.map(|hint| hint.text.as_str()).collect();
+            assert_eq!(hints, expected, "{source}");
         }
     }
 
@@ -2096,6 +2120,7 @@ mod tests {
         let expected = Definition {
             generics: Generics::default(),
             derives: vec![vec![(name(1, "C"), vec![]).into()]],
+            representation: vec![],
             name: name(1, "E"),
             content: Content::Enum(variants.into()),
         };

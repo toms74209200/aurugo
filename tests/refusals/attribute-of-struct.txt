@@ -1,1 +1,1 @@
-line 2: unsupported: attribute `repr`
+line 2: unsupported: representation `C`
