@@ -165,11 +165,13 @@ impl Lowering<'_, '_> {
 #[cfg(test)]
 mod tests {
     use crate::go;
-    use crate::lower::{Support, function};
-    use crate::names::{HelperName, Package};
+    use crate::lower::{Support, function, lower};
+    use crate::modules::ModuleId;
+    use crate::names::{HelperName, Package, PackageName};
     use crate::parse::parse;
     use crate::resolve::resolve;
     use std::collections::BTreeSet;
+    use std::hash::{BuildHasher, RandomState};
 
     #[test]
     fn when_method_of_integer_with_each_method_then_returns_the_operation_of_go() {
@@ -328,6 +330,28 @@ mod tests {
             function(&mut support, &program.functions[0]);
             assert_eq!(support.helpers, BTreeSet::from_iter(helpers), "{body}");
             assert_eq!(support.packages, BTreeSet::from_iter(packages), "{body}");
+        }
+    }
+
+    #[test]
+    fn when_lower_with_integers_inside_of_other_forms_then_returns_statements_of_go() {
+        let cases = [
+            (
+                "a > 1 && a.min({ a = 2; 1 }) > 0",
+                "\tif a > 1 {\n\t\tvar value2 int8 = a\n",
+            ),
+            (
+                "match i8::MAX { 1 => true, _ => false }",
+                "\tvar value int8 = math.MaxInt8\n\tswitch value {\n",
+            ),
+        ];
+        for (value, expected) in cases {
+            let source = format!("fn f(mut a: i8) -> bool {{ {value} }}");
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
+            let package = format!("p{}", RandomState::new().hash_one("package"));
+            let package: PackageName = package.parse().unwrap();
+            let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
+            assert!(file.contains(expected), "{file}");
         }
     }
 }

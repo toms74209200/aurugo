@@ -4033,7 +4033,16 @@ impl Generator {
                     ),
                 }
             }
-            5 | 9 | 10 => {
+            9 => {
+                let method = self.one_of(&["div_euclid", "rem_euclid"]);
+                let divisor = self.one_of(&[-7, -3, -1, 0, 3, 7]);
+                format!("(({first} as {signed}).{method}({divisor}) as {written})")
+            }
+            10 => format!(
+                "{{ let value = ({first} as {width}).abs_diff({second} as {width}); \
+                 value as {written} }}"
+            ),
+            5 => {
                 let method = self.one_of(&["div_euclid", "rem_euclid", "abs_diff"]);
                 match self.below(2) {
                     0 => {

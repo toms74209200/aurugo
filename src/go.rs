@@ -4674,6 +4674,22 @@ func F() {
     }
 
     #[test]
+    fn when_display_with_helper_that_calls_a_package_then_returns_its_import() {
+        let cases = [
+            (HelperName::Clamp, "\nimport \"fmt\"\n"),
+            (HelperName::FormatDecimals, "\nimport \"strconv\"\n"),
+        ];
+        for (helper, expected) in cases {
+            let package = format!("p{}", RandomState::new().hash_one("package"));
+            let file = SharedFile {
+                package: &package.parse().unwrap(),
+                shared: Shared::Helper(helper),
+            };
+            assert!(file.to_string().contains(expected), "{file}");
+        }
+    }
+
+    #[test]
     fn when_display_with_tuple_then_returns_its_fields_in_one_column() {
         let cases = [
             (1, "type Tuple1[T0 any] struct {\n\tField0 T0\n}\n"),
