@@ -18,19 +18,8 @@ func main() {
 		sample.Double(size)
 		sample.Single(float32(size))
 	}
-	for _, block := range [][2]rune{{0, 0x500}, {0x2000, 0x2080}, {0x20d0, 0x2100}} {
-		for start := block[0]; start < block[1]; start += 16 {
-			text := ""
-			for c := start; c < start+16; c++ {
-				text += string(c)
-			}
-			sample.Text(text)
-			for _, c := range text {
-				sample.Character(c)
-			}
-		}
-	}
-	sample.Text("\U000e0001\ue000\U0010ffff\ufffd\ufeff\U0001f600\u3164\u09be")
+	characters()
+	fmt.Println(sample.Text("\"'\u0301e\u0301ｶ\uff9e\u200d\U0010ffff"))
 	sample.Types()
 	sample.Maps()
 	sample.Referred(&sample.Point{X: 4, Type: 0.25}, 6, 9)
@@ -42,6 +31,36 @@ func main() {
 		attempt(func() { sample.Panics(which) })
 	}
 	attempt(func() { sample.TooWide(65536) })
+	results := []sample.Result[rune, sample.Level]{
+		sample.Ok[sample.Level]('a'), sample.Ok[sample.Level]('\''), sample.Err[rune](sample.LevelLow),
+	}
+	for _, wanted := range results {
+		for which := range uint8(17) {
+			attempt(func() { sample.Behind(which, wanted, wanted) })
+		}
+	}
+}
+
+func characters() {
+	last := [2]string{}
+	for c := range rune(0x110000) {
+		if 0xd800 <= c && c < 0xe000 {
+			continue
+		}
+		shown := [2]string{sample.Character(c), sample.Text(string(c))}
+		for i, quote := range []string{"'", `"`} {
+			switch shown[i] {
+			case quote + string(c) + quote:
+				shown[i] = "shown"
+			case fmt.Sprintf(`%s\u{%x}%s`, quote, c, quote):
+				shown[i] = "escaped"
+			}
+		}
+		if shown != last {
+			fmt.Printf("%x %s %s\n", c, shown[0], shown[1])
+		}
+		last = shown
+	}
 }
 
 func attempt(run func()) {

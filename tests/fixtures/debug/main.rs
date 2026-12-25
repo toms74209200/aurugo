@@ -36,14 +36,11 @@ fn main() {
         sample::double(size);
         sample::single(size as f32);
     }
-    for start in (0..0x500).step_by(16).chain((0x2000..0x2100).step_by(16)) {
-        let text: String = (start..start + 16).filter_map(char::from_u32).collect();
-        if !(0x2080..0x20d0).contains(&start) {
-            sample::text(&text);
-            text.chars().for_each(sample::character);
-        }
-    }
-    sample::text("\u{e0001}\u{e000}\u{10ffff}\u{fffd}\u{feff}\u{1f600}\u{3164}\u{9be}");
+    characters();
+    println!(
+        "{}",
+        sample::text("\"'\u{301}e\u{301}ｶ\u{ff9e}\u{200d}\u{10ffff}")
+    );
     sample::types();
     sample::maps();
     sample::referred(&mut sample::Point { x: 4, r#type: 0.25 }, 6, 9);
@@ -55,6 +52,35 @@ fn main() {
         attempt(|| sample::panics(which));
     }
     attempt(|| sample::too_wide(65536));
+    let results = [Ok('a'), Ok('\''), Err(sample::Level::Low)];
+    for wanted in results {
+        for which in 0..17 {
+            attempt(|| sample::behind(which, &wanted, wanted));
+        }
+    }
+}
+
+fn characters() {
+    let mut last = [String::new(), String::new()];
+    for c in '\0'..=char::MAX {
+        let texts = [
+            (sample::character(c), '\''),
+            (sample::text(&c.to_string()), '"'),
+        ];
+        let shown = texts.map(|(text, quote)| {
+            if text == format!("{quote}{c}{quote}") {
+                "shown".to_string()
+            } else if text == format!("{quote}\\u{{{:x}}}{quote}", u32::from(c)) {
+                "escaped".to_string()
+            } else {
+                text
+            }
+        });
+        if shown != last {
+            println!("{:x} {} {}", u32::from(c), shown[0], shown[1]);
+        }
+        last = shown;
+    }
 }
 
 fn attempt(run: impl Fn() + std::panic::UnwindSafe) {

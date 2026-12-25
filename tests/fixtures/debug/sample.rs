@@ -105,12 +105,12 @@ pub fn single(value: f32) {
     every(value);
 }
 
-pub fn text(value: &str) {
-    println!("{value:?}");
+pub fn text(value: &str) -> String {
+    format!("{value:?}")
 }
 
-pub fn character(value: char) {
-    println!("{value:?}");
+pub fn character(value: char) -> String {
+    format!("{value:?}")
 }
 
 pub fn types() {
@@ -254,6 +254,60 @@ pub fn panics(which: u8) {
         7 => println!("{}", generic::<u8, _>(Err(1.0f32))),
         8 => panic!("{done:?}"),
         _ => println!("done"),
+    }
+}
+
+pub fn behind(which: u8, wanted: &Result<char, Level>, mut other: Result<char, Level>) {
+    match which {
+        0 => println!("{:?}", wanted.unwrap()),
+        1 => println!("{:?}", wanted.expect("no char")),
+        2 => println!("{:?}", wanted.unwrap_err()),
+        3 => println!("{:?}", wanted.expect_err("no level")),
+        4 => println!("{:?}", changed(&mut other).unwrap()),
+        5 => println!("{:?}", changed(&mut other).expect("no char")),
+        6 => println!("{:?}", changed(&mut other).unwrap_err()),
+        7 => println!("{:?}", changed(&mut other).expect_err("no level")),
+        8 => println!("{:?}", Box::new(other).unwrap()),
+        9 => println!("{:?}", Box::new(other).expect("no char")),
+        10 => println!("{:?}", Box::new(other).unwrap_err()),
+        11 => println!("{:?}", Box::new(other).expect_err("no level")),
+        _ => in_list(which, vec![*wanted, other]),
+    }
+}
+
+fn changed(value: &mut Result<char, Level>) -> &mut Result<char, Level> {
+    value
+}
+
+fn in_list(which: u8, list: Vec<Result<char, Level>>) {
+    let is_known = |c: char| c == 'a';
+    let is_low = |level: Level| level == Level::Low;
+    let found: Vec<char> = match which {
+        12 => list.iter().map(|value| value.unwrap()).collect(),
+        13 => list
+            .iter()
+            .filter(|value| is_known(value.unwrap()))
+            .map(|_| 'b')
+            .collect(),
+        14 => list
+            .iter()
+            .filter(|value| is_known(value.expect("no char")))
+            .map(|_| 'c')
+            .collect(),
+        15 => list
+            .iter()
+            .filter(|value| is_low(value.unwrap_err()))
+            .map(|_| 'd')
+            .collect(),
+        _ => list
+            .iter()
+            .filter(|value| is_low(value.expect_err("no level")))
+            .map(|_| 'e')
+            .collect(),
+    };
+    println!("{found:?}");
+    for value in &list {
+        println!("{:?}", value.expect("in a loop"));
     }
 }
 

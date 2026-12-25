@@ -722,6 +722,7 @@ mod tests {
                 vec![
                     HelperName::DebugChar,
                     HelperName::EscapeChar,
+                    HelperName::EscapedRunes,
                     HelperName::PadBoth,
                 ],
             ),

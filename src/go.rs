@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::{Display, Formatter, Result};
 
 use crate::at_least_one::AtLeastOne;
-use crate::characters::INVISIBLE;
+use crate::characters::{ESCAPED, INVISIBLE};
 use crate::decimal::Decimal;
 use crate::library::{Constructor, LibraryType, NEW_BOX, Shared, TupleFunction, TupleSize};
 use crate::modules::ModuleId;
@@ -918,6 +918,7 @@ impl Display for SharedFile<'_> {
                 let (result, definition) = helper.definition();
                 let keyword = match helper {
                     HelperName::DebugFormat => "type",
+                    HelperName::EscapedRunes => "var",
                     _ => "func",
                 };
                 writeln!(f, "\n// {helper} {result}\n{keyword} {helper}{definition}")
@@ -1180,7 +1181,7 @@ impl HelperName {
             HelperName::DebugBool | HelperName::DebugInteger => "\nimport \"fmt\"\n",
             HelperName::DebugFloat => "\nimport (\n\t\"fmt\"\n\t\"math\"\n\t\"strings\"\n)\n",
             HelperName::DebugString => "\nimport \"strings\"\n",
-            HelperName::EscapeChar => "\nimport (\n\t\"fmt\"\n\t\"unicode\"\n)\n",
+            HelperName::EscapeChar => "\nimport (\n\t\"fmt\"\n\t\"slices\"\n)\n",
             _ => "",
         }
     }
@@ -1847,6 +1848,7 @@ func (f debugFormat) joined(start string, parts []string, end string) string {
             HelperName::EscapeChar => (
                 "returns a character, or what Rust writes for it where it cannot be seen.",
                 r#"(c rune) string {
+	i, isEnd := slices.BinarySearch(escapedRunes, c)
 	switch {
 	case c == 0:
 		return `\0`
@@ -1858,12 +1860,16 @@ func (f debugFormat) joined(start string, parts []string, end string) string {
 		return `\r`
 	case c == '"' || c == '\'' || c == '\\':
 		return `\` + string(c)
-	case unicode.IsPrint(c) && !unicode.In(c, unicode.Mn, unicode.Me, unicode.Other_Grapheme_Extend, unicode.Other_Default_Ignorable_Code_Point):
-		return string(c)
-	default:
+	case (i%2 == 0) == isEnd:
 		return fmt.Sprintf(`\u{%x}`, c)
+	default:
+		return string(c)
 	}
 }"#,
+            ),
+            HelperName::EscapedRunes => (
+                "holds the first rune of each range that Rust escapes, and the first one after it.",
+                ESCAPED,
             ),
             HelperName::Same => (
                 "returns a == b.",
@@ -3231,7 +3237,11 @@ impl Expr {
                     width: Width::Argument(width),
                     ..
                 }) => vec![width],
-                _ => Vec::new(),
+                Some(DebugPadding {
+                    width: Width::Literal(_),
+                    ..
+                })
+                | None => Vec::new(),
             },
             Expr::Struct { fields, .. } => fields.iter().map(|(_, value)| value).collect(),
             Expr::Field { receiver, .. } => vec![receiver],
@@ -5153,14 +5163,22 @@ func F() {
     }
 
     #[test]
-    fn when_display_with_format_for_debugging_then_returns_a_type() {
-        let package = format!("p{}", RandomState::new().hash_one("package"));
-        let file = SharedFile {
-            package: &package.parse().unwrap(),
-            shared: Shared::Helper(HelperName::DebugFormat),
-        };
-        let expected = "\ntype debugFormat struct {\n";
-        assert!(file.to_string().contains(expected), "{file}");
+    fn when_display_with_helper_that_is_no_function_then_returns_a_type_or_a_variable() {
+        let cases = [
+            (HelperName::DebugFormat, "\ntype debugFormat struct {\n"),
+            (
+                HelperName::EscapedRunes,
+                "\nvar escapedRunes = []rune{\n\t0x0, ",
+            ),
+        ];
+        for (helper, expected) in cases {
+            let package = format!("p{}", RandomState::new().hash_one("package"));
+            let file = SharedFile {
+                package: &package.parse().unwrap(),
+                shared: Shared::Helper(helper),
+            };
+            assert!(file.to_string().contains(expected), "{file}");
+        }
     }
 
     #[test]

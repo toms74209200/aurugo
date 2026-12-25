@@ -260,6 +260,7 @@ names_of_go!(
         DebugMaps "debugMaps",
         DebugBoxes "debugBoxes",
         EscapeChar "escapeChar",
+        EscapedRunes "escapedRunes",
         Same "same",
         EqualSlices "equalSlices",
         EqualMaps "equalMaps",
@@ -358,6 +359,7 @@ impl HelperName {
             | HelperName::DebugMaps
             | HelperName::DebugBoxes
             | HelperName::EscapeChar
+            | HelperName::EscapedRunes
             | HelperName::Same
             | HelperName::EqualSlices
             | HelperName::EqualMaps
@@ -414,7 +416,80 @@ impl HelperName {
                 &[HelperName::DebugFormat, HelperName::EscapeChar]
             }
             HelperName::DebugOptions | HelperName::DebugResults => &[HelperName::DebugValues],
-            _ => &[],
+            HelperName::EscapeChar => &[HelperName::EscapedRunes],
+            HelperName::Add
+            | HelperName::Sub
+            | HelperName::Mul
+            | HelperName::Div
+            | HelperName::Rem
+            | HelperName::Neg
+            | HelperName::Abs
+            | HelperName::AbsDiff
+            | HelperName::Clamp
+            | HelperName::DivEuclid
+            | HelperName::Pow
+            | HelperName::RemEuclid
+            | HelperName::FromBool
+            | HelperName::FromFloat
+            | HelperName::Shl
+            | HelperName::Shr
+            | HelperName::StrictAnd
+            | HelperName::StrictOr
+            | HelperName::ElementAt
+            | HelperName::GetElement
+            | HelperName::ValueAt
+            | HelperName::GetValue
+            | HelperName::HasKey
+            | HelperName::PopLast
+            | HelperName::InsertValue
+            | HelperName::RemoveKey
+            | HelperName::UnwrapOption
+            | HelperName::ExpectOption
+            | HelperName::UnwrapOptionOr
+            | HelperName::UnwrapResultOr
+            | HelperName::OkOption
+            | HelperName::ErrOption
+            | HelperName::OkOr
+            | HelperName::MapOption
+            | HelperName::MapResult
+            | HelperName::MapErr
+            | HelperName::AndThenOption
+            | HelperName::AndThenResult
+            | HelperName::UnwrapOptionOrElse
+            | HelperName::UnwrapResultOrElse
+            | HelperName::FilterOption
+            | HelperName::OrElseOption
+            | HelperName::OrElseResult
+            | HelperName::OkOrElse
+            | HelperName::IsSomeAnd
+            | HelperName::IsOkAnd
+            | HelperName::Same
+            | HelperName::EqualSlices
+            | HelperName::EqualMaps
+            | HelperName::EqualOptions
+            | HelperName::EqualResults
+            | HelperName::EqualBoxes
+            | HelperName::Itself
+            | HelperName::CloneRepeated
+            | HelperName::CloneSlices
+            | HelperName::CloneMaps
+            | HelperName::CloneOptions
+            | HelperName::CloneResults
+            | HelperName::CloneBoxes
+            | HelperName::PadStart
+            | HelperName::PadBoth
+            | HelperName::PadEnd
+            | HelperName::PadZeros
+            | HelperName::FormatFloat
+            | HelperName::FormatDecimals
+            | HelperName::CheckedWidth
+            | HelperName::ValuesOf
+            | HelperName::IterSlice
+            | HelperName::MapIter
+            | HelperName::FilterIter
+            | HelperName::SumIter
+            | HelperName::CollectIter
+            | HelperName::EscapedRunes => &[],
         }
     }
 }
