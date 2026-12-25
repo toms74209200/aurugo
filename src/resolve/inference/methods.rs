@@ -13,7 +13,7 @@ use crate::resolve::inference::postponed::Postponed;
 use crate::resolve::inference::references::{Holding, kept};
 use crate::resolve::inference::statements::{End, Evaluated};
 use crate::resolve::inference::{Inference, MethodOf, Obligation, OpenExpr, str_method};
-use crate::resolve::unknowns::{Inferred, Mismatch, Origin, Slot, Value};
+use crate::resolve::unknowns::{Inferred, Mismatch, Origin, Slot, Steps, Value};
 use crate::resolve::{Associated, Belonging, CalledFunction, Inside, Method, Types};
 use crate::syntax;
 
@@ -23,31 +23,58 @@ pub(super) struct Sought {
     pub(super) expected: Inferred,
 }
 
-#[derive(Clone, Copy)]
-pub(super) enum Through {
-    Nothing,
-    Reference,
-    MutableReference,
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Passed {
+    Whole,
+    Borrowed,
+    MutablyBorrowed,
 }
 
-impl From<Inferred> for Through {
-    fn from(ty: Inferred) -> Self {
-        match ty {
-            Inferred::Value(_) => Through::Nothing,
-            Inferred::Reference(_) => Through::Reference,
-            Inferred::MutableReference(_) => Through::MutableReference,
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Declared {
+    Type,
+    Trait,
+    Library,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+struct Turn {
+    steps: usize,
+    passed: Passed,
+    declared: Declared,
+}
+
+fn turn(before: &[Inferred], receiver: syntax::Receiver, declared: Declared) -> Turn {
+    let (references, passed) = match (receiver, before.split_last()) {
+        (syntax::Receiver::Reference, Some((Inferred::Reference(_), references)))
+        | (syntax::Receiver::Changing, Some((Inferred::MutableReference(_), references))) => {
+            (references, Passed::Whole)
         }
+        (syntax::Receiver::Value, _) => (before, Passed::Whole),
+        (syntax::Receiver::Reference, _) => (before, Passed::Borrowed),
+        (syntax::Receiver::Changing, _) => (before, Passed::MutablyBorrowed),
+    };
+    Turn {
+        steps: references.len(),
+        passed,
+        declared,
     }
 }
 
-impl Through {
-    fn order(self) -> [syntax::Receiver; 3] {
-        use syntax::Receiver::{Changing, Reference, Value};
-        match self {
-            Through::Nothing => [Value, Reference, Changing],
-            Through::Reference => [Reference, Value, Changing],
-            Through::MutableReference => [Changing, Value, Reference],
-        }
+fn of_library(name: &str) -> Option<(syntax::Receiver, LibraryTrait)> {
+    use syntax::Receiver::{Changing, Reference, Value};
+    match name {
+        "into" | "try_into" => Some((Value, LibraryTrait::Sized)),
+        "clone" | "to_owned" => Some((Reference, LibraryTrait::Clone)),
+        "clone_from" => Some((Changing, LibraryTrait::Clone)),
+        "eq" | "ne" => Some((Reference, LibraryTrait::PartialEq)),
+        "partial_cmp" | "lt" | "le" | "gt" | "ge" => Some((Reference, LibraryTrait::PartialOrd)),
+        "cmp" => Some((Reference, LibraryTrait::Ord)),
+        "max" | "min" | "clamp" => Some((Value, LibraryTrait::Ord)),
+        "hash" => Some((Reference, LibraryTrait::Hash)),
+        "fmt" => Some((Reference, LibraryTrait::Debug)),
+        "add" | "sub" | "mul" | "div" | "rem" => Some((Value, LibraryTrait::Calculated)),
+        _ => None,
     }
 }
 
@@ -56,22 +83,21 @@ pub(super) enum Returned {
     OptionOf(Inferred),
 }
 
-struct Candidate<'a, O> {
+struct Candidate<O, F> {
     fit: Fit,
     order: O,
-    associated: &'a Associated,
+    found: F,
 }
 
-fn first<'a, O: Ord + Copy>(
+fn first<O: Ord + Copy, F>(
     line: usize,
     name: &str,
-    candidates: impl IntoIterator<Item = Candidate<'a, O>>,
-    others: usize,
-) -> Result<Option<&'a Associated>, Error> {
+    candidates: impl IntoIterator<Item = Candidate<O, F>>,
+) -> Result<Option<F>, Error> {
     let candidates = candidates.into_iter();
     let possible = candidates.filter(|candidate| candidate.fit > Fit::No);
-    let possible: Vec<Candidate<'_, O>> = possible.collect();
-    let count = possible.len() + others;
+    let possible: Vec<Candidate<O, F>> = possible.collect();
+    let count = possible.len();
     let possible = possible.into_iter();
     let first = possible.min_by_key(|candidate| (candidate.order, Reverse(candidate.fit)));
     match first {
@@ -81,7 +107,7 @@ fn first<'a, O: Ord + Copy>(
             let reason = Reason::Meaning { construct, name };
             Err(Error { line, reason })
         }
-        first => Ok(first.map(|first| first.associated)),
+        first => Ok(first.map(|first| first.found)),
     }
 }
 
@@ -103,16 +129,16 @@ impl<'a> Inference<'a> {
         expected: Option<Inferred>,
     ) -> Result<Evaluated, Error> {
         let read_before = self.reads.len();
-        let (receiver, through) = self.receiver(receiver)?;
+        let (receiver, steps) = self.receiver(receiver)?;
         self.on(method.name.line, receiver, |inference, receiver| {
-            let receiver = (receiver, through, read_before);
+            let receiver = (receiver, &steps, read_before);
             inference.method_of(receiver, method, arguments, expected)
         })
     }
 
     fn method_of(
         &mut self,
-        (receiver, through, read_before): (OpenExpr, Through, usize),
+        (receiver, steps, read_before): (OpenExpr, &Steps, usize),
         method: &syntax::Segment,
         arguments: &[syntax::Expr],
         expected: Option<Inferred>,
@@ -141,7 +167,7 @@ impl<'a> Inference<'a> {
         };
         let (_, value) = self.unknowns.behind(receiver.ty);
         let name = method.name.text.as_str();
-        if let Some(written) = self.method_by_name(line, (value, through), name)? {
+        if let Some(written) = self.method_by_name(line, steps, name)? {
             return self.called_on(line, method, receiver, written, arguments);
         }
         if let ("into", [], Some(expected)) = (name, arguments, expected)
@@ -319,41 +345,85 @@ impl<'a> Inference<'a> {
     fn method_by_name(
         &self,
         line: usize,
-        (value, through): (Value, Through),
+        steps: &Steps,
         name: &str,
     ) -> Result<Option<Method<'a>>, Error> {
-        let sought = |receiver: syntax::Receiver| {
-            let mut order = through.order().into_iter();
-            order.position(|sought| sought == receiver)
+        let of_program = self.candidates(line, steps, name)?;
+        if of_program.is_empty() {
+            return Ok(None);
+        }
+        let most = match (steps.references.as_slice(), steps.value) {
+            ([Inferred::Reference(_)], Value::Object(_)) => Fit::Open,
+            _ => Fit::Yes,
+        };
+        let every = steps.every();
+        let of_library = of_library(name).into_iter().flat_map(|(receiver, of)| {
+            let every = every.iter().enumerate();
+            every.map(move |(index, ty)| (index, receiver, self.has(*ty, of).min(most)))
+        });
+        let of_library = of_library.map(|(index, receiver, fit)| Candidate {
+            fit,
+            order: turn(&every[..index], receiver, Declared::Library),
+            found: None,
+        });
+        let of_program = of_program.into_iter();
+        let of_program = of_program.map(|Candidate { fit, order, found }| Candidate {
+            fit,
+            order,
+            found: Some(found),
+        });
+        Ok(first(line, name, of_program.chain(of_library))?.flatten())
+    }
+
+    fn candidates(
+        &self,
+        line: usize,
+        steps: &Steps,
+        name: &str,
+    ) -> Result<Vec<Candidate<Turn, Method<'a>>>, Error> {
+        let Steps {
+            references: before,
+            value,
+        } = steps;
+        let of_traits = |traits: &[TraitId], before: &[Inferred]| {
+            let methods = traits.iter();
+            let methods = methods.map(|id| self.method_of_trait(line, *value, (*id, name)));
+            let methods = methods.filter_map(Result::transpose);
+            let candidates = methods.map(|method| {
+                let found = method?;
+                let ((receiver, _), _) = found;
+                Ok(Candidate {
+                    fit: Fit::Yes,
+                    order: turn(before, receiver, Declared::Trait),
+                    found,
+                })
+            });
+            candidates.collect()
         };
         match value {
             Value::Defined(id, _) => {
-                let functions = self.functions_of_type(id, name).into_iter();
+                let functions = self.functions_of_type(*id, name).into_iter();
                 let candidates = functions.filter_map(|associated| {
-                    let ((receiver, _), _) = associated.method()?;
-                    let is_of_trait = associated.owner.belonging.implemented().is_some();
+                    let found = associated.method()?;
+                    let ((receiver, _), _) = found;
+                    let declared = match associated.owner.belonging.implemented() {
+                        None => Declared::Type,
+                        Some(_) => Declared::Trait,
+                    };
                     Some(Candidate {
-                        fit: self.fit_of(value, &associated.owner.of),
-                        order: (sought(receiver), is_of_trait),
-                        associated,
+                        fit: self.fit_of(*value, &associated.owner.of),
+                        order: turn(before, receiver, declared),
+                        found,
                     })
                 });
-                let is_of_library = match name {
-                    "clone" => self.items.declarations[id.0].has(LibraryTrait::Clone),
-                    name => name == "into",
-                };
-                let found = first(line, name, candidates, usize::from(is_of_library))?;
-                Ok(found.and_then(Associated::method))
+                Ok(candidates.collect())
             }
-            Value::Object(id) => self.method_of_trait(line, value, (id, name)),
+            Value::Object(id) => of_traits(&[*id], &steps.every()),
             Value::Parameter(id) => {
                 let traits = self.parameters[id.0].constraint.traits.iter();
-                let methods = traits.map(|id| self.method_of_trait(line, value, (*id, name)));
-                let methods: Vec<Option<Method<'_>>> = methods.collect::<Result<_, _>>()?;
-                let methods = methods.into_iter().flatten();
-                Ok(methods.min_by_key(|((receiver, _), _)| sought(*receiver)))
+                of_traits(&traits.copied().collect::<Vec<_>>(), before)
             }
-            _ => Ok(None),
+            _ => Ok(Vec::new()),
         }
     }
 
@@ -367,9 +437,9 @@ impl<'a> Inference<'a> {
         let candidates = functions.map(|associated| Candidate {
             fit: written.map_or(Fit::Yes, |(_, of)| self.fit_of(of, &associated.owner.of)),
             order: associated.owner.belonging.implemented().is_some(),
-            associated,
+            found: associated,
         });
-        let found = first(line, name, candidates, 0)?;
+        let found = first(line, name, candidates)?;
         let reason = Reason::Types;
         found.ok_or(Error { line, reason })
     }
@@ -401,9 +471,9 @@ impl<'a> Inference<'a> {
                 let candidates = functions.map(|associated| Candidate {
                     fit: self.fit_of(value, &associated.owner.of),
                     order: (),
-                    associated,
+                    found: associated,
                 });
-                let found = first(line, name, candidates, 0)?;
+                let found = first(line, name, candidates)?;
                 Ok(found.and_then(Associated::method))
             }
             (Value::Parameter(_), Some(itself)) => self.method_of_trait(line, itself, (of, name)),
@@ -447,7 +517,13 @@ impl<'a> Inference<'a> {
             }
             (MethodOf::Type(method), _) => Some(method),
             (MethodOf::Trait(id), of) => self.method_of_trait(line, of, (id, name))?,
-            (MethodOf::Parameter, of) => self.method_by_name(line, (of, Through::Nothing), name)?,
+            (MethodOf::Parameter, of) => {
+                let steps = Steps {
+                    references: Vec::new(),
+                    value: of,
+                };
+                first(line, name, self.candidates(line, &steps, name)?)?
+            }
         };
         let reason = Reason::Types;
         let method = method.ok_or(Error { line, reason })?;
@@ -523,19 +599,19 @@ impl<'a> Inference<'a> {
         Ok(self.called(line, signature, within, call))
     }
 
-    fn receiver(&mut self, source: &syntax::Expr) -> Result<(OpenExpr, Through), Error> {
+    fn receiver(&mut self, source: &syntax::Expr) -> Result<(OpenExpr, Steps), Error> {
         let syntax::Kind::Dereference(operand) = &source.kind else {
             let receiver = self.unsettled(source, None)?;
-            let through = Through::from(self.unknowns.found(receiver.expr().ty));
-            return Ok((self.behind(receiver), through));
+            let steps = self.unknowns.steps(receiver.expr().ty);
+            return Ok((self.behind(receiver), steps));
         };
         let operand = self.unsettled(operand, None)?;
         let receiver = match self.unknowns.found(operand.expr().ty) {
             Inferred::Value(Value::Str | Value::String) => operand.itself(),
             _ => self.dereferenced(source.line, operand)?,
         };
-        let through = Through::from(self.unknowns.found(receiver.ty));
-        Ok((receiver, through))
+        let steps = self.unknowns.steps(receiver.ty);
+        Ok((receiver, steps))
     }
 
     fn cloned(&mut self, line: usize, receiver: OpenExpr) -> OpenExpr {
@@ -1002,6 +1078,130 @@ mod tests {
     }
 
     #[test]
+    fn when_method_by_name_with_clone_of_the_library_then_returns_the_first_that_rust_tries() {
+        let program = |name| Some(Invoked::Plain(ExportedName::from(name)));
+        let cases = [
+            ("self", "a: S", "a.clone()", program("Clone")),
+            ("self", "a: &S", "a.clone()", None),
+            ("self", "a: &S", "(*a).clone()", program("Clone")),
+            ("self", "a: S", "(&a).clone()", None),
+            ("self", "a: &mut S", "a.clone()", program("Clone")),
+            ("&self", "a: &mut S", "a.clone()", program("Clone")),
+            ("&mut self", "mut a: S", "a.clone()", None),
+            ("&mut self", "a: &mut S", "a.clone()", program("Clone")),
+            ("&mut self", "a: &mut S", "(*a).clone()", None),
+            ("self", "a: Vec<&S>", "a[0].clone()", None),
+            (
+                "&self",
+                "a: Vec<Option<&S>>",
+                "match a[0].as_ref() { Some(b) => { b.clone(); } None => {} }",
+                None,
+            ),
+            ("&mut self", "mut a: R", "a.clone()", program("Clone")),
+        ];
+        for (receiver, parameter, body, expected) in cases {
+            let source = format!(
+                "#[derive(Clone)] struct S; struct R; trait T {{ fn clone({receiver}); }}
+                impl T for S {{ fn clone({receiver}) {{}} }} impl T for R {{ fn clone({receiver}) {{}} }}
+                fn f({parameter}) {{ {body}; }}"
+            );
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
+            let statement = program.functions[2].body.statements.first();
+            let found = match statement {
+                Some(
+                    Statement::Call(Call {
+                        callee: Callee::Method { method, .. },
+                        ..
+                    })
+                    | Statement::Change {
+                        change: Change::Call(ChangingCall { method, .. }),
+                        ..
+                    },
+                ) => Some(method),
+                _ => None,
+            };
+            assert_eq!(found, expected.as_ref(), "{source}");
+        }
+    }
+
+    #[test]
+    fn when_method_by_name_with_each_name_of_the_library_then_returns_it_only_before_the_program() {
+        let (compared, ordered) = ("PartialEq", "PartialEq, PartialOrd");
+        let every = "PartialEq, Eq, PartialOrd, Ord";
+        let cases = [
+            ("to_owned", "Clone", ["&mut self", "&self"]),
+            ("eq", compared, ["&mut self", "&self"]),
+            ("ne", compared, ["&mut self", "&self"]),
+            ("partial_cmp", ordered, ["&mut self", "&self"]),
+            ("lt", ordered, ["&mut self", "&self"]),
+            ("le", ordered, ["&mut self", "&self"]),
+            ("gt", ordered, ["&mut self", "&self"]),
+            ("ge", ordered, ["&mut self", "&self"]),
+            ("cmp", every, ["&mut self", "&self"]),
+            ("max", every, ["&self", "self"]),
+            ("min", every, ["&self", "self"]),
+            ("clamp", every, ["&self", "self"]),
+            ("hash", "Hash", ["&mut self", "&self"]),
+            ("fmt", "Debug", ["&mut self", "&self"]),
+        ];
+        for (name, derived, [after, beside]) in cases {
+            let found = |receiver: &str, derive: &str| {
+                let source = format!(
+                    "{derive} struct S; impl S {{ fn {name}({receiver}) {{}} }}
+                    fn f(mut a: S) {{\na.{name}(); }}"
+                );
+                resolve(&parse(0, &source).unwrap().items.into()).err()
+            };
+            let construct = "method of a struct";
+            let name = name.to_string();
+            let reason = Reason::Meaning { construct, name };
+            let derive = format!("#[derive({derived})]");
+            assert_eq!(found(after, &derive), Some(Error { line: 3, reason }));
+            assert_eq!(found(beside, &derive), None, "{derive} {beside}");
+            assert_eq!(found(after, ""), None, "{derive} {after}");
+        }
+    }
+
+    #[test]
+    fn when_method_by_name_with_the_library_beside_a_trait_then_returns_what_is_not_supported() {
+        let choice = Some("choice between impls with the method");
+        let of_struct = Some("method of a struct");
+        let of_object = Some("method of a dyn value");
+        let cases = [
+            ("clone_from", "a: &mut S", of_struct),
+            ("clone_from", "a: S", None),
+            ("into", "a: S", of_struct),
+            ("try_into", "a: S", of_struct),
+            ("clone", "a: &dyn T", choice),
+            ("clone", "a: Box<dyn T>", None),
+            ("into", "a: &dyn T", choice),
+            ("into", "a: Box<dyn T>", of_object),
+            ("eq", "a: &dyn T", None),
+            ("add", "a: N", choice),
+            ("sub", "a: N", choice),
+            ("mul", "a: N", choice),
+            ("div", "a: N", choice),
+            ("rem", "a: N", choice),
+            ("add", "a: &N", None),
+            ("other", "a: N", None),
+        ];
+        for (name, parameter, construct) in cases {
+            let source = format!(
+                "use std::ops::Add; #[derive(Clone)] struct S; trait T {{ fn {name}(&self); }}
+                impl T for S {{ fn {name}(&self) {{}} }}
+                fn f<N: T + Add<Output = N>>({parameter}) {{\na.{name}(); }}"
+            );
+            let expected = construct.map(|construct| {
+                let name = name.to_string();
+                let reason = Reason::Meaning { construct, name };
+                Error { line: 4, reason }
+            });
+            let found = resolve(&parse(0, &source).unwrap().items.into());
+            assert_eq!(found.err(), expected, "{name} {parameter}");
+        }
+    }
+
+    #[test]
     fn when_method_by_name_with_an_impl_that_may_fit_beside_the_library_then_returns_the_choice() {
         let cases = [
             ("#[derive(Clone)]", "clone", true),
@@ -1011,8 +1211,8 @@ mod tests {
         ];
         for (derive, name, is_refused) in cases {
             let source = format!(
-                "trait T {{ fn clone(&self); fn into(&self); fn f(&self); }} {derive} struct K<X> {{ k: X }}
-                impl T for K<u8> {{ fn clone(&self) {{}} fn into(&self) {{}} fn f(&self) {{}} }}
+                "trait T {{ fn clone(&self); fn into(self); fn f(&self); }} {derive} struct K<X> {{ k: X }}
+                impl T for K<u8> {{ fn clone(&self) {{}} fn into(self) {{}} fn f(&self) {{}} }}
                 fn f() {{ let a = K {{ k: 1 }};\na.{name}(); }}"
             );
             let refused = is_refused.then(|| {
@@ -1150,6 +1350,7 @@ mod tests {
             ("s.b.h()", None),
             ("m.g()", Some(("method of a dyn value", "g"))),
             ("b.clear()", Some(("method of a dyn value", "clear"))),
+            ("m.into()", Some(("method of a dyn value", "into"))),
             ("r.h()", Some(("target of the method", "h"))),
             ("b.g", Some(("field of a dyn value", "g"))),
             ("let c: Box<dyn T> = b; c.g()", None),

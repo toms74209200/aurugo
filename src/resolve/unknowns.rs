@@ -175,6 +175,19 @@ pub(crate) struct Origin<'a> {
     pub(crate) of: &'a str,
 }
 
+pub(crate) struct Steps {
+    pub(crate) references: Vec<Inferred>,
+    pub(crate) value: Value,
+}
+
+impl Steps {
+    pub(crate) fn every(&self) -> Vec<Inferred> {
+        let references = self.references.iter().copied();
+        let value = std::iter::once(Inferred::Value(self.value));
+        references.chain(value).collect()
+    }
+}
+
 #[derive(Debug, PartialEq)]
 pub(crate) struct Mismatch;
 
@@ -452,6 +465,19 @@ impl<'a> Unknowns<'a> {
             Inferred::Value(value @ (Value::Str | Value::Slice(_))) => (1, value),
             Inferred::Value(value) => (0, value),
         }
+    }
+
+    pub(crate) fn steps(&self, ty: Inferred) -> Steps {
+        let (_, value) = self.behind(ty);
+        let to = |ty| match ty {
+            Inferred::Reference(to) | Inferred::MutableReference(to) => {
+                Some(self.found(Inferred::Value(Value::Open(to))))
+            }
+            Inferred::Value(_) => None,
+        };
+        let every = std::iter::successors(Some(self.found(ty)), |ty| to(*ty));
+        let references = every.take_while(|ty| to(*ty).is_some()).collect();
+        Steps { references, value }
     }
 
     pub(crate) fn inside(&self, ty: Inferred) -> Vec<Inferred> {

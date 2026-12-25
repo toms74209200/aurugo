@@ -133,7 +133,7 @@ impl Inference<'_> {
         }
     }
 
-    fn has(&self, found: Inferred, bound: LibraryTrait) -> Fit {
+    pub(super) fn has(&self, found: Inferred, bound: LibraryTrait) -> Fit {
         use LibraryTrait::{Calculated, Clone, Copy, Eq, Hash, Ord, PartialOrd, Send, Sized, Sync};
         let found = self.unknowns.found(found);
         let inside = match (found, bound) {
@@ -160,6 +160,7 @@ impl Inference<'_> {
                 return Fit::Yes;
             }
             (Inferred::Value(Value::Object(_)), _)
+            | (Inferred::MutableReference(_), Clone | Copy)
             | (_, Calculated)
             | (Inferred::Value(Value::String | Value::Vec(_)), Copy)
             | (Inferred::Value(Value::HashMap(..)), Copy | Hash | Ord | PartialOrd)
@@ -293,6 +294,25 @@ mod tests {
                 }) if *function == expected),
                 "{source}: {statements:?}"
             );
+        }
+    }
+
+    #[test]
+    fn when_fit_of_with_a_mutable_reference_then_returns_no_for_a_bound_that_it_does_not_meet() {
+        let cases = [
+            ("Clone", "method of a struct", "f"),
+            ("Copy", "method of a struct", "f"),
+            ("PartialEq", "mutable reference inside", "X"),
+        ];
+        for (bound, construct, name) in cases {
+            let source = format!(
+                "struct K<X> {{ k: X }} impl<X: {bound}> K<X> {{ fn f(&self) {{}} }}
+                fn h(a: &mut u8) {{\nK {{ k: a }}.f(); }}"
+            );
+            let name = name.to_string();
+            let reason = Reason::Meaning { construct, name };
+            let refused = resolve(&parse(0, &source).unwrap().items.into()).err();
+            assert_eq!(refused, Some(Error { line: 3, reason }), "{bound}");
         }
     }
 
