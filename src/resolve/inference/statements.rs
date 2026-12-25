@@ -232,6 +232,7 @@ impl<'a> Inference<'a> {
         let init = Some(match kind {
             Kind::Dereference(operand) if self.is_mutable(self.locals[local.0].1) => {
                 self.changes.push(Root::Behind(local));
+                self.replaced_behind.insert(local);
                 match operand.kind {
                     Kind::Local(local) => self.reborrowed(local, operand.ty),
                     _ => *operand,
@@ -622,6 +623,7 @@ impl<'a> Inference<'a> {
             {
                 if self.is_mutable(ty) {
                     self.changes.push(Root::Behind(local));
+                    self.replaced_behind.insert(local);
                 }
                 (Some(local), None)
             }
@@ -657,47 +659,62 @@ impl<'a> Inference<'a> {
         })
     }
 
-    pub(super) fn changed(&mut self, target: OpenExpr) -> Option<OpenPlace> {
+    pub(super) fn changing(&mut self, place: &OpenPlace) {
+        self.changes.push(place.root);
+        if let (Root::Behind(local), false) = (place.root, place.is_in_box()) {
+            self.replaced_behind.insert(local);
+        }
+    }
+
+    fn reached(&self, target: OpenExpr) -> Option<OpenPlace> {
+        let inside = |receiver, step| {
+            let Place { root, mut steps } = self.reached_inside(receiver)?;
+            steps.push(step);
+            Some(Place { root, steps })
+        };
         match target.kind {
             Kind::Local(local) => {
                 let root = Root::Itself(local);
-                self.changes.push(root);
                 let steps = Vec::new();
                 Some(Place { root, steps })
             }
             Kind::Dereference(operand) if self.is_mutable(operand.ty) => match operand.kind {
                 Kind::Local(local) => {
                     let root = Root::Behind(local);
-                    self.changes.push(root);
                     let steps = Vec::new();
                     Some(Place { root, steps })
                 }
                 Kind::MutableBorrow(Lent::Place(place)) => Some(place),
                 _ => None,
             },
-            Kind::Field { receiver, field } => {
-                let mut place = self.changed_inside(*receiver)?;
-                place.steps.push(Step::Field(field, target.ty));
-                Some(place)
-            }
+            Kind::Unboxed(operand) => inside(*operand, Step::Unboxed(target.ty)),
+            Kind::Field { receiver, field } => inside(*receiver, Step::Field(field, target.ty)),
             Kind::Lookup {
                 lookup: Lookup::Element,
                 receiver,
                 sought,
-            } => {
-                let mut place = self.changed_inside(*receiver)?;
-                place.steps.push(Step::Element(*sought));
-                Some(place)
-            }
+            } => inside(*receiver, Step::Element(*sought)),
             _ => None,
         }
     }
 
-    pub(super) fn changed_inside(&mut self, target: OpenExpr) -> Option<OpenPlace> {
+    fn reached_inside(&self, target: OpenExpr) -> Option<OpenPlace> {
         match self.unknowns.found(target.ty) {
             Inferred::Reference(_) => None,
-            _ => self.changed(target),
+            _ => self.reached(target),
         }
+    }
+
+    pub(super) fn changed(&mut self, target: OpenExpr) -> Option<OpenPlace> {
+        let place = self.reached(target)?;
+        self.changing(&place);
+        Some(place)
+    }
+
+    pub(super) fn changed_inside(&mut self, target: OpenExpr) -> Option<OpenPlace> {
+        let place = self.reached_inside(target)?;
+        self.changing(&place);
+        Some(place)
     }
 
     fn place(

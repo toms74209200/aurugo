@@ -99,6 +99,7 @@ impl Inference<'_> {
                 Fit::of_every(parts.map(|(found, ty)| inside(found, ty)))
             }
             (Inferred::Reference(found), Type::Reference(ty))
+            | (Inferred::Value(Value::Box(found)), Type::Box(ty))
             | (Inferred::Value(Value::Option(found)), Type::Option(ty))
             | (Inferred::Value(Value::Vec(found)), Type::Vec(ty))
             | (Inferred::Value(Value::Slice(found)), Type::Slice(ty)) => slot(found, ty),
@@ -137,6 +138,7 @@ impl Inference<'_> {
         use LibraryTrait::{Calculated, Clone, Copy, Eq, Hash, Ord, PartialOrd, Send, Sized, Sync};
         let found = self.unknowns.found(found);
         let inside = match (found, bound) {
+            (Inferred::Value(Value::Object(_)), _) => return Fit::No,
             (_, Sized) => return Fit::Yes,
             (Inferred::Value(Value::Open(_)), _)
             | (Inferred::Value(Value::Defined(..)), Send | Sync)
@@ -159,10 +161,9 @@ impl Inference<'_> {
             (Inferred::Reference(_) | Inferred::Value(Value::Slice(_)), Clone | Copy) => {
                 return Fit::Yes;
             }
-            (Inferred::Value(Value::Object(_)), _)
-            | (Inferred::MutableReference(_), Clone | Copy)
+            (Inferred::MutableReference(_), Clone | Copy)
             | (_, Calculated)
-            | (Inferred::Value(Value::String | Value::Vec(_)), Copy)
+            | (Inferred::Value(Value::String | Value::Box(_) | Value::Vec(_)), Copy)
             | (Inferred::Value(Value::HashMap(..)), Copy | Hash | Ord | PartialOrd)
             | (Inferred::Value(Value::Float(_) | Value::OpenFloat(_)), Eq | Hash | Ord) => {
                 return Fit::No;
@@ -208,6 +209,12 @@ mod tests {
             ("", "Copy", "&str", own),
             ("", "Copy", "&[R]", own),
             ("", "Copy", "&String", own),
+            ("", "Copy", "&Box<u8>", own),
+            ("", "Copy", "Box<u8>", of_trait),
+            ("", "Clone", "Box<u8>", own),
+            ("", "Clone", "Box<R>", of_trait),
+            ("", "PartialEq", "Box<C>", of_trait),
+            ("", "Eq", "Box<u8>", own),
             ("", "Copy", "Option<u8>", own),
             ("", "Copy", "Option<R>", of_trait),
             ("", "Copy", "Result<u8, String>", of_trait),

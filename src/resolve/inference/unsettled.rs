@@ -9,6 +9,12 @@ pub(super) struct Unsettled {
     itself: OpenExpr,
 }
 
+impl From<OpenExpr> for Unsettled {
+    fn from(itself: OpenExpr) -> Self {
+        Unsettled { itself }
+    }
+}
+
 impl Unsettled {
     pub(super) fn local(local: LocalId, ty: Inferred) -> Self {
         let kind = Kind::Local(local);
@@ -46,9 +52,17 @@ impl Inference<'_> {
             syntax::Kind::Local(name) => self.local(name),
             _ => None,
         };
-        let is_shared = expected.is_some_and(|expected| self.expects_shared(expected));
+        let named = named.filter(|local| {
+            let ty = self.locals[local.0].1;
+            let is_converted = |expected| {
+                self.expects_shared(expected)
+                    || self.is_behind_more_boxes(ty, expected)
+                    || self.object_for_box(ty, expected).is_some()
+            };
+            !expected.is_some_and(is_converted)
+        });
         let itself = match named {
-            Some(local) if !is_shared => self.moved(source.line, local)?,
+            Some(local) => self.moved(source.line, local)?,
             _ => self.expr(source, expected)?,
         };
         Ok(Unsettled { itself })

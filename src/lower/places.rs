@@ -4,7 +4,9 @@ use crate::go;
 use crate::lower::changes::Moment;
 use crate::lower::generics::Applied;
 use crate::lower::statements::Destination;
-use crate::lower::{Form, Lifted, Lowering, boxed, converted, form, member, name_of_value, ty};
+use crate::lower::{
+    Form, Lifted, Lowering, boxed, converted, form, inside_box, member, name_of_value, ty,
+};
 use crate::names::HelperName;
 use crate::primitive::{Arithmetic, Integer};
 use crate::program::{
@@ -15,12 +17,13 @@ use crate::program::{
 enum Evaluated<'a> {
     Field(&'a StoredField, &'a Type),
     Element { index: Lifted, read_at: Moment },
+    Unboxed(&'a Type),
 }
 
 impl Evaluated<'_> {
     fn calls(&self) -> bool {
         match self {
-            Evaluated::Field(..) => false,
+            Evaluated::Field(..) | Evaluated::Unboxed(_) => false,
             Evaluated::Element { index, .. } => !index.before.is_empty() || index.value.calls(),
         }
     }
@@ -29,6 +32,7 @@ impl Evaluated<'_> {
 enum Settled<'a> {
     Field(&'a StoredField, &'a Type),
     Element(go::Expr),
+    Unboxed(&'a Type),
 }
 
 impl Settled<'_> {
@@ -36,6 +40,7 @@ impl Settled<'_> {
         match self {
             Settled::Field(field, _) => field.storage == Storage::Direct,
             Settled::Element(index) => !index.calls(),
+            Settled::Unboxed(_) => true,
         }
     }
 }
@@ -66,6 +71,7 @@ impl Lowering<'_, '_> {
         let is_in_place = steps.all(|step| {
             let is_shared = match step {
                 Settled::Field(..) => false,
+                Settled::Unboxed(_) => is_shared,
                 Settled::Element(index) => is_shared || self.is_shared(index),
             };
             step.is_in_place() && !is_shared
@@ -275,8 +281,10 @@ impl Lowering<'_, '_> {
     pub(super) fn root(&self, root: Root) -> go::Target {
         let variable = go::Target::Variable(self.names[&root.local()].clone());
         match root {
-            Root::Behind(_) => go::Target::Pointee(Box::new(variable)),
-            Root::Itself(_) => variable,
+            Root::Behind(local) if self.is_pointer(local) => {
+                go::Target::Pointee(Box::new(variable))
+            }
+            Root::Behind(_) | Root::Itself(_) => variable,
         }
     }
 
@@ -318,15 +326,7 @@ impl Lowering<'_, '_> {
     pub(super) fn lent(&mut self, lent: &Lent<Type>) -> Lifted {
         let place = match lent {
             Lent::Place(place) => place,
-            Lent::Value(source) => {
-                let Lifted { before, value } = self.value(source);
-                let value = converted(value, ty(self.support.named, &source.ty));
-                let value = go::Expr::Call {
-                    callee: go::Callee::New,
-                    arguments: vec![value],
-                };
-                return Lifted { before, value };
-            }
+            Lent::Value(source) => return self.allocated(source),
         };
         let steps = self.evaluated(place, Form::Expression);
         let reached = self.reached(place, steps, Vec::new(), &[]);
@@ -338,6 +338,16 @@ impl Lowering<'_, '_> {
             before: reached.before.into_iter().chain(opened.before).collect(),
             value: go::Expr::from(&opened.target).address(),
         }
+    }
+
+    pub(super) fn allocated(&mut self, source: &Expr<Type>) -> Lifted {
+        let Lifted { before, value } = self.value(source);
+        let value = converted(value, ty(self.support.named, &source.ty));
+        let value = go::Expr::Call {
+            callee: go::Callee::New,
+            arguments: vec![value],
+        };
+        Lifted { before, value }
     }
 
     pub(super) fn with_after<T>(
@@ -374,9 +384,14 @@ impl Lowering<'_, '_> {
         let target = go::Expr::from(&opened.target);
         let (callee, first) = match call.position {
             Position::BeforeName => {
-                let receiver = Box::new(match &self.locals[place.root.local().0].ty {
-                    Type::MutableReference(of) => self.called_on(of, target),
-                    _ => target,
+                let of_root = match &self.locals[place.root.local().0].ty {
+                    Type::MutableReference(of) => of,
+                    of => of,
+                };
+                let receiver = Box::new(match place.steps.last() {
+                    None => self.called_on(of_root, target),
+                    Some(Step::Unboxed(inside)) => self.called_on(inside, target),
+                    Some(Step::Field(..) | Step::Element(_)) => target,
                 });
                 (go::Callee::Method { receiver, method }, None)
             }
@@ -428,6 +443,7 @@ impl Lowering<'_, '_> {
                 },
                 read_at: self.changes.now(),
             },
+            Step::Unboxed(inside) => Evaluated::Unboxed(inside),
         });
         steps.collect()
     }
@@ -452,6 +468,7 @@ impl Lowering<'_, '_> {
             let is_before_call = last_call.is_some_and(|last| position < last);
             match step {
                 Evaluated::Field(field, ty) => reached.steps.push(Settled::Field(field, ty)),
+                Evaluated::Unboxed(inside) => reached.steps.push(Settled::Unboxed(inside)),
                 Evaluated::Element { index, read_at } => {
                     let usize = Type::Integer(Integer::Usize);
                     let index = self.kept(&usize, index, read_at);
@@ -502,6 +519,7 @@ impl Lowering<'_, '_> {
         let root = go::Expr::from(&self.root(place.root));
         steps.iter().fold(root, |receiver, step| match step {
             Settled::Field(field, _) => member(receiver, field),
+            Settled::Unboxed(inside) => inside_box(inside, receiver),
             Settled::Element(index) => go::Expr::Index {
                 receiver: Box::new(receiver),
                 index: Box::new(index.clone()),
@@ -521,6 +539,16 @@ impl Lowering<'_, '_> {
                     let of = Box::new(opened.target);
                     let target = go::Target::Element { of, index };
                     return Opened { target, ..opened };
+                }
+                Settled::Unboxed(inside) => {
+                    return Opened {
+                        target: match inside {
+                            Type::Object(_) => opened.target,
+                            _ => go::Target::Pointee(Box::new(opened.target)),
+                        },
+                        after: Vec::new(),
+                        ..opened
+                    };
                 }
                 Settled::Field(field, ty) => (field, ty),
             };
@@ -559,7 +587,7 @@ impl Lowering<'_, '_> {
         value: go::Expr,
     ) -> Vec<go::Statement> {
         let into_box =
-            steps.pop_if(|step| !matches!(step, Settled::Element(_)) && !step.is_in_place());
+            steps.pop_if(|step| matches!(step, Settled::Field(..)) && !step.is_in_place());
         let opened = self.opened(place, steps);
         let (place, value) = match into_box {
             Some(Settled::Field(field, _)) => {
@@ -1576,5 +1604,119 @@ mod tests {
             "a.N = NewBox(value)",
         ];
         assert_eq!(found, expected);
+    }
+
+    #[test]
+    fn when_change_with_box_then_returns_it_where_the_pointer_points_to() {
+        let cases = [
+            (
+                "mut a: Box<S>, b: &mut Box<S>",
+                "a.j(); b.j(); u(&mut a); u(b); u(&mut *b); u(a.as_mut()); v(&mut a); v(b);",
+                "a.J()
+                (*b).J()
+                U(a)
+                U(*b)
+                U(*b)
+                U(a)
+                V(&a)
+                V(b)",
+            ),
+            (
+                "mut a: Box<S>, b: &mut Box<S>",
+                "a.n = 1; b.n = 2; *a.b = 3; *b.b += 4; b.b = Box::new(5); w(&mut b.b); w(&mut b.c.0); *b.c.0 = 6;",
+                "a.N = 1
+                (*b).N = 2
+                *a.B = 3
+                *(*b).B = add(*(*b).B, 4)
+                (*b).B = new(uint8(5))
+                W((*b).B)
+                W((*b).C.Field0)
+                *(*b).C.Field0 = 6",
+            ),
+            (
+                "mut a: Box<S>, b: &mut Box<S>, c: S, d: S",
+                "*b = a; a = Box::new(c); **b = d;",
+                "*b = a
+                a = new(c)
+                **b = d",
+            ),
+            (
+                "mut a: Vec<Box<u8>>, mut b: Box<Vec<u8>>",
+                "*a[0] = 1; b[0] = 2; b.push(b[1]); *a[1] += b[0]; b.clear();",
+                "*a[0] = 1
+                (*b)[0] = 2
+                *b = append(*b, (*b)[1])
+                var value uint8 = (*b)[0]
+                *a[1] = add(*a[1], value)
+                *b = []uint8{}",
+            ),
+            (
+                "mut a: Box<u8>, mut b: Box<u8>",
+                "*b = w(&mut a); *b = w(&mut b) + *b; let c = *b + w(&mut b);",
+                "*b = W(a)
+                var value uint8 = W(b)
+                *b = add(value, *b)
+                var value3 uint8 = *b
+                var value2 uint8 = W(b)
+                var c uint8 = add(value3, value2)
+                _ = c",
+            ),
+            (
+                "mut a: Box<u8>, mut b: Box<u8>",
+                "let mut c = || { a = Box::new(2); 1 }; *b = c();",
+                "var c func() uint8 = func() uint8 {
+                a = new(uint8(2))
+                return 1
+                }
+                *b = c()",
+            ),
+            (
+                "mut a: Box<u8>",
+                "let mut c = || { a = Box::new(2); 1 }; c(); *a = w(&mut 1);",
+                "var c func() int32 = func() int32 {
+                a = new(uint8(2))
+                return 1
+                }
+                _ = c()
+                var value uint8 = W(new(uint8(1)))
+                *a = value",
+            ),
+            (
+                "mut a: Box<S>",
+                "let b = &mut a.b; **b = 1; let c = &mut *a; c.n = 2; let d = &mut c.c; *d.0 = 3;",
+                "var b **uint8 = &a.B
+                **b = 1
+                var c *S = a
+                c.N = 2
+                var d *Tuple2[*uint8, uint8] = &c.C
+                *d.Field0 = 3",
+            ),
+            (
+                "mut a: Box<u8>",
+                "let mut b = move || { *a += 1; *a }; b();",
+                "var a2 *uint8 = a
+                var b func() uint8 = func() uint8 {
+                *a2 = add(*a2, 1)
+                return *a2
+                }
+                _ = b()",
+            ),
+        ];
+        for (parameters, body, expected) in cases {
+            let source = format!(
+                "struct S {{ n: u8, b: Box<u8>, c: (Box<u8>, u8) }} impl S {{ fn i(&self) {{}} fn j(&mut self) {{}} fn k(self) {{}} }}
+                fn r(a: &S) {{}} fn u(a: &mut S) {{}} fn v(a: &mut Box<S>) {{}} fn w(a: &mut u8) -> u8 {{ *a }}
+                fn f({parameters}) {{ {body} }}"
+            );
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
+            let package = format!("p{}", RandomState::new().hash_one("package"));
+            let package: PackageName = package.parse().unwrap();
+            let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
+            let lines = file.lines().skip_while(|line| !line.starts_with("func F("));
+            let lines = lines.skip(1).take_while(|line| *line != "}");
+            let found: Vec<&str> = lines.map(str::trim).collect();
+            let expected: Vec<&str> = expected.lines().map(str::trim).collect();
+            assert_eq!(found, expected, "{body}");
+        }
     }
 }

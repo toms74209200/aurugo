@@ -513,6 +513,7 @@ pub(crate) enum Whole {
     Option(Box<Derivation>),
     Result(Box<Derivation>, Box<Derivation>),
     Slice(Box<Derivation>),
+    Box(Box<Derivation>),
     Map { key: Type, value: Box<Derivation> },
 }
 
@@ -525,6 +526,8 @@ impl Whole {
             (Whole::Result(..), Derived::Equality) => HelperName::EqualResults,
             (Whole::Slice(_), Derived::Clone) => HelperName::CloneSlices,
             (Whole::Slice(_), Derived::Equality) => HelperName::EqualSlices,
+            (Whole::Box(_), Derived::Clone) => HelperName::CloneBoxes,
+            (Whole::Box(_), Derived::Equality) => HelperName::EqualBoxes,
             (Whole::Map { .. }, Derived::Clone) => HelperName::CloneMaps,
             (Whole::Map { .. }, Derived::Equality) => HelperName::EqualMaps,
         }
@@ -1508,6 +1511,14 @@ impl HelperName {
 	}
 }"#,
             ),
+            HelperName::EqualBoxes => (
+                "returns a function that compares what two pointers point to with equal.",
+                r#"[T any](equal func(a, b T) bool) func(a, b *T) bool {
+	return func(a, b *T) bool {
+		return equal(*a, *b)
+	}
+}"#,
+            ),
             HelperName::Itself => (
                 "returns its argument.",
                 r#"[T any](value T) T {
@@ -1653,6 +1664,14 @@ impl HelperName {
 	}
 }"#,
             ),
+            HelperName::CloneBoxes => (
+                "returns a function that copies what a pointer points to with clone.",
+                r#"[T any](clone func(value T) T) func(pointer *T) *T {
+	return func(pointer *T) *T {
+		return new(clone(*pointer))
+	}
+}"#,
+            ),
             HelperName::CloneResults => (
                 "returns a function that copies a Result, and what is inside with the two functions.",
                 r#"[T, E any](clone func(value T) T, cloneErr func(err E) E) func(r Result[T, E]) Result[T, E] {
@@ -1742,7 +1761,7 @@ impl Derivation {
             (Derivation::Parts(whole), _) => {
                 let helper = whole.helper(derived);
                 match whole {
-                    Whole::Option(value) | Whole::Slice(value) => {
+                    Whole::Option(value) | Whole::Slice(value) | Whole::Box(value) => {
                         format!("{helper}({})", value.of_function(derived))
                     }
                     Whole::Result(value, error) => {
@@ -4383,12 +4402,14 @@ func F() {
             (HelperName::EqualMaps, "equalMaps"),
             (HelperName::EqualOptions, "equalOptions"),
             (HelperName::EqualResults, "equalResults"),
+            (HelperName::EqualBoxes, "equalBoxes"),
             (HelperName::Itself, "itself"),
             (HelperName::CloneRepeated, "cloneRepeated"),
             (HelperName::CloneSlices, "cloneSlices"),
             (HelperName::CloneMaps, "cloneMaps"),
             (HelperName::CloneOptions, "cloneOptions"),
             (HelperName::CloneResults, "cloneResults"),
+            (HelperName::CloneBoxes, "cloneBoxes"),
             (HelperName::PadStart, "padStart"),
             (HelperName::PadBoth, "padBoth"),
             (HelperName::PadEnd, "padEnd"),

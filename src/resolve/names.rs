@@ -566,6 +566,12 @@ mod tests {
         let object = || Type::Object(TraitId(0));
         let locals = program.functions[0].locals.iter();
         let types: Vec<&Type> = locals.map(|local| &local.ty).collect();
-        assert_eq!(types, [&object(), &Type::Reference(object().into())]);
+        assert_eq!(
+            types,
+            [
+                &Type::Box(object().into()),
+                &Type::Reference(object().into())
+            ]
+        );
     }
 }

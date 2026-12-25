@@ -12,6 +12,7 @@ use crate::resolve::inference::fitting::Fit;
 use crate::resolve::inference::postponed::Postponed;
 use crate::resolve::inference::references::{Holding, kept};
 use crate::resolve::inference::statements::{End, Evaluated};
+use crate::resolve::inference::unsettled::Unsettled;
 use crate::resolve::inference::{Inference, MethodOf, Obligation, OpenExpr, str_method};
 use crate::resolve::unknowns::{Inferred, Mismatch, Origin, Slot, Steps, Value};
 use crate::resolve::{Associated, Belonging, CalledFunction, Inside, Method, Types};
@@ -128,17 +129,35 @@ impl<'a> Inference<'a> {
         arguments: &[syntax::Expr],
         expected: Option<Inferred>,
     ) -> Result<Evaluated, Error> {
+        let line = method.name.line;
+        let name = method.name.text.as_str();
         let read_before = self.reads.len();
-        let (receiver, steps) = self.receiver(receiver)?;
-        self.on(method.name.line, receiver, |inference, receiver| {
-            let receiver = (receiver, &steps, read_before);
-            inference.method_of(receiver, method, arguments, expected)
+        let receiver = self.receiver(receiver)?;
+        let steps = self.unknowns.steps(receiver.expr().ty);
+        if let ("as_ref" | "as_mut", [], boxes @ 1..) = (name, arguments, steps.boxes()) {
+            let inside = self.behind_boxes(boxes - 1, receiver.itself());
+            return self.on(line, inside, |inference, inside| {
+                let borrowed = match name {
+                    "as_ref" => inference.shared(line, inside),
+                    _ => inference.borrow((line, name), inside)?,
+                };
+                Ok(borrowed.into())
+            });
+        }
+        let written = self.method_by_name(line, &steps, name)?;
+        let receiver = match (&written, name, arguments) {
+            (None, "clone" | "into", []) => self.behind(receiver),
+            _ => self.innermost(receiver.itself()),
+        };
+        self.on(line, receiver, |inference, receiver| match written {
+            Some(written) => inference.called_on(line, method, receiver, written, arguments),
+            None => inference.method_of((receiver, read_before), method, arguments, expected),
         })
     }
 
     fn method_of(
         &mut self,
-        (receiver, steps, read_before): (OpenExpr, &Steps, usize),
+        (receiver, read_before): (OpenExpr, usize),
         method: &syntax::Segment,
         arguments: &[syntax::Expr],
         expected: Option<Inferred>,
@@ -167,9 +186,6 @@ impl<'a> Inference<'a> {
         };
         let (_, value) = self.unknowns.behind(receiver.ty);
         let name = method.name.text.as_str();
-        if let Some(written) = self.method_by_name(line, steps, name)? {
-            return self.called_on(line, method, receiver, written, arguments);
-        }
         if let ("into", [], Some(expected)) = (name, arguments, expected)
             && let Inferred::Value(Value::Defined(id, _)) = self.unknowns.found(expected)
             && let Some(name) = self.conversion(line, id, receiver.ty, ("conversion by", "into"))
@@ -299,6 +315,7 @@ impl<'a> Inference<'a> {
                 };
                 return Err(unsupported(construct));
             }
+            (Value::Box(_), _, _) => return Err(unsupported("method of a Box")),
             (Value::Object(_), _, _) => return Err(unsupported("method of a dyn value")),
             (Value::Parameter(_), _, _) => {
                 return Err(unsupported("method of a type parameter"));
@@ -352,14 +369,10 @@ impl<'a> Inference<'a> {
         if of_program.is_empty() {
             return Ok(None);
         }
-        let most = match (steps.references.as_slice(), steps.value) {
-            ([Inferred::Reference(_)], Value::Object(_)) => Fit::Open,
-            _ => Fit::Yes,
-        };
         let every = steps.every();
         let of_library = of_library(name).into_iter().flat_map(|(receiver, of)| {
             let every = every.iter().enumerate();
-            every.map(move |(index, ty)| (index, receiver, self.has(*ty, of).min(most)))
+            every.map(move |(index, ty)| (index, receiver, self.has(*ty, of)))
         });
         let of_library = of_library.map(|(index, receiver, fit)| Candidate {
             fit,
@@ -382,10 +395,10 @@ impl<'a> Inference<'a> {
         name: &str,
     ) -> Result<Vec<Candidate<Turn, Method<'a>>>, Error> {
         let Steps {
-            references: before,
+            layers: before,
             value,
         } = steps;
-        let of_traits = |traits: &[TraitId], before: &[Inferred]| {
+        let of_traits = |traits: &[TraitId]| {
             let methods = traits.iter();
             let methods = methods.map(|id| self.method_of_trait(line, *value, (*id, name)));
             let methods = methods.filter_map(Result::transpose);
@@ -418,10 +431,10 @@ impl<'a> Inference<'a> {
                 });
                 Ok(candidates.collect())
             }
-            Value::Object(id) => of_traits(&[*id], &steps.every()),
+            Value::Object(id) => of_traits(&[*id]),
             Value::Parameter(id) => {
                 let traits = self.parameters[id.0].constraint.traits.iter();
-                of_traits(&traits.copied().collect::<Vec<_>>(), before)
+                of_traits(&traits.copied().collect::<Vec<_>>())
             }
             _ => Ok(Vec::new()),
         }
@@ -505,7 +518,7 @@ impl<'a> Inference<'a> {
             return Err(unsupported("number of arguments for"));
         };
         let receiver = self.unsettled(receiver, None)?;
-        let receiver = self.behind(receiver);
+        let receiver = self.innermost(receiver.itself());
         let (_, of) = self.unknowns.behind(receiver.ty);
         if let Some(written) = written {
             self.same(line, Inferred::Value(of), written)?;
@@ -519,7 +532,7 @@ impl<'a> Inference<'a> {
             (MethodOf::Trait(id), of) => self.method_of_trait(line, of, (id, name))?,
             (MethodOf::Parameter, of) => {
                 let steps = Steps {
-                    references: Vec::new(),
+                    layers: Vec::new(),
                     value: of,
                 };
                 first(line, name, self.candidates(line, &steps, name)?)?
@@ -599,24 +612,27 @@ impl<'a> Inference<'a> {
         Ok(self.called(line, signature, within, call))
     }
 
-    fn receiver(&mut self, source: &syntax::Expr) -> Result<(OpenExpr, Steps), Error> {
+    fn receiver(&mut self, source: &syntax::Expr) -> Result<Unsettled, Error> {
         let syntax::Kind::Dereference(operand) = &source.kind else {
-            let receiver = self.unsettled(source, None)?;
-            let steps = self.unknowns.steps(receiver.expr().ty);
-            return Ok((self.behind(receiver), steps));
+            return self.unsettled(source, None);
         };
         let operand = self.unsettled(operand, None)?;
-        let receiver = match self.unknowns.found(operand.expr().ty) {
-            Inferred::Value(Value::Str | Value::String) => operand.itself(),
-            _ => self.dereferenced(source.line, operand)?,
-        };
-        let steps = self.unknowns.steps(receiver.ty);
-        Ok((receiver, steps))
+        match self.unknowns.found(operand.expr().ty) {
+            Inferred::Value(Value::Str | Value::String) => Ok(operand),
+            _ => self.dereferenced(source.line, operand).map(Unsettled::from),
+        }
     }
 
     fn cloned(&mut self, line: usize, receiver: OpenExpr) -> OpenExpr {
         let ty = match self.unknowns.found(receiver.ty) {
-            Inferred::Reference(to) => Inferred::Value(Value::Open(to)),
+            Inferred::Reference(to) => {
+                let to = Inferred::Value(Value::Open(to));
+                let Steps { value, .. } = self.unknowns.steps(to);
+                if let (Value::Object(_), Fit::No) = (value, self.has(to, LibraryTrait::Clone)) {
+                    return receiver;
+                }
+                to
+            }
             ty @ (Inferred::MutableReference(_) | Inferred::Value(_)) => ty,
         };
         self.obligations.push(Obligation {
@@ -1172,10 +1188,14 @@ mod tests {
             ("clone_from", "a: S", None),
             ("into", "a: S", of_struct),
             ("try_into", "a: S", of_struct),
-            ("clone", "a: &dyn T", choice),
+            ("clone", "a: &dyn T", None),
+            ("to_owned", "a: &dyn T", None),
+            ("to_owned", "a: &Box<dyn T>", of_object),
             ("clone", "a: Box<dyn T>", None),
-            ("into", "a: &dyn T", choice),
-            ("into", "a: Box<dyn T>", of_object),
+            ("into", "a: &dyn T", None),
+            ("into", "a: Box<dyn T>", Some("method of a Box")),
+            ("into", "a: Box<S>", Some("method of a Box")),
+            ("eq", "a: Box<S>", None),
             ("eq", "a: &dyn T", None),
             ("add", "a: N", choice),
             ("sub", "a: N", choice),
@@ -1358,7 +1378,11 @@ mod tests {
             ("let c: &dyn T = &*b; c.g()", None),
             ("let c: &dyn T = &s; c.g()", None),
             ("let c: Box<dyn T> = Box::new(E::A(1))", None),
-            ("let c = Box::new(s)", Some(("path", "Box::new"))),
+            ("let c = Box::new(s); c.g()", None),
+            (
+                "let c = &mut *b; c.h()",
+                Some(("mutable reference to", "dyn")),
+            ),
         ];
         for (body, refused) in cases {
             let source = format!(
@@ -1385,7 +1409,6 @@ mod tests {
             "let c: &dyn T = s;",
             "let c: Box<dyn T> = Box::new(1);",
             "let c = !b;",
-            "let c = b < b;",
         ];
         for body in cases {
             let source = format!(
@@ -1634,6 +1657,51 @@ mod tests {
             let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
             let function = program.functions.last().unwrap();
             assert_eq!(function.body.statements, [expected], "{source}");
+        }
+    }
+
+    #[test]
+    fn when_method_by_name_with_box_then_returns_the_first_that_rust_tries() {
+        let cases = [
+            ("a: Box<S>", "a.clone()", "Box<S>"),
+            ("a: &Box<S>", "a.clone()", "Box<S>"),
+            ("a: Box<D>", "(*a).clone()", "D"),
+            ("a: &Box<D>", "(**a).clone()", "D"),
+            ("a: Box<R>", "a.clone()", "u8"),
+            ("a: &mut Box<R>", "a.clone()", "u8"),
+            ("a: &Box<R>", "(*a).clone()", "u8"),
+            ("a: Box<dyn T>", "a.clone()", "u8"),
+            ("a: &Box<dyn T>", "a.clone()", "&Box<dyn T>"),
+            ("a: &Box<dyn T>", "(*a).clone()", "u8"),
+            ("a: &Box<dyn T>", "(**a).clone()", "u8"),
+            ("a: &mut Box<dyn T>", "a.clone()", "u8"),
+            ("a: &dyn T", "a.clone()", "u8"),
+            ("a: &Box<dyn U>", "a.clone()", "&Box<dyn U>"),
+            ("a: &dyn U", "a.clone()", "&dyn U"),
+            ("a: Box<S>", "a.as_ref()", "&S"),
+            ("a: &Box<Box<S>>", "a.as_ref()", "&Box<S>"),
+            ("mut a: Box<S>", "a.as_mut()", "&mut S"),
+            ("a: Box<Q>", "a.as_ref()", "&Q"),
+            ("a: Box<Q>", "a.as_ref(1)", "u8"),
+            ("a: Box<Vec<u8>>", "a.len()", "usize"),
+            ("a: Box<Box<S>>", "a.i()", "u8"),
+            ("a: Box<S>", "S::i(&a)", "u8"),
+        ];
+        for (parameter, body, expected) in cases {
+            let source = format!(
+                "trait T {{ fn clone(&self) -> u8; }} trait U {{}} struct R; #[derive(Clone)] struct S; struct Q; #[derive(Clone)] struct D;
+                impl T for S {{ fn clone(&self) -> u8 {{ 1 }} }} impl T for R {{ fn clone(&self) -> u8 {{ 1 }} }}
+                impl S {{ fn i(&self) -> u8 {{ 1 }} }} impl Q {{ fn as_ref(&self, a: u8) -> u8 {{ 1 }} }}
+                fn f({parameter}) {{ let found = {body}; }} fn g(found: {expected}) {{}}"
+            );
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
+            let locals = program
+                .functions
+                .iter()
+                .flat_map(|function| &function.locals);
+            let found = locals.filter(|local| local.name == "found");
+            let types: Vec<&Type> = found.map(|local| &local.ty).collect();
+            assert_eq!(types[0], types[1], "{parameter} {body}");
         }
     }
 }

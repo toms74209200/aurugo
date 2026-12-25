@@ -389,6 +389,7 @@ fn is_same_each_time(guard: &OpenExpr) -> bool {
         | Kind::Unit(_) => true,
         Kind::Borrow(operand)
         | Kind::Dereference(operand)
+        | Kind::Unboxed(operand)
         | Kind::Not(operand)
         | Kind::Negative(operand)
         | Kind::Cast(operand)
@@ -1607,6 +1608,7 @@ mod tests {
         let cases = [
             ("u8", "0 | 1 if g()"),
             ("u8", "0 | _ if b && !b && 1 + 2 == 3"),
+            ("u8", "0 | _ if *c == 1"),
             ("Option<u8>", "Some(1) | None if g()"),
             ("Option<u8>", "Some(1) | Some(2) if g()"),
             ("Option<u8>", "Some(c) if c == 1 && g()"),
@@ -1631,7 +1633,7 @@ mod tests {
         for (ty, arm) in cases {
             let source = format!(
                 "struct S(u8, u8); enum E {{ A(u8, u8), B }} fn g() -> bool {{ true }}
-                fn f(a: {ty}, b: bool) -> bool {{ match a {{ {arm} => true, _ => false }} }}"
+                fn f(a: {ty}, b: bool, c: Box<u8>) -> bool {{ match a {{ {arm} => true, _ => false }} }}"
             );
             let found = resolve(&parse(0, &source).unwrap().items.into());
             assert!(found.is_ok(), "{arm}: {found:?}");

@@ -69,7 +69,7 @@ impl Inference<'_> {
                     },
                 }),
             },
-            Postponed::Shown { line, ty } => match self.unknowns.behind(ty).1 {
+            Postponed::Shown { line, ty } => match self.unknowns.steps(ty).value {
                 Value::Bool
                 | Value::Integer(_)
                 | Value::OpenInteger(_)
@@ -84,7 +84,7 @@ impl Inference<'_> {
                 }
             },
             Postponed::Precise { line, ty } => {
-                let name = match self.unknowns.behind(ty).1 {
+                let name = match self.unknowns.steps(ty).value {
                     Value::Bool => "bool",
                     Value::Char => "char",
                     _ => return Ok(()),
@@ -121,9 +121,10 @@ impl Inference<'_> {
                 }
             }
             Postponed::Borrow { operand, .. } => is_open(*operand),
-            Postponed::Ordering { ty, .. }
-            | Postponed::Shown { ty, .. }
-            | Postponed::Precise { ty, .. } => is_open(*ty),
+            Postponed::Ordering { ty, .. } => is_open(*ty),
+            Postponed::Shown { ty, .. } | Postponed::Precise { ty, .. } => {
+                matches!(self.unknowns.steps(*ty).value, Value::Open(_))
+            }
         }
     }
 
@@ -264,6 +265,7 @@ impl Inference<'_> {
             | Value::Open(_) => return Ok(()),
             Value::Bool => "bool",
             Value::Defined(id, _) => &self.items.declarations[id.0].rust_name.text,
+            Value::Box(_) => "Box",
             Value::Option(_) => "Option",
             Value::Result(..) => "Result",
             Value::Vec(_) => "Vec",
@@ -322,6 +324,8 @@ mod tests {
             ("format!(\"{b}\")", "n"),
             ("format!(\"{b}\")", "s"),
             ("format!(\"{b}\")", "&t"),
+            ("format!(\"{b}\")", "Box::new(n)"),
+            ("b == b", "Box::new(s)"),
             ("format!(\"{b}\")", "true"),
             ("format!(\"{:b$}\", s)", "s.len()"),
         ];
@@ -515,7 +519,14 @@ mod tests {
             ("(1, b) < (1, b)", "true", refused("ordering of", "bool")),
             ("((b,),) >= ((b,),)", "p", refused("ordering of", "T")),
             ("b < b", "()", refused("ordering of", "()")),
+            ("b < b", "Box::new(n)", refused("ordering of", "Box")),
             ("b == s", "true", Reason::Types),
+            ("format!(\"{b}\")", "Box::new(p)", Reason::Types),
+            (
+                "format!(\"{b:.2}\")",
+                "Box::new(true)",
+                refused("precision for", "bool"),
+            ),
             ("&b", "&n", refused("operator on a reference", "&")),
             ("format!(\"{b}\")", "p", Reason::Types),
             (

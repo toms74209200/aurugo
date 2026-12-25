@@ -38,6 +38,14 @@ pub(super) fn without_references(ty: &Type) -> &Type {
     }
 }
 
+fn shown_inside(ty: &Type, value: go::Expr) -> (&Type, go::Expr) {
+    match ty {
+        Type::Reference(to) => shown_inside(to, value),
+        Type::Box(inside) => shown_inside(inside, go::Expr::Pointee(Box::new(value))),
+        ty => (ty, value),
+    }
+}
+
 fn is_in_order<V>(pieces: &[Piece], values: &[V], has_effect: impl Fn(&V) -> bool) -> bool {
     let has_effect = |id: &ArgumentId| has_effect(&values[id.0]);
     let evaluated = (0..values.len()).map(ArgumentId).filter(has_effect);
@@ -147,8 +155,9 @@ impl Lowering<'_, '_> {
                 padding,
                 precision,
             } => {
-                let shown = without_references(&source.arguments[id.0].ty);
-                let value = converted(values[id.0].clone(), ty(self.support.named, shown));
+                let argument = &source.arguments[id.0].ty;
+                let (shown, value) = shown_inside(argument, values[id.0].clone());
+                let value = converted(value, ty(self.support.named, shown));
                 let (verb, value) = self.shown(shown, value, *precision);
                 match padding {
                     None => go::Format::Value(verb, value),
@@ -266,6 +275,7 @@ mod tests {
             (r#"format!("{a}")"#, "return fmt.Sprint(a)"),
             (r#"format!("{b}")"#, "return fmt.Sprint(b)"),
             (r#"format!("{}", 1)"#, "return fmt.Sprint(int32(1))"),
+            (r#"format!("{e}")"#, "return fmt.Sprint(**e)"),
             (
                 r#"format!("{a}: {b}, {c}", )"#,
                 r#"return fmt.Sprintf("%d: %v, %s", a, b, c)"#,
@@ -280,8 +290,9 @@ mod tests {
             ),
         ];
         for (body, expected) in cases {
-            let source =
-                format!("fn f(a: i32, b: bool, c: String, d: usize) -> String {{ {body} }}");
+            let source = format!(
+                "fn f(a: i32, b: bool, c: String, d: usize, e: &Box<Box<u8>>) -> String {{ {body} }}"
+            );
             let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
             let package = format!("p{}", RandomState::new().hash_one("package"));
             let package: PackageName = package.parse().unwrap();
