@@ -508,7 +508,7 @@ enum Form {
     Statements,
 }
 
-fn form_of_closure(ty: &Type) -> Form {
+fn form_by_effect(ty: &Type) -> Form {
     match ty {
         Type::Function {
             effect: Effect::Outside,
@@ -543,7 +543,7 @@ fn form(source: &Expr<Type>) -> Form {
         | Kind::Unit(_)
         | Kind::EmptyMap
         | Kind::Default(_) => Form::Expression,
-        Kind::Local(_) => form_of_closure(&source.ty),
+        Kind::Local(_) => form_by_effect(&source.ty),
         Kind::MutableBorrow(Lent::Place(place)) => form_of_place(place),
         Kind::MutableBorrow(Lent::Value(operand))
         | Kind::Borrow(operand)
@@ -662,7 +662,7 @@ fn form(source: &Expr<Type>) -> Form {
         Kind::Closure(Closure { copies, .. }) if !copies.is_empty() => {
             return Form::ExpressionAfterStatements;
         }
-        Kind::Closure(_) => form_of_closure(&source.ty),
+        Kind::Closure(_) => form_by_effect(&source.ty),
     };
     operands.min(Form::ExpressionAfterStatements)
 }
