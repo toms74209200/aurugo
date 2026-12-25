@@ -9,8 +9,8 @@ use crate::library::{Constructor, LibraryType, TupleSize};
 use crate::modules::ModuleId;
 use crate::names::ExportedName;
 use crate::primitive::{
-    Ability, Arithmetic, Derived, Ending, Float, Integer, Limit, Operator, Padding, Range, Sign,
-    Stream, Units, Width,
+    Ability, Arithmetic, Derived, Ending, Float, Integer, Limit, Operator, Padding, Presentation,
+    Range, Sign, Stream, Units, Width,
 };
 
 #[derive(Debug, PartialEq)]
@@ -624,6 +624,7 @@ pub(crate) enum Piece {
     Text(String),
     Argument {
         id: ArgumentId,
+        presentation: Presentation,
         padding: Option<Padding<ArgumentId>>,
         precision: Option<u16>,
     },

@@ -11,7 +11,7 @@ use crate::modules::ModuleId;
 use crate::names::{ExportedName, HelperName, LocalName, Package, PackageName, Predeclared};
 use crate::primitive::{
     Ability, Bitwise, Derived, Direction, Division, Ending, Equality, Extreme, Float, Integer,
-    Logical, Operator, Ordering, Sign, Stream, Units, Width,
+    Layout, Logical, Operator, Ordering, Sign, Stream, Units, Width,
 };
 
 #[derive(Debug, PartialEq)]
@@ -413,8 +413,25 @@ pub(crate) enum Expr {
         by: Derivation,
     },
     Formatted(Vec<Format>),
+    DebugFormat(Box<DebugFormat>),
     Item(ExportedName),
     Closure(Closure),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct DebugFormat {
+    pub(crate) layout: Layout,
+    pub(crate) has_sign: bool,
+    pub(crate) padding: Option<DebugPadding>,
+    pub(crate) precision: Option<u16>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct DebugPadding {
+    pub(crate) has_zeros: bool,
+    pub(crate) width: Width<Expr>,
+    pub(crate) fill: char,
+    pub(crate) pad: Option<HelperName>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -2177,6 +2194,39 @@ func (it filteredIter[T]) Next() Option[T] {
     }
 }
 
+impl Display for DebugFormat {
+    fn fmt(&self, f: &mut Formatter<'_>) -> Result {
+        let DebugFormat {
+            layout,
+            has_sign,
+            padding,
+            precision,
+        } = self;
+        let is_indented = *layout == Layout::Indented;
+        let padding = padding.iter().flat_map(|padding| {
+            let width = match &padding.width {
+                Width::Literal(width) => width.to_string(),
+                Width::Argument(width) => width.to_string(),
+            };
+            let fill = Expr::Text(padding.fill.to_string());
+            [
+                padding.has_zeros.then(|| "hasZeros: true".to_string()),
+                Some(format!("width: {width}")),
+                (padding.fill != ' ').then(|| format!("fill: {fill}")),
+                padding.pad.map(|pad| format!("pad: {pad}")),
+            ]
+        });
+        let flags = [
+            is_indented.then(|| "isIndented: true".to_string()),
+            has_sign.then(|| "hasSign: true".to_string()),
+        ];
+        let precision = precision.map(|precision| format!("precision: new({precision})"));
+        let set = flags.into_iter().chain(padding).chain([precision]);
+        let set: Vec<String> = set.flatten().collect();
+        write!(f, "{}{{{}}}", HelperName::DebugFormat, set.join(", "))
+    }
+}
+
 impl Display for Derived {
     fn fmt(&self, f: &mut Formatter<'_>) -> Result {
         f.write_str(match self {
@@ -2976,6 +3026,7 @@ impl Expr {
             | Expr::Pointer(_)
             | Expr::Function { .. }
             | Expr::Formatted(_)
+            | Expr::DebugFormat(_)
             | Expr::Item(_)
             | Expr::Closure(_)
             | Expr::Call { .. } => self,
@@ -3175,6 +3226,13 @@ impl Expr {
             Expr::Shifted { value, .. } => vec![value],
             Expr::Position(constant) => vec![constant],
             Expr::Formatted(format) => format.iter().flat_map(Format::arguments).collect(),
+            Expr::DebugFormat(format) => match &format.padding {
+                Some(DebugPadding {
+                    width: Width::Argument(width),
+                    ..
+                }) => vec![width],
+                _ => Vec::new(),
+            },
             Expr::Struct { fields, .. } => fields.iter().map(|(_, value)| value).collect(),
             Expr::Field { receiver, .. } => vec![receiver],
             Expr::Index { receiver, index } => vec![receiver, index],
@@ -3219,6 +3277,7 @@ impl Expr {
             | Expr::Index { .. }
             | Expr::Function { .. }
             | Expr::Formatted(_)
+            | Expr::DebugFormat(_)
             | Expr::Item(_)
             | Expr::Closure(_) => Precedence::Primary,
         }
@@ -3503,6 +3562,7 @@ impl Expr {
                 write_format(f, format, depth)?;
                 f.write_str(")")
             }
+            Expr::DebugFormat(format) => format.fmt(f),
             Expr::Struct { item, fields } => {
                 write!(f, "{item}{{")?;
                 for (index, (name, value)) in fields.iter().enumerate() {
@@ -5314,6 +5374,33 @@ func F() {
         ];
         for (expr, expected) in cases {
             assert_eq!(expr.to_string(), expected);
+        }
+    }
+
+    #[test]
+    fn when_locals_with_format_for_debugging_then_returns_the_width_it_reads() {
+        let width = Scope::default().introduce("a");
+        let cases = [
+            (None, vec![]),
+            (Some(Width::Literal(5)), vec![]),
+            (
+                Some(Width::Argument(Expr::Local(width.clone()))),
+                vec![&width],
+            ),
+        ];
+        for (width, expected) in cases {
+            let format = Expr::DebugFormat(Box::new(DebugFormat {
+                layout: Layout::Line,
+                has_sign: false,
+                padding: width.map(|width| DebugPadding {
+                    has_zeros: false,
+                    width,
+                    fill: ' ',
+                    pad: None,
+                }),
+                precision: None,
+            }));
+            assert_eq!(format.locals(), expected);
         }
     }
 

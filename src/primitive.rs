@@ -247,6 +247,18 @@ pub(crate) enum Sign {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum Presentation {
+    Display,
+    Debug { layout: Layout, has_sign: bool },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum Layout {
+    Line,
+    Indented,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) enum Alignment {
     Left,
     Center,

@@ -3663,7 +3663,7 @@ mod tests {
             ("fn f(a: char) { a as bool; }", "cast to", "bool"),
             ("fn f() { let a = Some(1); a as u8; }", "cast of", "Option"),
             ("fn f() { a::println!() }", "macro", "a::println"),
-            ("fn f() { format!(\"{:?}\", 1); }", "format option", "?"),
+            ("fn f() { format!(\"{:x?}\", 1); }", "format option", "x?"),
             ("fn f() { format!(\"{} {}\", 1); }", "missing argument", "1"),
             (
                 "fn f(a: u8) { format!(\"{a} {}\"); }",

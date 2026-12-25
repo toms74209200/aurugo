@@ -1,7 +1,7 @@
 use crate::go;
 use crate::lower::{Form, Lifted, Lowering, converted, form, ty};
 use crate::names::{HelperName, Package};
-use crate::primitive::{Alignment, Ending, Padding, Sign, Stream, Width};
+use crate::primitive::{Alignment, Derived, Ending, Padding, Presentation, Sign, Stream, Width};
 use crate::program::{ArgumentId, Expr, Kind, Message, Piece, Type};
 
 enum Shown {
@@ -43,6 +43,22 @@ fn shown_inside(ty: &Type, value: go::Expr) -> (&Type, go::Expr) {
         Type::Reference(to) => shown_inside(to, value),
         Type::Box(inside) => shown_inside(inside, go::Expr::Pointee(Box::new(value))),
         ty => (ty, value),
+    }
+}
+
+fn helper_for(alignment: Alignment) -> HelperName {
+    match alignment {
+        Alignment::Left => HelperName::PadEnd,
+        Alignment::Center => HelperName::PadBoth,
+        Alignment::Right => HelperName::PadStart,
+    }
+}
+
+fn is_same_for_debugging(ty: &Type, has_sign: bool, precision: Option<u16>) -> bool {
+    match ty {
+        Type::Integer(_) => !has_sign,
+        Type::Bool => precision.is_none(),
+        _ => false,
     }
 }
 
@@ -152,37 +168,60 @@ impl Lowering<'_, '_> {
             Piece::Text(text) => go::Format::Text(text.clone()),
             Piece::Argument {
                 id,
+                presentation,
                 padding,
                 precision,
             } => {
                 let argument = &source.arguments[id.0].ty;
                 let (shown, value) = shown_inside(argument, values[id.0].clone());
                 let value = converted(value, ty(self.support.named, shown));
+                let padding = padding.as_ref().map(|padding| {
+                    let width = match padding.width {
+                        Width::Literal(width) => Width::Literal(width),
+                        Width::Argument(id) => {
+                            let width = vec![values[id.0].clone()];
+                            Width::Argument(self.helped(HelperName::CheckedWidth, None, width))
+                        }
+                    };
+                    (padding, width)
+                });
+                if let Presentation::Debug { layout, has_sign } = *presentation
+                    && !is_same_for_debugging(shown, has_sign, *precision)
+                {
+                    let format = go::DebugFormat {
+                        layout,
+                        has_sign,
+                        padding: padding.map(|(padding, width)| go::DebugPadding {
+                            has_zeros: padding.has_zeros,
+                            width,
+                            fill: padding.fill,
+                            pad: padding.alignment.map(helper_for),
+                        }),
+                        precision: *precision,
+                    };
+                    return go::Format::Value(go::Verb::Text, self.debugged(shown, value, format));
+                }
                 let (verb, value) = self.shown(shown, value, *precision);
                 match padding {
                     None => go::Format::Value(verb, value),
-                    Some(padding) => {
-                        let width = match padding.width {
-                            Width::Literal(width) => Width::Literal(width),
-                            Width::Argument(id) => {
-                                let helper = HelperName::CheckedWidth;
-                                self.support.helpers.insert(helper);
-                                Width::Argument(go::Expr::Call {
-                                    callee: go::Callee::Helper {
-                                        helper,
-                                        type_argument: None,
-                                    },
-                                    arguments: vec![values[id.0].clone()],
-                                })
-                            }
-                        };
-                        self.padded(shown, (verb, value), padding, width)
-                    }
+                    Some((padding, width)) => self.padded(shown, (verb, value), padding, width),
                 }
             }
         });
         let format = format.collect();
         (before.collect(), format)
+    }
+
+    fn debugged(&mut self, ty: &Type, value: go::Expr, format: go::DebugFormat) -> go::Expr {
+        let pad = format.padding.as_ref().and_then(|padding| padding.pad);
+        let helpers = [HelperName::DebugFormat].into_iter().chain(pad);
+        self.support.helpers.extend(helpers);
+        let derived = Derived::Debug;
+        let by = self.support.passed(derived, ty);
+        go::Expr::Call {
+            callee: go::Callee::Derived { derived, by },
+            arguments: vec![value, go::Expr::DebugFormat(Box::new(format))],
+        }
     }
 
     fn shown(
@@ -239,9 +278,7 @@ impl Lowering<'_, '_> {
             (_, Alignment::Right, ' ') => {
                 return go::Format::Padded(go::Padded::Start, width, verb, value);
             }
-            (_, Alignment::Left, _) => (HelperName::PadEnd, filling()),
-            (_, Alignment::Center, _) => (HelperName::PadBoth, filling()),
-            (_, Alignment::Right, _) => (HelperName::PadStart, filling()),
+            (_, alignment, _) => (helper_for(alignment), filling()),
         };
         let text = self.formatted(vec![go::Format::Value(verb, value)]);
         let width = match width {
@@ -259,9 +296,10 @@ impl Lowering<'_, '_> {
 
 #[cfg(test)]
 mod tests {
+    use crate::library::Shared;
     use crate::lower::lower;
     use crate::modules::ModuleId;
-    use crate::names::PackageName;
+    use crate::names::{HelperName, PackageName};
     use crate::parse::parse;
     use crate::resolve::resolve;
     use std::hash::{BuildHasher, RandomState};
@@ -620,5 +658,69 @@ mod tests {
             let expected: Vec<&str> = expected.lines().collect();
             assert_eq!(found, expected, "{body}");
         }
+    }
+
+    #[test]
+    fn when_text_with_debug_then_returns_the_function_of_the_type_with_the_options() {
+        let cases = [
+            ("{b:?}", "fmt.Sprint(b)"),
+            ("{b:5?}", r#"fmt.Sprintf("%5d", b)"#),
+            ("{b:#.1?}", "fmt.Sprint(b)"),
+            ("{b:+?}", "debugInteger(b, debugFormat{hasSign: true})"),
+            ("{c:?}", "fmt.Sprint(c)"),
+            ("{c:+5?}", r#"fmt.Sprintf("%-5v", c)"#),
+            ("{c:.1?}", "debugBool(c, debugFormat{precision: new(1)})"),
+            ("{a:?}", "debugString(a, debugFormat{})"),
+            (
+                "{a:?}: {a}",
+                r#"fmt.Sprintf("%s: %s", debugString(a, debugFormat{}), a)"#,
+            ),
+            ("{e:?}", "(*e).debug(debugFormat{})"),
+            ("{e:#?}", "(*e).debug(debugFormat{isIndented: true})"),
+            ("{e:5?}", "(*e).debug(debugFormat{width: 5})"),
+            (
+                "{e:+#05.2?}",
+                "(*e).debug(debugFormat{isIndented: true, hasSign: true, hasZeros: true, width: 5, precision: new(2)})",
+            ),
+            (
+                r#"{e:\"<d$?}"#,
+                r#"(*e).debug(debugFormat{width: checkedWidth(d), fill: "\"", pad: padEnd})"#,
+            ),
+            ("{e:^5?}", "(*e).debug(debugFormat{width: 5, pad: padBoth})"),
+            (
+                "{e:*>5?}",
+                r#"(*e).debug(debugFormat{width: 5, fill: "*", pad: padStart})"#,
+            ),
+        ];
+        for (text, expected) in cases {
+            let source = format!(
+                "#[derive(Debug)] struct S {{}}
+                fn f(a: &str, b: u8, c: bool, d: usize, e: &Box<S>) -> String {{ format!(\"{text}\") }}"
+            );
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
+            let package = format!("p{}", RandomState::new().hash_one("package"));
+            let package: PackageName = package.parse().unwrap();
+            let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
+            let expected = format!("\treturn {expected}\n}}\n");
+            assert!(file.ends_with(&expected), "{text}: {file}");
+        }
+    }
+
+    #[test]
+    fn when_text_with_debug_then_returns_the_helpers_it_calls() {
+        let source = "fn f(a: char) -> String { format!(\"{a:*^5?}\") }";
+        let program = resolve(&parse(0, source).unwrap().items.into()).unwrap();
+        let package = format!("p{}", RandomState::new().hash_one("package"));
+        let expected = [
+            HelperName::DebugFormat,
+            HelperName::DebugChar,
+            HelperName::EscapeChar,
+            HelperName::PadStart,
+            HelperName::PadBoth,
+            HelperName::PadEnd,
+            HelperName::PadZeros,
+        ];
+        let shared = lower(&package.parse().unwrap(), &program).shared;
+        assert_eq!(shared, expected.map(Shared::Helper).into());
     }
 }

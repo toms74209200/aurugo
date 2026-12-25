@@ -1,0 +1,1 @@
+line 10: unsupported: Debug text in a trait function of `T`

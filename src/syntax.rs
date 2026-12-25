@@ -1,6 +1,8 @@
 use crate::at_least_one::AtLeastOne;
 use crate::decimal::Decimal;
-use crate::primitive::{Arithmetic, Ending, Limit, Operator, Padding, Range, Sign, Stream};
+use crate::primitive::{
+    Arithmetic, Ending, Limit, Operator, Padding, Presentation, Range, Sign, Stream,
+};
 
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Name {
@@ -560,6 +562,7 @@ pub(crate) struct Placeholder {
 #[derive(Debug, PartialEq)]
 pub(crate) enum PlaceholderForm {
     Supported {
+        presentation: Presentation,
         padding: Option<Padding<Reference>>,
         precision: Option<u16>,
     },

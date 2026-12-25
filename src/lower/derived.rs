@@ -211,7 +211,7 @@ impl Support<'_> {
         go::Derivation::Plain { helper, of }
     }
 
-    fn passed(&mut self, derived: Derived, of: &Type) -> go::Derivation {
+    pub(super) fn passed(&mut self, derived: Derived, of: &Type) -> go::Derivation {
         let by = self.derivation(derived, of);
         by.unwrap_or_else(|| self.plain(derived, of))
     }
