@@ -11,8 +11,7 @@ use crate::resolve::inference::statements::Evaluated;
 use crate::resolve::inference::unsettled::Unsettled;
 use crate::resolve::inference::{Inference, OpenExpr};
 use crate::resolve::names::Namespace;
-use crate::resolve::ty;
-use crate::resolve::unknowns::{FunctionSlots, Identity, Inferred, Unknown, Value, Within};
+use crate::resolve::unknowns::{FunctionSlots, Identity, Inferred, Unknown, Value};
 use crate::syntax::{self, Capturing};
 
 #[derive(Clone, Copy)]
@@ -327,8 +326,7 @@ impl Inference<'_> {
         let due = match &source.result {
             None => due,
             Some(written) => {
-                let written = ty(self.types(), written)?;
-                let written = self.unknowns.declared(line, &written, Within::Function);
+                let written = self.written_type(written)?;
                 match (due, written) {
                     (Due::Undecided, Inferred::UNIT) => Due::Nothing,
                     (Due::Undecided, written) => Due::Value(written),
@@ -352,8 +350,7 @@ impl Inference<'_> {
         let parameters = parameters.map(|(parameter, expected)| {
             let line = parameter.pattern.line;
             if let Some(written) = &parameter.ty {
-                let written = ty(self.types(), written)?;
-                let written = self.unknowns.declared(line, &written, Within::Function);
+                let written = self.written_type(written)?;
                 self.same(line, written, *expected)?;
             }
             self.parameter(&parameter.pattern, *expected)

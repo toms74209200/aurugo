@@ -108,6 +108,7 @@ pub(crate) struct FunctionSlots {
 #[derive(Clone, Copy)]
 pub(crate) enum Within {
     Function,
+    Body { omitted: ParameterId },
     Instance(Slots),
 }
 
@@ -380,7 +381,11 @@ impl<'a> Unknowns<'a> {
             }
             Type::Object(id) => Inferred::Value(Value::Object(*id)),
             Type::Parameter(id) => match within {
-                Within::Function => Inferred::Value(Value::Parameter(*id)),
+                Within::Body { omitted } if omitted == *id => {
+                    let origin = Origin { line, of: "_" };
+                    Inferred::Value(Value::Open(self.slot(origin, None)))
+                }
+                Within::Function | Within::Body { .. } => Inferred::Value(Value::Parameter(*id)),
                 Within::Instance(arguments) => arguments.at(*id),
             },
             Type::Reference(to) => {
@@ -659,10 +664,10 @@ impl<'a> Unknowns<'a> {
             let ty = self.closed(&known, &mut closed, slot, Type::MOST_PARTS)?;
             let origin = self.slots[slot.0].origin;
             match *ty {
-                Type::Function { .. } if !["let", "&"].contains(&origin.of) => {
+                Type::Function { .. } if !["let", "_", "&"].contains(&origin.of) => {
                     Err(Unsolved::Closure(origin))
                 }
-                Type::MutableReference(_) if !["let", "|..|"].contains(&origin.of) => {
+                Type::MutableReference(_) if !["let", "_", "|..|"].contains(&origin.of) => {
                     Err(Unsolved::MutableReference(origin))
                 }
                 _ => Ok(ty),

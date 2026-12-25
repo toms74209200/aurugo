@@ -250,6 +250,7 @@ enum MethodOf<'a> {
 struct Inference<'a> {
     items: &'a Items<'a>,
     types: Types<'a>,
+    within: Within,
     blocks: Vec<BlockNames>,
     parameters: &'a [BoundedParameter],
     provided_for: Option<Value>,
@@ -375,15 +376,18 @@ pub(super) fn function<'a>(
         let ty = owner.of.itself();
         unknowns.declared(line, &ty, Within::Function)
     });
+    let omitted = ParameterId(inside.len());
     let mut inference = Inference {
         items,
         types: Types {
             own,
             parameters: inside,
+            omitted: Some(omitted),
             ..items.types.at(*written_in)
         },
         blocks: Vec::new(),
         parameters: inside,
+        within: Within::Body { omitted },
         provided_for: implementor.map(|ty| unknowns.behind(ty).1),
         locals,
         reads: Vec::new(),
@@ -694,7 +698,12 @@ impl<'a> Inference<'a> {
             let reason = Reason::Meaning { construct, name };
             Error { line, reason }
         })?;
-        Ok(Some(self.unknowns.declared(line, &ty, Within::Function)))
+        Ok(Some(self.unknowns.declared(line, &ty, self.within)))
+    }
+
+    fn written_type(&mut self, written: &syntax::Type) -> Result<Inferred, Error> {
+        let ty = ty(self.types(), written)?;
+        Ok(self.unknowns.declared(written.line(), &ty, self.within))
     }
 
     fn instance(&mut self, line: usize, id: TypeId, expected: Option<Inferred>) -> Slots {
@@ -955,8 +964,7 @@ impl<'a> Inference<'a> {
             return misfit();
         }
         for (written, slot) in called.arguments.iter().zip(named) {
-            let written = ty(self.types(), written)?;
-            let written = self.unknowns.declared(line, &written, Within::Function);
+            let written = self.written_type(written)?;
             self.same(line, slot, written)?;
         }
         if let (Some(owner), Some(of)) = (owner, of) {
@@ -1567,7 +1575,7 @@ impl<'a> Inference<'a> {
                     if let Some(ty) =
                         type_of_item(self.types(), &item, &of.name, &of.arguments)? =>
                 {
-                    let ty = self.unknowns.declared(line, &ty, Within::Function);
+                    let ty = self.unknowns.declared(line, &ty, self.within);
                     return Ok(self.default(line, ty));
                 }
                 (NamedItem::Library(_), name, [receiver, arguments @ ..])
@@ -1880,13 +1888,7 @@ impl<'a> Inference<'a> {
             }
             syntax::Kind::Cast { operand, target } => {
                 let operand = self.expr(operand, None)?;
-                let ty = match target {
-                    None => self.unknowns.open(line),
-                    Some(target) => {
-                        let target = ty(self.types(), target)?;
-                        self.unknowns.declared(line, &target, Within::Function)
-                    }
-                };
+                let ty = self.written_type(target)?;
                 let literal = literal(&operand).map(|ty| self.unknowns.found(ty));
                 if let (Some(Inferred::Value(literal)), Inferred::Value(target)) = (literal, ty) {
                     let known = match (literal, target) {

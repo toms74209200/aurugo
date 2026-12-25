@@ -15,8 +15,8 @@ use crate::resolve::inference::unsettled::Unsettled;
 use crate::resolve::inference::{
     ByPath, Inference, MethodOf, OpenExpr, OpenField, common, positions,
 };
-use crate::resolve::unknowns::{Inferred, Unknown, Value, Within};
-use crate::resolve::{CalledFunction, Types, ty, written_tuple};
+use crate::resolve::unknowns::{Inferred, Unknown, Value};
+use crate::resolve::{CalledFunction, Types, written_tuple};
 use crate::syntax;
 
 pub(super) type OpenStatement = Statement<Inferred, Unknown>;
@@ -302,9 +302,8 @@ impl<'a> Inference<'a> {
     fn binding(&mut self, source: &syntax::Let) -> Result<Evaluated, Error> {
         let line = source.pattern.line;
         let written = source.ty.as_ref();
-        let written = written.map(|written| ty(self.types(), written));
-        let written = written.transpose()?;
-        let declared = written.map(|ty| self.unknowns.declared(line, &ty, Within::Function));
+        let declared = written.map(|written| self.written_type(written));
+        let declared = declared.transpose()?;
         let (init, ty) = match (&source.init, declared) {
             (Some(syntax::Init { value, otherwise }), Some(ty)) => {
                 let line = value.line;
@@ -887,12 +886,8 @@ impl<'a> Inference<'a> {
                 self.method_by_path(line, called, (MethodOf::Parameter, of), arguments)
             }
             ByPath::OfTrait(id, written) => {
-                let written = written.map(|written| ty(self.types(), written));
-                let written = written.transpose()?;
-                let of = written.map(|written| {
-                    let within = Within::Function;
-                    self.unknowns.declared(line, &written, within)
-                });
+                let of = written.map(|written| self.written_type(written));
+                let of = of.transpose()?;
                 self.method_by_path(line, called, (MethodOf::Trait(id), of), arguments)
             }
         }

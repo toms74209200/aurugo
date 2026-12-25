@@ -36,6 +36,7 @@ struct Types<'a> {
     parameters: &'a [BoundedParameter],
     functions: &'a [(&'a str, Type)],
     own: Option<Own<'a>>,
+    omitted: Option<ParameterId>,
 }
 
 #[derive(Clone, Copy)]
@@ -570,6 +571,7 @@ pub(crate) fn resolve(modules: &Modules) -> Result<Program, Error> {
         parameters: &[],
         functions: &[],
         own: None,
+        omitted: None,
     };
     let written = written.chain(
         source
@@ -1495,6 +1497,14 @@ fn ty(types: Types<'_>, written: &syntax::Type) -> Result<Type, Error> {
         let parts = parts.map(|part| inside((line, name.clone()), ty(types, part)?));
         Ok(Type::Tuple(parts.transposed()?))
     };
+    let omitted = |line| {
+        types.omitted.map(Type::Parameter).ok_or_else(|| {
+            let construct = "type in a declaration";
+            let name = "_".to_string();
+            let reason = Reason::Meaning { construct, name };
+            Error { line, reason }
+        })
+    };
     match written {
         syntax::Type::Value(named) => {
             let found = value_type(types, &named.name, &named.arguments)?;
@@ -1543,6 +1553,8 @@ fn ty(types: Types<'_>, written: &syntax::Type) -> Result<Type, Error> {
             let to = inside((*line, "&mut".to_string()), to)?;
             Ok(Type::MutableReference(to))
         }
+        syntax::Type::Omitted { line } => omitted(*line),
+        syntax::Type::ReferenceToOmitted { line } => Ok(Type::Reference(Rc::new(omitted(*line)?))),
     }
 }
 
@@ -1675,6 +1687,7 @@ fn float(name: &str) -> Option<Float> {
 #[cfg(test)]
 mod tests {
     use crate::program::Invoked;
+    use std::hash::{BuildHasher, RandomState};
     use std::rc::Rc;
 
     use super::*;
@@ -1682,8 +1695,8 @@ mod tests {
     use crate::parse::parse;
     use crate::primitive::{Arithmetic, Equality, Logical, Operator, Ordering, Sign};
     use crate::program::{
-        Base, Block, Call, Callee, ChangedBy, Checked, Condition, Constructed, Control, Expr,
-        Failure, FieldPath, Kind, Let, Local, LocalId, Statement, StrMethod, Usage,
+        Base, Block, Call, Callee, ChangedBy, Checked, Condition, Constructed, Control, Effect,
+        Expr, Failure, FieldPath, Kind, Let, Local, LocalId, Statement, StrMethod, Usage,
     };
 
     #[test]
@@ -4247,6 +4260,70 @@ mod tests {
             let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
             let expected = Type::Integer(Integer::U16);
             assert_eq!(program.functions[1].locals[1].ty, expected, "{statements}");
+        }
+    }
+
+    #[test]
+    fn when_resolve_with_omitted_type_in_a_body_then_returns_what_its_use_sets() {
+        let number = Rc::new(Type::Integer(Integer::U16));
+        let cases = [
+            ("let c: _ = a;", (*number).clone()),
+            ("let c: _; c = a;", (*number).clone()),
+            ("let c: &_ = &a;", Type::Reference(Rc::clone(&number))),
+            (
+                "let c: Vec<_> = Vec::new(); g(c);",
+                Type::Vec(Rc::clone(&number)),
+            ),
+            (
+                "let c = Vec::<_>::new(); g(c);",
+                Type::Vec(Rc::clone(&number)),
+            ),
+            (
+                "let c = Option::<_>::default(); h::<_>(c, a);",
+                Type::Option(Rc::clone(&number)),
+            ),
+            (
+                "let c = |b: _| -> _ { b }; c(a);",
+                Type::Function {
+                    parameters: vec![Rc::clone(&number)],
+                    result: Some(Rc::clone(&number)),
+                    effect: Effect::Nothing,
+                },
+            ),
+        ];
+        for (statements, expected) in cases {
+            let source = format!(
+                "fn g(a: Vec<u16>) {{}} fn h<T>(a: Option<T>, b: T) {{}} fn f<A, B>(b: A, a: u16) {{ {statements} }}"
+            );
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
+            let mut locals = program.functions[2].locals.iter();
+            let local = locals.find(|local| local.name == "c").unwrap();
+            assert_eq!(local.ty, expected, "{statements}");
+        }
+    }
+
+    #[test]
+    fn when_resolve_with_omitted_type_in_a_declaration_then_returns_error_with_its_line() {
+        let line = RandomState::new().hash_one("line") as u8;
+        let blank = "\n".repeat(line.into());
+        let cases = [
+            "fn f(a: _) {}",
+            "fn f() -> &_ { &1 }",
+            "fn f(a: impl Fn(Vec<_>)) {}",
+            "struct S { a: _ }",
+            "struct S; impl From<_> for S { fn from(a: u8) -> S { S } }",
+        ];
+        for source in cases {
+            let source = format!("{blank}{source}");
+            let error = resolve(&parse(0, &source).unwrap().items.into()).unwrap_err();
+            let expected = Error {
+                line: usize::from(line) + 1,
+                reason: Reason::Meaning {
+                    construct: "type in a declaration",
+                    name: "_".to_string(),
+                },
+            };
+            assert_eq!(error, expected, "{source}");
         }
     }
 

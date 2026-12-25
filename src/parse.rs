@@ -1035,6 +1035,8 @@ mod tests {
                 },
             ),
             ("&()", Type::ReferenceToUnit { line: 1 }),
+            ("_", Type::Omitted { line: 1 }),
+            ("&_", Type::ReferenceToOmitted { line: 1 }),
             ("&mut u8", mutable(byte())),
             ("&'static mut u8", mutable(byte())),
             ("&mut ()", mutable(Type::Unit { line: 1 })),
@@ -2793,7 +2795,7 @@ mod tests {
         let right = |value, count| calculated(Arithmetic::Shift(Direction::Right), value, count);
         let sum = || calculated(Arithmetic::Add, b(), c());
         let as_other = |operand| {
-            let target = None;
+            let target = Type::Omitted { line: 1 };
             expr(Kind::Cast { operand, target })
         };
         let equal = expr(Kind::Binary {
@@ -2833,7 +2835,7 @@ mod tests {
         let expr = |kind| Expr { line: 1, kind };
         let a = || Box::new(expr(Kind::Local("a".to_string())));
         let cast = |operand, name: Option<&str>| {
-            let target = name.map(|name| {
+            let target = name.map_or(Type::Omitted { line: 1 }, |name| {
                 Type::Value(Box::new(NamedType {
                     name: QualifiedName {
                         line: 1,
