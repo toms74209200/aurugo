@@ -37,6 +37,28 @@ enum Item {
     Function(Function),
 }
 
+impl Item {
+    fn marked(self, marks: &[Mark]) -> Result<Self, Error> {
+        match (self, marks) {
+            (Item::Definition(definition), marks) => {
+                let marks = marks.iter();
+                let definition = marks.fold(definition, |mut definition, mark| {
+                    match &mark.meaning {
+                        OfDefinition::Derives(traits) => definition.derives.push(traits.clone()),
+                        OfDefinition::Representation(hints) => {
+                            definition.representation.extend_from_slice(hints);
+                        }
+                    }
+                    definition
+                });
+                Ok(Item::Definition(definition))
+            }
+            (item, []) => Ok(item),
+            (_, [mark, ..]) => Err(unsupported(&mark.name)),
+        }
+    }
+}
+
 const AN_ITEM: &str = "a function, a struct, an enum, a trait, an impl block or a module";
 
 pub(crate) fn file(input: Input<'_>) -> Parsed<'_, File> {
@@ -62,32 +84,16 @@ fn items(input: Input<'_>) -> Parsed<'_, File> {
     ));
     let kind = expecting(AN_ITEM, kind);
     let kept = sequence((optional(visibility), kind), identity);
-    let item = dependent(attributes, move |marks, input| match marks {
-        None => map(left_out_item, |()| None)(input),
-        Some(_) => map(&kept, Some)(input),
+    let item = dependent(attributes, move |presence, input| match presence {
+        Presence::LeftOut => map(left_out_item, |()| None)(input),
+        Presence::Kept(marks) => {
+            let marked = map(&kept, |(visibility, item)| {
+                Ok(Some((visibility, item.marked(marks)?)))
+            });
+            checked(marked)(input)
+        }
     });
-    let item = checked(map(item, |(marks, item)| {
-        let (Some(marks), Some((visibility, item))) = (marks, item) else {
-            return Ok(None);
-        };
-        let item = match (item, marks.first()) {
-            (Item::Definition(definition), _) => {
-                let marks = marks.into_iter();
-                Item::Definition(marks.fold(definition, |mut definition, mark| {
-                    match mark.meaning {
-                        OfDefinition::Derives(traits) => definition.derives.push(traits),
-                        OfDefinition::Representation(hints) => {
-                            definition.representation.extend(hints);
-                        }
-                    }
-                    definition
-                }))
-            }
-            (item, None) => item,
-            (_, Some(mark)) => return Err(unsupported(&mark.name)),
-        };
-        Ok(Some((visibility, item)))
-    }));
+    let item = map(item, |(_, item)| item);
     let items = sequence((inner_attributes, many(item)), |(_, items)| items);
     map(items, |items| {
         items
@@ -322,12 +328,17 @@ fn inner_attributes(input: Input<'_>) -> Parsed<'_, ()> {
     map(many(checked(inner)), |_| ())(input)
 }
 
-fn attributes(input: Input<'_>) -> Parsed<'_, Option<Vec<Mark>>> {
+enum Presence<Marks> {
+    Kept(Marks),
+    LeftOut,
+}
+
+fn attributes(input: Input<'_>) -> Parsed<'_, Presence<Vec<Mark>>> {
     let outer = sequence((symbol("#"), attribute), |(_, attribute)| attribute);
     let marks = map(many(outer), |attributes| {
         let mut meanings = attributes.iter().map(|attribute| &attribute.meaning);
         if meanings.any(|meaning| matches!(meaning, Meaning::InTests)) {
-            return Ok(None);
+            return Ok(Presence::LeftOut);
         }
         let marks = attributes.into_iter().filter_map(|attribute| {
             let Attribute { name, meaning } = attribute;
@@ -337,28 +348,25 @@ fn attributes(input: Input<'_>) -> Parsed<'_, Option<Vec<Mark>>> {
                 Meaning::Unsupported => Some(Err(unsupported(&name))),
             }
         });
-        marks.collect::<Result<_, _>>().map(Some)
+        marks.collect::<Result<_, _>>().map(Presence::Kept)
     });
     checked(marks)(input)
 }
 
-enum Presence {
-    Kept,
-    LeftOut,
-}
-
-fn presence(input: Input<'_>) -> Parsed<'_, Presence> {
-    let presence = map(attributes, |marks| match marks.as_deref() {
-        None => Ok(Presence::LeftOut),
-        Some([]) => Ok(Presence::Kept),
-        Some([mark, ..]) => Err(unsupported(&mark.name)),
+fn presence(input: Input<'_>) -> Parsed<'_, Presence<()>> {
+    let presence = map(attributes, |presence| match presence {
+        Presence::LeftOut => Ok(Presence::LeftOut),
+        Presence::Kept(marks) => match marks.first() {
+            None => Ok(Presence::Kept(())),
+            Some(mark) => Err(unsupported(&mark.name)),
+        },
     });
     checked(presence)(input)
 }
 
 fn attributed<'a, T>(part: impl Parser<'a, T>) -> impl Parser<'a, Option<T>> {
     sequence((presence, part), |(presence, part)| match presence {
-        Presence::Kept => Some(part),
+        Presence::Kept(()) => Some(part),
         Presence::LeftOut => None,
     })
 }
@@ -732,7 +740,7 @@ fn implementation(input: Input<'_>) -> Parsed<'_, Implementation> {
 fn members<'a, T>(member: impl Parser<'a, T>) -> impl Parser<'a, Vec<T>> {
     let end = expecting("a function", symbol("}"));
     let member = dependent(presence, move |presence, input| match presence {
-        Presence::Kept => map(&member, Some)(input),
+        Presence::Kept(()) => map(&member, Some)(input),
         Presence::LeftOut => map(left_out_item, |()| None)(input),
     });
     let members = sequence((inner_attributes, many(member)), |(_, members)| {
@@ -1056,7 +1064,7 @@ fn block(input: Input<'_>) -> Parsed<'_, Block> {
     });
     let left_out = either((item, other));
     let part = dependent(presence, move |presence, input| match presence {
-        Presence::Kept => kept(input),
+        Presence::Kept(()) => kept(input),
         Presence::LeftOut => left_out(input),
     });
     let part = either((empty, map(part, |(_, part)| part)));
