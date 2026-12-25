@@ -905,6 +905,7 @@ mod tests {
             ]
         );
     }
+
     #[test]
     fn when_resolve_with_uses_in_blocks_then_returns_the_same_as_for_the_whole_paths() {
         let modules = "fn x() -> u8 { 0 }
