@@ -9,7 +9,7 @@ use crate::syntax;
 impl Inference<'_> {
     pub(super) fn method_of_integer(
         &mut self,
-        method: &syntax::Name,
+        (declared, method): (Declared, &syntax::Name),
         (receiver, of): (OpenExpr, Unknown),
         arguments: &[syntax::Expr],
     ) -> Result<OpenExpr, Error> {
@@ -20,8 +20,6 @@ impl Inference<'_> {
             Error { line, reason }
         };
         let itself = Inferred::Value(Value::OpenInteger(of));
-        let declared = Declared::named(&method.text);
-        let declared = declared.ok_or_else(|| unsupported("method of an integer"))?;
         let (method, ty) = match (declared, self.unknowns.found(itself)) {
             (Declared::Ord(method), _) => (method, itself),
             (Declared::SignedIntegers(..), Inferred::Value(Value::Integer(integer)))

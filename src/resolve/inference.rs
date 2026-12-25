@@ -1571,14 +1571,15 @@ impl<'a> Inference<'a> {
                     return Ok(self.default(line, ty));
                 }
                 (NamedItem::Library(_), name, [receiver, arguments @ ..])
-                    if Declared::named(name).is_some()
+                    if let Some(declared) = Declared::named(name)
                         && let Some(Type::Integer(integer)) =
                             type_of_item(self.types(), &item, &of.name, &of.arguments)? =>
                 {
                     let of = self.unknowns.integer(Some(integer));
                     let itself = Inferred::Value(Value::OpenInteger(of));
                     let receiver = self.typed(receiver, itself)?;
-                    return self.method_of_integer(&path.last.name, (receiver, of), arguments);
+                    let method = (declared, &path.last.name);
+                    return self.method_of_integer(method, (receiver, of), arguments);
                 }
                 (NamedItem::Library(library), "from", [text]) if library == "String" => {
                     let receiver = Box::new(self.expr(text, None)?);

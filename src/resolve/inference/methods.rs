@@ -149,9 +149,16 @@ impl<'a> Inference<'a> {
             });
         }
         let written = self.method_by_name(line, &steps, name)?;
-        if let (Value::Integer(_) | Value::OpenInteger(_), [_, ..]) =
-            (steps.value, steps.layers.as_slice())
-            && let Some(integers::Declared::Ord(_)) = integers::Declared::named(name)
+        let of_integer = match (steps.value, written_types) {
+            (Value::Integer(integer), []) => integers::Declared::named(name)
+                .map(|declared| (declared, self.unknowns.integer(Some(integer)))),
+            (Value::OpenInteger(of), []) => {
+                integers::Declared::named(name).map(|declared| (declared, of))
+            }
+            _ => None,
+        };
+        if let (Some((integers::Declared::Ord(_), _)), [_, ..]) =
+            (&of_integer, steps.layers.as_slice())
         {
             let construct = "method of a reference or a Box";
             let name = name.to_string();
@@ -162,9 +169,20 @@ impl<'a> Inference<'a> {
             (None, "clone" | "into", []) => self.behind(receiver),
             _ => self.innermost(receiver.itself()),
         };
-        self.on(line, receiver, |inference, receiver| match written {
-            Some(written) => inference.called_on(line, method, receiver, written, arguments),
-            None => inference.method_of((receiver, read_before), method, arguments, expected),
+        self.on(line, receiver, |inference, receiver| {
+            match (written, of_integer) {
+                (Some(written), _) => {
+                    inference.called_on(line, method, receiver, written, arguments)
+                }
+                (None, Some((declared, of))) => {
+                    let method = (declared, &method.name);
+                    let called = inference.method_of_integer(method, (receiver, of), arguments)?;
+                    Ok(called.into())
+                }
+                (None, None) => {
+                    inference.method_of((receiver, read_before), method, arguments, expected)
+                }
+            }
         })
     }
 
@@ -347,14 +365,8 @@ impl<'a> Inference<'a> {
                 [],
             ) => (Returned::Value(Value::String), shown(receiver)),
             (Value::Bool, _, _) => return Err(unsupported("method of a bool")),
-            (Value::Integer(integer), _, arguments) => {
-                let of = self.unknowns.integer(Some(integer));
-                let called = self.method_of_integer(&method.name, (receiver, of), arguments)?;
-                return Ok(called.into());
-            }
-            (Value::OpenInteger(of), _, arguments) => {
-                let called = self.method_of_integer(&method.name, (receiver, of), arguments)?;
-                return Ok(called.into());
+            (Value::Integer(_) | Value::OpenInteger(_), _, _) => {
+                return Err(unsupported("method of an integer"));
             }
             (Value::Float(_) | Value::OpenFloat(_), _, _) => {
                 return Err(unsupported("method of a float"));
