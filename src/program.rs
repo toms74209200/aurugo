@@ -94,6 +94,22 @@ pub(crate) struct Definition {
     pub(crate) name: ExportedName,
     pub(crate) type_parameters: Vec<TypeParameter>,
     pub(crate) content: Content,
+    pub(crate) by_hand: Vec<ByHand>,
+}
+
+impl Definition {
+    pub(crate) fn by_hand(&self, derived: Derived) -> Option<&ByHand> {
+        let mut by_hand = self.by_hand.iter();
+        by_hand.find(|by_hand| by_hand.derived == derived)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct ByHand {
+    pub(crate) derived: Derived,
+    pub(crate) function: FunctionId,
+    pub(crate) position: Position,
+    pub(crate) parameters: Vec<ParameterId>,
 }
 
 #[derive(Debug, PartialEq)]
@@ -201,6 +217,7 @@ pub(crate) struct Function {
     pub(crate) receiver: Option<Receiver>,
     pub(crate) parameters: Vec<LocalId>,
     pub(crate) functions: PassedFunctions,
+    pub(crate) defaults: Vec<Expr<Type>>,
     pub(crate) locals: Vec<Local<Type>>,
     pub(crate) result: Option<Type>,
     pub(crate) body: Block<Type>,
@@ -334,6 +351,39 @@ impl Type {
             | Type::Vec(inside)
             | Type::Slice(inside) => vec![inside],
             Type::Result(first, second) | Type::HashMap(first, second) => vec![first, second],
+        }
+    }
+
+    pub(crate) fn given(&self, arguments: &[Rc<Type>]) -> Type {
+        let given = |ty: &Rc<Type>| Rc::new(ty.given(arguments));
+        match self {
+            Type::Bool
+            | Type::Integer(_)
+            | Type::Float(_)
+            | Type::Char
+            | Type::Str
+            | Type::String
+            | Type::Object(_)
+            | Type::Unit => self.clone(),
+            Type::Parameter(id) => arguments[id.0].as_ref().clone(),
+            Type::Defined(id, inside) => Type::Defined(*id, inside.iter().map(given).collect()),
+            Type::Tuple(parts) => Type::Tuple(parts.borrowed().map(given)),
+            Type::Function {
+                parameters,
+                result,
+                effect,
+            } => Type::Function {
+                parameters: parameters.iter().map(given).collect(),
+                result: result.as_ref().map(given),
+                effect: *effect,
+            },
+            Type::Reference(to) => Type::Reference(given(to)),
+            Type::MutableReference(to) => Type::MutableReference(given(to)),
+            Type::Option(inside) => Type::Option(given(inside)),
+            Type::Vec(element) => Type::Vec(given(element)),
+            Type::Slice(element) => Type::Slice(given(element)),
+            Type::Result(value, error) => Type::Result(given(value), given(error)),
+            Type::HashMap(key, value) => Type::HashMap(given(key), given(value)),
         }
     }
 
@@ -522,6 +572,9 @@ pub(crate) struct Message<T, I = Integer> {
     pub(crate) arguments: Vec<Expr<T, I>>,
     pub(crate) pieces: Vec<Piece>,
 }
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct DefaultId(pub(crate) usize);
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct ArgumentId(pub(crate) usize);
@@ -747,6 +800,7 @@ pub(crate) enum Kind<T, I = Integer> {
         count: Box<Expr<T, I>>,
     },
     EmptyMap,
+    Default(DefaultId),
     Taking {
         place: Place<T, I>,
         taking: Taking<T, I>,
@@ -1637,7 +1691,8 @@ impl<T, I> Expr<T, I> {
             | Kind::Text(_)
             | Kind::Local(_)
             | Kind::Unit(_)
-            | Kind::EmptyMap => found,
+            | Kind::EmptyMap
+            | Kind::Default(_) => found,
             Kind::MutableBorrow(Lent::Place(place)) => place.fold(found, add),
             Kind::MutableBorrow(Lent::Value(value)) => value.fold(found, add),
             Kind::Taking { place, taking } => {
@@ -1813,6 +1868,7 @@ impl<T, I> Expr<T, I> {
             Kind::Formatted(message) => Kind::Formatted(message.map(ty, integer, read)),
             Kind::Clone(operand) => Kind::Clone(Box::new(operand.map(ty, integer, read))),
             Kind::EmptyMap => Kind::EmptyMap,
+            Kind::Default(id) => Kind::Default(id),
             Kind::Repeated { value, count } => Kind::Repeated {
                 value: Box::new(value.map(ty, integer, read)),
                 count: Box::new(count.map(ty, integer, read)),
@@ -1921,6 +1977,57 @@ impl<T, I> Expr<T, I> {
         Expr {
             ty: ty(self.ty),
             kind,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn when_given_with_arguments_then_returns_them_in_place_of_the_parameters() {
+        let first = || Rc::new(Type::Parameter(ParameterId(0)));
+        let second = || Rc::new(Type::Parameter(ParameterId(1)));
+        let bool = || Rc::new(Type::Bool);
+        let char = || Rc::new(Type::Char);
+        let function = |parameter, result| Type::Function {
+            parameters: vec![parameter],
+            result: Some(result),
+            effect: Effect::Nothing,
+        };
+        let cases = [
+            (Type::Bool, Type::Bool),
+            (Type::Parameter(ParameterId(0)), Type::Bool),
+            (Type::Parameter(ParameterId(1)), Type::Char),
+            (
+                Type::Defined(TypeId(2), vec![second(), first()]),
+                Type::Defined(TypeId(2), vec![char(), bool()]),
+            ),
+            (function(first(), second()), function(bool(), char())),
+            (
+                Type::Tuple(AtLeastOne::new(vec![second(), first()]).unwrap()),
+                Type::Tuple(AtLeastOne::new(vec![char(), bool()]).unwrap()),
+            ),
+            (Type::Reference(first()), Type::Reference(bool())),
+            (
+                Type::MutableReference(first()),
+                Type::MutableReference(bool()),
+            ),
+            (Type::Option(second()), Type::Option(char())),
+            (Type::Vec(first()), Type::Vec(bool())),
+            (Type::Slice(second()), Type::Slice(char())),
+            (
+                Type::Result(second(), first()),
+                Type::Result(char(), bool()),
+            ),
+            (
+                Type::HashMap(first(), second()),
+                Type::HashMap(bool(), char()),
+            ),
+        ];
+        for (ty, expected) in cases {
+            assert_eq!(ty.given(&[bool(), char()]), expected, "{ty:?}");
         }
     }
 }

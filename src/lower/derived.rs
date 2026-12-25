@@ -1,4 +1,5 @@
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::rc::Rc;
 
 use crate::at_least_one::AtLeastOne;
 use crate::go;
@@ -6,10 +7,10 @@ use crate::library::{TupleFunction, TupleSize};
 use crate::lower::matching::joined;
 use crate::lower::{Named, boxed, member, ty};
 use crate::names::{ExportedName, HelperName, LocalName, Package, Scope};
-use crate::primitive::{Derived, Equality, Logical, Operator};
+use crate::primitive::{Derived, Equality, Integer, Logical, Operator};
 use crate::program::{
-    Content, Definition, DerivedMethod, Needed, ParameterId, PassedFunctions, Storage, StoredField,
-    Type,
+    ByHand, Content, Definition, DerivedMethod, Needed, ParameterId, PassedFunctions, Position,
+    Storage, StoredField, Type,
 };
 
 #[derive(Default)]
@@ -42,6 +43,38 @@ impl Support<'_> {
                 let function = self.functions.get(&(*id, derived))?;
                 go::Derivation::Function(function.clone())
             }
+            (Type::Defined(id, arguments), _)
+                if let Some(by_hand) = self.named.definitions[id.0].by_hand(derived) =>
+            {
+                let ByHand {
+                    function,
+                    position,
+                    parameters,
+                    ..
+                } = by_hand;
+                let function = &self.named.functions[function.0];
+                let given: BTreeMap<ParameterId, &Type> = parameters
+                    .iter()
+                    .copied()
+                    .zip(arguments.iter().map(Rc::as_ref))
+                    .collect();
+                let functions = function.functions.iter();
+                let functions = functions.map(|(id, _)| self.passed(derived, given[id]));
+                let functions = functions.collect();
+                let name = function.name.clone();
+                let arguments = given.values().map(|argument| ty(self.named, argument));
+                go::Derivation::Defined {
+                    of: ty(self.named, of),
+                    by: Box::new(match position {
+                        Position::BeforeName => go::Definer::Method(name),
+                        Position::FirstParameter => {
+                            let arguments = arguments.collect();
+                            go::Definer::Function(go::Instance { name, arguments })
+                        }
+                    }),
+                    functions,
+                }
+            }
             (Type::Defined(id, arguments), _) => {
                 let method = self.named.definitions[id.0].content.method(derived)?;
                 let functions = method
@@ -61,7 +94,8 @@ impl Support<'_> {
                 let functions = functions.into_iter();
                 let functions = functions
                     .map(|(argument, by)| by.unwrap_or_else(|| self.plain(derived, argument)));
-                go::Derivation::Method {
+                go::Derivation::Defined {
+                    by: Box::new(go::Definer::Derived),
                     functions: functions.collect(),
                     of: ty(self.named, of),
                 }
@@ -108,7 +142,7 @@ impl Support<'_> {
             },
         };
         match &by {
-            go::Derivation::Method { .. }
+            go::Derivation::Defined { .. }
             | go::Derivation::Function(_)
             | go::Derivation::Plain(_) => {}
             go::Derivation::Slice(_) => {
@@ -136,9 +170,13 @@ impl Support<'_> {
         go::Derivation::Plain(ty(self.named, of))
     }
 
-    pub(super) fn function(&mut self, derived: Derived, of: &Type) -> go::Expr {
+    fn passed(&mut self, derived: Derived, of: &Type) -> go::Derivation {
         let by = self.derivation(derived, of);
-        let by = by.unwrap_or_else(|| self.plain(derived, of));
+        by.unwrap_or_else(|| self.plain(derived, of))
+    }
+
+    pub(super) fn function(&mut self, derived: Derived, of: &Type) -> go::Expr {
+        let by = self.passed(derived, of);
         go::Expr::Function { derived, by }
     }
 
@@ -319,7 +357,9 @@ impl Support<'_> {
         sides: [&LocalName; 2],
         fields: &[(StoredField, &Type)],
     ) -> Vec<go::Expr> {
-        let equal = fields.iter().map(|(field, ty)| {
+        let (first, then): (Vec<_>, Vec<_>) =
+            fields.iter().partition(|(_, ty)| is_compared_first(ty));
+        let equal = first.into_iter().chain(then).map(|(field, ty)| {
             let sides = sides.map(|side| go::Expr::Local(side.clone()));
             let derived = Derived::Equality;
             if let Some(by) = self.derivation(derived, ty) {
@@ -345,11 +385,21 @@ impl Support<'_> {
     }
 }
 
+fn is_compared_first(ty: &Type) -> bool {
+    match ty {
+        Type::Bool | Type::Char | Type::Float(_) => true,
+        Type::Integer(integer) => !matches!(integer, Integer::Isize | Integer::Usize),
+        Type::Reference(to) => is_compared_first(to),
+        _ => false,
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    use crate::library::Shared;
     use crate::lower::lower;
     use crate::modules::ModuleId;
-    use crate::names::PackageName;
+    use crate::names::{HelperName, PackageName};
     use crate::parse::parse;
     use crate::resolve::resolve;
     use std::hash::{BuildHasher, RandomState};
@@ -532,6 +582,186 @@ mod tests {
             let found: Vec<&str> = lines.map(str::trim).collect();
             let expected: Vec<&str> = expected.lines().map(str::trim).collect();
             assert_eq!(found, expected, "{body}");
+        }
+    }
+
+    #[test]
+    fn when_equal_with_fields_then_returns_numbers_of_a_fixed_size_before_the_others() {
+        let cases = [
+            ("bool", "a.B == b.B && a.A.equal(b.A)"),
+            ("char", "a.B == b.B && a.A.equal(b.A)"),
+            ("f32", "a.B == b.B && a.A.equal(b.A)"),
+            ("i64", "a.B == b.B && a.A.equal(b.A)"),
+            ("&'static u8", "a.B == b.B && a.A.equal(b.A)"),
+            ("isize", "a.A.equal(b.A) && a.B == b.B"),
+            ("usize", "a.A.equal(b.A) && a.B == b.B"),
+            ("String", "a.A.equal(b.A) && a.B == b.B"),
+            ("Option<u8>", "a.A.equal(b.A) && a.B == b.B"),
+        ];
+        for (ty, expected) in cases {
+            let source = format!(
+                "#[derive(PartialEq)] struct S {{ v: Vec<u8> }}
+                #[derive(PartialEq)] struct A {{ a: S, b: {ty} }}"
+            );
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
+            let package = format!("p{}", RandomState::new().hash_one("package"));
+            let package: PackageName = package.parse().unwrap();
+            let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
+            let expected = format!("func (a A) equal(b A) bool {{\n\treturn {expected}\n}}\n");
+            assert!(file.contains(&expected), "{file}");
+        }
+    }
+
+    #[test]
+    fn when_derivation_with_impl_by_hand_then_returns_its_function_also_inside_other_types() {
+        let cases = [
+            ("a: S", "a.clone()", "a.Clone()"),
+            ("a: &S", "a.clone()", "a.Clone()"),
+            ("a: Q", "a", "a"),
+            ("a: N", "a.clone()", "a.Clone()"),
+            ("a: E", "a.clone()", "EClone(a)"),
+            ("a: Vec<E>", "a.clone()", "cloneSlices(EClone)(a)"),
+            ("a: Vec<N>", "a.clone()", "cloneSlices(N.Clone)(a)"),
+            ("a: Option<&Q>", "a.cloned()", "cloneOptions(Q.Clone)(a)"),
+            ("a: Option<&Q>", "a.copied()", "a"),
+            ("a: &Q", "*a", "a"),
+            ("a: S", "vec![a; 2]", "cloneRepeated[S](S.Clone, a, 2)"),
+            ("a: Whole", "a.clone()", "a"),
+            ("a: Later", "a.clone()", "a.clone()"),
+            ("a: OfQ", "a.clone()", "a.clone()"),
+            ("a: OfS", "a.clone()", "a.clone()"),
+            (
+                "a: P<u8, S>",
+                "a.clone()",
+                "a.Clone(S.Clone, itself[uint8])",
+            ),
+            (
+                "a: Vec<P<u8, S>>",
+                "a.clone()",
+                "cloneSlices(func(a P[uint8, S]) P[uint8, S] { return a.Clone(S.Clone, itself[uint8]) })(a)",
+            ),
+            ("a: G<S>", "a.clone()", "GClone[S](a, S.Clone)"),
+            (
+                "a: Vec<G<S>>",
+                "a.clone()",
+                "cloneSlices(func(a G[S]) G[S] { return GClone[S](a, S.Clone) })(a)",
+            ),
+            ("a: S, b: S", "a == b", "a.Eq(b)"),
+            ("a: &S, b: &S", "a != b", "!a.Eq(b)"),
+            ("a: N, b: N", "a == b", "a.Eq(b)"),
+            ("a: E, b: E", "a == b", "EEq(a, b)"),
+            (
+                "a: (S, u8), b: (S, u8)",
+                "a == b",
+                "equalTuple2(S.Eq, same[uint8])(a, b)",
+            ),
+            ("a: OfS, b: OfS", "a == b", "a.equal(b)"),
+            ("a: G<S>, b: G<S>", "a == b", "GEq[S](a, b, S.Eq)"),
+            (
+                "a: G<u8>, b: G<u8>",
+                "a == b",
+                "GEq[uint8](a, b, same[uint8])",
+            ),
+            ("a: OfV, b: OfV", "a == b", "a.equal(b)"),
+            ("a: Any<u8>", "a.clone()", "a.clone(itself[uint8])"),
+            (
+                "a: Vec<G<S>>, b: Vec<G<S>>",
+                "a == b",
+                "equalSlices(func(a, b G[S]) bool { return GEq[S](a, b, S.Eq) })(a, b)",
+            ),
+        ];
+        for (parameters, value, expected) in cases {
+            let source = format!(
+                "#[derive(PartialEq)] struct Q {{ a: u8 }} impl std::marker::Copy for Q {{}}
+                impl Clone for Q {{ fn clone(&self) -> Q {{ *self }} }}
+                struct S {{ a: u8 }} impl Clone for S {{ fn clone(&self) -> S {{ S {{ a: 1 }} }} }}
+                impl PartialEq for S {{ fn eq(&self, b: &S) -> bool {{ true }} }}
+                #[derive(Clone, Copy)] struct V {{ a: u8 }}
+                impl PartialEq for V {{ fn eq(&self, b: &V) -> bool {{ true }} }} impl std::cmp::Eq for V {{}}
+                #[derive(Clone, Copy, PartialEq)] struct OfV {{ v: V }}
+                #[derive(Clone, Copy)] struct Any<T> {{ a: T, q: Q }}
+                enum N {{ A }} impl std::clone::Clone for N {{ fn clone(&self) -> N {{ N::A }} }}
+                impl PartialEq for N {{ fn eq(&self, b: &N) -> bool {{ true }} }}
+                enum E {{ A(u8) }} impl Clone for E {{ fn clone(&self) -> E {{ E::A(1) }} }}
+                impl PartialEq for E {{ fn eq(&self, b: &E) -> bool {{ true }} }}
+                #[derive(Clone, Copy)] struct Whole {{ q: Q }}
+                #[derive(Clone)] #[derive(Copy)] struct Later {{ q: Q }}
+                #[derive(Clone)] struct OfQ {{ q: Q }}
+                #[derive(Clone, PartialEq)] struct OfS {{ s: S }}
+                struct P<A, B> {{ a: A, b: B }}
+                impl<Y: Clone, X: Clone> Clone for P<X, Y> {{
+                    fn clone(&self) -> Self {{ P {{ a: self.a.clone(), b: self.b.clone() }} }}
+                }}
+                enum G<T> {{ A(T) }}
+                impl<T: Clone> Clone for G<T> {{
+                    fn clone(&self) -> Self {{ match self {{ G::A(a) => G::A(a.clone()) }} }}
+                }}
+                impl<T: PartialEq> PartialEq for G<T> {{
+                    fn eq(&self, b: &Self) -> bool {{ match (self, b) {{ (G::A(a), G::A(b)) => a == b }} }}
+                }}
+                fn f({parameters}) {{ let found = {value}; }}"
+            );
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
+            let package = format!("p{}", RandomState::new().hash_one("package"));
+            let package: PackageName = package.parse().unwrap();
+            let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
+            let line = file.lines().find(|line| line.starts_with("\tvar found "));
+            let (_, found) = line.unwrap().split_once(" = ").unwrap();
+            assert_eq!(found, expected, "{parameters} {value}");
+        }
+    }
+
+    #[test]
+    fn when_comparison_with_an_argument_that_go_compares_then_returns_the_helper_for_it() {
+        let source = "enum G<T> { A(T) }
+            impl<T: PartialEq> PartialEq for G<T> {
+                fn eq(&self, b: &Self) -> bool { match self { G::A(a) => match b { G::A(b) => a == b } } }
+            }
+            fn f(a: &G<u8>) -> bool { a == a }";
+        let program = resolve(&parse(0, source).unwrap().items.into()).unwrap();
+        let package = format!("p{}", RandomState::new().hash_one("package"));
+        let shared = lower(&package.parse().unwrap(), &program).shared;
+        assert_eq!(shared, [Shared::Helper(HelperName::Same)].into());
+    }
+
+    #[test]
+    fn when_clone_with_impl_by_hand_without_a_bound_then_returns_no_function_for_the_parameter() {
+        let source = "struct A<T> { a: Vec<T> }
+            impl<T> Clone for A<T> { fn clone(&self) -> Self { A { a: Vec::new() } } }
+            fn f<T>(a: &A<T>) -> A<T> { a.clone() }";
+        let program = resolve(&parse(0, source).unwrap().items.into()).unwrap();
+        let package = format!("p{}", RandomState::new().hash_one("package"));
+        let package: PackageName = package.parse().unwrap();
+        let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
+        let expected = "F[T any](a A[T]) A[T] {\n\treturn a.Clone()\n";
+        assert!(file.contains(expected), "{file}");
+    }
+
+    #[test]
+    fn when_clone_with_copy_parameter_then_returns_a_function_only_if_one_is_written_by_hand() {
+        let copy = "#[derive(PartialEq)] struct Q; impl Copy for Q {}";
+        let by_hand = "impl Clone for Q { fn clone(&self) -> Q { *self } }";
+        let cases = [
+            (
+                format!("{copy} {by_hand}"),
+                "F[T any](a T, cloneT func(T) T) T {\n\treturn cloneT(a)\n",
+            ),
+            (
+                format!("struct Q; {by_hand}").replace("*self", "Q"),
+                "F[T any](a T) T {\n\treturn a\n",
+            ),
+            (
+                "#[derive(Clone, Copy)] struct Q;".to_string(),
+                "F[T any](a T) T {\n\treturn a\n",
+            ),
+        ];
+        for (items, expected) in cases {
+            let source = format!("{items} fn f<T: Copy>(a: &T) -> T {{ a.clone() }}");
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
+            let package = format!("p{}", RandomState::new().hash_one("package"));
+            let package: PackageName = package.parse().unwrap();
+            let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
+            assert!(file.contains(expected), "{file}");
         }
     }
 

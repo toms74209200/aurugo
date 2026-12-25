@@ -232,6 +232,7 @@ names_of_go!(
         EqualOptions "equalOptions",
         EqualResults "equalResults",
         Itself "itself",
+        CloneRepeated "cloneRepeated",
         CloneSlices "cloneSlices",
         CloneMaps "cloneMaps",
         CloneOptions "cloneOptions",
@@ -298,6 +299,7 @@ impl HelperName {
             | HelperName::EqualOptions
             | HelperName::EqualResults
             | HelperName::Itself
+            | HelperName::CloneRepeated
             | HelperName::CloneSlices
             | HelperName::CloneMaps
             | HelperName::CloneOptions

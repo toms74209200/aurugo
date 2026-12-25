@@ -267,7 +267,7 @@ mod tests {
             (
                 "fn f<T: Clone>(a: T) -> Vec<T> { vec![a; 2] }",
                 "F[T any](a T, cloneT func(T) T) []T",
-                "cloneSlices(cloneT)(slices.Repeat([]T{a}, 2))",
+                "cloneRepeated[T](cloneT, a, 2)",
             ),
             (
                 "fn f<T: Clone>(a: &[T], b: T) -> T { f(a, b) }",
@@ -360,7 +360,7 @@ mod tests {
             ),
             (
                 "struct S<T> { a: T, b: u8 }",
-                "func (a S[T]) equal(b S[T], equalT func(a, b T) bool) bool {\n\treturn equalT(a.A, b.A) && a.B == b.B\n}\n",
+                "func (a S[T]) equal(b S[T], equalT func(a, b T) bool) bool {\n\treturn a.B == b.B && equalT(a.A, b.A)\n}\n",
             ),
             (
                 "struct S<K, V> { a: HashMap<K, V> }",

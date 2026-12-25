@@ -29,10 +29,10 @@ use crate::primitive::{
     Operator, Sign, Units,
 };
 use crate::program::{
-    Base, Call, Callee, Closure, Content, Definition, Effect, Expr, Extraction, ExtractionWith,
-    Failure, FieldPath, Function, FunctionId, Held, Holder, Interface, Kind, Lent, Local, LocalId,
-    Lookup, ParameterId, Passing, Place, Position, Program, Receiver, Size, Step, Storage,
-    StoredField, StrMethod, Type,
+    Base, Call, Callee, Closure, Content, DefaultId, Definition, Effect, Expr, Extraction,
+    ExtractionWith, Failure, FieldPath, Function, FunctionId, Held, Holder, Interface, Kind, Lent,
+    Local, LocalId, Lookup, ParameterId, Passing, Place, Position, Program, Receiver, Size, Step,
+    Storage, StoredField, StrMethod, Type,
 };
 
 pub(crate) fn lower(package: &PackageName, program: &Program) -> go::Output {
@@ -422,6 +422,7 @@ fn function(support: &mut Support<'_>, source: &Function) -> go::Function {
     let mut lowering = Lowering {
         support,
         locals: &source.locals,
+        defaults: &source.defaults,
         names,
         matched: HashMap::new(),
         read: HashSet::new(),
@@ -447,6 +448,7 @@ fn function(support: &mut Support<'_>, source: &Function) -> go::Function {
 struct Lowering<'a, 'd> {
     support: &'a mut Support<'d>,
     locals: &'a [Local<Type>],
+    defaults: &'a [Expr<Type>],
     names: HashMap<LocalId, LocalName>,
     matched: HashMap<LocalId, go::Expr>,
     read: HashSet<LocalId>,
@@ -510,7 +512,8 @@ fn form(source: &Expr<Type>) -> Form {
         | Kind::Character(_)
         | Kind::Text(_)
         | Kind::Unit(_)
-        | Kind::EmptyMap => Form::Expression,
+        | Kind::EmptyMap
+        | Kind::Default(_) => Form::Expression,
         Kind::Local(_) => form_of_closure(&source.ty),
         Kind::MutableBorrow(Lent::Place(place)) => form_of_place(place),
         Kind::MutableBorrow(Lent::Value(operand))
@@ -1363,6 +1366,7 @@ impl Lowering<'_, '_> {
                 };
                 Lifted { before, value }
             }
+            Kind::Default(DefaultId(id)) => self.value(&self.defaults[*id]),
             Kind::EmptyMap => plain(go::Expr::Literal {
                 ty: ty(self.support.named, &source.ty),
                 values: Vec::new(),
@@ -1370,10 +1374,6 @@ impl Lowering<'_, '_> {
             Kind::Repeated { value, count } => {
                 let element = &value.ty;
                 let (before, [value, count]) = self.pair(value, count);
-                let literal = go::Expr::Literal {
-                    ty: ty(self.support.named, &source.ty),
-                    values: vec![value],
-                };
                 let count = match self.index(count) {
                     count @ go::Expr::Integer { .. } => count,
                     count => go::Expr::Call {
@@ -1381,14 +1381,23 @@ impl Lowering<'_, '_> {
                         arguments: vec![count],
                     },
                 };
-                self.support.packages.insert(Package::Slices);
-                let repeated = go::Expr::Call {
-                    callee: go::Callee::Repeat,
-                    arguments: vec![literal, count],
-                };
-                let value = match self.support.derivation(Derived::Clone, element) {
-                    None => repeated,
-                    Some(_) => self.support.cloned(&source.ty, repeated),
+                let derived = Derived::Clone;
+                let value = match self.support.derivation(derived, element) {
+                    None => {
+                        self.support.packages.insert(Package::Slices);
+                        let ty = ty(self.support.named, &source.ty);
+                        let values = vec![value];
+                        go::Expr::Call {
+                            callee: go::Callee::Repeat,
+                            arguments: vec![go::Expr::Literal { ty, values }, count],
+                        }
+                    }
+                    Some(by) => {
+                        let clone = go::Expr::Function { derived, by };
+                        let element = ty(self.support.named, element);
+                        let arguments = vec![clone, value, count];
+                        self.helped(HelperName::CloneRepeated, Some(element), arguments)
+                    }
                 };
                 Lifted { before, value }
             }
@@ -1674,6 +1683,7 @@ mod tests {
                 name: ExportedName::from("f"),
                 type_parameters: vec![],
                 functions: BTreeSet::new(),
+                defaults: vec![],
                 receiver: None,
                 parameters: vec![LocalId(0), LocalId(1)],
                 locals: vec![
@@ -1732,6 +1742,7 @@ mod tests {
             holders: vec![],
             definitions: vec![
                 Definition {
+                    by_hand: vec![],
                     module: ModuleId::ROOT,
                     type_parameters: Vec::new(),
                     name: first.clone(),
@@ -1756,6 +1767,7 @@ mod tests {
                     },
                 },
                 Definition {
+                    by_hand: vec![],
                     module: ModuleId::ROOT,
                     type_parameters: Vec::new(),
                     name: second.clone(),
@@ -1806,12 +1818,14 @@ mod tests {
             holders: vec![],
             definitions: vec![
                 Definition {
+                    by_hand: vec![],
                     module: ModuleId::ROOT,
                     type_parameters: Vec::new(),
                     name: first.clone(),
                     content: Content::Units(Units::InOrder(vec![a.clone(), b.clone()])),
                 },
                 Definition {
+                    by_hand: vec![],
                     module: ModuleId::ROOT,
                     type_parameters: Vec::new(),
                     name: second.clone(),
@@ -1897,6 +1911,7 @@ mod tests {
             let program = Program {
                 holders: vec![],
                 definitions: vec![Definition {
+                    by_hand: vec![],
                     module: ModuleId::ROOT,
                     type_parameters: Vec::new(),
                     name: of.clone(),
@@ -1908,6 +1923,7 @@ mod tests {
                     name: name.clone(),
                     type_parameters: vec![],
                     functions: BTreeSet::new(),
+                    defaults: vec![],
                     receiver: Some(Receiver {
                         local: LocalId(0),
                         position,
@@ -1948,6 +1964,7 @@ mod tests {
         let [name, of_enum] = ["s", "e"].map(ExportedName::from);
         let definitions = [
             Definition {
+                by_hand: vec![],
                 module: ModuleId::ROOT,
                 type_parameters: Vec::new(),
                 name: name.clone(),
@@ -1957,6 +1974,7 @@ mod tests {
                 },
             },
             Definition {
+                by_hand: vec![],
                 module: ModuleId::ROOT,
                 type_parameters: Vec::new(),
                 name: of_enum.clone(),
@@ -2006,6 +2024,7 @@ mod tests {
                     name: ExportedName::from("f"),
                     type_parameters: vec![],
                     functions: BTreeSet::new(),
+                    defaults: vec![],
                     receiver: None,
                     parameters: vec![],
                     locals: vec![],
@@ -2433,6 +2452,7 @@ mod tests {
         let of_struct = Type::Defined(TypeId(0), Vec::new());
         let [name, first, second, third] = ["s", "c", "b", "a"].map(ExportedName::from);
         let definitions = [Definition {
+            by_hand: vec![],
             module: ModuleId::ROOT,
             type_parameters: Vec::new(),
             name: name.clone(),
@@ -2514,6 +2534,7 @@ mod tests {
                 name: ExportedName::from("f"),
                 type_parameters: vec![],
                 functions: BTreeSet::new(),
+                defaults: vec![],
                 receiver: None,
                 parameters: vec![],
                 locals: vec![],
@@ -2567,6 +2588,7 @@ mod tests {
     fn when_lower_with_block_in_struct_literal_then_returns_the_call_before_it_stored() {
         let [name, field] = ["s", "a"].map(ExportedName::from);
         let definitions = [Definition {
+            by_hand: vec![],
             module: ModuleId::ROOT,
             type_parameters: Vec::new(),
             name: name.clone(),
@@ -2622,6 +2644,7 @@ mod tests {
                 name: ExportedName::from("f"),
                 type_parameters: vec![],
                 functions: BTreeSet::new(),
+                defaults: vec![],
                 receiver: None,
                 parameters: vec![],
                 locals: vec![],
@@ -2648,6 +2671,7 @@ mod tests {
         let of_struct = Type::Defined(TypeId(0), Vec::new());
         let name = ExportedName::from("s");
         let definitions = [Definition {
+            by_hand: vec![],
             module: ModuleId::ROOT,
             type_parameters: Vec::new(),
             name: name.clone(),
@@ -2670,6 +2694,7 @@ mod tests {
                 name: ExportedName::from("f"),
                 type_parameters: vec![],
                 functions: BTreeSet::new(),
+                defaults: vec![],
                 receiver: None,
                 parameters: vec![],
                 locals: vec![],
@@ -2777,6 +2802,7 @@ mod tests {
                     name: ExportedName::from("f"),
                     type_parameters: vec![],
                     functions: BTreeSet::new(),
+                    defaults: vec![],
                     receiver: None,
                     parameters: vec![LocalId(0)],
                     locals: vec![Local {
@@ -2818,6 +2844,7 @@ mod tests {
                     name: ExportedName::from("f"),
                     type_parameters: vec![],
                     functions: BTreeSet::new(),
+                    defaults: vec![],
                     receiver: None,
                     parameters: vec![],
                     locals: vec![Local {
@@ -2872,6 +2899,7 @@ mod tests {
                 name: ExportedName::from("f"),
                 type_parameters: vec![],
                 functions: BTreeSet::new(),
+                defaults: vec![],
                 receiver: None,
                 parameters: vec![first],
                 locals: [first, second, third]
@@ -3007,6 +3035,7 @@ mod tests {
                     name: ExportedName::from("f"),
                     type_parameters: vec![],
                     functions: BTreeSet::new(),
+                    defaults: vec![],
                     receiver: None,
                     parameters: vec![LocalId(0)],
                     locals: vec![Local {
@@ -3053,6 +3082,7 @@ mod tests {
                 name: ExportedName::from("f"),
                 type_parameters: vec![],
                 functions: BTreeSet::new(),
+                defaults: vec![],
                 receiver: None,
                 parameters: vec![],
                 locals: vec![],
@@ -3145,6 +3175,7 @@ mod tests {
                     name: ExportedName::from("f"),
                     type_parameters: vec![],
                     functions: BTreeSet::new(),
+                    defaults: vec![],
                     receiver: None,
                     parameters: vec![LocalId(0)],
                     locals: vec![Local {
@@ -3483,6 +3514,7 @@ mod tests {
                     name: ExportedName::from("f"),
                     type_parameters: vec![],
                     functions: BTreeSet::new(),
+                    defaults: vec![],
                     receiver: None,
                     parameters: vec![LocalId(0)],
                     locals: vec![Local {
@@ -3531,6 +3563,7 @@ mod tests {
                 name: ExportedName::from("f"),
                 type_parameters: vec![],
                 functions: BTreeSet::new(),
+                defaults: vec![],
                 receiver: None,
                 parameters: vec![first],
                 locals: ["a", "b"]
@@ -3673,6 +3706,7 @@ mod tests {
                     name: ExportedName::from("f"),
                     type_parameters: vec![],
                     functions: BTreeSet::new(),
+                    defaults: vec![],
                     receiver: None,
                     parameters: vec![],
                     locals: vec![Local {
@@ -3765,6 +3799,7 @@ mod tests {
                 name: ExportedName::from("f"),
                 type_parameters: vec![],
                 functions: BTreeSet::new(),
+                defaults: vec![],
                 receiver: None,
                 parameters: vec![LocalId(0)],
                 locals: vec![Local {
@@ -3863,6 +3898,7 @@ mod tests {
                 name: ExportedName::from("f"),
                 type_parameters: vec![],
                 functions: BTreeSet::new(),
+                defaults: vec![],
                 receiver: None,
                 parameters: vec![],
                 locals: vec![],
@@ -3975,6 +4011,7 @@ mod tests {
                         name: ExportedName::from("f"),
                         type_parameters: vec![],
                         functions: BTreeSet::new(),
+                        defaults: vec![],
                         receiver: None,
                         parameters: vec![first],
                         locals: ["a", "b"]
@@ -4022,6 +4059,7 @@ mod tests {
                 name: ExportedName::from("f"),
                 type_parameters: vec![],
                 functions: BTreeSet::new(),
+                defaults: vec![],
                 receiver: None,
                 parameters: vec![first],
                 locals: ["a", "a"]
@@ -4146,6 +4184,7 @@ mod tests {
                     name: ExportedName::from("f"),
                     type_parameters: vec![],
                     functions: BTreeSet::new(),
+                    defaults: vec![],
                     receiver: None,
                     parameters: vec![LocalId(0)],
                     locals: vec![Local {
@@ -4268,6 +4307,7 @@ mod tests {
                 name: ExportedName::from("f"),
                 type_parameters: vec![],
                 functions: BTreeSet::new(),
+                defaults: vec![],
                 receiver: None,
                 parameters: vec![],
                 locals: vec![],
@@ -4307,33 +4347,57 @@ mod tests {
     #[test]
     fn when_lower_with_lists_then_returns_literals_or_a_repetition() {
         let cases = [
-            ("let b = vec![1u8, 2];", "var b []uint8 = []uint8{1, 2}
-                _ = b"),
-            ("let b: Vec<u8> = vec![];", "var b []uint8 = []uint8{}
-                _ = b"),
-            ("let b: Vec<Vec<u8>> = Vec::new();", "var b [][]uint8 = [][]uint8{}
-                _ = b"),
-            ("let b = vec![1u8; a];", "var b []uint8 = slices.Repeat([]uint8{1}, int(a))
-                _ = b"),
-            ("let b = vec![1u8; 2];", "var b []uint8 = slices.Repeat([]uint8{1}, 2)
-                _ = b"),
-            ("let b = vec![a; { a = 1; a }];", "var value2 uint = a
+            (
+                "let b = vec![1u8, 2];",
+                "var b []uint8 = []uint8{1, 2}
+                _ = b",
+            ),
+            (
+                "let b: Vec<u8> = vec![];",
+                "var b []uint8 = []uint8{}
+                _ = b",
+            ),
+            (
+                "let b: Vec<Vec<u8>> = Vec::new();",
+                "var b [][]uint8 = [][]uint8{}
+                _ = b",
+            ),
+            (
+                "let b = vec![1u8; a];",
+                "var b []uint8 = slices.Repeat([]uint8{1}, int(a))
+                _ = b",
+            ),
+            (
+                "let b = vec![1u8; 2];",
+                "var b []uint8 = slices.Repeat([]uint8{1}, 2)
+                _ = b",
+            ),
+            (
+                "let b = vec![a; { a = 1; a }];",
+                "var value2 uint = a
                 var value uint
                 {
                 a = 1
                 value = a
                 }
                 var b []uint = slices.Repeat([]uint{value2}, int(value))
-                _ = b"),
-            ("let b = vec![v; a];", "var b [][]uint8 = cloneSlices(slices.Clone[[]uint8])(slices.Repeat([][]uint8{v}, int(a)))
-                _ = b"),
-            ("let b = vec![Some(v), { a = 1; None }];", "var option Option[[]uint8]
+                _ = b",
+            ),
+            (
+                "let b = vec![v; a];",
+                "var b [][]uint8 = cloneRepeated[[]uint8](slices.Clone[[]uint8], v, int(a))
+                _ = b",
+            ),
+            (
+                "let b = vec![Some(v), { a = 1; None }];",
+                "var option Option[[]uint8]
                 {
                 a = 1
                 option = None[[]uint8]()
                 }
                 var b []Option[[]uint8] = []Option[[]uint8]{Some(v), option}
-                _ = b"),
+                _ = b",
+            ),
         ];
         for (body, expected) in cases {
             let source = format!("fn f(v: Vec<u8>, mut a: usize) {{ {body} }}");

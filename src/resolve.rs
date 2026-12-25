@@ -15,7 +15,7 @@ use crate::modules::{ModuleId, Modules};
 use crate::names::ExportedName;
 use crate::primitive::{Ability, Derived, Float, Integer, Units};
 use crate::program::{
-    Content, Definition, DerivedMethod, Function, FunctionId, Held, Holder, Interface,
+    ByHand, Content, Definition, DerivedMethod, Function, FunctionId, Held, Holder, Interface,
     InterfaceMethod, Need, Needed, ParameterId, ParameterName, PassedFunctions, Passing, Position,
     Program, Storage, StoredField, TooManyParts, TraitId, Type, TypeId, TypeParameter,
 };
@@ -131,6 +131,7 @@ struct Items<'a> {
 struct Sharing {
     when_cloned: HashSet<TypeId>,
     when_compared: HashSet<TypeId>,
+    has_copies_cloned_by_hand: bool,
 }
 
 impl Sharing {
@@ -149,9 +150,21 @@ struct Declaration<'a> {
     parameters: Vec<BoundedParameter>,
     inside: Inside<'a>,
     derives: Vec<LibraryTrait>,
+    copying: Copying,
+    by_hand: BTreeMap<LibraryTrait, Vec<BoundedParameter>>,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Copying {
+    Whole,
+    InParts,
 }
 
 impl Declaration<'_> {
+    fn has(&self, implemented: LibraryTrait) -> bool {
+        self.derives.contains(&implemented) || self.by_hand.contains_key(&implemented)
+    }
+
     fn receiver_position(
         &self,
         arguments: &[Rc<Type>],
@@ -419,8 +432,34 @@ type Method<'a> = ((syntax::Receiver, Position), CalledFunction<'a>);
 struct WrittenImplementation<'a> {
     module: ModuleId,
     source: &'a syntax::Implementation,
-    implemented: Option<TraitId>,
+    implemented: Option<Implemented>,
     of: Implementor,
+}
+
+#[derive(Clone, Copy)]
+enum Implemented {
+    Trait(TraitId),
+    Library(LibraryTrait),
+}
+
+impl Implemented {
+    fn new(item: &NamedItem<'_>, arguments: &[syntax::Type]) -> Option<Self> {
+        match (item, arguments) {
+            (NamedItem::Trait(id), []) => Some(Implemented::Trait(*id)),
+            (NamedItem::Library(name), []) => {
+                let implemented = match name.as_str() {
+                    "Clone" | "std::clone::Clone" => LibraryTrait::Clone,
+                    "Copy" | "std::marker::Copy" => LibraryTrait::Copy,
+                    "Default" | "std::default::Default" => LibraryTrait::Default,
+                    "Eq" | "std::cmp::Eq" => LibraryTrait::Eq,
+                    "PartialEq" | "std::cmp::PartialEq" => LibraryTrait::PartialEq,
+                    _ => return None,
+                };
+                Some(Implemented::Library(implemented))
+            }
+            _ => None,
+        }
+    }
 }
 
 struct Conversion<'a> {
@@ -433,12 +472,13 @@ struct Conversion<'a> {
 enum Belonging {
     Type(ModuleId, syntax::Visibility),
     Trait(TraitId),
+    Library(LibraryTrait),
 }
 
 impl Belonging {
     fn implemented(&self) -> Option<TraitId> {
         match self {
-            Belonging::Type(..) => None,
+            Belonging::Type(..) | Belonging::Library(_) => None,
             Belonging::Trait(id) => Some(*id),
         }
     }
@@ -549,7 +589,24 @@ pub(crate) fn resolve(modules: &Modules) -> Result<Program, Error> {
     let declarations = declarations
         .map(|(module, definition)| {
             let types = types.at(*module);
-            let derives = derived(&definition.derives)?;
+            let derives = derived(definition.derives.iter().flatten())?;
+            let attribute = |sought: &str| {
+                let attributes = &definition.derives;
+                let attributes = attributes
+                    .iter()
+                    .map(|derives| derives.iter().any(|derive| derive.text == sought));
+                attributes
+                    .zip(0..)
+                    .find_map(|(is_there, index)| is_there.then_some(index))
+            };
+            let copying = match (attribute("Copy"), attribute("Clone")) {
+                (Some(copy), Some(clone))
+                    if copy <= clone && definition.generics.parameters.is_empty() =>
+                {
+                    Copying::Whole
+                }
+                _ => Copying::InParts,
+            };
             let parameters = generics::parameters(types, bounds(&[&definition.generics])?, &[])?;
             let types = Types {
                 parameters: &parameters,
@@ -595,6 +652,8 @@ pub(crate) fn resolve(modules: &Modules) -> Result<Program, Error> {
                 parameters,
                 inside,
                 derives,
+                copying,
+                by_hand: BTreeMap::new(),
             })
         })
         .collect::<Result<Vec<_>, _>>()?;
@@ -616,6 +675,8 @@ pub(crate) fn resolve(modules: &Modules) -> Result<Program, Error> {
     let boxed = cycles(&declarations, defined).into_iter();
     let boxed: HashSet<(TypeId, usize)> =
         boxed.map(|closing| (closing.of, closing.field)).collect();
+    let implementations = associated::implementations(types, &source)?;
+    let by_hand = associated::by_hand(&declarations, &implementations)?;
     let declarations = declarations.into_iter().zip(0..);
     let declarations = declarations.map(|(declaration, id)| {
         let inside = match declaration.inside {
@@ -637,18 +698,24 @@ pub(crate) fn resolve(modules: &Modules) -> Result<Program, Error> {
         };
         Declaration {
             inside,
+            by_hand: by_hand.get(&TypeId(id)).cloned().unwrap_or_default(),
             ..declaration
         }
     });
     let declarations: Vec<Declaration<'_>> = declarations.collect();
+    let has_copies_cloned_by_hand = declarations.iter().any(|declaration| {
+        declaration.by_hand.contains_key(&LibraryTrait::Clone)
+            && declaration.has(LibraryTrait::Copy)
+    });
     let sharing = Sharing {
         when_cloned: sharing(&declarations, Derived::Clone),
         when_compared: sharing(&declarations, Derived::Equality),
+        has_copies_cloned_by_hand,
     };
     let traits = associated::traits(types)?;
-    let implementations = associated::implementations(types, &source)?;
-    let associated = associated::functions(types, &declarations, &traits, &implementations)?;
-    let by_functions = associated.iter().filter_map(|(_, associated)| {
+    let associated_functions =
+        associated::functions(types, &declarations, &traits, &implementations)?;
+    let by_functions = associated_functions.iter().filter_map(|(_, associated)| {
         let Associated { owner, .. } = associated;
         match owner.receiver? {
             (_, Position::FirstParameter) => Some((owner.of.ty, owner.belonging.implemented()?)),
@@ -695,7 +762,7 @@ pub(crate) fn resolve(modules: &Modules) -> Result<Program, Error> {
     });
     let variants = variants.collect();
 
-    let first = FunctionId(associated.len());
+    let first = FunctionId(associated_functions.len());
     let conversions = associated::conversions(types, &declarations, first, &source)?;
     let names = names.map(|(name, line)| ((None, name), line));
     let fields = declarations.iter().zip(0..).flat_map(|(declaration, id)| {
@@ -710,7 +777,7 @@ pub(crate) fn resolve(modules: &Modules) -> Result<Program, Error> {
         let name = conversion.function.header.name.clone();
         ((None, name), conversion.source.signature.name.line)
     });
-    let functions = associated.iter().map(|(source, associated)| {
+    let functions = associated_functions.iter().map(|(source, associated)| {
         let Associated {
             owner, function, ..
         } = associated;
@@ -724,7 +791,7 @@ pub(crate) fn resolve(modules: &Modules) -> Result<Program, Error> {
     let names = names.chain(fields).chain(functions).chain(converting);
     let names: Vec<((Option<TypeId>, ExportedName), usize)> = names.collect();
 
-    let ids = (associated.len() + conversions.len()..).map(FunctionId);
+    let ids = (associated_functions.len() + conversions.len()..).map(FunctionId);
     let declared = source.functions.iter().zip(ids);
     let declared = declared
         .map(|(&(module, function), id)| {
@@ -753,7 +820,7 @@ pub(crate) fn resolve(modules: &Modules) -> Result<Program, Error> {
         });
     let by_result = conversions.iter();
     let by_result = by_result.map(|conversion| (conversion.into, conversion));
-    let by_name = associated.iter().map(|(source, associated)| {
+    let by_name = associated_functions.iter().map(|(source, associated)| {
         let name = source.signature.name.text.as_str();
         ((associated.owner.of.ty, name), associated)
     });
@@ -761,7 +828,10 @@ pub(crate) fn resolve(modules: &Modules) -> Result<Program, Error> {
     let implementors = implementors.filter_map(
         |WrittenImplementation {
              implemented, of, ..
-         }| { Some(((*implemented)?, of)) },
+         }| match implemented {
+            Some(Implemented::Trait(id)) => Some((*id, of)),
+            Some(Implemented::Library(_)) | None => None,
+        },
     );
     let items = Items {
         types,
@@ -786,7 +856,7 @@ pub(crate) fn resolve(modules: &Modules) -> Result<Program, Error> {
         let header = &conversion.function.header;
         inference::function(&items, itself, header, &conversion.source)
     });
-    let associated = associated.iter().map(|(source, associated)| {
+    let associated = associated_functions.iter().map(|(source, associated)| {
         let Associated {
             owner,
             function,
@@ -804,6 +874,24 @@ pub(crate) fn resolve(modules: &Modules) -> Result<Program, Error> {
         let itself = Itself::Implementor(method.receiver);
         inference::function(&items, itself, &method.header, &source)?;
     }
+    let written_by_hand = associated_functions.iter().filter_map(|(_, associated)| {
+        let Owner {
+            belonging: Belonging::Library(library),
+            of,
+            receiver: Some((_, position)),
+        } = &associated.owner
+        else {
+            return None;
+        };
+        let by_hand = ByHand {
+            derived: library.derived()?,
+            function: associated.function.id,
+            position: *position,
+            parameters: of.arguments.iter().flat_map(|ty| ty.mentioned()).collect(),
+        };
+        Some((of.ty, by_hand))
+    });
+    let written_by_hand = grouped(written_by_hand);
     let functions = associated.chain(converting).chain(functions);
     let resolved = functions.collect::<Result<Vec<_>, _>>()?;
     let held = resolved.iter().flat_map(|resolved| &resolved.held);
@@ -826,8 +914,7 @@ pub(crate) fn resolve(modules: &Modules) -> Result<Program, Error> {
             parameters: &declaration.parameters,
         };
         let methods = declaration.derives.iter().filter_map(|written| {
-            let mut derived = [Derived::Clone, Derived::Equality].into_iter();
-            let derived = derived.find(|derived| LibraryTrait::from(*derived) == *written)?;
+            let derived = written.derived()?;
             let fields = declaration.fields().into_iter();
             let used = fields.flat_map(|field| context.with_functions(derived, &field.ty));
             let functions: BTreeSet<ParameterId> = used.collect();
@@ -843,8 +930,8 @@ pub(crate) fn resolve(modules: &Modules) -> Result<Program, Error> {
         methods.collect::<Vec<_>>()
     });
     let methods: Vec<Vec<DerivedMethod>> = methods.collect();
-    let definitions = declarations.into_iter().zip(methods);
-    let definitions = definitions.map(|(declaration, methods)| {
+    let definitions = declarations.into_iter().zip(methods).zip((0..).map(TypeId));
+    let definitions = definitions.map(|((declaration, methods), id)| {
         let fields = |fields: Vec<Field>| {
             let fields = fields.into_iter();
             fields.map(|field| (field.stored.name, field.ty)).collect()
@@ -869,6 +956,7 @@ pub(crate) fn resolve(modules: &Modules) -> Result<Program, Error> {
             name: declaration.name,
             type_parameters: parameters.map(TypeParameter::from).collect(),
             content,
+            by_hand: written_by_hand.get(&id).cloned().unwrap_or_default(),
         }
     });
     let holding = holders.iter().zip(lines);
@@ -1045,8 +1133,9 @@ fn repeated<Name: Eq + Hash>(
     taken.err()
 }
 
-fn derived(derives: &[syntax::Name]) -> Result<Vec<LibraryTrait>, Error> {
-    let derives = derives.iter().filter(|derive| derive.text != "Default");
+fn derived<'a>(
+    derives: impl Iterator<Item = &'a syntax::Name>,
+) -> Result<Vec<LibraryTrait>, Error> {
     let known = derives.map(|derive| {
         LibraryTrait::new(&derive.text).ok_or_else(|| Error {
             line: derive.line,
@@ -1178,8 +1267,11 @@ fn with_functions(
             .filter(|(parameter, derived)| known.contains(&(Node(of, *parameter), *derived)));
         let functions: PassedFunctions = functions.collect();
         let is_of_interface = resolved.method.is_some_and(|method| method.is_of_interface);
-        match functions.first() {
-            Some((parameter, derived)) if is_of_interface => {
+        let other = functions.iter().find(|(_, derived)| {
+            is_of_interface || resolved.by_hand.is_some_and(|by_hand| by_hand != *derived)
+        });
+        match other {
+            Some((parameter, derived)) => {
                 let name = resolved.parameters[parameter.0].name.written().to_string();
                 let construct = match derived {
                     Derived::Clone => "clone in a trait function of",
@@ -1189,7 +1281,7 @@ fn with_functions(
                 let line = resolved.line;
                 Err(Error { line, reason })
             }
-            _ => Ok((resolved.build)(functions)),
+            None => Ok((resolved.build)(functions)),
         }
     });
     functions.collect()
@@ -1198,6 +1290,12 @@ fn with_functions(
 fn sharing(declarations: &[Declaration<'_>], derived: Derived) -> HashSet<TypeId> {
     let ids = (0..).map(TypeId);
     let needs = declarations.iter().zip(ids).flat_map(|(declaration, id)| {
+        if declaration.by_hand.contains_key(&derived.into()) {
+            return vec![(Need::Storage, Need::Definition(id))];
+        }
+        if derived == Derived::Clone && declaration.copying == Copying::Whole {
+            return Vec::new();
+        }
         let fields = declaration.fields().into_iter();
         let needs = fields.flat_map(|field| field.ty.needs(derived));
         needs
@@ -1570,6 +1668,7 @@ mod tests {
                 name: ExportedName::from("f"),
                 type_parameters: vec![],
                 functions: BTreeSet::new(),
+                defaults: vec![],
                 receiver: None,
                 parameters: vec![LocalId(0)],
                 locals: vec![Local {
@@ -2126,6 +2225,7 @@ mod tests {
         let inner = TypeId(1);
         let expected = [
             Definition {
+                by_hand: vec![],
                 module: ModuleId::ROOT,
                 type_parameters: Vec::new(),
                 name: ExportedName::from("S"),
@@ -2157,6 +2257,7 @@ mod tests {
                 },
             },
             Definition {
+                by_hand: vec![],
                 module: ModuleId::ROOT,
                 type_parameters: Vec::new(),
                 name: ExportedName::from("Inner"),
@@ -2193,6 +2294,7 @@ mod tests {
             ("G", Content::Units(Units::InOrder(vec![]))),
         ];
         let expected = contents.map(|(text, content)| Definition {
+            by_hand: vec![],
             module: ModuleId::ROOT,
             type_parameters: Vec::new(),
             name: name(text),

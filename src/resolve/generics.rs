@@ -26,6 +26,7 @@ pub(super) enum LibraryTrait {
     Clone,
     Copy,
     Debug,
+    Default,
     Eq,
     Hash,
     Ord,
@@ -42,6 +43,7 @@ impl LibraryTrait {
             "Clone" => Some(LibraryTrait::Clone),
             "Copy" => Some(LibraryTrait::Copy),
             "Debug" => Some(LibraryTrait::Debug),
+            "Default" => Some(LibraryTrait::Default),
             "Eq" => Some(LibraryTrait::Eq),
             "Hash" => Some(LibraryTrait::Hash),
             "Ord" => Some(LibraryTrait::Ord),
@@ -50,6 +52,20 @@ impl LibraryTrait {
             "Send" => Some(LibraryTrait::Send),
             "Sized" => Some(LibraryTrait::Sized),
             "Sync" => Some(LibraryTrait::Sync),
+            _ => None,
+        }
+    }
+
+    pub(super) fn derived(self) -> Option<Derived> {
+        let mut derived = [Derived::Clone, Derived::Equality].into_iter();
+        derived.find(|derived| LibraryTrait::from(*derived) == self)
+    }
+
+    pub(super) fn method(self) -> Option<&'static str> {
+        match self {
+            LibraryTrait::Clone => Some("clone"),
+            LibraryTrait::Default => Some("default"),
+            LibraryTrait::PartialEq => Some("eq"),
             _ => None,
         }
     }
@@ -95,11 +111,6 @@ impl BoundedParameter {
 
     pub(super) fn is(&self, bound: LibraryTrait) -> bool {
         self.bounds.iter().any(|written| written.includes(bound))
-    }
-
-    fn needs_function(&self, derived: Derived) -> bool {
-        let is_plain = derived == Derived::Clone && self.is(LibraryTrait::Copy);
-        self.constraint.ability == Ability::Any && !is_plain
     }
 
     fn with(mut self, bound: Meaning) -> Self {
@@ -176,8 +187,8 @@ fn meaning(types: Types<'_>, of: &ParameterName, bound: &syntax::Bound) -> Resul
             Ok(Meaning::Library(LibraryTrait::Calculated))
         }
         (library, []) => match LibraryTrait::new(library) {
+            Some(LibraryTrait::Default) | None => unsupported("bound"),
             Some(bound) => Ok(Meaning::Library(bound)),
-            None => unsupported("bound"),
         },
         _ => unsupported("bound"),
     }
@@ -522,7 +533,10 @@ impl Context<'_> {
             | Type::Result(..)
             | Type::Unit
             | Type::Tuple(_) => true,
-            Type::Defined(id, _) => !self.sharing.when_compared.contains(id),
+            Type::Defined(id, _) => {
+                let mut derived = [Derived::Clone, Derived::Equality].into_iter();
+                derived.all(|derived| !self.sharing.of(derived).contains(id))
+            }
             Type::Parameter(id) => self.parameters[id.0].constraint.ability > Ability::Any,
             Type::MutableReference(_)
             | Type::Vec(_)
@@ -537,19 +551,33 @@ impl Context<'_> {
         }
     }
 
+    pub(super) fn needs_function(self, derived: Derived, parameter: &BoundedParameter) -> bool {
+        let is_plain = derived == Derived::Clone
+            && parameter.is(LibraryTrait::Copy)
+            && !self.sharing.has_copies_cloned_by_hand;
+        parameter.constraint.ability == Ability::Any && !is_plain
+    }
+
     pub(super) fn with_functions(self, derived: Derived, ty: &Type) -> HashSet<ParameterId> {
         match (ty, derived) {
             (Type::Parameter(id), _) => {
-                let needs = self.parameters[id.0].needs_function(derived);
+                let needs = self.needs_function(derived, &self.parameters[id.0]);
                 needs.then_some(*id).into_iter().collect()
             }
             (Type::Reference(_) | Type::Slice(_), Derived::Clone) => HashSet::new(),
             (Type::Defined(id, arguments), _) => {
-                let parameters = &self.declarations[id.0].parameters;
-                let arguments = arguments.iter().zip(parameters);
-                let arguments = arguments
-                    .filter(|(_, parameter)| parameter.needs_function(derived))
-                    .flat_map(|(ty, _)| self.with_functions(derived, ty));
+                let Declaration {
+                    parameters,
+                    by_hand,
+                    ..
+                } = &self.declarations[id.0];
+                let by_hand = by_hand.get(&derived.into());
+                let arguments = arguments.iter().zip(parameters).enumerate();
+                let arguments = arguments.filter(|(index, (_, parameter))| {
+                    self.needs_function(derived, parameter)
+                        && by_hand.is_none_or(|bounded| bounded[*index].is(derived.into()))
+                });
+                let arguments = arguments.flat_map(|(_, (ty, _))| self.with_functions(derived, ty));
                 arguments.collect()
             }
             _ => {
@@ -919,7 +947,6 @@ mod tests {
     #[test]
     fn when_resolve_with_other_type_arguments_than_expected_then_returns_types_with_its_line() {
         let cases = [
-            "a.g();",
             "P::g(a);",
             "let b: P<bool> = a;",
             "let b: P<bool> = P::new(1);",

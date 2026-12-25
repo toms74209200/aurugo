@@ -1,0 +1,1 @@
+line 10: unsupported: function by hand of a library trait `clone_from`

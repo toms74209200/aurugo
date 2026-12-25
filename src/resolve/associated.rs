@@ -1,13 +1,13 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use crate::error::{Error, Reason};
 use crate::names::ExportedName;
-use crate::program::{FunctionId, Position, TraitId, Type, TypeId};
-use crate::resolve::generics::{BoundedParameter, bounds, grouped};
+use crate::program::{FunctionId, ParameterId, Position, TraitId, Type, TypeId};
+use crate::resolve::generics::{BoundedParameter, LibraryTrait, bounds, grouped};
 use crate::resolve::names::{NamedItem, Names, Namespace};
 use crate::resolve::{
     AllItems, Associated, Belonging, Conversion, Declaration, DeclaredFunction, DeclaredMethod,
-    DeclaredTrait, Header, Implementor, Own, Owner, Signature, Source, Types,
+    DeclaredTrait, Header, Implemented, Implementor, Own, Owner, Signature, Source, Types,
     WrittenImplementation, WrittenMethod, WrittenTrait, generics, repeated, ty, value_type,
     without_mutable,
 };
@@ -25,10 +25,12 @@ pub(super) fn written<'a>(
         let NamedItem::Defined(of) = item(&implementation.of) else {
             return None;
         };
-        match implementation.implemented.as_ref().map(item) {
-            None => Some((of, None, implementation)),
-            Some(NamedItem::Trait(id)) => Some((of, Some(id), implementation)),
-            Some(_) => None,
+        let Some(implemented) = &implementation.implemented else {
+            return Some((of, None, implementation));
+        };
+        match Implemented::new(&item(implemented), &implemented.arguments)? {
+            Implemented::Trait(id) => Some((of, Some(id), implementation)),
+            Implemented::Library(_) => Some((of, None, implementation)),
         }
     });
     let implementations: Vec<_> = implementations.collect();
@@ -171,9 +173,25 @@ pub(super) fn implementations<'a>(
         };
         let implemented = source.implemented.as_ref();
         let implemented = implemented.map(|syntax::NamedType { name, arguments }| {
-            match (types.item(name), arguments.as_slice()) {
-                (NamedItem::Trait(id), []) => Ok(id),
-                _ => Err(unsupported("impl of", name)),
+            let implemented = Implemented::new(&types.item(name), arguments);
+            let implemented = implemented.ok_or_else(|| unsupported("impl of", name))?;
+            let Implemented::Library(library) = implemented else {
+                return Ok(implemented);
+            };
+            let functions = source.functions.iter();
+            let functions = functions.map(|function| &function.item.signature.name);
+            let mut others = functions.filter(|function| library.method() != Some(&function.text));
+            match others.next() {
+                None if library.method().is_some() && source.functions.is_empty() => {
+                    Err(unsupported("impl of", name))
+                }
+                None => Ok(implemented),
+                Some(other) => {
+                    let construct = "function by hand of a library trait";
+                    let (line, name) = (other.line, other.text.clone());
+                    let reason = Reason::Meaning { construct, name };
+                    Err(Error { line, reason })
+                }
             }
         });
         let implemented = implemented.transpose()?;
@@ -200,6 +218,51 @@ pub(super) fn implementations<'a>(
     implementations.collect()
 }
 
+pub(super) fn by_hand(
+    declarations: &[Declaration<'_>],
+    implementations: &[WrittenImplementation<'_>],
+) -> Result<HashMap<TypeId, BTreeMap<LibraryTrait, Vec<BoundedParameter>>>, Error> {
+    let implementations = implementations.iter().filter_map(|implementation| {
+        let WrittenImplementation {
+            source,
+            implemented,
+            of,
+            ..
+        } = implementation;
+        let Some(Implemented::Library(library)) = implemented else {
+            return None;
+        };
+        let declared = declarations[of.ty.0].parameters.iter();
+        let parameters = declared.zip(&of.arguments).map(|(declared, argument)| {
+            let Type::Parameter(id) = argument.as_ref() else {
+                return None;
+            };
+            let parameter = &of.parameters[id.0];
+            let has_no_more = parameter.constraint.ability <= declared.constraint.ability
+                && parameter.constraint.traits == declared.constraint.traits;
+            has_no_more.then(|| parameter.clone())
+        });
+        let parameters: Option<Vec<BoundedParameter>> = parameters.collect();
+        let mentioned = of.arguments.iter().flat_map(|ty| ty.mentioned());
+        let mentioned: HashSet<ParameterId> = mentioned.collect();
+        let parameters = parameters.filter(|parameters| mentioned.len() == parameters.len());
+        Some(match parameters {
+            Some(parameters) => Ok((of.ty, (*library, parameters))),
+            None => {
+                let construct = "impl of a library trait for some instances of";
+                let line = source.of.name.line;
+                let name = source.of.name.to_string();
+                let reason = Reason::Meaning { construct, name };
+                Err(Error { line, reason })
+            }
+        })
+    });
+    let implementations = implementations.collect::<Result<Vec<_>, _>>()?;
+    let by_hand = grouped(implementations).into_iter();
+    let by_hand = by_hand.map(|(ty, implemented)| (ty, implemented.into_iter().collect()));
+    Ok(by_hand.collect())
+}
+
 pub(super) fn functions<'a>(
     types: Types<'_>,
     declarations: &[Declaration<'_>],
@@ -213,7 +276,11 @@ pub(super) fn functions<'a>(
             implemented,
             of,
         } = implementation;
-        let (module, implemented) = (*module, *implemented);
+        let module = *module;
+        let of_trait = match implemented {
+            Some(Implemented::Trait(id)) => Some(*id),
+            Some(Implemented::Library(_)) | None => None,
+        };
         let Implementor { ty, arguments, .. } = of;
         let own = Some(Own { ty: *ty, arguments });
         let types = Types {
@@ -222,7 +289,7 @@ pub(super) fn functions<'a>(
         };
         let declaration = &declarations[ty.0];
 
-        let names = implemented.into_iter();
+        let names = of_trait.into_iter();
         let names = names.flat_map(|TraitId(id)| &types.written_traits[id].methods);
         let names = names.map(|method| (method.source.signature.name.text.as_str(), method));
         let names: HashMap<&str, &WrittenMethod<'_>> = names.collect();
@@ -232,7 +299,8 @@ pub(super) fn functions<'a>(
                 item: function,
             } = function;
             let belonging = match implemented {
-                Some(id) => Belonging::Trait(id),
+                Some(Implemented::Trait(id)) => Belonging::Trait(*id),
+                Some(Implemented::Library(library)) => Belonging::Library(*library),
                 None => Belonging::Type(module, *visibility),
             };
             let (signature, body) = (&function.signature, &function.body);
@@ -246,7 +314,7 @@ pub(super) fn functions<'a>(
         let replaced = implementation.functions.iter();
         let replaced = replaced.map(|function| function.item.signature.name.text.as_str());
         let replaced: HashSet<&str> = replaced.collect();
-        let provided = implemented.into_iter().flat_map(|id| {
+        let provided = of_trait.into_iter().flat_map(|id| {
             let methods = traits[id.0].methods.iter();
             methods.map(move |method| (id, method))
         });
@@ -733,6 +801,113 @@ mod tests {
             let names: Vec<String> = names.collect();
             let from = names.len() - expected.len();
             assert_eq!(names[from..], expected[..], "{source}");
+        }
+    }
+
+    #[test]
+    fn when_functions_with_impl_by_hand_then_returns_names_beside_those_of_traits() {
+        let cases = [
+            ("struct S;", "", vec!["Clone", "Eq"]),
+            ("enum S { A }", "", vec!["Clone", "Eq"]),
+            ("enum S { A(u8) }", "", vec!["SClone", "SEq"]),
+            ("struct S { clone: u8 }", "", vec!["GetClone", "Eq"]),
+            (
+                "struct S;",
+                "trait T { fn clone(&self); } impl T for S { fn clone(&self) {} }",
+                vec!["Clone", "Eq", "TClone"],
+            ),
+            (
+                "struct S;",
+                "trait T { fn eq(&self); } impl T for S { fn eq(&self) {} }",
+                vec!["Clone", "Eq", "TEq"],
+            ),
+        ];
+        for (definition, items, expected) in cases {
+            let source = format!(
+                "{definition} impl Clone for S {{ fn clone(&self) -> S {{ loop {{}} }} }} impl Eq for S {{}}
+                impl std::cmp::PartialEq for S {{ fn eq(&self, a: &Self) -> bool {{ true }} }} {items}"
+            );
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
+            let functions = program.functions.iter();
+            let names = functions.map(|function| function.name.to_string());
+            assert_eq!(names.collect::<Vec<_>>(), expected, "{source}");
+        }
+    }
+
+    #[test]
+    fn when_resolve_with_unsupported_impl_by_hand_then_returns_what_with_its_line() {
+        let other = "function by hand of a library trait";
+        let instances = "impl of a library trait for some instances of";
+        let cases = [
+            ("impl\nClone for S {}", "impl of", "Clone"),
+            ("impl\nPartialEq for S {}", "impl of", "PartialEq"),
+            (
+                "impl Clone for S { fn clone(&self) -> S { S }\nfn clone_from(&mut self, a: &S) {} }",
+                other,
+                "clone_from",
+            ),
+            (
+                "impl PartialEq for S {\nfn ne(&self, a: &S) -> bool { true } fn eq(&self, a: &S) -> bool { true } }",
+                other,
+                "ne",
+            ),
+            (
+                "impl\nPartialEq<u8> for S { fn eq(&self, a: &u8) -> bool { true } }",
+                "impl of",
+                "PartialEq",
+            ),
+            ("impl\nHash for S { fn hash(&self) {} }", "impl of", "Hash"),
+            (
+                "impl Clone for\nP<u8, u8> { fn clone(&self) -> Self { loop {} } }",
+                instances,
+                "P",
+            ),
+            (
+                "impl<X> Clone for\nP<X, X> { fn clone(&self) -> Self { loop {} } }",
+                instances,
+                "P",
+            ),
+            (
+                "impl<X: Ord, Y> Clone for\nP<X, Y> { fn clone(&self) -> Self { loop {} } }",
+                instances,
+                "P",
+            ),
+            (
+                "trait T {} impl<X: T, Y> Copy for\nP<X, Y> {}",
+                instances,
+                "P",
+            ),
+            (
+                "impl<X: Clone, Y> PartialEq for P<X, Y> {\nfn eq(&self, a: &Self) -> bool { self.x.clone(); true } }",
+                "clone in a trait function of",
+                "X",
+            ),
+            (
+                "impl<X: Clone, Y> Clone for P<X, Y> { fn clone(&self) -> Self { loop {} } }
+                fn f(a: P<S, u8>, b: P<u8, S>) { b.clone();\na.clone(); }",
+                "clone of",
+                "S",
+            ),
+            (
+                "impl Clone for S { fn clone(&self) -> S { S } } fn f(\na: HashMap<S, u8>) {}",
+                "key of a HashMap",
+                "S",
+            ),
+            (
+                "impl PartialEq for S { fn eq(&self, a: &S) -> bool { true } } fn f(\na: HashMap<S, u8>) {}",
+                "key of a HashMap",
+                "S",
+            ),
+        ];
+        for (items, construct, name) in cases {
+            let source = format!(
+                "use std::collections::HashMap; struct S; struct P<X, Y> {{ x: X, y: Y }} {items}"
+            );
+            let line = source.lines().count();
+            let name = name.to_string();
+            let reason = Reason::Meaning { construct, name };
+            let found = resolve(&parse(0, &source).unwrap().items.into());
+            assert_eq!(found, Err(Error { line, reason }), "{source}");
         }
     }
 
