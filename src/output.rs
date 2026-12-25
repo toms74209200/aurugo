@@ -325,6 +325,23 @@ mod tests {
     }
 
     #[test]
+    fn when_plan_with_unreadable_file_that_is_not_go_then_returns_nothing_to_remove() {
+        let root = Root::new(OsStr::new("a.rs"), Path::new("/src"), Path::new("/out"));
+        let translation = Translation {
+            shared: Vec::new(),
+            own: Vec::new(),
+        };
+        let present = ["notes.txt", "go", ".go"].map(OsString::from);
+        let look = |path: &Path| Err(Box::<dyn std::error::Error>::from(path.to_str().unwrap()));
+        let plan = translation.plan(&root, present.into(), look).unwrap();
+        let expected = Plan {
+            written: Vec::new(),
+            removed: Vec::new(),
+        };
+        assert_eq!(plan, expected);
+    }
+
+    #[test]
     fn when_display_with_taken_place_then_returns_both_origins() {
         let of = |name| {
             let origin = Origin::Module(ModulePath::from("b"));

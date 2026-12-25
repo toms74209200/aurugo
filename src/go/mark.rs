@@ -138,7 +138,7 @@ mod tests {
 
     #[test]
     fn when_of_with_marked_file_then_returns_its_mark() {
-        let text = format!("{}.rs", RandomState::new().hash_one("name"));
+        let text = format!("{}` of `b`.rs", RandomState::new().hash_one("name"));
         let root = Root(text.clone());
         let of = |origin| {
             let root = root.clone();
