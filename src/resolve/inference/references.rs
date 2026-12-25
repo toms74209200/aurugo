@@ -552,6 +552,12 @@ mod tests {
                 "a: &mut L",
                 "let b =\n&mut a.n.m;",
             ),
+            (
+                "reference to a field through which a struct contains itself",
+                "&mut",
+                "a: &mut Box<L>",
+                "let b =\n&mut a.n.m;",
+            ),
             ("loop over", "&mut", "a: &mut Vec<u8>", "for b in\na {}"),
         ];
         for (construct, name, parameters, body) in cases {
@@ -840,11 +846,13 @@ mod tests {
             "let b = &mut *Box::new(1); *b = 2;",
             "let O::A(b) = a; **b = 1;",
             "let L { n } = l; n.m = 1;",
+            "let b = &mut *t.p.1; *b = 1;",
         ];
         for body in cases {
             let source = format!(
                 "enum O {{ A(Box<u8>) }} struct M {{ l: Option<&'static L>, m: u8 }} struct L {{ n: Box<M> }}
-                fn u(a: &mut u8) {{}} fn f(a: &mut O, l: &mut L) {{ {body} }}"
+                struct T {{ p: (Option<&'static T>, Box<u8>) }}
+                fn u(a: &mut u8) {{}} fn f(a: &mut O, l: &mut L, t: &mut T) {{ {body} }}"
             );
             let program = resolve(&parse(0, &source).unwrap().items.into());
             assert_eq!(program.err(), None, "{body}");
