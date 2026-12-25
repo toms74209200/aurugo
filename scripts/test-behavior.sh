@@ -9,6 +9,8 @@ done
 cargo build --quiet || exit 2
 work=$(mktemp -d) || exit 2
 trap 'rm -rf "$work"' EXIT
+scripts/go-cache.sh "$work/go-build" || exit 2
+export GOCACHE="$work/go-build"
 result=0
 for fixture in tests/fixtures/*/; do
 	name=$(basename "$fixture")
@@ -33,7 +35,7 @@ for fixture in tests/fixtures/*/; do
 		echo "$unformatted"
 		result=1
 	fi
-	if ! (cd "$dir" && go run . >actual.txt 2>actual_errors.txt); then
+	if ! { go build -C "$dir" -ldflags='-s -w' -o actual . && "$dir/actual" >"$dir/actual.txt"; } 2>"$dir/actual_errors.txt"; then
 		echo "FAIL $name: the Go program does not build or run"
 		cat "$dir/actual_errors.txt"
 		result=1

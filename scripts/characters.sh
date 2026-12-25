@@ -10,6 +10,7 @@ trap 'rm -rf "$work"' EXIT
 cp -r "$(go env GOROOT)/src/vendor/golang.org/x/text" "$work/text" || exit 2
 cp -r "$root/scripts/characters" "$work/text/" || exit 2
 printf 'module golang.org/x/text\n\ngo 1.27\n' >"$work/text/go.mod" || exit 2
-(cd "$work/text" && go run ./characters) >"$work/characters.rs" || exit 2
+go build -C "$work/text" -o "$work/characters" ./characters || exit 2
+"$work/characters" >"$work/characters.rs" || exit 2
 rustfmt --edition 2024 "$work/characters.rs" || exit 2
 cat "$work/characters.rs"

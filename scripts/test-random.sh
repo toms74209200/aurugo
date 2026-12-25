@@ -35,7 +35,7 @@ results_of_go() {
 	cp tests/random/trace.go "$1/source/shown.go" "$1/go/sample/" || return 2
 	printf 'module fixture\n\ngo 1.27\n' >"$1/go/go.mod" || return 2
 	sed -i 's/^\treturn traced$/\treturn Traced(call, traced)/' "$1/go/sample/sample.go" || return 2
-	if ! (cd "$1/go" && go run . >"$1/actual.txt"); then
+	if ! { go build -C "$1/go" -ldflags='-s -w' -o run . && "$1/go/run" >"$1/actual.txt"; }; then
 		echo "FAIL the Go program does not build or run"
 		return 1
 	fi
@@ -72,6 +72,8 @@ work=$(mktemp -d) || exit 2
 programs=()
 trap stop EXIT
 trap 'exit 2' INT TERM
+scripts/go-cache.sh "$work/go-build" || exit 2
+export GOCACHE="$work/go-build"
 for part in 0 1 2 3; do
 	compare "$work/$part" "$seed$part" >"$work/$part.txt" 2>&1 &
 	programs+=($!)
