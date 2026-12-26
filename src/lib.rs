@@ -20,6 +20,7 @@ mod parse;
 mod primitive;
 mod program;
 mod resolve;
+mod sizes;
 mod sources;
 mod spelling;
 mod syntax;

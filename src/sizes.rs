@@ -1,50 +1,39 @@
-use crate::program::{Content, Definition, Type};
+use crate::program::{Content, Definition, ParameterId, Type};
 
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub(super) enum Size {
-    None(Inhabited),
-    OfParameter,
+#[derive(Clone, Copy, PartialEq)]
+enum InRust {
+    Never,
+    None,
     Some,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub(super) enum Inhabited {
-    Yes,
-    No,
+pub(crate) enum Element {
+    WithoutSize,
+    WithSize,
+    OfParameter,
 }
 
-fn of_all(parts: impl IntoIterator<Item = Size>) -> Size {
-    let nothing = Size::None(Inhabited::Yes);
-    parts
-        .into_iter()
-        .fold(nothing, |size, part| match (size, part) {
-            (Size::Some, _) | (_, Size::Some) => Size::Some,
-            (Size::OfParameter, _) | (_, Size::OfParameter) => Size::OfParameter,
-            (Size::None(Inhabited::No), _) | (_, Size::None(Inhabited::No)) => {
-                Size::None(Inhabited::No)
-            }
-            (Size::None(Inhabited::Yes), Size::None(Inhabited::Yes)) => nothing,
-        })
+fn of_all(parts: impl Iterator<Item = InRust>) -> InRust {
+    parts.fold(InRust::None, |all, part| match (all, part) {
+        (InRust::Some, _) | (_, InRust::Some) => InRust::Some,
+        (InRust::Never, _) | (_, InRust::Never) => InRust::Never,
+        (InRust::None, InRust::None) => InRust::None,
+    })
 }
 
-fn of_one(variants: impl IntoIterator<Item = Size>) -> Size {
-    let never = Size::None(Inhabited::No);
-    let mut possible = variants.into_iter().filter(|variant| *variant != never);
-    match (possible.next(), possible.next()) {
-        (None, _) => never,
-        (Some(only), None) => only,
-        (Some(_), Some(_)) => Size::Some,
-    }
+fn of_one(variants: impl Iterator<Item = InRust>) -> InRust {
+    variants.fold(InRust::Never, |one, variant| match (one, variant) {
+        (InRust::Never, only) | (only, InRust::Never) => only,
+        (InRust::None | InRust::Some, InRust::None | InRust::Some) => InRust::Some,
+    })
 }
 
-pub(super) fn size_of_element(definitions: &[Definition], vec: &Type) -> Size {
-    let elements = vec.inside_of().into_iter();
-    of_all(elements.map(|element| size(definitions, element, &[])))
-}
-
-fn size(definitions: &[Definition], of: &Type, parameters: &[Size]) -> Size {
-    let size_of = |ty: &Type| size(definitions, ty, parameters);
-    let nothing = Size::None(Inhabited::Yes);
+fn in_rust(
+    definitions: &[Definition],
+    of: &Type,
+    parameters: &dyn Fn(ParameterId) -> InRust,
+) -> InRust {
+    let size = |ty: &Type| in_rust(definitions, ty, parameters);
     match of {
         Type::Bool
         | Type::Integer(_)
@@ -61,27 +50,38 @@ fn size(definitions: &[Definition], of: &Type, parameters: &[Size]) -> Size {
         | Type::Slice(_)
         | Type::HashMap(..)
         | Type::Function { .. }
-        | Type::Iterator(..) => Size::Some,
-        Type::Unit => nothing,
-        Type::Parameter(id) => parameters.get(id.0).copied().unwrap_or(Size::OfParameter),
-        Type::Tuple(parts) => of_all(parts.iter().map(|part| size_of(part))),
-        Type::Option(value) => of_one([nothing, size_of(value)]),
-        Type::Result(value, error) => of_one([size_of(value), size_of(error)]),
+        | Type::Iterator(..) => InRust::Some,
+        Type::Unit => InRust::None,
+        Type::Parameter(id) => parameters(*id),
+        Type::Tuple(parts) => of_all(parts.iter().map(|part| size(part))),
+        Type::Option(value) => of_one([InRust::None, size(value)].into_iter()),
+        Type::Result(value, error) => of_one([size(value), size(error)].into_iter()),
         Type::Defined(id, arguments) => {
-            let arguments: Vec<Size> = arguments.iter().map(|ty| size_of(ty)).collect();
-            let size_of = |ty| size(definitions, ty, &arguments);
+            let argument = |id: ParameterId| size(&arguments[id.0]);
+            let size = |ty| in_rust(definitions, ty, &argument);
             match &definitions[id.0].content {
-                Content::Struct { fields, .. } => of_all(fields.iter().map(|(_, ty)| size_of(ty))),
-                Content::Units(units) => of_one(units.names().into_iter().map(|_| nothing)),
+                Content::Struct { fields, .. } => of_all(fields.iter().map(|(_, ty)| size(ty))),
+                Content::Units(units) => of_one(units.names().iter().map(|_| InRust::None)),
                 Content::Variants { variants, .. } => {
                     let variants = variants.iter();
                     of_one(
-                        variants
-                            .map(|(_, fields)| of_all(fields.iter().map(|(_, ty)| size_of(ty)))),
+                        variants.map(|(_, fields)| of_all(fields.iter().map(|(_, ty)| size(ty)))),
                     )
                 }
             }
         }
+    }
+}
+
+pub(crate) fn element(definitions: &[Definition], vec: &Type) -> Element {
+    let with = |parameter| {
+        let elements = vec.inside_of().into_iter();
+        of_all(elements.map(|element| in_rust(definitions, element, &|_| parameter)))
+    };
+    match (with(InRust::Some), with(InRust::None)) {
+        (InRust::Never | InRust::None, _) => Element::WithoutSize,
+        (InRust::Some, InRust::Never | InRust::None) => Element::OfParameter,
+        (InRust::Some, InRust::Some) => Element::WithSize,
     }
 }
 
@@ -95,7 +95,7 @@ mod tests {
     use std::hash::{BuildHasher, RandomState};
 
     #[test]
-    fn when_size_of_element_with_each_type_then_returns_the_slice_that_takes_its_capacity() {
+    fn when_element_with_each_type_then_returns_the_slice_that_takes_its_capacity() {
         let made = "make([]";
         let with_capacity = "withCapacity[";
         let without_limit = "withoutLimit[";
