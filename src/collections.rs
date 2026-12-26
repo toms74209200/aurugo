@@ -48,6 +48,7 @@ pub(crate) mod reading {
         JoinSlices,
         Value,
         HasKey,
+        OfText(texts::With),
     }
 }
 

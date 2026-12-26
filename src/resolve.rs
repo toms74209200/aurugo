@@ -4626,19 +4626,19 @@ mod tests {
                 "not",
             ),
             (
-                "fn f(a: &str) -> bool { a.trim() }",
+                "fn f(a: &str) -> bool { a.split_at(1) }",
                 "method of a string",
-                "trim",
+                "split_at",
             ),
             (
-                "fn f(a: String) -> bool { a.trim() }",
+                "fn f(a: String) -> bool { a.split_at(1) }",
                 "method of a string",
-                "trim",
+                "split_at",
             ),
             (
-                "fn f(a: &String) -> bool { a.trim() }",
+                "fn f(a: &String) -> bool { a.split_at(1) }",
                 "method of a string",
-                "trim",
+                "split_at",
             ),
             ("fn f(a: &str) -> bool { b.len() }", "name", "b"),
             (

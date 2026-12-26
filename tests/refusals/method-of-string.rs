@@ -1,4 +1,4 @@
-fn trimmed(a: &str) -> &str {
+fn halves(a: &str) -> (&str, &str) {
     a
-        .trim()
+        .split_at(1)
 }

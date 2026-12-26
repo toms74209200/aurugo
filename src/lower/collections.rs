@@ -1,7 +1,7 @@
 use crate::collections::{Changing, Reading, Taking, changing, reading, taking};
 use crate::go;
 use crate::lower::chars::to_ascii;
-use crate::lower::{Lifted, Lowering, texts, ty};
+use crate::lower::{Lifted, Lowering, ty};
 use crate::method::Method;
 use crate::names::{HelperName, Package};
 use crate::primitive::{Derived, Equality, Integer, Operator, Sign};
@@ -68,13 +68,18 @@ impl Lowering<'_, '_> {
                         return Lifted { before, value };
                     }
                     reading::With::JoinTexts => {
-                        let value = self.texts_joined(receiver, argument);
+                        let joined = vec![receiver, argument];
+                        let value = self.of_strings(go::StringsFunction::Join, joined);
                         return Lifted { before, value };
                     }
                     reading::With::JoinSlices => {
                         let joined =
                             self.helped(HelperName::JoinSlices, None, vec![receiver, argument]);
                         let value = self.support.cloned_elements(result, joined);
+                        return Lifted { before, value };
+                    }
+                    reading::With::OfText(method) => {
+                        let value = self.read_text_with(method, receiver, argument);
                         return Lifted { before, value };
                     }
                     reading::With::Element => HelperName::GetElement,
@@ -110,7 +115,10 @@ impl Lowering<'_, '_> {
             reading::Alone::First => self.helped(HelperName::GetElement, None, vec![value, zero]),
             reading::Alone::Last => self.helped(HelperName::LastElement, None, vec![value]),
             reading::Alone::ToVec => self.support.cloned(result, value),
-            reading::Alone::ConcatTexts => self.texts_joined(value, go::Expr::Text(String::new())),
+            reading::Alone::ConcatTexts => {
+                let joined = vec![value, go::Expr::Text(String::new())];
+                self.of_strings(go::StringsFunction::Join, joined)
+            }
             reading::Alone::ConcatSlices => {
                 self.support.packages.insert(Package::Slices);
                 let callee = go::Callee::ConcatSlices;
@@ -118,15 +126,7 @@ impl Lowering<'_, '_> {
                 let joined = go::Expr::Call { callee, arguments };
                 self.support.cloned_elements(result, joined)
             }
-            reading::Alone::OfText(method) => texts::read_alone(method, value),
-        }
-    }
-
-    fn texts_joined(&mut self, texts: go::Expr, separator: go::Expr) -> go::Expr {
-        self.support.packages.insert(Package::Strings);
-        go::Expr::Call {
-            callee: go::Callee::Strings(go::StringsFunction::Join),
-            arguments: vec![texts, separator],
+            reading::Alone::OfText(method) => self.read_text_alone(method, value),
         }
     }
 

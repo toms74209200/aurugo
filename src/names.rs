@@ -300,6 +300,8 @@ names_of_go!(
         TextOf "textOf",
         TextThrough "textThrough",
         CheckEdge "checkEdge",
+        IsCharBoundary "isCharBoundary",
+        RepeatText "repeatText",
         GetElement "getElement",
         LastElement "lastElement",
         ContainsElement "containsElement",
@@ -468,6 +470,8 @@ impl HelperName {
             | HelperName::TextOf
             | HelperName::TextThrough
             | HelperName::CheckEdge
+            | HelperName::IsCharBoundary
+            | HelperName::RepeatText
             | HelperName::GetElement
             | HelperName::LastElement
             | HelperName::ContainsElement
@@ -616,6 +620,8 @@ impl HelperName {
             HelperName::TextThrough => &[HelperName::CheckEdge, HelperName::TextOf],
             HelperName::CheckEdge => &[HelperName::DebugChar],
             HelperName::Add
+            | HelperName::IsCharBoundary
+            | HelperName::RepeatText
             | HelperName::Sub
             | HelperName::Mul
             | HelperName::Div

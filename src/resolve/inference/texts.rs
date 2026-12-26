@@ -5,7 +5,7 @@ use crate::program::{Expr, Kind};
 use crate::resolve::inference::{Inference, OpenExpr};
 use crate::resolve::unknowns::{Inferred, Origin, Value};
 use crate::syntax;
-use crate::texts::{self, Receiver, Returned};
+use crate::texts::{self, Parameter, Receiver, Returned};
 
 impl Inference<'_> {
     pub(super) fn method_of_text(
@@ -22,12 +22,12 @@ impl Inference<'_> {
         };
         let method = texts::method(&name.text, of);
         let (method, returned) = method.ok_or_else(|| unsupported("method of a string"))?;
-        if !arguments.is_empty() {
-            return Err(unsupported("number of arguments for"));
-        }
+        let method = method.given(arguments);
+        let method = method.ok_or_else(|| unsupported("number of arguments for"))?;
+        let method = method.map(|given| self.argument_of_text(given));
         let kind = Kind::Read {
             receiver: Box::new(receiver),
-            method: Reading::Alone(method),
+            method: method.transposed()?,
         };
         let bytes = |inference: &mut Self, of| {
             let byte = Inferred::Value(Value::Integer(Integer::U8));
@@ -49,6 +49,16 @@ impl Inference<'_> {
             Returned::VecOfBytes => Inferred::Value(Value::Vec(bytes(self, "Vec"))),
         };
         Ok(Expr { ty, kind })
+    }
+
+    fn argument_of_text(
+        &mut self,
+        (parameter, argument): (Parameter, &syntax::Expr),
+    ) -> Result<Box<OpenExpr>, Error> {
+        let expected = match parameter {
+            Parameter::Index | Parameter::Count => Inferred::Value(Value::USIZE),
+        };
+        self.typed(argument, expected).map(Box::new)
     }
 
     pub(super) fn owned(&mut self, line: usize, receiver: OpenExpr) -> OpenExpr {
@@ -95,6 +105,11 @@ mod tests {
             ("t[1..].as_bytes()", "&[u8]"),
             ("o.into_bytes()", "Vec<u8>"),
             ("s.clone().into_bytes()", "Vec<u8>"),
+            ("t.trim()", "&str"),
+            ("o.trim_start()", "&str"),
+            ("m.trim_end()", "&str"),
+            ("s.is_char_boundary(1)", "bool"),
+            ("t.repeat(s.len())", "String"),
         ];
         for (value, ty) in cases {
             for (written, is_resolved) in [(ty, true), ("Option<Vec<bool>>", false)] {
@@ -109,6 +124,18 @@ mod tests {
                     "{value} as {written}: {program:?}"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn when_method_of_text_with_argument_of_other_type_then_returns_its_line() {
+        let cases = ["s.is_char_boundary(\n1u8);", "s.repeat(\n-1i8);"];
+        for body in cases {
+            let source = format!("fn f(mut s: String) {{ {body} }}");
+            let reason = Reason::Types;
+            let expected = Err(Error { line: 2, reason });
+            let program = resolve(&parse(0, &source).unwrap().items.into());
+            assert_eq!(program, expected, "{body}");
         }
     }
 
@@ -197,6 +224,8 @@ mod tests {
             ("t\n.into_bytes();", of_text, "into_bytes"),
             ("s\n.split_off(1);", of_text, "split_off"),
             ("s\n.as_bytes(1);", number, "as_bytes"),
+            ("t\n.trim(1);", number, "trim"),
+            ("t\n.repeat();", number, "repeat"),
             ("n\n.to_owned();", "clone of", "N"),
         ];
         for (body, construct, name) in cases {
