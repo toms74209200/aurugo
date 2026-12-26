@@ -602,6 +602,17 @@ pub(crate) enum StringsFunction {
     TrimRightFunc,
     Map,
     Repeat,
+    Contains,
+    ContainsAny,
+    ContainsFunc,
+    Index,
+    IndexAny,
+    IndexFunc,
+    LastIndex,
+    LastIndexAny,
+    LastIndexFunc,
+    HasPrefix,
+    HasSuffix,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -1274,7 +1285,12 @@ impl Callee {
             | Callee::Delete
             | Callee::Repeat
             | Callee::Reverse
-            | Callee::Strings(StringsFunction::Repeat)
+            | Callee::Strings(
+                StringsFunction::Repeat
+                | StringsFunction::ContainsFunc
+                | StringsFunction::IndexFunc
+                | StringsFunction::LastIndexFunc,
+            )
             | Callee::Sprint
             | Callee::Derived { .. } => true,
             Callee::Len
@@ -1296,7 +1312,15 @@ impl Callee {
                 | StringsFunction::TrimSpace
                 | StringsFunction::TrimLeftFunc
                 | StringsFunction::TrimRightFunc
-                | StringsFunction::Map,
+                | StringsFunction::Map
+                | StringsFunction::Contains
+                | StringsFunction::ContainsAny
+                | StringsFunction::Index
+                | StringsFunction::IndexAny
+                | StringsFunction::LastIndex
+                | StringsFunction::LastIndexAny
+                | StringsFunction::HasPrefix
+                | StringsFunction::HasSuffix,
             ) => false,
         }
     }
@@ -1349,6 +1373,17 @@ impl Callee {
                     StringsFunction::TrimRightFunc => "TrimRightFunc",
                     StringsFunction::Map => "Map",
                     StringsFunction::Repeat => "Repeat",
+                    StringsFunction::Contains => "Contains",
+                    StringsFunction::ContainsAny => "ContainsAny",
+                    StringsFunction::ContainsFunc => "ContainsFunc",
+                    StringsFunction::Index => "Index",
+                    StringsFunction::IndexAny => "IndexAny",
+                    StringsFunction::IndexFunc => "IndexFunc",
+                    StringsFunction::LastIndex => "LastIndex",
+                    StringsFunction::LastIndexAny => "LastIndexAny",
+                    StringsFunction::LastIndexFunc => "LastIndexFunc",
+                    StringsFunction::HasPrefix => "HasPrefix",
+                    StringsFunction::HasSuffix => "HasSuffix",
                 };
                 write!(f, "{}.{name}", Package::Strings)
             }
@@ -1444,13 +1479,15 @@ impl HelperName {
             HelperName::DebugFormat => "\nimport (\n\t\"cmp\"\n\t\"strings\"\n)\n",
             HelperName::DebugBool | HelperName::DebugInteger => "\nimport \"fmt\"\n",
             HelperName::DebugFloat => "\nimport (\n\t\"fmt\"\n\t\"math\"\n\t\"strings\"\n)\n",
-            HelperName::DebugString => "\nimport \"strings\"\n",
+            HelperName::DebugString | HelperName::IsAnyOf => "\nimport \"strings\"\n",
             HelperName::EscapeChar | HelperName::InsertElement | HelperName::RemoveElement => {
                 "\nimport (\n\t\"fmt\"\n\t\"slices\"\n)\n"
             }
-            HelperName::IsCharBoundary | HelperName::PopChar | HelperName::RemoveChar => {
-                "\nimport \"unicode/utf8\"\n"
-            }
+            HelperName::IsCharBoundary
+            | HelperName::PopChar
+            | HelperName::RemoveChar
+            | HelperName::StartsWithFunc
+            | HelperName::EndsWithFunc => "\nimport \"unicode/utf8\"\n",
             HelperName::RepeatText => "\nimport (\n\t\"math\"\n\t\"strings\"\n)\n",
             _ => "",
         }
@@ -2187,6 +2224,35 @@ impl HelperName {
 		}
 	}
 	return true
+}"#,
+            ),
+            HelperName::FoundAt => (
+                "returns an index found in a text, or None for one below zero.",
+                r#"(index int) Option[uint] {
+	if index < 0 {
+		return None[uint]()
+	}
+	return Some(uint(index))
+}"#,
+            ),
+            HelperName::StartsWithFunc => (
+                "reports whether holds returns true for the first char, and calls it at most once.",
+                r#"(text string, holds func(c rune) bool) bool {
+	first, size := utf8.DecodeRuneInString(text)
+	return size > 0 && holds(first)
+}"#,
+            ),
+            HelperName::EndsWithFunc => (
+                "reports whether holds returns true for the last char, and calls it at most once.",
+                r#"(text string, holds func(c rune) bool) bool {
+	last, size := utf8.DecodeLastRuneInString(text)
+	return size > 0 && holds(last)
+}"#,
+            ),
+            HelperName::IsAnyOf => (
+                "returns a function that reports whether a char is one of those in a text.",
+                r#"(chars string) func(c rune) bool {
+	return func(c rune) bool { return strings.ContainsRune(chars, c) }
 }"#,
             ),
             HelperName::GetElement => (
@@ -6176,6 +6242,10 @@ func F() {
                 HelperName::EqualTextsIgnoringAsciiCase,
                 "equalTextsIgnoringASCIICase",
             ),
+            (HelperName::FoundAt, "foundAt"),
+            (HelperName::StartsWithFunc, "startsWithFunc"),
+            (HelperName::EndsWithFunc, "endsWithFunc"),
+            (HelperName::IsAnyOf, "isAnyOf"),
             (HelperName::GetElement, "getElement"),
             (HelperName::LastElement, "lastElement"),
             (HelperName::ContainsElement, "containsElement"),
@@ -6321,6 +6391,9 @@ func F() {
             ),
             (HelperName::PopChar, "\nimport \"unicode/utf8\"\n"),
             (HelperName::RemoveChar, "\nimport \"unicode/utf8\"\n"),
+            (HelperName::StartsWithFunc, "\nimport \"unicode/utf8\"\n"),
+            (HelperName::EndsWithFunc, "\nimport \"unicode/utf8\"\n"),
+            (HelperName::IsAnyOf, "\nimport \"strings\"\n"),
             (
                 HelperName::RuneFrom,
                 "\nimport (\n\t\"unicode\"\n\t\"unicode/utf16\"\n)\n",

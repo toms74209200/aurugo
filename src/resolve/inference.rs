@@ -1635,9 +1635,6 @@ impl<'a> Inference<'a> {
             let reason = Reason::Meaning { construct, name };
             Err(Error { line, reason })
         };
-        if let (syntax::Fields::Unit, Some(called)) = (fields, self.expected_function(expected)) {
-            return self.item(path, called);
-        }
         let namespace = match fields {
             syntax::Fields::Named(_) => Namespace::Types,
             syntax::Fields::Unit | syntax::Fields::Tuple(_) => Namespace::Values,
@@ -1646,6 +1643,9 @@ impl<'a> Inference<'a> {
             && let Some(constant) = self.constant(line, path)?
         {
             return Ok(constant);
+        }
+        if let (syntax::Fields::Unit, Some(called)) = (fields, self.expected_function(expected)) {
+            return self.item(path, called);
         }
         if let PathTarget::Inside(NamedItem::Library(library), _) =
             self.types().target(namespace, path)

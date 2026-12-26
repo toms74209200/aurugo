@@ -4,7 +4,7 @@ use crate::lower::Lowering;
 use crate::lower::chars::to_ascii;
 use crate::names::{HelperName, Package};
 use crate::primitive::{Equality, Integer, Operator};
-use crate::texts::{Alone, Trimmed, With};
+use crate::texts::{Alone, By, Chars, End, Trimmed, With};
 
 impl Lowering<'_, '_> {
     pub(super) fn read_text_alone(&mut self, method: Alone, value: go::Expr) -> go::Expr {
@@ -57,6 +57,48 @@ impl Lowering<'_, '_> {
                 let helper = HelperName::EqualTextsIgnoringAsciiCase;
                 self.helped(helper, None, vec![text, argument])
             }
+            With::Contains(by) => {
+                let function = match by {
+                    By::Text => go::StringsFunction::Contains,
+                    By::Chars(Chars::AnyOf) => go::StringsFunction::ContainsAny,
+                    By::Chars(Chars::Holding) => go::StringsFunction::ContainsFunc,
+                };
+                self.of_strings(function, vec![text, argument])
+            }
+            With::Position(end, by) => {
+                let function = match (end, by) {
+                    (End::Start, By::Text) => go::StringsFunction::Index,
+                    (End::Start, By::Chars(Chars::AnyOf)) => go::StringsFunction::IndexAny,
+                    (End::Start, By::Chars(Chars::Holding)) => go::StringsFunction::IndexFunc,
+                    (End::End, By::Text) => go::StringsFunction::LastIndex,
+                    (End::End, By::Chars(Chars::AnyOf)) => go::StringsFunction::LastIndexAny,
+                    (End::End, By::Chars(Chars::Holding)) => go::StringsFunction::LastIndexFunc,
+                };
+                let index = self.of_strings(function, vec![text, argument]);
+                self.helped(HelperName::FoundAt, None, vec![index])
+            }
+            With::HasAt(end, By::Text) => {
+                let function = match end {
+                    End::Start => go::StringsFunction::HasPrefix,
+                    End::End => go::StringsFunction::HasSuffix,
+                };
+                self.of_strings(function, vec![text, argument])
+            }
+            With::HasAt(end, By::Chars(chars)) => {
+                let helper = match end {
+                    End::Start => HelperName::StartsWithFunc,
+                    End::End => HelperName::EndsWithFunc,
+                };
+                let holds = self.as_function(chars, argument);
+                self.helped(helper, None, vec![text, holds])
+            }
+        }
+    }
+
+    fn as_function(&mut self, chars: Chars, argument: go::Expr) -> go::Expr {
+        match chars {
+            Chars::AnyOf => self.helped(HelperName::IsAnyOf, None, vec![argument]),
+            Chars::Holding => argument,
         }
     }
 
@@ -180,11 +222,62 @@ mod tests {
                 "t.eq_ignore_ascii_case(s)",
                 "equalTextsIgnoringASCIICase(t, s)",
             ),
+            ("bool", "t.contains(s)", "strings.Contains(t, s)"),
+            ("bool", "t.contains('x')", "strings.Contains(t, \"x\")"),
+            ("bool", "t.contains(c)", "strings.Contains(t, string(c))"),
+            ("bool", "t.contains(C)", "strings.Contains(t, string(C))"),
+            ("bool", "t.contains(p)", "strings.ContainsAny(t, string(p))"),
+            ("bool", "t.contains(h)", "strings.ContainsFunc(t, H)"),
+            (
+                "Option<usize>",
+                "m.find(\"a\")",
+                "foundAt(strings.Index(*m, \"a\"))",
+            ),
+            (
+                "Option<usize>",
+                "t.find(&p[i..])",
+                "foundAt(strings.IndexAny(t, string(p[i:])))",
+            ),
+            (
+                "Option<usize>",
+                "t.find(|a| a == 'a')",
+                "foundAt(strings.IndexFunc(t, func(a rune) bool { return a == 'a' }))",
+            ),
+            (
+                "Option<usize>",
+                "t.rfind('a')",
+                "foundAt(strings.LastIndex(t, \"a\"))",
+            ),
+            (
+                "Option<usize>",
+                "t.rfind(p)",
+                "foundAt(strings.LastIndexAny(t, string(p)))",
+            ),
+            (
+                "Option<usize>",
+                "t.rfind(h)",
+                "foundAt(strings.LastIndexFunc(t, H))",
+            ),
+            ("bool", "t.starts_with(s)", "strings.HasPrefix(t, s)"),
+            (
+                "bool",
+                "t.starts_with(p)",
+                "startsWithFunc(t, isAnyOf(string(p)))",
+            ),
+            ("bool", "t.starts_with(h)", "startsWithFunc(t, H)"),
+            ("bool", "t.ends_with(c)", "strings.HasSuffix(t, string(c))"),
+            (
+                "bool",
+                "t.ends_with(p)",
+                "endsWithFunc(t, isAnyOf(string(p)))",
+            ),
+            ("bool", "t.ends_with(h)", "endsWithFunc(t, H)"),
         ];
         for (ty, value, expected) in cases {
             let ty = ty.replace('&', "&'a ");
             let source = format!(
-                "const N: usize = 3; fn f<'a>(s: &'a String, m: &'a mut String, t: &'a str, b: &'a [u8], i: usize) -> {ty} {{ {value} }}"
+                "const N: usize = 3; const C: char = 'a'; fn h(a: char) -> bool {{ true }}
+                fn f<'a>(s: &'a String, m: &'a mut String, t: &'a str, b: &'a [u8], i: usize, c: char, p: &'a [char]) -> {ty} {{ {value} }}"
             );
             let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
             let package = format!("p{}", RandomState::new().hash_one("package"));
@@ -192,6 +285,35 @@ mod tests {
             let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
             let expected = format!("\treturn {expected}");
             assert!(file.lines().any(|line| line == expected), "{value}: {file}");
+        }
+    }
+
+    #[test]
+    fn when_read_text_with_before_a_change_then_returns_its_result_stored_first() {
+        let cases = [
+            (
+                "g(s.contains(|a| a == c), { c = 'b'; 1 });",
+                "bool = strings.ContainsFunc(s, func(a rune) bool { return a == c })",
+            ),
+            (
+                "g(s.contains(c), { c = 'b'; 1 });",
+                "bool = strings.Contains(s, string(c))",
+            ),
+            (
+                "g(s.contains(&v[..]), { v[0] = 'b'; 1 });",
+                "bool = strings.ContainsAny(s, string(v))",
+            ),
+        ];
+        for (body, expected) in cases {
+            let source = format!(
+                "fn g(a: bool, b: u8) {{}} fn f(s: &str, mut c: char, mut v: Vec<char>) {{ {body} }}"
+            );
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
+            let package = format!("p{}", RandomState::new().hash_one("package"));
+            let package = PackageName::Library(package.parse().unwrap());
+            let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
+            let mut lines = file.lines().map(str::trim);
+            assert!(lines.any(|line| line.ends_with(expected)), "{body}: {file}");
         }
     }
 

@@ -308,6 +308,10 @@ names_of_go!(
         TruncateText "truncateText",
         IsAsciiText "isASCIIText",
         EqualTextsIgnoringAsciiCase "equalTextsIgnoringASCIICase",
+        FoundAt "foundAt",
+        StartsWithFunc "startsWithFunc",
+        EndsWithFunc "endsWithFunc",
+        IsAnyOf "isAnyOf",
         GetElement "getElement",
         LastElement "lastElement",
         ContainsElement "containsElement",
@@ -484,6 +488,10 @@ impl HelperName {
             | HelperName::TruncateText
             | HelperName::IsAsciiText
             | HelperName::EqualTextsIgnoringAsciiCase
+            | HelperName::FoundAt
+            | HelperName::StartsWithFunc
+            | HelperName::EndsWithFunc
+            | HelperName::IsAnyOf
             | HelperName::GetElement
             | HelperName::LastElement
             | HelperName::ContainsElement
@@ -640,6 +648,10 @@ impl HelperName {
             | HelperName::RepeatText
             | HelperName::PopChar
             | HelperName::IsAsciiText
+            | HelperName::FoundAt
+            | HelperName::StartsWithFunc
+            | HelperName::EndsWithFunc
+            | HelperName::IsAnyOf
             | HelperName::Sub
             | HelperName::Mul
             | HelperName::Div

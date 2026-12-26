@@ -29,6 +29,74 @@ pub(crate) enum With {
     IsCharBoundary,
     Repeated,
     EqIgnoreAsciiCase,
+    Contains(By),
+    Position(End, By),
+    HasAt(End, By),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum End {
+    Start,
+    End,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum By {
+    Text,
+    Chars(Chars),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum Chars {
+    AnyOf,
+    Holding,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum Sought {
+    Text,
+    Character,
+    Characters,
+    Holding,
+}
+
+impl From<Sought> for By {
+    fn from(sought: Sought) -> Self {
+        match sought {
+            Sought::Text | Sought::Character => By::Text,
+            Sought::Characters => By::Chars(Chars::AnyOf),
+            Sought::Holding => By::Chars(Chars::Holding),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum Searching {
+    Contains,
+    Position(End),
+    HasAt(End),
+}
+
+impl Searching {
+    pub(crate) fn named(name: &str) -> Option<(Self, Returned)> {
+        Some(match name {
+            "contains" => (Searching::Contains, Returned::Bool),
+            "find" => (Searching::Position(End::Start), Returned::OptionOfUsize),
+            "rfind" => (Searching::Position(End::End), Returned::OptionOfUsize),
+            "starts_with" => (Searching::HasAt(End::Start), Returned::Bool),
+            "ends_with" => (Searching::HasAt(End::End), Returned::Bool),
+            _ => return None,
+        })
+    }
+
+    pub(crate) fn by(self, sought: Sought) -> With {
+        let by = By::from(sought);
+        match self {
+            Searching::Contains => With::Contains(by),
+            Searching::Position(end) => With::Position(end, by),
+            Searching::HasAt(end) => With::HasAt(end, by),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -48,6 +116,7 @@ pub(crate) enum Returned {
     VecOfBytes,
     Char,
     OptionOfChar,
+    OptionOfUsize,
 }
 
 pub(crate) fn method(name: &str, of: Receiver) -> Option<Called<Parameter, Returned>> {
@@ -111,6 +180,28 @@ pub(crate) fn method(name: &str, of: Receiver) -> Option<Called<Parameter, Retur
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn when_by_with_each_type_of_pattern_then_returns_what_the_argument_is_in_go() {
+        let cases = [
+            (Sought::Text, By::Text),
+            (Sought::Character, By::Text),
+            (Sought::Characters, By::Chars(Chars::AnyOf)),
+            (Sought::Holding, By::Chars(Chars::Holding)),
+        ];
+        for (sought, by) in cases {
+            for (searching, expected) in [
+                (Searching::Contains, With::Contains(by)),
+                (
+                    Searching::Position(End::Start),
+                    With::Position(End::Start, by),
+                ),
+                (Searching::HasAt(End::End), With::HasAt(End::End, by)),
+            ] {
+                assert_eq!(searching.by(sought), expected, "{searching:?} {sought:?}");
+            }
+        }
+    }
 
     #[test]
     fn when_method_with_name_then_returns_its_form_only_for_the_receivers_that_have_it() {

@@ -130,6 +130,10 @@ impl Lowering<'_, '_> {
                 let joined = go::Expr::Call { callee, arguments };
                 self.support.cloned_elements(result, joined)
             }
+            reading::Alone::ConcatChars => go::Expr::Call {
+                callee: go::Callee::Conversion(go::Type::String),
+                arguments: vec![value],
+            },
             reading::Alone::OfText(method) => self.read_text_alone(method, value),
         }
     }
