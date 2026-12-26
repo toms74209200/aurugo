@@ -293,6 +293,7 @@ mod tests {
             ("d.join(&o)", "Vec<Vec<u8>>"),
             ("d.concat().concat()", "Vec<u8>"),
             ("q.join(&b)", "Vec<&String>"),
+            ("q.join(&t[1..])", "Vec<&String>"),
             ("q.concat()", "Vec<&String>"),
             ("v.to_vec()", "Vec<String>"),
             ("s.to_vec()", "Vec<String>"),

@@ -475,11 +475,12 @@ mod tests {
             "let k = |v: &'a mut u8| -> &'a mut u8 { v }; if let E::A(b) = g { let e =\nk(b); }",
             "if let E::A(b) = g { match *b { ref mut e =>\nd = e } }",
             "if let E::B(b) = g { match b.n { ref mut e =>\nd = e } }",
+            "if let E::B(b) = g { match b.v[..1][0] { ref mut e =>\nd = e } }",
             "let k = |h: &'a mut E| -> &'a mut u8 { if let E::A(b) = h {\nreturn b; } panic!() };",
         ];
         for body in cases {
             let source = format!(
-                "enum E {{ A(u8), B(S), N }} struct S {{ n: u8 }} impl S {{ fn x(&mut self) -> &mut u8 {{ &mut self.n }} }}
+                "enum E {{ A(u8), B(S), N }} struct S {{ n: u8, v: Vec<u8> }} impl S {{ fn x(&mut self) -> &mut u8 {{ &mut self.n }} }}
                 fn u(a: &mut u8) {{}} fn t(a: &mut u8) -> &mut u8 {{ a }}
                 fn f<'a>(c: bool, mut d: &'a mut u8, g: &'a mut E) {{ {body} }}"
             );

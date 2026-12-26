@@ -2,7 +2,7 @@ mod sample;
 
 use std::panic::{catch_unwind, set_hook};
 
-const CASES: [(&str, fn(usize, usize)); 39] = [
+const CASES: [(&str, fn(usize, usize)); 40] = [
     ("whole", sample::whole),
     ("from", sample::from),
     ("to", sample::to),
@@ -45,6 +45,7 @@ const CASES: [(&str, fn(usize, usize)); 39] = [
     ("in_other_values", sample::in_other_values),
     ("in_closures", sample::in_closures),
     ("unused", sample::unused),
+    ("before_a_block", sample::before_a_block),
 ];
 
 fn main() {

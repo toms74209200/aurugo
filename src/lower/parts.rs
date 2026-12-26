@@ -49,9 +49,9 @@ impl Lowering<'_, '_> {
 
 #[cfg(test)]
 mod tests {
-    use crate::lower::lower;
+    use crate::lower::{Shared, lower};
     use crate::modules::ModuleId;
-    use crate::names::PackageName;
+    use crate::names::{HelperName, PackageName};
     use crate::parse::parse;
     use crate::resolve::resolve;
     use std::hash::{BuildHasher, RandomState};
@@ -168,6 +168,21 @@ mod tests {
                 slices.Reverse(w[a][v[0]:])",
             ),
             (
+                "w[a][g(1)..2].reverse();",
+                "_ = w[a]
+                slices.Reverse(sliceOf(w[a], G(1), 2))",
+            ),
+            (
+                "h(v[a..].len(), { g(1); &mut w[0] });",
+                "var value uint = uint(len(v[a:]))
+                var value2 *[]uint
+                {
+                G(1)
+                value2 = &w[0]
+                }
+                H(value, value2)",
+            ),
+            (
                 "w[a].push(v[1..].len());",
                 "_ = w[a]
                 w[a] = append(w[a], uint(len(v[1:])))",
@@ -207,6 +222,23 @@ mod tests {
             let found: Vec<&str> = lines.map(str::trim).collect();
             let expected: Vec<&str> = expected.lines().map(str::trim).collect();
             assert_eq!(found, expected, "{body}");
+        }
+    }
+
+    #[test]
+    fn when_part_with_change_then_returns_the_helper_it_needs() {
+        let cases = [
+            ("v[1..2].reverse();", HelperName::SliceOf),
+            ("v[..=2].reverse();", HelperName::SliceThrough),
+            ("v[..2][0] = 1;", HelperName::SliceOf),
+        ];
+        for (body, expected) in cases {
+            let source = format!("fn f(mut v: Vec<u8>) {{ {body} }}");
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
+            let package = format!("p{}", RandomState::new().hash_one("package"));
+            let package = PackageName::Library(package.parse().unwrap());
+            let shared = lower(&package, &program).shared;
+            assert!(shared.contains(&Shared::Helper(expected)), "{body}");
         }
     }
 

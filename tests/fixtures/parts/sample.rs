@@ -102,6 +102,10 @@ impl Shelf {
     }
 }
 
+pub fn leading(values: &[u8], end: usize) -> &[u8] {
+    &values[..end]
+}
+
 pub fn whole(start: usize, _: usize) {
     let values = spare();
     let part = &values[..];
@@ -532,4 +536,17 @@ pub fn unused(start: usize, end: usize) {
     values[start..].len();
     let _ = &values[start..];
     println!("{end}");
+}
+
+pub fn before_a_block(start: usize, end: usize) {
+    let values = spare();
+    let sum = values[start..].len() + {
+        println!("block");
+        1
+    };
+    println!("{sum}");
+    let mut rows = rows();
+    rows[start][seen(end)..2].reverse();
+    rows[start][values[start..].len()] = seen(end) as u8;
+    println!("{rows:?}");
 }

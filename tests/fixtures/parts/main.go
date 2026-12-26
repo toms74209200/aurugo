@@ -7,6 +7,7 @@ import (
 )
 
 func main() {
+	checkThatAppendingKeepsTheWhole()
 	cases := []struct {
 		name string
 		run  func(uint, uint)
@@ -50,6 +51,7 @@ func main() {
 		{"in_other_values", sample.InOtherValues},
 		{"in_closures", sample.InClosures},
 		{"unused", sample.Unused},
+		{"before_a_block", sample.BeforeABlock},
 	}
 	ends := []uint{0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, ^uint(0) - 1, ^uint(0)}
 	for _, called := range cases {
@@ -59,6 +61,13 @@ func main() {
 				attempt(func() { called.run(start, end) })
 			}
 		}
+	}
+}
+
+func checkThatAppendingKeepsTheWhole() {
+	values := []uint8{1, 2, 3}
+	if _ = append(sample.Leading(values, 2), 9); values[2] != 3 {
+		fmt.Println("appending to a part changes", values)
 	}
 }
 
