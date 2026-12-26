@@ -567,7 +567,7 @@ pub(crate) enum Callee {
     Reverse,
     Contains,
     ConcatSlices,
-    JoinTexts,
+    Strings(StringsFunction),
     Math(MathFunction),
     Unicode(UnicodeFunction),
     Sprint,
@@ -590,6 +590,11 @@ pub(crate) enum BitsFunction {
     OnesCount,
     LeadingZeros,
     TrailingZeros,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum StringsFunction {
+    Join,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -1265,7 +1270,7 @@ impl Callee {
             | Callee::Make(_)
             | Callee::Contains
             | Callee::ConcatSlices
-            | Callee::JoinTexts => false,
+            | Callee::Strings(StringsFunction::Join) => false,
         }
     }
 }
@@ -1309,7 +1314,12 @@ impl Callee {
             Callee::Reverse => write!(f, "{}.Reverse", Package::Slices),
             Callee::Contains => write!(f, "{}.Contains", Package::Slices),
             Callee::ConcatSlices => write!(f, "{}.Concat", Package::Slices),
-            Callee::JoinTexts => write!(f, "{}.Join", Package::Strings),
+            Callee::Strings(function) => {
+                let name = match function {
+                    StringsFunction::Join => "Join",
+                };
+                write!(f, "{}.{name}", Package::Strings)
+            }
             Callee::Math(function) => {
                 let name = match function {
                     MathFunction::Mod => "Mod",

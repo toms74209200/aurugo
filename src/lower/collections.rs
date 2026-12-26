@@ -125,7 +125,7 @@ impl Lowering<'_, '_> {
     fn texts_joined(&mut self, texts: go::Expr, separator: go::Expr) -> go::Expr {
         self.support.packages.insert(Package::Strings);
         go::Expr::Call {
-            callee: go::Callee::JoinTexts,
+            callee: go::Callee::Strings(go::StringsFunction::Join),
             arguments: vec![texts, separator],
         }
     }
