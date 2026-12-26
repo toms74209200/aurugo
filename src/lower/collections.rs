@@ -26,12 +26,16 @@ pub(super) fn names_place_twice<A>(method: &Changing<A>) -> bool {
         | Changing::With(
             changing::With::DeleteKey
             | changing::With::Truncate
+            | changing::With::TruncateText
             | changing::With::Append
             | changing::With::Retain,
             _,
         )
         | Changing::WithTwo(
-            changing::WithTwo::SetValue | changing::WithTwo::Insert | changing::WithTwo::Swap,
+            changing::WithTwo::SetValue
+            | changing::WithTwo::Insert
+            | changing::WithTwo::InsertText
+            | changing::WithTwo::Swap,
             _,
         ) => false,
     }
@@ -199,6 +203,14 @@ impl Lowering<'_, '_> {
             Changing::With(changing::With::Truncate, (_, count)) => {
                 self.called(HelperName::TruncateSlice, vec![read.address(), count])
             }
+            Changing::With(changing::With::TruncateText, (_, length)) => {
+                self.called(HelperName::TruncateText, vec![read.address(), length])
+            }
+            Changing::WithTwo(changing::WithTwo::InsertText, [(_, index), (_, inserted)]) => self
+                .called(
+                    HelperName::InsertText,
+                    vec![read.address(), index, inserted],
+                ),
             Changing::WithTwo(changing::WithTwo::Insert, [(_, index), (ty, value)]) => {
                 let arguments = vec![read.address(), index, self.generic(ty, value)];
                 self.called(HelperName::InsertElement, arguments)
@@ -243,6 +255,10 @@ impl Lowering<'_, '_> {
         let read = go::Expr::from(place);
         let (helper, arguments) = match method {
             Taking::Alone(taking::Alone::Last) => (HelperName::PopLast, vec![read.address()]),
+            Taking::Alone(taking::Alone::LastChar) => (HelperName::PopChar, vec![read.address()]),
+            Taking::With(taking::With::Char, (_, index)) => {
+                (HelperName::RemoveChar, vec![read.address(), index])
+            }
             Taking::With(taking::With::Entry, (ty, key)) => {
                 (HelperName::RemoveKey, vec![read, self.generic(ty, key)])
             }

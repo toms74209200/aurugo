@@ -10,7 +10,7 @@ use crate::resolve::inference::unsettled::Unsettled;
 use crate::resolve::inference::{Inference, OpenExpr};
 use crate::resolve::unknowns::{Inferred, Slot, Unknown, Value};
 
-type OpenKind = Kind<Inferred, Unknown>;
+pub(super) type OpenKind = Kind<Inferred, Unknown>;
 pub(super) type OpenPlace = Place<Inferred, Unknown>;
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]

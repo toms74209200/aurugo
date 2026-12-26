@@ -1,7 +1,9 @@
-use crate::collections::{Reading, reading};
+use crate::collections::{Called, Reading, reading};
 use crate::error::{Error, Reason};
 use crate::primitive::Integer;
-use crate::program::{Expr, Kind};
+use crate::program::{Change, Expr, Kind, Statement, Taking};
+use crate::resolve::inference::methods::shown;
+use crate::resolve::inference::statements::Evaluated;
 use crate::resolve::inference::{Inference, OpenExpr};
 use crate::resolve::unknowns::{Inferred, Origin, Value};
 use crate::syntax;
@@ -13,21 +15,40 @@ impl Inference<'_> {
         name: &syntax::Name,
         (receiver, of): (OpenExpr, Receiver),
         arguments: &[syntax::Expr],
-    ) -> Result<OpenExpr, Error> {
+    ) -> Result<Evaluated, Error> {
         let line = name.line;
         let unsupported = |construct| {
             let name = name.text.clone();
             let reason = Reason::Meaning { construct, name };
             Error { line, reason }
         };
-        let method = texts::method(&name.text, of);
-        let (method, returned) = method.ok_or_else(|| unsupported("method of a string"))?;
-        let method = method.given(arguments);
-        let method = method.ok_or_else(|| unsupported("number of arguments for"))?;
-        let method = method.map(|given| self.argument_of_text(given));
-        let kind = Kind::Read {
-            receiver: Box::new(receiver),
-            method: method.transposed()?,
+        let called = texts::method(&name.text, of);
+        let called = called.ok_or_else(|| unsupported("method of a string"))?;
+        let called = called.given(arguments);
+        let called = called.ok_or_else(|| unsupported("number of arguments for"))?;
+        let changed = |inference: &mut Self, receiver| {
+            let place = inference.changed_inside(receiver);
+            place.ok_or_else(|| unsupported("target of the method"))
+        };
+        let (kind, returned) = match called {
+            Called::Reading(method, returned) => {
+                let receiver = Box::new(receiver);
+                let method = method.map(|given| self.argument_of_text(given));
+                let method = method.transposed()?;
+                (Kind::Read { receiver, method }, returned)
+            }
+            Called::Changing(method) => {
+                let place = changed(self, receiver)?;
+                let method = method.map(|given| self.argument_of_text(given));
+                let change = Change::Library(method.transposed()?);
+                return Ok(Statement::Change { place, change }.into());
+            }
+            Called::Taking(method, returned) => {
+                let place = changed(self, receiver)?;
+                let method = method.map(|given| self.argument_of_text(given));
+                let taking = Taking::Library(method.transposed()?);
+                (Kind::Taking { place, taking }, returned)
+            }
         };
         let bytes = |inference: &mut Self, of| {
             let byte = Inferred::Value(Value::Integer(Integer::U8));
@@ -47,8 +68,14 @@ impl Inference<'_> {
                 self.unknowns.reference(line, slice)
             }
             Returned::VecOfBytes => Inferred::Value(Value::Vec(bytes(self, "Vec"))),
+            Returned::Char => Inferred::Value(Value::Char),
+            Returned::OptionOfChar => {
+                let origin = Origin { line, of: "Option" };
+                let character = Some(Inferred::Value(Value::Char));
+                Inferred::Value(Value::Option(self.unknowns.slot(origin, character)))
+            }
         };
-        Ok(Expr { ty, kind })
+        Ok(Expr { ty, kind }.into())
     }
 
     fn argument_of_text(
@@ -57,6 +84,15 @@ impl Inference<'_> {
     ) -> Result<Box<OpenExpr>, Error> {
         let expected = match parameter {
             Parameter::Index | Parameter::Count => Inferred::Value(Value::USIZE),
+            Parameter::Text => {
+                let text = Inferred::Value(Value::Str);
+                self.unknowns.reference(argument.line, text)
+            }
+            Parameter::Character => {
+                let kind = shown(self.typed(argument, Inferred::Value(Value::Char))?);
+                let ty = Inferred::Value(Value::String);
+                return Ok(Box::new(Expr { ty, kind }));
+            }
         };
         self.typed(argument, expected).map(Box::new)
     }
@@ -110,6 +146,12 @@ mod tests {
             ("m.trim_end()", "&str"),
             ("s.is_char_boundary(1)", "bool"),
             ("t.repeat(s.len())", "String"),
+            ("m.pop()", "Option<char>"),
+            ("m.remove(0)", "char"),
+            ("m.insert(m.len(), 'a')", "()"),
+            ("m.insert_str(0, s)", "()"),
+            ("m.insert_str(0, &t.to_owned())", "()"),
+            ("m.truncate(m.len() - 1)", "()"),
         ];
         for (value, ty) in cases {
             for (written, is_resolved) in [(ty, true), ("Option<Vec<bool>>", false)] {
@@ -129,7 +171,16 @@ mod tests {
 
     #[test]
     fn when_method_of_text_with_argument_of_other_type_then_returns_its_line() {
-        let cases = ["s.is_char_boundary(\n1u8);", "s.repeat(\n-1i8);"];
+        let cases = [
+            "s.is_char_boundary(\n1u8);",
+            "s.repeat(\n-1i8);",
+            "s.remove(\n'a');",
+            "s.insert(\n'a', 'a');",
+            "s.insert(0,\n\"a\");",
+            "s.insert_str(0,\n'a');",
+            "s.insert_str(0,\ns);",
+            "s.truncate(\n1u8);",
+        ];
         for body in cases {
             let source = format!("fn f(mut s: String) {{ {body} }}");
             let reason = Reason::Types;
@@ -219,6 +270,7 @@ mod tests {
     fn when_method_of_text_with_unsupported_form_then_returns_it_with_its_line() {
         let of_text = "method of a string";
         let number = "number of arguments for";
+        let target = "target of the method";
         let cases = [
             ("t\n.as_str();", of_text, "as_str"),
             ("t\n.into_bytes();", of_text, "into_bytes"),
@@ -226,10 +278,14 @@ mod tests {
             ("s\n.as_bytes(1);", number, "as_bytes"),
             ("t\n.trim(1);", number, "trim"),
             ("t\n.repeat();", number, "repeat"),
+            ("s\n.insert(1);", number, "insert"),
+            ("t\n.pop();", of_text, "pop"),
+            ("s.clone()\n.pop();", target, "pop"),
+            ("s.clone()\n.truncate(1);", target, "truncate"),
             ("n\n.to_owned();", "clone of", "N"),
         ];
         for (body, construct, name) in cases {
-            let source = format!("struct N; fn f(s: String, t: &str, n: &N) {{ {body} }}");
+            let source = format!("struct N; fn f(mut s: String, t: &str, n: &N) {{ {body} }}");
             let name = name.to_string();
             let reason = Reason::Meaning { construct, name };
             let expected = Err(Error { line: 2, reason });

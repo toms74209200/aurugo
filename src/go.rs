@@ -1446,6 +1446,8 @@ impl HelperName {
             }
             HelperName::IsCharBoundary => "\nimport \"unicode/utf8\"\n",
             HelperName::RepeatText => "\nimport (\n\t\"math\"\n\t\"strings\"\n)\n",
+            HelperName::PopChar => "\nimport \"unicode/utf8\"\n",
+            HelperName::RemoveChar => "\nimport \"unicode/utf8\"\n",
             _ => "",
         }
     }
@@ -2112,6 +2114,50 @@ impl HelperName {
 		panic("capacity overflow")
 	}
 	return strings.Repeat(text, int(count))
+}"#,
+            ),
+            HelperName::PopChar => (
+                "removes the last char and returns it, or None if there is none.",
+                r#"(text *string) Option[rune] {
+	if *text == "" {
+		return None[rune]()
+	}
+	last, size := utf8.DecodeLastRuneInString(*text)
+	*text = (*text)[:len(*text)-size]
+	return Some(last)
+}"#,
+            ),
+            HelperName::RemoveChar => (
+                "removes the char at the index and returns it, or panics as Rust does.",
+                r#"(text *string, index uint) rune {
+	rest := textFrom(*text, index)
+	if rest == "" {
+		panic("cannot remove a char from the end of a string")
+	}
+	removed, size := utf8.DecodeRuneInString(rest)
+	*text = (*text)[:index] + rest[size:]
+	return removed
+}"#,
+            ),
+            HelperName::InsertText => (
+                "inserts a text at the index, or panics if no char starts or ends there.",
+                r#"(text *string, index uint, inserted string) {
+	if !isCharBoundary(*text, index) {
+		panic("assertion failed: self.is_char_boundary(idx)")
+	}
+	*text = (*text)[:index] + inserted + (*text)[index:]
+}"#,
+            ),
+            HelperName::TruncateText => (
+                "shortens a longer text to the length, or panics if that is inside a char.",
+                r#"(text *string, length uint) {
+	if length > uint(len(*text)) {
+		return
+	}
+	if !isCharBoundary(*text, length) {
+		panic("assertion failed: self.is_char_boundary(new_len)")
+	}
+	*text = (*text)[:length]
 }"#,
             ),
             HelperName::GetElement => (
@@ -6088,6 +6134,10 @@ func F() {
             (HelperName::CheckEdge, "checkEdge"),
             (HelperName::IsCharBoundary, "isCharBoundary"),
             (HelperName::RepeatText, "repeatText"),
+            (HelperName::PopChar, "popChar"),
+            (HelperName::RemoveChar, "removeChar"),
+            (HelperName::InsertText, "insertText"),
+            (HelperName::TruncateText, "truncateText"),
             (HelperName::GetElement, "getElement"),
             (HelperName::LastElement, "lastElement"),
             (HelperName::ContainsElement, "containsElement"),

@@ -66,6 +66,7 @@ pub(crate) mod changing {
         Push,
         DeleteKey,
         Truncate,
+        TruncateText,
         Extend,
         ExtendCloned,
         Append,
@@ -76,6 +77,7 @@ pub(crate) mod changing {
     pub(crate) enum WithTwo {
         SetValue,
         Insert,
+        InsertText,
         Swap,
     }
 }
@@ -84,12 +86,14 @@ pub(crate) mod taking {
     #[derive(Debug, Clone, Copy, PartialEq)]
     pub(crate) enum Alone {
         Last,
+        LastChar,
     }
 
     #[derive(Debug, Clone, Copy, PartialEq)]
     pub(crate) enum With {
         Entry,
         Element,
+        Char,
         ElementBySwap,
     }
 

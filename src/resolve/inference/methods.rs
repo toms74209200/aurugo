@@ -14,7 +14,7 @@ use crate::program::{
 use crate::resolve::generics::LibraryTrait;
 use crate::resolve::inference::fitting::Fit;
 use crate::resolve::inference::postponed::Postponed;
-use crate::resolve::inference::references::{Holding, kept};
+use crate::resolve::inference::references::{Holding, OpenKind, kept};
 use crate::resolve::inference::statements::{End, Evaluated};
 use crate::resolve::inference::unsettled::Unsettled;
 use crate::resolve::inference::{Inference, MethodOf, Obligation, OpenExpr};
@@ -122,6 +122,18 @@ enum MethodOfPrimitive {
     Integer(integers::Declared, Unknown<Integer>),
     Float(floats::Declared, Option<Float>),
     Char(chars::Declared),
+}
+
+pub(super) fn shown(value: OpenExpr) -> OpenKind {
+    Kind::Formatted(Message {
+        arguments: vec![value],
+        pieces: vec![Piece::Argument {
+            id: ArgumentId(0),
+            presentation: Presentation::Display,
+            padding: None,
+            precision: None,
+        }],
+    })
 }
 
 impl From<OpenExpr> for Evaluated {
@@ -241,18 +253,6 @@ impl<'a> Inference<'a> {
             place.ok_or_else(|| unsupported("target of the method"))
         };
         let open = |slot| Inferred::Value(Value::Open(slot));
-        let shown = |value| {
-            let id = ArgumentId(0);
-            Kind::Formatted(Message {
-                arguments: vec![value],
-                pieces: vec![Piece::Argument {
-                    id,
-                    presentation: Presentation::Display,
-                    padding: None,
-                    precision: None,
-                }],
-            })
-        };
         let name = method.name.text.as_str();
         if let ("into", [], Some(expected)) = (name, arguments, expected)
             && let Inferred::Value(Value::Defined(id, _)) = self.unknowns.found(expected)
@@ -311,13 +311,11 @@ impl<'a> Inference<'a> {
             }
             (Value::String, _, _) => {
                 let receiver = (receiver, texts::Receiver::String);
-                let called = self.method_of_text(&method.name, receiver, arguments)?;
-                return Ok(called.into());
+                return self.method_of_text(&method.name, receiver, arguments);
             }
             (Value::Str, _, _) => {
                 let receiver = (receiver, texts::Receiver::Str);
-                let called = self.method_of_text(&method.name, receiver, arguments)?;
-                return Ok(called.into());
+                return self.method_of_text(&method.name, receiver, arguments);
             }
             (Value::Char | Value::Integer(Integer::U8), name, [])
                 if let Some(case) = Case::made(name) =>

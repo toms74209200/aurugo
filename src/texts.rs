@@ -1,4 +1,4 @@
-use crate::collections::{Reading, reading};
+use crate::collections::{Called, Changing, Reading, Taking, changing, reading, taking};
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) enum Receiver {
@@ -31,6 +31,8 @@ pub(crate) enum With {
 pub(crate) enum Parameter {
     Index,
     Count,
+    Character,
+    Text,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -41,27 +43,54 @@ pub(crate) enum Returned {
     String,
     Bytes,
     VecOfBytes,
+    Char,
+    OptionOfChar,
 }
 
-pub(crate) fn method(name: &str, of: Receiver) -> Option<(Reading<Parameter>, Returned)> {
-    let alone = |method| Reading::Alone(reading::Alone::OfText(method));
-    let with = |method, parameter| Reading::With(reading::With::OfText(method), parameter);
-    let trimmed = |at| (alone(Alone::Trimmed(at)), Returned::Str);
-    Some(match (name, of) {
-        ("len", _) => (Reading::Alone(reading::Alone::Len), Returned::Usize),
-        ("is_empty", _) => (alone(Alone::IsEmpty), Returned::Bool),
-        ("to_string", _) => (alone(Alone::Itself), Returned::String),
-        ("as_str", Receiver::String) => (alone(Alone::Itself), Returned::Str),
-        ("as_bytes", _) => (alone(Alone::Bytes), Returned::Bytes),
-        ("into_bytes", Receiver::String) => (alone(Alone::Bytes), Returned::VecOfBytes),
-        ("trim", _) => trimmed(Trimmed::BothEnds),
-        ("trim_start", _) => trimmed(Trimmed::Start),
-        ("trim_end", _) => trimmed(Trimmed::End),
-        ("is_char_boundary", _) => {
-            let method = with(With::IsCharBoundary, Parameter::Index);
-            (method, Returned::Bool)
+pub(crate) fn method(name: &str, of: Receiver) -> Option<Called<Parameter, Returned>> {
+    let read = |method, returned| {
+        let method = reading::Alone::OfText(method);
+        Called::Reading(Reading::Alone(method), returned)
+    };
+    let read_with = |method, parameter, returned| {
+        let method = reading::With::OfText(method);
+        Called::Reading(Reading::With(method, parameter), returned)
+    };
+    let of_string = |called| match of {
+        Receiver::String => Some(called),
+        Receiver::Str => None,
+    };
+    let inserted = |parameter| {
+        let parameters = [Parameter::Index, parameter];
+        let method = Changing::WithTwo(changing::WithTwo::InsertText, parameters);
+        of_string(Called::Changing(method))
+    };
+    Some(match name {
+        "len" => Called::Reading(Reading::Alone(reading::Alone::Len), Returned::Usize),
+        "is_empty" => read(Alone::IsEmpty, Returned::Bool),
+        "to_string" => read(Alone::Itself, Returned::String),
+        "as_str" => return of_string(read(Alone::Itself, Returned::Str)),
+        "as_bytes" => read(Alone::Bytes, Returned::Bytes),
+        "into_bytes" => return of_string(read(Alone::Bytes, Returned::VecOfBytes)),
+        "trim" => read(Alone::Trimmed(Trimmed::BothEnds), Returned::Str),
+        "trim_start" => read(Alone::Trimmed(Trimmed::Start), Returned::Str),
+        "trim_end" => read(Alone::Trimmed(Trimmed::End), Returned::Str),
+        "is_char_boundary" => read_with(With::IsCharBoundary, Parameter::Index, Returned::Bool),
+        "repeat" => read_with(With::Repeated, Parameter::Count, Returned::String),
+        "insert" => return inserted(Parameter::Character),
+        "insert_str" => return inserted(Parameter::Text),
+        "truncate" => {
+            let method = Changing::With(changing::With::TruncateText, Parameter::Count);
+            return of_string(Called::Changing(method));
         }
-        ("repeat", _) => (with(With::Repeated, Parameter::Count), Returned::String),
+        "pop" => {
+            let method = Taking::Alone(taking::Alone::LastChar);
+            return of_string(Called::Taking(method, Returned::OptionOfChar));
+        }
+        "remove" => {
+            let method = Taking::With(taking::With::Char, Parameter::Index);
+            return of_string(Called::Taking(method, Returned::Char));
+        }
         _ => return None,
     })
 }
@@ -76,13 +105,40 @@ mod tests {
         let len = Reading::Alone(reading::Alone::Len);
         let repeated = reading::With::OfText(With::Repeated);
         let repeated = Reading::With(repeated, Parameter::Count);
+        let last = Taking::Alone(taking::Alone::LastChar);
         let cases = [
-            ("len", Receiver::Str, Some((len, Returned::Usize))),
-            ("to_string", Receiver::Str, Some((itself, Returned::String))),
-            ("as_str", Receiver::String, Some((itself, Returned::Str))),
+            (
+                "len",
+                Receiver::Str,
+                Some(Called::Reading(len, Returned::Usize)),
+            ),
+            (
+                "to_string",
+                Receiver::Str,
+                Some(Called::Reading(itself, Returned::String)),
+            ),
+            (
+                "as_str",
+                Receiver::String,
+                Some(Called::Reading(itself, Returned::Str)),
+            ),
             ("as_str", Receiver::Str, None),
-            ("repeat", Receiver::Str, Some((repeated, Returned::String))),
+            (
+                "repeat",
+                Receiver::Str,
+                Some(Called::Reading(repeated, Returned::String)),
+            ),
             ("into_bytes", Receiver::Str, None),
+            (
+                "pop",
+                Receiver::String,
+                Some(Called::Taking(last, Returned::OptionOfChar)),
+            ),
+            ("pop", Receiver::Str, None),
+            ("remove", Receiver::Str, None),
+            ("insert", Receiver::Str, None),
+            ("insert_str", Receiver::Str, None),
+            ("truncate", Receiver::Str, None),
             ("chars", Receiver::String, None),
         ];
         for (name, of, expected) in cases {

@@ -153,4 +153,52 @@ mod tests {
             assert!(file.lines().any(|line| line == expected), "{value}: {file}");
         }
     }
+
+    #[test]
+    fn when_change_of_a_text_with_each_method_then_returns_the_helper_that_changes_it() {
+        let cases = [
+            ("s.pop();", "popChar(&s)"),
+            ("m.pop();", "popChar(m)"),
+            ("c = m.remove(i);", "c = removeChar(m, i)"),
+            (
+                "p.name.remove(usize::MAX);",
+                "removeChar(&p.Name, math.MaxUint)",
+            ),
+            (
+                "s.insert(s.len(), 'x');",
+                "insertText(&s, uint(len(s)), \"x\")",
+            ),
+            ("v[i].insert(0, c);", "insertText(&v[i], 0, string(c))"),
+            ("b.insert_str(1, &s);", "insertText(b, 1, s)"),
+            (
+                "s.truncate(s.len() - 1);",
+                "truncateText(&s, sub(uint(len(s)), 1))",
+            ),
+            (
+                "s.insert(i, { i = 2; 'x' });",
+                "var value2 uint = i
+                var value rune
+                {
+                i = 2
+                value = 'x'
+                }
+                insertText(&s, value2, string(value))",
+            ),
+        ];
+        for (body, expected) in cases {
+            let source = format!(
+                "struct P {{ name: String }}
+                fn f(mut s: String, m: &mut String, mut p: P, mut v: Vec<String>, mut b: Box<String>, mut c: char, mut i: usize) {{ {body} }}"
+            );
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
+            let package = format!("p{}", RandomState::new().hash_one("package"));
+            let package = PackageName::Library(package.parse().unwrap());
+            let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
+            let lines = file.lines().skip_while(|line| !line.starts_with("func F("));
+            let lines = lines.skip(1).take_while(|line| *line != "}");
+            let found: Vec<&str> = lines.map(str::trim).collect();
+            let expected: Vec<&str> = expected.lines().map(str::trim).collect();
+            assert_eq!(found, expected, "{body}");
+        }
+    }
 }
