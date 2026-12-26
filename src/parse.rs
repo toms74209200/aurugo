@@ -203,7 +203,15 @@ mod tests {
 
     #[test]
     fn when_line_with_type_in_brackets_or_parentheses_then_returns_that_of_its_start() {
-        for written in ["&[\nu8]", "()", "&()", "(\nu8,)", "&(\nu8,)", "&mut\nu8"] {
+        for written in [
+            "&[\nu8]",
+            "()",
+            "&()",
+            "(\nu8,)",
+            "&(\nu8,)",
+            "&mut\nu8",
+            "&mut\n[u8]",
+        ] {
             let source = format!("fn f() ->\n{written} {{}}");
             let items = parse(0, &source).unwrap().items;
             let result = items.functions[0].item.signature.result.as_ref();
@@ -345,7 +353,7 @@ mod tests {
             ("fn f<T>() where Vec<T>: Clone {}", "<", "{"),
             ("fn f(&self) -> bool { true }", ")", ":"),
             ("fn f(mut mut a: u8) -> u8 { a }", "mut", "a name"),
-            ("fn f(a: &mut [u8]) -> bool { true }", "[", "a name"),
+            ("fn f(a: &mut [u8; 1]) -> bool { true }", ";", "]"),
             ("fn f(a: &mut) -> bool { true }", ")", "a name"),
             ("fn f(a: &[u8; 1]) -> bool { true }", ";", "]"),
             ("fn f(a: [u8]) -> bool { true }", "[", "a name"),
@@ -3244,10 +3252,13 @@ mod tests {
             Box::new(Type::Value(Box::new(NamedType { name, arguments })))
         };
         let slice = |line, element| Type::Slice { line, element };
+        let mutable = |line, element| Type::MutableReferenceToSlice { line, element };
         let cases = [
             ("&[\nu8]", slice(1, byte())),
             ("&'a [\nu8]", slice(1, byte())),
             ("&[&[\nu8]]", slice(1, Box::new(slice(1, byte())))),
+            ("&mut [\nu8]", mutable(1, byte())),
+            ("&'a mut [&[\nu8]]", mutable(1, Box::new(slice(1, byte())))),
         ];
         for (written, expected) in cases {
             let file = parse(0, &format!("fn f() -> {written} {{ a }}")).unwrap();

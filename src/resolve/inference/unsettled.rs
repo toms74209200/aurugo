@@ -57,6 +57,7 @@ impl Inference<'_> {
             let is_converted = |expected| {
                 self.expects_shared(expected)
                     || self.is_behind_more_boxes(ty, expected)
+                    || self.elements_lent(ty, expected).is_some()
                     || self.object_for_box(ty, expected).is_some()
             };
             !expected.is_some_and(is_converted)

@@ -32,6 +32,13 @@ impl Inference<'_> {
 
     pub(super) fn unsized_in(&self, ty: Inferred) -> Option<(PartOf, Inferred)> {
         let (of, value) = match self.unknowns.found(ty) {
+            Inferred::Reference(to) => {
+                match self.unknowns.found(Inferred::Value(Value::Open(to))) {
+                    Inferred::Value(slice @ Value::Slice(_)) => (PartOf::Elements, slice),
+                    Inferred::Value(Value::Str) => (PartOf::Text, Value::Str),
+                    _ => return None,
+                }
+            }
             Inferred::Value(Value::Vec(element) | Value::Slice(element)) => {
                 (PartOf::Elements, Value::Slice(element))
             }
@@ -162,19 +169,65 @@ mod tests {
     }
 
     #[test]
-    fn when_part_with_mutable_borrow_then_returns_the_type_with_its_line() {
+    fn when_part_with_mutable_borrow_then_returns_a_slice_that_can_be_changed() {
         let cases = [
-            ("[_]", "&mut v[1..];"),
-            ("[_]", "&mut v[..];"),
-            ("[_]", "&mut v[1..][..2];"),
-            ("[_]", "let ref mut a = v[1..];"),
-            ("str", "&mut s[1..];"),
-            ("str", "&mut s[..];"),
+            "&mut v[..]",
+            "&mut v[1..]",
+            "&mut v[1..][..2]",
+            "&mut *v",
+            "&mut **m",
+            "&mut m[..n]",
+            "&mut **b",
+            "&mut b[1..]",
+            "&mut w[0][1..]",
+            "&mut w[1..][0]",
+            "&mut s[..]",
+            "&mut s[1..]",
+            "&mut *s",
+            "&mut vec![1][..]",
+            "{ let ref mut a = v[..]; a }",
+            "{ let ref mut a = v[1..]; a }",
+            "{ let ref mut a = m[..]; a }",
+            "{ let ref mut a = s[..]; a }",
+            "{ let ref mut a = *s; a }",
+            "match v[..] { ref mut a => a }",
+            "match m[1..] { ref mut a => a }",
         ];
-        for (name, body) in cases {
-            let source = format!("fn f(mut v: Vec<u8>, mut s: String) {{\n{body} }}");
+        for value in cases {
+            for (element, is_resolved) in [("u8", true), ("bool", false)] {
+                let source = format!(
+                    "fn f<'a>(mut v: Vec<u8>, m: &'a mut Vec<u8>, b: &'a mut Box<Vec<u8>>, mut w: Vec<Vec<u8>>, s: &'a mut [u8], n: usize) {{ let a: &mut [{element}] = {value}; }}"
+                );
+                let program = resolve(&parse(0, &source).unwrap().items.into());
+                assert_eq!(
+                    program.is_ok(),
+                    is_resolved,
+                    "{value} of {element}: {program:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn when_part_with_mutable_borrow_of_a_text_then_returns_its_line() {
+        let cases = [
+            "&mut s[1..];",
+            "&mut s[..];",
+            "&mut *s;",
+            "&mut m[..];",
+            "&mut **m;",
+            "&mut \"a\"[..];",
+            "let ref mut a = s[1..];",
+            "let ref mut a = s[..];",
+            "let ref mut a = m[..];",
+            "match s[1..] { ref mut a => {} }",
+            "match s[..] { ref mut a => {} }",
+            "match m[..] { ref mut a => {} }",
+        ];
+        for body in cases {
+            let source = format!("fn f(mut s: String, m: &mut String) {{\n{body} }}");
             let construct = "mutable reference to";
-            let name = name.to_string();
+            let name = "str".to_string();
             let reason = Reason::Meaning { construct, name };
             let expected = Err(Error { line: 2, reason });
             let program = resolve(&parse(0, &source).unwrap().items.into());

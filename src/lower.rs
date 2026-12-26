@@ -332,6 +332,13 @@ impl<'a> Named<'a> {
     }
 }
 
+fn pointee(ty: &Type) -> Option<&Type> {
+    match ty {
+        Type::MutableReference(to) if !matches!(**to, Type::Slice(_)) => Some(to),
+        _ => None,
+    }
+}
+
 fn ty(named: Named<'_>, written: &Type) -> go::Type {
     match written {
         Type::Bool => go::Type::Bool,
@@ -345,8 +352,10 @@ fn ty(named: Named<'_>, written: &Type) -> go::Type {
         }
         Type::Object(id) => go::Type::Named(named.traits[id.0].name.clone().into()),
         Type::Parameter(id) => go::Type::Named(named.parameters[id.0].clone().into()),
-        Type::Reference(to) => ty(named, to),
-        Type::MutableReference(to) => go::Type::Pointer(Box::new(ty(named, to))),
+        Type::Reference(to) | Type::MutableReference(to) => match pointee(written) {
+            Some(to) => go::Type::Pointer(Box::new(ty(named, to))),
+            None => ty(named, to),
+        },
         Type::Box(inside) => match &**inside {
             object @ Type::Object(_) => ty(named, object),
             inside => go::Type::Pointer(Box::new(ty(named, inside))),
@@ -934,9 +943,9 @@ impl Lowering<'_, '_> {
         let last_shared = last_shared.unwrap_or(0);
         let lifted = lifted.into_iter().enumerate();
         let kept = lifted.map(|(index, (source, lifted, read_at))| {
-            let lifted = match (index < last_call, &source.ty) {
-                (true, Type::MutableReference(_)) => self.settled(&source.ty, lifted),
-                (true, _) => self.before_call(lifted),
+            let lifted = match (index < last_call, pointee(&source.ty)) {
+                (true, Some(_)) => self.settled(&source.ty, lifted),
+                (true, None) => self.before_call(lifted),
                 (false, _) => lifted,
             };
             let lifted = self.kept(&source.ty, lifted, read_at);
@@ -1368,7 +1377,7 @@ impl Lowering<'_, '_> {
                 let (value, _) = self.with_after(|lowering| lowering.pointee(operand));
                 value
             }
-            Kind::MutableBorrow(lent) => self.lent(lent),
+            Kind::MutableBorrow(lent) => self.lent(&source.ty, lent),
             Kind::Boxed(inside) => self.allocated(inside),
             Kind::Unboxed(operand) => {
                 let Lifted { before, value } = self.value(operand);

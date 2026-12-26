@@ -61,6 +61,7 @@ impl Inference<'_> {
         let inside = |found, ty: &Type| self.fits(found, (ty, parameters), open);
         let slot = |slot, ty: &Type| inside(Inferred::Value(Value::Open(slot)), ty);
         match (self.unknowns.found(found), ty) {
+            (Inferred::Value(Value::Str | Value::Slice(_)), Type::Parameter(_)) => Fit::No,
             (found, Type::Parameter(id)) => {
                 let bounds = parameters.get(id.0);
                 bounds.map_or(Fit::No, |parameter| self.meets(found, parameter))
@@ -159,9 +160,7 @@ impl Inference<'_> {
                     _ => Fit::from(is_bound),
                 };
             }
-            (Inferred::Reference(_) | Inferred::Value(Value::Slice(_)), Clone | Copy) => {
-                return Fit::Yes;
-            }
+            (Inferred::Reference(_), Clone | Copy) => return Fit::Yes,
             (Inferred::MutableReference(_), Clone | Copy)
             | (_, Calculated)
             | (Inferred::Value(Value::String | Value::Box(_) | Value::Vec(_)), Copy)
@@ -377,6 +376,9 @@ mod tests {
             ("&u8, Y", "&u8, u8", own),
             ("&u8, Y", "&u16, u8", of_trait),
             ("&u8, Y", "u8, u8", of_trait),
+            ("&Y, u8", "&bool, u8", own),
+            ("&Y, u8", "&str, u8", of_trait),
+            ("&Y, u8", "&[bool], u8", of_trait),
             ("Option<u8>, Y", "Option<u8>, u8", own),
             ("Option<u8>, Y", "Option<bool>, u8", of_trait),
             ("Vec<u8>, Y", "Vec<u8>, u8", own),

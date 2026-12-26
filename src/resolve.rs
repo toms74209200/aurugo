@@ -1738,7 +1738,9 @@ fn ty<P: Omittable>(types: Types<'_>, written: &syntax::Type) -> Result<Type<P>,
             found.ok_or_else(|| unsupported("type", &named.name))
         }
         syntax::Type::Reference(named) => match value_type(types, &named.name, &named.arguments)? {
-            None if named.name.segments() == ["str"] && named.arguments.is_empty() => Ok(Type::Str),
+            None if named.name.segments() == ["str"] && named.arguments.is_empty() => {
+                Ok(Type::Reference(Rc::new(Type::Str)))
+            }
             None => Err(unsupported("reference to", &named.name)),
             Some(to) => {
                 let to = to.inside();
@@ -1749,7 +1751,12 @@ fn ty<P: Omittable>(types: Types<'_>, written: &syntax::Type) -> Result<Type<P>,
         syntax::Type::Slice { line, element } => {
             let element = ty(types, element)?;
             let element = inside((*line, "&[_]".to_string()), element)?;
-            Ok(Type::Slice(element))
+            Ok(Type::Reference(Rc::new(Type::Slice(element))))
+        }
+        syntax::Type::MutableReferenceToSlice { line, element } => {
+            let element = ty(types, element)?;
+            let element = inside((*line, "&mut [_]".to_string()), element)?;
+            Ok(Type::MutableReference(Rc::new(Type::Slice(element))))
         }
         syntax::Type::Object(written) => object(written),
         syntax::Type::ReferenceToObject(written) => Ok(Type::Reference(Rc::new(object(written)?))),
@@ -1946,7 +1953,7 @@ mod tests {
             ("usize", Type::Integer(Integer::Usize)),
             ("char", Type::Char),
             ("String", Type::String),
-            ("&str", Type::Str),
+            ("&str", Type::Reference(Rc::new(Type::Str))),
             ("&String", Type::Reference(Rc::new(Type::String))),
         ];
         for (written, ty) in cases {
@@ -2000,7 +2007,10 @@ mod tests {
             ("Option<u8>", Type::Option(byte.clone())),
             ("&Option<u8>", Type::Reference(option.clone())),
             ("Option<Option<u8>>", Type::Option(option.clone())),
-            ("Option<&str>", Type::Option(Rc::new(Type::Str))),
+            (
+                "Option<&str>",
+                Type::Option(Rc::new(Type::Reference(Rc::new(Type::Str)))),
+            ),
             ("Box<u8>", Type::Box(byte.clone())),
             ("Option<Box<Option<u8>>>", boxed),
             ("Result<Option<u8>, u8>", Type::Result(option, byte)),
@@ -3404,6 +3414,7 @@ mod tests {
             "a < b",
             "b < a",
             "*a == a",
+            "*&vec![b][..] == b",
             "c < b",
             "b == 1",
             "1 == b",
@@ -3437,7 +3448,7 @@ mod tests {
         let equal = ("==", Operator::Equality(Equality::Equal));
         let less = ("<", Operator::Ordering(Ordering::Less));
         let string = ("String", Type::String);
-        let str = ("&str", Type::Str);
+        let str = ("&str", Type::Reference(Rc::new(Type::Str)));
         let reference = ("&String", Type::Reference(Rc::new(Type::String)));
         let cases = [
             (equal, string.clone(), string.clone()),
@@ -3494,7 +3505,7 @@ mod tests {
 
     #[test]
     fn when_resolve_with_let_of_strings_then_returns_type_of_the_variable() {
-        let (str, string) = (Type::Str, Type::Reference(Rc::new(Type::String)));
+        let [str, string] = [Type::Str, Type::String].map(|to| Type::Reference(Rc::new(to)));
         let cases = [
             (r#"let b = "b";"#, str.clone()),
             ("let b = a;", string.clone()),
@@ -3514,7 +3525,7 @@ mod tests {
 
     #[test]
     fn when_resolve_with_methods_of_strings_then_returns_the_type_of_their_result() {
-        let str = Type::Str;
+        let str = Type::Reference(Rc::new(Type::Str));
         let string = Type::Reference(Rc::new(Type::String));
         let methods = [
             ("len", StrMethod::Len, Type::Integer(Integer::Usize)),
@@ -4081,6 +4092,8 @@ mod tests {
             ("fn f(a: S) { a as u8; } struct S { a: u8 }", "cast of", "S"),
             ("fn f(a: u8) { a as E; } enum E { A }", "cast to", "E"),
             ("fn f(a: String) { a as u8; }", "cast of", "String"),
+            ("fn f(a: &str) { a as u8; }", "cast of", "str"),
+            ("fn f(a: &mut [u8]) { a as u8; }", "cast of", "[_]"),
             (
                 "fn f(a: std::process::ExitCode) { a as u8; }",
                 "cast of",
@@ -4165,7 +4178,8 @@ mod tests {
             ("fn f(a: (u8, u8)) { a.2; }", "field of a tuple", "2"),
             ("fn f(a: ()) { a.max(a); }", "method of a tuple", "max"),
             ("fn f(a: ()) { a.0; }", "field of a tuple", "0"),
-            ("fn f(a: &[u8]) { a < a; }", "ordering of", "&[_]"),
+            ("fn f(a: &[u8]) { a < a; }", "ordering of", "[_]"),
+            ("fn f(a: &mut [u8]) { a < a; }", "ordering of", "[_]"),
             (
                 "fn f(a: Vec<(u8, u8)>) { for (b,) in a {} }",
                 "number of fields for",
@@ -4955,8 +4969,8 @@ mod tests {
         let cases = [
             ("Vec<u8>", Type::Vec(byte.clone())),
             ("&Vec<u8>", Type::Reference(vec.clone())),
-            ("&[u8]", Type::Slice(byte)),
-            ("&[Vec<u8>]", Type::Slice(vec)),
+            ("&[u8]", Type::Reference(Rc::new(Type::Slice(byte)))),
+            ("&[Vec<u8>]", Type::Reference(Rc::new(Type::Slice(vec)))),
             ("HashMap<String, Vec<u8>>", map.clone()),
             ("std::collections::HashMap<String, Vec<u8>>", map),
         ];
@@ -5044,7 +5058,7 @@ mod tests {
     fn when_resolve_with_key_that_shares_then_returns_the_part_with_its_line() {
         let cases = [
             ("fn f(\na: HashMap<Vec<u8>, u8>) {}", 2, "Vec"),
-            ("fn f(\na: HashMap<&'static [u8], u8>) {}", 2, "&[_]"),
+            ("fn f(\na: HashMap<&'static [u8], u8>) {}", 2, "[_]"),
             ("fn f(\na: HashMap<HashMap<u8, u8>, u8>) {}", 2, "HashMap"),
             ("fn f(\na: HashMap<K, u8>) {}", 2, "K"),
             ("fn f(\na: HashMap<Option<&'static K>, u8>) {}", 2, "K"),
@@ -5127,6 +5141,7 @@ mod tests {
             ("fn f(a:\n&(u8, &mut u8)) {}", inside, "(_, _)"),
             ("fn f(a:\n&mut &mut u8) {}", inside, "&mut"),
             ("fn f(a:\n&[&mut u8]) {}", inside, "&[_]"),
+            ("fn f(a:\n&mut [&mut u8]) {}", inside, "&mut [_]"),
             ("fn f(a:\nG<&mut u8>) {}", inside, "G"),
             (
                 "fn f() ->\nOption<&'static mut u8> { None }",

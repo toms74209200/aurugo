@@ -1,1 +1,1 @@
-line 2: unsupported: ordering of `&[_]`
+line 2: unsupported: ordering of `[_]`

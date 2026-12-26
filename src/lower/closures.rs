@@ -4,10 +4,11 @@ use crate::lower::matching::discard;
 use crate::lower::{Lifted, Lowering, ty};
 use crate::names::{ExportedName, LocalName};
 use crate::program::{
-    Block, Call, Callee, ChangedBy, Closure, Copied, Invoked, Kind, Lent, Place, Statement, Type,
+    Block, Call, Callee, ChangedBy, Closure, Copied, Invoked, Kind, Lent, Local, Place, Statement,
+    Type,
 };
 
-fn called(source: &Closure<Type>) -> Option<&ExportedName> {
+fn called<'s>(locals: &[Local<Type>], source: &'s Closure<Type>) -> Option<&'s ExportedName> {
     let Closure {
         parameters,
         body: Block { statements, value },
@@ -30,7 +31,9 @@ fn called(source: &Closure<Type>) -> Option<&ExportedName> {
     };
     let arguments = arguments.iter().map(|argument| match &argument.kind {
         Kind::Local(local) => Some(*local),
-        Kind::MutableBorrow(Lent::Place(Place { root, steps })) if steps.is_empty() => {
+        Kind::MutableBorrow(Lent::Place(Place { root, steps }))
+            if steps.is_empty() && argument.ty == locals[root.local().0].ty =>
+        {
             Some(root.local())
         }
         _ => None,
@@ -52,7 +55,7 @@ impl Lowering<'_, '_> {
     }
 
     pub(super) fn closure(&mut self, source: &Closure<Type>) -> Lifted {
-        if let Some(name) = called(source) {
+        if let Some(name) = called(self.locals, source) {
             return Lifted {
                 before: Vec::new(),
                 value: go::Expr::Item(name.clone()),
@@ -260,6 +263,14 @@ mod tests {
                 "T(H)",
             ),
             (
+                "(n: u8)",
+                "g(|a: &mut [u8]| c(a)); d(|a: &mut Vec<u8>| c(a));",
+                "G(C)
+                D(func(a *[]uint8) {
+                    C(*a)
+                })",
+            ),
+            (
                 "(o: Option<u8>)",
                 "let b = o.map(S);",
                 "var b Option[S] = mapOption(o, func(value uint8) S { return S{Field0: value} })
@@ -290,6 +301,7 @@ mod tests {
                 "struct S(u8); #[derive(Clone, Copy)] struct P {{ a: u8, b: u8 }} impl P {{ fn add(&mut self, c: u8) {{ self.a += c; }} }}
                 fn q(mut a: impl FnMut() -> u8) -> u8 {{ a() }} fn h(a: u8) -> u8 {{ a }} fn w(a: u8) {{}} fn i<T>(a: impl Fn(u8) -> T) {{}} fn n2(a: u8, b: u8) -> u8 {{ a }}
                 fn t(a: impl Fn(u8) -> u8) {{}} fn u(a: impl FnMut(u8)) {{}}
+                fn c(a: &mut [u8]) {{}} fn g(a: impl Fn(&mut [u8])) {{}} fn d(a: impl Fn(&mut Vec<u8>)) {{}}
                 fn f{signature} {{ {body} }}"
             );
             let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();

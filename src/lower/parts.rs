@@ -226,6 +226,119 @@ mod tests {
     }
 
     #[test]
+    fn when_part_with_mutable_borrow_then_returns_the_slice_itself() {
+        let cases = [
+            ("h(&mut v, 1);", "H(v, 1)"),
+            ("h(m, 1);", "H(*m, 1)"),
+            ("h(&mut *m, 1);", "H(*m, 1)"),
+            ("h(b, 1);", "H(**b, 1)"),
+            ("h(&mut w[a], 1);", "H(w[a], 1)"),
+            ("h(s, 1);", "H(s, 1)"),
+            ("h(&mut *s, 1);", "H(s, 1)"),
+            ("h(&mut v[..], 1);", "H(v, 1)"),
+            ("h(&mut v[a..], 1);", "H(v[a:], 1)"),
+            ("h(&mut m[..a], 1);", "H(sliceOf(*m, 0, a), 1)"),
+            (
+                "h(&mut s[a..][..=1], 1);",
+                "H(sliceThrough(s[a:], 0, 1), 1)",
+            ),
+            ("h(&mut vec![a], 1);", "H([]uint{a}, 1)"),
+            ("h(&mut v[a..], g(1));", "H(sliceFrom(v, a), G(1))"),
+            ("h(&mut w[a], g(1));", "H(elementAt(w, a), G(1))"),
+            (
+                "h(k(m), g(1));",
+                "var value *[]uint = K(m)
+                H(*value, G(1))",
+            ),
+            (
+                "h(&mut v[g(1)..g(2)], g(3));",
+                "var index uint = G(1)
+                H(sliceOf(v, index, G(2)), G(3))",
+            ),
+            (
+                "h(&mut v, { a = 2; a });",
+                "var value uint
+                {
+                a = 2
+                value = a
+                }
+                H(v, value)",
+            ),
+            (
+                "h(&mut w[a], { a = 2; a });",
+                "var value []uint = w[a]
+                var value2 uint
+                {
+                a = 2
+                value2 = a
+                }
+                H(value, value2)",
+            ),
+            (
+                "e(s[0], c(s));",
+                "var value uint = s[0]
+                var value2 uint = C(s)
+                E(value, value2)",
+            ),
+            (
+                "let b: &mut [usize] = m; b[0] = 1; b.reverse();",
+                "var b2 []uint = *m
+                b2[0] = 1
+                slices.Reverse(b2)",
+            ),
+            (
+                "let ref mut b = m[..]; b[0] += 1;",
+                "var b2 []uint = *m
+                b2[0] = add(b2[0], 1)",
+            ),
+            (
+                "match v[a..] { ref mut b => { a = 0; b.swap(0, a); } }",
+                "var b2 []uint = v[a:]
+                a = 0
+                swapElements(b2, 0, a)",
+            ),
+            (
+                "while s.len() > 1 { s[0] = 1; s = &mut s[1..]; }",
+                "for uint(len(s)) > 1 {
+                s[0] = 1
+                s = s[1:]
+                }",
+            ),
+            (
+                "let b = &mut s[a]; *b = 1;",
+                "var b2 *uint = &s[a]
+                *b2 = 1",
+            ),
+            (
+                "h(if a > 1 { m } else { &mut v }, 1);",
+                "var value []uint
+                if a > 1 {
+                value = *m
+                } else {
+                value = v
+                }
+                H(value, 1)",
+            ),
+        ];
+        for (body, expected) in cases {
+            let source = format!(
+                "fn g(a: usize) -> usize {{ a }} fn h(a: &mut [usize], b: usize) {{}} fn k(a: &mut Vec<usize>) -> &mut Vec<usize> {{ a }}
+                fn c(a: &mut [usize]) -> usize {{ a[0] }} fn e(a: usize, b: usize) {{}}
+                fn f<'a>(mut v: Vec<usize>, m: &'a mut Vec<usize>, b: &'a mut Box<Vec<usize>>, mut w: Vec<Vec<usize>>, mut s: &'a mut [usize], mut a: usize) {{ {body} }}"
+            );
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
+            let package = format!("p{}", RandomState::new().hash_one("package"));
+            let package = PackageName::Library(package.parse().unwrap());
+            let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
+            let lines = file.lines().skip_while(|line| !line.starts_with("func F("));
+            let lines = lines.skip(1).take_while(|line| *line != "}");
+            let found: Vec<&str> = lines.map(str::trim).collect();
+            let expected: Vec<&str> = expected.lines().map(str::trim).collect();
+            assert_eq!(found, expected, "{body}");
+        }
+    }
+
+    #[test]
     fn when_part_with_change_then_returns_the_helper_it_needs() {
         let cases = [
             ("v[1..2].reverse();", HelperName::SliceOf),

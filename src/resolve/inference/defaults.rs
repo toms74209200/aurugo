@@ -62,14 +62,16 @@ impl Items<'_> {
                 let success = self.default(Type::Integer(Integer::U8), outside)?;
                 Kind::ExitCode(Box::new(success))
             }
-            Type::Str | Type::String => Kind::Text(String::new()),
+            Type::String => Kind::Text(String::new()),
+            Type::Reference(to) if let Type::Str = **to => Kind::Text(String::new()),
+            Type::Reference(to) if let Type::Slice(_) = **to => Kind::List(Vec::new()),
             Type::Unit => Kind::Done(Vec::new()),
             Type::Box(inside) => {
                 let inside = self.default(inside.as_ref().clone(), outside)?;
                 Kind::Boxed(Box::new(inside))
             }
             Type::Option(inside) => Kind::Constructed(Constructed::None(inside.as_ref().clone())),
-            Type::Vec(_) | Type::Slice(_) => Kind::List(Vec::new()),
+            Type::Vec(_) => Kind::List(Vec::new()),
             Type::HashMap(..) => Kind::EmptyMap,
             Type::Tuple(parts) => {
                 let parts = parts.borrowed();
@@ -100,7 +102,9 @@ impl Items<'_> {
                     return Err(ty);
                 }
             }
-            Type::Object(_)
+            Type::Str
+            | Type::Slice(_)
+            | Type::Object(_)
             | Type::Parameter(_)
             | Type::Reference(_)
             | Type::MutableReference(_)
@@ -249,6 +253,11 @@ mod tests {
             ("let a: S = Default::default();", "default of", "S"),
             ("let a: E = Default::default();", "default of", "E"),
             ("let a: &u8 = Default::default();", "default of", "integer"),
+            (
+                "let a: &mut [u8] = Default::default();",
+                "default of",
+                "[_]",
+            ),
             ("let a: (u8, S) = Default::default();", "default of", "S"),
             ("let a: H<S> = Default::default();", "default of", "S"),
             ("let a: Box<S> = Default::default();", "default of", "S"),

@@ -221,7 +221,12 @@ impl Inference<'_> {
         self.same(line, Inferred::Value(left_side), ty)?;
         let (_, operand) = self.unknowns.behind(right);
         match (operator, left_side, operand) {
-            (_, Value::String, _) => self.coerce(line_of_right, right, Inferred::Value(Value::Str)),
+            (_, Value::String, _) => {
+                let text = self
+                    .unknowns
+                    .reference(line_of_right, Inferred::Value(Value::Str));
+                self.coerce(line_of_right, right, text)
+            }
             (Arithmetic::Shift(_), _, Value::Integer(_) | Value::OpenInteger(_)) => Ok(()),
             (Arithmetic::Shift(_), ..) => {
                 let line = line_of_right;
@@ -304,7 +309,7 @@ impl Inference<'_> {
                 let mut parts = parts.types().into_iter();
                 return parts.try_for_each(|ty| self.asked(Postponed::Ordering { line, ty }));
             }
-            Value::Slice(_) => "&[_]",
+            Value::Slice(_) => "[_]",
             Value::HashMap(..) | Value::Object(_) | Value::Function(..) | Value::Iterator(..) => {
                 let reason = Reason::Types;
                 return Err(Error { line, reason });
@@ -319,6 +324,8 @@ impl Inference<'_> {
 
 #[cfg(test)]
 mod tests {
+    use std::rc::Rc;
+
     use crate::error::{Error, Reason};
     use crate::parse::parse;
     use crate::primitive::Integer;
@@ -431,7 +438,7 @@ mod tests {
         let program = resolve(&parse(0, source).unwrap().items.into()).unwrap();
         let mut locals = program.functions[0].locals.iter();
         let found = locals.find(|local| local.name == "b").unwrap();
-        assert_eq!(found.ty, Type::Str);
+        assert_eq!(found.ty, Type::Reference(Rc::new(Type::Str)));
     }
 
     #[test]

@@ -444,8 +444,12 @@ impl<P> Type<P> {
     }
 
     fn parts(&self) -> usize {
+        let itself = match self {
+            Type::Str | Type::Slice(_) => 0,
+            _ => 1,
+        };
         let inside = self.inside_of().into_iter();
-        1 + inside.map(Type::parts).sum::<usize>()
+        itself + inside.map(Type::parts).sum::<usize>()
     }
 }
 
@@ -474,7 +478,7 @@ impl Type {
 
     pub(crate) fn needs(&self, derived: Derived) -> Vec<Need> {
         match (self, derived) {
-            (Type::Reference(_) | Type::Slice(_), Derived::Clone) => Vec::new(),
+            (Type::Reference(_), Derived::Clone) => Vec::new(),
             (Type::Box(_) | Type::Vec(_) | Type::HashMap(..) | Type::Slice(_), _) => {
                 vec![Need::Storage]
             }

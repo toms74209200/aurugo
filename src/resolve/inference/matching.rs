@@ -25,7 +25,6 @@ enum Mode {
     Owned,
     Borrowed,
     Changing,
-    BehindUnsized,
 }
 
 #[derive(Clone, Copy)]
@@ -60,12 +59,9 @@ impl Matched {
     fn behind_references(self, unknowns: &Unknowns) -> Self {
         match unknowns.found(self.ty) {
             Inferred::Reference(_) => {
-                let (_, value) = unknowns.behind(self.ty);
-                Matched {
-                    ty: Inferred::Value(value),
-                    mode: Mode::Borrowed,
-                    ..self
-                }
+                let ty = unknowns.sized_behind(self.ty);
+                let mode = Mode::Borrowed;
+                Matched { ty, mode, ..self }
             }
             Inferred::MutableReference(to) => {
                 let ty = Inferred::Value(Value::Open(to));
@@ -749,7 +745,6 @@ impl Inference<'_> {
             syntax::PatternForm::Reference(inside) => {
                 let (ty, mode) = match self.unknowns.found(matched.ty) {
                     Inferred::Reference(slot) => (Inferred::Value(Value::Open(slot)), Mode::Owned),
-                    ty @ Inferred::Value(Value::Str | Value::Slice(_)) => (ty, Mode::BehindUnsized),
                     Inferred::Value(_) | Inferred::MutableReference(_) => {
                         let ty = self.unknowns.open(line);
                         let reference = self.unknowns.reference(line, ty);
@@ -953,7 +948,11 @@ impl Inference<'_> {
         {
             alternated.floats.push(floats);
         }
-        self.coerce(line, Inferred::Value(value), expected)?;
+        let ty = match value {
+            Value::Str => self.unknowns.reference(line, Inferred::Value(Value::Str)),
+            value => Inferred::Value(value),
+        };
+        self.coerce(line, ty, expected)?;
         Ok(Pattern::Cases(AtLeastOne::only(case)))
     }
 
@@ -978,7 +977,6 @@ impl Inference<'_> {
         outside: usize,
     ) -> Result<LocalId, Error> {
         let to = match (capture, matched.mode) {
-            (_, Mode::BehindUnsized) => return self.introduce(line, name, matched.ty, outside),
             (syntax::Capture::MutableReference, _) | (syntax::Capture::Itself, Mode::Changing) => {
                 matched.ty
             }
@@ -1489,7 +1487,7 @@ mod tests {
             ("&Option<u8>", "Some(b)", borrowed(&byte)),
             ("Option<Option<u8>>", "Some(Some(b))", byte.clone()),
             ("Option<&Option<u8>>", "Some(Some(b))", borrowed(&byte)),
-            ("&Option<&str>", "Some(b)", borrowed(&Type::Str)),
+            ("&Option<&str>", "Some(b)", borrowed(&borrowed(&Type::Str))),
             ("Result<u8, bool>", "Err(b)", Type::Bool),
             ("&Result<u8, String>", "Err(b)", borrowed(&Type::String)),
             ("Option<u8>", "b", Type::Option(Rc::new(byte.clone()))),
@@ -2475,9 +2473,13 @@ mod tests {
             ("&S", "&S(_, &b)", byte.clone()),
             ("&S", "&(ref b)", borrowed(&of_struct)),
             ("&S", "b @ &S(1, _)", borrowed(&of_struct)),
-            ("&str", "&ref b", Type::Str),
-            ("&str", "b @ &_", Type::Str),
-            ("&[u8]", "&ref b", Type::Slice(Rc::new(byte.clone()))),
+            ("&str", "&ref b", borrowed(&Type::Str)),
+            ("&str", "b @ &_", borrowed(&Type::Str)),
+            (
+                "&[u8]",
+                "&ref b",
+                borrowed(&Type::Slice(Rc::new(byte.clone()))),
+            ),
         ];
         for (ty, pattern, expected) in cases {
             let source = format!(
@@ -2623,7 +2625,12 @@ mod tests {
             ("&mut Option<&S>", "Some(S(b, _))", "", borrowed(&byte)),
             ("S", "ref mut b", "*b = d;", mutable(&of_struct)),
             ("S", "S(ref mut b, _)", "*b = 1;", mutable(&byte)),
-            ("&mut &str", "b", "*b = \"\";", mutable(&Type::Str)),
+            (
+                "&mut &str",
+                "b",
+                "*b = \"\";",
+                mutable(&borrowed(&Type::Str)),
+            ),
         ];
         for (ty, pattern, body, expected) in cases {
             let source = format!(

@@ -99,7 +99,8 @@ impl Inference<'_> {
                 (Reading::Alone(reading::Alone::ConcatTexts), Value::String)
             }
             ("join", [separator], Value::Str | Value::String) => {
-                let separator = self.typed(separator, Inferred::Value(Value::Str))?;
+                let text = self.unknowns.reference(line, Inferred::Value(Value::Str));
+                let separator = self.typed(separator, text)?;
                 let method = Reading::With(reading::With::JoinTexts, Box::new(separator));
                 (method, Value::String)
             }
@@ -135,9 +136,8 @@ impl Inference<'_> {
             _ => {
                 let element = Inferred::Reference(inside);
                 let separator = self.expr(source, Some(element))?;
-                if let Inferred::Value(Value::Slice(_)) = self.unknowns.found(separator.ty) {
-                    let slice = Inferred::Value(Value::Slice(inside));
-                    self.same(source.line, separator.ty, slice)?;
+                if let (1, Value::Slice(given)) = self.unknowns.behind(separator.ty) {
+                    self.same(source.line, Inferred::Value(Value::Open(given)), open)?;
                     return Ok(separator);
                 }
                 self.coerce(source.line, separator.ty, element)?;
@@ -174,7 +174,8 @@ impl Inference<'_> {
             (Parameter::Extension, _) => return self.extension(element, argument).map(Box::new),
             (Parameter::Cloned, _) => {
                 self.obligations.push(required(Derived::Clone));
-                (argument, Inferred::Value(Value::Slice(element)))
+                let slice = Inferred::Value(Value::Slice(element));
+                (argument, self.unknowns.reference(line, slice))
             }
             (Parameter::Emptied, _) => {
                 let vec = Inferred::Value(Value::Vec(element));
@@ -200,9 +201,9 @@ impl Inference<'_> {
         let argument = self.expr(source, None)?;
         let (item, values) = match self.unknowns.found(argument.ty) {
             Inferred::Value(Value::Vec(item)) => (open(item), argument),
-            Inferred::Value(Value::Slice(item)) => (Inferred::Reference(item), argument),
             Inferred::Reference(to)
-                if let Inferred::Value(Value::Vec(item)) = self.unknowns.found(open(to)) =>
+                if let Inferred::Value(Value::Vec(item) | Value::Slice(item)) =
+                    self.unknowns.found(open(to)) =>
             {
                 (Inferred::Reference(item), argument)
             }

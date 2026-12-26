@@ -480,7 +480,7 @@ impl<'a> Unknowns<'a> {
             }
             Type::Slice(element) => {
                 let element = self.declared(line, element, within);
-                let origin = Origin { line, of: "&[_]" };
+                let origin = Origin { line, of: "[_]" };
                 Inferred::Value(Value::Slice(self.slot(origin, Some(element))))
             }
             Type::HashMap(key, value) => {
@@ -547,8 +547,25 @@ impl<'a> Unknowns<'a> {
                 let (references, value) = self.behind(Inferred::Value(Value::Open(to)));
                 (references + 1, value)
             }
-            Inferred::Value(value @ (Value::Str | Value::Slice(_))) => (1, value),
             Inferred::Value(value) => (0, value),
+        }
+    }
+
+    pub(crate) fn sized(&self, slot: Slot) -> Option<Inferred> {
+        match self.found(Inferred::Value(Value::Open(slot))) {
+            Inferred::Value(Value::Str | Value::Slice(_)) => None,
+            ty => Some(ty),
+        }
+    }
+
+    pub(crate) fn sized_behind(&self, ty: Inferred) -> Inferred {
+        match self.found(ty) {
+            Inferred::Reference(to) | Inferred::MutableReference(to)
+                if let Some(ty) = self.sized(to) =>
+            {
+                self.sized_behind(ty)
+            }
+            ty => ty,
         }
     }
 
@@ -778,7 +795,10 @@ impl<'a> Unknowns<'a> {
             Inferred::Value(Value::Open(same)) => self.closed(known, closed, same, layers)?,
             ty => {
                 let too_large = || Unsolved::Size(*origin);
-                let layers = layers.checked_sub(1).ok_or_else(too_large)?;
+                let layers = match self.sized(slot) {
+                    Some(_) => layers.checked_sub(1).ok_or_else(too_large)?,
+                    None => layers,
+                };
                 let ty = ty.closed(known, &mut |slot| self.closed(known, closed, slot, layers))?;
                 ty.inside().map_err(|TooManyParts| too_large())?
             }
@@ -1151,6 +1171,30 @@ mod tests {
                     .unwrap();
                 Inferred::Value(option)
             });
+            let expected = (!is_solved).then_some(Unsolved::Size(origin));
+            assert_eq!(unknowns.solve(None).err(), expected, "{layers}");
+        }
+    }
+
+    #[test]
+    fn when_solve_with_text_known_after_its_many_parts_then_returns_error_only_above_the_limit() {
+        let line = RandomState::new().hash_one("line") as usize;
+        let origin = Origin { line, of: "Some" };
+        for (layers, is_solved) in [(128, true), (129, false)] {
+            let mut unknowns = Unknowns::default();
+            let outermost = unknowns.option(origin, None);
+            let innermost = (1..layers).fold(outermost, |outside, _| {
+                let slot = unknowns.option(origin, None);
+                let option = Inferred::Value(Value::Option(slot));
+                unknowns
+                    .equate(Inferred::Value(Value::Open(outside)), option)
+                    .unwrap();
+                slot
+            });
+            let text = unknowns.reference(line, Inferred::Value(Value::Str));
+            unknowns
+                .equate(Inferred::Value(Value::Open(innermost)), text)
+                .unwrap();
             let expected = (!is_solved).then_some(Unsolved::Size(origin));
             assert_eq!(unknowns.solve(None).err(), expected, "{layers}");
         }
