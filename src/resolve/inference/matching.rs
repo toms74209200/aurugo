@@ -778,11 +778,6 @@ impl Inference<'_> {
             }
             syntax::PatternForm::Literal(syntax::Literal::Float { value, suffix }) => {
                 let ty = self.open_float(line, suffix.as_ref())?;
-                if let Some(alternated) = &mut self.alternated
-                    && value.single == 0.0
-                {
-                    alternated.lines_of_zeros.push(line);
-                }
                 (ty, Case::Constant(Constant::Float(value.clone())))
             }
             syntax::PatternForm::Literal(syntax::Literal::Character(character)) => {
@@ -871,6 +866,11 @@ impl Inference<'_> {
                 (ty, case)
             }
         };
+        if let Some(alternated) = &mut self.alternated
+            && case.floats(|value| value.single) == Some(Range::only(0.0))
+        {
+            alternated.lines_of_zeros.push(line);
+        }
         self.coerce(line, Inferred::Value(value), expected)?;
         Ok(Pattern::Cases(only(case)))
     }
@@ -1757,6 +1757,7 @@ mod tests {
             ("char", "'b' | 'a'..='c' if g()", vec![1, 1]),
             ("char", "'a'..='c' | 'c'.. if g()", vec![1, 1]),
             ("f64", "0.1 | 0.0..=1.0 if g()", vec![1, 1]),
+            ("f64", "0.0 | -0.0..1.0 | ..=0.0 if g()", vec![1, 1, 1]),
             ("f64", "0.0 | _ if g()", vec![1, 0]),
             ("f64", "1e39 | 1e40 if g()", vec![1, 1]),
             ("f32", "0.1 | 0.100000001 if g()", vec![1, 1]),
@@ -1856,6 +1857,7 @@ mod tests {
             ("f64", "0.0\n| -0.0 if g()", 3),
             ("f64", "0.0\n| _\n| 0.0 if g()", 4),
             ("f32", "-1e-46\n| 1e-46 if g()", 3),
+            ("f64", "0.0..=0.0\n| 0.0..=1.0\n| -0.0..=0.0 if g()", 4),
             (
                 "(f64, u8)",
                 "(0.0, c)\n| (1.5, c)\n| (-0.0, c)\n| (0.0, c) if c == 1",
