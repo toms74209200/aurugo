@@ -220,6 +220,7 @@ names_of_go!(
         RemEuclid "remEuclid",
         FromBool "fromBool",
         FromFloat "fromFloat",
+        QuietNan "quietNaN",
         Shl "shl",
         Shr "shr",
         StrictAnd "strictAnd",
@@ -325,6 +326,7 @@ impl HelperName {
             | HelperName::SumIter
             | HelperName::DebugInteger => true,
             HelperName::StrictAnd
+            | HelperName::QuietNan
             | HelperName::StrictOr
             | HelperName::ElementAt
             | HelperName::GetElement
@@ -448,6 +450,7 @@ impl HelperName {
             | HelperName::RemEuclid
             | HelperName::FromBool
             | HelperName::FromFloat
+            | HelperName::QuietNan
             | HelperName::Shl
             | HelperName::Shr
             | HelperName::StrictAnd

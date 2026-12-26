@@ -1,1 +1,1 @@
-line 2: unsupported: path `f64::NAN`
+line 5: unsupported: pattern `PI`

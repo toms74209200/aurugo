@@ -6,6 +6,7 @@ use std::fmt::{Display, Formatter, Result};
 use crate::at_least_one::AtLeastOne;
 use crate::characters::{ESCAPED, INVISIBLE};
 use crate::decimal::Decimal;
+use crate::floats::MathConstant;
 use crate::library::{Constructor, LibraryType, NEW_BOX, Shared, TupleFunction, TupleSize};
 use crate::modules::ModuleId;
 use crate::names::{ExportedName, HelperName, LocalName, Package, PackageName, Predeclared};
@@ -504,7 +505,7 @@ pub(crate) enum Callee {
     Append,
     Delete,
     Repeat,
-    Mod,
+    Math(MathFunction),
     Sprint,
     Derived {
         derived: Derived,
@@ -524,6 +525,12 @@ pub(crate) enum BitsFunction {
     OnesCount,
     LeadingZeros,
     TrailingZeros,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum MathFunction {
+    Mod,
+    Inf,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -592,6 +599,13 @@ impl Whole {
 pub(crate) enum NamedNumber {
     Limit(Limit),
     UintSize,
+    Float(Sign, NamedFloat),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum NamedFloat {
+    Math(MathConstant),
+    Largest(Float),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -1126,7 +1140,7 @@ impl Callee {
             | Callee::Extreme(_)
             | Callee::Compare
             | Callee::Bits(..)
-            | Callee::Mod
+            | Callee::Math(_)
             | Callee::Conversion(_)
             | Callee::Constructor { .. }
             | Callee::NewBox
@@ -1171,7 +1185,13 @@ impl Callee {
             Callee::Append => write!(f, "{}", Predeclared::Append),
             Callee::Delete => write!(f, "{}", Predeclared::Delete),
             Callee::Repeat => write!(f, "{}.Repeat", Package::Slices),
-            Callee::Mod => write!(f, "{}.Mod", Package::Math),
+            Callee::Math(function) => {
+                let name = match function {
+                    MathFunction::Mod => "Mod",
+                    MathFunction::Inf => "Inf",
+                };
+                write!(f, "{}.{name}", Package::Math)
+            }
             Callee::Sprint => write!(f, "{}.Sprint", Package::Fmt),
             Callee::Derived { derived, by } => f.write_str(&by.of_function(*derived)),
             Callee::Conversion(
@@ -1198,6 +1218,7 @@ impl HelperName {
             HelperName::FormatFloat => "\nimport (\n\t\"math\"\n\t\"strconv\"\n\t\"strings\"\n)\n",
             HelperName::Clamp => "\nimport \"fmt\"\n",
             HelperName::FormatDecimals => "\nimport \"strconv\"\n",
+            HelperName::QuietNan => "\nimport \"math\"\n",
             HelperName::ValuesOf => "\nimport \"iter\"\n",
             HelperName::ProgramArgs => "\nimport (\n\t\"fmt\"\n\t\"os\"\n\t\"unicode/utf8\"\n)\n",
             HelperName::DebugFormat => "\nimport (\n\t\"cmp\"\n\t\"strings\"\n)\n",
@@ -1367,6 +1388,12 @@ impl HelperName {
 	default:
 		return T(value)
 	}
+}"#,
+            ),
+            HelperName::QuietNan => (
+                "returns the NaN of Rust, which has other bits than math.NaN().",
+                r#"[F float32 | float64]() F {
+	return F(math.Float64frombits(0x7ff8000000000000))
 }"#,
             ),
             HelperName::Shl => (
@@ -3191,6 +3218,16 @@ impl Expr {
         }
     }
 
+    pub(crate) fn below_zero(&self) -> Option<Self> {
+        match self {
+            Expr::Float(number) => number.below_zero().map(Expr::Float),
+            Expr::Named(NamedNumber::Float(Sign::Positive, named)) => {
+                Some(Expr::Named(NamedNumber::Float(Sign::Negative, *named)))
+            }
+            _ => None,
+        }
+    }
+
     pub(crate) fn is_place(&self) -> bool {
         match self {
             Expr::Local(_) => true,
@@ -3308,6 +3345,7 @@ impl Expr {
             Expr::OfFloats { operator, .. } => of_floats(*operator).0,
             Expr::Position(_) => Precedence::Sum,
             Expr::Integer { .. }
+            | Expr::Named(NamedNumber::Float(..))
             | Expr::Float(_)
             | Expr::Pointee(_)
             | Expr::Not(_)
@@ -3315,7 +3353,7 @@ impl Expr {
             | Expr::Negative(_)
             | Expr::Pointer(_) => Precedence::Unary,
             Expr::Bool(_)
-            | Expr::Named(_)
+            | Expr::Named(NamedNumber::Limit(_) | NamedNumber::UintSize)
             | Expr::Character(_)
             | Expr::Text(_)
             | Expr::Local(_)
@@ -3336,7 +3374,7 @@ impl Expr {
 
     fn starts_with_minus(&self) -> bool {
         match self {
-            Expr::Negative(_) => true,
+            Expr::Negative(_) | Expr::Named(NamedNumber::Float(Sign::Negative, _)) => true,
             Expr::Float(value) => value.to_string().starts_with('-'),
             Expr::OfFloats { left, .. } if left.precedence() >= self.precedence() => {
                 left.starts_with_minus()
@@ -3449,6 +3487,25 @@ impl Expr {
                 };
                 let of = ExportedName::from(Type::Integer(*of).to_string().as_str());
                 write!(f, "{}.{extreme}{of}", Package::Math)
+            }
+            Expr::Named(NamedNumber::Float(sign, named)) => {
+                let sign = match sign {
+                    Sign::Positive => "",
+                    Sign::Negative => "-",
+                };
+                let name = match named {
+                    NamedFloat::Math(MathConstant::Pi) => "Pi",
+                    NamedFloat::Math(MathConstant::E) => "E",
+                    NamedFloat::Math(MathConstant::GoldenRatio) => "Phi",
+                    NamedFloat::Math(MathConstant::Sqrt2) => "Sqrt2",
+                    NamedFloat::Math(MathConstant::Ln2) => "Ln2",
+                    NamedFloat::Math(MathConstant::Ln10) => "Ln10",
+                    NamedFloat::Math(MathConstant::Log2E) => "Log2E",
+                    NamedFloat::Math(MathConstant::Log10E) => "Log10E",
+                    NamedFloat::Largest(Float::F32) => "MaxFloat32",
+                    NamedFloat::Largest(Float::F64) => "MaxFloat64",
+                };
+                write!(f, "{sign}{}.{name}", Package::Math)
             }
             Expr::Named(NamedNumber::UintSize) => write!(f, "{}.UintSize", Package::Bits),
             Expr::Float(value) => write!(f, "{value}"),
@@ -5099,6 +5156,7 @@ func F() {
             (HelperName::RemEuclid, "remEuclid"),
             (HelperName::FromBool, "fromBool"),
             (HelperName::FromFloat, "fromFloat"),
+            (HelperName::QuietNan, "quietNaN"),
             (HelperName::Shl, "shl"),
             (HelperName::Shr, "shr"),
             (HelperName::StrictAnd, "strictAnd"),
@@ -5399,7 +5457,7 @@ func F() {
         let (a, b, c) = (|| local("a"), || local("b"), || local("c"));
         let below = || Expr::Negative(Box::new(b()));
         let called = |first| Expr::Call {
-            callee: Callee::Mod,
+            callee: Callee::Math(MathFunction::Mod),
             arguments: vec![first, local("d")],
         };
         let pointee = |pointer| Expr::Pointee(Box::new(pointer));
@@ -5407,6 +5465,7 @@ func F() {
             callee: Callee::New,
             arguments: vec![value],
         };
+        let constant = |sign, named| Expr::Named(NamedNumber::Float(sign, named));
         let literal = Decimal::try_from("1.5").unwrap().below_zero().unwrap();
         let cases = [
             (subtract(a(), below()), "a - -b"),
@@ -5419,6 +5478,23 @@ func F() {
             (
                 called(subtract(a(), Expr::Float(literal))),
                 "math.Mod(a - -1.5, d)",
+            ),
+            (
+                subtract(
+                    a(),
+                    multiply(
+                        constant(Sign::Negative, NamedFloat::Largest(Float::F64)),
+                        c(),
+                    ),
+                ),
+                "a - -math.MaxFloat64*c",
+            ),
+            (
+                called(subtract(
+                    a(),
+                    constant(Sign::Positive, NamedFloat::Math(MathConstant::Pi)),
+                )),
+                "math.Mod(a-math.Pi, d)",
             ),
             (
                 called(subtract(a(), divide(below(), c()))),
@@ -5446,6 +5522,42 @@ func F() {
         ];
         for (expr, expected) in cases {
             assert_eq!(expr.to_string(), expected);
+        }
+    }
+
+    #[test]
+    fn when_display_with_named_float_then_returns_its_name_in_go() {
+        let cases = [
+            (NamedFloat::Math(MathConstant::Pi), "math.Pi"),
+            (NamedFloat::Math(MathConstant::E), "math.E"),
+            (NamedFloat::Math(MathConstant::GoldenRatio), "math.Phi"),
+            (NamedFloat::Math(MathConstant::Sqrt2), "math.Sqrt2"),
+            (NamedFloat::Math(MathConstant::Ln2), "math.Ln2"),
+            (NamedFloat::Math(MathConstant::Ln10), "math.Ln10"),
+            (NamedFloat::Math(MathConstant::Log2E), "math.Log2E"),
+            (NamedFloat::Math(MathConstant::Log10E), "math.Log10E"),
+            (NamedFloat::Largest(Float::F32), "math.MaxFloat32"),
+            (NamedFloat::Largest(Float::F64), "math.MaxFloat64"),
+        ];
+        for (named, expected) in cases {
+            let named = Expr::Named(NamedNumber::Float(Sign::Positive, named));
+            assert_eq!(named.to_string(), expected);
+        }
+    }
+
+    #[test]
+    fn when_below_zero_with_expression_then_returns_it_only_for_a_positive_constant() {
+        let pi = NamedFloat::Math(MathConstant::Pi);
+        let named = |sign| Expr::Named(NamedNumber::Float(sign, pi));
+        let cases = [
+            (named(Sign::Positive), Some("-math.Pi")),
+            (named(Sign::Negative), None),
+            (Expr::Float(Decimal::try_from("1.5").unwrap()), Some("-1.5")),
+            (Expr::Bool(true), None),
+        ];
+        for (expr, expected) in cases {
+            let below = expr.below_zero().map(|below| below.to_string());
+            assert_eq!(below.as_deref(), expected, "{expr}");
         }
     }
 
@@ -5730,7 +5842,10 @@ func F() {
             (Expr::Not(boxed()), "!elementAt(a, b)"),
             (Expr::Complement(boxed()), "^elementAt(a, b)"),
             (Expr::Negative(boxed()), "-elementAt(a, b)"),
-            (called(Callee::Mod), "math.Mod(elementAt(a, b))"),
+            (
+                called(Callee::Math(MathFunction::Mod)),
+                "math.Mod(elementAt(a, b))",
+            ),
             (called(Callee::Compare), "cmp.Compare(elementAt(a, b))"),
             (
                 called(Callee::Bits(BitsFunction::OnesCount, Integer::U8)),

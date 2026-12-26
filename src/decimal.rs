@@ -42,6 +42,16 @@ impl TryFrom<&str> for Decimal {
     }
 }
 
+impl From<f64> for Decimal {
+    fn from(double: f64) -> Self {
+        Decimal {
+            written: format!("{double:?}"),
+            single: double as f32,
+            double,
+        }
+    }
+}
+
 impl std::fmt::Display for Decimal {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(&self.written)
@@ -93,6 +103,19 @@ mod tests {
         for (digits, expected) in cases {
             let decimal = Decimal::try_from(digits).unwrap();
             assert_eq!(decimal.to_string(), expected);
+        }
+    }
+
+    #[test]
+    fn when_from_with_number_then_returns_the_fewest_digits_that_name_it() {
+        let cases = [
+            (0.1, "0.1"),
+            (2.0, "2.0"),
+            (f64::EPSILON, "2.220446049250313e-16"),
+        ];
+        for (number, expected) in cases {
+            let decimal = Decimal::from(number);
+            assert_eq!(decimal, Decimal::try_from(expected).unwrap());
         }
     }
 

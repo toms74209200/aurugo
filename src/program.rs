@@ -4,6 +4,7 @@ use std::rc::Rc;
 
 use crate::at_least_one::AtLeastOne;
 use crate::decimal::Decimal;
+use crate::floats::FloatConstant;
 use crate::integers::{IntegerConstant, IntegerMethod};
 use crate::library::{Constructor, LibraryType, TupleSize};
 use crate::modules::ModuleId;
@@ -804,6 +805,10 @@ pub(crate) enum Kind<T, I = Integer> {
     IntegerConstant {
         constant: IntegerConstant,
         of: Integer,
+    },
+    FloatConstant {
+        constant: FloatConstant,
+        of: Float,
     },
     IntegerMethod {
         of: I,
@@ -1816,6 +1821,7 @@ impl<T, I> Expr<T, I> {
             Kind::Bool(_)
             | Kind::Integer { .. }
             | Kind::IntegerConstant { .. }
+            | Kind::FloatConstant { .. }
             | Kind::Float(_)
             | Kind::Character(_)
             | Kind::Text(_)
@@ -1959,6 +1965,7 @@ impl<T, I> Expr<T, I> {
                 magnitude,
             },
             Kind::IntegerConstant { constant, of } => Kind::IntegerConstant { constant, of },
+            Kind::FloatConstant { constant, of } => Kind::FloatConstant { constant, of },
             Kind::IntegerMethod {
                 of,
                 receiver,

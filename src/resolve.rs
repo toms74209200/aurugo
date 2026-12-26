@@ -1738,6 +1738,7 @@ fn type_of_item<P: Omittable>(
         | NamedItem::Trait(_)
         | NamedItem::Function(_)
         | NamedItem::LibraryFunction(_)
+        | NamedItem::LibraryConstant(..)
         | NamedItem::Variant(..) => {
             return Ok(None);
         }
@@ -1790,8 +1791,8 @@ fn integer(name: &str) -> Option<Integer> {
 
 fn float(name: &str) -> Option<Float> {
     match name {
-        "f32" => Some(Float::F32),
-        "f64" => Some(Float::F64),
+        "f32" | "std::f32" => Some(Float::F32),
+        "f64" | "std::f64" => Some(Float::F64),
         _ => None,
     }
 }

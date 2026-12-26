@@ -5,6 +5,7 @@ mod clean_up;
 mod decimal;
 mod error;
 mod file_name;
+mod floats;
 mod go;
 mod integers;
 mod library;

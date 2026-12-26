@@ -3,6 +3,7 @@ mod closures;
 mod conditions;
 mod defaults;
 mod fitting;
+mod floats;
 mod integers;
 mod iterators;
 mod matching;
@@ -793,7 +794,8 @@ impl<'a> Inference<'a> {
                     NamedItem::Module(_)
                     | NamedItem::Trait(_)
                     | NamedItem::Function(_)
-                    | NamedItem::LibraryFunction(_) => {
+                    | NamedItem::LibraryFunction(_)
+                    | NamedItem::LibraryConstant(..) => {
                         return Ok(None);
                     }
                 };
@@ -1524,6 +1526,11 @@ impl<'a> Inference<'a> {
             }));
             let kind = Kind::IntegerConstant { constant, of };
             return Ok(Expr { ty, kind });
+        }
+        if let syntax::Fields::Unit = fields
+            && let Some(constant) = self.constant_of_float(path)
+        {
+            return Ok(constant);
         }
         if let PathTarget::Inside(NamedItem::Library(library), _) =
             self.types().target(namespace, path)

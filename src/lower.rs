@@ -2,6 +2,7 @@ mod changes;
 mod closures;
 mod conditions;
 mod derived;
+mod floats;
 mod generics;
 mod integers;
 mod iterators;
@@ -447,10 +448,13 @@ fn member(receiver: go::Expr, field: &StoredField) -> go::Expr {
 
 fn is_exact(value: &go::Expr, expected: &go::Type) -> bool {
     match value {
-        go::Expr::Integer { .. } | go::Expr::Named(_) => {
+        go::Expr::Integer { .. }
+        | go::Expr::Named(go::NamedNumber::Limit(_) | go::NamedNumber::UintSize) => {
             *expected == go::Type::Integer(Integer::Isize)
         }
-        go::Expr::Float(_) => *expected == go::Type::Float(Float::F64),
+        go::Expr::Named(go::NamedNumber::Float(..)) | go::Expr::Float(_) => {
+            *expected == go::Type::Float(Float::F64)
+        }
         go::Expr::Character(_) => *expected == go::Type::Rune,
         go::Expr::Struct { item, .. } => *expected == go::Type::Named(item.clone()),
         _ => true,
@@ -594,6 +598,7 @@ fn form(source: &Expr<Type>) -> Form {
         Kind::Bool(_)
         | Kind::Integer { .. }
         | Kind::IntegerConstant { .. }
+        | Kind::FloatConstant { .. }
         | Kind::Float(_)
         | Kind::Character(_)
         | Kind::Text(_)
@@ -1073,7 +1078,7 @@ impl Lowering<'_, '_> {
     fn remainder(&mut self, float: Float, operands: [go::Expr; 2]) -> go::Expr {
         self.support.packages.insert(Package::Math);
         let remainder = |operands: [go::Expr; 2]| go::Expr::Call {
-            callee: go::Callee::Mod,
+            callee: go::Callee::Math(go::MathFunction::Mod),
             arguments: operands.into(),
         };
         match float {
@@ -1261,6 +1266,7 @@ impl Lowering<'_, '_> {
             Kind::IntegerConstant { constant, of } => {
                 plain(self.constant_of_integer(*constant, *of))
             }
+            Kind::FloatConstant { constant, of } => plain(self.constant_of_float(*constant, *of)),
             Kind::IntegerMethod {
                 of,
                 receiver,
@@ -1301,6 +1307,7 @@ impl Lowering<'_, '_> {
                 let Lifted { before, value } = self.value(operand);
                 let value = match value {
                     go::Expr::Negative(inside) => *inside,
+                    value if let Some(below) = value.below_zero() => below,
                     value => go::Expr::Negative(Box::new(self.at_run_time(value, &source.ty))),
                 };
                 Lifted { before, value }
