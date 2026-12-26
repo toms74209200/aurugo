@@ -256,19 +256,11 @@ impl Lowering<'_, '_> {
                 (HelperName::InsertValue, vec![read, key, value])
             }
         };
-        (self.helper(helper), arguments)
-    }
-
-    fn helper(&mut self, helper: HelperName) -> go::Callee {
-        self.support.helpers.insert(helper);
-        go::Callee::Helper {
-            helper,
-            type_argument: None,
-        }
+        (self.helper(helper, None), arguments)
     }
 
     fn called(&mut self, helper: HelperName, arguments: Vec<go::Expr>) -> go::Statement {
-        let callee = self.helper(helper);
+        let callee = self.helper(helper, None);
         go::Statement::Call { callee, arguments }
     }
 }

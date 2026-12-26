@@ -1232,13 +1232,15 @@ impl Lowering<'_, '_> {
         type_argument: Option<go::Type>,
         arguments: Vec<go::Expr>,
     ) -> go::Expr {
+        let callee = self.helper(helper, type_argument);
+        go::Expr::Call { callee, arguments }
+    }
+
+    fn helper(&mut self, helper: HelperName, type_argument: Option<go::Type>) -> go::Callee {
         self.support.helpers.insert(helper);
-        go::Expr::Call {
-            callee: go::Callee::Helper {
-                helper,
-                type_argument,
-            },
-            arguments,
+        go::Callee::Helper {
+            helper,
+            type_argument,
         }
     }
 
