@@ -3678,7 +3678,7 @@ mod tests {
         let package = format!("p{}", RandomState::new().hash_one("package"));
         let file = File {
             main: None,
-            package: package.parse().unwrap(),
+            package: PackageName::Library(package.parse().unwrap()),
             definitions: vec![
                 Definition {
                     type_parameters: Vec::new(),
@@ -3773,7 +3773,7 @@ mod tests {
         };
         let file = File {
             main: None,
-            package: "p".parse().unwrap(),
+            package: PackageName::Library("p".parse().unwrap()),
             definitions: vec![],
             functions: vec![function],
             packages: BTreeSet::new(),
@@ -4072,7 +4072,7 @@ mod tests {
         for library in LibraryType::WITH_CONSTRUCTORS.into_iter().chain(others) {
             let package = format!("p{}", RandomState::new().hash_one("package"));
             let file = SharedFile {
-                package: &package.parse().unwrap(),
+                package: &PackageName::Library(package.parse().unwrap()),
                 shared: Shared::Library(library),
             };
             let text = file.to_string();
@@ -4104,7 +4104,7 @@ mod tests {
         let package = format!("p{}", RandomState::new().hash_one("package"));
         let file = File {
             main: None,
-            package: package.parse().unwrap(),
+            package: PackageName::Library(package.parse().unwrap()),
             definitions: vec![],
             functions: vec![Function {
                 name: ExportedName::from("f"),
@@ -4136,7 +4136,7 @@ mod tests {
         });
         let file = File {
             main: None,
-            package: package.parse().unwrap(),
+            package: PackageName::Library(package.parse().unwrap()),
             definitions: definitions.into(),
             functions: vec![],
             packages: BTreeSet::new(),
@@ -4167,7 +4167,7 @@ mod tests {
         let constants = constants.map(|(name, number)| (ExportedName::from(name), number));
         let file = File {
             main: None,
-            package: package.parse().unwrap(),
+            package: PackageName::Library(package.parse().unwrap()),
             definitions: vec![Definition {
                 type_parameters: Vec::new(),
                 name: ExportedName::from("Level"),
@@ -4199,7 +4199,7 @@ mod tests {
         let side = (ExportedName::from("Side"), Type::Bool);
         let file = File {
             main: None,
-            package: package.parse().unwrap(),
+            package: PackageName::Library(package.parse().unwrap()),
             definitions: vec![Definition {
                 type_parameters: Vec::new(),
                 name,
@@ -4572,7 +4572,7 @@ mod tests {
             let package = format!("p{}", RandomState::new().hash_one("package"));
             let file = File {
                 main: None,
-                package: package.parse().unwrap(),
+                package: PackageName::Library(package.parse().unwrap()),
                 definitions: vec![],
                 functions: vec![Function {
                     name: ExportedName::from("f"),
@@ -4669,7 +4669,7 @@ mod tests {
         );
         let file = File {
             main: None,
-            package: package.parse().unwrap(),
+            package: PackageName::Library(package.parse().unwrap()),
             definitions: vec![],
             functions: vec![Function {
                 name: ExportedName::from("f"),
@@ -4753,7 +4753,7 @@ func F() {
         }));
         let file = File {
             main: None,
-            package: package.parse().unwrap(),
+            package: PackageName::Library(package.parse().unwrap()),
             definitions: vec![],
             functions: vec![
                 Function {
@@ -4877,7 +4877,7 @@ func F() {
             let package = format!("p{}", RandomState::new().hash_one("package"));
             let file = File {
                 main: None,
-                package: package.parse().unwrap(),
+                package: PackageName::Library(package.parse().unwrap()),
                 definitions: vec![],
                 functions: vec![Function {
                     name: ExportedName::from("f"),
@@ -5181,7 +5181,7 @@ func F() {
         for (helper, name) in cases {
             let package = format!("p{}", RandomState::new().hash_one("package"));
             let file = SharedFile {
-                package: &package.parse().unwrap(),
+                package: &PackageName::Library(package.parse().unwrap()),
                 shared: Shared::Helper(helper),
             };
             let text = file.to_string();
@@ -5208,7 +5208,7 @@ func F() {
         for (helper, expected) in cases {
             let package = format!("p{}", RandomState::new().hash_one("package"));
             let file = SharedFile {
-                package: &package.parse().unwrap(),
+                package: &PackageName::Library(package.parse().unwrap()),
                 shared: Shared::Helper(helper),
             };
             assert!(file.to_string().contains(expected), "{file}");
@@ -5228,7 +5228,7 @@ func F() {
         for (helper, expected) in cases {
             let package = format!("p{}", RandomState::new().hash_one("package"));
             let file = SharedFile {
-                package: &package.parse().unwrap(),
+                package: &PackageName::Library(package.parse().unwrap()),
                 shared: Shared::Helper(helper),
             };
             assert!(file.to_string().contains(expected), "{file}");
@@ -5252,7 +5252,7 @@ func F() {
                 more: vec![(); size - 1],
             });
             let file = SharedFile {
-                package: &package.parse().unwrap(),
+                package: &PackageName::Library(package.parse().unwrap()),
                 shared: Shared::Library(LibraryType::Tuple(size)),
             };
             assert!(file.to_string().ends_with(expected), "{file}");
@@ -5307,7 +5307,7 @@ func F() {
                 more: vec![(); size - 1],
             });
             let file = SharedFile {
-                package: &package.parse().unwrap(),
+                package: &PackageName::Library(package.parse().unwrap()),
                 shared: Shared::TupleFunction(TupleFunction { derived, size }),
             };
             assert!(file.to_string().ends_with(expected), "{file}");
@@ -5318,7 +5318,7 @@ func F() {
     fn when_display_with_integer_then_returns_its_constraint() {
         let package = format!("p{}", RandomState::new().hash_one("package"));
         let file = SharedFile {
-            package: &package.parse().unwrap(),
+            package: &PackageName::Library(package.parse().unwrap()),
             shared: Shared::Integer,
         };
         let expected = format!("package {package}\n\ntype integer interface {{\n");
@@ -5679,7 +5679,7 @@ func F() {
         for (clause, expected) in cases {
             let file = File {
                 main: None,
-                package: "sample".parse().unwrap(),
+                package: PackageName::Library("sample".parse().unwrap()),
                 definitions: vec![],
                 functions: vec![Function {
                     name: ExportedName::from("f"),

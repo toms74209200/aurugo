@@ -352,7 +352,7 @@ mod tests {
             let source = format!("fn f(mut a: i8) -> bool {{ {value} }}");
             let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
             let package = format!("p{}", RandomState::new().hash_one("package"));
-            let package: PackageName = package.parse().unwrap();
+            let package = PackageName::Library(package.parse().unwrap());
             let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
             assert!(file.contains(expected), "{file}");
         }

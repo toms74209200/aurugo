@@ -1850,7 +1850,7 @@ mod tests {
     #[test]
     fn when_lower_with_signature_then_returns_parameters_with_go_names() {
         let package = format!("p{}", RandomState::new().hash_one("package"));
-        let package: PackageName = package.parse().unwrap();
+        let package = PackageName::Library(package.parse().unwrap());
         let program = Program {
             main: None,
             definitions: vec![],
@@ -1914,7 +1914,7 @@ mod tests {
     #[test]
     fn when_lower_with_struct_then_returns_its_fields_with_go_types() {
         let package = format!("p{}", RandomState::new().hash_one("package"));
-        let package: PackageName = package.parse().unwrap();
+        let package = PackageName::Library(package.parse().unwrap());
         let [first, second, a, b] = ["first", "second", "a", "b"].map(ExportedName::from);
         let id = TypeId(1);
         let program = Program {
@@ -1994,7 +1994,7 @@ mod tests {
     #[test]
     fn when_lower_with_enums_then_returns_constants_unless_a_variant_has_fields() {
         let package = format!("p{}", RandomState::new().hash_one("package"));
-        let package: PackageName = package.parse().unwrap();
+        let package = PackageName::Library(package.parse().unwrap());
         let [first, second, a, b] = ["first", "second", "a", "b"].map(ExportedName::from);
         let program = Program {
             main: None,
@@ -2055,7 +2055,7 @@ mod tests {
     #[test]
     fn when_lower_with_each_position_then_returns_the_receiver_there() {
         let package = format!("p{}", RandomState::new().hash_one("package"));
-        let package: PackageName = package.parse().unwrap();
+        let package = PackageName::Library(package.parse().unwrap());
         let [of, name] = ["of", "name"].map(ExportedName::from);
         let mut scope = Scope::default();
         let [receiver, argument] = ["self", "a"].map(|name| scope.introduce(name));
@@ -2258,7 +2258,7 @@ mod tests {
         ];
         for (body, expected) in cases {
             let package = format!("p{}", RandomState::new().hash_one("package"));
-            let package: PackageName = package.parse().unwrap();
+            let package = PackageName::Library(package.parse().unwrap());
             let source = format!(
                 "trait Area {{ fn area(&self) -> u8; }} trait Count {{ fn count(&mut self); }}
                 struct S {{ b: u8 }} enum U {{ B }}
@@ -2280,7 +2280,7 @@ mod tests {
         let source = "enum E { A } impl From<u8> for E { fn from(a: u8) -> E { E::A } }
             fn f(a: Result<bool, u8>) -> Result<bool, E> { Ok(a?) }";
         let package = format!("p{}", RandomState::new().hash_one("package"));
-        let package: PackageName = package.parse().unwrap();
+        let package = PackageName::Library(package.parse().unwrap());
         let program = resolve(&parse(0, source).unwrap().items.into()).unwrap();
         let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
         let lines = file.lines().skip_while(|line| !line.starts_with("func F("));
@@ -2300,7 +2300,7 @@ mod tests {
             fn i(c: &E) { let e: &dyn U = c; }
             fn j<P: U>(c: P) -> Box<dyn U> { Box::new(c) }";
         let package = format!("p{}", RandomState::new().hash_one("package"));
-        let package: PackageName = package.parse().unwrap();
+        let package = PackageName::Library(package.parse().unwrap());
         let program = resolve(&parse(0, source).unwrap().items.into()).unwrap();
         let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
         let expected = [
@@ -2329,7 +2329,7 @@ mod tests {
         ];
         for (source, expected) in cases {
             let package = format!("p{}", RandomState::new().hash_one("package"));
-            let package: PackageName = package.parse().unwrap();
+            let package = PackageName::Library(package.parse().unwrap());
             let program = resolve(&parse(0, source).unwrap().items.into()).unwrap();
             let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
             assert!(file.contains(expected), "{file}");
@@ -2377,7 +2377,7 @@ mod tests {
         ];
         for (source, expected) in cases {
             let package = format!("p{}", RandomState::new().hash_one("package"));
-            let package: PackageName = package.parse().unwrap();
+            let package = PackageName::Library(package.parse().unwrap());
             let program = resolve(&parse(0, source).unwrap().items.into()).unwrap();
             let shared = lower(&package, &program).shared;
             assert_eq!(shared, BTreeSet::from_iter(expected), "{source}");
@@ -2403,7 +2403,7 @@ mod tests {
         ];
         for (body, expected) in cases {
             let package = format!("p{}", RandomState::new().hash_one("package"));
-            let package: PackageName = package.parse().unwrap();
+            let package = PackageName::Library(package.parse().unwrap());
             let source = format!(
                 "#[derive(PartialEq)] enum E {{ A(u8) }} fn f(a: Option<u8>) -> bool {{ {body} }}"
             );
@@ -2429,7 +2429,7 @@ mod tests {
         ];
         for (body, expected) in cases {
             let package = format!("p{}", RandomState::new().hash_one("package"));
-            let package: PackageName = package.parse().unwrap();
+            let package = PackageName::Library(package.parse().unwrap());
             let source = format!("fn f(a: (u8, u8)) {{ a; {body}; }}");
             let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
             let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
@@ -2442,7 +2442,7 @@ mod tests {
         let source =
             "fn f(a: u8) { let value = Some({ println!(\"{}\", if a == 1 { 2 } else { 3 }); }); }";
         let package = format!("p{}", RandomState::new().hash_one("package"));
-        let package: PackageName = package.parse().unwrap();
+        let package = PackageName::Library(package.parse().unwrap());
         let program = resolve(&parse(0, source).unwrap().items.into()).unwrap();
         let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
         for expected in ["\tvar value int32\n", "\tvar value2 Option[struct{}] = "] {
@@ -2454,7 +2454,7 @@ mod tests {
     fn when_lower_with_block_in_a_tuple_then_returns_the_call_before_it_stored() {
         let source = "fn f(a: u8) -> (u8, u8) { (f(a).0, if a == 1 { 2 } else { 3 }) }";
         let package = format!("p{}", RandomState::new().hash_one("package"));
-        let package: PackageName = package.parse().unwrap();
+        let package = PackageName::Library(package.parse().unwrap());
         let program = resolve(&parse(0, source).unwrap().items.into()).unwrap();
         let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
         let expected = "
@@ -2474,7 +2474,7 @@ mod tests {
     fn when_lower_with_pattern_in_a_block_of_the_unit_type_then_returns_its_names_in_a_scope() {
         let source = "fn f(a: (u8, u8)) { let b = { let (c, _) = a; c; }; b; }";
         let package = format!("p{}", RandomState::new().hash_one("package"));
-        let package: PackageName = package.parse().unwrap();
+        let package = PackageName::Library(package.parse().unwrap());
         let program = resolve(&parse(0, source).unwrap().items.into()).unwrap();
         let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
         assert!(file.contains("\t{\n\t\tvar c uint8 = a.Field0\n"), "{file}");
@@ -2485,7 +2485,7 @@ mod tests {
         let source = "fn i<T>(a: T) -> T { a }
             fn f(a: Option<u8>) -> Option<((), u8)> { Some((i(()), a?)) }";
         let package = format!("p{}", RandomState::new().hash_one("package"));
-        let package: PackageName = package.parse().unwrap();
+        let package = PackageName::Library(package.parse().unwrap());
         let program = resolve(&parse(0, source).unwrap().items.into()).unwrap();
         let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
         let expected = "\tvar value struct{} = I(struct{}{})\n\tif !a.some {\n";
@@ -2498,7 +2498,7 @@ mod tests {
         let source =
             "fn f(a: bool, b: Option<u8>) -> Option<bool> { Some(a && (b?, 1) == (2, 1)) }";
         let package = format!("p{}", RandomState::new().hash_one("package"));
-        let package: PackageName = package.parse().unwrap();
+        let package = PackageName::Library(package.parse().unwrap());
         let program = resolve(&parse(0, source).unwrap().items.into()).unwrap();
         let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
         assert!(file.contains("\tif a {\n\t\tif !b.some {\n"), "{file}");
@@ -2530,7 +2530,7 @@ mod tests {
         ];
         for (binding, expected) in cases {
             let package = format!("p{}", RandomState::new().hash_one("package"));
-            let package: PackageName = package.parse().unwrap();
+            let package = PackageName::Library(package.parse().unwrap());
             let source = format!(
                 "fn g(a: u8) -> u8 {{ a }}
                 fn f(a: u8, d: (u8, u8)) -> u8 {{ let {binding}; b + c }}"
@@ -2560,7 +2560,7 @@ mod tests {
         ];
         for (assignment, expected) in cases {
             let package = format!("p{}", RandomState::new().hash_one("package"));
-            let package: PackageName = package.parse().unwrap();
+            let package = PackageName::Library(package.parse().unwrap());
             let source = format!(
                 "fn g() -> (u8, u8) {{ (1, 2) }} fn h() -> ((u8, u8), ((u8, u8),)) {{ (g(), (g(),)) }}
                 fn f(mut a: u8, mut b: u8, mut d: (u8, u8)) {{ {assignment}; a; b; d; }}"
@@ -2632,7 +2632,7 @@ mod tests {
         ];
         for (source, expected) in cases {
             let package = format!("p{}", RandomState::new().hash_one("package"));
-            let package: PackageName = package.parse().unwrap();
+            let package = PackageName::Library(package.parse().unwrap());
             let program = resolve(&parse(0, source).unwrap().items.into()).unwrap();
             let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
             let lines = file.lines().skip_while(|line| !line.starts_with("func F("));
@@ -3496,7 +3496,7 @@ mod tests {
         let source = "fn f(a: f64) -> f64 { a % 2.0 }";
         let program = resolve(&parse(0, source).unwrap().items.into()).unwrap();
         let package = format!("p{}", RandomState::new().hash_one("package"));
-        let package: PackageName = package.parse().unwrap();
+        let package = PackageName::Library(package.parse().unwrap());
         let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
         assert!(file.contains("import \"math\"\n"), "{file}");
     }
@@ -4432,7 +4432,7 @@ mod tests {
             );
             let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
             let package = format!("p{}", RandomState::new().hash_one("package"));
-            let package: PackageName = package.parse().unwrap();
+            let package = PackageName::Library(package.parse().unwrap());
             let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
             let lines = file.lines().skip_while(|line| !line.starts_with("func F("));
             let lines = lines.skip(1).take_while(|line| *line != "}");
@@ -4459,7 +4459,7 @@ mod tests {
             let source = format!("fn f(a: u8, b: bool, c: String) -> String {{ {body} }}");
             let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
             let package = format!("p{}", RandomState::new().hash_one("package"));
-            let package: PackageName = package.parse().unwrap();
+            let package = PackageName::Library(package.parse().unwrap());
             let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
             let before = format!(
                 "package {package}\n\nimport \"fmt\"\n\nfunc F(a uint8, b bool, c string) string {{"
@@ -4606,7 +4606,7 @@ mod tests {
             let source = format!("fn f(v: Vec<u8>, mut a: usize) {{ {body} }}");
             let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
             let package = format!("p{}", RandomState::new().hash_one("package"));
-            let package: PackageName = package.parse().unwrap();
+            let package = PackageName::Library(package.parse().unwrap());
             let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
             let lines = file.lines().skip_while(|line| !line.starts_with("func F("));
             let lines = lines.skip(1).take_while(|line| *line != "}");
@@ -4635,7 +4635,7 @@ mod tests {
             );
             let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
             let package = format!("p{}", RandomState::new().hash_one("package"));
-            let package: PackageName = package.parse().unwrap();
+            let package = PackageName::Library(package.parse().unwrap());
             let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
             let lines = file.lines().skip_while(|line| !line.starts_with("func F("));
             let lines = lines.skip(1).take_while(|line| *line != "}");
@@ -4680,7 +4680,7 @@ mod tests {
             );
             let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
             let package = format!("p{}", RandomState::new().hash_one("package"));
-            let package: PackageName = package.parse().unwrap();
+            let package = PackageName::Library(package.parse().unwrap());
             let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
             let lines = file.lines().skip_while(|line| !line.starts_with("func F("));
             let lines = lines.skip(1).take_while(|line| *line != "}");
@@ -4725,7 +4725,7 @@ mod tests {
             );
             let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
             let package = format!("p{}", RandomState::new().hash_one("package"));
-            let package: PackageName = package.parse().unwrap();
+            let package = PackageName::Library(package.parse().unwrap());
             let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
             let lines = file.lines().skip_while(|line| !line.starts_with("func F("));
             let lines = lines.skip(1).take_while(|line| *line != "}");
@@ -4779,7 +4779,7 @@ mod tests {
             );
             let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
             let package = format!("p{}", RandomState::new().hash_one("package"));
-            let package: PackageName = package.parse().unwrap();
+            let package = PackageName::Library(package.parse().unwrap());
             let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
             let lines = file.lines().skip_while(|line| !line.starts_with("func F("));
             let lines = lines.skip(1).take_while(|line| *line != "}");
@@ -4794,7 +4794,7 @@ mod tests {
         let source = "struct S<'a> { a: u8, b: Option<&'a S<'a>> } fn f<'a>(s: S<'a>) -> S<'a> { S { a: 1, ..s } }";
         let program = resolve(&parse(0, source).unwrap().items.into()).unwrap();
         let package = format!("p{}", RandomState::new().hash_one("package"));
-        let package: PackageName = package.parse().unwrap();
+        let package = PackageName::Library(package.parse().unwrap());
         let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
         let expected = "return S{A: 1, B: NewBox(s.B.Get())}";
         assert!(file.contains(expected), "{file}");
@@ -4805,7 +4805,7 @@ mod tests {
         let source = "fn f(a: Vec<u8>, b: Vec<u8>) -> bool { a != b }";
         let program = resolve(&parse(0, source).unwrap().items.into()).unwrap();
         let package = format!("p{}", RandomState::new().hash_one("package"));
-        let package: PackageName = package.parse().unwrap();
+        let package = PackageName::Library(package.parse().unwrap());
         let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
         assert!(file.contains("return !slices.Equal(a, b)"), "{file}");
     }
@@ -4851,7 +4851,7 @@ mod tests {
             );
             let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
             let package = format!("p{}", RandomState::new().hash_one("package"));
-            let package: PackageName = package.parse().unwrap();
+            let package = PackageName::Library(package.parse().unwrap());
             let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
             let mut lines = file.lines().skip_while(|line| !line.starts_with("func F("));
             assert_eq!(lines.nth(1), Some(format!("\tH({expected})").as_str()));
@@ -4886,7 +4886,7 @@ mod tests {
                 );
                 let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
                 let package = format!("p{}", RandomState::new().hash_one("package"));
-                let package: PackageName = package.parse().unwrap();
+                let package = PackageName::Library(package.parse().unwrap());
                 let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
                 let mut lines = file.lines().skip_while(|line| !line.starts_with("func F("));
                 assert_eq!(lines.nth(1), Some(format!("\tH({expected})").as_str()));
@@ -4926,7 +4926,7 @@ mod tests {
             let source = format!("fn f(a: Option<u8>, r: Result<u8, bool>) -> u8 {{ {value} }}");
             let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
             let package = format!("p{}", RandomState::new().hash_one("package"));
-            let shared = lower(&package.parse().unwrap(), &program).shared;
+            let shared = lower(&PackageName::Library(package.parse().unwrap()), &program).shared;
             let helpers = shared.into_iter().filter_map(|shared| match shared {
                 Shared::Helper(helper) => Some(helper),
                 _ => None,
@@ -4940,7 +4940,8 @@ mod tests {
         let source = "fn f(a: bool) -> bool { !!a }";
         let program = resolve(&parse(0, source).unwrap().items.into()).unwrap();
         let package = format!("p{}", RandomState::new().hash_one("package"));
-        let file = &lower(&package.parse().unwrap(), &program).files[&ModuleId::ROOT];
+        let file = &lower(&PackageName::Library(package.parse().unwrap()), &program).files
+            [&ModuleId::ROOT];
         assert!(file.to_string().contains("\treturn !!a\n"), "{file}");
     }
 
@@ -4965,7 +4966,8 @@ mod tests {
                 format!("fn g() -> Option<u8> {{ None }} fn f(b: bool) -> bool {{ b || {value} }}");
             let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
             let package = format!("p{}", RandomState::new().hash_one("package"));
-            let file = &lower(&package.parse().unwrap(), &program).files[&ModuleId::ROOT];
+            let file = &lower(&PackageName::Library(package.parse().unwrap()), &program).files
+                [&ModuleId::ROOT];
             let expected = format!(
                 "\tif b {{
 \t\treturn true
@@ -4990,7 +4992,8 @@ mod tests {
 \treturn unwrapOptionOr(option, value)";
         let program = resolve(&parse(0, source).unwrap().items.into()).unwrap();
         let package = format!("p{}", RandomState::new().hash_one("package"));
-        let file = &lower(&package.parse().unwrap(), &program).files[&ModuleId::ROOT];
+        let file = &lower(&PackageName::Library(package.parse().unwrap()), &program).files
+            [&ModuleId::ROOT];
         assert!(file.to_string().contains(expected), "{file}");
     }
 
@@ -5096,7 +5099,7 @@ mod tests {
             );
             let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
             let package = format!("p{}", RandomState::new().hash_one("package"));
-            let package: PackageName = package.parse().unwrap();
+            let package = PackageName::Library(package.parse().unwrap());
             let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
             let lines = file.lines().skip_while(|line| !line.starts_with("func F("));
             let lines = lines.skip(1).take_while(|line| *line != "}");
@@ -5143,7 +5146,7 @@ mod tests {
             );
             let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
             let package = format!("p{}", RandomState::new().hash_one("package"));
-            let package: PackageName = package.parse().unwrap();
+            let package = PackageName::Library(package.parse().unwrap());
             let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
             let lines = file.lines().skip_while(|line| !line.starts_with("func F("));
             let lines = lines.skip(1).take_while(|line| *line != "}");
@@ -5181,7 +5184,7 @@ mod tests {
             );
             let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
             let package = format!("p{}", RandomState::new().hash_one("package"));
-            let package: PackageName = package.parse().unwrap();
+            let package = PackageName::Library(package.parse().unwrap());
             let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
             let lines = file.lines().skip_while(|line| !line.starts_with("func F("));
             let lines = lines.skip(1).take_while(|line| *line != "}");
@@ -5197,7 +5200,7 @@ mod tests {
             "trait T { fn n(&self) -> u8; } fn f<X: T>(a: &mut X, b: X) -> u8 { a.n() + b.n() }";
         let program = resolve(&parse(0, source).unwrap().items.into()).unwrap();
         let package = format!("p{}", RandomState::new().hash_one("package"));
-        let package: PackageName = package.parse().unwrap();
+        let package = PackageName::Library(package.parse().unwrap());
         let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
         let expected = "return add(X(*a).N(), b.N())";
         assert!(file.lines().any(|line| line.trim() == expected), "{file}");
@@ -5278,7 +5281,7 @@ mod tests {
             );
             let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
             let package = format!("p{}", RandomState::new().hash_one("package"));
-            let package: PackageName = package.parse().unwrap();
+            let package = PackageName::Library(package.parse().unwrap());
             let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
             let lines = file.lines().skip_while(|line| !line.starts_with("func F("));
             let lines = lines.skip(1).take_while(|line| *line != "}");
@@ -5329,7 +5332,7 @@ mod tests {
             );
             let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
             let package = format!("p{}", RandomState::new().hash_one("package"));
-            let package: PackageName = package.parse().unwrap();
+            let package = PackageName::Library(package.parse().unwrap());
             let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
             let lines = file.lines().skip_while(|line| !line.starts_with("func F("));
             let lines = lines.skip(1).take_while(|line| *line != "}");

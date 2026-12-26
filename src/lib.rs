@@ -28,7 +28,7 @@ pub use args::{Args, Usage};
 pub use clean_up::after_clean_up;
 pub use file_name::GoFileName;
 pub use go::mark::Root;
-pub use names::PackageName;
+pub use names::{LibraryName, PackageName};
 pub use output::{Found, Plan, Taken, Translation};
 pub use sources::Refusal;
 
@@ -43,8 +43,8 @@ pub fn transpile<E: From<Refusal> + From<Usage>>(
     let resolved = resolved(&args.file, &modules);
     let (names, program) = resolved.map_err(|error| Refusal { sources, error })?;
     let package = match (program.main, &args.package) {
-        (Some(_), _) => &PackageName::Main,
-        (None, Some(package)) => package,
+        (Some(_), _) => PackageName::Main,
+        (None, Some(name)) => PackageName::Library(name.clone()),
         (None, None) => return Err(Usage::Arguments.into()),
     };
     Ok(translated(package, names, &program))
@@ -56,21 +56,22 @@ fn resolved(file: &GoFileName, modules: &Modules) -> Result<(GoFiles, Program), 
     Ok((modules.go_files(file)?, resolve::resolve(modules)?))
 }
 
-fn translated(package: &PackageName, names: GoFiles, program: &Program) -> Translation {
-    let mut output = lower::lower(package, program);
+fn translated(package: PackageName, names: GoFiles, program: &Program) -> Translation {
+    let mut output = lower::lower(&package, program);
     let shared = output.shared.into_iter().map(|shared| {
+        let package = &package;
         let text = go::SharedFile { package, shared }.to_string();
         (GoFileName::from(shared), text)
     });
     let own = names.into_iter().map(|(id, origin, name)| {
         let file = output.files.remove(&id);
-        let file = file.unwrap_or_else(|| go::File::from(package));
+        let file = file.unwrap_or_else(|| go::File::from(&package));
         (name, origin, file.to_string())
     });
     Translation {
-        package: package.clone(),
         shared: shared.collect(),
         own: own.collect(),
+        package,
     }
 }
 
@@ -97,7 +98,7 @@ mod tests {
         );
 
         let expected = Translation {
-            package: package_name.parse().unwrap(),
+            package: PackageName::Library(package_name.parse().unwrap()),
             shared: Vec::new(),
             own: vec![(args.file.clone(), Origin::Root, expected)],
         };
@@ -119,7 +120,7 @@ mod tests {
             Shared::Helper(HelperName::Add),
         ];
         let expected = shared.map(|shared| {
-            let package = &package_name.parse().unwrap();
+            let package = &PackageName::Library(package_name.parse().unwrap());
             let text = go::SharedFile { package, shared }.to_string();
             (GoFileName::from(shared), text)
         });

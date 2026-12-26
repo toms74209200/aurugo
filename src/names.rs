@@ -43,10 +43,10 @@ pub enum PackageName {
 pub struct LibraryName(String);
 
 #[derive(Debug, PartialEq)]
-pub struct InvalidPackageName;
+pub struct InvalidLibraryName;
 
-impl std::str::FromStr for PackageName {
-    type Err = InvalidPackageName;
+impl std::str::FromStr for LibraryName {
+    type Err = InvalidLibraryName;
 
     fn from_str(name: &str) -> Result<Self, Self::Err> {
         let starts_with_letter = name.starts_with(|c: char| c.is_ascii_lowercase());
@@ -55,9 +55,9 @@ impl std::str::FromStr for PackageName {
             .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit());
         let left_out = ["documentation", MAIN].contains(&name);
         if starts_with_letter && plain && !left_out && !KEYWORDS.contains(&name) {
-            Ok(PackageName::Library(LibraryName(name.to_string())))
+            Ok(LibraryName(name.to_string()))
         } else {
-            Err(InvalidPackageName)
+            Err(InvalidLibraryName)
         }
     }
 }
@@ -595,13 +595,13 @@ mod tests {
     use std::hash::{BuildHasher, RandomState};
 
     #[test]
-    fn when_package_name_with_valid_text_then_returns_it() {
-        let name = "shapes2".parse::<PackageName>().unwrap();
-        assert_eq!(name.to_string(), "shapes2");
+    fn when_library_name_with_valid_text_then_returns_it() {
+        let expected = LibraryName("shapes2".to_string());
+        assert_eq!("shapes2".parse(), Ok(expected));
     }
 
     #[test]
-    fn when_package_name_with_invalid_text_then_returns_error() {
+    fn when_library_name_with_invalid_text_then_returns_error() {
         let cases = [
             "",
             "2shapes",
@@ -613,8 +613,8 @@ mod tests {
         ];
         for text in cases {
             assert_eq!(
-                text.parse::<PackageName>(),
-                Err(InvalidPackageName),
+                text.parse::<LibraryName>(),
+                Err(InvalidLibraryName),
                 "{text}"
             );
         }

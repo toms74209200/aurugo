@@ -2,7 +2,7 @@ use std::ffi::OsString;
 use std::path::PathBuf;
 
 use crate::file_name::{GoFileName, UnfitName};
-use crate::names::PackageName;
+use crate::names::LibraryName;
 
 #[derive(Debug, PartialEq)]
 pub struct Args {
@@ -10,7 +10,7 @@ pub struct Args {
     pub input_name: OsString,
     pub outdir: PathBuf,
     pub file: GoFileName,
-    pub package: Option<PackageName>,
+    pub package: Option<LibraryName>,
 }
 
 #[derive(Debug, PartialEq)]

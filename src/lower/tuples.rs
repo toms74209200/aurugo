@@ -147,7 +147,7 @@ mod tests {
         ];
         for (ty, compared, expected) in cases {
             let package = format!("p{}", RandomState::new().hash_one("package"));
-            let package: PackageName = package.parse().unwrap();
+            let package = PackageName::Library(package.parse().unwrap());
             let source = format!("fn f(a: {ty}, b: {ty}) -> bool {{ {compared} }}");
             let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
             let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
@@ -160,7 +160,7 @@ mod tests {
     fn when_ordering_of_tuples_with_calls_then_returns_each_part_stored_in_order() {
         let source = "fn g(a: u8) -> u8 { a } fn f(a: u8) -> bool { (g(1), a) < (g(2), g(3)) }";
         let package = format!("p{}", RandomState::new().hash_one("package"));
-        let package: PackageName = package.parse().unwrap();
+        let package = PackageName::Library(package.parse().unwrap());
         let program = resolve(&parse(0, source).unwrap().items.into()).unwrap();
         let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
         let expected = "
@@ -186,7 +186,7 @@ mod tests {
                 "fn g() -> ((u8,), (u8,)) {{ ((1,), (2,)) }} fn f(b: (u8,)) -> bool {{ {compared} }}"
             );
             let package = format!("p{}", RandomState::new().hash_one("package"));
-            let package: PackageName = package.parse().unwrap();
+            let package = PackageName::Library(package.parse().unwrap());
             let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
             let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
             let expected = format!("\tvar value {stored}\n\treturn value.");
@@ -198,7 +198,7 @@ mod tests {
     fn when_ordering_of_tuples_with_question_mark_then_returns_early_before_a_part_is_stored() {
         let source = "fn f(a: Option<u8>, b: u8) -> Option<bool> { Some((b, 1) < (a?, 2)) }";
         let package = format!("p{}", RandomState::new().hash_one("package"));
-        let package: PackageName = package.parse().unwrap();
+        let package = PackageName::Library(package.parse().unwrap());
         let program = resolve(&parse(0, source).unwrap().items.into()).unwrap();
         let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
         let expected =
@@ -217,7 +217,7 @@ mod tests {
         ];
         for (compared, expected) in cases {
             let package = format!("p{}", RandomState::new().hash_one("package"));
-            let package: PackageName = package.parse().unwrap();
+            let package = PackageName::Library(package.parse().unwrap());
             let source =
                 format!("fn f(a: (u8, u8), b: bool, c: &[u8]) -> bool {{ b && {compared} }}");
             let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
@@ -231,7 +231,7 @@ mod tests {
     fn when_ordering_of_tuples_with_element_after_a_condition_then_returns_it_read_inside_of_it() {
         let source = "fn f(a: &[(u8, u8)], i: usize) -> bool { i < a.len() && a[i] < (1, 2) }";
         let package = format!("p{}", RandomState::new().hash_one("package"));
-        let package: PackageName = package.parse().unwrap();
+        let package = PackageName::Library(package.parse().unwrap());
         let program = resolve(&parse(0, source).unwrap().items.into()).unwrap();
         let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
         let expected = "\tif i < uint(len(a)) {\n\t\tvar value Tuple2[uint8, uint8] = a[i]\n";

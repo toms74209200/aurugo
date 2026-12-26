@@ -152,7 +152,7 @@ mod tests {
         let name = |stem| GoFileName::try_from(OsStr::new(stem)).unwrap();
         let root = Root::new(OsStr::new("a.rs"), Path::new("/src"), Path::new("/out"));
         let translation = Translation {
-            package: "p".parse().unwrap(),
+            package: PackageName::Library("p".parse().unwrap()),
             shared: vec![(name("s"), "package s\n".to_string())],
             own: vec![
                 (name("a"), Origin::Root, "package a\n".to_string()),
@@ -201,7 +201,7 @@ mod tests {
             Ok(Found::File(edited.into_bytes()))
         };
         let translation = Translation {
-            package: "p".parse().unwrap(),
+            package: PackageName::Library("p".parse().unwrap()),
             shared: vec![(name("s"), String::new())],
             own: vec![
                 (name("a"), Origin::Root, String::new()),
@@ -263,7 +263,7 @@ mod tests {
             ];
             for (there, by) in cases {
                 let translation = Translation {
-                    package: "p".parse().unwrap(),
+                    package: PackageName::Library("p".parse().unwrap()),
                     shared: Vec::new(),
                     own: vec![(file.clone(), origin.clone(), String::new())],
                 };
@@ -286,7 +286,7 @@ mod tests {
         let file = GoFileName::try_from(OsStr::new("s")).unwrap();
         let root = Root::new(OsStr::new("a.rs"), Path::new("/src"), Path::new("/out"));
         let translation = Translation {
-            package: "p".parse().unwrap(),
+            package: PackageName::Library("p".parse().unwrap()),
             shared: vec![(file.clone(), String::new())],
             own: Vec::new(),
         };
@@ -334,7 +334,7 @@ mod tests {
             }))
         };
         let translation = Translation {
-            package: "p".parse().unwrap(),
+            package: PackageName::Library("p".parse().unwrap()),
             shared: Vec::new(),
             own: Vec::new(),
         };
@@ -355,7 +355,7 @@ mod tests {
                 let translation = Translation {
                     package: match package {
                         "main" => PackageName::Main,
-                        name => name.parse().unwrap(),
+                        name => PackageName::Library(name.parse().unwrap()),
                     },
                     shared: Vec::new(),
                     own: Vec::new(),
@@ -381,8 +381,8 @@ mod tests {
         let cases = [
             (PackageName::Main, "p", true),
             (PackageName::Main, "main", false),
-            ("p".parse().unwrap(), "main", true),
-            ("p".parse().unwrap(), "p", false),
+            (PackageName::Library("p".parse().unwrap()), "main", true),
+            (PackageName::Library("p".parse().unwrap()), "p", false),
         ];
         for (package, there, is_removed) in cases {
             let translation = Translation {
@@ -406,7 +406,10 @@ mod tests {
 
     #[test]
     fn when_plan_with_own_files_of_other_package_then_returns_former_modules_as_removed() {
-        for (package, there) in [(PackageName::Main, "p"), ("p".parse().unwrap(), "main")] {
+        for (package, there) in [
+            (PackageName::Main, "p"),
+            (PackageName::Library("p".parse().unwrap()), "main"),
+        ] {
             let translation = Translation {
                 package,
                 shared: Vec::new(),
@@ -446,7 +449,7 @@ mod tests {
         let root = Root::new(OsStr::new("a.rs"), Path::new("/src"), Path::new("/out"));
         for unreadable in ["a.go", "b.go"] {
             let translation = Translation {
-                package: "p".parse().unwrap(),
+                package: PackageName::Library("p".parse().unwrap()),
                 shared: Vec::new(),
                 own: vec![(file.clone(), Origin::Root, String::new())],
             };
@@ -464,7 +467,7 @@ mod tests {
     fn when_plan_with_other_files_beside_go_files_then_returns_after_a_look_at_go_files_only() {
         let root = Root::new(OsStr::new("a.rs"), Path::new("/src"), Path::new("/out"));
         let translation = Translation {
-            package: "p".parse().unwrap(),
+            package: PackageName::Library("p".parse().unwrap()),
             shared: Vec::new(),
             own: Vec::new(),
         };
