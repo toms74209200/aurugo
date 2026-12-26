@@ -520,6 +520,109 @@ mod tests {
     }
 
     #[test]
+    fn when_parse_with_macro_at_the_start_of_a_statement_then_returns_where_braces_end_it() {
+        let expr = |kind| Expr { line: 1, kind };
+        let local = |text: &str| expr(Kind::Local(text.to_string()));
+        let elements = |text: &str| Macro::Vec(Elements::Listed(vec![local(text)]));
+        let vec = |text: &str| expr(Kind::Macro(elements(text)));
+        let field = |receiver| {
+            let receiver = Box::new(receiver);
+            let line = 1;
+            let text = "b".to_string();
+            let field = Name { line, text };
+            expr(Kind::Field { receiver, field })
+        };
+        let question = |operand| {
+            let operand = Box::new(operand);
+            expr(Kind::Try { operand, line: 1 })
+        };
+        let less = |left: Expr, right: Expr| {
+            let [left, right] = [left, right].map(Box::new);
+            let operator = Arithmetic::Subtract;
+            expr(Kind::Arithmetic {
+                operator,
+                left,
+                right,
+            })
+        };
+        let index = |receiver: Expr, index: Expr| {
+            let [receiver, index] = [receiver, index].map(Box::new);
+            expr(Kind::Index { receiver, index })
+        };
+        let negative = |operand| expr(Kind::Negative(Box::new(operand)));
+        let other = |text: &str| expr(Kind::Macro(Macro::Other(text.to_string())));
+        let unit = Statement::Unit;
+        let whole = Statement::Expression;
+        let cases = [
+            ("vec!{a}", vec![], Some(vec("a"))),
+            ("vec!{a};", vec![whole(vec("a"))], None),
+            ("vec!{a} b", vec![unit(vec("a"))], Some(local("b"))),
+            ("vec!{a} (b)", vec![unit(vec("a"))], Some(local("b"))),
+            (
+                "vec!{a} -b",
+                vec![unit(vec("a"))],
+                Some(negative(local("b"))),
+            ),
+            ("vec!{a} vec!{b}", vec![unit(vec("a"))], Some(vec("b"))),
+            ("c!{a => ;} b", vec![unit(other("c"))], Some(local("b"))),
+            ("vec!{a}.b", vec![], Some(field(vec("a")))),
+            ("vec!{a}.b;", vec![whole(field(vec("a")))], None),
+            (
+                "vec!{a}? - b",
+                vec![],
+                Some(less(question(vec("a")), local("b"))),
+            ),
+            (
+                "vec!{a}.b[b]",
+                vec![],
+                Some(index(field(vec("a")), local("b"))),
+            ),
+            ("vec!(a) - b", vec![], Some(less(vec("a"), local("b")))),
+            (
+                "vec![a][b];",
+                vec![whole(index(vec("a"), local("b")))],
+                None,
+            ),
+            (
+                "b - vec!{a}[b]",
+                vec![],
+                Some(less(local("b"), index(vec("a"), local("b")))),
+            ),
+        ];
+        for (body, statements, value) in cases {
+            let file = parse(0, &format!("fn f() {{ {body} }}")).unwrap();
+            let expected = Block {
+                uses: vec![],
+                statements,
+                value: value.map(Box::new),
+            };
+            assert_eq!(file.items.functions[0].item.body, expected, "{body}");
+        }
+    }
+
+    #[test]
+    fn when_parse_with_operator_after_a_macro_in_braces_then_returns_error() {
+        let cases = [
+            ("a!{} + b", "+", "an expression"),
+            ("a!{}.b c", "c", "}"),
+            ("a!() b", "b", "}"),
+        ];
+        for (body, found, expected) in cases {
+            let error = parse(0, &format!("fn f() {{ {body} }}")).unwrap_err();
+            let found = found.to_string();
+            let reason = Reason::Syntax { found, expected };
+            assert_eq!(error, Error { line: 1, reason }, "{body}");
+        }
+    }
+
+    #[test]
+    fn when_parse_with_many_statements_from_a_name_then_returns_each_of_them() {
+        let count = 2000;
+        let file = parse(0, &format!("fn f() {{ {} }}", "a.b();".repeat(count))).unwrap();
+        assert_eq!(file.items.functions[0].item.body.statements.len(), count);
+    }
+
+    #[test]
     fn when_parse_with_return_then_returns_all_after_it_as_its_value() {
         let expr = |kind| Expr { line: 1, kind };
         let local = |text: &str| Box::new(expr(Kind::Local(text.to_string())));

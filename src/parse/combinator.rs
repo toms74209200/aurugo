@@ -127,12 +127,17 @@ pub(crate) fn dependent<'a, A, B>(
     first: impl Parser<'a, A>,
     next: impl Fn(&A, Input<'a>) -> Parsed<'a, B>,
 ) -> impl Parser<'a, (A, B)> {
-    move |input| {
-        let (value, after) = first(input)?;
+    move |input: Input<'a>| {
+        let (value, after) = first(Input { height: 0, ..input })?;
         let parsed = next(&value, after);
         let (more, rest) = parsed.map_err(|failure| failure.since(input))?;
-        Ok(((value, more), rest))
+        let height = input.height.max(rest.height);
+        Ok(((value, more), Input { height, ..rest }))
     }
+}
+
+pub(crate) fn resumed<'a, T: Clone>(value: &T, after: Input<'a>) -> impl Parser<'a, T> {
+    move |_| Ok((value.clone(), after))
 }
 
 pub(crate) trait Alternatives<'a, T> {
@@ -437,6 +442,32 @@ mod tests {
             let unread = pair(Input::new(&tokens)).map(|(_, rest)| rest.tokens.len());
             assert_eq!(unread, expected, "{source}");
         }
+    }
+
+    #[test]
+    fn when_dependent_with_taller_tree_before_it_then_returns_the_greater_height() {
+        for (before, expected) in [(0, 3), (1, 3), (3, 3), (4, 4)] {
+            let tokens = lex("(=)--");
+            let input = Input {
+                tokens: &tokens,
+                nesting: 0,
+                height: before,
+            };
+            let group = sequence((symbol("("), nested(symbol("=")), symbol(")")), |_| ());
+            let parser = dependent(group, |group, after| {
+                chain(resumed(group, after), many(symbol("-")), |(), ()| ())(after)
+            });
+            let after = parser(input).map(|(_, rest)| rest.height);
+            assert_eq!(after, Ok(expected), "{before}");
+        }
+    }
+
+    #[test]
+    fn when_resumed_with_value_then_returns_it_with_what_came_after_it() {
+        let tokens = lex("( ) ;");
+        let ((), after) = symbol("(")(Input::new(&tokens)).unwrap();
+        let (value, rest) = resumed(&"(", after)(Input::new(&tokens)).unwrap();
+        assert_eq!((value, rest.tokens.len()), ("(", 2));
     }
 
     #[test]

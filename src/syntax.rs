@@ -34,31 +34,31 @@ impl std::fmt::Display for QualifiedName {
     }
 }
 
-#[derive(Debug, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub(crate) struct File {
     pub(crate) modules: Vec<Visible<Module>>,
     pub(crate) items: ModuleItems,
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Module {
     pub(crate) name: Name,
     pub(crate) body: ModuleBody,
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) enum ModuleBody {
     Here(File),
     Elsewhere,
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Use {
     pub(crate) path: QualifiedName,
     pub(crate) imported: Imported,
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Imported {
     Named(String),
     Nothing,
@@ -75,7 +75,7 @@ impl std::fmt::Display for Use {
     }
 }
 
-#[derive(Debug, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub(crate) struct ModuleItems {
     pub(crate) uses: Vec<Visible<Use>>,
     pub(crate) definitions: Vec<Visible<Definition>>,
@@ -84,7 +84,7 @@ pub(crate) struct ModuleItems {
     pub(crate) functions: Vec<Visible<Function>>,
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Visible<T> {
     pub(crate) visibility: Visibility,
     pub(crate) item: T,
@@ -97,7 +97,7 @@ pub(crate) enum Visibility {
     Crate,
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Definition {
     pub(crate) derives: Vec<Vec<QualifiedName>>,
     pub(crate) representation: Vec<Name>,
@@ -106,44 +106,44 @@ pub(crate) struct Definition {
     pub(crate) content: Content,
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Content {
     Struct(Fields<Type, Field>),
     Enum(Vec<Variant>),
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Variant {
     pub(crate) name: Name,
     pub(crate) form: VariantForm,
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) enum VariantForm {
     Fields(Fields<Type, Field>),
     Number(Number),
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Fields<Positional, Named> {
     Unit,
     Tuple(Vec<Positional>),
     Named(Vec<Named>),
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Field {
     pub(crate) name: Name,
     pub(crate) ty: Type,
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Function {
     pub(crate) signature: Signature,
     pub(crate) body: Block,
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Signature {
     pub(crate) name: Name,
     pub(crate) generics: Generics,
@@ -151,43 +151,43 @@ pub(crate) struct Signature {
     pub(crate) result: Option<Type>,
 }
 
-#[derive(Debug, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub(crate) struct Generics {
     pub(crate) parameters: Vec<Bounded>,
     pub(crate) conditions: Vec<Bounded>,
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Bounded {
     pub(crate) name: Name,
     pub(crate) bounds: Vec<Bound>,
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Bound {
     pub(crate) name: QualifiedName,
     pub(crate) arguments: BoundArguments,
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) enum BoundArguments {
     Listed(Vec<BoundArgument>),
     Function(FunctionType),
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) struct FunctionType {
     pub(crate) parameters: Vec<Type>,
     pub(crate) result: Option<Type>,
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) enum BoundArgument {
     Type(Type),
     Assigned(Name, Type),
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Trait {
     pub(crate) name: Name,
     pub(crate) generics: Generics,
@@ -195,7 +195,7 @@ pub(crate) struct Trait {
     pub(crate) functions: Vec<AssociatedFunction<Option<Block>>>,
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Implementation {
     pub(crate) generics: Generics,
     pub(crate) of: NamedType,
@@ -203,7 +203,7 @@ pub(crate) struct Implementation {
     pub(crate) functions: Vec<Visible<AssociatedFunction>>,
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) struct AssociatedFunction<Body = Block> {
     pub(crate) receiver: Option<Receiver>,
     pub(crate) signature: Signature,
@@ -217,13 +217,13 @@ pub(crate) enum Receiver {
     Changing,
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Parameter {
     pub(crate) pattern: Pattern,
     pub(crate) ty: ParameterType,
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) enum ParameterType {
     Type(Type),
     Implementor(Vec<Bound>),
@@ -301,34 +301,34 @@ pub(crate) struct Segment {
     pub(crate) arguments: Vec<Type>,
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Block {
     pub(crate) uses: Vec<Use>,
     pub(crate) statements: Vec<Statement>,
     pub(crate) value: Option<Box<Expr>>,
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Statement {
     Let(Let),
     Expression(Expr),
     Unit(Expr),
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Let {
     pub(crate) pattern: Box<Pattern>,
     pub(crate) ty: Option<Type>,
     pub(crate) init: Option<Init>,
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Init {
     pub(crate) value: Expr,
     pub(crate) otherwise: Option<Block>,
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Expr {
     pub(crate) line: usize,
     pub(crate) kind: Kind,
@@ -370,7 +370,7 @@ impl std::fmt::Display for Path {
     }
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Kind {
     Bool(bool),
     Integer {
@@ -471,7 +471,7 @@ pub(crate) enum Kind {
     },
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Closure {
     pub(crate) capturing: Capturing,
     pub(crate) parameters: Vec<ClosureParameter>,
@@ -485,25 +485,25 @@ pub(crate) enum Capturing {
     ByMove,
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) struct ClosureParameter {
     pub(crate) pattern: Pattern,
     pub(crate) ty: Option<Type>,
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Condition {
     Holds(Expr),
     Matches(Box<Matched>),
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Matched {
     pub(crate) alternatives: AtLeastOne<Pattern>,
     pub(crate) value: Expr,
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) enum LoopForm {
     Endless,
     While(Box<AtLeastOne<Condition>>),
@@ -513,7 +513,7 @@ pub(crate) enum LoopForm {
     },
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Over {
     Range {
         start: Box<Expr>,
@@ -523,7 +523,7 @@ pub(crate) enum Over {
     Items(Box<Expr>),
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Macro {
     Vec(Elements),
     Format(Message),
@@ -540,26 +540,26 @@ pub(crate) enum Macro {
     Other(String),
 }
 
-#[derive(Debug, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub(crate) struct Message {
     pub(crate) pieces: Vec<Piece>,
     pub(crate) arguments: Vec<Argument>,
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Piece {
     Text(String),
     Placeholder(Placeholder),
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Placeholder {
     pub(crate) line: usize,
     pub(crate) argument: Reference,
     pub(crate) form: PlaceholderForm,
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) enum PlaceholderForm {
     Supported {
         presentation: Presentation,
@@ -569,32 +569,32 @@ pub(crate) enum PlaceholderForm {
     Unsupported(String),
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Reference {
     At(u16),
     Named(String),
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Argument {
     pub(crate) name: Option<String>,
     pub(crate) value: Expr,
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Elements {
     Listed(Vec<Expr>),
     Repeated { value: Box<Expr>, count: Box<Expr> },
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Arm {
     pub(crate) alternatives: AtLeastOne<Pattern>,
     pub(crate) guard: Option<Expr>,
     pub(crate) value: Expr,
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Pattern {
     pub(crate) line: usize,
     pub(crate) form: PatternForm,
@@ -609,7 +609,7 @@ impl Pattern {
     }
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) enum PatternForm {
     Wildcard,
     Binding(String),
@@ -640,7 +640,7 @@ pub(crate) enum Capture {
     MutableReference,
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Literal {
     Integer(Number),
     Float {
@@ -650,7 +650,7 @@ pub(crate) enum Literal {
     Character(char),
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Number {
     pub(crate) sign: Sign,
     pub(crate) magnitude: u128,
@@ -670,7 +670,7 @@ impl Number {
 pub(crate) type FieldPatterns =
     Fields<Listed<AtLeastOne<Pattern>>, Listed<(Name, AtLeastOne<Pattern>)>>;
 
-#[derive(Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Listed<T> {
     Field(T),
     Rest,
