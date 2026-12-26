@@ -4850,7 +4850,6 @@ impl Generator {
         });
         let radix = self.one_of(&[2, 8, 10, 16, 16, 36, 36, 37]);
         let (letter, other) = (self.one_of(&CHARACTERS), self.one_of(&BYTE_LITERALS));
-        let to_ascii = self.one_of(&["ascii_uppercase", "ascii_lowercase"]);
         match (ty, self.below(4)) {
             (Type::Bool, 0) => {
                 format!("({character}).{}()", self.one_of(&CLASSES_OF_CHARACTERS))
@@ -4873,20 +4872,20 @@ impl Generator {
             (Type::Char, 2) => {
                 format!("char::from_digit(({byte}) as u32, {radix}).unwrap_or({character})")
             }
-            (Type::U8 | Type::Char, _) => {
-                let value = match ty {
-                    Type::U8 => byte,
-                    _ => character,
-                };
-                match self.below(2) {
-                    0 => format!("({value}).to_{to_ascii}()"),
-                    _ => format!("{{ let mut value = {value}; value.make_{to_ascii}(); value }}"),
-                }
-            }
+            (Type::Char, _) => self.in_another_case(&character),
+            (Type::U8, _) => self.in_another_case(&byte),
             (_, 0) => format!("(({character}).len_utf8() as i64)"),
             (_, 1) => format!("(({character}).len_utf16() as i64)"),
             (_, 2) => format!("(u32::from({character}) as i64)"),
             _ => format!("(({character}).to_digit({radix}).unwrap_or(99) as i64)"),
+        }
+    }
+
+    fn in_another_case(&mut self, value: &str) -> String {
+        let to_ascii = self.one_of(&["ascii_uppercase", "ascii_lowercase"]);
+        match self.below(2) {
+            0 => format!("({value}).to_{to_ascii}()"),
+            _ => format!("{{ let mut value = {value}; value.make_{to_ascii}(); value }}"),
         }
     }
 
