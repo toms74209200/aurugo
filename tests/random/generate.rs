@@ -3,6 +3,7 @@ use std::path::Path;
 
 const MIXED: usize = 190;
 const FUNCTIONS: usize = MIXED + 100;
+const LONGEST: usize = 15_000;
 const MODULES: usize = 4;
 const DEEPEST: u32 = 5;
 const UNNAMED: usize = 1;
@@ -2319,6 +2320,14 @@ impl Generator {
                 _ => format!("same::<{}>(&{left}, &{right})", ty.in_rust()),
             },
             _ => format!("({left} {operator} {right})"),
+        }
+    }
+
+    fn short_function(&mut self, number: usize) -> String {
+        let function = self.function(number);
+        match function.len() <= LONGEST {
+            true => function,
+            false => self.short_function(number),
         }
     }
 
@@ -6431,7 +6440,7 @@ fn main() -> Result<(), Error> {
         generator.shared.push(shared);
     }
     let random: Vec<String> = (0..FUNCTIONS)
-        .map(|number| generator.function(number))
+        .map(|number| generator.short_function(number))
         .collect();
     let mut random = random
         .chunks(FUNCTIONS.div_ceil(MODULES))
