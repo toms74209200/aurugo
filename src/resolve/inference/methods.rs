@@ -3,7 +3,7 @@ use std::cmp::Reverse;
 use crate::at_least_one::AtLeastOne;
 use crate::error::{Error, Reason};
 use crate::integers;
-use crate::primitive::{Arithmetic, Derived};
+use crate::primitive::{Arithmetic, Derived, Presentation};
 use crate::program::{
     ArgumentId, Call, Callee, Change, ChangingCall, Expr, Invoked, Kind, Lookup, Message, Piece,
     Position, Size, Statement, Taking, TraitId, Type, TypeId,
@@ -215,6 +215,7 @@ impl<'a> Inference<'a> {
                 arguments: vec![value],
                 pieces: vec![Piece::Argument {
                     id,
+                    presentation: Presentation::Display,
                     padding: None,
                     precision: None,
                 }],

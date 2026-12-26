@@ -15,9 +15,10 @@ use crate::modules::{ModuleId, Modules};
 use crate::names::ExportedName;
 use crate::primitive::{Ability, Derived, Float, Integer, Units};
 use crate::program::{
-    ByHand, Content, Definition, DerivedMethod, Function, FunctionId, Held, Holder, Interface,
-    InterfaceMethod, Need, Needed, ParameterId, ParameterName, PassedFunctions, Passing, Position,
-    Program, Storage, StoredField, TooManyParts, TraitId, Type, TypeId, TypeParameter,
+    ByHand, Content, Debugged, Definition, DerivedMethod, Function, FunctionId, Held, Holder,
+    Interface, InterfaceMethod, Need, Needed, ParameterId, ParameterName, PassedFunctions, Passing,
+    Position, Program, Storage, StoredField, TooManyParts, TraitId, Type, TypeId, TypeParameter,
+    Written, WrittenFields,
 };
 use crate::resolve::generics::{
     BoundedParameter, Context, Keyed, LibraryTrait, Node, Of, Passed, bounds, compared_in,
@@ -168,15 +169,6 @@ struct Sharing {
     has_copies_cloned_by_hand: bool,
 }
 
-impl Sharing {
-    fn of(&self, derived: Derived) -> &HashSet<TypeId> {
-        match derived {
-            Derived::Clone => &self.when_cloned,
-            Derived::Equality => &self.when_compared,
-        }
-    }
-}
-
 struct Declaration<'a> {
     module: ModuleId,
     rust_name: &'a syntax::Name,
@@ -238,6 +230,7 @@ enum Inside<'a> {
 struct Field {
     line: usize,
     rust_name: String,
+    is_named: bool,
     stored: StoredField,
     ty: Type,
 }
@@ -949,25 +942,45 @@ pub(crate) fn resolve(modules: &Modules) -> Result<Program, Error> {
             by_functions: &by_functions,
             parameters: &declaration.parameters,
         };
-        let methods = declaration.derives.iter().filter_map(|written| {
-            let derived = written.derived()?;
+        let needed = |derived, always: &HashSet<TypeId>| {
             let fields = declaration.fields().into_iter();
             let used = fields.flat_map(|field| context.with_functions(derived, &field.ty));
             let functions: BTreeSet<ParameterId> = used.collect();
-            let needed = match sharing.of(derived).contains(&TypeId(id)) {
-                true => Needed::Always(functions),
-                false => Needed::WithFunctions {
+            match always.contains(&TypeId(id)) {
+                true => Some(Needed::Always(functions)),
+                false => Some(Needed::WithFunctions {
                     first: functions.first().copied()?,
                     more: functions.into_iter().skip(1).collect(),
-                },
-            };
-            Some(DerivedMethod { derived, needed })
+                }),
+            }
+        };
+        let methods = declaration.derives.iter();
+        let methods = methods.filter_map(|written| match written {
+            LibraryTrait::Clone => {
+                needed(Derived::Clone, &sharing.when_cloned).map(DerivedMethod::Clone)
+            }
+            LibraryTrait::PartialEq => {
+                needed(Derived::Equality, &sharing.when_compared).map(DerivedMethod::Equality)
+            }
+            LibraryTrait::Calculated
+            | LibraryTrait::Copy
+            | LibraryTrait::Debug
+            | LibraryTrait::Default
+            | LibraryTrait::Eq
+            | LibraryTrait::Hash
+            | LibraryTrait::Ord
+            | LibraryTrait::PartialOrd
+            | LibraryTrait::Send
+            | LibraryTrait::Sized
+            | LibraryTrait::Sync => None,
         });
         methods.collect::<Vec<_>>()
     });
     let methods: Vec<Vec<DerivedMethod>> = methods.collect();
     let definitions = declarations.into_iter().zip(methods).zip((0..).map(TypeId));
     let definitions = definitions.map(|((declaration, methods), id)| {
+        let has_text = declaration.derives.contains(&LibraryTrait::Debug);
+        let debugged = has_text.then(|| debugged(&declaration));
         let fields = |fields: Vec<Field>| {
             let fields = fields.into_iter();
             fields.map(|field| (field.stored.name, field.ty)).collect()
@@ -992,6 +1005,7 @@ pub(crate) fn resolve(modules: &Modules) -> Result<Program, Error> {
             name: declaration.name,
             type_parameters: parameters.map(TypeParameter::from).collect(),
             content,
+            debugged,
             by_hand: written_by_hand.get(&id).cloned().unwrap_or_default(),
         }
     });
@@ -1028,6 +1042,44 @@ pub(crate) fn resolve(modules: &Modules) -> Result<Program, Error> {
             Err(repeated.clash(construct, name))
         }
         None => Ok(program),
+    }
+}
+
+fn debugged(declaration: &Declaration<'_>) -> Debugged {
+    let written = |name: &str, fields: &[Field]| {
+        let fields = fields.iter();
+        let parts = fields.clone();
+        let parts = parts.map(|field| (field.stored.clone(), field.ty.clone()));
+        let is_named = fields.clone().all(|field| field.is_named);
+        let fields = match is_named {
+            true => {
+                let names = fields.map(|field| field.rust_name.clone());
+                let fields = names
+                    .zip(parts)
+                    .map(|(name, (stored, ty))| (name, stored, ty));
+                WrittenFields::Named(fields.collect())
+            }
+            false => WrittenFields::Unnamed(parts.collect()),
+        };
+        let name = name.to_string();
+        Written { name, fields }
+    };
+    match &declaration.inside {
+        Inside::Struct(fields) => Debugged::Struct(written(&declaration.rust_name.text, fields)),
+        Inside::Units(units) => {
+            let units = units.names().into_iter();
+            Debugged::Units(
+                units
+                    .map(|(name, unit)| (unit.clone(), name.to_string()))
+                    .collect(),
+            )
+        }
+        Inside::Variants(variants) => {
+            let variants = variants.iter();
+            let variants =
+                variants.map(|(name, variant, fields)| (variant.clone(), written(name, fields)));
+            Debugged::Variants(variants.collect())
+        }
     }
 }
 
@@ -1136,6 +1188,7 @@ fn named(types: Types<'_>, written: &[syntax::Field]) -> Result<Vec<Field>, Erro
         Ok(Field {
             line: field.ty.line(),
             rust_name: field.name.text.clone(),
+            is_named: true,
             stored: StoredField {
                 name: ExportedName::from(field.name.text.as_str()),
                 storage: Storage::Direct,
@@ -1151,6 +1204,7 @@ fn positional(types: Types<'_>, written: &[syntax::Type]) -> Result<Vec<Field>, 
         Ok(Field {
             line: written.line(),
             rust_name: position.to_string(),
+            is_named: false,
             stored: StoredField {
                 name: ExportedName::unnamed(position),
                 storage: Storage::Direct,
@@ -1333,7 +1387,7 @@ fn with_functions(
         let of = Of::Function(id);
         let parameters = (0..resolved.parameters.len()).map(ParameterId);
         let functions = parameters.flat_map(|parameter| {
-            let derived = [Derived::Clone, Derived::Equality].into_iter();
+            let derived = [Derived::Clone, Derived::Equality, Derived::Debug].into_iter();
             derived.map(move |derived| (parameter, derived))
         });
         let functions = functions
@@ -1349,6 +1403,7 @@ fn with_functions(
                 let construct = match derived {
                     Derived::Clone => "clone in a trait function of",
                     Derived::Equality => "equality in a trait function of",
+                    Derived::Debug => "Debug text in a trait function of",
                 };
                 let reason = Reason::Meaning { construct, name };
                 let line = resolved.line;
@@ -1871,6 +1926,10 @@ mod tests {
                     LibraryType::Result,
                 ],
             ),
+            (
+                "fn f() -> u8 { Ok::<u8, u8>(1).expect(Some(\"b\").unwrap()) }",
+                both,
+            ),
             ("trait T { fn f(&self, a: Option<u8>); }", option),
             ("trait T { fn f(&self) -> Result<u8, u8>; }", result),
         ];
@@ -2324,6 +2383,7 @@ mod tests {
         let inner = TypeId(1);
         let expected = [
             Definition {
+                debugged: None,
                 by_hand: vec![],
                 module: ModuleId::ROOT,
                 type_parameters: Vec::new(),
@@ -2356,6 +2416,7 @@ mod tests {
                 },
             },
             Definition {
+                debugged: None,
                 by_hand: vec![],
                 module: ModuleId::ROOT,
                 type_parameters: Vec::new(),
@@ -2393,6 +2454,7 @@ mod tests {
             ("G", Content::Units(Units::InOrder(vec![]))),
         ];
         let expected = contents.map(|(text, content)| Definition {
+            debugged: None,
             by_hand: vec![],
             module: ModuleId::ROOT,
             type_parameters: Vec::new(),
@@ -3615,7 +3677,7 @@ mod tests {
             ("fn f(a: char) { a as bool; }", "cast to", "bool"),
             ("fn f() { let a = Some(1); a as u8; }", "cast of", "Option"),
             ("fn f() { a::println!() }", "macro", "a::println"),
-            ("fn f() { format!(\"{:?}\", 1); }", "format option", "?"),
+            ("fn f() { format!(\"{:x?}\", 1); }", "format option", "x?"),
             ("fn f() { format!(\"{} {}\", 1); }", "missing argument", "1"),
             (
                 "fn f(a: u8) { format!(\"{a} {}\"); }",
@@ -4521,7 +4583,7 @@ mod tests {
             let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
             let content = &program.definitions[0].content;
             let derives = [Derived::Clone, Derived::Equality].into_iter();
-            let methods = derives.filter(|derived| content.method(*derived).is_some());
+            let methods = derives.filter(|derived| content.needed(*derived).is_some());
             assert_eq!(methods.collect::<Vec<_>>(), expected, "{source}");
         }
     }

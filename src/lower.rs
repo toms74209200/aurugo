@@ -33,8 +33,8 @@ use crate::primitive::{
 use crate::program::{
     Base, Call, Callee, Closure, Content, DefaultId, Definition, Effect, Expr, Extraction,
     ExtractionWith, Failure, FieldPath, Function, FunctionId, Held, Holder, Interface, Kind, Lent,
-    Local, LocalId, Lookup, ParameterId, Passing, Place, Position, Program, Receiver, Size, Step,
-    Storage, StoredField, StrMethod, Type,
+    Local, LocalId, Lookup, ParameterId, Passing, Place, Position, Program, Receiver, Side, Size,
+    Step, Storage, StoredField, StrMethod, Type, TypeId,
 };
 
 pub(crate) fn lower(package: &PackageName, program: &Program) -> go::Output {
@@ -52,8 +52,8 @@ pub(crate) fn lower(package: &PackageName, program: &Program) -> go::Output {
     let taken = program.names();
     let names = program.definitions.iter();
     let names = names.map(|source| generics::names(&taken, &source.type_parameters));
-    let names: Vec<Vec<ExportedName>> = names.collect();
-    let definitions = program.definitions.iter().zip(&names);
+    let of_definitions: Vec<Vec<ExportedName>> = names.collect();
+    let definitions = program.definitions.iter().zip(&of_definitions);
     let definitions = definitions.map(|(definition, parameters)| {
         let named = Named {
             parameters,
@@ -130,6 +130,18 @@ pub(crate) fn lower(package: &PackageName, program: &Program) -> go::Output {
         (source.module, lowered, packages)
     });
     let functions: Vec<_> = functions.collect();
+    let debugged = with_debugged(&mut support, &of_definitions, BTreeMap::new());
+    let definitions = definitions.into_iter().zip((0..).map(TypeId));
+    let definitions = definitions.map(|((module, definition, packages), id)| {
+        let debugged = debugged.get(&id).cloned();
+        let derived = definition.derived.into_iter().chain(debugged).collect();
+        let definition = go::Definition {
+            derived,
+            ..definition
+        };
+        (module, definition, packages)
+    });
+    let definitions: Vec<_> = definitions.collect();
     let holders = program.holders.iter().map(|holder| {
         let Held { ty, .. } = holder.held;
         let Definition { module, name, .. } = &program.definitions[ty.0];
@@ -157,14 +169,15 @@ pub(crate) fn lower(package: &PackageName, program: &Program) -> go::Output {
     let declared = functions.iter();
     let declared = declared.flat_map(|(_, function, _)| &function.type_parameters);
     let parameters = parameters.chain(declared);
+    let helpers = support.helpers.iter().fold(BTreeSet::new(), with_needed);
     let abilities: Vec<Ability> = parameters
         .map(|parameter| parameter.constraint.ability)
         .collect();
     let has_integers = abilities.contains(&Ability::Calculated)
-        || support.helpers.iter().any(|helper| helper.needs_integers());
+        || helpers.iter().any(|helper| helper.needs_integers());
     let integer = has_integers.then_some(Shared::Integer);
     let library = program.library().into_iter().map(Shared::Library);
-    let helpers = support.helpers.into_iter().map(Shared::Helper);
+    let helpers = helpers.into_iter().map(Shared::Helper);
     let of_tuples = support.of_tuples.into_iter();
     let of_tuples = of_tuples.map(Shared::TupleFunction);
     let helpers = helpers.chain(of_tuples);
@@ -188,6 +201,33 @@ pub(crate) fn lower(package: &PackageName, program: &Program) -> go::Output {
         files,
         shared: integer.into_iter().chain(library).chain(helpers).collect(),
     }
+}
+
+fn with_debugged<'a>(
+    support: &mut Support<'a>,
+    names: &'a [Vec<ExportedName>],
+    mut known: BTreeMap<TypeId, go::DerivedMethods>,
+) -> BTreeMap<TypeId, go::DerivedMethods> {
+    let definitions = support.named.definitions;
+    let left = support.debugged.iter().find_map(|id| {
+        let definition = &definitions[id.0];
+        let debugged = definition.debugged.as_ref()?;
+        (!known.contains_key(id)).then_some((*id, definition, debugged))
+    });
+    let Some((id, definition, debugged)) = left else {
+        return known;
+    };
+    support.named = Named {
+        parameters: &names[id.0],
+        ..support.named
+    };
+    known.insert(id, support.debug_methods(definition, debugged));
+    with_debugged(support, names, known)
+}
+
+fn with_needed(known: BTreeSet<HelperName>, helper: &HelperName) -> BTreeSet<HelperName> {
+    let needed = helper.needed().iter().fold(known, with_needed);
+    needed.into_iter().chain([*helper]).collect()
 }
 
 fn forwarding(holder: &Holder, name: &ExportedName, called: &go::Function) -> go::Function {
@@ -603,6 +643,12 @@ fn form(source: &Expr<Type>) -> Form {
             value: left,
             count: right,
         } => form(left).max(form(right)),
+        Kind::Unwrapped {
+            receiver, message, ..
+        } => {
+            let forms = message.iter().map(|message| form(message));
+            forms.fold(form(receiver), Form::max)
+        }
         Kind::Binary {
             operator: Operator::Ordering(_),
             left,
@@ -1572,10 +1618,6 @@ impl Lowering<'_, '_> {
                 let Lifted { before, value } = self.value(receiver);
                 let helper = match extraction {
                     Extraction::UnwrapOption => HelperName::UnwrapOption,
-                    Extraction::UnwrapResult => {
-                        self.support.helpers.insert(HelperName::DebugText);
-                        HelperName::UnwrapResult
-                    }
                     Extraction::Ok => HelperName::OkOption,
                     Extraction::Err => HelperName::ErrOption,
                 };
@@ -1591,10 +1633,6 @@ impl Lowering<'_, '_> {
                 let (before, [value, argument]) = self.pair(receiver, argument);
                 let (helper, argument) = match extraction {
                     ExtractionWith::ExpectOption => (HelperName::ExpectOption, argument),
-                    ExtractionWith::ExpectResult => {
-                        self.support.helpers.insert(HelperName::DebugText);
-                        (HelperName::ExpectResult, argument)
-                    }
                     ExtractionWith::UnwrapOptionOr => {
                         (HelperName::UnwrapOptionOr, self.generic(of, argument))
                     }
@@ -1624,6 +1662,33 @@ impl Lowering<'_, '_> {
                     ExtractionWith::IsOkAnd => (HelperName::IsOkAnd, argument),
                 };
                 let value = self.helped(helper, None, vec![value, argument]);
+                Lifted { before, value }
+            }
+            Kind::Unwrapped {
+                side,
+                shown,
+                receiver,
+                message,
+            } => {
+                let helper = match (side, message) {
+                    (Side::Ok, None) => HelperName::UnwrapResult,
+                    (Side::Ok, Some(_)) => HelperName::ExpectResult,
+                    (Side::Err, None) => HelperName::UnwrapErr,
+                    (Side::Err, Some(_)) => HelperName::ExpectErr,
+                };
+                let (before, arguments) = match message {
+                    None => {
+                        let Lifted { before, value } = self.value(receiver);
+                        (before, vec![value])
+                    }
+                    Some(message) => {
+                        let (before, arguments) = self.pair(receiver, message);
+                        (before, arguments.into())
+                    }
+                };
+                let shown = self.support.function(Derived::Debug, shown);
+                let arguments = arguments.into_iter().chain([shown]).collect();
+                let value = self.helped(helper, None, arguments);
                 Lifted { before, value }
             }
             Kind::Field { receiver, field } => {
@@ -1748,7 +1813,7 @@ mod tests {
     use crate::parse::parse;
     use crate::primitive::{Logical, Sign};
     use crate::program::{
-        Block, ChangedBy, Checked, Condition, Control, Invoked, Let, Statement, TypeId, Usage,
+        Block, ChangedBy, Checked, Condition, Control, Invoked, Let, Statement, Usage,
     };
     use crate::resolve::resolve;
     use std::hash::{BuildHasher, RandomState};
@@ -1826,6 +1891,7 @@ mod tests {
             holders: vec![],
             definitions: vec![
                 Definition {
+                    debugged: None,
                     by_hand: vec![],
                     module: ModuleId::ROOT,
                     type_parameters: Vec::new(),
@@ -1851,6 +1917,7 @@ mod tests {
                     },
                 },
                 Definition {
+                    debugged: None,
                     by_hand: vec![],
                     module: ModuleId::ROOT,
                     type_parameters: Vec::new(),
@@ -1902,6 +1969,7 @@ mod tests {
             holders: vec![],
             definitions: vec![
                 Definition {
+                    debugged: None,
                     by_hand: vec![],
                     module: ModuleId::ROOT,
                     type_parameters: Vec::new(),
@@ -1909,6 +1977,7 @@ mod tests {
                     content: Content::Units(Units::InOrder(vec![a.clone(), b.clone()])),
                 },
                 Definition {
+                    debugged: None,
                     by_hand: vec![],
                     module: ModuleId::ROOT,
                     type_parameters: Vec::new(),
@@ -1995,6 +2064,7 @@ mod tests {
             let program = Program {
                 holders: vec![],
                 definitions: vec![Definition {
+                    debugged: None,
                     by_hand: vec![],
                     module: ModuleId::ROOT,
                     type_parameters: Vec::new(),
@@ -2048,6 +2118,7 @@ mod tests {
         let [name, of_enum] = ["s", "e"].map(ExportedName::from);
         let definitions = [
             Definition {
+                debugged: None,
                 by_hand: vec![],
                 module: ModuleId::ROOT,
                 type_parameters: Vec::new(),
@@ -2058,6 +2129,7 @@ mod tests {
                 },
             },
             Definition {
+                debugged: None,
                 by_hand: vec![],
                 module: ModuleId::ROOT,
                 type_parameters: Vec::new(),
@@ -2543,6 +2615,7 @@ mod tests {
         let of_struct = Type::Defined(TypeId(0), Vec::new());
         let [name, first, second, third] = ["s", "c", "b", "a"].map(ExportedName::from);
         let definitions = [Definition {
+            debugged: None,
             by_hand: vec![],
             module: ModuleId::ROOT,
             type_parameters: Vec::new(),
@@ -2679,6 +2752,7 @@ mod tests {
     fn when_lower_with_block_in_struct_literal_then_returns_the_call_before_it_stored() {
         let [name, field] = ["s", "a"].map(ExportedName::from);
         let definitions = [Definition {
+            debugged: None,
             by_hand: vec![],
             module: ModuleId::ROOT,
             type_parameters: Vec::new(),
@@ -2762,6 +2836,7 @@ mod tests {
         let of_struct = Type::Defined(TypeId(0), Vec::new());
         let name = ExportedName::from("s");
         let definitions = [Definition {
+            debugged: None,
             by_hand: vec![],
             module: ModuleId::ROOT,
             type_parameters: Vec::new(),
@@ -4719,8 +4794,10 @@ mod tests {
             ("a.ok_or(\"b\")", "okOr(a, \"b\")"),
             ("e.unwrap_or(E::A)", "unwrapOptionOr(e, E(EA{}))"),
             ("e.ok_or(E::A)", "okOr(e, E(EA{}))"),
-            ("r.unwrap()", "unwrapResult(r)"),
-            ("r.expect(\"b\")", "expectResult(r, \"b\")"),
+            ("r.unwrap()", "unwrapResult(r, debugBool)"),
+            ("r.expect(\"b\")", "expectResult(r, \"b\", debugBool)"),
+            ("r.unwrap_err()", "unwrapErr(r, E.debug)"),
+            ("r.expect_err(\"b\")", "expectErr(r, \"b\", E.debug)"),
             ("r.unwrap_or(E::A)", "unwrapResultOr(r, E(EA{}))"),
             ("r.ok()", "okOption(r)"),
             ("r.err()", "errOption(r)"),
@@ -4735,7 +4812,7 @@ mod tests {
         ];
         for (value, expected) in cases {
             let source = format!(
-                "enum E {{ A, B(u8) }}
+                "#[derive(Debug)] enum E {{ A, B(u8) }}
                 fn f(a: Option<u8>, e: Option<E>, r: Result<E, bool>, v: Option<Vec<u8>>) {{ h({value}); }}
                 fn h<T>(value: T) {{}}"
             );
@@ -4749,17 +4826,67 @@ mod tests {
     }
 
     #[test]
+    fn when_lower_with_result_behind_a_reference_then_returns_the_function_that_shows_it() {
+        let cases = [
+            ("a", "*a"),
+            ("b", "b"),
+            ("c", "*c"),
+            ("d.as_ref().unwrap()", "unwrapOption(d)"),
+        ];
+        for (receiver, value) in cases {
+            for (method, expected) in [
+                ("unwrap()", format!("unwrapResult({value}, debugBool)")),
+                (
+                    "expect(\"e\")",
+                    format!("expectResult({value}, \"e\", debugBool)"),
+                ),
+                ("unwrap_err()", format!("unwrapErr({value}, debugChar)")),
+                (
+                    "expect_err(\"e\")",
+                    format!("expectErr({value}, \"e\", debugChar)"),
+                ),
+            ] {
+                let source = format!(
+                    "fn f(a: &mut Result<char, bool>, b: &Result<char, bool>,
+                        c: Box<Result<char, bool>>, d: Option<&Result<char, bool>>) {{ h({receiver}.{method}); }}
+                    fn h<T>(value: T) {{}}"
+                );
+                let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
+                let package = format!("p{}", RandomState::new().hash_one("package"));
+                let package: PackageName = package.parse().unwrap();
+                let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
+                let mut lines = file.lines().skip_while(|line| !line.starts_with("func F("));
+                assert_eq!(lines.nth(1), Some(format!("\tH({expected})").as_str()));
+            }
+        }
+    }
+
+    #[test]
     fn when_lower_with_method_that_can_panic_then_returns_the_helpers_it_calls() {
         let cases = [
             ("a.unwrap()", vec![HelperName::UnwrapOption]),
             ("a.expect(\"b\")", vec![HelperName::ExpectOption]),
             (
                 "r.unwrap()",
-                vec![HelperName::UnwrapResult, HelperName::DebugText],
+                vec![
+                    HelperName::UnwrapResult,
+                    HelperName::DebugFormat,
+                    HelperName::DebugBool,
+                    HelperName::PadStart,
+                    HelperName::PadEnd,
+                    HelperName::PadZeros,
+                ],
             ),
             (
                 "r.expect(\"b\")",
-                vec![HelperName::ExpectResult, HelperName::DebugText],
+                vec![
+                    HelperName::ExpectResult,
+                    HelperName::DebugFormat,
+                    HelperName::DebugBool,
+                    HelperName::PadStart,
+                    HelperName::PadEnd,
+                    HelperName::PadZeros,
+                ],
             ),
         ];
         for (value, expected) in cases {
@@ -4887,6 +5014,31 @@ mod tests {
                 H(value2, value)",
             ),
             ("mut a: u8, mut s: S", "s.n = g(&mut a);", "s.N = G(&a)"),
+            (
+                "mut a: u8, r: Result<bool, bool>",
+                "a == 1 && r.expect({ u(&mut a); \"b\" });",
+                "if a == 1 {
+                    var value string
+                    {
+                        U(&a)
+                        value = \"b\"
+                    }
+                    expectResult(r, value, debugBool)
+                } else {
+                    _ = false
+                }",
+            ),
+            (
+                "mut a: u8, r: Result<u8, bool>",
+                "h(a, r.expect({ u(&mut a); \"b\" }));",
+                "var value2 uint8 = a
+                var value string
+                {
+                    U(&a)
+                    value = \"b\"
+                }
+                H(value2, expectResult(r, value, debugBool))",
+            ),
             (
                 "a: &mut u8",
                 "if g(a) == 1 && g(a) == 2 { u(a); }",

@@ -84,7 +84,7 @@ for platform in $platforms; do
 done
 scripts/characters.sh >"$work/characters.rs" || exit 2
 if ! diff "$work/characters.rs" src/characters.rs >/dev/null; then
-	echo "FAIL characters: src/characters.rs differs from what scripts/characters.sh makes of the tables of Go"
+	echo "FAIL characters: src/characters.rs differs from what scripts/characters.sh makes of the tables of Go and Rust"
 	result=1
 fi
 exit $result

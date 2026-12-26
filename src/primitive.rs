@@ -100,6 +100,7 @@ pub(crate) enum Ability {
 pub(crate) enum Derived {
     Clone,
     Equality,
+    Debug,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -243,6 +244,18 @@ pub(crate) enum Extreme {
 pub(crate) enum Sign {
     Positive,
     Negative,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum Presentation {
+    Display,
+    Debug { layout: Layout, has_sign: bool },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum Layout {
+    Line,
+    Indented,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]

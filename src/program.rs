@@ -9,8 +9,8 @@ use crate::library::{Constructor, LibraryType, TupleSize};
 use crate::modules::ModuleId;
 use crate::names::ExportedName;
 use crate::primitive::{
-    Ability, Arithmetic, Derived, Ending, Float, Integer, Limit, Operator, Padding, Range, Sign,
-    Stream, Units, Width,
+    Ability, Arithmetic, Derived, Ending, Float, Integer, Limit, Operator, Padding, Presentation,
+    Range, Sign, Stream, Units, Width,
 };
 
 #[derive(Debug, PartialEq)]
@@ -95,7 +95,27 @@ pub(crate) struct Definition {
     pub(crate) name: ExportedName,
     pub(crate) type_parameters: Vec<TypeParameter>,
     pub(crate) content: Content,
+    pub(crate) debugged: Option<Debugged>,
     pub(crate) by_hand: Vec<ByHand>,
+}
+
+#[derive(Debug, PartialEq)]
+pub(crate) enum Debugged {
+    Struct(Written),
+    Units(Vec<(ExportedName, String)>),
+    Variants(Vec<(ExportedName, Written)>),
+}
+
+#[derive(Debug, PartialEq)]
+pub(crate) struct Written {
+    pub(crate) name: String,
+    pub(crate) fields: WrittenFields,
+}
+
+#[derive(Debug, PartialEq)]
+pub(crate) enum WrittenFields {
+    Unnamed(Vec<(StoredField, Type)>),
+    Named(Vec<(String, StoredField, Type)>),
 }
 
 impl Definition {
@@ -141,9 +161,9 @@ pub(crate) enum Content {
 }
 
 #[derive(Debug, PartialEq)]
-pub(crate) struct DerivedMethod {
-    pub(crate) derived: Derived,
-    pub(crate) needed: Needed,
+pub(crate) enum DerivedMethod {
+    Clone(Needed),
+    Equality(Needed),
 }
 
 #[derive(Debug, PartialEq)]
@@ -201,12 +221,17 @@ impl Content {
         }
     }
 
-    pub(crate) fn method(&self, derived: Derived) -> Option<&DerivedMethod> {
+    pub(crate) fn needed(&self, derived: Derived) -> Option<&Needed> {
         let methods = match self {
             Content::Struct { methods, .. } | Content::Variants { methods, .. } => &methods[..],
             Content::Units(_) => &[],
         };
-        methods.iter().find(|method| method.derived == derived)
+        methods.iter().find_map(|method| match (method, derived) {
+            (DerivedMethod::Clone(needed), Derived::Clone)
+            | (DerivedMethod::Equality(needed), Derived::Equality) => Some(needed),
+            (DerivedMethod::Clone(_), Derived::Equality | Derived::Debug)
+            | (DerivedMethod::Equality(_), Derived::Clone | Derived::Debug) => None,
+        })
     }
 }
 
@@ -479,9 +504,14 @@ pub(crate) enum Lookup {
 }
 
 #[derive(Debug, PartialEq)]
+pub(crate) enum Side {
+    Ok,
+    Err,
+}
+
+#[derive(Debug, PartialEq)]
 pub(crate) enum Extraction {
     UnwrapOption,
-    UnwrapResult,
     Ok,
     Err,
 }
@@ -489,7 +519,6 @@ pub(crate) enum Extraction {
 #[derive(Debug, PartialEq)]
 pub(crate) enum ExtractionWith {
     ExpectOption,
-    ExpectResult,
     UnwrapOptionOr,
     UnwrapResultOr,
     OkOr,
@@ -598,6 +627,7 @@ pub(crate) enum Piece {
     Text(String),
     Argument {
         id: ArgumentId,
+        presentation: Presentation,
         padding: Option<Padding<ArgumentId>>,
         precision: Option<u16>,
     },
@@ -852,6 +882,12 @@ pub(crate) enum Kind<T, I = Integer> {
         extraction: ExtractionWith,
         receiver: Box<Expr<T, I>>,
         argument: Box<Expr<T, I>>,
+    },
+    Unwrapped {
+        side: Side,
+        shown: T,
+        receiver: Box<Expr<T, I>>,
+        message: Option<Box<Expr<T, I>>>,
     },
     Field {
         receiver: Box<Expr<T, I>>,
@@ -1845,6 +1881,14 @@ impl<T, I> Expr<T, I> {
                 value: left,
                 count: right,
             } => right.fold(left.fold(found, add), add),
+            Kind::Unwrapped {
+                receiver, message, ..
+            } => {
+                let message = message.iter();
+                message.fold(receiver.fold(found, add), |found, message| {
+                    message.fold(found, add)
+                })
+            }
             Kind::Call(call) => call.fold(found, add),
             Kind::Formatted(message) => message.fold(found, add),
             Kind::Done(statements) => {
@@ -2048,6 +2092,17 @@ impl<T, I> Expr<T, I> {
                 extraction,
                 receiver: Box::new(receiver.map(ty, integer, read)),
                 argument: Box::new(argument.map(ty, integer, read)),
+            },
+            Kind::Unwrapped {
+                side,
+                shown,
+                receiver,
+                message,
+            } => Kind::Unwrapped {
+                side,
+                shown: ty(shown),
+                receiver: Box::new(receiver.map(ty, integer, read)),
+                message: message.map(|message| Box::new(message.map(ty, integer, read))),
             },
             Kind::Field { receiver, field } => Kind::Field {
                 receiver: Box::new(receiver.map(ty, integer, read)),

@@ -1,8 +1,8 @@
 use crate::error::{Error, Reason};
-use crate::primitive::Width;
+use crate::primitive::{Derived, Presentation, Width};
 use crate::program::{ArgumentId, Message, Piece};
-use crate::resolve::inference::Inference;
 use crate::resolve::inference::postponed::Postponed;
+use crate::resolve::inference::{Inference, Obligation};
 use crate::resolve::unknowns::{Inferred, Unknown, Value};
 use crate::syntax::{self, Expr, Kind, Placeholder, PlaceholderForm, Reference};
 
@@ -45,8 +45,12 @@ fn matched(source: &syntax::Message) -> Result<Matched<'_>, Error> {
             syntax::Piece::Placeholder(placeholder) => placeholder,
         };
         let id = referred(*line, argument)?;
-        let (padding, precision) = match form {
-            PlaceholderForm::Supported { padding, precision } => (padding, *precision),
+        let (presentation, padding, precision) = match form {
+            PlaceholderForm::Supported {
+                presentation,
+                padding,
+                precision,
+            } => (*presentation, padding, *precision),
             PlaceholderForm::Unsupported(option) => {
                 return Err(error(*line, "format option", option.clone()));
             }
@@ -55,6 +59,7 @@ fn matched(source: &syntax::Message) -> Result<Matched<'_>, Error> {
         let padding = padding.map(|padding| padding.try_map(|width| referred(*line, width)));
         Ok(Piece::Argument {
             id,
+            presentation,
             padding: padding.transpose()?,
             precision,
         })
@@ -94,6 +99,7 @@ impl Inference<'_> {
         for piece in &pieces {
             let Piece::Argument {
                 id,
+                presentation,
                 padding,
                 precision,
             } = piece
@@ -101,9 +107,17 @@ impl Inference<'_> {
                 continue;
             };
             let (line, ty) = (sources[id.0].line, arguments[id.0].ty);
-            self.asked(Postponed::Shown { line, ty })?;
-            if precision.is_some() {
-                self.asked(Postponed::Precise { line, ty })?;
+            match presentation {
+                Presentation::Display => {
+                    self.asked(Postponed::Shown { line, ty })?;
+                    if precision.is_some() {
+                        self.asked(Postponed::Precise { line, ty })?;
+                    }
+                }
+                Presentation::Debug { .. } => {
+                    let derived = Derived::Debug;
+                    self.obligations.push(Obligation { line, derived, ty });
+                }
             }
             if let Some(Width::Argument(id)) = padding.as_ref().map(|padding| padding.width) {
                 let (_, width) = self.unknowns.behind(arguments[id.0].ty);
