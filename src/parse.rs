@@ -32,8 +32,8 @@ mod tests {
     use crate::decimal::Decimal;
     use crate::error::Reason;
     use crate::primitive::{
-        Arithmetic, Bitwise, Direction, Division, Ending, Equality, Limit, Logical, Operator,
-        Ordering, Range, Sign, Stream,
+        Arithmetic, Bitwise, Direction, Division, Ending, Equality, Extent, Limit, Logical,
+        Operator, Ordering, Range, Sign, Stream,
     };
     use crate::syntax::{
         Argument, Arm, Block, Bound, BoundArgument, BoundArguments, Bounded, Capture, Capturing,
@@ -361,7 +361,6 @@ mod tests {
             ("fn f() { format!(b) }", "b", "a format string"),
             ("fn f() { format!(\"{b\") }", "end of format string", "}"),
             ("fn f() { a[] }", "]", "an expression"),
-            ("fn f() { a[1..] }", "..", "]"),
             ("fn f() { if a { b } else { c } [0] }", "[", "an expression"),
             ("fn f() -> { a }", "{", "a name"),
             ("fn f() -> bool { let a true }", "true", ";"),
@@ -3567,6 +3566,72 @@ mod tests {
                 file.items.functions[0].item.body.value, expected,
                 "{written}"
             );
+        }
+    }
+
+    #[test]
+    fn when_parse_with_range_as_index_then_returns_the_part_it_names() {
+        let boxed = |kind| Box::new(Expr { line: 1, kind });
+        let value = |text: &str| boxed(Kind::Local(text.to_string()));
+        let to = |start, limit, end| Extent::Within(Range::To { start, limit, end });
+        let cases = [
+            ("a[..]", Extent::Whole),
+            ("a[b..]", Extent::Within(Range::From(value("b")))),
+            ("a[..c]", to(None, Limit::Excluded, value("c"))),
+            ("a[..=c]", to(None, Limit::Included, value("c"))),
+            ("a[b..c]", to(Some(value("b")), Limit::Excluded, value("c"))),
+            (
+                "a[b..=c]",
+                to(Some(value("b")), Limit::Included, value("c")),
+            ),
+        ];
+        for (written, extent) in cases {
+            let file = parse(0, &format!("fn f() {{ {written} }}")).unwrap();
+            let receiver = value("a");
+            let expected = Some(boxed(Kind::Part { receiver, extent }));
+            assert_eq!(
+                file.items.functions[0].item.body.value, expected,
+                "{written}"
+            );
+        }
+    }
+
+    #[test]
+    fn when_parse_with_operators_in_ends_of_a_range_then_returns_them_as_in_parentheses() {
+        let cases = [
+            ("a[b + 1..b - 1]", "a[(b + 1)..(b - 1)]"),
+            ("a[..n as usize]", "a[..(n as usize)]"),
+            ("a[b as usize..]", "a[(b as usize)..]"),
+            ("a[f(x)..=g(y)]", "a[(f(x))..=(g(y))]"),
+            ("a[b.0..c.1]", "a[(b.0)..(c.1)]"),
+            ("a[-b..*c]", "a[(-b)..(*c)]"),
+            ("a[b || c..d || e]", "a[(b || c)..(d || e)]"),
+            ("a[..if b { c } else { d }]", "a[..(if b { c } else { d })]"),
+            ("a[..D { b }.b]", "a[..(D { b }.b)]"),
+            ("&a[b..][..c].d", "&(((a[b..])[..c]).d)"),
+        ];
+        for (written, grouped) in cases {
+            let [written, grouped] =
+                [written, grouped].map(|text| parse(0, &format!("fn f() {{ {text} }}")).unwrap());
+            assert_eq!(written, grouped);
+        }
+    }
+
+    #[test]
+    fn when_parse_with_wrong_end_of_a_range_as_index_then_returns_error_with_its_line() {
+        let cases = [
+            ("a[..=]", "]", "an expression"),
+            ("a[b..=]", "]", "an expression"),
+            ("a[b..c..d]", "..", "]"),
+            ("a[b..c", "}", "]"),
+            ("a[b..,]", ",", "]"),
+        ];
+        for (written, found, expected) in cases {
+            let found = found.to_string();
+            let reason = Reason::Syntax { found, expected };
+            let error = Error { line: 2, reason };
+            let source = format!("fn f() {{\n{written} }}");
+            assert_eq!(parse(0, &source), Err(error), "{written}");
         }
     }
 

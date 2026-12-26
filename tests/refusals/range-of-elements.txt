@@ -1,1 +1,1 @@
-line 2: unsupported: `..`, expected ]
+line 2: unsupported: range as an index `..`

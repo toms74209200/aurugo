@@ -15,8 +15,8 @@ use crate::parse::token::{
     word,
 };
 use crate::primitive::{
-    Arithmetic, Bitwise, Direction, Division, Ending, Equality, Limit, Logical, Operator, Ordering,
-    Range, Sign, Stream,
+    Arithmetic, Bitwise, Direction, Division, Ending, Equality, Extent, Limit, Logical, Operator,
+    Ordering, Range, Sign, Stream,
 };
 use crate::syntax::{
     Argument, Arm, AssociatedFunction, Block, Bound, BoundArgument, BoundArguments, Bounded,
@@ -2171,6 +2171,7 @@ enum Step {
     Field(Name),
     Try(usize),
     Index(Expr),
+    Part(Extent<Box<Expr>>),
 }
 
 fn step(input: Input<'_>) -> Parsed<'_, Step> {
@@ -2192,7 +2193,19 @@ fn step(input: Input<'_>) -> Parsed<'_, Step> {
 }
 
 fn step_after_value(input: Input<'_>) -> Parsed<'_, Step> {
-    let index = map(enclosed("[", expr, "]"), Step::Index);
+    let end = map(level(operators, operand), Box::new);
+    let after_start = optional(after_start_of_range(&end));
+    let from_start = sequence((expr, after_start), |(start, end)| match end {
+        None => Step::Index(start),
+        Some(end) => Step::Part(Extent::Within(range_from(Box::new(start), end))),
+    });
+    let without_start = map(after_start_of_range(&end), |end| {
+        Step::Part(end.map_or(Extent::Whole, |(limit, end)| {
+            let start = None;
+            Extent::Within(Range::To { start, limit, end })
+        }))
+    });
+    let index = enclosed("[", either((without_start, from_start)), "]");
     either((step, index, map(arguments, Step::Call)))(input)
 }
 
@@ -2225,6 +2238,7 @@ fn member(receiver: Expr, step: Step) -> Expr {
             let index = Box::new(index);
             Kind::Index { receiver, index }
         }
+        Step::Part(extent) => Kind::Part { receiver, extent },
     };
     Expr { line, kind }
 }

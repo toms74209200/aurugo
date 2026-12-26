@@ -161,6 +161,12 @@ impl<A> Range<A> {
     }
 }
 
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum Extent<End> {
+    Whole,
+    Within(Range<End>),
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) enum Operator {
     Logical(Logical),

@@ -2216,6 +2216,12 @@ impl<'a> Inference<'a> {
                 let ty = Inferred::Value(Value::Open(element));
                 Ok(Expr { ty, kind })
             }
+            syntax::Kind::Part { .. } => {
+                let construct = "range as an index";
+                let name = "..".to_string();
+                let reason = Reason::Meaning { construct, name };
+                Err(Error { line, reason })
+            }
             syntax::Kind::Field { receiver, field } => {
                 let receiver = self.unsettled(receiver, None)?;
                 let receiver = self.innermost(receiver.itself());
