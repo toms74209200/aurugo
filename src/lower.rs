@@ -332,8 +332,11 @@ impl<'a> Named<'a> {
     }
 }
 
-fn is_pointer(ty: &Type) -> bool {
-    matches!(ty, Type::MutableReference(to) if !matches!(**to, Type::Slice(_)))
+fn pointee(ty: &Type) -> Option<&Type> {
+    match ty {
+        Type::MutableReference(to) if !matches!(**to, Type::Slice(_)) => Some(to),
+        _ => None,
+    }
 }
 
 fn ty(named: Named<'_>, written: &Type) -> go::Type {
@@ -349,10 +352,10 @@ fn ty(named: Named<'_>, written: &Type) -> go::Type {
         }
         Type::Object(id) => go::Type::Named(named.traits[id.0].name.clone().into()),
         Type::Parameter(id) => go::Type::Named(named.parameters[id.0].clone().into()),
-        Type::MutableReference(to) if is_pointer(written) => {
-            go::Type::Pointer(Box::new(ty(named, to)))
-        }
-        Type::Reference(to) | Type::MutableReference(to) => ty(named, to),
+        Type::Reference(to) | Type::MutableReference(to) => match pointee(written) {
+            Some(to) => go::Type::Pointer(Box::new(ty(named, to))),
+            None => ty(named, to),
+        },
         Type::Box(inside) => match &**inside {
             object @ Type::Object(_) => ty(named, object),
             inside => go::Type::Pointer(Box::new(ty(named, inside))),
@@ -940,9 +943,9 @@ impl Lowering<'_, '_> {
         let last_shared = last_shared.unwrap_or(0);
         let lifted = lifted.into_iter().enumerate();
         let kept = lifted.map(|(index, (source, lifted, read_at))| {
-            let lifted = match (index < last_call, is_pointer(&source.ty)) {
-                (true, true) => self.settled(&source.ty, lifted),
-                (true, false) => self.before_call(lifted),
+            let lifted = match (index < last_call, pointee(&source.ty)) {
+                (true, Some(_)) => self.settled(&source.ty, lifted),
+                (true, None) => self.before_call(lifted),
                 (false, _) => lifted,
             };
             let lifted = self.kept(&source.ty, lifted, read_at);

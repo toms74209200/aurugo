@@ -725,8 +725,7 @@ impl<'a> Inference<'a> {
 
     fn cloned(&mut self, line: usize, receiver: OpenExpr) -> OpenExpr {
         let ty = match self.unknowns.found(receiver.ty) {
-            Inferred::Reference(to) if !self.unknowns.is_unsized(to) => {
-                let to = Inferred::Value(Value::Open(to));
+            Inferred::Reference(to) if let Some(to) = self.unknowns.sized(to) => {
                 let Steps { value, .. } = self.unknowns.steps(to);
                 if let (Value::Object(_), Fit::No) = (value, self.has(to, LibraryTrait::Clone)) {
                     return receiver;

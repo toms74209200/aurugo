@@ -32,8 +32,12 @@ impl Inference<'_> {
 
     pub(super) fn unsized_in(&self, ty: Inferred) -> Option<(PartOf, Inferred)> {
         let (of, value) = match self.unknowns.found(ty) {
-            Inferred::Reference(to) if self.unknowns.is_unsized(to) => {
-                return self.unsized_in(Inferred::Value(Value::Open(to)));
+            Inferred::Reference(to) => {
+                match self.unknowns.found(Inferred::Value(Value::Open(to))) {
+                    Inferred::Value(slice @ Value::Slice(_)) => (PartOf::Elements, slice),
+                    Inferred::Value(Value::Str) => (PartOf::Text, Value::Str),
+                    _ => return None,
+                }
             }
             Inferred::Value(Value::Vec(element) | Value::Slice(element)) => {
                 (PartOf::Elements, Value::Slice(element))

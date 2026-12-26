@@ -551,15 +551,19 @@ impl<'a> Unknowns<'a> {
         }
     }
 
-    pub(crate) fn is_unsized(&self, slot: Slot) -> bool {
-        let ty = self.found(Inferred::Value(Value::Open(slot)));
-        matches!(ty, Inferred::Value(Value::Str | Value::Slice(_)))
+    pub(crate) fn sized(&self, slot: Slot) -> Option<Inferred> {
+        match self.found(Inferred::Value(Value::Open(slot))) {
+            Inferred::Value(Value::Str | Value::Slice(_)) => None,
+            ty => Some(ty),
+        }
     }
 
     pub(crate) fn sized_behind(&self, ty: Inferred) -> Inferred {
         match self.found(ty) {
-            Inferred::Reference(to) | Inferred::MutableReference(to) if !self.is_unsized(to) => {
-                self.sized_behind(Inferred::Value(Value::Open(to)))
+            Inferred::Reference(to) | Inferred::MutableReference(to)
+                if let Some(ty) = self.sized(to) =>
+            {
+                self.sized_behind(ty)
             }
             ty => ty,
         }
@@ -791,9 +795,9 @@ impl<'a> Unknowns<'a> {
             Inferred::Value(Value::Open(same)) => self.closed(known, closed, same, layers)?,
             ty => {
                 let too_large = || Unsolved::Size(*origin);
-                let layers = match self.is_unsized(slot) {
-                    true => layers,
-                    false => layers.checked_sub(1).ok_or_else(too_large)?,
+                let layers = match self.sized(slot) {
+                    Some(_) => layers.checked_sub(1).ok_or_else(too_large)?,
+                    None => layers,
                 };
                 let ty = ty.closed(known, &mut |slot| self.closed(known, closed, slot, layers))?;
                 ty.inside().map_err(|TooManyParts| too_large())?

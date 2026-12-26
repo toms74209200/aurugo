@@ -2030,9 +2030,7 @@ impl<'a> Inference<'a> {
             }
             syntax::Kind::Borrow(operand) => {
                 let expected = match expected.map(|ty| self.unknowns.found(ty)) {
-                    Some(Inferred::Reference(to)) if !self.unknowns.is_unsized(to) => {
-                        Some(Inferred::Value(Value::Open(to)))
-                    }
+                    Some(Inferred::Reference(to)) => self.unknowns.sized(to),
                     function @ Some(Inferred::Value(Value::Function(..))) => function,
                     _ => None,
                 };

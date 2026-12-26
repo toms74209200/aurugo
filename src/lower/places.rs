@@ -7,7 +7,7 @@ use crate::lower::generics::Applied;
 use crate::lower::parts::elements_between;
 use crate::lower::statements::Destination;
 use crate::lower::{
-    Lifted, Lowering, boxed, converted, inside_box, is_pointer, member, name_of_value, ty,
+    Lifted, Lowering, boxed, converted, inside_box, member, name_of_value, pointee, ty,
 };
 use crate::primitive::{Arithmetic, Integer};
 use crate::program::{
@@ -239,7 +239,7 @@ impl Lowering<'_, '_> {
     }
 
     pub(super) fn is_pointer(&self, local: LocalId) -> bool {
-        is_pointer(&self.locals[local.0].ty) && !self.values.contains(&local)
+        pointee(&self.locals[local.0].ty).is_some() && !self.values.contains(&local)
     }
 
     pub(super) fn root(&self, root: Root) -> go::Target {
@@ -268,19 +268,19 @@ impl Lowering<'_, '_> {
             };
         }
         let lifted = self.value(operand);
-        match (is_pointer(&operand.ty), lifted.value) {
-            (true, go::Expr::Pointer(place)) => Lifted {
+        match (pointee(&operand.ty), lifted.value) {
+            (Some(_), go::Expr::Pointer(place)) => Lifted {
                 before: lifted.before,
                 value: *place,
             },
-            (true, value) => {
+            (Some(_), value) => {
                 let before = lifted.before;
                 let (name, before) = self.local(&operand.ty, Lifted { before, value });
                 self.changes.pointing(name.clone());
                 let value = go::Expr::Pointee(Box::new(go::Expr::Local(name)));
                 Lifted { before, value }
             }
-            (false, value) => Lifted {
+            (None, value) => Lifted {
                 before: lifted.before,
                 value,
             },
@@ -288,10 +288,11 @@ impl Lowering<'_, '_> {
     }
 
     pub(super) fn lent(&mut self, ty: &Type, lent: &Lent<Type>) -> Lifted {
-        let place = match lent {
-            Lent::Place(place) => place,
-            Lent::Value(source) if is_pointer(ty) => return self.allocated(source),
-            Lent::Value(source) => return self.value(source),
+        let pointee = pointee(ty);
+        let place = match (lent, pointee) {
+            (Lent::Place(place), _) => place,
+            (Lent::Value(source), Some(_)) => return self.allocated(source),
+            (Lent::Value(source), None) => return self.value(source),
         };
         let steps = self.evaluated(place);
         let reached = self.reached(place, steps, Vec::new(), &[]);
@@ -301,9 +302,9 @@ impl Lowering<'_, '_> {
         self.after.extend(opened.after);
         Lifted {
             before: reached.before.into_iter().chain(opened.before).collect(),
-            value: match is_pointer(ty) {
-                true => go::Expr::from(&opened.target).address(),
-                false => go::Expr::from(&opened.target),
+            value: match pointee {
+                Some(_) => go::Expr::from(&opened.target).address(),
+                None => go::Expr::from(&opened.target),
             },
         }
     }
