@@ -1,0 +1,1 @@
+line 6: unsupported: number of type arguments for `Self`

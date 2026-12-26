@@ -2,20 +2,23 @@ use std::collections::HashMap;
 
 use crate::at_least_one::AtLeastOne;
 use crate::error::{Error, Reason};
+use crate::names::ExportedName;
 use crate::primitive::{Arithmetic, Bitwise, Direction, Division, Integer};
 use crate::program::{
     Block, Call, Callee, Change, Control, Expr, Kind, Lent, Let, LocalId, Lookup, LoopForm, LoopId,
     Parts, Pattern, Place, Root, Statement, Step, StoredField, Taking,
 };
+use crate::resolve::constants::values::Initializer;
+use crate::resolve::constants::{DeclaredConstant, Initialized};
 use crate::resolve::inference::closures::Due;
 use crate::resolve::inference::conditions::Tested;
 use crate::resolve::inference::matching::{Matched, Whole, in_order};
 use crate::resolve::inference::references::OpenPlace;
 use crate::resolve::inference::unsettled::Unsettled;
 use crate::resolve::inference::{
-    ByPath, Inference, MethodOf, OpenExpr, OpenField, common, positions,
+    Body, ByPath, Inference, Itself, MethodOf, OpenExpr, OpenField, Written, common, positions,
 };
-use crate::resolve::names::LibraryFunction;
+use crate::resolve::names::{BlockNames, LibraryFunction};
 use crate::resolve::unknowns::{Inferred, Unknown, Value};
 use crate::resolve::{CalledFunction, Types, written_tuple};
 use crate::syntax;
@@ -251,9 +254,10 @@ impl<'a> Inference<'a> {
     ) -> Result<Evaluated, Error> {
         let outside = self.visible.len();
         let blocks = self.blocks.len();
-        if !source.uses.is_empty() {
+        if !source.uses.is_empty() || !source.constants.is_empty() {
             let Types { names, scope, .. } = self.types();
-            self.blocks.push(names.block(scope, &source.uses, outside)?);
+            let names = names.block(scope, &source.uses, outside)?;
+            self.constants_of_block(names, &source.constants)?;
         }
         let mut statements = source.statements.iter();
         let before = statements.try_fold(Evaluated::default(), |before, statement| {
@@ -268,6 +272,46 @@ impl<'a> Inference<'a> {
         self.visible.truncate(outside);
         self.blocks.truncate(blocks);
         Ok(block)
+    }
+
+    fn constants_of_block(
+        &mut self,
+        names: BlockNames,
+        written: &[syntax::Constant],
+    ) -> Result<(), Error> {
+        let module = self.types.scope.module;
+        self.blocks.push(names.clone());
+        let types = Types {
+            scope: self.types().scope,
+            ..self.items.types
+        };
+        let declared = written.iter().map(|written| {
+            let name = ExportedName::of_constant(&written.name.text);
+            DeclaredConstant::new(types, self.around_constants.before(&name), written)
+        });
+        let declared: Vec<DeclaredConstant> = declared.collect::<Result<_, _>>()?;
+        self.blocks.pop();
+        let constants = written.iter().zip(declared.iter().cloned());
+        self.blocks.push(names.with_constants(module, constants));
+        let initialized = written.iter().zip(&declared).map(|(written, declared)| {
+            let body = Written {
+                scope: self.types().scope,
+                values: &self.values,
+                name: &written.name,
+                body: Body::Value(&written.value),
+            };
+            declared.initialized(self.items, Itself::Nothing, body)
+        });
+        let initialized: Vec<Initialized> = initialized.collect::<Result<_, _>>()?;
+        let initializers = initialized.iter().map(|Initialized { initializer, .. }| {
+            (&initializer.name, Initializer::Written(initializer))
+        });
+        self.values.evaluate(initializers.collect());
+        for constant in initialized {
+            self.held_by_constants.extend(&constant.held);
+            self.constants.extend(constant.with(&self.values));
+        }
+        Ok(())
     }
 
     fn followed(

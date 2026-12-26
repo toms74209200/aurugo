@@ -1,7 +1,9 @@
-struct Point {
-    x: u8,
+trait Limited {
+    const LARGEST: u8;
 }
 
-impl Point {
+struct Point;
+
+impl Limited for Point {
     const LARGEST: u8 = 9;
 }

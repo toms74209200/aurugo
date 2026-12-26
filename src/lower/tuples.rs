@@ -15,6 +15,7 @@ pub(super) fn is_read_in_place(source: &Expr<Type>) -> bool {
         | Kind::Integer { .. }
         | Kind::Character(_)
         | Kind::Byte(_)
+        | Kind::Constant(_)
         | Kind::Text(_) => true,
         Kind::Field {
             receiver: inside, ..

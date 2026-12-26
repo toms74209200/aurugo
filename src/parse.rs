@@ -37,12 +37,12 @@ mod tests {
     };
     use crate::syntax::{
         Argument, Arm, Block, Bound, BoundArgument, BoundArguments, Bounded, Capture, Capturing,
-        Closure, ClosureParameter, Condition, Content, Definition, Elements, Expr, Field, Fields,
-        Float, Function, FunctionType, Generics, Imported, Init, Kind, Let, Listed, Literal,
-        LoopForm, Macro, Matched, Message, Module, ModuleBody, ModuleItems, Name, NamedType,
-        Number, Object, Over, Parameter, ParameterType, Path, PathOwner, Pattern, PatternForm,
-        Piece, QualifiedName, Receiver, Segment, Signature, Statement, Type, Use, Variant,
-        VariantForm, Visibility, Visible,
+        Closure, ClosureParameter, Condition, Constant, Content, Definition, Elements, Expr, Field,
+        Fields, Float, Function, FunctionType, Generics, Imported, Init, Kind, Let, Listed,
+        Literal, LoopForm, Macro, Matched, Message, Module, ModuleBody, ModuleItems, Name,
+        NamedType, Number, Object, Over, Parameter, ParameterType, Path, PathOwner, Pattern,
+        PatternForm, Piece, QualifiedName, RangeEnd, Receiver, Segment, Signature, Statement, Type,
+        Use, Variant, VariantForm, Visibility, Visible,
     };
     use std::hash::{BuildHasher, RandomState};
 
@@ -90,6 +90,7 @@ mod tests {
                 result: Some(Type::Value(Box::new(named(1, "bool")))),
             },
             body: Block {
+                constants: Vec::new(),
                 uses: vec![],
                 statements: vec![Statement::Let(Let {
                     pattern: Box::new(Pattern {
@@ -251,12 +252,12 @@ mod tests {
             (
                 "fn f() {} #![allow(a)]",
                 "#!",
-                "a function, a struct, an enum, a trait, an impl block or a module",
+                "a function, a constant, a struct, an enum, a trait, an impl block or a module",
             ),
             (
                 "#[inline] #![allow(a)] fn f() {}",
                 "#!",
-                "a function, a struct, an enum, a trait, an impl block or a module",
+                "a function, a constant, a struct, an enum, a trait, an impl block or a module",
             ),
             ("fn f() { a; #![allow(a)] }", "#!", "an expression"),
             ("#![allow(a)", "end of file", "]"),
@@ -270,7 +271,7 @@ mod tests {
             (
                 "#[allow(a)] mod a { #[allow(a)] }",
                 "}",
-                "a function, a struct, an enum, a trait, an impl block or a module",
+                "a function, a constant, a struct, an enum, a trait, an impl block or a module",
             ),
             ("#[derive(a::1)] struct S {}", "1", "a name"),
             ("#[derive] struct S {}", "]", "("),
@@ -279,9 +280,11 @@ mod tests {
             (
                 "mod a { fn f() {} 1 }",
                 "1",
-                "a function, a struct, an enum, a trait, an impl block or a module",
+                "a function, a constant, a struct, an enum, a trait, an impl block or a module",
             ),
-            ("impl S { const A: u8 = 1; }", "const", "a function"),
+            ("trait S { const A: u8; }", "const", "a function"),
+            ("impl S { struct A; }", "struct", "a function or a constant"),
+            ("const _: u8 = 1;", "_", "a name"),
             ("trait A { type T; }", "type", "a function"),
             ("trait A { fn f(&self) }", "}", "{"),
             ("impl A for &S {}", "&", "a name"),
@@ -294,11 +297,7 @@ mod tests {
             ("struct S { a }", "}", ":"),
             ("struct S { a: T<u8 }", "}", ">"),
             ("fn f() -> T<u8>::A { a }", "::", "{"),
-            ("enum E { A = }", "}", "an integer"),
-            ("enum E { A = B }", "B", "an integer"),
-            ("enum E { A = 1 + 1 }", "+", "}"),
-            ("enum E { A = 1 << 3 }", "<<", "}"),
-            ("enum E { A = - }", "}", "an integer"),
+            ("enum E { A = }", "}", "an expression"),
             ("enum E { A(T<u8) }", ")", ">"),
             ("enum E { A { a } }", "}", ":"),
             ("fn f() -> E { E:: }", "}", "a name"),
@@ -321,12 +320,12 @@ mod tests {
             (
                 "#[cfg(test)] mod a { } }",
                 "}",
-                "a function, a struct, an enum, a trait, an impl block or a module",
+                "a function, a constant, a struct, an enum, a trait, an impl block or a module",
             ),
             (
-                "const fn f() -> bool { true }",
-                "const",
-                "a function, a struct, an enum, a trait, an impl block or a module",
+                "unsafe fn f() {}",
+                "unsafe",
+                "a function, a constant, a struct, an enum, a trait, an impl block or a module",
             ),
             (
                 "pub(in a) fn f() -> bool { true }",
@@ -411,12 +410,26 @@ mod tests {
                 "an expression",
             ),
             ("fn f() -> u8 { match a { b if c, => 1 } }", ",", "=>"),
-            ("fn f() -> u8 { match a { 1..=b => 1 } }", "b", "a literal"),
-            ("fn f() -> u8 { match a { ..=b => 1 } }", "b", "a literal"),
-            ("fn f() -> u8 { match a { 1..= => 1 } }", "=>", "a literal"),
-            ("fn f() -> u8 { match a { .. => 1 } }", "=>", "a literal"),
-            ("fn f() -> u8 { match a { b..=1 => 1 } }", "..=", "=>"),
-            ("fn f() -> u8 { match a { 1..b => 1 } }", "b", "=>"),
+            (
+                "fn f() -> u8 { match a { 1..=_ => 1 } }",
+                "_",
+                "a literal or a constant",
+            ),
+            (
+                "fn f() -> u8 { match a { b..=_ => 1 } }",
+                "_",
+                "a literal or a constant",
+            ),
+            (
+                "fn f() -> u8 { match a { 1..= => 1 } }",
+                "=>",
+                "a literal or a constant",
+            ),
+            (
+                "fn f() -> u8 { match a { .. => 1 } }",
+                "=>",
+                "a literal or a constant",
+            ),
             ("fn f() -> u8 { match a { S(..2 b) => 1 } }", "b", ")"),
             ("fn f() -> u8 { match a { b @ => 1 } }", "=>", "a pattern"),
             ("fn f() -> u8 { match a { b::C @ 1 => 1 } }", "@", "=>"),
@@ -480,6 +493,7 @@ mod tests {
         let block = |text| Expr {
             line: 1,
             kind: Kind::Block(Block {
+                constants: Vec::new(),
                 uses: vec![],
                 statements: vec![],
                 value: Some(Box::new(local(text))),
@@ -511,6 +525,7 @@ mod tests {
             let file = parse(0, &format!("fn f() {{ {body} }}")).unwrap();
             let value = value.map(Box::new);
             let expected = Block {
+                constants: Vec::new(),
                 uses: vec![],
                 statements,
                 value,
@@ -592,6 +607,7 @@ mod tests {
         for (body, statements, value) in cases {
             let file = parse(0, &format!("fn f() {{ {body} }}")).unwrap();
             let expected = Block {
+                constants: Vec::new(),
                 uses: vec![],
                 statements,
                 value: value.map(Box::new),
@@ -742,6 +758,7 @@ mod tests {
         for (text, label, form) in cases {
             let file = parse(0, &format!("fn f() {{ {text} }}")).unwrap();
             let body = Block {
+                constants: Vec::new(),
                 uses: vec![],
                 statements: vec![],
                 value: None,
@@ -785,6 +802,7 @@ mod tests {
                 },
             };
             let body = Block {
+                constants: Vec::new(),
                 uses: vec![],
                 statements: vec![],
                 value: None,
@@ -975,6 +993,7 @@ mod tests {
     fn when_parse_with_if_without_else_then_returns_an_empty_block_for_it() {
         let file = parse(0, "fn f() { if a {} }").unwrap();
         let empty = || Block {
+            constants: Vec::new(),
             uses: vec![],
             statements: vec![],
             value: None,
@@ -1208,6 +1227,7 @@ mod tests {
             })
         };
         let block = expr(Kind::Block(Block {
+            constants: Vec::new(),
             uses: vec![],
             statements: vec![],
             value: Some(local("a")),
@@ -1257,6 +1277,7 @@ mod tests {
             expr(Kind::Field { receiver, field })
         };
         let block = expr(Kind::Block(Block {
+            constants: Vec::new(),
             uses: vec![],
             statements: vec![],
             value: Some(local("a")),
@@ -1313,6 +1334,7 @@ mod tests {
             fields: Fields::Tuple(vec![]),
         });
         let block = expr(Kind::Block(Block {
+            constants: Vec::new(),
             uses: vec![],
             statements: vec![],
             value: Some(local("a")),
@@ -1483,11 +1505,13 @@ mod tests {
                     more: vec![],
                 }),
                 then: Block {
+                    constants: Vec::new(),
                     uses: vec![],
                     statements: vec![],
                     value: Some(local("c")),
                 },
                 otherwise: Block {
+                    constants: Vec::new(),
                     uses: vec![],
                     statements: vec![],
                     value: Some(local("d")),
@@ -1519,11 +1543,13 @@ mod tests {
             fields: Fields::Tuple(vec![*literal()]),
         };
         let block = Kind::Block(Block {
+            constants: Vec::new(),
             uses: vec![],
             statements: vec![],
             value: Some(literal()),
         });
         let branch = |value| Block {
+            constants: Vec::new(),
             uses: vec![],
             statements: vec![],
             value: Some(Box::new(Expr {
@@ -1650,6 +1676,7 @@ mod tests {
             },
         };
         let block = || Block {
+            constants: Vec::new(),
             uses: vec![],
             statements: vec![],
             value: Some(Box::new(nine())),
@@ -1710,6 +1737,7 @@ mod tests {
     fn when_parse_with_else_if_then_returns_the_second_condition_in_a_block() {
         let value = |kind| Box::new(Expr { line: 1, kind });
         let block = |kind| Block {
+            constants: Vec::new(),
             uses: vec![],
             statements: Vec::new(),
             value: Some(value(kind)),
@@ -2246,24 +2274,62 @@ mod tests {
     }
 
     #[test]
-    fn when_parse_with_discriminant_then_returns_its_number() {
-        let number = |sign, magnitude, suffix: Option<&str>| Number {
-            sign,
-            magnitude,
-            suffix: suffix.map(str::to_string),
+    fn when_parse_with_discriminant_then_returns_its_expression() {
+        let expr = |kind| Expr { line: 1, kind };
+        let number = |magnitude, suffix: Option<&str>| {
+            let suffix = suffix.map(str::to_string);
+            expr(Kind::Integer { magnitude, suffix })
         };
         let cases = [
-            ("3", number(Sign::Positive, 3, None)),
-            ("0xffisize", number(Sign::Positive, 255, Some("isize"))),
-            ("-1", number(Sign::Negative, 1, None)),
+            ("0xffisize", number(255, Some("isize"))),
+            ("-1", expr(Kind::Negative(Box::new(number(1, None))))),
+            ("C", expr(Kind::Local("C".to_string()))),
         ];
         for (text, expected) in cases {
             let file = parse(0, &format!("enum E {{ A, B = {text} }}")).unwrap();
             let content = &file.items.definitions[0].item.content;
             let is_expected = matches!(content, Content::Enum(variants)
-                if variants[1].form == VariantForm::Number(expected));
+                if variants[1].form == VariantForm::Discriminant(expected));
             assert!(is_expected, "{text}: {content:?}");
         }
+    }
+
+    #[test]
+    fn when_parse_with_constant_then_returns_it() {
+        let constant = |name: &str| Constant {
+            name: Name {
+                line: 1,
+                text: name.to_string(),
+            },
+            ty: Type::Value(Box::new(NamedType {
+                name: QualifiedName {
+                    line: 1,
+                    qualifier: vec![],
+                    name: "u8".to_string(),
+                },
+                arguments: vec![],
+            })),
+            value: Expr {
+                line: 1,
+                kind: Kind::Integer {
+                    magnitude: 1,
+                    suffix: None,
+                },
+            },
+        };
+        let source = "const A: u8 = 1; pub static B: u8 = 1; \
+                      impl S { pub const C: u8 = 1; const fn f() {} } const fn g() { const D: u8 = 1; }";
+        let items = parse(0, source).unwrap().items;
+        let constants = items.constants.iter();
+        let constants = constants.map(|declared| (declared.visibility, &declared.item));
+        let expected = [
+            (Visibility::Module, &constant("A")),
+            (Visibility::Crate, &constant("B")),
+        ];
+        assert_eq!(constants.collect::<Vec<_>>(), expected);
+        assert_eq!(items.implementations[0].constants, [constant("C")]);
+        assert_eq!(items.implementations[0].functions.len(), 1);
+        assert_eq!(items.functions[0].item.body.constants, [constant("D")]);
     }
 
     #[test]
@@ -2348,6 +2414,7 @@ mod tests {
             fields: Fields::Unit,
         };
         let branch = |name: &str| Block {
+            constants: Vec::new(),
             uses: vec![],
             statements: vec![],
             value: Some(Box::new(Expr {
@@ -2410,6 +2477,7 @@ mod tests {
                 suffix: suffix.map(str::to_string),
             })
         };
+        let end_of = RangeEnd::Literal;
         let decimal = |digits| Decimal::try_from(digits).unwrap();
         let cases = [
             ("_", PatternForm::Wildcard),
@@ -2422,17 +2490,45 @@ mod tests {
             }),
             ("1..=2u8", {
                 let end = number(Sign::Positive, 2, Some("u8"));
-                to(Some(one()), Limit::Included, end)
+                to(Some(end_of(one())), Limit::Included, end_of(end))
             }),
             ("-3..1", {
                 let start = number(Sign::Negative, 3, None);
-                to(Some(start), Limit::Excluded, one())
+                to(Some(end_of(start)), Limit::Excluded, end_of(one()))
             }),
-            ("1..", PatternForm::Range(Range::From(one()))),
+            ("1..", PatternForm::Range(Range::From(end_of(one())))),
             ("..=-3", {
-                to(None, Limit::Included, number(Sign::Negative, 3, None))
+                to(
+                    None,
+                    Limit::Included,
+                    end_of(number(Sign::Negative, 3, None)),
+                )
             }),
-            ("..1", to(None, Limit::Excluded, one())),
+            ("a::B..=C", {
+                let start = Path {
+                    of: Some(PathOwner::Named(NamedType {
+                        name: QualifiedName {
+                            line: 1,
+                            qualifier: vec![],
+                            name: "a".to_string(),
+                        },
+                        arguments: vec![],
+                    })),
+                    last: Segment {
+                        name: name("B"),
+                        arguments: vec![],
+                    },
+                };
+                let end = RangeEnd::Path(Path::from(name("C")));
+                to(Some(RangeEnd::Path(start)), Limit::Included, end)
+            }),
+            ("..C", {
+                to(None, Limit::Excluded, RangeEnd::Path(Path::from(name("C"))))
+            }),
+            ("C..", {
+                PatternForm::Range(Range::From(RangeEnd::Path(Path::from(name("C")))))
+            }),
+            ("..1", to(None, Limit::Excluded, end_of(one()))),
             ("1.5f32", {
                 PatternForm::Literal(float("1.5f32", decimal("1.5"), Some("f32")))
             }),
@@ -2449,18 +2545,18 @@ mod tests {
             ("-1e-50..=1.0", {
                 let start = float("-1e-50", decimal("1e-50").compared_below_zero(), None);
                 let end = float("1.0", decimal("1.0"), None);
-                to(Some(start), Limit::Included, end)
+                to(Some(end_of(start)), Limit::Included, end_of(end))
             }),
             ("-0.0", {
                 PatternForm::Literal(float("-0.0", decimal("0.0"), None))
             }),
             ("1.5..", {
-                PatternForm::Range(Range::From(float("1.5", decimal("1.5"), None)))
+                PatternForm::Range(Range::From(end_of(float("1.5", decimal("1.5"), None))))
             }),
             ("'a'", PatternForm::Literal(Literal::Character('a'))),
             ("'a'..='z'", {
-                let start = Some(Literal::Character('a'));
-                to(start, Limit::Included, Literal::Character('z'))
+                let start = Some(end_of(Literal::Character('a')));
+                to(start, Limit::Included, end_of(Literal::Character('z')))
             }),
             ("\"a\"", PatternForm::Text("a".to_string())),
             ("(a | b)", {
@@ -2516,11 +2612,14 @@ mod tests {
                 ]))
             }),
             ("E::A(..1 | a, 1.., ..=1, ..)", {
-                let below = to(None, Limit::Excluded, one());
-                let up_to = to(None, Limit::Included, one());
+                let below = to(None, Limit::Excluded, end_of(one()));
+                let up_to = to(None, Limit::Included, end_of(one()));
                 variant(Fields::Tuple(vec![
                     Listed::Field(either(below, vec![pattern(binding("a"))])),
-                    Listed::Field(either(PatternForm::Range(Range::From(one())), vec![])),
+                    Listed::Field(either(
+                        PatternForm::Range(Range::From(end_of(one()))),
+                        vec![],
+                    )),
                     Listed::Field(either(up_to, vec![])),
                     Listed::Rest,
                 ]))
@@ -2561,7 +2660,7 @@ mod tests {
                 captured(Capture::MutableReference, PatternForm::Wildcard)
             }),
             ("(..1)", {
-                let below = to(None, Limit::Excluded, one());
+                let below = to(None, Limit::Excluded, end_of(one()));
                 PatternForm::Grouped(Box::new(either(below, vec![])))
             }),
         ];
@@ -2626,6 +2725,7 @@ mod tests {
         let block = |line, name| Expr {
             line,
             kind: Kind::Block(Block {
+                constants: Vec::new(),
                 uses: vec![],
                 statements: vec![],
                 value: Some(Box::new(local(line, name))),
@@ -2733,6 +2833,7 @@ mod tests {
                     result: None,
                 };
                 let body = Block {
+                    constants: Vec::new(),
                     uses: vec![],
                     statements: vec![],
                     value: None,
@@ -2990,6 +3091,7 @@ mod tests {
             Box::new(Expr { line: 1, kind })
         };
         let left = Kind::Block(Block {
+            constants: Vec::new(),
             uses: vec![],
             statements: vec![],
             value: Some(one()),
@@ -3021,6 +3123,7 @@ mod tests {
             Box::new(Expr { line: 1, kind })
         };
         let left = Kind::Block(Block {
+            constants: Vec::new(),
             uses: vec![],
             statements: vec![],
             value: Some(one()),
@@ -3494,6 +3597,7 @@ mod tests {
             let over = Over::Items(Box::new(Expr { line: 1, kind }));
             let form = LoopForm::For { pattern, over };
             let body = Block {
+                constants: Vec::new(),
                 uses: vec![],
                 statements: vec![],
                 value: None,
@@ -3703,6 +3807,7 @@ mod tests {
             init: Some(Init {
                 value: local("b"),
                 otherwise: Some(Block {
+                    constants: Vec::new(),
                     uses: vec![],
                     statements: vec![],
                     value: Some(Box::new(local("c"))),
@@ -3769,6 +3874,7 @@ mod tests {
         let block = |value: Expr| Expr {
             line: 1,
             kind: Kind::Block(Block {
+                constants: Vec::new(),
                 uses: vec![],
                 statements: vec![],
                 value: Some(Box::new(value)),
@@ -3896,6 +4002,23 @@ mod tests {
             };
             let generics = &file.items.functions[0].item.signature.generics;
             assert_eq!(generics.parameters[0].bounds, [expected], "{written}");
+        }
+    }
+
+    #[test]
+    fn when_parse_with_static_that_can_change_then_returns_its_name_and_line() {
+        for source in [
+            "static\nmut A: u8 = 1;",
+            "fn f() { static\nmut A: u8 = 1; }",
+        ] {
+            let expected = Error {
+                line: 2,
+                reason: Reason::Meaning {
+                    construct: "static that can change",
+                    name: "A".to_string(),
+                },
+            };
+            assert_eq!(parse(0, source), Err(expected), "{source}");
         }
     }
 }

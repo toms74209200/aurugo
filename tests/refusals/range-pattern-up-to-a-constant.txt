@@ -1,1 +1,1 @@
-line 3: unsupported: `LARGEST`, expected a literal
+line 5: unsupported: constant in a pattern `LARGEST`

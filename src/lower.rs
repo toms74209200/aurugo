@@ -15,6 +15,7 @@ mod statements;
 mod tuples;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::convert::identity;
 
 use crate::go;
 use crate::library::{Constructor, LibraryType, Shared, TupleSize};
@@ -33,10 +34,10 @@ use crate::primitive::{
     Operator, Sign, Units,
 };
 use crate::program::{
-    Base, Call, Callee, Closure, Content, DefaultId, Definition, Effect, Expr, Extraction,
-    ExtractionWith, Failure, FieldPath, Function, FunctionId, Held, Holder, Interface, Kind, Lent,
-    Local, LocalId, Lookup, ParameterId, Passing, Place, Position, Program, Receiver, Side, Size,
-    Step, Storage, StoredField, StrMethod, Type, TypeId,
+    Base, Call, Callee, Closure, Constant, Content, DefaultId, Definition, Effect, Expr,
+    Extraction, ExtractionWith, Failure, FieldPath, Function, FunctionId, Held, Holder, Interface,
+    Kind, Lent, Local, LocalId, Lookup, NamedConstant, ParameterId, Passing, Place, Position,
+    Program, Receiver, Side, Size, Step, Storage, StoredField, StrMethod, Type, TypeId,
 };
 
 pub(crate) fn lower(package: &PackageName, program: &Program) -> go::Output {
@@ -44,6 +45,7 @@ pub(crate) fn lower(package: &PackageName, program: &Program) -> go::Output {
         main: program.main,
         definitions: &program.definitions,
         traits: &program.traits,
+        constants: &program.constants,
         functions: &program.functions,
         holders: &program.holders,
         parameters: &[],
@@ -133,6 +135,12 @@ pub(crate) fn lower(package: &PackageName, program: &Program) -> go::Output {
         (source.module, lowered, packages)
     });
     let functions: Vec<_> = functions.collect();
+    let constants = program.constants.iter().map(|source| {
+        let lowered = constant(&mut support, source);
+        let packages = std::mem::take(&mut support.packages);
+        (source.initializer.module, lowered, packages)
+    });
+    let constants: Vec<_> = constants.collect();
     let debugged = with_debugged(&mut support, &of_definitions, BTreeMap::new());
     let definitions = definitions.into_iter().zip((0..).map(TypeId));
     let definitions = definitions.map(|((module, definition, packages), id)| {
@@ -199,7 +207,10 @@ pub(crate) fn lower(package: &PackageName, program: &Program) -> go::Output {
         .into_iter()
         .map(|(module, method, packages)| (module, go::Part::Function(method), packages));
     let functions = functions.chain(methods);
-    let declared = definitions.chain(functions);
+    let constants = constants
+        .into_iter()
+        .map(|(module, constant, packages)| (module, go::Part::Constant(constant), packages));
+    let declared = definitions.chain(constants).chain(functions);
     let files = declared.fold(
         BTreeMap::new(),
         |mut files, (module, declared, packages)| {
@@ -304,9 +315,18 @@ struct Named<'a> {
     main: Option<FunctionId>,
     definitions: &'a [Definition],
     traits: &'a [Interface],
+    constants: &'a [NamedConstant],
     functions: &'a [Function],
     holders: &'a [Holder],
     parameters: &'a [ExportedName],
+}
+
+impl<'a> Named<'a> {
+    fn value(self, name: &ExportedName) -> Option<&'a Constant> {
+        let mut constants = self.constants.iter();
+        let constant = constants.find(|constant| constant.initializer.name == *name)?;
+        constant.value.as_ref()
+    }
 }
 
 fn ty(named: Named<'_>, written: &Type) -> go::Type {
@@ -535,6 +555,46 @@ fn function(support: &mut Support<'_>, source: &Function) -> go::Function {
     }
 }
 
+fn constant(support: &mut Support<'_>, source: &NamedConstant) -> go::Constant {
+    let mut used = Support {
+        named: support.named,
+        ..Support::default()
+    };
+    let go::Function { name, body, .. } = function(&mut used, &source.initializer);
+    let ty = ty(support.named, &source.ty);
+    let calculated = match <[go::Statement; 1]>::try_from(body) {
+        Ok([go::Statement::Return(Some(value))]) => value,
+        body => {
+            let closure = go::Closure {
+                parameters: Vec::new(),
+                result: Some(ty.clone()),
+                body: body.map_or_else(identity, Vec::from),
+            };
+            go::Expr::Call {
+                callee: go::Callee::Value(Box::new(go::Expr::Closure(closure))),
+                arguments: Vec::new(),
+            }
+        }
+    };
+    let kept = match source.value {
+        None => go::Kept::Variable,
+        Some(_) => go::Kept::Constant,
+    };
+    let value = match &source.value {
+        Some(value) if !calculated.is_constant() => matching::expression(value),
+        Some(_) | None => {
+            support.add(used);
+            calculated
+        }
+    };
+    go::Constant {
+        kept,
+        name,
+        ty,
+        value,
+    }
+}
+
 struct Lowering<'a, 'd> {
     support: &'a mut Support<'d>,
     locals: &'a [Local<Type>],
@@ -606,6 +666,7 @@ fn form(source: &Expr<Type>) -> Form {
         | Kind::Byte(_)
         | Kind::Text(_)
         | Kind::Unit(_)
+        | Kind::Constant(_)
         | Kind::EmptyMap
         | Kind::Arguments
         | Kind::Default(_) => Form::Expression,
@@ -1208,7 +1269,10 @@ impl Lowering<'_, '_> {
             }
             (Type::Defined(id, _), _) if let Content::Units(units) = &definitions[id.0].content => {
                 let known = match &value {
-                    go::Expr::Constant(name) => units.number(name),
+                    go::Expr::Constant(name) => match self.support.named.value(name) {
+                        Some(Constant::Unit(unit)) => units.number(unit),
+                        _ => units.number(name),
+                    },
                     _ => None,
                 };
                 let known = known.map(signed);
@@ -1223,6 +1287,16 @@ impl Lowering<'_, '_> {
                 }
                 go::Expr::Character(character) => {
                     (value, Some((Sign::Positive, u32::from(character).into())))
+                }
+                go::Expr::Constant(name) => {
+                    let known = match self.support.named.value(&name) {
+                        Some(Constant::Integer(number)) => Some(number.value()),
+                        Some(Constant::Character(character)) => {
+                            Some((Sign::Positive, u32::from(*character).into()))
+                        }
+                        _ => None,
+                    };
+                    (go::Expr::Constant(name), known)
                 }
                 value => {
                     let known = value.number();
@@ -1272,6 +1346,10 @@ impl Lowering<'_, '_> {
             Kind::Text(value) => plain(go::Expr::Text(value.clone())),
             Kind::Local(local) => plain(self.value_of(*local)),
             Kind::Unit(name) => plain(go::Expr::Constant(name.clone())),
+            Kind::Constant(name) => plain(match self.support.named.value(name) {
+                Some(_) => go::Expr::Constant(name.clone()),
+                None => go::Expr::Item(name.clone()),
+            }),
             Kind::Borrow(operand) | Kind::ExitCode(operand) => self.value(operand),
             Kind::Dereference(operand) => {
                 let (value, _) = self.with_after(|lowering| lowering.pointee(operand));
@@ -1866,6 +1944,7 @@ mod tests {
             definitions: vec![],
             traits: vec![],
             holders: vec![],
+            constants: Vec::new(),
             functions: vec![Function {
                 module: ModuleId::ROOT,
                 name: ExportedName::from("f"),
@@ -1899,6 +1978,7 @@ mod tests {
             }],
         };
         let expected = go::File {
+            constants: Vec::new(),
             main: None,
             package: package.clone(),
             definitions: vec![],
@@ -1976,6 +2056,7 @@ mod tests {
                 },
             ],
             traits: vec![],
+            constants: Vec::new(),
             functions: vec![],
         };
         let expected = [
@@ -2037,6 +2118,7 @@ mod tests {
                 },
             ],
             traits: vec![],
+            constants: Vec::new(),
             functions: vec![],
         };
         let expected = [
@@ -2115,6 +2197,7 @@ mod tests {
                     content: Content::Units(Units::InOrder(vec![])),
                 }],
                 traits: vec![],
+                constants: Vec::new(),
                 functions: vec![Function {
                     module: ModuleId::ROOT,
                     name: name.clone(),
@@ -5397,6 +5480,120 @@ mod tests {
             let found: Vec<&str> = lines.map(str::trim).collect();
             let expected: Vec<&str> = expected.lines().map(str::trim).collect();
             assert_eq!(found, expected, "{body}");
+        }
+    }
+
+    #[test]
+    fn when_lower_with_constant_then_returns_its_declaration() {
+        let cases = [
+            ("u8", "5", "const A uint8 = 5"),
+            ("&str", "\"a\"", "const A string = \"a\""),
+            ("char", "'a'", "const A rune = 'a'"),
+            ("bool", "!true", "const A bool = !true"),
+            ("M", "M::C", "const A M = MC"),
+            ("usize", "usize::MAX", "const A uint = math.MaxUint"),
+            ("i32", "B", "const A int32 = B"),
+            ("i32", "B * 2 + 1", "const A int32 = 2001"),
+            ("u8", "B as u8", "const A uint8 = 232"),
+            ("u8", "M::C as u8", "const A uint8 = uint8(MC)"),
+            (
+                "f64",
+                "0.5 + 1.0",
+                "var A float64 = itself[float64](0.5) + 1.0",
+            ),
+            ("i32", "g()", "var A int32 = G()"),
+            ("Option<i32>", "Some(B)", "var A Option[int32] = Some(B)"),
+            ("(i32, M)", "(1, M::C)", {
+                "var A Tuple2[int32, M] = Tuple2[int32, M]{Field0: 1, Field1: MC}"
+            }),
+            ("i32", "{ let a = g(); a }", "var A int32 = func() int32 {"),
+        ];
+        for (ty, value, expected) in cases {
+            let source = format!(
+                "enum M {{ C = 3 }} const fn g() -> i32 {{ 1 }} const B: i32 = 1000; const A: {ty} = {value};"
+            );
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
+            let package = format!("p{}", RandomState::new().hash_one("package"));
+            let package = PackageName::Library(package.parse().unwrap());
+            let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
+            let mut lines = file.lines();
+            let found = lines.find(|line| line.contains(" A ") && !line.starts_with("type"));
+            assert_eq!(found, Some(expected), "{ty}: {value}");
+        }
+    }
+
+    #[test]
+    fn when_lower_with_constant_that_go_need_not_calculate_then_returns_no_helper_for_it() {
+        let cases = [
+            ("const A: i32 = 1 + 2;", 0),
+            ("static A: f64 = 0.5 + 1.0;", 1),
+        ];
+        for (source, expected) in cases {
+            let program = resolve(&parse(0, source).unwrap().items.into()).unwrap();
+            let package = format!("p{}", RandomState::new().hash_one("package"));
+            let package = PackageName::Library(package.parse().unwrap());
+            let shared = lower(&package, &program).shared;
+            assert_eq!(shared.len(), expected, "{source}");
+        }
+    }
+
+    #[test]
+    fn when_lower_with_constant_that_go_calculates_then_returns_all_that_it_uses() {
+        let cases = [
+            ("1u8.count_ones()", "import \"math/bits\""),
+            (
+                "{ let _f = |a: (u8, Vec<u8>), b: (u8, Vec<u8>)| a == b; g() }",
+                "TupleFunction { derived: Equality",
+            ),
+            (
+                "{ let _f = |a: &S| format!(\"{a:?}\"); g() }",
+                "func (a S) debug(",
+            ),
+        ];
+        for (value, expected) in cases {
+            let source = format!(
+                "#[derive(Debug)] struct S {{ a: u8 }} const fn g() -> u32 {{ 1 }} const A: u32 = {value};"
+            );
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
+            let package = format!("p{}", RandomState::new().hash_one("package"));
+            let package = PackageName::Library(package.parse().unwrap());
+            let lowered = lower(&package, &program);
+            let file = &lowered.files[&ModuleId::ROOT];
+            let written = format!("{file}{:?}", lowered.shared);
+            assert!(written.contains(expected), "{value}: {written}");
+        }
+    }
+
+    #[test]
+    fn when_lower_with_use_of_constant_then_returns_go_that_leaves_it_unchanged() {
+        let cases = [
+            ("u8", "BIG as u8", "uint8(itself(Big))"),
+            ("f64", "HALF as f64", "float64(itself(Half))"),
+            ("i64", "BIG as i64", "int64(Big)"),
+            ("u32", "LETTER as u32", "uint32(Letter)"),
+            ("u8", "LETTER as u8", "uint8(Letter)"),
+            ("u8", "MODE as u8", "uint8(Mode)"),
+            ("i32", "TRUE as i32", "fromBool[int32](True)"),
+            ("i32", "FALSE as i32", "fromBool[int32](False)"),
+            ("S", "START", "Start"),
+            ("&'static mut S", "&mut START", "new(Start)"),
+            ("bool", "BIG == 3 && TRUE", "Big == 3 && True"),
+        ];
+        for (ty, value, expected) in cases {
+            let source = format!(
+                "struct S {{ a: u8 }} #[derive(Clone, Copy)] enum M {{ B = 3 }} const MODE: M = M::B;
+                const BIG: i32 = 1000; const LETTER: char = 'a'; const START: S = S {{ a: 1 }};
+                const HALF: f32 = 0.5; const TRUE: bool = true; const FALSE: bool = false; fn f() -> {ty} {{ {value} }}"
+            );
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
+            let package = format!("p{}", RandomState::new().hash_one("package"));
+            let package = PackageName::Library(package.parse().unwrap());
+            let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
+            let returned = format!("return {expected}");
+            assert!(
+                file.lines().any(|line| line.trim() == returned),
+                "{value}: {file}"
+            );
         }
     }
 }

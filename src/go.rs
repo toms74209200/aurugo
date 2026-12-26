@@ -21,6 +21,7 @@ use crate::primitive::{
 pub(crate) struct File {
     pub(crate) package: PackageName,
     pub(crate) definitions: Vec<Definition>,
+    pub(crate) constants: Vec<Constant>,
     pub(crate) functions: Vec<Function>,
     pub(crate) main: Option<Vec<Statement>>,
     pub(crate) packages: BTreeSet<Package>,
@@ -31,6 +32,7 @@ impl From<&PackageName> for File {
         File {
             package: package.clone(),
             definitions: Vec::new(),
+            constants: Vec::new(),
             functions: Vec::new(),
             main: None,
             packages: BTreeSet::new(),
@@ -40,6 +42,7 @@ impl From<&PackageName> for File {
 
 pub(crate) enum Part {
     Definition(Definition),
+    Constant(Constant),
     Function(Function),
     Main(Vec<Statement>),
 }
@@ -49,6 +52,7 @@ impl File {
         self.packages.extend(packages);
         match part {
             Part::Definition(definition) => self.definitions.push(definition),
+            Part::Constant(constant) => self.constants.push(constant),
             Part::Function(function) => self.functions.push(function),
             Part::Main(body) => self.main = Some(body),
         }
@@ -116,6 +120,20 @@ pub(crate) struct InterfaceMethod {
     pub(crate) name: ExportedName,
     pub(crate) parameters: Vec<Type>,
     pub(crate) result: Option<Type>,
+}
+
+#[derive(Debug, PartialEq)]
+pub(crate) struct Constant {
+    pub(crate) kept: Kept,
+    pub(crate) name: ExportedName,
+    pub(crate) ty: Type,
+    pub(crate) value: Expr,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum Kept {
+    Constant,
+    Variable,
 }
 
 #[derive(Debug, PartialEq)]
@@ -857,6 +875,23 @@ impl Display for File {
                     write_body(f, body)?;
                     f.write_str("}\n")?;
                 }
+            }
+        }
+        for kept in [Kept::Constant, Kept::Variable] {
+            let declared = self.constants.iter();
+            let mut declared = declared.filter(|constant| constant.kept == kept).peekable();
+            if declared.peek().is_some() {
+                f.write_str("\n")?;
+            }
+            let keyword = match kept {
+                Kept::Constant => "const",
+                Kept::Variable => "var",
+            };
+            for Constant {
+                name, ty, value, ..
+            } in declared
+            {
+                writeln!(f, "{keyword} {name} {ty} = {value}")?;
             }
         }
         for function in &self.functions {
@@ -4229,6 +4264,7 @@ mod tests {
                     derived: vec![],
                 },
             ],
+            constants: Vec::new(),
             functions: vec![],
             packages: BTreeSet::new(),
         };
@@ -4304,6 +4340,7 @@ mod tests {
             main: None,
             package: PackageName::Library("p".parse().unwrap()),
             definitions: vec![],
+            constants: Vec::new(),
             functions: vec![function],
             packages: BTreeSet::new(),
         };
@@ -4635,6 +4672,7 @@ mod tests {
             main: None,
             package: PackageName::Library(package.parse().unwrap()),
             definitions: vec![],
+            constants: Vec::new(),
             functions: vec![Function {
                 name: ExportedName::from("f"),
                 type_parameters: vec![],
@@ -4667,6 +4705,7 @@ mod tests {
             main: None,
             package: PackageName::Library(package.parse().unwrap()),
             definitions: definitions.into(),
+            constants: Vec::new(),
             functions: vec![],
             packages: BTreeSet::new(),
         };
@@ -4703,6 +4742,7 @@ mod tests {
                 content: Content::Constants(Units::Numbered(Integer::I8, constants)),
                 derived: vec![],
             }],
+            constants: Vec::new(),
             functions: vec![],
             packages: BTreeSet::new(),
         };
@@ -4735,6 +4775,7 @@ mod tests {
                 content: Content::Interface(vec![(dot, vec![]), (square, vec![side])]),
                 derived: vec![],
             }],
+            constants: Vec::new(),
             functions: vec![],
             packages: BTreeSet::new(),
         };
@@ -5129,6 +5170,7 @@ mod tests {
                 main: None,
                 package: PackageName::Library(package.parse().unwrap()),
                 definitions: vec![],
+                constants: Vec::new(),
                 functions: vec![Function {
                     name: ExportedName::from("f"),
                     type_parameters: vec![],
@@ -5226,6 +5268,7 @@ mod tests {
             main: None,
             package: PackageName::Library(package.parse().unwrap()),
             definitions: vec![],
+            constants: Vec::new(),
             functions: vec![Function {
                 name: ExportedName::from("f"),
                 type_parameters: vec![],
@@ -5310,6 +5353,7 @@ func F() {
             main: None,
             package: PackageName::Library(package.parse().unwrap()),
             definitions: vec![],
+            constants: Vec::new(),
             functions: vec![
                 Function {
                     name: ExportedName::from("First"),
@@ -5434,6 +5478,7 @@ func F() {
                 main: None,
                 package: PackageName::Library(package.parse().unwrap()),
                 definitions: vec![],
+                constants: Vec::new(),
                 functions: vec![Function {
                     name: ExportedName::from("f"),
                     type_parameters: vec![],
@@ -6399,6 +6444,7 @@ func F() {
                 main: None,
                 package: PackageName::Library("sample".parse().unwrap()),
                 definitions: vec![],
+                constants: Vec::new(),
                 functions: vec![Function {
                     name: ExportedName::from("f"),
                     type_parameters: vec![],
@@ -6754,5 +6800,35 @@ func F() {
         for (derivation, derived, expected) in cases {
             assert_eq!(derivation.of_function(derived), expected);
         }
+    }
+
+    #[test]
+    fn when_file_display_with_constants_then_returns_constants_before_variables() {
+        let constant = |kept, name: &str, magnitude| Constant {
+            kept,
+            name: ExportedName::from(name),
+            ty: Type::Integer(Integer::U8),
+            value: Expr::Integer {
+                sign: Sign::Positive,
+                magnitude,
+            },
+        };
+        let package = format!("p{}", RandomState::new().hash_one("package"));
+        let file = File {
+            package: PackageName::Library(package.parse().unwrap()),
+            definitions: vec![],
+            constants: vec![
+                constant(Kept::Constant, "A", 1),
+                constant(Kept::Variable, "B", 2),
+                constant(Kept::Constant, "C", 3),
+            ],
+            functions: vec![],
+            main: None,
+            packages: BTreeSet::new(),
+        };
+        let expected = format!(
+            "package {package}\n\nconst A uint8 = 1\nconst C uint8 = 3\n\nvar B uint8 = 2\n"
+        );
+        assert_eq!(file.to_string(), expected);
     }
 }

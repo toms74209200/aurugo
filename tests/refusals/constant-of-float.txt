@@ -1,1 +1,1 @@
-line 5: unsupported: pattern `PI`
+line 3: unsupported: constant in a pattern `f64::INFINITY`

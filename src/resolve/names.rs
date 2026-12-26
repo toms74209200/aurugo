@@ -1,11 +1,13 @@
 use std::collections::HashMap;
 use std::ops::ControlFlow;
+use std::rc::Rc;
 
 use crate::error::{Error, Reason};
 use crate::floats::FloatConstant;
 use crate::modules::{ModuleId, Modules};
 use crate::primitive::Float;
 use crate::program::{TraitId, TypeId};
+use crate::resolve::constants::DeclaredConstant;
 use crate::resolve::variants_of;
 use crate::syntax::{self, Content, Fields, Imported, Visibility, Visible};
 
@@ -22,6 +24,8 @@ pub(super) enum NamedItem {
     Defined(TypeId),
     Trait(TraitId),
     Function(FreeFunction),
+    Constant(FreeConstant),
+    ConstantOfBlock(Rc<DeclaredConstant>),
     Variant(TypeId, String),
     Library(String),
     LibraryFunction(LibraryFunction),
@@ -36,6 +40,9 @@ pub(super) enum LibraryFunction {
 
 #[derive(Clone, Copy, PartialEq)]
 pub(super) struct FreeFunction(pub(super) usize);
+
+#[derive(Clone, Copy, PartialEq)]
+pub(super) struct FreeConstant(pub(super) usize);
 
 #[derive(Clone, PartialEq)]
 struct Known {
@@ -75,6 +82,15 @@ impl<'a> Scope<'a> {
         let entry = Entry::Named(namespace, name.to_string());
         let mut outwards = self.blocks.iter().rev();
         outwards.find(|block| block.known.contains_key(&entry))
+    }
+
+    pub(super) fn without_locals(self) -> Vec<BlockNames> {
+        let blocks = self.blocks.iter().cloned();
+        let blocks = blocks.map(|block| BlockNames {
+            outside: 0,
+            ..block
+        });
+        blocks.collect()
     }
 }
 
@@ -193,7 +209,18 @@ impl<'a> TryFrom<&'a Modules> for Names<'a> {
             let item = NamedItem::Function(id);
             entry(module, Namespace::Values, name, *visibility, item)
         });
+        let constants = modules.items().flat_map(|(module, items)| {
+            let constants = items.constants.iter();
+            constants.map(move |constant| (module, constant))
+        });
+        let constants = constants.zip((0..).map(FreeConstant));
+        let constants = constants.map(|((module, Visible { visibility, item }), id)| {
+            let name = &item.name.text;
+            let item = NamedItem::Constant(id);
+            entry(module, Namespace::Values, name, *visibility, item)
+        });
         let written = inside.chain(types).chain(traits).chain(functions);
+        let written = written.chain(constants);
         let written = known(Table::new(), written);
         let uses = modules.items().flat_map(|(module, items)| {
             let uses = items.uses.iter();
@@ -329,6 +356,8 @@ impl Names<'_> {
             NamedItem::Library(of) => library(namespace, &of, name),
             NamedItem::Trait(_)
             | NamedItem::Function(_)
+            | NamedItem::Constant(_)
+            | NamedItem::ConstantOfBlock(_)
             | NamedItem::LibraryFunction(_)
             | NamedItem::LibraryConstant(..)
             | NamedItem::Variant(..) => None,
@@ -478,6 +507,26 @@ impl Names<'_> {
 }
 
 impl BlockNames {
+    pub(super) fn with_constants<'s>(
+        mut self,
+        module: ModuleId,
+        constants: impl IntoIterator<Item = (&'s syntax::Constant, DeclaredConstant)>,
+    ) -> Self {
+        let constants = constants.into_iter().map(|(written, declared)| {
+            let name = Entry::Named(Namespace::Values, written.name.text.clone());
+            let item = NamedItem::ConstantOfBlock(Rc::new(declared));
+            (
+                name,
+                Known {
+                    item,
+                    reach: module,
+                },
+            )
+        });
+        self.known.extend(constants);
+        self
+    }
+
     fn new<'a>(found: impl Iterator<Item = &'a (Entry, Known)>, outside: usize) -> Self {
         let known = found.fold(HashMap::new(), |mut known, (name, found)| {
             known.entry(name.clone()).or_insert(found.clone());
@@ -501,7 +550,7 @@ fn unresolved(used: &syntax::Use) -> Error {
 mod tests {
     use crate::error::{Error, Reason};
     use crate::names::ExportedName;
-    use crate::program::{TraitId, Type, TypeId};
+    use crate::program::{Kind, TraitId, Type, TypeId};
     use crate::resolve::resolve;
     use crate::sources::{Refusal, load};
     use std::path::Path;
@@ -1075,6 +1124,33 @@ mod tests {
             let file = Path::new("a.rs");
             let (_, modules) = load::<Refusal>(file, &source, &|_| Ok(None)).unwrap();
             assert_eq!(resolve(&modules).is_ok(), is_found, "{body}");
+        }
+    }
+
+    #[test]
+    fn when_resolve_with_path_to_a_constant_then_returns_the_constant() {
+        let cases = [
+            ("super::A", "A"),
+            ("crate::A", "A"),
+            ("self::B", "B"),
+            ("C", "C"),
+            ("D", "C"),
+            ("c::C", "C"),
+        ];
+        for (value, expected) in cases {
+            let source = format!(
+                "const A: u8 = 1; mod b {{ use c::{{C, C as D}}; const B: u8 = 1;
+                fn f() -> u8 {{ {value} }} mod c {{ pub const C: u8 = 1; }} }}"
+            );
+            let file = Path::new("a.rs");
+            let (_, modules) = load::<Refusal>(file, &source, &|_| Ok(None)).unwrap();
+            let program = resolve(&modules).unwrap();
+            let found = &program.functions[0].body.value.as_ref().unwrap().kind;
+            let expected = ExportedName::from(expected);
+            assert!(
+                matches!(found, Kind::Constant(name) if *name == expected),
+                "{value}: {found:?}"
+            );
         }
     }
 }

@@ -104,7 +104,22 @@ impl From<&str> for ExportedName {
 impl ExportedName {
     pub(crate) fn inside(definition: &str, inside: &str) -> Self {
         let [definition, inside] = [definition, inside].map(ExportedName::from);
-        ExportedName(format!("{definition}{inside}"))
+        definition.before(&inside)
+    }
+
+    pub(crate) fn before(&self, inside: &Self) -> Self {
+        ExportedName(format!("{self}{inside}"))
+    }
+
+    pub(crate) fn of_constant(rust_name: &str) -> Self {
+        let lower = rust_name.split('_').map(|word| {
+            let lower = Spelling::try_from(word.to_lowercase().as_str());
+            lower.map_or(word.to_string(), |lower| lower.to_string())
+        });
+        match rust_name.contains(char::is_lowercase) {
+            true => ExportedName::from(rust_name),
+            false => ExportedName::from(lower.collect::<Vec<_>>().join("_").as_str()),
+        }
     }
 
     pub(crate) fn unnamed(position: usize) -> Self {
@@ -876,5 +891,25 @@ mod tests {
         scope.leave(outside);
         let names = ["x", "y", "x"].map(|name| scope.introduce(name).to_string());
         assert_eq!(names, ["x2", "y", "x3"]);
+    }
+
+    #[test]
+    fn when_of_constant_with_name_then_returns_words_that_start_with_a_capital() {
+        let cases = [
+            ("MAX", "Max"),
+            ("MAX_SIZE", "MaxSize"),
+            ("A", "A"),
+            ("SHA_256", "Sha256"),
+            ("_UNUSED", "Unused"),
+            ("max_size", "MaxSize"),
+            ("Mixed_NAME", "MixedNAME"),
+        ];
+        for (name, expected) in cases {
+            assert_eq!(
+                ExportedName::of_constant(name).to_string(),
+                expected,
+                "{name}"
+            );
+        }
     }
 }
