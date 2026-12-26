@@ -191,17 +191,9 @@ impl Inference<'_> {
         if self.is_mutable(ty) {
             return Err(unsupported("operator on a reference"));
         }
-        if is_temporary(&operand) {
-            return Ok(Expr {
-                ty: Inferred::MutableReference(self.unknowns.mutable_reference(line, ty)),
-                kind: Kind::MutableBorrow(Lent::Value(Box::new(operand))),
-            });
-        }
-        let place = self.changed(operand);
-        let place = place.ok_or_else(|| unsupported("target of the operator"))?;
-        let unsupported_type = match (self.unknowns.found(ty), place.steps.last()) {
-            (Inferred::Value(Value::Object(_)), _) => Some("dyn"),
-            (_, Some(Step::Part(_))) => Some("[_]"),
+        let unsupported_type = match self.unknowns.found(ty) {
+            Inferred::Value(Value::Object(_)) => Some("dyn"),
+            Inferred::Value(Value::Str) => Some("str"),
             _ => None,
         };
         if let Some(name) = unsupported_type {
@@ -210,6 +202,14 @@ impl Inference<'_> {
             let reason = Reason::Meaning { construct, name };
             return Err(Error { line, reason });
         }
+        if is_temporary(&operand) {
+            return Ok(Expr {
+                ty: Inferred::MutableReference(self.unknowns.mutable_reference(line, ty)),
+                kind: Kind::MutableBorrow(Lent::Value(Box::new(operand))),
+            });
+        }
+        let place = self.changed(operand);
+        let place = place.ok_or_else(|| unsupported("target of the operator"))?;
         let is_unboxed = |step: &_| matches!(step, Step::Unboxed(_));
         let mut steps = place.steps.rsplit(is_unboxed).take(1).flatten();
         let is_boxed =
@@ -220,6 +220,37 @@ impl Inference<'_> {
             ));
         }
         Ok(self.lent(line, place, ty))
+    }
+
+    fn behind_mutable(&self, ty: Inferred) -> Option<Inferred> {
+        match self.unknowns.found(ty) {
+            Inferred::MutableReference(to) => {
+                Some(self.unknowns.found(Inferred::Value(Value::Open(to))))
+            }
+            Inferred::Reference(_) | Inferred::Value(_) => None,
+        }
+    }
+
+    pub(super) fn elements_lent(&self, found: Inferred, expected: Inferred) -> Option<Slot> {
+        match (self.behind_mutable(found)?, self.behind_mutable(expected)?) {
+            (Inferred::Value(Value::Vec(element)), Inferred::Value(Value::Slice(_))) => {
+                Some(element)
+            }
+            _ => None,
+        }
+    }
+
+    pub(super) fn as_slice(&mut self, line: usize, element: Slot, vec: OpenExpr) -> OpenExpr {
+        let slice = Inferred::Value(Value::Slice(element));
+        let ty = Inferred::MutableReference(self.unknowns.mutable_reference(line, slice));
+        let kind = match vec.kind {
+            kind @ Kind::MutableBorrow(_) => kind,
+            kind => {
+                let vec = Expr { ty: vec.ty, kind };
+                Kind::MutableBorrow(Lent::Value(Box::new(self.behind(vec.into()))))
+            }
+        };
+        Expr { ty, kind }
     }
 
     pub(super) fn behind(&self, unsettled: Unsettled) -> OpenExpr {
@@ -377,8 +408,13 @@ impl Inference<'_> {
         value: OpenExpr,
         bound: &[LocalId],
     ) -> Result<OpenExpr, Error> {
-        let is_behind = matches!(&value.kind,
-            Kind::Dereference(operand) if self.is_mutable(operand.ty));
+        let is_behind = match &value.kind {
+            Kind::Dereference(operand) => {
+                let behind = self.behind_mutable(operand.ty);
+                behind == Some(self.unknowns.found(value.ty))
+            }
+            _ => false,
+        };
         let mut changeable = self.bound.iter();
         if is_behind || !changeable.any(|binding| bound.contains(&binding.local)) {
             return Ok(value);
@@ -586,6 +622,66 @@ mod tests {
                 expected,
                 "{body}"
             );
+        }
+    }
+
+    #[test]
+    fn when_as_slice_with_vector_then_returns_a_program_for_each_place_with_a_type() {
+        let cases = [
+            "u(&mut v)",
+            "u(m)",
+            "u(b)",
+            "u(&mut **b)",
+            "u(&mut t.v)",
+            "u(&mut w[0])",
+            "u(k(m))",
+            "u(&mut vec![1])",
+            "let a: &mut [u8] = m;",
+            "let a: &mut [u8] = b;",
+            "let a: &mut [u8] = if c { m } else { &mut v };",
+            "let a: &mut [u8] = match c { true => m, false => &mut v[1..] };",
+            "let a: &mut [u8] = { m };",
+            "let a: &mut [u8] = loop { break m; };",
+            "let mut a: &mut [u8] = &mut v; a = m;",
+            "let mut a = &mut v[..]; a = m;",
+            "let a; if c { a = &mut v[..]; } else { a = m; }",
+            "let k = |a: &mut [u8]| a[0] = 1; k(m); k(&mut v);",
+            "let k = |a: &'a mut Vec<u8>| -> &'a mut [u8] { a }; k(m);",
+            "let k = |a: &'a mut Vec<u8>| -> &'a mut [u8] { return a; }; k(m);",
+            "t.u(m)",
+            "T::s(&mut v)",
+            "g(m)",
+            "g::<u8>(&mut v)",
+            "p(|a| a.reverse(), m)",
+        ];
+        for body in cases {
+            let source = format!(
+                "struct T {{ v: Vec<u8> }} impl T {{ fn u(&self, a: &mut [u8]) {{}} fn s(a: &mut [u8]) {{}} }}
+                fn u(a: &mut [u8]) {{}} fn k(a: &mut Vec<u8>) -> &mut Vec<u8> {{ a }} fn g<X: Clone>(a: &mut [X]) {{}}
+                fn p(f: impl Fn(&mut [u8]), a: &mut Vec<u8>) {{ f(a); }}
+                fn f<'a>(c: bool, mut v: Vec<u8>, m: &'a mut Vec<u8>, b: &'a mut Box<Vec<u8>>, mut t: T, mut w: Vec<Vec<u8>>) {{ {body} }}"
+            );
+            let program = resolve(&parse(0, &source).unwrap().items.into());
+            assert!(program.is_ok(), "{body}: {program:?}");
+        }
+    }
+
+    #[test]
+    fn when_as_slice_with_type_that_only_another_value_has_then_returns_its_line() {
+        let cases = [
+            "let a =\nif c { &mut v[..] } else { m };",
+            "let a =\nif c { m } else { &mut v[..] };",
+            "let a = match c { true => &mut v[..],\nfalse => m };",
+            "let a = loop { if c { break &mut v[..]; } break\nm; };",
+        ];
+        for body in cases {
+            let source = format!("fn f(c: bool, mut v: Vec<u8>, m: &mut Vec<u8>) {{ {body} }}");
+            let construct = "mutable reference to a slice beside one to";
+            let name = "Vec".to_string();
+            let reason = Reason::Meaning { construct, name };
+            let expected = Err(Error { line: 2, reason });
+            let program = resolve(&parse(0, &source).unwrap().items.into());
+            assert_eq!(program, expected, "{body}");
         }
     }
 

@@ -978,13 +978,9 @@ fn object(input: Input<'_>) -> Parsed<'_, Box<Object>> {
     })(input)
 }
 
-fn slice(input: Input<'_>) -> Parsed<'_, Type> {
-    let parts = (line, symbol("["), nested(ty), symbol("]"));
-    let slice = sequence(parts, |(line, _, element, _)| {
-        let element = Box::new(element);
-        Type::Slice { line, element }
-    });
-    slice(input)
+fn type_of_elements(input: Input<'_>) -> Parsed<'_, Box<Type>> {
+    let parts = (symbol("["), nested(ty), symbol("]"));
+    sequence(parts, |(_, element, _)| Box::new(element))(input)
 }
 
 fn tuple_behind_reference(input: Input<'_>) -> Parsed<'_, Type> {
@@ -1006,7 +1002,10 @@ fn tuple_behind_reference(input: Input<'_>) -> Parsed<'_, Type> {
 
 fn referred(input: Input<'_>) -> Parsed<'_, Type> {
     let referred = either((
-        slice,
+        sequence((line, type_of_elements), |(line, element)| Type::Slice {
+            line,
+            element,
+        }),
         tuple_behind_reference,
         map(object, Type::ReferenceToObject),
         sequence((line, keyword("_")), |(line, ())| {
@@ -1017,10 +1016,18 @@ fn referred(input: Input<'_>) -> Parsed<'_, Type> {
     expecting("a name", referred)(input)
 }
 
+enum Mutable {
+    Slice(Box<Type>),
+    Type(Box<Type>),
+}
+
 fn behind_reference(input: Input<'_>) -> Parsed<'_, Type> {
-    let mutable = sequence((line, keyword("mut"), nested(ty)), |(line, _, to)| {
-        let to = Box::new(to);
-        Type::MutableReference { line, to }
+    let slice = map(type_of_elements, Mutable::Slice);
+    let to = map(nested(ty), |to| Mutable::Type(Box::new(to)));
+    let mutable = (line, keyword("mut"), either((slice, to)));
+    let mutable = sequence(mutable, |(line, _, to)| match to {
+        Mutable::Slice(element) => Type::MutableReferenceToSlice { line, element },
+        Mutable::Type(to) => Type::MutableReference { line, to },
     });
     either((mutable, referred))(input)
 }

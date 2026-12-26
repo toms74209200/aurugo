@@ -460,7 +460,10 @@ fn words(ty: &syntax::Type) -> String {
             let words = std::iter::once(named.name.name.clone()).chain(arguments);
             words.collect::<Vec<_>>().join("_")
         }
-        syntax::Type::Slice { element, .. } => format!("slice_{}", words(element)),
+        syntax::Type::Slice { element, .. }
+        | syntax::Type::MutableReferenceToSlice { element, .. } => {
+            format!("slice_{}", words(element))
+        }
         syntax::Type::MutableReference { to, .. } => words(to),
         syntax::Type::Object(object) | syntax::Type::ReferenceToObject(object) => {
             object.of.name.name.clone()

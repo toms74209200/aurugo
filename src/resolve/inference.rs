@@ -1217,6 +1217,12 @@ impl<'a> Inference<'a> {
     }
 
     fn coerce(&mut self, line: usize, found: Inferred, expected: Inferred) -> Result<(), Error> {
+        if self.elements_lent(found, expected).is_some() {
+            let construct = "mutable reference to a slice beside one to";
+            let name = "Vec".to_string();
+            let reason = Reason::Meaning { construct, name };
+            return Err(Error { line, reason });
+        }
         let types = [found, expected];
         let (found, expected) = match types.map(|ty| self.unknowns.behind(ty)) {
             [(1.., Value::String), (_, Value::Str)] => return Ok(()),
@@ -1500,6 +1506,9 @@ impl<'a> Inference<'a> {
             return Ok(expr);
         };
         let expr = self.behind_fewer_boxes(line, expr, expected)?;
+        if let Some(element) = self.elements_lent(expr.ty, expected) {
+            return Ok(self.as_slice(line, element, expr));
+        }
         let expr = match self.unknowns.found(expr.ty) {
             Inferred::MutableReference(to) if self.expects_shared(expected) => {
                 self.shared(line, dereference(to, expr))
@@ -2050,18 +2059,20 @@ impl<'a> Inference<'a> {
                     kind: Kind::Borrow(Box::new(operand)),
                 })
             }
-            syntax::Kind::MutableBorrow(operand)
-                if let syntax::Kind::Part { .. } = operand.kind =>
-            {
-                let part = self.expr(operand, None)?;
-                let name = match self.unknowns.behind(part.ty) {
-                    (_, Value::Str) => "str",
-                    _ => "[_]",
-                };
-                unsupported("mutable reference to", name)
-            }
             syntax::Kind::MutableBorrow(operand) => {
-                let operand = self.expr(operand, None)?;
+                let operand = match &operand.kind {
+                    syntax::Kind::Dereference(inside) => {
+                        let inside = self.unsettled(inside, None)?;
+                        match self.unsized_in(inside.expr().ty) {
+                            Some((_, ty)) => {
+                                let kind = inside.itself().kind;
+                                Expr { ty, kind }
+                            }
+                            None => self.dereferenced(operand.line, inside)?,
+                        }
+                    }
+                    _ => self.expr(operand, None)?,
+                };
                 self.borrow((line, "&mut"), operand)
             }
             syntax::Kind::Dereference(operand) => {

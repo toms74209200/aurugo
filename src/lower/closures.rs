@@ -4,10 +4,11 @@ use crate::lower::matching::discard;
 use crate::lower::{Lifted, Lowering, ty};
 use crate::names::{ExportedName, LocalName};
 use crate::program::{
-    Block, Call, Callee, ChangedBy, Closure, Copied, Invoked, Kind, Lent, Place, Statement, Type,
+    Block, Call, Callee, ChangedBy, Closure, Copied, Invoked, Kind, Lent, Local, Place, Statement,
+    Type,
 };
 
-fn called(source: &Closure<Type>) -> Option<&ExportedName> {
+fn called<'s>(locals: &[Local<Type>], source: &'s Closure<Type>) -> Option<&'s ExportedName> {
     let Closure {
         parameters,
         body: Block { statements, value },
@@ -30,7 +31,9 @@ fn called(source: &Closure<Type>) -> Option<&ExportedName> {
     };
     let arguments = arguments.iter().map(|argument| match &argument.kind {
         Kind::Local(local) => Some(*local),
-        Kind::MutableBorrow(Lent::Place(Place { root, steps })) if steps.is_empty() => {
+        Kind::MutableBorrow(Lent::Place(Place { root, steps }))
+            if steps.is_empty() && argument.ty == locals[root.local().0].ty =>
+        {
             Some(root.local())
         }
         _ => None,
@@ -52,7 +55,7 @@ impl Lowering<'_, '_> {
     }
 
     pub(super) fn closure(&mut self, source: &Closure<Type>) -> Lifted {
-        if let Some(name) = called(source) {
+        if let Some(name) = called(self.locals, source) {
             return Lifted {
                 before: Vec::new(),
                 value: go::Expr::Item(name.clone()),

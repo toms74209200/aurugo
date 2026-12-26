@@ -1753,6 +1753,11 @@ fn ty<P: Omittable>(types: Types<'_>, written: &syntax::Type) -> Result<Type<P>,
             let element = inside((*line, "&[_]".to_string()), element)?;
             Ok(Type::Reference(Rc::new(Type::Slice(element))))
         }
+        syntax::Type::MutableReferenceToSlice { line, element } => {
+            let element = ty(types, element)?;
+            let element = inside((*line, "&mut [_]".to_string()), element)?;
+            Ok(Type::MutableReference(Rc::new(Type::Slice(element))))
+        }
         syntax::Type::Object(written) => object(written),
         syntax::Type::ReferenceToObject(written) => Ok(Type::Reference(Rc::new(object(written)?))),
         syntax::Type::Unit { .. } => Ok(Type::Unit),

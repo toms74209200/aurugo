@@ -267,6 +267,10 @@ pub(crate) enum Type {
         line: usize,
         to: Box<Type>,
     },
+    MutableReferenceToSlice {
+        line: usize,
+        element: Box<Type>,
+    },
     Omitted {
         line: usize,
     },
@@ -291,6 +295,7 @@ impl Type {
             | Type::Tuple { line, .. }
             | Type::ReferenceToTuple { line, .. }
             | Type::MutableReference { line, .. }
+            | Type::MutableReferenceToSlice { line, .. }
             | Type::Omitted { line }
             | Type::ReferenceToOmitted { line } => *line,
             Type::Object(object) | Type::ReferenceToObject(object) => object.of.name.line,
