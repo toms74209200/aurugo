@@ -15,6 +15,7 @@ mod postponed;
 mod references;
 mod statements;
 mod unsettled;
+mod vectors;
 
 use std::collections::{HashMap, HashSet};
 

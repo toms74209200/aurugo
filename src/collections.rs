@@ -6,6 +6,25 @@ pub(crate) type Reading<A> = Method<reading::Alone, reading::With, Infallible, A
 pub(crate) type Changing<A> = Method<changing::Alone, changing::With, changing::WithTwo, A>;
 pub(crate) type Taking<A> = Method<taking::Alone, taking::With, taking::WithTwo, A>;
 
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum Called<P, R> {
+    Reading(Reading<P>, R),
+    Changing(Changing<P>),
+    Taking(Taking<P>, R),
+}
+
+impl<P, R> Called<P, R> {
+    pub(crate) fn given<A>(self, arguments: &[A]) -> Option<Called<(P, &A), R>> {
+        Some(match self {
+            Called::Reading(method, returned) => {
+                Called::Reading(method.given(arguments)?, returned)
+            }
+            Called::Changing(method) => Called::Changing(method.given(arguments)?),
+            Called::Taking(method, returned) => Called::Taking(method.given(arguments)?, returned),
+        })
+    }
+}
+
 pub(crate) mod reading {
     #[derive(Debug, Clone, Copy, PartialEq)]
     pub(crate) enum Alone {

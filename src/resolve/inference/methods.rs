@@ -21,6 +21,7 @@ use crate::resolve::inference::{Inference, MethodOf, Obligation, OpenExpr, str_m
 use crate::resolve::unknowns::{Inferred, Mismatch, Origin, Slot, Steps, Unknown, Value};
 use crate::resolve::{Associated, Belonging, CalledFunction, Inside, Method, Types};
 use crate::syntax;
+use crate::vectors;
 
 pub(super) struct Sought {
     line: usize,
@@ -324,19 +325,6 @@ impl<'a> Inference<'a> {
                 let change = Change::Library(method);
                 return Ok(Statement::Change { place, change }.into());
             }
-            (Value::Vec(element), "push", [pushed]) => {
-                let place = changed(self, receiver)?;
-                let pushed = Box::new(self.typed(pushed, open(element))?);
-                let method = Changing::With(changing::With::Push, pushed);
-                let change = Change::Library(method);
-                return Ok(Statement::Change { place, change }.into());
-            }
-            (Value::Vec(element), "pop", []) => {
-                let place = changed(self, receiver)?;
-                let taking = Taking::Library(collections::Taking::Alone(taking::Alone::Last));
-                let kind = Kind::Taking { place, taking };
-                (Returned::OptionOf(open(element)), kind)
-            }
             (Value::HashMap(key, value), "insert", [new_key, new_value]) => {
                 let place = changed(self, receiver)?;
                 let entry = [
@@ -356,25 +344,17 @@ impl<'a> Inference<'a> {
                 let kind = Kind::Taking { place, taking };
                 (Returned::OptionOf(open(value)), kind)
             }
-            (Value::Vec(_) | Value::Slice(_) | Value::HashMap(..), "len", []) => {
+            (Value::HashMap(..), "len", []) => {
                 let receiver = Box::new(receiver);
                 let method = Reading::Alone(reading::Alone::Len);
                 let kind = Kind::Read { receiver, method };
                 (Returned::Value(Value::USIZE), kind)
             }
-            (Value::Vec(_) | Value::Slice(_) | Value::HashMap(..), "is_empty", []) => {
+            (Value::HashMap(..), "is_empty", []) => {
                 let receiver = Box::new(receiver);
                 let method = Reading::Alone(reading::Alone::IsEmpty);
                 let kind = Kind::Read { receiver, method };
                 (Returned::Value(Value::Bool), kind)
-            }
-            (Value::Vec(element) | Value::Slice(element), "get", [index]) => {
-                let index = Box::new(self.typed(index, Inferred::Value(Value::USIZE))?);
-                let kind = Kind::Read {
-                    receiver: Box::new(receiver),
-                    method: Reading::With(reading::With::Element, index),
-                };
-                (Returned::OptionOf(Inferred::Reference(element)), kind)
             }
             (Value::HashMap(key, value), "get", [sought]) => {
                 let sought = Box::new(self.key(sought, key)?);
@@ -403,8 +383,14 @@ impl<'a> Inference<'a> {
                 let kind = Kind::Iterated(Box::new(receiver));
                 return Ok(Expr { ty, kind }.into());
             }
-            (Value::Vec(_), _, _) => return Err(unsupported("method of a Vec")),
-            (Value::Slice(_), _, _) => return Err(unsupported("method of a slice")),
+            (Value::Vec(element), _, _) => {
+                let receiver = (receiver, vectors::Receiver::Vec, element);
+                return self.method_of_vector(&method.name, receiver, arguments);
+            }
+            (Value::Slice(element), _, _) => {
+                let receiver = (receiver, vectors::Receiver::Slice, element);
+                return self.method_of_vector(&method.name, receiver, arguments);
+            }
             (Value::HashMap(..), _, _) => return Err(unsupported("method of a HashMap")),
             (Value::Defined(id, _), _, _) => {
                 let construct = match self.items.declarations[id.0].inside {

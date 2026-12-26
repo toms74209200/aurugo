@@ -23,6 +23,7 @@ mod resolve;
 mod sources;
 mod spelling;
 mod syntax;
+mod vectors;
 
 use error::Error;
 use modules::{ModuleId, Modules, Origin};
