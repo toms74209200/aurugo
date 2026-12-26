@@ -51,8 +51,8 @@ use crate::resolve::unknowns::{
 };
 use crate::resolve::{
     Associated, Belonging, CalledFunction, Conversion, Declaration, DeclaredFunction, Field,
-    Header, Implementor, Inside, Items, Method, Own, Owner, PathTarget, Signature, Source, Types,
-    Variant, WrittenParameter, float, integer, ty, type_of_item,
+    Header, Implementor, Inside, Items, Method, Own, Owner, PathTarget, Signature, Types, Variant,
+    WrittenParameter, float, integer, ty, type_of_item,
 };
 use crate::syntax;
 
@@ -326,6 +326,14 @@ impl<'a> Itself<'a> {
     }
 }
 
+#[derive(Clone, Copy)]
+pub(super) struct Written<'a> {
+    pub(super) scope: Scope<'a>,
+    pub(super) name: &'a syntax::Name,
+    pub(super) parameters: &'a [syntax::Parameter],
+    pub(super) body: &'a syntax::Block,
+}
+
 pub(super) fn function<'a>(
     items: &Items<'_>,
     itself: Itself<'_>,
@@ -335,11 +343,12 @@ pub(super) fn function<'a>(
         parameters: type_parameters,
         signature,
     }: &'a Header,
-    Source {
-        module: written_in,
-        signature: written,
+    Written {
+        scope,
+        name: written,
+        parameters: sources,
         body: source,
-    }: &Source<'_>,
+    }: Written<'_>,
 ) -> Result<Resolved<'a, impl FnOnce(PassedFunctions) -> Function + use<'a>>, Error> {
     let mut unknowns = Unknowns::default();
     let owner = itself.owner();
@@ -349,7 +358,7 @@ pub(super) fn function<'a>(
         Some(Receiver { local, position })
     });
     let received = itself.received().map(|(receiver, ty)| {
-        let line = written.name.line;
+        let line = written.line;
         let ty = unknowns.declared(line, &ty, Within::Function);
         let ty = match receiver {
             syntax::Receiver::Value => ty,
@@ -363,7 +372,7 @@ pub(super) fn function<'a>(
     let locals: Vec<(String, Inferred)> = received.into_iter().collect();
     let visible = (0..locals.len()).map(LocalId).collect();
 
-    let line = written.name.line;
+    let line = written.line;
     let result = signature.result.as_ref();
     let result = result.map(|ty| unknowns.declared(line, ty, Within::Function));
     let (own, inside, provided_for) = match itself {
@@ -387,10 +396,11 @@ pub(super) fn function<'a>(
         items,
         types: Types {
             own,
+            scope,
             parameters: inside,
-            ..items.types.at(*written_in)
+            ..items.types
         },
-        blocks: Vec::new(),
+        blocks: scope.blocks.to_vec(),
         parameters: inside,
         provided_for: implementor.map(|ty| unknowns.behind(ty).1),
         locals,
@@ -421,7 +431,7 @@ pub(super) fn function<'a>(
         due: result.map_or(Due::Nothing, Due::Value),
         loops: Vec::new(),
     };
-    let parameters = written.parameters.iter().zip(&signature.parameters);
+    let parameters = sources.iter().zip(&signature.parameters);
     let parameters = parameters.map(|(syntax::Parameter { pattern, .. }, ty)| {
         let declared = inference
             .unknowns
@@ -430,8 +440,8 @@ pub(super) fn function<'a>(
     });
     let parameters: Vec<_> = parameters.collect::<Result<_, _>>()?;
     let (parameters, taken_apart): (_, Vec<_>) = parameters.into_iter().unzip();
-    let body = inference.block(source, result)?;
     let line = source.value.as_ref().map_or(line, |value| value.line);
+    let body = inference.block(source, result)?;
     let body = inference.returned(line, body)?;
 
     inference.settled()?;
@@ -641,7 +651,7 @@ pub(super) fn function<'a>(
         body,
     };
     Ok(Resolved {
-        line: written.name.line,
+        line: written.line,
         parameters: type_parameters,
         method: owner.and_then(Owner::of_method),
         build,

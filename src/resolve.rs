@@ -350,6 +350,17 @@ impl<'a> From<(ModuleId, &'a syntax::Function)> for Source<'a> {
     }
 }
 
+impl<'a> Source<'a> {
+    fn written(&self) -> inference::Written<'a> {
+        inference::Written {
+            scope: self.module.into(),
+            name: &self.signature.name,
+            parameters: &self.signature.parameters,
+            body: self.body,
+        }
+    }
+}
+
 impl<'a> Source<'a, Option<syntax::Block>> {
     fn provided(&self) -> Option<Source<'a>> {
         Some(Source {
@@ -893,16 +904,16 @@ pub(crate) fn resolve(modules: &Modules) -> Result<Program, Error> {
     let functions = source.functions.iter().zip(&declared);
     let functions = functions.map(|(function, declared)| {
         let source = Source::from(*function);
-        inference::function(&items, Itself::Nothing, &declared.header, &source)
+        inference::function(&items, Itself::Nothing, &declared.header, source.written())
     });
     let reporting = reporter.iter().map(|(header, function)| {
         let source = Source::from((ModuleId::ROOT, function));
-        inference::function(&items, Itself::Nothing, header, &source)
+        inference::function(&items, Itself::Nothing, header, source.written())
     });
     let converting = conversions.iter().map(|conversion| {
         let itself = Itself::Converted(conversion.into);
         let header = &conversion.function.header;
-        inference::function(&items, itself, header, &conversion.source)
+        inference::function(&items, itself, header, conversion.source.written())
     });
     let associated = associated_functions.iter().map(|(source, associated)| {
         let Associated {
@@ -914,13 +925,13 @@ pub(crate) fn resolve(modules: &Modules) -> Result<Program, Error> {
             None => Itself::Owner(owner),
             Some(parameters) => Itself::Provided { owner, parameters },
         };
-        inference::function(&items, itself, &function.header, source)
+        inference::function(&items, itself, &function.header, source.written())
     });
     let methods = traits.iter().flat_map(|declared| &declared.methods);
     let provided = methods.filter_map(|method| Some((method, method.source.provided()?)));
     for (method, source) in provided {
         let itself = Itself::Implementor(method.receiver);
-        inference::function(&items, itself, &method.header, &source)?;
+        inference::function(&items, itself, &method.header, source.written())?;
     }
     let written_by_hand = associated_functions.iter().filter_map(|(_, associated)| {
         let Owner {
