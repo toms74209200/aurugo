@@ -33,8 +33,7 @@ pub(crate) enum With {
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) enum Parameter {
-    Index,
-    Count,
+    Usize,
     Character,
     Text,
 }
@@ -65,7 +64,7 @@ pub(crate) fn method(name: &str, of: Receiver) -> Option<Called<Parameter, Retur
         Receiver::Str => None,
     };
     let inserted = |parameter| {
-        let parameters = [Parameter::Index, parameter];
+        let parameters = [Parameter::Usize, parameter];
         let method = Changing::WithTwo(changing::WithTwo::InsertText, parameters);
         of_string(Called::Changing(method))
     };
@@ -79,8 +78,8 @@ pub(crate) fn method(name: &str, of: Receiver) -> Option<Called<Parameter, Retur
         "trim" => read(Alone::Trimmed(Trimmed::BothEnds), Returned::Str),
         "trim_start" => read(Alone::Trimmed(Trimmed::Start), Returned::Str),
         "trim_end" => read(Alone::Trimmed(Trimmed::End), Returned::Str),
-        "is_char_boundary" => read_with(With::IsCharBoundary, Parameter::Index, Returned::Bool),
-        "repeat" => read_with(With::Repeated, Parameter::Count, Returned::String),
+        "is_char_boundary" => read_with(With::IsCharBoundary, Parameter::Usize, Returned::Bool),
+        "repeat" => read_with(With::Repeated, Parameter::Usize, Returned::String),
         "is_ascii" => read(Alone::IsAscii, Returned::Bool),
         "to_ascii_uppercase" => read(Alone::ToAscii(Case::Upper), Returned::String),
         "to_ascii_lowercase" => read(Alone::ToAscii(Case::Lower), Returned::String),
@@ -94,7 +93,7 @@ pub(crate) fn method(name: &str, of: Receiver) -> Option<Called<Parameter, Retur
         "insert" => return inserted(Parameter::Character),
         "insert_str" => return inserted(Parameter::Text),
         "truncate" => {
-            let method = Changing::With(changing::With::TruncateText, Parameter::Count);
+            let method = Changing::With(changing::With::TruncateText, Parameter::Usize);
             return of_string(Called::Changing(method));
         }
         "pop" => {
@@ -102,7 +101,7 @@ pub(crate) fn method(name: &str, of: Receiver) -> Option<Called<Parameter, Retur
             return of_string(Called::Taking(method, Returned::OptionOfChar));
         }
         "remove" => {
-            let method = Taking::With(taking::With::Char, Parameter::Index);
+            let method = Taking::With(taking::With::Char, Parameter::Usize);
             return of_string(Called::Taking(method, Returned::Char));
         }
         _ => return None,
@@ -118,7 +117,7 @@ mod tests {
         let itself = Reading::Alone(reading::Alone::OfText(Alone::Itself));
         let len = Reading::Alone(reading::Alone::Len);
         let repeated = reading::With::OfText(With::Repeated);
-        let repeated = Reading::With(repeated, Parameter::Count);
+        let repeated = Reading::With(repeated, Parameter::Usize);
         let last = Taking::Alone(taking::Alone::LastChar);
         let cases = [
             (

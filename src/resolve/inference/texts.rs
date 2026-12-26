@@ -83,7 +83,7 @@ impl Inference<'_> {
         (parameter, argument): (Parameter, &syntax::Expr),
     ) -> Result<Box<OpenExpr>, Error> {
         let expected = match parameter {
-            Parameter::Index | Parameter::Count => Inferred::Value(Value::USIZE),
+            Parameter::Usize => Inferred::Value(Value::USIZE),
             Parameter::Text => {
                 let text = Inferred::Value(Value::Str);
                 self.unknowns.reference(argument.line, text)
