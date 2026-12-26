@@ -438,7 +438,7 @@ pub(super) fn function<'a>(
             parameters: inside,
             ..items.types
         },
-        blocks: scope.blocks.to_vec(),
+        blocks: scope.without_locals(),
         parameters: inside,
         provided_for: implementor.map(|ty| unknowns.behind(ty).1),
         locals,

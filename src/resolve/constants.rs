@@ -23,7 +23,6 @@ pub(super) struct DeclaredConstant {
     pub(super) ty: Type,
 }
 
-#[derive(Clone, Copy)]
 pub(super) struct WrittenConstant<'a> {
     pub(super) module: ModuleId,
     pub(super) own: Option<Own<'a>>,
@@ -626,6 +625,10 @@ mod tests {
             ("{ const A: i32 = B + 1; const B: i32 = 2; A }", 3),
             ("{ const B: i32 = A + 1; { const C: i32 = B + 1; C } }", 3),
             ("{ let b = 5; { const B: i32 = 2; B } }", 2),
+            (
+                "{ let b = 5; { const B: i32 = 2; const C: i32 = B; C } }",
+                2,
+            ),
         ];
         for (value, expected) in cases {
             let source = format!("const A: i32 = 1; fn f() -> i32 {{ {value} }}");

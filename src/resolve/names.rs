@@ -83,6 +83,15 @@ impl<'a> Scope<'a> {
         let mut outwards = self.blocks.iter().rev();
         outwards.find(|block| block.known.contains_key(&entry))
     }
+
+    pub(super) fn without_locals(self) -> Vec<BlockNames> {
+        let blocks = self.blocks.iter().cloned();
+        let blocks = blocks.map(|block| BlockNames {
+            outside: 0,
+            ..block
+        });
+        blocks.collect()
+    }
 }
 
 const NAMESPACES: [Namespace; 3] = [Namespace::Types, Namespace::Values, Namespace::Macros];
