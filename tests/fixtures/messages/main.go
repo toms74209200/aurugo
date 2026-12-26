@@ -36,6 +36,7 @@ func main() {
 	fmt.Printf("added [%s]\n", sample.Added([]string{"a", "é"}))
 	fmt.Printf("over_lines [%s]\n", sample.OverLines(1))
 	fmt.Printf("fmt [%s]\n", sample.Fmt(1, 2))
+	fmt.Printf("joined_literals [%s]\n", sample.JoinedLiterals())
 }
 
 func show(what string, texts []string) {

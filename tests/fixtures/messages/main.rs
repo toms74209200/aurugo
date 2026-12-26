@@ -29,6 +29,7 @@ fn main() {
     println!("added [{}]", sample::added(&["a".to_string(), "é".to_string()]));
     println!("over_lines [{}]", sample::over_lines(1));
     println!("fmt [{}]", sample::fmt(1, 2));
+    println!("joined_literals [{}]", sample::joined_literals());
 }
 
 fn show(what: &str, texts: &[String]) {

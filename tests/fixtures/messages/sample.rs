@@ -178,3 +178,14 @@ pub fn printed_to_stderr(text: &str, number: i32) {
     eprint!("\n");
     eprintln!("{number:<5}|{text}");
 }
+
+pub fn joined_literals() -> String {
+    println!("{}", "x".to_string() + "\n");
+    println!("{}", "5%".to_string() + "d");
+    println!("{}", 'a'.to_string() + "%s");
+    println!("{}", 10u8 as char);
+    print!("{}", "5%".to_string() + "d\n");
+    eprintln!("{}", "x".to_string() + "\n");
+    eprint!("{}", "5%".to_string() + "d\n");
+    format!("{}", "5%".to_string() + "d\n")
+}
