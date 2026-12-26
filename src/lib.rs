@@ -213,13 +213,17 @@ mod tests {
     }
 
     #[test]
-    fn when_transpile_with_calls_of_the_library_then_returns_what_they_need_as_imports() {
+    fn when_transpile_with_exit_then_returns_the_import_of_os() {
         let args = Args::parse(&["a.rs".into(), "out/p".into()]).unwrap();
         let source = "fn f() { std::process::exit(1) }";
         let translation = transpile::<Failure>(&args, source, |_| Ok(None)).unwrap();
         let expected = "package p\n\nimport \"os\"\n\nfunc F() {\n\tos.Exit(1)\n}\n";
         assert_eq!(translation.own[0].2, expected);
+    }
 
+    #[test]
+    fn when_transpile_with_args_then_returns_the_shared_files_that_they_need() {
+        let args = Args::parse(&["a.rs".into(), "out/p".into()]).unwrap();
         let source = "fn f() { std::env::args(); }";
         let translation = transpile::<Failure>(&args, source, |_| Ok(None)).unwrap();
         let shared = translation.shared.iter();
