@@ -3657,6 +3657,19 @@ mod tests {
     }
 
     #[test]
+    fn when_parse_with_or_before_a_block_then_returns_the_same_as_with_parentheses() {
+        let cases = [
+            ("if a || b && c {}", "if a || (b && c) {}"),
+            ("for a in b || c {}", "for a in (b || c) {}"),
+        ];
+        for (written, grouped) in cases {
+            let [written, grouped] =
+                [written, grouped].map(|text| parse(0, &format!("fn f() {{ {text} }}")).unwrap());
+            assert_eq!(written, grouped);
+        }
+    }
+
+    #[test]
     fn when_parse_with_or_beside_let_in_a_condition_then_returns_error_with_its_line() {
         let cases = [
             ("if let a = b\n|| c {}", 2),
