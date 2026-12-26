@@ -1,3 +1,4 @@
+use std::collections::BTreeSet;
 use std::error::Error;
 use std::ffi::OsString;
 use std::fmt::Display;
@@ -6,42 +7,57 @@ use std::panic::resume_unwind;
 use std::path::Path;
 use std::process::ExitCode;
 
-use aurugo::{Args, Found, Plan, Root, Translation};
+use aurugo::{Args, Found, Plan, Refusal, Root, Translation, Usage};
 
-type Failure = Box<dyn Error + Send + Sync>;
+enum Failure {
+    Usage(Usage),
+    Reason(Reason),
+}
+
+type Reason = Box<dyn Error + Send + Sync>;
+
+impl From<Usage> for Failure {
+    fn from(usage: Usage) -> Self {
+        Failure::Usage(usage)
+    }
+}
+
+impl From<Refusal> for Failure {
+    fn from(refusal: Refusal) -> Self {
+        Failure::Reason(refusal.into())
+    }
+}
 
 const STACK_SIZE: usize = 1 << 30;
 
 fn main() -> ExitCode {
     let args: Vec<OsString> = std::env::args_os().skip(1).collect();
-    let args = match Args::parse(&args) {
-        Ok(args) => args,
-        Err(usage) => {
-            eprintln!("{usage}");
-            return ExitCode::from(2);
-        }
-    };
-
     let translated = std::thread::scope(|scope| {
         let worker = std::thread::Builder::new().stack_size(STACK_SIZE);
-        let translation = worker.spawn_scoped(scope, || run(&args))?;
+        let translation = worker.spawn_scoped(scope, || run(&args));
+        let translation = translation.map_err(|error| Failure::Reason(error.into()))?;
         translation
             .join()
             .unwrap_or_else(|panic| resume_unwind(panic))
     });
     match translated {
         Ok(()) => ExitCode::SUCCESS,
-        Err(error) => {
-            eprintln!("{error}");
+        Err(Failure::Usage(usage)) => {
+            eprintln!("{usage}");
+            ExitCode::from(2)
+        }
+        Err(Failure::Reason(reason)) => {
+            eprintln!("{reason}");
             ExitCode::FAILURE
         }
     }
 }
 
-fn run(args: &Args) -> Result<(), Failure> {
+fn run(args: &[OsString]) -> Result<(), Failure> {
+    let args = &Args::parse(args)?;
     let at = |path: &Path, error: &dyn Display| {
         let text = format!("{}: {error}", path.display());
-        Failure::from(text)
+        Failure::Reason(text.into())
     };
     let input = &args.input;
     let source = std::fs::read_to_string(input).map_err(|error| at(input, &error))?;
@@ -54,7 +70,7 @@ fn run(args: &Args) -> Result<(), Failure> {
     write(args, translation).map_err(|error| at(input, &error))
 }
 
-fn write(args: &Args, translation: Translation) -> Result<(), Failure> {
+fn write(args: &Args, translation: Translation) -> Result<(), Reason> {
     let outdir = &args.outdir;
     std::fs::create_dir_all(outdir)?;
     let directory = Path::new(".").join(args.input.with_file_name(""));
@@ -65,10 +81,10 @@ fn write(args: &Args, translation: Translation) -> Result<(), Failure> {
         &std::fs::canonicalize(outdir)?,
     );
     let present = std::fs::read_dir(outdir)?.map(|entry| Ok(entry?.file_name()));
-    let present = present.collect::<std::io::Result<Vec<OsString>>>()?;
+    let present = present.collect::<std::io::Result<BTreeSet<OsString>>>()?;
     let plan = translation.plan(&root, present, |name| {
         let path = outdir.join(name);
-        look(&path).map_err(|error| Failure::from(format!("{}: {error}", path.display())))
+        look(&path).map_err(|error| Reason::from(format!("{}: {error}", path.display())))
     })?;
 
     let staging = outdir.join(format!(".aurugo-{}", std::process::id()));

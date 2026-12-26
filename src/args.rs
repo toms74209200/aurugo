@@ -2,7 +2,7 @@ use std::ffi::OsString;
 use std::path::PathBuf;
 
 use crate::file_name::{GoFileName, UnfitName};
-use crate::names::PackageName;
+use crate::names::LibraryName;
 
 #[derive(Debug, PartialEq)]
 pub struct Args {
@@ -10,7 +10,7 @@ pub struct Args {
     pub input_name: OsString,
     pub outdir: PathBuf,
     pub file: GoFileName,
-    pub package: PackageName,
+    pub package: Option<LibraryName>,
 }
 
 #[derive(Debug, PartialEq)]
@@ -25,10 +25,12 @@ impl std::fmt::Display for Usage {
             writeln!(f, "{name}")?;
         }
         f.write_str(
-            "usage: aurugo <file.rs> <outdir>\nthe last part of <outdir> names the Go package: lowercase letters and digits, not a Go keyword, `main` or `documentation`",
+            "usage: aurugo <file.rs> <outdir>\nthe last part of <outdir> names the Go package, unless <file.rs> has a `fn main`: lowercase letters and digits, not a Go keyword, `main` or `documentation`",
         )
     }
 }
+
+impl std::error::Error for Usage {}
 
 impl Args {
     pub fn parse(args: &[OsString]) -> Result<Self, Usage> {
@@ -39,11 +41,8 @@ impl Args {
         let input_name = input.file_name().ok_or(Usage::Arguments)?.to_os_string();
         let stem = input.file_stem().ok_or(Usage::Arguments)?;
         let outdir = PathBuf::from(outdir);
-        let name = outdir.file_name().ok_or(Usage::Arguments)?;
-        let package = name
-            .to_string_lossy()
-            .parse()
-            .map_err(|_| Usage::Arguments)?;
+        let name = outdir.file_name();
+        let package = name.and_then(|name| name.to_string_lossy().parse().ok());
         let file = GoFileName::try_from(stem).map_err(Usage::FileName)?;
         Ok(Args {
             input,
@@ -72,20 +71,14 @@ mod tests {
             input_name: OsString::from(format!("{stem}.rs")),
             outdir: PathBuf::from(format!("out/{package}")),
             file: GoFileName::try_from(stem.as_ref()).unwrap(),
-            package: package.parse().unwrap(),
+            package: Some(package.parse().unwrap()),
         };
         assert_eq!(Args::parse(&args), Ok(expected));
     }
 
     #[test]
     fn when_parse_with_invalid_arguments_then_returns_usage() {
-        let cases: [&[&str]; 5] = [
-            &[],
-            &["a.rs"],
-            &["..", "out"],
-            &["a.rs", "/"],
-            &["a.rs", "Out"],
-        ];
+        let cases: [&[&str]; 3] = [&[], &["a.rs"], &["..", "out"]];
         for case in cases {
             let args: Vec<OsString> = case.iter().map(OsString::from).collect();
             assert_eq!(Args::parse(&args), Err(Usage::Arguments), "{case:?}");

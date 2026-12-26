@@ -1,7 +1,7 @@
 use std::rc::Rc;
 
 use crate::decimal::Decimal;
-use crate::primitive::Sign;
+use crate::primitive::{Integer, Sign};
 use crate::program::{
     Call, Callee, Constructed, DefaultId, Expr, FunctionId, Invoked, Kind, ParameterId, Type,
     TypeId,
@@ -58,6 +58,10 @@ impl Items<'_> {
             },
             Type::Float(_) => Kind::Float(Decimal::zero()),
             Type::Char => Kind::Character('\0'),
+            Type::ExitCode => {
+                let success = self.default(Type::Integer(Integer::U8), outside)?;
+                Kind::ExitCode(Box::new(success))
+            }
             Type::Str | Type::String => Kind::Text(String::new()),
             Type::Unit => Kind::Done(Vec::new()),
             Type::Box(inside) => {
@@ -155,6 +159,7 @@ mod tests {
             ("u8", "Default::default()", "0"),
             ("f64", "f64::default()", "0.0"),
             ("char", "std::default::Default::default()", "'\\u0000'"),
+            ("X", "Default::default()", "X{A: 0}"),
             ("&str", "Default::default()", "\"\""),
             ("String", "String::default()", "\"\""),
             (
@@ -202,6 +207,7 @@ mod tests {
                 impl Default for Y {{ fn default() -> Self {{ Y }} }}
                 enum E {{ A(u8) }} impl std::default::Default for E {{ fn default() -> E {{ E::A(1) }} }}
                 struct O; impl O {{ fn default() -> O {{ O }} }}
+                #[derive(Default)] struct X {{ a: std::process::ExitCode }}
                 #[derive(Default)] struct N {{ n: Option<Box<N>> }}
                 #[derive(Default)] struct S<T> {{ a: T, b: Vec<T>, h: H, n: Option<&'static S<u8>> }}
                 struct G<A, B> {{ a: Vec<A>, b: Vec<B> }}
@@ -210,7 +216,7 @@ mod tests {
             );
             let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
             let package = format!("p{}", RandomState::new().hash_one("package"));
-            let package: PackageName = package.parse().unwrap();
+            let package = PackageName::Library(package.parse().unwrap());
             let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
             let mut lines = file.lines().rev();
             let line = lines.find(|line| line.starts_with("	return "));
@@ -229,7 +235,7 @@ mod tests {
             fn h<T: Clone>() -> (Box<S<T>>, u8) { Default::default() }";
         let program = resolve(&parse(0, source).unwrap().items.into()).unwrap();
         let package = format!("p{}", RandomState::new().hash_one("package"));
-        let package: PackageName = package.parse().unwrap();
+        let package = PackageName::Library(package.parse().unwrap());
         let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
         let calls = file
             .lines()

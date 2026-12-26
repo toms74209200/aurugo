@@ -2,7 +2,7 @@ use std::collections::HashMap;
 
 use crate::at_least_one::AtLeastOne;
 use crate::error::{Error, Reason};
-use crate::primitive::{Arithmetic, Bitwise, Direction, Division};
+use crate::primitive::{Arithmetic, Bitwise, Direction, Division, Integer};
 use crate::program::{
     Block, Call, Callee, Change, Control, Expr, Kind, Lent, Let, LocalId, Lookup, LoopForm, LoopId,
     Parts, Pattern, Place, Root, Statement, Step, StoredField, Taking,
@@ -15,6 +15,7 @@ use crate::resolve::inference::unsettled::Unsettled;
 use crate::resolve::inference::{
     ByPath, Inference, MethodOf, OpenExpr, OpenField, common, positions,
 };
+use crate::resolve::names::LibraryFunction;
 use crate::resolve::unknowns::{Inferred, Unknown, Value};
 use crate::resolve::{CalledFunction, Types, written_tuple};
 use crate::syntax;
@@ -874,7 +875,10 @@ impl<'a> Inference<'a> {
         let signature = target.signature();
         let (within, function) = self.invoked(line, called, (target, of))?;
         let arguments = self.arguments(line, &called.name.text, (signature, within), arguments)?;
-        let callee = Callee::Function(function);
+        let callee = match target {
+            CalledFunction::Function(called) if self.items.main == Some(called.id) => Callee::Main,
+            _ => Callee::Function(function),
+        };
         Ok(self.called(line, signature, within, Call { callee, arguments }))
     }
 
@@ -890,6 +894,28 @@ impl<'a> Inference<'a> {
                 let target = (CalledFunction::Function(function), None);
                 self.called_with(line, called, target, arguments)
             }
+            ByPath::Library(function) => match (function, arguments) {
+                (LibraryFunction::Arguments, []) => {
+                    let text = Inferred::Value(Value::String);
+                    let ty = self.unknowns.iterator(line, text, &[]);
+                    let kind = Kind::Arguments;
+                    Ok(Expr { ty, kind }.into())
+                }
+                (LibraryFunction::Exit, [status]) => {
+                    let i32 = Value::Integer(Integer::I32);
+                    let status = self.typed(status, Inferred::Value(i32))?;
+                    Ok(Evaluated {
+                        statements: vec![Statement::Exit(status)],
+                        end: End::Never,
+                    })
+                }
+                (LibraryFunction::Arguments | LibraryFunction::Exit, _) => {
+                    let construct = "number of arguments for";
+                    let name = called.name.text.clone();
+                    let reason = Reason::Meaning { construct, name };
+                    Err(Error { line, reason })
+                }
+            },
             ByPath::OfType(id, functions, of) => {
                 let item = self.types().item(&of.name);
                 let written = self.written((&item, &of.name), &of.arguments)?;
@@ -1243,6 +1269,61 @@ mod tests {
                 Err(expected),
                 "{value}"
             );
+        }
+    }
+
+    #[test]
+    fn when_called_by_path_with_exit_then_returns_nothing_after_it() {
+        let cases = [
+            ("use std::process::exit;", "exit(a)"),
+            ("use std::process;", "process::exit(a)"),
+            ("use std::process::exit as leave;", "leave(a)"),
+            ("", "std::process::exit(a)"),
+            ("", "{ use std::process::exit; exit(a) }"),
+            ("fn exit() {}", "std::process::exit(a); exit()"),
+        ];
+        for (used, body) in cases {
+            let source = format!("{used} fn f(a: i32) -> bool {{ {body} }}");
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
+            let kind = Kind::Local(LocalId(0));
+            let ty = Type::Integer(Integer::I32);
+            let functions = &program.functions;
+            let expected = Block {
+                statements: vec![Statement::Exit(Expr { ty, kind })],
+                value: None,
+            };
+            assert_eq!(
+                functions[functions.len() - 1].body,
+                expected,
+                "{used} {body}"
+            );
+        }
+    }
+
+    #[test]
+    fn when_called_by_path_with_wrong_arguments_for_the_library_then_returns_its_line() {
+        let number = |name: &str| Reason::Meaning {
+            construct: "number of arguments for",
+            name: name.to_string(),
+        };
+        let cases = [
+            ("std::process::exit()", 1, number("exit")),
+            ("std::process::exit(1, 2)", 1, number("exit")),
+            ("std::process::exit(\ntrue)", 2, Reason::Types),
+            ("std::env::args(1)", 1, number("args")),
+            (
+                "std::env::exit(1)",
+                1,
+                Reason::Meaning {
+                    construct: "path",
+                    name: "std::env::exit".to_string(),
+                },
+            ),
+        ];
+        for (call, line, reason) in cases {
+            let source = format!("fn f() {{ {call}; }}");
+            let error = resolve(&parse(0, &source).unwrap().items.into()).unwrap_err();
+            assert_eq!(error, Error { line, reason }, "{call}");
         }
     }
 

@@ -76,6 +76,7 @@ impl Inference<'_> {
             },
             (Inferred::Value(Value::Bool), Type::Bool)
             | (Inferred::Value(Value::Char), Type::Char)
+            | (Inferred::Value(Value::ExitCode), Type::ExitCode)
             | (Inferred::Value(Value::Str), Type::Str)
             | (Inferred::Value(Value::String), Type::String)
             | (Inferred::Value(Value::Unit), Type::Unit) => Fit::Yes,
@@ -165,6 +166,7 @@ impl Inference<'_> {
             | (_, Calculated)
             | (Inferred::Value(Value::String | Value::Box(_) | Value::Vec(_)), Copy)
             | (Inferred::Value(Value::HashMap(..)), Copy | Hash | Ord | PartialOrd)
+            | (Inferred::Value(Value::ExitCode), Eq | Hash | Ord | PartialOrd)
             | (Inferred::Value(Value::Float(_) | Value::OpenFloat(_)), Eq | Hash | Ord) => {
                 return Fit::No;
             }
@@ -191,6 +193,26 @@ mod tests {
     use crate::parse::parse;
     use crate::program::{Call, Callee, FunctionId, Invoked, Statement};
     use crate::resolve::resolve;
+
+    #[test]
+    fn when_fit_of_with_exit_code_as_type_argument_then_returns_the_impl_for_it_only() {
+        let refused = Error {
+            line: 2,
+            reason: Reason::Meaning {
+                construct: "method of a struct",
+                name: "b".to_string(),
+            },
+        };
+        let cases = [("std::process::ExitCode", None), ("u8", Some(refused))];
+        for (argument, expected) in cases {
+            let source = format!(
+                "struct G<T> {{ a: T }} impl G<std::process::ExitCode> {{ fn b(self) {{}} }}
+                fn f(g: G<{argument}>) {{ g.b() }}"
+            );
+            let resolved = resolve(&parse(0, &source).unwrap().items.into());
+            assert_eq!(resolved.err(), expected, "{argument}");
+        }
+    }
 
     #[test]
     fn when_fit_of_with_bounds_then_returns_whether_the_type_argument_meets_them() {
@@ -242,6 +264,12 @@ mod tests {
             ("", "PartialOrd", "HashMap<u8, u8>", of_trait),
             ("", "PartialOrd", "R", of_trait),
             ("", "Ord", "char", own),
+            ("", "Copy", "std::process::ExitCode", own),
+            ("", "PartialEq", "std::process::ExitCode", own),
+            ("", "Eq", "std::process::ExitCode", of_trait),
+            ("", "Hash", "std::process::ExitCode", of_trait),
+            ("", "Ord", "std::process::ExitCode", of_trait),
+            ("", "PartialOrd", "std::process::ExitCode", of_trait),
             ("", "Ord", "f64", of_trait),
             ("", "Ord", "HashMap<u8, u8>", of_trait),
             ("", "Debug", "C", own),

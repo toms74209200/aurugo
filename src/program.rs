@@ -15,6 +15,7 @@ use crate::primitive::{
 
 #[derive(Debug, PartialEq)]
 pub(crate) struct Program {
+    pub(crate) main: Option<FunctionId>,
     pub(crate) definitions: Vec<Definition>,
     pub(crate) traits: Vec<Interface>,
     pub(crate) functions: Vec<Function>,
@@ -309,6 +310,7 @@ pub(crate) enum Type<P = ParameterId> {
     Integer(Integer),
     Float(Float),
     Char,
+    ExitCode,
     Str,
     String,
     Defined(TypeId, Vec<Rc<Type<P>>>),
@@ -365,6 +367,7 @@ impl<P> Type<P> {
             | Type::Integer(_)
             | Type::Float(_)
             | Type::Char
+            | Type::ExitCode
             | Type::Str
             | Type::String
             | Type::Object(_)
@@ -393,6 +396,7 @@ impl<P> Type<P> {
             Type::Integer(integer) => Type::Integer(*integer),
             Type::Float(float) => Type::Float(*float),
             Type::Char => Type::Char,
+            Type::ExitCode => Type::ExitCode,
             Type::Str => Type::Str,
             Type::String => Type::String,
             Type::Object(id) => Type::Object(*id),
@@ -607,6 +611,7 @@ pub(crate) enum Statement<T, I = Integer> {
         message: Message<T, I>,
     },
     Panic(Message<T, I>),
+    Exit(Expr<T, I>),
     Impossible,
 }
 
@@ -641,6 +646,7 @@ pub(crate) struct Call<T, I = Integer> {
 
 #[derive(Debug, PartialEq)]
 pub(crate) enum Callee<T, I = Integer> {
+    Main,
     Function(Invoked<T>),
     Method {
         receiver: Box<Expr<T, I>>,
@@ -815,6 +821,7 @@ pub(crate) enum Kind<T, I = Integer> {
     Not(Box<Expr<T, I>>),
     Negative(Box<Expr<T, I>>),
     Cast(Box<Expr<T, I>>),
+    ExitCode(Box<Expr<T, I>>),
     Arithmetic {
         operator: Arithmetic,
         left: Box<Expr<T, I>>,
@@ -903,6 +910,7 @@ pub(crate) enum Kind<T, I = Integer> {
     },
     Control(Control<T, I>),
     Closure(Closure<T, I>),
+    Arguments,
     Iterated(Box<Expr<T, I>>),
     Adapted {
         iterator: Box<Expr<T, I>>,
@@ -1303,9 +1311,9 @@ impl<T, I> Statement<T, I> {
                 let value = value.iter();
                 value.fold(start, |found, value| value.fold(found, add))
             }
-            Statement::Evaluate(value) | Statement::Destructure { value, .. } => {
-                value.fold(start, add)
-            }
+            Statement::Evaluate(value)
+            | Statement::Destructure { value, .. }
+            | Statement::Exit(value) => value.fold(start, add),
             Statement::Unless { matched, otherwise } => {
                 otherwise.fold(matched.value.fold(start, add), add)
             }
@@ -1369,6 +1377,7 @@ impl<T, I> Statement<T, I> {
                 message: message.map(ty, integer, read),
             },
             Statement::Panic(message) => Statement::Panic(message.map(ty, integer, read)),
+            Statement::Exit(status) => Statement::Exit(status.map(ty, integer, read)),
             Statement::Impossible => Statement::Impossible,
             Statement::Change { place, change } => Statement::Change {
                 place: place.map(ty, integer, read),
@@ -1447,7 +1456,7 @@ impl<T, I> Call<T, I> {
             | Callee::Method {
                 method: invoked, ..
             } => invoked.fold(start, add),
-            Callee::Value(_) => start,
+            Callee::Main | Callee::Value(_) => start,
         };
         let operands = self.operands().into_iter();
         operands.fold(found, |found, operand| operand.fold(found, add))
@@ -1455,7 +1464,7 @@ impl<T, I> Call<T, I> {
 
     pub(crate) fn operands(&self) -> Vec<&Expr<T, I>> {
         let receiver = match &self.callee {
-            Callee::Function(_) => None,
+            Callee::Main | Callee::Function(_) => None,
             Callee::Method { receiver, .. } | Callee::Value(receiver) => Some(&**receiver),
         };
         receiver.into_iter().chain(&self.arguments).collect()
@@ -1471,6 +1480,7 @@ impl<T, I> Call<T, I> {
         let arguments = arguments.map(|argument| argument.map(ty, integer, read));
         Call {
             callee: match self.callee {
+                Callee::Main => Callee::Main,
                 Callee::Function(function) => Callee::Function(function.map(ty)),
                 Callee::Method { receiver, method } => Callee::Method {
                     receiver: Box::new(receiver.map(ty, integer, read)),
@@ -1810,6 +1820,7 @@ impl<T, I> Expr<T, I> {
             | Kind::Local(_)
             | Kind::Unit(_)
             | Kind::EmptyMap
+            | Kind::Arguments
             | Kind::Default(_) => found,
             Kind::IntegerMethod {
                 receiver, method, ..
@@ -1838,6 +1849,7 @@ impl<T, I> Expr<T, I> {
             | Kind::Not(operand)
             | Kind::Negative(operand)
             | Kind::Cast(operand)
+            | Kind::ExitCode(operand)
             | Kind::Object { value: operand, .. }
             | Kind::StrMethod {
                 receiver: operand, ..
@@ -1971,6 +1983,7 @@ impl<T, I> Expr<T, I> {
             Kind::Not(operand) => Kind::Not(Box::new(operand.map(ty, integer, read))),
             Kind::Negative(operand) => Kind::Negative(Box::new(operand.map(ty, integer, read))),
             Kind::Cast(operand) => Kind::Cast(Box::new(operand.map(ty, integer, read))),
+            Kind::ExitCode(operand) => Kind::ExitCode(Box::new(operand.map(ty, integer, read))),
             Kind::Arithmetic {
                 operator,
                 left,
@@ -2127,6 +2140,7 @@ impl<T, I> Expr<T, I> {
                 }
             }
             Kind::Control(control) => Kind::Control(control.map(ty, integer, read)),
+            Kind::Arguments => Kind::Arguments,
             Kind::Iterated(source) => Kind::Iterated(Box::new(source.map(ty, integer, read))),
             Kind::Adapted { iterator, adapter } => Kind::Adapted {
                 iterator: Box::new(iterator.map(ty, integer, read)),

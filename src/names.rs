@@ -3,6 +3,8 @@ use std::collections::{HashMap, HashSet};
 use crate::primitive::Derived;
 use crate::spelling::Spelling;
 
+pub(crate) const MAIN: &str = "main";
+
 const KEYWORDS: [&str; 25] = [
     "break",
     "case",
@@ -32,31 +34,40 @@ const KEYWORDS: [&str; 25] = [
 ];
 
 #[derive(Debug, Clone, PartialEq)]
-pub struct PackageName(String);
+pub enum PackageName {
+    Main,
+    Library(LibraryName),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct LibraryName(String);
 
 #[derive(Debug, PartialEq)]
-pub struct InvalidPackageName;
+pub struct InvalidLibraryName;
 
-impl std::str::FromStr for PackageName {
-    type Err = InvalidPackageName;
+impl std::str::FromStr for LibraryName {
+    type Err = InvalidLibraryName;
 
     fn from_str(name: &str) -> Result<Self, Self::Err> {
         let starts_with_letter = name.starts_with(|c: char| c.is_ascii_lowercase());
         let plain = name
             .chars()
             .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit());
-        let left_out = ["documentation", "main"].contains(&name);
+        let left_out = ["documentation", MAIN].contains(&name);
         if starts_with_letter && plain && !left_out && !KEYWORDS.contains(&name) {
-            Ok(PackageName(name.to_string()))
+            Ok(LibraryName(name.to_string()))
         } else {
-            Err(InvalidPackageName)
+            Err(InvalidLibraryName)
         }
     }
 }
 
 impl std::fmt::Display for PackageName {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&self.0)
+        f.write_str(match self {
+            PackageName::Main => MAIN,
+            PackageName::Library(LibraryName(name)) => name,
+        })
     }
 }
 
@@ -252,6 +263,7 @@ names_of_go!(
         DebugInteger "debugInteger",
         DebugFloat "debugFloat",
         DebugChar "debugChar",
+        DebugExitCode "debugExitCode",
         DebugString "debugString",
         DebugUnit "debugUnit",
         DebugOptions "debugOptions",
@@ -282,6 +294,7 @@ names_of_go!(
         FormatDecimals "formatDecimals",
         CheckedWidth "checkedWidth",
         ValuesOf "valuesOf",
+        ProgramArgs "programArgs",
         IterSlice "iterSlice",
         MapIter "mapIter",
         FilterIter "filterIter",
@@ -351,6 +364,7 @@ impl HelperName {
             | HelperName::DebugBool
             | HelperName::DebugFloat
             | HelperName::DebugChar
+            | HelperName::DebugExitCode
             | HelperName::DebugString
             | HelperName::DebugUnit
             | HelperName::DebugOptions
@@ -381,6 +395,7 @@ impl HelperName {
             | HelperName::FormatDecimals
             | HelperName::CheckedWidth
             | HelperName::ValuesOf
+            | HelperName::ProgramArgs
             | HelperName::IterSlice
             | HelperName::MapIter
             | HelperName::FilterIter
@@ -415,8 +430,10 @@ impl HelperName {
             HelperName::DebugChar | HelperName::DebugString => {
                 &[HelperName::DebugFormat, HelperName::EscapeChar]
             }
+            HelperName::DebugExitCode => &[HelperName::DebugValues, HelperName::DebugInteger],
             HelperName::DebugOptions | HelperName::DebugResults => &[HelperName::DebugValues],
             HelperName::EscapeChar => &[HelperName::EscapedRunes],
+            HelperName::ProgramArgs => &[HelperName::MapIter, HelperName::IterSlice],
             HelperName::Add
             | HelperName::Sub
             | HelperName::Mul
@@ -578,13 +595,13 @@ mod tests {
     use std::hash::{BuildHasher, RandomState};
 
     #[test]
-    fn when_package_name_with_valid_text_then_returns_it() {
-        let name = "shapes2".parse::<PackageName>().unwrap();
-        assert_eq!(name.to_string(), "shapes2");
+    fn when_library_name_with_valid_text_then_returns_it() {
+        let expected = LibraryName("shapes2".to_string());
+        assert_eq!("shapes2".parse(), Ok(expected));
     }
 
     #[test]
-    fn when_package_name_with_invalid_text_then_returns_error() {
+    fn when_library_name_with_invalid_text_then_returns_error() {
         let cases = [
             "",
             "2shapes",
@@ -596,8 +613,8 @@ mod tests {
         ];
         for text in cases {
             assert_eq!(
-                text.parse::<PackageName>(),
-                Err(InvalidPackageName),
+                text.parse::<LibraryName>(),
+                Err(InvalidLibraryName),
                 "{text}"
             );
         }

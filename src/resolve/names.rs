@@ -22,9 +22,16 @@ pub(super) enum NamedItem {
     Function(FreeFunction),
     Variant(TypeId, String),
     Library(String),
+    LibraryFunction(LibraryFunction),
 }
 
-#[derive(Clone, PartialEq)]
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum LibraryFunction {
+    Arguments,
+    Exit,
+}
+
+#[derive(Clone, Copy, PartialEq)]
 pub(super) struct FreeFunction(pub(super) usize);
 
 #[derive(Clone, PartialEq)]
@@ -73,13 +80,18 @@ const OF_TYPES_WITH_VALUES: [Namespace; 2] = [Namespace::Types, Namespace::Value
 
 const CRATES: &str = "";
 const STD: &str = "std";
-const LIBRARY: [(&str, &[&str]); 14] = [
+const LIBRARY_FUNCTIONS: [(&str, &str, LibraryFunction); 2] = [
+    ("std::env", "args", LibraryFunction::Arguments),
+    ("std::process", "exit", LibraryFunction::Exit),
+];
+const LIBRARY: [(&str, &[&str]); 16] = [
     ("std::boxed", &["Box"]),
     ("std::clone", &["Clone"]),
     ("std::cmp", &["Eq", "Ord", "PartialEq", "PartialOrd"]),
     ("std::collections", &["HashMap"]),
     ("std::convert", &["From"]),
     ("std::default", &["Default"]),
+    ("std::env", &[]),
     ("std::fmt", &["Debug"]),
     ("std::hash", &["Hash"]),
     ("std::marker", &["Copy", "Send", "Sized", "Sync"]),
@@ -103,6 +115,7 @@ const LIBRARY: [(&str, &[&str]); 14] = [
         ],
     ),
     ("std::option", &["Option"]),
+    ("std::process", &["ExitCode"]),
     ("std::result", &["Result"]),
     ("std::string", &["String"]),
     ("std::vec", &["Vec"]),
@@ -242,7 +255,13 @@ fn library(namespace: Namespace, of: &str, name: &str) -> Option<NamedItem> {
         Namespace::Types | Namespace::Macros if is_item => {
             Some(NamedItem::Library(name.to_string()))
         }
-        _ => None,
+        Namespace::Values => {
+            let mut functions = LIBRARY_FUNCTIONS.into_iter();
+            let function =
+                functions.find(|(module, function, _)| (*module, *function) == (of, name));
+            function.map(|(_, _, function)| NamedItem::LibraryFunction(function))
+        }
+        Namespace::Types | Namespace::Macros => None,
     }
 }
 
@@ -291,7 +310,10 @@ impl Names<'_> {
                 Some(NamedItem::Variant(id, variant.name.text.clone()))
             }
             NamedItem::Library(of) => library(namespace, &of, name),
-            NamedItem::Trait(_) | NamedItem::Function(_) | NamedItem::Variant(..) => None,
+            NamedItem::Trait(_)
+            | NamedItem::Function(_)
+            | NamedItem::LibraryFunction(_)
+            | NamedItem::Variant(..) => None,
         }
     }
 
