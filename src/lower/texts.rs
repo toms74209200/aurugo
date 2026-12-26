@@ -120,6 +120,11 @@ mod tests {
                 "\"ab\".as_bytes().len()",
                 "uint(len([]uint8(\"ab\")))",
             ),
+            (
+                "u8",
+                "\"ab\".as_bytes().len() as u8",
+                "uint8(uint(len([]uint8(\"ab\"))))",
+            ),
             ("Vec<u8>", "b.to_owned()", "slices.Clone(b)"),
             ("&str", "t.trim()", "strings.TrimSpace(t)"),
             (
