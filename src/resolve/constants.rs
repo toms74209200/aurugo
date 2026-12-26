@@ -30,14 +30,6 @@ pub(super) struct WrittenConstant<'a> {
 }
 
 impl<'a> WrittenConstant<'a> {
-    pub(super) fn free(module: ModuleId, source: &'a syntax::Constant) -> Self {
-        WrittenConstant {
-            module,
-            own: None,
-            source,
-        }
-    }
-
     pub(super) fn of_type(
         implementation: &'a WrittenImplementation<'a>,
     ) -> impl Iterator<Item = Self> {
@@ -81,21 +73,7 @@ impl<'a> WrittenConstant<'a> {
 
 pub(super) struct Discriminant<'a> {
     pub(super) name: &'a ExportedName,
-    of: Integer,
-    last: Option<&'a ExportedName>,
-    written: Option<Function>,
-}
-
-impl Discriminant<'_> {
-    pub(super) fn initializer(&self) -> Initializer<'_> {
-        match &self.written {
-            Some(written) => Initializer::Written(written),
-            None => Initializer::After {
-                last: self.last,
-                of: self.of,
-            },
-        }
-    }
+    pub(super) initializer: Initializer<'a, Function>,
 }
 
 type WrittenUnits<'a> = Units<(&'a Name, ExportedName), Option<&'a syntax::Expr>>;
@@ -125,22 +103,20 @@ pub(super) fn discriminants<'a>(
     let lasts = std::iter::once(None).chain(names.map(Some));
     let written = written.iter().zip(lasts);
     let discriminants = written.map(|(&((source, name), value), last)| {
-        let values = Values::default();
-        let declared = DeclaredConstant {
-            name: name.clone(),
-            ty: Type::Integer(of),
+        let initializer = match value {
+            None => Initializer::After { last, of },
+            Some(value) => {
+                let values = Values::default();
+                let declared = DeclaredConstant {
+                    name: name.clone(),
+                    ty: Type::Integer(of),
+                };
+                let written = Written::value(module.into(), &values, source, value);
+                let initialized = declared.initialized(items, Itself::Nothing, written)?;
+                Initializer::Written(initialized.initializer)
+            }
         };
-        let written = value.map(|value| {
-            let written = Written::value(module.into(), &values, source, value);
-            declared.initialized(items, Itself::Nothing, written)
-        });
-        let written = written.transpose()?.map(|written| written.initializer);
-        Ok(Discriminant {
-            name,
-            of,
-            last,
-            written,
-        })
+        Ok(Discriminant { name, initializer })
     });
     discriminants.collect()
 }
@@ -148,17 +124,12 @@ pub(super) fn discriminants<'a>(
 pub(super) struct Initialized {
     line: usize,
     ty: Type,
-    initializer: Function,
+    pub(super) initializer: Function,
     pub(super) held: Vec<(Held, usize)>,
     inside: Vec<(NamedConstant, usize)>,
 }
 
 impl Initialized {
-    pub(super) fn initializer(&self) -> (&ExportedName, Initializer<'_>) {
-        let initializer = Initializer::Written(&self.initializer);
-        (&self.initializer.name, initializer)
-    }
-
     pub(super) fn with(self, values: &Values<'_>) -> impl Iterator<Item = (NamedConstant, usize)> {
         let value = values.get(&self.initializer.name).cloned();
         let itself = NamedConstant {
@@ -228,7 +199,7 @@ pub(super) struct Values<'a> {
 impl<'a> Values<'a> {
     pub(super) fn of(
         outside: &'a Values<'a>,
-        initializers: Vec<(&ExportedName, Initializer<'_>)>,
+        initializers: Vec<(&ExportedName, Initializer<'_, &Function>)>,
     ) -> Self {
         let mut values = Values {
             outside: Some(outside),
@@ -243,7 +214,10 @@ impl<'a> Values<'a> {
         self.known.get(name).or_else(outside)
     }
 
-    pub(super) fn evaluate(&mut self, initializers: Vec<(&ExportedName, Initializer<'_>)>) {
+    pub(super) fn evaluate(
+        &mut self,
+        initializers: Vec<(&ExportedName, Initializer<'_, &Function>)>,
+    ) {
         let names: Vec<&ExportedName> = initializers.iter().map(|(name, _)| *name).collect();
         let mut evaluation = Evaluation {
             values: self,
@@ -255,17 +229,29 @@ impl<'a> Values<'a> {
     }
 }
 
-pub(super) enum Initializer<'a> {
-    Written(&'a Function),
+pub(super) enum Initializer<'a, Written> {
+    Written(Written),
     After {
         last: Option<&'a ExportedName>,
         of: Integer,
     },
 }
 
+impl<Written> Initializer<'_, Written> {
+    pub(super) fn as_ref(&self) -> Initializer<'_, &Written> {
+        match self {
+            Initializer::Written(written) => Initializer::Written(written),
+            Initializer::After { last, of } => Initializer::After {
+                last: *last,
+                of: *of,
+            },
+        }
+    }
+}
+
 struct Evaluation<'e, 'a, 'v> {
     values: &'e mut Values<'v>,
-    initializers: HashMap<&'a ExportedName, Initializer<'a>>,
+    initializers: HashMap<&'a ExportedName, Initializer<'a, &'a Function>>,
 }
 
 fn integer(ty: &Type) -> Option<Integer> {

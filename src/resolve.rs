@@ -23,7 +23,7 @@ use crate::program::{
     TypeId, TypeParameter, Written, WrittenFields,
 };
 use crate::resolve::constants::{
-    DeclaredConstant, Discriminant, Initialized, Values, WrittenConstant,
+    DeclaredConstant, Discriminant, Initialized, Initializer, Values, WrittenConstant,
 };
 use crate::resolve::entry::Entry;
 use crate::resolve::generics::{
@@ -919,7 +919,11 @@ pub(crate) fn resolve(modules: &Modules) -> Result<Program, Error> {
         },
     );
     let of_modules = source.constants.iter();
-    let of_modules = of_modules.map(|&(module, source)| WrittenConstant::free(module, source));
+    let of_modules = of_modules.map(|&(module, source)| WrittenConstant {
+        module,
+        own: None,
+        source,
+    });
     let of_types = implementations.iter().flat_map(WrittenConstant::of_type);
     let written_constants: Vec<WrittenConstant<'_>> = of_modules.chain(of_types).collect();
     let constants = written_constants
@@ -966,9 +970,12 @@ pub(crate) fn resolve(modules: &Modules) -> Result<Program, Error> {
         constants::discriminants(&items, declaration.module, units)
     });
     let discriminants: Vec<Vec<Discriminant<'_>>> = discriminants.collect::<Result<_, _>>()?;
-    let initializers = initialized.iter().map(Initialized::initializer);
+    let initializers = initialized.iter().map(|Initialized { initializer, .. }| {
+        (&initializer.name, Initializer::Written(initializer))
+    });
     let numbers = discriminants.iter().flatten();
-    let numbers = numbers.map(|discriminant| (discriminant.name, discriminant.initializer()));
+    let numbers =
+        numbers.map(|discriminant| (discriminant.name, discriminant.initializer.as_ref()));
     let values = Values::of(&unknown, initializers.chain(numbers).collect());
     let functions = source.functions.iter().zip(&declared);
     let functions = functions.map(|(function, declared)| {

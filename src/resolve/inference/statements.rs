@@ -8,7 +8,7 @@ use crate::program::{
     Block, Call, Callee, Change, Control, Expr, Kind, Lent, Let, LocalId, Lookup, LoopForm, LoopId,
     Parts, Pattern, Place, Root, Statement, Step, StoredField, Taking,
 };
-use crate::resolve::constants::{DeclaredConstant, Initialized};
+use crate::resolve::constants::{DeclaredConstant, Initialized, Initializer};
 use crate::resolve::inference::closures::Due;
 use crate::resolve::inference::conditions::Tested;
 use crate::resolve::inference::matching::{Matched, Whole, in_order};
@@ -298,7 +298,9 @@ impl<'a> Inference<'a> {
             declared.initialized(self.items, Itself::Nothing, body)
         });
         let initialized: Vec<Initialized> = initialized.collect::<Result<_, _>>()?;
-        let initializers = initialized.iter().map(Initialized::initializer);
+        let initializers = initialized.iter().map(|Initialized { initializer, .. }| {
+            (&initializer.name, Initializer::Written(initializer))
+        });
         self.values.evaluate(initializers.collect());
         for constant in initialized {
             self.held_by_constants.extend(&constant.held);
