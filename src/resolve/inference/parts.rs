@@ -46,20 +46,17 @@ impl Inference<'_> {
         Ok(match range.try_map(|end| self.typed(end, usize))? {
             Range::From(start) => Cut::From(Box::new(start)),
             Range::To { start, limit, end } => {
-                let start = start.unwrap_or_else(|| self.zero());
+                let start = start.unwrap_or_else(|| Expr {
+                    ty: usize,
+                    kind: Kind::Integer {
+                        ty: self.unknowns.integer(Some(Integer::Usize)),
+                        sign: Sign::Positive,
+                        magnitude: 0,
+                    },
+                });
                 Cut::Between([start, end].map(Box::new), limit)
             }
         })
-    }
-
-    fn zero(&mut self) -> OpenExpr {
-        let ty = Inferred::Value(Value::USIZE);
-        let kind = Kind::Integer {
-            ty: self.unknowns.integer(Some(Integer::Usize)),
-            sign: Sign::Positive,
-            magnitude: 0,
-        };
-        Expr { ty, kind }
     }
 }
 

@@ -381,26 +381,23 @@ impl Lowering<'_, '_> {
     }
 
     fn evaluated<'a>(&mut self, place: &'a Place<Type>) -> Vec<Evaluated<'a>> {
+        let mut index = |source: &Expr<Type>| Index {
+            lifted: self.value(source),
+            read_at: self.changes.now(),
+        };
         let steps = place.steps.iter().map(|step| match step {
             Step::Field(field, ty) => Evaluated::Field(field, ty),
-            Step::Element(index) => Evaluated::Element(self.evaluated_index(index)),
+            Step::Element(source) => Evaluated::Element(index(source)),
             Step::Part(cut) => Evaluated::Part(match cut {
-                Cut::From(start) => Cut::From(self.evaluated_index(start)),
+                Cut::From(start) => Cut::From(index(start)),
                 Cut::Between(ends, limit) => {
-                    let ends = ends.each_ref().map(|end| self.evaluated_index(end));
+                    let ends = ends.each_ref().map(|end| index(end));
                     Cut::Between(ends, *limit)
                 }
             }),
             Step::Unboxed(inside) => Evaluated::Unboxed(inside),
         });
         steps.collect()
-    }
-
-    fn evaluated_index(&mut self, source: &Expr<Type>) -> Index {
-        Index {
-            lifted: self.value(source),
-            read_at: self.changes.now(),
-        }
     }
 
     fn before_next(&mut self, Index { lifted, read_at }: Index, next: Next) -> Lifted {
