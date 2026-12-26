@@ -153,6 +153,14 @@ fn show<T: Show>(functions: &[(u32, fn(u8, i8, bool, &'static str) -> T)]) {
             (7, -2, true, "ab"),
             (2, 0, true, "é"),
             (200, 100, false, "a"),
+            (1, -1, true, ""),
+            (3, 2, false, "B"),
+            (100, -128, true, "a"),
+            (255, 127, false, "é"),
+            (1, 3, false, "ab"),
+            (50, -7, true, "値"),
+            (0, 0, true, "a"),
+            (129, 5, true, ""),
         ] {
             println!("f{number} {a} {b} {c} {d}");
             match catch_unwind(|| function(a, b, c, d)) {

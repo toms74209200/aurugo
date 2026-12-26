@@ -17,6 +17,14 @@ func show[T any](functions []function[T]) {
 		attempt(function, 7, -2, true, "ab")
 		attempt(function, 2, 0, true, "é")
 		attempt(function, 200, 100, false, "a")
+		attempt(function, 1, -1, true, "")
+		attempt(function, 3, 2, false, "B")
+		attempt(function, 100, -128, true, "a")
+		attempt(function, 255, 127, false, "é")
+		attempt(function, 1, 3, false, "ab")
+		attempt(function, 50, -7, true, "値")
+		attempt(function, 0, 0, true, "a")
+		attempt(function, 129, 5, true, "")
 	}
 }
 

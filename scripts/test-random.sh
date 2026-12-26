@@ -3,6 +3,7 @@ set -um
 
 [ $# -le 1 ] || { echo "usage: test-random.sh [<seed>]" >&2; exit 2; }
 seed=${1:-5}
+parts=8
 root=$(git rev-parse --show-toplevel) || exit 2
 cd "$root" || exit 2
 for tool in cargo rustc go gofmt; do
@@ -35,7 +36,7 @@ results_of_go() {
 	cp tests/random/trace.go "$1/source/shown.go" "$1/go/sample/" || return 2
 	printf 'module fixture\n\ngo 1.27\n' >"$1/go/go.mod" || return 2
 	sed -i 's/^\treturn traced$/\treturn Traced(call, traced)/' "$1/go/sample/sample.go" || return 2
-	if ! { go build -C "$1/go" -ldflags='-s -w' -o run . && scripts/limit.sh "$1/go/run" >"$1/actual.txt"; }; then
+	if ! { go build -C "$1/go" -ldflags='-s -w' -gcflags='fixture/...=-l' -o run . && scripts/limit.sh "$1/go/run" >"$1/actual.txt"; }; then
 		echo "FAIL the Go program does not build or run"
 		return 1
 	fi
@@ -43,7 +44,7 @@ results_of_go() {
 
 compare() {
 	mkdir -p "$1/source" || return 2
-	scripts/limit.sh target/debug/examples/random_programs "$1/source" "$2" || return 2
+	scripts/limit.sh target/debug/examples/random_programs "$1/source" "$seed" "$2" "$parts" || return 2
 	results_of_rust "$1" &
 	rust=$!
 	results_of_go "$1" &
@@ -74,16 +75,16 @@ trap stop EXIT
 trap 'exit 2' INT TERM
 scripts/go-cache.sh "$work/go-build" || exit 2
 export GOCACHE="$work/go-build"
-for part in 0 1 2 3; do
-	compare "$work/$part" "$seed$part" >"$work/$part.txt" 2>&1 &
+for ((part = 0; part < parts; part++)); do
+	compare "$work/$part" "$part" >"$work/$part.txt" 2>&1 &
 	programs+=($!)
 done
 result=0
-for part in 0 1 2 3; do
+for ((part = 0; part < parts; part++)); do
 	wait "${programs[$part]}"
 	status=$?
 	[ "$status" -eq 0 ] && continue
-	echo "test-random: the program of seed $seed$part, one of the four of seed $seed:"
+	echo "test-random: program $part of seed $seed:"
 	cat "$work/$part.txt" || exit 2
 	[ "$status" -eq 1 ] || status=2
 	[ "$result" -ge "$status" ] || result=$status

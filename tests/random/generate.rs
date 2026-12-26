@@ -1,7 +1,8 @@
 use std::io::Error;
 use std::path::Path;
 
-const FUNCTIONS: usize = 500;
+const MIXED: usize = 190;
+const FUNCTIONS: usize = MIXED + 100;
 const MODULES: usize = 4;
 const DEEPEST: u32 = 5;
 const UNNAMED: usize = 1;
@@ -1006,6 +1007,54 @@ impl Form {
     }
 }
 
+#[derive(Clone, Copy)]
+enum Feature {
+    Scopes,
+    LibraryNames,
+    ChosenImpls,
+    SetByPath,
+    PassedLater,
+    ChangedReferences,
+    ChangedInSteps,
+    GivenClosures,
+    ReplacedWhileUsed,
+    Groups,
+    LeftOpen,
+    Calculations,
+    IntegerMethods,
+    Displays,
+}
+
+impl Feature {
+    const ALL: [Feature; 14] = [
+        Feature::Scopes,
+        Feature::LibraryNames,
+        Feature::ChosenImpls,
+        Feature::SetByPath,
+        Feature::PassedLater,
+        Feature::ChangedReferences,
+        Feature::ChangedInSteps,
+        Feature::GivenClosures,
+        Feature::ReplacedWhileUsed,
+        Feature::Groups,
+        Feature::LeftOpen,
+        Feature::Calculations,
+        Feature::IntegerMethods,
+        Feature::Displays,
+    ];
+}
+
+struct Share(Vec<Feature>);
+
+impl Share {
+    fn dealt(part: usize, parts: usize) -> Option<Share> {
+        let features = Feature::ALL.into_iter().enumerate();
+        let features = features.filter(|(index, _)| index.checked_rem(parts) == Some(part));
+        let features: Vec<Feature> = features.map(|(_, feature)| feature).collect();
+        (!features.is_empty()).then_some(Share(features))
+    }
+}
+
 struct Alternatives {
     pattern: String,
     bindings: Vec<Binding>,
@@ -1068,6 +1117,7 @@ struct Shared {
 }
 
 struct Generator {
+    share: Share,
     shared: Vec<Shared>,
     by_hand: Vec<(Type, &'static str)>,
     implemented: Vec<Implemented>,
@@ -2207,7 +2257,15 @@ impl Generator {
         ];
         self.result = result;
         let ending = Ending::WithValue;
-        let body = self.body(result, Literals::TypedByContext, &scope, DEEPEST, ending);
+        let typed = Literals::TypedByContext;
+        let body = match number.checked_sub(MIXED) {
+            None => self.body(result, typed, &scope, DEEPEST, ending),
+            Some(index) => {
+                let feature = self.share.0[index % self.share.0.len()];
+                let statement = self.statement(feature, &scope);
+                format!("{statement}; {}", self.leaf(result, typed, &scope))
+            }
+        };
         let result = result.in_rust();
         let parameters = "mut a: u8, mut b: i8, mut c: bool, mut d: &'static str";
         format!("pub fn f{number}({parameters}) -> {result} {{\n    {body}\n}}\n")
@@ -3223,33 +3281,12 @@ impl Generator {
     fn unit(&mut self, scope: &Scope, depth: u32) -> String {
         let typed = Literals::TypedByContext;
         match self.below(56) {
-            52..=55 => self.chained(scope, depth),
-            49..=51 => {
-                self.calls += 1;
-                let (call, value) = (self.calls, self.below(256));
-                let scope = self.names_in_a_scope(2);
-                format!("{{ let mut seen: u8 = {value}; {scope} trace_u8({call}, seen); }}")
+            31.. => {
+                let index = self.below(self.share.0.len());
+                self.statement(self.share.0[index], scope)
             }
-            45..=48 => {
-                self.calls += 1;
-                let (call, seen) = (self.calls, self.named_as_in_the_library());
-                format!("{{ trace_u8({call}, {seen}); }}")
-            }
-            41 | 42 => {
-                self.calls += 1;
-                let (call, chosen) = (self.calls, self.chosen());
-                format!("{{ trace_u8({call}, {chosen}); }}")
-            }
-            43 | 44 => {
-                self.calls += 1;
-                self.set_by_a_path(self.calls)
-            }
-            37 => {
-                self.calls += 1;
-                let (call, first) = (self.calls, self.leaf(Type::U8, typed, scope));
-                format!("{{ trace_u8({call}, {}); }}", self.passed_later(&first))
-            }
-            38..=40 => {
+            27..=30 => self.chained(scope, depth),
+            24..=26 => {
                 let ty = self.one_of(&implementing());
                 let (name, value) = (ty.in_names(), self.expr(ty, typed, scope, depth.min(1)));
                 let by = self.leaf(Type::U8, typed, scope);
@@ -3263,12 +3300,11 @@ impl Generator {
                      trace_{name}({last}, seen); }}"
                 )
             }
-            33..=36 => self.changed_through_a_reference(scope),
-            choice @ 29..=32 => {
+            choice @ 20..=23 => {
                 let ty = self.one_of(&implementing());
                 let (name, value) = (ty.in_names(), self.expr(ty, typed, scope, depth.min(1)));
                 let called = match choice {
-                    29 | 30 => format!("seen_by({})", self.one_of(&["true", "false"])),
+                    20 | 21 => format!("seen_by({})", self.one_of(&["true", "false"])),
                     _ => format!("{}({})", self.one_of(&Form::ALL).method(), self.below(4)),
                 };
                 self.calls += 1;
@@ -3280,26 +3316,14 @@ impl Generator {
                      trace_{name}({last}, seen); }}"
                 )
             }
-            27 | 28 => self.changed_in_steps(),
-            26 => {
-                self.calls += 1;
-                let call = self.calls;
-                let shown = format!("{{ trace_usize({call}, turn); }}");
-                let given = self.one_of(&["step", "&step", "{ step }"]);
-                match self.below(2) {
-                    0 => format!("{{ let step = |turn: usize| {shown}; applied(2, {given}); }}"),
-                    _ => format!("{{ let turn = 3; let step = || {shown}; made({given}); }}"),
-                }
-            }
-            24 | 25 => self.replaced_while_used(),
-            22 | 23 => {
+            18 | 19 => {
                 let ty = self.one_of(&Type::BASIC[1..9]);
                 self.calls += 1;
                 let (name, call) = (ty.in_names(), self.calls);
                 let value = self.cast(ty, scope, depth.min(2));
                 format!("{{ trace_{name}({call}, {value}); }}")
             }
-            20 | 21 => {
+            16 | 17 => {
                 let added = self.expr(Type::Char, typed, scope, depth.min(2));
                 let shown = self.displayed(scope, depth.min(2));
                 self.calls += 1;
@@ -3308,24 +3332,13 @@ impl Generator {
                     self.calls
                 )
             }
-            18 | 19 => {
-                let ty = self.one_of(&Type::BASIC[..6]);
-                self.calls += 1;
-                let (name, call) = (ty.in_names(), self.calls);
-                format!(
-                    "{{ trace_{name}({call}, {}); }}",
-                    self.grouped(ty, scope, 4)
-                )
-            }
-            17 => {
+            15 => {
                 let ty = self.one_of(&Type::BASIC[1..9]);
                 let message = self.message(ty, scope, depth);
                 format!("{}!({message})", self.one_of(&["print", "println"]))
             }
             0..=3 => self.assignment(scope, depth),
             14 => self.set_later(scope, depth.min(2)),
-            15 => self.left_open(),
-            16 => self.set_by_calculations(),
             9..=11 => {
                 let change = self.change(scope, depth);
                 change.unwrap_or_else(|| self.assignment(scope, depth))
@@ -3356,6 +3369,93 @@ impl Generator {
             }
             6 => self.matching(Type::Unit, typed, scope, depth),
             _ => self.looping(Type::Unit, typed, scope, depth),
+        }
+    }
+
+    fn statement(&mut self, feature: Feature, scope: &Scope) -> String {
+        match feature {
+            Feature::Scopes => {
+                self.calls += 1;
+                let (call, value) = (self.calls, self.below(256));
+                let scope = self.names_in_a_scope(2);
+                format!("{{ let mut seen: u8 = {value}; {scope} trace_u8({call}, seen); }}")
+            }
+            Feature::LibraryNames => {
+                self.calls += 1;
+                let (call, seen) = (self.calls, self.named_as_in_the_library());
+                format!("{{ trace_u8({call}, {seen}); }}")
+            }
+            Feature::ChosenImpls => {
+                self.calls += 1;
+                let (call, chosen) = (self.calls, self.chosen());
+                format!("{{ trace_u8({call}, {chosen}); }}")
+            }
+            Feature::SetByPath => {
+                self.calls += 1;
+                self.set_by_a_path(self.calls)
+            }
+            Feature::PassedLater => {
+                self.calls += 1;
+                let typed = Literals::TypedByContext;
+                let (call, first) = (self.calls, self.leaf(Type::U8, typed, scope));
+                format!("{{ trace_u8({call}, {}); }}", self.passed_later(&first))
+            }
+            Feature::ChangedReferences => self.changed_through_a_reference(scope),
+            Feature::ChangedInSteps => self.changed_in_steps(),
+            Feature::GivenClosures => {
+                self.calls += 1;
+                let call = self.calls;
+                let shown = format!("{{ trace_usize({call}, turn); }}");
+                let given = self.one_of(&["step", "&step", "{ step }"]);
+                match self.below(2) {
+                    0 => format!("{{ let step = |turn: usize| {shown}; applied(2, {given}); }}"),
+                    _ => format!("{{ let turn = 3; let step = || {shown}; made({given}); }}"),
+                }
+            }
+            Feature::ReplacedWhileUsed => self.replaced_while_used(),
+            Feature::Groups => {
+                let ty = self.one_of(&Type::BASIC[..6]);
+                self.calls += 1;
+                let (name, call) = (ty.in_names(), self.calls);
+                format!(
+                    "{{ trace_{name}({call}, {}); }}",
+                    self.grouped(ty, scope, 4)
+                )
+            }
+            Feature::LeftOpen => self.left_open(),
+            Feature::Calculations => self.set_by_calculations(),
+            Feature::IntegerMethods => {
+                let ty = self.one_of(&Type::INTEGERS);
+                let known = [
+                    ("a", Type::U8),
+                    ("b", Type::I8),
+                    ("x", Type::I32),
+                    ("value", Type::I64),
+                    ("len", Type::Usize),
+                ];
+                let known = known.map(|(name, ty)| (name, ty, Access::ReadOnly));
+                self.calls += 1;
+                let (name, call) = (ty.in_names(), self.calls);
+                let typed = Literals::TypedByContext;
+                let method = self.method_of_integer(ty, typed, &known.to_vec(), 0);
+                format!(
+                    "{{ for b in -4..5i8 {{ let a = b as u8; let x = b as i32; \
+                     let value = b as i64; let len = b as usize; \
+                     trace_{name}({call}, {method}); }} }}"
+                )
+            }
+            Feature::Displays => {
+                let ty = self.one_of(&Type::BASIC);
+                let typed = Literals::TypedByContext;
+                let values = [(); 4].map(|()| self.leaf(ty, typed, &vec![])).join(", ");
+                let form = self.one_of(&["", "#", "5", "é^+#9.2", "+.1", "+08", "<#4", ".0"]);
+                self.calls += 1;
+                let (written, call) = (ty.in_rust(), self.calls);
+                format!(
+                    "{{ let shown: Vec<{written}> = vec![{values}]; for value in shown {{ \
+                     trace_owned({call}, format!(\"{{value}} {{value:9}} {{value:{form}?}}\")); }} }}"
+                )
+            }
         }
     }
 
@@ -5771,11 +5871,14 @@ fn while_borrowed(scope: &Scope) -> Scope {
 
 fn main() -> Result<(), Error> {
     let arguments: Vec<String> = std::env::args().skip(1).collect();
-    let [directory, seed] = arguments.as_slice() else {
-        return Err(Error::other("usage: random_programs <directory> <seed>"));
+    let [directory, seed, part, parts] = arguments.as_slice() else {
+        let usage = "usage: random_programs <directory> <seed> <part> <parts>";
+        return Err(Error::other(usage));
     };
     let directory = Path::new(directory);
-    let seed = seed.parse().map_err(Error::other)?;
+    let state = format!("{seed}{part}").parse().map_err(Error::other)?;
+    let [part, parts] = [part, parts].map(|number| number.parse().map_err(Error::other));
+    let share = Share::dealt(part?, parts?).ok_or(Error::other("no feature for the part"))?;
 
     let types = Type::all();
     let known = types.iter().map(|ty| {
@@ -5787,12 +5890,13 @@ fn main() -> Result<(), Error> {
         )
     });
     let mut generator = Generator {
+        share,
         shared: vec![],
         by_hand: vec![],
         implemented: vec![],
         structs: vec![],
         enums: vec![],
-        state: seed,
+        state,
         calls: 0,
         result: Type::Bool,
         loops: vec![],
