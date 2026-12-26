@@ -401,7 +401,7 @@ fn type_argument(calculated: &go::Type, operands: &[go::Expr]) -> Option<go::Typ
     let is_literal = |operand: &go::Expr| {
         matches!(
             operand,
-            go::Expr::Integer { .. } | go::Expr::Named(_) | go::Expr::Float(_)
+            go::Expr::Integer { .. } | go::Expr::Named(_) | go::Expr::Float(_) | go::Expr::Byte(_)
         )
     };
     let is_untyped = operands.iter().all(is_literal);
@@ -456,6 +456,7 @@ fn is_exact(value: &go::Expr, expected: &go::Type) -> bool {
             *expected == go::Type::Float(Float::F64)
         }
         go::Expr::Character(_) => *expected == go::Type::Rune,
+        go::Expr::Byte(_) => false,
         go::Expr::Struct { item, .. } => *expected == go::Type::Named(item.clone()),
         _ => true,
     }
@@ -601,6 +602,7 @@ fn form(source: &Expr<Type>) -> Form {
         | Kind::FloatConstant { .. }
         | Kind::Float(_)
         | Kind::Character(_)
+        | Kind::Byte(_)
         | Kind::Text(_)
         | Kind::Unit(_)
         | Kind::EmptyMap
@@ -1022,9 +1024,9 @@ impl Lowering<'_, '_> {
         }
         let type_argument = type_argument(&ty(self.support.named, calculated), &operands);
         let [left, right] = operands;
-        let helper = match (operator, &right, &type_argument) {
-            (Arithmetic::Divide(operator), go::Expr::Integer { sign, magnitude }, None)
-                if let Some(divisor) = go::Divisor::new(*sign, *magnitude) =>
+        let helper = match (operator, right.number(), &type_argument) {
+            (Arithmetic::Divide(operator), Some((sign, magnitude)), None)
+                if let Some(divisor) = go::Divisor::new(sign, magnitude) =>
             {
                 return go::Expr::Division {
                     operator,
@@ -1105,16 +1107,16 @@ impl Lowering<'_, '_> {
         value: go::Expr,
         count: go::Expr,
     ) -> go::Expr {
-        let known = match (&count, shifted) {
-            (go::Expr::Integer { sign, magnitude }, Type::Integer(integer)) => {
-                let count = go::ShiftCount::new(*integer, *sign, *magnitude);
+        let known = match (count.number(), shifted) {
+            (Some((sign, magnitude)), Type::Integer(integer)) => {
+                let count = go::ShiftCount::new(*integer, sign, magnitude);
                 count.map(|count| (count, *integer))
             }
             _ => None,
         };
-        match (known, &value) {
-            (Some((count, integer)), go::Expr::Integer { sign, magnitude })
-                if integer.holds(*sign, count.largest_constant(direction, *magnitude)) =>
+        match (known, value.number()) {
+            (Some((count, integer)), Some((sign, magnitude)))
+                if integer.holds(sign, count.largest_constant(direction, magnitude)) =>
             {
                 go::Expr::Shifted {
                     direction,
@@ -1211,14 +1213,16 @@ impl Lowering<'_, '_> {
                 }
             }
             _ => match value {
-                go::Expr::Integer { sign, magnitude } => (value, Some((sign, magnitude))),
                 go::Expr::Named(go::NamedNumber::Limit(limit)) => {
                     (value, limit.number().map(signed))
                 }
                 go::Expr::Character(character) => {
                     (value, Some((Sign::Positive, u32::from(character).into())))
                 }
-                _ => (value, None),
+                value => {
+                    let known = value.number();
+                    (value, known)
+                }
             },
         };
         let value = match (known, to) {
@@ -1259,6 +1263,7 @@ impl Lowering<'_, '_> {
             } => self.method_of_integer(*of, receiver, method),
             Kind::Float(value) => plain(go::Expr::Float(value.clone())),
             Kind::Character(value) => plain(go::Expr::Character(*value)),
+            Kind::Byte(value) => plain(go::Expr::Byte(*value)),
             Kind::Text(value) => plain(go::Expr::Text(value.clone())),
             Kind::Local(local) => plain(self.value_of(*local)),
             Kind::Unit(name) => plain(go::Expr::Constant(name.clone())),
@@ -3414,6 +3419,54 @@ mod tests {
             let lowered = function(&mut Support::default(), &program.functions[0]);
             let is_expected = matches!(&lowered.body[..], [go::Statement::Return(Some(value))] if value.to_string() == expected);
             assert!(is_expected, "{calculation}: {:?}", lowered.body);
+        }
+    }
+
+    #[test]
+    fn when_lower_with_bytes_then_returns_characters_with_their_type_where_go_has_another() {
+        let cases = [
+            ("a == b'a'", "return a == 'a'"),
+            ("a - b'0' < 10", "return sub(a, '0') < 10"),
+            ("b'a' - b'\\n' < a", "return sub[uint8]('a', '\\n') < a"),
+            ("a / b'\\x02' < 10", "return a/2 < 10"),
+            ("a << b'\\x02' < 10", "return a<<2 < 10"),
+            ("b'\\x01' << 3 < a", "return uint8('\\x01')<<3 < a"),
+            ("!b'a' < a", "return ^uint8('a') < a"),
+            ("let b = b'a'; b == a", "var b uint8 = 'a'\nreturn b == a"),
+            (
+                "Some(b'a') == None",
+                "return Some(uint8('a')) == None[uint8]()",
+            ),
+            (
+                "(b'a', a) < (a, b'b')",
+                "return 'a' < a || 'a' == a && a < 'b'",
+            ),
+            ("b'a' as u32 == 97", "return uint32('a') == 97"),
+            ("b'a' as i8 == 97", "return int8('a') == 97"),
+            (
+                "b'\\xff' as i8 == -1",
+                "return int8(itself[uint8]('\\xff')) == -1",
+            ),
+            (
+                "matches!(b'a', b'b' | b'\\'')",
+                "var value uint8 = 'a'\nreturn value == 'b' || value == '\\''",
+            ),
+            (
+                "println!(\"{} {a}\", b'a'); true",
+                "fmt.Printf(\"%d %d\\n\", uint8('a'), a)\nreturn true",
+            ),
+        ];
+        for (body, expected) in cases {
+            let source = format!("fn f(a: u8) -> bool {{ {body} }}");
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
+            let package = format!("p{}", RandomState::new().hash_one("package"));
+            let package = PackageName::Library(package.parse().unwrap());
+            let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
+            let lines = file.lines().skip_while(|line| !line.starts_with("func F("));
+            let lines = lines.skip(1).take_while(|line| *line != "}");
+            let found: Vec<&str> = lines.map(str::trim).collect();
+            let expected: Vec<&str> = expected.lines().collect();
+            assert_eq!(found, expected, "{body}");
         }
     }
 

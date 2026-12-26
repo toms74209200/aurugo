@@ -90,6 +90,22 @@ fn first_character(text: &str) -> Option<(Option<char>, &str)> {
     Some((Some(character), rest))
 }
 
+fn byte(text: &str) -> Option<u8> {
+    if let Some(digits) = text.strip_prefix("\\x") {
+        return match digits.len() {
+            2 => u8::from_str_radix(digits, 16).ok(),
+            _ => None,
+        };
+    }
+    match first_character(text)? {
+        (Some(character), "") if !text.starts_with("\\u") => {
+            let ascii = Some(character).filter(char::is_ascii);
+            ascii.and_then(|character| u8::try_from(character).ok())
+        }
+        _ => None,
+    }
+}
+
 fn character_or_lifetime(text: &str) -> Option<(Kind<'_>, &str)> {
     let after = text.strip_prefix("b'").or(text.strip_prefix('\''))?;
     let start = text.len() - after.len();
@@ -102,9 +118,11 @@ fn character_or_lifetime(text: &str) -> Option<(Kind<'_>, &str)> {
         None => after[first..].starts_with('\'').then_some(first),
     };
     if let Some(closing) = closing {
-        let kind = match (start, first_character(&after[..closing])) {
+        let inside = &after[..closing];
+        let kind = match (start, first_character(inside)) {
             (1, Some((Some(character), ""))) => Kind::Character(character),
-            _ => Kind::Unknown,
+            (1, _) => Kind::Unknown,
+            _ => byte(inside).map_or(Kind::Unknown, Kind::Byte),
         };
         return Some((kind, &text[..start + closing + 1]));
     }
@@ -224,16 +242,26 @@ mod tests {
     }
 
     #[test]
-    fn when_quoted_with_other_literals_then_returns_unknown() {
+    fn when_quoted_with_byte_then_returns_its_value() {
         let cases = [
-            r#"b"a\"b""#,
-            r##"br#"a"b"#"##,
-            r#"c"a""#,
-            r##"cr#"a"#"##,
-            "b'a'",
-            "b'\"'",
-            r"b'\''",
+            ("b'a'", 0x61),
+            ("b'\"'", 0x22),
+            ("b' '", 0x20),
+            (r"b'\''", 0x27),
+            (r"b'\\'", 0x5c),
+            (r"b'\n'", 0x0a),
+            (r"b'\0'", 0x00),
+            (r"b'\x7f'", 0x7f),
+            (r"b'\xFF'", 0xff),
         ];
+        for (text, value) in cases {
+            assert_eq!(quoted(text), Some((Kind::Byte(value), text)), "{text}");
+        }
+    }
+
+    #[test]
+    fn when_quoted_with_other_literals_then_returns_unknown() {
+        let cases = [r#"b"a\"b""#, r##"br#"a"b"#"##, r#"c"a""#, r##"cr#"a"#"##];
         for text in cases {
             assert_eq!(quoted(text), Some((Kind::Unknown, text)), "{text}");
         }
@@ -253,6 +281,12 @@ mod tests {
             r"'\a'",
             r"'\x80'",
             r"'\nn'",
+            r"b'\u{41}'",
+            r"b'\x8'",
+            r"b'\x800'",
+            r"b'\xg0'",
+            r"b'\nn'",
+            "b'é'",
             "'\\\n'",
         ];
         for text in cases {

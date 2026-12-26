@@ -78,6 +78,7 @@ fn may_have_effect(source: &Expr<Type>) -> bool {
         | Kind::Integer { .. }
         | Kind::Float(_)
         | Kind::Character(_)
+        | Kind::Byte(_)
         | Kind::Text(_)
         | Kind::Local(_) => false,
         Kind::Borrow(operand)

@@ -22,6 +22,7 @@ pub(crate) enum Kind<'a> {
         suffix: Option<&'a str>,
     },
     Character(char),
+    Byte(u8),
     Text(Text),
     Lifetime(Result<Spelling, NotInGo>),
     Keyword,

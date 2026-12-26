@@ -382,6 +382,7 @@ pub(crate) enum Kind {
         suffix: Option<String>,
     },
     Character(char),
+    Byte(u8),
     Text(String),
     Unit,
     Tuple(Box<AtLeastOne<Expr>>),
@@ -645,6 +646,7 @@ pub(crate) enum Literal {
     Integer(Number),
     Float(Float),
     Character(char),
+    Byte(u8),
 }
 
 #[derive(Debug, Clone, PartialEq)]

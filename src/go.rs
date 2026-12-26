@@ -350,6 +350,7 @@ pub(crate) enum Expr {
     Named(NamedNumber),
     Float(Decimal),
     Character(char),
+    Byte(u8),
     Text(String),
     Local(LocalName),
     Pointee(Box<Expr>),
@@ -3298,6 +3299,7 @@ impl Expr {
             | Expr::Named(_)
             | Expr::Float(_)
             | Expr::Character(_)
+            | Expr::Byte(_)
             | Expr::Text(_)
             | Expr::Local(_)
             | Expr::Constant(_)
@@ -3395,6 +3397,7 @@ impl Expr {
             !matches!(
                 part,
                 Expr::Integer { .. }
+                    | Expr::Byte(_)
                     | Expr::Named(_)
                     | Expr::Local(_)
                     | Expr::Pointee(_)
@@ -3419,6 +3422,14 @@ impl Expr {
         match self {
             Expr::Pointee(pointer) => *pointer,
             place => Expr::Pointer(Box::new(place)),
+        }
+    }
+
+    pub(crate) fn number(&self) -> Option<(Sign, u128)> {
+        match self {
+            Expr::Integer { sign, magnitude } => Some((*sign, *magnitude)),
+            Expr::Byte(value) => Some((Sign::Positive, (*value).into())),
+            _ => None,
         }
     }
 
@@ -3451,6 +3462,7 @@ impl Expr {
                     | Expr::Named(_)
                     | Expr::Float(_)
                     | Expr::Character(_)
+                    | Expr::Byte(_)
                     | Expr::Text(_)
                     | Expr::Constant(_)
                     | Expr::Not(_)
@@ -3489,6 +3501,7 @@ impl Expr {
             | Expr::Named(_)
             | Expr::Float(_)
             | Expr::Character(_)
+            | Expr::Byte(_)
             | Expr::Text(_)
             | Expr::Local(_)
             | Expr::Constant(_)
@@ -3559,6 +3572,7 @@ impl Expr {
             Expr::Bool(_)
             | Expr::Named(NamedNumber::Limit(_) | NamedNumber::UintSize)
             | Expr::Character(_)
+            | Expr::Byte(_)
             | Expr::Text(_)
             | Expr::Local(_)
             | Expr::Constant(_)
@@ -3718,6 +3732,11 @@ impl Expr {
                 write_escaped(f, '\'', &value.to_string())?;
                 f.write_str("'")
             }
+            Expr::Byte(value @ (b'\t' | b'\n' | b'\r' | b' '..=b'~')) => {
+                let character = Expr::Character((*value).into());
+                character.write(f, context, depth, place)
+            }
+            Expr::Byte(value) => write!(f, "'\\x{value:02x}'"),
             Expr::Text(value) => {
                 f.write_str("\"")?;
                 write_escaped(f, '"', value)?;
@@ -4617,6 +4636,30 @@ mod tests {
         ];
         for (value, expected) in cases {
             assert_eq!(Expr::Character(value).to_string(), expected);
+        }
+    }
+
+    #[test]
+    fn when_display_with_byte_then_returns_a_character_or_its_two_digits() {
+        let cases = [
+            (b'a', "'a'"),
+            (b' ', "' '"),
+            (b'~', "'~'"),
+            (b'\'', r"'\''"),
+            (b'\\', r"'\\'"),
+            (b'\n', r"'\n'"),
+            (b'\r', r"'\r'"),
+            (b'\t', r"'\t'"),
+            (0, r"'\x00'"),
+            (0x1f, r"'\x1f'"),
+            (0x7f, r"'\x7f'"),
+            (0xff, r"'\xff'"),
+        ];
+        for (value, expected) in cases {
+            let byte = Expr::Byte(value);
+            assert_eq!(byte.to_string(), expected);
+            assert!(byte.is_path() && byte.is_constant(), "{expected}");
+            assert_eq!(byte.clone().with_calls_for_indexes(), byte);
         }
     }
 

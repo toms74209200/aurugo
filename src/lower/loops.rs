@@ -170,7 +170,7 @@ impl Lowering<'_, '_> {
         let discard =
             (is_changed && !is_read).then(|| go::Statement::Discard(go::Expr::Local(name.clone())));
         let ty = ty(self.support.named, counted);
-        let from_zero = matches!(start, go::Expr::Integer { magnitude: 0, .. });
+        let from_zero = matches!(start.number(), Some((_, 0)));
         if let (Limit::Excluded, true) = (limit, from_zero) {
             let clause = go::Clause::Range {
                 variable: (is_read || is_changed).then_some(name),
@@ -188,10 +188,10 @@ impl Lowering<'_, '_> {
                 (counter, Some(go::Statement::Var { name, ty, init }))
             }
         };
-        let limit = match (limit, &end, counted) {
+        let limit = match (limit, end.number(), counted) {
             (Limit::Excluded, ..) => go::CountLimit::Excluded,
-            (Limit::Included, go::Expr::Integer { sign, magnitude }, Type::Integer(integer))
-                if *sign == Sign::Negative || *magnitude < integer.largest_on_every_platform() =>
+            (Limit::Included, Some((sign, magnitude)), Type::Integer(integer))
+                if sign == Sign::Negative || magnitude < integer.largest_on_every_platform() =>
             {
                 go::CountLimit::Included
             }
@@ -582,6 +582,39 @@ mod tests {
         ];
         for (body, expected) in cases {
             let source = format!("fn g(a: u8) -> u8 {{ a }} fn f(a: u8, mut b: u8) {{ {body} }}");
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
+            let package = format!("p{}", RandomState::new().hash_one("package"));
+            let package = PackageName::Library(package.parse().unwrap());
+            let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
+            let lines = file.lines().skip_while(|line| !line.starts_with("func F("));
+            let lines = lines.skip(1).take_while(|line| *line != "}");
+            let found: Vec<&str> = lines.map(str::trim).collect();
+            let expected: Vec<&str> = expected.lines().map(str::trim).collect();
+            assert_eq!(found, expected, "{body}");
+        }
+    }
+
+    #[test]
+    fn when_counted_with_bytes_then_returns_them_with_their_type_at_the_start() {
+        let cases = [
+            (
+                "for i in b'a'..=b'z' {}",
+                "for i := uint8('a'); i <= 'z'; i++ {
+                }",
+            ),
+            (
+                "for i in b'\\0'..b'a' {}",
+                "for range uint8('a') {
+                }",
+            ),
+            (
+                "for i in a..=b'\\xff' {}",
+                "for i, more := a, true; more && i <= '\\xff'; i, more = i+1, i < '\\xff' {
+                }",
+            ),
+        ];
+        for (body, expected) in cases {
+            let source = format!("fn f(a: u8) {{ {body} }}");
             let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
             let package = format!("p{}", RandomState::new().hash_one("package"));
             let package = PackageName::Library(package.parse().unwrap());

@@ -1844,6 +1844,10 @@ impl<'a> Inference<'a> {
                 ty: Inferred::Value(Value::Char),
                 kind: Kind::Character(*value),
             }),
+            syntax::Kind::Byte(value) => Ok(Expr {
+                ty: Inferred::Value(Value::Integer(Integer::U8)),
+                kind: Kind::Byte(*value),
+            }),
             syntax::Kind::Text(value) => Ok(Expr {
                 ty: Inferred::Value(Value::Str),
                 kind: Kind::Text(value.clone()),

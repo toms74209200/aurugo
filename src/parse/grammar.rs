@@ -10,7 +10,7 @@ use crate::parse::combinator::{
 };
 use crate::parse::format::format;
 use crate::parse::token::{
-    BRACKETS, character, closing, enclosed, end, float, inner_attribute, integer, keyword,
+    BRACKETS, byte, character, closing, enclosed, end, float, inner_attribute, integer, keyword,
     keyword_among, label, lifetime, line, name, other_than, outer, own, position, string, symbol,
     word,
 };
@@ -1206,7 +1206,11 @@ fn literal(input: Input<'_>) -> Parsed<'_, Literal> {
             }),
         }
     });
-    let literal = either((number, map(character, Literal::Character)));
+    let literal = either((
+        number,
+        map(character, Literal::Character),
+        map(byte, Literal::Byte),
+    ));
     expecting("a literal", literal)(input)
 }
 
@@ -2035,9 +2039,12 @@ fn unary(named: Rule<Kind>, operand: Rule<Expr>, input: Input<'_>) -> Parsed<'_,
         }),
         left,
     ));
-    let literal = either((
+    let bool = either((
         map(keyword("true"), |()| Kind::Bool(true)),
         map(keyword("false"), |()| Kind::Bool(false)),
+    ));
+    let literal = either((
+        bool,
         map(integer, |(magnitude, suffix)| Kind::Integer {
             magnitude,
             suffix,
@@ -2047,6 +2054,7 @@ fn unary(named: Rule<Kind>, operand: Rule<Expr>, input: Input<'_>) -> Parsed<'_,
             suffix,
         }),
         map(character, Kind::Character),
+        map(byte, Kind::Byte),
         map(string, Kind::Text),
     ));
     let kind = either((literal, with_block, named));

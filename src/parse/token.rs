@@ -139,6 +139,14 @@ pub(crate) fn character(input: Input<'_>) -> Parsed<'_, char> {
     character(input)
 }
 
+pub(crate) fn byte(input: Input<'_>) -> Parsed<'_, u8> {
+    let byte = token("a byte", |token| match token.kind {
+        Kind::Byte(byte) => Some(byte),
+        _ => None,
+    });
+    byte(input)
+}
+
 pub(crate) fn string(input: Input<'_>) -> Parsed<'_, String> {
     let string = token("a string", |token| match &token.kind {
         Kind::Text(text) => Some(text.value.clone()),
@@ -316,6 +324,16 @@ mod tests {
             let character = character(Input::new(&tokens));
             let character = character.ok().map(|(character, _)| character);
             assert_eq!(character, expected, "{source}");
+        }
+    }
+
+    #[test]
+    fn when_byte_with_tokens_then_returns_its_value() {
+        let cases = [("b'\\n'", Some(b'\n')), ("'a'", None), ("b", None)];
+        for (source, expected) in cases {
+            let tokens = lex(source);
+            let byte = byte(Input::new(&tokens)).ok().map(|(byte, _)| byte);
+            assert_eq!(byte, expected, "{source}");
         }
     }
 

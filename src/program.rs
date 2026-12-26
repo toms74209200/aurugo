@@ -1,5 +1,6 @@
 use std::cmp::Ordering;
 use std::collections::{BTreeSet, HashSet};
+use std::hash::{Hash, Hasher};
 use std::rc::Rc;
 
 use crate::at_least_one::AtLeastOne;
@@ -826,6 +827,7 @@ pub(crate) enum Kind<T, I = Integer> {
     },
     Float(Decimal),
     Character(char),
+    Byte(u8),
     Text(String),
     Local(LocalId),
     Borrow(Box<Expr<T, I>>),
@@ -1117,19 +1119,43 @@ pub(crate) enum Constant {
     Unit(ExportedName),
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub(crate) struct Number {
-    pub(crate) sign: Sign,
-    pub(crate) magnitude: u128,
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum Number {
+    Digits { sign: Sign, magnitude: u128 },
+    Byte(u8),
+}
+
+impl Number {
+    fn value(self) -> (Sign, u128) {
+        match self {
+            Number::Digits { sign, magnitude } => (sign, magnitude),
+            Number::Byte(value) => (Sign::Positive, value.into()),
+        }
+    }
+}
+
+impl PartialEq for Number {
+    fn eq(&self, other: &Self) -> bool {
+        self.value() == other.value()
+    }
+}
+
+impl Eq for Number {}
+
+impl Hash for Number {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.value().hash(state);
+    }
 }
 
 impl Ord for Number {
     fn cmp(&self, other: &Self) -> Ordering {
-        match (self.sign, other.sign) {
-            (Sign::Positive, Sign::Positive) => self.magnitude.cmp(&other.magnitude),
+        let ((sign, magnitude), (sign_of_other, other)) = (self.value(), other.value());
+        match (sign, sign_of_other) {
+            (Sign::Positive, Sign::Positive) => magnitude.cmp(&other),
             (Sign::Positive, Sign::Negative) => Ordering::Greater,
             (Sign::Negative, Sign::Positive) => Ordering::Less,
-            (Sign::Negative, Sign::Negative) => other.magnitude.cmp(&self.magnitude),
+            (Sign::Negative, Sign::Negative) => other.cmp(&magnitude),
         }
     }
 }
@@ -1833,6 +1859,7 @@ impl<T, I> Expr<T, I> {
             | Kind::FloatConstant { .. }
             | Kind::Float(_)
             | Kind::Character(_)
+            | Kind::Byte(_)
             | Kind::Text(_)
             | Kind::Local(_)
             | Kind::Unit(_)
@@ -2008,6 +2035,7 @@ impl<T, I> Expr<T, I> {
             },
             Kind::Float(value) => Kind::Float(value),
             Kind::Character(value) => Kind::Character(value),
+            Kind::Byte(value) => Kind::Byte(value),
             Kind::Text(value) => Kind::Text(value),
             Kind::Local(local) => Kind::Local(local),
             Kind::Borrow(operand) => Kind::Borrow(Box::new(operand.map(ty, integer, read))),
