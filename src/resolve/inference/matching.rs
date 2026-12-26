@@ -7,7 +7,7 @@ use crate::decimal::Decimal;
 use crate::error::{Error, Reason};
 use crate::library::Constructor;
 use crate::names::ExportedName;
-use crate::primitive::{Float, Limit, Range, Sign};
+use crate::primitive::{Float, Integer, Limit, Range, Sign};
 use crate::program::{
     Arm, Binding, Case, Constant, Constructed, Control, Ends, Inside, Kind, LastArm, Let, LocalId,
     Number, Pattern, Statement, Storage, Tried, Type,
@@ -560,6 +560,7 @@ impl Inference<'_> {
             | Kind::Integer { .. }
             | Kind::Float(_)
             | Kind::Character(_)
+            | Kind::Byte(_)
             | Kind::Text(_)
             | Kind::Local(_)
             | Kind::Unit(_) => true,
@@ -835,6 +836,11 @@ impl Inference<'_> {
                 let value = Constant::Character(*character);
                 (Value::Char, Case::Constant(value))
             }
+            syntax::PatternForm::Literal(syntax::Literal::Byte(value)) => {
+                let number = Number::Byte(*value);
+                let ty = Value::Integer(Integer::U8);
+                (ty, Case::Constant(Constant::Integer(number)))
+            }
             syntax::PatternForm::Range(range) => {
                 let (ty, range) = self.range(line, range)?;
                 (ty, Case::Range(range))
@@ -995,7 +1001,7 @@ impl Inference<'_> {
             0 => Sign::Positive,
             _ => source.sign,
         };
-        Ok((Value::OpenInteger(ty), Number { sign, magnitude }))
+        Ok((Value::OpenInteger(ty), Number::Digits { sign, magnitude }))
     }
 
     fn range(
@@ -1009,13 +1015,18 @@ impl Inference<'_> {
         };
         let (Range::From(end) | Range::To { end, .. }) = source;
         Ok(match end {
-            syntax::Literal::Integer(_) => {
+            syntax::Literal::Integer(_) | syntax::Literal::Byte(_) => {
                 let ty = Value::OpenInteger(self.unknowns.integer(None));
                 let range = source.try_map(|end| {
-                    let syntax::Literal::Integer(end) = end else {
-                        return Err(mistyped());
+                    let (of_end, end) = match end {
+                        syntax::Literal::Integer(end) => self.number(line, end)?,
+                        syntax::Literal::Byte(end) => {
+                            (Value::Integer(Integer::U8), Number::Byte(*end))
+                        }
+                        syntax::Literal::Float(_) | syntax::Literal::Character(_) => {
+                            return Err(mistyped());
+                        }
                     };
-                    let (of_end, end) = self.number(line, end)?;
                     self.coerce(line, Inferred::Value(of_end), Inferred::Value(ty))?;
                     Ok(end)
                 });
@@ -1036,7 +1047,9 @@ impl Inference<'_> {
             syntax::Literal::Character(_) => {
                 let range = source.try_map(|end| match end {
                     syntax::Literal::Character(end) => Ok(*end),
-                    syntax::Literal::Integer(_) | syntax::Literal::Float(_) => Err(mistyped()),
+                    syntax::Literal::Integer(_)
+                    | syntax::Literal::Float(_)
+                    | syntax::Literal::Byte(_) => Err(mistyped()),
                 });
                 (Value::Char, Ends::Characters(range?))
             }
@@ -1196,8 +1209,8 @@ mod tests {
     fn when_matching_with_each_pattern_then_returns_the_cases_it_covers() {
         let name = |text: &str| ExportedName::from(text);
         let integer =
-            |sign, magnitude| Case::Constant(Constant::Integer(Number { sign, magnitude }));
-        let at = |magnitude| Number {
+            |sign, magnitude| Case::Constant(Constant::Integer(Number::Digits { sign, magnitude }));
+        let at = |magnitude| Number::Digits {
             sign: Sign::Positive,
             magnitude,
         };
@@ -1330,7 +1343,7 @@ mod tests {
         let one = || {
             let sign = Sign::Positive;
             let magnitude = 1;
-            let first = Case::Constant(Constant::Integer(Number { sign, magnitude }));
+            let first = Case::Constant(Constant::Integer(Number::Digits { sign, magnitude }));
             let more = vec![];
             Box::new(Pattern::Cases(AtLeastOne { first, more }))
         };
@@ -1654,7 +1667,7 @@ mod tests {
     fn when_matching_with_alternative_of_earlier_arm_then_returns_it_once() {
         let source = "fn f(a: u8) -> u8 { match a { 0 | 1 => 0, 1 | 2 | 2 => 1, _ => 2 } }";
         let program = resolve(&parse(0, source).unwrap().items.into()).unwrap();
-        let two = Case::Constant(Constant::Integer(Number {
+        let two = Case::Constant(Constant::Integer(Number::Digits {
             sign: Sign::Positive,
             magnitude: 2,
         }));
@@ -2097,7 +2110,7 @@ mod tests {
         let one = || {
             let sign = Sign::Positive;
             let magnitude = 1;
-            Case::Constant(Constant::Integer(Number { sign, magnitude }))
+            Case::Constant(Constant::Integer(Number::Digits { sign, magnitude }))
         };
         let at_field = |name: &str| {
             vec![StoredField {
@@ -2284,7 +2297,7 @@ mod tests {
     fn when_matching_with_name_before_pattern_then_returns_both_at_one_place() {
         let integer = |magnitude| {
             let sign = Sign::Positive;
-            Case::Constant(Constant::Integer(Number { sign, magnitude }))
+            Case::Constant(Constant::Integer(Number::Digits { sign, magnitude }))
         };
         let binding = |local| Binding {
             path: vec![],
@@ -2466,6 +2479,10 @@ mod tests {
             ("0 => 1,\n1.5f32..=2f64 => 2", 3),
             ("0 => 1,\n'a'..=1.5 => 2", 3),
             ("0 => 1,\n1..='b' => 2", 3),
+            ("0 => 1,\n'a'..=b'b' => 2", 3),
+            ("0 => 1,\nb'a'..='b' => 2", 3),
+            ("0 => 1,\nb'a'..=1.5 => 2", 3),
+            ("0 => 1,\nb'a'..=98i8 => 2", 3),
             ("0 => 1,\nNone => 2", 3),
             ("0 => 1,\nOk(_) => 2", 3),
             ("0 => 1,\n(_, _) => 2", 3),

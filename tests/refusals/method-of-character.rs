@@ -1,3 +1,3 @@
-fn is_letter(a: char) -> bool {
-    a == '_' || a.is_alphabetic()
+fn letter(a: char) -> String {
+    a.to_uppercase().to_string()
 }

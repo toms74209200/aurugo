@@ -36,6 +36,16 @@ impl<Alone, With, WithTwo, A> Method<Alone, With, WithTwo, A> {
     }
 }
 
+impl<Alone: Copy, With: Copy, WithTwo: Copy, A> Method<Alone, With, WithTwo, A> {
+    pub(crate) fn borrowed(&self) -> Method<Alone, With, WithTwo, &A> {
+        match self {
+            Method::Alone(method) => Method::Alone(*method),
+            Method::With(method, argument) => Method::With(*method, argument),
+            Method::WithTwo(method, arguments) => Method::WithTwo(*method, arguments.each_ref()),
+        }
+    }
+}
+
 impl<Alone, With, WithTwo, A, E> Method<Alone, With, WithTwo, Result<A, E>> {
     pub(crate) fn transposed(self) -> Result<Method<Alone, With, WithTwo, A>, E> {
         Ok(match self {
@@ -86,6 +96,18 @@ mod tests {
         ];
         for (method, expected) in cases {
             assert_eq!(method.arguments(), expected, "{method:?}");
+        }
+    }
+
+    #[test]
+    fn when_borrowed_with_each_form_then_returns_references_to_its_arguments() {
+        let cases: [(Named<u8>, Named<&u8>); 3] = [
+            (Method::Alone('m'), Method::Alone('m')),
+            (Method::With('m', 1), Method::With('m', &1)),
+            (Method::WithTwo('m', [1, 2]), Method::WithTwo('m', [&1, &2])),
+        ];
+        for (method, expected) in cases {
+            assert_eq!(method.borrowed(), expected, "{method:?}");
         }
     }
 

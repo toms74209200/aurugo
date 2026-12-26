@@ -16,6 +16,12 @@ pub(super) enum Innermost {
     Switch,
 }
 
+fn may_reach_surrogates(start: &go::Expr, end: &go::Expr) -> bool {
+    let starts_after = matches!(start, go::Expr::Character('\u{e000}'..));
+    let ends_before = matches!(end, go::Expr::Character(..'\u{e000}'));
+    !starts_after && !ends_before
+}
+
 impl Lowering<'_, '_> {
     pub(super) fn looping(
         &mut self,
@@ -170,7 +176,7 @@ impl Lowering<'_, '_> {
         let discard =
             (is_changed && !is_read).then(|| go::Statement::Discard(go::Expr::Local(name.clone())));
         let ty = ty(self.support.named, counted);
-        let from_zero = matches!(start, go::Expr::Integer { magnitude: 0, .. });
+        let from_zero = matches!(start.number(), Some((_, 0)));
         if let (Limit::Excluded, true) = (limit, from_zero) {
             let clause = go::Clause::Range {
                 variable: (is_read || is_changed).then_some(name),
@@ -188,10 +194,13 @@ impl Lowering<'_, '_> {
                 (counter, Some(go::Statement::Var { name, ty, init }))
             }
         };
-        let limit = match (limit, &end, counted) {
+        let only_characters = (*counted == Type::Char && may_reach_surrogates(&start, &end))
+            .then(|| self.without_surrogates(&counter));
+        let limit = match (limit, end.number(), counted) {
             (Limit::Excluded, ..) => go::CountLimit::Excluded,
-            (Limit::Included, go::Expr::Integer { sign, magnitude }, Type::Integer(integer))
-                if *sign == Sign::Negative || *magnitude < integer.largest_on_every_platform() =>
+            (Limit::Included, _, Type::Char) => go::CountLimit::Included,
+            (Limit::Included, Some((sign, magnitude)), Type::Integer(integer))
+                if sign == Sign::Negative || magnitude < integer.largest_on_every_platform() =>
             {
                 go::CountLimit::Included
             }
@@ -210,8 +219,17 @@ impl Lowering<'_, '_> {
             end,
             limit,
         };
-        let body = copied.into_iter().chain(discard).chain(body);
-        (clause, body.collect())
+        let before = only_characters.into_iter().chain(copied).chain(discard);
+        (clause, before.chain(body).collect())
+    }
+
+    fn without_surrogates(&mut self, counter: &LocalName) -> go::Statement {
+        let counter = go::Expr::Local(counter.clone());
+        go::Statement::If(Box::new(go::If {
+            condition: self.unicode(go::UnicodeFunction::IsSurrogate, counter),
+            then: vec![go::Statement::Continue(None)],
+            otherwise: go::Else::Nothing,
+        }))
     }
 
     pub(super) fn switching<T>(&mut self, build: impl FnOnce(&mut Self) -> T) -> T {
@@ -592,6 +610,104 @@ mod tests {
             let expected: Vec<&str> = expected.lines().map(str::trim).collect();
             assert_eq!(found, expected, "{body}");
         }
+    }
+
+    #[test]
+    fn when_counted_with_bytes_then_returns_them_with_their_type_at_the_start() {
+        let cases = [
+            (
+                "for i in b'a'..=b'z' {}",
+                "for i := uint8('a'); i <= 'z'; i++ {
+                }",
+            ),
+            (
+                "for i in b'\\0'..b'a' {}",
+                "for range uint8('a') {
+                }",
+            ),
+            (
+                "for i in a..=b'\\xff' {}",
+                "for i, more := a, true; more && i <= '\\xff'; i, more = i+1, i < '\\xff' {
+                }",
+            ),
+        ];
+        for (body, expected) in cases {
+            let source = format!("fn f(a: u8) {{ {body} }}");
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
+            let package = format!("p{}", RandomState::new().hash_one("package"));
+            let package = PackageName::Library(package.parse().unwrap());
+            let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
+            let lines = file.lines().skip_while(|line| !line.starts_with("func F("));
+            let lines = lines.skip(1).take_while(|line| *line != "}");
+            let found: Vec<&str> = lines.map(str::trim).collect();
+            let expected: Vec<&str> = expected.lines().map(str::trim).collect();
+            assert_eq!(found, expected, "{body}");
+        }
+    }
+
+    #[test]
+    fn when_counted_with_characters_then_returns_surrogates_left_out_only_where_they_can_be() {
+        let skip = "if utf16.IsSurrogate(i) {
+                continue
+                }";
+        let cases = [
+            ("for i in 'a'..'z' {}", "for i := 'a'; i < 'z'; i++ {", ""),
+            ("for i in 'a'..='z' {}", "for i := 'a'; i <= 'z'; i++ {", ""),
+            ("for _ in 'a'..='z' {}", "for i := 'a'; i <= 'z'; i++ {", ""),
+            (
+                "for i in a..='\u{d7ff}' {}",
+                "for i := a; i <= '\u{d7ff}'; i++ {",
+                "",
+            ),
+            (
+                "for i in '\u{e000}'..a {}",
+                "for i := '\u{e000}'; i < a; i++ {",
+                "",
+            ),
+            (
+                "for i in '\u{e000}'..=char::MAX {}",
+                "for i := '\u{e000}'; i <= '\\U0010ffff'; i++ {",
+                "",
+            ),
+            ("for i in a..=b {}", "for i := a; i <= b; i++ {", skip),
+            (
+                "for i in '\u{d7ff}'..'\u{e000}' {}",
+                "for i := '\u{d7ff}'; i < '\u{e000}'; i++ {",
+                skip,
+            ),
+        ];
+        for (body, clause, skipped) in cases {
+            let source = format!("fn f(a: char, b: char) {{ {body} }}");
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
+            let package = format!("p{}", RandomState::new().hash_one("package"));
+            let package = PackageName::Library(package.parse().unwrap());
+            let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
+            let lines = file.lines().skip_while(|line| !line.starts_with("func F("));
+            let lines = lines.skip(1).take_while(|line| *line != "}");
+            let found: Vec<&str> = lines.map(str::trim).collect();
+            let expected = [clause].into_iter().chain(skipped.lines()).chain(["}"]);
+            let expected: Vec<&str> = expected.map(str::trim).collect();
+            assert_eq!(found, expected, "{body}");
+        }
+    }
+
+    #[test]
+    fn when_counted_with_changed_character_then_returns_surrogates_left_out_before_its_copy() {
+        let source = "fn f(a: char) { for mut c in a..=a { c = 'b'; c; } }";
+        let program = resolve(&parse(0, source).unwrap().items.into()).unwrap();
+        let package = format!("p{}", RandomState::new().hash_one("package"));
+        let package = PackageName::Library(package.parse().unwrap());
+        let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
+        let expected = "
+\tfor next := a; next <= a; next++ {
+\t\tif utf16.IsSurrogate(next) {
+\t\t\tcontinue
+\t\t}
+\t\tvar c rune = next
+\t\tc = 'b'
+";
+        assert!(file.contains(expected), "{file}");
+        assert!(file.contains("\nimport \"unicode/utf16\"\n"), "{file}");
     }
 
     #[test]

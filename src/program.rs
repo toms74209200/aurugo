@@ -1,8 +1,10 @@
 use std::cmp::Ordering;
 use std::collections::{BTreeSet, HashSet};
+use std::hash::{Hash, Hasher};
 use std::rc::Rc;
 
 use crate::at_least_one::AtLeastOne;
+use crate::chars::{Case as LetterCase, CharFunction};
 use crate::decimal::Decimal;
 use crate::floats::{FloatConstant, FloatMethod};
 use crate::integers::{IntegerConstant, IntegerMethod};
@@ -750,6 +752,7 @@ pub(crate) enum Change<T, I = Integer> {
     Push(Expr<T, I>),
     Insert { key: Expr<T, I>, value: Expr<T, I> },
     Remove(Expr<T, I>),
+    ToAscii(LetterCase),
     Call(ChangingCall<T, I>),
 }
 
@@ -810,6 +813,10 @@ pub(crate) enum Kind<T, I = Integer> {
         constant: FloatConstant,
         of: Float,
     },
+    CharFunction {
+        first: Box<Expr<T, I>>,
+        function: CharFunction<Box<Expr<T, I>>>,
+    },
     IntegerMethod {
         of: I,
         receiver: Box<Expr<T, I>>,
@@ -826,6 +833,7 @@ pub(crate) enum Kind<T, I = Integer> {
     },
     Float(Decimal),
     Character(char),
+    Byte(u8),
     Text(String),
     Local(LocalId),
     Borrow(Box<Expr<T, I>>),
@@ -1117,19 +1125,43 @@ pub(crate) enum Constant {
     Unit(ExportedName),
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub(crate) struct Number {
-    pub(crate) sign: Sign,
-    pub(crate) magnitude: u128,
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum Number {
+    Digits { sign: Sign, magnitude: u128 },
+    Byte(u8),
+}
+
+impl Number {
+    fn value(self) -> (Sign, u128) {
+        match self {
+            Number::Digits { sign, magnitude } => (sign, magnitude),
+            Number::Byte(value) => (Sign::Positive, value.into()),
+        }
+    }
+}
+
+impl PartialEq for Number {
+    fn eq(&self, other: &Self) -> bool {
+        self.value() == other.value()
+    }
+}
+
+impl Eq for Number {}
+
+impl Hash for Number {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.value().hash(state);
+    }
 }
 
 impl Ord for Number {
     fn cmp(&self, other: &Self) -> Ordering {
-        match (self.sign, other.sign) {
-            (Sign::Positive, Sign::Positive) => self.magnitude.cmp(&other.magnitude),
+        let ((sign, magnitude), (sign_of_other, other)) = (self.value(), other.value());
+        match (sign, sign_of_other) {
+            (Sign::Positive, Sign::Positive) => magnitude.cmp(&other),
             (Sign::Positive, Sign::Negative) => Ordering::Greater,
             (Sign::Negative, Sign::Positive) => Ordering::Less,
-            (Sign::Negative, Sign::Negative) => other.magnitude.cmp(&self.magnitude),
+            (Sign::Negative, Sign::Negative) => other.cmp(&magnitude),
         }
     }
 }
@@ -1346,6 +1378,7 @@ impl<T, I> Statement<T, I> {
                 match change {
                     Change::Push(value) | Change::Remove(value) => value.fold(found, add),
                     Change::Insert { key, value } => value.fold(key.fold(found, add), add),
+                    Change::ToAscii(_) => found,
                     Change::Call(call) => call.fold(found, add),
                 }
             }
@@ -1404,6 +1437,7 @@ impl<T, I> Statement<T, I> {
                         value: value.map(ty, integer, read),
                     },
                     Change::Remove(key) => Change::Remove(key.map(ty, integer, read)),
+                    Change::ToAscii(case) => Change::ToAscii(case),
                     Change::Call(call) => Change::Call(call.map(ty, integer, read)),
                 },
             },
@@ -1833,12 +1867,19 @@ impl<T, I> Expr<T, I> {
             | Kind::FloatConstant { .. }
             | Kind::Float(_)
             | Kind::Character(_)
+            | Kind::Byte(_)
             | Kind::Text(_)
             | Kind::Local(_)
             | Kind::Unit(_)
             | Kind::EmptyMap
             | Kind::Arguments
             | Kind::Default(_) => found,
+            Kind::CharFunction { first, function } => {
+                let arguments = function.arguments().iter();
+                arguments.fold(first.fold(found, add), |found, argument| {
+                    argument.fold(found, add)
+                })
+            }
             Kind::IntegerMethod {
                 receiver, method, ..
             } => {
@@ -1984,6 +2025,10 @@ impl<T, I> Expr<T, I> {
             },
             Kind::IntegerConstant { constant, of } => Kind::IntegerConstant { constant, of },
             Kind::FloatConstant { constant, of } => Kind::FloatConstant { constant, of },
+            Kind::CharFunction { first, function } => Kind::CharFunction {
+                first: Box::new(first.map(ty, integer, read)),
+                function: function.map(|argument| Box::new(argument.map(ty, integer, read))),
+            },
             Kind::IntegerMethod {
                 of,
                 receiver,
@@ -2008,6 +2053,7 @@ impl<T, I> Expr<T, I> {
             },
             Kind::Float(value) => Kind::Float(value),
             Kind::Character(value) => Kind::Character(value),
+            Kind::Byte(value) => Kind::Byte(value),
             Kind::Text(value) => Kind::Text(value),
             Kind::Local(local) => Kind::Local(local),
             Kind::Borrow(operand) => Kind::Borrow(Box::new(operand.map(ty, integer, read))),

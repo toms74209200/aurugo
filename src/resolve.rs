@@ -4399,11 +4399,6 @@ mod tests {
                 "std::process::ExitCode::B",
             ),
             (
-                "fn f(a: char) { for b in a..a {} }",
-                "loop over a range of",
-                "char",
-            ),
-            (
                 "fn f(a: char<u8>) {}",
                 "number of type arguments for",
                 "char",

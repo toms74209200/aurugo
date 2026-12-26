@@ -1,6 +1,7 @@
 mod args;
 mod at_least_one;
 mod characters;
+mod chars;
 mod clean_up;
 mod decimal;
 mod error;

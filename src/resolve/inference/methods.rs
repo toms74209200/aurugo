@@ -1,6 +1,7 @@
 use std::cmp::Reverse;
 
 use crate::at_least_one::AtLeastOne;
+use crate::chars::{self, Case, CharOrByte};
 use crate::error::{Error, Reason};
 use crate::floats;
 use crate::integers;
@@ -114,9 +115,10 @@ fn first<O: Ord + Copy, F>(
     }
 }
 
-enum MethodOfNumber {
+enum MethodOfPrimitive {
     Integer(integers::Declared, Unknown<Integer>),
     Float(floats::Declared, Option<Float>),
+    Char(chars::Declared),
 }
 
 impl From<OpenExpr> for Evaluated {
@@ -155,21 +157,27 @@ impl<'a> Inference<'a> {
             });
         }
         let written = self.method_by_name(line, &steps, name)?;
-        let of_number = match (steps.value, written_types) {
-            (Value::Integer(integer), []) => integers::Declared::named(name).map(|declared| {
-                MethodOfNumber::Integer(declared, self.unknowns.integer(Some(integer)))
-            }),
-            (Value::OpenInteger(of), []) => integers::Declared::named(name)
-                .map(|declared| MethodOfNumber::Integer(declared, of)),
-            (Value::Float(of), []) => floats::Declared::named(name)
-                .map(|declared| MethodOfNumber::Float(declared, Some(of))),
-            (Value::OpenFloat(_), []) => {
-                floats::Declared::named(name).map(|declared| MethodOfNumber::Float(declared, None))
-            }
+        let character = match self.unknowns.found(Inferred::Value(steps.value)) {
+            Inferred::Value(Value::Char) => Some(CharOrByte::Char),
+            Inferred::Value(Value::Integer(Integer::U8)) => Some(CharOrByte::Byte),
             _ => None,
         };
-        if let (Some(MethodOfNumber::Integer(integers::Declared::Ord(_), _)), [_, ..]) =
-            (&of_number, steps.layers.as_slice())
+        let of_char = character.and_then(|of| chars::Declared::method(name, of));
+        let of_primitive = match (steps.value, written_types) {
+            (_, []) if let Some(declared) = of_char => Some(MethodOfPrimitive::Char(declared)),
+            (Value::Integer(integer), []) => integers::Declared::named(name).map(|declared| {
+                MethodOfPrimitive::Integer(declared, self.unknowns.integer(Some(integer)))
+            }),
+            (Value::OpenInteger(of), []) => integers::Declared::named(name)
+                .map(|declared| MethodOfPrimitive::Integer(declared, of)),
+            (Value::Float(of), []) => floats::Declared::named(name)
+                .map(|declared| MethodOfPrimitive::Float(declared, Some(of))),
+            (Value::OpenFloat(_), []) => floats::Declared::named(name)
+                .map(|declared| MethodOfPrimitive::Float(declared, None)),
+            _ => None,
+        };
+        if let (Some(MethodOfPrimitive::Integer(integers::Declared::Ord(_), _)), [_, ..]) =
+            (&of_primitive, steps.layers.as_slice())
         {
             let construct = "method of a reference or a Box";
             let name = name.to_string();
@@ -182,18 +190,23 @@ impl<'a> Inference<'a> {
             _ => self.innermost(receiver.itself()),
         };
         self.on(line, receiver, |inference, receiver| {
-            match (written, of_number) {
+            match (written, of_primitive) {
                 (Some(written), _) => {
                     inference.called_on(line, method, receiver, written, arguments, expected)
                 }
-                (None, Some(MethodOfNumber::Integer(declared, of))) => {
+                (None, Some(MethodOfPrimitive::Integer(declared, of))) => {
                     let method = (declared, &method.name);
                     let called = inference.method_of_integer(method, (receiver, of), arguments)?;
                     Ok(called.into())
                 }
-                (None, Some(MethodOfNumber::Float(declared, of))) => {
+                (None, Some(MethodOfPrimitive::Float(declared, of))) => {
                     let method = (declared, &method.name);
                     let called = inference.method_of_float(method, (receiver, of), arguments)?;
+                    Ok(called.into())
+                }
+                (None, Some(MethodOfPrimitive::Char(declared))) => {
+                    let method = (declared, &method.name);
+                    let called = inference.method_of_char(method, receiver, arguments)?;
                     Ok(called.into())
                 }
                 (None, None) => {
@@ -301,6 +314,13 @@ impl<'a> Inference<'a> {
                 let receiver = Box::new(receiver);
                 let kind = Kind::StrMethod { method, receiver };
                 (Returned::Value(result), kind)
+            }
+            (Value::Char | Value::Integer(Integer::U8), name, [])
+                if let Some(case) = Case::made(name) =>
+            {
+                let place = changed(self, receiver)?;
+                let change = Change::ToAscii(case);
+                return Ok(Statement::Change { place, change }.into());
             }
             (Value::Vec(element), "push", [pushed]) => {
                 let place = changed(self, receiver)?;

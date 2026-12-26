@@ -485,16 +485,11 @@ impl<'a> Inference<'a> {
             } => {
                 let (first, last) = (self.expr(start, None)?, self.expr(end, None)?);
                 self.coerce(end.line, last.ty, first.ty)?;
-                let behind = self.unknowns.behind(first.ty);
-                let (0, Value::Integer(_) | Value::OpenInteger(_)) = behind else {
+                let (0, Value::Integer(_) | Value::OpenInteger(_) | Value::Char) =
+                    self.unknowns.behind(first.ty)
+                else {
                     let line = start.line;
-                    let reason = match behind {
-                        (0, Value::Char) => Reason::Meaning {
-                            construct: "loop over a range of",
-                            name: "char".to_string(),
-                        },
-                        _ => Reason::Types,
-                    };
+                    let reason = Reason::Types;
                     return Err(Error { line, reason });
                 };
                 self.loops.push(enclosing(End::Unit));
@@ -1700,6 +1695,7 @@ mod tests {
             ("a", "1", Integer::U8),
             ("1", "a", Integer::U8),
             ("1i64", "2", Integer::I64),
+            ("1", "b'a'", Integer::U8),
         ];
         for (start, end, expected) in cases {
             let source = format!("fn f(a: u8) {{ for i in {start}..{end} {{}} }}");
@@ -1750,6 +1746,9 @@ mod tests {
             ("\ntrue..true", 2),
             ("\nb..b", 2),
             ("a..\ntrue", 2),
+            ("'a'..\n1", 2),
+            ("'a'..\nb'b'", 2),
+            ("\n&'a'..&'b'", 2),
         ];
         for (range, line) in cases {
             let source = format!(

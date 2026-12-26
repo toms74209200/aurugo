@@ -185,6 +185,11 @@ const TEXTS: [&str; 10] = [
         ""#,
 ];
 
+const BYTE_LITERALS: [&str; 11] = [
+    r"b'\0'", r"b'\t'", r"b'\n'", "b' '", r"b'\''", "b'0'", r"b'\x41'", "b'a'", "b'z'", r"b'\x7f'",
+    r"b'\xff'",
+];
+
 const CHARACTERS: [&str; 12] = [
     r"'\0'",
     r"'\n'",
@@ -354,6 +359,30 @@ const CLASSES_OF_FLOATS: [&str; 6] = [
     "is_subnormal",
     "is_sign_positive",
     "is_sign_negative",
+];
+
+const CLASSES_OF_CHARACTERS: [&str; 7] = [
+    "is_alphabetic",
+    "is_numeric",
+    "is_alphanumeric",
+    "is_whitespace",
+    "is_uppercase",
+    "is_lowercase",
+    "is_control",
+];
+
+const CLASSES_OF_ASCII: [&str; 11] = [
+    "is_ascii",
+    "is_ascii_alphabetic",
+    "is_ascii_uppercase",
+    "is_ascii_lowercase",
+    "is_ascii_alphanumeric",
+    "is_ascii_digit",
+    "is_ascii_hexdigit",
+    "is_ascii_punctuation",
+    "is_ascii_graphic",
+    "is_ascii_whitespace",
+    "is_ascii_control",
 ];
 
 const METHODS_OF_ONE_FLOAT: [&str; 14] = [
@@ -1049,6 +1078,7 @@ enum Feature {
     Calculations,
     IntegerMethods,
     FloatMethods,
+    CharacterMethods,
     Displays,
     Guards,
     ExpectedTypes,
@@ -1056,7 +1086,7 @@ enum Feature {
 }
 
 impl Feature {
-    const ALL: [Feature; 18] = [
+    const ALL: [Feature; 19] = [
         Feature::Scopes,
         Feature::LibraryNames,
         Feature::ChosenImpls,
@@ -1071,6 +1101,7 @@ impl Feature {
         Feature::Calculations,
         Feature::IntegerMethods,
         Feature::FloatMethods,
+        Feature::CharacterMethods,
         Feature::Displays,
         Feature::Guards,
         Feature::ExpectedTypes,
@@ -1898,7 +1929,7 @@ impl Generator {
         let [least, most] = [start, end].map(|number| nearest(ty, number));
         let is_one_value = least.is_some() && least == most;
         let suffix = match ty {
-            Type::Char => String::new(),
+            Type::Char | Type::U8 => String::new(),
             _ => self.one_of(&["", &ty.in_rust()]).to_string(),
         };
         let (range, ends) = match self.below(6) {
@@ -2027,6 +2058,7 @@ impl Generator {
                 let bindings = [first].into_iter().chain(more).collect();
                 (format!("{start}({inside})"), bindings, names)
             }
+            (5, Type::U8, _) => (self.range_of_ordered(ty, &BYTE_LITERALS), vec![], names),
             (5 | 6, Type::U8 | Type::I8 | Type::I32 | Type::I64 | Type::Usize, _) => {
                 (self.range(ty), vec![], names)
             }
@@ -3497,6 +3529,16 @@ impl Generator {
                 });
                 format!("{{ {} }}", traced.join(" "))
             }
+            Feature::CharacterMethods => {
+                let types = [Type::Bool, Type::Bool, Type::Char, Type::U8, Type::I64];
+                let traced = types.map(|ty| {
+                    self.calls += 1;
+                    let (name, call) = (ty.in_names(), self.calls);
+                    let method = self.method_of_character(ty, scope, 2);
+                    format!("trace_{name}({call}, {method});")
+                });
+                format!("{{ {} {} }}", traced.join(" "), self.loop_over_characters())
+            }
             Feature::Displays => {
                 let ty = self.one_of(&Type::BASIC);
                 let typed = Literals::TypedByContext;
@@ -4796,6 +4838,68 @@ impl Generator {
             }
             _ => format!("({first}).{}()", self.one_of(&METHODS_OF_ONE_FLOAT)),
         }
+    }
+
+    fn method_of_character(&mut self, ty: Type, scope: &Scope, depth: u32) -> String {
+        let [character, byte] = [Type::Char, Type::U8].map(|of| {
+            let value = match self.below(3) {
+                0 | 1 if depth > 0 => self.method_of_character(of, scope, depth - 1),
+                _ => self.leaf(of, Literals::TypedByContext, scope),
+            };
+            format!("{{ let value: {} = {value}; value }}", of.in_rust())
+        });
+        let radix = self.one_of(&[2, 8, 10, 16, 16, 36, 36, 37]);
+        let (letter, other) = (self.one_of(&CHARACTERS), self.one_of(&BYTE_LITERALS));
+        match (ty, self.below(4)) {
+            (Type::Bool, 0) => {
+                format!("({character}).{}()", self.one_of(&CLASSES_OF_CHARACTERS))
+            }
+            (Type::Bool, 1) => {
+                let (written, value) = self.one_of(&[("char", &character), ("u8", &byte)]);
+                let class = self.one_of(&CLASSES_OF_ASCII);
+                format!("{written}::{class}(&({value}))")
+            }
+            (Type::Bool, 2) => match self.below(2) {
+                0 => format!("({character}).eq_ignore_ascii_case(&{letter})"),
+                _ => format!("({byte}).eq_ignore_ascii_case(&{other})"),
+            },
+            (Type::Bool, _) => format!("({character}).is_digit({radix})"),
+            (Type::Char, 0) => format!("char::from({byte})"),
+            (Type::Char, 1) => {
+                let number = self.one_of(&["0", "0x41", "0xd7ff", "0xd800", "0x10_ffff", "!0"]);
+                format!("char::from_u32({number} ^ ({byte}) as u32).unwrap_or({character})")
+            }
+            (Type::Char, 2) => {
+                format!("char::from_digit(({byte}) as u32, {radix}).unwrap_or({character})")
+            }
+            (Type::Char, _) => self.in_another_case(&character),
+            (Type::U8, _) => self.in_another_case(&byte),
+            (_, 0) => format!("(({character}).len_utf8() as i64)"),
+            (_, 1) => format!("(({character}).len_utf16() as i64)"),
+            (_, 2) => format!("(u32::from({character}) as i64)"),
+            _ => format!("(({character}).to_digit({radix}).unwrap_or(99) as i64)"),
+        }
+    }
+
+    fn in_another_case(&mut self, value: &str) -> String {
+        let to_ascii = self.one_of(&["ascii_uppercase", "ascii_lowercase"]);
+        match self.below(2) {
+            0 => format!("({value}).to_{to_ascii}()"),
+            _ => format!("{{ let mut value = {value}; value.make_{to_ascii}(); value }}"),
+        }
+    }
+
+    fn loop_over_characters(&mut self) -> String {
+        let ends = [r"'\u{d7fe}'", r"'\u{d7ff}'", r"'\u{e000}'", r"'\u{e001}'"];
+        let [first, last] = [(); 2].map(|()| self.one_of(&ends));
+        let range = match self.below(3) {
+            0 => format!("{first}..{last}"),
+            1 => format!("{first}..={last}"),
+            _ => r"'\u{10fffd}'..=char::MAX".to_string(),
+        };
+        self.calls += 1;
+        let (call, change) = (self.calls, self.one_of(&["", "one = 'a'; "]));
+        format!("for mut one in {range} {{ {change}trace_i64({call}, one as i64); }}")
     }
 
     fn mask(&mut self, ty: Type, literals: Literals) -> String {
@@ -6142,6 +6246,7 @@ impl Generator {
                 let depth = self.below(4) as u32;
                 self.chain(depth)
             }
+            Type::U8 if self.below(3) == 0 => self.one_of(&BYTE_LITERALS).to_string(),
             Type::U8 | Type::Usize => format!("{}{suffix}", self.one_of(&[0, 1, 2, 3, 100])),
             Type::I32 => {
                 let suffix = self.one_of(&["", "", &suffix]);

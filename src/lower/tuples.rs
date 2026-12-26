@@ -11,7 +11,11 @@ use crate::program::{Expr, Kind, Storage, StoredField, Type};
 
 pub(super) fn is_read_in_place(source: &Expr<Type>) -> bool {
     match &source.kind {
-        Kind::Local(_) | Kind::Integer { .. } | Kind::Character(_) | Kind::Text(_) => true,
+        Kind::Local(_)
+        | Kind::Integer { .. }
+        | Kind::Character(_)
+        | Kind::Byte(_)
+        | Kind::Text(_) => true,
         Kind::Field {
             receiver: inside, ..
         }

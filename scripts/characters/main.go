@@ -82,7 +82,8 @@ func main() {
 	from, to := []rune{}, []rune{}
 	for r := range rune(unicode.MaxRune + 1) {
 		isInvisible := unicode.In(r, unicode.White_Space, unicode.Cc, unicode.Cf,
-			unicode.Other_Default_Ignorable_Code_Point, unicode.Variation_Selector)
+			unicode.Other_Default_Ignorable_Code_Point, unicode.Variation_Selector,
+			unicode.Noncharacter_Code_Point)
 		isVisibleFormat := unicode.Is(unicode.Prepended_Concatenation_Mark, r)
 		if r == ' ' || isVisibleFormat || !isInvisible && !slices.Contains(blankWithoutProperty, r) {
 			continue

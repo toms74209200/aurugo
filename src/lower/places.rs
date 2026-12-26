@@ -2,6 +2,7 @@ use std::slice;
 
 use crate::go;
 use crate::lower::changes::Moment;
+use crate::lower::chars::to_ascii;
 use crate::lower::generics::Applied;
 use crate::lower::statements::Destination;
 use crate::lower::{Lifted, Lowering, boxed, converted, inside_box, member, name_of_value, ty};
@@ -173,6 +174,18 @@ impl Lowering<'_, '_> {
                 let changed = go::Statement::Call {
                     callee: go::Callee::Delete,
                     arguments: vec![go::Expr::from(&opened.target), key],
+                };
+                (reached.before, opened, changed)
+            }
+            Change::ToAscii(case) => {
+                let steps = self.evaluated(place);
+                let reached = self.reached(place, steps, Vec::new(), &[]);
+                let reached = self.without_calls(reached);
+                let opened = self.opened(place, reached.steps);
+                let read = go::Expr::from(&opened.target);
+                let changed = go::Statement::Assign {
+                    place: opened.target.clone(),
+                    value: self.helped(to_ascii(*case), None, vec![read]),
                 };
                 (reached.before, opened, changed)
             }
@@ -854,6 +867,47 @@ mod tests {
         for (body, expected) in cases {
             let source = format!(
                 "use std::collections::HashMap; fn c(a: usize) -> usize {{ a }} fn f(mut v: Vec<Vec<usize>>, mut m: HashMap<usize, usize>, mut n: Vec<HashMap<usize, usize>>, mut a: usize, mut t: String) {{ {body} }}"
+            );
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
+            let package = format!("p{}", RandomState::new().hash_one("package"));
+            let package = PackageName::Library(package.parse().unwrap());
+            let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
+            let lines = file.lines().skip_while(|line| !line.starts_with("func F("));
+            let lines = lines.skip(1).take_while(|line| *line != "}");
+            let found: Vec<&str> = lines.map(str::trim).collect();
+            let expected: Vec<&str> = expected.lines().map(str::trim).collect();
+            assert_eq!(found, expected, "{body}");
+        }
+    }
+
+    #[test]
+    fn when_change_with_letter_made_uppercase_then_returns_it_read_and_stored() {
+        let cases = [
+            ("c.make_ascii_uppercase();", "c = toASCIIUppercase(c)"),
+            ("c.make_ascii_lowercase();", "c = toASCIILowercase(c)"),
+            ("r.make_ascii_uppercase();", "*r = toASCIIUppercase(*r)"),
+            ("(*r).make_ascii_uppercase();", "*r = toASCIIUppercase(*r)"),
+            (
+                "v[a].make_ascii_uppercase();",
+                "v[a] = toASCIIUppercase(v[a])",
+            ),
+            (
+                "v[d(a)].make_ascii_uppercase();",
+                "var index uint = D(a)
+                v[index] = toASCIIUppercase(v[index])",
+            ),
+            (
+                "s.e.c.make_ascii_uppercase();",
+                "var value E = s.E.Get()
+                value.C = toASCIIUppercase(value.C)
+                s.E = NewBox(value)",
+            ),
+        ];
+        for (body, expected) in cases {
+            let source = format!(
+                "struct E {{ d: Option<&'static S>, c: char }} struct S {{ e: E }}
+                fn d(a: usize) -> usize {{ a }}
+                fn f(mut c: char, r: &mut char, mut v: Vec<u8>, mut s: S, a: usize) {{ {body} }}"
             );
             let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
             let package = format!("p{}", RandomState::new().hash_one("package"));

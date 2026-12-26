@@ -972,6 +972,7 @@ impl Lowering<'_, '_> {
                 | go::Expr::Named(_)
                 | go::Expr::Float(_)
                 | go::Expr::Character(_)
+                | go::Expr::Byte(_)
                 | go::Expr::Struct { .. },
                 _,
             )
@@ -1336,9 +1337,9 @@ fn within<End>(
 }
 
 fn number(value: &Number) -> go::Expr {
-    go::Expr::Integer {
-        sign: value.sign,
-        magnitude: value.magnitude,
+    match *value {
+        Number::Digits { sign, magnitude } => go::Expr::Integer { sign, magnitude },
+        Number::Byte(value) => go::Expr::Byte(value),
     }
 }
 
@@ -2545,6 +2546,43 @@ mod tests {
         ];
         for (subject, arms, expected) in cases {
             let source = format!("fn f(a: char) -> u8 {{ match {subject} {{ {arms} }} }}");
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
+            let package = format!("p{}", RandomState::new().hash_one("package"));
+            let package = PackageName::Library(package.parse().unwrap());
+            let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
+            assert!(file.contains(expected), "{arms}: {file}");
+        }
+    }
+
+    #[test]
+    fn when_matching_with_opposite_numbers_then_returns_both() {
+        let source = "fn f(a: i8) -> u8 { match a { 5 => 1, -5 => 2, _ => 3 } }";
+        let program = resolve(&parse(0, source).unwrap().items.into()).unwrap();
+        let package = format!("p{}", RandomState::new().hash_one("package"));
+        let package = PackageName::Library(package.parse().unwrap());
+        let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
+        let expected = "\tcase 5:\n\t\treturn 1\n\tcase -5:\n\t\treturn 2\n";
+        assert!(file.contains(expected), "{file}");
+    }
+
+    #[test]
+    fn when_matching_with_bytes_then_returns_each_value_once_as_it_is_written_first() {
+        let cases = [
+            (
+                "b'a' | 97 | b'\\n' => 1, 0x61 | 10 | 98 | b'b' => 2, _ => 3",
+                "switch a {\n\tcase 'a', '\\n':\n\t\treturn 1\n\tcase 98:\n",
+            ),
+            (
+                "b'a'..=b'z' | b'_' => 1, _ => 2",
+                "switch {\n\tcase a >= 'a' && a <= 'z', a == '_':\n",
+            ),
+            (
+                "b'\\x80'..=255 => 1, 1..b'a' => 2, _ => 3",
+                "switch {\n\tcase a >= '\\x80' && a <= 255:\n\t\treturn 1\n\tcase a >= 1 && a < 'a':\n",
+            ),
+        ];
+        for (arms, expected) in cases {
+            let source = format!("fn f(a: u8) -> u8 {{ match a {{ {arms} }} }}");
             let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
             let package = format!("p{}", RandomState::new().hash_one("package"));
             let package = PackageName::Library(package.parse().unwrap());
