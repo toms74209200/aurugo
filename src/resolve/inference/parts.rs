@@ -1,0 +1,245 @@
+use crate::error::{Error, Reason};
+use crate::primitive::{Extent, Integer, Range, Sign};
+use crate::program::{Cut, Expr, Kind, PartOf};
+use crate::resolve::inference::{Inference, OpenExpr};
+use crate::resolve::unknowns::{Inferred, Value};
+use crate::syntax;
+
+impl Inference<'_> {
+    pub(super) fn part(
+        &mut self,
+        line: usize,
+        receiver: &syntax::Expr,
+        extent: &Extent<Box<syntax::Expr>>,
+    ) -> Result<OpenExpr, Error> {
+        let receiver = self.receiver(receiver)?;
+        let receiver = self.innermost(receiver.itself());
+        let (_, value) = self.unknowns.behind(receiver.ty);
+        let Some((of, ty)) = self.unsized_in(Inferred::Value(value)) else {
+            let reason = Reason::Types;
+            return Err(Error { line, reason });
+        };
+        let kind = match extent {
+            Extent::Whole => receiver.kind,
+            Extent::Within(range) => {
+                let cut = self.cut(range)?;
+                let receiver = Box::new(receiver);
+                Kind::Part { of, receiver, cut }
+            }
+        };
+        Ok(Expr { ty, kind })
+    }
+
+    pub(super) fn unsized_in(&self, ty: Inferred) -> Option<(PartOf, Inferred)> {
+        let (of, value) = match self.unknowns.found(ty) {
+            Inferred::Value(Value::Vec(element) | Value::Slice(element)) => {
+                (PartOf::Elements, Value::Slice(element))
+            }
+            Inferred::Value(Value::Str | Value::String) => (PartOf::Text, Value::Str),
+            _ => return None,
+        };
+        Some((of, Inferred::Value(value)))
+    }
+
+    fn cut(&mut self, range: &Range<Box<syntax::Expr>>) -> Result<Cut<Box<OpenExpr>>, Error> {
+        let usize = Inferred::Value(Value::USIZE);
+        Ok(match range.try_map(|end| self.typed(end, usize))? {
+            Range::From(start) => Cut::From(Box::new(start)),
+            Range::To { start, limit, end } => {
+                let start = start.unwrap_or_else(|| Expr {
+                    ty: usize,
+                    kind: Kind::Integer {
+                        ty: self.unknowns.integer(Some(Integer::Usize)),
+                        sign: Sign::Positive,
+                        magnitude: 0,
+                    },
+                });
+                Cut::Between([start, end].map(Box::new), limit)
+            }
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::error::{Error, Reason};
+    use crate::parse::parse;
+    use crate::resolve::resolve;
+
+    #[test]
+    fn when_part_with_each_receiver_then_returns_a_slice_of_its_elements() {
+        let cases = [
+            "&v[..]",
+            "&v[1..]",
+            "&v[..n]",
+            "&v[n..=2]",
+            "&m[1..]",
+            "&(*m)[..]",
+            "&b[1..]",
+            "&r[0][..=1]",
+            "match r.first() { Some(q) => &q[..=1], None => s }",
+            "&s[1..]",
+            "&s[1..][..][..2]",
+            "&t.v[n - 1..n + 1]",
+            "&t.w[0][n..]",
+            "&t.w[1..][0]",
+            "if n > 1 { &v[1..] } else { s }",
+            "if n > 1 { v } else { &v[1..] }",
+            "match n { 0 => &v[..], _ => &v[..1] }",
+            "&v[w.len()..]",
+            "{ let i = 0; let j = i; let k: usize = i; &v[j..] }",
+        ];
+        for value in cases {
+            for (element, is_resolved) in [("u8", true), ("bool", false)] {
+                let source = format!(
+                    "struct T {{ v: Vec<u8>, w: Vec<Vec<u8>> }}
+                    fn f<'a>(v: &'a Vec<u8>, m: &'a mut Vec<u8>, b: &'a Box<Vec<u8>>, r: &'a [&'a Vec<u8>], s: &'a [u8], t: &'a T, w: &[bool], n: usize) -> &'a [{element}] {{ {value} }}"
+                );
+                let program = resolve(&parse(0, &source).unwrap().items.into());
+                assert_eq!(
+                    program.is_ok(),
+                    is_resolved,
+                    "{value} of {element}: {program:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn when_part_with_text_then_returns_a_text() {
+        let cases = [
+            "&s[..]",
+            "&s[1..]",
+            "&s[n..=2]",
+            "&t[..n]",
+            "&(*t)[..n]",
+            "&m[1..]",
+            "&b[1..]",
+            "&(**b)[1..]",
+            "&w[0][1..][..][..2]",
+            "&\"ab\"[1..]",
+            "match w.first() { Some(q) => &(**q)[..=1], None => s }",
+            "if n > 1 { s } else { &t[1..] }",
+        ];
+        for value in cases {
+            for (ty, is_resolved) in [("str", true), ("[u8]", false)] {
+                let source = format!(
+                    "fn f<'a>(s: &'a String, t: &'a str, m: &'a mut String, b: &'a Box<String>, w: &'a [&'a str], n: usize) -> &'a {ty} {{ {value} }}"
+                );
+                let program = resolve(&parse(0, &source).unwrap().items.into());
+                assert_eq!(program.is_ok(), is_resolved, "{value} as {ty}: {program:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn when_unsized_in_with_dereferenced_value_then_returns_a_reference_to_it() {
+        let cases = [
+            ("&*s", "&str"),
+            ("&**t", "&str"),
+            ("&***b", "&str"),
+            ("&**b", "&String"),
+            ("&*t", "&String"),
+            ("&**m", "&str"),
+            ("&*u", "&str"),
+            ("&**v", "&[u8]"),
+            ("&*v", "&Vec<u8>"),
+            ("&*w", "&[u8]"),
+            ("&**n", "&u8"),
+        ];
+        for (value, expected) in cases {
+            for ty in ["&str", "&String", "&[u8]", "&Vec<u8>", "&u8"] {
+                let written = ty.replace('&', "&'a ");
+                let source = format!(
+                    "fn f<'a>(s: String, t: &'a String, b: &'a Box<String>, m: &'a mut String, u: &'a str, v: &'a Vec<u8>, w: &'a [u8], n: &'a Box<u8>) -> {written} {{ {value} }}"
+                );
+                let program = resolve(&parse(0, &source).unwrap().items.into());
+                let is_coerced = [("&String", "&str"), ("&Vec<u8>", "&[u8]")];
+                let is_resolved = ty == expected || is_coerced.contains(&(expected, ty));
+                assert_eq!(program.is_ok(), is_resolved, "{value} as {ty}: {program:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn when_part_with_mutable_borrow_then_returns_the_type_with_its_line() {
+        let cases = [
+            ("[_]", "&mut v[1..];"),
+            ("[_]", "&mut v[..];"),
+            ("[_]", "&mut v[1..][..2];"),
+            ("[_]", "let ref mut a = v[1..];"),
+            ("str", "&mut s[1..];"),
+            ("str", "&mut s[..];"),
+        ];
+        for (name, body) in cases {
+            let source = format!("fn f(mut v: Vec<u8>, mut s: String) {{\n{body} }}");
+            let construct = "mutable reference to";
+            let name = name.to_string();
+            let reason = Reason::Meaning { construct, name };
+            let expected = Err(Error { line: 2, reason });
+            let program = resolve(&parse(0, &source).unwrap().items.into());
+            assert_eq!(program, expected, "{body}");
+        }
+    }
+
+    #[test]
+    fn when_part_with_change_then_returns_whether_its_receiver_can_be_changed() {
+        let cases = [
+            ("v[1..].reverse();", None),
+            ("v[..][..=1].swap(0, 1);", None),
+            ("v[1..][0] = 1;", None),
+            ("w[..1][0].push(1);", None),
+            ("&mut w[..1][0];", None),
+            ("g(&mut w)[1..].reverse();", None),
+            (
+                "v.clone()[1..].reverse();",
+                Some(("target of the method", "reverse")),
+            ),
+            (
+                "v.clone()[..].reverse();",
+                Some(("target of the method", "reverse")),
+            ),
+            (
+                "v.clone()[1..][0] = 1;",
+                Some(("target of the operator", "=")),
+            ),
+            ("v[1..].push(1);", Some(("method of a slice", "push"))),
+        ];
+        for (body, refused) in cases {
+            let source = format!(
+                "fn g(a: &mut Vec<Vec<u8>>) -> &mut Vec<Vec<u8>> {{ a }} fn f(mut v: Vec<u8>, mut w: Vec<Vec<u8>>) {{\n{body} }}"
+            );
+            let program = resolve(&parse(0, &source).unwrap().items.into());
+            let expected = refused.map(|(construct, name)| {
+                let name = name.to_string();
+                let reason = Reason::Meaning { construct, name };
+                Error { line: 2, reason }
+            });
+            assert_eq!(program.err(), expected, "{body}");
+        }
+    }
+
+    #[test]
+    fn when_part_with_wrong_type_then_returns_its_line() {
+        let cases = [
+            "&v[\ntrue..];",
+            "&v[..\n1u8];",
+            "&v[0..=\n&n];",
+            "\n&n[1..];",
+            "\n&m[..];",
+            "\n&m[1..];",
+            "let a: &[bool] =\n&v[..];",
+            "let a: Vec<u8> =\nv[..];",
+            "v == v[..\n1.5];",
+        ];
+        for body in cases {
+            let source = format!(
+                "use std::collections::HashMap; fn f(v: Vec<u8>, m: HashMap<u8, u8>, n: usize) {{ {body} }}"
+            );
+            let reason = Reason::Types;
+            let expected = Err(Error { line: 2, reason });
+            let program = resolve(&parse(0, &source).unwrap().items.into());
+            assert_eq!(program, expected, "{body}");
+        }
+    }
+}

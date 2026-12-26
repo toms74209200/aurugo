@@ -126,7 +126,10 @@ impl Inference<'_> {
     fn separator(&mut self, inside: Slot, source: &syntax::Expr) -> Result<OpenExpr, Error> {
         let open = Inferred::Value(Value::Open(inside));
         let separator = match &source.kind {
-            syntax::Kind::Borrow(separator) if self.expects_shared(open) => {
+            syntax::Kind::Borrow(separator)
+                if self.expects_shared(open)
+                    && !matches!(separator.kind, syntax::Kind::Part { .. }) =>
+            {
                 self.typed(separator, open)?
             }
             _ => {
@@ -290,6 +293,7 @@ mod tests {
             ("d.join(&o)", "Vec<Vec<u8>>"),
             ("d.concat().concat()", "Vec<u8>"),
             ("q.join(&b)", "Vec<&String>"),
+            ("q.join(&t[1..])", "Vec<&String>"),
             ("q.concat()", "Vec<&String>"),
             ("v.to_vec()", "Vec<String>"),
             ("s.to_vec()", "Vec<String>"),

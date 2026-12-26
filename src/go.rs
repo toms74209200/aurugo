@@ -326,6 +326,38 @@ pub(crate) enum Target {
     Pointee(Box<Target>),
     Field { of: Box<Target>, field: Member },
     Element { of: Box<Target>, index: Expr },
+    Part { of: Box<Target>, cut: Cut },
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum Cut {
+    From(Expr),
+    By(HelperName, Box<[Expr; 2]>),
+}
+
+impl Cut {
+    pub(crate) fn map(self, mut change: impl FnMut(Expr) -> Expr) -> Self {
+        match self {
+            Cut::From(start) => Cut::From(change(start)),
+            Cut::By(helper, ends) => Cut::By(helper, Box::new(ends.map(change))),
+        }
+    }
+
+    pub(crate) fn part_of(self, receiver: Expr) -> Expr {
+        match self {
+            Cut::From(start) => Expr::Rest {
+                receiver: Box::new(receiver),
+                start: Box::new(start),
+            },
+            Cut::By(helper, ends) => Expr::Call {
+                callee: Callee::Helper {
+                    helper,
+                    type_argument: None,
+                },
+                arguments: std::iter::once(receiver).chain(*ends).collect(),
+            },
+        }
+    }
 }
 
 impl From<LocalName> for Target {
@@ -347,6 +379,7 @@ impl From<&Target> for Expr {
                 receiver: Box::new(Expr::from(of.as_ref())),
                 index: Box::new(index.clone()),
             },
+            Target::Part { of, cut } => cut.clone().part_of(Expr::from(of.as_ref())),
         }
     }
 }
@@ -434,6 +467,10 @@ pub(crate) enum Expr {
     Index {
         receiver: Box<Expr>,
         index: Box<Expr>,
+    },
+    Rest {
+        receiver: Box<Expr>,
+        start: Box<Expr>,
     },
     Function {
         derived: Derived,
@@ -1341,9 +1378,14 @@ impl HelperName {
     fn imports(self) -> &'static str {
         match self {
             HelperName::FormatFloat => "\nimport (\n\t\"math\"\n\t\"strconv\"\n\t\"strings\"\n)\n",
-            HelperName::Clamp | HelperName::SwapRemove | HelperName::SwapElements => {
-                "\nimport \"fmt\"\n"
-            }
+            HelperName::Clamp
+            | HelperName::SwapRemove
+            | HelperName::SwapElements
+            | HelperName::SliceOf
+            | HelperName::SliceThrough
+            | HelperName::TextOf
+            | HelperName::TextThrough => "\nimport \"fmt\"\n",
+            HelperName::CheckEdge => "\nimport (\n\t\"fmt\"\n\t\"unicode/utf8\"\n)\n",
             HelperName::FormatDecimals => "\nimport \"strconv\"\n",
             HelperName::QuietNan
             | HelperName::Abs32
@@ -1940,6 +1982,84 @@ impl HelperName {
                 "returns the element at the index, or panics if there is none.",
                 r#"[T any](values []T, index uint) T {
 	return values[index]
+}"#,
+            ),
+            HelperName::SliceFrom => (
+                "returns the elements from start, or panics if there are fewer.",
+                r#"[T any](values []T, start uint) []T {
+	return values[start:]
+}"#,
+            ),
+            HelperName::SliceOf => (
+                "returns the elements from start to before end, or panics as Rust does.",
+                r#"[T any](values []T, start, end uint) []T {
+	switch count := uint(len(values)); {
+	case start > count:
+		panic(fmt.Sprintf("range start index %d out of range for slice of length %d", start, count))
+	case end > count:
+		panic(fmt.Sprintf("range end index %d out of range for slice of length %d", end, count))
+	case start > end:
+		panic(fmt.Sprintf("slice index starts at %d but ends at %d", start, end))
+	}
+	return values[start:end:end]
+}"#,
+            ),
+            HelperName::SliceThrough => (
+                "returns the elements from start to last, or panics as Rust does.",
+                r#"[T any](values []T, start, last uint) []T {
+	if count := uint(len(values)); start <= count && last >= count {
+		panic(fmt.Sprintf("range end index %d out of range for slice of length %d", last, count))
+	}
+	return sliceOf(values, start, last+1)
+}"#,
+            ),
+            HelperName::TextFrom => (
+                "returns the text from the byte at start, or panics as Rust does.",
+                r#"(text string, start uint) string {
+	return textOf(text, start, uint(len(text)))
+}"#,
+            ),
+            HelperName::TextOf => (
+                "returns the text of the bytes from start to before end, or panics as Rust does.",
+                r#"(text string, start, end uint) string {
+	switch count := uint(len(text)); {
+	case start > count:
+		panic(fmt.Sprintf("start byte index %d is out of bounds for string of length %d", start, count))
+	case end > count:
+		panic(fmt.Sprintf("end byte index %d is out of bounds for string of length %d", end, count))
+	case start > end:
+		panic(fmt.Sprintf("byte range starts at %d but ends at %d", start, end))
+	}
+	checkEdge(text, "start", start)
+	checkEdge(text, "end", end)
+	return text[start:end]
+}"#,
+            ),
+            HelperName::TextThrough => (
+                "returns the text of the bytes from start to last, or panics as Rust does.",
+                r#"(text string, start, last uint) string {
+	if count := uint(len(text)); start <= count && last >= count {
+		if last == count {
+			checkEdge(text, "start", start)
+		}
+		panic(fmt.Sprintf("end byte index %d is out of bounds for string of length %d", last, count))
+	}
+	return textOf(text, start, last+1)
+}"#,
+            ),
+            HelperName::CheckEdge => (
+                "panics as Rust does if the index is inside a char of the text.",
+                r#"(text, edge string, index uint) {
+	if index == uint(len(text)) || utf8.RuneStart(text[index]) {
+		return
+	}
+	first := index
+	for !utf8.RuneStart(text[first]) {
+		first--
+	}
+	inside, size := utf8.DecodeRuneInString(text[first:])
+	shown := debugChar(inside, debugFormat{})
+	panic(fmt.Sprintf("%s byte index %d is not a char boundary; it is inside %s (bytes %d..%d of string)", edge, index, shown, first, first+uint(size)))
 }"#,
             ),
             HelperName::GetElement => (
@@ -3596,6 +3716,7 @@ enum Suffix<'a> {
     Unboxing,
     Derived(Derived),
     Index(&'a Expr),
+    Start(&'a Expr),
     Assertion(&'a Instance),
     TypeOfSwitch,
 }
@@ -3680,7 +3801,7 @@ impl Format {
 impl Expr {
     pub(crate) fn has_effect(&self) -> bool {
         let reads = |part: &Expr| match part {
-            Expr::Index { .. } => true,
+            Expr::Index { .. } | Expr::Rest { .. } => true,
             Expr::Call { callee, .. } => *callee == Callee::LenOfMap,
             _ => false,
         };
@@ -3695,20 +3816,25 @@ impl Expr {
         })
     }
 
-    pub(crate) fn has_index_outside_calls(&self) -> bool {
+    pub(crate) fn runs_before_indexes(&self) -> bool {
+        self.calls() || self.any(&|part| matches!(part, Expr::Rest { .. }))
+    }
+
+    pub(crate) fn checks_outside_calls(&self) -> Vec<HelperName> {
         match self {
-            Expr::Index { .. } => true,
-            Expr::Call { callee, .. } if callee.is_function() => false,
-            Expr::Formatted(_) => false,
+            Expr::Index { .. } => vec![HelperName::ElementAt],
+            Expr::Rest { .. } => vec![HelperName::SliceFrom],
+            Expr::Call { callee, .. } if callee.is_function() => Vec::new(),
+            Expr::Formatted(_) => Vec::new(),
             _ => {
-                let mut parts = self.parts().into_iter();
-                parts.any(Expr::has_index_outside_calls)
+                let parts = self.parts().into_iter();
+                parts.flat_map(Expr::checks_outside_calls).collect()
             }
         }
     }
 
-    pub(crate) fn with_calls_for_indexes(self) -> Self {
-        let changed = |part: Box<Expr>| Box::new(part.with_calls_for_indexes());
+    pub(crate) fn with_calls_for_checks(self) -> Self {
+        let changed = |part: Box<Expr>| Box::new(part.with_calls_for_checks());
         match self {
             Expr::Index { receiver, index } => Expr::Call {
                 callee: Callee::Helper {
@@ -3717,9 +3843,16 @@ impl Expr {
                 },
                 arguments: vec![*receiver, *index],
             },
+            Expr::Rest { receiver, start } => Expr::Call {
+                callee: Callee::Helper {
+                    helper: HelperName::SliceFrom,
+                    type_argument: None,
+                },
+                arguments: vec![*receiver, *start],
+            },
             Expr::Call { callee, arguments } if !callee.is_function() => {
                 let arguments = arguments.into_iter();
-                let arguments = arguments.map(Expr::with_calls_for_indexes).collect();
+                let arguments = arguments.map(Expr::with_calls_for_checks).collect();
                 Expr::Call { callee, arguments }
             }
             Expr::Bool(_)
@@ -3757,7 +3890,7 @@ impl Expr {
             } => Expr::Joined {
                 operator,
                 first: changed(first),
-                more: Box::new(more.map(Expr::with_calls_for_indexes)),
+                more: Box::new(more.map(Expr::with_calls_for_checks)),
             },
             Expr::Concatenated { left, right } => Expr::Concatenated {
                 left: changed(left),
@@ -3804,7 +3937,7 @@ impl Expr {
             Expr::Negative(inside) => Expr::Negative(changed(inside)),
             Expr::Struct { item, fields } => {
                 let fields = fields.into_iter();
-                let fields = fields.map(|(field, value)| (field, value.with_calls_for_indexes()));
+                let fields = fields.map(|(field, value)| (field, value.with_calls_for_checks()));
                 let fields = fields.collect();
                 Expr::Struct { item, fields }
             }
@@ -3814,7 +3947,7 @@ impl Expr {
             },
             Expr::Literal { ty, values } => {
                 let values = values.into_iter();
-                let values = values.map(Expr::with_calls_for_indexes).collect();
+                let values = values.map(Expr::with_calls_for_checks).collect();
                 Expr::Literal { ty, values }
             }
         }
@@ -3970,6 +4103,7 @@ impl Expr {
             Expr::Struct { fields, .. } => fields.iter().map(|(_, value)| value).collect(),
             Expr::Field { receiver, .. } => vec![receiver],
             Expr::Index { receiver, index } => vec![receiver, index],
+            Expr::Rest { receiver, start } => vec![receiver, start],
             Expr::Call {
                 callee: Callee::Value(callee),
                 arguments,
@@ -4011,6 +4145,7 @@ impl Expr {
             | Expr::Unboxed(_)
             | Expr::Literal { .. }
             | Expr::Index { .. }
+            | Expr::Rest { .. }
             | Expr::Function { .. }
             | Expr::Formatted(_)
             | Expr::DebugFormat(_)
@@ -4083,7 +4218,9 @@ impl Expr {
             (Expr::Pointee(pointer), Suffix::Field(_) | Suffix::Method(_) | Suffix::Unboxing) => {
                 pointer.write(f, Precedence::Primary, depth, place)?
             }
-            (_, Suffix::Index(_)) => self.write(f, Precedence::Primary, Depth::OUTSIDE, place)?,
+            (_, Suffix::Index(_) | Suffix::Start(_)) => {
+                self.write(f, Precedence::Primary, Depth::OUTSIDE, place)?
+            }
             _ => self.write(f, Precedence::Primary, depth, place)?,
         }
         match suffix {
@@ -4095,6 +4232,11 @@ impl Expr {
                 f.write_str("[")?;
                 index.write(f, Precedence::Lowest, depth.inside(), Place::Anywhere)?;
                 f.write_str("]")
+            }
+            Suffix::Start(start) => {
+                f.write_str("[")?;
+                start.write(f, Precedence::Lowest, depth.inside(), Place::Anywhere)?;
+                f.write_str(":]")
             }
             Suffix::Assertion(variant) => write!(f, ".({variant})"),
             Suffix::TypeOfSwitch => f.write_str(".(type)"),
@@ -4343,6 +4485,9 @@ impl Expr {
             Expr::Index { receiver, index } => {
                 receiver.write_before(f, Suffix::Index(index), depth, place)
             }
+            Expr::Rest { receiver, start } => {
+                receiver.write_before(f, Suffix::Start(start), depth, place)
+            }
             Expr::Pointer(inside) => {
                 f.write_str("&")?;
                 inside.write(f, Precedence::Unary, depth, place)
@@ -4568,7 +4713,7 @@ mod tests {
         ];
         for (expr, expected) in cases {
             assert_eq!(expr.to_string(), expected);
-            assert_eq!(expr.clone().with_calls_for_indexes(), expr);
+            assert_eq!(expr.clone().with_calls_for_checks(), expr);
             let is_path = !expected.contains(['(', '=']);
             assert_eq!(expr.is_path(), is_path, "{expected}");
         }
@@ -4659,6 +4804,10 @@ mod tests {
                 receiver: receiver(),
                 index: operand(),
             };
+            let rest = Expr::Rest {
+                receiver: receiver(),
+                start: operand(),
+            };
             let called = |callee, arguments| Expr::Call { callee, arguments };
             let written = [
                 (field, format!("{before_selector}.value")),
@@ -4668,6 +4817,7 @@ mod tests {
                     format!("{before_selector}.Get()"),
                 ),
                 (index, format!("{before_others}[{name}]")),
+                (rest, format!("{before_others}[{name}:]")),
                 (
                     called(Callee::Value(receiver()), vec![]),
                     format!("{before_others}()"),
@@ -5096,7 +5246,7 @@ mod tests {
             let byte = Expr::Byte(value);
             assert_eq!(byte.to_string(), expected);
             assert!(byte.is_path() && byte.is_constant(), "{expected}");
-            assert_eq!(byte.clone().with_calls_for_indexes(), byte);
+            assert_eq!(byte.clone().with_calls_for_checks(), byte);
         }
     }
 
@@ -5867,6 +6017,13 @@ func F() {
             (HelperName::StrictAnd, "strictAnd"),
             (HelperName::StrictOr, "strictOr"),
             (HelperName::ElementAt, "elementAt"),
+            (HelperName::SliceFrom, "sliceFrom"),
+            (HelperName::SliceOf, "sliceOf"),
+            (HelperName::SliceThrough, "sliceThrough"),
+            (HelperName::TextFrom, "textFrom"),
+            (HelperName::TextOf, "textOf"),
+            (HelperName::TextThrough, "textThrough"),
+            (HelperName::CheckEdge, "checkEdge"),
             (HelperName::GetElement, "getElement"),
             (HelperName::LastElement, "lastElement"),
             (HelperName::ContainsElement, "containsElement"),
@@ -6622,14 +6779,18 @@ func F() {
     }
 
     #[test]
-    fn when_with_calls_for_indexes_with_each_expression_then_returns_a_call_for_those_outside_calls()
-     {
+    fn when_with_calls_for_checks_with_each_expression_then_returns_a_call_for_those_outside_calls()
+    {
         let local = |name: &str| Expr::Local(Scope::default().introduce(name));
         let element = || Expr::Index {
             receiver: Box::new(local("a")),
             index: Box::new(local("b")),
         };
         let boxed = || Box::new(element());
+        let rest = |receiver| Expr::Rest {
+            receiver,
+            start: Box::new(local("b")),
+        };
         let called = |callee| Expr::Call {
             callee,
             arguments: vec![element()],
@@ -6640,6 +6801,9 @@ func F() {
         };
         let cases = [
             (element(), "elementAt(a, b)"),
+            (rest(Box::new(local("a"))), "sliceFrom(a, b)"),
+            (rest(boxed()), "sliceFrom(a[b], b)"),
+            (Expr::Not(Box::new(rest(boxed()))), "!sliceFrom(a[b], b)"),
             (local("a"), "a"),
             (Expr::Bool(true), "true"),
             (called(Callee::Len), "len(elementAt(a, b))"),
@@ -6742,7 +6906,7 @@ func F() {
             ),
         ];
         for (expr, expected) in cases {
-            assert_eq!(expr.with_calls_for_indexes().to_string(), expected);
+            assert_eq!(expr.with_calls_for_checks().to_string(), expected);
         }
     }
 

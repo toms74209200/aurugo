@@ -71,7 +71,8 @@ fn is_temporary(expr: &OpenExpr) -> bool {
             lookup: Lookup::Element,
             receiver,
             ..
-        } => is_temporary(receiver),
+        }
+        | Kind::Part { receiver, .. } => is_temporary(receiver),
         _ => true,
     }
 }
@@ -127,9 +128,9 @@ impl Inference<'_> {
                 Kind::Local(local) => self.provenance_of_local(local),
                 _ => self.provenance(operand),
             },
-            Kind::Field { receiver, .. } | Kind::Lookup { receiver, .. } => {
-                self.provenance(receiver)
-            }
+            Kind::Field { receiver, .. }
+            | Kind::Lookup { receiver, .. }
+            | Kind::Part { receiver, .. } => self.provenance(receiver),
             _ => Provenance::OWN,
         }
     }
@@ -198,9 +199,14 @@ impl Inference<'_> {
         }
         let place = self.changed(operand);
         let place = place.ok_or_else(|| unsupported("target of the operator"))?;
-        if let Inferred::Value(Value::Object(_)) = self.unknowns.found(ty) {
+        let unsupported_type = match (self.unknowns.found(ty), place.steps.last()) {
+            (Inferred::Value(Value::Object(_)), _) => Some("dyn"),
+            (_, Some(Step::Part(_))) => Some("[_]"),
+            _ => None,
+        };
+        if let Some(name) = unsupported_type {
             let construct = "mutable reference to";
-            let name = "dyn".to_string();
+            let name = name.to_string();
             let reason = Reason::Meaning { construct, name };
             return Err(Error { line, reason });
         }
@@ -304,6 +310,11 @@ impl Inference<'_> {
                     sought,
                 };
                 (before, kind)
+            }
+            Kind::Part { of, receiver, cut } => {
+                let (before, receiver) = self.rooted(line, *receiver)?;
+                let receiver = Box::new(receiver);
+                (before, Kind::Part { of, receiver, cut })
             }
             kind => (Vec::new(), kind),
         };
@@ -464,11 +475,12 @@ mod tests {
             "let k = |v: &'a mut u8| -> &'a mut u8 { v }; if let E::A(b) = g { let e =\nk(b); }",
             "if let E::A(b) = g { match *b { ref mut e =>\nd = e } }",
             "if let E::B(b) = g { match b.n { ref mut e =>\nd = e } }",
+            "if let E::B(b) = g { match b.v[..1][0] { ref mut e =>\nd = e } }",
             "let k = |h: &'a mut E| -> &'a mut u8 { if let E::A(b) = h {\nreturn b; } panic!() };",
         ];
         for body in cases {
             let source = format!(
-                "enum E {{ A(u8), B(S), N }} struct S {{ n: u8 }} impl S {{ fn x(&mut self) -> &mut u8 {{ &mut self.n }} }}
+                "enum E {{ A(u8), B(S), N }} struct S {{ n: u8, v: Vec<u8> }} impl S {{ fn x(&mut self) -> &mut u8 {{ &mut self.n }} }}
                 fn u(a: &mut u8) {{}} fn t(a: &mut u8) -> &mut u8 {{ a }}
                 fn f<'a>(c: bool, mut d: &'a mut u8, g: &'a mut E) {{ {body} }}"
             );

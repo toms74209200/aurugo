@@ -31,11 +31,20 @@ func show[T any](functions []function[T]) {
 func attempt[T any](function function[T], a uint8, b int8, c bool, d string) {
 	defer func() {
 		if stopped := recover(); stopped != nil {
-			fmt.Println("stops:", stopped)
+			fmt.Println("stops:", withTextOfRust(stopped))
 		}
 	}()
 	fmt.Printf("f%d %d %d %t %s\n", function.number, a, b, c, d)
 	fmt.Println("=", sample.Shown(function.call(a, b, c, d)))
+}
+
+func withTextOfRust(stopped any) string {
+	text := fmt.Sprint(stopped)
+	var start, length uint
+	if _, err := fmt.Sscanf(text, "runtime error: slice bounds out of range [%d:%d]", &start, &length); err == nil {
+		return fmt.Sprintf("range start index %d out of range for slice of length %d", start, length)
+	}
+	return text
 }
 
 func main() {

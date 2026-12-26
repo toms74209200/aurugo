@@ -705,7 +705,7 @@ impl<'a> Inference<'a> {
         Ok(self.called(line, signature, within, call))
     }
 
-    fn receiver(&mut self, source: &syntax::Expr) -> Result<Unsettled, Error> {
+    pub(super) fn receiver(&mut self, source: &syntax::Expr) -> Result<Unsettled, Error> {
         let syntax::Kind::Dereference(operand) = &source.kind else {
             return self.unsettled(source, None);
         };

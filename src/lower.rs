@@ -11,6 +11,7 @@ mod iterators;
 mod loops;
 mod matching;
 mod messages;
+mod parts;
 mod places;
 mod statements;
 mod tuples;
@@ -653,6 +654,10 @@ fn form_of_place(place: &Place<Type>) -> Form {
     let forms = place.steps.iter().map(|step| match step {
         Step::Field(..) | Step::Unboxed(_) => Form::Expression,
         Step::Element(index) => form(index),
+        Step::Part(cut) => {
+            let forms = cut.ends().iter().map(|end| form(end));
+            forms.fold(Form::Expression, Form::max)
+        }
     });
     forms.max().unwrap_or(Form::Expression)
 }
@@ -726,6 +731,10 @@ fn form(source: &Expr<Type>) -> Form {
         }
         Kind::Read { receiver, method } => {
             let forms = method.arguments().iter().map(|argument| form(argument));
+            forms.fold(form(receiver), Form::max)
+        }
+        Kind::Part { receiver, cut, .. } => {
+            let forms = cut.ends().iter().map(|end| form(end));
             forms.fold(form(receiver), Form::max)
         }
         Kind::Arithmetic { left, right, .. }
@@ -891,13 +900,11 @@ impl Lowering<'_, '_> {
     }
 
     fn before_call(&mut self, lifted: Lifted) -> Lifted {
-        if !lifted.value.has_index_outside_calls() {
-            return lifted;
-        }
-        self.support.helpers.insert(HelperName::ElementAt);
+        let checks = lifted.value.checks_outside_calls();
+        self.support.helpers.extend(checks);
         Lifted {
             before: lifted.before,
-            value: lifted.value.with_calls_for_indexes(),
+            value: lifted.value.with_calls_for_checks(),
         }
     }
 
@@ -919,7 +926,7 @@ impl Lowering<'_, '_> {
         let lifted: Vec<_> = lifted.collect();
         let last_call = lifted
             .iter()
-            .rposition(|(_, lifted, _)| lifted.value.calls());
+            .rposition(|(_, lifted, _)| lifted.value.runs_before_indexes());
         let last_call = last_call.unwrap_or(0);
         let last_shared = lifted
             .iter()
@@ -1056,7 +1063,7 @@ impl Lowering<'_, '_> {
         };
         let read_at = self.changes.now();
         let right = self.value(right);
-        let lifted = match right.value.calls() {
+        let lifted = match right.value.runs_before_indexes() {
             true => self.before_call(lifted),
             false => lifted,
         };
@@ -1695,6 +1702,7 @@ impl Lowering<'_, '_> {
                 };
                 Lifted { before, value }
             }
+            Kind::Part { of, receiver, cut } => self.part(*of, receiver, cut),
             Kind::Is {
                 constructor,
                 receiver,
