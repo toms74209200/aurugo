@@ -1025,10 +1025,11 @@ enum Feature {
     Displays,
     Guards,
     ExpectedTypes,
+    Evaluations,
 }
 
 impl Feature {
-    const ALL: [Feature; 16] = [
+    const ALL: [Feature; 17] = [
         Feature::Scopes,
         Feature::LibraryNames,
         Feature::ChosenImpls,
@@ -1045,6 +1046,7 @@ impl Feature {
         Feature::Displays,
         Feature::Guards,
         Feature::ExpectedTypes,
+        Feature::Evaluations,
     ];
 }
 
@@ -3474,6 +3476,7 @@ impl Generator {
                 format!("{{ {of_tuples} {} }}", self.guards_after_tiny_numbers())
             }
             Feature::ExpectedTypes => self.with_an_expected_type(),
+            Feature::Evaluations => self.evaluated_beside_changes(scope),
         }
     }
 
@@ -3532,6 +3535,106 @@ impl Generator {
              changed = choose({which}, changed, {value}); \
              let seen: {expected} = {called}; {traced}; }}"
         )
+    }
+
+    fn evaluated_beside_changes(&mut self, scope: &Scope) -> String {
+        let start = variables(scope, Type::U8).pop().unwrap_or("3u8");
+        let [first, second, third] = [(); 3].map(|()| self.byte());
+        self.calls += 1;
+        let call = self.calls;
+        let evaluated = match self.below(13) {
+            0..=2 => {
+                let operator = self.one_of(&["+", "+", "-", "*", "/", "%", "^"]);
+                format!("trace_u8({call}, {first} {operator} {second})")
+            }
+            3 => {
+                let operator = self.one_of(&["==", "<", ">="]);
+                format!("trace_bool({call}, {first} {operator} {second})")
+            }
+            4 => format!("trace_t0({call}, ({first}, {second}))"),
+            5 => format!("trace_c0({call}, vec![{first}, {second}, {third}])"),
+            6 => {
+                let fields = [
+                    format!("value: {first}"),
+                    format!("items: vec![{second}, {third}]"),
+                ];
+                let fields = self.shuffled_text(&fields).join(", ");
+                format!("trace_s{STRUCTS}({call}, Held {{ {fields} }})")
+            }
+            7 => format!("trace_t0({call}, paired({first}, {second}))"),
+            8 => format!(
+                "trace_s{STRUCTS}({call}, Held {{ value: {first}, ..Held::new({second}) }})"
+            ),
+            9 => {
+                let [index, row, column] = [(); 3].map(|()| self.index_beside_changes());
+                format!("bytes[{index}] += &rows[{row}][{column}]")
+            }
+            10 => {
+                let (row, pushed) = (self.index_beside_changes(), self.byte_apart());
+                format!("rows[{row}].push({pushed})")
+            }
+            _ => {
+                let place = self.place_of_byte();
+                let operator = self.one_of(&["=", "=", "+=", "-=", "/="]);
+                format!("{place} {operator} {first}")
+            }
+        };
+        self.calls += 3;
+        let last = self.calls;
+        format!(
+            "{{ let mut place = {start} as usize % 4; let mut sizes: Vec<usize> = vec![1, 0, 2]; \
+             let mut bytes: Vec<u8> = vec![2, 0, 7]; let mut rows = vec![vec![1, 5, 0], vec![3, 4], bytes.clone()]; \
+             {evaluated}; trace_usize({}, place + sizes.len()); trace_c0({}, bytes); trace_c1({last}, rows); }}",
+            last - 2,
+            last - 1
+        )
+    }
+
+    fn index_beside_changes(&mut self) -> String {
+        self.calls += 1;
+        let call = self.calls;
+        match self.below(12) {
+            0 | 1 => "place".to_string(),
+            2 => "1".to_string(),
+            3..=5 => format!("trace_usize({call}, place)"),
+            6 => format!("trace_usize({call}, 0)"),
+            7 => "{ place += 1; place }".to_string(),
+            8 => "sizes[place]".to_string(),
+            9 => "{ sizes.push(1); sizes.len() - 3 }".to_string(),
+            10 => "made(|| { place += 1; place })".to_string(),
+            _ => "exchanged(&mut place, 2)".to_string(),
+        }
+    }
+
+    fn place_of_byte(&mut self) -> String {
+        let [row, column] = [(); 2].map(|()| self.index_beside_changes());
+        match self.below(2) {
+            0 => format!("bytes[{row}]"),
+            _ => format!("rows[{row}][{column}]"),
+        }
+    }
+
+    fn byte_apart(&mut self) -> String {
+        self.calls += 1;
+        let call = self.calls;
+        match self.below(6) {
+            0..=2 => format!("trace_u8({call}, {})", self.below(4)),
+            3 => "{ place = 1; 2 }".to_string(),
+            4 => "made(|| { place = 0; 3 })".to_string(),
+            _ => format!("({} as u8)", self.index_beside_changes()),
+        }
+    }
+
+    fn byte(&mut self) -> String {
+        match self.below(6) {
+            0 | 1 => self.byte_apart(),
+            2 => format!(
+                "exchanged(&mut {}, {})",
+                self.place_of_byte(),
+                self.byte_apart()
+            ),
+            _ => self.place_of_byte(),
+        }
     }
 
     fn else_ifs(&mut self, ty: Type, literals: Literals, scope: &Scope, depth: u32) -> String {

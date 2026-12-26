@@ -4,9 +4,7 @@ use crate::go;
 use crate::lower::changes::Moment;
 use crate::lower::generics::Applied;
 use crate::lower::statements::Destination;
-use crate::lower::{
-    Form, Lifted, Lowering, boxed, converted, form, inside_box, member, name_of_value, ty,
-};
+use crate::lower::{Lifted, Lowering, boxed, converted, inside_box, member, name_of_value, ty};
 use crate::names::HelperName;
 use crate::primitive::{Arithmetic, Integer};
 use crate::program::{
@@ -64,7 +62,7 @@ pub(super) struct Taken {
 impl Lowering<'_, '_> {
     pub(super) fn assign(&mut self, place: &Place<Type>, value: &Expr<Type>) -> Vec<go::Statement> {
         let started = self.changes.now();
-        let steps = self.evaluated(place, Form::Expression);
+        let steps = self.evaluated(place);
         let reached = self.reached(place, steps, Vec::new(), &[]);
         let mut steps = reached.steps.iter();
         let is_shared = self.is_shared(&go::Expr::from(&self.root(place.root)));
@@ -100,7 +98,7 @@ impl Lowering<'_, '_> {
     ) -> Vec<go::Statement> {
         let (before, reached, value) = match (ty, &value.ty) {
             (Type::String, _) | (_, Type::Reference(_)) => {
-                let steps = self.evaluated(place, form(value));
+                let steps = self.evaluated(place);
                 let Lifted { before, value } = self.value(value);
                 let reached = self.reached(place, steps, before, slice::from_ref(&value));
                 (Vec::new(), self.without_calls(reached), value)
@@ -108,7 +106,7 @@ impl Lowering<'_, '_> {
             _ => {
                 let lifted = self.value(value);
                 let read_at = self.changes.now();
-                let steps = self.evaluated(place, Form::Expression);
+                let steps = self.evaluated(place);
                 let reached = self.reached(place, steps, Vec::new(), &[]);
                 let reached = self.without_calls(reached);
                 let Lifted { before, value } =
@@ -142,7 +140,7 @@ impl Lowering<'_, '_> {
     ) -> Vec<go::Statement> {
         let (before, opened, changed) = match change {
             Change::Push(value) => {
-                let steps = self.evaluated(place, form(value));
+                let steps = self.evaluated(place);
                 let Lifted { before, value } = self.value(value);
                 let reached = self.reached(place, steps, before, slice::from_ref(&value));
                 let reached = self.without_calls(reached);
@@ -157,7 +155,7 @@ impl Lowering<'_, '_> {
                 (reached.before, opened, changed)
             }
             Change::Insert { key, value } => {
-                let steps = self.evaluated(place, form(key).max(form(value)));
+                let steps = self.evaluated(place);
                 let (before, arguments) = self.pair(key, value);
                 let reached = self.reached(place, steps, before, &arguments);
                 let [index, value] = arguments;
@@ -168,7 +166,7 @@ impl Lowering<'_, '_> {
                 (reached.before, opened, changed)
             }
             Change::Remove(key) => {
-                let steps = self.evaluated(place, form(key));
+                let steps = self.evaluated(place);
                 let Lifted { before, value: key } = self.value(key);
                 let reached = self.reached(place, steps, before, slice::from_ref(&key));
                 let opened = self.opened(place, reached.steps);
@@ -196,7 +194,7 @@ impl Lowering<'_, '_> {
         };
         let (before, opened, callee, arguments) = match taking {
             Taking::Last => {
-                let steps = self.evaluated(place, Form::Expression);
+                let steps = self.evaluated(place);
                 let reached = self.reached(place, steps, Vec::new(), &[]);
                 let opened = self.opened(place, reached.steps);
                 let arguments = vec![go::Expr::from(&opened.target).address()];
@@ -210,7 +208,7 @@ impl Lowering<'_, '_> {
             }
             Taking::Replaced { key, value } => {
                 let types = [&key.ty, &value.ty];
-                let steps = self.evaluated(place, form(key).max(form(value)));
+                let steps = self.evaluated(place);
                 let (before, arguments) = self.pair(key, value);
                 let reached = self.reached(place, steps, before, &arguments);
                 let [key, value] = arguments;
@@ -228,7 +226,7 @@ impl Lowering<'_, '_> {
             }
             Taking::Removed(key) => {
                 let ty = &key.ty;
-                let steps = self.evaluated(place, form(key));
+                let steps = self.evaluated(place);
                 let Lifted { before, value: key } = self.value(key);
                 let reached = self.reached(place, steps, before, slice::from_ref(&key));
                 let key = self.generic(ty, key);
@@ -328,7 +326,7 @@ impl Lowering<'_, '_> {
             Lent::Place(place) => place,
             Lent::Value(source) => return self.allocated(source),
         };
-        let steps = self.evaluated(place, Form::Expression);
+        let steps = self.evaluated(place);
         let reached = self.reached(place, steps, Vec::new(), &[]);
         let opened = self.opened(place, reached.steps);
         self.changed(place.root);
@@ -371,8 +369,7 @@ impl Lowering<'_, '_> {
         place: &Place<Type>,
         call: &ChangingCall<Type>,
     ) -> (Vec<go::Statement>, Opened, go::Callee, Vec<go::Expr>) {
-        let next = call.arguments.iter().map(form).max();
-        let steps = self.evaluated(place, next.unwrap_or(Form::Expression));
+        let steps = self.evaluated(place);
         let ((before, arguments), after) =
             self.with_after(|lowering| lowering.operands(&call.arguments));
         let reached = self.reached(place, steps, before, &arguments);
@@ -422,20 +419,11 @@ impl Lowering<'_, '_> {
         }
     }
 
-    fn evaluated<'a>(&mut self, place: &'a Place<Type>, next: Form) -> Vec<Evaluated<'a>> {
-        let is_lifted = |step: &Step<Type>| matches!(step, Step::Element(index) if form(index) > Form::Expression);
-        let last_lifted = match next > Form::Expression {
-            true => Some(place.steps.len()),
-            false => place.steps.iter().rposition(is_lifted),
-        };
-        let steps = place.steps.iter().enumerate();
-        let steps = steps.map(|(position, step)| match step {
+    fn evaluated<'a>(&mut self, place: &'a Place<Type>) -> Vec<Evaluated<'a>> {
+        let steps = place.steps.iter().map(|step| match step {
             Step::Field(field, ty) => Evaluated::Field(field, ty),
             Step::Element(index) => Evaluated::Element {
-                index: match last_lifted {
-                    Some(last) if position < last => self.fixed(index),
-                    _ => self.value(index),
-                },
+                index: self.value(index),
                 read_at: self.changes.now(),
             },
             Step::Unboxed(inside) => Evaluated::Unboxed(inside),

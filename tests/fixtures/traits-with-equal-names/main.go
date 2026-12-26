@@ -22,6 +22,7 @@ func main() {
 		{"of_types_in_a_path", sample.OfTypesInAPath},
 		{"of_types_inside", sample.OfTypesInside},
 		{"of_bounds_through_impls", sample.OfBoundsThroughImpls},
+		{"of_impls_that_rust_rules_out", sample.OfImplsThatRustRulesOut},
 	}
 	for a := range uint32(8) {
 		for _, function := range functions {

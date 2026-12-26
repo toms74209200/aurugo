@@ -390,3 +390,59 @@ pub fn of_bounds_through_impls(a: u32) -> u32 {
     let own = Shelf { held: label }.weigh() + Shelf { held: secret }.weigh() * 100;
     own + weigh_any(label) * 1000
 }
+
+struct Pair<T, U> {
+    first: T,
+    second: U,
+}
+
+impl<T> Weigh for Pair<T, T> {
+    fn weigh(&self) -> u32 {
+        1
+    }
+}
+
+impl Measure for Pair<u32, bool> {
+    fn weigh(&self) -> u32 {
+        self.first + 2
+    }
+}
+
+trait Holds {
+    fn held(&self) -> u32;
+}
+
+impl Holds for Label {
+    fn held(&self) -> u32 {
+        self.number * 2
+    }
+}
+
+struct Kept {
+    inside: Box<dyn Holds>,
+}
+
+struct Sent<T> {
+    content: T,
+}
+
+impl<T: Send> Weigh for Sent<T> {
+    fn weigh(&self) -> u32 {
+        3
+    }
+}
+
+impl Measure for Sent<Kept> {
+    fn weigh(&self) -> u32 {
+        self.content.inside.held()
+    }
+}
+
+pub fn of_impls_that_rust_rules_out(a: u32) -> u32 {
+    let mixed = Pair { first: a, second: a > 3 };
+    let equal = Pair { first: a, second: a };
+    let kept = Sent {
+        content: Kept { inside: Box::new(Label { number: a }) },
+    };
+    mixed.weigh() + equal.weigh() * 100 + kept.weigh() * 1000
+}
