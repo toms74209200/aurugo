@@ -3,7 +3,7 @@ set -um
 
 [ $# -le 1 ] || { echo "usage: test-random.sh [<seed>]" >&2; exit 2; }
 seed=${1:-5}
-parts=4
+parts=8
 root=$(git rev-parse --show-toplevel) || exit 2
 cd "$root" || exit 2
 for tool in cargo rustc go gofmt; do
