@@ -1007,6 +1007,7 @@ impl<'a> Inference<'a> {
         function: &str,
         (signature, within): (&Signature, Within),
         arguments: &[syntax::Expr],
+        expected: Option<Inferred>,
     ) -> Result<Vec<OpenExpr>, Error> {
         if arguments.len() != signature.parameters.len() {
             let construct = "number of arguments for";
@@ -1014,11 +1015,17 @@ impl<'a> Inference<'a> {
             let reason = Reason::Meaning { construct, name };
             return Err(Error { line, reason });
         }
-        let arguments = arguments.iter().zip(&signature.parameters);
-        let arguments = arguments.map(|(argument, ty)| {
-            let ty = self.unknowns.declared(argument.line, ty, within);
-            self.typed(argument, ty)
-        });
+        let types = arguments.iter().zip(&signature.parameters);
+        let types = types.map(|(argument, ty)| self.unknowns.declared(argument.line, ty, within));
+        let types: Vec<Inferred> = types.collect();
+        if let (Some(result), Some(expected)) = (&signature.result, expected) {
+            let result = self.unknowns.declared(line, result, within);
+            let given = self.unknowns.given_by(&types, result, expected);
+            let mut given = given.into_iter();
+            given.try_for_each(|(unknown, ty)| self.same(line, unknown, ty))?;
+        }
+        let arguments = arguments.iter().zip(types);
+        let arguments = arguments.map(|(argument, ty)| self.typed(argument, ty));
         let arguments: Vec<OpenExpr> = arguments.collect::<Result<_, _>>()?;
         self.uses
             .extend(arguments.iter().map(|argument| argument.ty));
@@ -1111,7 +1118,15 @@ impl<'a> Inference<'a> {
         let line_of_right = right.line;
         let left = self.unsettled(left, None)?;
         let left = self.as_shared(line, left);
-        let right = self.unsettled(right, Some(left.ty))?;
+        let expected = match (self.unknowns.behind(left.ty).1, &right.kind) {
+            (Value::Str | Value::String, _)
+            | (
+                Value::Vec(_) | Value::Slice(_),
+                syntax::Kind::Path { .. } | syntax::Kind::Method { .. },
+            ) => None,
+            _ => Some(left.ty),
+        };
+        let right = self.unsettled(right, expected)?;
         let right = self.as_shared(line_of_right, right);
         self.asked(Postponed::Comparison(Comparison {
             line,
@@ -1741,6 +1756,7 @@ impl<'a> Inference<'a> {
         line: usize,
         sources: &AtLeastOne<syntax::Expr>,
         expected: Option<Inferred>,
+        as_type: fn(&mut Self, &syntax::Expr, Inferred) -> Result<OpenExpr, Error>,
     ) -> Result<OpenExpr, Error> {
         let expected = expected.and_then(|ty| match self.unknowns.found(ty) {
             Inferred::Value(Value::Tuple(slots))
@@ -1752,7 +1768,7 @@ impl<'a> Inference<'a> {
         });
         let mut types = expected.into_iter().flat_map(TupleSlots::types);
         let parts = sources.borrowed().map(|source| match types.next() {
-            Some(ty) => self.typed(source, ty),
+            Some(ty) => as_type(self, source, ty),
             None => self.expr(source, None),
         });
         let parts = parts.transposed()?;
@@ -1818,7 +1834,7 @@ impl<'a> Inference<'a> {
                 ty: Inferred::Value(Value::Str),
                 kind: Kind::Text(value.clone()),
             }),
-            syntax::Kind::Tuple(sources) => self.tuple(line, sources, expected),
+            syntax::Kind::Tuple(sources) => self.tuple(line, sources, expected, Self::typed),
             syntax::Kind::Local(name) => {
                 let Some(id) = self.local(name) else {
                     return match self.types().named(Namespace::Values, &[name]) {

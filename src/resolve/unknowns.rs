@@ -637,6 +637,62 @@ impl<'a> Unknowns<'a> {
         }
     }
 
+    pub(crate) fn given_by(
+        &self,
+        parameters: &[Inferred],
+        result: Inferred,
+        expected: Inferred,
+    ) -> Vec<(Inferred, Inferred)> {
+        let parameters = parameters.iter();
+        let unknown: Vec<Slot> = parameters.flat_map(|ty| self.unknown_in(*ty)).collect();
+        let given = self.expected_inside(result, expected).into_iter().flatten();
+        let given = given.filter(|(slot, _)| unknown.contains(slot));
+        let given = given.map(|(slot, ty)| (Inferred::Value(Value::Open(slot)), ty));
+        given.collect()
+    }
+
+    fn unknown_in(&self, ty: Inferred) -> Vec<Slot> {
+        match self.found(ty) {
+            Inferred::Value(Value::Open(slot)) => vec![slot],
+            ty => {
+                let inside = self.inside(ty).into_iter();
+                inside.flat_map(|ty| self.unknown_in(ty)).collect()
+            }
+        }
+    }
+
+    fn expected_inside(
+        &self,
+        result: Inferred,
+        expected: Inferred,
+    ) -> Option<Vec<(Slot, Inferred)>> {
+        match (self.found(result), self.found(expected)) {
+            (_, Inferred::Value(Value::Open(_) | Value::Object(_)))
+            | (
+                Inferred::Value(Value::OpenInteger(_)),
+                Inferred::Value(Value::OpenInteger(_) | Value::Integer(_)),
+            )
+            | (Inferred::Value(Value::Integer(_)), Inferred::Value(Value::OpenInteger(_)))
+            | (
+                Inferred::Value(Value::OpenFloat(_)),
+                Inferred::Value(Value::OpenFloat(_) | Value::Float(_)),
+            )
+            | (Inferred::Value(Value::Float(_)), Inferred::Value(Value::OpenFloat(_))) => {
+                Some(Vec::new())
+            }
+            (Inferred::Value(Value::Open(parameter)), ty) => Some(vec![(parameter, ty)]),
+            (result, expected) => {
+                let pairs = result.beside(expected)?.into_iter();
+                let pairs = pairs.map(|(result, expected)| {
+                    let [result, expected] =
+                        [result, expected].map(|slot| Inferred::Value(Value::Open(slot)));
+                    self.expected_inside(result, expected)
+                });
+                Some(pairs.collect::<Option<Vec<_>>>()?.concat())
+            }
+        }
+    }
+
     fn link(&mut self, left: Slot, right: Slot) -> Result<(), Mismatch> {
         let [left, right] = [left, right].map(|slot| self.last(slot));
         if left == right {

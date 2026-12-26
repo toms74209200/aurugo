@@ -2223,6 +2223,206 @@ mod tests {
     }
 
     #[test]
+    fn when_resolve_with_type_expected_of_generic_call_then_returns_it_with_that_type_argument() {
+        let cases = [
+            ("let c: &str = g(a, b);", "let c: &str = g::<&str>(a, b);"),
+            ("let c: &str = g(a, a);", "let c: &str = g::<&str>(a, a);"),
+            ("let c: &str = g(b, b);", "let c: &str = g::<&str>(b, b);"),
+            (
+                "let c: &str = S { b }.k(a);",
+                "let c: &str = S::<&str> { b }.k(a);",
+            ),
+            ("let c: &str = d.m(a);", "let c: &str = d.m::<&str>(a);"),
+            ("let c: &str = d.c(a);", "let c: &str = d.c::<&str>(a);"),
+            (
+                "let c: &str = S::m(&d, a);",
+                "let c: &str = S::m::<&str>(&d, a);",
+            ),
+            (
+                "let c: S<&str> = S::n(a);",
+                "let c: S<&str> = S::<&str>::n(a);",
+            ),
+            (
+                "let c: S<&str> = S { b: a };",
+                "let c: S<&str> = S::<&str> { b: a };",
+            ),
+            (
+                "let c: E<&str> = E::A(a);",
+                "let c: E<&str> = E::<&str>::A(a);",
+            ),
+            (
+                "let c: Option<&str> = h(a);",
+                "let c: Option<&str> = h::<&str>(a);",
+            ),
+            (
+                "let c: Option<&str> = Some(g(a, b));",
+                "let c: Option<&str> = Some(g::<&str>(a, b));",
+            ),
+            (
+                "let c: (&str, &str) = (g(a, b), b);",
+                "let c: (&str, &str) = (g::<&str>(a, b), b);",
+            ),
+            (
+                "let c: (_, &str) = t(a, b);",
+                "let c: (_, &str) = t::<&str>(a, b);",
+            ),
+            (
+                "let c: &str = if d.b { g(a, b) } else { b };",
+                "let c: &str = if d.b { g::<&str>(a, b) } else { b };",
+            ),
+            (
+                "let c: &str = match d.b { true => { g(a, b) } _ => b };",
+                "let c: &str = match d.b { true => { g::<&str>(a, b) } _ => b };",
+            ),
+            (
+                "let c: &str = g(b, g(a, b));",
+                "let c: &str = g::<&str>(b, g::<&str>(a, b));",
+            ),
+            (
+                "let mut c = b; c = g(a, b);",
+                "let mut c = b; c = g::<&str>(a, b);",
+            ),
+            (
+                "let c: Vec<&str> = vec![g(a, b)];",
+                "let c: Vec<&str> = vec![g::<&str>(a, b)];",
+            ),
+            ("Some(b) == h(a);", "Some(b) == h::<&str>(a);"),
+            ("p(g(a, b));", "p(g::<&str>(a, b));"),
+            ("return g(a, b);", "return g::<&str>(a, b);"),
+            (
+                "let c: &dyn D = g(&d, &U);",
+                "let c: &dyn D = g::<&dyn D>(&d, &U);",
+            ),
+            (
+                "let c: &str = y(a, || b);",
+                "let c: &str = y::<&str>(a, || b);",
+            ),
+        ];
+        for (body, explicit) in cases {
+            let [found, expected] = [body, explicit].map(|body| {
+                let source = format!(
+                    "trait D {{}} struct U; impl D for U {{}} impl D for S<bool> {{}}
+                    struct S<T> {{ b: T }} enum E<T> {{ A(T) }}
+                    impl<T> S<T> {{
+                        fn n(b: T) -> Self {{ S {{ b }} }}
+                        fn k(self, a: T) -> T {{ a }}
+                        fn m<V>(&self, a: V) -> V {{ a }}
+                        fn c<V>(&mut self, a: V) -> V {{ a }}
+                    }}
+                    fn g<T>(a: T, b: T) -> T {{ a }}
+                    fn h<T>(a: T) -> Option<T> {{ Some(a) }}
+                    fn t<T>(a: T, b: T) -> (T, T) {{ (a, b) }}
+                    fn y<T>(a: T, b: impl Fn() -> T) -> T {{ a }}
+                    fn p(a: &str) {{}}
+                    fn f(a: &'static String, b: &'static str, mut d: S<bool>) -> &'static str {{
+                        {body} b
+                    }}"
+                );
+                resolve(&parse(0, &source).unwrap().items.into()).unwrap()
+            });
+            assert_eq!(found.functions.last(), expected.functions.last(), "{body}");
+        }
+    }
+
+    #[test]
+    fn when_resolve_with_type_that_generic_call_does_not_return_then_returns_that_of_arguments() {
+        let cases = [
+            ("let c = g(a, a);", "let c = g::<&String>(a, a);"),
+            ("let c: &u8 = q(d);", "let c: &u8 = q::<u8>(d);"),
+            (
+                "let c: &str = y(|| a);",
+                "let c: &str = y::<&String>(|| a);",
+            ),
+            (
+                "let c: Box<dyn D> = x(U);",
+                "let c: Box<dyn D> = x::<U>(U);",
+            ),
+            (
+                "String::new() == g(b, b);",
+                "String::new() == g::<&str>(b, b);",
+            ),
+            (
+                "b == g(String::new(), String::new());",
+                "b == g::<String>(String::new(), String::new());",
+            ),
+            ("vec![1u8] == g(e, e);", "vec![1u8] == g::<&[u8]>(e, e);"),
+            ("vec![1u8] == U.m(e);", "vec![1u8] == U.m::<&[u8]>(e);"),
+            (
+                "e == g(vec![], vec![]);",
+                "e == g::<Vec<u8>>(vec![], vec![]);",
+            ),
+            (
+                "let (mut c, mut i) = (b, 1); (c, i) = (v(vec![a]), 2);",
+                "let (mut c, mut i) = (b, 1); (c, i) = (v::<&String>(vec![a]), 2);",
+            ),
+            (
+                "let (mut c, mut i) = (b, 1); (c, i) = (U.w(vec![a]), 2);",
+                "let (mut c, mut i) = (b, 1); (c, i) = (U.w::<&String>(vec![a]), 2);",
+            ),
+        ];
+        for (body, explicit) in cases {
+            let [found, expected] = [body, explicit].map(|body| {
+                let source = format!(
+                    "trait D {{}} struct U; impl D for U {{}}
+                    impl U {{
+                        fn m<T>(&self, a: T) -> T {{ a }}
+                        fn w<T>(&self, a: Vec<T>) -> T {{ v(a) }}
+                    }}
+                    fn g<T>(a: T, b: T) -> T {{ a }}
+                    fn q<T>(a: &Box<T>) -> &Box<T> {{ a }}
+                    fn x<T>(a: T) -> Box<T> {{ Box::new(a) }}
+                    fn y<T>(a: impl Fn() -> T) -> T {{ a() }}
+                    fn v<T>(mut a: Vec<T>) -> T {{ a.pop().unwrap() }}
+                    fn f(a: &String, b: &str, d: &Box<u8>, e: &[u8]) {{ {body} }}"
+                );
+                resolve(&parse(0, &source).unwrap().items.into()).unwrap()
+            });
+            assert_eq!(found.functions.last(), expected.functions.last(), "{body}");
+        }
+    }
+
+    #[test]
+    fn when_resolve_with_number_known_later_beside_expected_type_then_returns_that_type_argument() {
+        let cases = [
+            (
+                "let c: (u8, &str) = S { b: 1 }.p(a);",
+                "let c: (u8, &str) = S { b: 1 }.p::<&str>(a);",
+            ),
+            (
+                "let mut c = vec![(1, b)]; c.push(S { b: 1u8 }.p(a));",
+                "let mut c = vec![(1, b)]; c.push(S { b: 1u8 }.p::<&str>(a));",
+            ),
+            (
+                "let mut c = vec![(1, b)]; c.push(S { b: 1 }.p(a));",
+                "let mut c = vec![(1, b)]; c.push(S { b: 1 }.p::<&str>(a));",
+            ),
+            (
+                "let c: (f32, &str) = S { b: 1.0 }.p(a);",
+                "let c: (f32, &str) = S { b: 1.0 }.p::<&str>(a);",
+            ),
+            (
+                "let mut c = vec![(1.0, b)]; c.push(S { b: 1.0f32 }.p(a));",
+                "let mut c = vec![(1.0, b)]; c.push(S { b: 1.0f32 }.p::<&str>(a));",
+            ),
+            (
+                "let mut c = vec![(1.0, b)]; c.push(S { b: 1.0 }.p(a));",
+                "let mut c = vec![(1.0, b)]; c.push(S { b: 1.0 }.p::<&str>(a));",
+            ),
+        ];
+        for (body, explicit) in cases {
+            let [found, expected] = [body, explicit].map(|body| {
+                let source = format!(
+                    "struct S<T> {{ b: T }}
+                    impl<T> S<T> {{ fn p<U>(self, a: U) -> (T, U) {{ (self.b, a) }} }}
+                    fn f(a: &'static String, b: &'static str) {{ {body} }}"
+                );
+                resolve(&parse(0, &source).unwrap().items.into()).unwrap()
+            });
+            assert_eq!(found.functions.last(), expected.functions.last(), "{body}");
+        }
+    }
+
+    #[test]
     fn when_resolve_with_integer_that_nothing_sets_then_returns_it_as_i32() {
         let cases = [
             "let a = 1;",

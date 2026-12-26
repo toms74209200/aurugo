@@ -173,7 +173,7 @@ impl<'a> Inference<'a> {
         self.on(line, receiver, |inference, receiver| {
             match (written, of_integer) {
                 (Some(written), _) => {
-                    inference.called_on(line, method, receiver, written, arguments)
+                    inference.called_on(line, method, receiver, written, arguments, expected)
                 }
                 (None, Some((declared, of))) => {
                     let method = (declared, &method.name);
@@ -566,6 +566,7 @@ impl<'a> Inference<'a> {
         called: &syntax::Segment,
         (method, written): (MethodOf<'a>, Option<Inferred>),
         arguments: &[syntax::Expr],
+        expected: Option<Inferred>,
     ) -> Result<Evaluated, Error> {
         let name = called.name.text.as_str();
         let unsupported = |construct| {
@@ -600,7 +601,7 @@ impl<'a> Inference<'a> {
         let reason = Reason::Types;
         let method = method.ok_or(Error { line, reason })?;
         self.on(line, receiver, |inference, receiver| {
-            inference.called_on(line, called, receiver, method, arguments)
+            inference.called_on(line, called, receiver, method, arguments, expected)
         })
     }
 
@@ -611,6 +612,7 @@ impl<'a> Inference<'a> {
         receiver: OpenExpr,
         ((passed, position), target): Method<'a>,
         arguments: &[syntax::Expr],
+        expected: Option<Inferred>,
     ) -> Result<Evaluated, Error> {
         let signature = target.signature();
         let (_, of) = self.unknowns.behind(receiver.ty);
@@ -629,7 +631,7 @@ impl<'a> Inference<'a> {
                 let reason = Reason::Meaning { construct, name };
                 Error { line, reason }
             })?;
-            let arguments = self.arguments(line, rust_name, called, arguments)?;
+            let arguments = self.arguments(line, rust_name, called, arguments, expected)?;
             if let Some(Type::MutableReference(_)) = signature.result
                 && self.provenance_of_place(&place).holding > Holding::InPlace
             {
@@ -656,7 +658,7 @@ impl<'a> Inference<'a> {
                 }
             });
         }
-        let arguments = self.arguments(line, rust_name, called, arguments)?;
+        let arguments = self.arguments(line, rust_name, called, arguments, expected)?;
         let call = match position {
             Position::BeforeName => {
                 let receiver = Box::new(receiver);
