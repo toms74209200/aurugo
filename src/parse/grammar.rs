@@ -1082,7 +1082,7 @@ fn block(input: Input<'_>) -> Parsed<'_, Block> {
 }
 
 fn start(input: Input<'_>) -> Parsed<'_, ControlFlow<Expr, Expr>> {
-    let goes_on = either((symbol("."), symbol("?"), symbol(";"), symbol("}")));
+    let goes_on = either((symbol("."), symbol("?"), symbol(";")));
     let goes_on = optional(ahead(goes_on));
     let start = (line, with_name(values_or_arguments), goes_on);
     let start = sequence(start, |(line, named, goes_on)| {
