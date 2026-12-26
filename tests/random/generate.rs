@@ -3556,7 +3556,7 @@ impl Generator {
             Feature::Displays => {
                 let ty = self.one_of(&Type::BASIC);
                 let typed = Literals::TypedByContext;
-                let values = [(); 4].map(|()| self.leaf(ty, typed, &vec![])).join(", ");
+                let values = [(); 12].map(|()| self.leaf(ty, typed, &vec![])).join(", ");
                 let form = self.one_of(&["", "#", "5", "é^+#9.2", "+.1", "+08", "<#4", ".0"]);
                 self.calls += 1;
                 let (written, call) = (ty.in_rust(), self.calls);
@@ -3843,7 +3843,8 @@ impl Generator {
             any,
         ]);
         let name = ty.in_names();
-        let start = self.leaf(ty, Literals::WithSuffix, scope);
+        let starts = [(); 3].map(|()| self.leaf(ty, Literals::WithSuffix, scope));
+        let starts = starts.join(", ");
         let copy = self.copied(ty, "seen");
         let borrowed = self.one_of(&["&mut seen", "&mut seen", "lent(&mut seen)"]);
         let steps = self.steps(ty, "held", scope, 3);
@@ -3851,7 +3852,7 @@ impl Generator {
         self.calls += 2;
         let last = self.calls;
         format!(
-            "{{ let by = 1; let mut seen = {start}; let old = {copy}; \
+            "for start in vec![{starts}] {{ let by = 1; let mut seen = start; let old = {copy}; \
              {{ let held = {borrowed}; {returned}{steps}}} trace_{name}({}, seen); trace_{name}({last}, old); }}",
             last - 1
         )
