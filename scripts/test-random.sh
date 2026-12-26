@@ -28,6 +28,7 @@ results_of_go() {
 		echo "FAIL aurugo rejects a random program"
 		return 1
 	fi
+	[ -e "$1/go/sample/sample.go" ] || { echo "FAIL aurugo writes no Go file for a random program"; return 1; }
 	if ! unformatted=$(gofmt -d "$1/go/sample" 2>&1) || [ -n "$unformatted" ]; then
 		echo "FAIL gofmt rejects or changes the output"
 		echo "$unformatted"
