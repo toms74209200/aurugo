@@ -1,7 +1,8 @@
 use std::io::Error;
 use std::path::Path;
 
-const FUNCTIONS: usize = 190;
+const MIXED: usize = 190;
+const FUNCTIONS: usize = MIXED + 100;
 const MODULES: usize = 4;
 const DEEPEST: u32 = 5;
 const UNNAMED: usize = 1;
@@ -2252,7 +2253,15 @@ impl Generator {
         ];
         self.result = result;
         let ending = Ending::WithValue;
-        let body = self.body(result, Literals::TypedByContext, &scope, DEEPEST, ending);
+        let typed = Literals::TypedByContext;
+        let body = match number.checked_sub(MIXED) {
+            None => self.body(result, typed, &scope, DEEPEST, ending),
+            Some(index) => {
+                let feature = self.share.0[index % self.share.0.len()];
+                let statement = self.statement(feature, &scope);
+                format!("{statement}; {}", self.leaf(result, typed, &scope))
+            }
+        };
         let result = result.in_rust();
         let parameters = "mut a: u8, mut b: i8, mut c: bool, mut d: &'static str";
         format!("pub fn f{number}({parameters}) -> {result} {{\n    {body}\n}}\n")
