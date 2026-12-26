@@ -1666,16 +1666,17 @@ impl<'a> Inference<'a> {
                     return Ok(called);
                 }
                 (NamedItem::Library(library), "from", [character])
-                    if library == "u32" || library == "u64" =>
+                    if let Some(integer) = match library.as_str() {
+                        "u32" => Some(Integer::U32),
+                        "u64" => Some(Integer::U64),
+                        _ => None,
+                    } =>
                 {
                     let character = self.expr(character, None)?;
                     let Inferred::Value(Value::Char) = self.unknowns.found(character.ty) else {
                         return unsupported("path", path.to_string());
                     };
-                    let ty = Inferred::Value(Value::Integer(match library.as_str() {
-                        "u32" => Integer::U32,
-                        _ => Integer::U64,
-                    }));
+                    let ty = Inferred::Value(Value::Integer(integer));
                     let kind = Kind::Cast(Box::new(character));
                     return Ok(Expr { ty, kind });
                 }

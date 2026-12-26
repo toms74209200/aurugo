@@ -99,8 +99,7 @@ fn byte(text: &str) -> Option<u8> {
     }
     match first_character(text)? {
         (Some(character), "") if !text.starts_with("\\u") => {
-            let ascii = Some(character).filter(char::is_ascii);
-            ascii.and_then(|character| u8::try_from(character).ok())
+            u8::try_from(character).ok().filter(u8::is_ascii)
         }
         _ => None,
     }
