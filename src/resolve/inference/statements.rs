@@ -8,7 +8,7 @@ use crate::names::ExportedName;
 use crate::primitive::{Arithmetic, Bitwise, Direction, Division, Integer};
 use crate::program::{
     Block, Call, Callee, Change, Control, Expr, Kind, Lent, Let, LocalId, Lookup, LoopForm, LoopId,
-    Parts, Pattern, Place, Root, Statement, Step, StoredField, Taking,
+    PartOf, Parts, Pattern, Place, Root, Statement, Step, StoredField, Taking,
 };
 use crate::resolve::constants::values::Initializer;
 use crate::resolve::constants::{DeclaredConstant, Initialized};
@@ -770,6 +770,11 @@ impl<'a> Inference<'a> {
                 receiver,
                 sought,
             } => inside(*receiver, Step::Element(*sought)),
+            Kind::Part {
+                of: PartOf::Elements,
+                receiver,
+                cut,
+            } => inside(*receiver, Step::Part(cut)),
             _ => None,
         }
     }
@@ -806,6 +811,7 @@ impl<'a> Inference<'a> {
         let receivers = std::iter::successors(Some(source), |part| match &part.kind {
             syntax::Kind::Field { receiver, .. }
             | syntax::Kind::Index { receiver, .. }
+            | syntax::Kind::Part { receiver, .. }
             | syntax::Kind::Dereference(receiver) => Some(receiver),
             _ => None,
         });

@@ -654,6 +654,10 @@ fn form_of_place(place: &Place<Type>) -> Form {
     let forms = place.steps.iter().map(|step| match step {
         Step::Field(..) | Step::Unboxed(_) => Form::Expression,
         Step::Element(index) => form(index),
+        Step::Part(cut) => {
+            let forms = cut.ends().iter().map(|end| form(end));
+            forms.fold(Form::Expression, Form::max)
+        }
     });
     forms.max().unwrap_or(Form::Expression)
 }

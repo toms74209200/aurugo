@@ -170,6 +170,7 @@ mod tests {
             ("[_]", "&mut v[1..];"),
             ("[_]", "&mut v[..];"),
             ("[_]", "&mut v[1..][..2];"),
+            ("[_]", "let ref mut a = v[1..];"),
             ("str", "&mut s[1..];"),
             ("str", "&mut s[..];"),
         ];
@@ -181,6 +182,43 @@ mod tests {
             let expected = Err(Error { line: 2, reason });
             let program = resolve(&parse(0, &source).unwrap().items.into());
             assert_eq!(program, expected, "{body}");
+        }
+    }
+
+    #[test]
+    fn when_part_with_change_then_returns_whether_its_receiver_can_be_changed() {
+        let cases = [
+            ("v[1..].reverse();", None),
+            ("v[..][..=1].swap(0, 1);", None),
+            ("v[1..][0] = 1;", None),
+            ("w[..1][0].push(1);", None),
+            ("&mut w[..1][0];", None),
+            ("g(&mut w)[1..].reverse();", None),
+            (
+                "v.clone()[1..].reverse();",
+                Some(("target of the method", "reverse")),
+            ),
+            (
+                "v.clone()[..].reverse();",
+                Some(("target of the method", "reverse")),
+            ),
+            (
+                "v.clone()[1..][0] = 1;",
+                Some(("target of the operator", "=")),
+            ),
+            ("v[1..].push(1);", Some(("method of a slice", "push"))),
+        ];
+        for (body, refused) in cases {
+            let source = format!(
+                "fn g(a: &mut Vec<Vec<u8>>) -> &mut Vec<Vec<u8>> {{ a }} fn f(mut v: Vec<u8>, mut w: Vec<Vec<u8>>) {{\n{body} }}"
+            );
+            let program = resolve(&parse(0, &source).unwrap().items.into());
+            let expected = refused.map(|(construct, name)| {
+                let name = name.to_string();
+                let reason = Reason::Meaning { construct, name };
+                Error { line: 2, reason }
+            });
+            assert_eq!(program.err(), expected, "{body}");
         }
     }
 

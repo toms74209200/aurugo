@@ -6,6 +6,13 @@ use crate::names::HelperName;
 use crate::primitive::Limit;
 use crate::program::{Cut, Expr, PartOf, Type};
 
+pub(super) fn elements_between(limit: Limit) -> HelperName {
+    match limit {
+        Limit::Excluded => HelperName::SliceOf,
+        Limit::Included => HelperName::SliceThrough,
+    }
+}
+
 impl Lowering<'_, '_> {
     pub(super) fn part(
         &mut self,
@@ -22,8 +29,7 @@ impl Lowering<'_, '_> {
                 };
                 return Lifted { before, value };
             }
-            (PartOf::Elements, Cut::Between(_, Limit::Excluded)) => HelperName::SliceOf,
-            (PartOf::Elements, Cut::Between(_, Limit::Included)) => HelperName::SliceThrough,
+            (PartOf::Elements, Cut::Between(_, limit)) => elements_between(*limit),
             (PartOf::Text, Cut::From(_)) => HelperName::TextFrom,
             (PartOf::Text, Cut::Between(_, Limit::Excluded)) => HelperName::TextOf,
             (PartOf::Text, Cut::Between(_, Limit::Included)) => HelperName::TextThrough,
@@ -72,6 +78,114 @@ mod tests {
             let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
             let expected = format!("\treturn {expected}");
             assert!(file.lines().any(|line| line == expected), "{value}: {file}");
+        }
+    }
+
+    #[test]
+    fn when_part_with_change_then_returns_its_statements_in_order() {
+        let cases = [
+            ("v[..].reverse();", "slices.Reverse(v)"),
+            ("v[a..].reverse();", "slices.Reverse(v[a:])"),
+            (
+                "v[1..=a].swap(0, a);",
+                "swapElements(sliceThrough(v, 1, a), 0, a)",
+            ),
+            (
+                "v[usize::MAX..][0] = 1;",
+                "v[itself[uint](math.MaxUint):][0] = 1",
+            ),
+            ("v[..a][0] = 1;", "sliceOf(v, 0, a)[0] = 1"),
+            ("w[..1][0].pop();", "popLast(&sliceOf(w, 0, 1)[0])"),
+            (
+                "let b = &mut w[..1][0]; b.push(1);",
+                "var b *[]uint = &sliceOf(w, 0, 1)[0]
+                *b = append(*b, 1)",
+            ),
+            (
+                "h(v[a], &mut w[..{ a += 1; a }][0]);",
+                "var value uint = v[a]
+                var value2 uint
+                {
+                a = add(a, 1)
+                value2 = a
+                }
+                H(value, &sliceOf(w, 0, value2)[0])",
+            ),
+            ("w[1..][a].push(7);", "w[1:][a] = append(w[1:][a], 7)"),
+            (
+                "w[1..][a].push(g(7));",
+                "_ = w[1:]
+                _ = w[1:][a]
+                w[1:][a] = append(w[1:][a], G(7))",
+            ),
+            (
+                "w[..g(1)][0].push(7);",
+                "var index uint = G(1)
+                sliceOf(w, 0, index)[0] = append(sliceOf(w, 0, index)[0], 7)",
+            ),
+            (
+                "w[g(1)..][0].push(7);",
+                "var index uint = G(1)
+                w[index:][0] = append(w[index:][0], 7)",
+            ),
+            ("v[g(1)..].reverse();", "slices.Reverse(v[G(1):])"),
+            (
+                "v[g(1)..g(2)].swap(g(3), g(4));",
+                "var index uint = G(1)
+                var index2 uint = G(2)
+                _ = sliceOf(v, index, index2)
+                swapElements(sliceOf(v, index, index2), G(3), G(4))",
+            ),
+            (
+                "v[v[0]..g(2)].reverse();",
+                "var index uint = v[0]
+                slices.Reverse(sliceOf(v, index, G(2)))",
+            ),
+            (
+                "v[a..{ a += 1; a }].reverse();",
+                "var value2 uint = a
+                var value uint
+                {
+                a = add(a, 1)
+                value = a
+                }
+                slices.Reverse(sliceOf(v, value2, value))",
+            ),
+            (
+                "w[a][g(1)..].reverse();",
+                "_ = w[a]
+                slices.Reverse(w[a][G(1):])",
+            ),
+            (
+                "v[..2][0] = g(1);",
+                "var value uint = G(1)
+                sliceOf(v, 0, 2)[0] = value",
+            ),
+            (
+                "v[1..][0] = v[a];",
+                "var value uint = v[a]
+                v[1:][0] = value",
+            ),
+            (
+                "v[1..][0] += g(1);",
+                "var value uint = G(1)
+                v[1:][0] = add(v[1:][0], value)",
+            ),
+        ];
+        for (body, expected) in cases {
+            let source = format!(
+                "fn g(a: usize) -> usize {{ a }} fn h(a: usize, b: &mut Vec<usize>) {{}}
+                fn f(mut v: Vec<usize>, mut w: Vec<Vec<usize>>, mut a: usize) {{ {body} }}"
+            );
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
+            let package = format!("p{}", RandomState::new().hash_one("package"));
+            let package = PackageName::Library(package.parse().unwrap());
+            let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
+            let lines = file.lines().skip_while(|line| !line.starts_with("func F("));
+            let lines = lines.skip(1).take_while(|line| *line != "}");
+            let found: Vec<&str> = lines.map(str::trim).collect();
+            let expected: Vec<&str> = expected.lines().map(str::trim).collect();
+            assert_eq!(found, expected, "{body}");
         }
     }
 

@@ -326,6 +326,38 @@ pub(crate) enum Target {
     Pointee(Box<Target>),
     Field { of: Box<Target>, field: Member },
     Element { of: Box<Target>, index: Expr },
+    Part { of: Box<Target>, cut: Cut },
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum Cut {
+    From(Expr),
+    By(HelperName, Box<[Expr; 2]>),
+}
+
+impl Cut {
+    pub(crate) fn map(self, mut change: impl FnMut(Expr) -> Expr) -> Self {
+        match self {
+            Cut::From(start) => Cut::From(change(start)),
+            Cut::By(helper, ends) => Cut::By(helper, Box::new(ends.map(change))),
+        }
+    }
+
+    pub(crate) fn part_of(self, receiver: Expr) -> Expr {
+        match self {
+            Cut::From(start) => Expr::Rest {
+                receiver: Box::new(receiver),
+                start: Box::new(start),
+            },
+            Cut::By(helper, ends) => Expr::Call {
+                callee: Callee::Helper {
+                    helper,
+                    type_argument: None,
+                },
+                arguments: std::iter::once(receiver).chain(*ends).collect(),
+            },
+        }
+    }
 }
 
 impl From<LocalName> for Target {
@@ -347,6 +379,7 @@ impl From<&Target> for Expr {
                 receiver: Box::new(Expr::from(of.as_ref())),
                 index: Box::new(index.clone()),
             },
+            Target::Part { of, cut } => cut.clone().part_of(Expr::from(of.as_ref())),
         }
     }
 }

@@ -778,6 +778,7 @@ pub(crate) enum Lent<T, I = Integer> {
 pub(crate) enum Step<T, I = Integer> {
     Field(StoredField, T),
     Element(Expr<T, I>),
+    Part(Cut<Box<Expr<T, I>>>),
     Unboxed(T),
 }
 
@@ -1662,6 +1663,10 @@ impl<T, I> Place<T, I> {
         steps.fold(start, |found, step| match step {
             Step::Field(..) | Step::Unboxed(_) => found,
             Step::Element(index) => index.fold(found, add),
+            Step::Part(cut) => {
+                let ends = cut.ends().iter();
+                ends.fold(found, |found, end| end.fold(found, add))
+            }
         })
     }
 
@@ -1675,6 +1680,7 @@ impl<T, I> Place<T, I> {
             Step::Field(field, found) => Step::Field(field, ty(found)),
             Step::Unboxed(inside) => Step::Unboxed(ty(inside)),
             Step::Element(index) => Step::Element(index.map(ty, integer, read)),
+            Step::Part(cut) => Step::Part(cut.map(|end| Box::new(end.map(ty, integer, read)))),
         });
         Place {
             root: self.root,

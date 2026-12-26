@@ -199,9 +199,14 @@ impl Inference<'_> {
         }
         let place = self.changed(operand);
         let place = place.ok_or_else(|| unsupported("target of the operator"))?;
-        if let Inferred::Value(Value::Object(_)) = self.unknowns.found(ty) {
+        let unsupported_type = match (self.unknowns.found(ty), place.steps.last()) {
+            (Inferred::Value(Value::Object(_)), _) => Some("dyn"),
+            (_, Some(Step::Part(_))) => Some("[_]"),
+            _ => None,
+        };
+        if let Some(name) = unsupported_type {
             let construct = "mutable reference to";
-            let name = "dyn".to_string();
+            let name = name.to_string();
             let reason = Reason::Meaning { construct, name };
             return Err(Error { line, reason });
         }
@@ -305,6 +310,11 @@ impl Inference<'_> {
                     sought,
                 };
                 (before, kind)
+            }
+            Kind::Part { of, receiver, cut } => {
+                let (before, receiver) = self.rooted(line, *receiver)?;
+                let receiver = Box::new(receiver);
+                (before, Kind::Part { of, receiver, cut })
             }
             kind => (Vec::new(), kind),
         };

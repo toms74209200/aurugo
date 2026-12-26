@@ -4,32 +4,53 @@ use crate::go;
 use crate::lower::changes::Moment;
 use crate::lower::collections::{names_place_twice, values};
 use crate::lower::generics::Applied;
+use crate::lower::parts::elements_between;
 use crate::lower::statements::Destination;
 use crate::lower::{Lifted, Lowering, boxed, converted, inside_box, member, name_of_value, ty};
 use crate::primitive::{Arithmetic, Integer};
 use crate::program::{
-    Change, ChangingCall, Expr, Kind, Lent, LocalId, Place, Position, Root, Step, Storage,
+    Change, ChangingCall, Cut, Expr, Kind, Lent, LocalId, Place, Position, Root, Step, Storage,
     StoredField, Taking, Type,
 };
 
 enum Evaluated<'a> {
     Field(&'a StoredField, &'a Type),
-    Element { index: Lifted, read_at: Moment },
+    Element(Index),
+    Part(Cut<Index>),
     Unboxed(&'a Type),
+}
+
+struct Index {
+    lifted: Lifted,
+    read_at: Moment,
+}
+
+impl Index {
+    fn calls(&self) -> bool {
+        !self.lifted.before.is_empty() || self.lifted.value.calls()
+    }
 }
 
 impl Evaluated<'_> {
     fn calls(&self) -> bool {
         match self {
             Evaluated::Field(..) | Evaluated::Unboxed(_) => false,
-            Evaluated::Element { index, .. } => !index.before.is_empty() || index.value.calls(),
+            Evaluated::Element(index) => index.calls(),
+            Evaluated::Part(cut) => cut.ends().iter().any(Index::calls),
         }
     }
+}
+
+#[derive(Clone, Copy)]
+enum Next {
+    Calls,
+    Reads,
 }
 
 enum Settled<'a> {
     Field(&'a StoredField, &'a Type),
     Element(go::Expr),
+    Part(go::Cut),
     Unboxed(&'a Type),
 }
 
@@ -38,6 +59,7 @@ impl Settled<'_> {
         match self {
             Settled::Field(field, _) => field.storage == Storage::Direct,
             Settled::Element(index) => !index.calls(),
+            Settled::Part(_) => false,
             Settled::Unboxed(_) => true,
         }
     }
@@ -76,7 +98,7 @@ impl Lowering<'_, '_> {
         let is_shared = self.is_shared(&go::Expr::from(&self.root(place.root)));
         let is_in_place = steps.all(|step| {
             let is_shared = match step {
-                Settled::Field(..) => false,
+                Settled::Field(..) | Settled::Part(_) => false,
                 Settled::Unboxed(_) => is_shared,
                 Settled::Element(index) => is_shared || self.is_shared(index),
             };
@@ -344,7 +366,7 @@ impl Lowering<'_, '_> {
         read_at: Moment,
     ) -> Lifted {
         let mut steps = reached.steps.iter();
-        let has_index = steps.any(|step| matches!(step, Settled::Element(_)));
+        let has_index = steps.any(|step| matches!(step, Settled::Element(_) | Settled::Part(_)));
         let root = go::Expr::from(&self.root(place.root));
         let is_read_later = has_index || self.is_shared(&root);
         match is_read_later && value.value.has_effect() {
@@ -360,13 +382,37 @@ impl Lowering<'_, '_> {
     fn evaluated<'a>(&mut self, place: &'a Place<Type>) -> Vec<Evaluated<'a>> {
         let steps = place.steps.iter().map(|step| match step {
             Step::Field(field, ty) => Evaluated::Field(field, ty),
-            Step::Element(index) => Evaluated::Element {
-                index: self.value(index),
-                read_at: self.changes.now(),
-            },
+            Step::Element(index) => Evaluated::Element(self.evaluated_index(index)),
+            Step::Part(cut) => Evaluated::Part(match cut {
+                Cut::From(start) => Cut::From(self.evaluated_index(start)),
+                Cut::Between(ends, limit) => {
+                    let ends = ends.each_ref().map(|end| self.evaluated_index(end));
+                    Cut::Between(ends, *limit)
+                }
+            }),
             Step::Unboxed(inside) => Evaluated::Unboxed(inside),
         });
         steps.collect()
+    }
+
+    fn evaluated_index(&mut self, source: &Expr<Type>) -> Index {
+        Index {
+            lifted: self.value(source),
+            read_at: self.changes.now(),
+        }
+    }
+
+    fn before_next(&mut self, Index { lifted, read_at }: Index, next: Next) -> Lifted {
+        let usize = Type::Integer(Integer::Usize);
+        let lifted = self.kept(&usize, lifted, read_at);
+        match next {
+            Next::Calls if lifted.value.has_effect() => {
+                let (name, before) = self.stored("index", &usize, lifted);
+                let value = go::Expr::Local(name);
+                Lifted { before, value }
+            }
+            Next::Calls | Next::Reads => lifted,
+        }
     }
 
     fn reached<'a, 'b>(
@@ -388,25 +434,46 @@ impl Lowering<'_, '_> {
         let steps = steps.into_iter().enumerate();
         let reached = steps.fold(start, |mut reached, (position, step)| {
             let is_before_call = last_call.is_some_and(|last| position < last);
-            match step {
-                Evaluated::Field(field, ty) => reached.steps.push(Settled::Field(field, ty)),
-                Evaluated::Unboxed(inside) => reached.steps.push(Settled::Unboxed(inside)),
-                Evaluated::Element { index, read_at } => {
-                    let usize = Type::Integer(Integer::Usize);
-                    let index = self.kept(&usize, index, read_at);
-                    let (more, index) = match is_before_call && index.value.has_effect() {
-                        true => {
-                            let (name, before) = self.stored("index", &usize, index);
-                            (before, go::Expr::Local(name))
-                        }
-                        false => (index.before, self.index(index.value)),
-                    };
-                    reached.steps.push(Settled::Element(index));
-                    let check = is_before_call
-                        .then(|| go::Statement::Discard(self.read(place, &reached.steps)));
-                    reached.before.extend(more.into_iter().chain(check));
+            let next = match is_before_call {
+                true => Next::Calls,
+                false => Next::Reads,
+            };
+            let (before, step) = match step {
+                Evaluated::Field(field, ty) => {
+                    reached.steps.push(Settled::Field(field, ty));
+                    return reached;
                 }
-            }
+                Evaluated::Unboxed(inside) => {
+                    reached.steps.push(Settled::Unboxed(inside));
+                    return reached;
+                }
+                Evaluated::Element(index) => {
+                    let index = self.before_next(index, next);
+                    (index.before, Settled::Element(self.index(index.value)))
+                }
+                Evaluated::Part(Cut::From(start)) => {
+                    let start = self.before_next(start, next);
+                    let cut = go::Cut::From(self.index(start.value));
+                    (start.before, Settled::Part(cut))
+                }
+                Evaluated::Part(Cut::Between([start, end], limit)) => {
+                    let after_start = match end.calls() {
+                        true => Next::Calls,
+                        false => next,
+                    };
+                    let start = self.before_next(start, after_start);
+                    let end = self.before_next(end, next);
+                    let helper = elements_between(limit);
+                    self.support.helpers.insert(helper);
+                    let cut = go::Cut::By(helper, Box::new([start.value, end.value]));
+                    let before = start.before.into_iter().chain(end.before);
+                    (before.collect(), Settled::Part(cut))
+                }
+            };
+            reached.steps.push(step);
+            let check =
+                is_before_call.then(|| go::Statement::Discard(self.read(place, &reached.steps)));
+            reached.before.extend(before.into_iter().chain(check));
             reached
         });
         Reached {
@@ -422,15 +489,20 @@ impl Lowering<'_, '_> {
         };
         let steps = reached.steps.into_iter();
         steps.fold(start, |mut reached, step| {
-            let step = match step {
-                Settled::Element(value) if value.calls() => {
-                    let before = Vec::new();
-                    let usize = Type::Integer(Integer::Usize);
-                    let (name, before) = self.stored("index", &usize, Lifted { before, value });
-                    reached.before.extend(before);
-                    Settled::Element(go::Expr::Local(name))
+            let mut once = |value: go::Expr| {
+                if !value.calls() {
+                    return value;
                 }
-                step => step,
+                let before = Vec::new();
+                let usize = Type::Integer(Integer::Usize);
+                let (name, before) = self.stored("index", &usize, Lifted { before, value });
+                reached.before.extend(before);
+                go::Expr::Local(name)
+            };
+            let step = match step {
+                Settled::Element(value) => Settled::Element(once(value)),
+                Settled::Part(cut) => Settled::Part(cut.map(once)),
+                step @ (Settled::Field(..) | Settled::Unboxed(_)) => step,
             };
             reached.steps.push(step);
             reached
@@ -446,6 +518,7 @@ impl Lowering<'_, '_> {
                 receiver: Box::new(receiver),
                 index: Box::new(index.clone()),
             },
+            Settled::Part(cut) => cut.clone().part_of(receiver),
         })
     }
 
@@ -460,6 +533,11 @@ impl Lowering<'_, '_> {
                 Settled::Element(index) => {
                     let of = Box::new(opened.target);
                     let target = go::Target::Element { of, index };
+                    return Opened { target, ..opened };
+                }
+                Settled::Part(cut) => {
+                    let of = Box::new(opened.target);
+                    let target = go::Target::Part { of, cut };
                     return Opened { target, ..opened };
                 }
                 Settled::Unboxed(inside) => {
