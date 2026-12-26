@@ -1,4 +1,4 @@
-use crate::collections::Called;
+use crate::collections::{Called, Reading, reading};
 use crate::error::{Error, Reason};
 use crate::primitive::Derived;
 use crate::program::{Change, Consumer, Effect, Expr, Kind, Statement, Taking};
@@ -8,6 +8,8 @@ use crate::resolve::inference::{Inference, Obligation, OpenExpr};
 use crate::resolve::unknowns::{Inferred, Origin, Slot, Value};
 use crate::syntax;
 use crate::vectors::{self, Parameter, Receiver, Returned};
+
+type Combined = (Reading<Box<OpenExpr>>, Inferred);
 
 impl Inference<'_> {
     pub(super) fn method_of_vector(
@@ -22,6 +24,11 @@ impl Inference<'_> {
             let reason = Reason::Meaning { construct, name };
             Error { line, reason }
         };
+        if let Some((method, ty)) = self.combined(name, element, arguments)? {
+            let receiver = Box::new(receiver);
+            let kind = Kind::Read { receiver, method };
+            return Ok(Expr { ty, kind }.into());
+        }
         let called = vectors::method(&name.text, of);
         let called = called.and_then(|called| called.given(arguments));
         let called = called.ok_or_else(|| {
@@ -54,26 +61,89 @@ impl Inference<'_> {
                 (Kind::Taking { place, taking }, returned)
             }
         };
-        if let Returned::Cloned = returned {
-            self.obligations.push(Obligation {
-                line,
-                derived: Derived::Clone,
-                ty: Inferred::Value(Value::Open(element)),
-            });
-        }
-        let mut option = |inside| {
+        let option = |inference: &mut Self, inside| {
             let origin = Origin { line, of: "Option" };
-            Value::Option(self.unknowns.slot(origin, Some(inside)))
+            Value::Option(inference.unknowns.slot(origin, Some(inside)))
         };
+        let open = Value::Open(element);
         let ty = Inferred::Value(match returned {
             Returned::Usize => Value::USIZE,
             Returned::Bool => Value::Bool,
-            Returned::Element => Value::Open(element),
-            Returned::OptionOfElement => option(Inferred::Value(Value::Open(element))),
-            Returned::OptionOfReference => option(Inferred::Reference(element)),
-            Returned::Cloned => Value::Vec(element),
+            Returned::Element => open,
+            Returned::OptionOfElement => option(self, Inferred::Value(open)),
+            Returned::OptionOfReference => option(self, Inferred::Reference(element)),
+            Returned::Cloned => self.vec_of_clones(line, element),
         });
         Ok(Expr { ty, kind }.into())
+    }
+
+    fn vec_of_clones(&mut self, line: usize, element: Slot) -> Value {
+        self.obligations.push(Obligation {
+            line,
+            derived: Derived::Clone,
+            ty: Inferred::Value(Value::Open(element)),
+        });
+        Value::Vec(element)
+    }
+
+    fn combined(
+        &mut self,
+        name: &syntax::Name,
+        element: Slot,
+        arguments: &[syntax::Expr],
+    ) -> Result<Option<Combined>, Error> {
+        let line = name.line;
+        let (_, parts) = self.unknowns.behind(Inferred::Value(Value::Open(element)));
+        let (method, ty) = match (name.text.as_str(), arguments, parts) {
+            ("concat", [], Value::Str | Value::String) => {
+                (Reading::Alone(reading::Alone::ConcatTexts), Value::String)
+            }
+            ("join", [separator], Value::Str | Value::String) => {
+                let separator = self.typed(separator, Inferred::Value(Value::Str))?;
+                let method = Reading::With(reading::With::JoinTexts, Box::new(separator));
+                (method, Value::String)
+            }
+            ("concat", [], Value::Vec(inside) | Value::Slice(inside)) => (
+                Reading::Alone(reading::Alone::ConcatSlices),
+                self.vec_of_clones(line, inside),
+            ),
+            ("join", [separator], Value::Vec(inside) | Value::Slice(inside)) => {
+                let separator = self.separator(inside, separator)?;
+                let method = Reading::With(reading::With::JoinSlices, Box::new(separator));
+                (method, self.vec_of_clones(line, inside))
+            }
+            ("concat", [], Value::Open(_)) | ("join", [_], Value::Open(_)) => {
+                let construct = "method of a value without a known type";
+                let name = name.text.clone();
+                let reason = Reason::Meaning { construct, name };
+                return Err(Error { line, reason });
+            }
+            _ => return Ok(None),
+        };
+        Ok(Some((method, Inferred::Value(ty))))
+    }
+
+    fn separator(&mut self, inside: Slot, source: &syntax::Expr) -> Result<OpenExpr, Error> {
+        let open = Inferred::Value(Value::Open(inside));
+        let separator = match &source.kind {
+            syntax::Kind::Borrow(separator) if self.expects_shared(open) => {
+                self.typed(separator, open)?
+            }
+            _ => {
+                let element = Inferred::Reference(inside);
+                let separator = self.expr(source, Some(element))?;
+                if let Inferred::Value(Value::Slice(_)) = self.unknowns.found(separator.ty) {
+                    let slice = Inferred::Value(Value::Slice(inside));
+                    self.same(source.line, separator.ty, slice)?;
+                    return Ok(separator);
+                }
+                self.coerce(source.line, separator.ty, element)?;
+                separator
+            }
+        };
+        let ty = Inferred::Value(Value::Vec(inside));
+        let kind = Kind::List(vec![separator]);
+        Ok(Expr { ty, kind })
     }
 
     fn argument_of_vector(
@@ -210,6 +280,17 @@ mod tests {
             ("s.contains(&a)", "bool"),
             ("m.contains(b)", "bool"),
             ("t.contains(&b)", "bool"),
+            ("v.join(&a)", "String"),
+            ("s.join(\", \")", "String"),
+            ("v.concat()", "String"),
+            ("w.join(&1)", "Vec<u8>"),
+            ("w.join(p)", "Vec<u8>"),
+            ("w.join(&w[0][0])", "Vec<u8>"),
+            ("w.concat()", "Vec<u8>"),
+            ("d.join(&o)", "Vec<Vec<u8>>"),
+            ("d.concat().concat()", "Vec<u8>"),
+            ("q.join(&b)", "Vec<&String>"),
+            ("q.concat()", "Vec<&String>"),
             ("v.to_vec()", "Vec<String>"),
             ("s.to_vec()", "Vec<String>"),
             ("t.to_vec()", "Vec<&String>"),
@@ -219,7 +300,7 @@ mod tests {
         for (value, ty) in cases {
             for (written, is_resolved) in [(ty, true), ("Option<Vec<bool>>", false)] {
                 let source = format!(
-                    "fn f<'a>(mut v: Vec<String>, m: &mut Vec<String>, mut w: Vec<Vec<u8>>, a: String, s: &'a [String], b: &String, mut t: Vec<&'a String>, o: Vec<u8>, p: &[u8]) -> {written} {{ {value} }}"
+                    "fn f<'a>(mut v: Vec<String>, m: &mut Vec<String>, mut w: Vec<Vec<u8>>, a: String, s: &'a [String], b: &String, mut t: Vec<&'a String>, o: Vec<u8>, p: &[u8], d: Vec<Vec<Vec<u8>>>, q: &[Vec<&'a String>]) -> {written} {{ {value} }}"
                 );
                 let program = resolve(&parse(0, &source).unwrap().items.into());
                 assert_eq!(
@@ -248,12 +329,16 @@ mod tests {
             "v.append(\n1);",
             "v.retain(|x|\n1);",
             "v.contains(\n&true);",
+            "vec![vec![1]].join(\n&true);",
+            "vec![vec![1]].join(\ns);",
+            "vec![\"a\"].join(\n1);",
+            "let t: bool =\nvec![\"a\"].concat();",
             "v.contains(\n1);",
             "let w: Vec<bool> =\nv.to_vec();",
             "Vec::<u8>::with_capacity(\ntrue);",
         ];
         for body in cases {
-            let source = format!("fn f(mut v: Vec<u8>) {{ {body} }}");
+            let source = format!("fn f(mut v: Vec<u8>, s: &[bool]) {{ {body} }}");
             let reason = Reason::Types;
             let expected = Err(Error { line: 2, reason });
             let program = resolve(&parse(0, &source).unwrap().items.into());
@@ -300,6 +385,13 @@ mod tests {
             ),
             ("a.contains(\n&N);", "equality of", "N"),
             ("a\n.to_vec();", "clone of", "N"),
+            ("vec![a]\n.concat();", "clone of", "N"),
+            ("vec![a]\n.join(a);", "clone of", "N"),
+            ("v\n.concat();", of_vec, "concat"),
+            ("s\n.join(\", \");", of_slice, "join"),
+            ("vec![s]\n.join();", of_vec, "join"),
+            ("Vec::new()\n.concat();", open, "concat"),
+            ("Vec::new()\n.join(\",\");", open, "join"),
         ];
         for (body, construct, name) in cases {
             let source = format!("struct N; fn f(mut v: Vec<u8>, s: &[u8], a: &[N]) {{ {body} }}");

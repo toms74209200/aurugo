@@ -207,6 +207,7 @@ names_of_go!(
         Bits "bits",
         Os "os",
         Slices "slices",
+        Strings "strings",
         Unicode "unicode",
         Utf16 "utf16",
         Utf8 "utf8",
@@ -295,6 +296,7 @@ names_of_go!(
         GetElement "getElement",
         LastElement "lastElement",
         ContainsElement "containsElement",
+        JoinSlices "joinSlices",
         ValueAt "valueAt",
         GetValue "getValue",
         HasKey "hasKey",
@@ -453,6 +455,7 @@ impl HelperName {
             | HelperName::GetElement
             | HelperName::LastElement
             | HelperName::ContainsElement
+            | HelperName::JoinSlices
             | HelperName::ValueAt
             | HelperName::GetValue
             | HelperName::HasKey
@@ -641,6 +644,7 @@ impl HelperName {
             | HelperName::GetElement
             | HelperName::LastElement
             | HelperName::ContainsElement
+            | HelperName::JoinSlices
             | HelperName::ValueAt
             | HelperName::GetValue
             | HelperName::HasKey

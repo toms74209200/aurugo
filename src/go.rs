@@ -529,6 +529,8 @@ pub(crate) enum Callee {
     Repeat,
     Reverse,
     Contains,
+    ConcatSlices,
+    JoinTexts,
     Math(MathFunction),
     Unicode(UnicodeFunction),
     Sprint,
@@ -1224,7 +1226,9 @@ impl Callee {
             | Callee::NewBox
             | Callee::New
             | Callee::Make(_)
-            | Callee::Contains => false,
+            | Callee::Contains
+            | Callee::ConcatSlices
+            | Callee::JoinTexts => false,
         }
     }
 }
@@ -1267,6 +1271,8 @@ impl Callee {
             Callee::Repeat => write!(f, "{}.Repeat", Package::Slices),
             Callee::Reverse => write!(f, "{}.Reverse", Package::Slices),
             Callee::Contains => write!(f, "{}.Contains", Package::Slices),
+            Callee::ConcatSlices => write!(f, "{}.Concat", Package::Slices),
+            Callee::JoinTexts => write!(f, "{}.Join", Package::Strings),
             Callee::Math(function) => {
                 let name = match function {
                     MathFunction::Mod => "Mod",
@@ -1962,6 +1968,19 @@ impl HelperName {
 		}
 	}
 	return false
+}"#,
+            ),
+            HelperName::JoinSlices => (
+                "returns the elements of all values with those of separator between them.",
+                r#"[T any](values [][]T, separator []T) []T {
+	joined := []T{}
+	for index, value := range values {
+		if index > 0 {
+			joined = append(joined, separator...)
+		}
+		joined = append(joined, value...)
+	}
+	return joined
 }"#,
             ),
             HelperName::ValueAt => (
@@ -3425,7 +3444,7 @@ fn write_arguments(
         }
         argument.write(f, Precedence::Lowest, depth, Place::Anywhere)?;
     }
-    if let Callee::AppendAll = callee {
+    if let Callee::AppendAll | Callee::ConcatSlices = callee {
         f.write_str("...")?;
     }
     if let Callee::Derived {
@@ -5831,6 +5850,7 @@ func F() {
             (HelperName::GetElement, "getElement"),
             (HelperName::LastElement, "lastElement"),
             (HelperName::ContainsElement, "containsElement"),
+            (HelperName::JoinSlices, "joinSlices"),
             (HelperName::ValueAt, "valueAt"),
             (HelperName::GetValue, "getValue"),
             (HelperName::HasKey, "hasKey"),

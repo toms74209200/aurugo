@@ -67,6 +67,16 @@ impl Lowering<'_, '_> {
                         let value = self.contains(sought, receiver, argument);
                         return Lifted { before, value };
                     }
+                    reading::With::JoinTexts => {
+                        let value = self.texts_joined(receiver, argument);
+                        return Lifted { before, value };
+                    }
+                    reading::With::JoinSlices => {
+                        let joined =
+                            self.helped(HelperName::JoinSlices, None, vec![receiver, argument]);
+                        let value = self.support.cloned_elements(result, joined);
+                        return Lifted { before, value };
+                    }
                     reading::With::Element => HelperName::GetElement,
                     reading::With::Value => HelperName::GetValue,
                     reading::With::HasKey => HelperName::HasKey,
@@ -100,6 +110,22 @@ impl Lowering<'_, '_> {
             reading::Alone::First => self.helped(HelperName::GetElement, None, vec![value, zero]),
             reading::Alone::Last => self.helped(HelperName::LastElement, None, vec![value]),
             reading::Alone::ToVec => self.support.cloned(result, value),
+            reading::Alone::ConcatTexts => self.texts_joined(value, go::Expr::Text(String::new())),
+            reading::Alone::ConcatSlices => {
+                self.support.packages.insert(Package::Slices);
+                let callee = go::Callee::ConcatSlices;
+                let arguments = vec![value];
+                let joined = go::Expr::Call { callee, arguments };
+                self.support.cloned_elements(result, joined)
+            }
+        }
+    }
+
+    fn texts_joined(&mut self, texts: go::Expr, separator: go::Expr) -> go::Expr {
+        self.support.packages.insert(Package::Strings);
+        go::Expr::Call {
+            callee: go::Callee::JoinTexts,
+            arguments: vec![texts, separator],
         }
     }
 
@@ -275,6 +301,21 @@ mod tests {
             ),
             ("Vec<u8>", "v.to_vec()", "slices.Clone(v)"),
             ("Vec<S>", "s.to_vec()", "cloneSlices(S.clone)(s)"),
+            ("String", "t.join(\", \")", "strings.Join(t, \", \")"),
+            ("String", "t.concat()", "strings.Join(t, \"\")"),
+            ("Vec<u8>", "w.join(b)", "joinSlices(w, []uint8{b})"),
+            ("Vec<u8>", "w.join(o)", "joinSlices(w, o)"),
+            ("Vec<u8>", "w.concat()", "slices.Concat(w...)"),
+            (
+                "Vec<S>",
+                "vec![s].join(&S::A)",
+                "cloneSlices(S.clone)(joinSlices([][]S{s}, []S{SA{}}))",
+            ),
+            (
+                "Vec<S>",
+                "vec![s].concat()",
+                "cloneSlices(S.clone)(slices.Concat([][]S{s}...))",
+            ),
             ("Vec<u8>", "Vec::with_capacity(i)", "make([]uint8, 0, i)"),
             (
                 "Vec<u8>",
@@ -290,7 +331,7 @@ mod tests {
         for (ty, value, expected) in cases {
             let source = format!(
                 "#[derive(Clone, PartialEq)] enum S {{ A, B(Vec<u8>) }}
-                fn f<'a>(v: &'a Vec<u8>, m: &'a mut Vec<u8>, w: Vec<Vec<u8>>, s: &[S], b: &u8, i: usize) -> {ty} {{ {value} }}"
+                fn f<'a>(v: &'a Vec<u8>, m: &'a mut Vec<u8>, w: Vec<Vec<u8>>, s: &[S], b: &u8, i: usize, t: Vec<&str>, o: &[u8]) -> {ty} {{ {value} }}"
             );
             let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
             let package = format!("p{}", RandomState::new().hash_one("package"));

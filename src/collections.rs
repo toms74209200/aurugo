@@ -33,12 +33,16 @@ pub(crate) mod reading {
         First,
         Last,
         ToVec,
+        ConcatTexts,
+        ConcatSlices,
     }
 
     #[derive(Debug, Clone, Copy, PartialEq)]
     pub(crate) enum With {
         Element,
         Contains,
+        JoinTexts,
+        JoinSlices,
         Value,
         HasKey,
     }
