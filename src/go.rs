@@ -4,7 +4,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::{Display, Formatter, Result};
 
 use crate::at_least_one::AtLeastOne;
-use crate::characters::{ESCAPED, INVISIBLE};
+use crate::characters::{
+    ALPHABETIC, ESCAPED, INVISIBLE, LOWERCASE, NUMERIC, UPPERCASE, WHITESPACE,
+};
 use crate::decimal::Decimal;
 use crate::floats::MathConstant;
 use crate::library::{Constructor, LibraryType, NEW_BOX, Shared, TupleFunction, TupleSize};
@@ -507,6 +509,7 @@ pub(crate) enum Callee {
     Delete,
     Repeat,
     Math(MathFunction),
+    Unicode(UnicodeFunction),
     Sprint,
     Derived {
         derived: Derived,
@@ -526,6 +529,23 @@ pub(crate) enum BitsFunction {
     OnesCount,
     LeadingZeros,
     TrailingZeros,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum UnicodeFunction {
+    IsControl,
+    LengthInUtf8,
+    LengthInUtf16,
+}
+
+impl UnicodeFunction {
+    pub(crate) fn package(self) -> Package {
+        match self {
+            UnicodeFunction::IsControl => Package::Unicode,
+            UnicodeFunction::LengthInUtf8 => Package::Utf8,
+            UnicodeFunction::LengthInUtf16 => Package::Utf16,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -956,16 +976,16 @@ impl Display for SharedFile<'_> {
             Shared::Helper(helper) => {
                 f.write_str(helper.imports())?;
                 let (result, definition) = helper.definition();
-                let (keyword, end) = match helper {
-                    HelperName::DebugFormat => ("type", String::new()),
-                    HelperName::EscapedRunes => {
-                        let lines = ESCAPED.chunks(16).map(|line| {
+                let (keyword, end) = match (helper, helper.runes()) {
+                    (HelperName::DebugFormat, _) => ("type", String::new()),
+                    (_, Some(runes)) => {
+                        let lines = runes.chunks(16).map(|line| {
                             let runes = line.iter().map(|rune| format!("{rune:#x},"));
                             format!("\n\t{}", runes.collect::<Vec<_>>().join(" "))
                         });
                         ("var", lines.collect::<String>() + "\n}")
                     }
-                    _ => ("func", String::new()),
+                    (_, None) => ("func", String::new()),
                 };
                 writeln!(
                     f,
@@ -1156,6 +1176,7 @@ impl Callee {
             | Callee::Compare
             | Callee::Bits(..)
             | Callee::Math(_)
+            | Callee::Unicode(_)
             | Callee::Conversion(_)
             | Callee::Constructor { .. }
             | Callee::NewBox
@@ -1223,6 +1244,13 @@ impl Callee {
                 };
                 write!(f, "{}.{name}", Package::Math)
             }
+            Callee::Unicode(function) => {
+                let name = match function {
+                    UnicodeFunction::IsControl => "IsControl",
+                    UnicodeFunction::LengthInUtf8 | UnicodeFunction::LengthInUtf16 => "RuneLen",
+                };
+                write!(f, "{}.{name}", function.package())
+            }
             Callee::Sprint => write!(f, "{}.Sprint", Package::Fmt),
             Callee::Derived { derived, by } => f.write_str(&by.of_function(*derived)),
             Callee::Conversion(
@@ -1244,6 +1272,18 @@ impl Callee {
 }
 
 impl HelperName {
+    fn runes(self) -> Option<&'static [u32]> {
+        match self {
+            HelperName::EscapedRunes => Some(&ESCAPED),
+            HelperName::AlphabeticRunes => Some(&ALPHABETIC),
+            HelperName::NumericRunes => Some(&NUMERIC),
+            HelperName::WhitespaceRunes => Some(&WHITESPACE),
+            HelperName::UppercaseRunes => Some(&UPPERCASE),
+            HelperName::LowercaseRunes => Some(&LOWERCASE),
+            _ => None,
+        }
+    }
+
     fn imports(self) -> &'static str {
         match self {
             HelperName::FormatFloat => "\nimport (\n\t\"math\"\n\t\"strconv\"\n\t\"strings\"\n)\n",
@@ -1264,6 +1304,8 @@ impl HelperName {
             | HelperName::IsNormal
             | HelperName::IsSubnormal => "\nimport \"math\"\n",
             HelperName::ValuesOf => "\nimport \"iter\"\n",
+            HelperName::IsInRanges => "\nimport \"slices\"\n",
+            HelperName::RuneFrom => "\nimport (\n\t\"unicode\"\n\t\"unicode/utf16\"\n)\n",
             HelperName::ProgramArgs => "\nimport (\n\t\"fmt\"\n\t\"os\"\n\t\"unicode/utf8\"\n)\n",
             HelperName::DebugFormat => "\nimport (\n\t\"cmp\"\n\t\"strings\"\n)\n",
             HelperName::DebugBool | HelperName::DebugInteger => "\nimport \"fmt\"\n",
@@ -1599,6 +1641,210 @@ impl HelperName {
 		smallest = 0x1p-126
 	}
 	return a != 0 && math.Abs(float64(a)) < smallest
+}"#,
+            ),
+            HelperName::IsAlphabetic => (
+                "reports whether c is alphabetic in the version of Unicode that Rust has.",
+                r#"(c rune) bool {
+	return isInRanges(c, alphabeticRunes)
+}"#,
+            ),
+            HelperName::IsNumeric => (
+                "reports whether c is numeric in the version of Unicode that Rust has.",
+                r#"(c rune) bool {
+	return isInRanges(c, numericRunes)
+}"#,
+            ),
+            HelperName::IsAlphanumeric => (
+                "reports whether c is alphabetic or numeric in the version of Unicode that Rust has.",
+                r#"(c rune) bool {
+	return isAlphabetic(c) || isNumeric(c)
+}"#,
+            ),
+            HelperName::IsWhitespace => (
+                "reports whether c is whitespace in the version of Unicode that Rust has.",
+                r#"(c rune) bool {
+	return isInRanges(c, whitespaceRunes)
+}"#,
+            ),
+            HelperName::IsUppercase => (
+                "reports whether c is uppercase in the version of Unicode that Rust has.",
+                r#"(c rune) bool {
+	return isInRanges(c, uppercaseRunes)
+}"#,
+            ),
+            HelperName::IsLowercase => (
+                "reports whether c is lowercase in the version of Unicode that Rust has.",
+                r#"(c rune) bool {
+	return isInRanges(c, lowercaseRunes)
+}"#,
+            ),
+            HelperName::IsInRanges => (
+                "reports whether c is in one of the ranges, given by the first rune of each and the first one after it.",
+                r#"(c rune, ranges []rune) bool {
+	i, isListed := slices.BinarySearch(ranges, c)
+	return (i%2 == 0) == isListed
+}"#,
+            ),
+            HelperName::AlphabeticRunes => (
+                "holds the first rune of each range that Rust calls alphabetic, and the first one after it.",
+                " = []rune{",
+            ),
+            HelperName::NumericRunes => (
+                "holds the first rune of each range that Rust calls numeric, and the first one after it.",
+                " = []rune{",
+            ),
+            HelperName::WhitespaceRunes => (
+                "holds the first rune of each range that Rust calls whitespace, and the first one after it.",
+                " = []rune{",
+            ),
+            HelperName::UppercaseRunes => (
+                "holds the first rune of each range that Rust calls uppercase, and the first one after it.",
+                " = []rune{",
+            ),
+            HelperName::LowercaseRunes => (
+                "holds the first rune of each range that Rust calls lowercase, and the first one after it.",
+                " = []rune{",
+            ),
+            HelperName::IsAsciiAlphabetic => (
+                "reports whether c is an ASCII letter.",
+                r#"[T rune | uint8](c T) bool {
+	return isASCIIUppercase(c) || isASCIILowercase(c)
+}"#,
+            ),
+            HelperName::IsAsciiUppercase => (
+                "reports whether c is an uppercase ASCII letter.",
+                r#"[T rune | uint8](c T) bool {
+	return c >= 'A' && c <= 'Z'
+}"#,
+            ),
+            HelperName::IsAsciiLowercase => (
+                "reports whether c is a lowercase ASCII letter.",
+                r#"[T rune | uint8](c T) bool {
+	return c >= 'a' && c <= 'z'
+}"#,
+            ),
+            HelperName::IsAsciiAlphanumeric => (
+                "reports whether c is an ASCII letter or digit.",
+                r#"[T rune | uint8](c T) bool {
+	return isASCIIAlphabetic(c) || isASCIIDigit(c)
+}"#,
+            ),
+            HelperName::IsAsciiDigit => (
+                "reports whether c is an ASCII digit.",
+                r#"[T rune | uint8](c T) bool {
+	return c >= '0' && c <= '9'
+}"#,
+            ),
+            HelperName::IsAsciiHexDigit => (
+                "reports whether c is a hexadecimal ASCII digit.",
+                r#"[T rune | uint8](c T) bool {
+	return c >= '0' && c <= '9' || c >= 'A' && c <= 'F' || c >= 'a' && c <= 'f'
+}"#,
+            ),
+            HelperName::IsAsciiPunctuation => (
+                "reports whether c is ASCII punctuation.",
+                r#"[T rune | uint8](c T) bool {
+	return isASCIIGraphic(c) && !isASCIIAlphanumeric(c)
+}"#,
+            ),
+            HelperName::IsAsciiGraphic => (
+                "reports whether c is an ASCII character that is visible.",
+                r#"[T rune | uint8](c T) bool {
+	return c >= '!' && c <= '~'
+}"#,
+            ),
+            HelperName::IsAsciiWhitespace => (
+                "reports whether c is ASCII whitespace.",
+                r#"[T rune | uint8](c T) bool {
+	return c == ' ' || c == '\t' || c == '\n' || c == '\f' || c == '\r'
+}"#,
+            ),
+            HelperName::IsAsciiControl => (
+                "reports whether c is an ASCII control character.",
+                r#"[T rune | uint8](c T) bool {
+	return c < ' ' || c == '\x7f'
+}"#,
+            ),
+            HelperName::ToAsciiUppercase => (
+                "returns c, or the uppercase letter of a lowercase ASCII letter.",
+                r#"[T rune | uint8](c T) T {
+	if isASCIILowercase(c) {
+		return c - 'a' + 'A'
+	}
+	return c
+}"#,
+            ),
+            HelperName::ToAsciiLowercase => (
+                "returns c, or the lowercase letter of an uppercase ASCII letter.",
+                r#"[T rune | uint8](c T) T {
+	if isASCIIUppercase(c) {
+		return c - 'A' + 'a'
+	}
+	return c
+}"#,
+            ),
+            HelperName::EqualIgnoringAsciiCase => (
+                "reports whether a and b are equal, where the case of ASCII letters makes no difference.",
+                r#"[T rune | uint8](a, b T) bool {
+	return toASCIILowercase(a) == toASCIILowercase(b)
+}"#,
+            ),
+            HelperName::IsDigit => (
+                "reports whether c is a digit in the radix, or panics if the radix is not in 2 to 36.",
+                r#"(c rune, radix uint32) bool {
+	if radix < 2 || radix > 36 {
+		panic("to_digit: invalid radix -- radix must be in the range 2 to 36 inclusive")
+	}
+	switch {
+	case c >= '0' && c <= '9':
+		return uint32(c-'0') < radix
+	case c >= 'A' && c <= 'Z':
+		return uint32(c-'A')+10 < radix
+	case c >= 'a' && c <= 'z':
+		return uint32(c-'a')+10 < radix
+	default:
+		return false
+	}
+}"#,
+            ),
+            HelperName::ToDigit => (
+                "returns the number that c means as a digit in the radix, or panics if the radix is not in 2 to 36.",
+                r#"(c rune, radix uint32) Option[uint32] {
+	switch {
+	case !isDigit(c, radix):
+		return None[uint32]()
+	case c <= '9':
+		return Some(uint32(c - '0'))
+	case c <= 'Z':
+		return Some(uint32(c-'A') + 10)
+	default:
+		return Some(uint32(c-'a') + 10)
+	}
+}"#,
+            ),
+            HelperName::FromDigit => (
+                "returns the digit for a number in the radix, or panics if the radix is above 36.",
+                r#"(number, radix uint32) Option[rune] {
+	switch {
+	case radix > 36:
+		panic("from_digit: radix is too high (maximum 36)")
+	case number >= radix:
+		return None[rune]()
+	case number < 10:
+		return Some('0' + rune(number))
+	default:
+		return Some('a' + rune(number-10))
+	}
+}"#,
+            ),
+            HelperName::RuneFrom => (
+                "returns the character with the number, or None where Unicode has none.",
+                r#"(number uint32) Option[rune] {
+	if number > unicode.MaxRune || utf16.IsSurrogate(rune(number)) {
+		return None[rune]()
+	}
+	return Some(rune(number))
 }"#,
             ),
             HelperName::Shl => (
@@ -5499,6 +5745,30 @@ func F() {
             (HelperName::FilterIter, "filterIter"),
             (HelperName::SumIter, "sumIter"),
             (HelperName::CollectIter, "collectIter"),
+            (HelperName::IsAlphabetic, "isAlphabetic"),
+            (HelperName::IsNumeric, "isNumeric"),
+            (HelperName::IsAlphanumeric, "isAlphanumeric"),
+            (HelperName::IsWhitespace, "isWhitespace"),
+            (HelperName::IsUppercase, "isUppercase"),
+            (HelperName::IsLowercase, "isLowercase"),
+            (HelperName::IsInRanges, "isInRanges"),
+            (HelperName::IsAsciiAlphabetic, "isASCIIAlphabetic"),
+            (HelperName::IsAsciiUppercase, "isASCIIUppercase"),
+            (HelperName::IsAsciiLowercase, "isASCIILowercase"),
+            (HelperName::IsAsciiAlphanumeric, "isASCIIAlphanumeric"),
+            (HelperName::IsAsciiDigit, "isASCIIDigit"),
+            (HelperName::IsAsciiHexDigit, "isASCIIHexDigit"),
+            (HelperName::IsAsciiPunctuation, "isASCIIPunctuation"),
+            (HelperName::IsAsciiGraphic, "isASCIIGraphic"),
+            (HelperName::IsAsciiWhitespace, "isASCIIWhitespace"),
+            (HelperName::IsAsciiControl, "isASCIIControl"),
+            (HelperName::ToAsciiUppercase, "toASCIIUppercase"),
+            (HelperName::ToAsciiLowercase, "toASCIILowercase"),
+            (HelperName::EqualIgnoringAsciiCase, "equalIgnoringASCIICase"),
+            (HelperName::IsDigit, "isDigit"),
+            (HelperName::ToDigit, "toDigit"),
+            (HelperName::FromDigit, "fromDigit"),
+            (HelperName::RuneFrom, "runeFrom"),
         ];
         for (helper, name) in cases {
             let package = format!("p{}", RandomState::new().hash_one("package"));
@@ -5527,6 +5797,11 @@ func F() {
                 "\nimport (\n\t\"cmp\"\n\t\"strings\"\n)\n",
             ),
             (HelperName::ValuesOf, "\nimport \"iter\"\n"),
+            (HelperName::IsInRanges, "\nimport \"slices\"\n"),
+            (
+                HelperName::RuneFrom,
+                "\nimport (\n\t\"unicode\"\n\t\"unicode/utf16\"\n)\n",
+            ),
         ];
         for (helper, expected) in cases {
             let package = format!("p{}", RandomState::new().hash_one("package"));
@@ -5547,6 +5822,26 @@ func F() {
                 "\nvar escapedRunes = []rune{\n\t0x0, 0x20, 0x7f, 0xa1, 0xad, 0xae, 0x300, 0x370, 0x378, 0x37a, 0x380, 0x384, 0x38b, 0x38c, 0x38d, 0x38e,\n\t0x3a2, ",
             ),
             (HelperName::EscapedRunes, " 0x3fc40,\n}\n"),
+            (
+                HelperName::AlphabeticRunes,
+                "\nvar alphabeticRunes = []rune{\n\t0x41, 0x5b, 0x61, 0x7b, 0xaa, ",
+            ),
+            (
+                HelperName::NumericRunes,
+                "\nvar numericRunes = []rune{\n\t0x30, 0x3a, 0xb2, 0xb4, 0xb9, ",
+            ),
+            (
+                HelperName::WhitespaceRunes,
+                "\nvar whitespaceRunes = []rune{\n\t0x9, 0xe, 0x20, 0x21, 0x85, ",
+            ),
+            (
+                HelperName::UppercaseRunes,
+                "\nvar uppercaseRunes = []rune{\n\t0x41, 0x5b, 0xc0, 0xd7, 0xd8, ",
+            ),
+            (
+                HelperName::LowercaseRunes,
+                "\nvar lowercaseRunes = []rune{\n\t0x61, 0x7b, 0xaa, 0xab, 0xb5, ",
+            ),
         ];
         for (helper, expected) in cases {
             let package = format!("p{}", RandomState::new().hash_one("package"));

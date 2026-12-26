@@ -4,6 +4,7 @@ use std::hash::{Hash, Hasher};
 use std::rc::Rc;
 
 use crate::at_least_one::AtLeastOne;
+use crate::chars::{Case as LetterCase, CharFunction};
 use crate::decimal::Decimal;
 use crate::floats::{FloatConstant, FloatMethod};
 use crate::integers::{IntegerConstant, IntegerMethod};
@@ -751,6 +752,7 @@ pub(crate) enum Change<T, I = Integer> {
     Push(Expr<T, I>),
     Insert { key: Expr<T, I>, value: Expr<T, I> },
     Remove(Expr<T, I>),
+    ToAscii(LetterCase),
     Call(ChangingCall<T, I>),
 }
 
@@ -810,6 +812,10 @@ pub(crate) enum Kind<T, I = Integer> {
     FloatConstant {
         constant: FloatConstant,
         of: Float,
+    },
+    CharFunction {
+        first: Box<Expr<T, I>>,
+        function: CharFunction<Box<Expr<T, I>>>,
     },
     IntegerMethod {
         of: I,
@@ -1372,6 +1378,7 @@ impl<T, I> Statement<T, I> {
                 match change {
                     Change::Push(value) | Change::Remove(value) => value.fold(found, add),
                     Change::Insert { key, value } => value.fold(key.fold(found, add), add),
+                    Change::ToAscii(_) => found,
                     Change::Call(call) => call.fold(found, add),
                 }
             }
@@ -1430,6 +1437,7 @@ impl<T, I> Statement<T, I> {
                         value: value.map(ty, integer, read),
                     },
                     Change::Remove(key) => Change::Remove(key.map(ty, integer, read)),
+                    Change::ToAscii(case) => Change::ToAscii(case),
                     Change::Call(call) => Change::Call(call.map(ty, integer, read)),
                 },
             },
@@ -1866,6 +1874,12 @@ impl<T, I> Expr<T, I> {
             | Kind::EmptyMap
             | Kind::Arguments
             | Kind::Default(_) => found,
+            Kind::CharFunction { first, function } => {
+                let arguments = function.arguments().iter();
+                arguments.fold(first.fold(found, add), |found, argument| {
+                    argument.fold(found, add)
+                })
+            }
             Kind::IntegerMethod {
                 receiver, method, ..
             } => {
@@ -2011,6 +2025,10 @@ impl<T, I> Expr<T, I> {
             },
             Kind::IntegerConstant { constant, of } => Kind::IntegerConstant { constant, of },
             Kind::FloatConstant { constant, of } => Kind::FloatConstant { constant, of },
+            Kind::CharFunction { first, function } => Kind::CharFunction {
+                first: Box::new(first.map(ty, integer, read)),
+                function: function.map(|argument| Box::new(argument.map(ty, integer, read))),
+            },
             Kind::IntegerMethod {
                 of,
                 receiver,

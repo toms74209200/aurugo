@@ -1,4 +1,5 @@
 mod alternatives;
+mod chars;
 mod closures;
 mod conditions;
 mod defaults;
@@ -18,6 +19,7 @@ mod unsettled;
 use std::collections::{HashMap, HashSet};
 
 use crate::at_least_one::AtLeastOne;
+use crate::chars::{CharOrByte, constant_of_char};
 use crate::error::{Error, Reason};
 use crate::integers::{Declared, IntegerConstant};
 use crate::library::Constructor;
@@ -1535,6 +1537,16 @@ impl<'a> Inference<'a> {
         if let PathTarget::Inside(NamedItem::Library(library), _) =
             self.types().target(namespace, path)
             && let syntax::Fields::Unit = fields
+            && library == "char"
+            && let Some(constant) = constant_of_char(&path.last.name.text)
+        {
+            let ty = Inferred::Value(Value::Char);
+            let kind = Kind::Character(constant);
+            return Ok(Expr { ty, kind });
+        }
+        if let PathTarget::Inside(NamedItem::Library(library), _) =
+            self.types().target(namespace, path)
+            && let syntax::Fields::Unit = fields
             && library == "ExitCode"
             && let Some(magnitude) = exit_code(&path.last.name.text)
         {
@@ -1645,6 +1657,27 @@ impl<'a> Inference<'a> {
                             self.float_by_path(of, &path.last.name, arguments)? =>
                 {
                     return Ok(called);
+                }
+                (NamedItem::Library(library), _, arguments)
+                    if let Some(of) = CharOrByte::named(library)
+                        && let Some(called) =
+                            self.char_by_path(of, &path.last.name, arguments)? =>
+                {
+                    return Ok(called);
+                }
+                (NamedItem::Library(library), "from", [character])
+                    if library == "u32" || library == "u64" =>
+                {
+                    let character = self.expr(character, None)?;
+                    let Inferred::Value(Value::Char) = self.unknowns.found(character.ty) else {
+                        return unsupported("path", path.to_string());
+                    };
+                    let ty = Inferred::Value(Value::Integer(match library.as_str() {
+                        "u32" => Integer::U32,
+                        _ => Integer::U64,
+                    }));
+                    let kind = Kind::Cast(Box::new(character));
+                    return Ok(Expr { ty, kind });
                 }
                 (NamedItem::Library(library), "from", [code]) if library == "ExitCode" => {
                     let code = self.typed(code, Inferred::Value(Value::Integer(Integer::U8)))?;

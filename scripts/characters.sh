@@ -12,7 +12,9 @@ cp -r "$root/scripts/characters" "$work/text/" || exit 2
 printf 'module golang.org/x/text\n\ngo 1.27\n' >"$work/text/go.mod" || exit 2
 go build -C "$work/text" -o "$work/characters" ./characters || exit 2
 "$root/scripts/limit.sh" "$work/characters" >"$work/characters.rs" || exit 2
-(cd "$root" && rustc --edition 2024 -o "$work/escaped" scripts/characters/escaped.rs) || exit 2
-"$root/scripts/limit.sh" "$work/escaped" >>"$work/characters.rs" || exit 2
+for tables in escaped classes; do
+	(cd "$root" && rustc --edition 2024 -o "$work/$tables" "scripts/characters/$tables.rs") || exit 2
+	"$root/scripts/limit.sh" "$work/$tables" >>"$work/characters.rs" || exit 2
+done
 rustfmt --edition 2024 "$work/characters.rs" || exit 2
 cat "$work/characters.rs"

@@ -191,6 +191,9 @@ names_of_go!(
         Bits "bits",
         Os "os",
         Slices "slices",
+        Unicode "unicode",
+        Utf16 "utf16",
+        Utf8 "utf8",
     }
 );
 
@@ -198,6 +201,7 @@ impl Package {
     pub(crate) fn path(&self) -> String {
         match self {
             Package::Bits => format!("{}/{self}", Package::Math),
+            Package::Utf16 | Package::Utf8 => format!("{}/{self}", Package::Unicode),
             _ => self.to_string(),
         }
     }
@@ -238,6 +242,35 @@ names_of_go!(
         MulAdd32 "mulAdd32",
         IsNormal "isNormal",
         IsSubnormal "isSubnormal",
+        IsAlphabetic "isAlphabetic",
+        IsNumeric "isNumeric",
+        IsAlphanumeric "isAlphanumeric",
+        IsWhitespace "isWhitespace",
+        IsUppercase "isUppercase",
+        IsLowercase "isLowercase",
+        IsInRanges "isInRanges",
+        AlphabeticRunes "alphabeticRunes",
+        NumericRunes "numericRunes",
+        WhitespaceRunes "whitespaceRunes",
+        UppercaseRunes "uppercaseRunes",
+        LowercaseRunes "lowercaseRunes",
+        IsAsciiAlphabetic "isASCIIAlphabetic",
+        IsAsciiUppercase "isASCIIUppercase",
+        IsAsciiLowercase "isASCIILowercase",
+        IsAsciiAlphanumeric "isASCIIAlphanumeric",
+        IsAsciiDigit "isASCIIDigit",
+        IsAsciiHexDigit "isASCIIHexDigit",
+        IsAsciiPunctuation "isASCIIPunctuation",
+        IsAsciiGraphic "isASCIIGraphic",
+        IsAsciiWhitespace "isASCIIWhitespace",
+        IsAsciiControl "isASCIIControl",
+        ToAsciiUppercase "toASCIIUppercase",
+        ToAsciiLowercase "toASCIILowercase",
+        EqualIgnoringAsciiCase "equalIgnoringASCIICase",
+        IsDigit "isDigit",
+        ToDigit "toDigit",
+        FromDigit "fromDigit",
+        RuneFrom "runeFrom",
         Shl "shl",
         Shr "shr",
         StrictAnd "strictAnd",
@@ -343,6 +376,35 @@ impl HelperName {
             | HelperName::SumIter
             | HelperName::DebugInteger => true,
             HelperName::StrictAnd
+            | HelperName::IsAlphabetic
+            | HelperName::IsNumeric
+            | HelperName::IsAlphanumeric
+            | HelperName::IsWhitespace
+            | HelperName::IsUppercase
+            | HelperName::IsLowercase
+            | HelperName::IsInRanges
+            | HelperName::AlphabeticRunes
+            | HelperName::NumericRunes
+            | HelperName::WhitespaceRunes
+            | HelperName::UppercaseRunes
+            | HelperName::LowercaseRunes
+            | HelperName::IsAsciiAlphabetic
+            | HelperName::IsAsciiUppercase
+            | HelperName::IsAsciiLowercase
+            | HelperName::IsAsciiAlphanumeric
+            | HelperName::IsAsciiDigit
+            | HelperName::IsAsciiHexDigit
+            | HelperName::IsAsciiPunctuation
+            | HelperName::IsAsciiGraphic
+            | HelperName::IsAsciiWhitespace
+            | HelperName::IsAsciiControl
+            | HelperName::ToAsciiUppercase
+            | HelperName::ToAsciiLowercase
+            | HelperName::EqualIgnoringAsciiCase
+            | HelperName::IsDigit
+            | HelperName::ToDigit
+            | HelperName::FromDigit
+            | HelperName::RuneFrom
             | HelperName::NextDown
             | HelperName::IsSubnormal
             | HelperName::IsNormal
@@ -474,6 +536,25 @@ impl HelperName {
             HelperName::ClampFloat => &[HelperName::DebugFloat],
             HelperName::IsNormal => &[HelperName::IsSubnormal],
             HelperName::NextDown => &[HelperName::NextUp],
+            HelperName::IsAlphabetic => &[HelperName::IsInRanges, HelperName::AlphabeticRunes],
+            HelperName::IsNumeric => &[HelperName::IsInRanges, HelperName::NumericRunes],
+            HelperName::IsAlphanumeric => &[HelperName::IsAlphabetic, HelperName::IsNumeric],
+            HelperName::IsWhitespace => &[HelperName::IsInRanges, HelperName::WhitespaceRunes],
+            HelperName::IsUppercase => &[HelperName::IsInRanges, HelperName::UppercaseRunes],
+            HelperName::IsLowercase => &[HelperName::IsInRanges, HelperName::LowercaseRunes],
+            HelperName::IsAsciiAlphabetic => {
+                &[HelperName::IsAsciiUppercase, HelperName::IsAsciiLowercase]
+            }
+            HelperName::IsAsciiAlphanumeric => {
+                &[HelperName::IsAsciiAlphabetic, HelperName::IsAsciiDigit]
+            }
+            HelperName::IsAsciiPunctuation => {
+                &[HelperName::IsAsciiGraphic, HelperName::IsAsciiAlphanumeric]
+            }
+            HelperName::ToAsciiUppercase => &[HelperName::IsAsciiLowercase],
+            HelperName::ToAsciiLowercase => &[HelperName::IsAsciiUppercase],
+            HelperName::EqualIgnoringAsciiCase => &[HelperName::ToAsciiLowercase],
+            HelperName::ToDigit => &[HelperName::IsDigit],
             HelperName::Add
             | HelperName::Sub
             | HelperName::Mul
@@ -488,6 +569,22 @@ impl HelperName {
             | HelperName::RemEuclid
             | HelperName::FromBool
             | HelperName::FromFloat
+            | HelperName::IsInRanges
+            | HelperName::AlphabeticRunes
+            | HelperName::NumericRunes
+            | HelperName::WhitespaceRunes
+            | HelperName::UppercaseRunes
+            | HelperName::LowercaseRunes
+            | HelperName::IsAsciiUppercase
+            | HelperName::IsAsciiLowercase
+            | HelperName::IsAsciiDigit
+            | HelperName::IsAsciiHexDigit
+            | HelperName::IsAsciiGraphic
+            | HelperName::IsAsciiWhitespace
+            | HelperName::IsAsciiControl
+            | HelperName::IsDigit
+            | HelperName::FromDigit
+            | HelperName::RuneFrom
             | HelperName::IsSubnormal
             | HelperName::DivEuclidFloat
             | HelperName::RemEuclidFloat

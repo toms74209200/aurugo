@@ -1,4 +1,5 @@
 mod changes;
+mod chars;
 mod closures;
 mod conditions;
 mod derived;
@@ -645,6 +646,10 @@ fn form(source: &Expr<Type>) -> Form {
             let function = adapter.function().into_iter();
             let forms = function.map(|function| form(function));
             forms.fold(form(iterator), Form::max)
+        }
+        Kind::CharFunction { first, function } => {
+            let forms = function.arguments().iter().map(|argument| form(argument));
+            forms.fold(form(first), Form::max)
         }
         Kind::IntegerMethod {
             receiver, method, ..
@@ -1313,6 +1318,7 @@ impl Lowering<'_, '_> {
                 receiver,
                 method,
             } => self.method_of_float(*of, receiver, method),
+            Kind::CharFunction { first, function } => self.function_of_char(first, function),
             Kind::FromBits { of, bits } => {
                 let Lifted { before, value } = self.value(bits);
                 let value = self.math(go::MathFunction::FromBits(*of), vec![value]);

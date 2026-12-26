@@ -1,1 +1,1 @@
-line 2: unsupported: method of a char `is_alphabetic`
+line 2: unsupported: method of a char `to_uppercase`
