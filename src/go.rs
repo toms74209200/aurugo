@@ -4878,6 +4878,8 @@ mod tests {
             ('\n', r"'\n'"),
             ('\0', r"'\u0000'"),
             ('\u{200d}', r"'\u200d'"),
+            ('\u{fffe}', r"'\ufffe'"),
+            ('\u{10ffff}', r"'\U0010ffff'"),
             ('😀', "'😀'"),
         ];
         for (value, expected) in cases {

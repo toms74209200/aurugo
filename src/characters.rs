@@ -1,6 +1,6 @@
 use std::ops::RangeInclusive;
 
-pub(super) const INVISIBLE: [RangeInclusive<char>; 25] = [
+pub(super) const INVISIBLE: [RangeInclusive<char>; 42] = [
     '\u{0}'..='\u{1f}',
     '\u{7f}'..='\u{a0}',
     '\u{ad}'..='\u{ad}',
@@ -16,16 +16,33 @@ pub(super) const INVISIBLE: [RangeInclusive<char>; 25] = [
     '\u{2800}'..='\u{2800}',
     '\u{3000}'..='\u{3000}',
     '\u{3164}'..='\u{3164}',
+    '\u{fdd0}'..='\u{fdef}',
     '\u{fe00}'..='\u{fe0f}',
     '\u{feff}'..='\u{feff}',
     '\u{ffa0}'..='\u{ffa0}',
     '\u{fff0}'..='\u{fffb}',
+    '\u{fffe}'..='\u{ffff}',
     '\u{13430}'..='\u{1343f}',
     '\u{13441}'..='\u{13442}',
     '\u{1bca0}'..='\u{1bca3}',
     '\u{1d159}'..='\u{1d159}',
     '\u{1d173}'..='\u{1d17a}',
-    '\u{e0000}'..='\u{e0fff}',
+    '\u{1fffe}'..='\u{1ffff}',
+    '\u{2fffe}'..='\u{2ffff}',
+    '\u{3fffe}'..='\u{3ffff}',
+    '\u{4fffe}'..='\u{4ffff}',
+    '\u{5fffe}'..='\u{5ffff}',
+    '\u{6fffe}'..='\u{6ffff}',
+    '\u{7fffe}'..='\u{7ffff}',
+    '\u{8fffe}'..='\u{8ffff}',
+    '\u{9fffe}'..='\u{9ffff}',
+    '\u{afffe}'..='\u{affff}',
+    '\u{bfffe}'..='\u{bffff}',
+    '\u{cfffe}'..='\u{cffff}',
+    '\u{dfffe}'..='\u{e0fff}',
+    '\u{efffe}'..='\u{effff}',
+    '\u{ffffe}'..='\u{fffff}',
+    '\u{10fffe}'..='\u{10ffff}',
 ];
 
 pub(super) const LETTERS: [&str; 2] = [
