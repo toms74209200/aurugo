@@ -117,14 +117,18 @@ impl Lowering<'_, '_> {
             }
             go::Printed::Format(format)
         };
-        let is_mistaken =
-            |text: &str| text.contains('%') || ending == Ending::Line && text.ends_with('\n');
+        let may_be_mistaken = |value: &go::Expr| match value {
+            go::Expr::Text(text) => {
+                text.contains('%') || ending == Ending::Line && text.ends_with('\n')
+            }
+            value => value.is_constant(),
+        };
         let printed = match Shown::from(format) {
             Shown::Text(go::Expr::Text(text)) if text.is_empty() => {
                 go::Printed::Value(None, ending)
             }
-            Shown::Text(go::Expr::Text(text)) if is_mistaken(&text) => {
-                with_format(vec![go::Format::Text(text)])
+            Shown::Text(value) if may_be_mistaken(&value) => {
+                with_format(vec![go::Format::Value(go::Verb::Text, value)])
             }
             Shown::Text(value) | Shown::Value(value) => go::Printed::Value(Some(value), ending),
             Shown::Format(format) => with_format(format),
@@ -529,13 +533,51 @@ mod tests {
     }
 
     #[test]
-    fn when_print_with_text_that_go_vet_mistakes_then_returns_it_as_a_format() {
+    fn when_print_with_text_that_go_vet_may_mistake_then_returns_it_as_an_argument() {
         let cases = [
-            ("println!(\"5%\")", "fmt.Printf(\"5%%\\n\")"),
-            ("print!(\"5%\")", "fmt.Printf(\"5%%\")"),
-            ("println!(\"a\\n\")", "fmt.Printf(\"a\\n\\n\")"),
-            ("print!(\"a\\n\")", "fmt.Print(\"a\\n\")"),
-            ("println!(\"{}\", '\\n')", "fmt.Printf(\"\\n\\n\")"),
+            (r#"println!("5%")"#, r#"fmt.Printf("%s\n", "5%")"#),
+            (r#"print!("5%")"#, r#"fmt.Printf("%s", "5%")"#),
+            (r#"println!("a\n")"#, r#"fmt.Printf("%s\n", "a\n")"#),
+            (r#"println!("{}", '\n')"#, r#"fmt.Printf("%s\n", "\n")"#),
+            (
+                r#"println!("{}", "x".to_string() + "\n")"#,
+                r#"fmt.Printf("%s\n", "x"+"\n")"#,
+            ),
+            (
+                r#"println!("{}", "5%".to_string() + "d")"#,
+                r#"fmt.Printf("%s\n", "5%"+"d")"#,
+            ),
+            (
+                r#"print!("{}", "5%".to_string() + "d")"#,
+                r#"fmt.Printf("%s", "5%"+"d")"#,
+            ),
+            (
+                r#"println!("{}", 10u8 as char)"#,
+                r#"fmt.Printf("%s\n", string(rune(10)))"#,
+            ),
+        ];
+        for (body, expected) in cases {
+            let source = format!("fn f(a: i32, b: bool, c: String, d: usize) {{ {body} }}");
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
+            let package = format!("p{}", RandomState::new().hash_one("package"));
+            let package = PackageName::Library(package.parse().unwrap());
+            let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
+            let lines = file.lines().skip_while(|line| !line.starts_with("func F("));
+            let lines = lines.skip(1).take_while(|line| *line != "}");
+            let found: Vec<&str> = lines.map(str::trim).collect();
+            let expected: Vec<&str> = expected.lines().collect();
+            assert_eq!(found, expected, "{body}");
+        }
+    }
+
+    #[test]
+    fn when_print_with_text_that_go_vet_accepts_then_returns_it_as_a_value() {
+        let cases = [
+            (r#"print!("a\n")"#, r#"fmt.Print("a\n")"#),
+            (
+                r#"println!("{}", c + "%d\n")"#,
+                r#"fmt.Println(c + "%d\n")"#,
+            ),
         ];
         for (body, expected) in cases {
             let source = format!("fn f(a: i32, b: bool, c: String, d: usize) {{ {body} }}");

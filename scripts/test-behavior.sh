@@ -14,6 +14,7 @@ scripts/go-cache.sh "$work/go-build" || exit 2
 export GOCACHE="$work/go-build"
 result=0
 panicked=101
+declare -A vetting
 for fixture in tests/fixtures/*/; do
 	name=$(basename "$fixture")
 	dir="$work/$name"
@@ -42,6 +43,8 @@ for fixture in tests/fixtures/*/; do
 	fi
 	go build -C "$dir" -ldflags='-s -w' -o actual . 2>"$dir/actual_errors.txt"
 	built=$?
+	go vet -C "$dir" ./... >"$dir/vet.txt" 2>&1 &
+	vetting[$name]=$!
 	wait "$compiling" || exit 2
 	if ! scripts/limit.sh "$dir/expected" >"$dir/expected.txt" 2>"$dir/expected_errors.txt"; then
 		cat "$dir/expected_errors.txt" >&2
@@ -89,6 +92,8 @@ for program in tests/programs/*/; do
 		result=1
 		continue
 	fi
+	go vet -C "$dir" ./... >"$dir/vet.txt" 2>&1 &
+	vetting[program-$name]=$!
 	runs=0
 	while read -ra arguments; do
 		runs=$((runs + 1))
@@ -115,6 +120,13 @@ for program in tests/programs/*/; do
 		[ "$status" -ne 124 ] || exit "$result"
 	done <"$program/arguments.txt"
 	[ "$runs" -gt 0 ] || { echo "test-behavior: $name has no runs" >&2; exit 2; }
+done
+for name in "${!vetting[@]}"; do
+	if ! wait "${vetting[$name]}"; then
+		echo "FAIL $name: go vet reports the Go"
+		cat "$work/$name/vet.txt" || exit 2
+		result=1
+	fi
 done
 for source in tests/refusals/*.rs; do
 	name=$(basename "$source" .rs)
