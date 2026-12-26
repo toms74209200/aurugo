@@ -11,7 +11,7 @@ use crate::primitive::{
     Ordering, Units,
 };
 use crate::program::{
-    Block, Constant, Expr, Function, Held, Kind, NamedConstant, Number, PassedFunctions, Type,
+    Constant, Expr, Function, Held, Kind, NamedConstant, Number, PassedFunctions, Type,
 };
 use crate::resolve::inference::{Itself, Resolved, Written, function};
 use crate::resolve::{Header, Items, Own, Signature, Types, WrittenImplementation, ty};
@@ -352,7 +352,7 @@ impl Evaluation<'_, '_, '_> {
             return Some(value.clone());
         }
         let value = match self.initializers.remove(name)? {
-            Initializer::Written(function) => self.body(&function.body)?,
+            Initializer::Written(function) => self.value(function.body.value.as_ref()?)?,
             Initializer::After { last: None, .. } => Constant::Integer(Number::from(0)),
             Initializer::After {
                 last: Some(last),
@@ -364,13 +364,6 @@ impl Evaluation<'_, '_, '_> {
         };
         self.values.known.insert(name.clone(), value.clone());
         Some(value)
-    }
-
-    fn body(&mut self, body: &Block<Type>) -> Option<Constant> {
-        match body.statements.is_empty() {
-            true => self.value(body.value.as_ref()?),
-            false => None,
-        }
     }
 
     fn value(&mut self, source: &Expr<Type>) -> Option<Constant> {
@@ -490,6 +483,7 @@ mod tests {
             ("bool", "true && false", Constant::Bool(false)),
             ("bool", "true && true", Constant::Bool(true)),
             ("bool", "true || false", Constant::Bool(true)),
+            ("bool", "false || true", Constant::Bool(true)),
             ("bool", "false || false", Constant::Bool(false)),
             ("bool", "true & false", Constant::Bool(false)),
             ("bool", "true | false", Constant::Bool(true)),
@@ -515,6 +509,7 @@ mod tests {
             ("i8", "1 << 7", integer(-128)),
             ("i32", "-16 >> 2", integer(-4)),
             ("u8", "1000i32 as u8", integer(232)),
+            ("u8", "255i32 as u8", integer(255)),
             ("i8", "200u8 as i8", integer(-56)),
             ("u8", "true as u8", integer(1)),
             ("u32", "'a' as u32", integer(97)),
@@ -538,6 +533,7 @@ mod tests {
             ("i32", "S::OF_TYPE", integer(6)),
             ("i32", "a::INSIDE", integer(3)),
             ("i32", "{ 1 }", integer(1)),
+            ("i32", "{ let _a = 1; 2 }", integer(2)),
         ];
         for (ty, value, expected) in cases {
             let source = format!(
@@ -720,6 +716,30 @@ mod tests {
         let program = resolve(&parse(0, source).unwrap().items.into()).unwrap();
         let body = format!("{:?}", program.functions[0].body);
         assert!(body.contains("Unit(ExportedName(\"EMAX\"))"), "{body}");
+    }
+
+    #[test]
+    fn when_resolve_with_constant_of_an_instance_then_returns_itself_with_the_arguments() {
+        let source = "struct W<T> { v: T } impl W<u8> { const A: Self = W { v: 1 }; }";
+        let program = resolve(&parse(0, source).unwrap().items.into()).unwrap();
+        let ty = format!("{:?}", program.constants[0].ty);
+        assert!(ty.contains("Integer(U8)"), "{ty}");
+    }
+
+    #[test]
+    fn when_resolve_with_constant_that_holds_a_trait_object_then_returns_its_holder() {
+        let cases = [
+            "const A: &dyn T = &S::B(1);",
+            "fn f() { const A: &dyn T = &S::B(1); }",
+            "impl S { const A: &dyn T = &S::B(1); }",
+        ];
+        for constant in cases {
+            let source = format!(
+                "trait T {{ fn t(&self); }} enum S {{ B(u8) }} impl T for S {{ fn t(&self) {{}} }} {constant}"
+            );
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
+            assert_eq!(program.holders.len(), 1, "{constant}");
+        }
     }
 
     #[test]

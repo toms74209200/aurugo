@@ -5538,6 +5538,33 @@ mod tests {
     }
 
     #[test]
+    fn when_lower_with_constant_that_go_calculates_then_returns_all_that_it_uses() {
+        let cases = [
+            ("1u8.count_ones()", "import \"math/bits\""),
+            (
+                "{ let _f = |a: (u8, Vec<u8>), b: (u8, Vec<u8>)| a == b; g() }",
+                "TupleFunction { derived: Equality",
+            ),
+            (
+                "{ let _f = |a: &S| format!(\"{a:?}\"); g() }",
+                "func (a S) debug(",
+            ),
+        ];
+        for (value, expected) in cases {
+            let source = format!(
+                "#[derive(Debug)] struct S {{ a: u8 }} const fn g() -> u32 {{ 1 }} const A: u32 = {value};"
+            );
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
+            let package = format!("p{}", RandomState::new().hash_one("package"));
+            let package = PackageName::Library(package.parse().unwrap());
+            let lowered = lower(&package, &program);
+            let file = &lowered.files[&ModuleId::ROOT];
+            let written = format!("{file}{:?}", lowered.shared);
+            assert!(written.contains(expected), "{value}: {written}");
+        }
+    }
+
+    #[test]
     fn when_lower_with_use_of_constant_then_returns_go_that_leaves_it_unchanged() {
         let cases = [
             ("u8", "BIG as u8", "uint8(itself(Big))"),
