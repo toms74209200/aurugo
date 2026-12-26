@@ -25,7 +25,7 @@ use crate::lower::messages::{form_of_message, without_references};
 use crate::lower::places::Taken;
 use crate::lower::statements::Destination;
 use crate::lower::tuples::is_read_in_place;
-use crate::names::{ExportedName, HelperName, LocalName, Package, PackageName, Scope};
+use crate::names::{ExportedName, HelperName, LocalName, MAIN, Package, PackageName, Scope};
 use crate::primitive::{
     Ability, Arithmetic, Bitwise, Derived, Direction, Division, Equality, Float, Integer, Logical,
     Operator, Sign, Units,
@@ -39,6 +39,7 @@ use crate::program::{
 
 pub(crate) fn lower(package: &PackageName, program: &Program) -> go::Output {
     let named = Named {
+        main: program.main,
         definitions: &program.definitions,
         traits: &program.traits,
         functions: &program.functions,
@@ -298,6 +299,7 @@ fn ordered(parameters: &[go::TypeParameter]) -> Option<Package> {
 
 #[derive(Clone, Copy, Default)]
 struct Named<'a> {
+    main: Option<FunctionId>,
     definitions: &'a [Definition],
     traits: &'a [Interface],
     functions: &'a [Function],
@@ -467,6 +469,9 @@ fn converted(value: go::Expr, expected: go::Type) -> go::Expr {
 
 fn function(support: &mut Support<'_>, source: &Function) -> go::Function {
     let mut scope = Scope::default();
+    if support.named.main.is_some() {
+        scope.introduce(MAIN);
+    }
     let locals = source.receiver.iter().map(|receiver| receiver.local);
     let locals = locals.chain(source.parameters.iter().copied());
     let names = locals.map(|id| (id, scope.introduce(&source.locals[id.0].name)));

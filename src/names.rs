@@ -545,7 +545,6 @@ impl Scope {
             || Package::ALL.contains(&rust_name)
             || HelperName::ALL.contains(&rust_name)
             || of_tuples.any(|function| rust_name.starts_with(&function))
-            || rust_name == MAIN
             || rust_name.starts_with(char::is_uppercase);
         let base = if reserved {
             format!("{rust_name}_")
@@ -685,13 +684,12 @@ mod tests {
 
     #[test]
     fn when_introduce_with_names_in_scope_then_returns_free_name() {
-        let cases: [(&str, &[&str], &str); 20] = [
+        let cases: [(&str, &[&str], &str); 19] = [
             ("x", &[], "x"),
             ("x", &["x"], "x2"),
             ("x", &["x", "x"], "x3"),
             ("x", &["x", "x2"], "x3"),
             ("func", &[], "func_"),
-            ("main", &[], "main_"),
             ("uint8", &["uint8_"], "uint8_2"),
             ("string", &[], "string_"),
             ("len", &[], "len_"),

@@ -195,6 +195,23 @@ mod tests {
     }
 
     #[test]
+    fn when_transpile_with_local_named_main_then_returns_another_name_for_it_in_a_program() {
+        let args = Args::parse(&["a.rs".into(), "out/p".into()]).unwrap();
+        let cases = [
+            ("fn main() {}", "main2"),
+            ("fn main() -> Result<(), u8> { Ok(()) }", "main2"),
+            ("", "main"),
+        ];
+        for (start, name) in cases {
+            let source = format!("fn f(main: u8) -> u8 {{ main }} {start}");
+            let translation = transpile::<Failure>(&args, &source, |_| Ok(None)).unwrap();
+            let expected = format!("\nfunc F({name} uint8) uint8 {{\n\treturn {name}\n}}\n");
+            let go = &translation.own[0].2;
+            assert!(go.contains(&expected), "{start}: {go}");
+        }
+    }
+
+    #[test]
     fn when_transpile_with_no_main_nor_name_of_a_package_then_returns_usage() {
         for outdir in ["out/Out", "out/main", "out/..", "/"] {
             let args = Args::parse(&["a.rs".into(), outdir.into()]).unwrap();
