@@ -24,5 +24,5 @@ if scripts/cargo-llvm-cov.sh --no-clean --quiet --lib --bins --lcov --output-pat
 	trap - EXIT
 	exit 0
 fi
-[ -e "$fresh" ] || [ -s "$LIMIT_UNFINISHED" ] && exit 2
+[ -e "$fresh" ] || [ -e "$LIMIT_UNFINISHED" ] && exit 2
 exit 1
