@@ -1163,6 +1163,7 @@ pub(crate) fn resolve(modules: &Modules) -> Result<Program, Error> {
     });
     let holding = holders.iter().zip(lines);
     let holding = holding.map(|(holder, line)| ((None, holder.name.clone()), line));
+    let constants_use = Uses::of_constants(&constants);
     let of_constants = constants.iter();
     let of_constants =
         of_constants.map(|(constant, line)| ((None, constant.initializer.name.clone()), *line));
@@ -1183,6 +1184,7 @@ pub(crate) fn resolve(modules: &Modules) -> Result<Program, Error> {
         definitions: &program.definitions,
         types: types_use,
         functions: functions_use,
+        constants: constants_use,
     };
     if let Some(refused) = uses.refused() {
         return Err(refused);

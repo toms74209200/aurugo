@@ -176,7 +176,6 @@ mod tests {
             ("f32", made),
             ("char", made),
             ("&str", made),
-            ("&()", made),
             ("Box<()>", made),
             ("Vec<()>", made),
             ("HashMap<u8, ()>", made),

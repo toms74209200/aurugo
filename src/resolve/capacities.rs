@@ -1,10 +1,13 @@
 use std::collections::HashSet;
 
 use crate::error::{Error, Reason};
-use crate::program::{Definition, FunctionId, ParameterId, Type, TypeId};
+use crate::primitive::Integer;
+use crate::program::{Definition, FunctionId, NamedConstant, ParameterId, Type, TypeId};
 use crate::resolve::generics::{Instance, Of};
-use crate::resolve::{Associated, Belonging, Declaration};
+use crate::resolve::{Associated, Declaration};
 use crate::sizes::{Size, differs, size};
+
+const ORDINARY: Type = Type::Integer(Integer::U8);
 
 #[derive(Default)]
 pub(super) struct Uses {
@@ -18,6 +21,7 @@ pub(super) struct AllUses<'a> {
     pub(super) definitions: &'a [Definition],
     pub(super) types: Vec<Uses>,
     pub(super) functions: Vec<Uses>,
+    pub(super) constants: Vec<Uses>,
 }
 
 impl Uses {
@@ -29,34 +33,23 @@ impl Uses {
         let types = types.map(|(declaration, id)| {
             let line = declaration.rust_name.line;
             let fields = declaration.fields().into_iter();
-            let fields = fields.flat_map(|field| {
-                let instances = instances(&field.ty).into_iter();
-                instances.map(|(of, arguments)| Instance {
-                    line: field.line,
-                    of: Of::Type(of),
-                    arguments,
-                })
-            });
+            let fields = fields.flat_map(|field| instances(field.line, &field.ty));
             let methods = associated.iter().filter(|associated| {
-                associated.owner.of.ty == id
-                    && match associated.owner.belonging {
-                        Belonging::Trait(_) | Belonging::Library(_) => true,
-                        Belonging::Type(..) => false,
-                    }
+                associated.owner.of.ty == id && associated.owner.receiver.is_some()
             });
-            let methods = methods.filter_map(|associated| {
+            let methods = methods.map(|associated| {
                 let arguments = &associated.owner.of.arguments;
                 let own = (0..associated.function.header.parameters.len()).map(ParameterId);
                 let own = own.map(|own| {
                     let mut arguments = arguments.iter();
-                    let index = arguments.position(|of| **of == Type::Parameter(own))?;
-                    Some(Type::Parameter(ParameterId(index)))
+                    let index = arguments.position(|of| **of == Type::Parameter(own));
+                    index.map_or(ORDINARY, |index| Type::Parameter(ParameterId(index)))
                 });
-                Some(Instance {
+                Instance {
                     line,
                     of: Of::Function(associated.function.id),
-                    arguments: own.collect::<Option<_>>()?,
-                })
+                    arguments: own.collect(),
+                }
             });
             Uses {
                 name: declaration.rust_name.text.clone(),
@@ -67,17 +60,30 @@ impl Uses {
         });
         types.collect()
     }
+
+    pub(super) fn of_constants(constants: &[(NamedConstant, usize)]) -> Vec<Self> {
+        let constants = constants.iter();
+        let constants = constants.map(|(constant, line)| Uses {
+            name: constant.initializer.name.to_string(),
+            parameters: 0,
+            instances: instances(*line, &constant.ty),
+            reserved: Vec::new(),
+        });
+        constants.collect()
+    }
 }
 
-fn instances(ty: &Type) -> Vec<(TypeId, Vec<Type>)> {
+fn instances(line: usize, ty: &Type) -> Vec<Instance> {
     let own = match ty {
-        Type::Defined(id, arguments) => {
-            let arguments = arguments.iter().map(|ty| Type::clone(ty));
-            Some((*id, arguments.collect()))
-        }
+        Type::Defined(id, arguments) => Some(Instance {
+            line,
+            of: Of::Type(*id),
+            arguments: arguments.iter().map(|ty| Type::clone(ty)).collect(),
+        }),
         _ => None,
     };
-    let inside = ty.inside_of().into_iter().flat_map(instances);
+    let inside = ty.inside_of().into_iter();
+    let inside = inside.flat_map(|ty| instances(line, ty));
     own.into_iter().chain(inside).collect()
 }
 
@@ -90,21 +96,30 @@ fn refused(line: usize, name: &str) -> Error {
 
 impl AllUses<'_> {
     pub(super) fn refused(&self) -> Option<Error> {
-        let mut uses = self.functions.iter().chain(&self.types);
-        let mut seen = HashSet::new();
-        uses.find_map(|uses| match uses.parameters {
-            0 => self.refused_in(&mut seen, uses),
-            _ => None,
-        })
+        let functions = self.functions.iter();
+        let functions = functions.zip((0..).map(|id| Of::Function(FunctionId(id))));
+        let types = self.types.iter().zip((0..).map(|id| Of::Type(TypeId(id))));
+        let starts = functions.chain(types);
+        let starts = starts.map(|(uses, of)| (of, self.ordinary(uses)));
+        let mut seen: HashSet<(Of, Vec<Size>)> = starts.collect();
+        let all = self.functions.iter().chain(&self.types);
+        let mut all = all.chain(&self.constants);
+        all.find_map(|uses| self.refused_in(&mut seen, uses))
+    }
+
+    fn ordinary(&self, uses: &Uses) -> Vec<Size> {
+        vec![size(self.definitions, &ORDINARY, &[]); uses.parameters]
     }
 
     fn refused_in(&self, seen: &mut HashSet<(Of, Vec<Size>)>, uses: &Uses) -> Option<Error> {
+        let ordinary = self.ordinary(uses);
         let mut reserved = uses.reserved.iter();
         let mut instances = uses.instances.iter();
-        match reserved.find(|(_, vec)| differs(self.definitions, vec, &[])) {
+        match reserved.find(|(_, vec)| differs(self.definitions, vec, &ordinary)) {
             Some((line, _)) => Some(refused(*line, "with_capacity")),
             None => {
-                let instance = instances.find(|instance| self.differs(seen, instance, &[]))?;
+                let instance =
+                    instances.find(|instance| self.differs(seen, instance, &ordinary))?;
                 Some(refused(instance.line, &self.uses(instance.of).name))
             }
         }
@@ -157,7 +172,7 @@ mod tests {
         fn reference<T>(a: T) { of(&a); }
         fn again<T>(a: T, b: bool) { if b { of(a); } else { again(a, true); } }
         fn both<T, U>(a: T, b: U) { of((a, b)); }
-        impl<T> Generic<T> { fn own(&self) { Vec::<T>::with_capacity(1); } fn other(&self) {} }
+        struct Owning<T> { b: T } impl<T> Owning<T> { fn own(&self) { Vec::<T>::with_capacity(1); } }
         fn bounded<T: Kept>(a: &T) { a.provided(); }";
 
     #[test]
@@ -184,8 +199,34 @@ mod tests {
             ("fn f(a: ()) { reference(a); }", "reference"),
             ("fn f(a: One) { again(a, false); }", "again"),
             ("fn f(a: One) { both(a, ()); }", "both"),
-            ("fn f(a: Generic<One>) { a.own(); }", "own"),
-            ("fn f<T>(a: T) { of(One::A); } fn g() { f(1); }", "f"),
+            ("fn f(a: Owning<One>) { a.own(); }", "Owning"),
+            ("fn f(a: Owning<One>) {}", "Owning"),
+            ("fn f() -> Option<Owning<One>> { None }", "Owning"),
+            ("fn f<T>(a: T) { of(One::A); }", "of"),
+            ("fn f<T>(a: T) { through(&()); }", "through"),
+            (
+                "fn f<T>(a: T) { g(a); } fn g<T>(a: T) { of(One::A); }",
+                "of",
+            ),
+            (
+                "fn f<T>(a: T) { Vec::<&()>::with_capacity(1); }",
+                "with_capacity",
+            ),
+            (
+                "struct F<T> { a: T } impl<T> F<T> { fn g(&self) { of(One::A); } }",
+                "of",
+            ),
+            (
+                "struct F<T> { a: T } impl<T> F<T> { fn g(a: T) { Vec::<&()>::with_capacity(1); } }",
+                "with_capacity",
+            ),
+            ("struct F<T> { a: T, b: Owning<One> }", "Owning"),
+            (
+                "struct F<T> { a: T } impl<T> F<T> { fn g<U>(&self, b: U) { of((self.a, b)); of::<T>(self.a); } } fn g(a: F<One>) {}",
+                "F",
+            ),
+            ("const F: Owning<One> = Owning { b: One::A };", "Owning"),
+            ("fn f() { const F: Option<Owning<One>> = None; }", "Owning"),
             (
                 "fn f(a: usize) { Vec::<&()>::with_capacity(a); }",
                 "with_capacity",
@@ -225,11 +266,12 @@ mod tests {
             "fn f(a: Option<Vec<()>>, b: Box<()>, c: HashMap<u8, ()>) { of(a); of(b); of(c); }",
             "fn f(a: Around<u8>) { of(a); }",
             "fn f(a: Linked, b: Behind, c: &Linked) { of(a); of(b); of(c); }",
-            "fn f(a: Generic<One>) { a.other(); }",
-            "fn f<T>(a: T) { of(One::A); }",
+            "struct F<T> { a: T } impl<T> F<T> { fn g(&self) {} fn new(a: T) { of(a); } } fn g(a: F<One>) { a.g(); }",
+            "struct F<T> { a: T } impl<T> F<T> { fn g<U>(&self, a: U) { reference(a); } } fn g(a: F<One>) { a.g(1); }",
+            "const F: Owning<u8> = Owning { b: 1 };",
             "fn f(a: usize) { Vec::<One>::with_capacity(a); }",
             "impl<T> Kept for Generic<T> { fn kept(&self) { Vec::<T>::with_capacity(1); } } fn f(a: Generic<u8>) { bounded(&a); }",
-            "impl<T> Kept for Generic<Vec<T>> { fn kept(&self) { Vec::<T>::with_capacity(1); } } fn f(a: Generic<One>) {}",
+            "struct F<T> { a: T } impl<T> Kept for F<Vec<T>> { fn kept(&self) { Vec::<T>::with_capacity(1); } } fn g(a: F<One>) {}",
         ];
         for source in cases {
             let source = format!("{DECLARED}\n{source}");
