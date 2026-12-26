@@ -6172,6 +6172,10 @@ func F() {
             (HelperName::InsertText, "insertText"),
             (HelperName::TruncateText, "truncateText"),
             (HelperName::IsAsciiText, "isASCIIText"),
+            (
+                HelperName::EqualTextsIgnoringAsciiCase,
+                "equalTextsIgnoringASCIICase",
+            ),
             (HelperName::GetElement, "getElement"),
             (HelperName::LastElement, "lastElement"),
             (HelperName::ContainsElement, "containsElement"),
@@ -6310,6 +6314,13 @@ func F() {
             ),
             (HelperName::ValuesOf, "\nimport \"iter\"\n"),
             (HelperName::IsInRanges, "\nimport \"slices\"\n"),
+            (HelperName::IsCharBoundary, "\nimport \"unicode/utf8\"\n"),
+            (
+                HelperName::RepeatText,
+                "\nimport (\n\t\"math\"\n\t\"strings\"\n)\n",
+            ),
+            (HelperName::PopChar, "\nimport \"unicode/utf8\"\n"),
+            (HelperName::RemoveChar, "\nimport \"unicode/utf8\"\n"),
             (
                 HelperName::RuneFrom,
                 "\nimport (\n\t\"unicode\"\n\t\"unicode/utf16\"\n)\n",
