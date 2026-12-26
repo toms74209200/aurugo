@@ -2,11 +2,10 @@ use std::slice;
 
 use crate::go;
 use crate::lower::changes::Moment;
-use crate::lower::chars::to_ascii;
+use crate::lower::collections::{names_place_twice, values};
 use crate::lower::generics::Applied;
 use crate::lower::statements::Destination;
 use crate::lower::{Lifted, Lowering, boxed, converted, inside_box, member, name_of_value, ty};
-use crate::names::HelperName;
 use crate::primitive::{Arithmetic, Integer};
 use crate::program::{
     Change, ChangingCall, Expr, Kind, Lent, LocalId, Place, Position, Root, Step, Storage,
@@ -140,53 +139,16 @@ impl Lowering<'_, '_> {
         change: &Change<Type>,
     ) -> Vec<go::Statement> {
         let (before, opened, changed) = match change {
-            Change::Push(value) => {
+            Change::Library(method) => {
                 let steps = self.evaluated(place);
-                let Lifted { before, value } = self.value(value);
-                let reached = self.reached(place, steps, before, slice::from_ref(&value));
-                let reached = self.without_calls(reached);
-                let opened = self.opened(place, reached.steps);
-                let changed = go::Statement::Assign {
-                    place: opened.target.clone(),
-                    value: go::Expr::Call {
-                        callee: go::Callee::Append,
-                        arguments: vec![go::Expr::from(&opened.target), value],
-                    },
+                let (before, method) = self.arguments(method);
+                let reached = self.reached(place, steps, before, values(&method));
+                let reached = match names_place_twice(&method) {
+                    true => self.without_calls(reached),
+                    false => reached,
                 };
-                (reached.before, opened, changed)
-            }
-            Change::Insert { key, value } => {
-                let steps = self.evaluated(place);
-                let (before, arguments) = self.pair(key, value);
-                let reached = self.reached(place, steps, before, &arguments);
-                let [index, value] = arguments;
                 let opened = self.opened(place, reached.steps);
-                let of = Box::new(opened.target.clone());
-                let place = go::Target::Element { of, index };
-                let changed = go::Statement::Assign { place, value };
-                (reached.before, opened, changed)
-            }
-            Change::Remove(key) => {
-                let steps = self.evaluated(place);
-                let Lifted { before, value: key } = self.value(key);
-                let reached = self.reached(place, steps, before, slice::from_ref(&key));
-                let opened = self.opened(place, reached.steps);
-                let changed = go::Statement::Call {
-                    callee: go::Callee::Delete,
-                    arguments: vec![go::Expr::from(&opened.target), key],
-                };
-                (reached.before, opened, changed)
-            }
-            Change::ToAscii(case) => {
-                let steps = self.evaluated(place);
-                let reached = self.reached(place, steps, Vec::new(), &[]);
-                let reached = self.without_calls(reached);
-                let opened = self.opened(place, reached.steps);
-                let read = go::Expr::from(&opened.target);
-                let changed = go::Statement::Assign {
-                    place: opened.target.clone(),
-                    value: self.helped(to_ascii(*case), None, vec![read]),
-                };
+                let changed = self.changed_by(method, opened.target.clone());
                 (reached.before, opened, changed)
             }
             Change::Call(call) => {
@@ -201,57 +163,14 @@ impl Lowering<'_, '_> {
     }
 
     pub(super) fn taken(&mut self, place: &Place<Type>, taking: &Taking<Type>) -> Taken {
-        let of_go = |helper| go::Callee::Helper {
-            helper,
-            type_argument: None,
-        };
         let (before, opened, callee, arguments) = match taking {
-            Taking::Last => {
+            Taking::Library(method) => {
                 let steps = self.evaluated(place);
-                let reached = self.reached(place, steps, Vec::new(), &[]);
+                let (before, method) = self.arguments(method);
+                let reached = self.reached(place, steps, before, values(&method));
                 let opened = self.opened(place, reached.steps);
-                let arguments = vec![go::Expr::from(&opened.target).address()];
-                self.support.helpers.insert(HelperName::PopLast);
-                (
-                    reached.before,
-                    opened,
-                    of_go(HelperName::PopLast),
-                    arguments,
-                )
-            }
-            Taking::Replaced { key, value } => {
-                let types = [&key.ty, &value.ty];
-                let steps = self.evaluated(place);
-                let (before, arguments) = self.pair(key, value);
-                let reached = self.reached(place, steps, before, &arguments);
-                let [key, value] = arguments;
-                let [key, value] = [(types[0], key), (types[1], value)]
-                    .map(|(ty, argument)| self.generic(ty, argument));
-                let opened = self.opened(place, reached.steps);
-                let arguments = vec![go::Expr::from(&opened.target), key, value];
-                self.support.helpers.insert(HelperName::InsertValue);
-                (
-                    reached.before,
-                    opened,
-                    of_go(HelperName::InsertValue),
-                    arguments,
-                )
-            }
-            Taking::Removed(key) => {
-                let ty = &key.ty;
-                let steps = self.evaluated(place);
-                let Lifted { before, value: key } = self.value(key);
-                let reached = self.reached(place, steps, before, slice::from_ref(&key));
-                let key = self.generic(ty, key);
-                let opened = self.opened(place, reached.steps);
-                let arguments = vec![go::Expr::from(&opened.target), key];
-                self.support.helpers.insert(HelperName::RemoveKey);
-                (
-                    reached.before,
-                    opened,
-                    of_go(HelperName::RemoveKey),
-                    arguments,
-                )
+                let (callee, arguments) = self.taken_by(method, &opened.target);
+                (reached.before, opened, callee, arguments)
             }
             Taking::Call(call) => self.changing(place, call),
         };
@@ -444,14 +363,15 @@ impl Lowering<'_, '_> {
         steps.collect()
     }
 
-    fn reached<'a>(
+    fn reached<'a, 'b>(
         &mut self,
         place: &Place<Type>,
         steps: Vec<Evaluated<'a>>,
         before_next: Vec<go::Statement>,
-        next: &[go::Expr],
+        next: impl IntoIterator<Item = &'b go::Expr>,
     ) -> Reached<'a> {
-        let last_call = match !before_next.is_empty() || next.iter().any(go::Expr::calls) {
+        let calls = next.into_iter().any(go::Expr::calls);
+        let last_call = match !before_next.is_empty() || calls {
             true => Some(steps.len()),
             false => steps.iter().rposition(Evaluated::calls),
         };

@@ -1,7 +1,9 @@
 use std::collections::HashMap;
 
 use crate::at_least_one::AtLeastOne;
+use crate::collections::{changing, taking};
 use crate::error::{Error, Reason};
+use crate::method::Method;
 use crate::names::ExportedName;
 use crate::primitive::{Arithmetic, Bitwise, Direction, Division, Integer};
 use crate::program::{
@@ -45,17 +47,17 @@ pub(super) fn discarded(value: OpenExpr) -> OpenStatement {
     match value.kind {
         Kind::Taking {
             place,
-            taking: Taking::Replaced { key, value },
+            taking: Taking::Library(Method::WithTwo(taking::WithTwo::Replaced, entry)),
         } => {
-            let [key, value] = [*key, *value];
-            let change = Change::Insert { key, value };
+            let method = Method::WithTwo(changing::WithTwo::SetValue, entry);
+            let change = Change::Library(method);
             Statement::Change { place, change }
         }
         Kind::Taking {
             place,
-            taking: Taking::Removed(key),
+            taking: Taking::Library(Method::With(taking::With::Entry, key)),
         } => {
-            let change = Change::Remove(*key);
+            let change = Change::Library(Method::With(changing::With::DeleteKey, key));
             Statement::Change { place, change }
         }
         kind => Statement::Evaluate(Expr { ty, kind }),
@@ -1183,7 +1185,9 @@ impl<'a> Inference<'a> {
 #[cfg(test)]
 mod tests {
     use crate::at_least_one::AtLeastOne;
+    use crate::collections::changing;
     use crate::error::{Error, Reason};
+    use crate::method::Method;
     use crate::names::ExportedName;
     use crate::parse::parse;
     use crate::primitive::{Integer, Limit};
@@ -2066,11 +2070,11 @@ mod tests {
             statements.as_slice(),
             [
                 Statement::Change {
-                    change: Change::Insert { .. },
+                    change: Change::Library(Method::WithTwo(changing::WithTwo::SetValue, _)),
                     ..
                 },
                 Statement::Change {
-                    change: Change::Remove(_),
+                    change: Change::Library(Method::With(changing::With::DeleteKey, _)),
                     ..
                 },
             ]

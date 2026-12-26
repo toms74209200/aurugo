@@ -4,7 +4,8 @@ use std::hash::{Hash, Hasher};
 use std::rc::Rc;
 
 use crate::at_least_one::AtLeastOne;
-use crate::chars::{Case as LetterCase, CharFunction};
+use crate::chars::CharFunction;
+use crate::collections::{self, Changing};
 use crate::decimal::Decimal;
 use crate::floats::{FloatConstant, FloatMethod};
 use crate::integers::{IntegerConstant, IntegerMethod};
@@ -763,21 +764,13 @@ pub(crate) enum Step<T, I = Integer> {
 
 #[derive(Debug, PartialEq)]
 pub(crate) enum Change<T, I = Integer> {
-    Push(Expr<T, I>),
-    Insert { key: Expr<T, I>, value: Expr<T, I> },
-    Remove(Expr<T, I>),
-    ToAscii(LetterCase),
+    Library(Changing<Box<Expr<T, I>>>),
     Call(ChangingCall<T, I>),
 }
 
 #[derive(Debug, PartialEq)]
 pub(crate) enum Taking<T, I = Integer> {
-    Last,
-    Replaced {
-        key: Box<Expr<T, I>>,
-        value: Box<Expr<T, I>>,
-    },
-    Removed(Box<Expr<T, I>>),
+    Library(collections::Taking<Box<Expr<T, I>>>),
     Call(ChangingCall<T, I>),
 }
 
@@ -1445,9 +1438,10 @@ impl<T, I> Statement<T, I> {
             Statement::Change { place, change } => {
                 let found = place.fold(start, add);
                 match change {
-                    Change::Push(value) | Change::Remove(value) => value.fold(found, add),
-                    Change::Insert { key, value } => value.fold(key.fold(found, add), add),
-                    Change::ToAscii(_) => found,
+                    Change::Library(method) => {
+                        let arguments = method.arguments().iter();
+                        arguments.fold(found, |found, argument| argument.fold(found, add))
+                    }
                     Change::Call(call) => call.fold(found, add),
                 }
             }
@@ -1500,13 +1494,9 @@ impl<T, I> Statement<T, I> {
             Statement::Change { place, change } => Statement::Change {
                 place: place.map(ty, integer, read),
                 change: match change {
-                    Change::Push(value) => Change::Push(value.map(ty, integer, read)),
-                    Change::Insert { key, value } => Change::Insert {
-                        key: key.map(ty, integer, read),
-                        value: value.map(ty, integer, read),
-                    },
-                    Change::Remove(key) => Change::Remove(key.map(ty, integer, read)),
-                    Change::ToAscii(case) => Change::ToAscii(case),
+                    Change::Library(method) => Change::Library(
+                        method.map(|argument| Box::new(argument.map(ty, integer, read))),
+                    ),
                     Change::Call(call) => Change::Call(call.map(ty, integer, read)),
                 },
             },
@@ -1971,9 +1961,10 @@ impl<T, I> Expr<T, I> {
             Kind::Taking { place, taking } => {
                 let found = place.fold(found, add);
                 match taking {
-                    Taking::Last => found,
-                    Taking::Replaced { key, value } => value.fold(key.fold(found, add), add),
-                    Taking::Removed(key) => key.fold(found, add),
+                    Taking::Library(method) => {
+                        let arguments = method.arguments().iter();
+                        arguments.fold(found, |found, argument| argument.fold(found, add))
+                    }
                     Taking::Call(call) => call.fold(found, add),
                 }
             }
@@ -2204,12 +2195,9 @@ impl<T, I> Expr<T, I> {
             Kind::Taking { place, taking } => Kind::Taking {
                 place: place.map(ty, integer, read),
                 taking: match taking {
-                    Taking::Last => Taking::Last,
-                    Taking::Replaced { key, value } => Taking::Replaced {
-                        key: Box::new(key.map(ty, integer, read)),
-                        value: Box::new(value.map(ty, integer, read)),
-                    },
-                    Taking::Removed(key) => Taking::Removed(Box::new(key.map(ty, integer, read))),
+                    Taking::Library(method) => Taking::Library(
+                        method.map(|argument| Box::new(argument.map(ty, integer, read))),
+                    ),
                     Taking::Call(call) => Taking::Call(call.map(ty, integer, read)),
                 },
             },

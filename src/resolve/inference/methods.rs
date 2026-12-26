@@ -2,9 +2,11 @@ use std::cmp::Reverse;
 
 use crate::at_least_one::AtLeastOne;
 use crate::chars::{self, Case, CharOrByte};
+use crate::collections::{changing, taking};
 use crate::error::{Error, Reason};
 use crate::floats;
 use crate::integers;
+use crate::method;
 use crate::primitive::{Arithmetic, Derived, Float, Integer, Presentation};
 use crate::program::{
     ArgumentId, Call, Callee, Change, ChangingCall, Expr, Invoked, Kind, Lookup, Message, Piece,
@@ -319,32 +321,39 @@ impl<'a> Inference<'a> {
                 if let Some(case) = Case::made(name) =>
             {
                 let place = changed(self, receiver)?;
-                let change = Change::ToAscii(case);
+                let method = method::Method::Alone(changing::Alone::ToAscii(case));
+                let change = Change::Library(method);
                 return Ok(Statement::Change { place, change }.into());
             }
             (Value::Vec(element), "push", [pushed]) => {
                 let place = changed(self, receiver)?;
-                let change = Change::Push(self.typed(pushed, open(element))?);
+                let pushed = Box::new(self.typed(pushed, open(element))?);
+                let method = method::Method::With(changing::With::Push, pushed);
+                let change = Change::Library(method);
                 return Ok(Statement::Change { place, change }.into());
             }
             (Value::Vec(element), "pop", []) => {
                 let place = changed(self, receiver)?;
-                let taking = Taking::Last;
+                let taking = Taking::Library(method::Method::Alone(taking::Alone::Last));
                 let kind = Kind::Taking { place, taking };
                 (Returned::OptionOf(open(element)), kind)
             }
             (Value::HashMap(key, value), "insert", [new_key, new_value]) => {
                 let place = changed(self, receiver)?;
-                let taking = Taking::Replaced {
-                    key: Box::new(self.typed(new_key, open(key))?),
-                    value: Box::new(self.typed(new_value, open(value))?),
-                };
+                let entry = [
+                    Box::new(self.typed(new_key, open(key))?),
+                    Box::new(self.typed(new_value, open(value))?),
+                ];
+                let method = method::Method::WithTwo(taking::WithTwo::Replaced, entry);
+                let taking = Taking::Library(method);
                 let kind = Kind::Taking { place, taking };
                 (Returned::OptionOf(open(value)), kind)
             }
             (Value::HashMap(key, value), "remove", [removed]) => {
                 let place = changed(self, receiver)?;
-                let taking = Taking::Removed(Box::new(self.key(removed, key)?));
+                let removed = Box::new(self.key(removed, key)?);
+                let method = method::Method::With(taking::With::Entry, removed);
+                let taking = Taking::Library(method);
                 let kind = Kind::Taking { place, taking };
                 (Returned::OptionOf(open(value)), kind)
             }

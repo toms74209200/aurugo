@@ -1,6 +1,7 @@
 mod changes;
 mod chars;
 mod closures;
+mod collections;
 mod conditions;
 mod derived;
 mod floats;
