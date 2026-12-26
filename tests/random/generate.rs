@@ -3973,12 +3973,14 @@ impl Generator {
             "0.0", "-0.0", "1e-46", "-1e-46", "1e-47", "5e-324", "1e-45", "0.1",
         ];
         let ty = self.one_of(&[Type::F32, Type::F64, Type::F64]);
+        let (zeros, others): (Vec<&str>, Vec<&str>) = TINY
+            .into_iter()
+            .partition(|number| nearest(ty, number) == Some(0.0));
+        let zero = self.one_of(&zeros);
         let arms = (0..1 + self.below(3)).map(|_| {
-            let numbers = self.shuffled(&TINY).into_iter();
-            let (zeros, others): (Vec<&str>, Vec<&str>) =
-                numbers.partition(|number| nearest(ty, number) == Some(0.0));
-            let zeros = zeros.into_iter().take(self.below(2));
-            let others = others.into_iter().take(1 + self.below(4));
+            let zeros = [zero].into_iter().take(self.below(2));
+            let others = self.shuffled(&others).into_iter();
+            let others = others.take(1 + self.below(4));
             let wide = self.one_of(&["_", "-1.0..=1e-47", "1e-46.."]);
             let written = zeros.chain(others).map(|number| match self.below(3) {
                 0 => format!("{number}..={number}"),
