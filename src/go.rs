@@ -1359,6 +1359,7 @@ impl HelperName {
             | HelperName::MulAdd32
             | HelperName::IsNormal
             | HelperName::IsSubnormal => "\nimport \"math\"\n",
+            HelperName::WithCapacity => "\nimport (\n\t\"math\"\n\t\"reflect\"\n)\n",
             HelperName::ValuesOf => "\nimport \"iter\"\n",
             HelperName::IsInRanges | HelperName::RetainElements => "\nimport \"slices\"\n",
             HelperName::RuneFrom => "\nimport (\n\t\"unicode\"\n\t\"unicode/utf16\"\n)\n",
@@ -2019,6 +2020,25 @@ impl HelperName {
 	value := (*values)[last]
 	*values = (*values)[:last]
 	return Some(value)
+}"#,
+            ),
+            HelperName::WithCapacity => (
+                "returns an empty slice with the capacity, or panics if it is too large. A T without a size has no limit.",
+                r#"[T any](capacity uint) []T {
+	size := uint(reflect.TypeFor[T]().Size())
+	if size == 0 {
+		return []T{}
+	}
+	if capacity > math.MaxInt/size {
+		panic("capacity overflow")
+	}
+	return make([]T, 0, capacity)
+}"#,
+            ),
+            HelperName::WithoutLimit => (
+                "returns an empty slice for any capacity, since a T has no size in Rust.",
+                r#"[T any](_ uint) []T {
+	return []T{}
 }"#,
             ),
             HelperName::InsertElement => (
@@ -5855,6 +5875,8 @@ func F() {
             (HelperName::GetValue, "getValue"),
             (HelperName::HasKey, "hasKey"),
             (HelperName::PopLast, "popLast"),
+            (HelperName::WithCapacity, "withCapacity"),
+            (HelperName::WithoutLimit, "withoutLimit"),
             (HelperName::InsertElement, "insertElement"),
             (HelperName::RemoveElement, "removeElement"),
             (HelperName::SwapRemove, "swapRemove"),

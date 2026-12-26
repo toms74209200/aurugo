@@ -301,6 +301,8 @@ names_of_go!(
         GetValue "getValue",
         HasKey "hasKey",
         PopLast "popLast",
+        WithCapacity "withCapacity",
+        WithoutLimit "withoutLimit",
         InsertElement "insertElement",
         RemoveElement "removeElement",
         SwapRemove "swapRemove",
@@ -460,6 +462,8 @@ impl HelperName {
             | HelperName::GetValue
             | HelperName::HasKey
             | HelperName::PopLast
+            | HelperName::WithCapacity
+            | HelperName::WithoutLimit
             | HelperName::InsertElement
             | HelperName::RemoveElement
             | HelperName::SwapRemove
@@ -649,6 +653,8 @@ impl HelperName {
             | HelperName::GetValue
             | HelperName::HasKey
             | HelperName::PopLast
+            | HelperName::WithCapacity
+            | HelperName::WithoutLimit
             | HelperName::InsertElement
             | HelperName::RemoveElement
             | HelperName::SwapRemove

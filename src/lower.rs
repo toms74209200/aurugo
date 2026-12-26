@@ -12,6 +12,7 @@ mod loops;
 mod matching;
 mod messages;
 mod places;
+mod sizes;
 mod statements;
 mod tuples;
 
@@ -27,6 +28,7 @@ use crate::lower::generics::Applied;
 use crate::lower::loops::{Enclosing, Innermost};
 use crate::lower::messages::{form_of_message, without_references};
 use crate::lower::places::Taken;
+use crate::lower::sizes::{Size, size_of_element};
 use crate::lower::statements::Destination;
 use crate::lower::tuples::is_read_in_place;
 use crate::names::{ExportedName, HelperName, LocalName, MAIN, Package, PackageName, Scope};
@@ -1619,14 +1621,7 @@ impl Lowering<'_, '_> {
             }),
             Kind::Reserved(capacity) => {
                 let Lifted { before, value } = self.value(capacity);
-                let empty = go::Expr::Integer {
-                    sign: Sign::Positive,
-                    magnitude: 0,
-                };
-                let value = go::Expr::Call {
-                    callee: go::Callee::Make(ty(self.support.named, &source.ty)),
-                    arguments: vec![empty, self.index(value)],
-                };
+                let value = self.reserved(&source.ty, value);
                 Lifted { before, value }
             }
             Kind::Repeated { value, count } => {
@@ -1867,6 +1862,25 @@ impl Lowering<'_, '_> {
         match argument {
             go::Expr::Struct { .. } => converted(argument, ty(self.support.named, expected)),
             _ => argument,
+        }
+    }
+
+    fn reserved(&mut self, of: &Type, capacity: go::Expr) -> go::Expr {
+        let named = self.support.named;
+        let element = of.inside_of().first().map(|element| ty(named, element));
+        match size_of_element(named.definitions, of) {
+            Size::None(_) => self.helped(HelperName::WithoutLimit, element, vec![capacity]),
+            Size::OfParameter => self.helped(HelperName::WithCapacity, element, vec![capacity]),
+            Size::Some => {
+                let empty = go::Expr::Integer {
+                    sign: Sign::Positive,
+                    magnitude: 0,
+                };
+                go::Expr::Call {
+                    callee: go::Callee::Make(ty(named, of)),
+                    arguments: vec![empty, self.index(capacity)],
+                }
+            }
         }
     }
 

@@ -311,6 +311,11 @@ mod tests {
             ("Vec<u8>", "Vec::with_capacity(i)", "make([]uint8, 0, i)"),
             (
                 "Vec<u8>",
+                "Vec::with_capacity(usize::MAX)",
+                "make([]uint8, 0, itself[uint](math.MaxUint))",
+            ),
+            (
+                "Vec<u8>",
                 "Vec::with_capacity(i + 1)",
                 "make([]uint8, 0, add(i, 1))",
             ),

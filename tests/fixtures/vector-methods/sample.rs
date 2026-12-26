@@ -367,3 +367,69 @@ pub fn in_order_of_arguments(at: usize) {
     println!("{values:?} {n}");
     values.swap(seen(n), seen(at + 9));
 }
+
+#[derive(Debug, Clone, Copy)]
+struct Mark;
+
+#[derive(Debug)]
+enum Only {
+    Way(Mark, ()),
+}
+
+#[derive(Debug)]
+enum Never {}
+
+#[derive(Debug)]
+struct Marks<T> {
+    marks: (Mark, Only),
+    more: T,
+}
+
+fn holding<T>(capacity: usize, value: T) -> Vec<T> {
+    let mut values = Vec::with_capacity(capacity);
+    values.push(value);
+    values
+}
+
+fn within<T>(capacity: usize, more: T) -> Vec<Marks<T>> {
+    let mut values = Vec::with_capacity(capacity);
+    let marks = (Mark, Only::Way(Mark, ()));
+    values.push(Marks { marks, more });
+    values
+}
+
+pub fn reserved_without_a_size(capacity: usize) {
+    let mut marks = Vec::with_capacity(seen(capacity));
+    marks.push(Mark);
+    marks.append(&mut holding(usize::MAX, Mark));
+    let mut units = Vec::with_capacity(usize::MAX);
+    units.push(());
+    let mut ways = Vec::with_capacity(capacity);
+    ways.push((Only::Way(Mark, ()), Marks { marks: (Mark, Only::Way(Mark, ())), more: () }));
+    let mut results: Vec<Result<Mark, Never>> = Vec::with_capacity(capacity);
+    results.push(Ok(Mark));
+    let never: Vec<Option<Never>> = Vec::with_capacity(capacity);
+    println!("{marks:?} {units:?} {ways:?} {results:?} {}", never.len());
+    println!("{:?} {:?}", holding(capacity, ()), holding(capacity, (Mark, ())));
+}
+
+pub fn reserved_for_a_parameter(capacity: usize) {
+    println!("{:?} {:?}", within(1, 2), within(capacity % 5, "a"));
+    println!("{:?}", holding(capacity, 1u8));
+    if capacity == 9 {
+        println!("{:?}", holding(usize::MAX / 8, 1u64));
+    }
+}
+
+pub fn reserved_with_a_size(capacity: usize) {
+    let mut values: Vec<(Mark, u8)> = Vec::with_capacity(capacity);
+    values.push((Mark, 1));
+    println!("{values:?}");
+}
+
+pub fn reserved_by_a_constant(at: usize) {
+    if at > 3 {
+        println!("{:?}", Vec::<u8>::with_capacity(usize::MAX));
+    }
+    println!("{:?}", Vec::<Option<Mark>>::with_capacity(at));
+}
