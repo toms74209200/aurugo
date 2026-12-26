@@ -27,10 +27,10 @@ func main() {
 		}
 	}
 	type pair = sample.Tuple2[uint8, uint8]
-	fmt.Println("nested", sample.Nested(0, true, pair{1, 2}))
-	fmt.Println("nested", sample.Nested(3, true, pair{2, 9}))
-	fmt.Println("nested", sample.Nested(3, true, pair{3, 8}))
-	fmt.Println("nested", sample.Nested(3, false, pair{4, 9}))
+	fmt.Println("nested", sample.Nested(0, true, pair{Field0: 1, Field1: 2}))
+	fmt.Println("nested", sample.Nested(3, true, pair{Field0: 2, Field1: 9}))
+	fmt.Println("nested", sample.Nested(3, true, pair{Field0: 3, Field1: 8}))
+	fmt.Println("nested", sample.Nested(3, false, pair{Field0: 4, Field1: 9}))
 	for _, a := range []uint8{0, 1, 3, 4} {
 		fmt.Println("once", sample.Once(a))
 		fmt.Println("unread", sample.Unread(a))
@@ -55,5 +55,5 @@ func main() {
 	fmt.Println("joined", sample.Joined("s", "t"))
 	fmt.Println("branches", sample.Branches(true))
 	fmt.Println("branches", sample.Branches(false))
-	fmt.Println("walked", sample.Walked(map[uint8]pair{1: {2, 3}, 4: {5, 6}}))
+	fmt.Println("walked", sample.Walked(map[uint8]pair{1: {Field0: 2, Field1: 3}, 4: {Field0: 5, Field1: 6}}))
 }

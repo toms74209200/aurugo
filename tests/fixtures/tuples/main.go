@@ -32,7 +32,7 @@ func copyList(a []int32) []int32 {
 }
 
 func main() {
-	for _, a := range []numbers{{7, 2}, {-7, 2}, {0, 5}} {
+	for _, a := range []numbers{{Field0: 7, Field1: 2}, {Field0: -7, Field1: 2}, {Field0: 0, Field1: 5}} {
 		fmt.Println("divided", sample.Divided(a.Field0, a.Field1))
 		fmt.Println("sum_of", sample.SumOf(a))
 		fmt.Println("copied", sample.Copied(a))
@@ -49,25 +49,25 @@ func main() {
 	bytesAndList := sample.Tuple2[uint8, []int32]{Field0: 2, Field1: []int32{3}}
 	fmt.Println("changed", sample.Changed(sample.Tuple2[int32, sample.Tuple2[uint8, []int32]]{Field0: 1, Field1: bytesAndList}))
 	for i := range uint(2) {
-		fmt.Println("elements", sample.Elements([]text{{1, "a"}, {2, "b"}}, i))
+		fmt.Println("elements", sample.Elements([]text{{Field0: 1, Field1: "a"}, {Field0: 2, Field1: "b"}}, i))
 	}
 	fmt.Println("moved", sample.Moved(sample.Tuple2[string, []uint8]{Field0: "a", Field1: []uint8{1, 2}}))
 
-	texts := []text{{1, "a"}, {1, "b"}, {2, "a"}}
+	texts := []text{{Field0: 1, Field1: "a"}, {Field0: 1, Field1: "b"}, {Field0: 2, Field1: "a"}}
 	for _, a := range texts {
 		for _, b := range texts {
 			fmt.Println("same", sample.Same(a, b))
 			fmt.Println("same_generic", sample.SameGeneric(a, b, sameNumber, sameText))
 		}
 	}
-	lists := []list{{1, nil}, {1, []int32{2}}, {2, []int32{2}}}
+	lists := []list{{Field0: 1, Field1: nil}, {Field0: 1, Field1: []int32{2}}, {Field0: 2, Field1: []int32{2}}}
 	for _, a := range lists {
 		for _, b := range lists {
 			fmt.Println("same_lists", sample.SameLists(a, b))
 			fmt.Println("same_generic", sample.SameGeneric(a, b, sameNumber, sameList))
 		}
 	}
-	for _, a := range []sample.Tuple2[uint8, inner]{{1, inner{2, 'c'}}, {0, inner{2, 'c'}}, {1, inner{3, 'c'}}, {1, inner{2, 'd'}}} {
+	for _, a := range []sample.Tuple2[uint8, inner]{{Field0: 1, Field1: inner{Field0: 2, Field1: 'c'}}, {Field0: 0, Field1: inner{Field0: 2, Field1: 'c'}}, {Field0: 1, Field1: inner{Field0: 3, Field1: 'c'}}, {Field0: 1, Field1: inner{Field0: 2, Field1: 'd'}}} {
 		fmt.Println("different", sample.Different(a))
 	}
 	wrapped := sample.Wrapped([]int32{1}, 2, copyList)
@@ -75,8 +75,8 @@ func main() {
 	fmt.Println("wrapped", wrapped.Field0, inside)
 	fmt.Println("swapped", sample.Swapped(sample.Tuple2[bool, string]{Field0: true, Field1: "b"}))
 
-	counts := sample.Counted([]bytes{{1, 2}, {1, 0}, {1, 2}})
-	for _, key := range []bytes{{1, 2}, {1, 0}, {2, 0}} {
+	counts := sample.Counted([]bytes{{Field0: 1, Field1: 2}, {Field0: 1, Field1: 0}, {Field0: 1, Field1: 2}})
+	for _, key := range []bytes{{Field0: 1, Field1: 2}, {Field0: 1, Field1: 0}, {Field0: 2, Field1: 0}} {
 		fmt.Println("counted", counts[key])
 	}
 
@@ -87,13 +87,13 @@ func main() {
 	fmt.Println("changed_copy", changed.Field1)
 
 	for i := range uint(3) {
-		if a, some := sample.Found([]letter{{5, 'a'}, {6, 'b'}}, i).Get(); some {
+		if a, some := sample.Found([]letter{{Field0: 5, Field1: 'a'}, {Field0: 6, Field1: 'b'}}, i).Get(); some {
 			fmt.Println("found", a.Field0, string(a.Field1))
 		} else {
 			fmt.Println("found none")
 		}
 	}
-	checked, _, _ := sample.Checked(sample.Ok[string](numbers{1, 2})).Get()
+	checked, _, _ := sample.Checked(sample.Ok[string](numbers{Field0: 1, Field1: 2})).Get()
 	fmt.Println("checked", checked)
 	_, err, _ := sample.Checked(sample.Err[numbers]("e")).Get()
 	fmt.Println("checked", err)
