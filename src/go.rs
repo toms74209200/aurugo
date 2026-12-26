@@ -534,6 +534,7 @@ pub(crate) enum BitsFunction {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) enum UnicodeFunction {
     IsControl,
+    IsSurrogate,
     LengthInUtf8,
     LengthInUtf16,
 }
@@ -543,7 +544,7 @@ impl UnicodeFunction {
         match self {
             UnicodeFunction::IsControl => Package::Unicode,
             UnicodeFunction::LengthInUtf8 => Package::Utf8,
-            UnicodeFunction::LengthInUtf16 => Package::Utf16,
+            UnicodeFunction::IsSurrogate | UnicodeFunction::LengthInUtf16 => Package::Utf16,
         }
     }
 }
@@ -1247,6 +1248,7 @@ impl Callee {
             Callee::Unicode(function) => {
                 let name = match function {
                     UnicodeFunction::IsControl => "IsControl",
+                    UnicodeFunction::IsSurrogate => "IsSurrogate",
                     UnicodeFunction::LengthInUtf8 | UnicodeFunction::LengthInUtf16 => "RuneLen",
                 };
                 write!(f, "{}.{name}", function.package())
@@ -3643,6 +3645,7 @@ impl Expr {
             !matches!(
                 part,
                 Expr::Integer { .. }
+                    | Expr::Character(_)
                     | Expr::Byte(_)
                     | Expr::Named(_)
                     | Expr::Local(_)
