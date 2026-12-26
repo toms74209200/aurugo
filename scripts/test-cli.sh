@@ -40,6 +40,7 @@ checksums() {
 
 contents() {
 	local found
+	[ -d "$1" ] || { echo "no directory"; return; }
 	found=$(find "$1" -printf '%P %y %l %i %T@\n') || exit 2
 	sort <<<"$found" || exit 2
 	checksums "$1"
@@ -56,8 +57,16 @@ refuse() {
 files() {
 	local name=$1 directory=$2 actual
 	shift 2
+	[ -d "$directory" ] || { fail "$name: the output directory is missing"; return; }
 	actual=$(ls -A "$directory") || exit 2
 	[ "$actual" = "$(printf '%s\n' "$@")" ] || fail "$name: the files are $actual, expected $*"
+}
+
+needed() {
+	local file
+	for file in "$@"; do
+		[ -e "$file" ] || { fail "$file: aurugo did not write it, and the cases that follow need it"; exit "$result"; }
+	done
 }
 
 usage='usage: aurugo <file.rs> <outdir>
@@ -196,7 +205,7 @@ for directory in My-Tool main func $'tool\xff' tool; do
 	files "program in $directory" "programs/$directory" aurugo-add.go aurugo-integer.go other.go program.go
 	! grep -Lx 'package main' "programs/$directory"/*.go | grep -q . || fail "program in $directory: a file is not of the package main"
 done
-mkdir programs/here || exit 2
+mkdir -p programs/here || exit 2
 cd programs/here || exit 2
 expect "program in the working directory" 0 "" ../../program.rs .
 files "program in the working directory" . aurugo-add.go aurugo-integer.go other.go program.go stderr.txt stdout.txt
@@ -255,6 +264,7 @@ refuse "root of the same name from another working directory" 'lib.rs: `lib.go` 
 cd .. || exit 2
 
 expect "second root of a directory" 0 "" b.rs out/p
+needed out/p/only.go out/p/p1.go out/p/aurugo-add.go out/p/b.go
 printf 'package p\n' >out/p/own.go || exit 2
 printf 'notes\n' >out/p/notes.txt || exit 2
 cp out/p/only.go out/p/copy.go || exit 2
@@ -271,7 +281,8 @@ expect "same root without one of its modules" 0 "" p1.rs out/p
 files "same root without one of its modules" out/p "${all[@]}"
 grep -q 'func L(' out/p/p1.go || fail "same root without one of its modules: its Go file is not replaced"
 after=$(contents out/p) || exit 2
-after=$(grep -E "$others" <<<"$after") || exit 2
+after=$(grep -E "$others" <<<"$after")
+[ $? -le 1 ] || exit 2
 [ "$after" = "$before" ] || fail "same root without one of its modules: a file of another origin is changed"
 ! grep -q edited out/p/p1.go out/p/aurugo-add.go || fail "same root without one of its modules: an edit is kept"
 before=$(checksums out/p) || exit 2
@@ -296,11 +307,13 @@ printf 'fn main() {}\n' >again.rs || exit 2
 refuse "second program without modules" 'again.rs: a program needs an output directory without other roots, but it has `m.go` generated from module `m` of "../../main.rs" (paths as seen from there)' again.rs out/tool
 printf 'fn f(a: u8) -> u8 { a + 1 }\n' >again.rs || exit 2
 expect "root before it is a program" 0 "" again.rs out/again
+needed out/again/again.go
 printf 'package again\n' >out/again/own.go || exit 2
 printf 'fn main() {}\n' >again.rs || exit 2
 expect "root that becomes a program" 0 "" again.rs out/again
 files "root that becomes a program" out/again again.go own.go
 
+needed out/module/b.go
 mkdir -p out/plain out/empty out/bytes out/link out/dangling out/shared out/unreadable out/stale || exit 2
 printf 'package plain\n' >out/plain/b.go || exit 2
 refuse "Go file without a mark" 'b.rs: `b.go` is to be generated from "../../b.rs", but the output directory has one without a mark of aurugo; remove it to let aurugo write its own' b.rs out/plain
@@ -348,13 +361,15 @@ cd .. || exit 2
 
 quarter_of_stack=262144
 for source in tallest.rs sums.rs blocks.rs borrows.rs methods.rs literals.rs conditions.rs structs.rs deeper.rs arms.rs subjects.rs patterns.rs bindings.rs ranges.rs while-blocks.rs breaks.rs returns.rs changes.rs pushes.rs indexes.rs receivers.rs ladder.rs ladder-of-blocks.rs; do
-	peak=$(python3 -I -c '
+	finished python3 -I -c '
 import resource, subprocess, sys
-ended = subprocess.run(sys.argv[1:], stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
-if ended.returncode in (124, 125):
-    sys.exit(ended.stderr.decode(errors="replace"))
+ended = subprocess.run(sys.argv[1:], stdout=subprocess.DEVNULL)
 print(resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss)
-' "$root/scripts/limit.sh" "$aurugo" "$source" new/nested) || exit 2
+sys.exit(ended.returncode)
+' "$root/scripts/limit.sh" "$aurugo" "$source" new/nested >peak.txt 2>stderr.txt
+	[ $? -ne 124 ] || { fail "$source: $(<stderr.txt)"; exit "$result"; }
+	peak=$(<peak.txt)
+	[ -n "$peak" ] || { cat stderr.txt >&2; exit 2; }
 	[ "$peak" -le "$quarter_of_stack" ] || fail "$source: needs $peak KiB of memory, at most $quarter_of_stack expected"
 done
 
