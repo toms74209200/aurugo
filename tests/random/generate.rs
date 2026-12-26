@@ -1132,10 +1132,11 @@ enum Feature {
     Constants,
     VectorMethods,
     Parts,
+    TextMethods,
 }
 
 impl Feature {
-    const ALL: [Feature; 22] = [
+    const ALL: [Feature; 23] = [
         Feature::Scopes,
         Feature::LibraryNames,
         Feature::ChosenImpls,
@@ -1158,6 +1159,7 @@ impl Feature {
         Feature::Constants,
         Feature::VectorMethods,
         Feature::Parts,
+        Feature::TextMethods,
     ];
 }
 
@@ -3688,6 +3690,7 @@ impl Generator {
             Feature::Constants => self.matched_with_constants(),
             Feature::VectorMethods => self.changed_vectors(scope),
             Feature::Parts => self.cut_values(scope),
+            Feature::TextMethods => self.changed_texts(scope),
         }
     }
 
@@ -3825,6 +3828,138 @@ impl Generator {
             },
         };
         format!("let len = {place}.len(); {step}")
+    }
+
+    fn changed_texts(&mut self, scope: &Scope) -> String {
+        let start = variables(scope, Type::U8).pop().unwrap_or("3u8");
+        let texts = [(); 5].map(|()| self.text_of_pieces());
+        let [first, second, third, fourth, fifth] = texts;
+        let steps = (0..4 + self.below(6)).map(|_| {
+            let step = self.step_of_texts();
+            self.calls += 1;
+            let call = self.calls;
+            format!(
+                "{step} trace_owned({call}, format!(\"{{first:?}} {{boxed:?}} {{words:?}} {{maybe:?}}\"));"
+            )
+        });
+        let steps: Vec<String> = steps.collect();
+        format!(
+            "{{ let start = {start}; let mut count = 0; let mut first = {first}.to_owned(); \
+             let mut boxed = Box::new({second}.to_owned()); \
+             let mut words = vec![{third}.to_owned(), {fourth}.to_owned()]; \
+             let mut maybe = Some({fifth}.to_owned()); {} trace_usize(60_005, count); }}",
+            steps.join(" ")
+        )
+    }
+
+    fn text_of_pieces(&mut self) -> String {
+        let count = self.below(7);
+        let pieces = (0..count).map(|_| {
+            self.one_of(&[
+                "a",
+                "b",
+                "K",
+                "é",
+                "値",
+                "😀",
+                "ſ",
+                "\\u{212a}",
+                ",",
+                " ",
+                "\\n",
+                "\\r",
+                "7",
+                "Σ",
+                "\\u{a0}",
+            ])
+        });
+        format!("\"{}\"", pieces.collect::<String>())
+    }
+
+    fn step_of_texts(&mut self) -> String {
+        self.calls += 1;
+        let call = self.calls;
+        let word = self.below(2);
+        let word = format!("words[trace_usize({call}, {word})]");
+        let places = self.shuffled(&["first", "boxed", word.as_str(), "found"]);
+        let [place, other] = [places[0], places[1]];
+        let other = match other {
+            "found" => "first",
+            other => other,
+        };
+        let target = match place {
+            "found" | "first" => place.to_string(),
+            _ if self.below(3) == 0 => format!("(&mut {place})"),
+            _ => place.to_string(),
+        };
+        self.calls += 1;
+        let call = self.calls;
+        let index = match self.below(16) {
+            0..=2 => "0",
+            3..=5 => "size",
+            6..=11 => "near",
+            12 => "size / 2",
+            13 => "size + 1",
+            14 => "start as usize",
+            _ => "usize::MAX",
+        };
+        let index = match self.below(3) {
+            0 => format!("trace_usize({call}, {index})"),
+            1 => format!("{{ count += 1; {index} }}"),
+            _ => index.to_string(),
+        };
+        self.calls += 1;
+        let call = self.calls;
+        let piece = self.text_of_pieces();
+        let character = match self.below(3) {
+            0 => "taken.unwrap_or('é')".to_string(),
+            1 => format!("trace_char({call}, {})", self.one_of(&CHARACTERS)),
+            _ => self
+                .one_of(&["'x'", "'値'", "'\\u{a0}'", "'K'"])
+                .to_string(),
+        };
+        let method = self.one_of(&["trim", "trim_start", "trim_end", "as_str"]);
+        let case = self.one_of(&["uppercase", "lowercase"]);
+        let count = self.below(4);
+        let step = match self.below(18) {
+            0 | 1 => format!("{target}.insert({index}, {character});"),
+            2 | 3 => format!("{target}.insert_str({index}, {piece});"),
+            4 => format!("{target}.insert_str({index}, &{other}.clone());"),
+            5 | 6 => format!("if size > 0 {{ trace_char({call}, {target}.remove({index})); }}"),
+            7 => format!(
+                "trace_owned({call}, format!(\"{{:?}}\", ({target}.len(), {target}.pop(), {target}.len())));"
+            ),
+            8 => format!("{target}.truncate({index});"),
+            9 => format!("{target}.make_ascii_{case}();"),
+            10 => format!("trace_owned({call}, {place}.{method}().to_owned() + \"|\");"),
+            11 => format!(
+                "trace_owned({call}, {place}[near..].{method}().repeat({count}));",
+                method = self.one_of(&["trim", "trim_start", "trim_end"])
+            ),
+            12 => format!(
+                "trace_bool({call}, {place}.eq_ignore_ascii_case(&{other}.to_ascii_{case}()) == {place}.is_ascii());"
+            ),
+            13 => format!(
+                "trace_bool({call}, {place}.to_ascii_{case}().eq_ignore_ascii_case({piece}));"
+            ),
+            14 => format!(
+                "let mut bytes = {place}.clone().into_bytes(); bytes.push({count}); \
+                 for byte in {place}.as_bytes() {{ if *byte > 127 {{ count += 1; }} }} \
+                 trace_owned({call}, format!(\"{{bytes:?}}\"));"
+            ),
+            15 => format!("trace_bool({call}, {place}.is_char_boundary({index}));"),
+            16 => format!("trace_bool({call}, {place}.as_bytes() == {other}.trim().as_bytes());"),
+            _ => format!("trace_owned({call}, {piece}.repeat(size % 5));"),
+        };
+        let measured = format!(
+            "let mut copy = {place}.clone(); let taken = copy.pop(); let size = {place}.len(); \
+             let mut near = start as usize % (size + 1); \
+             while !{place}.is_char_boundary(near) {{ near -= 1; }} {step}"
+        );
+        match place {
+            "found" => format!("if let Some(ref mut found) = maybe {{ {measured} }}"),
+            _ => measured,
+        }
     }
 
     fn cut_values(&mut self, scope: &Scope) -> String {
