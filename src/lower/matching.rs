@@ -2058,6 +2058,29 @@ mod tests {
                 }",
             ),
             (
+                "(a: Result<u8, u8>) -> u8",
+                "match a { Ok(b) | Err(b) | Ok(b) if g(b) => 1, _ => 2 }",
+                "var matched bool
+                var b uint8
+                if a.ok || !a.ok {
+                    switch {
+                    case a.ok:
+                        b = a.value
+                    default:
+                        b = a.err
+                    }
+                    matched = G(b)
+                }
+                if !matched && a.ok {
+                    b = a.value
+                    matched = G(b)
+                }
+                if matched {
+                    return 1
+                }
+                return 2",
+            ),
+            (
                 "(a: f64) -> u8",
                 "match a { 1e39 | 1e40 if g(2) => 1, _ => 2 }",
                 "switch {

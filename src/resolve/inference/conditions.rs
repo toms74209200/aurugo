@@ -264,7 +264,7 @@ mod tests {
                 format!("match a {{ {arm} => true, _ => false }}"),
             ]
             .map(|body| {
-                let source = format!("fn f(a: (u8, u8)) -> bool {{ {body} }}");
+                let source = format!("fn f(a: (u8, u8), b: bool) -> bool {{ b && {body} && b }}");
                 resolve(&parse(0, &source).unwrap().items.into()).unwrap()
             });
             assert_eq!(found, same, "{arm}");
