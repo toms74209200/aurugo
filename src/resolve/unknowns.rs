@@ -624,61 +624,73 @@ impl<'a> Unknowns<'a> {
                 self.floats[unknown.0] = Finding::Is(float);
                 Ok(())
             }
-            (Inferred::Value(Value::Open(left)), Inferred::Value(Value::Open(right)))
-            | (Inferred::Reference(left), Inferred::Reference(right))
-            | (Inferred::MutableReference(left), Inferred::MutableReference(right))
-            | (Inferred::Value(Value::Box(left)), Inferred::Value(Value::Box(right)))
-            | (Inferred::Value(Value::Option(left)), Inferred::Value(Value::Option(right)))
-            | (Inferred::Value(Value::Vec(left)), Inferred::Value(Value::Vec(right)))
-            | (Inferred::Value(Value::Slice(left)), Inferred::Value(Value::Slice(right)))
-            | (
-                Inferred::Value(Value::Iterator(left, _)),
-                Inferred::Value(Value::Iterator(right, _)),
-            ) => self.link(left, right),
-            (
-                Inferred::Value(Value::Defined(left, slots)),
-                Inferred::Value(Value::Defined(right, others)),
-            ) if left == right => self.link_each(slots, others),
-            (Inferred::Value(Value::Tuple(parts)), Inferred::Value(Value::Tuple(others)))
-                if parts.more.count == others.more.count =>
-            {
-                self.link(parts.first, others.first)?;
-                self.link_each(parts.more, others.more)
-            }
-            (
-                Inferred::Value(Value::Function(left, _)),
-                Inferred::Value(Value::Function(right, _)),
-            ) if left.parameters.count == right.parameters.count
-                && left.result.is_some() == right.result.is_some() =>
-            {
-                self.link_each(left.parameters, right.parameters)?;
-                let mut results = left.result.into_iter().zip(right.result);
-                results.try_for_each(|(left, right)| self.link(left, right))
+            (Inferred::Value(Value::Open(left)), Inferred::Value(Value::Open(right))) => {
+                self.link(left, right)
             }
             (Inferred::Value(Value::Open(open)), ty) | (ty, Inferred::Value(Value::Open(open))) => {
                 self.assign(open, ty)
             }
-            (
-                Inferred::Value(Value::Result(value, error)),
-                Inferred::Value(Value::Result(other_value, other_error)),
-            ) => {
-                self.link(value, other_value)?;
-                self.link(error, other_error)
+            (left, right) => {
+                let mut pairs = left.beside(right).ok_or(Mismatch)?.into_iter();
+                pairs.try_for_each(|(left, right)| self.link(left, right))
             }
-            (
-                Inferred::Value(Value::HashMap(key, value)),
-                Inferred::Value(Value::HashMap(other_key, other_value)),
-            ) => {
-                self.link(key, other_key)?;
-                self.link(value, other_value)
-            }
-            _ => Err(Mismatch),
         }
     }
 
-    fn link_each(&mut self, left: Slots, right: Slots) -> Result<(), Mismatch> {
-        let mut pairs = left.slots().zip(right.slots());
-        pairs.try_for_each(|(left, right)| self.link(left, right))
+    pub(crate) fn given_by(
+        &self,
+        parameters: &[Inferred],
+        result: Inferred,
+        expected: Inferred,
+    ) -> Vec<(Inferred, Inferred)> {
+        let parameters = parameters.iter();
+        let unknown: Vec<Slot> = parameters.flat_map(|ty| self.unknown_in(*ty)).collect();
+        let given = self.expected_inside(result, expected).into_iter().flatten();
+        let given = given.filter(|(slot, _)| unknown.contains(slot));
+        let given = given.map(|(slot, ty)| (Inferred::Value(Value::Open(slot)), ty));
+        given.collect()
+    }
+
+    fn unknown_in(&self, ty: Inferred) -> Vec<Slot> {
+        match self.found(ty) {
+            Inferred::Value(Value::Open(slot)) => vec![slot],
+            ty => {
+                let inside = self.inside(ty).into_iter();
+                inside.flat_map(|ty| self.unknown_in(ty)).collect()
+            }
+        }
+    }
+
+    fn expected_inside(
+        &self,
+        result: Inferred,
+        expected: Inferred,
+    ) -> Option<Vec<(Slot, Inferred)>> {
+        match (self.found(result), self.found(expected)) {
+            (_, Inferred::Value(Value::Open(_) | Value::Object(_)))
+            | (
+                Inferred::Value(Value::OpenInteger(_)),
+                Inferred::Value(Value::OpenInteger(_) | Value::Integer(_)),
+            )
+            | (Inferred::Value(Value::Integer(_)), Inferred::Value(Value::OpenInteger(_)))
+            | (
+                Inferred::Value(Value::OpenFloat(_)),
+                Inferred::Value(Value::OpenFloat(_) | Value::Float(_)),
+            )
+            | (Inferred::Value(Value::Float(_)), Inferred::Value(Value::OpenFloat(_))) => {
+                Some(Vec::new())
+            }
+            (Inferred::Value(Value::Open(parameter)), ty) => Some(vec![(parameter, ty)]),
+            (result, expected) => {
+                let pairs = result.beside(expected)?.into_iter();
+                let pairs = pairs.map(|(result, expected)| {
+                    let [result, expected] =
+                        [result, expected].map(|slot| Inferred::Value(Value::Open(slot)));
+                    self.expected_inside(result, expected)
+                });
+                Some(pairs.collect::<Option<Vec<_>>>()?.concat())
+            }
+        }
     }
 
     fn link(&mut self, left: Slot, right: Slot) -> Result<(), Mismatch> {
@@ -777,6 +789,50 @@ impl<'a> Unknowns<'a> {
 }
 
 impl Inferred {
+    fn beside(self, other: Self) -> Option<Vec<(Slot, Slot)>> {
+        match (self, other) {
+            (left, right) if left == right => Some(Vec::new()),
+            (Inferred::Reference(left), Inferred::Reference(right))
+            | (Inferred::MutableReference(left), Inferred::MutableReference(right))
+            | (Inferred::Value(Value::Box(left)), Inferred::Value(Value::Box(right)))
+            | (Inferred::Value(Value::Option(left)), Inferred::Value(Value::Option(right)))
+            | (Inferred::Value(Value::Vec(left)), Inferred::Value(Value::Vec(right)))
+            | (Inferred::Value(Value::Slice(left)), Inferred::Value(Value::Slice(right)))
+            | (
+                Inferred::Value(Value::Iterator(left, _)),
+                Inferred::Value(Value::Iterator(right, _)),
+            ) => Some(vec![(left, right)]),
+            (
+                Inferred::Value(Value::Defined(left, slots)),
+                Inferred::Value(Value::Defined(right, others)),
+            ) if left == right => Some(slots.slots().zip(others.slots()).collect()),
+            (Inferred::Value(Value::Tuple(parts)), Inferred::Value(Value::Tuple(others)))
+                if parts.more.count == others.more.count =>
+            {
+                Some(parts.slots().into_iter().zip(others.slots()).collect())
+            }
+            (
+                Inferred::Value(Value::Function(left, _)),
+                Inferred::Value(Value::Function(right, _)),
+            ) if left.parameters.count == right.parameters.count
+                && left.result.is_some() == right.result.is_some() =>
+            {
+                let parameters = left.parameters.slots().zip(right.parameters.slots());
+                let results = left.result.into_iter().zip(right.result);
+                Some(parameters.chain(results).collect())
+            }
+            (
+                Inferred::Value(Value::Result(value, error)),
+                Inferred::Value(Value::Result(other_value, other_error)),
+            ) => Some(vec![(value, other_value), (error, other_error)]),
+            (
+                Inferred::Value(Value::HashMap(key, value)),
+                Inferred::Value(Value::HashMap(other_key, other_value)),
+            ) => Some(vec![(key, other_key), (value, other_value)]),
+            _ => None,
+        }
+    }
+
     fn closed<E>(
         self,
         known: &Known,

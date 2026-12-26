@@ -820,6 +820,24 @@ impl<'a> Inference<'a> {
         Ok((Target::Parts(fields), Inferred::Value(Value::Tuple(slots))))
     }
 
+    fn destructured(&mut self, source: &syntax::Expr, ty: Inferred) -> Result<OpenExpr, Error> {
+        let line = source.line;
+        match &source.kind {
+            syntax::Kind::Tuple(sources) => {
+                let value = self.tuple(line, sources, Some(ty), Self::destructured)?;
+                self.coerce(line, value.ty, ty)?;
+                Ok(value)
+            }
+            syntax::Kind::Path { .. } | syntax::Kind::Method { .. } if self.expects_shared(ty) => {
+                let value = self.expr(source, None)?;
+                let value = self.as_expected(line, value, Some(ty))?;
+                self.coerce(line, value.ty, ty)?;
+                Ok(value)
+            }
+            _ => self.typed(source, ty),
+        }
+    }
+
     fn parted(&mut self, target: Target, init: OpenExpr) -> Vec<Stored> {
         let Expr { ty, kind } = init;
         match (target, kind) {
@@ -871,10 +889,13 @@ impl<'a> Inference<'a> {
         called: &syntax::Segment,
         (target, of): (CalledFunction<'a>, Option<Inferred>),
         arguments: &[syntax::Expr],
+        expected: Option<Inferred>,
     ) -> Result<Evaluated, Error> {
         let signature = target.signature();
         let (within, function) = self.invoked(line, called, (target, of))?;
-        let arguments = self.arguments(line, &called.name.text, (signature, within), arguments)?;
+        let name = called.name.text.as_str();
+        let called = (signature, within);
+        let arguments = self.arguments(line, name, called, arguments, expected)?;
         let callee = match target {
             CalledFunction::Function(called) if self.items.main == Some(called.id) => Callee::Main,
             _ => Callee::Function(function),
@@ -888,11 +909,12 @@ impl<'a> Inference<'a> {
         called: &syntax::Segment,
         reached: ByPath<'a, '_>,
         arguments: &[syntax::Expr],
+        expected: Option<Inferred>,
     ) -> Result<Evaluated, Error> {
         match reached {
             ByPath::Function(function) => {
                 let target = (CalledFunction::Function(function), None);
-                self.called_with(line, called, target, arguments)
+                self.called_with(line, called, target, arguments, expected)
             }
             ByPath::Library(function) => match (function, arguments) {
                 (LibraryFunction::Arguments, []) => {
@@ -929,21 +951,21 @@ impl<'a> Inference<'a> {
                 ) {
                     (None, _) => {
                         let target = (CalledFunction::Associated(associated), of);
-                        return self.called_with(line, called, target, arguments);
+                        return self.called_with(line, called, target, arguments, expected);
                     }
                     (Some(_), Some(id)) => MethodOf::Trait(id),
                     (Some(method), None) => MethodOf::Type(method),
                 };
-                self.method_by_path(line, called, (method, of), arguments)
+                self.method_by_path(line, called, (method, of), arguments, expected)
             }
             ByPath::OfParameter(id) => {
                 let of = Some(Inferred::Value(Value::Parameter(id)));
-                self.method_by_path(line, called, (MethodOf::Parameter, of), arguments)
+                self.method_by_path(line, called, (MethodOf::Parameter, of), arguments, expected)
             }
             ByPath::OfTrait(id, written) => {
                 let of = written.map(|written| self.written_type(written));
                 let of = of.transpose()?;
-                self.method_by_path(line, called, (MethodOf::Trait(id), of), arguments)
+                self.method_by_path(line, called, (MethodOf::Trait(id), of), arguments, expected)
             }
         }
     }
@@ -991,7 +1013,7 @@ impl<'a> Inference<'a> {
             syntax::Kind::Path { path, fields }
                 if let Some((reached, arguments)) = self.called_function(path, fields) =>
             {
-                self.called_by_path(line, &path.last, reached, arguments)
+                self.called_by_path(line, &path.last, reached, arguments, expected)
             }
             syntax::Kind::Return(value) => {
                 let line = value.as_ref().map_or(line, |value| value.line);
@@ -1004,7 +1026,7 @@ impl<'a> Inference<'a> {
             }
             syntax::Kind::Assign { place, value } if let syntax::Kind::Tuple(_) = place.kind => {
                 let (target, ty) = self.target_of(place)?;
-                let value = self.typed(value, ty)?;
+                let value = self.destructured(value, ty)?;
                 let stored = self.parted(target, value).into_iter();
                 let stored = stored.map(
                     |Stored {

@@ -54,6 +54,7 @@ impl<'a> Inference<'a> {
         receiver: OpenExpr,
         inside: Slot,
         arguments: &[syntax::Expr],
+        expected: Option<Inferred>,
     ) -> Result<(Returned, Kind<Inferred, Unknown>), Error> {
         let line = method.line;
         let open = |slot| Inferred::Value(Value::Open(slot));
@@ -102,9 +103,11 @@ impl<'a> Inference<'a> {
                 (Returned::Value(value), kind)
             }
             ("ok_or", [error], _) => {
-                let argument = Box::new(self.expr(error, None)?);
-                let origin = Origin { line, of: "Result" };
-                let failed = self.unknowns.slot(origin, Some(argument.ty));
+                let failed = match expected.map(|ty| self.unknowns.found(ty)) {
+                    Some(Inferred::Value(Value::Result(_, failed))) => failed,
+                    _ => self.unknowns.slot(Origin { line, of: "Result" }, None),
+                };
+                let argument = Box::new(self.typed(error, open(failed))?);
                 let extraction = ExtractionWith::OkOr;
                 let kind = Kind::ExtractedWith {
                     extraction,

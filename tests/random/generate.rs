@@ -1024,10 +1024,11 @@ enum Feature {
     IntegerMethods,
     Displays,
     Guards,
+    ExpectedTypes,
 }
 
 impl Feature {
-    const ALL: [Feature; 15] = [
+    const ALL: [Feature; 16] = [
         Feature::Scopes,
         Feature::LibraryNames,
         Feature::ChosenImpls,
@@ -1043,6 +1044,7 @@ impl Feature {
         Feature::IntegerMethods,
         Feature::Displays,
         Feature::Guards,
+        Feature::ExpectedTypes,
     ];
 }
 
@@ -3471,7 +3473,65 @@ impl Generator {
                 let of_tuples = self.guards_that_run_again();
                 format!("{{ {of_tuples} {} }}", self.guards_after_tiny_numbers())
             }
+            Feature::ExpectedTypes => self.with_an_expected_type(),
         }
+    }
+
+    fn with_an_expected_type(&mut self) -> String {
+        let ty = self.one_of(&Type::BASIC);
+        let typed = Literals::TypedByContext;
+        let values = [(); 3].map(|()| self.leaf(ty, typed, &vec![]));
+        let [value, inside, changed] = values.map(|value| match ty {
+            Type::Str => format!("{value}.to_string()"),
+            _ => value,
+        });
+        let of = match ty {
+            Type::Str => "String".to_string(),
+            _ => ty.in_rust(),
+        };
+        let expected = match ty {
+            Type::Str => "&str".to_string(),
+            _ => format!("&{of}"),
+        };
+        let shared = [
+            "one",
+            "twice",
+            "&inside",
+            "match twice { ref more => more }",
+        ];
+        let first = self.one_of(&["one", "twice", "&inside", "&mut changed"]);
+        let [second, third] = [(); 2].map(|()| self.one_of(&shared));
+        let which = self.one_of(&["true", "false"]);
+        let called = match self.below(8) {
+            0 => format!("choose({which}, {first}, {second})"),
+            1 => format!("choose({which}, {first}, choose({which}, {second}, {third}))"),
+            2 => format!("{{ let held: Held<{expected}> = Held::new({first}); held.value }}"),
+            3 => format!(
+                "{{ let found: Option<{expected}> = choose({which}, Some({first}), None); \
+                 found.unwrap_or({second}) }}"
+            ),
+            4 => format!(
+                "{{ let (seen, _): ({expected}, {expected}) = paired({first}, {second}); seen }}"
+            ),
+            5 => format!("applied({second}, |value| value)"),
+            6 => format!("match {which} {{ true => unchanged({first}), false => {second} }}"),
+            _ => format!("(Word {{ text: \"\" }}).kept({first}, &{which})"),
+        };
+        self.calls += 1;
+        let (name, call) = (ty.in_names(), self.calls);
+        let traced = match ty {
+            Type::Str => format!("trace_owned({call}, seen.to_string())"),
+            _ => format!(
+                "trace_{name}({call}, {})",
+                self.copied_from_reference(ty, "seen")
+            ),
+        };
+        format!(
+            "{{ let one: &{of} = &{value}; let twice = match one {{ ref twice => twice }}; \
+             let inside: Box<{of}> = Box::new({inside}); let mut changed: {of} = {changed}; \
+             changed = choose({which}, changed, {value}); \
+             let seen: {expected} = {called}; {traced}; }}"
+        )
     }
 
     fn else_ifs(&mut self, ty: Type, literals: Literals, scope: &Scope, depth: u32) -> String {
@@ -4719,11 +4779,7 @@ impl Generator {
                 let written = ty.in_rust();
                 let which = self.expr(Type::Bool, typed, scope, depth);
                 let form = self.below(5);
-                let literals = match form {
-                    2 => Literals::TypedElsewhere,
-                    _ => Literals::TypedByContext,
-                };
-                let first = self.expr(ty, literals, scope, depth);
+                let first = self.expr(ty, typed, scope, depth);
                 if let 3 | 4 = form {
                     let types = Type::all()
                         .into_iter()
@@ -4737,7 +4793,7 @@ impl Generator {
                         }
                     };
                 }
-                let second = self.expr(ty, literals, scope, depth);
+                let second = self.expr(ty, typed, scope, depth);
                 match form {
                     0 => format!("choose_{}({which}, {first}, {second})", ty.in_names()),
                     1 => format!("choose::<{written}>({which}, {first}, {second})"),
