@@ -3542,7 +3542,7 @@ impl Generator {
         let [first, second, third] = [(); 3].map(|()| self.byte());
         self.calls += 1;
         let call = self.calls;
-        let evaluated = match self.below(12) {
+        let evaluated = match self.below(13) {
             0..=2 => {
                 let operator = self.one_of(&["+", "+", "-", "*", "/", "%", "^"]);
                 format!("trace_u8({call}, {first} {operator} {second})")
@@ -3562,11 +3562,14 @@ impl Generator {
                 format!("trace_s{STRUCTS}({call}, Held {{ {fields} }})")
             }
             7 => format!("trace_t0({call}, paired({first}, {second}))"),
-            8 => {
+            8 => format!(
+                "trace_s{STRUCTS}({call}, Held {{ value: {first}, ..Held::new({second}) }})"
+            ),
+            9 => {
                 let [index, row, column] = [(); 3].map(|()| self.index_beside_changes());
                 format!("bytes[{index}] += &rows[{row}][{column}]")
             }
-            9 => {
+            10 => {
                 let (row, pushed) = (self.index_beside_changes(), self.byte_apart());
                 format!("rows[{row}].push({pushed})")
             }
