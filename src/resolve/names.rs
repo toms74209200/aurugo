@@ -2,7 +2,9 @@ use std::collections::HashMap;
 use std::ops::ControlFlow;
 
 use crate::error::{Error, Reason};
+use crate::floats::FloatConstant;
 use crate::modules::{ModuleId, Modules};
+use crate::primitive::Float;
 use crate::program::{TraitId, TypeId};
 use crate::resolve::variants_of;
 use crate::syntax::{self, Content, Fields, Imported, Visibility, Visible};
@@ -23,6 +25,7 @@ pub(super) enum NamedItem {
     Variant(TypeId, String),
     Library(String),
     LibraryFunction(LibraryFunction),
+    LibraryConstant(Float, FloatConstant),
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -84,7 +87,7 @@ const LIBRARY_FUNCTIONS: [(&str, &str, LibraryFunction); 2] = [
     ("std::env", "args", LibraryFunction::Arguments),
     ("std::process", "exit", LibraryFunction::Exit),
 ];
-const LIBRARY: [(&str, &[&str]); 16] = [
+const LIBRARY: [(&str, &[&str]); 20] = [
     ("std::boxed", &["Box"]),
     ("std::clone", &["Clone"]),
     ("std::cmp", &["Eq", "Ord", "PartialEq", "PartialOrd"]),
@@ -92,6 +95,10 @@ const LIBRARY: [(&str, &[&str]); 16] = [
     ("std::convert", &["From"]),
     ("std::default", &["Default"]),
     ("std::env", &[]),
+    ("std::f32", &[]),
+    ("std::f32::consts", &[]),
+    ("std::f64", &[]),
+    ("std::f64::consts", &[]),
     ("std::fmt", &["Debug"]),
     ("std::hash", &["Hash"]),
     ("std::marker", &["Copy", "Send", "Sized", "Sync"]),
@@ -256,10 +263,20 @@ fn library(namespace: Namespace, of: &str, name: &str) -> Option<NamedItem> {
             Some(NamedItem::Library(name.to_string()))
         }
         Namespace::Values => {
-            let mut functions = LIBRARY_FUNCTIONS.into_iter();
-            let function =
-                functions.find(|(module, function, _)| (*module, *function) == (of, name));
-            function.map(|(_, _, function)| NamedItem::LibraryFunction(function))
+            let constant = |float| {
+                let constant = FloatConstant::of_consts(name);
+                constant.map(|constant| NamedItem::LibraryConstant(float, constant))
+            };
+            match of {
+                "std::f32::consts" => constant(Float::F32),
+                "std::f64::consts" => constant(Float::F64),
+                _ => {
+                    let mut functions = LIBRARY_FUNCTIONS.into_iter();
+                    let function =
+                        functions.find(|(module, function, _)| (*module, *function) == (of, name));
+                    function.map(|(_, _, function)| NamedItem::LibraryFunction(function))
+                }
+            }
         }
         Namespace::Types | Namespace::Macros => None,
     }
@@ -313,6 +330,7 @@ impl Names<'_> {
             NamedItem::Trait(_)
             | NamedItem::Function(_)
             | NamedItem::LibraryFunction(_)
+            | NamedItem::LibraryConstant(..)
             | NamedItem::Variant(..) => None,
         }
     }

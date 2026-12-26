@@ -1,3 +1,3 @@
-fn root(a: f64) -> f64 {
-    a.sqrt()
+fn is_first(a: f64, b: f64) -> bool {
+    a.total_cmp(&b).is_lt()
 }

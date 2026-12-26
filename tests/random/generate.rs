@@ -347,6 +347,32 @@ const CONSTANTS: [&str; 17] = [
     "true",
 ];
 
+const CLASSES_OF_FLOATS: [&str; 6] = [
+    "is_infinite",
+    "is_finite",
+    "is_normal",
+    "is_subnormal",
+    "is_sign_positive",
+    "is_sign_negative",
+];
+
+const METHODS_OF_ONE_FLOAT: [&str; 14] = [
+    "abs",
+    "signum",
+    "fract",
+    "recip",
+    "to_degrees",
+    "to_radians",
+    "sqrt",
+    "floor",
+    "ceil",
+    "trunc",
+    "round",
+    "round_ties_even",
+    "next_down",
+    "next_up",
+];
+
 const WIDTHS: [&str; 10] = [
     "u8", "i8", "u16", "i16", "u32", "i32", "u64", "i64", "usize", "isize",
 ];
@@ -1022,6 +1048,7 @@ enum Feature {
     LeftOpen,
     Calculations,
     IntegerMethods,
+    FloatMethods,
     Displays,
     Guards,
     ExpectedTypes,
@@ -1029,7 +1056,7 @@ enum Feature {
 }
 
 impl Feature {
-    const ALL: [Feature; 17] = [
+    const ALL: [Feature; 18] = [
         Feature::Scopes,
         Feature::LibraryNames,
         Feature::ChosenImpls,
@@ -1043,6 +1070,7 @@ impl Feature {
         Feature::LeftOpen,
         Feature::Calculations,
         Feature::IntegerMethods,
+        Feature::FloatMethods,
         Feature::Displays,
         Feature::Guards,
         Feature::ExpectedTypes,
@@ -3459,6 +3487,16 @@ impl Generator {
                      trace_{name}({call}, {method}); }} }}"
                 )
             }
+            Feature::FloatMethods => {
+                let traced = [(); 6].map(|()| {
+                    let ty = self.one_of(&Type::FLOATS);
+                    self.calls += 1;
+                    let (name, call) = (ty.in_names(), self.calls);
+                    let method = self.method_of_float(ty, scope, 2);
+                    format!("trace_{name}({call}, {method});")
+                });
+                format!("{{ {} }}", traced.join(" "))
+            }
             Feature::Displays => {
                 let ty = self.one_of(&Type::BASIC);
                 let typed = Literals::TypedByContext;
@@ -4704,6 +4742,62 @@ impl Generator {
         }
     }
 
+    fn method_of_float(&mut self, ty: Type, scope: &Scope, depth: u32) -> String {
+        let written = ty.in_rust();
+        let [first, second, third] = [(); 3].map(|()| {
+            let value = match self.below(3) {
+                0 | 1 if depth > 0 => self.method_of_float(ty, scope, depth - 1),
+                _ => self.expr(ty, Literals::TypedByContext, scope, 0),
+            };
+            format!("{{ let value: {written} = {value}; value }}")
+        });
+        let number = |value| {
+            format!(
+                "{{ let value: {written} = {value}; if value.is_nan() {{ -1.5 }} else {{ value }} }}"
+            )
+        };
+        match self.below(12) {
+            0 => {
+                let constant =
+                    self.one_of(&["MAX", "MIN", "EPSILON", "MIN_POSITIVE", "INFINITY", "NAN"]);
+                format!("{written}::{constant}")
+            }
+            1 => {
+                let constant = self.one_of(&["PI", "E", "TAU", "LN_2", "FRAC_1_SQRT_2"]);
+                let operator = self.one_of(&["+", "-", "*", "/"]);
+                format!("({first} {operator} std::{written}::consts::{constant})")
+            }
+            2 => {
+                let (method, value) = (self.one_of(&CLASSES_OF_FLOATS), number(first));
+                format!("(if ({value}).{method}() {{ {second} }} else {{ {third} }})")
+            }
+            3 => {
+                let ty = self.one_of(&[Type::U8, Type::I8, Type::Bool]);
+                let value = self.expr(ty, Literals::TypedByContext, scope, 0);
+                let of = ty.in_rust();
+                format!("{written}::from({{ let value: {of} = {value}; value }})")
+            }
+            4 => {
+                let bits = self.one_of(&["1", "3", "0x7f_ffff", "0x3f80_0001"]);
+                format!(
+                    "{written}::from_bits(({}).to_bits() ^ {bits})",
+                    number(first)
+                )
+            }
+            5 => format!("({first}).mul_add({second}, {third})"),
+            6 => format!("({first}).clamp(({second}).min(-0.5), ({third}).max(0.5))"),
+            7 => format!("({first}).copysign({})", number(second)),
+            8 | 9 => {
+                let method = self.one_of(&["min", "max", "div_euclid", "rem_euclid", "midpoint"]);
+                match self.below(2) {
+                    0 => format!("({first}).{method}({second})"),
+                    _ => format!("{written}::{method}({first}, {second})"),
+                }
+            }
+            _ => format!("({first}).{}()", self.one_of(&METHODS_OF_ONE_FLOAT)),
+        }
+    }
+
     fn mask(&mut self, ty: Type, literals: Literals) -> String {
         let (width, values): (u32, &[&str]) = match ty {
             Type::U8 => (8, &["1", "3", "255"]),
@@ -4850,6 +4944,9 @@ impl Generator {
         }
         if self.below(8) == 0 && (ty == Type::Bool || Type::INTEGERS.contains(&ty)) {
             return self.method_of_integer(ty, literals, scope, depth);
+        }
+        if self.below(16) == 0 && Type::FLOATS.contains(&ty) {
+            return self.method_of_float(ty, scope, 1);
         }
         if self.below(12) == 0
             && let Some(called) = self.generic_call(ty, scope, depth.min(2))

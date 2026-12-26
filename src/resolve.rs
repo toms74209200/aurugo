@@ -1738,6 +1738,7 @@ fn type_of_item<P: Omittable>(
         | NamedItem::Trait(_)
         | NamedItem::Function(_)
         | NamedItem::LibraryFunction(_)
+        | NamedItem::LibraryConstant(..)
         | NamedItem::Variant(..) => {
             return Ok(None);
         }
@@ -1790,8 +1791,8 @@ fn integer(name: &str) -> Option<Integer> {
 
 fn float(name: &str) -> Option<Float> {
     match name {
-        "f32" => Some(Float::F32),
-        "f64" => Some(Float::F64),
+        "f32" | "std::f32" => Some(Float::F32),
+        "f64" | "std::f64" => Some(Float::F64),
         _ => None,
     }
 }
@@ -3669,6 +3670,9 @@ mod tests {
             "let b = m.remove(&(Ok(1u8) == Err(true))); b;",
             "let b = s.h::<u8>(Ok(1u8) == Err(true)); b;",
             "let b = w[if Ok(1u8) == Err(true) { 1 } else { 0 }].pop(); b;",
+            "(if Ok(1u8) == Err(true) { 1f64 } else { 2.0 }).sqrt();",
+            "1f64.max(if Ok(1u8) == Err(true) { 1.0 } else { 2.0 });",
+            "f64::from_bits(if Ok(1u8) == Err(true) { 1 } else { 2 });",
             "if Ok(1u8) == Err(true) {}",
             "if a { t(Ok(1u8) == Err(true)); }",
             "if a {} else { t(Ok(1u8) == Err(true)); }",

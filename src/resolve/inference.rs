@@ -3,6 +3,7 @@ mod closures;
 mod conditions;
 mod defaults;
 mod fitting;
+mod floats;
 mod integers;
 mod iterators;
 mod matching;
@@ -793,7 +794,8 @@ impl<'a> Inference<'a> {
                     NamedItem::Module(_)
                     | NamedItem::Trait(_)
                     | NamedItem::Function(_)
-                    | NamedItem::LibraryFunction(_) => {
+                    | NamedItem::LibraryFunction(_)
+                    | NamedItem::LibraryConstant(..) => {
                         return Ok(None);
                     }
                 };
@@ -1525,6 +1527,11 @@ impl<'a> Inference<'a> {
             let kind = Kind::IntegerConstant { constant, of };
             return Ok(Expr { ty, kind });
         }
+        if let syntax::Fields::Unit = fields
+            && let Some(constant) = self.constant_of_float(path)
+        {
+            return Ok(constant);
+        }
         if let PathTarget::Inside(NamedItem::Library(library), _) =
             self.types().target(namespace, path)
             && let syntax::Fields::Unit = fields
@@ -1631,6 +1638,13 @@ impl<'a> Inference<'a> {
                     let receiver = self.typed(receiver, itself)?;
                     let method = (declared, &path.last.name);
                     return self.method_of_integer(method, (receiver, of), arguments);
+                }
+                (NamedItem::Library(library), _, arguments)
+                    if let Some(of) = float(library)
+                        && let Some(called) =
+                            self.float_by_path(of, &path.last.name, arguments)? =>
+                {
+                    return Ok(called);
                 }
                 (NamedItem::Library(library), "from", [code]) if library == "ExitCode" => {
                     let code = self.typed(code, Inferred::Value(Value::Integer(Integer::U8)))?;

@@ -768,7 +768,9 @@ impl Inference<'_> {
             syntax::PatternForm::Binding(name) => {
                 let is_case = match self.types().named(Namespace::Values, &[name]) {
                     NamedItem::Library(library) => Constructor::new(&library).is_some(),
-                    NamedItem::Variant(..) | NamedItem::Defined(_) => true,
+                    NamedItem::Variant(..)
+                    | NamedItem::Defined(_)
+                    | NamedItem::LibraryConstant(..) => true,
                     NamedItem::Module(_)
                     | NamedItem::Trait(_)
                     | NamedItem::Function(_)
@@ -2260,10 +2262,10 @@ mod tests {
 
     #[test]
     fn when_matching_with_name_that_has_no_fields_then_returns_it_with_its_line() {
-        let cases = [("E(b)", "E"), ("g(b)", "g"), ("X { b }", "X")];
+        let cases = [("E(b)", "E"), ("g(b)", "g"), ("X { b }", "X"), ("PI", "PI")];
         for (pattern, name) in cases {
             let source = format!(
-                "enum E {{ A }} fn g(a: u8) {{}} fn f(a: E) -> u8 {{ match a {{\n{pattern} => 1 }} }}"
+                "use std::f64::consts::PI; enum E {{ A }} fn g(a: u8) {{}} fn f(a: E) -> u8 {{ match a {{\n{pattern} => 1 }} }}"
             );
             let line = 2;
             let reason = Reason::Meaning {

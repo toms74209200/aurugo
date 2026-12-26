@@ -161,7 +161,6 @@ mod tests {
             ("\ni16::clamp(a, 1)", number, "clamp"),
             ("\ni16::isqrt(a)", "path", "i16::isqrt"),
             ("\ni16::LARGEST", "path", "i16::LARGEST"),
-            ("\nf64::MAX", "path", "f64::MAX"),
             ("\ni16::MAX()", "path", "i16::MAX"),
             ("let c =\ni16::min;", "path", "i16::min"),
         ];
