@@ -1827,7 +1827,7 @@ impl<T, I> Expr<T, I> {
             Kind::IntegerMethod {
                 receiver, method, ..
             } => {
-                let arguments = method.arguments().into_iter();
+                let arguments = method.arguments().iter();
                 arguments.fold(receiver.fold(found, add), |found, argument| {
                     argument.fold(found, add)
                 })

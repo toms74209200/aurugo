@@ -1,5 +1,5 @@
 use crate::go;
-use crate::integers::{Alone, Count, IntegerConstant, IntegerMethod, With};
+use crate::integers::{Alone, Count, IntegerConstant, IntegerMethod, With, WithTwo};
 use crate::lower::{Lifted, Lowering, converted, type_argument};
 use crate::names::{HelperName, Package};
 use crate::primitive::{Arithmetic, Division, Integer, Operator, Ordering, Sign};
@@ -61,7 +61,7 @@ impl Lowering<'_, '_> {
                 let value = self.with(of, *method, operands);
                 Lifted { before, value }
             }
-            IntegerMethod::Clamp { lowest, highest } => {
+            IntegerMethod::WithTwo(WithTwo::Clamp, [lowest, highest]) => {
                 let (before, arguments) = self.operands([receiver, lowest, highest]);
                 let type_argument = type_argument(&go::Type::Integer(of), &arguments);
                 let value = self.helped(HelperName::Clamp, type_argument, arguments);

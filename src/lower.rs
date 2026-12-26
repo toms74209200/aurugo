@@ -641,10 +641,7 @@ fn form(source: &Expr<Type>) -> Form {
         Kind::IntegerMethod {
             receiver, method, ..
         } => {
-            let forms = method
-                .arguments()
-                .into_iter()
-                .map(|argument| form(argument));
+            let forms = method.arguments().iter().map(|argument| form(argument));
             forms.fold(form(receiver), Form::max)
         }
         Kind::Arithmetic { left, right, .. }

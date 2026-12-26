@@ -9,6 +9,7 @@ mod go;
 mod integers;
 mod library;
 mod lower;
+mod method;
 mod modules;
 mod names;
 mod output;
