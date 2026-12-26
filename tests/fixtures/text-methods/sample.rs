@@ -37,7 +37,7 @@ fn texts() -> Vec<&'static str> {
 fn noted() -> Note {
     Note {
         title: "ttü".to_string(),
-        lines: vec!["12é".to_string(), "値".to_string()],
+        lines: vec!["12é".to_string(), "34値".to_string()],
         boxed: Box::new("bbé".to_string()),
         next: Some("nn😀".to_string()),
     }
