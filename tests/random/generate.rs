@@ -1129,6 +1129,7 @@ struct Generator {
     calls: usize,
     result: Type,
     loops: Vec<Enclosing>,
+    zeros: usize,
     can_move: bool,
     binding: Naming,
     representation: &'static str,
@@ -1140,17 +1141,12 @@ enum Naming {
     ByKeyword,
 }
 
-fn zeros_in(pattern: &str) -> usize {
-    let is_apart = |c: char| !(c.is_alphanumeric() || "._-+".contains(c));
-    let numbers = pattern.split(is_apart).flat_map(|word| word.split(".."));
-    let numbers = numbers.map(|number| {
-        number
-            .replace('_', "")
-            .replace("f32", "")
-            .replace("f64", "")
-    });
-    let floats = numbers.filter(|number| number.contains(['.', 'e']));
-    floats.filter(|number| number.parse() == Ok(0.0f32)).count()
+fn nearest(ty: Type, number: &str) -> Option<f64> {
+    let digits = number.replace('_', "");
+    match ty {
+        Type::F32 => digits.parse::<f32>().ok().map(f64::from),
+        _ => digits.parse::<f64>().ok(),
+    }
 }
 
 fn path(id: usize, index: usize) -> String {
@@ -1806,6 +1802,7 @@ impl Generator {
         names: Vec<&'static str>,
         depth: u32,
     ) -> Alternatives {
+        self.zeros = 0;
         let (pattern, bindings, _) = self.pattern(ty, bound, names, depth);
         let start = self.one_of(&["", "", "", "| "]);
         let pattern = format!("{start}{pattern}");
@@ -1816,7 +1813,7 @@ impl Generator {
                 format!("{pattern} | {other}")
             }
         };
-        let guardable = zeros_in(&pattern) < 2;
+        let guardable = self.zeros < 2;
         Alternatives {
             pattern,
             bindings,
@@ -1866,26 +1863,22 @@ impl Generator {
         let start = self.below(ordered.len() - 1);
         let end = start + 1 + self.below(ordered.len() - 1 - start);
         let (start, end) = (ordered[start], ordered[end]);
-        let [least, most] = [start, end].map(|text| {
-            let digits = text.replace('_', "");
-            match ty {
-                Type::F32 => digits.parse::<f32>().map(f64::from),
-                _ => digits.parse::<f64>(),
-            }
-        });
-        let is_one_value = least.is_ok() && least == most;
+        let [least, most] = [start, end].map(|number| nearest(ty, number));
+        let is_one_value = least.is_some() && least == most;
         let suffix = match ty {
             Type::Char => String::new(),
             _ => self.one_of(&["", &ty.in_rust()]).to_string(),
         };
-        match self.below(6) {
-            0 => format!("{start}{suffix}.."),
-            1 => format!("..={end}{suffix}"),
-            2 => format!("..{end}"),
-            3 if !is_one_value => format!("{start}..{end}{suffix}"),
-            4 => format!("{start}{suffix}..={start}"),
-            _ => format!("{start}{suffix}..={end}"),
-        }
+        let (range, ends) = match self.below(6) {
+            0 => (format!("{start}{suffix}.."), None),
+            1 => (format!("..={end}{suffix}"), None),
+            2 => (format!("..{end}"), None),
+            3 if !is_one_value => (format!("{start}..{end}{suffix}"), None),
+            4 => (format!("{start}{suffix}..={start}"), Some([least, least])),
+            _ => (format!("{start}{suffix}..={end}"), Some([least, most])),
+        };
+        self.zeros += usize::from(ends == Some([Some(0.0); 2]));
+        range
     }
 
     fn range(&mut self, ty: Type) -> String {
@@ -2027,8 +2020,16 @@ impl Generator {
                 (self.parts(ty, &patterns), bindings, names)
             }
             (_, Type::Str, _) => (self.one_of(&TEXTS).to_string(), vec![], names),
+            (_, Type::F32 | Type::F64, _) => {
+                let number = match ty {
+                    Type::F32 => self.one_of(&SINGLES),
+                    _ => self.one_of(&DOUBLES),
+                };
+                self.zeros += usize::from(nearest(ty, number) == Some(0.0));
+                let suffix = self.one_of(&["", &ty.in_rust()]).to_string();
+                (format!("{number}{suffix}"), vec![], names)
+            }
             (_, Type::Bool | Type::Char, _)
-            | (_, Type::F32 | Type::F64, _)
             | (_, Type::U8 | Type::I8 | Type::I32 | Type::I64 | Type::Usize, _) => {
                 let literals = self.one_of(&[Literals::WithSuffix, Literals::TypedByContext]);
                 let literals = match ty {
@@ -4931,7 +4932,8 @@ impl Generator {
                     let by = self.expr(ty, typed, &scope, depth);
                     return Some(format!("{place}.{method}({by})"));
                 }
-                let root = place.split(['.', '[']).next().unwrap_or(&place);
+                let root = place.trim_start_matches("(*").split(['.', '[', ')']).next();
+                let root = root.unwrap_or(&place);
                 let by = self.expr(ty, typed, &without(&scope, root), depth);
                 Some(self.through_a_trait(of, (&place, method), &by))
             }
@@ -5957,6 +5959,7 @@ fn main() -> Result<(), Error> {
         calls: 0,
         result: Type::Bool,
         loops: vec![],
+        zeros: 0,
         can_move: true,
         binding: Naming::ByMode,
         representation: "",
