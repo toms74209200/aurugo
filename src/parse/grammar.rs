@@ -2,7 +2,6 @@ use std::convert::identity;
 use std::ops::ControlFlow;
 
 use crate::at_least_one::AtLeastOne;
-use crate::decimal::Decimal;
 use crate::error::{Error, Reason};
 use crate::parse::combinator::{
     Input, Parsed, Parser, ahead, chain, checked, continued, dependent, either, expecting,
@@ -22,11 +21,11 @@ use crate::primitive::{
 use crate::syntax::{
     Argument, Arm, AssociatedFunction, Block, Bound, BoundArgument, BoundArguments, Bounded,
     Capture, Capturing, Closure, ClosureParameter, Condition, Content, Definition, Elements, Expr,
-    Field, FieldPatterns, Fields, File, Function, FunctionType, Generics, Implementation, Imported,
-    Init, Kind, Let, Listed, Literal, LoopForm, Macro, Matched, Message, Module, ModuleBody, Name,
-    NamedType, Number, Object, Over, Parameter, ParameterType, Path, PathOwner, Pattern,
-    PatternForm, Piece, QualifiedName, Receiver, Segment, Signature, Statement, Trait, Type, Use,
-    Variant, VariantForm, Visibility, Visible,
+    Field, FieldPatterns, Fields, File, Float, Function, FunctionType, Generics, Implementation,
+    Imported, Init, Kind, Let, Listed, Literal, LoopForm, Macro, Matched, Message, Module,
+    ModuleBody, Name, NamedType, Number, Object, Over, Parameter, ParameterType, Path, PathOwner,
+    Pattern, PatternForm, Piece, QualifiedName, Receiver, Segment, Signature, Statement, Trait,
+    Type, Use, Variant, VariantForm, Visibility, Visible,
 };
 
 enum Item {
@@ -1186,7 +1185,7 @@ fn number(input: Input<'_>) -> Parsed<'_, Number> {
 
 enum Unsigned {
     Integer((u128, Option<String>)),
-    Float((Decimal, Option<String>)),
+    Float(Float),
 }
 
 fn literal(input: Input<'_>) -> Parsed<'_, Literal> {
@@ -1199,11 +1198,12 @@ fn literal(input: Input<'_>) -> Parsed<'_, Literal> {
                 magnitude,
                 suffix,
             }),
-            (Unsigned::Float((value, suffix)), Sign::Positive) => Literal::Float { value, suffix },
-            (Unsigned::Float((value, suffix)), Sign::Negative) => Literal::Float {
-                value: value.compared_below_zero(),
-                suffix,
-            },
+            (Unsigned::Float(float), Sign::Positive) => Literal::Float(float),
+            (Unsigned::Float(float), Sign::Negative) => Literal::Float(Float {
+                written: format!("-{}", float.written),
+                value: float.value.compared_below_zero(),
+                suffix: float.suffix,
+            }),
         }
     });
     let literal = either((number, map(character, Literal::Character)));
@@ -2042,7 +2042,10 @@ fn unary(named: Rule<Kind>, operand: Rule<Expr>, input: Input<'_>) -> Parsed<'_,
             magnitude,
             suffix,
         }),
-        map(float, |(value, suffix)| Kind::Float { value, suffix }),
+        map(float, |Float { value, suffix, .. }| Kind::Float {
+            value,
+            suffix,
+        }),
         map(character, Kind::Character),
         map(string, Kind::Text),
     ));

@@ -643,11 +643,15 @@ pub(crate) enum Capture {
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Literal {
     Integer(Number),
-    Float {
-        value: Decimal,
-        suffix: Option<String>,
-    },
+    Float(Float),
     Character(char),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Float {
+    pub(crate) written: String,
+    pub(crate) value: Decimal,
+    pub(crate) suffix: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq)]

@@ -34,7 +34,7 @@ use crate::resolve::generics::{BoundedParameter, Context, LibraryTrait, Node, Of
 use crate::resolve::inference::closures::{Captured, Due, Replaced};
 use crate::resolve::inference::defaults::Defaulted;
 use crate::resolve::inference::fitting::{Fit, OpenNumbers};
-use crate::resolve::inference::matching::Alternated;
+use crate::resolve::inference::matching::{Alternated, WrittenFloats};
 use crate::resolve::inference::postponed::{Assumed, Calculation, Compared, Comparison, Postponed};
 use crate::resolve::inference::references::{Bound, dereference, unboxed};
 use crate::resolve::inference::statements::{Enclosing, End, Evaluated};
@@ -274,6 +274,7 @@ struct Inference<'a> {
     moved: HashSet<LocalId>,
     outside: LocalId,
     alternated: Option<Alternated>,
+    floats_before_guards: Vec<Vec<WrittenFloats>>,
     visible: Vec<LocalId>,
     unknowns: Unknowns<'a>,
     obligations: Vec<Obligation>,
@@ -405,6 +406,7 @@ pub(super) fn function<'a>(
         moved: HashSet::new(),
         outside: LocalId(0),
         alternated: None,
+        floats_before_guards: Vec::new(),
         visible,
         unknowns,
         obligations: Vec::new(),
@@ -482,7 +484,7 @@ pub(super) fn function<'a>(
         let line = cast.line;
         Some(Error { line, reason })
     });
-    if let Some(refused) = refused {
+    if let Some(refused) = refused.or_else(|| inference.refused_zero(&solution)) {
         return Err(refused);
     }
     let defaults = inference.defaults.iter().map(|Defaulted { line, ty }| {

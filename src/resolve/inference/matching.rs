@@ -7,17 +7,17 @@ use crate::decimal::Decimal;
 use crate::error::{Error, Reason};
 use crate::library::Constructor;
 use crate::names::ExportedName;
-use crate::primitive::{Limit, Range, Sign};
+use crate::primitive::{Float, Limit, Range, Sign};
 use crate::program::{
     Arm, Binding, Case, Constant, Constructed, Control, Ends, Inside, Kind, LastArm, Let, LocalId,
-    Number, Pattern, Statement, Storage, Tried,
+    Number, Pattern, Statement, Storage, Tried, Type,
 };
 use crate::resolve::inference::alternatives::leaves;
 use crate::resolve::inference::references::{Bound, Holding, Provenance};
 use crate::resolve::inference::statements::{End, Evaluated, discarded};
 use crate::resolve::inference::{Inference, OpenExpr, OpenField, OpenVariant, positions};
 use crate::resolve::names::{NamedItem, Namespace};
-use crate::resolve::unknowns::{Inferred, Slot, Unknown, Unknowns, Value};
+use crate::resolve::unknowns::{Inferred, Slot, Solution, Unknown, Unknowns, Value};
 use crate::resolve::{self, integer, written_tuple};
 use crate::syntax;
 
@@ -267,7 +267,44 @@ impl Alternatives {
 #[derive(Default)]
 pub(super) struct Alternated {
     repeats: Repeats,
-    lines_of_zeros: Vec<usize>,
+    floats: Vec<WrittenFloats>,
+}
+
+pub(super) struct WrittenFloats {
+    line: usize,
+    written: String,
+    ends: [Decimal; 2],
+    ty: Inferred,
+}
+
+impl WrittenFloats {
+    fn new(source: &syntax::Pattern, ty: Inferred) -> Option<Self> {
+        let (written, ends) = match &source.form {
+            syntax::PatternForm::Literal(syntax::Literal::Float(float)) => {
+                (float.written.clone(), [float, float])
+            }
+            syntax::PatternForm::Range(Range::To {
+                start: Some(syntax::Literal::Float(start)),
+                limit: Limit::Included,
+                end: syntax::Literal::Float(end),
+            }) => (format!("{}..={}", start.written, end.written), [start, end]),
+            _ => return None,
+        };
+        Some(WrittenFloats {
+            line: source.line,
+            written,
+            ends: ends.map(|end| end.value.clone()),
+            ty,
+        })
+    }
+
+    fn is_zero(&self, solution: &Solution) -> bool {
+        let ty = solution.ty(self.ty);
+        self.ends.iter().all(|end| {
+            ty == Type::Float(Float::F32) && end.single == 0.0
+                || ty == Type::Float(Float::F64) && end.double == 0.0
+        })
+    }
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
@@ -587,13 +624,7 @@ impl Inference<'_> {
             let tries = AtLeastOne::only(pattern);
             return Ok(Alternatives::Guarded { tries, guard });
         }
-        if let Some(line) = alternated.lines_of_zeros.get(1) {
-            let construct = "guard that can run again after a second";
-            let name = "0.0".to_string();
-            let reason = Reason::Meaning { construct, name };
-            let line = *line;
-            return Err(Error { line, reason });
-        }
+        self.floats_before_guards.push(alternated.floats);
         let bound = self.bound.len();
         let tried = leaves(alternatives).map(|leaf| self.alternative(&leaf, subject, outside));
         let tried = tried.transposed()?;
@@ -601,6 +632,18 @@ impl Inference<'_> {
         let more = tried.more.into_iter();
         let tries = more.fold(AtLeastOne::only(tried.first), AtLeastOne::tried_before);
         Ok(Alternatives::Guarded { tries, guard })
+    }
+
+    pub(super) fn refused_zero(&self, solution: &Solution) -> Option<Error> {
+        self.floats_before_guards.iter().find_map(|floats| {
+            let is_zero = |floats: &&WrittenFloats| floats.is_zero(solution);
+            let second = floats.iter().filter(is_zero).nth(1)?;
+            let construct = "guard that can run again after a second zero";
+            let name = second.written.clone();
+            let reason = Reason::Meaning { construct, name };
+            let line = second.line;
+            Some(Error { line, reason })
+        })
     }
 
     pub(super) fn pattern(
@@ -778,7 +821,11 @@ impl Inference<'_> {
                 let (ty, number) = self.number(line, number)?;
                 (ty, Case::Constant(Constant::Integer(number)))
             }
-            syntax::PatternForm::Literal(syntax::Literal::Float { value, suffix }) => {
+            syntax::PatternForm::Literal(syntax::Literal::Float(syntax::Float {
+                value,
+                suffix,
+                ..
+            })) => {
                 let ty = self.open_float(line, suffix.as_ref())?;
                 (ty, Case::Constant(Constant::Float(value.clone())))
             }
@@ -871,9 +918,9 @@ impl Inference<'_> {
             }
         };
         if let Some(alternated) = &mut self.alternated
-            && case.floats(|value| value.single) == Some(Range::only(0.0))
+            && let Some(floats) = WrittenFloats::new(source, Inferred::Value(value))
         {
-            alternated.lines_of_zeros.push(line);
+            alternated.floats.push(floats);
         }
         self.coerce(line, Inferred::Value(value), expected)?;
         Ok(Pattern::Cases(AtLeastOne::only(case)))
@@ -972,10 +1019,10 @@ impl Inference<'_> {
                 });
                 (ty, Ends::Integers(range?))
             }
-            syntax::Literal::Float { .. } => {
+            syntax::Literal::Float(_) => {
                 let ty = self.open_float(line, None)?;
                 let range = source.try_map(|end| {
-                    let syntax::Literal::Float { value, suffix } = end else {
+                    let syntax::Literal::Float(syntax::Float { value, suffix, .. }) = end else {
                         return Err(mistyped());
                     };
                     let of_end = self.open_float(line, suffix.as_ref())?;
@@ -987,7 +1034,7 @@ impl Inference<'_> {
             syntax::Literal::Character(_) => {
                 let range = source.try_map(|end| match end {
                     syntax::Literal::Character(end) => Ok(*end),
-                    syntax::Literal::Integer(_) | syntax::Literal::Float { .. } => Err(mistyped()),
+                    syntax::Literal::Integer(_) | syntax::Literal::Float(_) => Err(mistyped()),
                 });
                 (Value::Char, Ends::Characters(range?))
             }
@@ -1777,6 +1824,9 @@ mod tests {
             ("f64", "0.0 | -0.0..1.0 | ..=0.0 if g()", vec![1, 1, 1]),
             ("f64", "0.0 | _ if g()", vec![1, 0]),
             ("f64", "1e39 | 1e40 if g()", vec![1, 1]),
+            ("f64", "1e-46 | 1e-47 if g()", vec![1, 1]),
+            ("f64", "0.0 | 1e-46 | -1e-46..=1e-47 if g()", vec![1, 1, 1]),
+            ("f32", "0.0 | 1e-45 | 0.0..=1e-45 if g()", vec![2, 1]),
             ("f32", "0.1 | 0.100000001 if g()", vec![1, 1]),
             ("f32", "..0.1 | 0.09999999999.. if g()", vec![1, 1]),
             ("f32", "..=0.1 | 0.10000000001.. if g()", vec![1, 1]),
@@ -1876,26 +1926,58 @@ mod tests {
     #[test]
     fn when_matching_with_two_zeros_before_guard_that_can_run_again_then_returns_the_second_line() {
         let cases = [
-            ("f64", "0.0\n| -0.0 if g()", 3),
-            ("f64", "0.0\n| _\n| 0.0 if g()", 4),
-            ("f32", "-1e-46\n| 1e-46 if g()", 3),
-            ("f64", "0.0..=0.0\n| 0.0..=1.0\n| -0.0..=0.0 if g()", 4),
+            ("f64", "0.0\n| -0.0 if g()", 3, "-0.0"),
+            ("f64", "0.0\n| _\n| 0E5 if g()", 4, "0E5"),
+            ("f64", "1e-46 | 0.0\n| 0_0.0f64 if g()", 3, "0_0.0f64"),
+            ("f64", "0.0\n| 1e-400\n| -0.0 if g()", 3, "1e-400"),
+            ("f32", "-1e-46\n| 1e-46 if g()", 3, "1e-46"),
+            ("f32", "1e-46\n| 1e-47 if g()", 3, "1e-47"),
+            ("f32", "0.0\n| -1e-46..=1e-47 if g()", 3, "-1e-46..=1e-47"),
+            (
+                "f64",
+                "0.0..=0.0\n| 0.0..=1.0\n| -0.0..=0.0 if g()",
+                4,
+                "-0.0..=0.0",
+            ),
             (
                 "(f64, u8)",
                 "(0.0, c)\n| (1.5, c)\n| (-0.0, c)\n| (0.0, c) if c == 1",
                 4,
+                "-0.0",
             ),
         ];
-        for (ty, arm, line) in cases {
+        for (ty, arm, line, written) in cases {
             let source = format!(
                 "fn g() -> bool {{ true }}
                 fn f(a: {ty}) -> bool {{ match a {{ {arm} => true, _ => false }} }}"
             );
-            let construct = "guard that can run again after a second";
-            let name = "0.0".to_string();
+            let construct = "guard that can run again after a second zero";
+            let name = written.to_string();
             let reason = Reason::Meaning { construct, name };
             let found = resolve(&parse(0, &source).unwrap().items.into());
             assert_eq!(found, Err(Error { line, reason }), "{arm}");
+        }
+    }
+
+    #[test]
+    fn when_matching_with_float_of_later_type_then_returns_error_only_for_zeros_of_that_type() {
+        let reason = Reason::Meaning {
+            construct: "guard that can run again after a second zero",
+            name: "1e-47".to_string(),
+        };
+        let cases = [
+            ("single(a)", Some(Error { line: 3, reason })),
+            ("double(a)", None),
+            ("true", None),
+        ];
+        for (later, expected) in cases {
+            let source = format!(
+                "fn single(a: f32) -> bool {{ true }} fn double(a: f64) -> bool {{ true }}
+                fn f() -> bool {{ let a = 1.0; let found = match a {{ 1e-46
+                | 1e-47 if double(1.0) => true, _ => false }}; found && {later} }}"
+            );
+            let found = resolve(&parse(0, &source).unwrap().items.into());
+            assert_eq!(found.err(), expected, "{later}");
         }
     }
 

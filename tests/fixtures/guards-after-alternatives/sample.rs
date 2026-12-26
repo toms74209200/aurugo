@@ -326,6 +326,25 @@ fn of_double(x: f64) -> u8 {
     }
 }
 
+fn of_tiny(x: f64) -> u8 {
+    let mut calls = 0;
+    match x {
+        1e-46 | 1e-47 | 0.0 if is_fourth(&mut calls) => 1,
+        -1e-47..=1e-47 | 1e-47 | 1e-46..=1e-46 if is_fourth(&mut calls) => 2,
+        _ => 10 + calls,
+    }
+}
+
+fn of_later_type(calls: &mut u8) -> f64 {
+    let tiny = 1e-47;
+    let found = match tiny {
+        1e-46 | 1e-47 | 1e-47 if is_fourth(calls) => 1.5,
+        _ => 2.5,
+    };
+    let sum: f64 = tiny + found;
+    sum
+}
+
 fn of_single(x: f32) -> u8 {
     let mut calls = 0;
     match x {
@@ -415,6 +434,10 @@ pub fn floats() {
     for x in vec![0.0, 0.5, 1.5, 1e39, 1e40, zero / zero] {
         println!("{}", of_double(x));
     }
+    for x in vec![0.0, 1e-47, 1e-46, 1.0] {
+        println!("{}", of_tiny(x));
+    }
+    println!("{} {}", of_later_type(&mut 0), of_later_type(&mut 2));
     for x in vec![0.0, 0.1, 0.5] {
         println!("{}", of_single(x));
     }
