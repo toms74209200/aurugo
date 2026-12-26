@@ -730,8 +730,7 @@ impl<'a> Unknowns<'a> {
     }
 
     fn assign(&mut self, slot: Slot, ty: Inferred) -> Result<(), Mismatch> {
-        let is_unsized = matches!(ty, Inferred::Value(Value::Str | Value::Slice(_)));
-        if is_unsized || self.leads_to(ty, slot) {
+        if self.leads_to(ty, slot) {
             return Err(Mismatch);
         }
         self.slots[slot.0].ty = Some(ty);
@@ -1162,9 +1161,19 @@ mod tests {
     fn when_solve_with_argument_of_many_parts_then_returns_error_only_above_the_limit() {
         let line = RandomState::new().hash_one("line") as usize;
         let origin = Origin { line, of: "Some" };
-        for (layers, is_solved) in [(128, true), (129, false)] {
+        let cases = [
+            (Value::Bool, 128, true),
+            (Value::Bool, 129, false),
+            (Value::Str, 128, true),
+            (Value::Str, 129, false),
+        ];
+        for (innermost, layers, is_solved) in cases {
             let mut unknowns = Unknowns::default();
-            (0..layers).fold(Inferred::Value(Value::Bool), |inside, _| {
+            let innermost = match innermost {
+                Value::Str => unknowns.text(line),
+                value => Inferred::Value(value),
+            };
+            (0..layers).fold(innermost, |inside, _| {
                 let slot = unknowns.option(origin, None);
                 let option = Value::Option(slot);
                 unknowns

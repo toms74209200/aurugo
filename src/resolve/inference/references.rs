@@ -667,6 +667,21 @@ mod tests {
     }
 
     #[test]
+    fn when_borrow_with_open_type_behind_the_expected_one_then_returns_a_program() {
+        let cases = [
+            "let a: &_ = \"a\"; let b: &str = a;",
+            "let a: &_ = &v[..]; let b: &[u8] = a;",
+            "let a: &mut _ = &mut v[..]; let b: &mut [u8] = a;",
+            "let a = |b: &_| b == \"a\"; a(\"b\");",
+        ];
+        for body in cases {
+            let source = format!("fn f(mut v: Vec<u8>) {{ {body} }}");
+            let program = resolve(&parse(0, &source).unwrap().items.into());
+            assert!(program.is_ok(), "{body}: {program:?}");
+        }
+    }
+
+    #[test]
     fn when_as_slice_with_type_that_only_another_value_has_then_returns_its_line() {
         let cases = [
             "let a =\nif c { &mut v[..] } else { m };",
