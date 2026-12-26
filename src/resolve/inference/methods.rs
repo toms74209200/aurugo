@@ -17,10 +17,11 @@ use crate::resolve::inference::postponed::Postponed;
 use crate::resolve::inference::references::{Holding, kept};
 use crate::resolve::inference::statements::{End, Evaluated};
 use crate::resolve::inference::unsettled::Unsettled;
-use crate::resolve::inference::{Inference, MethodOf, Obligation, OpenExpr, str_method};
+use crate::resolve::inference::{Inference, MethodOf, Obligation, OpenExpr};
 use crate::resolve::unknowns::{Inferred, Mismatch, Origin, Slot, Steps, Unknown, Value};
 use crate::resolve::{Associated, Belonging, CalledFunction, Inside, Method, Types};
 use crate::syntax;
+use crate::texts;
 use crate::vectors;
 
 pub(super) struct Sought {
@@ -308,15 +309,21 @@ impl<'a> Inference<'a> {
                 return Ok(Statement::Assign { place, value }.into());
             }
             (Value::Str | Value::String, name, arguments) => {
-                let Some((method, result)) = str_method(name) else {
+                let Some((method, returned)) = texts::method(name) else {
                     return Err(unsupported("method of a string"));
                 };
                 if !arguments.is_empty() {
                     return Err(unsupported("number of arguments for"));
                 }
                 let receiver = Box::new(receiver);
-                let kind = Kind::StrMethod { method, receiver };
-                (Returned::Value(result), kind)
+                let method = Reading::Alone(method);
+                let kind = Kind::Read { receiver, method };
+                let value = match returned {
+                    texts::Returned::Usize => Value::USIZE,
+                    texts::Returned::Bool => Value::Bool,
+                    texts::Returned::String => Value::String,
+                };
+                (Returned::Value(value), kind)
             }
             (Value::Char | Value::Integer(Integer::U8), name, [])
                 if let Some(case) = Case::made(name) =>

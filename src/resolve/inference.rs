@@ -22,6 +22,7 @@ use std::collections::{HashMap, HashSet};
 
 use crate::at_least_one::AtLeastOne;
 use crate::chars::{CharOrByte, constant_of_char};
+use crate::collections::{Reading, reading};
 use crate::error::{Error, Reason};
 use crate::integers::{Declared, IntegerConstant};
 use crate::library::Constructor;
@@ -32,8 +33,8 @@ use crate::primitive::{
 use crate::program::{
     Base, Block, Call, Callee, ChangedBy, Constructed, Control, Expr, Failure, Function,
     FunctionId, Held, Invoked, Kind, Local, LocalId, Lookup, NamedConstant, ParameterId,
-    ParameterName, PassedFunctions, Receiver, Root, Statement, Storage, StoredField, StrMethod,
-    TraitId, Type, TypeId, TypeParameter, Usage,
+    ParameterName, PassedFunctions, Receiver, Root, Statement, Storage, StoredField, TraitId, Type,
+    TypeId, TypeParameter, Usage,
 };
 use crate::resolve::capacities::Uses;
 use crate::resolve::constants::DeclaredConstant;
@@ -60,6 +61,7 @@ use crate::resolve::{
     WrittenParameter, float, integer, ty, type_of_item,
 };
 use crate::syntax;
+use crate::texts;
 
 type OpenExpr = Expr<Inferred, Unknown>;
 fn common(unknowns: &Unknowns, first: Inferred, second: Inferred) -> Inferred {
@@ -237,15 +239,6 @@ fn symbol(operator: Arithmetic) -> &'static str {
         Arithmetic::Bitwise(Bitwise::ExclusiveOr) => "^",
         Arithmetic::Shift(Direction::Left) => "<<",
         Arithmetic::Shift(Direction::Right) => ">>",
-    }
-}
-
-fn str_method(name: &str) -> Option<(StrMethod, Value)> {
-    match name {
-        "len" => Some((StrMethod::Len, Value::USIZE)),
-        "is_empty" => Some((StrMethod::IsEmpty, Value::Bool)),
-        "to_string" => Some((StrMethod::ToString, Value::String)),
-        _ => None,
     }
 }
 
@@ -1810,8 +1803,8 @@ impl<'a> Inference<'a> {
                         return unsupported("type of the argument of", "from".to_string());
                     };
                     let ty = Inferred::Value(Value::String);
-                    let method = StrMethod::ToString;
-                    let kind = Kind::StrMethod { method, receiver };
+                    let method = Reading::Alone(reading::Alone::OfText(texts::Alone::Itself));
+                    let kind = Kind::Read { receiver, method };
                     return Ok(Expr { ty, kind });
                 }
                 _ => {}

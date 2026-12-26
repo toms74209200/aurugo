@@ -1,7 +1,7 @@
 use crate::collections::{Changing, Reading, Taking, changing, reading, taking};
 use crate::go;
 use crate::lower::chars::to_ascii;
-use crate::lower::{Lifted, Lowering, ty};
+use crate::lower::{Lifted, Lowering, texts, ty};
 use crate::method::Method;
 use crate::names::{HelperName, Package};
 use crate::primitive::{Derived, Equality, Integer, Operator, Sign};
@@ -118,6 +118,7 @@ impl Lowering<'_, '_> {
                 let joined = go::Expr::Call { callee, arguments };
                 self.support.cloned_elements(result, joined)
             }
+            reading::Alone::OfText(method) => texts::read_alone(method, value),
         }
     }
 

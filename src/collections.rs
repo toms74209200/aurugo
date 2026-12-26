@@ -26,6 +26,8 @@ impl<P, R> Called<P, R> {
 }
 
 pub(crate) mod reading {
+    use crate::texts;
+
     #[derive(Debug, Clone, Copy, PartialEq)]
     pub(crate) enum Alone {
         Len,
@@ -35,6 +37,7 @@ pub(crate) mod reading {
         ToVec,
         ConcatTexts,
         ConcatSlices,
+        OfText(texts::Alone),
     }
 
     #[derive(Debug, Clone, Copy, PartialEq)]

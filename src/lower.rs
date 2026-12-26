@@ -14,6 +14,7 @@ mod messages;
 mod parts;
 mod places;
 mod statements;
+mod texts;
 mod tuples;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -39,7 +40,7 @@ use crate::program::{
     Base, Call, Callee, Closure, Constant, Content, DefaultId, Definition, Effect, Expr,
     Extraction, ExtractionWith, Failure, FieldPath, Function, FunctionId, Held, Holder, Interface,
     Kind, Lent, Local, LocalId, Lookup, NamedConstant, ParameterId, Passing, Place, Position,
-    Program, Receiver, Side, Step, Storage, StoredField, StrMethod, Type, TypeId,
+    Program, Receiver, Side, Step, Storage, StoredField, Type, TypeId,
 };
 use crate::sizes::{self, Element};
 
@@ -701,9 +702,6 @@ fn form(source: &Expr<Type>) -> Form {
         | Kind::ExitCode(operand)
         | Kind::Reserved(operand)
         | Kind::Object { value: operand, .. }
-        | Kind::StrMethod {
-            receiver: operand, ..
-        }
         | Kind::Is {
             receiver: operand, ..
         }
@@ -1577,28 +1575,6 @@ impl Lowering<'_, '_> {
                     value,
                 }
             }
-            Kind::StrMethod { method, receiver } => {
-                let Lifted { before, value } = self.value(receiver);
-                let value = match method {
-                    StrMethod::Len => {
-                        let length = go::Expr::Call {
-                            callee: go::Callee::Len,
-                            arguments: vec![value],
-                        };
-                        go::Expr::Call {
-                            callee: go::Callee::Conversion(go::Type::Integer(Integer::Usize)),
-                            arguments: vec![length],
-                        }
-                    }
-                    StrMethod::IsEmpty => go::Expr::Binary {
-                        operator: Operator::Equality(Equality::Equal),
-                        left: Box::new(value),
-                        right: Box::new(go::Expr::Text(String::new())),
-                    },
-                    StrMethod::ToString => value,
-                };
-                Lifted { before, value }
-            }
             Kind::Formatted(message) => self.text(message),
             Kind::Clone(operand) => {
                 let Lifted { before, value } = self.value(operand);
@@ -1936,6 +1912,7 @@ impl Lowering<'_, '_> {
 mod tests {
     use super::*;
     use crate::at_least_one::AtLeastOne;
+    use crate::collections::{Reading, reading};
     use crate::library::TupleFunction;
     use crate::modules::ModuleId;
     use crate::parse::parse;
@@ -1944,6 +1921,7 @@ mod tests {
         Block, ChangedBy, Checked, Condition, Control, Invoked, Let, Statement, Usage,
     };
     use crate::resolve::resolve;
+    use crate::texts;
     use std::hash::{BuildHasher, RandomState};
     use std::rc::Rc;
 
@@ -4495,8 +4473,9 @@ mod tests {
     fn when_lower_with_strings_then_returns_the_operations_of_go() {
         let expr = |ty, kind| Box::new(Expr { ty, kind });
         let local = || expr(Type::String, Kind::Local(LocalId(0)));
-        let called = |method| Kind::StrMethod {
-            method,
+        let of_text = reading::Alone::OfText;
+        let called = |method| Kind::Read {
+            method: Reading::Alone(method),
             receiver: local(),
         };
         let a = || go::Expr::Local(Scope::default().introduce("a"));
@@ -4513,10 +4492,10 @@ mod tests {
                 Kind::Borrow(local()),
                 a(),
             ),
-            (Type::String, called(StrMethod::ToString), a()),
+            (Type::String, called(of_text(texts::Alone::Itself)), a()),
             (
                 Type::Bool,
-                called(StrMethod::IsEmpty),
+                called(of_text(texts::Alone::IsEmpty)),
                 go::Expr::Binary {
                     operator: Operator::Equality(Equality::Equal),
                     left: Box::new(a()),
@@ -4525,7 +4504,7 @@ mod tests {
             ),
             (
                 Type::Integer(usize),
-                called(StrMethod::Len),
+                called(reading::Alone::Len),
                 go::Expr::Call {
                     callee: go::Callee::Conversion(go::Type::Integer(usize)),
                     arguments: vec![length],
@@ -4672,8 +4651,8 @@ mod tests {
                     statements: vec![],
                     value: Some(Box::new(Expr {
                         ty: Type::String,
-                        kind: Kind::StrMethod {
-                            method: StrMethod::ToString,
+                        kind: Kind::Read {
+                            method: Reading::Alone(reading::Alone::OfText(texts::Alone::Itself)),
                             receiver,
                         },
                     })),

@@ -1925,16 +1925,18 @@ fn float(name: &str) -> Option<Float> {
 #[cfg(test)]
 mod tests {
     use crate::program::Invoked;
+    use crate::texts;
     use std::hash::{BuildHasher, RandomState};
     use std::rc::Rc;
 
     use super::*;
+    use crate::collections::{Reading, reading};
     use crate::library::TupleSize;
     use crate::parse::parse;
     use crate::primitive::{Arithmetic, Equality, Logical, Operator, Ordering, Sign};
     use crate::program::{
         Base, Block, Call, Callee, ChangedBy, Checked, Condition, Constructed, Control, Effect,
-        Expr, Failure, FieldPath, Kind, Let, Local, LocalId, Statement, StrMethod, Usage,
+        Expr, Failure, FieldPath, Kind, Let, Local, LocalId, Statement, Usage,
     };
 
     #[test]
@@ -3527,20 +3529,22 @@ mod tests {
     fn when_resolve_with_methods_of_strings_then_returns_the_type_of_their_result() {
         let str = Type::Reference(Rc::new(Type::Str));
         let string = Type::Reference(Rc::new(Type::String));
+        let of_text = reading::Alone::OfText;
         let methods = [
-            ("len", StrMethod::Len, Type::Integer(Integer::Usize)),
-            ("is_empty", StrMethod::IsEmpty, Type::Bool),
-            ("to_string", StrMethod::ToString, Type::String),
+            ("len", reading::Alone::Len, Type::Integer(Integer::Usize)),
+            ("is_empty", of_text(texts::Alone::IsEmpty), Type::Bool),
+            ("to_string", of_text(texts::Alone::Itself), Type::String),
         ];
         for (written, of) in [("&str", str), ("String", Type::String), ("&String", string)] {
             for (name, method, ty) in methods.clone() {
+                let method = Reading::Alone(method);
                 let source = format!("fn f(a: {written}) -> bool {{ let b = a.{name}(); true }}");
                 let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
                 let receiver = Box::new(Expr {
                     ty: of.clone(),
                     kind: Kind::Local(LocalId(0)),
                 });
-                let kind = Kind::StrMethod { method, receiver };
+                let kind = Kind::Read { receiver, method };
                 let expected = Expr { ty, kind };
                 let found = &program.functions[0].body.statements[0];
                 let is_expected = matches!(found, Statement::Let(Let { init: Some(init), .. }) if *init == expected);
