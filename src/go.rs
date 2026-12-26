@@ -526,6 +526,7 @@ pub(crate) enum Callee {
     Append,
     Delete,
     Repeat,
+    Reverse,
     Math(MathFunction),
     Unicode(UnicodeFunction),
     Sprint,
@@ -1204,6 +1205,7 @@ impl Callee {
             | Callee::Append
             | Callee::Delete
             | Callee::Repeat
+            | Callee::Reverse
             | Callee::Sprint
             | Callee::Derived { .. } => true,
             Callee::Len
@@ -1257,6 +1259,7 @@ impl Callee {
             Callee::Append => write!(f, "{}", Predeclared::Append),
             Callee::Delete => write!(f, "{}", Predeclared::Delete),
             Callee::Repeat => write!(f, "{}.Repeat", Package::Slices),
+            Callee::Reverse => write!(f, "{}.Reverse", Package::Slices),
             Callee::Math(function) => {
                 let name = match function {
                     MathFunction::Mod => "Mod",
@@ -1324,7 +1327,9 @@ impl HelperName {
     fn imports(self) -> &'static str {
         match self {
             HelperName::FormatFloat => "\nimport (\n\t\"math\"\n\t\"strconv\"\n\t\"strings\"\n)\n",
-            HelperName::Clamp => "\nimport \"fmt\"\n",
+            HelperName::Clamp | HelperName::SwapRemove | HelperName::SwapElements => {
+                "\nimport \"fmt\"\n"
+            }
             HelperName::FormatDecimals => "\nimport \"strconv\"\n",
             HelperName::QuietNan
             | HelperName::Abs32
@@ -1348,7 +1353,9 @@ impl HelperName {
             HelperName::DebugBool | HelperName::DebugInteger => "\nimport \"fmt\"\n",
             HelperName::DebugFloat => "\nimport (\n\t\"fmt\"\n\t\"math\"\n\t\"strings\"\n)\n",
             HelperName::DebugString => "\nimport \"strings\"\n",
-            HelperName::EscapeChar => "\nimport (\n\t\"fmt\"\n\t\"slices\"\n)\n",
+            HelperName::EscapeChar | HelperName::InsertElement | HelperName::RemoveElement => {
+                "\nimport (\n\t\"fmt\"\n\t\"slices\"\n)\n"
+            }
             _ => "",
         }
     }
@@ -1965,6 +1972,58 @@ impl HelperName {
 	value := (*values)[last]
 	*values = (*values)[:last]
 	return Some(value)
+}"#,
+            ),
+            HelperName::InsertElement => (
+                "inserts a value at the index, or panics if the index is past the end.",
+                r#"[T any](values *[]T, index uint, value T) {
+	if count := uint(len(*values)); index > count {
+		panic(fmt.Sprintf("insertion index (is %d) should be <= len (is %d)", index, count))
+	}
+	*values = slices.Insert(*values, int(index), value)
+}"#,
+            ),
+            HelperName::RemoveElement => (
+                "removes the element at the index and returns it, or panics if there is none.",
+                r#"[T any](values *[]T, index uint) T {
+	if count := uint(len(*values)); index >= count {
+		panic(fmt.Sprintf("removal index (is %d) should be < len (is %d)", index, count))
+	}
+	value := (*values)[index]
+	*values = slices.Delete(*values, int(index), int(index)+1)
+	return value
+}"#,
+            ),
+            HelperName::SwapRemove => (
+                "returns the element at the index and moves the last one there, or panics if there is none.",
+                r#"[T any](values *[]T, index uint) T {
+	count := uint(len(*values))
+	if index >= count {
+		panic(fmt.Sprintf("swap_remove index (is %d) should be < len (is %d)", index, count))
+	}
+	value := (*values)[index]
+	(*values)[index] = (*values)[count-1]
+	*values = (*values)[:count-1]
+	return value
+}"#,
+            ),
+            HelperName::SwapElements => (
+                "swaps the elements at a and b, or panics if one of them does not exist.",
+                r#"[T any](values []T, a, b uint) {
+	for _, index := range [2]uint{a, b} {
+		if count := uint(len(values)); index >= count {
+			panic(fmt.Sprintf("index out of bounds: the len is %d but the index is %d", count, index))
+		}
+	}
+	values[a], values[b] = values[b], values[a]
+}"#,
+            ),
+            HelperName::TruncateSlice => (
+                "removes the elements from the count on, if there are more.",
+                r#"[T any](values *[]T, count uint) {
+	if count < uint(len(*values)) {
+		*values = (*values)[:count]
+	}
 }"#,
             ),
             HelperName::InsertValue => (
@@ -5727,6 +5786,11 @@ func F() {
             (HelperName::GetValue, "getValue"),
             (HelperName::HasKey, "hasKey"),
             (HelperName::PopLast, "popLast"),
+            (HelperName::InsertElement, "insertElement"),
+            (HelperName::RemoveElement, "removeElement"),
+            (HelperName::SwapRemove, "swapRemove"),
+            (HelperName::SwapElements, "swapElements"),
+            (HelperName::TruncateSlice, "truncateSlice"),
             (HelperName::InsertValue, "insertValue"),
             (HelperName::RemoveKey, "removeKey"),
             (HelperName::UnwrapOption, "unwrapOption"),

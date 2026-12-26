@@ -296,6 +296,11 @@ names_of_go!(
         GetValue "getValue",
         HasKey "hasKey",
         PopLast "popLast",
+        InsertElement "insertElement",
+        RemoveElement "removeElement",
+        SwapRemove "swapRemove",
+        SwapElements "swapElements",
+        TruncateSlice "truncateSlice",
         InsertValue "insertValue",
         RemoveKey "removeKey",
         UnwrapOption "unwrapOption",
@@ -445,6 +450,11 @@ impl HelperName {
             | HelperName::GetValue
             | HelperName::HasKey
             | HelperName::PopLast
+            | HelperName::InsertElement
+            | HelperName::RemoveElement
+            | HelperName::SwapRemove
+            | HelperName::SwapElements
+            | HelperName::TruncateSlice
             | HelperName::InsertValue
             | HelperName::RemoveKey
             | HelperName::UnwrapOption
@@ -624,6 +634,11 @@ impl HelperName {
             | HelperName::GetValue
             | HelperName::HasKey
             | HelperName::PopLast
+            | HelperName::InsertElement
+            | HelperName::RemoveElement
+            | HelperName::SwapRemove
+            | HelperName::SwapElements
+            | HelperName::TruncateSlice
             | HelperName::InsertValue
             | HelperName::RemoveKey
             | HelperName::UnwrapOption

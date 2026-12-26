@@ -46,17 +46,21 @@ pub(crate) mod changing {
     #[derive(Debug, Clone, Copy, PartialEq)]
     pub(crate) enum Alone {
         ToAscii(Case),
+        Reverse,
     }
 
     #[derive(Debug, Clone, Copy, PartialEq)]
     pub(crate) enum With {
         Push,
         DeleteKey,
+        Truncate,
     }
 
     #[derive(Debug, Clone, Copy, PartialEq)]
     pub(crate) enum WithTwo {
         SetValue,
+        Insert,
+        Swap,
     }
 }
 
@@ -69,6 +73,8 @@ pub(crate) mod taking {
     #[derive(Debug, Clone, Copy, PartialEq)]
     pub(crate) enum With {
         Entry,
+        Element,
+        ElementBySwap,
     }
 
     #[derive(Debug, Clone, Copy, PartialEq)]

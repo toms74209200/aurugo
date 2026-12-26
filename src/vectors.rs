@@ -16,6 +16,7 @@ pub(crate) enum Parameter {
 pub(crate) enum Returned {
     Usize,
     Bool,
+    Element,
     OptionOfElement,
     OptionOfReference,
 }
@@ -25,6 +26,10 @@ pub(crate) fn method(name: &str, of: Receiver) -> Option<Called<Parameter, Retur
     let of_vec = |called| match of {
         Receiver::Vec => Some(called),
         Receiver::Slice => None,
+    };
+    let taken_at = |method| {
+        let method = Taking::With(method, Parameter::Index);
+        of_vec(Called::Taking(method, Returned::Element))
     };
     Some(match name {
         "len" => read(reading::Alone::Len, Returned::Usize),
@@ -37,6 +42,22 @@ pub(crate) fn method(name: &str, of: Receiver) -> Option<Called<Parameter, Retur
             let method = Changing::With(changing::With::Push, Parameter::Element);
             return of_vec(Called::Changing(method));
         }
+        "insert" => {
+            let parameters = [Parameter::Index, Parameter::Element];
+            let method = Changing::WithTwo(changing::WithTwo::Insert, parameters);
+            return of_vec(Called::Changing(method));
+        }
+        "truncate" => {
+            let method = Changing::With(changing::With::Truncate, Parameter::Index);
+            return of_vec(Called::Changing(method));
+        }
+        "swap" => {
+            let method = Changing::WithTwo(changing::WithTwo::Swap, [Parameter::Index; 2]);
+            Called::Changing(method)
+        }
+        "reverse" => Called::Changing(Changing::Alone(changing::Alone::Reverse)),
+        "remove" => return taken_at(taking::With::Element),
+        "swap_remove" => return taken_at(taking::With::ElementBySwap),
         "pop" => {
             let method = Taking::Alone(taking::Alone::Last);
             return of_vec(Called::Taking(method, Returned::OptionOfElement));

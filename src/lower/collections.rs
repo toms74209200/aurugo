@@ -3,7 +3,7 @@ use crate::go;
 use crate::lower::chars::to_ascii;
 use crate::lower::{Lifted, Lowering, ty};
 use crate::method::Method;
-use crate::names::HelperName;
+use crate::names::{HelperName, Package};
 use crate::primitive::{Equality, Integer, Operator, Sign};
 use crate::program::{Expr, Type};
 
@@ -21,7 +21,12 @@ pub(super) fn names_place_twice<A>(method: &Changing<A>) -> bool {
             true
         }
         Changing::With(changing::With::DeleteKey, _)
-        | Changing::WithTwo(changing::WithTwo::SetValue, _) => false,
+        | Changing::Alone(changing::Alone::Reverse)
+        | Changing::With(changing::With::Truncate, _)
+        | Changing::WithTwo(
+            changing::WithTwo::SetValue | changing::WithTwo::Insert | changing::WithTwo::Swap,
+            _,
+        ) => false,
     }
 }
 
@@ -106,6 +111,23 @@ impl Lowering<'_, '_> {
                 place,
                 value: self.helped(to_ascii(case), None, vec![read]),
             },
+            Changing::Alone(changing::Alone::Reverse) => {
+                self.support.packages.insert(Package::Slices);
+                go::Statement::Call {
+                    callee: go::Callee::Reverse,
+                    arguments: vec![read],
+                }
+            }
+            Changing::With(changing::With::Truncate, (_, count)) => {
+                self.called(HelperName::TruncateSlice, vec![read.address(), count])
+            }
+            Changing::WithTwo(changing::WithTwo::Insert, [(_, index), (ty, value)]) => {
+                let arguments = vec![read.address(), index, self.generic(ty, value)];
+                self.called(HelperName::InsertElement, arguments)
+            }
+            Changing::WithTwo(changing::WithTwo::Swap, [(_, first), (_, second)]) => {
+                self.called(HelperName::SwapElements, vec![read, first, second])
+            }
             Changing::With(changing::With::Push, (_, value)) => go::Statement::Assign {
                 place,
                 value: go::Expr::Call {
@@ -136,17 +158,110 @@ impl Lowering<'_, '_> {
             Taking::With(taking::With::Entry, (ty, key)) => {
                 (HelperName::RemoveKey, vec![read, self.generic(ty, key)])
             }
+            Taking::With(taking::With::Element, (_, index)) => {
+                (HelperName::RemoveElement, vec![read.address(), index])
+            }
+            Taking::With(taking::With::ElementBySwap, (_, index)) => {
+                (HelperName::SwapRemove, vec![read.address(), index])
+            }
             Taking::WithTwo(taking::WithTwo::Replaced, entry) => {
                 let [key, value] = entry.map(|(ty, part)| self.generic(ty, part));
                 (HelperName::InsertValue, vec![read, key, value])
             }
         };
+        (self.helper(helper), arguments)
+    }
+
+    fn helper(&mut self, helper: HelperName) -> go::Callee {
         self.support.helpers.insert(helper);
-        let type_argument = None;
-        let callee = go::Callee::Helper {
+        go::Callee::Helper {
             helper,
-            type_argument,
-        };
-        (callee, arguments)
+            type_argument: None,
+        }
+    }
+
+    fn called(&mut self, helper: HelperName, arguments: Vec<go::Expr>) -> go::Statement {
+        let callee = self.helper(helper);
+        go::Statement::Call { callee, arguments }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::lower::lower;
+    use crate::modules::ModuleId;
+    use crate::names::PackageName;
+    use crate::parse::parse;
+    use crate::resolve::resolve;
+    use std::hash::{BuildHasher, RandomState};
+
+    #[test]
+    fn when_changed_by_with_each_method_then_returns_the_statement_of_go() {
+        let cases = [
+            ("v.insert(1, 2);", "insertElement(&v, 1, 2)"),
+            ("m.insert(i, 2);", "insertElement(m, i, 2)"),
+            ("w[i].insert(0, 2);", "insertElement(&w[i], 0, 2)"),
+            ("v.truncate(i);", "truncateSlice(&v, i)"),
+            ("m.truncate(1);", "truncateSlice(m, 1)"),
+            ("v.swap(i, 1);", "swapElements(v, i, 1)"),
+            ("m.swap(0, i);", "swapElements(*m, 0, i)"),
+            ("v.reverse();", "slices.Reverse(v)"),
+            ("m.reverse();", "slices.Reverse(*m)"),
+            ("w[g(i)].reverse();", "slices.Reverse(w[G(i)])"),
+            (
+                "w[g(i)].swap(g(0), 1);",
+                "var index uint = G(i)
+                _ = w[index]
+                swapElements(w[index], G(0), 1)",
+            ),
+            (
+                "v.insert(i, { i = 2; 3 });",
+                "var value2 uint = i
+                var value uint8
+                {
+                i = 2
+                value = 3
+                }
+                insertElement(&v, value2, value)",
+            ),
+            ("s.insert(0, S::A);", "insertElement(&s, 0, S(SA{}))"),
+        ];
+        for (body, expected) in cases {
+            let source = format!(
+                "enum S {{ A, B(u8) }} fn g(a: usize) -> usize {{ a }}
+                fn f(mut v: Vec<u8>, m: &mut Vec<u8>, mut w: Vec<Vec<u8>>, mut s: Vec<S>, mut i: usize) {{ {body} }}"
+            );
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
+            let package = format!("p{}", RandomState::new().hash_one("package"));
+            let package = PackageName::Library(package.parse().unwrap());
+            let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
+            let lines = file.lines().skip_while(|line| !line.starts_with("func F("));
+            let lines = lines.skip(1).take_while(|line| *line != "}");
+            let found: Vec<&str> = lines.map(str::trim).collect();
+            let expected: Vec<&str> = expected.lines().map(str::trim).collect();
+            assert_eq!(found, expected, "{body}");
+        }
+    }
+
+    #[test]
+    fn when_taken_by_with_each_method_then_returns_the_helper_that_changes_the_vector() {
+        let cases = [
+            ("v.remove(i);", "removeElement(&v, i)"),
+            ("m.remove(1);", "removeElement(m, 1)"),
+            ("w[0].swap_remove(i);", "swapRemove(&w[0], i)"),
+            ("i = m.swap_remove(1);", "i = swapRemove(m, 1)"),
+        ];
+        for (body, expected) in cases {
+            let source = format!(
+                "fn f(mut v: Vec<u8>, m: &mut Vec<usize>, mut w: Vec<Vec<u8>>, mut i: usize) {{ {body} }}"
+            );
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
+            let package = format!("p{}", RandomState::new().hash_one("package"));
+            let package = PackageName::Library(package.parse().unwrap());
+            let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
+            let lines = file.lines().skip_while(|line| !line.starts_with("func F("));
+            let found: Vec<&str> = lines.skip(1).take_while(|line| *line != "}").collect();
+            assert_eq!(found, [format!("\t{expected}")], "{body}");
+        }
     }
 }
