@@ -22,9 +22,8 @@ use crate::program::{
     PassedFunctions, Passing, Position, Program, Storage, StoredField, TooManyParts, TraitId, Type,
     TypeId, TypeParameter, Written, WrittenFields,
 };
-use crate::resolve::constants::{
-    DeclaredConstant, Discriminant, Initialized, Initializer, Values, WrittenConstant,
-};
+use crate::resolve::constants::values::{Initializer, Values};
+use crate::resolve::constants::{DeclaredConstant, Discriminant, Initialized, WrittenConstant};
 use crate::resolve::entry::Entry;
 use crate::resolve::generics::{
     BoundedParameter, Context, Keyed, LibraryTrait, Node, Of, Passed, bounds, compared_in,

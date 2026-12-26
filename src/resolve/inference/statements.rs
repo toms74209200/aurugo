@@ -8,7 +8,8 @@ use crate::program::{
     Block, Call, Callee, Change, Control, Expr, Kind, Lent, Let, LocalId, Lookup, LoopForm, LoopId,
     Parts, Pattern, Place, Root, Statement, Step, StoredField, Taking,
 };
-use crate::resolve::constants::{DeclaredConstant, Initialized, Initializer};
+use crate::resolve::constants::values::Initializer;
+use crate::resolve::constants::{DeclaredConstant, Initialized};
 use crate::resolve::inference::closures::Due;
 use crate::resolve::inference::conditions::Tested;
 use crate::resolve::inference::matching::{Matched, Whole, in_order};

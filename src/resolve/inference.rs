@@ -33,7 +33,8 @@ use crate::program::{
     ParameterName, PassedFunctions, Receiver, Root, Statement, Storage, StoredField, StrMethod,
     TraitId, Type, TypeId, TypeParameter, Usage,
 };
-use crate::resolve::constants::{DeclaredConstant, Values};
+use crate::resolve::constants::DeclaredConstant;
+use crate::resolve::constants::values::Values;
 use crate::resolve::generics::{BoundedParameter, Context, LibraryTrait, Node, Of};
 use crate::resolve::inference::closures::{Captured, Due, Replaced};
 use crate::resolve::inference::defaults::Defaulted;
