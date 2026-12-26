@@ -263,6 +263,14 @@ mod tests {
                 "T(H)",
             ),
             (
+                "(n: u8)",
+                "g(|a: &mut [u8]| c(a)); d(|a: &mut Vec<u8>| c(a));",
+                "G(C)
+                D(func(a *[]uint8) {
+                    C(*a)
+                })",
+            ),
+            (
                 "(o: Option<u8>)",
                 "let b = o.map(S);",
                 "var b Option[S] = mapOption(o, func(value uint8) S { return S{Field0: value} })
@@ -293,6 +301,7 @@ mod tests {
                 "struct S(u8); #[derive(Clone, Copy)] struct P {{ a: u8, b: u8 }} impl P {{ fn add(&mut self, c: u8) {{ self.a += c; }} }}
                 fn q(mut a: impl FnMut() -> u8) -> u8 {{ a() }} fn h(a: u8) -> u8 {{ a }} fn w(a: u8) {{}} fn i<T>(a: impl Fn(u8) -> T) {{}} fn n2(a: u8, b: u8) -> u8 {{ a }}
                 fn t(a: impl Fn(u8) -> u8) {{}} fn u(a: impl FnMut(u8)) {{}}
+                fn c(a: &mut [u8]) {{}} fn g(a: impl Fn(&mut [u8])) {{}} fn d(a: impl Fn(&mut Vec<u8>)) {{}}
                 fn f{signature} {{ {body} }}"
             );
             let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();

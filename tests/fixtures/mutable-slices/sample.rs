@@ -512,6 +512,9 @@ pub fn in_order(start: usize, end: usize) {
     println!("{rows:?}");
     set(&mut rows[start], seen(6) as i32);
     println!("{rows:?}");
+    set(&mut values[start..], seen(7) as i32);
+    set(&mut values[..][..end], seen(8) as i32);
+    println!("{values:?}");
     set(&mut values[start..], values_of(seen(end))[seen(start)]);
     println!("{values:?}");
 }
