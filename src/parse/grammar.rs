@@ -1327,7 +1327,7 @@ enum AfterStart {
 enum AfterPattern {
     Nothing,
     Fields(FieldPatterns),
-    Range(Limit, Option<RangeEnd>),
+    Range(Option<(Limit, RangeEnd)>),
 }
 
 fn range_end(input: Input<'_>) -> Parsed<'_, RangeEnd> {
@@ -1338,21 +1338,21 @@ fn range_end(input: Input<'_>) -> Parsed<'_, RangeEnd> {
     expecting("a literal or a constant", end)(input)
 }
 
-fn after_start_of_range(input: Input<'_>) -> Parsed<'_, (Limit, Option<RangeEnd>)> {
+fn after_start_of_range(input: Input<'_>) -> Parsed<'_, Option<(Limit, RangeEnd)>> {
     either((
         sequence((symbol("..="), range_end), |(_, end)| {
-            (Limit::Included, Some(end))
+            Some((Limit::Included, end))
         }),
         sequence((symbol(".."), optional(range_end)), |(_, end)| {
-            (Limit::Excluded, end)
+            end.map(|end| (Limit::Excluded, end))
         }),
     ))(input)
 }
 
-fn range_from(start: RangeEnd, limit: Limit, end: Option<RangeEnd>) -> PatternForm {
+fn range_from(start: RangeEnd, end: Option<(Limit, RangeEnd)>) -> PatternForm {
     PatternForm::Range(match end {
         None => Range::From(start),
-        Some(end) => {
+        Some((limit, end)) => {
             let start = Some(start);
             Range::To { start, limit, end }
         }
@@ -1396,7 +1396,7 @@ fn pattern(input: Input<'_>) -> Parsed<'_, Pattern> {
     let literals = (literal, optional(after_start_of_range));
     let literals = sequence(literals, |(start, after)| match after {
         None => PatternForm::Literal(start),
-        Some((limit, end)) => range_from(RangeEnd::Literal(start), limit, end),
+        Some(end) => range_from(RangeEnd::Literal(start), end),
     });
     let without_start = either((
         sequence((symbol("..="), range_end), |(_, end)| {
@@ -1448,9 +1448,7 @@ fn pattern(input: Input<'_>) -> Parsed<'_, Pattern> {
         (capture, name, optional(inside_of_name)),
         |(capture, name, inside)| PatternForm::captured(capture, name, inside),
     );
-    let range = map(after_start_of_range, |(limit, end)| {
-        AfterPattern::Range(limit, end)
-    });
+    let range = map(after_start_of_range, AfterPattern::Range);
     let after = optional(either((map(fields, AfterPattern::Fields), range)));
     let parts = sequence((many(after_name), after), |(more, after)| {
         AfterStart::Path(more, after.unwrap_or(AfterPattern::Nothing))
@@ -1470,8 +1468,8 @@ fn pattern(input: Input<'_>) -> Parsed<'_, Pattern> {
             }
             AfterPattern::Nothing => Fields::Unit,
             AfterPattern::Fields(fields) => fields,
-            AfterPattern::Range(limit, end) => {
-                return range_from(RangeEnd::Path(path), limit, end);
+            AfterPattern::Range(end) => {
+                return range_from(RangeEnd::Path(path), end);
             }
         };
         PatternForm::Path { path, fields }
