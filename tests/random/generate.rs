@@ -1021,10 +1021,12 @@ enum Feature {
     Groups,
     LeftOpen,
     Calculations,
+    IntegerMethods,
+    Displays,
 }
 
 impl Feature {
-    const ALL: [Feature; 12] = [
+    const ALL: [Feature; 14] = [
         Feature::Scopes,
         Feature::LibraryNames,
         Feature::ChosenImpls,
@@ -1037,6 +1039,8 @@ impl Feature {
         Feature::Groups,
         Feature::LeftOpen,
         Feature::Calculations,
+        Feature::IntegerMethods,
+        Feature::Displays,
     ];
 }
 
@@ -3420,6 +3424,38 @@ impl Generator {
             }
             Feature::LeftOpen => self.left_open(),
             Feature::Calculations => self.set_by_calculations(),
+            Feature::IntegerMethods => {
+                let ty = self.one_of(&Type::INTEGERS);
+                let known = [
+                    ("a", Type::U8),
+                    ("b", Type::I8),
+                    ("x", Type::I32),
+                    ("value", Type::I64),
+                    ("len", Type::Usize),
+                ];
+                let known = known.map(|(name, ty)| (name, ty, Access::ReadOnly));
+                self.calls += 1;
+                let (name, call) = (ty.in_names(), self.calls);
+                let typed = Literals::TypedByContext;
+                let method = self.method_of_integer(ty, typed, &known.to_vec(), 0);
+                format!(
+                    "{{ for b in -4..5i8 {{ let a = b as u8; let x = b as i32; \
+                     let value = b as i64; let len = b as usize; \
+                     trace_{name}({call}, {method}); }} }}"
+                )
+            }
+            Feature::Displays => {
+                let ty = self.one_of(&Type::BASIC);
+                let typed = Literals::TypedByContext;
+                let values = [(); 4].map(|()| self.leaf(ty, typed, &vec![])).join(", ");
+                let form = self.one_of(&["", "#", "5", "é^+#9.2", "+.1", "+08", "<#4", ".0"]);
+                self.calls += 1;
+                let (written, call) = (ty.in_rust(), self.calls);
+                format!(
+                    "{{ let shown: Vec<{written}> = vec![{values}]; for value in shown {{ \
+                     trace_owned({call}, format!(\"{{value}} {{value:9}} {{value:{form}?}}\")); }} }}"
+                )
+            }
         }
     }
 
