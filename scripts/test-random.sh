@@ -18,13 +18,13 @@ results_of_rust() {
 	sed -i 's/^    traced$/    crate::traced(call, traced)/' "$1/rust/sample.rs" || return 2
 	cat "$1/source/shown.rs" >>"$1/rust/sample.rs" || return 2
 	rustc --edition 2024 --cap-lints allow -C overflow-checks=on -o "$1/rust/run" "$1/rust/run.rs" || return 2
-	scripts/limit.sh "$1/rust/run" >"$1/expected.txt" || return 2
+	limited "$1/rust/run" >"$1/expected.txt" || return 2
 	grep -q '^  call ' "$1/expected.txt" || { echo "test-random: the Rust program shows no calls"; return 2; }
 }
 
 results_of_go() {
 	mkdir -p "$1/go/sample" || return 2
-	if ! scripts/limit.sh "$work/aurugo" "$1/source/sample.rs" "$1/go/sample"; then
+	if ! limited "$work/aurugo" "$1/source/sample.rs" "$1/go/sample"; then
 		echo "FAIL aurugo rejects a random program"
 		return 1
 	fi
@@ -37,7 +37,7 @@ results_of_go() {
 	cp tests/random/trace.go "$1/source/shown.go" "$1/go/sample/" || return 2
 	printf 'module fixture\n\ngo 1.27\n' >"$1/go/go.mod" || return 2
 	sed -i 's/^\treturn traced$/\treturn Traced(call, traced)/' "$1/go/sample/sample.go" || return 2
-	if ! { go build -C "$1/go" -ldflags='-s -w' -gcflags='fixture/...=-l' -o run . && scripts/limit.sh "$1/go/run" >"$1/actual.txt"; }; then
+	if ! { go build -C "$1/go" -ldflags='-s -w' -gcflags='fixture/...=-l' -o run . && limited "$1/go/run" >"$1/actual.txt"; }; then
 		echo "FAIL the Go program does not build or run"
 		return 1
 	fi
@@ -45,7 +45,7 @@ results_of_go() {
 
 compare() {
 	mkdir -p "$1/source" || return 2
-	scripts/limit.sh "$work/random_programs" "$1/source" "$seed" "$2" "$parts" || return 2
+	limited "$work/random_programs" "$1/source" "$seed" "$2" "$parts" || return 2
 	results_of_rust "$1" &
 	rust=$!
 	results_of_go "$1" &

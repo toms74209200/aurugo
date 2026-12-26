@@ -24,7 +24,7 @@ fail() {
 expect() {
 	local name=$1 status=$2 stderr=$3
 	shift 3
-	"$root/scripts/limit.sh" "$aurugo" "$@" >stdout.txt 2>stderr.txt
+	limited "$aurugo" "$@" >stdout.txt 2>stderr.txt
 	local actual=$?
 	[ "$actual" -eq "$status" ] || fail "$name: exit status $actual, expected $status"
 	[ "$(<stderr.txt)" = "$stderr" ] || fail "$name: standard error is \"$(<stderr.txt)\", expected \"$stderr\""
@@ -351,7 +351,7 @@ for source in tallest.rs sums.rs blocks.rs borrows.rs methods.rs literals.rs con
 	peak=$(python3 -I -c '
 import resource, subprocess, sys
 ended = subprocess.run(sys.argv[1:], stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
-if ended.returncode == 124:
+if ended.returncode in (124, 125):
     sys.exit(ended.stderr.decode(errors="replace"))
 print(resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss)
 ' "$root/scripts/limit.sh" "$aurugo" "$source" new/nested) || exit 2

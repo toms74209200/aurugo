@@ -5,7 +5,7 @@ seconds=120
 memory_mib=2048
 file_mib=16
 [ $# -ge 1 ] || { echo "usage: limit.sh <command> [args...]" >&2; exit 2; }
-errors=$(mktemp) || exit 2
+errors=$(mktemp) || exit 125
 trap 'rm -f "$errors"' EXIT
 exec 3>&1
 exec 4< <(exec 5>&1 >&3 3>&- && exec setpriv --pdeathsig KILL \
@@ -28,4 +28,7 @@ fi
 [ -z "$reached" ] || echo "limit.sh: $* reached the limit of $reached" >&2
 [ ! -s "$errors" ] || cat "$errors" >&2 || exit 2
 [ -z "$reached" ] || exit 124
+if [ "$status" -eq 126 ] || [ "$status" -eq 127 ]; then
+	! grep -q '^prlimit: failed to execute ' "$errors" || exit 125
+fi
 exit "$status"
