@@ -140,6 +140,11 @@ mod tests {
             ),
             ("String", "t.repeat(2)", "strings.Repeat(t, 2)"),
             ("String", "\"\".repeat(2)", "strings.Repeat(\"\", 2)"),
+            (
+                "String",
+                "t.repeat(2_147_483_647)",
+                "strings.Repeat(t, 2147483647)",
+            ),
             ("String", "\"-\".repeat(i)", "strings.Repeat(\"-\", int(i))"),
             ("String", "\"-\".repeat(N)", "repeatText(\"-\", N)"),
             (
@@ -215,6 +220,16 @@ mod tests {
                 "truncateText(&s, sub(uint(len(s)), 1))",
             ),
             (
+                "h(\"-\".repeat(i), { c = 'y'; 3 });",
+                "var value string = strings.Repeat(\"-\", int(i))
+                var value2 uint
+                {
+                c = 'y'
+                value2 = 3
+                }
+                H(value, value2)",
+            ),
+            (
                 "s.insert(i, { i = 2; 'x' });",
                 "var value2 uint = i
                 var value rune
@@ -227,7 +242,7 @@ mod tests {
         ];
         for (body, expected) in cases {
             let source = format!(
-                "struct P {{ name: String }} fn g(a: usize) -> usize {{ a }}
+                "struct P {{ name: String }} fn g(a: usize) -> usize {{ a }} fn h(a: String, b: usize) {{}}
                 fn f(mut s: String, m: &mut String, mut p: P, mut v: Vec<String>, mut b: Box<String>, mut c: char, mut i: usize) {{ {body} }}"
             );
             let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
