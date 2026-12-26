@@ -47,7 +47,13 @@ impl Inference<'_> {
                 return Err(unsupported("number of arguments for"));
             };
             let (sought, argument) = self.sought_in_text(name, source)?;
-            let method = reading::With::OfText(searching.by(sought));
+            let mistyped = || {
+                let line = source.line;
+                let reason = Reason::Types;
+                Error { line, reason }
+            };
+            let method = searching.by(sought).ok_or_else(mistyped)?;
+            let method = reading::With::OfText(method);
             let receiver = Box::new(receiver);
             let method = Reading::With(method, argument);
             let ty = self.returned_by_text(line, returned);
@@ -260,6 +266,9 @@ mod tests {
             ("s.strip_suffix(t)", "Option<&str>"),
             ("o.split_once(s)", "Option<(&str, &str)>"),
             ("m.rsplit_once('a')", "Option<(&str, &str)>"),
+            ("t.trim_matches('a')", "&str"),
+            ("o.trim_start_matches(s)", "&str"),
+            ("s.trim_end_matches(\"a\")", "&str"),
         ];
         for (value, ty) in cases {
             for (written, is_resolved) in [(ty, true), ("Option<Vec<bool>>", false)] {
@@ -359,6 +368,7 @@ mod tests {
             "s.insert_str(0,\ns);",
             "s.truncate(\n1u8);",
             "s.eq_ignore_ascii_case(\n'a');",
+            "s.trim_matches(\n\"a\");",
         ];
         for body in cases {
             let source = format!("fn f(mut s: String) {{ {body} }}");

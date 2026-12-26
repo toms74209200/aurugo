@@ -615,6 +615,9 @@ pub(crate) enum StringsFunction {
     HasSuffix,
     CutPrefix,
     CutSuffix,
+    Trim,
+    TrimLeft,
+    TrimRight,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -1291,7 +1294,9 @@ impl Callee {
                 StringsFunction::Repeat
                 | StringsFunction::ContainsFunc
                 | StringsFunction::IndexFunc
-                | StringsFunction::LastIndexFunc,
+                | StringsFunction::LastIndexFunc
+                | StringsFunction::TrimLeftFunc
+                | StringsFunction::TrimRightFunc,
             )
             | Callee::Sprint
             | Callee::Derived { .. } => true,
@@ -1312,8 +1317,6 @@ impl Callee {
             | Callee::Strings(
                 StringsFunction::Join
                 | StringsFunction::TrimSpace
-                | StringsFunction::TrimLeftFunc
-                | StringsFunction::TrimRightFunc
                 | StringsFunction::Map
                 | StringsFunction::Contains
                 | StringsFunction::ContainsAny
@@ -1324,7 +1327,10 @@ impl Callee {
                 | StringsFunction::HasPrefix
                 | StringsFunction::HasSuffix
                 | StringsFunction::CutPrefix
-                | StringsFunction::CutSuffix,
+                | StringsFunction::CutSuffix
+                | StringsFunction::Trim
+                | StringsFunction::TrimLeft
+                | StringsFunction::TrimRight,
             ) => false,
         }
     }
@@ -1390,6 +1396,9 @@ impl Callee {
                     StringsFunction::HasSuffix => "HasSuffix",
                     StringsFunction::CutPrefix => "CutPrefix",
                     StringsFunction::CutSuffix => "CutSuffix",
+                    StringsFunction::Trim => "Trim",
+                    StringsFunction::TrimLeft => "TrimLeft",
+                    StringsFunction::TrimRight => "TrimRight",
                 };
                 write!(f, "{}.{name}", Package::Strings)
             }
@@ -1485,13 +1494,15 @@ impl HelperName {
             HelperName::DebugFormat => "\nimport (\n\t\"cmp\"\n\t\"strings\"\n)\n",
             HelperName::DebugBool | HelperName::DebugInteger => "\nimport \"fmt\"\n",
             HelperName::DebugFloat => "\nimport (\n\t\"fmt\"\n\t\"math\"\n\t\"strings\"\n)\n",
-            HelperName::SplitOnceFunc | HelperName::RsplitOnceFunc => {
+            HelperName::SplitOnceFunc | HelperName::RsplitOnceFunc | HelperName::TrimFunc => {
                 "\nimport (\n\t\"strings\"\n\t\"unicode/utf8\"\n)\n"
             }
             HelperName::DebugString
             | HelperName::IsAnyOf
             | HelperName::SplitOnce
-            | HelperName::RsplitOnce => "\nimport \"strings\"\n",
+            | HelperName::RsplitOnce
+            | HelperName::TrimStartMatches
+            | HelperName::TrimEndMatches => "\nimport \"strings\"\n",
             HelperName::EscapeChar | HelperName::InsertElement | HelperName::RemoveElement => {
                 "\nimport (\n\t\"fmt\"\n\t\"slices\"\n)\n"
             }
@@ -2332,6 +2343,36 @@ impl HelperName {
 	}
 	_, size := utf8.DecodeRuneInString(text[index:])
 	return Some(Tuple2[string, string]{text[:index], text[index+size:]})
+}"#,
+            ),
+            HelperName::TrimFunc => (
+                "removes the chars at both ends for which holds returns true, and calls it once for each char.",
+                r#"(text string, holds func(c rune) bool) string {
+	start := strings.IndexFunc(text, func(c rune) bool { return !holds(c) })
+	if start < 0 {
+		return ""
+	}
+	_, size := utf8.DecodeRuneInString(text[start:])
+	end := start + size
+	return text[start:end] + strings.TrimRightFunc(text[end:], holds)
+}"#,
+            ),
+            HelperName::TrimStartMatches => (
+                "removes the other text from the start as often as it is there.",
+                r#"(text, removed string) string {
+	for removed != "" && strings.HasPrefix(text, removed) {
+		text = text[len(removed):]
+	}
+	return text
+}"#,
+            ),
+            HelperName::TrimEndMatches => (
+                "removes the other text from the end as often as it is there.",
+                r#"(text, removed string) string {
+	for removed != "" && strings.HasSuffix(text, removed) {
+		text = text[:len(text)-len(removed)]
+	}
+	return text
 }"#,
             ),
             HelperName::IsAnyOf => (
@@ -6331,6 +6372,9 @@ func F() {
             (HelperName::StartsWithFunc, "startsWithFunc"),
             (HelperName::EndsWithFunc, "endsWithFunc"),
             (HelperName::IsAnyOf, "isAnyOf"),
+            (HelperName::TrimFunc, "trimFunc"),
+            (HelperName::TrimStartMatches, "trimStartMatches"),
+            (HelperName::TrimEndMatches, "trimEndMatches"),
             (HelperName::OptionOf, "optionOf"),
             (HelperName::StripPrefixFunc, "stripPrefixFunc"),
             (HelperName::StripSuffixFunc, "stripSuffixFunc"),
@@ -6486,6 +6530,12 @@ func F() {
             (HelperName::StartsWithFunc, "\nimport \"unicode/utf8\"\n"),
             (HelperName::EndsWithFunc, "\nimport \"unicode/utf8\"\n"),
             (HelperName::IsAnyOf, "\nimport \"strings\"\n"),
+            (HelperName::TrimStartMatches, "\nimport \"strings\"\n"),
+            (HelperName::TrimEndMatches, "\nimport \"strings\"\n"),
+            (
+                HelperName::TrimFunc,
+                "\nimport (\n\t\"strings\"\n\t\"unicode/utf8\"\n)\n",
+            ),
             (HelperName::StripPrefixFunc, "\nimport \"unicode/utf8\"\n"),
             (HelperName::StripSuffixFunc, "\nimport \"unicode/utf8\"\n"),
             (HelperName::SplitOnce, "\nimport \"strings\"\n"),

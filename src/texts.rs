@@ -34,6 +34,8 @@ pub(crate) enum With {
     HasAt(End, By),
     Stripped(End, By),
     SplitOnce(End, By),
+    TrimmedOf(Chars),
+    TrimmedAt(End, By),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -62,6 +64,16 @@ pub(crate) enum Sought {
     Holding,
 }
 
+impl Sought {
+    fn chars(self) -> Option<Chars> {
+        match self {
+            Sought::Text => None,
+            Sought::Character | Sought::Characters => Some(Chars::AnyOf),
+            Sought::Holding => Some(Chars::Holding),
+        }
+    }
+}
+
 impl From<Sought> for By {
     fn from(sought: Sought) -> Self {
         match sought {
@@ -79,6 +91,8 @@ pub(crate) enum Searching {
     HasAt(End),
     Stripped(End),
     SplitOnce(End),
+    TrimmedOf,
+    TrimmedAt(End),
 }
 
 impl Searching {
@@ -93,19 +107,26 @@ impl Searching {
             "strip_suffix" => (Searching::Stripped(End::End), Returned::OptionOfStr),
             "split_once" => (Searching::SplitOnce(End::Start), Returned::OptionOfPair),
             "rsplit_once" => (Searching::SplitOnce(End::End), Returned::OptionOfPair),
+            "trim_matches" => (Searching::TrimmedOf, Returned::Str),
+            "trim_start_matches" => (Searching::TrimmedAt(End::Start), Returned::Str),
+            "trim_end_matches" => (Searching::TrimmedAt(End::End), Returned::Str),
             _ => return None,
         })
     }
 
-    pub(crate) fn by(self, sought: Sought) -> With {
+    pub(crate) fn by(self, sought: Sought) -> Option<With> {
         let by = By::from(sought);
-        match self {
+        Some(match self {
             Searching::Contains => With::Contains(by),
             Searching::Position(end) => With::Position(end, by),
             Searching::HasAt(end) => With::HasAt(end, by),
             Searching::Stripped(end) => With::Stripped(end, by),
             Searching::SplitOnce(end) => With::SplitOnce(end, by),
-        }
+            Searching::TrimmedOf => With::TrimmedOf(sought.chars()?),
+            Searching::TrimmedAt(end) => {
+                With::TrimmedAt(end, sought.chars().map_or(By::Text, By::Chars))
+            }
+        })
     }
 }
 
@@ -218,7 +239,28 @@ mod tests {
                     With::SplitOnce(End::End, by),
                 ),
             ] {
-                assert_eq!(searching.by(sought), expected, "{searching:?} {sought:?}");
+                let found = searching.by(sought);
+                assert_eq!(found, Some(expected), "{searching:?} {sought:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn when_by_with_trimmed_text_then_returns_no_form_for_what_rust_has_not() {
+        let any = Chars::AnyOf;
+        let holding = Chars::Holding;
+        let cases = [
+            (Sought::Text, None, By::Text),
+            (Sought::Character, Some(any), By::Chars(any)),
+            (Sought::Characters, Some(any), By::Chars(any)),
+            (Sought::Holding, Some(holding), By::Chars(holding)),
+        ];
+        for (sought, chars, by) in cases {
+            let of_both = Searching::TrimmedOf.by(sought);
+            assert_eq!(of_both, chars.map(With::TrimmedOf), "{sought:?}");
+            for end in [End::Start, End::End] {
+                let of_end = Searching::TrimmedAt(end).by(sought);
+                assert_eq!(of_end, Some(With::TrimmedAt(end, by)), "{sought:?}");
             }
         }
     }

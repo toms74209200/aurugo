@@ -123,6 +123,28 @@ impl Lowering<'_, '_> {
                 let holds = self.as_function(chars, argument);
                 self.helped(helper, None, vec![text, holds])
             }
+            With::TrimmedOf(Chars::AnyOf) => {
+                self.of_strings(go::StringsFunction::Trim, vec![text, argument])
+            }
+            With::TrimmedOf(Chars::Holding) => {
+                self.helped(HelperName::TrimFunc, None, vec![text, argument])
+            }
+            With::TrimmedAt(end, By::Text) => {
+                let helper = match end {
+                    End::Start => HelperName::TrimStartMatches,
+                    End::End => HelperName::TrimEndMatches,
+                };
+                self.helped(helper, None, vec![text, argument])
+            }
+            With::TrimmedAt(end, By::Chars(chars)) => {
+                let function = match (end, chars) {
+                    (End::Start, Chars::AnyOf) => go::StringsFunction::TrimLeft,
+                    (End::Start, Chars::Holding) => go::StringsFunction::TrimLeftFunc,
+                    (End::End, Chars::AnyOf) => go::StringsFunction::TrimRight,
+                    (End::End, Chars::Holding) => go::StringsFunction::TrimRightFunc,
+                };
+                self.of_strings(function, vec![text, argument])
+            }
         }
     }
 
@@ -339,6 +361,35 @@ mod tests {
                 "t.rsplit_once(p)",
                 "rsplitOnceFunc(t, isAnyOf(string(p)))",
             ),
+            ("&str", "t.trim_matches('x')", "strings.Trim(t, \"x\")"),
+            ("&str", "t.trim_matches(p)", "strings.Trim(t, string(p))"),
+            ("&str", "t.trim_matches(h)", "trimFunc(t, H)"),
+            ("&str", "t.trim_start_matches(s)", "trimStartMatches(t, s)"),
+            (
+                "&str",
+                "t.trim_start_matches(c)",
+                "strings.TrimLeft(t, string(c))",
+            ),
+            (
+                "&str",
+                "t.trim_start_matches(h)",
+                "strings.TrimLeftFunc(t, H)",
+            ),
+            (
+                "&str",
+                "t.trim_end_matches(\"a\")",
+                "trimEndMatches(t, \"a\")",
+            ),
+            (
+                "&str",
+                "t.trim_end_matches(p)",
+                "strings.TrimRight(t, string(p))",
+            ),
+            (
+                "&str",
+                "t.trim_end_matches(h)",
+                "strings.TrimRightFunc(t, H)",
+            ),
         ];
         for (ty, value, expected) in cases {
             let ty = ty.replace('&', "&'a ");
@@ -361,6 +412,14 @@ mod tests {
             (
                 "g(s.contains(|a| a == c), { c = 'b'; 1 });",
                 "bool = strings.ContainsFunc(s, func(a rune) bool { return a == c })",
+            ),
+            (
+                "g(s.trim_start_matches(|a| a == c) == s, { c = 'b'; 1 });",
+                "bool = strings.TrimLeftFunc(s, func(a rune) bool { return a == c }) == s",
+            ),
+            (
+                "g(s.trim_end_matches(|a| a == c) == s, { c = 'b'; 1 });",
+                "bool = strings.TrimRightFunc(s, func(a rune) bool { return a == c }) == s",
             ),
             (
                 "g(s.contains(c), { c = 'b'; 1 });",

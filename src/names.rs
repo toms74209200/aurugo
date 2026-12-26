@@ -311,6 +311,9 @@ names_of_go!(
         FoundAt "foundAt",
         StartsWithFunc "startsWithFunc",
         EndsWithFunc "endsWithFunc",
+        TrimFunc "trimFunc",
+        TrimStartMatches "trimStartMatches",
+        TrimEndMatches "trimEndMatches",
         OptionOf "optionOf",
         StripPrefixFunc "stripPrefixFunc",
         StripSuffixFunc "stripSuffixFunc",
@@ -498,6 +501,9 @@ impl HelperName {
             | HelperName::FoundAt
             | HelperName::StartsWithFunc
             | HelperName::EndsWithFunc
+            | HelperName::TrimFunc
+            | HelperName::TrimStartMatches
+            | HelperName::TrimEndMatches
             | HelperName::OptionOf
             | HelperName::StripPrefixFunc
             | HelperName::StripSuffixFunc
@@ -665,6 +671,9 @@ impl HelperName {
             | HelperName::FoundAt
             | HelperName::StartsWithFunc
             | HelperName::EndsWithFunc
+            | HelperName::TrimFunc
+            | HelperName::TrimStartMatches
+            | HelperName::TrimEndMatches
             | HelperName::OptionOf
             | HelperName::StripPrefixFunc
             | HelperName::StripSuffixFunc
