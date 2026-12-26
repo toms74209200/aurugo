@@ -1023,10 +1023,11 @@ enum Feature {
     Calculations,
     IntegerMethods,
     Displays,
+    Guards,
 }
 
 impl Feature {
-    const ALL: [Feature; 14] = [
+    const ALL: [Feature; 15] = [
         Feature::Scopes,
         Feature::LibraryNames,
         Feature::ChosenImpls,
@@ -1041,6 +1042,7 @@ impl Feature {
         Feature::Calculations,
         Feature::IntegerMethods,
         Feature::Displays,
+        Feature::Guards,
     ];
 }
 
@@ -1127,7 +1129,6 @@ struct Generator {
     calls: usize,
     result: Type,
     loops: Vec<Enclosing>,
-    can_match_twice: bool,
     can_move: bool,
     binding: Naming,
     representation: &'static str,
@@ -1137,6 +1138,19 @@ struct Generator {
 enum Naming {
     ByMode,
     ByKeyword,
+}
+
+fn zeros_in(pattern: &str) -> usize {
+    let is_apart = |c: char| !(c.is_alphanumeric() || "._-+".contains(c));
+    let numbers = pattern.split(is_apart).flat_map(|word| word.split(".."));
+    let numbers = numbers.map(|number| {
+        number
+            .replace('_', "")
+            .replace("f32", "")
+            .replace("f64", "")
+    });
+    let floats = numbers.filter(|number| number.contains(['.', 'e']));
+    floats.filter(|number| number.parse() == Ok(0.0f32)).count()
 }
 
 fn path(id: usize, index: usize) -> String {
@@ -1792,23 +1806,21 @@ impl Generator {
         names: Vec<&'static str>,
         depth: u32,
     ) -> Alternatives {
-        self.can_match_twice = false;
         let (pattern, bindings, _) = self.pattern(ty, bound, names, depth);
-        let guardable = !self.can_match_twice;
         let start = self.one_of(&["", "", "", "| "]);
         let pattern = format!("{start}{pattern}");
-        if self.below(3) > 0 || !bindings.is_empty() {
-            return Alternatives {
-                pattern,
-                bindings,
-                guardable,
-            };
-        }
-        let (other, _, _) = self.pattern(ty, bound, vec![], depth);
+        let pattern = match self.below(3) > 0 || !bindings.is_empty() {
+            true => pattern,
+            false => {
+                let (other, _, _) = self.pattern(ty, bound, vec![], depth);
+                format!("{pattern} | {other}")
+            }
+        };
+        let guardable = zeros_in(&pattern) < 2;
         Alternatives {
-            pattern: format!("{pattern} | {other}"),
+            pattern,
             bindings,
-            guardable: false,
+            guardable,
         }
     }
 
@@ -2098,8 +2110,6 @@ impl Generator {
         let (_, _, ty) = self.one_of(&places);
         let places = places.iter().filter(|(_, _, other)| *other == ty);
         let places: Vec<&(usize, usize, Type)> = places.collect();
-        let is_twice = |pair: &[&(usize, usize, Type)]| pair[0].0 == pair[1].0;
-        self.can_match_twice |= places.windows(2).any(is_twice);
         let places = places.into_iter();
         let patterns = places.map(|(index, position, _)| {
             let variant = &variants[*index];
@@ -3456,6 +3466,7 @@ impl Generator {
                      trace_owned({call}, format!(\"{{value}} {{value:9}} {{value:{form}?}}\")); }} }}"
                 )
             }
+            Feature::Guards => self.guards_that_run_again(),
         }
     }
 
@@ -3903,6 +3914,52 @@ impl Generator {
             "{{ let mut first = None; let mut second = None; let mut third = None; \
              let mut found = false; for _ in 0..4 {{ {} }} trace_bool({}, found); }}",
             links.join(" "),
+            self.calls
+        )
+    }
+
+    fn guards_that_run_again(&mut self) -> String {
+        let arms = (0..2 + self.below(3)).map(|_| {
+            let places = self.shuffled(&[
+                "(n, _, _)",
+                "(_, n, _)",
+                "(1 | _, n, None)",
+                "(n, 1..=3 | 3, _)",
+                "(_, _, Some(n))",
+                "(1 | 2, _, Some(n))",
+                "((n, _, _) | (_, n, _))",
+                "(2, _, Some(n)) | (n, _, Some(_))",
+            ]);
+            let places = places[..2 + self.below(2)].join(" | ");
+            let limit = self.below(5);
+            let skipped = self.below(5);
+            self.calls += 1;
+            let guard = match self.below(4) {
+                0 => format!("n > {limit}"),
+                1 => format!("{{ trace_u8({}, n); n > {limit} }}", self.calls),
+                2 => format!("{{ count += 1; n + count % 3 > {limit} }}"),
+                _ => format!("{{ count += 1; if n == {skipped} {{ continue; }} n > {limit} }}"),
+            };
+            let value = self.one_of(&["n", "n + 10", "count", "20"]);
+            format!("{places} if {guard} => {value}, ")
+        });
+        let arms: String = arms.collect();
+        let numbers = [(); 6].map(|()| {
+            let [first, second, third] = [(); 3].map(|()| self.below(5));
+            let third = self.one_of(&[
+                "None",
+                ["Some(0)", "Some(1)", "Some(2)", "Some(3)", "Some(4)"][third],
+            ]);
+            format!("({first}, {second}, {third})")
+        });
+        self.calls += 1;
+        let result = self.calls;
+        self.calls += 1;
+        format!(
+            "{{ let numbers: Vec<(u8, u8, Option<u8>)> = vec![{}]; let mut count: u8 = 0; \
+             for numbers in numbers {{ let found = match numbers {{ {arms}_ => 30 }}; \
+             trace_u8({result}, found); }} trace_u8({}, count); }}",
+            numbers.join(", "),
             self.calls
         )
     }
@@ -5900,7 +5957,6 @@ fn main() -> Result<(), Error> {
         calls: 0,
         result: Type::Bool,
         loops: vec![],
-        can_match_twice: false,
         can_move: true,
         binding: Naming::ByMode,
         representation: "",
