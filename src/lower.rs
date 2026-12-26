@@ -38,7 +38,7 @@ use crate::program::{
     Base, Call, Callee, Closure, Constant, Content, DefaultId, Definition, Effect, Expr,
     Extraction, ExtractionWith, Failure, FieldPath, Function, FunctionId, Held, Holder, Interface,
     Kind, Lent, Local, LocalId, Lookup, NamedConstant, ParameterId, Passing, Place, Position,
-    Program, Receiver, Side, Size, Step, Storage, StoredField, StrMethod, Type, TypeId,
+    Program, Receiver, Side, Step, Storage, StoredField, StrMethod, Type, TypeId,
 };
 
 pub(crate) fn lower(package: &PackageName, program: &Program) -> go::Output {
@@ -688,9 +688,6 @@ fn form(source: &Expr<Type>) -> Form {
         | Kind::StrMethod {
             receiver: operand, ..
         }
-        | Kind::Size {
-            receiver: operand, ..
-        }
         | Kind::Is {
             receiver: operand, ..
         }
@@ -722,6 +719,10 @@ fn form(source: &Expr<Type>) -> Form {
         Kind::FloatMethod {
             receiver, method, ..
         } => {
+            let forms = method.arguments().iter().map(|argument| form(argument));
+            forms.fold(form(receiver), Form::max)
+        }
+        Kind::Read { receiver, method } => {
             let forms = method.arguments().iter().map(|argument| form(argument));
             forms.fold(form(receiver), Form::max)
         }
@@ -1665,32 +1666,7 @@ impl Lowering<'_, '_> {
                 let value = go::Expr::Struct { item, fields };
                 Lifted { before, value }
             }
-            Kind::Size { size, receiver } => {
-                let Lifted { before, value } = self.value(receiver);
-                let callee = match ty(self.support.named, &receiver.ty) {
-                    go::Type::Map(..) => go::Callee::LenOfMap,
-                    _ => go::Callee::Len,
-                };
-                let length = go::Expr::Call {
-                    callee,
-                    arguments: vec![value],
-                };
-                let value = match size {
-                    Size::Len => go::Expr::Call {
-                        callee: go::Callee::Conversion(go::Type::Integer(Integer::Usize)),
-                        arguments: vec![length],
-                    },
-                    Size::IsEmpty => go::Expr::Binary {
-                        operator: Operator::Equality(Equality::Equal),
-                        left: Box::new(length),
-                        right: Box::new(go::Expr::Integer {
-                            sign: Sign::Positive,
-                            magnitude: 0,
-                        }),
-                    },
-                };
-                Lifted { before, value }
-            }
+            Kind::Read { receiver, method } => self.read_by(receiver, method),
             Kind::Lookup {
                 lookup,
                 receiver,
@@ -1698,26 +1674,16 @@ impl Lowering<'_, '_> {
             } => {
                 let ty = &sought.ty;
                 let (before, [receiver, sought]) = self.pair(receiver, sought);
-                let helper = match lookup {
-                    Lookup::Element => {
-                        let value = go::Expr::Index {
-                            receiver: Box::new(receiver),
-                            index: Box::new(self.index(sought)),
-                        };
-                        return Lifted { before, value };
+                let value = match lookup {
+                    Lookup::Element => go::Expr::Index {
+                        receiver: Box::new(receiver),
+                        index: Box::new(self.index(sought)),
+                    },
+                    Lookup::Entry => {
+                        let arguments = vec![receiver, self.generic(ty, sought)];
+                        self.helped(HelperName::ValueAt, None, arguments)
                     }
-                    Lookup::ElementIfAny => HelperName::GetElement,
-                    Lookup::Entry => HelperName::ValueAt,
-                    Lookup::EntryIfAny => HelperName::GetValue,
-                    Lookup::HasEntry => HelperName::HasKey,
                 };
-                self.support.helpers.insert(helper);
-                let callee = go::Callee::Helper {
-                    helper,
-                    type_argument: None,
-                };
-                let arguments = vec![receiver, self.generic(ty, sought)];
-                let value = go::Expr::Call { callee, arguments };
                 Lifted { before, value }
             }
             Kind::Is {

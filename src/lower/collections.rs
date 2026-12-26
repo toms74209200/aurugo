@@ -1,9 +1,10 @@
-use crate::collections::{Changing, Taking, changing, taking};
+use crate::collections::{Changing, Reading, Taking, changing, reading, taking};
 use crate::go;
 use crate::lower::chars::to_ascii;
-use crate::lower::{Lifted, Lowering};
+use crate::lower::{Lifted, Lowering, ty};
 use crate::method::Method;
 use crate::names::HelperName;
+use crate::primitive::{Equality, Integer, Operator, Sign};
 use crate::program::{Expr, Type};
 
 pub(super) type Argument<'a> = (&'a Type, go::Expr);
@@ -25,6 +26,54 @@ pub(super) fn names_place_twice<A>(method: &Changing<A>) -> bool {
 }
 
 impl Lowering<'_, '_> {
+    pub(super) fn read_by(
+        &mut self,
+        receiver: &Expr<Type>,
+        method: &Reading<Box<Expr<Type>>>,
+    ) -> Lifted {
+        match method.borrowed() {
+            Reading::Alone(method) => {
+                let Lifted { before, value } = self.value(receiver);
+                let value = self.read_alone(&receiver.ty, method, value);
+                Lifted { before, value }
+            }
+            Reading::With(method, argument) => {
+                let (before, [receiver, value]) = self.pair(receiver, argument);
+                let argument = self.generic(&argument.ty, value);
+                let helper = match method {
+                    reading::With::Element => HelperName::GetElement,
+                    reading::With::Value => HelperName::GetValue,
+                    reading::With::HasKey => HelperName::HasKey,
+                };
+                let value = self.helped(helper, None, vec![receiver, argument]);
+                Lifted { before, value }
+            }
+        }
+    }
+
+    fn read_alone(&self, of: &Type, method: reading::Alone, value: go::Expr) -> go::Expr {
+        let callee = match ty(self.support.named, of) {
+            go::Type::Map(..) => go::Callee::LenOfMap,
+            _ => go::Callee::Len,
+        };
+        let arguments = vec![value];
+        let length = go::Expr::Call { callee, arguments };
+        match method {
+            reading::Alone::Len => go::Expr::Call {
+                callee: go::Callee::Conversion(go::Type::Integer(Integer::Usize)),
+                arguments: vec![length],
+            },
+            reading::Alone::IsEmpty => go::Expr::Binary {
+                operator: Operator::Equality(Equality::Equal),
+                left: Box::new(length),
+                right: Box::new(go::Expr::Integer {
+                    sign: Sign::Positive,
+                    magnitude: 0,
+                }),
+            },
+        }
+    }
+
     pub(super) fn arguments<'s, Alone: Copy, With: Copy, WithTwo: Copy>(
         &mut self,
         method: &'s Method<Alone, With, WithTwo, Box<Expr<Type>>>,

@@ -5,7 +5,7 @@ use std::rc::Rc;
 
 use crate::at_least_one::AtLeastOne;
 use crate::chars::CharFunction;
-use crate::collections::{self, Changing};
+use crate::collections::{self, Changing, Reading};
 use crate::decimal::Decimal;
 use crate::floats::{FloatConstant, FloatMethod};
 use crate::integers::{IntegerConstant, IntegerMethod};
@@ -511,18 +511,9 @@ pub(crate) enum StrMethod {
 }
 
 #[derive(Debug, PartialEq)]
-pub(crate) enum Size {
-    Len,
-    IsEmpty,
-}
-
-#[derive(Debug, PartialEq)]
 pub(crate) enum Lookup {
     Element,
-    ElementIfAny,
     Entry,
-    EntryIfAny,
-    HasEntry,
 }
 
 #[derive(Debug, PartialEq)]
@@ -899,9 +890,9 @@ pub(crate) enum Kind<T, I = Integer> {
         place: Place<T, I>,
         taking: Taking<T, I>,
     },
-    Size {
-        size: Size,
+    Read {
         receiver: Box<Expr<T, I>>,
+        method: Reading<Box<Expr<T, I>>>,
     },
     Lookup {
         lookup: Lookup,
@@ -1956,6 +1947,12 @@ impl<T, I> Expr<T, I> {
                     argument.fold(found, add)
                 })
             }
+            Kind::Read { receiver, method } => {
+                let arguments = method.arguments().iter();
+                arguments.fold(receiver.fold(found, add), |found, argument| {
+                    argument.fold(found, add)
+                })
+            }
             Kind::MutableBorrow(Lent::Place(place)) => place.fold(found, add),
             Kind::MutableBorrow(Lent::Value(value)) => value.fold(found, add),
             Kind::Taking { place, taking } => {
@@ -1980,9 +1977,6 @@ impl<T, I> Expr<T, I> {
             | Kind::ExitCode(operand)
             | Kind::Object { value: operand, .. }
             | Kind::StrMethod {
-                receiver: operand, ..
-            }
-            | Kind::Size {
                 receiver: operand, ..
             }
             | Kind::Is {
@@ -2215,9 +2209,9 @@ impl<T, I> Expr<T, I> {
                 let statements = statements.map(|statement| statement.map(ty, integer, read));
                 Kind::Done(statements.collect())
             }
-            Kind::Size { size, receiver } => Kind::Size {
-                size,
+            Kind::Read { receiver, method } => Kind::Read {
                 receiver: Box::new(receiver.map(ty, integer, read)),
+                method: method.map(|argument| Box::new(argument.map(ty, integer, read))),
             },
             Kind::Lookup {
                 lookup,

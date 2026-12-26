@@ -2,15 +2,14 @@ use std::cmp::Reverse;
 
 use crate::at_least_one::AtLeastOne;
 use crate::chars::{self, Case, CharOrByte};
-use crate::collections::{changing, taking};
+use crate::collections::{self, Changing, Reading, changing, reading, taking};
 use crate::error::{Error, Reason};
 use crate::floats;
 use crate::integers;
-use crate::method;
 use crate::primitive::{Arithmetic, Derived, Float, Integer, Presentation};
 use crate::program::{
-    ArgumentId, Call, Callee, Change, ChangingCall, Expr, Invoked, Kind, Lookup, Message, Piece,
-    Position, Size, Statement, Taking, TraitId, Type, TypeId,
+    ArgumentId, Call, Callee, Change, ChangingCall, Expr, Invoked, Kind, Message, Piece, Position,
+    Statement, Taking, TraitId, Type, TypeId,
 };
 use crate::resolve::generics::LibraryTrait;
 use crate::resolve::inference::fitting::Fit;
@@ -321,20 +320,20 @@ impl<'a> Inference<'a> {
                 if let Some(case) = Case::made(name) =>
             {
                 let place = changed(self, receiver)?;
-                let method = method::Method::Alone(changing::Alone::ToAscii(case));
+                let method = Changing::Alone(changing::Alone::ToAscii(case));
                 let change = Change::Library(method);
                 return Ok(Statement::Change { place, change }.into());
             }
             (Value::Vec(element), "push", [pushed]) => {
                 let place = changed(self, receiver)?;
                 let pushed = Box::new(self.typed(pushed, open(element))?);
-                let method = method::Method::With(changing::With::Push, pushed);
+                let method = Changing::With(changing::With::Push, pushed);
                 let change = Change::Library(method);
                 return Ok(Statement::Change { place, change }.into());
             }
             (Value::Vec(element), "pop", []) => {
                 let place = changed(self, receiver)?;
-                let taking = Taking::Library(method::Method::Alone(taking::Alone::Last));
+                let taking = Taking::Library(collections::Taking::Alone(taking::Alone::Last));
                 let kind = Kind::Taking { place, taking };
                 (Returned::OptionOf(open(element)), kind)
             }
@@ -344,7 +343,7 @@ impl<'a> Inference<'a> {
                     Box::new(self.typed(new_key, open(key))?),
                     Box::new(self.typed(new_value, open(value))?),
                 ];
-                let method = method::Method::WithTwo(taking::WithTwo::Replaced, entry);
+                let method = collections::Taking::WithTwo(taking::WithTwo::Replaced, entry);
                 let taking = Taking::Library(method);
                 let kind = Kind::Taking { place, taking };
                 (Returned::OptionOf(open(value)), kind)
@@ -352,42 +351,44 @@ impl<'a> Inference<'a> {
             (Value::HashMap(key, value), "remove", [removed]) => {
                 let place = changed(self, receiver)?;
                 let removed = Box::new(self.key(removed, key)?);
-                let method = method::Method::With(taking::With::Entry, removed);
+                let method = collections::Taking::With(taking::With::Entry, removed);
                 let taking = Taking::Library(method);
                 let kind = Kind::Taking { place, taking };
                 (Returned::OptionOf(open(value)), kind)
             }
             (Value::Vec(_) | Value::Slice(_) | Value::HashMap(..), "len", []) => {
-                let (size, receiver) = (Size::Len, Box::new(receiver));
-                let kind = Kind::Size { size, receiver };
+                let receiver = Box::new(receiver);
+                let method = Reading::Alone(reading::Alone::Len);
+                let kind = Kind::Read { receiver, method };
                 (Returned::Value(Value::USIZE), kind)
             }
             (Value::Vec(_) | Value::Slice(_) | Value::HashMap(..), "is_empty", []) => {
-                let (size, receiver) = (Size::IsEmpty, Box::new(receiver));
-                let kind = Kind::Size { size, receiver };
+                let receiver = Box::new(receiver);
+                let method = Reading::Alone(reading::Alone::IsEmpty);
+                let kind = Kind::Read { receiver, method };
                 (Returned::Value(Value::Bool), kind)
             }
             (Value::Vec(element) | Value::Slice(element), "get", [index]) => {
-                let kind = Kind::Lookup {
-                    lookup: Lookup::ElementIfAny,
+                let index = Box::new(self.typed(index, Inferred::Value(Value::USIZE))?);
+                let kind = Kind::Read {
                     receiver: Box::new(receiver),
-                    sought: Box::new(self.typed(index, Inferred::Value(Value::USIZE))?),
+                    method: Reading::With(reading::With::Element, index),
                 };
                 (Returned::OptionOf(Inferred::Reference(element)), kind)
             }
             (Value::HashMap(key, value), "get", [sought]) => {
-                let kind = Kind::Lookup {
-                    lookup: Lookup::EntryIfAny,
+                let sought = Box::new(self.key(sought, key)?);
+                let kind = Kind::Read {
                     receiver: Box::new(receiver),
-                    sought: Box::new(self.key(sought, key)?),
+                    method: Reading::With(reading::With::Value, sought),
                 };
                 (Returned::OptionOf(Inferred::Reference(value)), kind)
             }
             (Value::HashMap(key, _), "contains_key", [sought]) => {
-                let kind = Kind::Lookup {
-                    lookup: Lookup::HasEntry,
+                let sought = Box::new(self.key(sought, key)?);
+                let kind = Kind::Read {
                     receiver: Box::new(receiver),
-                    sought: Box::new(self.key(sought, key)?),
+                    method: Reading::With(reading::With::HasKey, sought),
                 };
                 (Returned::Value(Value::Bool), kind)
             }
