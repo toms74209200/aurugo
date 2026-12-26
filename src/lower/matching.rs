@@ -2555,6 +2555,17 @@ mod tests {
     }
 
     #[test]
+    fn when_matching_with_opposite_numbers_then_returns_both() {
+        let source = "fn f(a: i8) -> u8 { match a { 5 => 1, -5 => 2, _ => 3 } }";
+        let program = resolve(&parse(0, source).unwrap().items.into()).unwrap();
+        let package = format!("p{}", RandomState::new().hash_one("package"));
+        let package = PackageName::Library(package.parse().unwrap());
+        let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
+        let expected = "\tcase 5:\n\t\treturn 1\n\tcase -5:\n\t\treturn 2\n";
+        assert!(file.contains(expected), "{file}");
+    }
+
+    #[test]
     fn when_matching_with_bytes_then_returns_each_value_once_as_it_is_written_first() {
         let cases = [
             (
