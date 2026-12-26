@@ -538,7 +538,6 @@ mod tests {
             (r#"println!("5%")"#, r#"fmt.Printf("%s\n", "5%")"#),
             (r#"print!("5%")"#, r#"fmt.Printf("%s", "5%")"#),
             (r#"println!("a\n")"#, r#"fmt.Printf("%s\n", "a\n")"#),
-            (r#"print!("a\n")"#, r#"fmt.Print("a\n")"#),
             (r#"println!("{}", '\n')"#, r#"fmt.Printf("%s\n", "\n")"#),
             (
                 r#"println!("{}", "x".to_string() + "\n")"#,
@@ -556,6 +555,25 @@ mod tests {
                 r#"println!("{}", 10u8 as char)"#,
                 r#"fmt.Printf("%s\n", string(rune(10)))"#,
             ),
+        ];
+        for (body, expected) in cases {
+            let source = format!("fn f(a: i32, b: bool, c: String, d: usize) {{ {body} }}");
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
+            let package = format!("p{}", RandomState::new().hash_one("package"));
+            let package = PackageName::Library(package.parse().unwrap());
+            let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
+            let lines = file.lines().skip_while(|line| !line.starts_with("func F("));
+            let lines = lines.skip(1).take_while(|line| *line != "}");
+            let found: Vec<&str> = lines.map(str::trim).collect();
+            let expected: Vec<&str> = expected.lines().collect();
+            assert_eq!(found, expected, "{body}");
+        }
+    }
+
+    #[test]
+    fn when_print_with_text_that_go_vet_accepts_then_returns_it_as_a_value() {
+        let cases = [
+            (r#"print!("a\n")"#, r#"fmt.Print("a\n")"#),
             (
                 r#"println!("{}", c + "%d\n")"#,
                 r#"fmt.Println(c + "%d\n")"#,
