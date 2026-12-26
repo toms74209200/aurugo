@@ -3509,7 +3509,10 @@ impl Generator {
                 )
             }
             Feature::LeftOpen => self.left_open(),
-            Feature::Calculations => self.set_by_calculations(),
+            Feature::Calculations => {
+                let set = self.set_by_calculations();
+                format!("{{ {set} {} }}", self.lowest_by_minus_one(scope))
+            }
             Feature::IntegerMethods => {
                 let ty = self.one_of(&Type::INTEGERS);
                 let known = [
@@ -4206,6 +4209,19 @@ impl Generator {
              let mut found = false; for _ in 0..4 {{ {} }} trace_bool({}, found); }}",
             links.join(" "),
             self.calls
+        )
+    }
+
+    fn lowest_by_minus_one(&mut self, scope: &Scope) -> String {
+        let condition = self.leaf(Type::Bool, Literals::TypedByContext, scope);
+        let ty = self.one_of(&[Type::I8, Type::I32, Type::I64]);
+        let (written, name) = (ty.in_rust(), ty.in_names());
+        let operator = self.one_of(&["*", "/", "%", "+"]);
+        self.calls += 1;
+        let call = self.calls;
+        format!(
+            "if {condition} {{ let last: {written} = -1; \
+             trace_{name}({call}, {written}::MIN {operator} last); }}"
         )
     }
 
