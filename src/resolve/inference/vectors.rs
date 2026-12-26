@@ -77,7 +77,7 @@ impl Inference<'_> {
         Ok(Expr { ty, kind }.into())
     }
 
-    fn vec_of_clones(&mut self, line: usize, element: Slot) -> Value {
+    pub(super) fn vec_of_clones(&mut self, line: usize, element: Slot) -> Value {
         self.obligations.push(Obligation {
             line,
             derived: Derived::Clone,

@@ -15,6 +15,7 @@ mod parts;
 mod postponed;
 mod references;
 mod statements;
+mod texts;
 mod unsettled;
 mod vectors;
 
@@ -61,7 +62,7 @@ use crate::resolve::{
     WrittenParameter, float, integer, ty, type_of_item,
 };
 use crate::syntax;
-use crate::texts;
+use crate::texts::Alone;
 
 type OpenExpr = Expr<Inferred, Unknown>;
 fn common(unknowns: &Unknowns, first: Inferred, second: Inferred) -> Inferred {
@@ -1803,7 +1804,7 @@ impl<'a> Inference<'a> {
                         return unsupported("type of the argument of", "from".to_string());
                     };
                     let ty = Inferred::Value(Value::String);
-                    let method = Reading::Alone(reading::Alone::OfText(texts::Alone::Itself));
+                    let method = Reading::Alone(reading::Alone::OfText(Alone::Itself));
                     let kind = Kind::Read { receiver, method };
                     return Ok(Expr { ty, kind });
                 }

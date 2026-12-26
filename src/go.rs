@@ -4040,6 +4040,12 @@ impl Expr {
                         callee: Callee::Conversion(_) | Callee::Len | Callee::Extreme(_),
                         ..
                     }
+            ) || matches!(
+                part,
+                Expr::Call {
+                    callee: Callee::Conversion(Type::Slice(_)),
+                    ..
+                }
             )
         })
     }
