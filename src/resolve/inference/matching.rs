@@ -420,31 +420,6 @@ impl Reached {
     }
 }
 
-fn is_same_each_time(guard: &OpenExpr) -> bool {
-    match &guard.kind {
-        Kind::Bool(_)
-        | Kind::Integer { .. }
-        | Kind::Float(_)
-        | Kind::Character(_)
-        | Kind::Text(_)
-        | Kind::Local(_)
-        | Kind::Unit(_) => true,
-        Kind::Borrow(operand)
-        | Kind::Dereference(operand)
-        | Kind::Unboxed(operand)
-        | Kind::Not(operand)
-        | Kind::Negative(operand)
-        | Kind::Cast(operand)
-        | Kind::Field {
-            receiver: operand, ..
-        } => is_same_each_time(operand),
-        Kind::Arithmetic { left, right, .. } | Kind::Binary { left, right, .. } => {
-            is_same_each_time(left) && is_same_each_time(right)
-        }
-        _ => false,
-    }
-}
-
 impl Inference<'_> {
     pub(super) fn matching(
         &mut self,
@@ -542,6 +517,46 @@ impl Inference<'_> {
         })
     }
 
+    fn is_same_each_time(&self, guard: &OpenExpr) -> bool {
+        match &guard.kind {
+            Kind::Bool(_)
+            | Kind::Integer { .. }
+            | Kind::Float(_)
+            | Kind::Character(_)
+            | Kind::Text(_)
+            | Kind::Local(_)
+            | Kind::Unit(_) => true,
+            Kind::Borrow(operand)
+            | Kind::Dereference(operand)
+            | Kind::Unboxed(operand)
+            | Kind::Not(operand)
+            | Kind::Negative(operand)
+            | Kind::Cast(operand)
+            | Kind::Field {
+                receiver: operand, ..
+            } => self.is_same_each_time(operand),
+            Kind::Arithmetic { left, right, .. } => {
+                self.is_same_each_time(left) && self.is_same_each_time(right)
+            }
+            Kind::Binary { left, right, .. } => {
+                let (_, compared) = self.unknowns.behind(left.ty);
+                let runs_no_code = matches!(
+                    compared,
+                    Value::Bool
+                        | Value::Integer(_)
+                        | Value::OpenInteger(_)
+                        | Value::Float(_)
+                        | Value::OpenFloat(_)
+                        | Value::Char
+                        | Value::Str
+                        | Value::String
+                );
+                runs_no_code && self.is_same_each_time(left) && self.is_same_each_time(right)
+            }
+            _ => false,
+        }
+    }
+
     pub(super) fn only_read_in_guard(&mut self, outside: usize) {
         let bound = &self.visible[outside..];
         self.read_in_guards
@@ -565,7 +580,7 @@ impl Inference<'_> {
         let guard = Box::new(self.typed(guard, Inferred::Value(Value::Bool))?);
         let runs_once = match alternated.repeats {
             Repeats::Never => true,
-            Repeats::Unnamed => is_same_each_time(&guard),
+            Repeats::Unnamed => self.is_same_each_time(&guard),
             Repeats::Named => false,
         };
         if runs_once {
@@ -1693,11 +1708,14 @@ mod tests {
             ("f64", "-1e-45 | 1e-45 if g()"),
             ("f64", "..1.0 | 1.0..2.0 | 2.0 if g()"),
             ("f64", "0.0 | -0.0 if b"),
+            ("u8", "0 | _ if 1 == 2 || a < 3 || &a != &4"),
+            ("f64", "0.5 | _ if 1.5 < 2.5"),
+            ("char", "'a' | _ if \"a\" == \"b\" || d == \"b\""),
         ];
         for (ty, arm) in cases {
             let source = format!(
                 "struct S(u8, u8); enum E {{ A(u8, u8), B }} fn g() -> bool {{ true }}
-                fn f(a: {ty}, b: bool, c: Box<u8>) -> bool {{ match a {{ {arm} => true, _ => false }} }}"
+                fn f(a: {ty}, b: bool, c: Box<u8>, d: String) -> bool {{ match a {{ {arm} => true, _ => false }} }}"
             );
             let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
             let found = &program.functions[1].body.value.as_ref().unwrap().kind;
@@ -1716,6 +1734,9 @@ mod tests {
         let cases = [
             ("u8", "0 | 0 if g()", vec![1, 1]),
             ("u8", "0 | _ if b && !g()", vec![1, 0]),
+            ("H", "H(1) | _ if b && a == a", vec![1, 0]),
+            ("H", "H(1) | _ if &a != &a", vec![1, 0]),
+            ("(H, u8)", "(_, 1) | _ if a == a", vec![1, 0]),
             ("u8", "_ | 0 | 1 | 2 if g()", vec![0, 3]),
             ("u8", "0 | 1 | 1 | 2 | 0 if g()", vec![2, 3]),
             ("Option<u8>", "Some(1) | Some(_) if g()", vec![1, 1]),
@@ -1784,11 +1805,20 @@ mod tests {
         for (ty, arm, expected) in cases {
             let source = format!(
                 "struct S(u8, u8); enum E {{ A(u8, u8), B }} fn g() -> bool {{ true }}
-                enum N {{ A(u8), B(S), C(E), D(Option<u8>) }}
+                enum N {{ A(u8), B(S), C(E), D(Option<u8>) }} struct H(u8);
+                impl PartialEq for H {{ fn eq(&self, other: &H) -> bool {{ true }} }}
                 fn f(a: {ty}, b: bool) -> bool {{ match a {{ {arm} => true, _ => false }} }}"
             );
             let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
-            let found = &program.functions[1].body.value.as_ref().unwrap().kind;
+            let found = &program
+                .functions
+                .last()
+                .unwrap()
+                .body
+                .value
+                .as_ref()
+                .unwrap()
+                .kind;
             let is_expected = matches!(
                 found,
                 Kind::Control(Control::Match { arms, .. })

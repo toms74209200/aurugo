@@ -335,6 +335,22 @@ fn of_single(x: f32) -> u8 {
     }
 }
 
+struct Told(u8);
+
+impl PartialEq for Told {
+    fn eq(&self, other: &Told) -> bool {
+        println!("compared {} {}", self.0, other.0);
+        self.0 == other.0
+    }
+}
+
+fn is_equal(a: u8, left: &Told, right: &Told) -> bool {
+    match a {
+        1 | _ if left == right => true,
+        _ => false,
+    }
+}
+
 fn values() -> Vec<Option<u8>> {
     vec![None, Some(1), Some(6), Some(9)]
 }
@@ -365,6 +381,7 @@ pub fn numbers() {
     }
     for a in 0..5 {
         println!("{}", without_names(a));
+        println!("{}", is_equal(a as u8, &Told(3), &Told(a as u8)));
     }
 }
 
