@@ -1,0 +1,3 @@
+command = "scripts/brief.sh scripts/judge-coverage.sh out/small.lcov"
+size = "small"
+needs = ["small-tests"]

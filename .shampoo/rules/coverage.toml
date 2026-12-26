@@ -1,5 +1,5 @@
 rule = "Small-test coverage of the code outside src/main.rs is 100%: a line no small test reaches is tested, or removed because nothing needs it."
-check = "small-tests"
+check = "coverage"
 transitions = ["task", "pr"]
 paths = ["scripts/brief.sh", "**.rs", "Cargo.toml", "Cargo.lock", "rust-toolchain.toml", "scripts/test-small.sh", "scripts/cargo-llvm-cov.sh", "scripts/judge-coverage.sh"]
-judge = { command = "scripts/judge-coverage.sh out/small.lcov", exit = { 1 = "task-failure", other = "workflow-failure" } }
+judge = { exit = { 1 = "task-failure", other = "workflow-failure" } }
