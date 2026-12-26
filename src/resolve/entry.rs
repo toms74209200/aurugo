@@ -6,7 +6,9 @@ use crate::primitive::{Ending, Layout, Presentation, Stream};
 use crate::program::Type;
 use crate::resolve::names::{FreeFunction, NamedItem, Names, Namespace};
 use crate::resolve::{Header, Signature};
-use crate::syntax::{self, Block, Expr, Fields, Kind, PatternForm, Piece, Statement};
+use crate::syntax::{self, Block, Expr, Fields, Kind, Pattern, PatternForm, Piece, Statement};
+
+const ERROR: &str = "error";
 
 #[derive(Clone, Copy)]
 pub(super) enum Entry<'a> {
@@ -46,93 +48,42 @@ pub(super) fn reporter(
     result: Option<&Type>,
 ) -> Result<(Header, syntax::Function), Error> {
     let line = written.line();
-    match result {
-        Some(Type::Result(value, _)) if **value == Type::Unit => {}
-        _ => return Err(refused(line, "result of", MAIN)),
-    }
-    let name = |text: &str| syntax::Name {
-        line,
-        text: text.to_string(),
-    };
-    let path = |of: &[&str], last| syntax::Path {
-        of: of.split_last().map(|(name, qualifier)| {
-            let qualifier = qualifier.iter().map(|part| part.to_string());
-            let name = syntax::QualifiedName {
-                line,
-                qualifier: qualifier.collect(),
-                name: name.to_string(),
+    let at = Line(line);
+    let main = at.call(&[], MAIN, Vec::new());
+    let value = match result {
+        Some(Type::ExitCode) => at.ended(main),
+        Some(Type::Result(value, _)) if **value == Type::ExitCode => {
+            let code = "code";
+            let arm = |alternatives, value| syntax::Arm {
+                alternatives,
+                guard: None,
+                value,
             };
-            let arguments = Vec::new();
-            syntax::PathOwner::Named(syntax::NamedType { name, arguments })
-        }),
-        last: syntax::Segment {
-            name: name(last),
-            arguments: Vec::new(),
-        },
-    };
-    let expr = |kind| Expr { line, kind };
-    let call = |of: &[&str], last, arguments| {
-        let path = path(of, last);
-        let fields = Fields::Tuple(arguments);
-        expr(Kind::Path { path, fields })
-    };
-    let pattern = |form| syntax::Pattern { line, form };
-    let alternatives = |form| AtLeastOne {
-        first: pattern(form),
-        more: Vec::new(),
-    };
-    let error = "error".to_string();
-    let failed = PatternForm::Path {
-        path: path(&["", "std", "result", "Result"], "Err"),
-        fields: Fields::Tuple(vec![syntax::Listed::Field(alternatives(
-            PatternForm::Binding(error.clone()),
-        ))]),
-    };
-    let presentation = Presentation::Debug {
-        layout: Layout::Line,
-        has_sign: false,
-    };
-    let text = syntax::Placeholder {
-        line,
-        argument: syntax::Reference::Named(error),
-        form: syntax::PlaceholderForm::Supported {
-            presentation,
-            padding: None,
-            precision: None,
-        },
-    };
-    let printed = syntax::Macro::Print {
-        stream: Stream::Error,
-        ending: Ending::Line,
-        message: syntax::Message {
-            pieces: vec![Piece::Text("Error: ".to_string()), Piece::Placeholder(text)],
-            arguments: Vec::new(),
-        },
-    };
-    let status = expr(Kind::Integer {
-        magnitude: 1,
-        suffix: None,
-    });
-    let exit = call(&["", "std", "process"], "exit", vec![status]);
-    let block = |statements, value: Option<Expr>| Block {
-        uses: Vec::new(),
-        statements,
-        value: value.map(Box::new),
-    };
-    let condition = syntax::Condition::Matches(Box::new(syntax::Matched {
-        alternatives: alternatives(failed),
-        value: call(&[], MAIN, Vec::new()),
-    }));
-    let reported = Kind::If {
-        conditions: Box::new(AtLeastOne {
-            first: condition,
-            more: Vec::new(),
-        }),
-        then: block(
-            vec![Statement::Unit(expr(Kind::Macro(printed)))],
-            Some(exit),
-        ),
-        otherwise: block(Vec::new(), None),
+            let ended = at.ended(at.expr(Kind::Local(code.to_string())));
+            let reported = at.expr(Kind::Block(at.reported()));
+            at.expr(Kind::Match {
+                subject: Box::new(main),
+                arms: vec![
+                    arm(at.result("Ok", code), ended),
+                    arm(at.result("Err", ERROR), reported),
+                ],
+            })
+        }
+        Some(Type::Result(value, _)) if **value == Type::Unit => {
+            let matched = syntax::Matched {
+                alternatives: at.result("Err", ERROR),
+                value: main,
+            };
+            at.expr(Kind::If {
+                conditions: Box::new(AtLeastOne {
+                    first: syntax::Condition::Matches(Box::new(matched)),
+                    more: Vec::new(),
+                }),
+                then: at.reported(),
+                otherwise: block(Vec::new(), None),
+            })
+        }
+        _ => return Err(refused(line, "result of", MAIN)),
     };
     let header = Header {
         module: ModuleId::ROOT,
@@ -145,14 +96,117 @@ pub(super) fn reporter(
     };
     let function = syntax::Function {
         signature: syntax::Signature {
-            name: name(MAIN),
+            name: at.name(MAIN),
             generics: syntax::Generics::default(),
             parameters: Vec::new(),
             result: None,
         },
-        body: block(Vec::new(), Some(expr(reported))),
+        body: block(Vec::new(), Some(value)),
     };
     Ok((header, function))
+}
+
+fn block(statements: Vec<Statement>, value: Option<Expr>) -> Block {
+    Block {
+        uses: Vec::new(),
+        statements,
+        value: value.map(Box::new),
+    }
+}
+
+struct Line(usize);
+
+impl Line {
+    fn expr(&self, kind: Kind) -> Expr {
+        Expr { line: self.0, kind }
+    }
+
+    fn name(&self, text: &str) -> syntax::Name {
+        syntax::Name {
+            line: self.0,
+            text: text.to_string(),
+        }
+    }
+
+    fn path(&self, of: &[&str], last: &str) -> syntax::Path {
+        let of = of.split_last().map(|(name, qualifier)| {
+            let qualifier = qualifier.iter().map(|part| part.to_string());
+            let name = syntax::QualifiedName {
+                line: self.0,
+                qualifier: qualifier.collect(),
+                name: name.to_string(),
+            };
+            let arguments = Vec::new();
+            syntax::PathOwner::Named(syntax::NamedType { name, arguments })
+        });
+        let last = syntax::Segment {
+            name: self.name(last),
+            arguments: Vec::new(),
+        };
+        syntax::Path { of, last }
+    }
+
+    fn call(&self, of: &[&str], last: &str, arguments: Vec<Expr>) -> Expr {
+        self.expr(Kind::Path {
+            path: self.path(of, last),
+            fields: Fields::Tuple(arguments),
+        })
+    }
+
+    fn alternatives(&self, form: PatternForm) -> AtLeastOne<Pattern> {
+        let first = Pattern { line: self.0, form };
+        let more = Vec::new();
+        AtLeastOne { first, more }
+    }
+
+    fn result(&self, constructor: &str, inside: &str) -> AtLeastOne<Pattern> {
+        let inside = self.alternatives(PatternForm::Binding(inside.to_string()));
+        self.alternatives(PatternForm::Path {
+            path: self.path(&["", "std", "result", "Result"], constructor),
+            fields: Fields::Tuple(vec![syntax::Listed::Field(inside)]),
+        })
+    }
+
+    fn ended(&self, code: Expr) -> Expr {
+        self.expr(Kind::Method {
+            receiver: Box::new(code),
+            method: self.path(&[], "exit_process").last,
+            arguments: Vec::new(),
+        })
+    }
+
+    fn reported(&self) -> Block {
+        let error = syntax::Placeholder {
+            line: self.0,
+            argument: syntax::Reference::Named(ERROR.to_string()),
+            form: syntax::PlaceholderForm::Supported {
+                presentation: Presentation::Debug {
+                    layout: Layout::Line,
+                    has_sign: false,
+                },
+                padding: None,
+                precision: None,
+            },
+        };
+        let printed = syntax::Macro::Print {
+            stream: Stream::Error,
+            ending: Ending::Line,
+            message: syntax::Message {
+                pieces: vec![
+                    Piece::Text("Error: ".to_string()),
+                    Piece::Placeholder(error),
+                ],
+                arguments: Vec::new(),
+            },
+        };
+        let status = self.expr(Kind::Integer {
+            magnitude: 1,
+            suffix: None,
+        });
+        let exit = self.call(&["", "std", "process"], "exit", vec![status]);
+        let printed = Statement::Unit(self.expr(Kind::Macro(printed)));
+        block(vec![printed], Some(exit))
+    }
 }
 
 fn refused(line: usize, construct: &'static str, name: &str) -> Error {
@@ -205,22 +259,38 @@ mod tests {
     }
 
     #[test]
-    fn when_resolve_with_main_that_fails_then_returns_a_start_that_prints_its_error() {
-        let expected = "if let Err(error) = main() {
-            eprintln!(\"Error: {error:?}\"); std::process::exit(1) }";
-        let source = format!(
-            "#[derive(Debug)] struct E {{}} mod std {{}}
-            fn expected() {{ {expected} }}
-            fn main() -> Result<(), E> {{ Err(E {{}}) }}"
-        );
-        let source = source.replace("std::process", "::std::process");
-        let file = Path::new("a.rs");
-        let (_, modules) = load::<Refusal>(file, &source, &|_| Ok(None)).unwrap();
-        let program = resolve(&modules).unwrap();
-        assert_eq!(program.main, Some(FunctionId(2)));
-        let [expected, start] = [0, 2].map(|id| &program.functions[id]);
-        assert_eq!(start.body, expected.body);
-        assert_eq!(start.locals, expected.locals);
+    fn when_resolve_with_result_of_main_then_returns_a_start_that_ends_with_it() {
+        let failed = "eprintln!(\"Error: {error:?}\"); ::std::process::exit(1)";
+        let cases = [
+            (
+                "Result<(), E>",
+                format!("if let Err(error) = main() {{ {failed} }}"),
+            ),
+            (
+                "::std::process::ExitCode",
+                "main().exit_process()".to_string(),
+            ),
+            (
+                "Result<::std::process::ExitCode, E>",
+                format!(
+                    "match main() {{ Ok(code) => code.exit_process(), Err(error) => {{ {failed} }} }}"
+                ),
+            ),
+        ];
+        for (result, expected) in cases {
+            let source = format!(
+                "#[derive(Debug)] struct E {{}} mod std {{}}
+                fn expected() {{ {expected} }}
+                fn main() -> {result} {{ main() }}"
+            );
+            let file = Path::new("a.rs");
+            let (_, modules) = load::<Refusal>(file, &source, &|_| Ok(None)).unwrap();
+            let program = resolve(&modules).unwrap();
+            assert_eq!(program.main, Some(FunctionId(2)), "{result}");
+            let [expected, start] = [0, 2].map(|id| &program.functions[id]);
+            assert_eq!(start.body, expected.body, "{result}");
+            assert_eq!(start.locals, expected.locals, "{result}");
+        }
     }
 
     #[test]
@@ -238,6 +308,7 @@ mod tests {
             ),
             ("fn main() ->\nu8 { 1 }", 2, "result of"),
             ("fn main() ->\nResult<u8, u8> { Ok(1) }", 2, "result of"),
+            ("fn main() ->\nOption<u8> { None }", 2, "result of"),
         ];
         for (source, line, construct) in cases {
             let name = "main".to_string();

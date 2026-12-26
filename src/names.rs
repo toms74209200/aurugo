@@ -263,6 +263,7 @@ names_of_go!(
         DebugInteger "debugInteger",
         DebugFloat "debugFloat",
         DebugChar "debugChar",
+        DebugExitCode "debugExitCode",
         DebugString "debugString",
         DebugUnit "debugUnit",
         DebugOptions "debugOptions",
@@ -362,6 +363,7 @@ impl HelperName {
             | HelperName::DebugBool
             | HelperName::DebugFloat
             | HelperName::DebugChar
+            | HelperName::DebugExitCode
             | HelperName::DebugString
             | HelperName::DebugUnit
             | HelperName::DebugOptions
@@ -426,6 +428,7 @@ impl HelperName {
             HelperName::DebugChar | HelperName::DebugString => {
                 &[HelperName::DebugFormat, HelperName::EscapeChar]
             }
+            HelperName::DebugExitCode => &[HelperName::DebugValues, HelperName::DebugInteger],
             HelperName::DebugOptions | HelperName::DebugResults => &[HelperName::DebugValues],
             HelperName::EscapeChar => &[HelperName::EscapedRunes],
             HelperName::Add

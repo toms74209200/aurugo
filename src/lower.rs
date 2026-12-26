@@ -311,6 +311,7 @@ fn ty(named: Named<'_>, written: &Type) -> go::Type {
         Type::Integer(integer) => go::Type::Integer(*integer),
         Type::Float(float) => go::Type::Float(*float),
         Type::Char => go::Type::Rune,
+        Type::ExitCode => go::Type::Integer(Integer::U8),
         Type::Str | Type::String => go::Type::String,
         Type::Defined(id, _) => {
             go::Type::Named(item(named, written, &named.definitions[id.0].name))
@@ -376,6 +377,7 @@ fn name_of_value(ty: &Type) -> &'static str {
         | Type::Integer(_)
         | Type::Float(_)
         | Type::Char
+        | Type::ExitCode
         | Type::Str
         | Type::String
         | Type::Defined(..)
@@ -604,6 +606,7 @@ fn form(source: &Expr<Type>) -> Form {
         | Kind::Not(operand)
         | Kind::Negative(operand)
         | Kind::Cast(operand)
+        | Kind::ExitCode(operand)
         | Kind::Object { value: operand, .. }
         | Kind::StrMethod {
             receiver: operand, ..
@@ -1265,7 +1268,7 @@ impl Lowering<'_, '_> {
             Kind::Text(value) => plain(go::Expr::Text(value.clone())),
             Kind::Local(local) => plain(self.value_of(*local)),
             Kind::Unit(name) => plain(go::Expr::Constant(name.clone())),
-            Kind::Borrow(operand) => self.value(operand),
+            Kind::Borrow(operand) | Kind::ExitCode(operand) => self.value(operand),
             Kind::Dereference(operand) => {
                 let (value, _) = self.with_after(|lowering| lowering.pointee(operand));
                 value

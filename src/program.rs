@@ -310,6 +310,7 @@ pub(crate) enum Type<P = ParameterId> {
     Integer(Integer),
     Float(Float),
     Char,
+    ExitCode,
     Str,
     String,
     Defined(TypeId, Vec<Rc<Type<P>>>),
@@ -366,6 +367,7 @@ impl<P> Type<P> {
             | Type::Integer(_)
             | Type::Float(_)
             | Type::Char
+            | Type::ExitCode
             | Type::Str
             | Type::String
             | Type::Object(_)
@@ -394,6 +396,7 @@ impl<P> Type<P> {
             Type::Integer(integer) => Type::Integer(*integer),
             Type::Float(float) => Type::Float(*float),
             Type::Char => Type::Char,
+            Type::ExitCode => Type::ExitCode,
             Type::Str => Type::Str,
             Type::String => Type::String,
             Type::Object(id) => Type::Object(*id),
@@ -818,6 +821,7 @@ pub(crate) enum Kind<T, I = Integer> {
     Not(Box<Expr<T, I>>),
     Negative(Box<Expr<T, I>>),
     Cast(Box<Expr<T, I>>),
+    ExitCode(Box<Expr<T, I>>),
     Arithmetic {
         operator: Arithmetic,
         left: Box<Expr<T, I>>,
@@ -1843,6 +1847,7 @@ impl<T, I> Expr<T, I> {
             | Kind::Not(operand)
             | Kind::Negative(operand)
             | Kind::Cast(operand)
+            | Kind::ExitCode(operand)
             | Kind::Object { value: operand, .. }
             | Kind::StrMethod {
                 receiver: operand, ..
@@ -1976,6 +1981,7 @@ impl<T, I> Expr<T, I> {
             Kind::Not(operand) => Kind::Not(Box::new(operand.map(ty, integer, read))),
             Kind::Negative(operand) => Kind::Negative(Box::new(operand.map(ty, integer, read))),
             Kind::Cast(operand) => Kind::Cast(Box::new(operand.map(ty, integer, read))),
+            Kind::ExitCode(operand) => Kind::ExitCode(Box::new(operand.map(ty, integer, read))),
             Kind::Arithmetic {
                 operator,
                 left,

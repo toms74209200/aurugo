@@ -1793,6 +1793,12 @@ func (f debugFormat) joined(start string, parts []string, end string) string {
 	return "'" + escapeChar(value) + "'"
 }"#,
             ),
+            HelperName::DebugExitCode => (
+                "returns how Rust shows an exit code for debugging.",
+                r#"(code uint8, f debugFormat) string {
+	return debugValues(f, "ExitCode", debugValues(f, "unix_exit_status", debugInteger(code, f)))
+}"#,
+            ),
             HelperName::DebugString => (
                 "returns how Rust shows a string for debugging.",
                 r#"(value string, _ debugFormat) string {
@@ -5123,6 +5129,7 @@ func F() {
             (HelperName::DebugInteger, "debugInteger"),
             (HelperName::DebugFloat, "debugFloat"),
             (HelperName::DebugChar, "debugChar"),
+            (HelperName::DebugExitCode, "debugExitCode"),
             (HelperName::DebugString, "debugString"),
             (HelperName::DebugUnit, "debugUnit"),
             (HelperName::DebugOptions, "debugOptions"),

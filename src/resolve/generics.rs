@@ -419,6 +419,7 @@ impl Context<'_> {
             Type::Integer(_) => "integer".to_string(),
             Type::Float(_) => "float".to_string(),
             Type::Char => "char".to_string(),
+            Type::ExitCode => "ExitCode".to_string(),
             Type::Str | Type::String => "String".to_string(),
             Type::Defined(id, _) => self.declarations[id.0].rust_name.text.clone(),
             Type::Object(_) => "dyn".to_string(),
@@ -524,6 +525,7 @@ impl Context<'_> {
             | Type::Integer(_)
             | Type::Float(_)
             | Type::Char
+            | Type::ExitCode
             | Type::Str
             | Type::String
             | Type::Object(_)

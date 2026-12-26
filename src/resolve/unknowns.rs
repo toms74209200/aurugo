@@ -28,6 +28,7 @@ pub(crate) enum Value {
     Float(Float),
     OpenFloat(Unknown<Float>),
     Char,
+    ExitCode,
     Str,
     String,
     Defined(TypeId, Slots),
@@ -420,6 +421,7 @@ impl<'a> Unknowns<'a> {
             Type::Integer(integer) => Inferred::Value(Value::Integer(*integer)),
             Type::Float(float) => Inferred::Value(Value::Float(*float)),
             Type::Char => Inferred::Value(Value::Char),
+            Type::ExitCode => Inferred::Value(Value::ExitCode),
             Type::Str => Inferred::Value(Value::Str),
             Type::String => Inferred::Value(Value::String),
             Type::Defined(id, arguments) => {
@@ -791,6 +793,7 @@ impl Inferred {
             Inferred::Value(Value::Float(float)) => Type::Float(float),
             Inferred::Value(Value::OpenFloat(unknown)) => Type::Float(known.floats[unknown.0]),
             Inferred::Value(Value::Char) => Type::Char,
+            Inferred::Value(Value::ExitCode) => Type::ExitCode,
             Inferred::Value(Value::Str) => Type::Str,
             Inferred::Value(Value::String) => Type::String,
             Inferred::Value(Value::Defined(id, slots)) => {

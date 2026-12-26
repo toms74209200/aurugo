@@ -1529,6 +1529,7 @@ fn defined(ty: &Type) -> Vec<TypeId> {
         | Type::Integer(_)
         | Type::Float(_)
         | Type::Char
+        | Type::ExitCode
         | Type::Str
         | Type::String
         | Type::Object(_)
@@ -1553,6 +1554,7 @@ fn contained(ty: &Type) -> Vec<TypeId> {
         | Type::Integer(_)
         | Type::Float(_)
         | Type::Char
+        | Type::ExitCode
         | Type::Str
         | Type::String
         | Type::Object(_)
@@ -1745,6 +1747,7 @@ fn type_of_item<P: Omittable>(
     let found = match (library, number, arguments) {
         ("bool", _, []) => Type::Bool,
         ("char", _, []) => Type::Char,
+        ("ExitCode", _, []) => Type::ExitCode,
         ("String", _, []) => Type::String,
         (_, Some(number), []) => number,
         ("Box" | "Option" | "Vec", _, [inside]) => {
@@ -3702,6 +3705,11 @@ mod tests {
             ("fn f(a: S) { a as u8; } struct S { a: u8 }", "cast of", "S"),
             ("fn f(a: u8) { a as E; } enum E { A }", "cast to", "E"),
             ("fn f(a: String) { a as u8; }", "cast of", "String"),
+            (
+                "fn f(a: std::process::ExitCode) { a as u8; }",
+                "cast of",
+                "ExitCode",
+            ),
             ("fn f(a: u32) { a as char; }", "cast to", "char"),
             ("fn f(a: char) { a as bool; }", "cast to", "bool"),
             ("fn f() { let a = Some(1); a as u8; }", "cast of", "Option"),
@@ -3771,6 +3779,11 @@ mod tests {
             ),
             ("fn f(a: Vec<u8>) { a < a; }", "ordering of", "Vec"),
             ("fn f(a: ()) { a < a; }", "ordering of", "()"),
+            (
+                "fn f(a: std::process::ExitCode) { a < a; }",
+                "ordering of",
+                "ExitCode",
+            ),
             ("fn f(a: (u8, Vec<u8>)) { a < a; }", "ordering of", "Vec"),
             ("fn f(a: (u8,)) { a.max(a); }", "method of a tuple", "max"),
             ("fn f(a: (u8, u8)) { a.2; }", "field of a tuple", "2"),
@@ -4112,6 +4125,21 @@ mod tests {
             ("fn f(a: bool) -> bool { a.b }", "field of a bool", "b"),
             ("fn f(a: char) -> bool { a.b }", "field of a char", "b"),
             ("fn f(a: char) { a.b(); }", "method of a char", "b"),
+            (
+                "fn f(a: std::process::ExitCode) { a.b }",
+                "field of an ExitCode",
+                "b",
+            ),
+            (
+                "fn f(a: std::process::ExitCode) { a.b(); }",
+                "method of an ExitCode",
+                "b",
+            ),
+            (
+                "fn f() { std::process::ExitCode::B }",
+                "path",
+                "std::process::ExitCode::B",
+            ),
             (
                 "fn f(a: char) { for b in a..a {} }",
                 "loop over a range of",

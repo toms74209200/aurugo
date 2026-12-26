@@ -390,6 +390,13 @@ impl<'a> Inference<'a> {
                 return Err(unsupported("method of a float"));
             }
             (Value::Char, _, _) => return Err(unsupported("method of a char")),
+            (Value::ExitCode, "exit_process", []) => {
+                return Ok(Evaluated {
+                    statements: vec![Statement::Exit(receiver)],
+                    end: End::Never,
+                });
+            }
+            (Value::ExitCode, _, _) => return Err(unsupported("method of an ExitCode")),
             (Value::Function(..), _, _) => return Err(unsupported("method of a closure")),
             (Value::Unit | Value::Tuple(_), _, _) => return Err(unsupported("method of a tuple")),
             (Value::Option(inside), _, arguments) => {

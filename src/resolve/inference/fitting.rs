@@ -76,6 +76,7 @@ impl Inference<'_> {
             },
             (Inferred::Value(Value::Bool), Type::Bool)
             | (Inferred::Value(Value::Char), Type::Char)
+            | (Inferred::Value(Value::ExitCode), Type::ExitCode)
             | (Inferred::Value(Value::Str), Type::Str)
             | (Inferred::Value(Value::String), Type::String)
             | (Inferred::Value(Value::Unit), Type::Unit) => Fit::Yes,

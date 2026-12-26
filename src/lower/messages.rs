@@ -727,6 +727,15 @@ mod tests {
                 ],
             ),
             (
+                "std::process::ExitCode",
+                "?",
+                vec![
+                    HelperName::DebugExitCode,
+                    HelperName::DebugValues,
+                    HelperName::DebugInteger,
+                ],
+            ),
+            (
                 "f32",
                 "?",
                 vec![

@@ -31,6 +31,7 @@ impl Support<'_> {
                 | Type::Integer(_)
                 | Type::Float(_)
                 | Type::Char
+                | Type::ExitCode
                 | Type::Str
                 | Type::String
                 | Type::Object(_)
@@ -198,6 +199,7 @@ impl Support<'_> {
             (Derived::Debug, Type::Integer(_)) => (HelperName::DebugInteger, argument()),
             (Derived::Debug, Type::Float(_)) => (HelperName::DebugFloat, argument()),
             (Derived::Debug, Type::Char) => (HelperName::DebugChar, None),
+            (Derived::Debug, Type::ExitCode) => (HelperName::DebugExitCode, None),
             (Derived::Debug, Type::Str | Type::String) => (HelperName::DebugString, None),
             (Derived::Debug, Type::Reference(to)) => return self.plain(derived, to),
             (

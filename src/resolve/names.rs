@@ -111,7 +111,7 @@ const LIBRARY: [(&str, &[&str]); 15] = [
         ],
     ),
     ("std::option", &["Option"]),
-    ("std::process", &[]),
+    ("std::process", &["ExitCode"]),
     ("std::result", &["Result"]),
     ("std::string", &["String"]),
     ("std::vec", &["Vec"]),

@@ -278,6 +278,7 @@ impl Inference<'_> {
             | Value::Parameter(_)
             | Value::Open(_) => return Ok(()),
             Value::Bool => "bool",
+            Value::ExitCode => "ExitCode",
             Value::Defined(id, _) => &self.items.declarations[id.0].rust_name.text,
             Value::Box(_) => "Box",
             Value::Option(_) => "Option",

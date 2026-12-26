@@ -205,6 +205,14 @@ fn literal(expr: &OpenExpr) -> Option<Inferred> {
     }
 }
 
+fn exit_code(constant: &str) -> Option<u128> {
+    match constant {
+        "SUCCESS" => Some(0),
+        "FAILURE" => Some(1),
+        _ => None,
+    }
+}
+
 fn symbol(operator: Arithmetic) -> &'static str {
     match operator {
         Arithmetic::Add => "+",
@@ -1499,6 +1507,24 @@ impl<'a> Inference<'a> {
             let kind = Kind::IntegerConstant { constant, of };
             return Ok(Expr { ty, kind });
         }
+        if let PathTarget::Inside(NamedItem::Library(library), _) =
+            self.types().target(namespace, path)
+            && let syntax::Fields::Unit = fields
+            && library == "ExitCode"
+            && let Some(magnitude) = exit_code(&path.last.name.text)
+        {
+            let code = Expr {
+                ty: Inferred::Value(Value::Integer(Integer::U8)),
+                kind: Kind::Integer {
+                    ty: self.unknowns.integer(Some(Integer::U8)),
+                    sign: Sign::Positive,
+                    magnitude,
+                },
+            };
+            let ty = Inferred::Value(Value::ExitCode);
+            let kind = Kind::ExitCode(Box::new(code));
+            return Ok(Expr { ty, kind });
+        }
         if let PathTarget::Inside(item, of) = self.types().target(namespace, path)
             && let syntax::Fields::Tuple(arguments) = fields
             && path.last.arguments.is_empty()
@@ -1587,6 +1613,12 @@ impl<'a> Inference<'a> {
                     let receiver = self.typed(receiver, itself)?;
                     let method = (declared, &path.last.name);
                     return self.method_of_integer(method, (receiver, of), arguments);
+                }
+                (NamedItem::Library(library), "from", [code]) if library == "ExitCode" => {
+                    let code = self.typed(code, Inferred::Value(Value::Integer(Integer::U8)))?;
+                    let ty = Inferred::Value(Value::ExitCode);
+                    let kind = Kind::ExitCode(Box::new(code));
+                    return Ok(Expr { ty, kind });
                 }
                 (NamedItem::Library(library), "from", [text]) if library == "String" => {
                     let receiver = Box::new(self.expr(text, None)?);
@@ -1834,6 +1866,7 @@ impl<'a> Inference<'a> {
                     Value::Float(_)
                     | Value::OpenFloat(_)
                     | Value::Char
+                    | Value::ExitCode
                     | Value::Str
                     | Value::String
                     | Value::Defined(..)
@@ -2034,6 +2067,7 @@ impl<'a> Inference<'a> {
                     Value::Integer(_) | Value::OpenInteger(_) => "field of an integer",
                     Value::Float(_) | Value::OpenFloat(_) => "field of a float",
                     Value::Char => "field of a char",
+                    Value::ExitCode => "field of an ExitCode",
                     Value::Str | Value::String => "field of a string",
                     Value::Option(_) => "field of an Option",
                     Value::Result(..) => "field of a Result",

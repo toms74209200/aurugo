@@ -485,6 +485,46 @@ func F(a Option[uint8]) Option[bool] {
     }
 
     #[test]
+    fn when_body_with_exit_code_then_returns_its_number() {
+        let cases = [
+            ("ExitCode::SUCCESS", "return 0"),
+            ("ExitCode::FAILURE", "return 1"),
+            ("std::process::ExitCode::from(7)", "return 7"),
+            ("ExitCode::from(a)", "return a"),
+            ("ExitCode::from(a & 1)", "return a & 1"),
+            ("b.clone()", "return b"),
+            ("c.unwrap()", "return unwrapOption(c)"),
+            (
+                "if *b == ExitCode::SUCCESS { c.unwrap() } else { *b }",
+                "if b == 0 {\nreturn unwrapOption(c)\n} else {\nreturn b\n}",
+            ),
+            (
+                "let d = Some(ExitCode::from(7)); d.unwrap()",
+                "var d Option[uint8] = Some(uint8(7))\nreturn unwrapOption(d)",
+            ),
+            (
+                "b.exit_process()",
+                "os.Exit(int(b))\npanic(\"unreachable\")",
+            ),
+        ];
+        for (body, expected) in cases {
+            let source = format!(
+                "use std::process::ExitCode;
+                fn f(a: u8, b: &ExitCode, c: Option<ExitCode>) -> ExitCode {{ {body} }}"
+            );
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
+            let package = format!("p{}", RandomState::new().hash_one("package"));
+            let package: PackageName = package.parse().unwrap();
+            let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
+            let lines = file.lines().skip_while(|line| !line.starts_with("func F("));
+            let lines = lines.skip(1).take_while(|line| *line != "}");
+            let found: Vec<&str> = lines.map(str::trim).collect();
+            let expected: Vec<&str> = expected.lines().collect();
+            assert_eq!(found, expected, "{body}");
+        }
+    }
+
+    #[test]
     fn when_whole_body_with_exit_at_its_end_then_returns_a_panic_that_ends_it_for_go() {
         let cases = [
             ("exit(2)", "os.Exit(2)\npanic(\"unreachable\")"),
