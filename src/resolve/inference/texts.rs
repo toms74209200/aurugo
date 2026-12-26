@@ -10,25 +10,6 @@ use crate::resolve::unknowns::{Inferred, Origin, Value};
 use crate::syntax;
 use crate::texts::{self, Parameter, Patterned, Receiver, Returned, Sought};
 
-fn may_be_function(source: &syntax::Expr) -> bool {
-    let is_value_of = |block: &syntax::Block| block.value.as_deref().is_some_and(may_be_function);
-    match &source.kind {
-        syntax::Kind::Closure(_)
-        | syntax::Kind::Local(_)
-        | syntax::Kind::Path {
-            fields: syntax::Fields::Unit,
-            ..
-        } => true,
-        syntax::Kind::Borrow(operand) => may_be_function(operand),
-        syntax::Kind::Block(block) => is_value_of(block),
-        syntax::Kind::If {
-            then, otherwise, ..
-        } => is_value_of(then) || is_value_of(otherwise),
-        syntax::Kind::Match { arms, .. } => arms.iter().any(|arm| may_be_function(&arm.value)),
-        _ => false,
-    }
-}
-
 impl Inference<'_> {
     pub(super) fn method_of_text(
         &mut self,
@@ -153,8 +134,8 @@ impl Inference<'_> {
         let bool = Some(Inferred::Value(Value::Bool));
         let slots = self.unknowns.function(line, vec![character], bool);
         let function = Inferred::Value(Value::Function(slots, Effect::Nothing));
-        let expected = may_be_function(source).then_some(function);
-        let argument = self.expr(source, expected)?;
+        let expected = self.unknowns.open_or_function(line, slots);
+        let argument = self.typed(source, expected)?;
         let is_mutable = self.is_mutable(argument.ty);
         let (sought, kind) = match self.unknowns.behind(argument.ty) {
             (0, Value::Char) => (Sought::Character, shown(argument)),
@@ -306,6 +287,18 @@ mod tests {
             "char::MAX",
             "if b { C } else { c }",
             "pick(&c)",
+            "if b { pick(&c) } else { c }",
+            "match b { true => pick(&c), false => c }",
+            "if b { pick(&c) } else { C }",
+            "if b { C } else { pick(&c) }",
+            "if b { if b { c } else { pick(&c) } } else { char::MAX }",
+            "{ let holds = 'a'; if b { pick(&holds) } else { holds } }",
+            "loop { if b { break pick(&c); } break c; }",
+            "if b { same(t) } else { t }",
+            "&pick(&o)",
+            "&if b { pick(&o) } else { o }",
+            "&if b { pick(&o) } else { Default::default() }",
+            "if b { same(p) } else { p }",
             "\"a\"",
             "t",
             "s",
@@ -326,10 +319,12 @@ mod tests {
             "match c { 'a' => panic!(), _ => holds }",
             "h",
             "&h",
+            "loop { break holds; }",
+            "loop { if b { break h; } }",
         ];
         for pattern in patterns {
             let source = format!(
-                "const C: char = 'a'; fn holds(a: char) -> bool {{ true }} fn pick<T: Clone>(a: &T) -> T {{ a.clone() }}
+                "const C: char = 'a'; fn holds(a: char) -> bool {{ true }} fn pick<T: Clone>(a: &T) -> T {{ a.clone() }} fn same<T>(a: T) -> T {{ a }}
                 fn f(s: &String, t: &str, o: String, c: char, p: &[char], v: Vec<char>, b: bool, q: &[&str], h: impl Fn(char) -> bool) -> bool {{ t.contains({pattern}) }}"
             );
             let program = resolve(&parse(0, &source).unwrap().items.into());
@@ -356,6 +351,7 @@ mod tests {
             "char::is_ascii_digit",
             "'a'); z.iter().filter(|u| t.contains(u)",
             "loop { break |a: u8| true }",
+            "{ let g = |a: u8| true; g }",
         ];
         for pattern in patterns {
             let source = format!(

@@ -127,6 +127,7 @@ pub(crate) struct Unknowns<'a> {
     floats: Vec<Finding<Float>>,
     slots: Vec<Argument<'a>>,
     functions: usize,
+    functions_if_any: HashMap<Slot, FunctionSlots>,
     run: Vec<Identity>,
     pub(crate) demands: Vec<Demand>,
     pub(crate) mentions: Vec<Mention>,
@@ -248,6 +249,21 @@ impl<'a> Unknowns<'a> {
     pub(crate) fn open(&mut self, line: usize) -> Inferred {
         let origin = Origin { line, of: "let" };
         Inferred::Value(Value::Open(self.slot(origin, None)))
+    }
+
+    pub(crate) fn open_or_function(&mut self, line: usize, function: FunctionSlots) -> Inferred {
+        let origin = Origin { line, of: "let" };
+        let slot = self.slot(origin, None);
+        self.functions_if_any.insert(slot, function);
+        Inferred::Value(Value::Open(slot))
+    }
+
+    pub(crate) fn expected_function(&self, expected: Option<Inferred>) -> Option<FunctionSlots> {
+        match self.found(expected?) {
+            Inferred::Value(Value::Function(slots, _)) => Some(slots),
+            Inferred::Value(Value::Open(slot)) => self.functions_if_any.get(&slot).copied(),
+            _ => None,
+        }
     }
 
     pub(crate) fn reference(&mut self, line: usize, to: Inferred) -> Inferred {

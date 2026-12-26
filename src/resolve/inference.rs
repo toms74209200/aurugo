@@ -1644,7 +1644,9 @@ impl<'a> Inference<'a> {
         {
             return Ok(constant);
         }
-        if let (syntax::Fields::Unit, Some(called)) = (fields, self.expected_function(expected)) {
+        if let (syntax::Fields::Unit, Some(called)) =
+            (fields, self.unknowns.expected_function(expected))
+        {
             return self.item(path, called);
         }
         if let PathTarget::Inside(NamedItem::Library(library), _) =
@@ -2023,10 +2025,11 @@ impl<'a> Inference<'a> {
                 Ok(Expr { ty, kind })
             }
             syntax::Kind::Borrow(operand) => {
+                let function = self.unknowns.expected_function(expected);
+                let function = function.map(|slots| self.unknowns.open_or_function(line, slots));
                 let expected = match expected.map(|ty| self.unknowns.found(ty)) {
                     Some(Inferred::Reference(to)) => self.unknowns.sized(to),
-                    function @ Some(Inferred::Value(Value::Function(..))) => function,
-                    _ => None,
+                    _ => function,
                 };
                 let operand = match &operand.kind {
                     syntax::Kind::Dereference(inside) => {
@@ -2042,6 +2045,9 @@ impl<'a> Inference<'a> {
                     }
                     _ => self.expr(operand, expected)?,
                 };
+                if let Some(function) = function {
+                    self.coerce(line, operand.ty, function)?;
+                }
                 self.asked(Postponed::Borrow {
                     line,
                     operand: operand.ty,
@@ -2366,7 +2372,7 @@ impl<'a> Inference<'a> {
                 Ok(Expr { ty, kind })
             }
             syntax::Kind::Closure(closure) => {
-                let expected = self.expected_function(expected);
+                let expected = self.unknowns.expected_function(expected);
                 let (ty, closure) = self.closure(line, closure, expected)?;
                 let kind = Kind::Closure(closure);
                 Ok(Expr { ty, kind })
