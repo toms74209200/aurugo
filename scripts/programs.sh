@@ -16,6 +16,6 @@ finished() {
 	LIMIT_UNFINISHED=$unfinished "$@"
 	status=$?
 	[ -e "$unfinished" ] || return "$status"
-	echo "$* did not run: $(<"$unfinished")" >&9
+	echo "${0##*/}: limit.sh failed: $(<"$unfinished")" >&9
 	exit 2
 }
