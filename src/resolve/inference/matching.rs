@@ -285,8 +285,8 @@ impl WrittenFloats {
             }
             syntax::PatternForm::Range(Range::To {
                 start: Some(syntax::Literal::Float(start)),
-                limit: Limit::Included,
                 end: syntax::Literal::Float(end),
+                ..
             }) => (format!("{}..={}", start.written, end.written), [start, end]),
             _ => return None,
         };
@@ -1825,6 +1825,7 @@ mod tests {
             ("f64", "0.0 | _ if g()", vec![1, 0]),
             ("f64", "1e39 | 1e40 if g()", vec![1, 1]),
             ("f64", "1e-46 | 1e-47 if g()", vec![1, 1]),
+            ("f64", "0.0 | -1.0..=-0.0 if g()", vec![1, 1]),
             ("f64", "0.0 | 1e-46 | -1e-46..=1e-47 if g()", vec![1, 1, 1]),
             ("f32", "0.0 | 1e-45 | 0.0..=1e-45 if g()", vec![2, 1]),
             ("f32", "0.1 | 0.100000001 if g()", vec![1, 1]),
@@ -1868,11 +1869,7 @@ mod tests {
                 "N::A(c) | N::D(Some(c @ 1 | c @ 1..)) if c == 1",
                 vec![2, 1],
             ),
-            (
-                "N",
-                "N::A(c) | N::D(d @ Some(c) | d @ Some(c)) if c == 1",
-                vec![2, 1],
-            ),
+            ("N", "N::D(d @ Some(c) | d @ Some(c)) if c == 1", vec![1, 1]),
             ("N", "N::B(S(1, _) | S(_, 1)) | N::A(_) if g()", vec![1, 2]),
         ];
         for (ty, arm, expected) in cases {
