@@ -1083,10 +1083,11 @@ enum Feature {
     Guards,
     ExpectedTypes,
     Evaluations,
+    Constants,
 }
 
 impl Feature {
-    const ALL: [Feature; 19] = [
+    const ALL: [Feature; 20] = [
         Feature::Scopes,
         Feature::LibraryNames,
         Feature::ChosenImpls,
@@ -1106,6 +1107,7 @@ impl Feature {
         Feature::Guards,
         Feature::ExpectedTypes,
         Feature::Evaluations,
+        Feature::Constants,
     ];
 }
 
@@ -3557,7 +3559,40 @@ impl Generator {
             }
             Feature::ExpectedTypes => self.with_an_expected_type(),
             Feature::Evaluations => self.evaluated_beside_changes(scope),
+            Feature::Constants => self.matched_with_constants(),
         }
+    }
+
+    fn matched_with_constants(&mut self) -> String {
+        let ty = self.one_of(&Type::INTEGERS);
+        let (written, name) = (ty.in_rust(), ty.in_names());
+        self.calls += 1;
+        let call = self.calls;
+        let [first, second] = ["FIRST", "SECOND"].map(|constant| format!("{constant}_{call}"));
+        let [factor, less, mask, count] = [1000, 1000, 100, 7].map(|limit| self.below(limit));
+        let changed = match self.below(6) {
+            0 => format!("!{first}"),
+            1 => format!("{first} ^ {mask}"),
+            2 => format!("{first} & {mask} | 1"),
+            3 => format!("{first} / 3 - {first} % 2"),
+            4 => format!("{first} >> {count}"),
+            _ => format!("(({first} as i64) << {count}) as {written}"),
+        };
+        let changed = match (self.below(2), ty) {
+            (0, Type::I8 | Type::I32 | Type::I64) => changed,
+            _ => format!("{first} << {count}"),
+        };
+        let operator = self.one_of(&["&", "|", "^"]);
+        let more = self.one_of(&["==", "!="]);
+        format!(
+            "{{ const {first}: {written} = (7 * {factor} - {less}i64) as {written}; \
+             const {second}: {written} = {changed}; \
+             trace_{name}({call}, {first} {operator} {second}); \
+             for item in vec![{first}, {second}, {mask}, 0, {first} {operator} {second}] {{ \
+             trace_u8({call}, match item {{ {first} => 1, \
+             seen @ ..={second} if seen {more} {mask} => 2, {second} => 3, 0..=9 => 4, \
+             {first}.. => 5, _ => 6 }}); }} }}"
+        )
     }
 
     fn with_an_expected_type(&mut self) -> String {
