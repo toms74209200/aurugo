@@ -2291,6 +2291,10 @@ mod tests {
                 "let c: Vec<&str> = vec![g::<&str>(a, b)];",
             ),
             ("Some(b) == h(a);", "Some(b) == h::<&str>(a);"),
+            (
+                "let c: &str = v(vec![a]);",
+                "let c: &str = v::<&str>(vec![a]);",
+            ),
             ("p(g(a, b));", "p(g::<&str>(a, b));"),
             ("return g(a, b);", "return g::<&str>(a, b);"),
             (
@@ -2317,6 +2321,7 @@ mod tests {
                     fn h<T>(a: T) -> Option<T> {{ Some(a) }}
                     fn t<T>(a: T, b: T) -> (T, T) {{ (a, b) }}
                     fn y<T>(a: T, b: impl Fn() -> T) -> T {{ a }}
+                    fn v<T>(mut a: Vec<T>) -> T {{ a.pop().unwrap() }}
                     fn p(a: &str) {{}}
                     fn f(a: &'static String, b: &'static str, mut d: S<bool>) -> &'static str {{
                         {body} b
@@ -2386,11 +2391,55 @@ mod tests {
     }
 
     #[test]
-    fn when_resolve_with_number_known_later_beside_expected_type_then_returns_that_type_argument() {
+    fn when_resolve_with_call_assigned_to_part_of_tuple_then_returns_it_as_the_type_of_the_part() {
+        let cases = [
+            (
+                "let c: &u8; (c, i) = (o(), 2);",
+                "let c: &u8; (c, i) = (o::<u8>(), 2);",
+            ),
+            (
+                "let c: &u8; (c, i) = (q(d), 2);",
+                "let c: &u8; (c, i) = (&**q(d), 2);",
+            ),
+            (
+                "let c: &u8; (c, i) = (s.r(), 2);",
+                "let c: &u8; (c, i) = (&*s.r(), 2);",
+            ),
+            (
+                "let c: S; (c, i) = (1u8.into(), 2);",
+                "let c: S; (c, i) = (S::from(1u8), 2);",
+            ),
+            (
+                "let c; (c, i) = ((1u8, 2u8), 2);",
+                "let c: (u8, u8); (c, i) = ((1u8, 2u8), 2);",
+            ),
+        ];
+        for (body, explicit) in cases {
+            let [found, expected] = [body, explicit].map(|body| {
+                let source = format!(
+                    "struct S {{ b: u8 }}
+                    impl S {{ fn r(&mut self) -> &mut u8 {{ &mut self.b }} }}
+                    impl From<u8> for S {{ fn from(b: u8) -> S {{ S {{ b }} }} }}
+                    fn o<'a, T>() -> &'a T {{ panic!() }}
+                    fn q<T>(a: &Box<T>) -> &Box<T> {{ a }}
+                    fn f(d: &Box<u8>, mut s: S, mut i: u8) {{ {body} }}"
+                );
+                resolve(&parse(0, &source).unwrap().items.into()).unwrap()
+            });
+            assert_eq!(found.functions.last(), expected.functions.last(), "{body}");
+        }
+    }
+
+    #[test]
+    fn when_resolve_with_type_known_later_beside_expected_type_then_returns_that_type_argument() {
         let cases = [
             (
                 "let c: (u8, &str) = S { b: 1 }.p(a);",
                 "let c: (u8, &str) = S { b: 1 }.p::<&str>(a);",
+            ),
+            (
+                "let c: (_, &str) = S { b: 1u8 }.p(a);",
+                "let c: (_, &str) = S { b: 1u8 }.p::<&str>(a);",
             ),
             (
                 "let mut c = vec![(1, b)]; c.push(S { b: 1u8 }.p(a));",
@@ -2466,6 +2515,7 @@ mod tests {
             "g(if true { None } else { Some(a) })",
             "g({ let c = 1u8; let d: u8 = c; Some(a) })",
             "g(match b { None => Some(a), _ => b })",
+            "vec![\"\"] == vec![a]",
             "S { c: Some(a) } == S { c: b }",
             "E::A(Some(a)) == E::A(b)",
             "let c: Option<Option<&'static str>> = Some(Some(a)); true",
