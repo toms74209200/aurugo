@@ -27,7 +27,7 @@ struct Index {
 
 impl Index {
     fn calls(&self) -> bool {
-        !self.lifted.before.is_empty() || self.lifted.value.calls()
+        !self.lifted.before.is_empty() || self.lifted.value.runs_before_indexes()
     }
 }
 
@@ -36,7 +36,8 @@ impl Evaluated<'_> {
         match self {
             Evaluated::Field(..) | Evaluated::Unboxed(_) => false,
             Evaluated::Element(index) => index.calls(),
-            Evaluated::Part(cut) => cut.ends().iter().any(Index::calls),
+            Evaluated::Part(Cut::From(start)) => start.calls() || start.lifted.value.has_effect(),
+            Evaluated::Part(Cut::Between(ends, _)) => ends.iter().any(Index::calls),
         }
     }
 }
@@ -58,7 +59,7 @@ impl Settled<'_> {
     fn is_in_place(&self) -> bool {
         match self {
             Settled::Field(field, _) => field.storage == Storage::Direct,
-            Settled::Element(index) => !index.calls(),
+            Settled::Element(index) => !index.runs_before_indexes(),
             Settled::Part(_) => false,
             Settled::Unboxed(_) => true,
         }
@@ -422,7 +423,7 @@ impl Lowering<'_, '_> {
         before_next: Vec<go::Statement>,
         next: impl IntoIterator<Item = &'b go::Expr>,
     ) -> Reached<'a> {
-        let calls = next.into_iter().any(go::Expr::calls);
+        let calls = next.into_iter().any(go::Expr::runs_before_indexes);
         let last_call = match !before_next.is_empty() || calls {
             true => Some(steps.len()),
             false => steps.iter().rposition(Evaluated::calls),

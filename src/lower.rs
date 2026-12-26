@@ -926,7 +926,7 @@ impl Lowering<'_, '_> {
         let lifted: Vec<_> = lifted.collect();
         let last_call = lifted
             .iter()
-            .rposition(|(_, lifted, _)| lifted.value.calls());
+            .rposition(|(_, lifted, _)| lifted.value.runs_before_indexes());
         let last_call = last_call.unwrap_or(0);
         let last_shared = lifted
             .iter()
@@ -1063,7 +1063,7 @@ impl Lowering<'_, '_> {
         };
         let read_at = self.changes.now();
         let right = self.value(right);
-        let lifted = match right.value.calls() {
+        let lifted = match right.value.runs_before_indexes() {
             true => self.before_call(lifted),
             false => lifted,
         };

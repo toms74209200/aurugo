@@ -22,7 +22,13 @@ impl Lowering<'_, '_> {
     ) -> Lifted {
         let helper = match (of, cut) {
             (PartOf::Elements, Cut::From(start)) => {
-                let (before, [receiver, start]) = self.pair(receiver, start);
+                let (before, [value, start]) = self.pair(receiver, start);
+                let lifted = Lifted { before, value };
+                let lifted = match start.has_effect() {
+                    true => self.before_call(lifted),
+                    false => lifted,
+                };
+                let (before, receiver) = (lifted.before, lifted.value);
                 let value = go::Expr::Rest {
                     receiver: Box::new(receiver),
                     start: Box::new(self.index(start)),
@@ -157,6 +163,21 @@ mod tests {
                 slices.Reverse(w[a][G(1):])",
             ),
             (
+                "w[a][v[0]..].reverse();",
+                "_ = w[a]
+                slices.Reverse(w[a][v[0]:])",
+            ),
+            (
+                "w[a].push(v[1..].len());",
+                "_ = w[a]
+                w[a] = append(w[a], uint(len(v[1:])))",
+            ),
+            (
+                "v[v[1..].len()] = g(1);",
+                "var value uint = G(1)
+                v[uint(len(v[1:]))] = value",
+            ),
+            (
                 "v[..2][0] = g(1);",
                 "var value uint = G(1)
                 sliceOf(v, 0, 2)[0] = value",
@@ -211,6 +232,15 @@ mod tests {
             ("&w[a..][0][g(b)..]", "elementAt(w[a:], 0)[G(b):]"),
             ("h(&v[a..], g(b))", "H(sliceFrom(v, a), G(b))"),
             ("h(&v[a..b], g(b))", "H(sliceOf(v, a, b), G(b))"),
+            (
+                "h(&w[b], v[a..].len())",
+                "H(elementAt(w, b), uint(len(v[a:])))",
+            ),
+            (
+                "h(v, w[a].len() + v[a..].len())",
+                "H(v, add(uint(len(elementAt(w, a))), uint(len(v[a:]))))",
+            ),
+            ("&w[a][w[b].len()..]", "elementAt(w, a)[uint(len(w[b])):]"),
         ];
         for (value, expected) in cases {
             let source = format!(

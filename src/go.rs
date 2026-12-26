@@ -3816,6 +3816,10 @@ impl Expr {
         })
     }
 
+    pub(crate) fn runs_before_indexes(&self) -> bool {
+        self.calls() || self.any(&|part| matches!(part, Expr::Rest { .. }))
+    }
+
     pub(crate) fn checks_outside_calls(&self) -> Vec<HelperName> {
         match self {
             Expr::Index { .. } => vec![HelperName::ElementAt],
