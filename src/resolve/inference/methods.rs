@@ -14,13 +14,14 @@ use crate::program::{
 use crate::resolve::generics::LibraryTrait;
 use crate::resolve::inference::fitting::Fit;
 use crate::resolve::inference::postponed::Postponed;
-use crate::resolve::inference::references::{Holding, kept};
+use crate::resolve::inference::references::{Holding, OpenKind, kept};
 use crate::resolve::inference::statements::{End, Evaluated};
 use crate::resolve::inference::unsettled::Unsettled;
-use crate::resolve::inference::{Inference, MethodOf, Obligation, OpenExpr, str_method};
+use crate::resolve::inference::{Inference, MethodOf, Obligation, OpenExpr};
 use crate::resolve::unknowns::{Inferred, Mismatch, Origin, Slot, Steps, Unknown, Value};
 use crate::resolve::{Associated, Belonging, CalledFunction, Inside, Method, Types};
 use crate::syntax;
+use crate::texts;
 use crate::vectors;
 
 pub(super) struct Sought {
@@ -123,6 +124,18 @@ enum MethodOfPrimitive {
     Char(chars::Declared),
 }
 
+pub(super) fn shown(value: OpenExpr) -> OpenKind {
+    Kind::Formatted(Message {
+        arguments: vec![value],
+        pieces: vec![Piece::Argument {
+            id: ArgumentId(0),
+            presentation: Presentation::Display,
+            padding: None,
+            precision: None,
+        }],
+    })
+}
+
 impl From<OpenExpr> for Evaluated {
     fn from(value: OpenExpr) -> Self {
         Evaluated {
@@ -187,7 +200,7 @@ impl<'a> Inference<'a> {
             return Err(Error { line, reason });
         }
         let receiver = match (&written, name, arguments) {
-            (None, "clone" | "into", []) => self.behind(receiver),
+            (None, "clone" | "to_owned" | "into", []) => self.behind(receiver),
             (None, "into_iter", []) => self.behind_boxes(0, receiver.itself()),
             _ => self.innermost(receiver.itself()),
         };
@@ -240,18 +253,6 @@ impl<'a> Inference<'a> {
             place.ok_or_else(|| unsupported("target of the method"))
         };
         let open = |slot| Inferred::Value(Value::Open(slot));
-        let shown = |value| {
-            let id = ArgumentId(0);
-            Kind::Formatted(Message {
-                arguments: vec![value],
-                pieces: vec![Piece::Argument {
-                    id,
-                    presentation: Presentation::Display,
-                    padding: None,
-                    precision: None,
-                }],
-            })
-        };
         let name = method.name.text.as_str();
         if let ("into", [], Some(expected)) = (name, arguments, expected)
             && let Inferred::Value(Value::Defined(id, _)) = self.unknowns.found(expected)
@@ -272,6 +273,7 @@ impl<'a> Inference<'a> {
                 return Ok(called.into());
             }
             (_, "clone", []) => return Ok(self.cloned(line, receiver).into()),
+            (_, "to_owned", []) => return Ok(self.owned(line, receiver).into()),
             (Value::String, "push_str", [text]) => {
                 let place = changed(self, receiver)?;
                 let expected = self.unknowns.reference(line, Inferred::Value(Value::Str));
@@ -307,16 +309,13 @@ impl<'a> Inference<'a> {
                 let value = Expr { ty, kind };
                 return Ok(Statement::Assign { place, value }.into());
             }
-            (Value::Str | Value::String, name, arguments) => {
-                let Some((method, result)) = str_method(name) else {
-                    return Err(unsupported("method of a string"));
-                };
-                if !arguments.is_empty() {
-                    return Err(unsupported("number of arguments for"));
-                }
-                let receiver = Box::new(receiver);
-                let kind = Kind::StrMethod { method, receiver };
-                (Returned::Value(result), kind)
+            (Value::String, _, _) => {
+                let receiver = (receiver, texts::Receiver::String);
+                return self.method_of_text(&method.name, receiver, arguments);
+            }
+            (Value::Str, _, _) => {
+                let receiver = (receiver, texts::Receiver::Str);
+                return self.method_of_text(&method.name, receiver, arguments);
             }
             (Value::Char | Value::Integer(Integer::U8), name, [])
                 if let Some(case) = Case::made(name) =>
@@ -723,7 +722,7 @@ impl<'a> Inference<'a> {
         }
     }
 
-    fn cloned(&mut self, line: usize, receiver: OpenExpr) -> OpenExpr {
+    pub(super) fn cloned(&mut self, line: usize, receiver: OpenExpr) -> OpenExpr {
         let ty = match self.unknowns.found(receiver.ty) {
             Inferred::Reference(to) if let Some(to) = self.unknowns.sized(to) => {
                 let Steps { value, .. } = self.unknowns.steps(to);
@@ -1196,30 +1195,33 @@ mod tests {
 
     #[test]
     fn when_method_by_name_with_clone_of_the_library_then_returns_the_first_that_rust_tries() {
-        let program = |name| Some(Invoked::Plain(ExportedName::from(name)));
         let cases = [
-            ("self", "a: S", "a.clone()", program("Clone")),
-            ("self", "a: &S", "a.clone()", None),
-            ("self", "a: &S", "(*a).clone()", program("Clone")),
-            ("self", "a: S", "(&a).clone()", None),
-            ("self", "a: &mut S", "a.clone()", program("Clone")),
-            ("&self", "a: &mut S", "a.clone()", program("Clone")),
-            ("&mut self", "mut a: S", "a.clone()", None),
-            ("&mut self", "a: &mut S", "a.clone()", program("Clone")),
-            ("&mut self", "a: &mut S", "(*a).clone()", None),
-            ("self", "a: Vec<&S>", "a[0].clone()", None),
+            ("self", "a: S", "a.clone()", true),
+            ("self", "a: &S", "a.clone()", false),
+            ("self", "a: &S", "(*a).clone()", true),
+            ("self", "a: S", "(&a).clone()", false),
+            ("self", "a: &mut S", "a.clone()", true),
+            ("&self", "a: &mut S", "a.clone()", true),
+            ("&mut self", "mut a: S", "a.clone()", false),
+            ("&mut self", "a: &mut S", "a.clone()", true),
+            ("&mut self", "a: &mut S", "(*a).clone()", false),
+            ("self", "a: Vec<&S>", "a[0].clone()", false),
             (
                 "&self",
                 "a: Vec<Option<&S>>",
                 "match a[0].as_ref() { Some(b) => { b.clone(); } None => {} }",
-                None,
+                false,
             ),
-            ("&mut self", "mut a: R", "a.clone()", program("Clone")),
+            ("&mut self", "mut a: R", "a.clone()", true),
         ];
-        for (receiver, parameter, body, expected) in cases {
+        let names = ["clone", "to_owned"].into_iter();
+        let cases = names.flat_map(|name| cases.iter().map(move |case| (name, case)));
+        for (name, (receiver, parameter, body, is_of_program)) in cases {
+            let expected = is_of_program.then(|| Invoked::Plain(ExportedName::from(name)));
+            let body = body.replace("clone", name);
             let source = format!(
-                "#[derive(Clone)] struct S; struct R; trait T {{ fn clone({receiver}); }}
-                impl T for S {{ fn clone({receiver}) {{}} }} impl T for R {{ fn clone({receiver}) {{}} }}
+                "#[derive(Clone)] struct S; struct R; trait T {{ fn {name}({receiver}); }}
+                impl T for S {{ fn {name}({receiver}) {{}} }} impl T for R {{ fn {name}({receiver}) {{}} }}
                 fn f({parameter}) {{ {body}; }}"
             );
             let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
@@ -1246,7 +1248,6 @@ mod tests {
         let (compared, ordered) = ("PartialEq", "PartialEq, PartialOrd");
         let every = "PartialEq, Eq, PartialOrd, Ord";
         let cases = [
-            ("to_owned", "Clone", ["&mut self", "&self"]),
             ("eq", compared, ["&mut self", "&self"]),
             ("ne", compared, ["&mut self", "&self"]),
             ("partial_cmp", ordered, ["&mut self", "&self"]),
@@ -1283,7 +1284,6 @@ mod tests {
     fn when_method_by_name_with_the_library_beside_a_trait_then_returns_what_is_not_supported() {
         let choice = Some("choice between impls with the method");
         let of_struct = Some("method of a struct");
-        let of_object = Some("method of a dyn value");
         let cases = [
             ("clone_from", "a: &mut S", of_struct),
             ("clone_from", "a: S", None),
@@ -1291,7 +1291,7 @@ mod tests {
             ("try_into", "a: S", of_struct),
             ("clone", "a: &dyn T", None),
             ("to_owned", "a: &dyn T", None),
-            ("to_owned", "a: &Box<dyn T>", of_object),
+            ("to_owned", "a: &Box<dyn T>", None),
             ("clone", "a: Box<dyn T>", None),
             ("into", "a: &dyn T", None),
             ("into", "a: Box<dyn T>", Some("method of a Box")),

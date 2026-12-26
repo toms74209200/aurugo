@@ -80,7 +80,7 @@ fn of_reference_to_box(value: &Box<dyn Copied>) -> i32 {
     let same = value.clone();
     let also: &Box<dyn Copied> = same.clone();
     let direct = (*value).clone() + (**value).into();
-    direct + of_reference(&**also) + of_reference(same.as_ref())
+    direct + of_reference(&**also) + of_reference(same.as_ref()) + of_reference(value.to_owned().as_ref())
 }
 
 fn of_struct(value: Box<Large>) -> i32 {

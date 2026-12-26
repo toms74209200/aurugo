@@ -300,6 +300,14 @@ names_of_go!(
         TextOf "textOf",
         TextThrough "textThrough",
         CheckEdge "checkEdge",
+        IsCharBoundary "isCharBoundary",
+        RepeatText "repeatText",
+        PopChar "popChar",
+        RemoveChar "removeChar",
+        InsertText "insertText",
+        TruncateText "truncateText",
+        IsAsciiText "isASCIIText",
+        EqualTextsIgnoringAsciiCase "equalTextsIgnoringASCIICase",
         GetElement "getElement",
         LastElement "lastElement",
         ContainsElement "containsElement",
@@ -468,6 +476,14 @@ impl HelperName {
             | HelperName::TextOf
             | HelperName::TextThrough
             | HelperName::CheckEdge
+            | HelperName::IsCharBoundary
+            | HelperName::RepeatText
+            | HelperName::PopChar
+            | HelperName::RemoveChar
+            | HelperName::InsertText
+            | HelperName::TruncateText
+            | HelperName::IsAsciiText
+            | HelperName::EqualTextsIgnoringAsciiCase
             | HelperName::GetElement
             | HelperName::LastElement
             | HelperName::ContainsElement
@@ -615,7 +631,15 @@ impl HelperName {
             HelperName::TextOf => &[HelperName::CheckEdge],
             HelperName::TextThrough => &[HelperName::CheckEdge, HelperName::TextOf],
             HelperName::CheckEdge => &[HelperName::DebugChar],
+            HelperName::RemoveChar => &[HelperName::TextFrom],
+            HelperName::InsertText => &[HelperName::IsCharBoundary],
+            HelperName::TruncateText => &[HelperName::IsCharBoundary],
+            HelperName::EqualTextsIgnoringAsciiCase => &[HelperName::EqualIgnoringAsciiCase],
             HelperName::Add
+            | HelperName::IsCharBoundary
+            | HelperName::RepeatText
+            | HelperName::PopChar
+            | HelperName::IsAsciiText
             | HelperName::Sub
             | HelperName::Mul
             | HelperName::Div

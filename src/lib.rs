@@ -24,6 +24,7 @@ mod sizes;
 mod sources;
 mod spelling;
 mod syntax;
+mod texts;
 mod vectors;
 
 use error::Error;

@@ -507,13 +507,6 @@ pub(crate) struct FunctionId(pub(crate) usize);
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(crate) struct ParameterId(pub(crate) usize);
 
-#[derive(Debug, Clone, PartialEq)]
-pub(crate) enum StrMethod {
-    Len,
-    IsEmpty,
-    ToString,
-}
-
 #[derive(Debug, PartialEq)]
 pub(crate) enum Lookup {
     Element,
@@ -900,10 +893,6 @@ pub(crate) enum Kind<T, I = Integer> {
         base: Base<T, I>,
     },
     Constructed(Constructed<Box<Expr<T, I>>, T>),
-    StrMethod {
-        method: StrMethod,
-        receiver: Box<Expr<T, I>>,
-    },
     Formatted(Message<T, I>),
     Clone(Box<Expr<T, I>>),
     Object {
@@ -2025,9 +2014,6 @@ impl<T, I> Expr<T, I> {
             | Kind::ExitCode(operand)
             | Kind::Reserved(operand)
             | Kind::Object { value: operand, .. }
-            | Kind::StrMethod {
-                receiver: operand, ..
-            }
             | Kind::Is {
                 receiver: operand, ..
             }
@@ -2219,10 +2205,6 @@ impl<T, I> Expr<T, I> {
             Kind::Constructed(constructed) => Kind::Constructed(
                 constructed.map(|payload| Box::new(payload.map(ty, integer, read)), ty),
             ),
-            Kind::StrMethod { method, receiver } => Kind::StrMethod {
-                method,
-                receiver: Box::new(receiver.map(ty, integer, read)),
-            },
             Kind::Object { passing, value } => Kind::Object {
                 passing,
                 value: Box::new(value.map(ty, integer, read)),

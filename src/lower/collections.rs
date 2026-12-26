@@ -17,7 +17,7 @@ pub(super) fn values<'a, Alone, With, WithTwo>(
 
 pub(super) fn names_place_twice<A>(method: &Changing<A>) -> bool {
     match method {
-        Changing::Alone(changing::Alone::ToAscii(_))
+        Changing::Alone(changing::Alone::ToAscii(_) | changing::Alone::TextToAscii(_))
         | Changing::With(
             changing::With::Push | changing::With::Extend | changing::With::ExtendCloned,
             _,
@@ -26,12 +26,16 @@ pub(super) fn names_place_twice<A>(method: &Changing<A>) -> bool {
         | Changing::With(
             changing::With::DeleteKey
             | changing::With::Truncate
+            | changing::With::TruncateText
             | changing::With::Append
             | changing::With::Retain,
             _,
         )
         | Changing::WithTwo(
-            changing::WithTwo::SetValue | changing::WithTwo::Insert | changing::WithTwo::Swap,
+            changing::WithTwo::SetValue
+            | changing::WithTwo::Insert
+            | changing::WithTwo::InsertText
+            | changing::WithTwo::Swap,
             _,
         ) => false,
     }
@@ -68,13 +72,18 @@ impl Lowering<'_, '_> {
                         return Lifted { before, value };
                     }
                     reading::With::JoinTexts => {
-                        let value = self.texts_joined(receiver, argument);
+                        let joined = vec![receiver, argument];
+                        let value = self.of_strings(go::StringsFunction::Join, joined);
                         return Lifted { before, value };
                     }
                     reading::With::JoinSlices => {
                         let joined =
                             self.helped(HelperName::JoinSlices, None, vec![receiver, argument]);
                         let value = self.support.cloned_elements(result, joined);
+                        return Lifted { before, value };
+                    }
+                    reading::With::OfText(method) => {
+                        let value = self.read_text_with(method, receiver, argument);
                         return Lifted { before, value };
                     }
                     reading::With::Element => HelperName::GetElement,
@@ -110,7 +119,10 @@ impl Lowering<'_, '_> {
             reading::Alone::First => self.helped(HelperName::GetElement, None, vec![value, zero]),
             reading::Alone::Last => self.helped(HelperName::LastElement, None, vec![value]),
             reading::Alone::ToVec => self.support.cloned(result, value),
-            reading::Alone::ConcatTexts => self.texts_joined(value, go::Expr::Text(String::new())),
+            reading::Alone::ConcatTexts => {
+                let joined = vec![value, go::Expr::Text(String::new())];
+                self.of_strings(go::StringsFunction::Join, joined)
+            }
             reading::Alone::ConcatSlices => {
                 self.support.packages.insert(Package::Slices);
                 let callee = go::Callee::ConcatSlices;
@@ -118,14 +130,7 @@ impl Lowering<'_, '_> {
                 let joined = go::Expr::Call { callee, arguments };
                 self.support.cloned_elements(result, joined)
             }
-        }
-    }
-
-    fn texts_joined(&mut self, texts: go::Expr, separator: go::Expr) -> go::Expr {
-        self.support.packages.insert(Package::Strings);
-        go::Expr::Call {
-            callee: go::Callee::JoinTexts,
-            arguments: vec![texts, separator],
+            reading::Alone::OfText(method) => self.read_text_alone(method, value),
         }
     }
 
@@ -188,6 +193,10 @@ impl Lowering<'_, '_> {
                 place,
                 value: self.helped(to_ascii(case), None, vec![read]),
             },
+            Changing::Alone(changing::Alone::TextToAscii(case)) => go::Statement::Assign {
+                place,
+                value: self.text_to_ascii(case, read),
+            },
             Changing::Alone(changing::Alone::Reverse) => {
                 self.support.packages.insert(Package::Slices);
                 go::Statement::Call {
@@ -198,6 +207,14 @@ impl Lowering<'_, '_> {
             Changing::With(changing::With::Truncate, (_, count)) => {
                 self.called(HelperName::TruncateSlice, vec![read.address(), count])
             }
+            Changing::With(changing::With::TruncateText, (_, length)) => {
+                self.called(HelperName::TruncateText, vec![read.address(), length])
+            }
+            Changing::WithTwo(changing::WithTwo::InsertText, [(_, index), (_, inserted)]) => self
+                .called(
+                    HelperName::InsertText,
+                    vec![read.address(), index, inserted],
+                ),
             Changing::WithTwo(changing::WithTwo::Insert, [(_, index), (ty, value)]) => {
                 let arguments = vec![read.address(), index, self.generic(ty, value)];
                 self.called(HelperName::InsertElement, arguments)
@@ -242,6 +259,10 @@ impl Lowering<'_, '_> {
         let read = go::Expr::from(place);
         let (helper, arguments) = match method {
             Taking::Alone(taking::Alone::Last) => (HelperName::PopLast, vec![read.address()]),
+            Taking::Alone(taking::Alone::LastChar) => (HelperName::PopChar, vec![read.address()]),
+            Taking::With(taking::With::Char, (_, index)) => {
+                (HelperName::RemoveChar, vec![read.address(), index])
+            }
             Taking::With(taking::With::Entry, (ty, key)) => {
                 (HelperName::RemoveKey, vec![read, self.generic(ty, key)])
             }

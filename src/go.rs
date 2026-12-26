@@ -479,6 +479,8 @@ pub(crate) enum Expr {
     Formatted(Vec<Format>),
     DebugFormat(Box<DebugFormat>),
     Item(ExportedName),
+    Unicode(UnicodeFunction),
+    Helper(HelperName),
     Closure(Closure),
 }
 
@@ -567,7 +569,7 @@ pub(crate) enum Callee {
     Reverse,
     Contains,
     ConcatSlices,
-    JoinTexts,
+    Strings(StringsFunction),
     Math(MathFunction),
     Unicode(UnicodeFunction),
     Sprint,
@@ -593,8 +595,19 @@ pub(crate) enum BitsFunction {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum StringsFunction {
+    Join,
+    TrimSpace,
+    TrimLeftFunc,
+    TrimRightFunc,
+    Map,
+    Repeat,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) enum UnicodeFunction {
     IsControl,
+    IsSpace,
     IsSurrogate,
     LengthInUtf8,
     LengthInUtf16,
@@ -603,7 +616,7 @@ pub(crate) enum UnicodeFunction {
 impl UnicodeFunction {
     pub(crate) fn package(self) -> Package {
         match self {
-            UnicodeFunction::IsControl => Package::Unicode,
+            UnicodeFunction::IsControl | UnicodeFunction::IsSpace => Package::Unicode,
             UnicodeFunction::LengthInUtf8 => Package::Utf8,
             UnicodeFunction::IsSurrogate | UnicodeFunction::LengthInUtf16 => Package::Utf16,
         }
@@ -1236,6 +1249,18 @@ impl Display for Struct<'_> {
     }
 }
 
+impl Display for UnicodeFunction {
+    fn fmt(&self, f: &mut Formatter<'_>) -> Result {
+        let name = match self {
+            UnicodeFunction::IsControl => "IsControl",
+            UnicodeFunction::IsSpace => "IsSpace",
+            UnicodeFunction::IsSurrogate => "IsSurrogate",
+            UnicodeFunction::LengthInUtf8 | UnicodeFunction::LengthInUtf16 => "RuneLen",
+        };
+        write!(f, "{}.{name}", self.package())
+    }
+}
+
 impl Callee {
     fn is_function(&self) -> bool {
         match self {
@@ -1249,6 +1274,7 @@ impl Callee {
             | Callee::Delete
             | Callee::Repeat
             | Callee::Reverse
+            | Callee::Strings(StringsFunction::Repeat)
             | Callee::Sprint
             | Callee::Derived { .. } => true,
             Callee::Len
@@ -1265,7 +1291,13 @@ impl Callee {
             | Callee::Make(_)
             | Callee::Contains
             | Callee::ConcatSlices
-            | Callee::JoinTexts => false,
+            | Callee::Strings(
+                StringsFunction::Join
+                | StringsFunction::TrimSpace
+                | StringsFunction::TrimLeftFunc
+                | StringsFunction::TrimRightFunc
+                | StringsFunction::Map,
+            ) => false,
         }
     }
 }
@@ -1309,7 +1341,17 @@ impl Callee {
             Callee::Reverse => write!(f, "{}.Reverse", Package::Slices),
             Callee::Contains => write!(f, "{}.Contains", Package::Slices),
             Callee::ConcatSlices => write!(f, "{}.Concat", Package::Slices),
-            Callee::JoinTexts => write!(f, "{}.Join", Package::Strings),
+            Callee::Strings(function) => {
+                let name = match function {
+                    StringsFunction::Join => "Join",
+                    StringsFunction::TrimSpace => "TrimSpace",
+                    StringsFunction::TrimLeftFunc => "TrimLeftFunc",
+                    StringsFunction::TrimRightFunc => "TrimRightFunc",
+                    StringsFunction::Map => "Map",
+                    StringsFunction::Repeat => "Repeat",
+                };
+                write!(f, "{}.{name}", Package::Strings)
+            }
             Callee::Math(function) => {
                 let name = match function {
                     MathFunction::Mod => "Mod",
@@ -1333,14 +1375,7 @@ impl Callee {
                 };
                 write!(f, "{}.{name}", Package::Math)
             }
-            Callee::Unicode(function) => {
-                let name = match function {
-                    UnicodeFunction::IsControl => "IsControl",
-                    UnicodeFunction::IsSurrogate => "IsSurrogate",
-                    UnicodeFunction::LengthInUtf8 | UnicodeFunction::LengthInUtf16 => "RuneLen",
-                };
-                write!(f, "{}.{name}", function.package())
-            }
+            Callee::Unicode(function) => write!(f, "{function}"),
             Callee::Sprint => write!(f, "{}.Sprint", Package::Fmt),
             Callee::Derived { derived, by } => f.write_str(&by.of_function(*derived)),
             Callee::Conversion(
@@ -1413,6 +1448,10 @@ impl HelperName {
             HelperName::EscapeChar | HelperName::InsertElement | HelperName::RemoveElement => {
                 "\nimport (\n\t\"fmt\"\n\t\"slices\"\n)\n"
             }
+            HelperName::IsCharBoundary | HelperName::PopChar | HelperName::RemoveChar => {
+                "\nimport \"unicode/utf8\"\n"
+            }
+            HelperName::RepeatText => "\nimport (\n\t\"math\"\n\t\"strings\"\n)\n",
             _ => "",
         }
     }
@@ -2060,6 +2099,94 @@ impl HelperName {
 	inside, size := utf8.DecodeRuneInString(text[first:])
 	shown := debugChar(inside, debugFormat{})
 	panic(fmt.Sprintf("%s byte index %d is not a char boundary; it is inside %s (bytes %d..%d of string)", edge, index, shown, first, first+uint(size)))
+}"#,
+            ),
+            HelperName::IsCharBoundary => (
+                "returns whether a char starts at the index or the text ends there.",
+                r#"(text string, index uint) bool {
+	count := uint(len(text))
+	return index == count || index < count && utf8.RuneStart(text[index])
+}"#,
+            ),
+            HelperName::RepeatText => (
+                "returns the text count times in a row, or panics if the result is too long.",
+                r#"(text string, count uint) string {
+	if text == "" {
+		return ""
+	}
+	if count > math.MaxInt/uint(len(text)) {
+		panic("capacity overflow")
+	}
+	return strings.Repeat(text, int(count))
+}"#,
+            ),
+            HelperName::PopChar => (
+                "removes the last char and returns it, or None if there is none.",
+                r#"(text *string) Option[rune] {
+	if *text == "" {
+		return None[rune]()
+	}
+	last, size := utf8.DecodeLastRuneInString(*text)
+	*text = (*text)[:len(*text)-size]
+	return Some(last)
+}"#,
+            ),
+            HelperName::RemoveChar => (
+                "removes the char at the index and returns it, or panics as Rust does.",
+                r#"(text *string, index uint) rune {
+	rest := textFrom(*text, index)
+	if rest == "" {
+		panic("cannot remove a char from the end of a string")
+	}
+	removed, size := utf8.DecodeRuneInString(rest)
+	*text = (*text)[:index] + rest[size:]
+	return removed
+}"#,
+            ),
+            HelperName::InsertText => (
+                "inserts a text at the index, or panics if no char starts or ends there.",
+                r#"(text *string, index uint, inserted string) {
+	if !isCharBoundary(*text, index) {
+		panic("assertion failed: self.is_char_boundary(idx)")
+	}
+	*text = (*text)[:index] + inserted + (*text)[index:]
+}"#,
+            ),
+            HelperName::TruncateText => (
+                "shortens a longer text to the length, or panics if that is inside a char.",
+                r#"(text *string, length uint) {
+	if length > uint(len(*text)) {
+		return
+	}
+	if !isCharBoundary(*text, length) {
+		panic("assertion failed: self.is_char_boundary(new_len)")
+	}
+	*text = (*text)[:length]
+}"#,
+            ),
+            HelperName::IsAsciiText => (
+                "reports whether every char of the text is in ASCII.",
+                r#"(text string) bool {
+	for _, c := range text {
+		if c > '\x7f' {
+			return false
+		}
+	}
+	return true
+}"#,
+            ),
+            HelperName::EqualTextsIgnoringAsciiCase => (
+                "reports whether the texts are equal, where the case of ASCII letters makes no difference.",
+                r#"(a, b string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for index := range len(a) {
+		if !equalIgnoringASCIICase(a[index], b[index]) {
+			return false
+		}
+	}
+	return true
 }"#,
             ),
             HelperName::GetElement => (
@@ -3869,6 +3996,8 @@ impl Expr {
             | Expr::Formatted(_)
             | Expr::DebugFormat(_)
             | Expr::Item(_)
+            | Expr::Unicode(_)
+            | Expr::Helper(_)
             | Expr::Closure(_)
             | Expr::Call { .. } => self,
             Expr::Not(inside) => Expr::Not(changed(inside)),
@@ -4040,6 +4169,12 @@ impl Expr {
                         callee: Callee::Conversion(_) | Callee::Len | Callee::Extreme(_),
                         ..
                     }
+            ) || matches!(
+                part,
+                Expr::Call {
+                    callee: Callee::Conversion(Type::Slice(_)),
+                    ..
+                }
             )
         })
     }
@@ -4069,6 +4204,8 @@ impl Expr {
             | Expr::Constant(_)
             | Expr::Function { .. }
             | Expr::Item(_)
+            | Expr::Unicode(_)
+            | Expr::Helper(_)
             | Expr::Closure(_) => Vec::new(),
             Expr::Not(inside)
             | Expr::Complement(inside)
@@ -4150,6 +4287,8 @@ impl Expr {
             | Expr::Formatted(_)
             | Expr::DebugFormat(_)
             | Expr::Item(_)
+            | Expr::Unicode(_)
+            | Expr::Helper(_)
             | Expr::Closure(_) => Precedence::Primary,
         }
     }
@@ -4319,6 +4458,8 @@ impl Expr {
                 pointer.write(f, Precedence::Unary, Depth::OUTSIDE, place)
             }
             Expr::Constant(name) | Expr::Item(name) => write!(f, "{name}"),
+            Expr::Unicode(function) => write!(f, "{function}"),
+            Expr::Helper(helper) => write!(f, "{helper}"),
             Expr::Closure(closure) => closure.fmt(f),
             Expr::Function { derived, by } => f.write_str(&by.of_function(*derived)),
             Expr::Not(operand) => {
@@ -6024,6 +6165,17 @@ func F() {
             (HelperName::TextOf, "textOf"),
             (HelperName::TextThrough, "textThrough"),
             (HelperName::CheckEdge, "checkEdge"),
+            (HelperName::IsCharBoundary, "isCharBoundary"),
+            (HelperName::RepeatText, "repeatText"),
+            (HelperName::PopChar, "popChar"),
+            (HelperName::RemoveChar, "removeChar"),
+            (HelperName::InsertText, "insertText"),
+            (HelperName::TruncateText, "truncateText"),
+            (HelperName::IsAsciiText, "isASCIIText"),
+            (
+                HelperName::EqualTextsIgnoringAsciiCase,
+                "equalTextsIgnoringASCIICase",
+            ),
             (HelperName::GetElement, "getElement"),
             (HelperName::LastElement, "lastElement"),
             (HelperName::ContainsElement, "containsElement"),
@@ -6162,6 +6314,13 @@ func F() {
             ),
             (HelperName::ValuesOf, "\nimport \"iter\"\n"),
             (HelperName::IsInRanges, "\nimport \"slices\"\n"),
+            (HelperName::IsCharBoundary, "\nimport \"unicode/utf8\"\n"),
+            (
+                HelperName::RepeatText,
+                "\nimport (\n\t\"math\"\n\t\"strings\"\n)\n",
+            ),
+            (HelperName::PopChar, "\nimport \"unicode/utf8\"\n"),
+            (HelperName::RemoveChar, "\nimport \"unicode/utf8\"\n"),
             (
                 HelperName::RuneFrom,
                 "\nimport (\n\t\"unicode\"\n\t\"unicode/utf16\"\n)\n",

@@ -26,6 +26,8 @@ impl<P, R> Called<P, R> {
 }
 
 pub(crate) mod reading {
+    use crate::texts;
+
     #[derive(Debug, Clone, Copy, PartialEq)]
     pub(crate) enum Alone {
         Len,
@@ -35,6 +37,7 @@ pub(crate) mod reading {
         ToVec,
         ConcatTexts,
         ConcatSlices,
+        OfText(texts::Alone),
     }
 
     #[derive(Debug, Clone, Copy, PartialEq)]
@@ -45,6 +48,7 @@ pub(crate) mod reading {
         JoinSlices,
         Value,
         HasKey,
+        OfText(texts::With),
     }
 }
 
@@ -54,6 +58,7 @@ pub(crate) mod changing {
     #[derive(Debug, Clone, Copy, PartialEq)]
     pub(crate) enum Alone {
         ToAscii(Case),
+        TextToAscii(Case),
         Reverse,
     }
 
@@ -62,6 +67,7 @@ pub(crate) mod changing {
         Push,
         DeleteKey,
         Truncate,
+        TruncateText,
         Extend,
         ExtendCloned,
         Append,
@@ -72,6 +78,7 @@ pub(crate) mod changing {
     pub(crate) enum WithTwo {
         SetValue,
         Insert,
+        InsertText,
         Swap,
     }
 }
@@ -80,12 +87,14 @@ pub(crate) mod taking {
     #[derive(Debug, Clone, Copy, PartialEq)]
     pub(crate) enum Alone {
         Last,
+        LastChar,
     }
 
     #[derive(Debug, Clone, Copy, PartialEq)]
     pub(crate) enum With {
         Entry,
         Element,
+        Char,
         ElementBySwap,
     }
 

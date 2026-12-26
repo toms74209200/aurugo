@@ -1,0 +1,264 @@
+use crate::chars::Case;
+use crate::go;
+use crate::lower::Lowering;
+use crate::lower::chars::to_ascii;
+use crate::names::{HelperName, Package};
+use crate::primitive::{Equality, Integer, Operator};
+use crate::texts::{Alone, Trimmed, With};
+
+impl Lowering<'_, '_> {
+    pub(super) fn read_text_alone(&mut self, method: Alone, value: go::Expr) -> go::Expr {
+        match method {
+            Alone::Itself => value,
+            Alone::IsEmpty => go::Expr::Binary {
+                operator: Operator::Equality(Equality::Equal),
+                left: Box::new(value),
+                right: Box::new(go::Expr::Text(String::new())),
+            },
+            Alone::Bytes => {
+                let byte = go::Type::Integer(Integer::U8);
+                go::Expr::Call {
+                    callee: go::Callee::Conversion(go::Type::Slice(Box::new(byte))),
+                    arguments: vec![value],
+                }
+            }
+            Alone::Trimmed(Trimmed::BothEnds) => {
+                self.of_strings(go::StringsFunction::TrimSpace, vec![value])
+            }
+            Alone::Trimmed(Trimmed::Start) => {
+                self.without_spaces(go::StringsFunction::TrimLeftFunc, value)
+            }
+            Alone::Trimmed(Trimmed::End) => {
+                self.without_spaces(go::StringsFunction::TrimRightFunc, value)
+            }
+            Alone::IsAscii => self.helped(HelperName::IsAsciiText, None, vec![value]),
+            Alone::ToAscii(case) => self.text_to_ascii(case, value),
+        }
+    }
+
+    fn without_spaces(&mut self, trim: go::StringsFunction, value: go::Expr) -> go::Expr {
+        let is_space = go::UnicodeFunction::IsSpace;
+        self.support.packages.insert(is_space.package());
+        self.of_strings(trim, vec![value, go::Expr::Unicode(is_space)])
+    }
+
+    pub(super) fn read_text_with(
+        &mut self,
+        method: With,
+        text: go::Expr,
+        argument: go::Expr,
+    ) -> go::Expr {
+        match method {
+            With::IsCharBoundary => {
+                self.helped(HelperName::IsCharBoundary, None, vec![text, argument])
+            }
+            With::Repeated => self.repeated(text, argument),
+            With::EqIgnoreAsciiCase => {
+                let helper = HelperName::EqualTextsIgnoringAsciiCase;
+                self.helped(helper, None, vec![text, argument])
+            }
+        }
+    }
+
+    fn repeated(&mut self, text: go::Expr, count: go::Expr) -> go::Expr {
+        let may_be_empty = !matches!(&text, go::Expr::Text(text) if !text.is_empty());
+        let count = match count {
+            go::Expr::Integer { magnitude, .. }
+                if magnitude <= Integer::Isize.largest_on_every_platform() =>
+            {
+                count
+            }
+            count if may_be_empty || count.is_constant() => {
+                return self.helped(HelperName::RepeatText, None, vec![text, count]);
+            }
+            count => go::Expr::Call {
+                callee: go::Callee::Conversion(go::Type::Integer(Integer::Isize)),
+                arguments: vec![count],
+            },
+        };
+        self.of_strings(go::StringsFunction::Repeat, vec![text, count])
+    }
+
+    pub(super) fn text_to_ascii(&mut self, case: Case, text: go::Expr) -> go::Expr {
+        let changed = to_ascii(case);
+        self.support.helpers.insert(changed);
+        let arguments = vec![go::Expr::Helper(changed), text];
+        self.of_strings(go::StringsFunction::Map, arguments)
+    }
+
+    pub(super) fn of_strings(
+        &mut self,
+        function: go::StringsFunction,
+        arguments: Vec<go::Expr>,
+    ) -> go::Expr {
+        self.support.packages.insert(Package::Strings);
+        let callee = go::Callee::Strings(function);
+        go::Expr::Call { callee, arguments }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::lower::lower;
+    use crate::modules::ModuleId;
+    use crate::names::PackageName;
+    use crate::parse::parse;
+    use crate::resolve::resolve;
+    use std::hash::{BuildHasher, RandomState};
+
+    #[test]
+    fn when_read_text_with_each_method_then_returns_the_expression_of_go() {
+        let cases = [
+            ("String", "t.to_owned()", "t"),
+            ("&str", "s.as_str()", "s"),
+            ("&str", "m.as_str()", "*m"),
+            ("&[u8]", "t.as_bytes()", "[]uint8(t)"),
+            ("u8", "t.as_bytes()[i]", "[]uint8(t)[i]"),
+            ("Vec<u8>", "m.to_owned().into_bytes()", "[]uint8(*m)"),
+            (
+                "usize",
+                "\"ab\".as_bytes().len()",
+                "uint(len([]uint8(\"ab\")))",
+            ),
+            (
+                "u8",
+                "\"ab\".as_bytes().len() as u8",
+                "uint8(uint(len([]uint8(\"ab\"))))",
+            ),
+            ("Vec<u8>", "b.to_owned()", "slices.Clone(b)"),
+            ("&str", "t.trim()", "strings.TrimSpace(t)"),
+            (
+                "&str",
+                "m.trim_start()",
+                "strings.TrimLeftFunc(*m, unicode.IsSpace)",
+            ),
+            (
+                "&str",
+                "t[i..].trim_end()",
+                "strings.TrimRightFunc(textFrom(t, i), unicode.IsSpace)",
+            ),
+            ("bool", "t.is_char_boundary(i)", "isCharBoundary(t, i)"),
+            (
+                "bool",
+                "t.is_char_boundary(usize::MAX)",
+                "isCharBoundary(t, math.MaxUint)",
+            ),
+            ("String", "t.repeat(2)", "strings.Repeat(t, 2)"),
+            ("String", "\"\".repeat(2)", "strings.Repeat(\"\", 2)"),
+            (
+                "String",
+                "t.repeat(2_147_483_647)",
+                "strings.Repeat(t, 2147483647)",
+            ),
+            ("String", "\"-\".repeat(i)", "strings.Repeat(\"-\", int(i))"),
+            ("String", "\"-\".repeat(N)", "repeatText(\"-\", N)"),
+            (
+                "String",
+                "\"-\".repeat(usize::MAX)",
+                "repeatText(\"-\", math.MaxUint)",
+            ),
+            (
+                "String",
+                "\"-\".repeat(2_147_483_648)",
+                "repeatText(\"-\", 2147483648)",
+            ),
+            ("String", "\"\".repeat(i)", "repeatText(\"\", i)"),
+            ("String", "t.repeat(i)", "repeatText(t, i)"),
+            ("bool", "t.is_ascii()", "isASCIIText(t)"),
+            (
+                "String",
+                "t.to_ascii_uppercase()",
+                "strings.Map(toASCIIUppercase, t)",
+            ),
+            (
+                "String",
+                "m.to_ascii_lowercase()",
+                "strings.Map(toASCIILowercase, *m)",
+            ),
+            (
+                "bool",
+                "t.eq_ignore_ascii_case(s)",
+                "equalTextsIgnoringASCIICase(t, s)",
+            ),
+        ];
+        for (ty, value, expected) in cases {
+            let ty = ty.replace('&', "&'a ");
+            let source = format!(
+                "const N: usize = 3; fn f<'a>(s: &'a String, m: &'a mut String, t: &'a str, b: &'a [u8], i: usize) -> {ty} {{ {value} }}"
+            );
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
+            let package = format!("p{}", RandomState::new().hash_one("package"));
+            let package = PackageName::Library(package.parse().unwrap());
+            let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
+            let expected = format!("\treturn {expected}");
+            assert!(file.lines().any(|line| line == expected), "{value}: {file}");
+        }
+    }
+
+    #[test]
+    fn when_change_of_a_text_with_each_method_then_returns_the_helper_that_changes_it() {
+        let cases = [
+            ("s.pop();", "popChar(&s)"),
+            ("m.pop();", "popChar(m)"),
+            ("c = m.remove(i);", "c = removeChar(m, i)"),
+            (
+                "p.name.remove(usize::MAX);",
+                "removeChar(&p.Name, math.MaxUint)",
+            ),
+            (
+                "s.insert(s.len(), 'x');",
+                "insertText(&s, uint(len(s)), \"x\")",
+            ),
+            ("v[i].insert(0, c);", "insertText(&v[i], 0, string(c))"),
+            (
+                "s.make_ascii_uppercase();",
+                "s = strings.Map(toASCIIUppercase, s)",
+            ),
+            (
+                "v[g(i)].make_ascii_lowercase();",
+                "var index uint = G(i)
+                v[index] = strings.Map(toASCIILowercase, v[index])",
+            ),
+            ("b.insert_str(1, &s);", "insertText(b, 1, s)"),
+            (
+                "s.truncate(s.len() - 1);",
+                "truncateText(&s, sub(uint(len(s)), 1))",
+            ),
+            (
+                "h(\"-\".repeat(i), { c = 'y'; 3 });",
+                "var value string = strings.Repeat(\"-\", int(i))
+                var value2 uint
+                {
+                c = 'y'
+                value2 = 3
+                }
+                H(value, value2)",
+            ),
+            (
+                "s.insert(i, { i = 2; 'x' });",
+                "var value2 uint = i
+                var value rune
+                {
+                i = 2
+                value = 'x'
+                }
+                insertText(&s, value2, string(value))",
+            ),
+        ];
+        for (body, expected) in cases {
+            let source = format!(
+                "struct P {{ name: String }} fn g(a: usize) -> usize {{ a }} fn h(a: String, b: usize) {{}}
+                fn f(mut s: String, m: &mut String, mut p: P, mut v: Vec<String>, mut b: Box<String>, mut c: char, mut i: usize) {{ {body} }}"
+            );
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
+            let package = format!("p{}", RandomState::new().hash_one("package"));
+            let package = PackageName::Library(package.parse().unwrap());
+            let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
+            let lines = file.lines().skip_while(|line| !line.starts_with("func F("));
+            let lines = lines.skip(1).take_while(|line| *line != "}");
+            let found: Vec<&str> = lines.map(str::trim).collect();
+            let expected: Vec<&str> = expected.lines().map(str::trim).collect();
+            assert_eq!(found, expected, "{body}");
+        }
+    }
+}
