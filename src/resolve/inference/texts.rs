@@ -354,10 +354,12 @@ mod tests {
             "|a: u8| true",
             "|a: char| {}",
             "char::is_ascii_digit",
+            "'a'); z.iter().filter(|u| t.contains(u)",
+            "loop { break |a: u8| true }",
         ];
         for pattern in patterns {
             let source = format!(
-                "fn f(t: &str, mut o: String, p: &[char], v: Vec<char>, n: &[u8], m: &mut [char], r: &[&String], w: &[&[char]]) {{ t.contains(\n{pattern}); }}"
+                "fn f(t: &str, mut o: String, p: &[char], v: Vec<char>, n: &[u8], m: &mut [char], r: &[&String], w: &[&[char]], z: &[&str]) {{ t.contains(\n{pattern}); }}"
             );
             let reason = Reason::Types;
             let expected = Err(Error { line: 2, reason });
