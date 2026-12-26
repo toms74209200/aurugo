@@ -916,12 +916,21 @@ impl Display for SharedFile<'_> {
             Shared::Helper(helper) => {
                 f.write_str(helper.imports())?;
                 let (result, definition) = helper.definition();
-                let keyword = match helper {
-                    HelperName::DebugFormat => "type",
-                    HelperName::EscapedRunes => "var",
-                    _ => "func",
+                let (keyword, end) = match helper {
+                    HelperName::DebugFormat => ("type", String::new()),
+                    HelperName::EscapedRunes => {
+                        let lines = ESCAPED.chunks(16).map(|line| {
+                            let runes = line.iter().map(|rune| format!("{rune:#x},"));
+                            format!("\n\t{}", runes.collect::<Vec<_>>().join(" "))
+                        });
+                        ("var", lines.collect::<String>() + "\n}")
+                    }
+                    _ => ("func", String::new()),
                 };
-                writeln!(f, "\n// {helper} {result}\n{keyword} {helper}{definition}")
+                writeln!(
+                    f,
+                    "\n// {helper} {result}\n{keyword} {helper}{definition}{end}"
+                )
             }
         }
     }
@@ -1869,7 +1878,7 @@ func (f debugFormat) joined(start string, parts []string, end string) string {
             ),
             HelperName::EscapedRunes => (
                 "holds the first rune of each range that Rust escapes, and the first one after it.",
-                ESCAPED,
+                " = []rune{",
             ),
             HelperName::Same => (
                 "returns a == b.",
@@ -5168,8 +5177,9 @@ func F() {
             (HelperName::DebugFormat, "\ntype debugFormat struct {\n"),
             (
                 HelperName::EscapedRunes,
-                "\nvar escapedRunes = []rune{\n\t0x0, ",
+                "\nvar escapedRunes = []rune{\n\t0x0, 0x20, 0x7f, 0xa1, 0xad, 0xae, 0x300, 0x370, 0x378, 0x37a, 0x380, 0x384, 0x38b, 0x38c, 0x38d, 0x38e,\n\t0x3a2, ",
             ),
+            (HelperName::EscapedRunes, " 0x3fc40,\n}\n"),
         ];
         for (helper, expected) in cases {
             let package = format!("p{}", RandomState::new().hash_one("package"));
