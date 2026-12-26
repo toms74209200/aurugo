@@ -38,7 +38,7 @@ impl<'a> Inference<'a> {
             derived,
             ty: shown,
         });
-        let text = Inferred::Value(Value::Str);
+        let text = self.unknowns.text(line);
         let message = message.map(|message| self.typed(message, text));
         Ok(Kind::Unwrapped {
             side,
@@ -87,10 +87,11 @@ impl<'a> Inference<'a> {
                 (Returned::Value(value), kind)
             }
             ("expect", [message], _) => {
+                let text = self.unknowns.text(line);
                 let kind = Kind::ExtractedWith {
                     extraction: ExtractionWith::ExpectOption,
                     receiver,
-                    argument: Box::new(self.typed(message, Inferred::Value(Value::Str))?),
+                    argument: Box::new(self.typed(message, text)?),
                 };
                 (Returned::Value(value), kind)
             }
@@ -121,11 +122,12 @@ impl<'a> Inference<'a> {
                 (returned, Kind::Borrow(receiver))
             }
             ("as_deref", [], Inferred::Value(Value::String)) => {
-                let returned = Returned::OptionOf(Inferred::Value(Value::Str));
+                let returned = Returned::OptionOf(self.unknowns.text(line));
                 (returned, Kind::Borrow(receiver))
             }
             ("as_deref", [], Inferred::Value(Value::Vec(element))) => {
-                let returned = Returned::OptionOf(Inferred::Value(Value::Slice(element)));
+                let slice = Inferred::Value(Value::Slice(element));
+                let returned = Returned::OptionOf(self.unknowns.reference(line, slice));
                 (returned, Kind::Borrow(receiver))
             }
             ("copied", [], Inferred::Reference(to)) => {

@@ -567,7 +567,7 @@ impl Context<'_> {
                 let needs = self.needs_function(derived, &self.parameters[id.0]);
                 needs.then_some(*id).into_iter().collect()
             }
-            (Type::Reference(_) | Type::Slice(_), Derived::Clone) => HashSet::new(),
+            (Type::Reference(_), Derived::Clone) => HashSet::new(),
             (Type::Defined(id, arguments), _) => {
                 let Declaration {
                     parameters,

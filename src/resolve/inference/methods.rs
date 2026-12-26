@@ -274,11 +274,12 @@ impl<'a> Inference<'a> {
             (_, "clone", []) => return Ok(self.cloned(line, receiver).into()),
             (Value::String, "push_str", [text]) => {
                 let place = changed(self, receiver)?;
+                let expected = self.unknowns.text(line);
                 let change = Statement::Calculate {
                     place,
                     ty: Inferred::Value(value),
                     operator: Arithmetic::Add,
-                    value: self.typed(text, Inferred::Value(Value::Str))?,
+                    value: self.typed(text, expected)?,
                 };
                 return Ok(change.into());
             }
@@ -711,14 +712,20 @@ impl<'a> Inference<'a> {
         };
         let operand = self.unsettled(operand, None)?;
         match self.unknowns.found(operand.expr().ty) {
-            Inferred::Value(Value::Str | Value::String) => Ok(operand),
+            Inferred::Value(Value::String) => Ok(operand),
+            Inferred::Reference(to)
+                if let Inferred::Value(Value::Str) =
+                    self.unknowns.found(Inferred::Value(Value::Open(to))) =>
+            {
+                Ok(operand)
+            }
             _ => self.dereferenced(source.line, operand).map(Unsettled::from),
         }
     }
 
     fn cloned(&mut self, line: usize, receiver: OpenExpr) -> OpenExpr {
         let ty = match self.unknowns.found(receiver.ty) {
-            Inferred::Reference(to) => {
+            Inferred::Reference(to) if !self.unknowns.is_unsized(to) => {
                 let to = Inferred::Value(Value::Open(to));
                 let Steps { value, .. } = self.unknowns.steps(to);
                 if let (Value::Object(_), Fit::No) = (value, self.has(to, LibraryTrait::Clone)) {
@@ -726,7 +733,7 @@ impl<'a> Inference<'a> {
                 }
                 to
             }
-            ty @ (Inferred::MutableReference(_) | Inferred::Value(_)) => ty,
+            ty => ty,
         };
         self.obligations.push(Obligation {
             line,
@@ -761,11 +768,13 @@ impl<'a> Inference<'a> {
     }
 
     pub(super) fn found_by(&mut self, sought: &Sought) -> Result<(), Error> {
-        let types = [sought.found, sought.expected].map(|ty| self.unknowns.behind(ty).1);
-        if let [Value::Str, Value::String] | [Value::String, Value::Str] = types {
+        let types = [sought.found, sought.expected];
+        if let [Value::Str, Value::String] | [Value::String, Value::Str] =
+            types.map(|ty| self.unknowns.behind(ty).1)
+        {
             return Ok(());
         }
-        let [found, expected] = types.map(Inferred::Value);
+        let [found, expected] = types.map(|ty| self.unknowns.sized_behind(ty));
         let equated = self.unknowns.equate(found, expected);
         equated.map_err(|Mismatch| Error {
             line: sought.line,

@@ -49,7 +49,7 @@ impl Support<'_> {
                 | Type::Iterator(..),
                 _,
             )
-            | (Type::Reference(_) | Type::Slice(_), Derived::Clone) => return None,
+            | (Type::Reference(_), Derived::Clone) => return None,
             (Type::Parameter(id), _) => {
                 let function = self.functions.get(&(*id, derived))?;
                 go::Derivation::Function(function.clone())
@@ -141,8 +141,7 @@ impl Support<'_> {
                     functions.map(|(part, by)| by.unwrap_or_else(|| self.plain(derived, part)));
                 go::Derivation::Tuple(Box::new(functions))
             }
-            (Type::Vec(element), _)
-            | (Type::Slice(element), Derived::Equality | Derived::Debug) => {
+            (Type::Vec(element) | Type::Slice(element), _) => {
                 match self.parts(derived, [element]) {
                     Some([element]) => go::Derivation::Parts(go::Whole::Slice(element)),
                     None => go::Derivation::Slice(ty(self.named, element)),

@@ -255,6 +255,10 @@ impl<'a> Unknowns<'a> {
         Inferred::Reference(self.slot(origin, Some(to)))
     }
 
+    pub(crate) fn text(&mut self, line: usize) -> Inferred {
+        self.reference(line, Inferred::Value(Value::Str))
+    }
+
     pub(crate) fn mutable_reference(&mut self, line: usize, to: Inferred) -> Slot {
         let origin = Origin { line, of: "&mut" };
         self.slot(origin, Some(to))
@@ -547,8 +551,21 @@ impl<'a> Unknowns<'a> {
                 let (references, value) = self.behind(Inferred::Value(Value::Open(to)));
                 (references + 1, value)
             }
-            Inferred::Value(value @ (Value::Str | Value::Slice(_))) => (1, value),
             Inferred::Value(value) => (0, value),
+        }
+    }
+
+    pub(crate) fn is_unsized(&self, slot: Slot) -> bool {
+        let ty = self.found(Inferred::Value(Value::Open(slot)));
+        matches!(ty, Inferred::Value(Value::Str | Value::Slice(_)))
+    }
+
+    pub(crate) fn sized_behind(&self, ty: Inferred) -> Inferred {
+        match self.found(ty) {
+            Inferred::Reference(to) | Inferred::MutableReference(to) if !self.is_unsized(to) => {
+                self.sized_behind(Inferred::Value(Value::Open(to)))
+            }
+            ty => ty,
         }
     }
 
@@ -713,7 +730,8 @@ impl<'a> Unknowns<'a> {
     }
 
     fn assign(&mut self, slot: Slot, ty: Inferred) -> Result<(), Mismatch> {
-        if self.leads_to(ty, slot) {
+        let is_unsized = matches!(ty, Inferred::Value(Value::Str | Value::Slice(_)));
+        if is_unsized || self.leads_to(ty, slot) {
             return Err(Mismatch);
         }
         self.slots[slot.0].ty = Some(ty);
@@ -778,7 +796,10 @@ impl<'a> Unknowns<'a> {
             Inferred::Value(Value::Open(same)) => self.closed(known, closed, same, layers)?,
             ty => {
                 let too_large = || Unsolved::Size(*origin);
-                let layers = layers.checked_sub(1).ok_or_else(too_large)?;
+                let layers = match self.is_unsized(slot) {
+                    true => layers,
+                    false => layers.checked_sub(1).ok_or_else(too_large)?,
+                };
                 let ty = ty.closed(known, &mut |slot| self.closed(known, closed, slot, layers))?;
                 ty.inside().map_err(|TooManyParts| too_large())?
             }

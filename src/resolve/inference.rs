@@ -64,11 +64,10 @@ use crate::syntax;
 type OpenExpr = Expr<Inferred, Unknown>;
 fn common(unknowns: &Unknowns, first: Inferred, second: Inferred) -> Inferred {
     match [first, second].map(|ty| unknowns.behind(ty)) {
-        [(1.., Value::Str), (1.., Value::String)] | [(1.., Value::String), (1.., Value::Str)] => {
-            Inferred::Value(Value::Str)
-        }
-        [(1.., slice @ Value::Slice(_)), (1.., Value::Vec(_))]
-        | [(1.., Value::Vec(_)), (1.., slice @ Value::Slice(_))] => Inferred::Value(slice),
+        [(1.., Value::Str), (1.., Value::String)]
+        | [(1.., Value::Slice(_)), (1.., Value::Vec(_))] => unknowns.sized_behind(first),
+        [(1.., Value::String), (1.., Value::Str)]
+        | [(1.., Value::Vec(_)), (1.., Value::Slice(_))] => unknowns.sized_behind(second),
         [(many, _), (few @ 1.., _)] if few < many => second,
         _ => first,
     }
@@ -168,7 +167,7 @@ impl<Build> Resolved<'_, Build> {
 
 fn without_derive(context: Context<'_>, derived: Derived, ty: &Type) -> Option<String> {
     let has = match (ty, derived) {
-        (Type::Reference(_) | Type::Slice(_), Derived::Clone) => return None,
+        (Type::Reference(_), Derived::Clone) => return None,
         (Type::Defined(id, arguments), _)
             if let Some(parameters) = context.declarations[id.0].by_hand.get(&derived.into()) =>
         {
@@ -192,7 +191,9 @@ fn without_derive(context: Context<'_>, derived: Derived, ty: &Type) -> Option<S
 
 fn refused_cast(context: Context<'_>, operand: &Type, target: &Type) -> Option<Reason> {
     let (construct, name) = match (operand, target) {
-        (Type::Reference(_), _) => return Some(Reason::Types),
+        (Type::Reference(to), _) if !matches!(**to, Type::Str | Type::Slice(_)) => {
+            return Some(Reason::Types);
+        }
         (Type::Bool | Type::Integer(_) | Type::Float(_) | Type::Char, Type::Integer(_))
         | (Type::Integer(_) | Type::Float(_), Type::Float(_))
         | (Type::Integer(Integer::U8) | Type::Char, Type::Char) => return None,
@@ -1216,15 +1217,16 @@ impl<'a> Inference<'a> {
     }
 
     fn coerce(&mut self, line: usize, found: Inferred, expected: Inferred) -> Result<(), Error> {
-        let (found, expected) = match [found, expected].map(|ty| self.unknowns.behind(ty)) {
+        let types = [found, expected];
+        let (found, expected) = match types.map(|ty| self.unknowns.behind(ty)) {
             [(1.., Value::String), (_, Value::Str)] => return Ok(()),
             [(1.., Value::Vec(found)), (_, Value::Slice(expected))] => {
                 let open = |slot| Inferred::Value(Value::Open(slot));
                 (open(found), open(expected))
             }
             [(_, _), (_, Value::Open(_))] => (found, expected),
-            [(many, found), (few @ 1.., expected)] if few < many => {
-                (Inferred::Value(found), Inferred::Value(expected))
+            [(many, _), (few @ 1.., _)] if few < many => {
+                types.map(|ty| self.unknowns.sized_behind(ty)).into()
             }
             [
                 (_, Value::Function(found, _)),
@@ -1461,13 +1463,16 @@ impl<'a> Inference<'a> {
     fn dereferenced(&self, line: usize, operand: Unsettled) -> Result<OpenExpr, Error> {
         let reason = match self.unknowns.found(operand.expr().ty) {
             Inferred::MutableReference(_) => return Ok(self.behind(operand)),
-            Inferred::Reference(to) => return Ok(dereference(to, operand.itself())),
             Inferred::Value(Value::Box(inside)) => return Ok(unboxed(inside, operand.itself())),
-            Inferred::Value(Value::Str) => Reason::Meaning {
-                construct: "operator on a string",
-                name: "*".to_string(),
-            },
             Inferred::Value(_) => Reason::Types,
+            Inferred::Reference(to) => match self.unknowns.behind(Inferred::Reference(to)) {
+                (1, Value::Str) => Reason::Meaning {
+                    construct: "operator on a string",
+                    name: "*".to_string(),
+                },
+                (1, Value::Slice(_)) => Reason::Types,
+                _ => return Ok(dereference(to, operand.itself())),
+            },
         };
         Err(Error { line, reason })
     }
@@ -1482,10 +1487,7 @@ impl<'a> Inference<'a> {
     }
 
     fn expects_shared(&self, expected: Inferred) -> bool {
-        matches!(
-            self.unknowns.found(expected),
-            Inferred::Reference(_) | Inferred::Value(Value::Str | Value::Slice(_))
-        )
+        matches!(self.unknowns.found(expected), Inferred::Reference(_))
     }
 
     fn as_expected(
@@ -1990,7 +1992,7 @@ impl<'a> Inference<'a> {
                 kind: Kind::Byte(*value),
             }),
             syntax::Kind::Text(value) => Ok(Expr {
-                ty: Inferred::Value(Value::Str),
+                ty: self.unknowns.text(line),
                 kind: Kind::Text(value.clone()),
             }),
             syntax::Kind::Tuple(sources) => self.tuple(line, sources, expected, Self::typed),
@@ -2013,18 +2015,23 @@ impl<'a> Inference<'a> {
             syntax::Kind::Borrow(operand)
                 if let syntax::Kind::Part { receiver, extent } = &operand.kind =>
             {
-                self.part(line, receiver, extent)
+                let Expr { ty, kind } = self.part(line, receiver, extent)?;
+                let ty = self.unknowns.reference(line, ty);
+                Ok(Expr { ty, kind })
             }
             syntax::Kind::Borrow(operand) => {
                 let expected = match expected.map(|ty| self.unknowns.found(ty)) {
-                    Some(Inferred::Reference(to)) => Some(Inferred::Value(Value::Open(to))),
+                    Some(Inferred::Reference(to)) if !self.unknowns.is_unsized(to) => {
+                        Some(Inferred::Value(Value::Open(to)))
+                    }
                     function @ Some(Inferred::Value(Value::Function(..))) => function,
                     _ => None,
                 };
                 let operand = match &operand.kind {
                     syntax::Kind::Dereference(inside) => {
                         let inside = self.unsettled(inside, None)?;
-                        if let Some((_, ty)) = self.unsized_in(inside.expr().ty) {
+                        if let Some((_, to)) = self.unsized_in(inside.expr().ty) {
+                            let ty = self.unknowns.reference(line, to);
                             let kind = inside.itself().kind;
                             return Ok(Expr { ty, kind });
                         }
@@ -2047,8 +2054,8 @@ impl<'a> Inference<'a> {
                 if let syntax::Kind::Part { .. } = operand.kind =>
             {
                 let part = self.expr(operand, None)?;
-                let name = match self.unknowns.found(part.ty) {
-                    Inferred::Value(Value::Str) => "str",
+                let name = match self.unknowns.behind(part.ty) {
+                    (_, Value::Str) => "str",
                     _ => "[_]",
                 };
                 unsupported("mutable reference to", name)
@@ -2485,10 +2492,8 @@ mod tests {
             let one = unknowns.reference(line, Inferred::Value(other));
             (one, unknowns.reference(line, one), one)
         });
-        let (text, string) = (
-            Inferred::Value(Value::Str),
-            unknowns.reference(line, Inferred::Value(Value::String)),
-        );
+        let [text, string] =
+            [Value::Str, Value::String].map(|to| unknowns.reference(line, Inferred::Value(to)));
         let two_to_text = unknowns.reference(line, text);
         let two_to_string = unknowns.reference(line, string);
         let cases = [

@@ -1738,7 +1738,9 @@ fn ty<P: Omittable>(types: Types<'_>, written: &syntax::Type) -> Result<Type<P>,
             found.ok_or_else(|| unsupported("type", &named.name))
         }
         syntax::Type::Reference(named) => match value_type(types, &named.name, &named.arguments)? {
-            None if named.name.segments() == ["str"] && named.arguments.is_empty() => Ok(Type::Str),
+            None if named.name.segments() == ["str"] && named.arguments.is_empty() => {
+                Ok(Type::Reference(Rc::new(Type::Str)))
+            }
             None => Err(unsupported("reference to", &named.name)),
             Some(to) => {
                 let to = to.inside();
@@ -1749,7 +1751,7 @@ fn ty<P: Omittable>(types: Types<'_>, written: &syntax::Type) -> Result<Type<P>,
         syntax::Type::Slice { line, element } => {
             let element = ty(types, element)?;
             let element = inside((*line, "&[_]".to_string()), element)?;
-            Ok(Type::Slice(element))
+            Ok(Type::Reference(Rc::new(Type::Slice(element))))
         }
         syntax::Type::Object(written) => object(written),
         syntax::Type::ReferenceToObject(written) => Ok(Type::Reference(Rc::new(object(written)?))),
@@ -1946,7 +1948,7 @@ mod tests {
             ("usize", Type::Integer(Integer::Usize)),
             ("char", Type::Char),
             ("String", Type::String),
-            ("&str", Type::Str),
+            ("&str", Type::Reference(Rc::new(Type::Str))),
             ("&String", Type::Reference(Rc::new(Type::String))),
         ];
         for (written, ty) in cases {
@@ -2000,7 +2002,10 @@ mod tests {
             ("Option<u8>", Type::Option(byte.clone())),
             ("&Option<u8>", Type::Reference(option.clone())),
             ("Option<Option<u8>>", Type::Option(option.clone())),
-            ("Option<&str>", Type::Option(Rc::new(Type::Str))),
+            (
+                "Option<&str>",
+                Type::Option(Rc::new(Type::Reference(Rc::new(Type::Str)))),
+            ),
             ("Box<u8>", Type::Box(byte.clone())),
             ("Option<Box<Option<u8>>>", boxed),
             ("Result<Option<u8>, u8>", Type::Result(option, byte)),
@@ -3404,6 +3409,7 @@ mod tests {
             "a < b",
             "b < a",
             "*a == a",
+            "*&vec![b][..] == b",
             "c < b",
             "b == 1",
             "1 == b",
@@ -3437,7 +3443,7 @@ mod tests {
         let equal = ("==", Operator::Equality(Equality::Equal));
         let less = ("<", Operator::Ordering(Ordering::Less));
         let string = ("String", Type::String);
-        let str = ("&str", Type::Str);
+        let str = ("&str", Type::Reference(Rc::new(Type::Str)));
         let reference = ("&String", Type::Reference(Rc::new(Type::String)));
         let cases = [
             (equal, string.clone(), string.clone()),
@@ -3494,7 +3500,7 @@ mod tests {
 
     #[test]
     fn when_resolve_with_let_of_strings_then_returns_type_of_the_variable() {
-        let (str, string) = (Type::Str, Type::Reference(Rc::new(Type::String)));
+        let [str, string] = [Type::Str, Type::String].map(|to| Type::Reference(Rc::new(to)));
         let cases = [
             (r#"let b = "b";"#, str.clone()),
             ("let b = a;", string.clone()),
@@ -3514,7 +3520,7 @@ mod tests {
 
     #[test]
     fn when_resolve_with_methods_of_strings_then_returns_the_type_of_their_result() {
-        let str = Type::Str;
+        let str = Type::Reference(Rc::new(Type::Str));
         let string = Type::Reference(Rc::new(Type::String));
         let methods = [
             ("len", StrMethod::Len, Type::Integer(Integer::Usize)),
@@ -4955,8 +4961,8 @@ mod tests {
         let cases = [
             ("Vec<u8>", Type::Vec(byte.clone())),
             ("&Vec<u8>", Type::Reference(vec.clone())),
-            ("&[u8]", Type::Slice(byte)),
-            ("&[Vec<u8>]", Type::Slice(vec)),
+            ("&[u8]", Type::Reference(Rc::new(Type::Slice(byte)))),
+            ("&[Vec<u8>]", Type::Reference(Rc::new(Type::Slice(vec)))),
             ("HashMap<String, Vec<u8>>", map.clone()),
             ("std::collections::HashMap<String, Vec<u8>>", map),
         ];
