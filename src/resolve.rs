@@ -2259,6 +2259,10 @@ mod tests {
                 "let c: Option<&str> = Some(g::<&str>(a, b));",
             ),
             (
+                "let c: Result<u8, &str> = Some(1).ok_or(g(a, b));",
+                "let c: Result<u8, &str> = Some(1).ok_or(g::<&str>(a, b));",
+            ),
+            (
                 "let c: (&str, &str) = (g(a, b), b);",
                 "let c: (&str, &str) = (g::<&str>(a, b), b);",
             ),

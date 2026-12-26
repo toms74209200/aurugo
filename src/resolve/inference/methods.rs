@@ -400,7 +400,7 @@ impl<'a> Inference<'a> {
             (Value::Function(..), _, _) => return Err(unsupported("method of a closure")),
             (Value::Unit | Value::Tuple(_), _, _) => return Err(unsupported("method of a tuple")),
             (Value::Option(inside), _, arguments) => {
-                self.method_of_option(&method.name, receiver, inside, arguments)?
+                self.method_of_option(&method.name, receiver, inside, arguments, expected)?
             }
             (Value::Result(done, failed), _, arguments) => {
                 let inside = [done, failed];
