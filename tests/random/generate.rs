@@ -546,6 +546,34 @@ where
 {
     (first - second) * first + second
 }
+fn turned<T>(part: &mut [T]) -> usize {
+    if part.len() < 2 {
+        return 0;
+    }
+    let last = part.len() - 1;
+    part.swap(0, last);
+    1 + turned(&mut part[1..last])
+}
+fn filled<T: Clone>(part: &mut [T], value: T) {
+    for at in 0..part.len() {
+        part[at] = value.clone();
+    }
+}
+fn moved_up<T: Clone>(mut part: &mut [T]) -> usize {
+    let mut moved = 0;
+    while part.len() > 1 {
+        part[0] = part[1].clone();
+        part = &mut part[1..];
+        moved += 1;
+    }
+    moved
+}
+fn rest_of<T>(part: &mut [T], at: usize) -> &mut [T] {
+    if at == 0 { part } else { rest_of(&mut part[1..], at - 1) }
+}
+fn all_of<T>(items: &mut Vec<T>) -> &mut [T] {
+    items
+}
 fn applied<T, U>(value: T, change: impl Fn(T) -> U) -> U {
     change(value)
 }
@@ -3815,8 +3843,9 @@ impl Generator {
             ninth,
         ] = values;
         let steps = (0..4 + self.below(6)).map(|_| {
-            let step = match self.below(3) {
+            let step = match self.below(5) {
                 0 => self.step_of_parts_of_texts(),
+                1 | 2 => self.step_of_mutable_parts(element),
                 _ => self.step_of_parts(element),
             };
             self.calls += 1;
@@ -3932,6 +3961,73 @@ impl Generator {
                  {place}[{low}..].is_empty())));"
             ),
             _ => format!("rows = rows[{zero}..=1].to_vec(); rows[..{zero} + 1][0].push({value});"),
+        };
+        format!("let len = {place}.len(); {step}")
+    }
+
+    fn step_of_mutable_parts(&mut self, element: Element) -> String {
+        let row = format!("rows[{}]", self.below(2));
+        let places = self.shuffled(&["first", "second", row.as_str()]);
+        let [place, other] = [places[0], places[1]];
+        let range = self.range_of_part(&ENDS_OF_VECTOR);
+        let part = match self.below(6) {
+            0 | 1 => format!("&mut {place}[{range}]"),
+            2 => format!("&mut {place}[..][{range}]"),
+            3 => format!("all_of(&mut {place})"),
+            4 => format!("rest_of(&mut {place}, 0)"),
+            _ => format!("&mut {place}"),
+        };
+        let low = self.traced_usize("len / 2");
+        let zero = self.traced_usize("0");
+        let [value, changed] = [(); 2].map(|()| self.element_of_vector(element));
+        let written = element.in_rust();
+        self.calls += 1;
+        let call = self.calls;
+        let step = match self.below(14) {
+            0 => format!("trace_usize({call}, turned({part}));"),
+            1 => format!("filled({part}, {value});"),
+            2 => format!("trace_usize({call}, moved_up({part}));"),
+            3 => format!(
+                "let part: &mut [{written}] = {part}; if !part.is_empty() {{ part[{zero}] = {value}; }} \
+                 part.reverse(); trace_owned({call}, format!(\"{{part:?}}\"));"
+            ),
+            4 => format!("filled(rest_of(&mut {place}, {low}), {value});"),
+            5 => format!(
+                "if len > 0 {{ let part = &mut {place}[..]; let kept = (part[{zero}].clone(), {{ part[0] = {value}; \
+                 turned(part) }}); trace_owned({call}, format!(\"{{kept:?}}\")); }}"
+            ),
+            6 => format!(
+                "let part = &mut {place}[{range}]; let again = &mut part[..]; let size = turned(again); \
+                 trace_usize({call}, size + part.len()); filled(part, {value});"
+            ),
+            7 => format!(
+                "let mut change = |part: &mut [{written}]| {{ if part.len() > 1 {{ part.swap({zero}, 1); }} \
+                 part.len() }}; trace_usize({call}, change({part}) + change(&mut {other}));"
+            ),
+            8 => format!(
+                "let part: &mut [{written}] = if len > {zero} {{ {part} }} else {{ &mut {other} }}; \
+                 trace_usize({call}, turned(part));"
+            ),
+            9 => format!(
+                "let ref mut part = {place}[{range}]; turned(part); \
+                 match {other}[..] {{ ref mut part => filled(part, {value}) }}"
+            ),
+            10 => format!(
+                "let part = &mut {place}[{range}]; let copy = part.to_vec(); filled(part, {value}); \
+                 trace_bool({call}, *part == copy[..]); {place}.push({changed}); turned(&mut {place});"
+            ),
+            11 => format!(
+                "turned(&mut rows); filled(&mut rows[{zero}..], vec![{value}]); \
+                 filled(&mut rows[1], {changed}); rows[{zero}].push({value});"
+            ),
+            12 => format!(
+                "let mut part = &mut {place}[..]; turned(part); if len > 1 {{ part = &mut {other}; }} \
+                 filled(part, {value});"
+            ),
+            _ => format!(
+                "let mut turn = || {{ let part = &mut {place}[{range}]; turned(part) }}; \
+                 trace_usize({call}, turn() + turn());"
+            ),
         };
         format!("let len = {place}.len(); {step}")
     }
