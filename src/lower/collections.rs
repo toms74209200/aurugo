@@ -392,6 +392,15 @@ mod tests {
                 }",
             ),
             (
+                "if let E::V(_, b) = e { v.append(b) }",
+                "asEV, isEV := (*e).(EV)
+                if isEV {
+                var b *[]uint8 = &asEV.Field1
+                moveElements(&v, b)
+                *e = asEV
+                }",
+            ),
+            (
                 "w[g(i)].swap(g(0), 1);",
                 "var index uint = G(i)
                 _ = w[index]

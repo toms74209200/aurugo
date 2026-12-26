@@ -3735,7 +3735,10 @@ impl Generator {
             7 => format!("if len > 0 {{ {place}.swap(({index}) % len, len / 2); }}"),
             8 => format!("{place}.reverse();"),
             9 | 10 => format!("{place}.truncate({index}); {place}.push({value});"),
-            11 => format!("{place}.clear();"),
+            11 => format!(
+                "{place}.clear(); {place}.append(&mut {other}); {place}.push({value}); \
+                 {other}.push({more});"
+            ),
             12 => format!(
                 "{place}.retain(|_| {{ count += 1; trace_usize({call}, count) % 3 != {row} }});"
             ),

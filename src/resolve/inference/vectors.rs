@@ -352,6 +352,7 @@ mod tests {
         let of_vec = "method of a Vec";
         let argument = "argument of the method";
         let open = "method of a value without a known type";
+        let kept = "reference that stays longer than the enum it changes is open";
         let of_slice = "method of a slice";
         let cases = [
             ("v.clone()\n.insert(0, 1);", target, "insert"),
@@ -377,6 +378,11 @@ mod tests {
             ("v.extend(\nSome(1));", argument, "extend"),
             ("v.extend(\n&mut s.iter());", argument, "extend"),
             ("v.extend(\n&1);", argument, "extend"),
+            (
+                "if let E::V(p, q) = e { v.append(\nif true { p } else { q }) }",
+                kept,
+                "&mut",
+            ),
             ("let g = |w| v.extend(\nw); g(s);", open, "extend"),
             (
                 "let mut c = Vec::new(); c.extend_from_slice(\na);",
@@ -394,7 +400,9 @@ mod tests {
             ("Vec::new()\n.join(\",\");", open, "join"),
         ];
         for (body, construct, name) in cases {
-            let source = format!("struct N; fn f(mut v: Vec<u8>, s: &[u8], a: &[N]) {{ {body} }}");
+            let source = format!(
+                "struct N; enum E {{ V(Vec<u8>, Vec<u8>), W }} fn f(mut v: Vec<u8>, s: &[u8], a: &[N], e: &mut E) {{ {body} }}"
+            );
             let name = name.to_string();
             let reason = Reason::Meaning { construct, name };
             let expected = Err(Error { line: 2, reason });

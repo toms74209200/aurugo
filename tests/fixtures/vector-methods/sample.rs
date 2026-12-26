@@ -141,6 +141,11 @@ pub fn appended(count: usize) {
     rows[0].append(&mut last);
     last.push(8);
     println!("{rows:?} {last:?}");
+    let mut empty = Vec::with_capacity(1);
+    empty.append(&mut rows[1]);
+    empty.push(1);
+    rows[1].push(2);
+    println!("{empty:?} {rows:?}");
 }
 
 pub fn extended(count: usize) {
@@ -322,6 +327,11 @@ pub fn in_other_places(at: usize) {
     let mut shapes = shapes();
     change_shape(&mut shapes[2], at);
     println!("{shapes:?}");
+    let mut taken = vec![at as u8];
+    if let Shape::Path(steps) = &mut shapes[2] {
+        taken.append(steps);
+    }
+    println!("{taken:?} {shapes:?}");
     let mut boxed = Box::new(vec![1, 2, 3]);
     boxed.insert(at, 9);
     boxed.swap(0, 1);
