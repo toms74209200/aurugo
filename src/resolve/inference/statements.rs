@@ -1311,6 +1311,14 @@ mod tests {
             ("std::process::exit(1, 2)", 1, number("exit")),
             ("std::process::exit(\ntrue)", 2, Reason::Types),
             ("std::env::args(1)", 1, number("args")),
+            (
+                "std::env::exit(1)",
+                1,
+                Reason::Meaning {
+                    construct: "path",
+                    name: "std::env::exit".to_string(),
+                },
+            ),
         ];
         for (call, line, reason) in cases {
             let source = format!("fn f() {{ {call}; }}");

@@ -212,6 +212,33 @@ mod tests {
     }
 
     #[test]
+    fn when_transpile_with_calls_of_the_library_then_returns_what_they_need_as_imports() {
+        let args = Args::parse(&["a.rs".into(), "out/p".into()]).unwrap();
+        let source = "fn f() { std::process::exit(1) }";
+        let translation = transpile::<Failure>(&args, source, |_| Ok(None)).unwrap();
+        let expected = "package p\n\nimport \"os\"\n\nfunc F() {\n\tos.Exit(1)\n}\n";
+        assert_eq!(translation.own[0].2, expected);
+
+        let source = "fn f() { std::env::args(); }";
+        let translation = transpile::<Failure>(&args, source, |_| Ok(None)).unwrap();
+        let shared = translation.shared.iter();
+        let names: Vec<_> = shared
+            .map(|(name, _)| name.as_ref().to_path_buf())
+            .collect();
+        let expected = [
+            "aurugo-Iterator.go",
+            "aurugo-Option.go",
+            "aurugo-iterSlice.go",
+            "aurugo-mapIter.go",
+            "aurugo-programArgs.go",
+        ];
+        for file in expected {
+            assert!(names.contains(&PathBuf::from(file)), "{file}: {names:?}");
+        }
+        assert_eq!(names.len(), expected.len());
+    }
+
+    #[test]
     fn when_transpile_with_no_main_nor_name_of_a_package_then_returns_usage() {
         for outdir in ["out/Out", "out/main", "out/..", "/"] {
             let args = Args::parse(&["a.rs".into(), outdir.into()]).unwrap();
