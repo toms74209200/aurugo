@@ -5138,6 +5138,7 @@ mod tests {
             ("fn f(a:\n&(u8, &mut u8)) {}", inside, "(_, _)"),
             ("fn f(a:\n&mut &mut u8) {}", inside, "&mut"),
             ("fn f(a:\n&[&mut u8]) {}", inside, "&[_]"),
+            ("fn f(a:\n&mut [&mut u8]) {}", inside, "&mut [_]"),
             ("fn f(a:\nG<&mut u8>) {}", inside, "G"),
             (
                 "fn f() ->\nOption<&'static mut u8> { None }",

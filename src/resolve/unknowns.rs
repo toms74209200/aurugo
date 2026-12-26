@@ -1161,19 +1161,9 @@ mod tests {
     fn when_solve_with_argument_of_many_parts_then_returns_error_only_above_the_limit() {
         let line = RandomState::new().hash_one("line") as usize;
         let origin = Origin { line, of: "Some" };
-        let cases = [
-            (Value::Bool, 128, true),
-            (Value::Bool, 129, false),
-            (Value::Str, 128, true),
-            (Value::Str, 129, false),
-        ];
-        for (innermost, layers, is_solved) in cases {
+        for (layers, is_solved) in [(128, true), (129, false)] {
             let mut unknowns = Unknowns::default();
-            let innermost = match innermost {
-                Value::Str => unknowns.text(line),
-                value => Inferred::Value(value),
-            };
-            (0..layers).fold(innermost, |inside, _| {
+            (0..layers).fold(Inferred::Value(Value::Bool), |inside, _| {
                 let slot = unknowns.option(origin, None);
                 let option = Value::Option(slot);
                 unknowns
@@ -1181,6 +1171,30 @@ mod tests {
                     .unwrap();
                 Inferred::Value(option)
             });
+            let expected = (!is_solved).then_some(Unsolved::Size(origin));
+            assert_eq!(unknowns.solve(None).err(), expected, "{layers}");
+        }
+    }
+
+    #[test]
+    fn when_solve_with_text_known_after_its_many_parts_then_returns_error_only_above_the_limit() {
+        let line = RandomState::new().hash_one("line") as usize;
+        let origin = Origin { line, of: "Some" };
+        for (layers, is_solved) in [(128, true), (129, false)] {
+            let mut unknowns = Unknowns::default();
+            let outermost = unknowns.option(origin, None);
+            let innermost = (1..layers).fold(outermost, |outside, _| {
+                let slot = unknowns.option(origin, None);
+                let option = Inferred::Value(Value::Option(slot));
+                unknowns
+                    .equate(Inferred::Value(Value::Open(outside)), option)
+                    .unwrap();
+                slot
+            });
+            let text = unknowns.text(line);
+            unknowns
+                .equate(Inferred::Value(Value::Open(innermost)), text)
+                .unwrap();
             let expected = (!is_solved).then_some(Unsolved::Size(origin));
             assert_eq!(unknowns.solve(None).err(), expected, "{layers}");
         }
