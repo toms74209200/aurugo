@@ -13,7 +13,7 @@ use crate::primitive::{
 use crate::program::{
     Constant, Expr, Function, Held, Kind, NamedConstant, Number, PassedFunctions, Type,
 };
-use crate::resolve::inference::{Itself, Resolved, Written, function};
+use crate::resolve::inference::{Body, Itself, Resolved, Written, function};
 use crate::resolve::{Header, Items, Own, Signature, Types, WrittenImplementation, ty};
 use crate::syntax::{self, Name};
 
@@ -111,7 +111,12 @@ pub(super) fn discriminants<'a>(
                     name: name.clone(),
                     ty: Type::Integer(of),
                 };
-                let written = Written::value(module.into(), &values, source, value);
+                let written = Written {
+                    scope: module.into(),
+                    values: &values,
+                    name: source,
+                    body: Body::Value(value),
+                };
                 let initialized = declared.initialized(items, Itself::Nothing, written)?;
                 Initializer::Written(initialized.initializer)
             }

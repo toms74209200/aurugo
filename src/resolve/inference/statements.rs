@@ -15,7 +15,7 @@ use crate::resolve::inference::matching::{Matched, Whole, in_order};
 use crate::resolve::inference::references::OpenPlace;
 use crate::resolve::inference::unsettled::Unsettled;
 use crate::resolve::inference::{
-    ByPath, Inference, Itself, MethodOf, OpenExpr, OpenField, Written, common, positions,
+    Body, ByPath, Inference, Itself, MethodOf, OpenExpr, OpenField, Written, common, positions,
 };
 use crate::resolve::names::{BlockNames, LibraryFunction};
 use crate::resolve::unknowns::{Inferred, Unknown, Value};
@@ -293,8 +293,12 @@ impl<'a> Inference<'a> {
         let constants = written.iter().zip(declared.iter().cloned());
         self.blocks.push(names.with_constants(module, constants));
         let initialized = written.iter().zip(&declared).map(|(written, declared)| {
-            let scope = self.types().scope;
-            let body = Written::value(scope, &self.values, &written.name, &written.value);
+            let body = Written {
+                scope: self.types().scope,
+                values: &self.values,
+                name: &written.name,
+                body: Body::Value(&written.value),
+            };
             declared.initialized(self.items, Itself::Nothing, body)
         });
         let initialized: Vec<Initialized> = initialized.collect::<Result<_, _>>()?;

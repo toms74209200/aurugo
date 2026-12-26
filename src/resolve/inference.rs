@@ -337,30 +337,15 @@ pub(super) struct Written<'a> {
     pub(super) scope: Scope<'a>,
     pub(super) values: &'a Values<'a>,
     pub(super) name: &'a syntax::Name,
-    pub(super) parameters: &'a [syntax::Parameter],
     pub(super) body: Body<'a>,
-}
-
-impl<'a> Written<'a> {
-    pub(super) fn value(
-        scope: Scope<'a>,
-        values: &'a Values<'a>,
-        name: &'a syntax::Name,
-        source: &'a syntax::Expr,
-    ) -> Self {
-        Written {
-            scope,
-            values,
-            name,
-            parameters: &[],
-            body: Body::Value(source),
-        }
-    }
 }
 
 #[derive(Clone, Copy)]
 pub(super) enum Body<'a> {
-    Block(&'a syntax::Block),
+    Function {
+        parameters: &'a [syntax::Parameter],
+        block: &'a syntax::Block,
+    },
     Value(&'a syntax::Expr),
 }
 
@@ -377,7 +362,6 @@ pub(super) fn function<'a>(
         scope,
         values,
         name: written,
-        parameters: sources,
         body,
     }: Written<'_>,
 ) -> Result<Resolved<'a, impl FnOnce(PassedFunctions) -> Function + use<'a>>, Error> {
@@ -469,6 +453,10 @@ pub(super) fn function<'a>(
         due: result.map_or(Due::Nothing, Due::Value),
         loops: Vec::new(),
     };
+    let sources = match body {
+        Body::Function { parameters, .. } => parameters,
+        Body::Value(_) => &[],
+    };
     let parameters = sources.iter().zip(&signature.parameters);
     let parameters = parameters.map(|(syntax::Parameter { pattern, .. }, ty)| {
         let declared = inference
@@ -479,9 +467,9 @@ pub(super) fn function<'a>(
     let parameters: Vec<_> = parameters.collect::<Result<_, _>>()?;
     let (parameters, taken_apart): (_, Vec<_>) = parameters.into_iter().unzip();
     let (line, body) = match body {
-        Body::Block(source) => {
-            let line = source.value.as_ref().map_or(line, |value| value.line);
-            (line, inference.block(source, result)?)
+        Body::Function { block, .. } => {
+            let line = block.value.as_ref().map_or(line, |value| value.line);
+            (line, inference.block(block, result)?)
         }
         Body::Value(source) => (source.line, inference.evaluated(source, result)?),
     };

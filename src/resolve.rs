@@ -376,8 +376,10 @@ impl<'a> Source<'a> {
             scope: self.module.into(),
             values,
             name: &self.signature.name,
-            parameters: &self.signature.parameters,
-            body: Body::Block(self.body),
+            body: Body::Function {
+                parameters: &self.signature.parameters,
+                block: self.body,
+            },
         }
     }
 }
@@ -959,7 +961,12 @@ pub(crate) fn resolve(modules: &Modules) -> Result<Program, Error> {
     let initialized = initialized.map(|(written, declared)| {
         let itself = written.own.map_or(Itself::Nothing, Itself::Type);
         let syntax::Constant { name, value, .. } = written.source;
-        let body = WrittenItem::value(written.module.into(), &unknown, name, value);
+        let body = WrittenItem {
+            scope: written.module.into(),
+            values: &unknown,
+            name,
+            body: Body::Value(value),
+        };
         declared.initialized(&items, itself, body)
     });
     let initialized: Vec<Initialized> = initialized.collect::<Result<_, _>>()?;
