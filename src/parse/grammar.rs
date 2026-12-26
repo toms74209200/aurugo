@@ -5,8 +5,8 @@ use crate::at_least_one::AtLeastOne;
 use crate::decimal::Decimal;
 use crate::error::{Error, Reason};
 use crate::parse::combinator::{
-    Input, Parsed, Parser, ahead, chain, checked, dependent, either, expecting, many, map, nested,
-    optional, resumed, separated, sequence, token, until_break,
+    Input, Parsed, Parser, ahead, chain, checked, continued, dependent, either, expecting,
+    extended, many, map, nested, optional, separated, sequence, token, until_break,
 };
 use crate::parse::format::format;
 use crate::parse::token::{
@@ -1055,22 +1055,17 @@ fn block(input: Input<'_>) -> Parsed<'_, Block> {
     };
     let whole = sequence((chain(whole, steps, member), optional(&end)), unit);
     let value = sequence((expr, &end), ended);
-    let started = dependent(start, |start, input| match start {
+    let started = continued(start, |start, input| match start {
         Start::Operand(first) => {
-            let value = |input| expr_after(first, input);
-            sequence((value, &end), ended)(input)
+            let (value, input) = expr_after(first, input)?;
+            let (end, rest) = end(input)?;
+            Ok((ended((value, end)), rest))
         }
-        Start::Braced(invoked) => {
-            let goes_on = ahead(either((symbol("."), symbol("?"))));
-            let value = |input| expr_after(invoked, input);
-            let value = sequence((goes_on, value, &end), |((), value, end)| {
-                ended((value, end))
-            });
-            let whole = sequence((resumed(invoked, input), optional(&end)), unit);
-            either((value, whole))(input)
+        Start::Whole(whole) => {
+            let (end, rest) = optional(&end)(input)?;
+            Ok((unit((whole, end)), rest))
         }
     });
-    let started = map(started, |(_, part)| part);
     let empty = map(symbol("}"), |()| ControlFlow::Break(None));
     let uses = map(uses, |uses| ControlFlow::Continue(Part::Uses(uses)));
     let part = either((uses, binding, whole, started, value));
@@ -1094,15 +1089,18 @@ fn block(input: Input<'_>) -> Parsed<'_, Block> {
 
 enum Start {
     Operand(Expr),
-    Braced(Expr),
+    Whole(Expr),
 }
 
 fn start(input: Input<'_>) -> Parsed<'_, Start> {
-    let start = sequence((line, with_name(values_or_arguments)), |(line, named)| {
+    let goes_on = optional(ahead(either((symbol("."), symbol("?")))));
+    let start = (line, with_name(values_or_arguments), goes_on);
+    let start = sequence(start, |(line, named, goes_on)| {
         let located = |kind| Expr { line, kind };
-        match named {
-            Named::Other(kind) => Start::Operand(located(kind)),
-            Named::Braced(invoked) => Start::Braced(located(Kind::Macro(invoked))),
+        match (named, goes_on) {
+            (Named::Other(kind), _) => Start::Operand(located(kind)),
+            (Named::Braced(invoked), Some(())) => Start::Operand(located(Kind::Macro(invoked))),
+            (Named::Braced(invoked), None) => Start::Whole(located(Kind::Macro(invoked))),
         }
     });
     start(input)
@@ -1119,10 +1117,7 @@ fn with_block(input: Input<'_>) -> Parsed<'_, Kind> {
 fn looping(input: Input<'_>) -> Parsed<'_, Kind> {
     let label = sequence((label, symbol(":")), |(label, ())| label);
     let conditions = map(nested(conditions_before_block), Box::new);
-    let bound = map(
-        nested(|input| operators(operand_before_block, operand_before_block, input)),
-        Box::new,
-    );
+    let bound = map(nested(level(operators, operand_before_block)), Box::new);
     let limit = either((
         map(symbol(".."), |()| Limit::Excluded),
         map(symbol("..="), |()| Limit::Included),
@@ -1491,7 +1486,7 @@ fn or(conditions: Conditions, (line, right): (usize, Expr)) -> Result<Conditions
 }
 
 fn conditions_before_block(input: Input<'_>) -> Parsed<'_, Conditions> {
-    let holds = |input| comparison(operand_before_block, operand_before_block, input);
+    let holds = level(comparison, operand_before_block);
     let value = nested(&holds);
     let bound = (keyword("let"), alternatives, symbol("="), value);
     let bound = sequence(bound, |(_, alternatives, _, value)| {
@@ -1500,14 +1495,14 @@ fn conditions_before_block(input: Input<'_>) -> Parsed<'_, Conditions> {
             value,
         }))
     });
-    let condition = either((bound, map(holds, Condition::Holds)));
+    let condition = either((bound, map(&holds, Condition::Holds)));
     let next = sequence((symbol("&&"), &condition), |(_, next)| next);
     let first = map(&condition, |first| {
         let more = Vec::new();
         AtLeastOne { first, more }
     });
     let joined = chain(first, many(next), and);
-    let right = |input| conjunction(operand_before_block, operand_before_block, input);
+    let right = level(conjunction, operand_before_block);
     let next = sequence((line, symbol("||"), right), |(line, _, right)| {
         (line, right)
     });
@@ -1520,19 +1515,26 @@ fn conditions_before_block(input: Input<'_>) -> Parsed<'_, Conditions> {
 }
 
 fn expr(input: Input<'_>) -> Parsed<'_, Expr> {
-    assignment(operand, operand, input)
+    level(assignment, operand)(input)
 }
 
-fn expr_after<'a>(first: &Expr, input: Input<'a>) -> Parsed<'a, Expr> {
-    let first = with_members(resumed(first, input));
-    assignment(&first, operand, input)
+fn expr_after(first: Expr, input: Input<'_>) -> Parsed<'_, Expr> {
+    let (first, input) = extended(first, many(step_after_value), member, input)?;
+    assignment(first, operand, input)
 }
 
 fn expr_before_block(input: Input<'_>) -> Parsed<'_, Expr> {
-    assignment(operand_before_block, operand_before_block, input)
+    level(assignment, operand_before_block)(input)
 }
 
 type Rule<T> = for<'a> fn(Input<'a>) -> Parsed<'a, T>;
+
+fn level<'a>(
+    after: impl Fn(Expr, Rule<Expr>, Input<'a>) -> Parsed<'a, Expr>,
+    operand: Rule<Expr>,
+) -> impl Parser<'a, Expr> {
+    continued(operand, move |first, input| after(first, operand, input))
+}
 
 fn operand(input: Input<'_>) -> Parsed<'_, Expr> {
     unary(named, operand, input)
@@ -1808,11 +1810,7 @@ impl From<Name> for Segment {
     }
 }
 
-fn assignment<'a>(
-    first: impl Parser<'a, Expr> + Copy,
-    next: Rule<Expr>,
-    input: Input<'a>,
-) -> Parsed<'a, Expr> {
+fn assignment<'a>(first: Expr, next: Rule<Expr>, input: Input<'a>) -> Parsed<'a, Expr> {
     let of_bits = |operator| move |()| Some(Arithmetic::Bitwise(operator));
     let of_bits = either((
         map(symbol("&="), of_bits(Bitwise::And)),
@@ -1837,9 +1835,10 @@ fn assignment<'a>(
         }),
     ));
     let assigning = either((map(symbol("="), |()| None), of_numbers, of_bits, of_shifts));
-    let value = nested(|input| assignment(next, next, input));
-    let assigned = chain(
-        |input| operators(first, next, input),
+    let value = nested(level(assignment, next));
+    let (place, input) = operators(first, next, input)?;
+    extended(
+        place,
         optional(sequence((assigning, value), identity)),
         |place, (operator, value)| {
             let line = place.line;
@@ -1854,8 +1853,8 @@ fn assignment<'a>(
             };
             Expr { line, kind }
         },
-    );
-    assigned(input)
+        input,
+    )
 }
 
 fn calculation(left: Expr, (operator, right): (Arithmetic, Expr)) -> Expr {
@@ -1869,8 +1868,8 @@ fn calculation(left: Expr, (operator, right): (Arithmetic, Expr)) -> Expr {
     Expr { line, kind }
 }
 
-fn cast<'a>(operand: impl Parser<'a, Expr>, input: Input<'a>) -> Parsed<'a, Expr> {
-    let cast = chain(
+fn cast(operand: Expr, input: Input<'_>) -> Parsed<'_, Expr> {
+    extended(
         operand,
         many(sequence(
             (keyword("as"), expecting("a type", ty)),
@@ -1882,26 +1881,23 @@ fn cast<'a>(operand: impl Parser<'a, Expr>, input: Input<'a>) -> Parsed<'a, Expr
             let kind = Kind::Cast { operand, target };
             Expr { line, kind }
         },
-    );
-    cast(input)
+        input,
+    )
 }
 
 fn arithmetic<'a>(
     operators: &[Rule<Arithmetic>],
-    first: impl Parser<'a, Expr> + Copy,
+    first: Expr,
     next: Rule<Expr>,
     input: Input<'a>,
 ) -> Parsed<'a, Expr> {
     let [operator, tighter @ ..] = operators else {
         return cast(first, input);
     };
-    let right = |input| arithmetic(tighter, next, next, input);
-    let arithmetic = chain(
-        |input| arithmetic(tighter, first, next, input),
-        many(sequence((operator, right), identity)),
-        calculation,
-    );
-    arithmetic(input)
+    let tighter = |first, next, input| arithmetic(tighter, first, next, input);
+    let (first, input) = tighter(first, next, input)?;
+    let steps = many(sequence((operator, level(tighter, next)), identity));
+    extended(first, steps, calculation, input)
 }
 
 const ARITHMETIC_FROM_THE_LOOSEST: [Rule<Arithmetic>; 6] = [
@@ -1953,13 +1949,9 @@ fn binary(left: Expr, (operator, right): (Operator, Expr)) -> Expr {
     Expr { line, kind }
 }
 
-fn comparison<'a>(
-    first: impl Parser<'a, Expr> + Copy,
-    next: Rule<Expr>,
-    input: Input<'a>,
-) -> Parsed<'a, Expr> {
-    let operators = &ARITHMETIC_FROM_THE_LOOSEST;
-    let right = |input| arithmetic(operators, next, next, input);
+fn comparison<'a>(first: Expr, next: Rule<Expr>, input: Input<'a>) -> Parsed<'a, Expr> {
+    let arithmetic =
+        |first, next, input| arithmetic(&ARITHMETIC_FROM_THE_LOOSEST, first, next, input);
     let equality = |equality| move |()| Operator::Equality(equality);
     let ordering = |ordering| move |()| Operator::Ordering(ordering);
     let greater_equal = sequence((symbol(">="), symbol("=")), |_| ());
@@ -1971,48 +1963,29 @@ fn comparison<'a>(
         map(symbol(">"), ordering(Ordering::Greater)),
         map(greater_equal, ordering(Ordering::GreaterEqual)),
     ));
-    let comparison = chain(
-        |input| arithmetic(operators, first, next, input),
-        optional(sequence((comparing, right), identity)),
-        binary,
-    );
-    comparison(input)
+    let (first, input) = arithmetic(first, next, input)?;
+    let step = optional(sequence((comparing, level(arithmetic, next)), identity));
+    extended(first, step, binary, input)
 }
 
-fn conjunction<'a>(
-    first: impl Parser<'a, Expr> + Copy,
-    next: Rule<Expr>,
-    input: Input<'a>,
-) -> Parsed<'a, Expr> {
-    let right = |input| comparison(next, next, input);
+fn conjunction<'a>(first: Expr, next: Rule<Expr>, input: Input<'a>) -> Parsed<'a, Expr> {
     let and = map(symbol("&&"), |()| Operator::Logical(Logical::And));
-    let conjunction = chain(
-        |input| comparison(first, next, input),
-        many(sequence((and, right), identity)),
-        binary,
-    );
-    conjunction(input)
+    let (first, input) = comparison(first, next, input)?;
+    let steps = many(sequence((and, level(comparison, next)), identity));
+    extended(first, steps, binary, input)
 }
 
-fn operators<'a>(
-    first: impl Parser<'a, Expr> + Copy,
-    next: Rule<Expr>,
-    input: Input<'a>,
-) -> Parsed<'a, Expr> {
-    let right = |input| conjunction(next, next, input);
+fn operators<'a>(first: Expr, next: Rule<Expr>, input: Input<'a>) -> Parsed<'a, Expr> {
     let or = map(symbol("||"), |()| Operator::Logical(Logical::Or));
-    let disjunction = chain(
-        |input| conjunction(first, next, input),
-        many(sequence((or, right), identity)),
-        binary,
-    );
-    disjunction(input)
+    let (first, input) = conjunction(first, next, input)?;
+    let steps = many(sequence((or, level(conjunction, next)), identity));
+    extended(first, steps, binary, input)
 }
 
 fn unary(named: Rule<Kind>, operand: Rule<Expr>, input: Input<'_>) -> Parsed<'_, Expr> {
     let after = || nested(operand);
     let value = || {
-        let value = optional(nested(|input| assignment(operand, operand, input)));
+        let value = optional(nested(level(assignment, operand)));
         map(value, |value| value.map(Box::new))
     };
     let parameter = (pattern, optional(sequence((symbol(":"), ty), |(_, ty)| ty)));
@@ -2031,7 +2004,7 @@ fn unary(named: Rule<Kind>, operand: Rule<Expr>, input: Input<'_>) -> Parsed<'_,
         Expr { line, kind }
     });
     let with_result = sequence((result, located), |(result, body)| (Some(result), body));
-    let body = nested(|input| assignment(operand, operand, input));
+    let body = nested(level(assignment, operand));
     let body = either((with_result, map(body, |body| (None, body))));
     let closure = sequence(
         (capturing, parameters, body),
@@ -2104,7 +2077,7 @@ fn unary(named: Rule<Kind>, operand: Rule<Expr>, input: Input<'_>) -> Parsed<'_,
             Expr { line, kind }
         }
     });
-    let value = with_members(either((parts, located)));
+    let value = chain(either((parts, located)), many(step_after_value), member);
     expecting("an expression", either((prefixed, value)))(input)
 }
 
@@ -2144,10 +2117,6 @@ fn steps_after_block(input: Input<'_>) -> Parsed<'_, Vec<Step>> {
         std::iter::once(first).chain(more).collect()
     });
     steps(input)
-}
-
-fn with_members<'a>(receiver: impl Parser<'a, Expr>) -> impl Parser<'a, Expr> {
-    chain(receiver, many(step_after_value), member)
 }
 
 fn member(receiver: Expr, step: Step) -> Expr {

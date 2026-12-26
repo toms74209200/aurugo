@@ -127,17 +127,23 @@ pub(crate) fn dependent<'a, A, B>(
     first: impl Parser<'a, A>,
     next: impl Fn(&A, Input<'a>) -> Parsed<'a, B>,
 ) -> impl Parser<'a, (A, B)> {
-    move |input: Input<'a>| {
-        let (value, after) = first(Input { height: 0, ..input })?;
-        let parsed = next(&value, after);
-        let (more, rest) = parsed.map_err(|failure| failure.since(input))?;
-        let height = input.height.max(rest.height);
-        Ok(((value, more), Input { height, ..rest }))
-    }
+    continued(first, move |value, after| {
+        let (more, rest) = next(&value, after)?;
+        Ok(((value, more), rest))
+    })
 }
 
-pub(crate) fn resumed<'a, T: Clone>(value: &T, after: Input<'a>) -> impl Parser<'a, T> {
-    move |_| Ok((value.clone(), after))
+pub(crate) fn continued<'a, A, B>(
+    first: impl Parser<'a, A>,
+    next: impl Fn(A, Input<'a>) -> Parsed<'a, B>,
+) -> impl Parser<'a, B> {
+    move |input: Input<'a>| {
+        let (value, after) = first(Input { height: 0, ..input })?;
+        let parsed = next(value, after);
+        let (whole, rest) = parsed.map_err(|failure| failure.since(input))?;
+        let height = input.height.max(rest.height);
+        Ok((whole, Input { height, ..rest }))
+    }
 }
 
 pub(crate) trait Alternatives<'a, T> {
@@ -271,24 +277,28 @@ pub(crate) fn chain<'a, T, S, Steps: IntoIterator<Item = S>>(
     steps: impl Parser<'a, Steps>,
     join: impl Fn(T, S) -> T,
 ) -> impl Parser<'a, T> {
-    let unread = |input: Input<'a>| Ok((input.tokens.len(), input));
-    let parts = sequence((first, unread, steps), identity);
-    move |input: Input<'a>| {
-        let ((first, unread, steps), after) = parts(Input { height: 0, ..input })?;
-        let steps: Vec<S> = steps.into_iter().collect();
-        let height = after.height + steps.len();
-        if input.nesting + height > TALLEST_TREE {
-            return Err(Failure::Refused(Unexpected {
-                unread,
-                expected: "a shorter expression",
-            }));
-        }
-        let after = Input {
-            height: input.height.max(height),
-            ..after
-        };
-        Ok((steps.into_iter().fold(first, &join), after))
+    continued(first, move |first, after| {
+        extended(first, &steps, &join, after)
+    })
+}
+
+pub(crate) fn extended<'a, T, S, Steps: IntoIterator<Item = S>>(
+    first: T,
+    steps: impl Parser<'a, Steps>,
+    join: impl Fn(T, S) -> T,
+    input: Input<'a>,
+) -> Parsed<'a, T> {
+    let (steps, after) = steps(input)?;
+    let steps: Vec<S> = steps.into_iter().collect();
+    let height = after.height + steps.len();
+    if input.nesting + height > TALLEST_TREE {
+        return Err(Failure::Refused(Unexpected {
+            unread: input.tokens.len(),
+            expected: "a shorter expression",
+        }));
     }
+    let whole = steps.into_iter().fold(first, join);
+    Ok((whole, Input { height, ..after }))
 }
 
 pub(crate) fn nested<'a, T>(parser: impl Parser<'a, T>) -> impl Parser<'a, T> {
@@ -445,7 +455,7 @@ mod tests {
     }
 
     #[test]
-    fn when_dependent_with_taller_tree_before_it_then_returns_the_greater_height() {
+    fn when_continued_with_taller_tree_before_it_then_returns_the_greater_height() {
         for (before, expected) in [(0, 3), (1, 3), (3, 3), (4, 4)] {
             let tokens = lex("(=)--");
             let input = Input {
@@ -454,20 +464,43 @@ mod tests {
                 height: before,
             };
             let group = sequence((symbol("("), nested(symbol("=")), symbol(")")), |_| ());
-            let parser = dependent(group, |group, after| {
-                chain(resumed(group, after), many(symbol("-")), |(), ()| ())(after)
+            let parser = continued(group, |group, after| {
+                extended(group, many(symbol("-")), |(), ()| (), after)
             });
-            let after = parser(input).map(|(_, rest)| rest.height);
+            let after = parser(input).map(|((), rest)| rest.height);
             assert_eq!(after, Ok(expected), "{before}");
         }
     }
 
     #[test]
-    fn when_resumed_with_value_then_returns_it_with_what_came_after_it() {
-        let tokens = lex("( ) ;");
-        let ((), after) = symbol("(")(Input::new(&tokens)).unwrap();
-        let (value, rest) = resumed(&"(", after)(Input::new(&tokens)).unwrap();
-        assert_eq!((value, rest.tokens.len()), ("(", 2));
+    fn when_continued_with_first_value_then_returns_what_the_rest_makes_of_it() {
+        let cases = [
+            ("( ) ;", Ok(("(".to_string(), 1))),
+            (
+                "; )",
+                Err(Failure::Declined(Unexpected {
+                    unread: 2,
+                    expected: "(",
+                })),
+            ),
+            (
+                "( ;",
+                Err(Failure::Refused(Unexpected {
+                    unread: 1,
+                    expected: ")",
+                })),
+            ),
+        ];
+        for (source, expected) in cases {
+            let tokens = lex(source);
+            let opening = map(symbol("("), |()| "(".to_string());
+            let pair = continued(opening, |opening, input| {
+                let ((), rest) = symbol(")")(input)?;
+                Ok((opening, rest))
+            });
+            let parsed = pair(Input::new(&tokens)).map(|(value, rest)| (value, rest.tokens.len()));
+            assert_eq!(parsed, expected, "{source}");
+        }
     }
 
     #[test]

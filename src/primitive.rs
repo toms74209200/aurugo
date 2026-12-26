@@ -109,7 +109,7 @@ pub(crate) enum Limit {
     Included,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, PartialEq)]
 pub(crate) enum Range<End> {
     From(End),
     To {
@@ -271,7 +271,7 @@ pub(crate) enum Width<Argument> {
     Argument(Argument),
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, PartialEq)]
 pub(crate) struct Padding<Argument> {
     pub(crate) fill: char,
     pub(crate) alignment: Option<Alignment>,
