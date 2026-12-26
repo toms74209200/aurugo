@@ -1133,10 +1133,11 @@ enum Feature {
     VectorMethods,
     Parts,
     TextMethods,
+    TextPatterns,
 }
 
 impl Feature {
-    const ALL: [Feature; 23] = [
+    const ALL: [Feature; 24] = [
         Feature::Scopes,
         Feature::LibraryNames,
         Feature::ChosenImpls,
@@ -1160,6 +1161,7 @@ impl Feature {
         Feature::VectorMethods,
         Feature::Parts,
         Feature::TextMethods,
+        Feature::TextPatterns,
     ];
 }
 
@@ -3691,6 +3693,7 @@ impl Generator {
             Feature::VectorMethods => self.changed_vectors(scope),
             Feature::Parts => self.cut_values(scope),
             Feature::TextMethods => self.changed_texts(scope),
+            Feature::TextPatterns => self.searched_texts(scope),
         }
     }
 
@@ -3960,6 +3963,87 @@ impl Generator {
             "found" => format!("if let Some(ref mut found) = maybe {{ {measured} }}"),
             _ => measured,
         }
+    }
+
+    fn searched_texts(&mut self, scope: &Scope) -> String {
+        let start = variables(scope, Type::U8).pop().unwrap_or("3u8");
+        let texts = [(); 3].map(|()| self.text_of_letters(9));
+        let [first, second, third] = texts;
+        let sought = self.text_of_letters(2);
+        let steps = (0..5 + self.below(6)).map(|_| self.search_of_texts());
+        let steps: Vec<String> = steps.collect();
+        format!(
+            "{{ let start = {start}; let mut count = 0; let mut first = {first}.to_owned(); \
+             let mut words = vec![{second}, {third}]; let sought = {sought}.to_owned(); \
+             let mut set = vec!['é', 'b']; {} trace_usize(60_006, count); }}",
+            steps.join(" ")
+        )
+    }
+
+    fn text_of_letters(&mut self, longest: usize) -> String {
+        let count = self.below(longest + 1);
+        let letters = (0..count).map(|_| self.one_of(&["a", "a", "b", "é", ",", " "]));
+        format!("\"{}\"", letters.collect::<String>())
+    }
+
+    fn search_of_texts(&mut self) -> String {
+        self.calls += 2;
+        let [call, other_call] = [self.calls - 1, self.calls];
+        let word = self.below(2);
+        let traced_word = format!("words[trace_usize({call}, {word})]");
+        let text = self.one_of(&["first", "words[0]", "words[1]", &traced_word]);
+        let text = match self.below(4) {
+            0 => format!("{text}.trim()"),
+            1 => format!("{text}.to_owned()"),
+            _ => text.to_string(),
+        };
+        let method = self.one_of(&[
+            "contains",
+            "find",
+            "rfind",
+            "starts_with",
+            "ends_with",
+            "strip_prefix",
+            "strip_suffix",
+            "split_once",
+            "rsplit_once",
+            "replace",
+            "trim_matches",
+            "trim_start_matches",
+            "trim_end_matches",
+        ]);
+        let letter = self.one_of(&["'a'", "'b'", "'é'", "','", "' '"]);
+        let forms = match method {
+            "trim_matches" => 7,
+            _ => 10,
+        };
+        let pattern = match self.below(forms) {
+            0 => letter.to_string(),
+            1 => format!("{{ count += 1; {letter} }}"),
+            2 => format!("&set[start as usize % {}..]", 1 + self.below(3)),
+            3 => format!("|c| trace_char({other_call}, c) == {letter}"),
+            4 => format!("|c| {{ count += 1; c != {letter} || count % 3 == 0 }}"),
+            5 => format!("{{ count += 1; |c| trace_bool({other_call}, c < {letter}) }}"),
+            6 => "char::is_alphabetic".to_string(),
+            7 => self.text_of_letters(2),
+            8 => format!("trace_owned({other_call}, sought.clone()).as_str()"),
+            _ => "&sought".to_string(),
+        };
+        let with = match method {
+            "replace" => self.one_of(&[", \"\"", ", \"-a\"", ", &sought"]),
+            _ => "",
+        };
+        let changed = match self.below(4) {
+            0 => format!("words[{word}] = \"{}\";", self.one_of(&["a b", ",é,", ""])),
+            1 => format!("first = first.replace({letter}, \"ab\");"),
+            2 => format!("set[start as usize % 2] = {letter};"),
+            _ => String::new(),
+        };
+        self.calls += 1;
+        let call = self.calls;
+        format!(
+            "trace_owned({call}, format!(\"{{:?}}\", (count, {text}.{method}({pattern}{with}), count))); {changed}"
+        )
     }
 
     fn cut_values(&mut self, scope: &Scope) -> String {
