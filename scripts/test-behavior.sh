@@ -3,6 +3,7 @@ set -u
 
 root=$(git rev-parse --show-toplevel) || exit 2
 cd "$root" || exit 2
+source scripts/programs.sh || exit 2
 for tool in cargo rustc go gofmt; do
 	command -v "$tool" >/dev/null || { echo "test-behavior: $tool not found" >&2; exit 2; }
 done
@@ -10,6 +11,7 @@ cargo build --quiet || exit 2
 work=$(mktemp -d) || exit 2
 trap 'wait; rm -rf "$work"' EXIT
 trap 'exit 2' INT TERM
+take target/debug/aurugo
 scripts/go-cache.sh "$work/go-build" || exit 2
 export GOCACHE="$work/go-build"
 result=0
@@ -26,7 +28,7 @@ for fixture in tests/fixtures/*/; do
 	roots=("$fixture/sample.rs")
 	[ -e "$fixture/sample.rs" ] || roots=("$fixture"/part_*.rs)
 	for source in "${roots[@]}" "${roots[0]}"; do
-		scripts/limit.sh target/debug/aurugo "$source" "$dir/sample"
+		limited "$work/aurugo" "$source" "$dir/sample"
 		status=$?
 		if [ "$status" -ne 0 ]; then
 			echo "FAIL $name: aurugo rejects the fixture"
@@ -46,12 +48,12 @@ for fixture in tests/fixtures/*/; do
 	go vet -C "$dir" ./... >"$dir/vet.txt" 2>&1 &
 	vetting[$name]=$!
 	wait "$compiling" || exit 2
-	if ! scripts/limit.sh "$dir/expected" >"$dir/expected.txt" 2>"$dir/expected_errors.txt"; then
+	if ! limited "$dir/expected" >"$dir/expected.txt" 2>"$dir/expected_errors.txt"; then
 		cat "$dir/expected_errors.txt" >&2
 		exit 2
 	fi
 	[ -s "$dir/expected.txt" ] || { echo "test-behavior: $name prints nothing" >&2; exit 2; }
-	[ "$built" -eq 0 ] && scripts/limit.sh "$dir/actual" >"$dir/actual.txt" 2>"$dir/actual_errors.txt"
+	[ "$built" -eq 0 ] && limited "$dir/actual" >"$dir/actual.txt" 2>"$dir/actual_errors.txt"
 	status=$?
 	if [ "$status" -ne 0 ]; then
 		echo "FAIL $name: the Go program does not build or run"
@@ -73,7 +75,7 @@ for program in tests/programs/*/; do
 	printf 'module program\n\ngo 1.27\n' >"$dir/go.mod" || exit 2
 	rustc --edition 2024 -A warnings -C overflow-checks=on -o "$dir/expected" "$program/main.rs" &
 	compiling=$!
-	scripts/limit.sh target/debug/aurugo "$program/main.rs" "$dir/My-Program"
+	limited "$work/aurugo" "$program/main.rs" "$dir/My-Program"
 	status=$?
 	wait "$compiling" || exit 2
 	if [ "$status" -ne 0 ]; then
@@ -99,10 +101,10 @@ for program in tests/programs/*/; do
 		runs=$((runs + 1))
 		run="$name ${arguments[*]}"
 		arguments=("${arguments[@]@E}")
-		scripts/limit.sh "$dir/expected" "${arguments[@]}" >"$dir/expected.txt" 2>"$dir/expected_errors.txt"
+		limited "$dir/expected" "${arguments[@]}" >"$dir/expected.txt" 2>"$dir/expected_errors.txt"
 		expected=$?
 		[ "$expected" -ne 124 ] || { cat "$dir/expected_errors.txt" >&2; exit 2; }
-		scripts/limit.sh "$dir/actual" "${arguments[@]}" >"$dir/actual.txt" 2>"$dir/actual_errors.txt"
+		limited "$dir/actual" "${arguments[@]}" >"$dir/actual.txt" 2>"$dir/actual_errors.txt"
 		status=$?
 		if ! diff -u "$dir/expected.txt" "$dir/actual.txt"; then
 			echo "FAIL $run: Go gives other results than rustc"
@@ -131,7 +133,7 @@ done
 for source in tests/refusals/*.rs; do
 	name=$(basename "$source" .rs)
 	expected=$(<"${source%.rs}.txt") || exit 2
-	scripts/limit.sh target/debug/aurugo "$source" "$work/refused" >"$work/output.txt" 2>"$work/errors.txt"
+	limited "$work/aurugo" "$source" "$work/refused" >"$work/output.txt" 2>"$work/errors.txt"
 	status=$?
 	message=$(cat "$work/errors.txt" "$work/output.txt") || exit 2
 	[ "$status" -eq 1 ] || { echo "FAIL $name: exit status $status, expected 1"; result=1; }
@@ -142,7 +144,7 @@ done
 platforms=$(sed -n 's/^\t"\(.*\)": *true,$/\1/p' "$(go env GOROOT)/src/internal/syslist/syslist.go") || exit 2
 [ -n "$platforms" ] || { echo "test-behavior: Go lists no system or architecture" >&2; exit 2; }
 for platform in $platforms; do
-	scripts/limit.sh target/debug/aurugo "$work/a_$platform.rs" "$work/refused" >"$work/output.txt" 2>"$work/errors.txt"
+	limited "$work/aurugo" "$work/a_$platform.rs" "$work/refused" >"$work/output.txt" 2>"$work/errors.txt"
 	status=$?
 	message=$(cat "$work/errors.txt" "$work/output.txt") || exit 2
 	[ "$status" -eq 2 ] || { echo "FAIL a_$platform.rs: aurugo accepts a file that Go builds only for $platform: $message"; result=1; }

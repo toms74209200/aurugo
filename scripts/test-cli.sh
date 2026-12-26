@@ -3,14 +3,16 @@ set -u
 
 root=$(git rev-parse --show-toplevel) || exit 2
 cd "$root" || exit 2
+source scripts/programs.sh || exit 2
 for tool in cargo python3; do
 	command -v "$tool" >/dev/null || { echo "test-cli: $tool not found" >&2; exit 2; }
 done
 cargo build --quiet || exit 2
-aurugo="$root/target/debug/aurugo"
 work=$(mktemp -d) || exit 2
+aurugo="$work/aurugo"
 trap 'rm -rf "$work"' EXIT
 trap 'exit 2' INT TERM
+take target/debug/aurugo
 cd "$work" || exit 2
 
 result=0
@@ -22,7 +24,7 @@ fail() {
 expect() {
 	local name=$1 status=$2 stderr=$3
 	shift 3
-	"$root/scripts/limit.sh" "$aurugo" "$@" >stdout.txt 2>stderr.txt
+	limited "$aurugo" "$@" >stdout.txt 2>stderr.txt
 	local actual=$?
 	[ "$actual" -eq "$status" ] || fail "$name: exit status $actual, expected $status"
 	[ "$(<stderr.txt)" = "$stderr" ] || fail "$name: standard error is \"$(<stderr.txt)\", expected \"$stderr\""
@@ -349,7 +351,7 @@ for source in tallest.rs sums.rs blocks.rs borrows.rs methods.rs literals.rs con
 	peak=$(python3 -I -c '
 import resource, subprocess, sys
 ended = subprocess.run(sys.argv[1:], stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
-if ended.returncode == 124:
+if ended.returncode in (124, 125):
     sys.exit(ended.stderr.decode(errors="replace"))
 print(resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss)
 ' "$root/scripts/limit.sh" "$aurugo" "$source" new/nested) || exit 2
