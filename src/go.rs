@@ -5719,6 +5719,16 @@ func F() {
                 "math.Mod(a-math.Pi, d)",
             ),
             (
+                called(subtract(
+                    a(),
+                    divide(
+                        constant(Sign::Negative, NamedFloat::Math(MathConstant::Pi)),
+                        c(),
+                    ),
+                )),
+                "math.Mod(a- -math.Pi/c, d)",
+            ),
+            (
                 called(subtract(a(), divide(below(), c()))),
                 "math.Mod(a- -b/c, d)",
             ),

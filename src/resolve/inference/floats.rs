@@ -159,7 +159,7 @@ mod tests {
     use crate::error::{Error, Reason};
     use crate::floats::{FloatConstant, MathConstant};
     use crate::parse::parse;
-    use crate::primitive::{Float, Sign};
+    use crate::primitive::{Float, Integer, Sign};
     use crate::program::{Expr, Kind, Statement, Type};
     use crate::resolve::resolve;
 
@@ -188,6 +188,29 @@ mod tests {
             };
             let statement = &program.functions[0].body.statements[0];
             assert_eq!(*statement, Statement::Evaluate(expected), "{used} {value}");
+        }
+    }
+
+    #[test]
+    fn when_constant_of_float_with_size_of_the_type_then_returns_an_integer() {
+        let cases = [
+            ("f64::DIGITS", Integer::U32, Sign::Positive, 15),
+            ("f32::MAX_EXP", Integer::I32, Sign::Positive, 128),
+            ("f32::MIN_EXP", Integer::I32, Sign::Negative, 125),
+        ];
+        for (value, integer, sign, magnitude) in cases {
+            let source = format!("fn f() {{ {value}; }}");
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
+            let expected = Expr {
+                ty: Type::Integer(integer),
+                kind: Kind::Integer {
+                    ty: integer,
+                    sign,
+                    magnitude,
+                },
+            };
+            let statement = &program.functions[0].body.statements[0];
+            assert_eq!(*statement, Statement::Evaluate(expected), "{value}");
         }
     }
 

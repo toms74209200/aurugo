@@ -251,6 +251,12 @@ mod tests {
                 "f32::MAX as f64",
                 "float64(itself[float32](math.MaxFloat32))",
             ),
+            ("Option<f64>", "Some(f64::MAX)", "Some(math.MaxFloat64)"),
+            (
+                "Option<f32>",
+                "Some(f32::MAX)",
+                "Some(float32(math.MaxFloat32))",
+            ),
             ("bool", "a > consts::PI", "a > math.Pi"),
             ("bool", "consts::PI > 3.0", "itself[float64](math.Pi) > 3.0"),
         ];
@@ -447,12 +453,27 @@ mod tests {
 
     #[test]
     fn when_lower_with_floats_after_a_condition_then_returns_statements_inside_of_an_if() {
-        let source = "fn f(mut a: f64) -> bool { a > 1.0 && a.min({ a = 2.0; 1.0 }) > 0.0 }";
-        let program = resolve(&parse(0, source).unwrap().items.into()).unwrap();
-        let package = format!("p{}", RandomState::new().hash_one("package"));
-        let package = PackageName::Library(package.parse().unwrap());
-        let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
-        let expected = "\tif a > 1.0 {\n\t\tvar value2 float64 = a\n";
-        assert!(file.contains(expected), "{file}");
+        let cases = [
+            (
+                "a.min({ a = 2.0; 1.0 }) > 0.0",
+                "\tif a > 1.0 {\n\t\tvar value2 float64 = a\n",
+            ),
+            (
+                "(if a > 2.0 { 1.0 } else { a }).sqrt() > 0.0",
+                "\tif a > 1.0 {\n\t\tvar value float64\n",
+            ),
+            (
+                "f64::from_bits(if a > 2.0 { 1 } else { 2 }) > 0.0",
+                "\tif a > 1.0 {\n\t\tvar value uint64\n",
+            ),
+        ];
+        for (value, expected) in cases {
+            let source = format!("fn f(mut a: f64) -> bool {{ a > 1.0 && {value} }}");
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
+            let package = format!("p{}", RandomState::new().hash_one("package"));
+            let package = PackageName::Library(package.parse().unwrap());
+            let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
+            assert!(file.contains(expected), "{file}");
+        }
     }
 }
