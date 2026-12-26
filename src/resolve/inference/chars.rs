@@ -29,8 +29,13 @@ impl Inference<'_> {
         };
         let name = function.text.as_str();
         if let (CharOrByte::Char, "from", [argument]) = (of, name, arguments) {
+            let line = argument.line;
+            let argument = self.expr(argument, None)?;
+            if let Inferred::Value(Value::Char) = self.unknowns.found(argument.ty) {
+                return Ok(None);
+            }
             let byte = Inferred::Value(Value::Integer(Integer::U8));
-            let argument = self.typed(argument, byte)?;
+            self.coerce(line, argument.ty, byte)?;
             let ty = Inferred::Value(itself);
             let kind = Kind::Cast(Box::new(argument));
             return Ok(Some(Expr { ty, kind }));
@@ -196,6 +201,7 @@ mod tests {
             ("\nchar::is_alphabetic()", "path", "char::is_alphabetic"),
             ("\nchar::to_uppercase(a)", "path", "char::to_uppercase"),
             ("\nchar::from(b, b)", "path", "char::from"),
+            ("\nchar::from(a)", "path", "char::from"),
             (
                 "\nu8::make_ascii_uppercase(&mut b)",
                 "path",
