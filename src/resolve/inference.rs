@@ -11,6 +11,7 @@ mod matching;
 mod messages;
 mod methods;
 mod options;
+mod parts;
 mod postponed;
 mod references;
 mod statements;
@@ -2009,6 +2010,11 @@ impl<'a> Inference<'a> {
                 };
                 self.value_of_local((line, name), id, expected)
             }
+            syntax::Kind::Borrow(operand)
+                if let syntax::Kind::Part { receiver, extent } = &operand.kind =>
+            {
+                self.part(line, receiver, extent)
+            }
             syntax::Kind::Borrow(operand) => {
                 let expected = match expected.map(|ty| self.unknowns.found(ty)) {
                     Some(Inferred::Reference(to)) => Some(Inferred::Value(Value::Open(to))),
@@ -2024,6 +2030,11 @@ impl<'a> Inference<'a> {
                     ty: self.unknowns.reference(line, operand.ty),
                     kind: Kind::Borrow(Box::new(operand)),
                 })
+            }
+            syntax::Kind::MutableBorrow(operand)
+                if let syntax::Kind::Part { .. } = operand.kind =>
+            {
+                unsupported("mutable reference to", "[_]")
             }
             syntax::Kind::MutableBorrow(operand) => {
                 let operand = self.expr(operand, None)?;
@@ -2216,12 +2227,7 @@ impl<'a> Inference<'a> {
                 let ty = Inferred::Value(Value::Open(element));
                 Ok(Expr { ty, kind })
             }
-            syntax::Kind::Part { .. } => {
-                let construct = "range as an index";
-                let name = "..".to_string();
-                let reason = Reason::Meaning { construct, name };
-                Err(Error { line, reason })
-            }
+            syntax::Kind::Part { receiver, extent } => self.part(line, receiver, extent),
             syntax::Kind::Field { receiver, field } => {
                 let receiver = self.unsettled(receiver, None)?;
                 let receiver = self.innermost(receiver.itself());

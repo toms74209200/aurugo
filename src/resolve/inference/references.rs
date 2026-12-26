@@ -71,7 +71,8 @@ fn is_temporary(expr: &OpenExpr) -> bool {
             lookup: Lookup::Element,
             receiver,
             ..
-        } => is_temporary(receiver),
+        }
+        | Kind::Part { receiver, .. } => is_temporary(receiver),
         _ => true,
     }
 }
@@ -127,9 +128,9 @@ impl Inference<'_> {
                 Kind::Local(local) => self.provenance_of_local(local),
                 _ => self.provenance(operand),
             },
-            Kind::Field { receiver, .. } | Kind::Lookup { receiver, .. } => {
-                self.provenance(receiver)
-            }
+            Kind::Field { receiver, .. }
+            | Kind::Lookup { receiver, .. }
+            | Kind::Part { receiver, .. } => self.provenance(receiver),
             _ => Provenance::OWN,
         }
     }

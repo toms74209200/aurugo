@@ -11,6 +11,7 @@ mod iterators;
 mod loops;
 mod matching;
 mod messages;
+mod parts;
 mod places;
 mod statements;
 mod tuples;
@@ -728,6 +729,10 @@ fn form(source: &Expr<Type>) -> Form {
             let forms = method.arguments().iter().map(|argument| form(argument));
             forms.fold(form(receiver), Form::max)
         }
+        Kind::Part { receiver, cut } => {
+            let forms = cut.ends().iter().map(|end| form(end));
+            forms.fold(form(receiver), Form::max)
+        }
         Kind::Arithmetic { left, right, .. }
         | Kind::Lookup {
             receiver: left,
@@ -891,13 +896,11 @@ impl Lowering<'_, '_> {
     }
 
     fn before_call(&mut self, lifted: Lifted) -> Lifted {
-        if !lifted.value.has_index_outside_calls() {
-            return lifted;
-        }
-        self.support.helpers.insert(HelperName::ElementAt);
+        let checks = lifted.value.checks_outside_calls();
+        self.support.helpers.extend(checks);
         Lifted {
             before: lifted.before,
-            value: lifted.value.with_calls_for_indexes(),
+            value: lifted.value.with_calls_for_checks(),
         }
     }
 
@@ -1695,6 +1698,7 @@ impl Lowering<'_, '_> {
                 };
                 Lifted { before, value }
             }
+            Kind::Part { receiver, cut } => self.part(receiver, cut),
             Kind::Is {
                 constructor,
                 receiver,

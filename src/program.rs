@@ -517,6 +517,28 @@ pub(crate) enum Lookup {
 }
 
 #[derive(Debug, PartialEq)]
+pub(crate) enum Cut<End> {
+    From(End),
+    Between([End; 2], Limit),
+}
+
+impl<A> Cut<A> {
+    pub(crate) fn ends(&self) -> &[A] {
+        match self {
+            Cut::From(start) => std::slice::from_ref(start),
+            Cut::Between(ends, _) => ends,
+        }
+    }
+
+    pub(crate) fn map<B>(self, mut change: impl FnMut(A) -> B) -> Cut<B> {
+        match self {
+            Cut::From(start) => Cut::From(change(start)),
+            Cut::Between(ends, limit) => Cut::Between(ends.map(change), limit),
+        }
+    }
+}
+
+#[derive(Debug, PartialEq)]
 pub(crate) enum Side {
     Ok,
     Err,
@@ -899,6 +921,10 @@ pub(crate) enum Kind<T, I = Integer> {
         lookup: Lookup,
         receiver: Box<Expr<T, I>>,
         sought: Box<Expr<T, I>>,
+    },
+    Part {
+        receiver: Box<Expr<T, I>>,
+        cut: Cut<Box<Expr<T, I>>>,
     },
     Is {
         constructor: Constructor,
@@ -1954,6 +1980,10 @@ impl<T, I> Expr<T, I> {
                     argument.fold(found, add)
                 })
             }
+            Kind::Part { receiver, cut } => {
+                let ends = cut.ends().iter();
+                ends.fold(receiver.fold(found, add), |found, end| end.fold(found, add))
+            }
             Kind::MutableBorrow(Lent::Place(place)) => place.fold(found, add),
             Kind::MutableBorrow(Lent::Value(value)) => value.fold(found, add),
             Kind::Taking { place, taking } => {
@@ -2224,6 +2254,10 @@ impl<T, I> Expr<T, I> {
                 lookup,
                 receiver: Box::new(receiver.map(ty, integer, read)),
                 sought: Box::new(sought.map(ty, integer, read)),
+            },
+            Kind::Part { receiver, cut } => Kind::Part {
+                receiver: Box::new(receiver.map(ty, integer, read)),
+                cut: cut.map(|end| Box::new(end.map(ty, integer, read))),
             },
             Kind::Is {
                 constructor,

@@ -293,6 +293,9 @@ names_of_go!(
         StrictAnd "strictAnd",
         StrictOr "strictOr",
         ElementAt "elementAt",
+        SliceFrom "sliceFrom",
+        SliceOf "sliceOf",
+        SliceThrough "sliceThrough",
         GetElement "getElement",
         LastElement "lastElement",
         ContainsElement "containsElement",
@@ -454,6 +457,9 @@ impl HelperName {
             | HelperName::QuietNan
             | HelperName::StrictOr
             | HelperName::ElementAt
+            | HelperName::SliceFrom
+            | HelperName::SliceOf
+            | HelperName::SliceThrough
             | HelperName::GetElement
             | HelperName::LastElement
             | HelperName::ContainsElement
@@ -596,6 +602,7 @@ impl HelperName {
             HelperName::ToAsciiLowercase => &[HelperName::IsAsciiUppercase],
             HelperName::EqualIgnoringAsciiCase => &[HelperName::ToAsciiLowercase],
             HelperName::ToDigit => &[HelperName::IsDigit],
+            HelperName::SliceThrough => &[HelperName::SliceOf],
             HelperName::Add
             | HelperName::Sub
             | HelperName::Mul
@@ -645,6 +652,8 @@ impl HelperName {
             | HelperName::StrictAnd
             | HelperName::StrictOr
             | HelperName::ElementAt
+            | HelperName::SliceFrom
+            | HelperName::SliceOf
             | HelperName::GetElement
             | HelperName::LastElement
             | HelperName::ContainsElement
