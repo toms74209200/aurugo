@@ -2,7 +2,7 @@ use std::io::Error;
 use std::path::Path;
 
 const MIXED: usize = 190;
-const FUNCTIONS: usize = MIXED + 100;
+const FUNCTIONS: usize = MIXED + 200;
 const LONGEST: usize = 15_000;
 const MODULES: usize = 4;
 const DEEPEST: u32 = 5;
