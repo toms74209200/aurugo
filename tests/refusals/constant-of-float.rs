@@ -1,8 +1,6 @@
-use std::f64::consts::PI;
-
-fn is_half_a_turn(a: f64) -> bool {
+fn is_endless(a: f64) -> bool {
     match a {
-        PI => true,
+        f64::INFINITY => true,
         _ => false,
     }
 }

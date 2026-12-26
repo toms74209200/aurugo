@@ -29,10 +29,11 @@ use crate::primitive::{
 };
 use crate::program::{
     Base, Block, Call, Callee, ChangedBy, Constructed, Control, Expr, Failure, Function,
-    FunctionId, Held, Invoked, Kind, Local, LocalId, Lookup, ParameterId, ParameterName,
-    PassedFunctions, Receiver, Root, Statement, Storage, StoredField, StrMethod, TraitId, Type,
-    TypeId, TypeParameter, Usage,
+    FunctionId, Held, Invoked, Kind, Local, LocalId, Lookup, NamedConstant, ParameterId,
+    ParameterName, PassedFunctions, Receiver, Root, Statement, Storage, StoredField, StrMethod,
+    TraitId, Type, TypeId, TypeParameter, Usage,
 };
+use crate::resolve::constants::{DeclaredConstant, Values};
 use crate::resolve::generics::{BoundedParameter, Context, LibraryTrait, Node, Of};
 use crate::resolve::inference::closures::{Captured, Due, Replaced};
 use crate::resolve::inference::defaults::Defaulted;
@@ -43,7 +44,7 @@ use crate::resolve::inference::references::{Bound, dereference, unboxed};
 use crate::resolve::inference::statements::{Enclosing, End, Evaluated};
 use crate::resolve::inference::unsettled::Unsettled;
 use crate::resolve::names::{
-    BlockNames, FreeFunction, LibraryFunction, NamedItem, Namespace, Scope,
+    BlockNames, FreeConstant, FreeFunction, LibraryFunction, NamedItem, Namespace, Scope,
 };
 use crate::resolve::unknowns::{
     Demand, Inferred, Mismatch, Origin, Slot, Slots, TupleSlots, Unknown, Unknowns, Unsolved,
@@ -138,6 +139,7 @@ pub(crate) struct Resolved<'a, Build> {
     pub(super) needed: HashSet<(ParameterId, Derived)>,
     pub(super) mentioned: Vec<Mentioned>,
     pub(super) held: Vec<(Held, usize)>,
+    pub(super) constants: Vec<(NamedConstant, usize)>,
     pub(super) by_hand: Option<Derived>,
 }
 
@@ -257,6 +259,10 @@ enum MethodOf<'a> {
 
 struct Inference<'a> {
     items: &'a Items<'a>,
+    values: Values<'a>,
+    constants: Vec<(NamedConstant, usize)>,
+    held_by_constants: Vec<(Held, usize)>,
+    around_constants: ExportedName,
     types: Types<'a>,
     blocks: Vec<BlockNames>,
     parameters: &'a [BoundedParameter],
@@ -293,7 +299,7 @@ struct Inference<'a> {
 #[derive(Clone, Copy)]
 pub(super) enum Itself<'a> {
     Nothing,
-    Converted(TypeId),
+    Type(Own<'a>),
     Owner(&'a Owner),
     Provided {
         owner: &'a Owner,
@@ -305,14 +311,14 @@ pub(super) enum Itself<'a> {
 impl<'a> Itself<'a> {
     fn owner(self) -> Option<&'a Owner> {
         match self {
-            Itself::Nothing | Itself::Converted(_) | Itself::Implementor(_) => None,
+            Itself::Nothing | Itself::Type(_) | Itself::Implementor(_) => None,
             Itself::Owner(owner) | Itself::Provided { owner, .. } => Some(owner),
         }
     }
 
     fn received(self) -> Option<(syntax::Receiver, Type)> {
         let (receiver, ty) = match self {
-            Itself::Nothing | Itself::Converted(_) => return None,
+            Itself::Nothing | Itself::Type(_) => return None,
             Itself::Owner(owner) => (owner.receiver, owner.of.itself()),
             Itself::Provided { owner, .. } => {
                 (owner.receiver, Type::Parameter(owner.implementor()))
@@ -329,9 +335,33 @@ impl<'a> Itself<'a> {
 #[derive(Clone, Copy)]
 pub(super) struct Written<'a> {
     pub(super) scope: Scope<'a>,
+    pub(super) values: &'a Values<'a>,
     pub(super) name: &'a syntax::Name,
     pub(super) parameters: &'a [syntax::Parameter],
-    pub(super) body: &'a syntax::Block,
+    pub(super) body: Body<'a>,
+}
+
+impl<'a> Written<'a> {
+    pub(super) fn value(
+        scope: Scope<'a>,
+        values: &'a Values<'a>,
+        name: &'a syntax::Name,
+        source: &'a syntax::Expr,
+    ) -> Self {
+        Written {
+            scope,
+            values,
+            name,
+            parameters: &[],
+            body: Body::Value(source),
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum Body<'a> {
+    Block(&'a syntax::Block),
+    Value(&'a syntax::Expr),
 }
 
 pub(super) fn function<'a>(
@@ -345,9 +375,10 @@ pub(super) fn function<'a>(
     }: &'a Header,
     Written {
         scope,
+        values,
         name: written,
         parameters: sources,
-        body: source,
+        body,
     }: Written<'_>,
 ) -> Result<Resolved<'a, impl FnOnce(PassedFunctions) -> Function + use<'a>>, Error> {
     let mut unknowns = Unknowns::default();
@@ -377,10 +408,7 @@ pub(super) fn function<'a>(
     let result = result.map(|ty| unknowns.declared(line, ty, Within::Function));
     let (own, inside, provided_for) = match itself {
         Itself::Nothing | Itself::Implementor(_) => (None, &type_parameters[..], None),
-        Itself::Converted(ty) => {
-            let arguments = &[];
-            (Some(Own { ty, arguments }), &type_parameters[..], None)
-        }
+        Itself::Type(own) => (Some(own), &type_parameters[..], None),
         Itself::Owner(owner) => {
             let Implementor { ty, arguments, .. } = &owner.of;
             let own = Own { ty: *ty, arguments };
@@ -394,6 +422,16 @@ pub(super) fn function<'a>(
     });
     let mut inference = Inference {
         items,
+        values: Values::of(values, Vec::new()),
+        constants: Vec::new(),
+        held_by_constants: Vec::new(),
+        around_constants: match owner {
+            None => name.clone(),
+            Some(owner) => {
+                let of = items.declarations[owner.of.ty.0].rust_name;
+                ExportedName::inside(&of.text, &written.text)
+            }
+        },
         types: Types {
             own,
             scope,
@@ -440,8 +478,13 @@ pub(super) fn function<'a>(
     });
     let parameters: Vec<_> = parameters.collect::<Result<_, _>>()?;
     let (parameters, taken_apart): (_, Vec<_>) = parameters.into_iter().unzip();
-    let line = source.value.as_ref().map_or(line, |value| value.line);
-    let body = inference.block(source, result)?;
+    let (line, body) = match body {
+        Body::Block(source) => {
+            let line = source.value.as_ref().map_or(line, |value| value.line);
+            (line, inference.block(source, result)?)
+        }
+        Body::Value(source) => (source.line, inference.evaluated(source, result)?),
+    };
     let body = inference.returned(line, body)?;
 
     inference.settled()?;
@@ -525,6 +568,8 @@ pub(super) fn function<'a>(
         let held = held.transpose()?.map(|held| (held, line));
         Some(held.map_err(|misfit| misfit.at(line)))
     });
+    let held_by_constants = std::mem::take(&mut inference.held_by_constants);
+    let held = held_by_constants.into_iter().map(Ok).chain(held);
     let held = held.collect::<Result<_, _>>()?;
     let only_read = inference.only_read()?;
     let solved = |ty| match ty {
@@ -658,6 +703,7 @@ pub(super) fn function<'a>(
         needed,
         mentioned,
         held,
+        constants: inference.constants,
         by_hand,
     })
 }
@@ -692,7 +738,7 @@ impl<'a> Inference<'a> {
         let line = name.line;
         let ty = match self.types.own {
             Some(own) if name.is_own() => {
-                let own = Type::Defined(own.ty, own.arguments.to_vec());
+                let own = self.types.itself(own, name)?;
                 return Ok(Some(self.unknowns.declared(line, &own, Within::Function)));
             }
             _ if arguments.is_empty() => return Ok(None),
@@ -806,6 +852,8 @@ impl<'a> Inference<'a> {
                     NamedItem::Module(_)
                     | NamedItem::Trait(_)
                     | NamedItem::Function(_)
+                    | NamedItem::Constant(_)
+                    | NamedItem::ConstantOfBlock(_)
                     | NamedItem::LibraryFunction(_)
                     | NamedItem::LibraryConstant(..) => {
                         return Ok(None);
@@ -1507,6 +1555,59 @@ impl<'a> Inference<'a> {
         Expr { ty: expected, kind }
     }
 
+    fn declared_constant(&self, path: &syntax::Path) -> Option<DeclaredConstant> {
+        let last = path.last.name.text.as_str();
+        match self.types().target(Namespace::Values, path) {
+            PathTarget::Item(NamedItem::Constant(FreeConstant(index))) => {
+                Some(self.items.constants[index].clone())
+            }
+            PathTarget::Item(NamedItem::ConstantOfBlock(declared)) => {
+                Some(DeclaredConstant::clone(&declared))
+            }
+            PathTarget::Inside(NamedItem::Defined(id), _)
+                if !self.items.variants.contains_key(&(id, last)) =>
+            {
+                let declared = self.items.associated_constants.get(&(id, last));
+                declared.copied().cloned()
+            }
+            _ => None,
+        }
+    }
+
+    fn constant(&mut self, line: usize, path: &syntax::Path) -> Result<Option<OpenExpr>, Error> {
+        if let Some(DeclaredConstant { name, ty }) = self.declared_constant(path) {
+            let ty = self.unknowns.declared(line, &ty, Within::Function);
+            let kind = Kind::Constant(name);
+            return Ok(Some(Expr { ty, kind }));
+        }
+        if let PathTarget::Inside(item, of) = self.types().target(Namespace::Values, path)
+            && path.last.arguments.is_empty()
+            && let Some(constant) = IntegerConstant::named(&path.last.name.text)
+            && let Some(Type::Integer(of)) =
+                type_of_item::<WrittenParameter>(self.types(), &item, &of.name, &of.arguments)?
+        {
+            let ty = Inferred::Value(Value::Integer(match constant {
+                IntegerConstant::Extreme(_) => of,
+                IntegerConstant::Bits => Integer::U32,
+            }));
+            let kind = Kind::IntegerConstant { constant, of };
+            return Ok(Some(Expr { ty, kind }));
+        }
+        if let Some(constant) = self.constant_of_float(path) {
+            return Ok(Some(constant));
+        }
+        if let PathTarget::Inside(NamedItem::Library(library), _) =
+            self.types().target(Namespace::Values, path)
+            && library == "char"
+            && let Some(constant) = constant_of_char(&path.last.name.text)
+        {
+            let ty = Inferred::Value(Value::Char);
+            let kind = Kind::Character(constant);
+            return Ok(Some(Expr { ty, kind }));
+        }
+        Ok(None)
+    }
+
     fn by_path(
         &mut self,
         line: usize,
@@ -1525,34 +1626,10 @@ impl<'a> Inference<'a> {
             syntax::Fields::Named(_) => Namespace::Types,
             syntax::Fields::Unit | syntax::Fields::Tuple(_) => Namespace::Values,
         };
-        if let PathTarget::Inside(item, of) = self.types().target(namespace, path)
-            && let syntax::Fields::Unit = fields
-            && path.last.arguments.is_empty()
-            && let Some(constant) = IntegerConstant::named(&path.last.name.text)
-            && let Some(Type::Integer(of)) =
-                type_of_item::<WrittenParameter>(self.types(), &item, &of.name, &of.arguments)?
-        {
-            let ty = Inferred::Value(Value::Integer(match constant {
-                IntegerConstant::Extreme(_) => of,
-                IntegerConstant::Bits => Integer::U32,
-            }));
-            let kind = Kind::IntegerConstant { constant, of };
-            return Ok(Expr { ty, kind });
-        }
         if let syntax::Fields::Unit = fields
-            && let Some(constant) = self.constant_of_float(path)
+            && let Some(constant) = self.constant(line, path)?
         {
             return Ok(constant);
-        }
-        if let PathTarget::Inside(NamedItem::Library(library), _) =
-            self.types().target(namespace, path)
-            && let syntax::Fields::Unit = fields
-            && library == "char"
-            && let Some(constant) = constant_of_char(&path.last.name.text)
-        {
-            let ty = Inferred::Value(Value::Char);
-            let kind = Kind::Character(constant);
-            return Ok(Expr { ty, kind });
         }
         if let PathTarget::Inside(NamedItem::Library(library), _) =
             self.types().target(namespace, path)

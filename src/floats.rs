@@ -53,6 +53,22 @@ impl FloatConstant {
     }
 }
 
+impl MathConstant {
+    pub(crate) fn number(self) -> f64 {
+        use std::f64::consts;
+        match self {
+            MathConstant::Pi => consts::PI,
+            MathConstant::E => consts::E,
+            MathConstant::GoldenRatio => consts::GOLDEN_RATIO,
+            MathConstant::Sqrt2 => consts::SQRT_2,
+            MathConstant::Ln2 => consts::LN_2,
+            MathConstant::Ln10 => consts::LN_10,
+            MathConstant::Log2E => consts::LOG2_E,
+            MathConstant::Log10E => consts::LOG10_E,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) enum ConstantOfType {
     Float(FloatConstant),
@@ -330,6 +346,24 @@ mod tests {
         ];
         for (name, expected) in cases {
             assert_eq!(Declared::named(name), expected, "{name}");
+        }
+    }
+
+    #[test]
+    fn when_number_with_constant_then_returns_what_rust_prints_for_it() {
+        let cases = [
+            (MathConstant::Pi, "3.14159265358"),
+            (MathConstant::E, "2.71828182845"),
+            (MathConstant::GoldenRatio, "1.61803398874"),
+            (MathConstant::Sqrt2, "1.41421356237"),
+            (MathConstant::Ln2, "0.69314718055"),
+            (MathConstant::Ln10, "2.30258509299"),
+            (MathConstant::Log2E, "1.44269504088"),
+            (MathConstant::Log10E, "0.43429448190"),
+        ];
+        for (constant, digits) in cases {
+            let number = format!("{:.20}", constant.number());
+            assert!(number.starts_with(digits), "{digits}: {number}");
         }
     }
 }

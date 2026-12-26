@@ -1,0 +1,1 @@
+line 6: unsupported: second item named in Go `SumStep`; the first is in tests/refusals/constants-of-one-name-in-a-function.rs: line 3

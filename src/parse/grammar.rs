@@ -20,17 +20,18 @@ use crate::primitive::{
 };
 use crate::syntax::{
     Argument, Arm, AssociatedFunction, Block, Bound, BoundArgument, BoundArguments, Bounded,
-    Capture, Capturing, Closure, ClosureParameter, Condition, Content, Definition, Elements, Expr,
-    Field, FieldPatterns, Fields, File, Float, Function, FunctionType, Generics, Implementation,
-    Imported, Init, Kind, Let, Listed, Literal, LoopForm, Macro, Matched, Message, Module,
-    ModuleBody, Name, NamedType, Number, Object, Over, Parameter, ParameterType, Path, PathOwner,
-    Pattern, PatternForm, Piece, QualifiedName, Receiver, Segment, Signature, Statement, Trait,
-    Type, Use, Variant, VariantForm, Visibility, Visible,
+    Capture, Capturing, Closure, ClosureParameter, Condition, Constant, Content, Definition,
+    Elements, Expr, Field, FieldPatterns, Fields, File, Float, Function, FunctionType, Generics,
+    Implementation, Imported, Init, Kind, Let, Listed, Literal, LoopForm, Macro, Matched, Message,
+    Module, ModuleBody, Name, NamedType, Number, Object, Over, Parameter, ParameterType, Path,
+    PathOwner, Pattern, PatternForm, Piece, QualifiedName, RangeEnd, Receiver, Segment, Signature,
+    Statement, Trait, Type, Use, Variant, VariantForm, Visibility, Visible,
 };
 
 enum Item {
     Module(Module),
     Use(Vec<Use>),
+    Constant(Constant),
     Definition(Definition),
     Trait(Trait),
     Implementation(Implementation),
@@ -59,7 +60,8 @@ impl Item {
     }
 }
 
-const AN_ITEM: &str = "a function, a struct, an enum, a trait, an impl block or a module";
+const AN_ITEM: &str =
+    "a function, a constant, a struct, an enum, a trait, an impl block or a module";
 
 pub(crate) fn file(input: Input<'_>) -> Parsed<'_, File> {
     sequence((items, expecting(AN_ITEM, end)), |(file, _)| file)(input)
@@ -76,7 +78,12 @@ fn items(input: Input<'_>) -> Parsed<'_, File> {
         Item::Module(Module { name, body })
     });
     let kind = either((
-        either((module, used)),
+        either((
+            module,
+            used,
+            map(fixed, Item::Constant),
+            constant_or(function, Item::Function, Item::Constant),
+        )),
         map(definition, Item::Definition),
         map(definition_of_trait, Item::Trait),
         map(implementation, Item::Implementation),
@@ -110,6 +117,7 @@ fn items(input: Input<'_>) -> Parsed<'_, File> {
                             .uses
                             .extend(uses.map(|item| Visible { visibility, item }));
                     }
+                    Item::Constant(item) => items.constants.push(Visible { visibility, item }),
                     Item::Definition(item) => {
                         items.definitions.push(Visible { visibility, item });
                     }
@@ -120,6 +128,36 @@ fn items(input: Input<'_>) -> Parsed<'_, File> {
                 file
             })
     })(input)
+}
+
+fn constant(input: Input<'_>) -> Parsed<'_, Constant> {
+    let parts = (
+        name,
+        sequence((symbol(":"), ty), |(_, ty)| ty),
+        sequence((symbol("="), expr), |(_, value)| value),
+        symbol(";"),
+    );
+    sequence(parts, |(name, ty, value, _)| Constant { name, ty, value })(input)
+}
+
+fn constant_or<'a, F, T>(
+    function: impl Parser<'a, F>,
+    of_function: impl Fn(F) -> T,
+    of_constant: impl Fn(Constant) -> T,
+) -> impl Parser<'a, T> {
+    let item = either((map(function, of_function), map(constant, of_constant)));
+    sequence((keyword("const"), item), |(_, item)| item)
+}
+
+fn fixed(input: Input<'_>) -> Parsed<'_, Constant> {
+    let changing = sequence((keyword("mut"), name), |(_, Name { line, text: name })| {
+        let construct = "static that can change";
+        let reason = Reason::Meaning { construct, name };
+        Err(Error { line, reason })
+    });
+    let item = either((changing, map(constant, Ok)));
+    let fixed = sequence((keyword("static"), item), |(_, item)| item);
+    checked(fixed)(input)
 }
 
 enum Beyond {
@@ -563,11 +601,10 @@ fn variant(input: Input<'_>) -> Parsed<'_, Variant> {
     let named = map(named_fields, |fields| {
         VariantForm::Fields(Fields::Named(fields))
     });
-    let discriminant = expecting("an integer", number);
-    let numbered = sequence((symbol("="), discriminant), |(_, number)| {
-        VariantForm::Number(number)
+    let discriminant = sequence((symbol("="), expr), |(_, value)| {
+        VariantForm::Discriminant(value)
     });
-    let form = optional(either((tuple, named, numbered)));
+    let form = optional(either((tuple, named, discriminant)));
     let variant = sequence((name, form), |(name, form)| {
         let form = form.unwrap_or(VariantForm::Fields(Fields::Unit));
         Variant { name, form }
@@ -675,7 +712,7 @@ fn function(input: Input<'_>) -> Parsed<'_, Function> {
 
 fn definition_of_trait(input: Input<'_>) -> Parsed<'_, Trait> {
     let body = either((map(symbol(";"), |()| None), map(block, Some)));
-    let functions = members(associated_function(body));
+    let functions = members("a function", associated_function(body));
     let parts = (
         keyword("trait"),
         name,
@@ -696,20 +733,21 @@ fn definition_of_trait(input: Input<'_>) -> Parsed<'_, Trait> {
     definition(input)
 }
 
+enum Member {
+    Constant(Constant),
+    Function(AssociatedFunction),
+}
+
 fn implementation(input: Input<'_>) -> Parsed<'_, Implementation> {
     let assigned = (keyword("type"), name, symbol("="), ty, symbol(";"));
-    let function = either((
+    let function = associated_function(block);
+    let member = either((
+        constant_or(&function, Member::Function, Member::Constant),
+        map(&function, Member::Function),
+    ));
+    let member = either((
         sequence(assigned, |_| None),
-        map(
-            sequence(
-                (optional(visibility), associated_function(block)),
-                |(visibility, item)| {
-                    let visibility = visibility.unwrap_or(Visibility::Module);
-                    Visible { visibility, item }
-                },
-            ),
-            Some,
-        ),
+        map(sequence((optional(visibility), member), identity), Some),
     ));
     let target = sequence((keyword("for"), named_type(identity)), |(_, of)| of);
     let implementation = sequence(
@@ -719,26 +757,41 @@ fn implementation(input: Input<'_>) -> Parsed<'_, Implementation> {
             named_type(identity),
             optional(target),
             optional(conditions),
-            members(function),
+            members("a function or a constant", member),
         ),
-        |(_, declared, first, target, conditions, functions)| {
+        |(_, declared, first, target, conditions, members)| {
             let (of, implemented) = match target {
                 None => (first, None),
                 Some(of) => (of, Some(first)),
             };
-            Implementation {
+            let implementation = Implementation {
                 generics: Generics::new(declared, conditions),
                 of,
                 implemented,
-                functions: functions.into_iter().flatten().collect(),
-            }
+                constants: Vec::new(),
+                functions: Vec::new(),
+            };
+            let members = members.into_iter().flatten();
+            members.fold(
+                implementation,
+                |mut implementation, (visibility, member)| {
+                    let visibility = visibility.unwrap_or(Visibility::Module);
+                    match member {
+                        Member::Constant(constant) => implementation.constants.push(constant),
+                        Member::Function(item) => {
+                            implementation.functions.push(Visible { visibility, item });
+                        }
+                    }
+                    implementation
+                },
+            )
         },
     );
     implementation(input)
 }
 
-fn members<'a, T>(member: impl Parser<'a, T>) -> impl Parser<'a, Vec<T>> {
-    let end = expecting("a function", symbol("}"));
+fn members<'a, T>(expected: &'static str, member: impl Parser<'a, T>) -> impl Parser<'a, Vec<T>> {
+    let end = expecting(expected, symbol("}"));
     let member = dependent(presence, move |presence, input| match presence {
         Presence::Kept(()) => map(&member, Some)(input),
         Presence::LeftOut => map(left_out_item, |()| None)(input),
@@ -984,6 +1037,7 @@ enum End {
 
 enum Part {
     Uses(Vec<Use>),
+    Constant(Constant),
     Statement(Box<Statement>),
     Unit(Expr),
 }
@@ -997,6 +1051,7 @@ impl From<(Vec<Option<Part>>, Option<Box<Expr>>)> for Block {
         };
         let block = Block {
             uses: Vec::new(),
+            constants: Vec::new(),
             statements: Vec::new(),
             value,
         };
@@ -1004,6 +1059,7 @@ impl From<(Vec<Option<Part>>, Option<Box<Expr>>)> for Block {
         parts.fold(block, |mut block, part| {
             match part {
                 Part::Uses(uses) => block.uses.extend(uses),
+                Part::Constant(constant) => block.constants.push(constant),
                 Part::Statement(statement) => block.statements.push(*statement),
                 Part::Unit(expr) => block.statements.push(Statement::Unit(expr)),
             }
@@ -1061,7 +1117,11 @@ fn block(input: Input<'_>) -> Parsed<'_, Block> {
     let started = unless_break(start, |first| followed(expr_after(first), &end, ended));
     let empty = map(symbol("}"), |()| ControlFlow::Break(None));
     let uses = map(uses, |uses| ControlFlow::Continue(Part::Uses(uses)));
-    let part = either((uses, binding, whole, started, value));
+    let constant = sequence((keyword("const"), constant), |(_, constant)| constant);
+    let constant = map(either((constant, fixed)), |constant| {
+        ControlFlow::Continue(Part::Constant(constant))
+    });
+    let part = either((either((uses, constant)), binding, whole, started, value));
     let kept = map(&part, |part| part.map_continue(Some));
     let item = (ahead(keyword_among(&ITEM_IN_FUNCTION)), left_out_item);
     let item = sequence(item, |_| ControlFlow::Continue(None));
@@ -1171,18 +1231,6 @@ fn matching(input: Input<'_>) -> Parsed<'_, Kind> {
     matching(input)
 }
 
-fn number(input: Input<'_>) -> Parsed<'_, Number> {
-    let number = sequence(
-        (optional(symbol("-")), integer),
-        |(minus, (magnitude, suffix))| Number {
-            sign: minus.map_or(Sign::Positive, |()| Sign::Negative),
-            magnitude,
-            suffix,
-        },
-    );
-    number(input)
-}
-
 enum Unsigned {
     Integer((u128, Option<String>)),
     Float(Float),
@@ -1211,7 +1259,7 @@ fn literal(input: Input<'_>) -> Parsed<'_, Literal> {
         map(character, Literal::Character),
         map(byte, Literal::Byte),
     ));
-    expecting("a literal", literal)(input)
+    literal(input)
 }
 
 fn another(input: Input<'_>) -> Parsed<'_, Pattern> {
@@ -1244,7 +1292,7 @@ fn inside_of_name(input: Input<'_>) -> Parsed<'_, Box<Pattern>> {
 }
 
 impl PatternForm {
-    fn below(limit: Limit, end: Literal) -> Self {
+    fn below(limit: Limit, end: RangeEnd) -> Self {
         let start = None;
         PatternForm::Range(Range::To { start, limit, end })
     }
@@ -1273,7 +1321,42 @@ fn capture(input: Input<'_>) -> Parsed<'_, Capture> {
 
 enum AfterStart {
     Captured(Box<Pattern>),
-    Path(Vec<Name>, Option<FieldPatterns>),
+    Path(Vec<Name>, AfterPattern),
+}
+
+enum AfterPattern {
+    Nothing,
+    Fields(FieldPatterns),
+    Range(Limit, Option<RangeEnd>),
+}
+
+fn range_end(input: Input<'_>) -> Parsed<'_, RangeEnd> {
+    let path = sequence((start_of_path, many(after_name)), |(first, more)| {
+        RangeEnd::Path(Path::from((first, more)))
+    });
+    let end = either((map(literal, RangeEnd::Literal), path));
+    expecting("a literal or a constant", end)(input)
+}
+
+fn after_start_of_range(input: Input<'_>) -> Parsed<'_, (Limit, Option<RangeEnd>)> {
+    either((
+        sequence((symbol("..="), range_end), |(_, end)| {
+            (Limit::Included, Some(end))
+        }),
+        sequence((symbol(".."), optional(range_end)), |(_, end)| {
+            (Limit::Excluded, end)
+        }),
+    ))(input)
+}
+
+fn range_from(start: RangeEnd, limit: Limit, end: Option<RangeEnd>) -> PatternForm {
+    PatternForm::Range(match end {
+        None => Range::From(start),
+        Some(end) => {
+            let start = Some(start);
+            Range::To { start, limit, end }
+        }
+    })
 }
 
 fn listed(input: Input<'_>) -> Parsed<'_, Listed<AtLeastOne<Pattern>>> {
@@ -1281,7 +1364,7 @@ fn listed(input: Input<'_>) -> Parsed<'_, Listed<AtLeastOne<Pattern>>> {
         (
             line,
             symbol(".."),
-            optional(sequence((literal, many(another)), identity)),
+            optional(sequence((range_end, many(another)), identity)),
         ),
         |(line, (), end)| match end {
             None => Listed::Rest,
@@ -1310,27 +1393,16 @@ fn pattern(input: Input<'_>) -> Parsed<'_, Pattern> {
     let referred_twice = sequence((line, symbol("&&"), behind), |(line, _, form)| {
         PatternForm::Reference(Box::new(Pattern { line, form }))
     });
-    let after = either((
-        sequence((symbol("..="), literal), |(_, end)| {
-            (Limit::Included, Some(end))
-        }),
-        sequence((symbol(".."), optional(literal)), |(_, end)| {
-            (Limit::Excluded, end)
-        }),
-    ));
-    let literals = sequence((literal, optional(after)), |(start, after)| match after {
+    let literals = (literal, optional(after_start_of_range));
+    let literals = sequence(literals, |(start, after)| match after {
         None => PatternForm::Literal(start),
-        Some((_, None)) => PatternForm::Range(Range::From(start)),
-        Some((limit, Some(end))) => {
-            let start = Some(start);
-            PatternForm::Range(Range::To { start, limit, end })
-        }
+        Some((limit, end)) => range_from(RangeEnd::Literal(start), limit, end),
     });
     let without_start = either((
-        sequence((symbol("..="), literal), |(_, end)| {
+        sequence((symbol("..="), range_end), |(_, end)| {
             PatternForm::below(Limit::Included, end)
         }),
-        sequence((symbol(".."), literal), |(_, end)| {
+        sequence((symbol(".."), range_end), |(_, end)| {
             PatternForm::below(Limit::Excluded, end)
         }),
     ));
@@ -1376,31 +1448,33 @@ fn pattern(input: Input<'_>) -> Parsed<'_, Pattern> {
         (capture, name, optional(inside_of_name)),
         |(capture, name, inside)| PatternForm::captured(capture, name, inside),
     );
-    let parts = sequence((many(after_name), optional(fields)), identity);
-    let after = either((
-        map(inside_of_name, AfterStart::Captured),
-        map(parts, |(more, fields)| AfterStart::Path(more, fields)),
-    ));
+    let range = map(after_start_of_range, |(limit, end)| {
+        AfterPattern::Range(limit, end)
+    });
+    let after = optional(either((map(fields, AfterPattern::Fields), range)));
+    let parts = sequence((many(after_name), after), |(more, after)| {
+        AfterStart::Path(more, after.unwrap_or(AfterPattern::Nothing))
+    });
+    let after = either((map(inside_of_name, AfterStart::Captured), parts));
     let named = sequence((start_of_path, after), |(first, after)| {
-        let (more, fields) = match after {
-            AfterStart::Path(more, fields) => (more, fields),
+        let (more, after) = match after {
+            AfterStart::Path(more, after) => (more, after),
             AfterStart::Captured(inside) => {
                 return PatternForm::captured(Capture::Itself, first, Some(inside));
             }
         };
-        let start = NamedPath::from(first);
-        let more = more.into_iter();
-        let path = Path::from(more.fold(start, |path, name| NamedPath {
-            of: Some(path.into()),
-            last: name.into(),
-        }));
-        match fields {
-            None if path.of.is_none() => PatternForm::Binding(path.last.name.text),
-            fields => {
-                let fields = fields.unwrap_or(Fields::Unit);
-                PatternForm::Path { path, fields }
+        let path = Path::from((first, more));
+        let fields = match after {
+            AfterPattern::Nothing if path.of.is_none() => {
+                return PatternForm::Binding(path.last.name.text);
             }
-        }
+            AfterPattern::Nothing => Fields::Unit,
+            AfterPattern::Fields(fields) => fields,
+            AfterPattern::Range(limit, end) => {
+                return range_from(RangeEnd::Path(path), limit, end);
+            }
+        };
+        PatternForm::Path { path, fields }
     });
     let form = either((
         either((
@@ -1422,6 +1496,7 @@ fn pattern(input: Input<'_>) -> Parsed<'_, Pattern> {
 fn condition(input: Input<'_>) -> Parsed<'_, Kind> {
     let chained = sequence((line, condition), |(line, kind)| Block {
         uses: Vec::new(),
+        constants: Vec::new(),
         statements: Vec::new(),
         value: Some(Box::new(Expr { line, kind })),
     });
@@ -1429,6 +1504,7 @@ fn condition(input: Input<'_>) -> Parsed<'_, Kind> {
     let otherwise = sequence((keyword("else"), otherwise), |(_, otherwise)| otherwise);
     let nothing = || Block {
         uses: Vec::new(),
+        constants: Vec::new(),
         statements: Vec::new(),
         value: None,
     };
@@ -1783,6 +1859,17 @@ impl From<NamedPath> for Path {
     fn from(NamedPath { of, last }: NamedPath) -> Self {
         let of = of.map(PathOwner::Named);
         Path { of, last }
+    }
+}
+
+impl From<(Name, Vec<Name>)> for Path {
+    fn from((first, more): (Name, Vec<Name>)) -> Self {
+        let start = NamedPath::from(first);
+        let more = more.into_iter();
+        Path::from(more.fold(start, |path, name| NamedPath {
+            of: Some(path.into()),
+            last: name.into(),
+        }))
     }
 }
 

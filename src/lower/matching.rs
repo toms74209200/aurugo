@@ -7,8 +7,8 @@ use crate::lower::{Form, Lifted, Lowering, Named, form, item, member, name_of_va
 use crate::names::{ExportedName, LocalName};
 use crate::primitive::{Equality, Limit, Logical, Operator, Ordering, Range};
 use crate::program::{
-    Arm, Binding, Block, Case, Constant, Constructed, Ends, Expr, Inside, Kind, LastArm, LocalId,
-    Number, Pattern, Root, StoredField, Tried, Type, Usage,
+    Arm, Binding, Block, Case, Constant, Constructed, Ends, Expr, Fixed, Inside, Kind, LastArm,
+    LocalId, Number, Pattern, Root, StoredField, Tried, Type, Usage,
 };
 
 enum Selection<'a> {
@@ -50,8 +50,10 @@ impl<'a> Selection<'a> {
         };
         let constants = arms.borrowed().try_map(|(cases, body)| {
             let constants = cases.borrowed().try_map(|case| match case {
-                Case::Constant(Constant::Float(_)) => None,
-                Case::Constant(value) => Some(expression(value)),
+                Case::Constant(value) => match value.value() {
+                    Constant::Float(_) => None,
+                    _ => Some(fixed(value, expression)),
+                },
                 _ => None,
             })?;
             Some(ArmOfConstants { constants, body })
@@ -337,8 +339,9 @@ fn closed(subject: &go::Expr, variant: &LocalName) -> Option<go::Statement> {
 
 fn can_be_impossible(case: &Case<Type>) -> bool {
     match case {
-        Case::Constant(Constant::Unit(_)) | Case::Variant { .. } => true,
-        Case::Constant(_) | Case::Range(_) => false,
+        Case::Constant(value) => matches!(value.value(), Constant::Unit(_)),
+        Case::Variant { .. } => true,
+        Case::Range(_) => false,
         Case::Parts { inside, .. } => {
             let mut cases = inside.iter().flat_map(|inside| inside.cases.iter());
             cases.any(can_be_impossible)
@@ -1012,13 +1015,13 @@ impl Lowering<'_, '_> {
     fn test(&mut self, assertions: &mut Assertions, case: &Case<Type>, subject: &go::Expr) -> Test {
         let (variant, bindings, inside) = match case {
             Case::Constant(value) => {
-                let condition = match value {
+                let condition = match value.value() {
                     Constant::Bool(true) => subject.clone(),
                     Constant::Bool(false) => go::Expr::Not(Box::new(subject.clone())),
-                    value => go::Expr::Binary {
+                    _ => go::Expr::Binary {
                         operator: Operator::Equality(Equality::Equal),
                         left: Box::new(subject.clone()),
-                        right: Box::new(expression(value)),
+                        right: Box::new(fixed(value, expression)),
                     },
                 };
                 return Test {
@@ -1308,13 +1311,13 @@ pub(super) fn joined(operator: Logical, operands: AtLeastOne<go::Expr>) -> go::E
 
 fn within<End>(
     subject: &go::Expr,
-    range: &Range<End>,
+    range: &Range<Fixed<End>>,
     expression: impl Fn(&End) -> go::Expr,
 ) -> AtLeastOne<go::Expr> {
     let compared = |ordering, end| go::Expr::Binary {
         operator: Operator::Ordering(ordering),
         left: Box::new(subject.clone()),
-        right: Box::new(expression(end)),
+        right: Box::new(fixed(end, &expression)),
     };
     let from = |start| compared(Ordering::GreaterEqual, start);
     let (start, limit, end) = match range {
@@ -1336,6 +1339,13 @@ fn within<End>(
     AtLeastOne { first, more }
 }
 
+fn fixed<T>(value: &Fixed<T>, expression: impl Fn(&T) -> go::Expr) -> go::Expr {
+    match value {
+        Fixed::Written(value) => expression(value),
+        Fixed::Named(name, _) => go::Expr::Constant(name.as_ref().clone()),
+    }
+}
+
 fn number(value: &Number) -> go::Expr {
     match *value {
         Number::Digits { sign, magnitude } => go::Expr::Integer { sign, magnitude },
@@ -1343,7 +1353,7 @@ fn number(value: &Number) -> go::Expr {
     }
 }
 
-fn expression(value: &Constant) -> go::Expr {
+pub(super) fn expression(value: &Constant) -> go::Expr {
     match value {
         Constant::Bool(value) => go::Expr::Bool(*value),
         Constant::Integer(value) => number(value),
@@ -3328,6 +3338,75 @@ mod tests {
             let found: Vec<&str> = lines.map(str::trim).collect();
             let expected: Vec<&str> = expected.lines().map(str::trim).collect();
             assert_eq!(found, expected, "{body}");
+        }
+    }
+
+    #[test]
+    fn when_matching_with_constants_then_returns_their_names_in_the_cases() {
+        let cases = [
+            (
+                "a: u8",
+                "match a { LOW => 1, u8::MAX => 2, _ => 3 }",
+                "case Low:\ncase 255:",
+            ),
+            (
+                "a: u8",
+                "match a { LOW..=5 => 1, ..HIGH => 2, HIGH.. => 3 }",
+                { "case a >= Low && a <= 5:\ncase a < High:" },
+            ),
+            (
+                "a: u8",
+                "match a { u8::MIN..=LOW => 1, _ => 3 }",
+                "case a >= 0 && a <= Low:",
+            ),
+            (
+                "a: char",
+                "match a { 'a'..=LETTER => 1, _ => 2 }",
+                "case a >= 'a' && a <= Letter:",
+            ),
+            ("a: &str", "match a { TEXT => 1, _ => 2 }", "case Text:"),
+            (
+                "a: f64",
+                "match a { HALF => 1, PI => 2, ..=HALF => 3, _ => 4 }",
+                { "case a == Half:\ncase a == 3.141592653589793:\ncase a <= Half:" },
+            ),
+            (
+                "a: M",
+                "match a { FIRST => 1, M::B => 2, _ => 3 }",
+                "case First:\ncase MB:",
+            ),
+            (
+                "a: Option<u8>",
+                "match a { Some(LOW) => 1, Some(_) => 2, None => 3 }",
+                { "case a.some && a.value == Low:\ncase a.some:" },
+            ),
+            (
+                "a: u8",
+                "match a { b @ LOW => b, _ => 2 }",
+                "case a == Low:",
+            ),
+            (
+                "a: u8",
+                "match HIGH { 0..=1 => a, _ => 2 }",
+                "case value >= 0 && value <= 1:",
+            ),
+        ];
+        for (parameters, body, expected) in cases {
+            let source = format!(
+                "use std::f64::consts::PI; const LOW: u8 = 1; const HIGH: u8 = 9;
+                const LETTER: char = 'x'; const TEXT: &str = \"a\"; const HALF: f64 = 0.5;
+                enum M {{ A, B, C }} const FIRST: M = M::A; fn f({parameters}) -> u8 {{ {body} }}"
+            );
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
+            let package = format!("p{}", RandomState::new().hash_one("package"));
+            let package = PackageName::Library(package.parse().unwrap());
+            let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
+            let lines = file.lines().skip_while(|line| !line.starts_with("func F("));
+            let cases = lines
+                .map(str::trim)
+                .filter(|line| line.starts_with("case "));
+            let expected: Vec<&str> = expected.lines().collect();
+            assert_eq!(cases.collect::<Vec<_>>(), expected, "{body}");
         }
     }
 }

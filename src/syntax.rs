@@ -78,6 +78,7 @@ impl std::fmt::Display for Use {
 #[derive(Debug, Default, PartialEq)]
 pub(crate) struct ModuleItems {
     pub(crate) uses: Vec<Visible<Use>>,
+    pub(crate) constants: Vec<Visible<Constant>>,
     pub(crate) definitions: Vec<Visible<Definition>>,
     pub(crate) traits: Vec<Visible<Trait>>,
     pub(crate) implementations: Vec<Implementation>,
@@ -95,6 +96,13 @@ pub(crate) enum Visibility {
     Module,
     Parent,
     Crate,
+}
+
+#[derive(Debug, PartialEq)]
+pub(crate) struct Constant {
+    pub(crate) name: Name,
+    pub(crate) ty: Type,
+    pub(crate) value: Expr,
 }
 
 #[derive(Debug, PartialEq)]
@@ -121,7 +129,7 @@ pub(crate) struct Variant {
 #[derive(Debug, PartialEq)]
 pub(crate) enum VariantForm {
     Fields(Fields<Type, Field>),
-    Number(Number),
+    Discriminant(Expr),
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -200,6 +208,7 @@ pub(crate) struct Implementation {
     pub(crate) generics: Generics,
     pub(crate) of: NamedType,
     pub(crate) implemented: Option<NamedType>,
+    pub(crate) constants: Vec<Constant>,
     pub(crate) functions: Vec<Visible<AssociatedFunction>>,
 }
 
@@ -304,6 +313,7 @@ pub(crate) struct Segment {
 #[derive(Debug, PartialEq)]
 pub(crate) struct Block {
     pub(crate) uses: Vec<Use>,
+    pub(crate) constants: Vec<Constant>,
     pub(crate) statements: Vec<Statement>,
     pub(crate) value: Option<Box<Expr>>,
 }
@@ -625,7 +635,7 @@ pub(crate) enum PatternForm {
     Tuple(Vec<Listed<AtLeastOne<Pattern>>>),
     Bool(bool),
     Literal(Literal),
-    Range(Range<Literal>),
+    Range(Range<RangeEnd>),
     Text(String),
     Path {
         path: Path,
@@ -650,6 +660,12 @@ pub(crate) enum Literal {
 }
 
 #[derive(Debug, Clone, PartialEq)]
+pub(crate) enum RangeEnd {
+    Literal(Literal),
+    Path(Path),
+}
+
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Float {
     pub(crate) written: String,
     pub(crate) value: Decimal,
@@ -661,16 +677,6 @@ pub(crate) struct Number {
     pub(crate) sign: Sign,
     pub(crate) magnitude: u128,
     pub(crate) suffix: Option<String>,
-}
-
-impl Number {
-    pub(crate) fn value(&self) -> Option<i128> {
-        let magnitude = i128::try_from(self.magnitude).ok()?;
-        Some(match self.sign {
-            Sign::Positive => magnitude,
-            Sign::Negative => -magnitude,
-        })
-    }
 }
 
 pub(crate) type FieldPatterns =

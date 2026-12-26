@@ -127,6 +127,21 @@ pub(crate) enum Range<End> {
 }
 
 impl<A> Range<A> {
+    pub(crate) fn map<'a, B>(&'a self, mut end: impl FnMut(&'a A) -> B) -> Range<B> {
+        match self {
+            Range::From(start) => Range::From(end(start)),
+            Range::To {
+                start,
+                limit,
+                end: last,
+            } => Range::To {
+                start: start.as_ref().map(&mut end),
+                limit: *limit,
+                end: end(last),
+            },
+        }
+    }
+
     pub(crate) fn try_map<'a, B, E>(
         &'a self,
         mut end: impl FnMut(&'a A) -> Result<B, E>,
@@ -197,12 +212,12 @@ pub(crate) enum Direction {
 }
 
 #[derive(Debug, Clone, PartialEq)]
-pub(crate) enum Units<N> {
+pub(crate) enum Units<N, D = i128> {
     InOrder(Vec<N>),
-    Numbered(Integer, AtLeastOne<(N, i128)>),
+    Numbered(Integer, AtLeastOne<(N, D)>),
 }
 
-impl<N> Units<N> {
+impl<N, D> Units<N, D> {
     pub(crate) fn names(&self) -> Vec<&N> {
         match self {
             Units::InOrder(names) => names.iter().collect(),
@@ -210,6 +225,21 @@ impl<N> Units<N> {
         }
     }
 
+    pub(crate) fn numbered<E>(self, number: impl Fn(&N) -> Result<i128, E>) -> Result<Units<N>, E> {
+        Ok(match self {
+            Units::InOrder(names) => Units::InOrder(names),
+            Units::Numbered(of, units) => {
+                let units = units.map(|(name, _)| {
+                    let number = number(&name)?;
+                    Ok((name, number))
+                });
+                Units::Numbered(of, units.transposed()?)
+            }
+        })
+    }
+}
+
+impl<N> Units<N> {
     pub(crate) fn map<M>(self, change: impl Fn(N) -> M) -> Units<M> {
         match self {
             Units::InOrder(names) => Units::InOrder(names.into_iter().map(change).collect()),

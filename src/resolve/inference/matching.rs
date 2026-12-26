@@ -1,5 +1,4 @@
 use std::collections::HashSet;
-use std::convert::Infallible;
 use std::ops::ControlFlow;
 
 use crate::at_least_one::AtLeastOne;
@@ -9,8 +8,8 @@ use crate::library::Constructor;
 use crate::names::ExportedName;
 use crate::primitive::{Float, Integer, Limit, Range, Sign};
 use crate::program::{
-    Arm, Binding, Case, Constant, Constructed, Control, Ends, Inside, Kind, LastArm, Let, LocalId,
-    Number, Pattern, Statement, Storage, Tried, Type,
+    Arm, Binding, Case, Constant, Constructed, Control, Ends, Fixed, Inside, Kind, LastArm, Let,
+    LocalId, Number, Pattern, Statement, Storage, Tried, Type,
 };
 use crate::resolve::inference::alternatives::leaves;
 use crate::resolve::inference::references::{Bound, Holding, Provenance};
@@ -139,16 +138,44 @@ impl AtLeastOne<Case<Inferred>> {
 impl Case<Inferred> {
     fn floats<F: Copy + PartialOrd>(&self, nearest: impl Fn(&Decimal) -> F) -> Option<Range<F>> {
         match self {
-            Case::Constant(Constant::Float(value)) => Some(Range::only(nearest(value))),
-            Case::Range(Ends::Floats(range)) => {
-                let range = range.try_map(|end| Ok::<F, Infallible>(nearest(end)));
-                Some(range.unwrap_or_else(|never| match never {}))
-            }
+            Case::Constant(value) => match value.value() {
+                Constant::Float(value) => Some(Range::only(nearest(value))),
+                _ => None,
+            },
+            Case::Range(Ends::Floats(range)) => Some(range.map(|end| nearest(end.value()))),
+            _ => None,
+        }
+    }
+
+    fn integers(&self) -> Option<Range<&Number>> {
+        match self {
+            Case::Constant(value) => match value.value() {
+                Constant::Integer(value) => Some(Range::only(value)),
+                _ => None,
+            },
+            Case::Range(Ends::Integers(range)) => Some(range.map(Fixed::value)),
+            _ => None,
+        }
+    }
+
+    fn characters(&self) -> Option<Range<&char>> {
+        match self {
+            Case::Constant(value) => match value.value() {
+                Constant::Character(value) => Some(Range::only(value)),
+                _ => None,
+            },
+            Case::Range(Ends::Characters(range)) => Some(range.map(Fixed::value)),
             _ => None,
         }
     }
 
     fn meets(&self, other: &Self) -> bool {
+        if let (Some(integers), Some(others)) = (self.integers(), other.integers()) {
+            return integers.meets(&others);
+        }
+        if let (Some(characters), Some(others)) = (self.characters(), other.characters()) {
+            return characters.meets(&others);
+        }
         let [singles, others] = [self, other].map(|case| case.floats(|value| value.single));
         let [doubles, other_doubles] = [self, other].map(|case| case.floats(|value| value.double));
         if let (Some(singles), Some(others)) = (singles, others)
@@ -173,25 +200,11 @@ impl Case<Inferred> {
             (Case::Parts { inside, .. }, Case::Parts { inside: others, .. }) => {
                 meet_inside(inside.iter(), &others.iter().collect::<Vec<_>>())
             }
-            (Case::Constant(Constant::Integer(number)), Case::Range(Ends::Integers(range)))
-            | (Case::Range(Ends::Integers(range)), Case::Constant(Constant::Integer(number))) => {
-                range.meets(&Range::only(*number))
+            (Case::Constant(constant), Case::Constant(other))
+                if constant.value() != other.value() =>
+            {
+                false
             }
-            (
-                Case::Constant(Constant::Character(character)),
-                Case::Range(Ends::Characters(range)),
-            )
-            | (
-                Case::Range(Ends::Characters(range)),
-                Case::Constant(Constant::Character(character)),
-            ) => range.meets(&Range::only(*character)),
-            (Case::Range(Ends::Integers(range)), Case::Range(Ends::Integers(other))) => {
-                range.meets(other)
-            }
-            (Case::Range(Ends::Characters(range)), Case::Range(Ends::Characters(other))) => {
-                range.meets(other)
-            }
-            (Case::Constant(constant), Case::Constant(other)) if constant != other => false,
             _ => true,
         }
     }
@@ -277,23 +290,42 @@ pub(super) struct WrittenFloats {
     ty: Inferred,
 }
 
+fn written_float(end: &syntax::RangeEnd) -> Option<String> {
+    match end {
+        syntax::RangeEnd::Literal(syntax::Literal::Float(float)) => Some(float.written.clone()),
+        syntax::RangeEnd::Literal(_) => None,
+        syntax::RangeEnd::Path(path) => Some(path.to_string()),
+    }
+}
+
 impl WrittenFloats {
-    fn new(source: &syntax::Pattern, ty: Inferred) -> Option<Self> {
-        let (written, ends) = match &source.form {
-            syntax::PatternForm::Literal(syntax::Literal::Float(float)) => {
-                (float.written.clone(), [float, float])
-            }
+    fn new(source: &syntax::Pattern, case: &Case<Inferred>, ty: Inferred) -> Option<Self> {
+        let written = match &source.form {
+            syntax::PatternForm::Literal(syntax::Literal::Float(float)) => float.written.clone(),
+            syntax::PatternForm::Path { path, .. } => path.to_string(),
             syntax::PatternForm::Range(Range::To {
-                start: Some(syntax::Literal::Float(start)),
-                end: syntax::Literal::Float(end),
+                start: Some(start),
+                end,
                 ..
-            }) => (format!("{}..={}", start.written, end.written), [start, end]),
+            }) => format!("{}..={}", written_float(start)?, written_float(end)?),
+            _ => return None,
+        };
+        let ends = match case {
+            Case::Constant(value) => match value.value() {
+                Constant::Float(value) => [value, value],
+                _ => return None,
+            },
+            Case::Range(Ends::Floats(Range::To {
+                start: Some(start),
+                end,
+                ..
+            })) => [start.value(), end.value()],
             _ => return None,
         };
         Some(WrittenFloats {
             line: source.line,
             written,
-            ends: ends.map(|end| end.value.clone()),
+            ends: ends.map(Decimal::clone),
             ty,
         })
     }
@@ -338,7 +370,7 @@ struct Covered {
 impl Covered {
     fn has(&self, case: &Case<Inferred>) -> bool {
         match case {
-            Case::Constant(value) => self.constants.contains(value),
+            Case::Constant(value) => self.constants.contains(value.value()),
             Case::Range(_) | Case::Parts { .. } => false,
             Case::Constructed(constructed) => {
                 self.constructors.contains(&constructed.constructor())
@@ -350,7 +382,7 @@ impl Covered {
     fn add(&mut self, case: &Case<Inferred>) {
         match case {
             Case::Constant(value) => {
-                self.constants.insert(value.clone());
+                self.constants.insert(value.value().clone());
             }
             Case::Variant { name, inside, .. } if inside.is_empty() => {
                 self.variants.insert(name.clone());
@@ -563,7 +595,8 @@ impl Inference<'_> {
             | Kind::Byte(_)
             | Kind::Text(_)
             | Kind::Local(_)
-            | Kind::Unit(_) => true,
+            | Kind::Unit(_)
+            | Kind::Constant(_) => true,
             Kind::Borrow(operand)
             | Kind::Dereference(operand)
             | Kind::Unboxed(operand)
@@ -771,6 +804,8 @@ impl Inference<'_> {
                     NamedItem::Library(library) => Constructor::new(&library).is_some(),
                     NamedItem::Variant(..)
                     | NamedItem::Defined(_)
+                    | NamedItem::Constant(_)
+                    | NamedItem::ConstantOfBlock(_)
                     | NamedItem::LibraryConstant(..) => true,
                     NamedItem::Module(_)
                     | NamedItem::Trait(_)
@@ -817,38 +852,26 @@ impl Inference<'_> {
                     }
                 });
             }
-            syntax::PatternForm::Bool(value) => {
-                (Value::Bool, Case::Constant(Constant::Bool(*value)))
-            }
-            syntax::PatternForm::Literal(syntax::Literal::Integer(number)) => {
-                let (ty, number) = self.number(line, number)?;
-                (ty, Case::Constant(Constant::Integer(number)))
-            }
-            syntax::PatternForm::Literal(syntax::Literal::Float(syntax::Float {
-                value,
-                suffix,
-                ..
-            })) => {
-                let ty = self.open_float(line, suffix.as_ref())?;
-                (ty, Case::Constant(Constant::Float(value.clone())))
-            }
-            syntax::PatternForm::Literal(syntax::Literal::Character(character)) => {
-                let value = Constant::Character(*character);
-                (Value::Char, Case::Constant(value))
-            }
-            syntax::PatternForm::Literal(syntax::Literal::Byte(value)) => {
-                let number = Number::Byte(*value);
-                let ty = Value::Integer(Integer::U8);
-                (ty, Case::Constant(Constant::Integer(number)))
+            syntax::PatternForm::Bool(value) => (
+                Value::Bool,
+                Case::Constant(Fixed::Written(Constant::Bool(*value))),
+            ),
+            syntax::PatternForm::Literal(literal) => {
+                let (ty, value) = self.literal(line, literal)?;
+                (ty, Case::Constant(Fixed::Written(value)))
             }
             syntax::PatternForm::Range(range) => {
                 let (ty, range) = self.range(line, range)?;
                 (ty, Case::Range(range))
             }
             syntax::PatternForm::Text(value) => {
-                let value = Constant::Text(value.clone());
+                let value = Fixed::Written(Constant::Text(value.clone()));
                 (Value::Str, Case::Constant(value))
             }
+            syntax::PatternForm::Path {
+                path,
+                fields: syntax::Fields::Unit,
+            } if let Some((ty, value)) = self.known(line, path)? => (ty, Case::Constant(value)),
             syntax::PatternForm::Path { path, fields } => {
                 let namespace = match fields {
                     syntax::Fields::Named(_) => Namespace::Types,
@@ -872,7 +895,7 @@ impl Inference<'_> {
                 let case = match variant {
                     OpenVariant::Unit(name) => {
                         written(&[])?;
-                        Case::Constant(Constant::Unit(name))
+                        Case::Constant(Fixed::Written(Constant::Unit(name)))
                     }
                     OpenVariant::Struct(_, declared) => {
                         self.coerce(line, Inferred::Value(ty), expected)?;
@@ -926,7 +949,7 @@ impl Inference<'_> {
             }
         };
         if let Some(alternated) = &mut self.alternated
-            && let Some(floats) = WrittenFloats::new(source, Inferred::Value(value))
+            && let Some(floats) = WrittenFloats::new(source, &case, Inferred::Value(value))
         {
             alternated.floats.push(floats);
         }
@@ -1004,55 +1027,111 @@ impl Inference<'_> {
         Ok((Value::OpenInteger(ty), Number::Digits { sign, magnitude }))
     }
 
+    fn known(
+        &mut self,
+        line: usize,
+        path: &syntax::Path,
+    ) -> Result<Option<(Value, Fixed<Constant>)>, Error> {
+        let Some(constant) = self.constant(line, path)? else {
+            return Ok(None);
+        };
+        let value = self.values.known(&constant.kind).ok_or_else(|| {
+            let construct = "constant in a pattern";
+            let name = path.to_string();
+            let reason = Reason::Meaning { construct, name };
+            Error { line, reason }
+        })?;
+        let (_, ty) = self.unknowns.behind(constant.ty);
+        let value = match constant.kind {
+            Kind::Constant(name) => Fixed::Named(Box::new(name), value),
+            _ => Fixed::Written(value),
+        };
+        Ok(Some((ty, value)))
+    }
+
+    fn literal(
+        &mut self,
+        line: usize,
+        source: &syntax::Literal,
+    ) -> Result<(Value, Constant), Error> {
+        Ok(match source {
+            syntax::Literal::Integer(number) => {
+                let (ty, number) = self.number(line, number)?;
+                (ty, Constant::Integer(number))
+            }
+            syntax::Literal::Float(syntax::Float { value, suffix, .. }) => {
+                let ty = self.open_float(line, suffix.as_ref())?;
+                (ty, Constant::Float(value.clone()))
+            }
+            syntax::Literal::Character(character) => (Value::Char, Constant::Character(*character)),
+            syntax::Literal::Byte(value) => {
+                let number = Number::Byte(*value);
+                (Value::Integer(Integer::U8), Constant::Integer(number))
+            }
+        })
+    }
+
     fn range(
         &mut self,
         line: usize,
-        source: &Range<syntax::Literal>,
+        source: &Range<syntax::RangeEnd>,
     ) -> Result<(Value, Ends), Error> {
-        let mistyped = || {
-            let reason = Reason::Types;
-            Error { line, reason }
-        };
-        let (Range::From(end) | Range::To { end, .. }) = source;
-        Ok(match end {
-            syntax::Literal::Integer(_) | syntax::Literal::Byte(_) => {
+        let ends = source.try_map(|end| match end {
+            syntax::RangeEnd::Literal(literal) => {
+                let (ty, value) = self.literal(line, literal)?;
+                Ok((ty, Fixed::Written(value)))
+            }
+            syntax::RangeEnd::Path(path) => self.known(line, path)?.ok_or_else(|| {
+                let construct = "end of a range in a pattern";
+                let name = path.to_string();
+                let reason = Reason::Meaning { construct, name };
+                Error { line, reason }
+            }),
+        })?;
+        let (Range::From((_, end)) | Range::To { end: (_, end), .. }) = &ends;
+        Ok(match end.value() {
+            Constant::Integer(_) => {
                 let ty = Value::OpenInteger(self.unknowns.integer(None));
-                let range = source.try_map(|end| {
-                    let (of_end, end) = match end {
-                        syntax::Literal::Integer(end) => self.number(line, end)?,
-                        syntax::Literal::Byte(end) => {
-                            (Value::Integer(Integer::U8), Number::Byte(*end))
-                        }
-                        syntax::Literal::Float(_) | syntax::Literal::Character(_) => {
-                            return Err(mistyped());
-                        }
-                    };
-                    self.coerce(line, Inferred::Value(of_end), Inferred::Value(ty))?;
-                    Ok(end)
+                let ends = self.ends(line, ty, &ends, |end| match end {
+                    Constant::Integer(number) => Some(*number),
+                    _ => None,
                 });
-                (ty, Ends::Integers(range?))
+                (ty, Ends::Integers(ends?))
             }
-            syntax::Literal::Float(_) => {
+            Constant::Float(_) => {
                 let ty = self.open_float(line, None)?;
-                let range = source.try_map(|end| {
-                    let syntax::Literal::Float(syntax::Float { value, suffix, .. }) = end else {
-                        return Err(mistyped());
-                    };
-                    let of_end = self.open_float(line, suffix.as_ref())?;
-                    self.coerce(line, Inferred::Value(of_end), Inferred::Value(ty))?;
-                    Ok(value.clone())
+                let ends = self.ends(line, ty, &ends, |end| match end {
+                    Constant::Float(value) => Some(value.clone()),
+                    _ => None,
                 });
-                (ty, Ends::Floats(range?))
+                (ty, Ends::Floats(ends?))
             }
-            syntax::Literal::Character(_) => {
-                let range = source.try_map(|end| match end {
-                    syntax::Literal::Character(end) => Ok(*end),
-                    syntax::Literal::Integer(_)
-                    | syntax::Literal::Float(_)
-                    | syntax::Literal::Byte(_) => Err(mistyped()),
+            Constant::Character(_) => {
+                let ends = self.ends(line, Value::Char, &ends, |end| match end {
+                    Constant::Character(character) => Some(*character),
+                    _ => None,
                 });
-                (Value::Char, Ends::Characters(range?))
+                (Value::Char, Ends::Characters(ends?))
             }
+            Constant::Bool(_) | Constant::Text(_) | Constant::Unit(_) => {
+                let reason = Reason::Types;
+                return Err(Error { line, reason });
+            }
+        })
+    }
+
+    fn ends<End>(
+        &mut self,
+        line: usize,
+        ty: Value,
+        ends: &Range<(Value, Fixed<Constant>)>,
+        known: impl Fn(&Constant) -> Option<End>,
+    ) -> Result<Range<Fixed<End>>, Error> {
+        ends.try_map(|(of_end, end)| {
+            let reason = Reason::Types;
+            let end = end.try_map(&known).ok_or(Error { line, reason })?;
+            self.coerce(line, Inferred::Value(*of_end), Inferred::Value(ty))?;
+            Ok(end)
         })
     }
 
@@ -1208,20 +1287,26 @@ mod tests {
     #[test]
     fn when_matching_with_each_pattern_then_returns_the_cases_it_covers() {
         let name = |text: &str| ExportedName::from(text);
-        let integer =
-            |sign, magnitude| Case::Constant(Constant::Integer(Number::Digits { sign, magnitude }));
-        let at = |magnitude| Number::Digits {
-            sign: Sign::Positive,
-            magnitude,
+        let integer = |sign, magnitude| {
+            Case::Constant(Fixed::Written(Constant::Integer(Number::Digits {
+                sign,
+                magnitude,
+            })))
+        };
+        let at = |magnitude| {
+            Fixed::Written(Number::Digits {
+                sign: Sign::Positive,
+                magnitude,
+            })
         };
         let to = |start, limit, end| {
             let range = Range::To { start, limit, end };
             Case::Range(Ends::Integers(range))
         };
-        let character = |value| Case::Constant(Constant::Character(value));
-        let bool = |value| Case::Constant(Constant::Bool(value));
-        let text = |value: &str| Case::Constant(Constant::Text(value.to_string()));
-        let unit = |text| Case::Constant(Constant::Unit(name(text)));
+        let character = |value| Case::Constant(Fixed::Written(Constant::Character(value)));
+        let bool = |value| Case::Constant(Fixed::Written(Constant::Bool(value)));
+        let text = |value: &str| Case::Constant(Fixed::Written(Constant::Text(value.to_string())));
+        let unit = |text| Case::Constant(Fixed::Written(Constant::Unit(name(text))));
         let variant = |text, inside| Case::Variant {
             of: Type::Defined(TypeId(1), vec![]),
             name: name(text),
@@ -1273,7 +1358,9 @@ mod tests {
                 either(character('a'), character('\n')),
             ),
             ("char", "'a'..", {
-                AtLeastOne::only(Case::Range(Ends::Characters(Range::From('a'))))
+                AtLeastOne::only(Case::Range(Ends::Characters(Range::From(Fixed::Written(
+                    'a',
+                )))))
             }),
             ("bool", "true", AtLeastOne::only(bool(true))),
             ("&str", "\"a\"", AtLeastOne::only(text("a"))),
@@ -1343,7 +1430,10 @@ mod tests {
         let one = || {
             let sign = Sign::Positive;
             let magnitude = 1;
-            let first = Case::Constant(Constant::Integer(Number::Digits { sign, magnitude }));
+            let first = Case::Constant(Fixed::Written(Constant::Integer(Number::Digits {
+                sign,
+                magnitude,
+            })));
             let more = vec![];
             Box::new(Pattern::Cases(AtLeastOne { first, more }))
         };
@@ -1667,10 +1757,10 @@ mod tests {
     fn when_matching_with_alternative_of_earlier_arm_then_returns_it_once() {
         let source = "fn f(a: u8) -> u8 { match a { 0 | 1 => 0, 1 | 2 | 2 => 1, _ => 2 } }";
         let program = resolve(&parse(0, source).unwrap().items.into()).unwrap();
-        let two = Case::Constant(Constant::Integer(Number::Digits {
+        let two = Case::Constant(Fixed::Written(Constant::Integer(Number::Digits {
             sign: Sign::Positive,
             magnitude: 2,
-        }));
+        })));
         assert!(matches!(
             &program.functions[0].body.value.as_ref().unwrap().kind,
             Kind::Control(Control::Match { arms, .. }) if arms[1].tried.cases() == [&two]
@@ -1709,7 +1799,7 @@ mod tests {
         }";
         let program = resolve(&parse(0, source).unwrap().items.into()).unwrap();
         let found = &program.functions[0].body.value.as_ref().unwrap().kind;
-        let no = Case::Constant(Constant::Bool(false));
+        let no = Case::Constant(Fixed::Written(Constant::Bool(false)));
         assert!(
             matches!(
                 found,
@@ -1763,6 +1853,9 @@ mod tests {
         let cases = [
             ("u8", "0 | 1 if g()"),
             ("u8", "0 | _ if b && !b && 1 + 2 == 3"),
+            ("u8", "K | 2 if g()"),
+            ("u8", "0 | _ if K == 1"),
+            ("&str", "\"a\" | \"b\" if g()"),
             ("u8", "0 | _ if *c == 1"),
             ("Option<u8>", "Some(1) | None if g()"),
             ("Option<u8>", "Some(1) | Some(2) if g()"),
@@ -1792,7 +1885,7 @@ mod tests {
         for (ty, arm) in cases {
             let source = format!(
                 "struct S(u8, u8); enum E {{ A(u8, u8), B }} fn g() -> bool {{ true }}
-                fn f(a: {ty}, b: bool, c: Box<u8>, d: String) -> bool {{ match a {{ {arm} => true, _ => false }} }}"
+                const K: u8 = 1; fn f(a: {ty}, b: bool, c: Box<u8>, d: String) -> bool {{ match a {{ {arm} => true, _ => false }} }}"
             );
             let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
             let found = &program.functions[1].body.value.as_ref().unwrap().kind;
@@ -1810,6 +1903,8 @@ mod tests {
     fn when_matching_with_guard_that_can_run_twice_then_returns_the_cases_of_each_try() {
         let cases = [
             ("u8", "0 | 0 if g()", vec![1, 1]),
+            ("u8", "1 | K if g()", vec![1, 1]),
+            ("&str", "\"a\" | \"a\" if g()", vec![1, 1]),
             ("u8", "0 | _ if b && !g()", vec![1, 0]),
             ("u8", "0 | _ if g() && b", vec![1, 0]),
             ("u8", "0 | 0 | 0 | 1 if g()", vec![1, 1, 2]),
@@ -1892,7 +1987,7 @@ mod tests {
                 "struct S(u8, u8); enum E {{ A(u8, u8), B }} fn g() -> bool {{ true }}
                 enum N {{ A(u8), B(S), C(E), D(Option<u8>) }} struct H(u8);
                 impl PartialEq for H {{ fn eq(&self, other: &H) -> bool {{ true }} }}
-                fn f(a: {ty}, b: bool) -> bool {{ match a {{ {arm} => true, _ => false }} }}"
+                const K: u8 = 1; fn f(a: {ty}, b: bool) -> bool {{ match a {{ {arm} => true, _ => false }} }}"
             );
             let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
             let found = &program
@@ -2110,7 +2205,10 @@ mod tests {
         let one = || {
             let sign = Sign::Positive;
             let magnitude = 1;
-            Case::Constant(Constant::Integer(Number::Digits { sign, magnitude }))
+            Case::Constant(Fixed::Written(Constant::Integer(Number::Digits {
+                sign,
+                magnitude,
+            })))
         };
         let at_field = |name: &str| {
             vec![StoredField {
@@ -2275,10 +2373,10 @@ mod tests {
 
     #[test]
     fn when_matching_with_name_that_has_no_fields_then_returns_it_with_its_line() {
-        let cases = [("E(b)", "E"), ("g(b)", "g"), ("X { b }", "X"), ("PI", "PI")];
+        let cases = [("E(b)", "E"), ("g(b)", "g"), ("X { b }", "X")];
         for (pattern, name) in cases {
             let source = format!(
-                "use std::f64::consts::PI; enum E {{ A }} fn g(a: u8) {{}} fn f(a: E) -> u8 {{ match a {{\n{pattern} => 1 }} }}"
+                "enum E {{ A }} fn g(a: u8) {{}} fn f(a: E) -> u8 {{ match a {{\n{pattern} => 1 }} }}"
             );
             let line = 2;
             let reason = Reason::Meaning {
@@ -2297,7 +2395,10 @@ mod tests {
     fn when_matching_with_name_before_pattern_then_returns_both_at_one_place() {
         let integer = |magnitude| {
             let sign = Sign::Positive;
-            Case::Constant(Constant::Integer(Number::Digits { sign, magnitude }))
+            Case::Constant(Fixed::Written(Constant::Integer(Number::Digits {
+                sign,
+                magnitude,
+            })))
         };
         let binding = |local| Binding {
             path: vec![],
@@ -2557,6 +2658,72 @@ mod tests {
                 expected,
                 "{pattern} for {ty}"
             );
+        }
+    }
+
+    #[test]
+    fn when_matching_with_constant_without_a_known_value_then_returns_it_with_its_line() {
+        let cases = [
+            ("P", "A", "constant in a pattern", "A"),
+            (
+                "f64",
+                "f64::INFINITY",
+                "constant in a pattern",
+                "f64::INFINITY",
+            ),
+            ("f64", "HALF", "constant in a pattern", "HALF"),
+            ("f64", "0.0..=HALF", "constant in a pattern", "HALF"),
+            (
+                "u8",
+                "0..=MISSING",
+                "end of a range in a pattern",
+                "MISSING",
+            ),
+        ];
+        for (ty, pattern, construct, name) in cases {
+            let source = format!(
+                "#[derive(PartialEq)] struct P(u8); const A: P = P(1); const HALF: f64 = 1.0 / 2.0;
+                fn f(a: {ty}) -> bool {{ matches!(a,\n{pattern}) }}"
+            );
+            let name = name.to_string();
+            let reason = Reason::Meaning { construct, name };
+            let expected = Error { line: 3, reason };
+            let found = resolve(&parse(0, &source).unwrap().items.into());
+            assert_eq!(found, Err(expected), "{pattern}");
+        }
+    }
+
+    #[test]
+    fn when_matching_with_range_up_to_text_then_returns_types_with_its_line() {
+        let source = "const A: &str = \"a\"; fn f(a: &str) -> bool { matches!(a,\n..=A) }";
+        let reason = Reason::Types;
+        let expected = Error { line: 2, reason };
+        let found = resolve(&parse(0, source).unwrap().items.into());
+        assert_eq!(found, Err(expected));
+    }
+
+    #[test]
+    fn when_matching_with_guard_after_a_second_zero_that_is_a_constant_then_returns_its_name() {
+        let cases = [
+            ("0.0 | ZERO", Some("ZERO")),
+            ("ZERO..=0.0 | 0.0", Some("0.0")),
+            ("0.0 | ZERO..=ZERO", Some("ZERO..=ZERO")),
+            ("0.0 | ONE", None),
+        ];
+        for (pattern, name) in cases {
+            let source = format!(
+                "const ZERO: f64 = 0.0; const ONE: f64 = 1.0; fn g(a: f64) -> bool {{ true }}
+                fn f(a: f64) -> bool {{ match a {{\n{pattern} if g(a) => true, _ => false }} }}"
+            );
+            let expected = name.map(|name| Error {
+                line: 3,
+                reason: Reason::Meaning {
+                    construct: "guard that can run again after a second zero",
+                    name: name.to_string(),
+                },
+            });
+            let found = resolve(&parse(0, &source).unwrap().items.into());
+            assert_eq!(found.err(), expected, "{pattern}");
         }
     }
 }

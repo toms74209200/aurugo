@@ -24,6 +24,13 @@ pub(super) struct Support<'a> {
 }
 
 impl Support<'_> {
+    pub(super) fn add(&mut self, used: Self) {
+        self.helpers.extend(used.helpers);
+        self.packages.extend(used.packages);
+        self.of_tuples.extend(used.of_tuples);
+        self.debugged.extend(used.debugged);
+    }
+
     pub(super) fn derivation(&mut self, derived: Derived, of: &Type) -> Option<go::Derivation> {
         let by = match (of, derived) {
             (

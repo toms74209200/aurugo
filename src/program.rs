@@ -21,6 +21,7 @@ pub(crate) struct Program {
     pub(crate) main: Option<FunctionId>,
     pub(crate) definitions: Vec<Definition>,
     pub(crate) traits: Vec<Interface>,
+    pub(crate) constants: Vec<NamedConstant>,
     pub(crate) functions: Vec<Function>,
     pub(crate) holders: Vec<Holder>,
 }
@@ -39,6 +40,13 @@ pub(crate) struct Holder {
     pub(crate) methods: Vec<(ExportedName, FunctionId)>,
 }
 
+#[derive(Debug, PartialEq)]
+pub(crate) struct NamedConstant {
+    pub(crate) ty: Type,
+    pub(crate) initializer: Function,
+    pub(crate) value: Option<Constant>,
+}
+
 impl Function {
     pub(crate) fn of(&self) -> Option<(TypeId, Vec<ParameterId>)> {
         let Receiver { local, position } = self.receiver?;
@@ -54,6 +62,12 @@ impl Function {
 }
 
 impl Program {
+    fn every_function(&self) -> impl Iterator<Item = &Function> {
+        let constants = self.constants.iter();
+        let initializers = constants.map(|constant| &constant.initializer);
+        initializers.chain(&self.functions)
+    }
+
     pub(crate) fn names(&self) -> HashSet<ExportedName> {
         let definitions = self.definitions.iter().flat_map(|definition| {
             let inside: Vec<&ExportedName> = match &definition.content {
@@ -66,7 +80,7 @@ impl Program {
             inside.into_iter().chain([&definition.name])
         });
         let traits = self.traits.iter().map(|defined| &defined.name);
-        let functions = self.functions.iter().map(|function| &function.name);
+        let functions = self.every_function().map(|function| &function.name);
         let holders = self.holders.iter().map(|holder| &holder.name);
         let library = LibraryType::WITH_CONSTRUCTORS.into_iter();
         let library = library.chain(self.library());
@@ -88,7 +102,7 @@ impl Program {
         let methods = self.traits.iter().flat_map(|defined| &defined.methods);
         let declared = methods.flat_map(|method| method.parameters.iter().chain(&method.result));
         let used = declared.fold(used, add);
-        let functions = self.functions.iter();
+        let functions = self.every_function();
         functions.fold(used, |used, function| function.fold(used, &add))
     }
 }
@@ -857,6 +871,7 @@ pub(crate) enum Kind<T, I = Integer> {
     },
     Call(Call<T, I>),
     Unit(ExportedName),
+    Constant(ExportedName),
     Struct {
         name: ExportedName,
         fields: Vec<(StoredField, Expr<T, I>)>,
@@ -1125,14 +1140,47 @@ pub(crate) enum Constant {
     Unit(ExportedName),
 }
 
+impl Constant {
+    pub(crate) fn number(&self) -> Option<i128> {
+        match self {
+            Constant::Integer(number) => number.signed(),
+            Constant::Bool(_)
+            | Constant::Float(_)
+            | Constant::Character(_)
+            | Constant::Text(_)
+            | Constant::Unit(_) => None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum Number {
     Digits { sign: Sign, magnitude: u128 },
     Byte(u8),
 }
 
+impl From<i128> for Number {
+    fn from(number: i128) -> Self {
+        let sign = match number {
+            0.. => Sign::Positive,
+            _ => Sign::Negative,
+        };
+        let magnitude = number.unsigned_abs();
+        Number::Digits { sign, magnitude }
+    }
+}
+
 impl Number {
-    fn value(self) -> (Sign, u128) {
+    pub(crate) fn signed(self) -> Option<i128> {
+        let (sign, magnitude) = self.value();
+        let magnitude = i128::try_from(magnitude).ok()?;
+        Some(match sign {
+            Sign::Positive => magnitude,
+            Sign::Negative => -magnitude,
+        })
+    }
+
+    pub(crate) fn value(self) -> (Sign, u128) {
         match self {
             Number::Digits { sign, magnitude } => (sign, magnitude),
             Number::Byte(value) => (Sign::Positive, value.into()),
@@ -1172,16 +1220,37 @@ impl PartialOrd for Number {
     }
 }
 
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum Fixed<T> {
+    Written(T),
+    Named(Box<ExportedName>, T),
+}
+
+impl<T> Fixed<T> {
+    pub(crate) fn value(&self) -> &T {
+        match self {
+            Fixed::Written(value) | Fixed::Named(_, value) => value,
+        }
+    }
+
+    pub(crate) fn try_map<U>(&self, change: impl FnOnce(&T) -> Option<U>) -> Option<Fixed<U>> {
+        Some(match self {
+            Fixed::Written(value) => Fixed::Written(change(value)?),
+            Fixed::Named(name, value) => Fixed::Named(name.clone(), change(value)?),
+        })
+    }
+}
+
 #[derive(Debug, PartialEq)]
 pub(crate) enum Ends {
-    Integers(Range<Number>),
-    Floats(Range<Decimal>),
-    Characters(Range<char>),
+    Integers(Range<Fixed<Number>>),
+    Floats(Range<Fixed<Decimal>>),
+    Characters(Range<Fixed<char>>),
 }
 
 #[derive(Debug, PartialEq)]
 pub(crate) enum Case<T> {
-    Constant(Constant),
+    Constant(Fixed<Constant>),
     Range(Ends),
     Constructed(Constructed<Box<Pattern<T>>, ()>),
     Variant {
@@ -1871,6 +1940,7 @@ impl<T, I> Expr<T, I> {
             | Kind::Text(_)
             | Kind::Local(_)
             | Kind::Unit(_)
+            | Kind::Constant(_)
             | Kind::EmptyMap
             | Kind::Arguments
             | Kind::Default(_) => found,
@@ -2090,6 +2160,7 @@ impl<T, I> Expr<T, I> {
             },
             Kind::Call(call) => Kind::Call(call.map(ty, integer, read)),
             Kind::Unit(name) => Kind::Unit(name),
+            Kind::Constant(name) => Kind::Constant(name),
             Kind::Struct { name, fields } => Kind::Struct {
                 name,
                 fields: fields

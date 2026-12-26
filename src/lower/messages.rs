@@ -80,6 +80,7 @@ fn may_have_effect(source: &Expr<Type>) -> bool {
         | Kind::Character(_)
         | Kind::Byte(_)
         | Kind::Text(_)
+        | Kind::Constant(_)
         | Kind::Local(_) => false,
         Kind::Borrow(operand)
         | Kind::Dereference(operand)

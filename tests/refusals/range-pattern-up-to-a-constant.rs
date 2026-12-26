@@ -1,6 +1,8 @@
-fn is_small(a: u8) -> bool {
+const LARGEST: f64 = 0.5 + 1.0;
+
+fn is_small(a: f64) -> bool {
     match a {
-        0..=LARGEST => true,
+        0.0..=LARGEST => true,
         _ => false,
     }
 }

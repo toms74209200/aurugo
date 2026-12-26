@@ -109,6 +109,7 @@ pub(super) fn reporter(
 fn block(statements: Vec<Statement>, value: Option<Expr>) -> Block {
     Block {
         uses: Vec::new(),
+        constants: Vec::new(),
         statements,
         value: value.map(Box::new),
     }

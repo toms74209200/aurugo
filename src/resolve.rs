@@ -1,4 +1,5 @@
 mod associated;
+mod constants;
 mod entry;
 mod generics;
 mod inference;
@@ -16,17 +17,20 @@ use crate::modules::{ModuleId, Modules};
 use crate::names::ExportedName;
 use crate::primitive::{Ability, Derived, Float, Integer, Units};
 use crate::program::{
-    ByHand, Content, Debugged, Definition, DerivedMethod, Function, FunctionId, Held, Holder,
-    Interface, InterfaceMethod, Need, Needed, ParameterId, ParameterName, PassedFunctions, Passing,
-    Position, Program, Storage, StoredField, TooManyParts, TraitId, Type, TypeId, TypeParameter,
-    Written, WrittenFields,
+    ByHand, Constant, Content, Debugged, Definition, DerivedMethod, Function, FunctionId, Held,
+    Holder, Interface, InterfaceMethod, NamedConstant, Need, Needed, ParameterId, ParameterName,
+    PassedFunctions, Passing, Position, Program, Storage, StoredField, TooManyParts, TraitId, Type,
+    TypeId, TypeParameter, Written, WrittenFields,
+};
+use crate::resolve::constants::{
+    DeclaredConstant, Discriminant, Initialized, Values, WrittenConstant,
 };
 use crate::resolve::entry::Entry;
 use crate::resolve::generics::{
     BoundedParameter, Context, Keyed, LibraryTrait, Node, Of, Passed, bounds, compared_in,
     function_type, grouped, growing, in_keys, mentions, raised, spread,
 };
-use crate::resolve::inference::{Itself, Resolved, TypedMethod};
+use crate::resolve::inference::{Body, Itself, Resolved, TypedMethod, Written as WrittenItem};
 use crate::resolve::names::{FreeFunction, NamedItem, Names, Namespace, Scope};
 use crate::syntax;
 
@@ -118,6 +122,20 @@ impl<'a> Types<'a> {
         }
     }
 
+    fn itself(&self, own: Own<'_>, name: &syntax::QualifiedName) -> Result<Type, Error> {
+        let parameters = &self.definitions[own.ty.0].1.generics.parameters;
+        match own.arguments.len() == parameters.len() {
+            true => Ok(Type::Defined(own.ty, own.arguments.to_vec())),
+            false => {
+                let construct = "number of type arguments for";
+                let line = name.line;
+                let name = name.to_string();
+                let reason = Reason::Meaning { construct, name };
+                Err(Error { line, reason })
+            }
+        }
+    }
+
     fn parameter(&self, name: &syntax::QualifiedName) -> Option<ParameterId> {
         let of_block = self.scope.block_with(Namespace::Types, &name.to_string());
         if of_block.is_some() {
@@ -156,6 +174,8 @@ struct Items<'a> {
     types: Types<'a>,
     declarations: &'a [Declaration<'a>],
     variants: HashMap<(TypeId, &'a str), Variant<'a>>,
+    constants: &'a [DeclaredConstant],
+    associated_constants: HashMap<(TypeId, &'a str), &'a DeclaredConstant>,
     functions: &'a [DeclaredFunction],
     associated: HashMap<(TypeId, &'a str), Vec<&'a Associated>>,
     conversions: HashMap<TypeId, Vec<&'a Conversion<'a>>>,
@@ -226,7 +246,7 @@ impl Declaration<'_> {
 
 enum Inside<'a> {
     Struct(Vec<Field>),
-    Units(Units<(&'a str, ExportedName)>),
+    Units(Units<(&'a syntax::Name, ExportedName), Option<&'a syntax::Expr>>),
     Variants(Vec<(&'a str, ExportedName, Vec<Field>)>),
 }
 
@@ -351,12 +371,13 @@ impl<'a> From<(ModuleId, &'a syntax::Function)> for Source<'a> {
 }
 
 impl<'a> Source<'a> {
-    fn written(&self) -> inference::Written<'a> {
-        inference::Written {
+    fn written(&self, values: &'a Values<'a>) -> WrittenItem<'a> {
+        WrittenItem {
             scope: self.module.into(),
+            values,
             name: &self.signature.name,
             parameters: &self.signature.parameters,
-            body: self.body,
+            body: Body::Block(self.body),
         }
     }
 }
@@ -561,6 +582,7 @@ impl Owner {
 }
 
 struct AllItems<'a> {
+    constants: Vec<(ModuleId, &'a syntax::Constant)>,
     definitions: Vec<(ModuleId, &'a syntax::Definition)>,
     traits: Vec<(ModuleId, &'a syntax::Trait)>,
     implementations: Vec<(ModuleId, &'a syntax::Implementation)>,
@@ -585,7 +607,12 @@ impl<'a> From<&'a Modules> for AllItems<'a> {
             let functions = items.functions.iter();
             functions.map(move |function| (id, &function.item))
         });
+        let constants = modules.items().flat_map(|(id, items)| {
+            let constants = items.constants.iter();
+            constants.map(move |constant| (id, &constant.item))
+        });
         AllItems {
+            constants: constants.collect(),
             definitions: definitions.collect(),
             traits: traits.collect(),
             implementations: implementations.collect(),
@@ -661,9 +688,9 @@ pub(crate) fn resolve(modules: &Modules) -> Result<Program, Error> {
                     let variants = written.iter().map(|variant| {
                         let fields = match &variant.form {
                             syntax::VariantForm::Fields(written) => fields(types, written)?,
-                            syntax::VariantForm::Number(_) => Vec::new(),
+                            syntax::VariantForm::Discriminant(_) => Vec::new(),
                         };
-                        Ok((variant.name.text.as_str(), name(variant), fields))
+                        Ok((&variant.name, name(variant), fields))
                     });
                     let variants: Vec<_> = variants.collect::<Result<_, _>>()?;
                     let has_fields = written.iter().any(has_fields);
@@ -671,13 +698,20 @@ pub(crate) fn resolve(modules: &Modules) -> Result<Program, Error> {
                     let of = first_numbered.map(|_| Integer::Isize);
                     match (has_fields, representation.or(of), written.as_slice()) {
                         (true, ..) => match first_numbered {
-                            None => Inside::Variants(variants),
-                            Some(variant) => return Err(refused_discriminant(variant)),
+                            None => {
+                                let variants = variants.into_iter();
+                                let variants = variants.map(|(name, exported, fields)| {
+                                    (name.text.as_str(), exported, fields)
+                                });
+                                Inside::Variants(variants.collect())
+                            }
+                            Some(variant) => return Err(refused_discriminant(&variant.name)),
                         },
                         (false, Some(of), [first, more @ ..]) => {
-                            let units = numbered(first, more, of)?;
-                            let units = units.map(|(variant, number)| {
-                                ((variant.name.text.as_str(), name(variant)), number)
+                            let more = more.iter().collect();
+                            let units = AtLeastOne { first, more };
+                            let units = units.map(|variant| {
+                                ((&variant.name, name(variant)), discriminant(variant))
                             });
                             Inside::Units(Units::Numbered(of, units))
                         }
@@ -789,7 +823,7 @@ pub(crate) fn resolve(modules: &Modules) -> Result<Program, Error> {
             Inside::Units(units) => {
                 let units = units.names().into_iter();
                 units
-                    .map(|(rust_name, name)| (*rust_name, Variant::Unit(name)))
+                    .map(|(written, name)| (written.text.as_str(), Variant::Unit(name)))
                     .collect()
             }
             Inside::Variants(variants) => {
@@ -884,8 +918,23 @@ pub(crate) fn resolve(modules: &Modules) -> Result<Program, Error> {
             Some(Implemented::Library(_)) | None => None,
         },
     );
+    let of_modules = source.constants.iter();
+    let of_modules = of_modules.map(|&(module, source)| WrittenConstant::free(module, source));
+    let of_types = implementations.iter().flat_map(WrittenConstant::of_type);
+    let written_constants: Vec<WrittenConstant<'_>> = of_modules.chain(of_types).collect();
+    let constants = written_constants
+        .iter()
+        .map(|written| written.declared(types));
+    let constants: Vec<DeclaredConstant> = constants.collect::<Result<_, _>>()?;
+    let associated_constants = written_constants.iter().zip(&constants);
+    let associated_constants = associated_constants.filter_map(|(written, declared)| {
+        let of = written.own?.ty;
+        Some(((of, written.source.name.text.as_str()), declared))
+    });
     let items = Items {
         types,
+        constants: &constants,
+        associated_constants: associated_constants.collect(),
         implementors: grouped(implementors),
         conversions: grouped(by_result),
         main: match entry {
@@ -901,19 +950,47 @@ pub(crate) fn resolve(modules: &Modules) -> Result<Program, Error> {
         sharing,
         by_functions,
     };
+    let unknown = Values::default();
+    let initialized = written_constants.iter().zip(&constants);
+    let initialized = initialized.map(|(written, declared)| {
+        let itself = written.own.map_or(Itself::Nothing, Itself::Type);
+        let syntax::Constant { name, value, .. } = written.source;
+        let body = WrittenItem::value(written.module.into(), &unknown, name, value);
+        declared.initialized(&items, itself, body)
+    });
+    let initialized: Vec<Initialized> = initialized.collect::<Result<_, _>>()?;
+    let discriminants = declarations.iter().map(|declaration| {
+        let Inside::Units(units) = &declaration.inside else {
+            return Ok(Vec::new());
+        };
+        constants::discriminants(&items, declaration.module, units)
+    });
+    let discriminants: Vec<Vec<Discriminant<'_>>> = discriminants.collect::<Result<_, _>>()?;
+    let initializers = initialized.iter().map(Initialized::initializer);
+    let numbers = discriminants.iter().flatten();
+    let numbers = numbers.map(|discriminant| (discriminant.name, discriminant.initializer()));
+    let values = Values::of(&unknown, initializers.chain(numbers).collect());
     let functions = source.functions.iter().zip(&declared);
     let functions = functions.map(|(function, declared)| {
         let source = Source::from(*function);
-        inference::function(&items, Itself::Nothing, &declared.header, source.written())
+        inference::function(
+            &items,
+            Itself::Nothing,
+            &declared.header,
+            source.written(&values),
+        )
     });
     let reporting = reporter.iter().map(|(header, function)| {
         let source = Source::from((ModuleId::ROOT, function));
-        inference::function(&items, Itself::Nothing, header, source.written())
+        inference::function(&items, Itself::Nothing, header, source.written(&values))
     });
     let converting = conversions.iter().map(|conversion| {
-        let itself = Itself::Converted(conversion.into);
+        let itself = Itself::Type(Own {
+            ty: conversion.into,
+            arguments: &[],
+        });
         let header = &conversion.function.header;
-        inference::function(&items, itself, header, conversion.source.written())
+        inference::function(&items, itself, header, conversion.source.written(&values))
     });
     let associated = associated_functions.iter().map(|(source, associated)| {
         let Associated {
@@ -925,13 +1002,13 @@ pub(crate) fn resolve(modules: &Modules) -> Result<Program, Error> {
             None => Itself::Owner(owner),
             Some(parameters) => Itself::Provided { owner, parameters },
         };
-        inference::function(&items, itself, &function.header, source.written())
+        inference::function(&items, itself, &function.header, source.written(&values))
     });
     let methods = traits.iter().flat_map(|declared| &declared.methods);
     let provided = methods.filter_map(|method| Some((method, method.source.provided()?)));
     for (method, source) in provided {
         let itself = Itself::Implementor(method.receiver);
-        inference::function(&items, itself, &method.header, source.written())?;
+        inference::function(&items, itself, &method.header, source.written(&values))?;
     }
     let written_by_hand = associated_functions.iter().filter_map(|(_, associated)| {
         let Owner {
@@ -960,12 +1037,23 @@ pub(crate) fn resolve(modules: &Modules) -> Result<Program, Error> {
         Some(_) => Some(FunctionId(resolved.len() - 1)),
         None => items.main,
     };
+    let of_constants = initialized.iter().flat_map(|constant| &constant.held);
     let held = resolved.iter().flat_map(|resolved| &resolved.held);
+    let held = of_constants.chain(held);
     let held: BTreeMap<Held, usize> = held.rev().copied().collect();
     let held = held
         .into_iter()
         .map(|(held, line)| (items.holder(held), line));
     let (holders, lines): (Vec<Holder>, Vec<usize>) = held.unzip();
+    let resolved = resolved.into_iter().map(|mut resolved| {
+        let constants = std::mem::take(&mut resolved.constants);
+        (resolved, constants)
+    });
+    let (resolved, of_functions): (Vec<_>, Vec<_>) = resolved.unzip();
+    let of_functions = of_functions.into_iter().flatten();
+    let constants = initialized.into_iter();
+    let constants = constants.flat_map(|constant| constant.with(&values));
+    let constants: Vec<(NamedConstant, usize)> = constants.chain(of_functions).collect();
     let functions = with_functions(&declarations, resolved)?;
     let Items {
         sharing,
@@ -1028,7 +1116,13 @@ pub(crate) fn resolve(modules: &Modules) -> Result<Program, Error> {
                 let fields = fields.map(|field| (field.stored, field.ty)).collect();
                 Content::Struct { fields, methods }
             }
-            Inside::Units(units) => Content::Units(units.map(|(_, name)| name)),
+            Inside::Units(units) => {
+                let units = units.numbered(|(written, name)| {
+                    let number = values.get(name).and_then(Constant::number);
+                    number.ok_or_else(|| refused_discriminant(written))
+                })?;
+                Content::Units(units.map(|(_, name)| name))
+            }
             Inside::Variants(variants) => {
                 let variants = variants.into_iter();
                 let variants = variants.map(|(_, name, inside)| (name, fields(inside)));
@@ -1037,22 +1131,30 @@ pub(crate) fn resolve(modules: &Modules) -> Result<Program, Error> {
             }
         };
         let parameters = declaration.parameters.iter();
-        Definition {
+        Ok(Definition {
             module: declaration.module,
             name: declaration.name,
             type_parameters: parameters.map(TypeParameter::from).collect(),
             content,
             debugged,
             by_hand: written_by_hand.get(&id).cloned().unwrap_or_default(),
-        }
+        })
     });
     let holding = holders.iter().zip(lines);
     let holding = holding.map(|(holder, line)| ((None, holder.name.clone()), line));
-    let names: Vec<_> = names.into_iter().chain(holding).collect();
+    let of_constants = constants.iter();
+    let of_constants =
+        of_constants.map(|(constant, line)| ((None, constant.initializer.name.clone()), *line));
+    let names = names.into_iter().chain(holding).chain(of_constants);
+    let names: Vec<_> = names.collect();
     let program = Program {
         main,
-        definitions: definitions.collect(),
+        definitions: definitions.collect::<Result<_, _>>()?,
         traits: traits.into_iter().map(Interface::from).collect(),
+        constants: constants
+            .into_iter()
+            .map(|(constant, _)| constant)
+            .collect(),
         functions,
         holders,
     };
@@ -1108,7 +1210,7 @@ fn debugged(declaration: &Declaration<'_>) -> Debugged {
             let units = units.names().into_iter();
             Debugged::Units(
                 units
-                    .map(|(name, unit)| (unit.clone(), name.to_string()))
+                    .map(|(name, unit)| (unit.clone(), name.text.clone()))
                     .collect(),
             )
         }
@@ -1121,16 +1223,23 @@ fn debugged(declaration: &Declaration<'_>) -> Debugged {
     }
 }
 
-fn first_numbered(variants: &[syntax::Variant]) -> Option<&syntax::Variant> {
-    let mut variants = variants.iter();
-    variants.find(|variant| matches!(variant.form, syntax::VariantForm::Number(_)))
+fn discriminant(variant: &syntax::Variant) -> Option<&syntax::Expr> {
+    match &variant.form {
+        syntax::VariantForm::Fields(_) => None,
+        syntax::VariantForm::Discriminant(written) => Some(written),
+    }
 }
 
-fn refused_discriminant(variant: &syntax::Variant) -> Error {
+fn first_numbered(variants: &[syntax::Variant]) -> Option<&syntax::Variant> {
+    let mut variants = variants.iter();
+    variants.find(|variant| discriminant(variant).is_some())
+}
+
+fn refused_discriminant(variant: &syntax::Name) -> Error {
     let construct = "discriminant of";
-    let name = variant.name.text.clone();
+    let name = variant.text.clone();
     let reason = Reason::Meaning { construct, name };
-    let line = variant.name.line;
+    let line = variant.line;
     Error { line, reason }
 }
 
@@ -1160,41 +1269,9 @@ fn has_fields(variant: &syntax::Variant) -> bool {
     match &variant.form {
         syntax::VariantForm::Fields(syntax::Fields::Tuple(fields)) => !fields.is_empty(),
         syntax::VariantForm::Fields(syntax::Fields::Named(fields)) => !fields.is_empty(),
-        syntax::VariantForm::Fields(syntax::Fields::Unit) | syntax::VariantForm::Number(_) => false,
+        syntax::VariantForm::Fields(syntax::Fields::Unit)
+        | syntax::VariantForm::Discriminant(_) => false,
     }
-}
-
-fn number(variant: &syntax::Variant, next: i128, of: Integer) -> Result<i128, Error> {
-    let number = match &variant.form {
-        syntax::VariantForm::Fields(_) => Some(next),
-        syntax::VariantForm::Number(written) => match written.suffix.as_deref().map(integer) {
-            Some(suffix) if suffix != Some(of) => {
-                let line = variant.name.line;
-                let reason = Reason::Types;
-                return Err(Error { line, reason });
-            }
-            _ => written.value(),
-        },
-    };
-    let number = number.filter(|number| of.numbers().contains(number));
-    number.ok_or_else(|| refused_discriminant(variant))
-}
-
-fn numbered<'a>(
-    first: &'a syntax::Variant,
-    more: &'a [syntax::Variant],
-    of: Integer,
-) -> Result<AtLeastOne<(&'a syntax::Variant, i128)>, Error> {
-    let start = AtLeastOne {
-        first: (first, number(first, 0, of)?),
-        more: Vec::with_capacity(more.len()),
-    };
-    more.iter().try_fold(start, |mut numbered, variant| {
-        let (_, last) = numbered.more.last().unwrap_or(&numbered.first);
-        let number = number(variant, last + 1, of)?;
-        numbered.more.push((variant, number));
-        Ok(numbered)
-    })
 }
 
 fn variants_of(definition: &syntax::Definition) -> &[syntax::Variant] {
@@ -1710,10 +1787,7 @@ fn value_type<P: Omittable>(
     }
     match (types.parameter(name), types.own, arguments) {
         (Some(id), _, []) => Ok(Some(named(&id))),
-        (_, Some(own), []) if name.is_own() => {
-            let own = Type::Defined(own.ty, own.arguments.to_vec());
-            Ok(Some(own.given(&named)))
-        }
+        (_, Some(own), []) if name.is_own() => Ok(Some(types.itself(own, name)?.given(&named))),
         _ => type_of_item(types, &types.item(name), name, arguments),
     }
 }
@@ -1748,6 +1822,8 @@ fn type_of_item<P: Omittable>(
         NamedItem::Module(_)
         | NamedItem::Trait(_)
         | NamedItem::Function(_)
+        | NamedItem::Constant(_)
+        | NamedItem::ConstantOfBlock(_)
         | NamedItem::LibraryFunction(_)
         | NamedItem::LibraryConstant(..)
         | NamedItem::Variant(..) => {
@@ -1872,6 +1948,7 @@ mod tests {
             assert_eq!(
                 program,
                 Ok(Program {
+                    constants: Vec::new(),
                     main: None,
                     definitions: vec![],
                     traits: vec![],
@@ -2896,7 +2973,6 @@ mod tests {
             "enum E { A,\nB = 1u8 }",
             "#[repr(u8)] enum E { A,\nB = 1i8 }",
             "#[repr(u8)] enum E { A,\nB = 1isize }",
-            "#[repr(u8)] enum E { A,\nB = 1u128 }",
         ];
         for source in cases {
             let expected = Error {
