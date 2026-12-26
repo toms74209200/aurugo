@@ -729,7 +729,7 @@ fn form(source: &Expr<Type>) -> Form {
             let forms = method.arguments().iter().map(|argument| form(argument));
             forms.fold(form(receiver), Form::max)
         }
-        Kind::Part { receiver, cut } => {
+        Kind::Part { receiver, cut, .. } => {
             let forms = cut.ends().iter().map(|end| form(end));
             forms.fold(form(receiver), Form::max)
         }
@@ -1698,7 +1698,7 @@ impl Lowering<'_, '_> {
                 };
                 Lifted { before, value }
             }
-            Kind::Part { receiver, cut } => self.part(receiver, cut),
+            Kind::Part { of, receiver, cut } => self.part(*of, receiver, cut),
             Kind::Is {
                 constructor,
                 receiver,

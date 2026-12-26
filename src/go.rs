@@ -1349,7 +1349,10 @@ impl HelperName {
             | HelperName::SwapRemove
             | HelperName::SwapElements
             | HelperName::SliceOf
-            | HelperName::SliceThrough => "\nimport \"fmt\"\n",
+            | HelperName::SliceThrough
+            | HelperName::TextOf
+            | HelperName::TextThrough => "\nimport \"fmt\"\n",
+            HelperName::CheckEdge => "\nimport (\n\t\"fmt\"\n\t\"unicode/utf8\"\n)\n",
             HelperName::FormatDecimals => "\nimport \"strconv\"\n",
             HelperName::QuietNan
             | HelperName::Abs32
@@ -1975,6 +1978,55 @@ impl HelperName {
 		panic(fmt.Sprintf("range end index %d out of range for slice of length %d", last, count))
 	}
 	return sliceOf(values, start, last+1)
+}"#,
+            ),
+            HelperName::TextFrom => (
+                "returns the text from the byte at start, or panics as Rust does.",
+                r#"(text string, start uint) string {
+	return textOf(text, start, uint(len(text)))
+}"#,
+            ),
+            HelperName::TextOf => (
+                "returns the text of the bytes from start to before end, or panics as Rust does.",
+                r#"(text string, start, end uint) string {
+	switch count := uint(len(text)); {
+	case start > count:
+		panic(fmt.Sprintf("start byte index %d is out of bounds for string of length %d", start, count))
+	case end > count:
+		panic(fmt.Sprintf("end byte index %d is out of bounds for string of length %d", end, count))
+	case start > end:
+		panic(fmt.Sprintf("byte range starts at %d but ends at %d", start, end))
+	}
+	checkEdge(text, "start", start)
+	checkEdge(text, "end", end)
+	return text[start:end]
+}"#,
+            ),
+            HelperName::TextThrough => (
+                "returns the text of the bytes from start to last, or panics as Rust does.",
+                r#"(text string, start, last uint) string {
+	if count := uint(len(text)); start <= count && last >= count {
+		if last == count {
+			checkEdge(text, "start", start)
+		}
+		panic(fmt.Sprintf("end byte index %d is out of bounds for string of length %d", last, count))
+	}
+	return textOf(text, start, last+1)
+}"#,
+            ),
+            HelperName::CheckEdge => (
+                "panics as Rust does if the index is inside a char of the text.",
+                r#"(text, edge string, index uint) {
+	if index == uint(len(text)) || utf8.RuneStart(text[index]) {
+		return
+	}
+	first := index
+	for !utf8.RuneStart(text[first]) {
+		first--
+	}
+	inside, size := utf8.DecodeRuneInString(text[first:])
+	shown := debugChar(inside, debugFormat{})
+	panic(fmt.Sprintf("%s byte index %d is not a char boundary; it is inside %s (bytes %d..%d of string)", edge, index, shown, first, first+uint(size)))
 }"#,
             ),
             HelperName::GetElement => (
@@ -5931,6 +5983,10 @@ func F() {
             (HelperName::SliceFrom, "sliceFrom"),
             (HelperName::SliceOf, "sliceOf"),
             (HelperName::SliceThrough, "sliceThrough"),
+            (HelperName::TextFrom, "textFrom"),
+            (HelperName::TextOf, "textOf"),
+            (HelperName::TextThrough, "textThrough"),
+            (HelperName::CheckEdge, "checkEdge"),
             (HelperName::GetElement, "getElement"),
             (HelperName::LastElement, "lastElement"),
             (HelperName::ContainsElement, "containsElement"),

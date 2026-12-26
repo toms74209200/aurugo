@@ -2034,7 +2034,12 @@ impl<'a> Inference<'a> {
             syntax::Kind::MutableBorrow(operand)
                 if let syntax::Kind::Part { .. } = operand.kind =>
             {
-                unsupported("mutable reference to", "[_]")
+                let part = self.expr(operand, None)?;
+                let name = match self.unknowns.found(part.ty) {
+                    Inferred::Value(Value::Str) => "str",
+                    _ => "[_]",
+                };
+                unsupported("mutable reference to", name)
             }
             syntax::Kind::MutableBorrow(operand) => {
                 let operand = self.expr(operand, None)?;

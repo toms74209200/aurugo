@@ -296,6 +296,10 @@ names_of_go!(
         SliceFrom "sliceFrom",
         SliceOf "sliceOf",
         SliceThrough "sliceThrough",
+        TextFrom "textFrom",
+        TextOf "textOf",
+        TextThrough "textThrough",
+        CheckEdge "checkEdge",
         GetElement "getElement",
         LastElement "lastElement",
         ContainsElement "containsElement",
@@ -460,6 +464,10 @@ impl HelperName {
             | HelperName::SliceFrom
             | HelperName::SliceOf
             | HelperName::SliceThrough
+            | HelperName::TextFrom
+            | HelperName::TextOf
+            | HelperName::TextThrough
+            | HelperName::CheckEdge
             | HelperName::GetElement
             | HelperName::LastElement
             | HelperName::ContainsElement
@@ -603,6 +611,10 @@ impl HelperName {
             HelperName::EqualIgnoringAsciiCase => &[HelperName::ToAsciiLowercase],
             HelperName::ToDigit => &[HelperName::IsDigit],
             HelperName::SliceThrough => &[HelperName::SliceOf],
+            HelperName::TextFrom => &[HelperName::TextOf],
+            HelperName::TextOf => &[HelperName::CheckEdge],
+            HelperName::TextThrough => &[HelperName::CheckEdge, HelperName::TextOf],
+            HelperName::CheckEdge => &[HelperName::DebugChar],
             HelperName::Add
             | HelperName::Sub
             | HelperName::Mul

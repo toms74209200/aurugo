@@ -4,12 +4,17 @@ use crate::go;
 use crate::lower::{Lifted, Lowering};
 use crate::names::HelperName;
 use crate::primitive::Limit;
-use crate::program::{Cut, Expr, Type};
+use crate::program::{Cut, Expr, PartOf, Type};
 
 impl Lowering<'_, '_> {
-    pub(super) fn part(&mut self, receiver: &Expr<Type>, cut: &Cut<Box<Expr<Type>>>) -> Lifted {
-        let helper = match cut {
-            Cut::From(start) => {
+    pub(super) fn part(
+        &mut self,
+        of: PartOf,
+        receiver: &Expr<Type>,
+        cut: &Cut<Box<Expr<Type>>>,
+    ) -> Lifted {
+        let helper = match (of, cut) {
+            (PartOf::Elements, Cut::From(start)) => {
                 let (before, [receiver, start]) = self.pair(receiver, start);
                 let value = go::Expr::Rest {
                     receiver: Box::new(receiver),
@@ -17,8 +22,11 @@ impl Lowering<'_, '_> {
                 };
                 return Lifted { before, value };
             }
-            Cut::Between(_, Limit::Excluded) => HelperName::SliceOf,
-            Cut::Between(_, Limit::Included) => HelperName::SliceThrough,
+            (PartOf::Elements, Cut::Between(_, Limit::Excluded)) => HelperName::SliceOf,
+            (PartOf::Elements, Cut::Between(_, Limit::Included)) => HelperName::SliceThrough,
+            (PartOf::Text, Cut::From(_)) => HelperName::TextFrom,
+            (PartOf::Text, Cut::Between(_, Limit::Excluded)) => HelperName::TextOf,
+            (PartOf::Text, Cut::Between(_, Limit::Included)) => HelperName::TextThrough,
         };
         let ends = cut.ends().iter().map(|end| &**end);
         let (before, arguments) = self.operands(once(receiver).chain(ends));
@@ -35,6 +43,37 @@ mod tests {
     use crate::parse::parse;
     use crate::resolve::resolve;
     use std::hash::{BuildHasher, RandomState};
+
+    #[test]
+    fn when_part_with_text_then_returns_the_expression_of_go() {
+        let cases = [
+            ("&s[..]", "s"),
+            ("&s[a..]", "textFrom(s, a)"),
+            ("&s[..b]", "textOf(s, 0, b)"),
+            ("&s[a..b]", "textOf(s, a, b)"),
+            ("&s[..=b]", "textThrough(s, 0, b)"),
+            ("&s[a..=b]", "textThrough(s, a, b)"),
+            ("&s[usize::MAX..]", "textFrom(s, math.MaxUint)"),
+            ("&t[1..][..2]", "textOf(textFrom(t, 1), 0, 2)"),
+            ("&m[1..]", "textFrom(*m, 1)"),
+            ("&\"ab\"[1..]", "textFrom(\"ab\", 1)"),
+            ("&s[a..g(b)]", "textOf(s, a, G(b))"),
+            ("&w[a][g(b)..]", "textFrom(elementAt(w, a), G(b))"),
+            ("h(&s[a..], g(b))", "H(textFrom(s, a), G(b))"),
+        ];
+        for (value, expected) in cases {
+            let source = format!(
+                "fn g(a: usize) -> usize {{ a }} fn h(a: &str, b: usize) -> &str {{ a }}
+                fn f<'a>(s: &'a String, t: &'a str, m: &'a mut String, w: &'a [String], a: usize, b: usize) -> &'a str {{ {value} }}"
+            );
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
+            let package = format!("p{}", RandomState::new().hash_one("package"));
+            let package = PackageName::Library(package.parse().unwrap());
+            let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
+            let expected = format!("\treturn {expected}");
+            assert!(file.lines().any(|line| line == expected), "{value}: {file}");
+        }
+    }
 
     #[test]
     fn when_part_with_each_range_then_returns_the_expression_of_go() {

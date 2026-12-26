@@ -516,6 +516,12 @@ pub(crate) enum Lookup {
     Entry,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum PartOf {
+    Elements,
+    Text,
+}
+
 #[derive(Debug, PartialEq)]
 pub(crate) enum Cut<End> {
     From(End),
@@ -923,6 +929,7 @@ pub(crate) enum Kind<T, I = Integer> {
         sought: Box<Expr<T, I>>,
     },
     Part {
+        of: PartOf,
         receiver: Box<Expr<T, I>>,
         cut: Cut<Box<Expr<T, I>>>,
     },
@@ -1980,7 +1987,7 @@ impl<T, I> Expr<T, I> {
                     argument.fold(found, add)
                 })
             }
-            Kind::Part { receiver, cut } => {
+            Kind::Part { receiver, cut, .. } => {
                 let ends = cut.ends().iter();
                 ends.fold(receiver.fold(found, add), |found, end| end.fold(found, add))
             }
@@ -2255,7 +2262,8 @@ impl<T, I> Expr<T, I> {
                 receiver: Box::new(receiver.map(ty, integer, read)),
                 sought: Box::new(sought.map(ty, integer, read)),
             },
-            Kind::Part { receiver, cut } => Kind::Part {
+            Kind::Part { of, receiver, cut } => Kind::Part {
+                of,
                 receiver: Box::new(receiver.map(ty, integer, read)),
                 cut: cut.map(|end| Box::new(end.map(ty, integer, read))),
             },

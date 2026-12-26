@@ -4133,12 +4133,6 @@ mod tests {
                 "number of type arguments for",
                 "HashMap",
             ),
-            ("fn f(a: &str) { &a[1..]; }", "part of a text", ".."),
-            (
-                "fn f(a: Vec<u8>) { &mut a[1..]; }",
-                "mutable reference to",
-                "[_]",
-            ),
             ("fn f(a: Vec<u8>) { a.sort(); }", "method of a Vec", "sort"),
             ("fn f(a: Vec<u8>) { a.push(); }", "method of a Vec", "push"),
             (

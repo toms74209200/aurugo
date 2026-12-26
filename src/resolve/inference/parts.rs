@@ -1,6 +1,6 @@
 use crate::error::{Error, Reason};
 use crate::primitive::{Extent, Integer, Range, Sign};
-use crate::program::{Cut, Expr, Kind};
+use crate::program::{Cut, Expr, Kind, PartOf};
 use crate::resolve::inference::{Inference, OpenExpr};
 use crate::resolve::unknowns::{Inferred, Value};
 use crate::syntax;
@@ -14,14 +14,11 @@ impl Inference<'_> {
     ) -> Result<OpenExpr, Error> {
         let receiver = self.receiver(receiver)?;
         let receiver = self.innermost(receiver.itself());
-        let value = match self.unknowns.behind(receiver.ty).1 {
-            Value::Vec(element) | Value::Slice(element) => Value::Slice(element),
-            Value::Str | Value::String => {
-                let construct = "part of a text";
-                let name = "..".to_string();
-                let reason = Reason::Meaning { construct, name };
-                return Err(Error { line, reason });
+        let (of, value) = match self.unknowns.behind(receiver.ty).1 {
+            Value::Vec(element) | Value::Slice(element) => {
+                (PartOf::Elements, Value::Slice(element))
             }
+            Value::Str | Value::String => (PartOf::Text, Value::Str),
             _ => {
                 let reason = Reason::Types;
                 return Err(Error { line, reason });
@@ -32,7 +29,7 @@ impl Inference<'_> {
             Extent::Within(range) => {
                 let cut = self.cut(range)?;
                 let receiver = Box::new(receiver);
-                Kind::Part { receiver, cut }
+                Kind::Part { of, receiver, cut }
             }
         };
         let ty = Inferred::Value(value);
@@ -103,6 +100,53 @@ mod tests {
                     "{value} of {element}: {program:?}"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn when_part_with_text_then_returns_a_text() {
+        let cases = [
+            "&s[..]",
+            "&s[1..]",
+            "&s[n..=2]",
+            "&t[..n]",
+            "&(*t)[..n]",
+            "&m[1..]",
+            "&b[1..]",
+            "&(**b)[1..]",
+            "&w[0][1..][..][..2]",
+            "&\"ab\"[1..]",
+            "match w.first() { Some(q) => &(**q)[..=1], None => s }",
+            "if n > 1 { s } else { &t[1..] }",
+        ];
+        for value in cases {
+            for (ty, is_resolved) in [("str", true), ("[u8]", false)] {
+                let source = format!(
+                    "fn f<'a>(s: &'a String, t: &'a str, m: &'a mut String, b: &'a Box<String>, w: &'a [&'a str], n: usize) -> &'a {ty} {{ {value} }}"
+                );
+                let program = resolve(&parse(0, &source).unwrap().items.into());
+                assert_eq!(program.is_ok(), is_resolved, "{value} as {ty}: {program:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn when_part_with_mutable_borrow_then_returns_the_type_with_its_line() {
+        let cases = [
+            ("[_]", "&mut v[1..];"),
+            ("[_]", "&mut v[..];"),
+            ("[_]", "&mut v[1..][..2];"),
+            ("str", "&mut s[1..];"),
+            ("str", "&mut s[..];"),
+        ];
+        for (name, body) in cases {
+            let source = format!("fn f(mut v: Vec<u8>, mut s: String) {{\n{body} }}");
+            let construct = "mutable reference to";
+            let name = name.to_string();
+            let reason = Reason::Meaning { construct, name };
+            let expected = Err(Error { line: 2, reason });
+            let program = resolve(&parse(0, &source).unwrap().items.into());
+            assert_eq!(program, expected, "{body}");
         }
     }
 
