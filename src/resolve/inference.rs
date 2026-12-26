@@ -1690,6 +1690,14 @@ impl<'a> Inference<'a> {
                     let kind = Kind::List(Vec::new());
                     return Ok(Expr { ty, kind });
                 }
+                (NamedItem::Library(library), "with_capacity", [capacity]) if library == "Vec" => {
+                    let written = self.written((&item, &of.name), &of.arguments)?;
+                    let element = self.unknowns.vec(line, written.or(expected));
+                    let ty = Inferred::Value(Value::Vec(element));
+                    let capacity = self.typed(capacity, Inferred::Value(Value::USIZE))?;
+                    let kind = Kind::Reserved(Box::new(capacity));
+                    return Ok(Expr { ty, kind });
+                }
                 (NamedItem::Library(library), "new" | "default", []) if library == "HashMap" => {
                     let written = self.written((&item, &of.name), &of.arguments)?;
                     let (key, value) = self.unknowns.hash_map(line, written.or(expected));

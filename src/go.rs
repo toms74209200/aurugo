@@ -527,6 +527,7 @@ pub(crate) enum Callee {
     Delete,
     Repeat,
     Reverse,
+    Contains,
     Math(MathFunction),
     Unicode(UnicodeFunction),
     Sprint,
@@ -541,6 +542,7 @@ pub(crate) enum Callee {
     },
     NewBox,
     New,
+    Make(Type),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -1218,7 +1220,9 @@ impl Callee {
             | Callee::Conversion(_)
             | Callee::Constructor { .. }
             | Callee::NewBox
-            | Callee::New => false,
+            | Callee::New
+            | Callee::Make(_)
+            | Callee::Contains => false,
         }
     }
 }
@@ -1260,6 +1264,7 @@ impl Callee {
             Callee::Delete => write!(f, "{}", Predeclared::Delete),
             Callee::Repeat => write!(f, "{}.Repeat", Package::Slices),
             Callee::Reverse => write!(f, "{}.Reverse", Package::Slices),
+            Callee::Contains => write!(f, "{}.Contains", Package::Slices),
             Callee::Math(function) => {
                 let name = match function {
                     MathFunction::Mod => "Mod",
@@ -1307,6 +1312,7 @@ impl Callee {
             } => f.write_str(constructor.name()),
             Callee::NewBox => f.write_str(NEW_BOX),
             Callee::New => write!(f, "{}", Predeclared::New),
+            Callee::Make(_) => write!(f, "{}", Predeclared::Make),
         }
     }
 }
@@ -1934,6 +1940,26 @@ impl HelperName {
 		return Some(values[index])
 	}
 	return None[T]()
+}"#,
+            ),
+            HelperName::LastElement => (
+                "returns the last element, or None if there is none.",
+                r#"[T any](values []T) Option[T] {
+	if len(values) == 0 {
+		return None[T]()
+	}
+	return Some(values[len(values)-1])
+}"#,
+            ),
+            HelperName::ContainsElement => (
+                "returns whether an element is equal to the sought one.",
+                r#"[T any](values []T, sought T, equal func(a, b T) bool) bool {
+	for _, value := range values {
+		if equal(value, sought) {
+			return true
+		}
+	}
+	return false
 }"#,
             ),
             HelperName::ValueAt => (
@@ -3375,6 +3401,9 @@ fn write_arguments(
     arguments: &[Expr],
     depth: Depth,
 ) -> Result {
+    if let Callee::Make(ty) = callee {
+        write!(f, "{ty}, ")?;
+    }
     for (index, argument) in arguments.iter().enumerate() {
         if index > 0 {
             f.write_str(", ")?;
@@ -5782,6 +5811,8 @@ func F() {
             (HelperName::StrictOr, "strictOr"),
             (HelperName::ElementAt, "elementAt"),
             (HelperName::GetElement, "getElement"),
+            (HelperName::LastElement, "lastElement"),
+            (HelperName::ContainsElement, "containsElement"),
             (HelperName::ValueAt, "valueAt"),
             (HelperName::GetValue, "getValue"),
             (HelperName::HasKey, "hasKey"),

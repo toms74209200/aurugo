@@ -10,6 +10,7 @@ pub(crate) enum Receiver {
 pub(crate) enum Parameter {
     Index,
     Element,
+    Sought,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -19,6 +20,7 @@ pub(crate) enum Returned {
     Element,
     OptionOfElement,
     OptionOfReference,
+    Cloned,
 }
 
 pub(crate) fn method(name: &str, of: Receiver) -> Option<Called<Parameter, Returned>> {
@@ -34,6 +36,13 @@ pub(crate) fn method(name: &str, of: Receiver) -> Option<Called<Parameter, Retur
     Some(match name {
         "len" => read(reading::Alone::Len, Returned::Usize),
         "is_empty" => read(reading::Alone::IsEmpty, Returned::Bool),
+        "first" => read(reading::Alone::First, Returned::OptionOfReference),
+        "last" => read(reading::Alone::Last, Returned::OptionOfReference),
+        "to_vec" => read(reading::Alone::ToVec, Returned::Cloned),
+        "contains" => {
+            let method = Reading::With(reading::With::Contains, Parameter::Sought);
+            Called::Reading(method, Returned::Bool)
+        }
         "get" => {
             let method = Reading::With(reading::With::Element, Parameter::Index);
             Called::Reading(method, Returned::OptionOfReference)

@@ -30,11 +30,15 @@ pub(crate) mod reading {
     pub(crate) enum Alone {
         Len,
         IsEmpty,
+        First,
+        Last,
+        ToVec,
     }
 
     #[derive(Debug, Clone, Copy, PartialEq)]
     pub(crate) enum With {
         Element,
+        Contains,
         Value,
         HasKey,
     }

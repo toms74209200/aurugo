@@ -1,8 +1,9 @@
 use crate::collections::Called;
 use crate::error::{Error, Reason};
+use crate::primitive::Derived;
 use crate::program::{Change, Expr, Kind, Statement, Taking};
 use crate::resolve::inference::statements::Evaluated;
-use crate::resolve::inference::{Inference, OpenExpr};
+use crate::resolve::inference::{Inference, Obligation, OpenExpr};
 use crate::resolve::unknowns::{Inferred, Origin, Slot, Value};
 use crate::syntax;
 use crate::vectors::{self, Parameter, Receiver, Returned};
@@ -52,6 +53,13 @@ impl Inference<'_> {
                 (Kind::Taking { place, taking }, returned)
             }
         };
+        if let Returned::Cloned = returned {
+            self.obligations.push(Obligation {
+                line,
+                derived: Derived::Clone,
+                ty: Inferred::Value(Value::Open(element)),
+            });
+        }
         let mut option = |inside| {
             let origin = Origin { line, of: "Option" };
             Value::Option(self.unknowns.slot(origin, Some(inside)))
@@ -62,6 +70,7 @@ impl Inference<'_> {
             Returned::Element => Value::Open(element),
             Returned::OptionOfElement => option(Inferred::Value(Value::Open(element))),
             Returned::OptionOfReference => option(Inferred::Reference(element)),
+            Returned::Cloned => Value::Vec(element),
         });
         Ok(Expr { ty, kind }.into())
     }
@@ -71,10 +80,23 @@ impl Inference<'_> {
         element: Slot,
         (parameter, argument): (Parameter, &syntax::Expr),
     ) -> Result<Box<OpenExpr>, Error> {
-        let expected = Inferred::Value(match parameter {
-            Parameter::Index => Value::USIZE,
-            Parameter::Element => Value::Open(element),
-        });
+        let line = argument.line;
+        let open = Inferred::Value(Value::Open(element));
+        let (argument, expected) = match (parameter, &argument.kind) {
+            (Parameter::Index, _) => (argument, Inferred::Value(Value::USIZE)),
+            (Parameter::Element, _) => (argument, open),
+            (Parameter::Sought, kind) => {
+                self.obligations.push(Obligation {
+                    line,
+                    derived: Derived::Equality,
+                    ty: open,
+                });
+                match kind {
+                    syntax::Kind::Borrow(sought) if self.expects_shared(open) => (&**sought, open),
+                    _ => (argument, Inferred::Reference(element)),
+                }
+            }
+        };
         self.typed(argument, expected).map(Box::new)
     }
 }
@@ -96,11 +118,21 @@ mod tests {
             ("v.swap_remove(0)", "String"),
             ("m.insert(m.len(), a)", "()"),
             ("w[0].remove(0)", "u8"),
+            ("v.first()", "Option<&String>"),
+            ("s.last()", "Option<&String>"),
+            ("s.contains(&a)", "bool"),
+            ("m.contains(b)", "bool"),
+            ("t.contains(&\"a\")", "bool"),
+            ("v.to_vec()", "Vec<String>"),
+            ("s.to_vec()", "Vec<String>"),
+            ("t.to_vec()", "Vec<&str>"),
+            ("Vec::with_capacity(1)", "Vec<String>"),
+            ("Vec::<u8>::with_capacity(v.len())", "Vec<u8>"),
         ];
         for (value, ty) in cases {
             for (written, is_resolved) in [(ty, true), ("Option<Vec<bool>>", false)] {
                 let source = format!(
-                    "fn f(mut v: Vec<String>, m: &mut Vec<String>, mut w: Vec<Vec<u8>>, a: String) -> {written} {{ {value} }}"
+                    "fn f<'a>(mut v: Vec<String>, m: &mut Vec<String>, mut w: Vec<Vec<u8>>, a: String, s: &'a [String], b: &String, t: Vec<&'a str>) -> {written} {{ {value} }}"
                 );
                 let program = resolve(&parse(0, &source).unwrap().items.into());
                 assert_eq!(
@@ -121,6 +153,10 @@ mod tests {
             "v.swap(0,\n1u8);",
             "v.remove(\n-1i8);",
             "v.swap_remove(\n&0);",
+            "v.contains(\n&true);",
+            "v.contains(\n1);",
+            "let w: Vec<bool> =\nv.to_vec();",
+            "Vec::<u8>::with_capacity(\ntrue);",
         ];
         for body in cases {
             let source = format!("fn f(mut v: Vec<u8>) {{ {body} }}");
@@ -151,9 +187,12 @@ mod tests {
             ("s\n.remove(0);", of_slice, "remove"),
             ("s\n.swap_remove(0);", of_slice, "swap_remove"),
             ("s\n.iter_mut();", of_slice, "iter_mut"),
+            ("s\n.first(1);", of_slice, "first"),
+            ("a.contains(\n&N);", "equality of", "N"),
+            ("a\n.to_vec();", "clone of", "N"),
         ];
         for (body, construct, name) in cases {
-            let source = format!("fn f(mut v: Vec<u8>, s: &[u8]) {{ {body} }}");
+            let source = format!("struct N; fn f(mut v: Vec<u8>, s: &[u8], a: &[N]) {{ {body} }}");
             let name = name.to_string();
             let reason = Reason::Meaning { construct, name };
             let expected = Err(Error { line: 2, reason });

@@ -4118,9 +4118,9 @@ mod tests {
             ("fn f(a: Vec<u8>) { a.sort(); }", "method of a Vec", "sort"),
             ("fn f(a: Vec<u8>) { a.push(); }", "method of a Vec", "push"),
             (
-                "fn f(a: &[u8]) { a.first(); }",
+                "fn f(a: &[u8]) { a.chunks(1); }",
                 "method of a slice",
-                "first",
+                "chunks",
             ),
             ("fn f(a: &[u8]) { a.push(1); }", "method of a slice", "push"),
             (

@@ -182,6 +182,7 @@ names_of_go!(Predeclared {
     Int32 "int32",
     Int64 "int64",
     Len "len",
+    Make "make",
     Max "max",
     Min "min",
     New "new",
@@ -292,6 +293,8 @@ names_of_go!(
         StrictOr "strictOr",
         ElementAt "elementAt",
         GetElement "getElement",
+        LastElement "lastElement",
+        ContainsElement "containsElement",
         ValueAt "valueAt",
         GetValue "getValue",
         HasKey "hasKey",
@@ -446,6 +449,8 @@ impl HelperName {
             | HelperName::StrictOr
             | HelperName::ElementAt
             | HelperName::GetElement
+            | HelperName::LastElement
+            | HelperName::ContainsElement
             | HelperName::ValueAt
             | HelperName::GetValue
             | HelperName::HasKey
@@ -630,6 +635,8 @@ impl HelperName {
             | HelperName::StrictOr
             | HelperName::ElementAt
             | HelperName::GetElement
+            | HelperName::LastElement
+            | HelperName::ContainsElement
             | HelperName::ValueAt
             | HelperName::GetValue
             | HelperName::HasKey

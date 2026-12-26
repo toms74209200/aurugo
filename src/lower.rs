@@ -684,6 +684,7 @@ fn form(source: &Expr<Type>) -> Form {
         | Kind::Cast(operand)
         | Kind::FromBits { bits: operand, .. }
         | Kind::ExitCode(operand)
+        | Kind::Reserved(operand)
         | Kind::Object { value: operand, .. }
         | Kind::StrMethod {
             receiver: operand, ..
@@ -1614,6 +1615,18 @@ impl Lowering<'_, '_> {
                 ty: ty(self.support.named, &source.ty),
                 values: Vec::new(),
             }),
+            Kind::Reserved(capacity) => {
+                let Lifted { before, value } = self.value(capacity);
+                let empty = go::Expr::Integer {
+                    sign: Sign::Positive,
+                    magnitude: 0,
+                };
+                let value = go::Expr::Call {
+                    callee: go::Callee::Make(ty(self.support.named, &source.ty)),
+                    arguments: vec![empty, self.index(value)],
+                };
+                Lifted { before, value }
+            }
             Kind::Repeated { value, count } => {
                 let element = &value.ty;
                 let (before, [value, count]) = self.pair(value, count);
@@ -1666,7 +1679,7 @@ impl Lowering<'_, '_> {
                 let value = go::Expr::Struct { item, fields };
                 Lifted { before, value }
             }
-            Kind::Read { receiver, method } => self.read_by(receiver, method),
+            Kind::Read { receiver, method } => self.read_by(&source.ty, receiver, method),
             Kind::Lookup {
                 lookup,
                 receiver,

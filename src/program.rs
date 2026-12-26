@@ -880,6 +880,7 @@ pub(crate) enum Kind<T, I = Integer> {
     List(Vec<Expr<T, I>>),
     Tuple(Box<AtLeastOne<Expr<T, I>>>),
     Done(Vec<Statement<T, I>>),
+    Reserved(Box<Expr<T, I>>),
     Repeated {
         value: Box<Expr<T, I>>,
         count: Box<Expr<T, I>>,
@@ -1975,6 +1976,7 @@ impl<T, I> Expr<T, I> {
             | Kind::Cast(operand)
             | Kind::FromBits { bits: operand, .. }
             | Kind::ExitCode(operand)
+            | Kind::Reserved(operand)
             | Kind::Object { value: operand, .. }
             | Kind::StrMethod {
                 receiver: operand, ..
@@ -2182,6 +2184,7 @@ impl<T, I> Expr<T, I> {
             Kind::Clone(operand) => Kind::Clone(Box::new(operand.map(ty, integer, read))),
             Kind::EmptyMap => Kind::EmptyMap,
             Kind::Default(id) => Kind::Default(id),
+            Kind::Reserved(count) => Kind::Reserved(Box::new(count.map(ty, integer, read))),
             Kind::Repeated { value, count } => Kind::Repeated {
                 value: Box::new(value.map(ty, integer, read)),
                 count: Box::new(count.map(ty, integer, read)),

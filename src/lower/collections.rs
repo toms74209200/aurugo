@@ -4,7 +4,7 @@ use crate::lower::chars::to_ascii;
 use crate::lower::{Lifted, Lowering, ty};
 use crate::method::Method;
 use crate::names::{HelperName, Package};
-use crate::primitive::{Equality, Integer, Operator, Sign};
+use crate::primitive::{Derived, Equality, Integer, Operator, Sign};
 use crate::program::{Expr, Type};
 
 pub(super) type Argument<'a> = (&'a Type, go::Expr);
@@ -33,19 +33,25 @@ pub(super) fn names_place_twice<A>(method: &Changing<A>) -> bool {
 impl Lowering<'_, '_> {
     pub(super) fn read_by(
         &mut self,
+        result: &Type,
         receiver: &Expr<Type>,
         method: &Reading<Box<Expr<Type>>>,
     ) -> Lifted {
         match method.borrowed() {
             Reading::Alone(method) => {
                 let Lifted { before, value } = self.value(receiver);
-                let value = self.read_alone(&receiver.ty, method, value);
+                let value = self.read_alone(method, (&receiver.ty, value), result);
                 Lifted { before, value }
             }
             Reading::With(method, argument) => {
                 let (before, [receiver, value]) = self.pair(receiver, argument);
-                let argument = self.generic(&argument.ty, value);
+                let sought = &argument.ty;
+                let argument = self.generic(sought, value);
                 let helper = match method {
+                    reading::With::Contains => {
+                        let value = self.contains(sought, receiver, argument);
+                        return Lifted { before, value };
+                    }
                     reading::With::Element => HelperName::GetElement,
                     reading::With::Value => HelperName::GetValue,
                     reading::With::HasKey => HelperName::HasKey,
@@ -56,26 +62,56 @@ impl Lowering<'_, '_> {
         }
     }
 
-    fn read_alone(&self, of: &Type, method: reading::Alone, value: go::Expr) -> go::Expr {
+    fn read_alone(
+        &mut self,
+        method: reading::Alone,
+        (of, value): Argument<'_>,
+        result: &Type,
+    ) -> go::Expr {
+        let zero = go::Expr::Integer {
+            sign: Sign::Positive,
+            magnitude: 0,
+        };
+        match method {
+            reading::Alone::Len => go::Expr::Call {
+                callee: go::Callee::Conversion(go::Type::Integer(Integer::Usize)),
+                arguments: vec![self.length(of, value)],
+            },
+            reading::Alone::IsEmpty => go::Expr::Binary {
+                operator: Operator::Equality(Equality::Equal),
+                left: Box::new(self.length(of, value)),
+                right: Box::new(zero),
+            },
+            reading::Alone::First => self.helped(HelperName::GetElement, None, vec![value, zero]),
+            reading::Alone::Last => self.helped(HelperName::LastElement, None, vec![value]),
+            reading::Alone::ToVec => self.support.cloned(result, value),
+        }
+    }
+
+    fn length(&self, of: &Type, value: go::Expr) -> go::Expr {
         let callee = match ty(self.support.named, of) {
             go::Type::Map(..) => go::Callee::LenOfMap,
             _ => go::Callee::Len,
         };
         let arguments = vec![value];
-        let length = go::Expr::Call { callee, arguments };
-        match method {
-            reading::Alone::Len => go::Expr::Call {
-                callee: go::Callee::Conversion(go::Type::Integer(Integer::Usize)),
-                arguments: vec![length],
-            },
-            reading::Alone::IsEmpty => go::Expr::Binary {
-                operator: Operator::Equality(Equality::Equal),
-                left: Box::new(length),
-                right: Box::new(go::Expr::Integer {
-                    sign: Sign::Positive,
-                    magnitude: 0,
-                }),
-            },
+        go::Expr::Call { callee, arguments }
+    }
+
+    fn contains(&mut self, element: &Type, values: go::Expr, sought: go::Expr) -> go::Expr {
+        let derived = Derived::Equality;
+        match self.support.derivation(derived, element) {
+            None => {
+                self.support.packages.insert(Package::Slices);
+                go::Expr::Call {
+                    callee: go::Callee::Contains,
+                    arguments: vec![values, sought],
+                }
+            }
+            Some(by) => {
+                let equal = go::Expr::Function { derived, by };
+                let arguments = vec![values, sought, equal];
+                self.helped(HelperName::ContainsElement, None, arguments)
+            }
         }
     }
 
@@ -194,6 +230,51 @@ mod tests {
     use crate::parse::parse;
     use crate::resolve::resolve;
     use std::hash::{BuildHasher, RandomState};
+
+    #[test]
+    fn when_read_by_with_each_method_then_returns_the_expression_of_go() {
+        let cases = [
+            ("Option<&u8>", "v.first()", "getElement(v, 0)"),
+            ("Option<&u8>", "m.last()", "lastElement(*m)"),
+            ("bool", "v.contains(&2)", "slices.Contains(v, 2)"),
+            ("bool", "v.contains(b)", "slices.Contains(v, b)"),
+            (
+                "bool",
+                "w.contains(v)",
+                "containsElement(w, v, slices.Equal[[]uint8])",
+            ),
+            (
+                "bool",
+                "s.contains(&S::A)",
+                "containsElement(s, S(SA{}), S.equal)",
+            ),
+            ("Vec<u8>", "v.to_vec()", "slices.Clone(v)"),
+            ("Vec<S>", "s.to_vec()", "cloneSlices(S.clone)(s)"),
+            ("Vec<u8>", "Vec::with_capacity(i)", "make([]uint8, 0, i)"),
+            (
+                "Vec<u8>",
+                "Vec::with_capacity(i + 1)",
+                "make([]uint8, 0, add(i, 1))",
+            ),
+            (
+                "Vec<u8>",
+                "Vec::with_capacity(4_294_967_296)",
+                "make([]uint8, 0, itself[uint](4294967296))",
+            ),
+        ];
+        for (ty, value, expected) in cases {
+            let source = format!(
+                "#[derive(Clone, PartialEq)] enum S {{ A, B(Vec<u8>) }}
+                fn f<'a>(v: &'a Vec<u8>, m: &'a mut Vec<u8>, w: Vec<Vec<u8>>, s: &[S], b: &u8, i: usize) -> {ty} {{ {value} }}"
+            );
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
+            let package = format!("p{}", RandomState::new().hash_one("package"));
+            let package = PackageName::Library(package.parse().unwrap());
+            let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
+            let expected = format!("\treturn {expected}");
+            assert!(file.lines().any(|line| line == expected), "{value}: {file}");
+        }
+    }
 
     #[test]
     fn when_changed_by_with_each_method_then_returns_the_statement_of_go() {
