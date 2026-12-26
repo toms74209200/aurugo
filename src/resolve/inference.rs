@@ -1639,6 +1639,13 @@ impl<'a> Inference<'a> {
                     let method = (declared, &path.last.name);
                     return self.method_of_integer(method, (receiver, of), arguments);
                 }
+                (NamedItem::Library(library), _, arguments)
+                    if let Some(of) = float(library)
+                        && let Some(called) =
+                            self.float_by_path(of, &path.last.name, arguments)? =>
+                {
+                    return Ok(called);
+                }
                 (NamedItem::Library(library), "from", [code]) if library == "ExitCode" => {
                     let code = self.typed(code, Inferred::Value(Value::Integer(Integer::U8)))?;
                     let ty = Inferred::Value(Value::ExitCode);

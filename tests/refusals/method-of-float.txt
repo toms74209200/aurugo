@@ -1,1 +1,1 @@
-line 2: unsupported: method of a float `sqrt`
+line 2: unsupported: method of a float `total_cmp`

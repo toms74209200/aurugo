@@ -4,7 +4,7 @@ use std::rc::Rc;
 
 use crate::at_least_one::AtLeastOne;
 use crate::decimal::Decimal;
-use crate::floats::FloatConstant;
+use crate::floats::{FloatConstant, FloatMethod};
 use crate::integers::{IntegerConstant, IntegerMethod};
 use crate::library::{Constructor, LibraryType, TupleSize};
 use crate::modules::ModuleId;
@@ -814,6 +814,15 @@ pub(crate) enum Kind<T, I = Integer> {
         of: I,
         receiver: Box<Expr<T, I>>,
         method: IntegerMethod<Box<Expr<T, I>>>,
+    },
+    FloatMethod {
+        of: Float,
+        receiver: Box<Expr<T, I>>,
+        method: FloatMethod<Box<Expr<T, I>>>,
+    },
+    FromBits {
+        of: Float,
+        bits: Box<Expr<T, I>>,
     },
     Float(Decimal),
     Character(char),
@@ -1838,6 +1847,14 @@ impl<T, I> Expr<T, I> {
                     argument.fold(found, add)
                 })
             }
+            Kind::FloatMethod {
+                receiver, method, ..
+            } => {
+                let arguments = method.arguments().iter();
+                arguments.fold(receiver.fold(found, add), |found, argument| {
+                    argument.fold(found, add)
+                })
+            }
             Kind::MutableBorrow(Lent::Place(place)) => place.fold(found, add),
             Kind::MutableBorrow(Lent::Value(value)) => value.fold(found, add),
             Kind::Taking { place, taking } => {
@@ -1857,6 +1874,7 @@ impl<T, I> Expr<T, I> {
             | Kind::Not(operand)
             | Kind::Negative(operand)
             | Kind::Cast(operand)
+            | Kind::FromBits { bits: operand, .. }
             | Kind::ExitCode(operand)
             | Kind::Object { value: operand, .. }
             | Kind::StrMethod {
@@ -1974,6 +1992,19 @@ impl<T, I> Expr<T, I> {
                 of: integer(of),
                 receiver: Box::new(receiver.map(ty, integer, read)),
                 method: method.map(|argument| Box::new(argument.map(ty, integer, read))),
+            },
+            Kind::FloatMethod {
+                of,
+                receiver,
+                method,
+            } => Kind::FloatMethod {
+                of,
+                receiver: Box::new(receiver.map(ty, integer, read)),
+                method: method.map(|argument| Box::new(argument.map(ty, integer, read))),
+            },
+            Kind::FromBits { of, bits } => Kind::FromBits {
+                of,
+                bits: Box::new(bits.map(ty, integer, read)),
             },
             Kind::Float(value) => Kind::Float(value),
             Kind::Character(value) => Kind::Character(value),

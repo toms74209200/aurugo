@@ -221,6 +221,23 @@ names_of_go!(
         FromBool "fromBool",
         FromFloat "fromFloat",
         QuietNan "quietNaN",
+        Abs32 "abs32",
+        Copysign32 "copysign32",
+        SignumFloat "signumFloat",
+        FractFloat "fractFloat",
+        ToDegrees "toDegrees",
+        ToRadians "toRadians",
+        NextUp "nextUp",
+        NextDown "nextDown",
+        MinFloat "minFloat",
+        MaxFloat "maxFloat",
+        ClampFloat "clampFloat",
+        DivEuclidFloat "divEuclidFloat",
+        RemEuclidFloat "remEuclidFloat",
+        MidpointFloat "midpointFloat",
+        MulAdd32 "mulAdd32",
+        IsNormal "isNormal",
+        IsSubnormal "isSubnormal",
         Shl "shl",
         Shr "shr",
         StrictAnd "strictAnd",
@@ -326,6 +343,23 @@ impl HelperName {
             | HelperName::SumIter
             | HelperName::DebugInteger => true,
             HelperName::StrictAnd
+            | HelperName::NextDown
+            | HelperName::IsSubnormal
+            | HelperName::IsNormal
+            | HelperName::MulAdd32
+            | HelperName::MidpointFloat
+            | HelperName::RemEuclidFloat
+            | HelperName::DivEuclidFloat
+            | HelperName::ClampFloat
+            | HelperName::MaxFloat
+            | HelperName::MinFloat
+            | HelperName::NextUp
+            | HelperName::ToRadians
+            | HelperName::ToDegrees
+            | HelperName::FractFloat
+            | HelperName::SignumFloat
+            | HelperName::Copysign32
+            | HelperName::Abs32
             | HelperName::QuietNan
             | HelperName::StrictOr
             | HelperName::ElementAt
@@ -436,6 +470,10 @@ impl HelperName {
             HelperName::DebugOptions | HelperName::DebugResults => &[HelperName::DebugValues],
             HelperName::EscapeChar => &[HelperName::EscapedRunes],
             HelperName::ProgramArgs => &[HelperName::MapIter, HelperName::IterSlice],
+            HelperName::SignumFloat => &[HelperName::QuietNan],
+            HelperName::ClampFloat => &[HelperName::DebugFloat],
+            HelperName::IsNormal => &[HelperName::IsSubnormal],
+            HelperName::NextDown => &[HelperName::NextUp],
             HelperName::Add
             | HelperName::Sub
             | HelperName::Mul
@@ -450,7 +488,20 @@ impl HelperName {
             | HelperName::RemEuclid
             | HelperName::FromBool
             | HelperName::FromFloat
+            | HelperName::IsSubnormal
+            | HelperName::DivEuclidFloat
+            | HelperName::RemEuclidFloat
+            | HelperName::MidpointFloat
+            | HelperName::MulAdd32
+            | HelperName::FractFloat
+            | HelperName::ToDegrees
+            | HelperName::ToRadians
+            | HelperName::NextUp
+            | HelperName::MinFloat
+            | HelperName::MaxFloat
             | HelperName::QuietNan
+            | HelperName::Abs32
+            | HelperName::Copysign32
             | HelperName::Shl
             | HelperName::Shr
             | HelperName::StrictAnd

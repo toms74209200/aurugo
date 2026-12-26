@@ -85,6 +85,13 @@ pub(crate) enum Float {
 
 impl Float {
     pub(crate) const FALLBACK: Self = Float::F64;
+
+    pub(crate) fn bits(self) -> Integer {
+        match self {
+            Float::F32 => Integer::U32,
+            Float::F64 => Integer::U64,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]

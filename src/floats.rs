@@ -1,4 +1,5 @@
-use crate::primitive::{Float, Integer, Sign};
+use crate::method::Method;
+use crate::primitive::{Division, Extreme, Float, Integer, Sign};
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) enum FloatConstant {
@@ -96,6 +97,116 @@ impl ConstantOfType {
     }
 }
 
+pub(crate) type FloatMethod<A> = Method<Alone, With, WithTwo, A>;
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum Alone {
+    Abs,
+    Signum,
+    Fract,
+    Recip,
+    ToDegrees,
+    ToRadians,
+    SquareRoot,
+    Rounded(Rounding),
+    Next(Direction),
+    Is(Class),
+    ToBits,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum Rounding {
+    Down,
+    Up,
+    TowardsZero,
+    HalfAwayFromZero,
+    HalfToEven,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum Direction {
+    Down,
+    Up,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum Class {
+    NotANumber,
+    Infinite,
+    Finite,
+    Normal,
+    Subnormal,
+    Signed(Sign),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum With {
+    Extreme(Extreme),
+    Copysign,
+    Euclid(Division),
+    Midpoint,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum WithTwo {
+    Clamp,
+    MulAdd,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum Declared {
+    Fixed(FloatMethod<()>),
+    LeftToPlatform,
+}
+
+impl Declared {
+    pub(crate) fn named(name: &str) -> Option<Self> {
+        let alone = |method| Declared::Fixed(FloatMethod::Alone(method));
+        let is = |class| alone(Alone::Is(class));
+        let rounded = |rounding| alone(Alone::Rounded(rounding));
+        let with = |method| Declared::Fixed(FloatMethod::With(method, ()));
+        let with_two = |method| Declared::Fixed(FloatMethod::WithTwo(method, [(); 2]));
+        Some(match name {
+            "abs" => alone(Alone::Abs),
+            "signum" => alone(Alone::Signum),
+            "fract" => alone(Alone::Fract),
+            "recip" => alone(Alone::Recip),
+            "to_degrees" => alone(Alone::ToDegrees),
+            "to_radians" => alone(Alone::ToRadians),
+            "sqrt" => alone(Alone::SquareRoot),
+            "floor" => rounded(Rounding::Down),
+            "ceil" => rounded(Rounding::Up),
+            "trunc" => rounded(Rounding::TowardsZero),
+            "round" => rounded(Rounding::HalfAwayFromZero),
+            "round_ties_even" => rounded(Rounding::HalfToEven),
+            "next_down" => alone(Alone::Next(Direction::Down)),
+            "next_up" => alone(Alone::Next(Direction::Up)),
+            "is_nan" => is(Class::NotANumber),
+            "is_infinite" => is(Class::Infinite),
+            "is_finite" => is(Class::Finite),
+            "is_normal" => is(Class::Normal),
+            "is_subnormal" => is(Class::Subnormal),
+            "is_sign_positive" => is(Class::Signed(Sign::Positive)),
+            "is_sign_negative" => is(Class::Signed(Sign::Negative)),
+            "to_bits" => alone(Alone::ToBits),
+            "min" => with(With::Extreme(Extreme::Min)),
+            "max" => with(With::Extreme(Extreme::Max)),
+            "copysign" => with(With::Copysign),
+            "div_euclid" => with(With::Euclid(Division::Quotient)),
+            "rem_euclid" => with(With::Euclid(Division::Remainder)),
+            "midpoint" => with(With::Midpoint),
+            "clamp" => with_two(WithTwo::Clamp),
+            "mul_add" => with_two(WithTwo::MulAdd),
+            "sin" | "cos" | "tan" | "asin" | "acos" | "atan" | "atan2" | "sin_cos" | "sinh"
+            | "cosh" | "tanh" | "asinh" | "acosh" | "atanh" | "exp" | "exp2" | "exp_m1" | "ln"
+            | "ln_1p" | "log" | "log2" | "log10" | "powf" | "powi" | "cbrt" | "hypot"
+            | "abs_sub" | "algebraic_add" | "algebraic_sub" | "algebraic_mul" | "algebraic_div"
+            | "algebraic_rem" => Declared::LeftToPlatform,
+            _ => return None,
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -173,6 +284,52 @@ mod tests {
         for (name, expected) in cases {
             let found = [Float::F32, Float::F64].map(|of| ConstantOfType::named(name, of));
             assert_eq!(found, expected, "{name}");
+        }
+    }
+
+    #[test]
+    fn when_declared_named_with_each_name_then_returns_what_rust_fixes_about_the_method() {
+        let alone = |method| Some(Declared::Fixed(FloatMethod::Alone(method)));
+        let is = |class| alone(Alone::Is(class));
+        let rounded = |rounding| alone(Alone::Rounded(rounding));
+        let with = |method| Some(Declared::Fixed(FloatMethod::With(method, ())));
+        let with_two = |method| Some(Declared::Fixed(FloatMethod::WithTwo(method, [(); 2])));
+        let cases = [
+            ("abs", alone(Alone::Abs)),
+            ("signum", alone(Alone::Signum)),
+            ("fract", alone(Alone::Fract)),
+            ("recip", alone(Alone::Recip)),
+            ("to_degrees", alone(Alone::ToDegrees)),
+            ("to_radians", alone(Alone::ToRadians)),
+            ("sqrt", alone(Alone::SquareRoot)),
+            ("floor", rounded(Rounding::Down)),
+            ("ceil", rounded(Rounding::Up)),
+            ("trunc", rounded(Rounding::TowardsZero)),
+            ("round", rounded(Rounding::HalfAwayFromZero)),
+            ("round_ties_even", rounded(Rounding::HalfToEven)),
+            ("next_down", alone(Alone::Next(Direction::Down))),
+            ("next_up", alone(Alone::Next(Direction::Up))),
+            ("is_nan", is(Class::NotANumber)),
+            ("is_infinite", is(Class::Infinite)),
+            ("is_finite", is(Class::Finite)),
+            ("is_normal", is(Class::Normal)),
+            ("is_subnormal", is(Class::Subnormal)),
+            ("is_sign_positive", is(Class::Signed(Sign::Positive))),
+            ("is_sign_negative", is(Class::Signed(Sign::Negative))),
+            ("to_bits", alone(Alone::ToBits)),
+            ("min", with(With::Extreme(Extreme::Min))),
+            ("max", with(With::Extreme(Extreme::Max))),
+            ("copysign", with(With::Copysign)),
+            ("div_euclid", with(With::Euclid(Division::Quotient))),
+            ("rem_euclid", with(With::Euclid(Division::Remainder))),
+            ("midpoint", with(With::Midpoint)),
+            ("clamp", with_two(WithTwo::Clamp)),
+            ("mul_add", with_two(WithTwo::MulAdd)),
+            ("powi", Some(Declared::LeftToPlatform)),
+            ("total_cmp", None),
+        ];
+        for (name, expected) in cases {
+            assert_eq!(Declared::named(name), expected, "{name}");
         }
     }
 }

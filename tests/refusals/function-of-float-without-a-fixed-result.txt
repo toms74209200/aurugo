@@ -1,0 +1,1 @@
+line 2: unsupported: method of a float without a fixed result `sin`

@@ -617,6 +617,7 @@ fn form(source: &Expr<Type>) -> Form {
         | Kind::Not(operand)
         | Kind::Negative(operand)
         | Kind::Cast(operand)
+        | Kind::FromBits { bits: operand, .. }
         | Kind::ExitCode(operand)
         | Kind::Object { value: operand, .. }
         | Kind::StrMethod {
@@ -644,6 +645,12 @@ fn form(source: &Expr<Type>) -> Form {
             forms.fold(form(iterator), Form::max)
         }
         Kind::IntegerMethod {
+            receiver, method, ..
+        } => {
+            let forms = method.arguments().iter().map(|argument| form(argument));
+            forms.fold(form(receiver), Form::max)
+        }
+        Kind::FloatMethod {
             receiver, method, ..
         } => {
             let forms = method.arguments().iter().map(|argument| form(argument));
@@ -1011,7 +1018,7 @@ impl Lowering<'_, '_> {
         if let (Type::Float(float), Arithmetic::Divide(Division::Remainder)) =
             (calculated, operator)
         {
-            return self.remainder(*float, operands);
+            return self.rounded(*float, go::MathFunction::Mod, operands.into());
         }
         let type_argument = type_argument(&ty(self.support.named, calculated), &operands);
         let [left, right] = operands;
@@ -1072,28 +1079,6 @@ impl Lowering<'_, '_> {
                 arguments: vec![exact],
             },
             (Float::F64, _) => exact,
-        }
-    }
-
-    fn remainder(&mut self, float: Float, operands: [go::Expr; 2]) -> go::Expr {
-        self.support.packages.insert(Package::Math);
-        let remainder = |operands: [go::Expr; 2]| go::Expr::Call {
-            callee: go::Callee::Math(go::MathFunction::Mod),
-            arguments: operands.into(),
-        };
-        match float {
-            Float::F64 => remainder(operands),
-            Float::F32 => {
-                let single = go::Type::Float(Float::F32);
-                let operands = operands.map(|operand| go::Expr::Call {
-                    callee: go::Callee::Conversion(go::Type::Float(Float::F64)),
-                    arguments: vec![converted(operand, single.clone())],
-                });
-                go::Expr::Call {
-                    callee: go::Callee::Conversion(single),
-                    arguments: vec![remainder(operands)],
-                }
-            }
         }
     }
 
@@ -1316,6 +1301,16 @@ impl Lowering<'_, '_> {
                 let (before, arguments) = self.operands([&**operand]);
                 let type_argument = type_argument(&ty(self.support.named, &source.ty), &arguments);
                 let value = self.helped(HelperName::Neg, type_argument, arguments);
+                Lifted { before, value }
+            }
+            Kind::FloatMethod {
+                of,
+                receiver,
+                method,
+            } => self.method_of_float(*of, receiver, method),
+            Kind::FromBits { of, bits } => {
+                let Lifted { before, value } = self.value(bits);
+                let value = self.math(go::MathFunction::FromBits(*of), vec![value]);
                 Lifted { before, value }
             }
             Kind::Cast(operand) => {

@@ -2,8 +2,9 @@ use std::cmp::Reverse;
 
 use crate::at_least_one::AtLeastOne;
 use crate::error::{Error, Reason};
+use crate::floats;
 use crate::integers;
-use crate::primitive::{Arithmetic, Derived, Presentation};
+use crate::primitive::{Arithmetic, Derived, Float, Integer, Presentation};
 use crate::program::{
     ArgumentId, Call, Callee, Change, ChangingCall, Expr, Invoked, Kind, Lookup, Message, Piece,
     Position, Size, Statement, Taking, TraitId, Type, TypeId,
@@ -15,7 +16,7 @@ use crate::resolve::inference::references::{Holding, kept};
 use crate::resolve::inference::statements::{End, Evaluated};
 use crate::resolve::inference::unsettled::Unsettled;
 use crate::resolve::inference::{Inference, MethodOf, Obligation, OpenExpr, str_method};
-use crate::resolve::unknowns::{Inferred, Mismatch, Origin, Slot, Steps, Value};
+use crate::resolve::unknowns::{Inferred, Mismatch, Origin, Slot, Steps, Unknown, Value};
 use crate::resolve::{Associated, Belonging, CalledFunction, Inside, Method, Types};
 use crate::syntax;
 
@@ -113,6 +114,11 @@ fn first<O: Ord + Copy, F>(
     }
 }
 
+enum MethodOfNumber {
+    Integer(integers::Declared, Unknown<Integer>),
+    Float(floats::Declared, Option<Float>),
+}
+
 impl From<OpenExpr> for Evaluated {
     fn from(value: OpenExpr) -> Self {
         Evaluated {
@@ -149,16 +155,21 @@ impl<'a> Inference<'a> {
             });
         }
         let written = self.method_by_name(line, &steps, name)?;
-        let of_integer = match (steps.value, written_types) {
-            (Value::Integer(integer), []) => integers::Declared::named(name)
-                .map(|declared| (declared, self.unknowns.integer(Some(integer)))),
-            (Value::OpenInteger(of), []) => {
-                integers::Declared::named(name).map(|declared| (declared, of))
+        let of_number = match (steps.value, written_types) {
+            (Value::Integer(integer), []) => integers::Declared::named(name).map(|declared| {
+                MethodOfNumber::Integer(declared, self.unknowns.integer(Some(integer)))
+            }),
+            (Value::OpenInteger(of), []) => integers::Declared::named(name)
+                .map(|declared| MethodOfNumber::Integer(declared, of)),
+            (Value::Float(of), []) => floats::Declared::named(name)
+                .map(|declared| MethodOfNumber::Float(declared, Some(of))),
+            (Value::OpenFloat(_), []) => {
+                floats::Declared::named(name).map(|declared| MethodOfNumber::Float(declared, None))
             }
             _ => None,
         };
-        if let (Some((integers::Declared::Ord(_), _)), [_, ..]) =
-            (&of_integer, steps.layers.as_slice())
+        if let (Some(MethodOfNumber::Integer(integers::Declared::Ord(_), _)), [_, ..]) =
+            (&of_number, steps.layers.as_slice())
         {
             let construct = "method of a reference or a Box";
             let name = name.to_string();
@@ -171,13 +182,18 @@ impl<'a> Inference<'a> {
             _ => self.innermost(receiver.itself()),
         };
         self.on(line, receiver, |inference, receiver| {
-            match (written, of_integer) {
+            match (written, of_number) {
                 (Some(written), _) => {
                     inference.called_on(line, method, receiver, written, arguments, expected)
                 }
-                (None, Some((declared, of))) => {
+                (None, Some(MethodOfNumber::Integer(declared, of))) => {
                     let method = (declared, &method.name);
                     let called = inference.method_of_integer(method, (receiver, of), arguments)?;
+                    Ok(called.into())
+                }
+                (None, Some(MethodOfNumber::Float(declared, of))) => {
+                    let method = (declared, &method.name);
+                    let called = inference.method_of_float(method, (receiver, of), arguments)?;
                     Ok(called.into())
                 }
                 (None, None) => {
