@@ -361,13 +361,15 @@ cd .. || exit 2
 
 quarter_of_stack=262144
 for source in tallest.rs sums.rs blocks.rs borrows.rs methods.rs literals.rs conditions.rs structs.rs deeper.rs arms.rs subjects.rs patterns.rs bindings.rs ranges.rs while-blocks.rs breaks.rs returns.rs changes.rs pushes.rs indexes.rs receivers.rs ladder.rs ladder-of-blocks.rs; do
-	peak=$(python3 -I -c '
+	finished python3 -I -c '
 import resource, subprocess, sys
-ended = subprocess.run(sys.argv[1:], stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
-if ended.returncode in (124, 125):
-    sys.exit(ended.stderr.decode(errors="replace"))
+ended = subprocess.run(sys.argv[1:], stdout=subprocess.DEVNULL)
 print(resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss)
-' "$root/scripts/limit.sh" "$aurugo" "$source" new/nested) || exit 2
+sys.exit(ended.returncode)
+' "$root/scripts/limit.sh" "$aurugo" "$source" new/nested >peak.txt 2>stderr.txt
+	[ $? -ne 124 ] || { fail "$source: $(<stderr.txt)"; exit "$result"; }
+	peak=$(<peak.txt)
+	[ -n "$peak" ] || { cat stderr.txt >&2; exit 2; }
 	[ "$peak" -le "$quarter_of_stack" ] || fail "$source: needs $peak KiB of memory, at most $quarter_of_stack expected"
 done
 

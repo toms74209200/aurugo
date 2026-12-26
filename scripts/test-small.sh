@@ -7,9 +7,10 @@ mkdir -p out || exit 2
 [ -n "${SMALL_LOCKED:-}" ] || exec env SMALL_LOCKED=1 flock out/small.lock "$0" "$@"
 report=out/small.lcov
 fresh=$report.fresh
-rm -f "$fresh" || exit 2
+export LIMIT_UNFINISHED="$root/out/small.unfinished"
+rm -f "$fresh" "$LIMIT_UNFINISHED" || exit 2
 # another run may still have to judge the report, so only a failure removes it
-trap 'rm -f "$report" "$fresh"' EXIT
+trap 'rm -f "$report" "$fresh" "$LIMIT_UNFINISHED"' EXIT
 host=$(rustc --print host-tuple) || exit 2
 host=${host^^}
 export "CARGO_TARGET_${host//-/_}_RUNNER=$root/scripts/limit.sh"
@@ -23,5 +24,5 @@ if scripts/cargo-llvm-cov.sh --no-clean --quiet --lib --bins --lcov --output-pat
 	trap - EXIT
 	exit 0
 fi
-[ -e "$fresh" ] && exit 2
+[ -e "$fresh" ] || [ -s "$LIMIT_UNFINISHED" ] && exit 2
 exit 1

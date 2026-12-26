@@ -7,8 +7,15 @@ take() {
 }
 
 limited() {
-	"$root/scripts/limit.sh" "$@"
-	local status=$?
-	[ "$status" -ne 125 ] || { echo "$1 cannot be started" >&9; exit 2; }
-	return "$status"
+	finished "$root/scripts/limit.sh" "$@"
+}
+
+finished() {
+	local unfinished="$work/unfinished.$BASHPID" status
+	echo "limit.sh gives no reason" 2>&9 >"$unfinished" || exit 2
+	LIMIT_UNFINISHED=$unfinished "$@"
+	status=$?
+	[ -e "$unfinished" ] || return "$status"
+	echo "$* did not run: $(<"$unfinished")" >&9
+	exit 2
 }
