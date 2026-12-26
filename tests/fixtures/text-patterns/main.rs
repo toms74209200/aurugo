@@ -2,13 +2,14 @@ mod sample;
 
 use std::panic::{catch_unwind, set_hook};
 
-const CASES: [(&str, fn()); 12] = [
+const CASES: [(&str, fn()); 13] = [
     ("by_text", sample::by_text),
     ("by_character", sample::by_character),
     ("by_set", sample::by_set),
     ("by_closure", sample::by_closure),
     ("by_function", sample::by_function),
     ("of_other_places", sample::of_other_places),
+    ("chosen", sample::chosen),
     ("taken_apart", sample::taken_apart),
     ("without_a_value", sample::without_a_value),
     ("in_order", sample::in_order),

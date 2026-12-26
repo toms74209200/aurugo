@@ -245,6 +245,68 @@ pub fn of_other_places() {
     );
 }
 
+fn copied<T: Clone>(value: &T) -> T {
+    value.clone()
+}
+
+fn same<T>(value: T) -> T {
+    value
+}
+
+fn chosen_from(text: &str, is_first: bool, character: char, sought: &str, set: &[char]) {
+    println!(
+        "{:?} {:?}",
+        text.find(if is_first {
+            copied(&character)
+        } else {
+            SEPARATOR
+        }),
+        text.rfind(match is_first {
+            true => character,
+            false => copied(&SEPARATOR),
+        })
+    );
+    println!(
+        "{:?} {:?}",
+        text.split_once(if is_first { same(sought) } else { DASH }),
+        text.replace(if is_first { set } else { same(&set[1..]) }, "+")
+    );
+    println!(
+        "{:?} {:?}",
+        text.trim_matches({
+            let is_letter_a = 'é';
+            if is_first {
+                copied(&is_letter_a)
+            } else {
+                is_letter_a
+            }
+        }),
+        text.strip_prefix(loop {
+            if is_first {
+                break copied(&character);
+            }
+            break 'a';
+        })
+    );
+    println!(
+        "{:?} {:?}",
+        text.find(loop {
+            break is_letter_a;
+        }),
+        text.trim_end_matches(loop {
+            break |c| asked(c, character);
+        })
+    );
+}
+
+pub fn chosen() {
+    let set = vec!['b', 'a'];
+    for text in vec!["a:b-c:é", "éb:aé", ""] {
+        chosen_from(text, true, 'b', ":", &set);
+        chosen_from(text, false, 'é', "b", &set);
+    }
+}
+
 pub fn taken_apart() {
     for line in vec!["key=value", "=", "key", "a=b=c", "é: 1"] {
         if let Some((key, value)) = line.split_once('=') {

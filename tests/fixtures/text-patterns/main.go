@@ -17,6 +17,7 @@ func main() {
 		{"by_closure", sample.ByClosure},
 		{"by_function", sample.ByFunction},
 		{"of_other_places", sample.OfOtherPlaces},
+		{"chosen", sample.Chosen},
 		{"taken_apart", sample.TakenApart},
 		{"without_a_value", sample.WithoutAValue},
 		{"in_order", sample.InOrder},
