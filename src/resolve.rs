@@ -4092,6 +4092,8 @@ mod tests {
             ("fn f(a: S) { a as u8; } struct S { a: u8 }", "cast of", "S"),
             ("fn f(a: u8) { a as E; } enum E { A }", "cast to", "E"),
             ("fn f(a: String) { a as u8; }", "cast of", "String"),
+            ("fn f(a: &str) { a as u8; }", "cast of", "str"),
+            ("fn f(a: &mut [u8]) { a as u8; }", "cast of", "[_]"),
             (
                 "fn f(a: std::process::ExitCode) { a as u8; }",
                 "cast of",
@@ -4176,7 +4178,8 @@ mod tests {
             ("fn f(a: (u8, u8)) { a.2; }", "field of a tuple", "2"),
             ("fn f(a: ()) { a.max(a); }", "method of a tuple", "max"),
             ("fn f(a: ()) { a.0; }", "field of a tuple", "0"),
-            ("fn f(a: &[u8]) { a < a; }", "ordering of", "&[_]"),
+            ("fn f(a: &[u8]) { a < a; }", "ordering of", "[_]"),
+            ("fn f(a: &mut [u8]) { a < a; }", "ordering of", "[_]"),
             (
                 "fn f(a: Vec<(u8, u8)>) { for (b,) in a {} }",
                 "number of fields for",
@@ -5055,7 +5058,7 @@ mod tests {
     fn when_resolve_with_key_that_shares_then_returns_the_part_with_its_line() {
         let cases = [
             ("fn f(\na: HashMap<Vec<u8>, u8>) {}", 2, "Vec"),
-            ("fn f(\na: HashMap<&'static [u8], u8>) {}", 2, "&[_]"),
+            ("fn f(\na: HashMap<&'static [u8], u8>) {}", 2, "[_]"),
             ("fn f(\na: HashMap<HashMap<u8, u8>, u8>) {}", 2, "HashMap"),
             ("fn f(\na: HashMap<K, u8>) {}", 2, "K"),
             ("fn f(\na: HashMap<Option<&'static K>, u8>) {}", 2, "K"),

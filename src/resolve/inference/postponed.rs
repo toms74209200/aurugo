@@ -309,7 +309,7 @@ impl Inference<'_> {
                 let mut parts = parts.types().into_iter();
                 return parts.try_for_each(|ty| self.asked(Postponed::Ordering { line, ty }));
             }
-            Value::Slice(_) => "&[_]",
+            Value::Slice(_) => "[_]",
             Value::HashMap(..) | Value::Object(_) | Value::Function(..) | Value::Iterator(..) => {
                 let reason = Reason::Types;
                 return Err(Error { line, reason });

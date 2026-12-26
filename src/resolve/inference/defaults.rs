@@ -253,6 +253,11 @@ mod tests {
             ("let a: S = Default::default();", "default of", "S"),
             ("let a: E = Default::default();", "default of", "E"),
             ("let a: &u8 = Default::default();", "default of", "integer"),
+            (
+                "let a: &mut [u8] = Default::default();",
+                "default of",
+                "[_]",
+            ),
             ("let a: (u8, S) = Default::default();", "default of", "S"),
             ("let a: H<S> = Default::default();", "default of", "S"),
             ("let a: Box<S> = Default::default();", "default of", "S"),

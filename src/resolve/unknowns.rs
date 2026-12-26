@@ -480,7 +480,7 @@ impl<'a> Unknowns<'a> {
             }
             Type::Slice(element) => {
                 let element = self.declared(line, element, within);
-                let origin = Origin { line, of: "&[_]" };
+                let origin = Origin { line, of: "[_]" };
                 Inferred::Value(Value::Slice(self.slot(origin, Some(element))))
             }
             Type::HashMap(key, value) => {
