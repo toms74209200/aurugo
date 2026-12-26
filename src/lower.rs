@@ -1,6 +1,7 @@
 mod changes;
 mod chars;
 mod closures;
+mod collections;
 mod conditions;
 mod derived;
 mod floats;
@@ -37,8 +38,9 @@ use crate::program::{
     Base, Call, Callee, Closure, Constant, Content, DefaultId, Definition, Effect, Expr,
     Extraction, ExtractionWith, Failure, FieldPath, Function, FunctionId, Held, Holder, Interface,
     Kind, Lent, Local, LocalId, Lookup, NamedConstant, ParameterId, Passing, Place, Position,
-    Program, Receiver, Side, Size, Step, Storage, StoredField, StrMethod, Type, TypeId,
+    Program, Receiver, Side, Step, Storage, StoredField, StrMethod, Type, TypeId,
 };
+use crate::sizes::{self, Element};
 
 pub(crate) fn lower(package: &PackageName, program: &Program) -> go::Output {
     let named = Named {
@@ -683,11 +685,9 @@ fn form(source: &Expr<Type>) -> Form {
         | Kind::Cast(operand)
         | Kind::FromBits { bits: operand, .. }
         | Kind::ExitCode(operand)
+        | Kind::Reserved(operand)
         | Kind::Object { value: operand, .. }
         | Kind::StrMethod {
-            receiver: operand, ..
-        }
-        | Kind::Size {
             receiver: operand, ..
         }
         | Kind::Is {
@@ -721,6 +721,10 @@ fn form(source: &Expr<Type>) -> Form {
         Kind::FloatMethod {
             receiver, method, ..
         } => {
+            let forms = method.arguments().iter().map(|argument| form(argument));
+            forms.fold(form(receiver), Form::max)
+        }
+        Kind::Read { receiver, method } => {
             let forms = method.arguments().iter().map(|argument| form(argument));
             forms.fold(form(receiver), Form::max)
         }
@@ -1229,13 +1233,15 @@ impl Lowering<'_, '_> {
         type_argument: Option<go::Type>,
         arguments: Vec<go::Expr>,
     ) -> go::Expr {
+        let callee = self.helper(helper, type_argument);
+        go::Expr::Call { callee, arguments }
+    }
+
+    fn helper(&mut self, helper: HelperName, type_argument: Option<go::Type>) -> go::Callee {
         self.support.helpers.insert(helper);
-        go::Expr::Call {
-            callee: go::Callee::Helper {
-                helper,
-                type_argument,
-            },
-            arguments,
+        go::Callee::Helper {
+            helper,
+            type_argument,
         }
     }
 
@@ -1612,6 +1618,11 @@ impl Lowering<'_, '_> {
                 ty: ty(self.support.named, &source.ty),
                 values: Vec::new(),
             }),
+            Kind::Reserved(capacity) => {
+                let Lifted { before, value } = self.value(capacity);
+                let value = self.reserved(&source.ty, value);
+                Lifted { before, value }
+            }
             Kind::Repeated { value, count } => {
                 let element = &value.ty;
                 let (before, [value, count]) = self.pair(value, count);
@@ -1664,32 +1675,7 @@ impl Lowering<'_, '_> {
                 let value = go::Expr::Struct { item, fields };
                 Lifted { before, value }
             }
-            Kind::Size { size, receiver } => {
-                let Lifted { before, value } = self.value(receiver);
-                let callee = match ty(self.support.named, &receiver.ty) {
-                    go::Type::Map(..) => go::Callee::LenOfMap,
-                    _ => go::Callee::Len,
-                };
-                let length = go::Expr::Call {
-                    callee,
-                    arguments: vec![value],
-                };
-                let value = match size {
-                    Size::Len => go::Expr::Call {
-                        callee: go::Callee::Conversion(go::Type::Integer(Integer::Usize)),
-                        arguments: vec![length],
-                    },
-                    Size::IsEmpty => go::Expr::Binary {
-                        operator: Operator::Equality(Equality::Equal),
-                        left: Box::new(length),
-                        right: Box::new(go::Expr::Integer {
-                            sign: Sign::Positive,
-                            magnitude: 0,
-                        }),
-                    },
-                };
-                Lifted { before, value }
-            }
+            Kind::Read { receiver, method } => self.read_by(&source.ty, receiver, method),
             Kind::Lookup {
                 lookup,
                 receiver,
@@ -1697,26 +1683,16 @@ impl Lowering<'_, '_> {
             } => {
                 let ty = &sought.ty;
                 let (before, [receiver, sought]) = self.pair(receiver, sought);
-                let helper = match lookup {
-                    Lookup::Element => {
-                        let value = go::Expr::Index {
-                            receiver: Box::new(receiver),
-                            index: Box::new(self.index(sought)),
-                        };
-                        return Lifted { before, value };
+                let value = match lookup {
+                    Lookup::Element => go::Expr::Index {
+                        receiver: Box::new(receiver),
+                        index: Box::new(self.index(sought)),
+                    },
+                    Lookup::Entry => {
+                        let arguments = vec![receiver, self.generic(ty, sought)];
+                        self.helped(HelperName::ValueAt, None, arguments)
                     }
-                    Lookup::ElementIfAny => HelperName::GetElement,
-                    Lookup::Entry => HelperName::ValueAt,
-                    Lookup::EntryIfAny => HelperName::GetValue,
-                    Lookup::HasEntry => HelperName::HasKey,
                 };
-                self.support.helpers.insert(helper);
-                let callee = go::Callee::Helper {
-                    helper,
-                    type_argument: None,
-                };
-                let arguments = vec![receiver, self.generic(ty, sought)];
-                let value = go::Expr::Call { callee, arguments };
                 Lifted { before, value }
             }
             Kind::Is {
@@ -1885,6 +1861,25 @@ impl Lowering<'_, '_> {
         match argument {
             go::Expr::Struct { .. } => converted(argument, ty(self.support.named, expected)),
             _ => argument,
+        }
+    }
+
+    fn reserved(&mut self, of: &Type, capacity: go::Expr) -> go::Expr {
+        let named = self.support.named;
+        let element = of.inside_of().first().map(|element| ty(named, element));
+        match sizes::element(named.definitions, of) {
+            Element::WithoutSize => self.helped(HelperName::WithoutLimit, element, vec![capacity]),
+            Element::OfParameter => self.helped(HelperName::WithCapacity, element, vec![capacity]),
+            Element::WithSize => {
+                let empty = go::Expr::Integer {
+                    sign: Sign::Positive,
+                    magnitude: 0,
+                };
+                go::Expr::Call {
+                    callee: go::Callee::Make(ty(named, of)),
+                    arguments: vec![empty, self.index(capacity)],
+                }
+            }
         }
     }
 

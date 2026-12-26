@@ -1,0 +1,457 @@
+use crate::collections::{Changing, Reading, Taking, changing, reading, taking};
+use crate::go;
+use crate::lower::chars::to_ascii;
+use crate::lower::{Lifted, Lowering, ty};
+use crate::method::Method;
+use crate::names::{HelperName, Package};
+use crate::primitive::{Derived, Equality, Integer, Operator, Sign};
+use crate::program::{Expr, Type};
+
+pub(super) type Argument<'a> = (&'a Type, go::Expr);
+
+pub(super) fn values<'a, Alone, With, WithTwo>(
+    method: &'a Method<Alone, With, WithTwo, Argument<'_>>,
+) -> impl Iterator<Item = &'a go::Expr> {
+    method.arguments().iter().map(|(_, value)| value)
+}
+
+pub(super) fn names_place_twice<A>(method: &Changing<A>) -> bool {
+    match method {
+        Changing::Alone(changing::Alone::ToAscii(_))
+        | Changing::With(
+            changing::With::Push | changing::With::Extend | changing::With::ExtendCloned,
+            _,
+        ) => true,
+        Changing::Alone(changing::Alone::Reverse)
+        | Changing::With(
+            changing::With::DeleteKey
+            | changing::With::Truncate
+            | changing::With::Append
+            | changing::With::Retain,
+            _,
+        )
+        | Changing::WithTwo(
+            changing::WithTwo::SetValue | changing::WithTwo::Insert | changing::WithTwo::Swap,
+            _,
+        ) => false,
+    }
+}
+
+fn extended(place: go::Target, values: go::Expr) -> go::Statement {
+    let value = go::Expr::Call {
+        callee: go::Callee::AppendAll,
+        arguments: vec![go::Expr::from(&place), values],
+    };
+    go::Statement::Assign { place, value }
+}
+
+impl Lowering<'_, '_> {
+    pub(super) fn read_by(
+        &mut self,
+        result: &Type,
+        receiver: &Expr<Type>,
+        method: &Reading<Box<Expr<Type>>>,
+    ) -> Lifted {
+        match method.borrowed() {
+            Reading::Alone(method) => {
+                let Lifted { before, value } = self.value(receiver);
+                let value = self.read_alone(method, (&receiver.ty, value), result);
+                Lifted { before, value }
+            }
+            Reading::With(method, argument) => {
+                let (before, [receiver, value]) = self.pair(receiver, argument);
+                let sought = &argument.ty;
+                let argument = self.generic(sought, value);
+                let helper = match method {
+                    reading::With::Contains => {
+                        let value = self.contains(sought, receiver, argument);
+                        return Lifted { before, value };
+                    }
+                    reading::With::JoinTexts => {
+                        let value = self.texts_joined(receiver, argument);
+                        return Lifted { before, value };
+                    }
+                    reading::With::JoinSlices => {
+                        let joined =
+                            self.helped(HelperName::JoinSlices, None, vec![receiver, argument]);
+                        let value = self.support.cloned_elements(result, joined);
+                        return Lifted { before, value };
+                    }
+                    reading::With::Element => HelperName::GetElement,
+                    reading::With::Value => HelperName::GetValue,
+                    reading::With::HasKey => HelperName::HasKey,
+                };
+                let value = self.helped(helper, None, vec![receiver, argument]);
+                Lifted { before, value }
+            }
+        }
+    }
+
+    fn read_alone(
+        &mut self,
+        method: reading::Alone,
+        (of, value): Argument<'_>,
+        result: &Type,
+    ) -> go::Expr {
+        let zero = go::Expr::Integer {
+            sign: Sign::Positive,
+            magnitude: 0,
+        };
+        match method {
+            reading::Alone::Len => go::Expr::Call {
+                callee: go::Callee::Conversion(go::Type::Integer(Integer::Usize)),
+                arguments: vec![self.length(of, value)],
+            },
+            reading::Alone::IsEmpty => go::Expr::Binary {
+                operator: Operator::Equality(Equality::Equal),
+                left: Box::new(self.length(of, value)),
+                right: Box::new(zero),
+            },
+            reading::Alone::First => self.helped(HelperName::GetElement, None, vec![value, zero]),
+            reading::Alone::Last => self.helped(HelperName::LastElement, None, vec![value]),
+            reading::Alone::ToVec => self.support.cloned(result, value),
+            reading::Alone::ConcatTexts => self.texts_joined(value, go::Expr::Text(String::new())),
+            reading::Alone::ConcatSlices => {
+                self.support.packages.insert(Package::Slices);
+                let callee = go::Callee::ConcatSlices;
+                let arguments = vec![value];
+                let joined = go::Expr::Call { callee, arguments };
+                self.support.cloned_elements(result, joined)
+            }
+        }
+    }
+
+    fn texts_joined(&mut self, texts: go::Expr, separator: go::Expr) -> go::Expr {
+        self.support.packages.insert(Package::Strings);
+        go::Expr::Call {
+            callee: go::Callee::JoinTexts,
+            arguments: vec![texts, separator],
+        }
+    }
+
+    fn length(&self, of: &Type, value: go::Expr) -> go::Expr {
+        let callee = match ty(self.support.named, of) {
+            go::Type::Map(..) => go::Callee::LenOfMap,
+            _ => go::Callee::Len,
+        };
+        let arguments = vec![value];
+        go::Expr::Call { callee, arguments }
+    }
+
+    fn contains(&mut self, element: &Type, values: go::Expr, sought: go::Expr) -> go::Expr {
+        let derived = Derived::Equality;
+        match self.support.derivation(derived, element) {
+            None => {
+                self.support.packages.insert(Package::Slices);
+                go::Expr::Call {
+                    callee: go::Callee::Contains,
+                    arguments: vec![values, sought],
+                }
+            }
+            Some(by) => {
+                let equal = go::Expr::Function { derived, by };
+                let arguments = vec![values, sought, equal];
+                self.helped(HelperName::ContainsElement, None, arguments)
+            }
+        }
+    }
+
+    pub(super) fn arguments<'s, Alone: Copy, With: Copy, WithTwo: Copy>(
+        &mut self,
+        method: &'s Method<Alone, With, WithTwo, Box<Expr<Type>>>,
+    ) -> (
+        Vec<go::Statement>,
+        Method<Alone, With, WithTwo, Argument<'s>>,
+    ) {
+        match method.borrowed() {
+            Method::Alone(method) => (Vec::new(), Method::Alone(method)),
+            Method::With(method, source) => {
+                let Lifted { before, value } = self.value(source);
+                (before, Method::With(method, (&source.ty, value)))
+            }
+            Method::WithTwo(method, [first, second]) => {
+                let (before, [one, other]) = self.pair(first, second);
+                let arguments = [(&first.ty, one), (&second.ty, other)];
+                (before, Method::WithTwo(method, arguments))
+            }
+        }
+    }
+
+    pub(super) fn changed_by(
+        &mut self,
+        method: Changing<Argument<'_>>,
+        place: go::Target,
+    ) -> go::Statement {
+        let read = go::Expr::from(&place);
+        match method {
+            Changing::Alone(changing::Alone::ToAscii(case)) => go::Statement::Assign {
+                place,
+                value: self.helped(to_ascii(case), None, vec![read]),
+            },
+            Changing::Alone(changing::Alone::Reverse) => {
+                self.support.packages.insert(Package::Slices);
+                go::Statement::Call {
+                    callee: go::Callee::Reverse,
+                    arguments: vec![read],
+                }
+            }
+            Changing::With(changing::With::Truncate, (_, count)) => {
+                self.called(HelperName::TruncateSlice, vec![read.address(), count])
+            }
+            Changing::WithTwo(changing::WithTwo::Insert, [(_, index), (ty, value)]) => {
+                let arguments = vec![read.address(), index, self.generic(ty, value)];
+                self.called(HelperName::InsertElement, arguments)
+            }
+            Changing::WithTwo(changing::WithTwo::Swap, [(_, first), (_, second)]) => {
+                self.called(HelperName::SwapElements, vec![read, first, second])
+            }
+            Changing::With(changing::With::Push, (_, value)) => go::Statement::Assign {
+                place,
+                value: go::Expr::Call {
+                    callee: go::Callee::Append,
+                    arguments: vec![read, value],
+                },
+            },
+            Changing::With(changing::With::Extend, (_, values)) => extended(place, values),
+            Changing::With(changing::With::ExtendCloned, (ty, values)) => {
+                extended(place, self.support.cloned_elements(ty, values))
+            }
+            Changing::With(changing::With::Append, (_, from)) => {
+                self.called(HelperName::MoveElements, vec![read.address(), from])
+            }
+            Changing::With(changing::With::Retain, (_, keep)) => {
+                self.called(HelperName::RetainElements, vec![read.address(), keep])
+            }
+            Changing::With(changing::With::DeleteKey, (_, key)) => go::Statement::Call {
+                callee: go::Callee::Delete,
+                arguments: vec![read, key],
+            },
+            Changing::WithTwo(changing::WithTwo::SetValue, [(_, index), (_, value)]) => {
+                let of = Box::new(place);
+                let place = go::Target::Element { of, index };
+                go::Statement::Assign { place, value }
+            }
+        }
+    }
+
+    pub(super) fn taken_by(
+        &mut self,
+        method: Taking<Argument<'_>>,
+        place: &go::Target,
+    ) -> (go::Callee, Vec<go::Expr>) {
+        let read = go::Expr::from(place);
+        let (helper, arguments) = match method {
+            Taking::Alone(taking::Alone::Last) => (HelperName::PopLast, vec![read.address()]),
+            Taking::With(taking::With::Entry, (ty, key)) => {
+                (HelperName::RemoveKey, vec![read, self.generic(ty, key)])
+            }
+            Taking::With(taking::With::Element, (_, index)) => {
+                (HelperName::RemoveElement, vec![read.address(), index])
+            }
+            Taking::With(taking::With::ElementBySwap, (_, index)) => {
+                (HelperName::SwapRemove, vec![read.address(), index])
+            }
+            Taking::WithTwo(taking::WithTwo::Replaced, entry) => {
+                let [key, value] = entry.map(|(ty, part)| self.generic(ty, part));
+                (HelperName::InsertValue, vec![read, key, value])
+            }
+        };
+        (self.helper(helper, None), arguments)
+    }
+
+    fn called(&mut self, helper: HelperName, arguments: Vec<go::Expr>) -> go::Statement {
+        let callee = self.helper(helper, None);
+        go::Statement::Call { callee, arguments }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::lower::lower;
+    use crate::modules::ModuleId;
+    use crate::names::PackageName;
+    use crate::parse::parse;
+    use crate::resolve::resolve;
+    use std::hash::{BuildHasher, RandomState};
+
+    #[test]
+    fn when_read_by_with_each_method_then_returns_the_expression_of_go() {
+        let cases = [
+            ("Option<&u8>", "v.first()", "getElement(v, 0)"),
+            ("Option<&u8>", "m.last()", "lastElement(*m)"),
+            ("bool", "v.contains(&2)", "slices.Contains(v, 2)"),
+            ("bool", "v.contains(b)", "slices.Contains(v, b)"),
+            (
+                "bool",
+                "w.contains(v)",
+                "containsElement(w, v, slices.Equal[[]uint8])",
+            ),
+            (
+                "bool",
+                "s.contains(&S::A)",
+                "containsElement(s, S(SA{}), S.equal)",
+            ),
+            ("Vec<u8>", "v.to_vec()", "slices.Clone(v)"),
+            ("Vec<S>", "s.to_vec()", "cloneSlices(S.clone)(s)"),
+            ("String", "t.join(\", \")", "strings.Join(t, \", \")"),
+            ("String", "t.concat()", "strings.Join(t, \"\")"),
+            ("Vec<u8>", "w.join(b)", "joinSlices(w, []uint8{b})"),
+            ("Vec<u8>", "w.join(o)", "joinSlices(w, o)"),
+            ("Vec<u8>", "w.concat()", "slices.Concat(w...)"),
+            (
+                "Vec<S>",
+                "vec![s].join(&S::A)",
+                "cloneSlices(S.clone)(joinSlices([][]S{s}, []S{SA{}}))",
+            ),
+            (
+                "Vec<S>",
+                "vec![s].concat()",
+                "cloneSlices(S.clone)(slices.Concat([][]S{s}...))",
+            ),
+            ("Vec<u8>", "Vec::with_capacity(i)", "make([]uint8, 0, i)"),
+            (
+                "Vec<u8>",
+                "Vec::with_capacity(usize::MAX)",
+                "make([]uint8, 0, itself[uint](math.MaxUint))",
+            ),
+            (
+                "Vec<u8>",
+                "Vec::with_capacity(i + 1)",
+                "make([]uint8, 0, add(i, 1))",
+            ),
+            (
+                "Vec<u8>",
+                "Vec::with_capacity(4_294_967_296)",
+                "make([]uint8, 0, itself[uint](4294967296))",
+            ),
+        ];
+        for (ty, value, expected) in cases {
+            let source = format!(
+                "#[derive(Clone, PartialEq)] enum S {{ A, B(Vec<u8>) }}
+                fn f<'a>(v: &'a Vec<u8>, m: &'a mut Vec<u8>, w: Vec<Vec<u8>>, s: &[S], b: &u8, i: usize, t: Vec<&str>, o: &[u8]) -> {ty} {{ {value} }}"
+            );
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
+            let package = format!("p{}", RandomState::new().hash_one("package"));
+            let package = PackageName::Library(package.parse().unwrap());
+            let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
+            let expected = format!("\treturn {expected}");
+            assert!(file.lines().any(|line| line == expected), "{value}: {file}");
+        }
+    }
+
+    #[test]
+    fn when_changed_by_with_each_method_then_returns_the_statement_of_go() {
+        let cases = [
+            ("v.insert(1, 2);", "insertElement(&v, 1, 2)"),
+            ("m.insert(i, 2);", "insertElement(m, i, 2)"),
+            ("w[i].insert(0, 2);", "insertElement(&w[i], 0, 2)"),
+            ("v.truncate(i);", "truncateSlice(&v, i)"),
+            ("m.truncate(1);", "truncateSlice(m, 1)"),
+            ("v.swap(i, 1);", "swapElements(v, i, 1)"),
+            ("m.swap(0, i);", "swapElements(*m, 0, i)"),
+            ("v.reverse();", "slices.Reverse(v)"),
+            ("m.reverse();", "slices.Reverse(*m)"),
+            ("w[g(i)].reverse();", "slices.Reverse(w[G(i)])"),
+            ("v.extend(o);", "v = append(v, o...)"),
+            ("m.extend(&o);", "*m = append(*m, o...)"),
+            (
+                "v.extend(o.iter());",
+                "v = append(v, collectIter(iterSlice(o))...)",
+            ),
+            (
+                "w[g(i)].extend(o);",
+                "var index uint = G(i)
+                w[index] = append(w[index], o...)",
+            ),
+            ("v.extend_from_slice(&o);", "v = append(v, o...)"),
+            (
+                "s.extend_from_slice(&p);",
+                "s = append(s, cloneSlices(S.clone)(p)...)",
+            ),
+            ("v.append(m);", "moveElements(&v, m)"),
+            ("m.append(&mut w[i]);", "moveElements(m, &w[i])"),
+            (
+                "v.append(&mut vec![1]);",
+                "moveElements(&v, new([]uint8{1}))",
+            ),
+            (
+                "v.retain(|x| *x > 1);",
+                "retainElements(&v, func(x uint8) bool { return x > 1 })",
+            ),
+            (
+                "if let E::V(a, b) = e { a.append(b) }",
+                "asEV, isEV := (*e).(EV)
+                if isEV {
+                var a *[]uint8 = &asEV.Field0
+                var b *[]uint8 = &asEV.Field1
+                moveElements(a, b)
+                *e = asEV
+                }",
+            ),
+            (
+                "if let E::V(_, b) = e { v.append(b) }",
+                "asEV, isEV := (*e).(EV)
+                if isEV {
+                var b *[]uint8 = &asEV.Field1
+                moveElements(&v, b)
+                *e = asEV
+                }",
+            ),
+            (
+                "w[g(i)].swap(g(0), 1);",
+                "var index uint = G(i)
+                _ = w[index]
+                swapElements(w[index], G(0), 1)",
+            ),
+            (
+                "v.insert(i, { i = 2; 3 });",
+                "var value2 uint = i
+                var value uint8
+                {
+                i = 2
+                value = 3
+                }
+                insertElement(&v, value2, value)",
+            ),
+            ("s.insert(0, S::A);", "insertElement(&s, 0, S(SA{}))"),
+        ];
+        for (body, expected) in cases {
+            let source = format!(
+                "#[derive(Clone)] enum S {{ A, B(Vec<u8>) }} enum E {{ V(Vec<u8>, Vec<u8>), W }}
+                fn g(a: usize) -> usize {{ a }}
+                fn f(mut v: Vec<u8>, m: &mut Vec<u8>, mut w: Vec<Vec<u8>>, mut s: Vec<S>, mut i: usize, o: Vec<u8>, p: Vec<S>, e: &mut E) {{ {body} }}"
+            );
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
+            let package = format!("p{}", RandomState::new().hash_one("package"));
+            let package = PackageName::Library(package.parse().unwrap());
+            let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
+            let lines = file.lines().skip_while(|line| !line.starts_with("func F("));
+            let lines = lines.skip(1).take_while(|line| *line != "}");
+            let found: Vec<&str> = lines.map(str::trim).collect();
+            let expected: Vec<&str> = expected.lines().map(str::trim).collect();
+            assert_eq!(found, expected, "{body}");
+        }
+    }
+
+    #[test]
+    fn when_taken_by_with_each_method_then_returns_the_helper_that_changes_the_vector() {
+        let cases = [
+            ("v.remove(i);", "removeElement(&v, i)"),
+            ("m.remove(1);", "removeElement(m, 1)"),
+            ("w[0].swap_remove(i);", "swapRemove(&w[0], i)"),
+            ("i = m.swap_remove(1);", "i = swapRemove(m, 1)"),
+        ];
+        for (body, expected) in cases {
+            let source = format!(
+                "fn f(mut v: Vec<u8>, m: &mut Vec<usize>, mut w: Vec<Vec<u8>>, mut i: usize) {{ {body} }}"
+            );
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
+            let package = format!("p{}", RandomState::new().hash_one("package"));
+            let package = PackageName::Library(package.parse().unwrap());
+            let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
+            let lines = file.lines().skip_while(|line| !line.starts_with("func F("));
+            let found: Vec<&str> = lines.skip(1).take_while(|line| *line != "}").collect();
+            assert_eq!(found, [format!("\t{expected}")], "{body}");
+        }
+    }
+}

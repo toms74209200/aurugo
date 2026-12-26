@@ -1,1 +1,1 @@
-line 2: unsupported: path `Vec::with_capacity`
+line 2: unsupported: path `Vec::from`

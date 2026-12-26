@@ -431,6 +431,23 @@ impl<T: Clone, U: Clone> Way<T, U> {
 }
 ";
 
+const WATCHED: &str = "\
+#[derive(Debug)]
+pub struct Watched {
+    value: u8,
+}
+impl Clone for Watched {
+    fn clone(&self) -> Self {
+        Watched { value: trace_u8(60_001, self.value) }
+    }
+}
+impl PartialEq for Watched {
+    fn eq(&self, other: &Self) -> bool {
+        trace_u8(60_002, self.value) == trace_u8(60_003, other.value)
+    }
+}
+";
+
 const GENERIC: &str = "\
 use std::fmt::Debug;
 use std::ops::Add;
@@ -1085,10 +1102,11 @@ enum Feature {
     ExpectedTypes,
     Evaluations,
     Constants,
+    VectorMethods,
 }
 
 impl Feature {
-    const ALL: [Feature; 20] = [
+    const ALL: [Feature; 21] = [
         Feature::Scopes,
         Feature::LibraryNames,
         Feature::ChosenImpls,
@@ -1109,7 +1127,52 @@ impl Feature {
         Feature::ExpectedTypes,
         Feature::Evaluations,
         Feature::Constants,
+        Feature::VectorMethods,
     ];
+}
+
+#[derive(Clone, Copy)]
+enum Element {
+    Byte,
+    Float,
+    Text,
+    String,
+    Bytes,
+    Struct,
+    Enum,
+    Tuple,
+    Option,
+    Watched,
+}
+
+impl Element {
+    const ALL: [Element; 10] = [
+        Element::Byte,
+        Element::Float,
+        Element::Text,
+        Element::String,
+        Element::Bytes,
+        Element::Struct,
+        Element::Enum,
+        Element::Tuple,
+        Element::Option,
+        Element::Watched,
+    ];
+
+    fn in_rust(self) -> &'static str {
+        match self {
+            Element::Byte => "u8",
+            Element::Float => "f64",
+            Element::Text => "&'static str",
+            Element::String => "String",
+            Element::Bytes => "Vec<u8>",
+            Element::Struct => "Held<u8>",
+            Element::Enum => "Way<Vec<u8>, u8>",
+            Element::Tuple => "(u8, String)",
+            Element::Option => "Option<Vec<u8>>",
+            Element::Watched => "Watched",
+        }
+    }
 }
 
 struct Share(Vec<Feature>);
@@ -3572,7 +3635,144 @@ impl Generator {
             Feature::ExpectedTypes => self.with_an_expected_type(),
             Feature::Evaluations => self.evaluated_beside_changes(scope),
             Feature::Constants => self.matched_with_constants(),
+            Feature::VectorMethods => self.changed_vectors(scope),
         }
+    }
+
+    fn changed_vectors(&mut self, scope: &Scope) -> String {
+        let start = variables(scope, Type::U8).pop().unwrap_or("3u8");
+        let element = self.one_of(&Element::ALL);
+        let values = [(); 8].map(|()| self.element_of_vector(element));
+        let [first, second, third, fourth, fifth, sixth, seventh, eighth] = values;
+        let steps = (0..3 + self.below(6)).map(|_| {
+            let step = self.step_of_vectors(element);
+            self.calls += 1;
+            let call = self.calls;
+            format!("{step} trace_owned({call}, format!(\"{{first:?}} {{second:?}} {{rows:?}}\"));")
+        });
+        let steps: Vec<String> = steps.collect();
+        let written = element.in_rust();
+        format!(
+            "{{ let start = {start}; let mut count = 0; \
+             let mut first: Vec<{written}> = vec![{first}, {second}, {third}]; \
+             let mut second: Vec<{written}> = Vec::with_capacity(8); second.push({fourth}); \
+             let mut rows: Vec<Vec<{written}>> = vec![vec![{fifth}, {sixth}], vec![{seventh}], \
+             vec![{eighth}]]; {} trace_usize(60_004, count); }}",
+            steps.join(" ")
+        )
+    }
+
+    fn element_of_vector(&mut self, element: Element) -> String {
+        self.calls += 1;
+        let call = self.calls;
+        let number = self.below(4);
+        let byte = match self.below(3) {
+            0 => format!("trace_u8({call}, {number})"),
+            1 => "start".to_string(),
+            _ => number.to_string(),
+        };
+        let text = self.one_of(&TEXTS);
+        match element {
+            Element::Byte => byte,
+            Element::Float => self.one_of(&["1.5", "-0.0", "0.0", "f64::NAN"]).to_string(),
+            Element::Text => text.to_string(),
+            Element::String => format!("{text}.to_string()"),
+            Element::Bytes => format!("vec![1, {byte}]"),
+            Element::Struct => format!("Held {{ value: {byte}, items: vec![{number}] }}"),
+            Element::Enum => match self.below(3) {
+                0 => "Way::V0".to_string(),
+                1 => format!("Way::V1(vec![{byte}])"),
+                _ => format!("Way::V2 {{ value: {byte}, len: vec![{number}] }}"),
+            },
+            Element::Tuple => format!("({byte}, {text}.to_string())"),
+            Element::Option => match self.below(2) {
+                0 => "None".to_string(),
+                _ => format!("Some(vec![{byte}])"),
+            },
+            Element::Watched => format!("Watched {{ value: {byte} }}"),
+        }
+    }
+
+    fn step_of_vectors(&mut self, element: Element) -> String {
+        self.calls += 1;
+        let call = self.calls;
+        let row = self.below(2);
+        let traced = format!("rows[trace_usize({call}, {row})]");
+        let places = self.shuffled(&["first", "second", traced.as_str()]);
+        let [place, other] = [places[0], places[1]];
+        self.calls += 1;
+        let call = self.calls;
+        let index = match self.below(12) {
+            0..=2 => "0".to_string(),
+            3..=5 => "len / 2".to_string(),
+            6..=8 => "(len.max(1) - 1)".to_string(),
+            9 => "len".to_string(),
+            10 => "start as usize % (len + 1)".to_string(),
+            _ => "len + 1".to_string(),
+        };
+        let index = match self.below(2) {
+            0 => index,
+            _ => format!("trace_usize({call}, {index})"),
+        };
+        let name = self.one_of(&["first", "second"]);
+        let value = self.element_of_vector(element);
+        let more = self.element_of_vector(element);
+        self.calls += 1;
+        let call = self.calls;
+        let step = match self.below(28) {
+            0 | 1 => format!("{place}.insert({index}, {value});"),
+            2 => format!("{place}.push({value});"),
+            3 | 4 => format!(
+                "if len > 0 {{ let taken = {place}.remove({index}); \
+                 trace_owned({call}, format!(\"{{taken:?}}\")); {other}.push(taken); }}"
+            ),
+            5 => format!(
+                "if len > 0 {{ let taken = {place}.swap_remove({index}); {other}.insert(0, taken); }}"
+            ),
+            6 => format!(
+                "match {place}.pop() {{ Some(taken) => {{ {other}.push(taken); }} None => {{}} }}"
+            ),
+            7 => format!("if len > 0 {{ {place}.swap(({index}) % len, len / 2); }}"),
+            8 => format!("{place}.reverse();"),
+            9 | 10 => format!("{place}.truncate({index}); {place}.push({value});"),
+            11 => format!(
+                "{place}.clear(); {place}.append(&mut {other}); {place}.push({value}); \
+                 {other}.push({more});"
+            ),
+            12 => format!(
+                "{place}.retain(|_| {{ count += 1; trace_usize({call}, count) % 3 != {row} }});"
+            ),
+            13 => format!("{place}.retain(|value| *value != {value});"),
+            14 => format!("{place}.extend({other}.clone());"),
+            15 => format!("{place}.extend({other}.iter().cloned());"),
+            16 => format!("{place}.extend(vec![{value}, {more}]);"),
+            17 => format!("{place}.extend_from_slice(&{other}); {other}.push({value});"),
+            18 | 19 => {
+                format!(
+                    "{place}.append(&mut {other}); {place}.push({value}); {other}.push({more});"
+                )
+            }
+            20 => format!("rows.push({name}); {name} = vec![{value}];"),
+            21 => format!("if rows.len() > 2 {{ {name} = rows.remove({row}); }}"),
+            22 => format!("rows.insert({row}, {name}.to_vec()); {name}.push({value});"),
+            23 => format!("{name} = rows.concat(); {name}.truncate(9);"),
+            24 => format!("{name} = rows.join(&{value}); {name}.truncate(9);"),
+            25 => "rows.extend_from_slice(&rows.clone()); rows.truncate(4); rows.reverse();"
+                .to_string(),
+            26 => format!(
+                "trace_bool({call}, {place}.contains(&{value})); \
+                 if len > 0 {{ trace_bool({call}, {other}.contains(&{place}[({index}) % len])); }}"
+            ),
+            _ => match element {
+                Element::Text | Element::String => {
+                    format!("trace_owned({call}, {place}.join(\", \") + &{other}.concat());")
+                }
+                _ => format!(
+                    "trace_owned({call}, format!(\"{{:?}} {{:?}}\", {place}.first(), {other}.last()));"
+                ),
+            },
+        };
+        format!("let len = {place}.len(); {step}")
     }
 
     fn matched_with_constants(&mut self) -> String {
@@ -6572,6 +6772,7 @@ fn main() -> Result<(), Error> {
         + &collections.collect::<String>()
         + &boxes.collect::<String>()
         + GENERIC
+        + WATCHED
         + SCOPES
         + &structs
         + &enums

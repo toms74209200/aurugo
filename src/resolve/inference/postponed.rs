@@ -16,6 +16,13 @@ pub(super) enum Postponed {
     Precise { line: usize, ty: Inferred },
     Sum(Gathered),
     Collected(Gathered),
+    Extended(Extended),
+}
+
+pub(super) struct Extended {
+    pub(super) line: usize,
+    pub(super) item: Inferred,
+    pub(super) element: Inferred,
 }
 
 pub(super) struct Gathered {
@@ -104,6 +111,7 @@ impl Inference<'_> {
             }
             Postponed::Sum(gathered) => self.sum(&gathered),
             Postponed::Collected(gathered) => self.collected(&gathered),
+            Postponed::Extended(extended) => self.extended(&extended),
         }
     }
 
@@ -137,6 +145,12 @@ impl Inference<'_> {
             }
             Postponed::Sum(Gathered { item, into, .. }) => is_open(*item) || is_open(*into),
             Postponed::Collected(Gathered { into, .. }) => is_open(*into),
+            Postponed::Extended(Extended { item, element, .. }) => {
+                match self.unknowns.behind(*item) {
+                    (_, Value::Open(_)) => true,
+                    (references, _) => references > 0 && is_open(*element),
+                }
+            }
         }
     }
 
@@ -168,7 +182,8 @@ impl Inference<'_> {
             | Postponed::Shown { .. }
             | Postponed::Precise { .. }
             | Postponed::Sum(_)
-            | Postponed::Collected(_) => None,
+            | Postponed::Collected(_)
+            | Postponed::Extended(_) => None,
         })
     }
 

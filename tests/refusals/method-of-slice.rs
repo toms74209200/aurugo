@@ -1,3 +1,3 @@
-fn has(a: &[u8], b: u8) -> bool {
-    a.contains(&b)
+fn pairs(a: &[u8]) -> usize {
+    a.chunks(2).count()
 }

@@ -182,6 +182,7 @@ names_of_go!(Predeclared {
     Int32 "int32",
     Int64 "int64",
     Len "len",
+    Make "make",
     Max "max",
     Min "min",
     New "new",
@@ -206,6 +207,7 @@ names_of_go!(
         Bits "bits",
         Os "os",
         Slices "slices",
+        Strings "strings",
         Unicode "unicode",
         Utf16 "utf16",
         Utf8 "utf8",
@@ -292,10 +294,22 @@ names_of_go!(
         StrictOr "strictOr",
         ElementAt "elementAt",
         GetElement "getElement",
+        LastElement "lastElement",
+        ContainsElement "containsElement",
+        JoinSlices "joinSlices",
         ValueAt "valueAt",
         GetValue "getValue",
         HasKey "hasKey",
         PopLast "popLast",
+        WithCapacity "withCapacity",
+        WithoutLimit "withoutLimit",
+        InsertElement "insertElement",
+        RemoveElement "removeElement",
+        SwapRemove "swapRemove",
+        SwapElements "swapElements",
+        TruncateSlice "truncateSlice",
+        MoveElements "moveElements",
+        RetainElements "retainElements",
         InsertValue "insertValue",
         RemoveKey "removeKey",
         UnwrapOption "unwrapOption",
@@ -441,10 +455,22 @@ impl HelperName {
             | HelperName::StrictOr
             | HelperName::ElementAt
             | HelperName::GetElement
+            | HelperName::LastElement
+            | HelperName::ContainsElement
+            | HelperName::JoinSlices
             | HelperName::ValueAt
             | HelperName::GetValue
             | HelperName::HasKey
             | HelperName::PopLast
+            | HelperName::WithCapacity
+            | HelperName::WithoutLimit
+            | HelperName::InsertElement
+            | HelperName::RemoveElement
+            | HelperName::SwapRemove
+            | HelperName::SwapElements
+            | HelperName::TruncateSlice
+            | HelperName::MoveElements
+            | HelperName::RetainElements
             | HelperName::InsertValue
             | HelperName::RemoveKey
             | HelperName::UnwrapOption
@@ -620,10 +646,22 @@ impl HelperName {
             | HelperName::StrictOr
             | HelperName::ElementAt
             | HelperName::GetElement
+            | HelperName::LastElement
+            | HelperName::ContainsElement
+            | HelperName::JoinSlices
             | HelperName::ValueAt
             | HelperName::GetValue
             | HelperName::HasKey
             | HelperName::PopLast
+            | HelperName::WithCapacity
+            | HelperName::WithoutLimit
+            | HelperName::InsertElement
+            | HelperName::RemoveElement
+            | HelperName::SwapRemove
+            | HelperName::SwapElements
+            | HelperName::TruncateSlice
+            | HelperName::MoveElements
+            | HelperName::RetainElements
             | HelperName::InsertValue
             | HelperName::RemoveKey
             | HelperName::UnwrapOption

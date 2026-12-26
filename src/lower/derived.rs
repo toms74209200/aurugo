@@ -5,6 +5,7 @@ use crate::at_least_one::AtLeastOne;
 use crate::go;
 use crate::library::{TupleFunction, TupleSize};
 use crate::lower::matching::{impossible, joined};
+use crate::lower::messages::without_references;
 use crate::lower::{Named, boxed, member, ty};
 use crate::names::{ExportedName, HelperName, LocalName, Package, Scope};
 use crate::primitive::{Derived, Equality, Integer, Logical, Operator};
@@ -251,6 +252,23 @@ impl Support<'_> {
                 },
                 arguments: vec![value],
             },
+        }
+    }
+
+    pub(super) fn cloned_elements(&mut self, of: &Type, values: go::Expr) -> go::Expr {
+        let derived = Derived::Clone;
+        let mut elements = without_references(of).inside_of().into_iter();
+        match elements.find_map(|element| self.derivation(derived, element)) {
+            None => values,
+            Some(by) => {
+                let whole = go::Whole::Slice(Box::new(by));
+                self.helpers.insert(whole.helper(derived));
+                let by = go::Derivation::Parts(whole);
+                go::Expr::Call {
+                    callee: go::Callee::Derived { derived, by },
+                    arguments: vec![values],
+                }
+            }
         }
     }
 
