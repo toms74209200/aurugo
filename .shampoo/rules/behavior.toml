@@ -1,5 +1,5 @@
-rule = "For every fixture in tests/fixtures/, the Go that aurugo writes is formatted as gofmt does, builds, and prints what the Rust source prints when rustc compiles it. For every source in tests/refusals/, aurugo writes nothing, exits with 1 and prints the message beside it."
+rule = "For every fixture in tests/fixtures/, the Go that aurugo writes is formatted as gofmt does, builds, and prints what the Rust source prints when rustc compiles it. For every program in tests/programs/, the package `main` that aurugo writes does so too for each line of arguments in its arguments.txt, with the same errors and exit status, or fails where the Rust program panics. For every source in tests/refusals/, aurugo writes nothing, exits with 1 and prints the message beside it."
 check = "behavior"
 transitions = ["task", "pr"]
-paths = ["scripts/brief.sh", "**.rs", "Cargo.toml", "Cargo.lock", "rust-toolchain.toml", "tests/fixtures/**", "tests/refusals/**", "scripts/test-behavior.sh"]
+paths = ["scripts/brief.sh", "**.rs", "Cargo.toml", "Cargo.lock", "rust-toolchain.toml", "tests/fixtures/**", "tests/programs/**", "tests/refusals/**", "scripts/test-behavior.sh"]
 judge = { exit = { 1 = "task-failure", other = "workflow-failure" } }

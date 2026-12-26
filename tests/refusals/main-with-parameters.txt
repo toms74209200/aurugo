@@ -1,0 +1,1 @@
+line 3: unsupported: function of a program with parameters `main`

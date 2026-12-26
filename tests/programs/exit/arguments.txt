@@ -1,0 +1,7 @@
+
+zero
+large
+negative
+nested
+closure
+borrowed

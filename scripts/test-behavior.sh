@@ -13,6 +13,7 @@ trap 'exit 2' INT TERM
 scripts/go-cache.sh "$work/go-build" || exit 2
 export GOCACHE="$work/go-build"
 result=0
+panicked=101
 for fixture in tests/fixtures/*/; do
 	name=$(basename "$fixture")
 	dir="$work/$name"
@@ -61,6 +62,59 @@ for fixture in tests/fixtures/*/; do
 		echo "FAIL $name: Go writes other errors than rustc"
 		result=1
 	fi
+done
+for program in tests/programs/*/; do
+	name=$(basename "$program")
+	dir="$work/program-$name"
+	mkdir "$dir" || exit 2
+	printf 'module program\n\ngo 1.27\n' >"$dir/go.mod" || exit 2
+	rustc --edition 2024 -A warnings -C overflow-checks=on -o "$dir/expected" "$program/main.rs" &
+	compiling=$!
+	scripts/limit.sh target/debug/aurugo "$program/main.rs" "$dir/My-Program"
+	status=$?
+	wait "$compiling" || exit 2
+	if [ "$status" -ne 0 ]; then
+		echo "FAIL $name: aurugo rejects the program"
+		result=1
+		[ "$status" -ne 124 ] || exit "$result"
+		continue
+	fi
+	if ! unformatted=$(gofmt -d "$dir/My-Program" 2>&1) || [ -n "$unformatted" ]; then
+		echo "FAIL $name: gofmt rejects or changes the output"
+		echo "$unformatted"
+		result=1
+	fi
+	if ! go build -C "$dir" -ldflags='-s -w' -o actual ./My-Program; then
+		echo "FAIL $name: the Go program does not build"
+		result=1
+		continue
+	fi
+	runs=0
+	while read -ra arguments; do
+		runs=$((runs + 1))
+		run="$name ${arguments[*]}"
+		arguments=("${arguments[@]@E}")
+		scripts/limit.sh "$dir/expected" "${arguments[@]}" >"$dir/expected.txt" 2>"$dir/expected_errors.txt"
+		expected=$?
+		[ "$expected" -ne 124 ] || { cat "$dir/expected_errors.txt" >&2; exit 2; }
+		scripts/limit.sh "$dir/actual" "${arguments[@]}" >"$dir/actual.txt" 2>"$dir/actual_errors.txt"
+		status=$?
+		if ! diff -u "$dir/expected.txt" "$dir/actual.txt"; then
+			echo "FAIL $run: Go gives other results than rustc"
+			result=1
+		fi
+		if [ "$expected" -eq "$panicked" ]; then
+			[ "$status" -ne 0 ] || { echo "FAIL $run: Go succeeds where Rust panics"; result=1; }
+		else
+			[ "$status" -eq "$expected" ] || { echo "FAIL $run: exit status $status, expected $expected"; result=1; }
+			if ! diff -u "$dir/expected_errors.txt" "$dir/actual_errors.txt"; then
+				echo "FAIL $run: Go writes other errors than rustc"
+				result=1
+			fi
+		fi
+		[ "$status" -ne 124 ] || exit "$result"
+	done <"$program/arguments.txt"
+	[ "$runs" -gt 0 ] || { echo "test-behavior: $name has no runs" >&2; exit 2; }
 done
 for source in tests/refusals/*.rs; do
 	name=$(basename "$source" .rs)
