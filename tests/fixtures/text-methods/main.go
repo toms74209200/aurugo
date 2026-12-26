@@ -22,6 +22,7 @@ func main() {
 		{"truncated_by_one", sample.TruncatedByOne},
 		{"popped", sample.Popped},
 		{"repeated", sample.Repeated},
+		{"repeated_too_often", sample.RepeatedTooOften},
 		{"trimmed", sample.Trimmed},
 		{"trimmed_of_every_character", sample.TrimmedOfEveryCharacter},
 		{"copied", sample.Copied},

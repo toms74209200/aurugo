@@ -167,6 +167,10 @@ pub fn repeated(at: usize) {
     println!("{}", text.repeat(at).len());
 }
 
+pub fn repeated_too_often(at: usize) {
+    println!("{}", RISING.repeat(at / 3));
+}
+
 pub fn trimmed(at: usize) {
     for text in texts() {
         let owned = text.repeat(at % 3);

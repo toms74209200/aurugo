@@ -2,7 +2,7 @@ mod sample;
 
 use std::panic::{catch_unwind, set_hook};
 
-const CASES: [(&str, fn(usize)); 19] = [
+const CASES: [(&str, fn(usize)); 20] = [
     ("boundaries", sample::boundaries),
     ("removed_from_the_first", sample::removed_from_the_first),
     ("removed_from_the_second", sample::removed_from_the_second),
@@ -14,6 +14,7 @@ const CASES: [(&str, fn(usize)); 19] = [
     ("truncated_by_one", sample::truncated_by_one),
     ("popped", sample::popped),
     ("repeated", sample::repeated),
+    ("repeated_too_often", sample::repeated_too_often),
     ("trimmed", sample::trimmed),
     (
         "trimmed_of_every_character",
