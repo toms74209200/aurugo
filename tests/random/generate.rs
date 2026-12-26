@@ -2,7 +2,8 @@ use std::io::Error;
 use std::path::Path;
 
 const MIXED: usize = 190;
-const FUNCTIONS: usize = MIXED + 100;
+const FUNCTIONS: usize = MIXED + 200;
+const LONGEST: usize = 15_000;
 const MODULES: usize = 4;
 const DEEPEST: u32 = 5;
 const UNNAMED: usize = 1;
@@ -2322,6 +2323,14 @@ impl Generator {
         }
     }
 
+    fn short_function(&mut self, number: usize) -> String {
+        let function = self.function(number);
+        match function.len() <= LONGEST {
+            true => function,
+            false => self.short_function(number),
+        }
+    }
+
     fn function(&mut self, number: usize) -> String {
         self.calls = 0;
         let types = Type::all();
@@ -3500,7 +3509,10 @@ impl Generator {
                 )
             }
             Feature::LeftOpen => self.left_open(),
-            Feature::Calculations => self.set_by_calculations(),
+            Feature::Calculations => {
+                let set = self.set_by_calculations();
+                format!("{{ {set} {} }}", self.lowest_by_minus_one(scope))
+            }
             Feature::IntegerMethods => {
                 let ty = self.one_of(&Type::INTEGERS);
                 let known = [
@@ -3544,7 +3556,7 @@ impl Generator {
             Feature::Displays => {
                 let ty = self.one_of(&Type::BASIC);
                 let typed = Literals::TypedByContext;
-                let values = [(); 4].map(|()| self.leaf(ty, typed, &vec![])).join(", ");
+                let values = [(); 12].map(|()| self.leaf(ty, typed, &vec![])).join(", ");
                 let form = self.one_of(&["", "#", "5", "é^+#9.2", "+.1", "+08", "<#4", ".0"]);
                 self.calls += 1;
                 let (written, call) = (ty.in_rust(), self.calls);
@@ -3831,7 +3843,8 @@ impl Generator {
             any,
         ]);
         let name = ty.in_names();
-        let start = self.leaf(ty, Literals::WithSuffix, scope);
+        let starts = [(); 3].map(|()| self.leaf(ty, Literals::WithSuffix, scope));
+        let starts = starts.join(", ");
         let copy = self.copied(ty, "seen");
         let borrowed = self.one_of(&["&mut seen", "&mut seen", "lent(&mut seen)"]);
         let steps = self.steps(ty, "held", scope, 3);
@@ -3839,7 +3852,7 @@ impl Generator {
         self.calls += 2;
         let last = self.calls;
         format!(
-            "{{ let by = 1; let mut seen = {start}; let old = {copy}; \
+            "for start in vec![{starts}] {{ let by = 1; let mut seen = start; let old = {copy}; \
              {{ let held = {borrowed}; {returned}{steps}}} trace_{name}({}, seen); trace_{name}({last}, old); }}",
             last - 1
         )
@@ -4197,6 +4210,19 @@ impl Generator {
              let mut found = false; for _ in 0..4 {{ {} }} trace_bool({}, found); }}",
             links.join(" "),
             self.calls
+        )
+    }
+
+    fn lowest_by_minus_one(&mut self, scope: &Scope) -> String {
+        let condition = self.leaf(Type::Bool, Literals::TypedByContext, scope);
+        let ty = self.one_of(&[Type::I8, Type::I32, Type::I64]);
+        let (written, name) = (ty.in_rust(), ty.in_names());
+        let operator = self.one_of(&["*", "/", "%", "+"]);
+        self.calls += 1;
+        let call = self.calls;
+        format!(
+            "if {condition} {{ let last: {written} = -1; \
+             trace_{name}({call}, {written}::MIN {operator} last); }}"
         )
     }
 
@@ -6431,7 +6457,7 @@ fn main() -> Result<(), Error> {
         generator.shared.push(shared);
     }
     let random: Vec<String> = (0..FUNCTIONS)
-        .map(|number| generator.function(number))
+        .map(|number| generator.short_function(number))
         .collect();
     let mut random = random
         .chunks(FUNCTIONS.div_ceil(MODULES))

@@ -38,7 +38,7 @@ results_of_go() {
 	cp tests/random/trace.go "$1/source/shown.go" "$1/go/sample/" || return 2
 	printf 'module fixture\n\ngo 1.27\n' >"$1/go/go.mod" || return 2
 	sed -i 's/^\treturn traced$/\treturn Traced(call, traced)/' "$1/go/sample/sample.go" || return 2
-	if ! { go build -C "$1/go" -ldflags='-s -w' -gcflags='fixture/...=-l' -o run . && limited "$1/go/run" >"$1/actual.txt"; }; then
+	if ! { GOGC=400 go build -C "$1/go" -ldflags='-s -w' -gcflags='fixture/...=-l -dwarf=false' -o run . && limited "$1/go/run" >"$1/actual.txt"; }; then
 		echo "FAIL the Go program does not build or run"
 		return 1
 	fi
