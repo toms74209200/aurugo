@@ -1,6 +1,6 @@
 rule = "The code passes rustfmt and clippy, warnings denied."
 check = "lint"
 transitions = ["edit", "task", "pr"]
-paths = ["scripts/brief.sh", "**.rs", "Cargo.toml", "Cargo.lock", "rust-toolchain.toml", "scripts/lint.sh"]
+paths = ["**.rs", "Cargo.toml", "Cargo.lock", "rust-toolchain.toml", "scripts/**"]
 judge = { exit = { 1 = "task-failure", other = "workflow-failure" } }
 exceptions = { file = "out/exceptions/lint.txt", limit = 3 }
