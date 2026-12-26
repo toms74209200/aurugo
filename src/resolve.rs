@@ -1,4 +1,5 @@
 mod associated;
+mod entry;
 mod generics;
 mod inference;
 mod names;
@@ -20,12 +21,13 @@ use crate::program::{
     Position, Program, Storage, StoredField, TooManyParts, TraitId, Type, TypeId, TypeParameter,
     Written, WrittenFields,
 };
+use crate::resolve::entry::Entry;
 use crate::resolve::generics::{
     BoundedParameter, Context, Keyed, LibraryTrait, Node, Of, Passed, bounds, compared_in,
     function_type, grouped, growing, in_keys, mentions, raised, spread,
 };
 use crate::resolve::inference::{Itself, Resolved, TypedMethod};
-use crate::resolve::names::{NamedItem, Names, Namespace, Scope};
+use crate::resolve::names::{FreeFunction, NamedItem, Names, Namespace, Scope};
 use crate::syntax;
 
 #[derive(Clone, Copy)]
@@ -157,6 +159,7 @@ struct Items<'a> {
     functions: &'a [DeclaredFunction],
     associated: HashMap<(TypeId, &'a str), Vec<&'a Associated>>,
     conversions: HashMap<TypeId, Vec<&'a Conversion<'a>>>,
+    main: Option<FunctionId>,
     traits: &'a [DeclaredTrait<'a>],
     methods: HashMap<(TraitId, &'a str), &'a DeclaredMethod<'a>>,
     sharing: Sharing,
@@ -595,12 +598,13 @@ pub(crate) fn resolve(modules: &Modules) -> Result<Program, Error> {
         functions: &[],
         own: None,
     };
-    let written = written.chain(
-        source
-            .functions
-            .iter()
-            .map(|(_, function)| &function.signature.name),
-    );
+    let entry = Entry::find(&known, &source.functions)?;
+    let functions = source.functions.iter().zip((0..).map(FreeFunction));
+    let exported = functions.filter(|(_, id)| match entry {
+        Some(Entry::Itself(main)) => main != *id,
+        Some(Entry::Reported(..)) | None => true,
+    });
+    let written = written.chain(exported.map(|((_, function), _)| &function.signature.name));
     let written = written.chain(source.traits.iter().map(|(_, defined)| &defined.name));
     let written = written.map(|name| (ExportedName::from(name.text.as_str()), name.line));
     let variants = source.definitions.iter().flat_map(|(_, definition)| {
@@ -839,6 +843,13 @@ pub(crate) fn resolve(modules: &Modules) -> Result<Program, Error> {
             Ok(DeclaredFunction { id, header })
         })
         .collect::<Result<Vec<_>, _>>()?;
+    let reporter = match entry {
+        Some(Entry::Reported(FreeFunction(main), written)) => {
+            let result = declared[main].header.signature.result.as_ref();
+            Some(entry::reporter(written, result)?)
+        }
+        Some(Entry::Itself(_)) | None => None,
+    };
 
     let methods = traits
         .iter()
@@ -866,6 +877,10 @@ pub(crate) fn resolve(modules: &Modules) -> Result<Program, Error> {
         types,
         implementors: grouped(implementors),
         conversions: grouped(by_result),
+        main: match entry {
+            Some(Entry::Itself(FreeFunction(main))) => Some(declared[main].id),
+            Some(Entry::Reported(..)) | None => None,
+        },
         traits: &traits,
         methods: methods.collect(),
         declarations: &declarations,
@@ -879,6 +894,10 @@ pub(crate) fn resolve(modules: &Modules) -> Result<Program, Error> {
     let functions = functions.map(|(function, declared)| {
         let source = Source::from(*function);
         inference::function(&items, Itself::Nothing, &declared.header, &source)
+    });
+    let reporting = reporter.iter().map(|(header, function)| {
+        let source = Source::from((ModuleId::ROOT, function));
+        inference::function(&items, Itself::Nothing, header, &source)
     });
     let converting = conversions.iter().map(|conversion| {
         let itself = Itself::Converted(conversion.into);
@@ -921,8 +940,15 @@ pub(crate) fn resolve(modules: &Modules) -> Result<Program, Error> {
         Some((of.ty, by_hand))
     });
     let written_by_hand = grouped(written_by_hand);
-    let functions = associated.chain(converting).chain(functions);
+    let functions = associated
+        .chain(converting)
+        .chain(functions)
+        .chain(reporting);
     let resolved = functions.collect::<Result<Vec<_>, _>>()?;
+    let main = match reporter {
+        Some(_) => Some(FunctionId(resolved.len() - 1)),
+        None => items.main,
+    };
     let held = resolved.iter().flat_map(|resolved| &resolved.held);
     let held: BTreeMap<Held, usize> = held.rev().copied().collect();
     let held = held
@@ -1013,6 +1039,7 @@ pub(crate) fn resolve(modules: &Modules) -> Result<Program, Error> {
     let holding = holding.map(|(holder, line)| ((None, holder.name.clone()), line));
     let names: Vec<_> = names.into_iter().chain(holding).collect();
     let program = Program {
+        main,
         definitions: definitions.collect(),
         traits: traits.into_iter().map(Interface::from).collect(),
         functions,
@@ -1830,6 +1857,7 @@ mod tests {
             assert_eq!(
                 program,
                 Ok(Program {
+                    main: None,
                     definitions: vec![],
                     traits: vec![],
                     functions,

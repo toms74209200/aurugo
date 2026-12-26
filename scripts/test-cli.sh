@@ -59,7 +59,7 @@ files() {
 }
 
 usage='usage: aurugo <file.rs> <outdir>
-the last part of <outdir> names the Go package: lowercase letters and digits, not a Go keyword, `main` or `documentation`'
+the last part of <outdir> names the Go package, unless <file.rs> has a `fn main`: lowercase letters and digits, not a Go keyword, `main` or `documentation`'
 
 printf 'pub fn is_zero(a: u8) -> bool {\n    a == 0\n}\n' >supported.rs || exit 2
 cp supported.rs $'a\xff.rs' || exit 2
@@ -141,6 +141,8 @@ expect "three arguments" 2 "$usage" supported.rs out extra
 expect "invalid package name" 2 "$usage" supported.rs Out
 [ ! -e Out ] || fail "invalid package name: the output directory is created"
 expect "package name of a program" 2 "$usage" supported.rs out/main
+expect "no name for a package" 2 "$usage" supported.rs out/..
+[ ! -e out ] || fail "no package name: the output directory is created"
 expect "file name that Go leaves out" 2 "Go does not always build \`supported_test.go\`: its name ends in \`_test\`
 $usage" supported_test.rs out
 
@@ -185,6 +187,18 @@ expect "file name outside Unicode" 0 "" $'a\xff.rs' new/nested
 expect "missing file with a name outside Unicode" 1 "missing"$'\xef\xbf\xbd'".rs: No such file or directory (os error 2)" $'missing\xff.rs' new/nested
 expect "package name outside Unicode" 2 "$usage" supported.rs $'out\xff'
 [ ! -e $'out\xff' ] || fail "package name outside Unicode: the output directory is created"
+printf 'mod other;\nfn main() { println!("{}", other::twice(1)); }\n' >program.rs || exit 2
+printf 'pub fn twice(a: u8) -> u8 { a + a }\n' >other.rs || exit 2
+for directory in My-Tool main func $'tool\xff' tool; do
+	expect "program in $directory" 0 "" program.rs "programs/$directory"
+	files "program in $directory" "programs/$directory" aurugo-add.go aurugo-integer.go other.go program.go
+	! grep -Lx 'package main' "programs/$directory"/*.go | grep -q . || fail "program in $directory: a file is not of the package main"
+done
+mkdir programs/here || exit 2
+cd programs/here || exit 2
+expect "program in the working directory" 0 "" ../../program.rs .
+files "program in the working directory" . aurugo-add.go aurugo-integer.go other.go program.go stderr.txt stdout.txt
+cd ../.. || exit 2
 expect "tallest expression within the limit" 0 "" tallest.rs new/nested
 expect "long sums in calls within the limit" 0 "" sums.rs new/nested
 expect "blocks in calls within the limit" 0 "" blocks.rs new/nested
@@ -268,6 +282,22 @@ cd .. || exit 2
 after=$(checksums out/p) || exit 2
 [ "$after" = "$before" ] || fail "same root in other spellings: the files are changed"
 files "same root in other spellings" out/p "${all[@]}"
+
+printf 'mod m;\nfn main() { m::n(); }\n' >main.rs || exit 2
+printf 'pub fn n() {}\n' >m.rs || exit 2
+refuse "program beside another root" 'main.rs: a program needs an output directory without other roots, but it has `b.go` generated from "../../b.rs" (paths as seen from there)' main.rs out/module
+expect "program" 0 "" main.rs out/tool
+refuse "other root beside a program" 'b.rs: a program needs an output directory without other roots, but it has `m.go` generated from module `m` of "../../main.rs" (paths as seen from there)' b.rs out/tool
+cp main.rs again.rs || exit 2
+refuse "second program" 'again.rs: `m.go` is to be generated from module `m` of "../../again.rs", but the output directory has one generated from module `m` of "../../main.rs" (paths as seen from there)' again.rs out/tool
+printf 'fn main() {}\n' >again.rs || exit 2
+refuse "second program without modules" 'again.rs: a program needs an output directory without other roots, but it has `m.go` generated from module `m` of "../../main.rs" (paths as seen from there)' again.rs out/tool
+printf 'fn f(a: u8) -> u8 { a + 1 }\n' >again.rs || exit 2
+expect "root before it is a program" 0 "" again.rs out/again
+printf 'package again\n' >out/again/own.go || exit 2
+printf 'fn main() {}\n' >again.rs || exit 2
+expect "root that becomes a program" 0 "" again.rs out/again
+files "root that becomes a program" out/again again.go own.go
 
 mkdir -p out/plain out/empty out/bytes out/link out/dangling out/shared out/unreadable out/stale || exit 2
 printf 'package plain\n' >out/plain/b.go || exit 2

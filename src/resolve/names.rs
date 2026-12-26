@@ -30,7 +30,7 @@ pub(super) enum LibraryFunction {
     Exit,
 }
 
-#[derive(Clone, PartialEq)]
+#[derive(Clone, Copy, PartialEq)]
 pub(super) struct FreeFunction(pub(super) usize);
 
 #[derive(Clone, PartialEq)]

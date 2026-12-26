@@ -21,7 +21,8 @@ mod spelling;
 mod syntax;
 
 use error::Error;
-use modules::Modules;
+use modules::{ModuleId, Modules, Origin};
+use program::Program;
 
 pub use args::{Args, Usage};
 pub use clean_up::after_clean_up;
@@ -33,24 +34,30 @@ pub use sources::Refusal;
 
 use std::path::Path;
 
-pub fn transpile<E: From<Refusal>>(
+pub fn transpile<E: From<Refusal> + From<Usage>>(
     args: &Args,
     source: &str,
     read: impl Fn(&Path) -> Result<Option<String>, E>,
 ) -> Result<Translation, E> {
     let (sources, modules) = sources::load(&args.input, source, &read)?;
-    let translated = translated(&args.package, &args.file, &modules);
-    translated.map_err(|error| Refusal { sources, error }.into())
+    let resolved = resolved(&args.file, &modules);
+    let (names, program) = resolved.map_err(|error| Refusal { sources, error })?;
+    let package = match (program.main, &args.package) {
+        (Some(_), _) => &PackageName::Main,
+        (None, Some(package)) => package,
+        (None, None) => return Err(Usage::Arguments.into()),
+    };
+    Ok(translated(package, names, &program))
 }
 
-fn translated(
-    package: &PackageName,
-    file: &GoFileName,
-    modules: &Modules,
-) -> Result<Translation, Error> {
-    let names = modules.go_files(file)?;
-    let program = resolve::resolve(modules)?;
-    let mut output = lower::lower(package, &program);
+type GoFiles = Vec<(ModuleId, Origin, GoFileName)>;
+
+fn resolved(file: &GoFileName, modules: &Modules) -> Result<(GoFiles, Program), Error> {
+    Ok((modules.go_files(file)?, resolve::resolve(modules)?))
+}
+
+fn translated(package: &PackageName, names: GoFiles, program: &Program) -> Translation {
+    let mut output = lower::lower(package, program);
     let shared = output.shared.into_iter().map(|shared| {
         let text = go::SharedFile { package, shared }.to_string();
         (GoFileName::from(shared), text)
@@ -60,20 +67,22 @@ fn translated(
         let file = file.unwrap_or_else(|| go::File::from(package));
         (name, origin, file.to_string())
     });
-    Ok(Translation {
+    Translation {
+        package: package.clone(),
         shared: shared.collect(),
         own: own.collect(),
-    })
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::library::{LibraryType, Shared};
-    use crate::modules::Origin;
     use crate::names::HelperName;
     use std::hash::{BuildHasher, RandomState};
     use std::path::PathBuf;
+
+    type Failure = Box<dyn std::error::Error>;
 
     #[test]
     fn when_transpile_with_function_then_returns_go_package() {
@@ -88,10 +97,11 @@ mod tests {
         );
 
         let expected = Translation {
+            package: package_name.parse().unwrap(),
             shared: Vec::new(),
             own: vec![(args.file.clone(), Origin::Root, expected)],
         };
-        let translation = transpile::<Refusal>(&args, source, |_| Ok(None)).unwrap();
+        let translation = transpile::<Failure>(&args, source, |_| Ok(None)).unwrap();
         assert_eq!(translation, expected);
     }
 
@@ -102,14 +112,14 @@ mod tests {
         let args = Args::parse(&args).unwrap();
 
         let source = "fn f(a: u8, b: Option<u8>) -> u8 { a + 1 }";
-        let translation = transpile::<Refusal>(&args, source, |_| Ok(None)).unwrap();
+        let translation = transpile::<Failure>(&args, source, |_| Ok(None)).unwrap();
         let shared = [
             Shared::Integer,
             Shared::Library(LibraryType::Option),
             Shared::Helper(HelperName::Add),
         ];
         let expected = shared.map(|shared| {
-            let package = &args.package;
+            let package = &package_name.parse().unwrap();
             let text = go::SharedFile { package, shared }.to_string();
             (GoFileName::from(shared), text)
         });
@@ -126,7 +136,7 @@ mod tests {
 
         let source = "fn f() {} mod b { fn g(a: Vec<u8>) -> Vec<u8> { a.clone() } mod c {} }
             mod d { fn h<T: Ord>(a: T) {} }";
-        let files = transpile::<Refusal>(&args, source, |_| Ok(None))
+        let files = transpile::<Failure>(&args, source, |_| Ok(None))
             .unwrap()
             .own
             .into_iter();
@@ -154,7 +164,7 @@ mod tests {
     fn when_transpile_with_module_in_another_file_then_returns_its_go_file() {
         let args = Args::parse(&["src/a.rs".into(), "out/p".into()]).unwrap();
         let read = |path: &Path| Ok((path == "src/b.rs").then(|| "fn g() {}".to_string()));
-        let files = transpile::<Refusal>(&args, "mod b;", read).unwrap();
+        let files = transpile::<Failure>(&args, "mod b;", read).unwrap();
         let expected = [
             ("a.go", "package p\n"),
             ("b.go", "package p\n\nfunc G() {\n}\n"),
@@ -163,6 +173,35 @@ mod tests {
         let files = files.own.into_iter();
         let files = files.map(|(name, _, go)| (name.as_ref().to_path_buf(), go));
         assert_eq!(files.collect::<Vec<_>>(), expected);
+    }
+
+    #[test]
+    fn when_transpile_with_main_then_returns_package_main_for_any_directory() {
+        let source = "mod b { pub fn f(a: u8) -> u8 { a + 1 } }
+            fn g(a: impl Fn()) { a() }
+            fn main() { if b::f(1) == 1 { crate::main(); g(main) } }";
+        let main = "\nfunc G(a func()) {\n\ta()\n}\n\nfunc main() {\n\tif F(1) == 1 {\n\t\tmain()\n\t\tG(func() {\n\t\t\tmain()\n\t\t})\n\t}\n}\n";
+        let start = "package main\n";
+        for outdir in ["out/My-Tool", "out/main", "out/tool", "out/..", "/", "."] {
+            let args = Args::parse(&["a.rs".into(), outdir.into()]).unwrap();
+            let translation = transpile::<Failure>(&args, source, |_| Ok(None)).unwrap();
+            assert_eq!(translation.package, PackageName::Main, "{outdir}");
+            assert_eq!(translation.own[0].2, format!("{start}{main}"), "{outdir}");
+            assert!(translation.own[1].2.starts_with(start), "{outdir}");
+            let shared = translation.shared.iter();
+            let packages: Vec<bool> = shared.map(|(_, go)| go.starts_with(start)).collect();
+            assert_eq!(packages, [true, true], "{outdir}");
+        }
+    }
+
+    #[test]
+    fn when_transpile_with_no_main_nor_name_of_a_package_then_returns_usage() {
+        for outdir in ["out/Out", "out/main", "out/..", "/"] {
+            let args = Args::parse(&["a.rs".into(), outdir.into()]).unwrap();
+            let failure = transpile::<Failure>(&args, "fn f() {}", |_| Ok(None)).unwrap_err();
+            let usage = failure.downcast::<Usage>().unwrap();
+            assert_eq!(*usage, Usage::Arguments, "{outdir}");
+        }
     }
 
     #[test]
@@ -179,7 +218,7 @@ mod tests {
         for (source, expected) in cases {
             let read =
                 |path: &Path| Ok((path == "src/b.rs").then(|| "\nfn g() -> u128 {}".to_string()));
-            let refusal = transpile::<Refusal>(&args, source, read).unwrap_err();
+            let refusal = transpile::<Failure>(&args, source, read).unwrap_err();
             let found = refusal.to_string();
             assert!(found.starts_with(expected), "{found}");
         }

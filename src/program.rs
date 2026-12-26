@@ -15,6 +15,7 @@ use crate::primitive::{
 
 #[derive(Debug, PartialEq)]
 pub(crate) struct Program {
+    pub(crate) main: Option<FunctionId>,
     pub(crate) definitions: Vec<Definition>,
     pub(crate) traits: Vec<Interface>,
     pub(crate) functions: Vec<Function>,
@@ -642,6 +643,7 @@ pub(crate) struct Call<T, I = Integer> {
 
 #[derive(Debug, PartialEq)]
 pub(crate) enum Callee<T, I = Integer> {
+    Main,
     Function(Invoked<T>),
     Method {
         receiver: Box<Expr<T, I>>,
@@ -1449,7 +1451,7 @@ impl<T, I> Call<T, I> {
             | Callee::Method {
                 method: invoked, ..
             } => invoked.fold(start, add),
-            Callee::Value(_) => start,
+            Callee::Main | Callee::Value(_) => start,
         };
         let operands = self.operands().into_iter();
         operands.fold(found, |found, operand| operand.fold(found, add))
@@ -1457,7 +1459,7 @@ impl<T, I> Call<T, I> {
 
     pub(crate) fn operands(&self) -> Vec<&Expr<T, I>> {
         let receiver = match &self.callee {
-            Callee::Function(_) => None,
+            Callee::Main | Callee::Function(_) => None,
             Callee::Method { receiver, .. } | Callee::Value(receiver) => Some(&**receiver),
         };
         receiver.into_iter().chain(&self.arguments).collect()
@@ -1473,6 +1475,7 @@ impl<T, I> Call<T, I> {
         let arguments = arguments.map(|argument| argument.map(ty, integer, read));
         Call {
             callee: match self.callee {
+                Callee::Main => Callee::Main,
                 Callee::Function(function) => Callee::Function(function.map(ty)),
                 Callee::Method { receiver, method } => Callee::Method {
                     receiver: Box::new(receiver.map(ty, integer, read)),

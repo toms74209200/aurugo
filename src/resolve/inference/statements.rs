@@ -875,7 +875,10 @@ impl<'a> Inference<'a> {
         let signature = target.signature();
         let (within, function) = self.invoked(line, called, (target, of))?;
         let arguments = self.arguments(line, &called.name.text, (signature, within), arguments)?;
-        let callee = Callee::Function(function);
+        let callee = match target {
+            CalledFunction::Function(called) if self.items.main == Some(called.id) => Callee::Main,
+            _ => Callee::Function(function),
+        };
         Ok(self.called(line, signature, within, Call { callee, arguments }))
     }
 

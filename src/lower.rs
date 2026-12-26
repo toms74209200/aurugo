@@ -184,9 +184,18 @@ pub(crate) fn lower(package: &PackageName, program: &Program) -> go::Output {
     let definitions = definitions.into_iter().chain(holders);
     let definitions = definitions
         .map(|(module, definition, packages)| (module, go::Part::Definition(definition), packages));
-    let functions = functions.into_iter().chain(methods);
-    let functions = functions
-        .map(|(module, function, packages)| (module, go::Part::Function(function), packages));
+    let functions = functions.into_iter().zip((0..).map(FunctionId));
+    let functions = functions.map(|((module, function, packages), id)| {
+        let part = match program.main == Some(id) {
+            true => go::Part::Main(function.body),
+            false => go::Part::Function(function),
+        };
+        (module, part, packages)
+    });
+    let methods = methods
+        .into_iter()
+        .map(|(module, method, packages)| (module, go::Part::Function(method), packages));
+    let functions = functions.chain(methods);
     let declared = definitions.chain(functions);
     let files = declared.fold(
         BTreeMap::new(),
@@ -910,6 +919,14 @@ impl Lowering<'_, '_> {
             Callee::Method { receiver, method } => {
                 let value = arguments.remove(0);
                 (Some(self.called_on(&receiver.ty, value)), method)
+            }
+            Callee::Main => {
+                return Called {
+                    before,
+                    callee: go::Callee::Main,
+                    arguments,
+                    after,
+                };
             }
             Callee::Value(_) => {
                 let callee = go::Callee::Value(Box::new(arguments.remove(0)));
@@ -1825,6 +1842,7 @@ mod tests {
         let package = format!("p{}", RandomState::new().hash_one("package"));
         let package: PackageName = package.parse().unwrap();
         let program = Program {
+            main: None,
             definitions: vec![],
             traits: vec![],
             holders: vec![],
@@ -1861,6 +1879,7 @@ mod tests {
             }],
         };
         let expected = go::File {
+            main: None,
             package: package.clone(),
             definitions: vec![],
             functions: vec![go::Function {
@@ -1889,6 +1908,7 @@ mod tests {
         let [first, second, a, b] = ["first", "second", "a", "b"].map(ExportedName::from);
         let id = TypeId(1);
         let program = Program {
+            main: None,
             holders: vec![],
             definitions: vec![
                 Definition {
@@ -1967,6 +1987,7 @@ mod tests {
         let package: PackageName = package.parse().unwrap();
         let [first, second, a, b] = ["first", "second", "a", "b"].map(ExportedName::from);
         let program = Program {
+            main: None,
             holders: vec![],
             definitions: vec![
                 Definition {
@@ -2063,6 +2084,7 @@ mod tests {
                 changed_by: ChangedBy::Statements,
             });
             let program = Program {
+                main: None,
                 holders: vec![],
                 definitions: vec![Definition {
                     debugged: None,

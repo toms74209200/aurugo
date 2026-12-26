@@ -19,6 +19,7 @@ pub(crate) struct File {
     pub(crate) package: PackageName,
     pub(crate) definitions: Vec<Definition>,
     pub(crate) functions: Vec<Function>,
+    pub(crate) main: Option<Vec<Statement>>,
     pub(crate) packages: BTreeSet<Package>,
 }
 
@@ -28,6 +29,7 @@ impl From<&PackageName> for File {
             package: package.clone(),
             definitions: Vec::new(),
             functions: Vec::new(),
+            main: None,
             packages: BTreeSet::new(),
         }
     }
@@ -36,6 +38,7 @@ impl From<&PackageName> for File {
 pub(crate) enum Part {
     Definition(Definition),
     Function(Function),
+    Main(Vec<Statement>),
 }
 
 impl File {
@@ -44,6 +47,7 @@ impl File {
         match part {
             Part::Definition(definition) => self.definitions.push(definition),
             Part::Function(function) => self.functions.push(function),
+            Part::Main(body) => self.main = Some(body),
         }
         self
     }
@@ -481,6 +485,7 @@ pub(crate) enum Padded {
 
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Callee {
+    Main,
     Item(Instance),
     Method {
         receiver: Box<Expr>,
@@ -830,6 +835,11 @@ impl Display for File {
             write_body(f, &function.body)?;
             f.write_str("}\n")?;
         }
+        if let Some(body) = &self.main {
+            f.write_str("\nfunc main() {\n")?;
+            write_body(f, body)?;
+            f.write_str("}\n")?;
+        }
         Ok(())
     }
 }
@@ -1101,7 +1111,8 @@ impl Display for Struct<'_> {
 impl Callee {
     fn is_function(&self) -> bool {
         match self {
-            Callee::Item(_)
+            Callee::Main
+            | Callee::Item(_)
             | Callee::Method { .. }
             | Callee::Value(_)
             | Callee::Helper { .. }
@@ -1127,6 +1138,7 @@ impl Callee {
 impl Callee {
     fn write(&self, f: &mut Formatter<'_>, depth: Depth, place: Place) -> Result {
         match self {
+            Callee::Main => f.write_str("main"),
             Callee::Item(item) => write!(f, "{item}"),
             Callee::Method { receiver, method } => {
                 receiver.write_before(f, Suffix::Method(method), depth, place)
@@ -3647,6 +3659,7 @@ mod tests {
     fn when_display_with_struct_then_returns_its_types_in_one_column() {
         let package = format!("p{}", RandomState::new().hash_one("package"));
         let file = File {
+            main: None,
             package: package.parse().unwrap(),
             definitions: vec![
                 Definition {
@@ -3741,6 +3754,7 @@ mod tests {
             body: vec![statement],
         };
         let file = File {
+            main: None,
             package: "p".parse().unwrap(),
             definitions: vec![],
             functions: vec![function],
@@ -4071,6 +4085,7 @@ mod tests {
         }));
         let package = format!("p{}", RandomState::new().hash_one("package"));
         let file = File {
+            main: None,
             package: package.parse().unwrap(),
             definitions: vec![],
             functions: vec![Function {
@@ -4102,6 +4117,7 @@ mod tests {
             }
         });
         let file = File {
+            main: None,
             package: package.parse().unwrap(),
             definitions: definitions.into(),
             functions: vec![],
@@ -4132,6 +4148,7 @@ mod tests {
         };
         let constants = constants.map(|(name, number)| (ExportedName::from(name), number));
         let file = File {
+            main: None,
             package: package.parse().unwrap(),
             definitions: vec![Definition {
                 type_parameters: Vec::new(),
@@ -4163,6 +4180,7 @@ mod tests {
         let [name, dot, square] = ["Shape", "ShapeDot", "ShapeSquare"].map(ExportedName::from);
         let side = (ExportedName::from("Side"), Type::Bool);
         let file = File {
+            main: None,
             package: package.parse().unwrap(),
             definitions: vec![Definition {
                 type_parameters: Vec::new(),
@@ -4535,6 +4553,7 @@ mod tests {
         for (statement, expected) in cases {
             let package = format!("p{}", RandomState::new().hash_one("package"));
             let file = File {
+                main: None,
                 package: package.parse().unwrap(),
                 definitions: vec![],
                 functions: vec![Function {
@@ -4631,6 +4650,7 @@ mod tests {
             Else::If(branch("b", Else::If(branch("c", Else::Nothing)))),
         );
         let file = File {
+            main: None,
             package: package.parse().unwrap(),
             definitions: vec![],
             functions: vec![Function {
@@ -4714,6 +4734,7 @@ func F() {
             .into(),
         }));
         let file = File {
+            main: None,
             package: package.parse().unwrap(),
             definitions: vec![],
             functions: vec![
@@ -4837,6 +4858,7 @@ func F() {
         for (condition, expected) in cases {
             let package = format!("p{}", RandomState::new().hash_one("package"));
             let file = File {
+                main: None,
                 package: package.parse().unwrap(),
                 definitions: vec![],
                 functions: vec![Function {
@@ -5636,6 +5658,7 @@ func F() {
         ];
         for (clause, expected) in cases {
             let file = File {
+                main: None,
                 package: "sample".parse().unwrap(),
                 definitions: vec![],
                 functions: vec![Function {

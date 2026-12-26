@@ -3,6 +3,8 @@ use std::collections::{HashMap, HashSet};
 use crate::primitive::Derived;
 use crate::spelling::Spelling;
 
+pub(crate) const MAIN: &str = "main";
+
 const KEYWORDS: [&str; 25] = [
     "break",
     "case",
@@ -32,7 +34,13 @@ const KEYWORDS: [&str; 25] = [
 ];
 
 #[derive(Debug, Clone, PartialEq)]
-pub struct PackageName(String);
+pub enum PackageName {
+    Main,
+    Library(LibraryName),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct LibraryName(String);
 
 #[derive(Debug, PartialEq)]
 pub struct InvalidPackageName;
@@ -45,9 +53,9 @@ impl std::str::FromStr for PackageName {
         let plain = name
             .chars()
             .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit());
-        let left_out = ["documentation", "main"].contains(&name);
+        let left_out = ["documentation", MAIN].contains(&name);
         if starts_with_letter && plain && !left_out && !KEYWORDS.contains(&name) {
-            Ok(PackageName(name.to_string()))
+            Ok(PackageName::Library(LibraryName(name.to_string())))
         } else {
             Err(InvalidPackageName)
         }
@@ -56,7 +64,10 @@ impl std::str::FromStr for PackageName {
 
 impl std::fmt::Display for PackageName {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&self.0)
+        f.write_str(match self {
+            PackageName::Main => MAIN,
+            PackageName::Library(LibraryName(name)) => name,
+        })
     }
 }
 
@@ -528,6 +539,7 @@ impl Scope {
             || Package::ALL.contains(&rust_name)
             || HelperName::ALL.contains(&rust_name)
             || of_tuples.any(|function| rust_name.starts_with(&function))
+            || rust_name == MAIN
             || rust_name.starts_with(char::is_uppercase);
         let base = if reserved {
             format!("{rust_name}_")
@@ -667,12 +679,13 @@ mod tests {
 
     #[test]
     fn when_introduce_with_names_in_scope_then_returns_free_name() {
-        let cases: [(&str, &[&str], &str); 19] = [
+        let cases: [(&str, &[&str], &str); 20] = [
             ("x", &[], "x"),
             ("x", &["x"], "x2"),
             ("x", &["x", "x"], "x3"),
             ("x", &["x", "x2"], "x3"),
             ("func", &[], "func_"),
+            ("main", &[], "main_"),
             ("uint8", &["uint8_"], "uint8_2"),
             ("string", &[], "string_"),
             ("len", &[], "len_"),
