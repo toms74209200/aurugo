@@ -3467,7 +3467,10 @@ impl Generator {
                      trace_owned({call}, format!(\"{{value}} {{value:9}} {{value:{form}?}}\")); }} }}"
                 )
             }
-            Feature::Guards => self.guards_that_run_again(),
+            Feature::Guards => {
+                let of_tuples = self.guards_that_run_again();
+                format!("{{ {of_tuples} {} }}", self.guards_after_tiny_numbers())
+            }
         }
     }
 
@@ -3961,6 +3964,44 @@ impl Generator {
              for numbers in numbers {{ let found = match numbers {{ {arms}_ => 30 }}; \
              trace_u8({result}, found); }} trace_u8({}, count); }}",
             numbers.join(", "),
+            self.calls
+        )
+    }
+
+    fn guards_after_tiny_numbers(&mut self) -> String {
+        const TINY: [&str; 8] = [
+            "0.0", "-0.0", "1e-46", "-1e-46", "1e-47", "5e-324", "1e-45", "0.1",
+        ];
+        let ty = self.one_of(&[Type::F32, Type::F64, Type::F64]);
+        let arms = (0..1 + self.below(3)).map(|_| {
+            let numbers = self.shuffled(&TINY).into_iter();
+            let (zeros, others): (Vec<&str>, Vec<&str>) =
+                numbers.partition(|number| nearest(ty, number) == Some(0.0));
+            let zeros = zeros.into_iter().take(self.below(2));
+            let others = others.into_iter().take(1 + self.below(4));
+            let wide = self.one_of(&["_", "-1.0..=1e-47", "1e-46.."]);
+            let written = zeros.chain(others).map(|number| match self.below(3) {
+                0 => format!("{number}..={number}"),
+                _ => number.to_string(),
+            });
+            let written = written.chain([wide.to_string()]);
+            let written: Vec<String> = written.collect();
+            let limit = self.below(3);
+            format!(
+                "{} if {{ count += 1; count % 3 >= {limit} }} => count, ",
+                self.shuffled_text(&written).join(" | ")
+            )
+        });
+        let arms: String = arms.collect();
+        self.calls += 1;
+        let result = self.calls;
+        self.calls += 1;
+        format!(
+            "{{ let numbers: Vec<{}> = vec![{}]; let mut count: u8 = 0; \
+             for number in numbers {{ let found = match number {{ {arms}_ => 200 }}; \
+             trace_u8({result}, found); }} trace_u8({}, count); }}",
+            ty.in_rust(),
+            TINY.join(", "),
             self.calls
         )
     }
