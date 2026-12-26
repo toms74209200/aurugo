@@ -14,7 +14,11 @@ host=$(rustc --print host-tuple) || exit 2
 host=${host^^}
 export "CARGO_TARGET_${host//-/_}_RUNNER=$root/scripts/limit.sh"
 scripts/cargo-llvm-cov.sh --version >/dev/null || exit 2
-if scripts/cargo-llvm-cov.sh --quiet --lib --bins --lcov --output-path "$fresh"; then
+# only what rustc reuses by content stays from the last run: an old build or profile would count in the report
+export CARGO_LLVM_COV_TARGET_DIR="$root/target/llvm-cov-target"
+mkdir -p "$CARGO_LLVM_COV_TARGET_DIR" || exit 2
+find "$CARGO_LLVM_COV_TARGET_DIR" -type f ! -path '*/incremental/*' -delete || exit 2
+if scripts/cargo-llvm-cov.sh --no-clean --quiet --lib --bins --lcov --output-path "$fresh"; then
 	mv "$fresh" "$report" || exit 2
 	trap - EXIT
 	exit 0
