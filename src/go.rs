@@ -1448,10 +1448,10 @@ impl HelperName {
             HelperName::EscapeChar | HelperName::InsertElement | HelperName::RemoveElement => {
                 "\nimport (\n\t\"fmt\"\n\t\"slices\"\n)\n"
             }
-            HelperName::IsCharBoundary => "\nimport \"unicode/utf8\"\n",
+            HelperName::IsCharBoundary | HelperName::PopChar | HelperName::RemoveChar => {
+                "\nimport \"unicode/utf8\"\n"
+            }
             HelperName::RepeatText => "\nimport (\n\t\"math\"\n\t\"strings\"\n)\n",
-            HelperName::PopChar => "\nimport \"unicode/utf8\"\n",
-            HelperName::RemoveChar => "\nimport \"unicode/utf8\"\n",
             _ => "",
         }
     }
