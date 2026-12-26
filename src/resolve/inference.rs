@@ -2001,7 +2001,7 @@ impl<'a> Inference<'a> {
                 kind: Kind::Byte(*value),
             }),
             syntax::Kind::Text(value) => Ok(Expr {
-                ty: self.unknowns.text(line),
+                ty: self.unknowns.reference(line, Inferred::Value(Value::Str)),
                 kind: Kind::Text(value.clone()),
             }),
             syntax::Kind::Tuple(sources) => self.tuple(line, sources, expected, Self::typed),

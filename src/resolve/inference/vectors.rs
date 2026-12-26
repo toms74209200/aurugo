@@ -99,7 +99,7 @@ impl Inference<'_> {
                 (Reading::Alone(reading::Alone::ConcatTexts), Value::String)
             }
             ("join", [separator], Value::Str | Value::String) => {
-                let text = self.unknowns.text(line);
+                let text = self.unknowns.reference(line, Inferred::Value(Value::Str));
                 let separator = self.typed(separator, text)?;
                 let method = Reading::With(reading::With::JoinTexts, Box::new(separator));
                 (method, Value::String)

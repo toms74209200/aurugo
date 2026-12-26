@@ -274,7 +274,7 @@ impl<'a> Inference<'a> {
             (_, "clone", []) => return Ok(self.cloned(line, receiver).into()),
             (Value::String, "push_str", [text]) => {
                 let place = changed(self, receiver)?;
-                let expected = self.unknowns.text(line);
+                let expected = self.unknowns.reference(line, Inferred::Value(Value::Str));
                 let change = Statement::Calculate {
                     place,
                     ty: Inferred::Value(value),

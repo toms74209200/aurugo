@@ -949,7 +949,7 @@ impl Inference<'_> {
             alternated.floats.push(floats);
         }
         let ty = match value {
-            Value::Str => self.unknowns.text(line),
+            Value::Str => self.unknowns.reference(line, Inferred::Value(Value::Str)),
             value => Inferred::Value(value),
         };
         self.coerce(line, ty, expected)?;

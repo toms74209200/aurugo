@@ -255,10 +255,6 @@ impl<'a> Unknowns<'a> {
         Inferred::Reference(self.slot(origin, Some(to)))
     }
 
-    pub(crate) fn text(&mut self, line: usize) -> Inferred {
-        self.reference(line, Inferred::Value(Value::Str))
-    }
-
     pub(crate) fn mutable_reference(&mut self, line: usize, to: Inferred) -> Slot {
         let origin = Origin { line, of: "&mut" };
         self.slot(origin, Some(to))
@@ -1191,7 +1187,7 @@ mod tests {
                     .unwrap();
                 slot
             });
-            let text = unknowns.text(line);
+            let text = unknowns.reference(line, Inferred::Value(Value::Str));
             unknowns
                 .equate(Inferred::Value(Value::Open(innermost)), text)
                 .unwrap();

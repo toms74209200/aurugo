@@ -222,7 +222,9 @@ impl Inference<'_> {
         let (_, operand) = self.unknowns.behind(right);
         match (operator, left_side, operand) {
             (_, Value::String, _) => {
-                let text = self.unknowns.text(line_of_right);
+                let text = self
+                    .unknowns
+                    .reference(line_of_right, Inferred::Value(Value::Str));
                 self.coerce(line_of_right, right, text)
             }
             (Arithmetic::Shift(_), _, Value::Integer(_) | Value::OpenInteger(_)) => Ok(()),

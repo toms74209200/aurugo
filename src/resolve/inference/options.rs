@@ -38,7 +38,7 @@ impl<'a> Inference<'a> {
             derived,
             ty: shown,
         });
-        let text = self.unknowns.text(line);
+        let text = self.unknowns.reference(line, Inferred::Value(Value::Str));
         let message = message.map(|message| self.typed(message, text));
         Ok(Kind::Unwrapped {
             side,
@@ -87,7 +87,7 @@ impl<'a> Inference<'a> {
                 (Returned::Value(value), kind)
             }
             ("expect", [message], _) => {
-                let text = self.unknowns.text(line);
+                let text = self.unknowns.reference(line, Inferred::Value(Value::Str));
                 let kind = Kind::ExtractedWith {
                     extraction: ExtractionWith::ExpectOption,
                     receiver,
@@ -122,7 +122,8 @@ impl<'a> Inference<'a> {
                 (returned, Kind::Borrow(receiver))
             }
             ("as_deref", [], Inferred::Value(Value::String)) => {
-                let returned = Returned::OptionOf(self.unknowns.text(line));
+                let returned =
+                    Returned::OptionOf(self.unknowns.reference(line, Inferred::Value(Value::Str)));
                 (returned, Kind::Borrow(receiver))
             }
             ("as_deref", [], Inferred::Value(Value::Vec(element))) => {
