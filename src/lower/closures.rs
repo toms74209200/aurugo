@@ -402,17 +402,13 @@ mod tests {
                 "(o: Option<u8>)",
                 "match o { Some(mut x) if { let g = move || x; g() > 1 } => { x = 2; } _ => {} }",
                 "var option Option[uint8] = o
-                        var value bool
+                        var matched bool
                         if option.some {
-                            {
-                                var x uint8 = option.value
-                                var g func() uint8 = func() uint8 { return x }
-                                value = g() > 1
-                            }
-                        } else {
-                            value = false
+                            var x uint8 = option.value
+                            var g func() uint8 = func() uint8 { return x }
+                            matched = g() > 1
                         }
-                        if value {
+                        if matched {
                             var x uint8 = option.value
                             _ = x
                             x = 2
@@ -716,17 +712,15 @@ mod tests {
                 "(mut n: u8, o: Option<u8>)",
                 "match o { Some(a) if q(move || { n += a; n }) > 1 => {} _ => {} }",
                 "var option Option[uint8] = o
-                        var value bool
+                        var matched bool
                         if option.some {
                             var n2 uint8 = n
-                            value = Q(func() uint8 {
+                            matched = Q(func() uint8 {
                                 n2 = add(n2, option.value)
                                 return n2
                             }) > 1
-                        } else {
-                            value = false
                         }
-                        if value {
+                        if matched {
                         }",
             ),
             (

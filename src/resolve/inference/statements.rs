@@ -138,7 +138,7 @@ impl Evaluated {
                 end: End::Unit,
             },
             End::Never => Evaluated {
-                statements: vec![Statement::Control(control)],
+                statements: vec![Statement::Leaving(control)],
                 end: End::Never,
             },
         }

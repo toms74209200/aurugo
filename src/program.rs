@@ -585,6 +585,7 @@ pub(crate) enum Statement<T, I = Integer> {
     Evaluate(Expr<T, I>),
     Call(Call<T, I>),
     Control(Control<T, I>),
+    Leaving(Control<T, I>),
     Return(Option<Expr<T, I>>),
     Assign {
         place: Place<T, I>,
@@ -1318,7 +1319,7 @@ impl<T, I> Statement<T, I> {
                 otherwise.fold(matched.value.fold(start, add), add)
             }
             Statement::Call(call) => call.fold(start, add),
-            Statement::Control(control) => control.fold(start, add),
+            Statement::Control(control) | Statement::Leaving(control) => control.fold(start, add),
             Statement::Continue(_) | Statement::Impossible => start,
             Statement::Print { message, .. } | Statement::Panic(message) => {
                 message.fold(start, add)
@@ -1359,6 +1360,7 @@ impl<T, I> Statement<T, I> {
             Statement::Evaluate(value) => Statement::Evaluate(value.map(ty, integer, read)),
             Statement::Call(call) => Statement::Call(call.map(ty, integer, read)),
             Statement::Control(control) => Statement::Control(control.map(ty, integer, read)),
+            Statement::Leaving(control) => Statement::Leaving(control.map(ty, integer, read)),
             Statement::Return(value) => {
                 Statement::Return(value.map(|value| value.map(ty, integer, read)))
             }

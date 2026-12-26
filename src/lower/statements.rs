@@ -184,6 +184,7 @@ impl Lowering<'_, '_> {
                 called.collect()
             }
             Statement::Control(control) => self.control(control, &Destination::Discard),
+            Statement::Leaving(control) => self.control(control, &Destination::Return),
             Statement::Assign { place, value } => self.assign(place, value),
             Statement::Calculate {
                 place,
@@ -242,6 +243,20 @@ impl Lowering<'_, '_> {
         }
     }
 
+    pub(super) fn inside_braces(
+        &mut self,
+        source: &Expr<Type>,
+        destination: &Destination,
+    ) -> Vec<go::Statement> {
+        if let Kind::Control(Control::Block(block)) = &source.kind {
+            return self.body(block, destination);
+        }
+        let outside = self.scope.enter();
+        let delivered = self.deliver(source, destination);
+        self.scope.leave(outside);
+        delivered
+    }
+
     pub(super) fn deliver(
         &mut self,
         source: &Expr<Type>,
@@ -255,15 +270,7 @@ impl Lowering<'_, '_> {
                 right,
             } if form(right) > Form::Expression => {
                 let Lifted { before, value } = self.value(left);
-                let right = match &right.kind {
-                    Kind::Control(Control::Block(block)) => self.body(block, destination),
-                    _ => {
-                        let outside = self.scope.enter();
-                        let right = self.deliver(right, destination);
-                        self.scope.leave(outside);
-                        right
-                    }
-                };
+                let right = self.inside_braces(right, destination);
                 let skipped =
                     |value| vec![destination.receive(go::Expr::Bool(value), go::Type::Bool)];
                 let (then, otherwise) = match operator {
