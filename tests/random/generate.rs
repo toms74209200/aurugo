@@ -1103,10 +1103,11 @@ enum Feature {
     Evaluations,
     Constants,
     VectorMethods,
+    Parts,
 }
 
 impl Feature {
-    const ALL: [Feature; 21] = [
+    const ALL: [Feature; 22] = [
         Feature::Scopes,
         Feature::LibraryNames,
         Feature::ChosenImpls,
@@ -1128,8 +1129,30 @@ impl Feature {
         Feature::Evaluations,
         Feature::Constants,
         Feature::VectorMethods,
+        Feature::Parts,
     ];
 }
+
+struct Bounds {
+    low: [&'static str; 3],
+    high: [&'static str; 3],
+    last: &'static str,
+    rare: [&'static str; 4],
+}
+
+const ENDS_OF_VECTOR: Bounds = Bounds {
+    low: ["0", "len / 2", "len / 3"],
+    high: ["len", "(len + 1) / 2", "len - len / 3"],
+    last: "(len.max(1) - 1)",
+    rare: ["len + 1", "start as usize", "usize::MAX", "len"],
+};
+
+const ENDS_OF_TEXT: Bounds = Bounds {
+    low: ["0", "1", "size - 1"],
+    high: ["size", "size - 1", "size"],
+    last: "(size - 1)",
+    rare: ["size + 1", "start as usize", "usize::MAX", "size / 2"],
+};
 
 #[derive(Clone, Copy)]
 enum Element {
@@ -3636,6 +3659,7 @@ impl Generator {
             Feature::Evaluations => self.evaluated_beside_changes(scope),
             Feature::Constants => self.matched_with_constants(),
             Feature::VectorMethods => self.changed_vectors(scope),
+            Feature::Parts => self.cut_values(scope),
         }
     }
 
@@ -3773,6 +3797,167 @@ impl Generator {
             },
         };
         format!("let len = {place}.len(); {step}")
+    }
+
+    fn cut_values(&mut self, scope: &Scope) -> String {
+        let start = variables(scope, Type::U8).pop().unwrap_or("3u8");
+        let element = self.one_of(&Element::ALL);
+        let values = [(); 9].map(|()| self.element_of_vector(element));
+        let [
+            first,
+            second,
+            third,
+            fourth,
+            fifth,
+            sixth,
+            seventh,
+            eighth,
+            ninth,
+        ] = values;
+        let steps = (0..4 + self.below(6)).map(|_| {
+            let step = match self.below(3) {
+                0 => self.step_of_parts_of_texts(),
+                _ => self.step_of_parts(element),
+            };
+            self.calls += 1;
+            let call = self.calls;
+            format!(
+                "{step} trace_owned({call}, format!(\"{{first:?}} {{second:?}} {{rows:?}} {{text:?}}\"));"
+            )
+        });
+        let steps: Vec<String> = steps.collect();
+        let written = element.in_rust();
+        let text = self.one_of(&TEXTS);
+        format!(
+            "{{ let start = {start}; let mut text = \"a\".to_string() + {text} + \"b\"; \
+             let mut first: Vec<{written}> = vec![{first}, {second}, {third}, {fourth}]; \
+             let mut second: Vec<{written}> = Vec::with_capacity(8); second.push({fifth}); \
+             second.push({sixth}); second.push({seventh}); second.truncate(2); \
+             let mut rows: Vec<Vec<{written}>> = vec![vec![{eighth}, {ninth}], vec![]]; {} }}",
+            steps.join(" ")
+        )
+    }
+
+    fn traced_usize(&mut self, value: &str) -> String {
+        self.calls += 1;
+        let call = self.calls;
+        match self.below(3) {
+            0 => format!("trace_usize({call}, {value})"),
+            _ => value.to_string(),
+        }
+    }
+
+    fn range_of_part(&mut self, bounds: &Bounds) -> String {
+        let rare = self.one_of(&bounds.rare);
+        let low = match self.below(40) {
+            0 => rare,
+            _ => self.one_of(&bounds.low),
+        };
+        let high = match self.below(40) {
+            0 => rare,
+            _ => self.one_of(&bounds.high),
+        };
+        let [low, high, last] = [low, high, bounds.last].map(|end| self.traced_usize(end));
+        match self.below(6) {
+            0 => "..".to_string(),
+            1 => format!("{low}.."),
+            2 => format!("..{high}"),
+            3 => format!("..={last}"),
+            4 => format!("{low}..{high}"),
+            _ => format!("{low}..={last}"),
+        }
+    }
+
+    fn step_of_parts(&mut self, element: Element) -> String {
+        let row = self.below(2);
+        let traced = format!("rows[{}]", self.traced_usize(&row.to_string()));
+        let places = self.shuffled(&["first", "second", traced.as_str()]);
+        let [place, other] = [places[0], places[1]];
+        let name = self.one_of(&["first", "second"]);
+        let [range, more] = [(); 2].map(|()| self.range_of_part(&ENDS_OF_VECTOR));
+        let within = match self.below(5) {
+            0 => range.clone(),
+            _ => "..".to_string(),
+        };
+        let low = self.traced_usize("len / 2");
+        let last = self.traced_usize("(len - 1)");
+        let zero = self.traced_usize("0");
+        let row = self.traced_usize(&row.to_string());
+        let value = self.element_of_vector(element);
+        self.calls += 1;
+        let call = self.calls;
+        let step = match self.below(20) {
+            0 | 1 => format!("trace_owned({call}, format!(\"{{:?}}\", &{place}[{range}]));"),
+            2 => format!(
+                "trace_owned({call}, format!(\"{{:?}} {{:?}} {{:?}}\", {place}[{range}].first(), \
+                 {place}[{low}..].last(), {place}[{low}..].get({zero})));"
+            ),
+            3 => format!(
+                "let mut part = {place}[{range}].to_vec(); part.push({value}); \
+                 trace_owned({call}, format!(\"{{part:?}}\"));"
+            ),
+            4 | 5 => format!("{place}[{range}].reverse();"),
+            6 => format!(
+                "if len > 0 {{ {place}[{low}..].swap({zero}, {}); {place}[..={last}].swap({zero}, {last}); }}",
+                self.traced_usize("(len - 1 - len / 2)")
+            ),
+            7 => format!("if len > 0 {{ {place}[{low}..][{zero}] = {value}; }}"),
+            8 => format!("if len > 0 {{ {place}[{within}][..={last}][{last}] = {value}; }}"),
+            9 => format!("rows[{row}..][{zero}].push({value});"),
+            10 => {
+                format!("rows[..={row}][{row}].insert({zero}, {value}); rows[{row}..].reverse();")
+            }
+            11 => format!("trace_bool({call}, {place}[{range}] == {other}[..]);"),
+            12 => format!(
+                "for value in &{place}[{range}] {{ trace_owned({call}, format!(\"{{value:?}}\")); }}"
+            ),
+            13 => format!(
+                "let mut rest = &{place}[{range}]; while !rest.is_empty() {{ \
+                 trace_usize({call}, rest.len()); rest = &rest[1..]; }}"
+            ),
+            14 => format!(
+                "trace_owned({call}, format!(\"{{:?}} {{}}\", &{place}[..len][{low}..][{within}], \
+                 {other}[{zero}..].len()));"
+            ),
+            15 => format!(
+                "let len = {other}.len(); {place}.extend_from_slice(&{other}[{more}]); {place}.truncate(6); {place}.push({value});"
+            ),
+            16 => format!("{name} = rows[{zero}][{within}].to_vec(); {name}.push({value});"),
+            17 => format!(
+                "let part = if len > trace_usize({call}, 1) {{ &{place}[{range}] }} else {{ &{other}[..] }}; \
+                 trace_bool({call}, part.contains(&{value}));"
+            ),
+            18 => format!(
+                "trace_owned({call}, format!(\"{{:?}}\", ({place}[{range}].len(), trace_usize({call}, 7), \
+                 {place}[{low}..].is_empty())));"
+            ),
+            _ => format!("rows = rows[{zero}..=1].to_vec(); rows[..{zero} + 1][0].push({value});"),
+        };
+        format!("let len = {place}.len(); {step}")
+    }
+
+    fn step_of_parts_of_texts(&mut self) -> String {
+        let [range, more] = [(); 2].map(|()| self.range_of_part(&ENDS_OF_TEXT));
+        let word = self.one_of(&TEXTS);
+        self.calls += 1;
+        let call = self.calls;
+        let step = match self.below(7) {
+            0 => format!("trace_owned({call}, text[{range}].to_string());"),
+            1 => format!(
+                "trace_owned({call}, format!(\"{{}} {{:?}}\", &text[{range}], &text[{more}]));"
+            ),
+            2 => format!("trace_bool({call}, text[{range}] == text[{more}]);"),
+            3 => format!("trace_bool({call}, &text[{range}] < {word});"),
+            4 => format!("text = \"a\".to_string() + &text[{range}] + {word} + \"b\";"),
+            5 => format!(
+                "let kept = text[{range}].to_string(); text.push_str({word}); text.push('b'); \
+                 trace_owned({call}, kept);"
+            ),
+            _ => format!(
+                "trace_usize({call}, match &text[{range}] {{ \"a\" => 1, \"b\" | \"ab\" => 2, part => part.len() }});"
+            ),
+        };
+        format!("let size = text.len(); {step}")
     }
 
     fn matched_with_constants(&mut self) -> String {
