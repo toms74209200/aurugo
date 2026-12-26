@@ -27,6 +27,7 @@ pub(super) enum NamedItem {
 
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum LibraryFunction {
+    Arguments,
     Exit,
 }
 
@@ -79,15 +80,18 @@ const OF_TYPES_WITH_VALUES: [Namespace; 2] = [Namespace::Types, Namespace::Value
 
 const CRATES: &str = "";
 const STD: &str = "std";
-const LIBRARY_FUNCTIONS: [(&str, &str, LibraryFunction); 1] =
-    [("std::process", "exit", LibraryFunction::Exit)];
-const LIBRARY: [(&str, &[&str]); 15] = [
+const LIBRARY_FUNCTIONS: [(&str, &str, LibraryFunction); 2] = [
+    ("std::env", "args", LibraryFunction::Arguments),
+    ("std::process", "exit", LibraryFunction::Exit),
+];
+const LIBRARY: [(&str, &[&str]); 16] = [
     ("std::boxed", &["Box"]),
     ("std::clone", &["Clone"]),
     ("std::cmp", &["Eq", "Ord", "PartialEq", "PartialOrd"]),
     ("std::collections", &["HashMap"]),
     ("std::convert", &["From"]),
     ("std::default", &["Default"]),
+    ("std::env", &[]),
     ("std::fmt", &["Debug"]),
     ("std::hash", &["Hash"]),
     ("std::marker", &["Copy", "Send", "Sized", "Sync"]),

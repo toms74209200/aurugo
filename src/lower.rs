@@ -594,6 +594,7 @@ fn form(source: &Expr<Type>) -> Form {
         | Kind::Text(_)
         | Kind::Unit(_)
         | Kind::EmptyMap
+        | Kind::Arguments
         | Kind::Default(_) => Form::Expression,
         Kind::Local(_) => form_by_effect(&source.ty),
         Kind::MutableBorrow(Lent::Place(place)) => form_of_place(place),
@@ -1398,6 +1399,7 @@ impl Lowering<'_, '_> {
             Kind::Control(_) | Kind::Taking { .. } => self.held(source),
             Kind::Call(call) if is_changing(call) => self.held(source),
             Kind::Closure(closure) => self.closure(closure),
+            Kind::Arguments => plain(self.helped(HelperName::ProgramArgs, None, Vec::new())),
             Kind::Iterated(source) => {
                 let Lifted { before, value } = self.value(source);
                 let value = self.helped(HelperName::IterSlice, None, vec![value]);

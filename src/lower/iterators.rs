@@ -66,6 +66,45 @@ mod tests {
     use crate::resolve::resolve;
 
     #[test]
+    fn when_value_with_arguments_of_the_program_then_returns_an_iterator_over_them() {
+        let cases = [
+            (
+                "std::env::args().collect()",
+                "return collectIter(programArgs())",
+            ),
+            (
+                "let a: Vec<String> = env::args().collect(); a",
+                "var a []string = collectIter(programArgs())\nreturn a",
+            ),
+            (
+                "args().filter(|a| a.len() == 1).collect::<Vec<String>>()",
+                "return collectIter(filterIter(programArgs(), func(a string) bool { return uint(len(a)) == 1 }))",
+            ),
+            (
+                "let mut a = args(); a.next(); vec![a.next().unwrap()]",
+                "var a Iterator[string] = programArgs()\na.Next()\nreturn []string{unwrapOption(a.Next())}",
+            ),
+            (
+                "for a in args() { print!(\"{a}\"); } vec![]",
+                "for a := range valuesOf(programArgs()) {\nfmt.Print(a)\n}\nreturn []string{}",
+            ),
+        ];
+        for (body, expected) in cases {
+            let source =
+                format!("use std::env::{{self, args}}; fn f() -> Vec<String> {{ {body} }}");
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
+            let package = format!("p{}", RandomState::new().hash_one("package"));
+            let package: PackageName = package.parse().unwrap();
+            let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
+            let lines = file.lines().skip_while(|line| !line.starts_with("func F("));
+            let lines = lines.skip(1).take_while(|line| *line != "}");
+            let found: Vec<&str> = lines.map(str::trim).collect();
+            let expected: Vec<&str> = expected.lines().collect();
+            assert_eq!(found, expected, "{body}");
+        }
+    }
+
+    #[test]
     fn when_lower_with_chain_then_returns_a_helper_for_each_part() {
         let cases = [
             (

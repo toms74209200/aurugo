@@ -294,6 +294,7 @@ names_of_go!(
         FormatDecimals "formatDecimals",
         CheckedWidth "checkedWidth",
         ValuesOf "valuesOf",
+        ProgramArgs "programArgs",
         IterSlice "iterSlice",
         MapIter "mapIter",
         FilterIter "filterIter",
@@ -394,6 +395,7 @@ impl HelperName {
             | HelperName::FormatDecimals
             | HelperName::CheckedWidth
             | HelperName::ValuesOf
+            | HelperName::ProgramArgs
             | HelperName::IterSlice
             | HelperName::MapIter
             | HelperName::FilterIter
@@ -431,6 +433,7 @@ impl HelperName {
             HelperName::DebugExitCode => &[HelperName::DebugValues, HelperName::DebugInteger],
             HelperName::DebugOptions | HelperName::DebugResults => &[HelperName::DebugValues],
             HelperName::EscapeChar => &[HelperName::EscapedRunes],
+            HelperName::ProgramArgs => &[HelperName::MapIter, HelperName::IterSlice],
             HelperName::Add
             | HelperName::Sub
             | HelperName::Mul

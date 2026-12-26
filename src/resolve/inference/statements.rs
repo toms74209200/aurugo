@@ -894,19 +894,28 @@ impl<'a> Inference<'a> {
                 let target = (CalledFunction::Function(function), None);
                 self.called_with(line, called, target, arguments)
             }
-            ByPath::Library(LibraryFunction::Exit) => {
-                let [status] = arguments else {
+            ByPath::Library(function) => match (function, arguments) {
+                (LibraryFunction::Arguments, []) => {
+                    let text = Inferred::Value(Value::String);
+                    let ty = self.unknowns.iterator(line, text, &[]);
+                    let kind = Kind::Arguments;
+                    Ok(Expr { ty, kind }.into())
+                }
+                (LibraryFunction::Exit, [status]) => {
+                    let i32 = Value::Integer(Integer::I32);
+                    let status = self.typed(status, Inferred::Value(i32))?;
+                    Ok(Evaluated {
+                        statements: vec![Statement::Exit(status)],
+                        end: End::Never,
+                    })
+                }
+                (LibraryFunction::Arguments | LibraryFunction::Exit, _) => {
                     let construct = "number of arguments for";
                     let name = called.name.text.clone();
                     let reason = Reason::Meaning { construct, name };
-                    return Err(Error { line, reason });
-                };
-                let status = self.typed(status, Inferred::Value(Value::Integer(Integer::I32)))?;
-                Ok(Evaluated {
-                    statements: vec![Statement::Exit(status)],
-                    end: End::Never,
-                })
-            }
+                    Err(Error { line, reason })
+                }
+            },
             ByPath::OfType(id, functions, of) => {
                 let item = self.types().item(&of.name);
                 let written = self.written((&item, &of.name), &of.arguments)?;
@@ -1292,20 +1301,21 @@ mod tests {
     }
 
     #[test]
-    fn when_called_by_path_with_wrong_status_for_exit_then_returns_its_line() {
-        let number = || Reason::Meaning {
+    fn when_called_by_path_with_wrong_arguments_for_the_library_then_returns_its_line() {
+        let number = |name: &str| Reason::Meaning {
             construct: "number of arguments for",
-            name: "exit".to_string(),
+            name: name.to_string(),
         };
         let cases = [
-            ("()", 1, number()),
-            ("(1, 2)", 1, number()),
-            ("(\ntrue)", 2, Reason::Types),
+            ("std::process::exit()", 1, number("exit")),
+            ("std::process::exit(1, 2)", 1, number("exit")),
+            ("std::process::exit(\ntrue)", 2, Reason::Types),
+            ("std::env::args(1)", 1, number("args")),
         ];
-        for (arguments, line, reason) in cases {
-            let source = format!("fn f() {{ std::process::exit{arguments} }}");
+        for (call, line, reason) in cases {
+            let source = format!("fn f() {{ {call}; }}");
             let error = resolve(&parse(0, &source).unwrap().items.into()).unwrap_err();
-            assert_eq!(error, Error { line, reason }, "{arguments}");
+            assert_eq!(error, Error { line, reason }, "{call}");
         }
     }
 

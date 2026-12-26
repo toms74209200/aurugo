@@ -910,6 +910,7 @@ pub(crate) enum Kind<T, I = Integer> {
     },
     Control(Control<T, I>),
     Closure(Closure<T, I>),
+    Arguments,
     Iterated(Box<Expr<T, I>>),
     Adapted {
         iterator: Box<Expr<T, I>>,
@@ -1819,6 +1820,7 @@ impl<T, I> Expr<T, I> {
             | Kind::Local(_)
             | Kind::Unit(_)
             | Kind::EmptyMap
+            | Kind::Arguments
             | Kind::Default(_) => found,
             Kind::IntegerMethod {
                 receiver, method, ..
@@ -2138,6 +2140,7 @@ impl<T, I> Expr<T, I> {
                 }
             }
             Kind::Control(control) => Kind::Control(control.map(ty, integer, read)),
+            Kind::Arguments => Kind::Arguments,
             Kind::Iterated(source) => Kind::Iterated(Box::new(source.map(ty, integer, read))),
             Kind::Adapted { iterator, adapter } => Kind::Adapted {
                 iterator: Box::new(iterator.map(ty, integer, read)),

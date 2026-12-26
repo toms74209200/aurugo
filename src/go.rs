@@ -1199,6 +1199,7 @@ impl HelperName {
             HelperName::Clamp => "\nimport \"fmt\"\n",
             HelperName::FormatDecimals => "\nimport \"strconv\"\n",
             HelperName::ValuesOf => "\nimport \"iter\"\n",
+            HelperName::ProgramArgs => "\nimport (\n\t\"fmt\"\n\t\"os\"\n\t\"unicode/utf8\"\n)\n",
             HelperName::DebugFormat => "\nimport (\n\t\"cmp\"\n\t\"strings\"\n)\n",
             HelperName::DebugBool | HelperName::DebugInteger => "\nimport \"fmt\"\n",
             HelperName::DebugFloat => "\nimport (\n\t\"fmt\"\n\t\"math\"\n\t\"strings\"\n)\n",
@@ -1978,6 +1979,17 @@ func (f debugFormat) joined(start string, parts []string, end string) string {
 		for next := it.Next(); next.some && yield(next.value); next = it.Next() {
 		}
 	}
+}"#,
+            ),
+            HelperName::ProgramArgs => (
+                "returns an iterator over the arguments of the program, which panics at one that is not UTF-8.",
+                r#"() Iterator[string] {
+	return mapIter(iterSlice(os.Args), func(arg string) string {
+		if !utf8.ValidString(arg) {
+			panic(fmt.Sprintf("called `Result::unwrap()` on an `Err` value: %q", arg))
+		}
+		return arg
+	})
 }"#,
             ),
             HelperName::IterSlice => (
@@ -5159,6 +5171,7 @@ func F() {
             (HelperName::FormatDecimals, "formatDecimals"),
             (HelperName::CheckedWidth, "checkedWidth"),
             (HelperName::ValuesOf, "valuesOf"),
+            (HelperName::ProgramArgs, "programArgs"),
             (HelperName::IterSlice, "iterSlice"),
             (HelperName::MapIter, "mapIter"),
             (HelperName::FilterIter, "filterIter"),
