@@ -1,5 +1,4 @@
 use crate::at_least_one::AtLeastOne;
-use crate::resolve::inference::matching::only;
 use crate::syntax::{Fields, Listed, Pattern, PatternForm};
 
 pub(super) fn leaves(alternatives: &AtLeastOne<Pattern>) -> AtLeastOne<Pattern> {
@@ -20,7 +19,7 @@ fn leaves_of(pattern: &Pattern) -> AtLeastOne<Pattern> {
         | PatternForm::Path {
             fields: Fields::Unit,
             ..
-        } => only(pattern.form.clone()),
+        } => AtLeastOne::only(pattern.form.clone()),
         PatternForm::Grouped(alternatives) => return leaves(alternatives),
         PatternForm::Captured {
             capture,
@@ -38,22 +37,25 @@ fn leaves_of(pattern: &Pattern) -> AtLeastOne<Pattern> {
             leaves_of(inside).map(|inside| PatternForm::MutableReference(Box::new(inside)))
         }
         PatternForm::Tuple(written) => {
-            in_every_field(written, |inside| leaves(inside).map(only)).map(PatternForm::Tuple)
+            in_every_field(written, |inside| leaves(inside).map(AtLeastOne::only))
+                .map(PatternForm::Tuple)
         }
         PatternForm::Path {
             path,
             fields: Fields::Tuple(written),
-        } => in_every_field(written, |inside| leaves(inside).map(only)).map(|written| {
-            let path = path.clone();
-            let fields = Fields::Tuple(written);
-            PatternForm::Path { path, fields }
-        }),
+        } => {
+            in_every_field(written, |inside| leaves(inside).map(AtLeastOne::only)).map(|written| {
+                let path = path.clone();
+                let fields = Fields::Tuple(written);
+                PatternForm::Path { path, fields }
+            })
+        }
         PatternForm::Path {
             path,
             fields: Fields::Named(written),
         } => {
             let written = in_every_field(written, |(name, inside)| {
-                leaves(inside).map(|leaf| (name.clone(), only(leaf)))
+                leaves(inside).map(|leaf| (name.clone(), AtLeastOne::only(leaf)))
             });
             written.map(|written| {
                 let path = path.clone();
@@ -69,18 +71,20 @@ fn in_every_field<F: Clone>(
     written: &[Listed<F>],
     leaves: impl Fn(&F) -> AtLeastOne<F>,
 ) -> AtLeastOne<Vec<Listed<F>>> {
-    written.iter().fold(only(Vec::new()), |before, listed| {
-        let next = match listed {
-            Listed::Field(field) => leaves(field).map(Listed::Field),
-            Listed::Rest => only(Listed::Rest),
-        };
-        let followed = before.map(|before| {
-            let next = next.borrowed();
-            next.map(|next| before.iter().chain([next]).cloned().collect())
-        });
-        let more = followed.more.into_iter();
-        more.fold(followed.first, AtLeastOne::followed_by)
-    })
+    written
+        .iter()
+        .fold(AtLeastOne::only(Vec::new()), |before, listed| {
+            let next = match listed {
+                Listed::Field(field) => leaves(field).map(Listed::Field),
+                Listed::Rest => AtLeastOne::only(Listed::Rest),
+            };
+            let followed = before.map(|before| {
+                let next = next.borrowed();
+                next.map(|next| before.iter().chain([next]).cloned().collect())
+            });
+            let more = followed.more.into_iter();
+            more.fold(followed.first, AtLeastOne::followed_by)
+        })
 }
 
 #[cfg(test)]
@@ -134,7 +138,7 @@ mod tests {
                 let parameters = functions.next().unwrap().item.signature.parameters;
                 parameters.into_iter().next().unwrap().pattern
             });
-            let form = PatternForm::Grouped(Box::new(leaves(&only(found))));
+            let form = PatternForm::Grouped(Box::new(leaves(&AtLeastOne::only(found))));
             assert_eq!(form, expected.form, "{written}");
         }
     }

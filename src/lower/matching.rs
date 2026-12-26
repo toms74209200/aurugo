@@ -304,7 +304,7 @@ impl InPlace<'_> {
     fn conjuncts(&self) -> AtLeastOne<go::Expr> {
         match self.conditions.more.is_empty() {
             true => self.conditions.first.clone(),
-            false => only(joined(Logical::Or, self.alternatives())),
+            false => AtLeastOne::only(joined(Logical::Or, self.alternatives())),
         }
     }
 }
@@ -318,19 +318,14 @@ enum Way<'t> {
     },
 }
 
-fn only<T>(first: T) -> AtLeastOne<T> {
-    let more = Vec::new();
-    AtLeastOne { first, more }
-}
-
 pub(super) fn conjuncts(condition: go::Expr) -> AtLeastOne<go::Expr> {
     match condition {
         go::Expr::Binary {
             operator: Operator::Logical(Logical::And),
             left,
             right,
-        } => conjuncts(*left).followed_by(only(*right)),
-        condition => only(condition),
+        } => conjuncts(*left).followed_by(AtLeastOne::only(*right)),
+        condition => AtLeastOne::only(condition),
     }
 }
 
@@ -1953,13 +1948,13 @@ mod tests {
                 panic(\"unreachable\")",
             ),
             (
-                "(mut a: u8)",
-                "loop { match a { 1 if { a = 2; true } => break, 3 => continue, _ => a = 1 } }",
+                "(mut a: u8, mut n: u8)",
+                "loop { match a { 1 if { n = 2; true } => break, 3 => continue, _ => a = 1 } }",
                 "for {
                     var value uint8 = a
                     var matched bool
                     if value == 1 {
-                        a = 2
+                        n = 2
                         matched = true
                     }
                     if matched {

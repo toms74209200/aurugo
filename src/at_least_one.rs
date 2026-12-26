@@ -8,6 +8,11 @@ pub(crate) struct AtLeastOne<T> {
 }
 
 impl<T> AtLeastOne<T> {
+    pub(crate) fn only(first: T) -> Self {
+        let more = Vec::new();
+        AtLeastOne { first, more }
+    }
+
     pub(crate) fn new(items: impl IntoIterator<Item = T>) -> Option<Self> {
         let mut items = items.into_iter();
         let first = items.next()?;
@@ -93,6 +98,15 @@ mod tests {
         for (items, expected) in cases {
             assert_eq!(AtLeastOne::new(items), expected);
         }
+    }
+
+    #[test]
+    fn when_only_with_item_then_returns_it_without_more() {
+        let expected = AtLeastOne {
+            first: 1,
+            more: vec![],
+        };
+        assert_eq!(AtLeastOne::only(1), expected);
     }
 
     #[test]

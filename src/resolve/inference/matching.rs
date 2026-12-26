@@ -584,7 +584,7 @@ impl Inference<'_> {
             Repeats::Named => false,
         };
         if runs_once {
-            let tries = only(pattern);
+            let tries = AtLeastOne::only(pattern);
             return Ok(Alternatives::Guarded { tries, guard });
         }
         if let Some(line) = alternated.lines_of_zeros.get(1) {
@@ -599,7 +599,7 @@ impl Inference<'_> {
         let tried = tried.transposed()?;
         self.bound.truncate(bound);
         let more = tried.more.into_iter();
-        let tries = more.fold(only(tried.first), AtLeastOne::tried_before);
+        let tries = more.fold(AtLeastOne::only(tried.first), AtLeastOne::tried_before);
         Ok(Alternatives::Guarded { tries, guard })
     }
 
@@ -716,9 +716,9 @@ impl Inference<'_> {
                         let cases = Box::new(cases);
                         let parts = Case::Parts {
                             bindings: vec![whole],
-                            inside: only(Inside { path, cases }),
+                            inside: AtLeastOne::only(Inside { path, cases }),
                         };
-                        Pattern::Cases(only(parts))
+                        Pattern::Cases(AtLeastOne::only(parts))
                     }
                 });
             }
@@ -766,7 +766,9 @@ impl Inference<'_> {
                 let (bindings, inside) = self.fields_of(written, behind, outside)?;
                 return Ok(match AtLeastOne::new(inside) {
                     None => Pattern::Anything(bindings),
-                    Some(inside) => Pattern::Cases(only(Case::Parts { bindings, inside })),
+                    Some(inside) => {
+                        Pattern::Cases(AtLeastOne::only(Case::Parts { bindings, inside }))
+                    }
                 });
             }
             syntax::PatternForm::Bool(value) => {
@@ -823,7 +825,9 @@ impl Inference<'_> {
                             self.fields_of(written(&declared)?, behind, outside)?;
                         return Ok(match AtLeastOne::new(inside) {
                             None => Pattern::Anything(bindings),
-                            Some(inside) => Pattern::Cases(only(Case::Parts { bindings, inside })),
+                            Some(inside) => {
+                                Pattern::Cases(AtLeastOne::only(Case::Parts { bindings, inside }))
+                            }
                         });
                     }
                     OpenVariant::WithFields(name, declared) => {
@@ -872,7 +876,7 @@ impl Inference<'_> {
             alternated.lines_of_zeros.push(line);
         }
         self.coerce(line, Inferred::Value(value), expected)?;
-        Ok(Pattern::Cases(only(case)))
+        Ok(Pattern::Cases(AtLeastOne::only(case)))
     }
 
     fn holding(&self, value: Value) -> Holding {
@@ -1068,11 +1072,6 @@ impl Inference<'_> {
     }
 }
 
-pub(super) fn only<T>(first: T) -> AtLeastOne<T> {
-    let more = Vec::new();
-    AtLeastOne { first, more }
-}
-
 pub(super) type Written<'a, T = OpenField> = Vec<(&'a T, &'a AtLeastOne<syntax::Pattern>)>;
 
 pub(super) fn in_order<'a, T>(
@@ -1167,10 +1166,6 @@ mod tests {
             bindings: vec![],
             inside,
         };
-        let only = |first| AtLeastOne {
-            first,
-            more: vec![],
-        };
         let one = || integer(Sign::Positive, 1);
         let two = || integer(Sign::Positive, 2);
         let at_field = |text: &str| {
@@ -1181,22 +1176,34 @@ mod tests {
         };
         let field = |text, case| Inside {
             path: at_field(text),
-            cases: Box::new(only(case)),
+            cases: Box::new(AtLeastOne::only(case)),
         };
         let either = |first, second| AtLeastOne {
             first,
             more: vec![second],
         };
         let cases = [
-            ("i8", "1", only(one())),
-            ("i8", "-1i8", only(integer(Sign::Negative, 1))),
-            ("i8", "-0", only(integer(Sign::Positive, 0))),
+            ("i8", "1", AtLeastOne::only(one())),
+            ("i8", "-1i8", AtLeastOne::only(integer(Sign::Negative, 1))),
+            ("i8", "-0", AtLeastOne::only(integer(Sign::Positive, 0))),
             ("i8", "1 | 2", either(one(), two())),
-            ("i8", "1..=2", only(to(Some(at(1)), Limit::Included, at(2)))),
-            ("i8", "-0..2", only(to(Some(at(0)), Limit::Excluded, at(2)))),
-            ("i8", "..=2i8", only(to(None, Limit::Included, at(2)))),
+            (
+                "i8",
+                "1..=2",
+                AtLeastOne::only(to(Some(at(1)), Limit::Included, at(2))),
+            ),
+            (
+                "i8",
+                "-0..2",
+                AtLeastOne::only(to(Some(at(0)), Limit::Excluded, at(2))),
+            ),
+            (
+                "i8",
+                "..=2i8",
+                AtLeastOne::only(to(None, Limit::Included, at(2))),
+            ),
             ("&i8", "1..", {
-                only(Case::Range(Ends::Integers(Range::From(at(1)))))
+                AtLeastOne::only(Case::Range(Ends::Integers(Range::From(at(1)))))
             }),
             (
                 "char",
@@ -1204,38 +1211,46 @@ mod tests {
                 either(character('a'), character('\n')),
             ),
             ("char", "'a'..", {
-                only(Case::Range(Ends::Characters(Range::From('a'))))
+                AtLeastOne::only(Case::Range(Ends::Characters(Range::From('a'))))
             }),
-            ("bool", "true", only(bool(true))),
-            ("&str", "\"a\"", only(text("a"))),
-            ("U", "U::A", only(unit("UA"))),
-            ("U", "U::B()", only(unit("UB"))),
+            ("bool", "true", AtLeastOne::only(bool(true))),
+            ("&str", "\"a\"", AtLeastOne::only(text("a"))),
+            ("U", "U::A", AtLeastOne::only(unit("UA"))),
+            ("U", "U::B()", AtLeastOne::only(unit("UB"))),
             ("U", "U::A {} | U::B(..)", either(unit("UA"), unit("UB"))),
-            ("&U", "U::A", only(unit("UA"))),
-            ("E", "E::A", only(variant("EA", vec![]))),
-            ("E", "E::A(..)", only(variant("EA", vec![]))),
-            ("E", "E::B { .. }", only(variant("EB", vec![]))),
-            ("E", "E::B(_, _, _)", only(variant("EB", vec![]))),
-            ("E", "E::B(_, _ | 1, _)", only(variant("EB", vec![]))),
+            ("&U", "U::A", AtLeastOne::only(unit("UA"))),
+            ("E", "E::A", AtLeastOne::only(variant("EA", vec![]))),
+            ("E", "E::A(..)", AtLeastOne::only(variant("EA", vec![]))),
+            ("E", "E::B { .. }", AtLeastOne::only(variant("EB", vec![]))),
+            (
+                "E",
+                "E::B(_, _, _)",
+                AtLeastOne::only(variant("EB", vec![])),
+            ),
+            (
+                "E",
+                "E::B(_, _ | 1, _)",
+                AtLeastOne::only(variant("EB", vec![])),
+            ),
             ("&E", "E::B(1, _, _)", {
-                only(variant("EB", vec![field("Field0", one())]))
+                AtLeastOne::only(variant("EB", vec![field("Field0", one())]))
             }),
             ("E", "E::B(1, ..)", {
-                only(variant("EB", vec![field("Field0", one())]))
+                AtLeastOne::only(variant("EB", vec![field("Field0", one())]))
             }),
             ("E", "E::B(.., 1)", {
-                only(variant("EB", vec![field("Field2", one())]))
+                AtLeastOne::only(variant("EB", vec![field("Field2", one())]))
             }),
             ("E", "E::B(.., 1, _)", {
-                only(variant("EB", vec![field("Field1", one())]))
+                AtLeastOne::only(variant("EB", vec![field("Field1", one())]))
             }),
             ("E", "E::B(1, .., 2)", {
                 let inside = vec![field("Field0", one()), field("Field2", two())];
-                only(variant("EB", inside))
+                AtLeastOne::only(variant("EB", inside))
             }),
             ("E", "E::B(1, _, .., 2)", {
                 let inside = vec![field("Field0", one()), field("Field2", two())];
-                only(variant("EB", inside))
+                AtLeastOne::only(variant("EB", inside))
             }),
             ("E", "E::C { d: E::A, c: U::A | U::B }", {
                 let units = Inside {
@@ -1243,7 +1258,7 @@ mod tests {
                     cases: Box::new(either(unit("UA"), unit("UB"))),
                 };
                 let inside = vec![field("D", variant("EA", vec![])), units];
-                only(variant("EC", inside))
+                AtLeastOne::only(variant("EC", inside))
             }),
         ];
         for (ty, pattern, expected) in cases {
@@ -1661,7 +1676,7 @@ mod tests {
                 matches!(
                     &body.value.as_ref().unwrap().kind,
                     Kind::Control(Control::Match { arms, .. })
-                        if matches!(&arms[0].tried, Tried::Guarded { tries, .. } if *tries == only(bound))
+                        if matches!(&arms[0].tried, Tried::Guarded { tries, .. } if *tries == AtLeastOne::only(bound))
                 ),
                 "{arms}"
             );
@@ -1909,13 +1924,13 @@ mod tests {
             );
             let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
             let found = &program.functions[0].body.value.as_ref().unwrap().kind;
-            let is_guarded = matches!(
-                           found,
-                           Kind::Control(Control::Match { arms, .. })
-                               if matches!(&arms[..], [Arm { tried: Tried::Guarded { tries, .. }, .. }]
-            if tries.more.is_empty())
-                       );
-            assert!(is_guarded, "{arm}: {found:?}");
+            let is_expected = matches!(
+                found,
+                Kind::Control(Control::Match { arms, .. })
+                    if matches!(&arms[..], [Arm { tried: Tried::Guarded { tries, .. }, .. }]
+                        if tries.more.is_empty())
+            );
+            assert!(is_expected, "{arm}: {found:?}");
         }
     }
 
@@ -2196,25 +2211,31 @@ mod tests {
         };
         let named = |local, cases| Case::Parts {
             bindings: vec![binding(local)],
-            inside: only(Inside {
+            inside: AtLeastOne::only(Inside {
                 path: vec![],
                 cases: Box::new(cases),
             }),
         };
         let cases = [
-            ("b @ 1", Pattern::Cases(only(named(1, only(integer(1)))))),
+            (
+                "b @ 1",
+                Pattern::Cases(AtLeastOne::only(named(1, AtLeastOne::only(integer(1))))),
+            ),
             ("b @ (1 | 2)", {
                 let first = integer(1);
                 let more = vec![integer(2)];
-                Pattern::Cases(only(named(1, AtLeastOne { first, more })))
+                Pattern::Cases(AtLeastOne::only(named(1, AtLeastOne { first, more })))
             }),
             ("b @ 1 | b @ 2", {
-                let first = named(1, only(integer(1)));
-                let more = vec![named(1, only(integer(2)))];
+                let first = named(1, AtLeastOne::only(integer(1)));
+                let more = vec![named(1, AtLeastOne::only(integer(2)))];
                 Pattern::Cases(AtLeastOne { first, more })
             }),
             ("b @ c @ 1", {
-                Pattern::Cases(only(named(1, only(named(2, only(integer(1)))))))
+                Pattern::Cases(AtLeastOne::only(named(
+                    1,
+                    AtLeastOne::only(named(2, AtLeastOne::only(integer(1)))),
+                )))
             }),
             ("b @ _", Pattern::Anything(vec![binding(1)])),
             ("b @ c", Pattern::Anything(vec![binding(1), binding(2)])),
@@ -2234,7 +2255,7 @@ mod tests {
             let is_expected = matches!(
                 found,
                 Kind::Control(Control::Match { arms, .. })
-                    if matches!(&arms[0].tried, Tried::Guarded { tries, .. } if *tries == only(expected))
+                    if matches!(&arms[0].tried, Tried::Guarded { tries, .. } if *tries == AtLeastOne::only(expected))
             );
             assert!(is_expected, "{pattern}: {found:?}");
         }
