@@ -38,7 +38,9 @@ use crate::resolve::inference::postponed::{Assumed, Calculation, Compared, Compa
 use crate::resolve::inference::references::{Bound, dereference, unboxed};
 use crate::resolve::inference::statements::{Enclosing, End, Evaluated};
 use crate::resolve::inference::unsettled::Unsettled;
-use crate::resolve::names::{BlockNames, FreeFunction, NamedItem, Namespace, Scope};
+use crate::resolve::names::{
+    BlockNames, FreeFunction, LibraryFunction, NamedItem, Namespace, Scope,
+};
 use crate::resolve::unknowns::{
     Demand, Inferred, Mismatch, Origin, Slot, Slots, TupleSlots, Unknown, Unknowns, Unsolved,
     Value, Within,
@@ -229,6 +231,7 @@ fn str_method(name: &str) -> Option<(StrMethod, Value)> {
 
 enum ByPath<'a, 's> {
     Function(&'a DeclaredFunction),
+    Library(LibraryFunction),
     OfType(TypeId, AtLeastOne<&'a Associated>, &'s syntax::NamedType),
     OfParameter(ParameterId),
     OfTrait(TraitId, Option<&'s syntax::Type>),
@@ -776,7 +779,10 @@ impl<'a> Inference<'a> {
                         let meant = Meant::Constructor(constructor);
                         (NamedItem::Library(library), name, meant)
                     }
-                    NamedItem::Module(_) | NamedItem::Trait(_) | NamedItem::Function(_) => {
+                    NamedItem::Module(_)
+                    | NamedItem::Trait(_)
+                    | NamedItem::Function(_)
+                    | NamedItem::LibraryFunction(_) => {
                         return Ok(None);
                     }
                 };
@@ -845,6 +851,10 @@ impl<'a> Inference<'a> {
         let syntax::Fields::Tuple(arguments) = fields else {
             return None;
         };
+        let named = self.types().named(Namespace::Values, &path.segments());
+        if let NamedItem::LibraryFunction(function) = named {
+            return Some((ByPath::Library(function), arguments));
+        }
         let name = path.last.name.text.as_str();
         let reached = match self.types().target(Namespace::Values, path) {
             PathTarget::Item(NamedItem::Function(FreeFunction(index))) => {

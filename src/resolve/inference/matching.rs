@@ -656,7 +656,10 @@ impl Inference<'_> {
                 let is_case = match self.types().named(Namespace::Values, &[name]) {
                     NamedItem::Library(library) => Constructor::new(&library).is_some(),
                     NamedItem::Variant(..) | NamedItem::Defined(_) => true,
-                    NamedItem::Module(_) | NamedItem::Trait(_) | NamedItem::Function(_) => false,
+                    NamedItem::Module(_)
+                    | NamedItem::Trait(_)
+                    | NamedItem::Function(_)
+                    | NamedItem::LibraryFunction(_) => false,
                 };
                 if is_case {
                     let text = name.clone();

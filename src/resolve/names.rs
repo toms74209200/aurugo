@@ -22,6 +22,12 @@ pub(super) enum NamedItem {
     Function(FreeFunction),
     Variant(TypeId, String),
     Library(String),
+    LibraryFunction(LibraryFunction),
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum LibraryFunction {
+    Exit,
 }
 
 #[derive(Clone, PartialEq)]
@@ -73,7 +79,9 @@ const OF_TYPES_WITH_VALUES: [Namespace; 2] = [Namespace::Types, Namespace::Value
 
 const CRATES: &str = "";
 const STD: &str = "std";
-const LIBRARY: [(&str, &[&str]); 14] = [
+const LIBRARY_FUNCTIONS: [(&str, &str, LibraryFunction); 1] =
+    [("std::process", "exit", LibraryFunction::Exit)];
+const LIBRARY: [(&str, &[&str]); 15] = [
     ("std::boxed", &["Box"]),
     ("std::clone", &["Clone"]),
     ("std::cmp", &["Eq", "Ord", "PartialEq", "PartialOrd"]),
@@ -103,6 +111,7 @@ const LIBRARY: [(&str, &[&str]); 14] = [
         ],
     ),
     ("std::option", &["Option"]),
+    ("std::process", &[]),
     ("std::result", &["Result"]),
     ("std::string", &["String"]),
     ("std::vec", &["Vec"]),
@@ -242,7 +251,13 @@ fn library(namespace: Namespace, of: &str, name: &str) -> Option<NamedItem> {
         Namespace::Types | Namespace::Macros if is_item => {
             Some(NamedItem::Library(name.to_string()))
         }
-        _ => None,
+        Namespace::Values => {
+            let mut functions = LIBRARY_FUNCTIONS.into_iter();
+            let function =
+                functions.find(|(module, function, _)| (*module, *function) == (of, name));
+            function.map(|(_, _, function)| NamedItem::LibraryFunction(function))
+        }
+        Namespace::Types | Namespace::Macros => None,
     }
 }
 
@@ -291,7 +306,10 @@ impl Names<'_> {
                 Some(NamedItem::Variant(id, variant.name.text.clone()))
             }
             NamedItem::Library(of) => library(namespace, &of, name),
-            NamedItem::Trait(_) | NamedItem::Function(_) | NamedItem::Variant(..) => None,
+            NamedItem::Trait(_)
+            | NamedItem::Function(_)
+            | NamedItem::LibraryFunction(_)
+            | NamedItem::Variant(..) => None,
         }
     }
 

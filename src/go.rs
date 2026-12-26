@@ -219,6 +219,7 @@ pub(crate) enum Statement {
         variant: Instance,
     },
     Panic(Expr),
+    Exit(Expr),
     Print {
         stream: Stream,
         printed: Printed,
@@ -2487,6 +2488,7 @@ impl Display for Statement {
                 f.write_str("\n")
             }
             Statement::Panic(value) => writeln!(f, "{}({value})", Predeclared::Panic),
+            Statement::Exit(status) => writeln!(f, "{}.Exit({status})", Package::Os),
             Statement::Print { stream, printed } => {
                 let name = match (stream, printed) {
                     (Stream::Output, Printed::Value(_, Ending::Open)) => "Print",

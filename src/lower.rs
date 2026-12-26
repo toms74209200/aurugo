@@ -502,13 +502,14 @@ fn function(support: &mut Support<'_>, source: &Function) -> go::Function {
         innermost: Innermost::Loop,
         labels: Scope::default(),
     };
+    let body = lowering.whole_body(&source.body, result.as_ref());
     go::Function {
         name: source.name.clone(),
         type_parameters,
         receiver,
         parameters,
         result,
-        body: lowering.body(&source.body, &Destination::Return),
+        body,
     }
 }
 

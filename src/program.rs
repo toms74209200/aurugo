@@ -607,6 +607,7 @@ pub(crate) enum Statement<T, I = Integer> {
         message: Message<T, I>,
     },
     Panic(Message<T, I>),
+    Exit(Expr<T, I>),
     Impossible,
 }
 
@@ -1303,9 +1304,9 @@ impl<T, I> Statement<T, I> {
                 let value = value.iter();
                 value.fold(start, |found, value| value.fold(found, add))
             }
-            Statement::Evaluate(value) | Statement::Destructure { value, .. } => {
-                value.fold(start, add)
-            }
+            Statement::Evaluate(value)
+            | Statement::Destructure { value, .. }
+            | Statement::Exit(value) => value.fold(start, add),
             Statement::Unless { matched, otherwise } => {
                 otherwise.fold(matched.value.fold(start, add), add)
             }
@@ -1369,6 +1370,7 @@ impl<T, I> Statement<T, I> {
                 message: message.map(ty, integer, read),
             },
             Statement::Panic(message) => Statement::Panic(message.map(ty, integer, read)),
+            Statement::Exit(status) => Statement::Exit(status.map(ty, integer, read)),
             Statement::Impossible => Statement::Impossible,
             Statement::Change { place, change } => Statement::Change {
                 place: place.map(ty, integer, read),

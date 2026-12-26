@@ -1708,6 +1708,7 @@ fn type_of_item<P: Omittable>(
         NamedItem::Module(_)
         | NamedItem::Trait(_)
         | NamedItem::Function(_)
+        | NamedItem::LibraryFunction(_)
         | NamedItem::Variant(..) => {
             return Ok(None);
         }

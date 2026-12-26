@@ -1,7 +1,8 @@
 use crate::go;
 use crate::lower::matching::impossible;
 use crate::lower::{Form, Lifted, Lowering, converted, form, is_changing, ty};
-use crate::primitive::{Logical, Operator};
+use crate::names::Package;
+use crate::primitive::{Integer, Logical, Operator};
 use crate::program::{Block, Control, Expr, Kind, Let, Local, Statement, Type, Usage};
 
 #[derive(Clone)]
@@ -56,7 +57,68 @@ impl Destination {
     }
 }
 
+fn ends_with_exit(statement: &go::Statement) -> bool {
+    let body_ends = |body: &Vec<go::Statement>| body.last().is_some_and(ends_with_exit);
+    match statement {
+        go::Statement::Exit(_) => true,
+        go::Statement::If(branches) => branch_ends_with_exit(branches),
+        go::Statement::Block(inside) => body_ends(inside),
+        go::Statement::Switch {
+            cases, otherwise, ..
+        }
+        | go::Statement::ConditionSwitch { cases, otherwise } => {
+            body_ends(otherwise) || cases.iter().any(|(_, body)| body_ends(body))
+        }
+        go::Statement::TypeSwitch {
+            cases, otherwise, ..
+        } => body_ends(otherwise) || cases.iter().any(|(_, body)| body_ends(body)),
+        go::Statement::Var { .. }
+        | go::Statement::Declare { .. }
+        | go::Statement::Assign { .. }
+        | go::Statement::Append { .. }
+        | go::Statement::Discard(_)
+        | go::Statement::Call { .. }
+        | go::Statement::Return(_)
+        | go::Statement::Assert { .. }
+        | go::Statement::Panic(_)
+        | go::Statement::Print { .. }
+        | go::Statement::For { .. }
+        | go::Statement::Break(_)
+        | go::Statement::Continue(_) => false,
+    }
+}
+
+fn branch_ends_with_exit(branches: &go::If) -> bool {
+    let mut branches =
+        std::iter::successors(Some(branches), |branches| match &branches.otherwise {
+            go::Else::If(next) => Some(next),
+            go::Else::Nothing | go::Else::Block(_) => None,
+        });
+    branches.any(
+        |go::If {
+             then, otherwise, ..
+         }| {
+            let last = match otherwise {
+                go::Else::Block(statements) => statements.iter().last(),
+                go::Else::Nothing | go::Else::If(_) => None,
+            };
+            last.into_iter().chain(then.last()).any(ends_with_exit)
+        },
+    )
+}
+
 impl Lowering<'_, '_> {
+    pub(super) fn whole_body(
+        &mut self,
+        source: &Block<Type>,
+        result: Option<&go::Type>,
+    ) -> Vec<go::Statement> {
+        let body = self.body(source, &Destination::Return);
+        let needs_end = result.is_some() && body.last().is_some_and(ends_with_exit);
+        let end = needs_end.then(impossible);
+        body.into_iter().chain(end).collect()
+    }
+
     pub(super) fn body(
         &mut self,
         source: &Block<Type>,
@@ -141,6 +203,19 @@ impl Lowering<'_, '_> {
                 let Lifted { before, value } = self.text(message);
                 let panic = go::Statement::Panic(value);
                 before.into_iter().chain([panic]).collect()
+            }
+            Statement::Exit(status) => {
+                let Lifted { before, value } = self.value(status);
+                self.support.packages.insert(Package::Os);
+                let status = match value {
+                    literal @ (go::Expr::Integer { .. } | go::Expr::Named(_)) => literal,
+                    value => go::Expr::Call {
+                        callee: go::Callee::Conversion(go::Type::Integer(Integer::Isize)),
+                        arguments: vec![value],
+                    },
+                };
+                let exit = go::Statement::Exit(status);
+                before.into_iter().chain([exit]).collect()
             }
             Statement::Impossible => vec![impossible()],
             Statement::Return(None) => vec![go::Statement::Return(None)],
@@ -365,6 +440,101 @@ func F(a Option[uint8]) Option[bool] {
         ];
         for (result, body, expected) in cases {
             let source = format!("fn g(a: u8) {{}} fn f(a: u8) {result} {{ {body} }}");
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
+            let package = format!("p{}", RandomState::new().hash_one("package"));
+            let package: PackageName = package.parse().unwrap();
+            let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
+            let lines = file.lines().skip_while(|line| !line.starts_with("func F("));
+            let lines = lines.skip(1).take_while(|line| *line != "}");
+            let found: Vec<&str> = lines.map(str::trim).collect();
+            let expected: Vec<&str> = expected.lines().collect();
+            assert_eq!(found, expected, "{body}");
+        }
+    }
+
+    #[test]
+    fn when_statement_with_exit_then_returns_its_status_as_an_int() {
+        let cases = [
+            ("exit(2)", "os.Exit(2)"),
+            ("exit(-1);", "os.Exit(-1)"),
+            ("exit(i32::MAX)", "os.Exit(math.MaxInt32)"),
+            ("exit(a)", "os.Exit(int(a))"),
+            ("exit(*b)", "os.Exit(int(b))"),
+            ("exit(c.unwrap())", "os.Exit(int(unwrapOption(c)))"),
+            (
+                "exit({ let d = a; d })",
+                "var value int32\n{\nvar d int32 = a\nvalue = d\n}\nos.Exit(int(value))",
+            ),
+            ("exit(2); g();", "os.Exit(2)"),
+        ];
+        for (body, expected) in cases {
+            let source = format!(
+                "use std::process::exit; fn g() {{}}
+                fn f(a: i32, b: &i32, c: Option<i32>) {{ {body} }}"
+            );
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
+            let package = format!("p{}", RandomState::new().hash_one("package"));
+            let package: PackageName = package.parse().unwrap();
+            let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
+            let lines = file.lines().skip_while(|line| !line.starts_with("func F("));
+            let lines = lines.skip(1).take_while(|line| *line != "}");
+            let found: Vec<&str> = lines.map(str::trim).collect();
+            let expected: Vec<&str> = expected.lines().collect();
+            assert_eq!(found, expected, "{body}");
+        }
+    }
+
+    #[test]
+    fn when_whole_body_with_exit_at_its_end_then_returns_a_panic_that_ends_it_for_go() {
+        let cases = [
+            ("exit(2)", "os.Exit(2)\npanic(\"unreachable\")"),
+            (
+                "{ let c = a; exit(c) };",
+                "{\nvar c int32 = a\nos.Exit(int(c))\n}\npanic(\"unreachable\")",
+            ),
+            (
+                "if a == 1 { exit(2) } else { a }",
+                "if a == 1 {\nos.Exit(2)\n} else {\nreturn a\n}\npanic(\"unreachable\")",
+            ),
+            (
+                "if a == 1 { a } else { exit(2) }",
+                "if a == 1 {\nreturn a\n} else {\nos.Exit(2)\n}\npanic(\"unreachable\")",
+            ),
+            (
+                "if a == 1 { a } else if a == 2 { exit(2) } else { a }",
+                "if a == 1 {\nreturn a\n} else if a == 2 {\nos.Exit(2)\n} else {\nreturn a\n}\npanic(\"unreachable\")",
+            ),
+            (
+                "if a == 1 { exit(2) } a",
+                "if a == 1 {\nos.Exit(2)\n}\nreturn a",
+            ),
+            (
+                "match a { 1 => exit(2), _ => a }",
+                "switch a {\ncase 1:\nos.Exit(2)\ndefault:\nreturn a\n}\npanic(\"unreachable\")",
+            ),
+            (
+                "match a { 1 => a, _ => exit(2) }",
+                "switch a {\ncase 1:\nreturn a\ndefault:\nos.Exit(2)\n}\npanic(\"unreachable\")",
+            ),
+            (
+                "match a { 1 => a, 2.. => exit(2), _ => 3 }",
+                "switch {\ncase a == 1:\nreturn a\ncase a >= 2:\nos.Exit(2)\ndefault:\nreturn 3\n}\npanic(\"unreachable\")",
+            ),
+            (
+                "match b { E::A => exit(2), E::B(c) => c }",
+                "switch variant := b.(type) {\ncase EA:\nos.Exit(2)\ncase EB:\nvar c int32 = variant.Field0\nreturn c\ndefault:\npanic(\"unreachable\")\n}\npanic(\"unreachable\")",
+            ),
+            ("loop { exit(2) }", "for {\nos.Exit(2)\n}"),
+            (
+                "h(|| exit(2))",
+                "return H(func() int32 {\nos.Exit(2)\npanic(\"unreachable\")\n})",
+            ),
+        ];
+        for (body, expected) in cases {
+            let source = format!(
+                "use std::process::exit; enum E {{ A, B(i32) }} fn h(a: impl Fn() -> i32) -> i32 {{ a() }}
+                fn f(a: i32, b: E) -> i32 {{ {body} }}"
+            );
             let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
             let package = format!("p{}", RandomState::new().hash_one("package"));
             let package: PackageName = package.parse().unwrap();
