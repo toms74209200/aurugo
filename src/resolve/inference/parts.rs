@@ -14,15 +14,10 @@ impl Inference<'_> {
     ) -> Result<OpenExpr, Error> {
         let receiver = self.receiver(receiver)?;
         let receiver = self.innermost(receiver.itself());
-        let (of, value) = match self.unknowns.behind(receiver.ty).1 {
-            Value::Vec(element) | Value::Slice(element) => {
-                (PartOf::Elements, Value::Slice(element))
-            }
-            Value::Str | Value::String => (PartOf::Text, Value::Str),
-            _ => {
-                let reason = Reason::Types;
-                return Err(Error { line, reason });
-            }
+        let (_, value) = self.unknowns.behind(receiver.ty);
+        let Some((of, ty)) = self.unsized_in(Inferred::Value(value)) else {
+            let reason = Reason::Types;
+            return Err(Error { line, reason });
         };
         let kind = match extent {
             Extent::Whole => receiver.kind,
@@ -32,8 +27,18 @@ impl Inference<'_> {
                 Kind::Part { of, receiver, cut }
             }
         };
-        let ty = Inferred::Value(value);
         Ok(Expr { ty, kind })
+    }
+
+    pub(super) fn unsized_in(&self, ty: Inferred) -> Option<(PartOf, Inferred)> {
+        let (of, value) = match self.unknowns.found(ty) {
+            Inferred::Value(Value::Vec(element) | Value::Slice(element)) => {
+                (PartOf::Elements, Value::Slice(element))
+            }
+            Inferred::Value(Value::Str | Value::String) => (PartOf::Text, Value::Str),
+            _ => return None,
+        };
+        Some((of, Inferred::Value(value)))
     }
 
     fn cut(&mut self, range: &Range<Box<syntax::Expr>>) -> Result<Cut<Box<OpenExpr>>, Error> {
@@ -125,6 +130,35 @@ mod tests {
                     "fn f<'a>(s: &'a String, t: &'a str, m: &'a mut String, b: &'a Box<String>, w: &'a [&'a str], n: usize) -> &'a {ty} {{ {value} }}"
                 );
                 let program = resolve(&parse(0, &source).unwrap().items.into());
+                assert_eq!(program.is_ok(), is_resolved, "{value} as {ty}: {program:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn when_unsized_in_with_dereferenced_value_then_returns_a_reference_to_it() {
+        let cases = [
+            ("&*s", "&str"),
+            ("&**t", "&str"),
+            ("&***b", "&str"),
+            ("&**b", "&String"),
+            ("&*t", "&String"),
+            ("&**m", "&str"),
+            ("&*u", "&str"),
+            ("&**v", "&[u8]"),
+            ("&*v", "&Vec<u8>"),
+            ("&*w", "&[u8]"),
+            ("&**n", "&u8"),
+        ];
+        for (value, expected) in cases {
+            for ty in ["&str", "&String", "&[u8]", "&Vec<u8>", "&u8"] {
+                let written = ty.replace('&', "&'a ");
+                let source = format!(
+                    "fn f<'a>(s: String, t: &'a String, b: &'a Box<String>, m: &'a mut String, u: &'a str, v: &'a Vec<u8>, w: &'a [u8], n: &'a Box<u8>) -> {written} {{ {value} }}"
+                );
+                let program = resolve(&parse(0, &source).unwrap().items.into());
+                let is_coerced = [("&String", "&str"), ("&Vec<u8>", "&[u8]")];
+                let is_resolved = ty == expected || is_coerced.contains(&(expected, ty));
                 assert_eq!(program.is_ok(), is_resolved, "{value} as {ty}: {program:?}");
             }
         }

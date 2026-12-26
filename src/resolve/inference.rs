@@ -2021,7 +2021,19 @@ impl<'a> Inference<'a> {
                     function @ Some(Inferred::Value(Value::Function(..))) => function,
                     _ => None,
                 };
-                let operand = self.expr(operand, expected)?;
+                let operand = match &operand.kind {
+                    syntax::Kind::Dereference(inside) => {
+                        let inside = self.unsettled(inside, None)?;
+                        if let Some((_, ty)) = self.unsized_in(inside.expr().ty) {
+                            let kind = inside.itself().kind;
+                            return Ok(Expr { ty, kind });
+                        }
+                        let line = operand.line;
+                        let operand = self.dereferenced(line, inside)?;
+                        self.as_expected(line, operand, expected)?
+                    }
+                    _ => self.expr(operand, expected)?,
+                };
                 self.asked(Postponed::Borrow {
                     line,
                     operand: operand.ty,
