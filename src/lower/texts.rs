@@ -1,5 +1,7 @@
+use crate::chars::Case;
 use crate::go;
 use crate::lower::Lowering;
+use crate::lower::chars::to_ascii;
 use crate::names::{HelperName, Package};
 use crate::primitive::{Equality, Integer, Operator};
 use crate::texts::{Alone, Trimmed, With};
@@ -29,6 +31,8 @@ impl Lowering<'_, '_> {
             Alone::Trimmed(Trimmed::End) => {
                 self.without_spaces(go::StringsFunction::TrimRightFunc, value)
             }
+            Alone::IsAscii => self.helped(HelperName::IsAsciiText, None, vec![value]),
+            Alone::ToAscii(case) => self.text_to_ascii(case, value),
         }
     }
 
@@ -49,6 +53,10 @@ impl Lowering<'_, '_> {
                 self.helped(HelperName::IsCharBoundary, None, vec![text, argument])
             }
             With::Repeated => self.repeated(text, argument),
+            With::EqIgnoreAsciiCase => {
+                let helper = HelperName::EqualTextsIgnoringAsciiCase;
+                self.helped(helper, None, vec![text, argument])
+            }
         }
     }
 
@@ -69,6 +77,13 @@ impl Lowering<'_, '_> {
             },
         };
         self.of_strings(go::StringsFunction::Repeat, vec![text, count])
+    }
+
+    pub(super) fn text_to_ascii(&mut self, case: Case, text: go::Expr) -> go::Expr {
+        let changed = to_ascii(case);
+        self.support.helpers.insert(changed);
+        let arguments = vec![go::Expr::Helper(changed), text];
+        self.of_strings(go::StringsFunction::Map, arguments)
     }
 
     pub(super) fn of_strings(
@@ -139,6 +154,22 @@ mod tests {
             ),
             ("String", "\"\".repeat(i)", "repeatText(\"\", i)"),
             ("String", "t.repeat(i)", "repeatText(t, i)"),
+            ("bool", "t.is_ascii()", "isASCIIText(t)"),
+            (
+                "String",
+                "t.to_ascii_uppercase()",
+                "strings.Map(toASCIIUppercase, t)",
+            ),
+            (
+                "String",
+                "m.to_ascii_lowercase()",
+                "strings.Map(toASCIILowercase, *m)",
+            ),
+            (
+                "bool",
+                "t.eq_ignore_ascii_case(s)",
+                "equalTextsIgnoringASCIICase(t, s)",
+            ),
         ];
         for (ty, value, expected) in cases {
             let ty = ty.replace('&', "&'a ");
@@ -169,6 +200,15 @@ mod tests {
                 "insertText(&s, uint(len(s)), \"x\")",
             ),
             ("v[i].insert(0, c);", "insertText(&v[i], 0, string(c))"),
+            (
+                "s.make_ascii_uppercase();",
+                "s = strings.Map(toASCIIUppercase, s)",
+            ),
+            (
+                "v[g(i)].make_ascii_lowercase();",
+                "var index uint = G(i)
+                v[index] = strings.Map(toASCIILowercase, v[index])",
+            ),
             ("b.insert_str(1, &s);", "insertText(b, 1, s)"),
             (
                 "s.truncate(s.len() - 1);",
@@ -187,7 +227,7 @@ mod tests {
         ];
         for (body, expected) in cases {
             let source = format!(
-                "struct P {{ name: String }}
+                "struct P {{ name: String }} fn g(a: usize) -> usize {{ a }}
                 fn f(mut s: String, m: &mut String, mut p: P, mut v: Vec<String>, mut b: Box<String>, mut c: char, mut i: usize) {{ {body} }}"
             );
             let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();

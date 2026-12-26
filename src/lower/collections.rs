@@ -17,7 +17,7 @@ pub(super) fn values<'a, Alone, With, WithTwo>(
 
 pub(super) fn names_place_twice<A>(method: &Changing<A>) -> bool {
     match method {
-        Changing::Alone(changing::Alone::ToAscii(_))
+        Changing::Alone(changing::Alone::ToAscii(_) | changing::Alone::TextToAscii(_))
         | Changing::With(
             changing::With::Push | changing::With::Extend | changing::With::ExtendCloned,
             _,
@@ -192,6 +192,10 @@ impl Lowering<'_, '_> {
             Changing::Alone(changing::Alone::ToAscii(case)) => go::Statement::Assign {
                 place,
                 value: self.helped(to_ascii(case), None, vec![read]),
+            },
+            Changing::Alone(changing::Alone::TextToAscii(case)) => go::Statement::Assign {
+                place,
+                value: self.text_to_ascii(case, read),
             },
             Changing::Alone(changing::Alone::Reverse) => {
                 self.support.packages.insert(Package::Slices);

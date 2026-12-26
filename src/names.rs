@@ -306,6 +306,8 @@ names_of_go!(
         RemoveChar "removeChar",
         InsertText "insertText",
         TruncateText "truncateText",
+        IsAsciiText "isASCIIText",
+        EqualTextsIgnoringAsciiCase "equalTextsIgnoringASCIICase",
         GetElement "getElement",
         LastElement "lastElement",
         ContainsElement "containsElement",
@@ -480,6 +482,8 @@ impl HelperName {
             | HelperName::RemoveChar
             | HelperName::InsertText
             | HelperName::TruncateText
+            | HelperName::IsAsciiText
+            | HelperName::EqualTextsIgnoringAsciiCase
             | HelperName::GetElement
             | HelperName::LastElement
             | HelperName::ContainsElement
@@ -630,10 +634,12 @@ impl HelperName {
             HelperName::RemoveChar => &[HelperName::TextFrom],
             HelperName::InsertText => &[HelperName::IsCharBoundary],
             HelperName::TruncateText => &[HelperName::IsCharBoundary],
+            HelperName::EqualTextsIgnoringAsciiCase => &[HelperName::EqualIgnoringAsciiCase],
             HelperName::Add
             | HelperName::IsCharBoundary
             | HelperName::RepeatText
             | HelperName::PopChar
+            | HelperName::IsAsciiText
             | HelperName::Sub
             | HelperName::Mul
             | HelperName::Div

@@ -480,6 +480,7 @@ pub(crate) enum Expr {
     DebugFormat(Box<DebugFormat>),
     Item(ExportedName),
     Unicode(UnicodeFunction),
+    Helper(HelperName),
     Closure(Closure),
 }
 
@@ -599,6 +600,7 @@ pub(crate) enum StringsFunction {
     TrimSpace,
     TrimLeftFunc,
     TrimRightFunc,
+    Map,
     Repeat,
 }
 
@@ -1293,7 +1295,8 @@ impl Callee {
                 StringsFunction::Join
                 | StringsFunction::TrimSpace
                 | StringsFunction::TrimLeftFunc
-                | StringsFunction::TrimRightFunc,
+                | StringsFunction::TrimRightFunc
+                | StringsFunction::Map,
             ) => false,
         }
     }
@@ -1344,6 +1347,7 @@ impl Callee {
                     StringsFunction::TrimSpace => "TrimSpace",
                     StringsFunction::TrimLeftFunc => "TrimLeftFunc",
                     StringsFunction::TrimRightFunc => "TrimRightFunc",
+                    StringsFunction::Map => "Map",
                     StringsFunction::Repeat => "Repeat",
                 };
                 write!(f, "{}.{name}", Package::Strings)
@@ -2158,6 +2162,31 @@ impl HelperName {
 		panic("assertion failed: self.is_char_boundary(new_len)")
 	}
 	*text = (*text)[:length]
+}"#,
+            ),
+            HelperName::IsAsciiText => (
+                "reports whether every char of the text is in ASCII.",
+                r#"(text string) bool {
+	for _, c := range text {
+		if c > '\x7f' {
+			return false
+		}
+	}
+	return true
+}"#,
+            ),
+            HelperName::EqualTextsIgnoringAsciiCase => (
+                "reports whether the texts are equal, where the case of ASCII letters makes no difference.",
+                r#"(a, b string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for index := range len(a) {
+		if !equalIgnoringASCIICase(a[index], b[index]) {
+			return false
+		}
+	}
+	return true
 }"#,
             ),
             HelperName::GetElement => (
@@ -3968,6 +3997,7 @@ impl Expr {
             | Expr::DebugFormat(_)
             | Expr::Item(_)
             | Expr::Unicode(_)
+            | Expr::Helper(_)
             | Expr::Closure(_)
             | Expr::Call { .. } => self,
             Expr::Not(inside) => Expr::Not(changed(inside)),
@@ -4175,6 +4205,7 @@ impl Expr {
             | Expr::Function { .. }
             | Expr::Item(_)
             | Expr::Unicode(_)
+            | Expr::Helper(_)
             | Expr::Closure(_) => Vec::new(),
             Expr::Not(inside)
             | Expr::Complement(inside)
@@ -4257,6 +4288,7 @@ impl Expr {
             | Expr::DebugFormat(_)
             | Expr::Item(_)
             | Expr::Unicode(_)
+            | Expr::Helper(_)
             | Expr::Closure(_) => Precedence::Primary,
         }
     }
@@ -4427,6 +4459,7 @@ impl Expr {
             }
             Expr::Constant(name) | Expr::Item(name) => write!(f, "{name}"),
             Expr::Unicode(function) => write!(f, "{function}"),
+            Expr::Helper(helper) => write!(f, "{helper}"),
             Expr::Closure(closure) => closure.fmt(f),
             Expr::Function { derived, by } => f.write_str(&by.of_function(*derived)),
             Expr::Not(operand) => {
@@ -6138,6 +6171,7 @@ func F() {
             (HelperName::RemoveChar, "removeChar"),
             (HelperName::InsertText, "insertText"),
             (HelperName::TruncateText, "truncateText"),
+            (HelperName::IsAsciiText, "isASCIIText"),
             (HelperName::GetElement, "getElement"),
             (HelperName::LastElement, "lastElement"),
             (HelperName::ContainsElement, "containsElement"),

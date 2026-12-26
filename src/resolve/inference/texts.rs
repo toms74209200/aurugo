@@ -147,6 +147,12 @@ mod tests {
             ("s.is_char_boundary(1)", "bool"),
             ("t.repeat(s.len())", "String"),
             ("m.pop()", "Option<char>"),
+            ("s.is_ascii()", "bool"),
+            ("t.to_ascii_uppercase()", "String"),
+            ("s.to_ascii_lowercase()", "String"),
+            ("t.eq_ignore_ascii_case(s)", "bool"),
+            ("t.eq_ignore_ascii_case(\"a\")", "bool"),
+            ("m.make_ascii_uppercase()", "()"),
             ("m.remove(0)", "char"),
             ("m.insert(m.len(), 'a')", "()"),
             ("m.insert_str(0, s)", "()"),
@@ -180,6 +186,7 @@ mod tests {
             "s.insert_str(0,\n'a');",
             "s.insert_str(0,\ns);",
             "s.truncate(\n1u8);",
+            "s.eq_ignore_ascii_case(\n'a');",
         ];
         for body in cases {
             let source = format!("fn f(mut s: String) {{ {body} }}");
@@ -281,6 +288,11 @@ mod tests {
             ("s\n.insert(1);", number, "insert"),
             ("t\n.pop();", of_text, "pop"),
             ("s.clone()\n.pop();", target, "pop"),
+            (
+                "s[1..]\n.make_ascii_lowercase();",
+                of_text,
+                "make_ascii_lowercase",
+            ),
             ("s.clone()\n.truncate(1);", target, "truncate"),
             ("n\n.to_owned();", "clone of", "N"),
         ];

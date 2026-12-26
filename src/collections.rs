@@ -58,6 +58,7 @@ pub(crate) mod changing {
     #[derive(Debug, Clone, Copy, PartialEq)]
     pub(crate) enum Alone {
         ToAscii(Case),
+        TextToAscii(Case),
         Reverse,
     }
 

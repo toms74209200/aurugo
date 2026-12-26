@@ -1,3 +1,4 @@
+use crate::chars::Case;
 use crate::collections::{Called, Changing, Reading, Taking, changing, reading, taking};
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -12,6 +13,8 @@ pub(crate) enum Alone {
     Itself,
     Bytes,
     Trimmed(Trimmed),
+    IsAscii,
+    ToAscii(Case),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -25,6 +28,7 @@ pub(crate) enum Trimmed {
 pub(crate) enum With {
     IsCharBoundary,
     Repeated,
+    EqIgnoreAsciiCase,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -77,6 +81,16 @@ pub(crate) fn method(name: &str, of: Receiver) -> Option<Called<Parameter, Retur
         "trim_end" => read(Alone::Trimmed(Trimmed::End), Returned::Str),
         "is_char_boundary" => read_with(With::IsCharBoundary, Parameter::Index, Returned::Bool),
         "repeat" => read_with(With::Repeated, Parameter::Count, Returned::String),
+        "is_ascii" => read(Alone::IsAscii, Returned::Bool),
+        "to_ascii_uppercase" => read(Alone::ToAscii(Case::Upper), Returned::String),
+        "to_ascii_lowercase" => read(Alone::ToAscii(Case::Lower), Returned::String),
+        "eq_ignore_ascii_case" => {
+            read_with(With::EqIgnoreAsciiCase, Parameter::Text, Returned::Bool)
+        }
+        name if let Some(case) = Case::made(name) => {
+            let method = Changing::Alone(changing::Alone::TextToAscii(case));
+            return of_string(Called::Changing(method));
+        }
         "insert" => return inserted(Parameter::Character),
         "insert_str" => return inserted(Parameter::Text),
         "truncate" => {
@@ -139,6 +153,7 @@ mod tests {
             ("insert", Receiver::Str, None),
             ("insert_str", Receiver::Str, None),
             ("truncate", Receiver::Str, None),
+            ("make_ascii_uppercase", Receiver::Str, None),
             ("chars", Receiver::String, None),
         ];
         for (name, of, expected) in cases {
