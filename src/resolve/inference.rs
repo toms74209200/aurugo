@@ -34,6 +34,7 @@ use crate::program::{
     ParameterName, PassedFunctions, Receiver, Root, Statement, Storage, StoredField, StrMethod,
     TraitId, Type, TypeId, TypeParameter, Usage,
 };
+use crate::resolve::capacities::Uses;
 use crate::resolve::constants::DeclaredConstant;
 use crate::resolve::constants::values::Values;
 use crate::resolve::generics::{BoundedParameter, Context, Instance, LibraryTrait, Node, Of};
@@ -143,6 +144,7 @@ pub(crate) struct Resolved<'a, Build> {
     pub(super) held: Vec<(Held, usize)>,
     pub(super) constants: Vec<(NamedConstant, usize)>,
     pub(super) by_hand: Option<Derived>,
+    pub(super) uses: Uses,
 }
 
 pub(super) struct Mentioned {
@@ -291,6 +293,7 @@ struct Inference<'a> {
     obligations: Vec<Obligation>,
     casts: Vec<Cast>,
     defaults: Vec<Defaulted>,
+    reserved: Vec<(usize, Inferred)>,
     objects: Vec<IntoObject>,
     postponed: Vec<Postponed>,
     assumed: Vec<Assumed>,
@@ -449,6 +452,7 @@ pub(super) fn function<'a>(
         obligations: Vec::new(),
         casts: Vec::new(),
         defaults: Vec::new(),
+        reserved: Vec::new(),
         objects: Vec::new(),
         postponed: Vec::new(),
         assumed: Vec::new(),
@@ -616,35 +620,39 @@ pub(super) fn function<'a>(
             arguments: arguments.to_vec(),
         })
     });
-    let instances = mentions.chain(in_defaults);
-    let mentioned = instances.flat_map(|instance| {
+    let instances: Vec<Instance> = mentions.chain(in_defaults).collect();
+    let mentioned = instances.iter().flat_map(|instance| {
         let Instance {
             line,
             of,
             arguments,
         } = instance;
-        arguments
-            .into_iter()
-            .enumerate()
-            .flat_map(move |(index, ty)| {
-                let derived = [Derived::Clone, Derived::Equality, Derived::Debug];
-                let by_function =
-                    derived.map(|derived| (derived, context.with_functions(derived, &ty)));
-                let mentioned = ty.mentioned().into_iter().map(|parameter| Mentioned {
-                    line,
-                    parameter,
-                    by: Node(of, ParameterId(index)),
-                    is_inside: !matches!(ty, Type::Parameter(_)),
-                    with_functions: by_function
-                        .iter()
-                        .filter(|(_, parameters)| parameters.contains(&parameter))
-                        .map(|(derived, _)| *derived)
-                        .collect(),
-                });
-                mentioned.collect::<Vec<_>>()
-            })
+        arguments.iter().enumerate().flat_map(move |(index, ty)| {
+            let derived = [Derived::Clone, Derived::Equality, Derived::Debug];
+            let by_function = derived.map(|derived| (derived, context.with_functions(derived, ty)));
+            let mentioned = ty.mentioned().into_iter().map(|parameter| Mentioned {
+                line: *line,
+                parameter,
+                by: Node(*of, ParameterId(index)),
+                is_inside: !matches!(ty, Type::Parameter(_)),
+                with_functions: by_function
+                    .iter()
+                    .filter(|(_, parameters)| parameters.contains(&parameter))
+                    .map(|(derived, _)| *derived)
+                    .collect(),
+            });
+            mentioned.collect::<Vec<_>>()
+        })
     });
     let mentioned = mentioned.collect();
+    let reserved = inference.reserved.iter();
+    let reserved = reserved.map(|(line, vec)| (*line, solution.ty(*vec)));
+    let uses = Uses {
+        name: written.text.clone(),
+        parameters: type_parameters.len(),
+        instances,
+        reserved: reserved.collect(),
+    };
     let read = inference.reads.into_iter();
     let read: HashSet<LocalId> = read.chain(read_in_copies).collect();
     let changed: HashSet<LocalId> = inference
@@ -706,6 +714,7 @@ pub(super) fn function<'a>(
         held,
         constants: inference.constants,
         by_hand,
+        uses,
     })
 }
 
@@ -1706,6 +1715,7 @@ impl<'a> Inference<'a> {
                     let element = self.unknowns.vec(line, written.or(expected));
                     let ty = Inferred::Value(Value::Vec(element));
                     let capacity = self.typed(capacity, Inferred::Value(Value::USIZE))?;
+                    self.reserved.push((line, ty));
                     let kind = Kind::Reserved(Box::new(capacity));
                     return Ok(Expr { ty, kind });
                 }

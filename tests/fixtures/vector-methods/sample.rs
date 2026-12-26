@@ -391,6 +391,16 @@ fn holding<T>(capacity: usize, value: T) -> Vec<T> {
     values
 }
 
+fn held<T>(capacity: usize, value: T) -> Vec<T> {
+    holding(capacity, value)
+}
+
+fn perhaps<T>(capacity: usize, value: Option<T>) -> Vec<Option<T>> {
+    let mut values = Vec::with_capacity(capacity);
+    values.push(value);
+    values
+}
+
 fn within<T>(capacity: usize, more: T) -> Vec<Marks<T>> {
     let mut values = Vec::with_capacity(capacity);
     let marks = (Mark, Only::Way(Mark, ()));
@@ -411,10 +421,16 @@ pub fn reserved_without_a_size(capacity: usize) {
     let never: Vec<Option<Never>> = Vec::with_capacity(capacity);
     println!("{marks:?} {units:?} {ways:?} {results:?} {}", never.len());
     println!("{:?} {:?}", holding(capacity, ()), holding(capacity, (Mark, ())));
+    println!("{:?}", held(capacity, Mark));
 }
 
 pub fn reserved_for_a_parameter(capacity: usize) {
     println!("{:?} {:?}", within(1, 2), within(capacity % 5, "a"));
+    println!("{:?} {:?}", perhaps(capacity % 5, Some(1u8)), perhaps(1, Some(())));
+    println!("{:?} {:?}", held(capacity % 5, &2u8), holding(1, Some(())));
+    if capacity == 4 {
+        println!("{:?}", held(usize::MAX, &2u8));
+    }
     println!("{:?}", holding(capacity, 1u8));
     if capacity == 9 {
         println!("{:?}", holding(usize::MAX / 8, 1u64));

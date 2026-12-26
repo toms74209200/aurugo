@@ -1,4 +1,5 @@
 mod associated;
+mod capacities;
 mod constants;
 mod entry;
 mod generics;
@@ -22,6 +23,7 @@ use crate::program::{
     PassedFunctions, Passing, Position, Program, Storage, StoredField, TooManyParts, TraitId, Type,
     TypeId, TypeParameter, Written, WrittenFields,
 };
+use crate::resolve::capacities::{AllUses, Uses};
 use crate::resolve::constants::values::{Initializer, Values};
 use crate::resolve::constants::{DeclaredConstant, Discriminant, Initialized, WrittenConstant};
 use crate::resolve::entry::Entry;
@@ -1060,14 +1062,20 @@ pub(crate) fn resolve(modules: &Modules) -> Result<Program, Error> {
     let (holders, lines): (Vec<Holder>, Vec<usize>) = held.unzip();
     let resolved = resolved.into_iter().map(|mut resolved| {
         let constants = std::mem::take(&mut resolved.constants);
-        (resolved, constants)
+        let uses = std::mem::take(&mut resolved.uses);
+        (resolved, (constants, uses))
     });
-    let (resolved, of_functions): (Vec<_>, Vec<_>) = resolved.unzip();
+    let (resolved, inside): (Vec<_>, Vec<_>) = resolved.unzip();
+    let (of_functions, functions_use): (Vec<_>, Vec<_>) = inside.into_iter().unzip();
     let of_functions = of_functions.into_iter().flatten();
     let constants = initialized.into_iter();
     let constants = constants.flat_map(|constant| constant.with(&values));
     let constants: Vec<(NamedConstant, usize)> = constants.chain(of_functions).collect();
     let functions = with_functions(&declarations, resolved)?;
+    let associated = associated_functions
+        .iter()
+        .map(|(_, associated)| associated);
+    let types_use = Uses::of_types(&declarations, &associated.collect::<Vec<_>>());
     let Items {
         sharing,
         by_functions,
@@ -1171,6 +1179,14 @@ pub(crate) fn resolve(modules: &Modules) -> Result<Program, Error> {
         functions,
         holders,
     };
+    let uses = AllUses {
+        definitions: &program.definitions,
+        types: types_use,
+        functions: functions_use,
+    };
+    if let Some(refused) = uses.refused() {
+        return Err(refused);
+    }
     let reserved = program.library().into_iter();
     let reserved: Vec<ExportedName> = reserved.flat_map(LibraryType::names).collect();
     let is_reserved = |((of, name), _): &&((Option<TypeId>, ExportedName), usize)| {

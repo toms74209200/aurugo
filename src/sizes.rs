@@ -1,10 +1,22 @@
-use crate::program::{Content, Definition, ParameterId, Type};
+use crate::program::{Content, Definition, ParameterId, Storage, Type};
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 enum InRust {
     Never,
     None,
     Some,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+enum InGo {
+    None,
+    Some,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) struct Size {
+    in_rust: InRust,
+    in_go: InGo,
 }
 
 pub(crate) enum Element {
@@ -71,6 +83,66 @@ fn in_rust(
             }
         }
     }
+}
+
+fn in_go(definitions: &[Definition], of: &Type, parameters: &dyn Fn(ParameterId) -> InGo) -> InGo {
+    let size = |ty: &Type| in_go(definitions, ty, parameters);
+    match of {
+        Type::Bool
+        | Type::Integer(_)
+        | Type::Float(_)
+        | Type::Char
+        | Type::ExitCode
+        | Type::Str
+        | Type::String
+        | Type::Object(_)
+        | Type::MutableReference(_)
+        | Type::Box(_)
+        | Type::Option(_)
+        | Type::Result(..)
+        | Type::Vec(_)
+        | Type::Slice(_)
+        | Type::HashMap(..)
+        | Type::Function { .. }
+        | Type::Iterator(..) => InGo::Some,
+        Type::Unit => InGo::None,
+        Type::Parameter(id) => parameters(*id),
+        Type::Reference(to) => size(to),
+        Type::Tuple(parts) => {
+            let parts = parts.iter().map(|part| size(part));
+            parts.fold(InGo::None, InGo::max)
+        }
+        Type::Defined(id, arguments) => {
+            let argument = |id: ParameterId| size(&arguments[id.0]);
+            match &definitions[id.0].content {
+                Content::Struct { fields, .. } => {
+                    let fields = fields.iter().map(|(field, ty)| match field.storage {
+                        Storage::Direct => in_go(definitions, ty, &argument),
+                        Storage::Boxed => InGo::Some,
+                    });
+                    fields.fold(InGo::None, InGo::max)
+                }
+                Content::Units(_) | Content::Variants { .. } => InGo::Some,
+            }
+        }
+    }
+}
+
+pub(crate) fn size(definitions: &[Definition], of: &Type, parameters: &[Size]) -> Size {
+    Size {
+        in_rust: in_rust(definitions, of, &|id| parameters[id.0].in_rust),
+        in_go: in_go(definitions, of, &|id| parameters[id.0].in_go),
+    }
+}
+
+pub(crate) fn differs(definitions: &[Definition], vec: &Type, parameters: &[Size]) -> bool {
+    let is_limited = match element(definitions, vec) {
+        Element::WithoutSize => false,
+        Element::WithSize | Element::OfParameter => true,
+    };
+    let elements = vec.inside_of().into_iter();
+    let mut sizes = elements.map(|element| size(definitions, element, parameters));
+    is_limited && sizes.any(|size| (size.in_rust == InRust::Some) != (size.in_go == InGo::Some))
 }
 
 pub(crate) fn element(definitions: &[Definition], vec: &Type) -> Element {
