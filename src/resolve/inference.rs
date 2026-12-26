@@ -36,7 +36,7 @@ use crate::program::{
 };
 use crate::resolve::constants::DeclaredConstant;
 use crate::resolve::constants::values::Values;
-use crate::resolve::generics::{BoundedParameter, Context, LibraryTrait, Node, Of};
+use crate::resolve::generics::{BoundedParameter, Context, Instance, LibraryTrait, Node, Of};
 use crate::resolve::inference::closures::{Captured, Due, Replaced};
 use crate::resolve::inference::defaults::Defaulted;
 use crate::resolve::inference::fitting::{Fit, OpenNumbers};
@@ -601,38 +601,49 @@ pub(super) fn function<'a>(
     let needed = needed.collect();
     let mentions = mentions.map(|mention| {
         let arguments = mention.type_arguments.types();
-        let arguments: Vec<_> = arguments.map(|argument| solution.ty(argument)).collect();
-        (mention.line, mention.of, arguments)
+        Instance {
+            line: mention.line,
+            of: mention.of,
+            arguments: arguments.map(|argument| solution.ty(argument)).collect(),
+        }
     });
     let lines = inference.defaults.iter().map(|defaulted| defaulted.line);
     let in_defaults = lines.zip(&defaults).flat_map(|(line, default)| {
         let called = defaults::called(default).into_iter();
-        called.map(move |(function, arguments)| (line, Of::Function(function), arguments.to_vec()))
+        called.map(move |(function, arguments)| Instance {
+            line,
+            of: Of::Function(function),
+            arguments: arguments.to_vec(),
+        })
     });
-    let mentioned = mentions
-        .chain(in_defaults)
-        .flat_map(|(line, of, arguments)| {
-            arguments
-                .into_iter()
-                .enumerate()
-                .flat_map(move |(index, ty)| {
-                    let derived = [Derived::Clone, Derived::Equality, Derived::Debug];
-                    let by_function =
-                        derived.map(|derived| (derived, context.with_functions(derived, &ty)));
-                    let mentioned = ty.mentioned().into_iter().map(|parameter| Mentioned {
-                        line,
-                        parameter,
-                        by: Node(of, ParameterId(index)),
-                        is_inside: !matches!(ty, Type::Parameter(_)),
-                        with_functions: by_function
-                            .iter()
-                            .filter(|(_, parameters)| parameters.contains(&parameter))
-                            .map(|(derived, _)| *derived)
-                            .collect(),
-                    });
-                    mentioned.collect::<Vec<_>>()
-                })
-        });
+    let instances = mentions.chain(in_defaults);
+    let mentioned = instances.flat_map(|instance| {
+        let Instance {
+            line,
+            of,
+            arguments,
+        } = instance;
+        arguments
+            .into_iter()
+            .enumerate()
+            .flat_map(move |(index, ty)| {
+                let derived = [Derived::Clone, Derived::Equality, Derived::Debug];
+                let by_function =
+                    derived.map(|derived| (derived, context.with_functions(derived, &ty)));
+                let mentioned = ty.mentioned().into_iter().map(|parameter| Mentioned {
+                    line,
+                    parameter,
+                    by: Node(of, ParameterId(index)),
+                    is_inside: !matches!(ty, Type::Parameter(_)),
+                    with_functions: by_function
+                        .iter()
+                        .filter(|(_, parameters)| parameters.contains(&parameter))
+                        .map(|(derived, _)| *derived)
+                        .collect(),
+                });
+                mentioned.collect::<Vec<_>>()
+            })
+    });
     let mentioned = mentioned.collect();
     let read = inference.reads.into_iter();
     let read: HashSet<LocalId> = read.chain(read_in_copies).collect();

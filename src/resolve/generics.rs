@@ -623,6 +623,12 @@ pub(crate) enum Of {
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub(super) struct Node(pub(super) Of, pub(super) ParameterId);
 
+pub(super) struct Instance {
+    pub(super) line: usize,
+    pub(super) of: Of,
+    pub(super) arguments: Vec<Type>,
+}
+
 pub(super) struct Passed {
     pub(super) line: usize,
     pub(super) name: String,
