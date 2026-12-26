@@ -54,6 +54,14 @@ struct Opened {
     after: Vec<go::Statement>,
 }
 
+impl Opened {
+    fn with_after(self, mut more: Vec<go::Statement>) -> Self {
+        more.retain(|stored| !self.after.contains(stored));
+        let after = self.after.into_iter().chain(more).collect();
+        Opened { after, ..self }
+    }
+}
+
 pub(super) struct Taken {
     pub(super) lifted: Lifted,
     pub(super) after: Vec<go::Statement>,
@@ -141,7 +149,8 @@ impl Lowering<'_, '_> {
         let (before, opened, changed) = match change {
             Change::Library(method) => {
                 let steps = self.evaluated(place);
-                let (before, method) = self.arguments(method);
+                let ((before, method), after) =
+                    self.with_after(|lowering| lowering.arguments(method));
                 let reached = self.reached(place, steps, before, values(&method));
                 let reached = match names_place_twice(&method) {
                     true => self.without_calls(reached),
@@ -149,6 +158,7 @@ impl Lowering<'_, '_> {
                 };
                 let opened = self.opened(place, reached.steps);
                 let changed = self.changed_by(method, opened.target.clone());
+                let opened = opened.with_after(after);
                 (reached.before, opened, changed)
             }
             Change::Call(call) => {
@@ -322,11 +332,7 @@ impl Lowering<'_, '_> {
             Position::FirstParameter => (go::Callee::Item(method), Some(target.address())),
         };
         let arguments = first.into_iter().chain(arguments).chain(functions);
-        let after = opened.after.into_iter().chain(after);
-        let opened = Opened {
-            after: after.collect(),
-            ..opened
-        };
+        let opened = opened.with_after(after);
         (reached.before, opened, callee, arguments.collect())
     }
 

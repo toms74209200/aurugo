@@ -524,6 +524,7 @@ pub(crate) enum Callee {
     Compare,
     Bits(BitsFunction, Integer),
     Append,
+    AppendAll,
     Delete,
     Repeat,
     Reverse,
@@ -1205,6 +1206,7 @@ impl Callee {
             | Callee::Value(_)
             | Callee::Helper { .. }
             | Callee::Append
+            | Callee::AppendAll
             | Callee::Delete
             | Callee::Repeat
             | Callee::Reverse
@@ -1260,7 +1262,7 @@ impl Callee {
                     _ => write!(f, "{}", of.width()),
                 }
             }
-            Callee::Append => write!(f, "{}", Predeclared::Append),
+            Callee::Append | Callee::AppendAll => write!(f, "{}", Predeclared::Append),
             Callee::Delete => write!(f, "{}", Predeclared::Delete),
             Callee::Repeat => write!(f, "{}.Repeat", Package::Slices),
             Callee::Reverse => write!(f, "{}.Reverse", Package::Slices),
@@ -1352,7 +1354,7 @@ impl HelperName {
             | HelperName::IsNormal
             | HelperName::IsSubnormal => "\nimport \"math\"\n",
             HelperName::ValuesOf => "\nimport \"iter\"\n",
-            HelperName::IsInRanges => "\nimport \"slices\"\n",
+            HelperName::IsInRanges | HelperName::RetainElements => "\nimport \"slices\"\n",
             HelperName::RuneFrom => "\nimport (\n\t\"unicode\"\n\t\"unicode/utf16\"\n)\n",
             HelperName::ProgramArgs => "\nimport (\n\t\"fmt\"\n\t\"os\"\n\t\"unicode/utf8\"\n)\n",
             HelperName::DebugFormat => "\nimport (\n\t\"cmp\"\n\t\"strings\"\n)\n",
@@ -2050,6 +2052,19 @@ impl HelperName {
 	if count < uint(len(*values)) {
 		*values = (*values)[:count]
 	}
+}"#,
+            ),
+            HelperName::MoveElements => (
+                "moves the elements of from to the end of values. It leaves from empty.",
+                r#"[T any](values, from *[]T) {
+	*values = append(*values, *from...)
+	*from = []T{}
+}"#,
+            ),
+            HelperName::RetainElements => (
+                "removes the elements that are not to be kept.",
+                r#"[T any](values *[]T, keep func(value T) bool) {
+	*values = slices.DeleteFunc(*values, func(value T) bool { return !keep(value) })
 }"#,
             ),
             HelperName::InsertValue => (
@@ -3409,6 +3424,9 @@ fn write_arguments(
             f.write_str(", ")?;
         }
         argument.write(f, Precedence::Lowest, depth, Place::Anywhere)?;
+    }
+    if let Callee::AppendAll = callee {
+        f.write_str("...")?;
     }
     if let Callee::Derived {
         derived,
@@ -5822,6 +5840,8 @@ func F() {
             (HelperName::SwapRemove, "swapRemove"),
             (HelperName::SwapElements, "swapElements"),
             (HelperName::TruncateSlice, "truncateSlice"),
+            (HelperName::MoveElements, "moveElements"),
+            (HelperName::RetainElements, "retainElements"),
             (HelperName::InsertValue, "insertValue"),
             (HelperName::RemoveKey, "removeKey"),
             (HelperName::UnwrapOption, "unwrapOption"),

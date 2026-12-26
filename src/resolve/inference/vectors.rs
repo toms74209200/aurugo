@@ -1,7 +1,8 @@
 use crate::collections::Called;
 use crate::error::{Error, Reason};
 use crate::primitive::Derived;
-use crate::program::{Change, Expr, Kind, Statement, Taking};
+use crate::program::{Change, Consumer, Effect, Expr, Kind, Statement, Taking};
+use crate::resolve::inference::postponed::{Extended, Postponed};
 use crate::resolve::inference::statements::Evaluated;
 use crate::resolve::inference::{Inference, Obligation, OpenExpr};
 use crate::resolve::unknowns::{Inferred, Origin, Slot, Value};
@@ -82,22 +83,94 @@ impl Inference<'_> {
     ) -> Result<Box<OpenExpr>, Error> {
         let line = argument.line;
         let open = Inferred::Value(Value::Open(element));
+        let required = |derived| Obligation {
+            line,
+            derived,
+            ty: open,
+        };
         let (argument, expected) = match (parameter, &argument.kind) {
             (Parameter::Index, _) => (argument, Inferred::Value(Value::USIZE)),
             (Parameter::Element, _) => (argument, open),
             (Parameter::Sought, kind) => {
-                self.obligations.push(Obligation {
-                    line,
-                    derived: Derived::Equality,
-                    ty: open,
-                });
+                self.obligations.push(required(Derived::Equality));
                 match kind {
                     syntax::Kind::Borrow(sought) if self.expects_shared(open) => (&**sought, open),
                     _ => (argument, Inferred::Reference(element)),
                 }
             }
+            (Parameter::Extension, _) => return self.extension(element, argument).map(Box::new),
+            (Parameter::Cloned, _) => {
+                self.obligations.push(required(Derived::Clone));
+                (argument, Inferred::Value(Value::Slice(element)))
+            }
+            (Parameter::Emptied, _) => {
+                let vec = Inferred::Value(Value::Vec(element));
+                let slot = self.unknowns.mutable_reference(line, vec);
+                let emptied = self.typed(argument, Inferred::MutableReference(slot))?;
+                self.staying(line, &emptied)?;
+                return Ok(Box::new(emptied));
+            }
+            (Parameter::Predicate, _) => {
+                let parameters = vec![Inferred::Reference(element)];
+                let holds = Some(Inferred::Value(Value::Bool));
+                let slots = self.unknowns.function(line, parameters, holds);
+                let function = Value::Function(slots, Effect::Nothing);
+                (argument, Inferred::Value(function))
+            }
         };
         self.typed(argument, expected).map(Box::new)
+    }
+
+    fn extension(&mut self, element: Slot, source: &syntax::Expr) -> Result<OpenExpr, Error> {
+        let line = source.line;
+        let open = |slot| Inferred::Value(Value::Open(slot));
+        let argument = self.expr(source, None)?;
+        let (item, values) = match self.unknowns.found(argument.ty) {
+            Inferred::Value(Value::Vec(item)) => (open(item), argument),
+            Inferred::Value(Value::Slice(item)) => (Inferred::Reference(item), argument),
+            Inferred::Reference(to)
+                if let Inferred::Value(Value::Vec(item)) = self.unknowns.found(open(to)) =>
+            {
+                (Inferred::Reference(item), argument)
+            }
+            Inferred::Value(Value::Iterator(item, _)) => {
+                let kind = Kind::Consumed {
+                    iterator: Box::new(argument),
+                    consumer: Consumer::Collect,
+                };
+                let ty = Inferred::Value(Value::Vec(item));
+                (open(item), Expr { ty, kind })
+            }
+            ty => {
+                let construct = match self.unknowns.behind(ty).1 {
+                    Value::Open(_) => "method of a value without a known type",
+                    _ => "argument of the method",
+                };
+                let name = "extend".to_string();
+                let reason = Reason::Meaning { construct, name };
+                return Err(Error { line, reason });
+            }
+        };
+        self.asked(Postponed::Extended(Extended {
+            line,
+            item,
+            element: open(element),
+        }))?;
+        Ok(values)
+    }
+
+    pub(super) fn extended(&mut self, extended: &Extended) -> Result<(), Error> {
+        let Extended {
+            line,
+            item,
+            element,
+        } = *extended;
+        let [of_item, of_element] = [item, element].map(|ty| self.unknowns.behind(ty).0);
+        let item = match self.unknowns.found(item) {
+            Inferred::Reference(to) if of_item > of_element => Inferred::Value(Value::Open(to)),
+            item => item,
+        };
+        self.same(line, item, element)
     }
 }
 
@@ -114,6 +187,20 @@ mod tests {
             ("v.truncate(1)", "()"),
             ("v.swap(0, 1)", "()"),
             ("v.reverse()", "()"),
+            ("v.extend(m.clone())", "()"),
+            ("v.extend(m.iter().cloned())", "()"),
+            ("w[0].extend(&o)", "()"),
+            ("w[0].extend(o)", "()"),
+            ("w[0].extend(p)", "()"),
+            ("w[0].extend(p.iter())", "()"),
+            ("t.extend(s)", "()"),
+            ("t.extend(&t.clone())", "()"),
+            ("v.extend_from_slice(s)", "()"),
+            ("v.extend_from_slice(&m.clone())", "()"),
+            ("v.append(m)", "()"),
+            ("m.append(&mut v)", "()"),
+            ("v.retain(|x| x.is_empty())", "()"),
+            ("w[0].retain(|x| *x > 1)", "()"),
             ("v.remove(0)", "String"),
             ("v.swap_remove(0)", "String"),
             ("m.insert(m.len(), a)", "()"),
@@ -122,17 +209,17 @@ mod tests {
             ("s.last()", "Option<&String>"),
             ("s.contains(&a)", "bool"),
             ("m.contains(b)", "bool"),
-            ("t.contains(&\"a\")", "bool"),
+            ("t.contains(&b)", "bool"),
             ("v.to_vec()", "Vec<String>"),
             ("s.to_vec()", "Vec<String>"),
-            ("t.to_vec()", "Vec<&str>"),
+            ("t.to_vec()", "Vec<&String>"),
             ("Vec::with_capacity(1)", "Vec<String>"),
             ("Vec::<u8>::with_capacity(v.len())", "Vec<u8>"),
         ];
         for (value, ty) in cases {
             for (written, is_resolved) in [(ty, true), ("Option<Vec<bool>>", false)] {
                 let source = format!(
-                    "fn f<'a>(mut v: Vec<String>, m: &mut Vec<String>, mut w: Vec<Vec<u8>>, a: String, s: &'a [String], b: &String, t: Vec<&'a str>) -> {written} {{ {value} }}"
+                    "fn f<'a>(mut v: Vec<String>, m: &mut Vec<String>, mut w: Vec<Vec<u8>>, a: String, s: &'a [String], b: &String, mut t: Vec<&'a String>, o: Vec<u8>, p: &[u8]) -> {written} {{ {value} }}"
                 );
                 let program = resolve(&parse(0, &source).unwrap().items.into());
                 assert_eq!(
@@ -153,6 +240,13 @@ mod tests {
             "v.swap(0,\n1u8);",
             "v.remove(\n-1i8);",
             "v.swap_remove(\n&0);",
+            "v.extend(\nvec![true]);",
+            "v.extend(\n&vec![true]);",
+            "v.extend_from_slice(\n&vec![true]);",
+            "v.extend_from_slice(\n1);",
+            "v.append(\n&mut vec![true]);",
+            "v.append(\n1);",
+            "v.retain(|x|\n1);",
             "v.contains(\n&true);",
             "v.contains(\n1);",
             "let w: Vec<bool> =\nv.to_vec();",
@@ -171,6 +265,8 @@ mod tests {
     fn when_method_of_vector_with_unsupported_form_then_returns_it_with_its_line() {
         let target = "target of the method";
         let of_vec = "method of a Vec";
+        let argument = "argument of the method";
+        let open = "method of a value without a known type";
         let of_slice = "method of a slice";
         let cases = [
             ("v.clone()\n.insert(0, 1);", target, "insert"),
@@ -188,6 +284,20 @@ mod tests {
             ("s\n.swap_remove(0);", of_slice, "swap_remove"),
             ("s\n.iter_mut();", of_slice, "iter_mut"),
             ("s\n.first(1);", of_slice, "first"),
+            ("s\n.extend(v);", of_slice, "extend"),
+            ("s\n.append(&mut v);", of_slice, "append"),
+            ("s\n.retain(|x| true);", of_slice, "retain"),
+            ("v.clone()\n.extend(&v);", target, "extend"),
+            ("v.clone()\n.retain(|x| true);", target, "retain"),
+            ("v.extend(\nSome(1));", argument, "extend"),
+            ("v.extend(\n&mut s.iter());", argument, "extend"),
+            ("v.extend(\n&1);", argument, "extend"),
+            ("let g = |w| v.extend(\nw); g(s);", open, "extend"),
+            (
+                "let mut c = Vec::new(); c.extend_from_slice(\na);",
+                "clone of",
+                "N",
+            ),
             ("a.contains(\n&N);", "equality of", "N"),
             ("a\n.to_vec();", "clone of", "N"),
         ];
@@ -198,6 +308,29 @@ mod tests {
             let expected = Err(Error { line: 2, reason });
             let program = resolve(&parse(0, &source).unwrap().items.into());
             assert_eq!(program, expected, "{body}");
+        }
+    }
+
+    #[test]
+    fn when_extended_with_type_known_later_then_returns_what_the_items_give() {
+        let cases = [
+            ("a.extend(w); g(&a);", true),
+            ("a.extend(&w); g(&a);", true),
+            ("a.extend(&w); h(&a);", true),
+            ("a.extend(w); h(&a);", false),
+            (
+                "let mut b = Vec::new(); a.extend(b.clone()); b.push(1u8); g(&a);",
+                true,
+            ),
+            ("a.extend(&w);", false),
+            ("a.extend(w.iter().map(|x| *x)); g(&a);", true),
+        ];
+        for (body, is_resolved) in cases {
+            let source = format!(
+                "fn g(a: &[u8]) {{}} fn h(a: &[&u8]) {{}} fn f(w: Vec<u8>) {{ let mut a = Vec::new(); {body} }}"
+            );
+            let program = resolve(&parse(0, &source).unwrap().items.into());
+            assert_eq!(program.is_ok(), is_resolved, "{body}: {program:?}");
         }
     }
 }

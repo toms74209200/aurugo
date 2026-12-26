@@ -58,6 +58,10 @@ pub(crate) mod changing {
         Push,
         DeleteKey,
         Truncate,
+        Extend,
+        ExtendCloned,
+        Append,
+        Retain,
     }
 
     #[derive(Debug, Clone, Copy, PartialEq)]

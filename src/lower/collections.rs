@@ -17,17 +17,32 @@ pub(super) fn values<'a, Alone, With, WithTwo>(
 
 pub(super) fn names_place_twice<A>(method: &Changing<A>) -> bool {
     match method {
-        Changing::Alone(changing::Alone::ToAscii(_)) | Changing::With(changing::With::Push, _) => {
-            true
-        }
-        Changing::With(changing::With::DeleteKey, _)
-        | Changing::Alone(changing::Alone::Reverse)
-        | Changing::With(changing::With::Truncate, _)
+        Changing::Alone(changing::Alone::ToAscii(_))
+        | Changing::With(
+            changing::With::Push | changing::With::Extend | changing::With::ExtendCloned,
+            _,
+        ) => true,
+        Changing::Alone(changing::Alone::Reverse)
+        | Changing::With(
+            changing::With::DeleteKey
+            | changing::With::Truncate
+            | changing::With::Append
+            | changing::With::Retain,
+            _,
+        )
         | Changing::WithTwo(
             changing::WithTwo::SetValue | changing::WithTwo::Insert | changing::WithTwo::Swap,
             _,
         ) => false,
     }
+}
+
+fn extended(place: go::Target, values: go::Expr) -> go::Statement {
+    let value = go::Expr::Call {
+        callee: go::Callee::AppendAll,
+        arguments: vec![go::Expr::from(&place), values],
+    };
+    go::Statement::Assign { place, value }
 }
 
 impl Lowering<'_, '_> {
@@ -171,6 +186,16 @@ impl Lowering<'_, '_> {
                     arguments: vec![read, value],
                 },
             },
+            Changing::With(changing::With::Extend, (_, values)) => extended(place, values),
+            Changing::With(changing::With::ExtendCloned, (ty, values)) => {
+                extended(place, self.support.cloned_elements(ty, values))
+            }
+            Changing::With(changing::With::Append, (_, from)) => {
+                self.called(HelperName::MoveElements, vec![read.address(), from])
+            }
+            Changing::With(changing::With::Retain, (_, keep)) => {
+                self.called(HelperName::RetainElements, vec![read.address(), keep])
+            }
             Changing::With(changing::With::DeleteKey, (_, key)) => go::Statement::Call {
                 callee: go::Callee::Delete,
                 arguments: vec![read, key],
@@ -289,6 +314,42 @@ mod tests {
             ("v.reverse();", "slices.Reverse(v)"),
             ("m.reverse();", "slices.Reverse(*m)"),
             ("w[g(i)].reverse();", "slices.Reverse(w[G(i)])"),
+            ("v.extend(o);", "v = append(v, o...)"),
+            ("m.extend(&o);", "*m = append(*m, o...)"),
+            (
+                "v.extend(o.iter());",
+                "v = append(v, collectIter(iterSlice(o))...)",
+            ),
+            (
+                "w[g(i)].extend(o);",
+                "var index uint = G(i)
+                w[index] = append(w[index], o...)",
+            ),
+            ("v.extend_from_slice(&o);", "v = append(v, o...)"),
+            (
+                "s.extend_from_slice(&p);",
+                "s = append(s, cloneSlices(S.clone)(p)...)",
+            ),
+            ("v.append(m);", "moveElements(&v, m)"),
+            ("m.append(&mut w[i]);", "moveElements(m, &w[i])"),
+            (
+                "v.append(&mut vec![1]);",
+                "moveElements(&v, new([]uint8{1}))",
+            ),
+            (
+                "v.retain(|x| *x > 1);",
+                "retainElements(&v, func(x uint8) bool { return x > 1 })",
+            ),
+            (
+                "if let E::V(a, b) = e { a.append(b) }",
+                "asEV, isEV := (*e).(EV)
+                if isEV {
+                var a *[]uint8 = &asEV.Field0
+                var b *[]uint8 = &asEV.Field1
+                moveElements(a, b)
+                *e = asEV
+                }",
+            ),
             (
                 "w[g(i)].swap(g(0), 1);",
                 "var index uint = G(i)
@@ -309,8 +370,9 @@ mod tests {
         ];
         for (body, expected) in cases {
             let source = format!(
-                "enum S {{ A, B(u8) }} fn g(a: usize) -> usize {{ a }}
-                fn f(mut v: Vec<u8>, m: &mut Vec<u8>, mut w: Vec<Vec<u8>>, mut s: Vec<S>, mut i: usize) {{ {body} }}"
+                "#[derive(Clone)] enum S {{ A, B(Vec<u8>) }} enum E {{ V(Vec<u8>, Vec<u8>), W }}
+                fn g(a: usize) -> usize {{ a }}
+                fn f(mut v: Vec<u8>, m: &mut Vec<u8>, mut w: Vec<Vec<u8>>, mut s: Vec<S>, mut i: usize, o: Vec<u8>, p: Vec<S>, e: &mut E) {{ {body} }}"
             );
             let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
             let package = format!("p{}", RandomState::new().hash_one("package"));
