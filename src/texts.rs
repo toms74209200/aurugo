@@ -96,24 +96,6 @@ pub(crate) enum Searching {
 }
 
 impl Searching {
-    pub(crate) fn named(name: &str) -> Option<(Self, Returned)> {
-        Some(match name {
-            "contains" => (Searching::Contains, Returned::Bool),
-            "find" => (Searching::Position(End::Start), Returned::OptionOfUsize),
-            "rfind" => (Searching::Position(End::End), Returned::OptionOfUsize),
-            "starts_with" => (Searching::HasAt(End::Start), Returned::Bool),
-            "ends_with" => (Searching::HasAt(End::End), Returned::Bool),
-            "strip_prefix" => (Searching::Stripped(End::Start), Returned::OptionOfStr),
-            "strip_suffix" => (Searching::Stripped(End::End), Returned::OptionOfStr),
-            "split_once" => (Searching::SplitOnce(End::Start), Returned::OptionOfPair),
-            "rsplit_once" => (Searching::SplitOnce(End::End), Returned::OptionOfPair),
-            "trim_matches" => (Searching::TrimmedOf, Returned::Str),
-            "trim_start_matches" => (Searching::TrimmedAt(End::Start), Returned::Str),
-            "trim_end_matches" => (Searching::TrimmedAt(End::End), Returned::Str),
-            _ => return None,
-        })
-    }
-
     pub(crate) fn by(self, sought: Sought) -> Option<With> {
         let by = By::from(sought);
         Some(match self {
@@ -127,6 +109,34 @@ impl Searching {
                 With::TrimmedAt(end, sought.chars().map_or(By::Text, By::Chars))
             }
         })
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum Patterned {
+    Searching(Searching, Returned),
+    Replacing,
+}
+
+impl Patterned {
+    pub(crate) fn named(name: &str) -> Option<Self> {
+        let (searching, returned) = match name {
+            "contains" => (Searching::Contains, Returned::Bool),
+            "find" => (Searching::Position(End::Start), Returned::OptionOfUsize),
+            "rfind" => (Searching::Position(End::End), Returned::OptionOfUsize),
+            "starts_with" => (Searching::HasAt(End::Start), Returned::Bool),
+            "ends_with" => (Searching::HasAt(End::End), Returned::Bool),
+            "strip_prefix" => (Searching::Stripped(End::Start), Returned::OptionOfStr),
+            "strip_suffix" => (Searching::Stripped(End::End), Returned::OptionOfStr),
+            "split_once" => (Searching::SplitOnce(End::Start), Returned::OptionOfPair),
+            "rsplit_once" => (Searching::SplitOnce(End::End), Returned::OptionOfPair),
+            "trim_matches" => (Searching::TrimmedOf, Returned::Str),
+            "trim_start_matches" => (Searching::TrimmedAt(End::Start), Returned::Str),
+            "trim_end_matches" => (Searching::TrimmedAt(End::End), Returned::Str),
+            "replace" => return Some(Patterned::Replacing),
+            _ => return None,
+        };
+        Some(Patterned::Searching(searching, returned))
     }
 }
 

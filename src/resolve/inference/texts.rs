@@ -8,7 +8,7 @@ use crate::resolve::inference::statements::Evaluated;
 use crate::resolve::inference::{Inference, OpenExpr};
 use crate::resolve::unknowns::{Inferred, Origin, Value};
 use crate::syntax;
-use crate::texts::{self, Parameter, Receiver, Returned, Searching, Sought};
+use crate::texts::{self, Parameter, Patterned, Receiver, Returned, Sought};
 
 fn may_be_function(source: &syntax::Expr) -> bool {
     let is_value_of = |block: &syntax::Block| block.value.as_deref().is_some_and(may_be_function);
@@ -42,20 +42,29 @@ impl Inference<'_> {
             let reason = Reason::Meaning { construct, name };
             Error { line, reason }
         };
-        if let Some((searching, returned)) = Searching::named(&name.text) {
-            let [source] = arguments else {
-                return Err(unsupported("number of arguments for"));
+        if let Some(patterned) = Patterned::named(&name.text) {
+            let (method, returned) = match (patterned, arguments) {
+                (Patterned::Searching(searching, returned), [source]) => {
+                    let (sought, argument) = self.sought_in_text(name, source)?;
+                    let method = searching.by(sought).ok_or_else(|| {
+                        let line = source.line;
+                        let reason = Reason::Types;
+                        Error { line, reason }
+                    })?;
+                    let method = reading::With::OfText(method);
+                    (Reading::With(method, argument), returned)
+                }
+                (Patterned::Replacing, [source, with]) => {
+                    let (sought, argument) = self.sought_in_text(name, source)?;
+                    let with = self.argument_of_text((Parameter::Text, with))?;
+                    let method = reading::WithTwo::ReplacedText(sought.into());
+                    (Reading::WithTwo(method, [argument, with]), Returned::String)
+                }
+                (Patterned::Searching(..) | Patterned::Replacing, _) => {
+                    return Err(unsupported("number of arguments for"));
+                }
             };
-            let (sought, argument) = self.sought_in_text(name, source)?;
-            let mistyped = || {
-                let line = source.line;
-                let reason = Reason::Types;
-                Error { line, reason }
-            };
-            let method = searching.by(sought).ok_or_else(mistyped)?;
-            let method = reading::With::OfText(method);
             let receiver = Box::new(receiver);
-            let method = Reading::With(method, argument);
             let ty = self.returned_by_text(line, returned);
             let kind = Kind::Read { receiver, method };
             return Ok(Expr { ty, kind }.into());
@@ -269,6 +278,7 @@ mod tests {
             ("t.trim_matches('a')", "&str"),
             ("o.trim_start_matches(s)", "&str"),
             ("s.trim_end_matches(\"a\")", "&str"),
+            ("s.replace('a', &o)", "String"),
         ];
         for (value, ty) in cases {
             for (written, is_resolved) in [(ty, true), ("Option<Vec<bool>>", false)] {
@@ -369,6 +379,8 @@ mod tests {
             "s.truncate(\n1u8);",
             "s.eq_ignore_ascii_case(\n'a');",
             "s.trim_matches(\n\"a\");",
+            "s.replace(\n1, \"a\");",
+            "s.replace('a',\n'b');",
         ];
         for body in cases {
             let source = format!("fn f(mut s: String) {{ {body} }}");
@@ -479,6 +491,8 @@ mod tests {
             ("s.clone()\n.truncate(1);", target, "truncate"),
             ("n\n.to_owned();", "clone of", "N"),
             ("t\n.find();", number, "find"),
+            ("t\n.replace('a');", number, "replace"),
+            ("t.replace(\"a\", \"b\")\n.pop();", target, "pop"),
             ("t\n.contains('a', 'b');", number, "contains"),
             ("t\n.replacen('a', \"b\", 1);", of_text, "replacen"),
             ("let g = |a| t.find(\na); g('a');", unknown, "find"),

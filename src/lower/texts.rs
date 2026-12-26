@@ -148,6 +148,14 @@ impl Lowering<'_, '_> {
         }
     }
 
+    pub(super) fn replaced_text(&mut self, by: By, operands: Vec<go::Expr>) -> go::Expr {
+        match by {
+            By::Text => self.of_strings(go::StringsFunction::ReplaceAll, operands),
+            By::Chars(Chars::AnyOf) => self.helped(HelperName::ReplaceAny, None, operands),
+            By::Chars(Chars::Holding) => self.helped(HelperName::ReplaceFunc, None, operands),
+        }
+    }
+
     fn as_function(&mut self, chars: Chars, argument: go::Expr) -> go::Expr {
         match chars {
             Chars::AnyOf => self.helped(HelperName::IsAnyOf, None, vec![argument]),
@@ -194,9 +202,10 @@ impl Lowering<'_, '_> {
 
 #[cfg(test)]
 mod tests {
+    use crate::library::Shared;
     use crate::lower::lower;
     use crate::modules::ModuleId;
-    use crate::names::PackageName;
+    use crate::names::{HelperName, PackageName};
     use crate::parse::parse;
     use crate::resolve::resolve;
     use std::hash::{BuildHasher, RandomState};
@@ -361,6 +370,17 @@ mod tests {
                 "t.rsplit_once(p)",
                 "rsplitOnceFunc(t, isAnyOf(string(p)))",
             ),
+            (
+                "String",
+                "t.replace('a', s)",
+                "strings.ReplaceAll(t, \"a\", s)",
+            ),
+            (
+                "String",
+                "t.replace(p, \"b\")",
+                "replaceAny(t, string(p), \"b\")",
+            ),
+            ("String", "t.replace(h, \"b\")", "replaceFunc(t, H, \"b\")"),
             ("&str", "t.trim_matches('x')", "strings.Trim(t, \"x\")"),
             ("&str", "t.trim_matches(p)", "strings.Trim(t, string(p))"),
             ("&str", "t.trim_matches(h)", "trimFunc(t, H)"),
@@ -440,6 +460,44 @@ mod tests {
             let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
             let mut lines = file.lines().map(str::trim);
             assert!(lines.any(|line| line.ends_with(expected)), "{body}: {file}");
+        }
+    }
+
+    #[test]
+    fn when_replaced_text_with_effects_in_each_operand_then_returns_them_in_order() {
+        let source = "fn g(a: u8) -> String { String::new() }
+            fn f(mut n: u8) -> String { g(n).replace(&{ n = 1; g(2) }, &{ n = 2; g(3) }) }";
+        let program = resolve(&parse(0, source).unwrap().items.into()).unwrap();
+        let package = format!("p{}", RandomState::new().hash_one("package"));
+        let package = PackageName::Library(package.parse().unwrap());
+        let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
+        let lines = file.lines().map(str::trim);
+        let steps: Vec<&str> = lines
+            .filter(|line| line.contains(" = ") || line.starts_with("return strings"))
+            .collect();
+        let expected = [
+            "var value string = G(n)",
+            "n = 1",
+            "value2 = G(2)",
+            "n = 2",
+            "value3 = G(3)",
+            "return strings.ReplaceAll(value, value2, value3)",
+        ];
+        assert_eq!(steps, expected);
+    }
+
+    #[test]
+    fn when_replaced_text_with_a_set_then_returns_every_helper_it_calls() {
+        let source = "fn f(s: &str, p: &[char]) -> String { s.replace(p, \"a\") }";
+        let program = resolve(&parse(0, source).unwrap().items.into()).unwrap();
+        let package = format!("p{}", RandomState::new().hash_one("package"));
+        let shared = lower(&PackageName::Library(package.parse().unwrap()), &program).shared;
+        for helper in [
+            HelperName::ReplaceAny,
+            HelperName::ReplaceFunc,
+            HelperName::IsAnyOf,
+        ] {
+            assert!(shared.contains(&Shared::Helper(helper)), "{helper}");
         }
     }
 

@@ -93,6 +93,11 @@ impl Lowering<'_, '_> {
                 let value = self.helped(helper, None, vec![receiver, argument]);
                 Lifted { before, value }
             }
+            Reading::WithTwo(reading::WithTwo::ReplacedText(by), [sought, with]) => {
+                let (before, operands) = self.operands([receiver, sought, with]);
+                let value = self.replaced_text(by, operands);
+                Lifted { before, value }
+            }
         }
     }
 

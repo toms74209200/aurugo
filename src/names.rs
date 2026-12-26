@@ -311,6 +311,8 @@ names_of_go!(
         FoundAt "foundAt",
         StartsWithFunc "startsWithFunc",
         EndsWithFunc "endsWithFunc",
+        ReplaceFunc "replaceFunc",
+        ReplaceAny "replaceAny",
         TrimFunc "trimFunc",
         TrimStartMatches "trimStartMatches",
         TrimEndMatches "trimEndMatches",
@@ -501,6 +503,8 @@ impl HelperName {
             | HelperName::FoundAt
             | HelperName::StartsWithFunc
             | HelperName::EndsWithFunc
+            | HelperName::ReplaceFunc
+            | HelperName::ReplaceAny
             | HelperName::TrimFunc
             | HelperName::TrimStartMatches
             | HelperName::TrimEndMatches
@@ -663,6 +667,7 @@ impl HelperName {
             HelperName::InsertText => &[HelperName::IsCharBoundary],
             HelperName::TruncateText => &[HelperName::IsCharBoundary],
             HelperName::EqualTextsIgnoringAsciiCase => &[HelperName::EqualIgnoringAsciiCase],
+            HelperName::ReplaceAny => &[HelperName::ReplaceFunc, HelperName::IsAnyOf],
             HelperName::Add
             | HelperName::IsCharBoundary
             | HelperName::RepeatText
@@ -671,6 +676,7 @@ impl HelperName {
             | HelperName::FoundAt
             | HelperName::StartsWithFunc
             | HelperName::EndsWithFunc
+            | HelperName::ReplaceFunc
             | HelperName::TrimFunc
             | HelperName::TrimStartMatches
             | HelperName::TrimEndMatches

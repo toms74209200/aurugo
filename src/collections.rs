@@ -1,8 +1,6 @@
-use std::convert::Infallible;
-
 use crate::method::Method;
 
-pub(crate) type Reading<A> = Method<reading::Alone, reading::With, Infallible, A>;
+pub(crate) type Reading<A> = Method<reading::Alone, reading::With, reading::WithTwo, A>;
 pub(crate) type Changing<A> = Method<changing::Alone, changing::With, changing::WithTwo, A>;
 pub(crate) type Taking<A> = Method<taking::Alone, taking::With, taking::WithTwo, A>;
 
@@ -50,6 +48,11 @@ pub(crate) mod reading {
         Value,
         HasKey,
         OfText(texts::With),
+    }
+
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    pub(crate) enum WithTwo {
+        ReplacedText(texts::By),
     }
 }
 

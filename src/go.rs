@@ -618,6 +618,7 @@ pub(crate) enum StringsFunction {
     Trim,
     TrimLeft,
     TrimRight,
+    ReplaceAll,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -1330,7 +1331,8 @@ impl Callee {
                 | StringsFunction::CutSuffix
                 | StringsFunction::Trim
                 | StringsFunction::TrimLeft
-                | StringsFunction::TrimRight,
+                | StringsFunction::TrimRight
+                | StringsFunction::ReplaceAll,
             ) => false,
         }
     }
@@ -1399,6 +1401,7 @@ impl Callee {
                     StringsFunction::Trim => "Trim",
                     StringsFunction::TrimLeft => "TrimLeft",
                     StringsFunction::TrimRight => "TrimRight",
+                    StringsFunction::ReplaceAll => "ReplaceAll",
                 };
                 write!(f, "{}.{name}", Package::Strings)
             }
@@ -1501,6 +1504,7 @@ impl HelperName {
             | HelperName::IsAnyOf
             | HelperName::SplitOnce
             | HelperName::RsplitOnce
+            | HelperName::ReplaceFunc
             | HelperName::TrimStartMatches
             | HelperName::TrimEndMatches => "\nimport \"strings\"\n",
             HelperName::EscapeChar | HelperName::InsertElement | HelperName::RemoveElement => {
@@ -2373,6 +2377,26 @@ impl HelperName {
 		text = text[:len(text)-len(removed)]
 	}
 	return text
+}"#,
+            ),
+            HelperName::ReplaceFunc => (
+                "returns the text with the other one in place of each char for which holds returns true.",
+                r#"(text string, holds func(c rune) bool, with string) string {
+	var replaced strings.Builder
+	for _, c := range text {
+		if holds(c) {
+			replaced.WriteString(with)
+		} else {
+			replaced.WriteRune(c)
+		}
+	}
+	return replaced.String()
+}"#,
+            ),
+            HelperName::ReplaceAny => (
+                "returns the text with the other one in place of each char that is one of those in chars.",
+                r#"(text, chars, with string) string {
+	return replaceFunc(text, isAnyOf(chars), with)
 }"#,
             ),
             HelperName::IsAnyOf => (
@@ -6372,6 +6396,8 @@ func F() {
             (HelperName::StartsWithFunc, "startsWithFunc"),
             (HelperName::EndsWithFunc, "endsWithFunc"),
             (HelperName::IsAnyOf, "isAnyOf"),
+            (HelperName::ReplaceFunc, "replaceFunc"),
+            (HelperName::ReplaceAny, "replaceAny"),
             (HelperName::TrimFunc, "trimFunc"),
             (HelperName::TrimStartMatches, "trimStartMatches"),
             (HelperName::TrimEndMatches, "trimEndMatches"),
@@ -6530,6 +6556,7 @@ func F() {
             (HelperName::StartsWithFunc, "\nimport \"unicode/utf8\"\n"),
             (HelperName::EndsWithFunc, "\nimport \"unicode/utf8\"\n"),
             (HelperName::IsAnyOf, "\nimport \"strings\"\n"),
+            (HelperName::ReplaceFunc, "\nimport \"strings\"\n"),
             (HelperName::TrimStartMatches, "\nimport \"strings\"\n"),
             (HelperName::TrimEndMatches, "\nimport \"strings\"\n"),
             (
