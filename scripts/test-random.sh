@@ -6,6 +6,7 @@ seed=${1:-5}
 parts=8
 root=$(git rev-parse --show-toplevel) || exit 2
 cd "$root" || exit 2
+source scripts/programs.sh || exit 2
 for tool in cargo rustc go gofmt; do
 	command -v "$tool" >/dev/null || { echo "test-random: $tool not found" >&2; exit 2; }
 done
@@ -23,7 +24,7 @@ results_of_rust() {
 
 results_of_go() {
 	mkdir -p "$1/go/sample" || return 2
-	if ! scripts/limit.sh target/debug/aurugo "$1/source/sample.rs" "$1/go/sample"; then
+	if ! scripts/limit.sh "$work/aurugo" "$1/source/sample.rs" "$1/go/sample"; then
 		echo "FAIL aurugo rejects a random program"
 		return 1
 	fi
@@ -44,7 +45,7 @@ results_of_go() {
 
 compare() {
 	mkdir -p "$1/source" || return 2
-	scripts/limit.sh target/debug/examples/random_programs "$1/source" "$seed" "$2" "$parts" || return 2
+	scripts/limit.sh "$work/random_programs" "$1/source" "$seed" "$2" "$parts" || return 2
 	results_of_rust "$1" &
 	rust=$!
 	results_of_go "$1" &
@@ -73,6 +74,7 @@ work=$(mktemp -d) || exit 2
 programs=()
 trap stop EXIT
 trap 'exit 2' INT TERM
+take target/debug/aurugo target/debug/examples/random_programs
 scripts/go-cache.sh "$work/go-build" || exit 2
 export GOCACHE="$work/go-build"
 for ((part = 0; part < parts; part++)); do

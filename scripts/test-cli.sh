@@ -3,14 +3,16 @@ set -u
 
 root=$(git rev-parse --show-toplevel) || exit 2
 cd "$root" || exit 2
+source scripts/programs.sh || exit 2
 for tool in cargo python3; do
 	command -v "$tool" >/dev/null || { echo "test-cli: $tool not found" >&2; exit 2; }
 done
 cargo build --quiet || exit 2
-aurugo="$root/target/debug/aurugo"
 work=$(mktemp -d) || exit 2
+aurugo="$work/aurugo"
 trap 'rm -rf "$work"' EXIT
 trap 'exit 2' INT TERM
+take target/debug/aurugo
 cd "$work" || exit 2
 
 result=0
