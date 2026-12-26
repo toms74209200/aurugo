@@ -109,7 +109,7 @@ pub(crate) enum Limit {
     Included,
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Range<End> {
     From(End),
     To {

@@ -124,7 +124,7 @@ pub(crate) enum VariantForm {
     Number(Number),
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Fields<Positional, Named> {
     Unit,
     Tuple(Vec<Positional>),
@@ -594,7 +594,7 @@ pub(crate) struct Arm {
     pub(crate) value: Expr,
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Pattern {
     pub(crate) line: usize,
     pub(crate) form: PatternForm,
@@ -609,7 +609,7 @@ impl Pattern {
     }
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) enum PatternForm {
     Wildcard,
     Binding(String),
@@ -640,7 +640,7 @@ pub(crate) enum Capture {
     MutableReference,
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Literal {
     Integer(Number),
     Float {
@@ -650,7 +650,7 @@ pub(crate) enum Literal {
     Character(char),
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Number {
     pub(crate) sign: Sign,
     pub(crate) magnitude: u128,
@@ -670,7 +670,7 @@ impl Number {
 pub(crate) type FieldPatterns =
     Fields<Listed<AtLeastOne<Pattern>>, Listed<(Name, AtLeastOne<Pattern>)>>;
 
-#[derive(Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Listed<T> {
     Field(T),
     Rest,

@@ -1,8 +1,10 @@
 use crate::at_least_one::AtLeastOne;
 use crate::error::{Error, Reason};
 use crate::program::{
-    Block, Checked, Condition, Control, Expr, Kind, MatchedValue, Pattern, Statement,
+    Arm, Block, Checked, Condition, Control, Expr, Kind, LastArm, MatchedValue, Pattern, Statement,
+    Tried,
 };
+use crate::resolve::inference::matching::Alternatives;
 use crate::resolve::inference::statements::{End, Evaluated};
 use crate::resolve::inference::unsettled::Unsettled;
 use crate::resolve::inference::{Inference, OpenExpr};
@@ -151,9 +153,36 @@ impl Inference<'_> {
         let ty = value.expr().ty;
         let (value, subject) = self.subject(line, value, ty)?;
         let outside = self.visible.len();
-        let (pattern, guard) = self.guarded(alternatives, guard, subject)?;
-        self.visible.truncate(outside);
+        let alternatives = self.guarded(alternatives, guard, subject)?;
         let ty = Inferred::Value(Value::Bool);
+        let (pattern, guard) = match alternatives {
+            Alternatives::Unguarded(pattern) => (pattern, None),
+            Alternatives::Guarded { tries, guard } if tries.more.is_empty() => {
+                (tries.first, Some(guard))
+            }
+            Alternatives::Guarded { tries, guard } => {
+                self.only_read_in_guard(outside);
+                self.visible.truncate(outside);
+                let [body, otherwise] = [true, false].map(|found| Block {
+                    statements: Vec::new(),
+                    value: Some(Box::new(Expr {
+                        ty,
+                        kind: Kind::Bool(found),
+                    })),
+                });
+                let tried = Tried::Guarded { tries, guard };
+                let kind = Kind::Control(Control::Match {
+                    subject: Box::new(value),
+                    arms: vec![Arm { tried, body }],
+                    last: LastArm {
+                        pattern: Pattern::Anything(Vec::new()),
+                        body: otherwise,
+                    },
+                });
+                return Ok(Expr { ty, kind });
+            }
+        };
+        self.visible.truncate(outside);
         let kind = match pattern {
             Pattern::Cases(cases) => {
                 let matched = Box::new(MatchedValue { value, cases });
@@ -224,13 +253,22 @@ mod tests {
     }
 
     #[test]
-    fn when_matches_with_alternatives_that_match_together_then_returns_error_for_their_guard() {
-        let source = "fn f(a: (u8, u8)) -> bool { matches!(a, (b, 1)\n| (1, b) if b > 1) }";
-        let construct = "guard after alternatives that can match together";
-        let name = "|".to_string();
-        let reason = Reason::Meaning { construct, name };
-        let expected = Err(Error { line: 2, reason });
-        assert_eq!(resolve(&parse(0, source).unwrap().items.into()), expected);
+    fn when_matches_with_guard_that_can_run_twice_then_returns_the_match_that_it_stands_for() {
+        let cases = [
+            "(b, 1) | (1, b) if b > 1",
+            "(b @ 1, _) | (_, b) if { let c = b; c > 1 }",
+        ];
+        for arm in cases {
+            let [found, same] = [
+                format!("matches!(a, {arm})"),
+                format!("match a {{ {arm} => true, _ => false }}"),
+            ]
+            .map(|body| {
+                let source = format!("fn f(a: (u8, u8)) -> bool {{ {body} }}");
+                resolve(&parse(0, &source).unwrap().items.into()).unwrap()
+            });
+            assert_eq!(found, same, "{arm}");
+        }
     }
 
     #[test]

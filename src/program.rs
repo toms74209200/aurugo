@@ -1082,7 +1082,7 @@ pub(crate) struct Arm<T, I = Integer> {
 pub(crate) enum Tried<T, I = Integer> {
     Cases(AtLeastOne<Case<T>>),
     Guarded {
-        pattern: Pattern<T>,
+        tries: AtLeastOne<Pattern<T>>,
         guard: Box<Expr<T, I>>,
     },
 }
@@ -1675,14 +1675,14 @@ impl<T, I> Tried<T, I> {
     pub(crate) fn bindings(&self) -> Vec<LocalId> {
         match self {
             Tried::Cases(cases) => cases.iter().flat_map(Case::bindings).collect(),
-            Tried::Guarded { pattern, .. } => pattern.bindings(),
+            Tried::Guarded { tries, .. } => tries.iter().flat_map(Pattern::bindings).collect(),
         }
     }
 
     pub(crate) fn cases(&self) -> Vec<&Case<T>> {
         match self {
             Tried::Cases(cases) => cases.iter().collect(),
-            Tried::Guarded { pattern, .. } => pattern.cases(),
+            Tried::Guarded { tries, .. } => tries.iter().flat_map(Pattern::cases).collect(),
         }
     }
 }
@@ -1705,8 +1705,8 @@ impl<T, I> Arm<T, I> {
         Arm {
             tried: match self.tried {
                 Tried::Cases(cases) => Tried::Cases(cases.map(|case| case.map(ty, read))),
-                Tried::Guarded { pattern, guard } => Tried::Guarded {
-                    pattern: pattern.map(ty, read),
+                Tried::Guarded { tries, guard } => Tried::Guarded {
+                    tries: tries.map(|pattern| pattern.map(ty, read)),
                     guard: Box::new(guard.map(ty, integer, read)),
                 },
             },
