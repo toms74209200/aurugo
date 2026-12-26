@@ -1,3 +1,4 @@
+use crate::at_least_one::AtLeastOne;
 use crate::collections::{Called, Reading, reading};
 use crate::error::{Error, Reason};
 use crate::primitive::Integer;
@@ -93,8 +94,7 @@ impl Inference<'_> {
         };
         let option = |inference: &mut Self, inside| {
             let origin = Origin { line, of: "Option" };
-            let inside = Some(Inferred::Value(inside));
-            Inferred::Value(Value::Option(inference.unknowns.slot(origin, inside)))
+            Inferred::Value(Value::Option(inference.unknowns.slot(origin, Some(inside))))
         };
         match returned {
             Returned::Usize => Inferred::Value(Value::USIZE),
@@ -110,8 +110,21 @@ impl Inference<'_> {
             }
             Returned::VecOfBytes => Inferred::Value(Value::Vec(bytes(self, "Vec"))),
             Returned::Char => Inferred::Value(Value::Char),
-            Returned::OptionOfChar => option(self, Value::Char),
-            Returned::OptionOfUsize => option(self, Value::USIZE),
+            Returned::OptionOfChar => option(self, Inferred::Value(Value::Char)),
+            Returned::OptionOfUsize => option(self, Inferred::Value(Value::USIZE)),
+            Returned::OptionOfStr => {
+                let text = self.unknowns.reference(line, Inferred::Value(Value::Str));
+                option(self, text)
+            }
+            Returned::OptionOfPair => {
+                let text = self.unknowns.reference(line, Inferred::Value(Value::Str));
+                let parts = AtLeastOne {
+                    first: Some(text),
+                    more: vec![Some(text)],
+                };
+                let pair = Value::Tuple(self.unknowns.tuple(line, parts));
+                option(self, Inferred::Value(pair))
+            }
         }
     }
 
@@ -243,6 +256,10 @@ mod tests {
             ("s.rfind(t)", "Option<usize>"),
             ("o.starts_with(\"a\")", "bool"),
             ("b.ends_with('a')", "bool"),
+            ("t.strip_prefix('a')", "Option<&str>"),
+            ("s.strip_suffix(t)", "Option<&str>"),
+            ("o.split_once(s)", "Option<(&str, &str)>"),
+            ("m.rsplit_once('a')", "Option<(&str, &str)>"),
         ];
         for (value, ty) in cases {
             for (written, is_resolved) in [(ty, true), ("Option<Vec<bool>>", false)] {

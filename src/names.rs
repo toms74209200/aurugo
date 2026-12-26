@@ -311,6 +311,13 @@ names_of_go!(
         FoundAt "foundAt",
         StartsWithFunc "startsWithFunc",
         EndsWithFunc "endsWithFunc",
+        OptionOf "optionOf",
+        StripPrefixFunc "stripPrefixFunc",
+        StripSuffixFunc "stripSuffixFunc",
+        SplitOnce "splitOnce",
+        RsplitOnce "rsplitOnce",
+        SplitOnceFunc "splitOnceFunc",
+        RsplitOnceFunc "rsplitOnceFunc",
         IsAnyOf "isAnyOf",
         GetElement "getElement",
         LastElement "lastElement",
@@ -491,6 +498,13 @@ impl HelperName {
             | HelperName::FoundAt
             | HelperName::StartsWithFunc
             | HelperName::EndsWithFunc
+            | HelperName::OptionOf
+            | HelperName::StripPrefixFunc
+            | HelperName::StripSuffixFunc
+            | HelperName::SplitOnce
+            | HelperName::RsplitOnce
+            | HelperName::SplitOnceFunc
+            | HelperName::RsplitOnceFunc
             | HelperName::IsAnyOf
             | HelperName::GetElement
             | HelperName::LastElement
@@ -651,6 +665,13 @@ impl HelperName {
             | HelperName::FoundAt
             | HelperName::StartsWithFunc
             | HelperName::EndsWithFunc
+            | HelperName::OptionOf
+            | HelperName::StripPrefixFunc
+            | HelperName::StripSuffixFunc
+            | HelperName::SplitOnce
+            | HelperName::RsplitOnce
+            | HelperName::SplitOnceFunc
+            | HelperName::RsplitOnceFunc
             | HelperName::IsAnyOf
             | HelperName::Sub
             | HelperName::Mul

@@ -92,6 +92,37 @@ impl Lowering<'_, '_> {
                 let holds = self.as_function(chars, argument);
                 self.helped(helper, None, vec![text, holds])
             }
+            With::Stripped(end, By::Text) => {
+                let function = match end {
+                    End::Start => go::StringsFunction::CutPrefix,
+                    End::End => go::StringsFunction::CutSuffix,
+                };
+                let cut = self.of_strings(function, vec![text, argument]);
+                self.helped(HelperName::OptionOf, None, vec![cut])
+            }
+            With::Stripped(end, By::Chars(chars)) => {
+                let helper = match end {
+                    End::Start => HelperName::StripPrefixFunc,
+                    End::End => HelperName::StripSuffixFunc,
+                };
+                let holds = self.as_function(chars, argument);
+                self.helped(helper, None, vec![text, holds])
+            }
+            With::SplitOnce(end, By::Text) => {
+                let helper = match end {
+                    End::Start => HelperName::SplitOnce,
+                    End::End => HelperName::RsplitOnce,
+                };
+                self.helped(helper, None, vec![text, argument])
+            }
+            With::SplitOnce(end, By::Chars(chars)) => {
+                let helper = match end {
+                    End::Start => HelperName::SplitOnceFunc,
+                    End::End => HelperName::RsplitOnceFunc,
+                };
+                let holds = self.as_function(chars, argument);
+                self.helped(helper, None, vec![text, holds])
+            }
         }
     }
 
@@ -272,6 +303,42 @@ mod tests {
                 "endsWithFunc(t, isAnyOf(string(p)))",
             ),
             ("bool", "t.ends_with(h)", "endsWithFunc(t, H)"),
+            (
+                "Option<&str>",
+                "t.strip_prefix(\"a\")",
+                "optionOf(strings.CutPrefix(t, \"a\"))",
+            ),
+            (
+                "Option<&str>",
+                "t.strip_prefix(p)",
+                "stripPrefixFunc(t, isAnyOf(string(p)))",
+            ),
+            (
+                "Option<&str>",
+                "t.strip_suffix(c)",
+                "optionOf(strings.CutSuffix(t, string(c)))",
+            ),
+            ("Option<&str>", "t.strip_suffix(h)", "stripSuffixFunc(t, H)"),
+            (
+                "Option<(&str, &str)>",
+                "t.split_once('=')",
+                "splitOnce(t, \"=\")",
+            ),
+            (
+                "Option<(&str, &str)>",
+                "t.split_once(h)",
+                "splitOnceFunc(t, H)",
+            ),
+            (
+                "Option<(&str, &str)>",
+                "t.rsplit_once(s)",
+                "rsplitOnce(t, s)",
+            ),
+            (
+                "Option<(&str, &str)>",
+                "t.rsplit_once(p)",
+                "rsplitOnceFunc(t, isAnyOf(string(p)))",
+            ),
         ];
         for (ty, value, expected) in cases {
             let ty = ty.replace('&', "&'a ");

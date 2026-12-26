@@ -32,6 +32,8 @@ pub(crate) enum With {
     Contains(By),
     Position(End, By),
     HasAt(End, By),
+    Stripped(End, By),
+    SplitOnce(End, By),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -75,6 +77,8 @@ pub(crate) enum Searching {
     Contains,
     Position(End),
     HasAt(End),
+    Stripped(End),
+    SplitOnce(End),
 }
 
 impl Searching {
@@ -85,6 +89,10 @@ impl Searching {
             "rfind" => (Searching::Position(End::End), Returned::OptionOfUsize),
             "starts_with" => (Searching::HasAt(End::Start), Returned::Bool),
             "ends_with" => (Searching::HasAt(End::End), Returned::Bool),
+            "strip_prefix" => (Searching::Stripped(End::Start), Returned::OptionOfStr),
+            "strip_suffix" => (Searching::Stripped(End::End), Returned::OptionOfStr),
+            "split_once" => (Searching::SplitOnce(End::Start), Returned::OptionOfPair),
+            "rsplit_once" => (Searching::SplitOnce(End::End), Returned::OptionOfPair),
             _ => return None,
         })
     }
@@ -95,6 +103,8 @@ impl Searching {
             Searching::Contains => With::Contains(by),
             Searching::Position(end) => With::Position(end, by),
             Searching::HasAt(end) => With::HasAt(end, by),
+            Searching::Stripped(end) => With::Stripped(end, by),
+            Searching::SplitOnce(end) => With::SplitOnce(end, by),
         }
     }
 }
@@ -117,6 +127,8 @@ pub(crate) enum Returned {
     Char,
     OptionOfChar,
     OptionOfUsize,
+    OptionOfStr,
+    OptionOfPair,
 }
 
 pub(crate) fn method(name: &str, of: Receiver) -> Option<Called<Parameter, Returned>> {
@@ -197,6 +209,14 @@ mod tests {
                     With::Position(End::Start, by),
                 ),
                 (Searching::HasAt(End::End), With::HasAt(End::End, by)),
+                (
+                    Searching::Stripped(End::Start),
+                    With::Stripped(End::Start, by),
+                ),
+                (
+                    Searching::SplitOnce(End::End),
+                    With::SplitOnce(End::End, by),
+                ),
             ] {
                 assert_eq!(searching.by(sought), expected, "{searching:?} {sought:?}");
             }
