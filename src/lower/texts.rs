@@ -464,6 +464,44 @@ mod tests {
     }
 
     #[test]
+    fn when_read_text_with_constants_before_a_change_then_returns_its_result_in_the_call() {
+        let cases = [
+            ("\"a\".contains('a')", "strings.Contains(\"a\", \"a\")"),
+            (
+                "\"a\".starts_with(\"a\")",
+                "strings.HasPrefix(\"a\", \"a\")",
+            ),
+            ("\"a\".ends_with(\"a\")", "strings.HasSuffix(\"a\", \"a\")"),
+            (
+                "\"a\".trim_matches('a').is_empty()",
+                "strings.Trim(\"a\", \"a\") == \"\"",
+            ),
+            (
+                "\"a\".trim_start_matches('a').is_empty()",
+                "strings.TrimLeft(\"a\", \"a\") == \"\"",
+            ),
+            (
+                "\"a\".trim_end_matches('a').is_empty()",
+                "strings.TrimRight(\"a\", \"a\") == \"\"",
+            ),
+            (
+                "\"a\".replace('a', \"b\").is_empty()",
+                "strings.ReplaceAll(\"a\", \"a\", \"b\") == \"\"",
+            ),
+        ];
+        for (value, expected) in cases {
+            let source = format!(
+                "fn g(a: bool, b: u8) {{}} fn f(mut n: u8) {{ g({value}, {{ n = 1; n }}); }}"
+            );
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
+            let package = format!("p{}", RandomState::new().hash_one("package"));
+            let package = PackageName::Library(package.parse().unwrap());
+            let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
+            assert!(file.contains(&format!("G({expected}, ")), "{value}: {file}");
+        }
+    }
+
+    #[test]
     fn when_replaced_text_with_effects_in_each_operand_then_returns_them_in_order() {
         let source = "fn g(a: u8) -> String { String::new() }
             fn f(mut n: u8) -> String { g(n).replace(&{ n = 1; g(2) }, &{ n = 2; g(3) }) }";
