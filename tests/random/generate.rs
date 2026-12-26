@@ -1023,10 +1023,11 @@ enum Feature {
     Calculations,
     IntegerMethods,
     Displays,
+    Guards,
 }
 
 impl Feature {
-    const ALL: [Feature; 14] = [
+    const ALL: [Feature; 15] = [
         Feature::Scopes,
         Feature::LibraryNames,
         Feature::ChosenImpls,
@@ -1041,6 +1042,7 @@ impl Feature {
         Feature::Calculations,
         Feature::IntegerMethods,
         Feature::Displays,
+        Feature::Guards,
     ];
 }
 
@@ -1127,7 +1129,7 @@ struct Generator {
     calls: usize,
     result: Type,
     loops: Vec<Enclosing>,
-    can_match_twice: bool,
+    zeros: usize,
     can_move: bool,
     binding: Naming,
     representation: &'static str,
@@ -1137,6 +1139,14 @@ struct Generator {
 enum Naming {
     ByMode,
     ByKeyword,
+}
+
+fn nearest(ty: Type, number: &str) -> Option<f64> {
+    let digits = number.replace('_', "");
+    match ty {
+        Type::F32 => digits.parse::<f32>().ok().map(f64::from),
+        _ => digits.parse::<f64>().ok(),
+    }
 }
 
 fn path(id: usize, index: usize) -> String {
@@ -1792,23 +1802,22 @@ impl Generator {
         names: Vec<&'static str>,
         depth: u32,
     ) -> Alternatives {
-        self.can_match_twice = false;
+        self.zeros = 0;
         let (pattern, bindings, _) = self.pattern(ty, bound, names, depth);
-        let guardable = !self.can_match_twice;
         let start = self.one_of(&["", "", "", "| "]);
         let pattern = format!("{start}{pattern}");
-        if self.below(3) > 0 || !bindings.is_empty() {
-            return Alternatives {
-                pattern,
-                bindings,
-                guardable,
-            };
-        }
-        let (other, _, _) = self.pattern(ty, bound, vec![], depth);
+        let pattern = match self.below(3) > 0 || !bindings.is_empty() {
+            true => pattern,
+            false => {
+                let (other, _, _) = self.pattern(ty, bound, vec![], depth);
+                format!("{pattern} | {other}")
+            }
+        };
+        let guardable = self.zeros < 2;
         Alternatives {
-            pattern: format!("{pattern} | {other}"),
+            pattern,
             bindings,
-            guardable: false,
+            guardable,
         }
     }
 
@@ -1854,26 +1863,22 @@ impl Generator {
         let start = self.below(ordered.len() - 1);
         let end = start + 1 + self.below(ordered.len() - 1 - start);
         let (start, end) = (ordered[start], ordered[end]);
-        let [least, most] = [start, end].map(|text| {
-            let digits = text.replace('_', "");
-            match ty {
-                Type::F32 => digits.parse::<f32>().map(f64::from),
-                _ => digits.parse::<f64>(),
-            }
-        });
-        let is_one_value = least.is_ok() && least == most;
+        let [least, most] = [start, end].map(|number| nearest(ty, number));
+        let is_one_value = least.is_some() && least == most;
         let suffix = match ty {
             Type::Char => String::new(),
             _ => self.one_of(&["", &ty.in_rust()]).to_string(),
         };
-        match self.below(6) {
-            0 => format!("{start}{suffix}.."),
-            1 => format!("..={end}{suffix}"),
-            2 => format!("..{end}"),
-            3 if !is_one_value => format!("{start}..{end}{suffix}"),
-            4 => format!("{start}{suffix}..={start}"),
-            _ => format!("{start}{suffix}..={end}"),
-        }
+        let (range, ends) = match self.below(6) {
+            0 => (format!("{start}{suffix}.."), None),
+            1 => (format!("..={end}{suffix}"), None),
+            2 => (format!("..{end}"), None),
+            3 if !is_one_value => (format!("{start}..{end}{suffix}"), None),
+            4 => (format!("{start}{suffix}..={start}"), Some([least, least])),
+            _ => (format!("{start}{suffix}..={end}"), Some([least, most])),
+        };
+        self.zeros += usize::from(ends == Some([Some(0.0); 2]));
+        range
     }
 
     fn range(&mut self, ty: Type) -> String {
@@ -2015,8 +2020,16 @@ impl Generator {
                 (self.parts(ty, &patterns), bindings, names)
             }
             (_, Type::Str, _) => (self.one_of(&TEXTS).to_string(), vec![], names),
+            (_, Type::F32 | Type::F64, _) => {
+                let number = match ty {
+                    Type::F32 => self.one_of(&SINGLES),
+                    _ => self.one_of(&DOUBLES),
+                };
+                self.zeros += usize::from(nearest(ty, number) == Some(0.0));
+                let suffix = self.one_of(&["", &ty.in_rust()]).to_string();
+                (format!("{number}{suffix}"), vec![], names)
+            }
             (_, Type::Bool | Type::Char, _)
-            | (_, Type::F32 | Type::F64, _)
             | (_, Type::U8 | Type::I8 | Type::I32 | Type::I64 | Type::Usize, _) => {
                 let literals = self.one_of(&[Literals::WithSuffix, Literals::TypedByContext]);
                 let literals = match ty {
@@ -2098,8 +2111,6 @@ impl Generator {
         let (_, _, ty) = self.one_of(&places);
         let places = places.iter().filter(|(_, _, other)| *other == ty);
         let places: Vec<&(usize, usize, Type)> = places.collect();
-        let is_twice = |pair: &[&(usize, usize, Type)]| pair[0].0 == pair[1].0;
-        self.can_match_twice |= places.windows(2).any(is_twice);
         let places = places.into_iter();
         let patterns = places.map(|(index, position, _)| {
             let variant = &variants[*index];
@@ -3456,6 +3467,10 @@ impl Generator {
                      trace_owned({call}, format!(\"{{value}} {{value:9}} {{value:{form}?}}\")); }} }}"
                 )
             }
+            Feature::Guards => {
+                let of_tuples = self.guards_that_run_again();
+                format!("{{ {of_tuples} {} }}", self.guards_after_tiny_numbers())
+            }
         }
     }
 
@@ -3903,6 +3918,92 @@ impl Generator {
             "{{ let mut first = None; let mut second = None; let mut third = None; \
              let mut found = false; for _ in 0..4 {{ {} }} trace_bool({}, found); }}",
             links.join(" "),
+            self.calls
+        )
+    }
+
+    fn guards_that_run_again(&mut self) -> String {
+        let arms = (0..2 + self.below(3)).map(|_| {
+            let places = self.shuffled(&[
+                "(n, _, _)",
+                "(_, n, _)",
+                "(1 | _, n, None)",
+                "(n, 1..=3 | 3, _)",
+                "(_, _, Some(n))",
+                "(1 | 2, _, Some(n))",
+                "((n, _, _) | (_, n, _))",
+                "(2, _, Some(n)) | (n, _, Some(_))",
+            ]);
+            let places = places[..2 + self.below(2)].join(" | ");
+            let limit = self.below(5);
+            let skipped = self.below(5);
+            self.calls += 1;
+            let guard = match self.below(4) {
+                0 => format!("n > {limit}"),
+                1 => format!("{{ trace_u8({}, n); n > {limit} }}", self.calls),
+                2 => format!("{{ count += 1; n + count % 3 > {limit} }}"),
+                _ => format!("{{ count += 1; if n == {skipped} {{ continue; }} n > {limit} }}"),
+            };
+            let value = self.one_of(&["n", "n + 10", "count", "20"]);
+            format!("{places} if {guard} => {value}, ")
+        });
+        let arms: String = arms.collect();
+        let numbers = [(); 6].map(|()| {
+            let [first, second, third] = [(); 3].map(|()| self.below(5));
+            let third = self.one_of(&[
+                "None",
+                ["Some(0)", "Some(1)", "Some(2)", "Some(3)", "Some(4)"][third],
+            ]);
+            format!("({first}, {second}, {third})")
+        });
+        self.calls += 1;
+        let result = self.calls;
+        self.calls += 1;
+        format!(
+            "{{ let numbers: Vec<(u8, u8, Option<u8>)> = vec![{}]; let mut count: u8 = 0; \
+             for numbers in numbers {{ let found = match numbers {{ {arms}_ => 30 }}; \
+             trace_u8({result}, found); }} trace_u8({}, count); }}",
+            numbers.join(", "),
+            self.calls
+        )
+    }
+
+    fn guards_after_tiny_numbers(&mut self) -> String {
+        const TINY: [&str; 8] = [
+            "0.0", "-0.0", "1e-46", "-1e-46", "1e-47", "5e-324", "1e-45", "0.1",
+        ];
+        let ty = self.one_of(&[Type::F32, Type::F64, Type::F64]);
+        let (zeros, others): (Vec<&str>, Vec<&str>) = TINY
+            .into_iter()
+            .partition(|number| nearest(ty, number) == Some(0.0));
+        let zero = self.one_of(&zeros);
+        let arms = (0..1 + self.below(3)).map(|_| {
+            let zeros = [zero].into_iter().take(self.below(2));
+            let others = self.shuffled(&others).into_iter();
+            let others = others.take(1 + self.below(4));
+            let wide = self.one_of(&["_", "-1.0..=1e-47", "1e-46.."]);
+            let written = zeros.chain(others).map(|number| match self.below(3) {
+                0 => format!("{number}..={number}"),
+                _ => number.to_string(),
+            });
+            let written = written.chain([wide.to_string()]);
+            let written: Vec<String> = written.collect();
+            let limit = self.below(3);
+            format!(
+                "{} if {{ count += 1; count % 3 >= {limit} }} => count, ",
+                self.shuffled_text(&written).join(" | ")
+            )
+        });
+        let arms: String = arms.collect();
+        self.calls += 1;
+        let result = self.calls;
+        self.calls += 1;
+        format!(
+            "{{ let numbers: Vec<{}> = vec![{}]; let mut count: u8 = 0; \
+             for number in numbers {{ let found = match number {{ {arms}_ => 200 }}; \
+             trace_u8({result}, found); }} trace_u8({}, count); }}",
+            ty.in_rust(),
+            TINY.join(", "),
             self.calls
         )
     }
@@ -4874,7 +4975,8 @@ impl Generator {
                     let by = self.expr(ty, typed, &scope, depth);
                     return Some(format!("{place}.{method}({by})"));
                 }
-                let root = place.split(['.', '[']).next().unwrap_or(&place);
+                let root = place.trim_start_matches("(*").split(['.', '[', ')']).next();
+                let root = root.unwrap_or(&place);
                 let by = self.expr(ty, typed, &without(&scope, root), depth);
                 Some(self.through_a_trait(of, (&place, method), &by))
             }
@@ -5900,7 +6002,7 @@ fn main() -> Result<(), Error> {
         calls: 0,
         result: Type::Bool,
         loops: vec![],
-        can_match_twice: false,
+        zeros: 0,
         can_move: true,
         binding: Naming::ByMode,
         representation: "",

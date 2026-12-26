@@ -38,11 +38,11 @@ mod tests {
     use crate::syntax::{
         Argument, Arm, Block, Bound, BoundArgument, BoundArguments, Bounded, Capture, Capturing,
         Closure, ClosureParameter, Condition, Content, Definition, Elements, Expr, Field, Fields,
-        Function, FunctionType, Generics, Imported, Init, Kind, Let, Listed, Literal, LoopForm,
-        Macro, Matched, Message, Module, ModuleBody, ModuleItems, Name, NamedType, Number, Object,
-        Over, Parameter, ParameterType, Path, PathOwner, Pattern, PatternForm, Piece,
-        QualifiedName, Receiver, Segment, Signature, Statement, Type, Use, Variant, VariantForm,
-        Visibility, Visible,
+        Float, Function, FunctionType, Generics, Imported, Init, Kind, Let, Listed, Literal,
+        LoopForm, Macro, Matched, Message, Module, ModuleBody, ModuleItems, Name, NamedType,
+        Number, Object, Over, Parameter, ParameterType, Path, PathOwner, Pattern, PatternForm,
+        Piece, QualifiedName, Receiver, Segment, Signature, Statement, Type, Use, Variant,
+        VariantForm, Visibility, Visible,
     };
     use std::hash::{BuildHasher, RandomState};
 
@@ -2403,16 +2403,14 @@ mod tests {
             },
             fields,
         };
-        let float = |digits, sign, suffix: Option<&str>| {
-            let value = Decimal::try_from(digits).unwrap();
-            Literal::Float {
-                value: match sign {
-                    Sign::Positive => value,
-                    Sign::Negative => value.compared_below_zero(),
-                },
+        let float = |written: &str, value, suffix: Option<&str>| {
+            Literal::Float(Float {
+                written: written.to_string(),
+                value,
                 suffix: suffix.map(str::to_string),
-            }
+            })
         };
+        let decimal = |digits| Decimal::try_from(digits).unwrap();
         let cases = [
             ("_", PatternForm::Wildcard),
             ("a", binding("a")),
@@ -2436,24 +2434,28 @@ mod tests {
             }),
             ("..1", to(None, Limit::Excluded, one())),
             ("1.5f32", {
-                PatternForm::Literal(float("1.5", Sign::Positive, Some("f32")))
+                PatternForm::Literal(float("1.5f32", decimal("1.5"), Some("f32")))
             }),
             ("-1.5", {
-                PatternForm::Literal(float("1.5", Sign::Negative, None))
+                PatternForm::Literal(float("-1.5", decimal("1.5").compared_below_zero(), None))
             }),
             ("-1e-46", {
-                PatternForm::Literal(float("1e-46", Sign::Negative, None))
+                PatternForm::Literal(float(
+                    "-1e-46",
+                    decimal("1e-46").compared_below_zero(),
+                    None,
+                ))
             }),
             ("-1e-50..=1.0", {
-                let start = float("1e-50", Sign::Negative, None);
-                let end = float("1.0", Sign::Positive, None);
+                let start = float("-1e-50", decimal("1e-50").compared_below_zero(), None);
+                let end = float("1.0", decimal("1.0"), None);
                 to(Some(start), Limit::Included, end)
             }),
             ("-0.0", {
-                PatternForm::Literal(float("0.0", Sign::Positive, None))
+                PatternForm::Literal(float("-0.0", decimal("0.0"), None))
             }),
             ("1.5..", {
-                PatternForm::Range(Range::From(float("1.5", Sign::Positive, None)))
+                PatternForm::Range(Range::From(float("1.5", decimal("1.5"), None)))
             }),
             ("'a'", PatternForm::Literal(Literal::Character('a'))),
             ("'a'..='z'", {

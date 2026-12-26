@@ -585,6 +585,7 @@ pub(crate) enum Statement<T, I = Integer> {
     Evaluate(Expr<T, I>),
     Call(Call<T, I>),
     Control(Control<T, I>),
+    Leaving(Control<T, I>),
     Return(Option<Expr<T, I>>),
     Assign {
         place: Place<T, I>,
@@ -1081,7 +1082,7 @@ pub(crate) struct Arm<T, I = Integer> {
 pub(crate) enum Tried<T, I = Integer> {
     Cases(AtLeastOne<Case<T>>),
     Guarded {
-        pattern: Pattern<T>,
+        tries: AtLeastOne<Pattern<T>>,
         guard: Box<Expr<T, I>>,
     },
 }
@@ -1318,7 +1319,7 @@ impl<T, I> Statement<T, I> {
                 otherwise.fold(matched.value.fold(start, add), add)
             }
             Statement::Call(call) => call.fold(start, add),
-            Statement::Control(control) => control.fold(start, add),
+            Statement::Control(control) | Statement::Leaving(control) => control.fold(start, add),
             Statement::Continue(_) | Statement::Impossible => start,
             Statement::Print { message, .. } | Statement::Panic(message) => {
                 message.fold(start, add)
@@ -1359,6 +1360,7 @@ impl<T, I> Statement<T, I> {
             Statement::Evaluate(value) => Statement::Evaluate(value.map(ty, integer, read)),
             Statement::Call(call) => Statement::Call(call.map(ty, integer, read)),
             Statement::Control(control) => Statement::Control(control.map(ty, integer, read)),
+            Statement::Leaving(control) => Statement::Leaving(control.map(ty, integer, read)),
             Statement::Return(value) => {
                 Statement::Return(value.map(|value| value.map(ty, integer, read)))
             }
@@ -1673,14 +1675,14 @@ impl<T, I> Tried<T, I> {
     pub(crate) fn bindings(&self) -> Vec<LocalId> {
         match self {
             Tried::Cases(cases) => cases.iter().flat_map(Case::bindings).collect(),
-            Tried::Guarded { pattern, .. } => pattern.bindings(),
+            Tried::Guarded { tries, .. } => tries.iter().flat_map(Pattern::bindings).collect(),
         }
     }
 
     pub(crate) fn cases(&self) -> Vec<&Case<T>> {
         match self {
             Tried::Cases(cases) => cases.iter().collect(),
-            Tried::Guarded { pattern, .. } => pattern.cases(),
+            Tried::Guarded { tries, .. } => tries.iter().flat_map(Pattern::cases).collect(),
         }
     }
 }
@@ -1703,8 +1705,8 @@ impl<T, I> Arm<T, I> {
         Arm {
             tried: match self.tried {
                 Tried::Cases(cases) => Tried::Cases(cases.map(|case| case.map(ty, read))),
-                Tried::Guarded { pattern, guard } => Tried::Guarded {
-                    pattern: pattern.map(ty, read),
+                Tried::Guarded { tries, guard } => Tried::Guarded {
+                    tries: tries.map(|pattern| pattern.map(ty, read)),
                     guard: Box::new(guard.map(ty, integer, read)),
                 },
             },

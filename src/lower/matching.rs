@@ -212,14 +212,6 @@ impl AtLeastOne<Test> {
             more: Vec::new(),
         }
     }
-
-    fn one_place_for_each(&self) -> Option<HashMap<LocalId, go::Expr>> {
-        let mut places = self.iter().flat_map(Test::places);
-        places.try_fold(HashMap::new(), |mut found, (local, place)| {
-            let known = found.entry(*local).or_insert_with(|| place.clone());
-            (known == place).then_some(found)
-        })
-    }
 }
 
 enum Found {
@@ -228,27 +220,44 @@ enum Found {
 }
 
 impl Found {
-    fn bound(&self) -> Vec<&go::Expr> {
-        let places = match self {
+    fn places(&self) -> Vec<&(LocalId, go::Expr)> {
+        match self {
             Found::Anything(places) => places.iter().collect(),
-            Found::Cases(tests) => tests.iter().flat_map(Test::places).collect::<Vec<_>>(),
-        };
-        places.into_iter().map(|(_, place)| place).collect()
+            Found::Cases(tests) => tests.iter().flat_map(Test::places).collect(),
+        }
     }
+
+    fn bound(&self) -> Vec<LocalId> {
+        match self {
+            Found::Anything(places) => places.iter().map(|(local, _)| *local).collect(),
+            Found::Cases(tests) => tests.first.bound(),
+        }
+    }
+
+    fn read(&self) -> Vec<&go::Expr> {
+        match self {
+            Found::Anything(places) => places.iter().map(|(_, place)| place).collect(),
+            Found::Cases(tests) => tests.iter().flat_map(Test::read).collect(),
+        }
+    }
+}
+
+fn has_one_place_for_each<'a>(places: impl IntoIterator<Item = &'a (LocalId, go::Expr)>) -> bool {
+    let mut known = HashMap::new();
+    let mut places = places.into_iter();
+    places.all(|(local, place)| *known.entry(*local).or_insert(place) == place)
 }
 
 enum Tested<'a> {
     Cases(AtLeastOne<Test>),
-    Guarded(Found, &'a Expr<Type>),
+    Guarded(AtLeastOne<Found>, &'a Expr<Type>),
 }
 
 impl Tested<'_> {
     fn read(&self) -> Vec<&go::Expr> {
         match self {
-            Tested::Cases(tests) | Tested::Guarded(Found::Cases(tests), _) => {
-                tests.iter().flat_map(Test::read).collect()
-            }
-            Tested::Guarded(found, _) => found.bound(),
+            Tested::Cases(tests) => tests.iter().flat_map(Test::read).collect(),
+            Tested::Guarded(tries, _) => tries.iter().flat_map(Found::read).collect(),
         }
     }
 }
@@ -263,10 +272,12 @@ struct Remaining<'a> {
     body: &'a Block<Type>,
 }
 
+#[derive(Clone, Copy)]
 enum Bindings<'t> {
     Declared,
     Always(&'t [(LocalId, go::Expr)]),
     Cases(&'t AtLeastOne<Test>),
+    Case(&'t Test),
 }
 
 impl<'t> From<&'t Found> for Bindings<'t> {
@@ -278,18 +289,43 @@ impl<'t> From<&'t Found> for Bindings<'t> {
     }
 }
 
+struct InPlace<'t> {
+    before: Vec<go::Statement>,
+    conditions: AtLeastOne<AtLeastOne<go::Expr>>,
+    bindings: Bindings<'t>,
+}
+
+impl InPlace<'_> {
+    fn alternatives(&self) -> AtLeastOne<go::Expr> {
+        let conditions = self.conditions.clone();
+        conditions.map(|conditions| joined(Logical::And, conditions))
+    }
+
+    fn conjuncts(&self) -> AtLeastOne<go::Expr> {
+        match self.conditions.more.is_empty() {
+            true => self.conditions.first.clone(),
+            false => AtLeastOne::only(joined(Logical::Or, self.alternatives())),
+        }
+    }
+}
+
+enum Way<'t> {
+    InPlace(Box<InPlace<'t>>),
+    InSteps {
+        tries: &'t AtLeastOne<Found>,
+        bindings: Bindings<'t>,
+        guard: &'t Expr<Type>,
+    },
+}
+
 pub(super) fn conjuncts(condition: go::Expr) -> AtLeastOne<go::Expr> {
-    let only = |first| AtLeastOne {
-        first,
-        more: Vec::new(),
-    };
     match condition {
         go::Expr::Binary {
             operator: Operator::Logical(Logical::And),
             left,
             right,
-        } => conjuncts(*left).followed_by(only(*right)),
-        condition => only(condition),
+        } => conjuncts(*left).followed_by(AtLeastOne::only(*right)),
+        condition => AtLeastOne::only(condition),
     }
 }
 
@@ -430,8 +466,11 @@ impl Lowering<'_, '_> {
                         Tried::Cases(cases) => {
                             Tested::Cases(self.tests(&mut assertions, cases, &place))
                         }
-                        Tried::Guarded { pattern, guard } => {
-                            Tested::Guarded(self.found(&mut assertions, pattern, &place), guard)
+                        Tried::Guarded { tries, guard } => {
+                            let tries = tries.borrowed();
+                            let found =
+                                tries.map(|pattern| self.found(&mut assertions, pattern, &place));
+                            Tested::Guarded(found, guard)
                         }
                     },
                     body: &arm.body,
@@ -449,21 +488,16 @@ impl Lowering<'_, '_> {
                     found => Some(Remaining { found, body }),
                 };
                 let read = tested.iter().flat_map(|arm| arm.tested.read());
-                let bound = end.iter().flat_map(|end| end.found.bound());
+                let bound = end.iter().flat_map(|end| end.found.places());
+                let bound = bound.map(|(_, place)| place);
                 let read = read.chain(bound).chain(assertions.read());
                 let discard = unread(&place, read).into_iter();
-                let tried = match (&tested[..], &end) {
-                    (
-                        [],
-                        Some(Remaining {
-                            found: Found::Cases(_),
-                            ..
-                        }),
-                    ) => {
+                let tried = match AtLeastOne::new(&tested) {
+                    None => {
                         let ended = self.ended(end.as_ref(), destination);
                         vec![go::Statement::Block(discard.chain(ended).collect())]
                     }
-                    (tested, _) => {
+                    Some(tested) => {
                         let tried = self.tried(&subject.ty, tested, end.as_ref(), destination);
                         discard.chain(tried).collect()
                     }
@@ -609,10 +643,11 @@ impl Lowering<'_, '_> {
             }
             Found::Cases(_) | Found::Anything(_) => None,
         };
-        let read = found.bound().into_iter().chain(&unmet);
+        let bound = found.places().into_iter().map(|(_, place)| place);
+        let read = bound.chain(&unmet);
         let discard = unread(&whole, read.chain(assertions.read()));
         let bound = match &found {
-            Found::Anything(places) => self.always(places),
+            Found::Anything(places) => self.always(places, Introduction::New),
             Found::Cases(tests) => self.alternatives(tests, Introduction::New),
         };
         let check = unmet.map(|condition| {
@@ -627,101 +662,245 @@ impl Lowering<'_, '_> {
         before.chain(checked).chain(bound).collect()
     }
 
-    fn always(&mut self, places: &[(LocalId, go::Expr)]) -> Vec<go::Statement> {
+    fn always(
+        &mut self,
+        places: &[(LocalId, go::Expr)],
+        introduction: Introduction,
+    ) -> Vec<go::Statement> {
         let bound = places
             .iter()
-            .flat_map(|(local, place)| self.bind(*local, place.clone(), Introduction::New));
+            .flat_map(|(local, place)| self.bind(*local, place.clone(), introduction));
         bound.collect()
     }
 
     fn tried(
         &mut self,
         matched: &Type,
-        arms: &[TestedArm<'_>],
+        arms: AtLeastOne<&TestedArm<'_>>,
         end: Option<&Remaining<'_>>,
         destination: &Destination,
     ) -> Vec<go::Statement> {
-        let mut tested = arms.iter().enumerate();
-        let lifted = tested.find_map(|(index, arm)| match &arm.tested {
-            Tested::Guarded(found, guard) if form(guard) > Form::Expression => {
-                Some((index, found, guard, arm.body))
-            }
-            _ => None,
+        let ways = arms.map(|arm| (self.way(&arm.tested), arm.body));
+        let in_place = ways.borrowed().try_map(|(way, body)| match way {
+            Way::InPlace(tested) => Some((&**tested, *body)),
+            Way::InSteps { .. } => None,
         });
-        let in_place = lifted.map_or(arms, |(index, ..)| &arms[..index]);
-        let cases = in_place.iter().map(|arm| match &arm.tested {
+        match in_place {
+            Some(arms) => self.in_place(matched, arms, end, destination),
+            None => self.one_after_another(&ways, end, destination),
+        }
+    }
+
+    fn way<'t>(&mut self, tested: &'t Tested<'_>) -> Way<'t> {
+        let (tries, guard) = match tested {
             Tested::Cases(tests) => {
-                let bindings = Bindings::Cases(tests);
-                (Vec::new(), (tests.conditions(), bindings, arm.body))
-            }
-            Tested::Guarded(found, guard) => {
-                let (declared, bindings) = self.before_guard(found);
-                let Lifted { before, value } = self.value(guard);
-                let conditions = match found {
-                    Found::Anything(_) => conjuncts(value),
-                    Found::Cases(tests) => tests.conjunction().followed_by(conjuncts(value)),
-                };
-                let conditions = AtLeastOne {
-                    first: joined(Logical::And, conditions),
-                    more: Vec::new(),
-                };
-                let before = declared.into_iter().chain(before).collect();
-                (before, (conditions, bindings, arm.body))
-            }
-        });
-        let (before, cases): (Vec<Vec<_>>, Vec<_>) = cases.unzip();
-        let rest = |lowering: &mut Self| match lifted {
-            None => lowering.ended(end, destination),
-            Some((index, found, guard, body)) => {
-                let (declared, bindings) = lowering.before_guard(found);
-                let Lifted { before, value } = lowering.after_tests(found, guard);
-                let then = lowering.arm(bindings, body, destination);
-                let otherwise = lowering.tried(matched, &arms[index + 1..], end, destination);
-                let branches = go::Statement::If(Box::new(go::If {
-                    condition: value,
-                    then,
-                    otherwise: otherwise.into(),
+                return Way::InPlace(Box::new(InPlace {
+                    before: Vec::new(),
+                    conditions: tests.borrowed().map(Test::conditions),
+                    bindings: Bindings::Cases(tests),
                 }));
-                let before = declared.into_iter().chain(before);
-                before.chain([branches]).collect()
+            }
+            Tested::Guarded(tries, guard) => (tries, *guard),
+        };
+        let bindings = self.bindings_after(tries);
+        let declared = match (form(guard), bindings, &tries.first, &tries.more[..]) {
+            (
+                Form::Expression,
+                Bindings::Always(_) | Bindings::Cases(_) | Bindings::Case(_),
+                ..,
+            ) => Vec::new(),
+            (Form::Expression, Bindings::Declared, Found::Cases(tests), []) => self.declared(tests),
+            (Form::Expression, Bindings::Declared, ..)
+            | (Form::ExpressionAfterStatements | Form::Statements, ..) => {
+                return Way::InSteps {
+                    tries,
+                    bindings,
+                    guard,
+                };
             }
         };
-        let cases = AtLeastOne::new(cases);
-        let tried = match (cases, name_of_value(matched)) {
-            (None, _) => rest(self),
-            (Some(AtLeastOne { first, more }), "option" | "result") if more.is_empty() => {
-                let (conditions, bindings, body) = first;
-                vec![go::Statement::If(Box::new(go::If {
-                    condition: joined(Logical::Or, conditions),
-                    then: self.arm(bindings, body, destination),
-                    otherwise: rest(self).into(),
-                }))]
+        let guarded = tries.borrowed().map(|found| {
+            self.matched.extend(found.places().into_iter().cloned());
+            let Lifted { before, value } = self.value(guard);
+            let conditions = match found {
+                Found::Anything(_) => conjuncts(value),
+                Found::Cases(tests) => tests.conjunction().followed_by(conjuncts(value)),
+            };
+            (before, conditions)
+        });
+        let before = guarded.iter().flat_map(|(before, _)| before.clone());
+        Way::InPlace(Box::new(InPlace {
+            before: declared.into_iter().chain(before).collect(),
+            conditions: guarded.map(|(_, conditions)| conditions),
+            bindings,
+        }))
+    }
+
+    fn bindings_after<'t>(&self, tries: &'t AtLeastOne<Found>) -> Bindings<'t> {
+        let read = tries.iter().flat_map(Found::places);
+        let read = read.filter(|(local, _)| self.locals[local.0].usage != Usage::NeverRead);
+        let mut each = tries.iter().map(Found::places);
+        if !(each.all(has_one_place_for_each) && has_one_place_for_each(read)) {
+            return Bindings::Declared;
+        }
+        match (&tries.first, &tries.more[..]) {
+            (Found::Cases(tests), [_, ..]) => Bindings::Case(&tests.first),
+            (found @ (Found::Anything(_) | Found::Cases(_)), _) => found.into(),
+        }
+    }
+
+    fn in_place(
+        &mut self,
+        matched: &Type,
+        arms: AtLeastOne<(&InPlace<'_>, &Block<Type>)>,
+        end: Option<&Remaining<'_>>,
+        destination: &Destination,
+    ) -> Vec<go::Statement> {
+        let before = arms.iter().flat_map(|(tested, _)| tested.before.clone());
+        let before: Vec<_> = before.collect();
+        let tried = match name_of_value(matched) {
+            "option" | "result" if arms.more.is_empty() => {
+                let (tested, body) = arms.first;
+                go::Statement::If(Box::new(go::If {
+                    condition: joined(Logical::Or, tested.alternatives()),
+                    then: self.arm(tested.bindings, body, destination),
+                    otherwise: self.ended(end, destination).into(),
+                }))
             }
-            (Some(cases), _) => vec![self.switching(|lowering| {
-                let cases = cases.into_iter().map(|(conditions, bindings, body)| {
-                    (conditions, lowering.arm(bindings, body, destination))
+            _ => self.switching(|lowering| {
+                let cases = arms.into_iter().map(|(tested, body)| {
+                    let body = lowering.arm(tested.bindings, body, destination);
+                    (tested.alternatives(), body)
                 });
                 go::Statement::ConditionSwitch {
                     cases: cases.collect(),
-                    otherwise: rest(lowering),
+                    otherwise: lowering.ended(end, destination),
                 }
-            })],
+            }),
         };
-        before.into_iter().flatten().chain(tried).collect()
+        before.into_iter().chain([tried]).collect()
     }
 
-    fn before_guard<'t>(&mut self, found: &'t Found) -> (Vec<go::Statement>, Bindings<'t>) {
-        let places = match found {
-            Found::Anything(bindings) => Ok(bindings.iter().cloned().collect()),
-            Found::Cases(tests) => tests.one_place_for_each().ok_or(tests),
+    fn one_after_another(
+        &mut self,
+        arms: &AtLeastOne<(Way<'_>, &Block<Type>)>,
+        end: Option<&Remaining<'_>>,
+        destination: &Destination,
+    ) -> Vec<go::Statement> {
+        let name = self.scope.introduce("matched");
+        let flag = go::Expr::Local(name.clone());
+        let declare = go::Statement::Declare {
+            name: name.clone(),
+            ty: go::Type::Bool,
         };
-        match places {
-            Ok(places) => {
-                let places: HashMap<LocalId, go::Expr> = places;
-                self.matched.extend(places);
-                (Vec::new(), found.into())
+        let (ran, untried) = match destination {
+            Destination::Return => (None, None),
+            Destination::Place(_) | Destination::Discard => {
+                let place = go::Target::from(name.clone());
+                let value = go::Expr::Bool(true);
+                let ran = go::Statement::Assign { place, value };
+                (Some(ran), Some(go::Expr::Not(Box::new(flag.clone()))))
             }
-            Err(tests) => (self.declared(tests), Bindings::Declared),
+        };
+        let tried = arms.iter().enumerate().flat_map(|(index, (way, body))| {
+            let untried = untried.iter().filter(|_| index > 0).cloned();
+            match way {
+                Way::InPlace(tested) => {
+                    let conditions = untried.chain(tested.conjuncts()).collect();
+                    let tried = self.only_if(conditions, |lowering| {
+                        let body = lowering.arm(tested.bindings, body, destination);
+                        ran.iter().cloned().chain(body).collect()
+                    });
+                    tested.before.iter().cloned().chain(tried).collect()
+                }
+                Way::InSteps {
+                    tries,
+                    bindings,
+                    guard,
+                } => self.only_if(untried.collect(), |lowering| {
+                    let guarded = lowering.in_steps(tries, *bindings, guard, &name);
+                    let then = lowering.arm(*bindings, body, destination);
+                    let branches = go::Statement::If(Box::new(go::If {
+                        condition: flag.clone(),
+                        then,
+                        otherwise: go::Else::Nothing,
+                    }));
+                    guarded.into_iter().chain([branches]).collect()
+                }),
+            }
+        });
+        let tried: Vec<_> = tried.collect();
+        let end = self.ended(end, destination);
+        let untried = untried.into_iter().filter(|_| !end.is_empty()).collect();
+        let end = self.only_if(untried, |_| end);
+        [declare].into_iter().chain(tried).chain(end).collect()
+    }
+
+    fn only_if(
+        &mut self,
+        conditions: Vec<go::Expr>,
+        then: impl FnOnce(&mut Self) -> Vec<go::Statement>,
+    ) -> Vec<go::Statement> {
+        let Some(conditions) = AtLeastOne::new(conditions) else {
+            return then(self);
+        };
+        let outside = self.scope.enter();
+        let then = then(self);
+        self.scope.leave(outside);
+        vec![go::Statement::If(Box::new(go::If {
+            condition: joined(Logical::And, conditions),
+            then,
+            otherwise: go::Else::Nothing,
+        }))]
+    }
+
+    fn in_steps(
+        &mut self,
+        tries: &AtLeastOne<Found>,
+        bindings: Bindings<'_>,
+        guard: &Expr<Type>,
+        flag: &LocalName,
+    ) -> Vec<go::Statement> {
+        let declared = match bindings {
+            Bindings::Declared => self.declarations(tries.first.bound()),
+            Bindings::Always(_) | Bindings::Cases(_) | Bindings::Case(_) => Vec::new(),
+        };
+        let place = Destination::Place(flag.clone().into());
+        let untried = go::Expr::Not(Box::new(go::Expr::Local(flag.clone())));
+        let tried = tries.iter().enumerate().flat_map(|(index, found)| {
+            let untried = (index > 0).then(|| untried.clone());
+            let conditions: Vec<_> = match found {
+                Found::Anything(_) => untried.into_iter().collect(),
+                Found::Cases(tests) => untried.into_iter().chain(tests.conjunction()).collect(),
+            };
+            let deliver = match conditions[..] {
+                [] => Lowering::deliver,
+                [..] => Lowering::inside_braces,
+            };
+            self.only_if(conditions, |lowering| {
+                let bound = lowering.found_in(found, bindings);
+                let names = lowering.names.clone();
+                let guarded = deliver(lowering, guard, &place);
+                lowering.names = names;
+                bound.into_iter().chain(guarded).collect()
+            })
+        });
+        let tried: Vec<_> = tried.collect();
+        declared.into_iter().chain(tried).collect()
+    }
+
+    fn found_in(&mut self, found: &Found, bindings: Bindings<'_>) -> Vec<go::Statement> {
+        match (bindings, found) {
+            (Bindings::Always(_) | Bindings::Cases(_) | Bindings::Case(_), found) => {
+                self.matched.extend(found.places().into_iter().cloned());
+                Vec::new()
+            }
+            (Bindings::Declared, Found::Anything(places)) => {
+                self.always(places, Introduction::Declared)
+            }
+            (Bindings::Declared, Found::Cases(tests)) => {
+                self.alternatives(tests, Introduction::Declared)
+            }
         }
     }
 
@@ -756,34 +935,6 @@ impl Lowering<'_, '_> {
         declared.collect()
     }
 
-    fn after_tests(&mut self, found: &Found, guard: &Expr<Type>) -> Lifted {
-        let Found::Cases(tests) = found else {
-            return self.value(guard);
-        };
-        let name = self.scope.introduce("value");
-        let declare = go::Statement::Declare {
-            name: name.clone(),
-            ty: go::Type::Bool,
-        };
-        let place = go::Target::from(name.clone());
-        let outside = self.scope.enter();
-        let then = self.deliver(guard, &Destination::Place(place.clone()));
-        self.scope.leave(outside);
-        let skipped = go::Statement::Assign {
-            place,
-            value: go::Expr::Bool(false),
-        };
-        let branches = go::Statement::If(Box::new(go::If {
-            condition: joined(Logical::Or, tests.conditions()),
-            then,
-            otherwise: vec![skipped].into(),
-        }));
-        Lifted {
-            before: vec![declare, branches],
-            value: go::Expr::Local(name),
-        }
-    }
-
     fn ended(
         &mut self,
         end: Option<&Remaining<'_>>,
@@ -804,8 +955,9 @@ impl Lowering<'_, '_> {
         let outside = self.scope.enter();
         let bindings = match bindings {
             Bindings::Declared => Vec::new(),
-            Bindings::Always(places) => self.always(places),
+            Bindings::Always(places) => self.always(places, Introduction::New),
             Bindings::Cases(tests) => self.alternatives(tests, Introduction::New),
+            Bindings::Case(test) => self.bindings(test, Introduction::New),
         };
         let body = self.body(body, destination);
         self.scope.leave(outside);
@@ -1668,56 +1820,396 @@ mod tests {
     }
 
     #[test]
-    fn when_matching_with_guard_that_needs_statements_then_returns_the_next_arms_behind_it() {
+    fn when_matching_with_guard_that_needs_statements_then_returns_one_arm_after_another() {
         let cases = [
             (
-                "a: u8",
+                "(a: u8) -> u8",
                 "match a { 0 => 1, 1 if { let b = g(); b } => 2, _ => 3 }",
                 "var value uint8 = a
-                switch {
-                case value == 0:
+                var matched bool
+                if value == 0 {
                     return 1
-                default:
-                    var value2 bool
+                }
+                if value == 1 {
+                    var b bool = G()
+                    matched = b
+                }
+                if matched {
+                    return 2
+                }
+                return 3",
+            ),
+            (
+                "(a: u8) -> u8",
+                "match a { b if (if g() { b == 1 } else { b == 2 }) => b, c => c }",
+                "var value uint8 = a
+                var matched bool
+                if G() {
+                    matched = value == 1
+                } else {
+                    matched = value == 2
+                }
+                if matched {
+                    var b uint8 = value
+                    return b
+                }
+                var c uint8 = value
+                return c",
+            ),
+            (
+                "(a: u8)",
+                "match a {
+                    0 => h(1), 1 if { let b = g(); b } => h(2), 2 => h(3),
+                    b if { let c = b; c > 5 } => h(b), _ => {}
+                }",
+                "var value uint8 = a
+                var matched bool
+                if value == 0 {
+                    matched = true
+                    H(1)
+                }
+                if !matched {
                     if value == 1 {
-                        {
-                            var b bool = G()
-                            value2 = b
-                        }
-                    } else {
-                        value2 = false
+                        var b bool = G()
+                        matched = b
                     }
-                    if value2 {
-                        return 2
-                    } else {
-                        return 3
+                    if matched {
+                        H(2)
+                    }
+                }
+                if !matched && value == 2 {
+                    matched = true
+                    H(3)
+                }
+                if !matched {
+                    {
+                        var c uint8 = value
+                        matched = c > 5
+                    }
+                    if matched {
+                        var b uint8 = value
+                        H(b)
                     }
                 }",
             ),
             (
-                "a: u8",
-                "match a { b if (if g() { b == 1 } else { b == 2 }) => b, c => c }",
-                "var value uint8 = a
-                var value2 bool
-                if G() {
-                    value2 = value == 1
-                } else {
-                    value2 = value == 2
+                "(a: u8) -> u8",
+                "let r = match a {
+                    b if { let c = g(); c } => b, 1 | 2 => 5, b if b > 3 && b < 9 => 4, _ => 1
+                }; r",
+                "var r uint8
+                var value uint8 = a
+                var matched bool
+                {
+                    var c bool = G()
+                    matched = c
                 }
-                if value2 {
+                if matched {
                     var b uint8 = value
+                    r = b
+                }
+                if !matched && (value == 1 || value == 2) {
+                    matched = true
+                    r = 5
+                }
+                if !matched && value > 3 && value < 9 {
+                    matched = true
+                    r = 4
+                }
+                if !matched {
+                    r = 1
+                }
+                return r",
+            ),
+            (
+                "(a: E) -> u8",
+                "match a {
+                    E::A(1, _) if { let c = g(); c } => return 1,
+                    E::A(b, _) => return b, E::B => return 2
+                }",
+                "var value E = a
+                asEA, isEA := value.(EA)
+                _, isEB := value.(EB)
+                var matched bool
+                if isEA && asEA.Field0 == 1 {
+                    var c bool = G()
+                    matched = c
+                }
+                if matched {
+                    return 1
+                }
+                if isEA {
+                    var b uint8 = asEA.Field0
                     return b
+                }
+                if isEB {
+                    return 2
+                }
+                panic(\"unreachable\")",
+            ),
+            (
+                "(mut a: u8, mut n: u8)",
+                "loop { match a { 1 if { n = 2; true } => break, 3 => continue, _ => a = 1 } }",
+                "for {
+                    var value uint8 = a
+                    var matched bool
+                    if value == 1 {
+                        n = 2
+                        matched = true
+                    }
+                    if matched {
+                        break
+                    }
+                    if !matched && value == 3 {
+                        matched = true
+                        continue
+                    }
+                    if !matched {
+                        a = 1
+                    }
+                }",
+            ),
+            (
+                "(a: Result<u8, u8>, n: u8) -> u8",
+                "match a {
+                    Ok(b) | Err(b) if { let c = b; c > 1 } => b, Ok(b) | Err(b) if b > n => b, _ => 2
+                }",
+                "var result Result[uint8, uint8] = a
+                var matched bool
+                var b2 uint8
+                if result.ok || !result.ok {
+                    switch {
+                    case result.ok:
+                        b2 = result.value
+                    default:
+                        b2 = result.err
+                    }
+                    var c uint8 = b2
+                    matched = c > 1
+                }
+                if matched {
+                    return b2
+                }
+                var b uint8
+                if result.ok {
+                    b = result.value
+                } else if !result.ok {
+                    b = result.err
+                }
+                if (result.ok || !result.ok) && b > n {
+                    return b
+                }
+                return 2",
+            ),
+        ];
+        for (signature, body, expected) in cases {
+            let source = format!(
+                "enum E {{ A(u8, u8), B }} fn g() -> bool {{ true }} fn h(a: u8) {{}}
+                fn f{signature} {{ {body} }}"
+            );
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
+            let package = format!("p{}", RandomState::new().hash_one("package"));
+            let package = PackageName::Library(package.parse().unwrap());
+            let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
+            let lines = file.lines().skip_while(|line| !line.starts_with("func F("));
+            let lines = lines.skip(1).take_while(|line| *line != "}");
+            let found: Vec<&str> = lines.map(str::trim).collect();
+            let expected: Vec<&str> = expected.lines().map(str::trim).collect();
+            assert_eq!(found, expected, "{body}");
+        }
+    }
+
+    #[test]
+    fn when_matching_with_guard_that_can_run_again_then_returns_it_for_each_try() {
+        let cases = [
+            (
+                "(a: (u8, u8)) -> u8",
+                "match a { (b, 1) | (1, b) if b > 1 => 1, _ => 2 }",
+                "switch {
+                case a.Field1 == 1 && a.Field0 > 1, a.Field0 == 1 && a.Field1 > 1:
+                    return 1
+                default:
+                    return 2
+                }",
+            ),
+            (
+                "(a: (u8, u8)) -> u8",
+                "match a { (b, 1 | 2) | (b, _) if g(b) => b, _ => 2 }",
+                "switch {
+                case (a.Field1 == 1 || a.Field1 == 2) && G(a.Field0), G(a.Field0):
+                    var b uint8 = a.Field0
+                    return b
+                default:
+                    return 2
+                }",
+            ),
+            (
+                "(a: Option<u8>) -> u8",
+                "match a { Some(1) | Some(_) if g(2) => 1, _ => 2 }",
+                "if a.some && a.value == 1 && G(2) || a.some && G(2) {
+                    return 1
                 } else {
-                    var c uint8 = value
-                    return c
+                    return 2
+                }",
+            ),
+            (
+                "(a: Result<u8, u8>) -> u8",
+                "match a { Ok(b) | Err(b) | Ok(b) if g(b) => 1, _ => 2 }",
+                "var matched bool
+                var b uint8
+                if a.ok || !a.ok {
+                    switch {
+                    case a.ok:
+                        b = a.value
+                    default:
+                        b = a.err
+                    }
+                    matched = G(b)
+                }
+                if !matched && a.ok {
+                    b = a.value
+                    matched = G(b)
+                }
+                if matched {
+                    return 1
+                }
+                return 2",
+            ),
+            (
+                "(a: f64) -> u8",
+                "match a { 1e39 | 1e40 if g(2) => 1, _ => 2 }",
+                "switch {
+                case a == 1e39 && G(2), a == 1e40 && G(2):
+                    return 1
+                default:
+                    return 2
+                }",
+            ),
+            (
+                "(a: (Option<u8>, Option<u8>)) -> u8",
+                "match a { (Some(b), _) | (_, Some(b)) if b > 5 => b, (_, Some(b)) => b, _ => 0 }",
+                "var matched bool
+                var b uint8
+                if a.Field0.some {
+                    b = a.Field0.value
+                    matched = b > 5
+                }
+                if !matched && a.Field1.some {
+                    b = a.Field1.value
+                    matched = b > 5
+                }
+                if matched {
+                    return b
+                }
+                if a.Field1.some {
+                    var b2 uint8 = a.Field1.value
+                    return b2
+                }
+                return 0",
+            ),
+            (
+                "(a: (u8, u8)) -> u8",
+                "let r = match a { (b, _) | (_, b) if g(b) => b, _ => 0 }; r",
+                "var r uint8
+                var matched bool
+                var b uint8
+                b = a.Field0
+                matched = G(b)
+                if !matched {
+                    b = a.Field1
+                    matched = G(b)
+                }
+                if matched {
+                    r = b
+                }
+                if !matched {
+                    r = 0
+                }
+                return r",
+            ),
+            (
+                "(a: (u8, u8), o: Option<u8>)",
+                "match a {
+                    (1, 1) => {}
+                    (b, _) | (_, b) if (if let Some(c) = o && c > b { let d = c; g(d) } else { true }) => {}
+                    _ => {}
+                }",
+                "var value Tuple2[uint8, uint8] = a
+                var matched bool
+                if value.Field0 == 1 && value.Field1 == 1 {
+                    matched = true
+                }
+                if !matched {
+                    if o.some && o.value > value.Field0 {
+                        var c uint8 = o.value
+                        var d uint8 = c
+                        matched = G(d)
+                    } else {
+                        matched = true
+                    }
+                    if !matched {
+                        if o.some && o.value > value.Field1 {
+                            var c uint8 = o.value
+                            var d uint8 = c
+                            matched = G(d)
+                        } else {
+                            matched = true
+                        }
+                    }
+                    if matched {
+                    }
+                }",
+            ),
+            (
+                "(a: u8, mut n: u8) -> u8",
+                "match a { 1 | 2 | 1 | _ if { n += 1; n > 2 } => n, _ => 0 }",
+                "var value uint8 = a
+                var matched bool
+                if value == 1 || value == 2 {
+                    n = add(n, 1)
+                    matched = n > 2
+                }
+                if !matched && value == 1 {
+                    n = add(n, 1)
+                    matched = n > 2
+                }
+                if !matched {
+                    n = add(n, 1)
+                    matched = n > 2
+                }
+                if matched {
+                    return n
+                }
+                return 0",
+            ),
+            (
+                "(a: &mut (u8, u8))",
+                "match a { (b, _) | (_, b) if *b > 5 => *b = 0, _ => {} }",
+                "var matched bool
+                var b *uint8
+                b = &a.Field0
+                matched = *b > 5
+                if !matched {
+                    b = &a.Field1
+                    matched = *b > 5
+                }
+                if matched {
+                    *b = 0
+                }",
+            ),
+            (
+                "(a: (u8, u8)) -> bool",
+                "matches!(a, (b, 1) | (1, b) if g(b))",
+                "switch {
+                case a.Field1 == 1 && G(a.Field0), a.Field0 == 1 && G(a.Field1):
+                    return true
+                default:
+                    return false
                 }",
             ),
         ];
-        for (parameter, body, expected) in cases {
-            let source = format!(
-                "enum E {{ A(u8, u8), B }} fn g() -> bool {{ true }}
-                fn f({parameter}) -> u8 {{ {body} }}"
-            );
+        for (signature, body, expected) in cases {
+            let source = format!("fn g(a: u8) -> bool {{ true }} fn f{signature} {{ {body} }}");
             let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
             let package = format!("p{}", RandomState::new().hash_one("package"));
             let package = PackageName::Library(package.parse().unwrap());
@@ -2231,7 +2723,7 @@ mod tests {
         let package = PackageName::Library(package.parse().unwrap());
         let program = resolve(&parse(0, source).unwrap().items.into()).unwrap();
         let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
-        let expected = "\tvar value uint8 = a\n\tvar value2 uint8 = b\n\tswitch {\n";
+        let expected = "\tvar value uint8 = a\n\tvar value2 uint8 = b\n\tvar matched bool\n";
         assert!(file.contains(expected), "{file}");
     }
 

@@ -1,4 +1,3 @@
-use crate::decimal::Decimal;
 use crate::error::{Error, Reason};
 use crate::parse::combinator::{
     Failure, Input, Parsed, Parser, Unexpected, either, nested, refused, sequence, token,
@@ -110,9 +109,13 @@ pub(crate) fn integer(input: Input<'_>) -> Parsed<'_, (u128, Option<String>)> {
     integer(input)
 }
 
-pub(crate) fn float(input: Input<'_>) -> Parsed<'_, (Decimal, Option<String>)> {
+pub(crate) fn float(input: Input<'_>) -> Parsed<'_, syntax::Float> {
     let float = token("a float", |token| match &token.kind {
-        Kind::Float { value, suffix } => Some((value.clone(), suffix.map(str::to_string))),
+        Kind::Float { value, suffix } => Some(syntax::Float {
+            written: token.text.to_string(),
+            value: value.clone(),
+            suffix: suffix.map(str::to_string),
+        }),
         _ => None,
     });
     float(input)

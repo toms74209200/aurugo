@@ -7,16 +7,17 @@ use crate::decimal::Decimal;
 use crate::error::{Error, Reason};
 use crate::library::Constructor;
 use crate::names::ExportedName;
-use crate::primitive::{Limit, Range, Sign};
+use crate::primitive::{Float, Limit, Range, Sign};
 use crate::program::{
     Arm, Binding, Case, Constant, Constructed, Control, Ends, Inside, Kind, LastArm, Let, LocalId,
-    Number, Pattern, Statement, Storage, Tried,
+    Number, Pattern, Statement, Storage, Tried, Type,
 };
+use crate::resolve::inference::alternatives::leaves;
 use crate::resolve::inference::references::{Bound, Holding, Provenance};
 use crate::resolve::inference::statements::{End, Evaluated, discarded};
 use crate::resolve::inference::{Inference, OpenExpr, OpenField, OpenVariant, positions};
 use crate::resolve::names::{NamedItem, Namespace};
-use crate::resolve::unknowns::{Inferred, Slot, Unknown, Unknowns, Value};
+use crate::resolve::unknowns::{Inferred, Slot, Solution, Unknown, Unknowns, Value};
 use crate::resolve::{self, integer, written_tuple};
 use crate::syntax;
 
@@ -239,15 +240,92 @@ impl<End: Copy + PartialOrd> Range<End> {
 
 struct WrittenArm {
     line: usize,
-    pattern: Pattern<Inferred>,
-    guard: Option<Box<OpenExpr>>,
+    alternatives: Alternatives,
     body: Evaluated,
     reads: Vec<LocalId>,
 }
 
-pub(super) struct Overlap {
+pub(super) enum Alternatives {
+    Unguarded(Pattern<Inferred>),
+    Guarded {
+        tries: AtLeastOne<Pattern<Inferred>>,
+        guard: Box<OpenExpr>,
+    },
+}
+
+impl Alternatives {
+    fn bindings(&self) -> Vec<LocalId> {
+        match self {
+            Alternatives::Unguarded(pattern) => pattern.bindings(),
+            Alternatives::Guarded { tries, .. } => {
+                tries.iter().flat_map(Pattern::bindings).collect()
+            }
+        }
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Alternated {
+    repeats: Repeats,
+    floats: Vec<WrittenFloats>,
+}
+
+pub(super) struct WrittenFloats {
     line: usize,
-    binding: Option<LocalId>,
+    written: String,
+    ends: [Decimal; 2],
+    ty: Inferred,
+}
+
+impl WrittenFloats {
+    fn new(source: &syntax::Pattern, ty: Inferred) -> Option<Self> {
+        let (written, ends) = match &source.form {
+            syntax::PatternForm::Literal(syntax::Literal::Float(float)) => {
+                (float.written.clone(), [float, float])
+            }
+            syntax::PatternForm::Range(Range::To {
+                start: Some(syntax::Literal::Float(start)),
+                end: syntax::Literal::Float(end),
+                ..
+            }) => (format!("{}..={}", start.written, end.written), [start, end]),
+            _ => return None,
+        };
+        Some(WrittenFloats {
+            line: source.line,
+            written,
+            ends: ends.map(|end| end.value.clone()),
+            ty,
+        })
+    }
+
+    fn is_zero(&self, solution: &Solution) -> bool {
+        let ty = solution.ty(self.ty);
+        self.ends.iter().all(|end| {
+            ty == Type::Float(Float::F32) && end.single == 0.0
+                || ty == Type::Float(Float::F64) && end.double == 0.0
+        })
+    }
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
+enum Repeats {
+    #[default]
+    Never,
+    Unnamed,
+    Named,
+}
+
+impl AtLeastOne<Pattern<Inferred>> {
+    fn tried_before(mut self, next: Pattern<Inferred>) -> Self {
+        let last = self.more.last_mut().unwrap_or(&mut self.first);
+        match (last, next) {
+            (Pattern::Cases(cases), Pattern::Cases(next)) if !cases.meet(&next) => {
+                cases.more.extend(next);
+            }
+            (_, next) => self.more.push(next),
+        }
+        self
+    }
 }
 
 #[derive(Default)]
@@ -317,14 +395,13 @@ impl Reached {
             .into_iter()
             .try_fold(start, |(mut arms, mut covered), arm| {
                 let WrittenArm {
-                    pattern,
-                    guard,
+                    alternatives,
                     body,
                     reads,
                     ..
                 } = arm;
-                let tried = match (pattern, guard) {
-                    (pattern @ Pattern::Anything(_), None) => {
+                let tried = match alternatives {
+                    Alternatives::Unguarded(pattern @ Pattern::Anything(_)) => {
                         let last = ReachedArm {
                             pattern,
                             body,
@@ -332,17 +409,19 @@ impl Reached {
                         };
                         return ControlFlow::Break(Reached { arms, last });
                     }
-                    (Pattern::Cases(cases), None) => {
+                    Alternatives::Unguarded(Pattern::Cases(cases)) => {
                         AtLeastOne::new(covered.add_new(cases)).map(Tried::Cases)
                     }
-                    (Pattern::Cases(cases), Some(guard)) => {
-                        let cases = cases.into_iter().filter(|case| !covered.has(case));
-                        AtLeastOne::new(cases).map(|cases| Tried::Guarded {
-                            pattern: Pattern::Cases(cases),
-                            guard,
-                        })
+                    Alternatives::Guarded { tries, guard } => {
+                        let tries = tries.into_iter().filter_map(|pattern| match pattern {
+                            Pattern::Anything(bindings) => Some(Pattern::Anything(bindings)),
+                            Pattern::Cases(cases) => {
+                                let cases = cases.into_iter().filter(|case| !covered.has(case));
+                                AtLeastOne::new(cases).map(Pattern::Cases)
+                            }
+                        });
+                        AtLeastOne::new(tries).map(|tries| Tried::Guarded { tries, guard })
                     }
-                    (pattern, Some(guard)) => Some(Tried::Guarded { pattern, guard }),
                 };
                 arms.extend(tried.map(|pattern| ReachedArm {
                     pattern,
@@ -378,31 +457,6 @@ impl Reached {
     }
 }
 
-fn is_same_each_time(guard: &OpenExpr) -> bool {
-    match &guard.kind {
-        Kind::Bool(_)
-        | Kind::Integer { .. }
-        | Kind::Float(_)
-        | Kind::Character(_)
-        | Kind::Text(_)
-        | Kind::Local(_)
-        | Kind::Unit(_) => true,
-        Kind::Borrow(operand)
-        | Kind::Dereference(operand)
-        | Kind::Unboxed(operand)
-        | Kind::Not(operand)
-        | Kind::Negative(operand)
-        | Kind::Cast(operand)
-        | Kind::Field {
-            receiver: operand, ..
-        } => is_same_each_time(operand),
-        Kind::Arithmetic { left, right, .. } | Kind::Binary { left, right, .. } => {
-            is_same_each_time(left) && is_same_each_time(right)
-        }
-        _ => false,
-    }
-}
-
 impl Inference<'_> {
     pub(super) fn matching(
         &mut self,
@@ -424,8 +478,11 @@ impl Inference<'_> {
         let first = self.arm(first, matched, expected)?;
         let more = more.iter().map(|arm| self.arm(arm, matched, expected));
         let more: Vec<WrittenArm> = more.collect::<Result<_, _>>()?;
-        let patterns = [&first].into_iter().chain(&more).map(|arm| &arm.pattern);
-        let bound: Vec<LocalId> = patterns.flat_map(Pattern::bindings).collect();
+        let alternatives = [&first]
+            .into_iter()
+            .chain(&more)
+            .map(|arm| &arm.alternatives);
+        let bound: Vec<LocalId> = alternatives.flat_map(Alternatives::bindings).collect();
         let subject = self.opened_by(line_of_subject, subject, &bound)?;
         let end = more.iter().try_fold(first.body.ty(), |end, arm| {
             self.joined(arm.line, end, arm.body.ty())
@@ -484,21 +541,64 @@ impl Inference<'_> {
         let outside = self.visible.len();
         let reads_before = std::mem::take(&mut self.reads);
         let guard = source.guard.as_ref();
-        let (pattern, guard) = self.guarded(&source.alternatives, guard, subject)?;
-        let bound = &self.visible[outside..];
-        self.read_in_guards
-            .extend(self.reads.iter().filter(|read| bound.contains(read)));
-        self.reads.retain(|read| !bound.contains(read));
+        let alternatives = self.guarded(&source.alternatives, guard, subject)?;
+        self.only_read_in_guard(outside);
         let body = self.evaluated(&source.value, expected)?;
         let reads = std::mem::replace(&mut self.reads, reads_before);
         self.visible.truncate(outside);
         Ok(WrittenArm {
             line: source.value.line,
-            pattern,
-            guard,
+            alternatives,
             body,
             reads,
         })
+    }
+
+    fn is_same_each_time(&self, guard: &OpenExpr) -> bool {
+        match &guard.kind {
+            Kind::Bool(_)
+            | Kind::Integer { .. }
+            | Kind::Float(_)
+            | Kind::Character(_)
+            | Kind::Text(_)
+            | Kind::Local(_)
+            | Kind::Unit(_) => true,
+            Kind::Borrow(operand)
+            | Kind::Dereference(operand)
+            | Kind::Unboxed(operand)
+            | Kind::Not(operand)
+            | Kind::Negative(operand)
+            | Kind::Cast(operand)
+            | Kind::Field {
+                receiver: operand, ..
+            } => self.is_same_each_time(operand),
+            Kind::Arithmetic { left, right, .. } => {
+                self.is_same_each_time(left) && self.is_same_each_time(right)
+            }
+            Kind::Binary { left, right, .. } => {
+                let (_, compared) = self.unknowns.behind(left.ty);
+                let runs_no_code = matches!(
+                    compared,
+                    Value::Bool
+                        | Value::Integer(_)
+                        | Value::OpenInteger(_)
+                        | Value::Float(_)
+                        | Value::OpenFloat(_)
+                        | Value::Char
+                        | Value::Str
+                        | Value::String
+                );
+                runs_no_code && self.is_same_each_time(left) && self.is_same_each_time(right)
+            }
+            _ => false,
+        }
+    }
+
+    pub(super) fn only_read_in_guard(&mut self, outside: usize) {
+        let bound = &self.visible[outside..];
+        self.read_in_guards
+            .extend(self.reads.iter().filter(|read| bound.contains(read)));
+        self.reads.retain(|read| !bound.contains(read));
     }
 
     pub(super) fn guarded(
@@ -506,33 +606,44 @@ impl Inference<'_> {
         alternatives: &AtLeastOne<syntax::Pattern>,
         guard: Option<&syntax::Expr>,
         subject: Matched,
-    ) -> Result<(Pattern<Inferred>, Option<Box<OpenExpr>>), Error> {
+    ) -> Result<Alternatives, Error> {
         let outside = self.visible.len();
-        let overlaps = guard.map(|_| Vec::new());
-        let overlaps_outside = std::mem::replace(&mut self.overlaps, overlaps);
+        self.alternated = guard.map(|_| Alternated::default());
         let pattern = self.pattern(alternatives, subject, outside)?;
-        let overlaps = std::mem::replace(&mut self.overlaps, overlaps_outside);
-        let guard = guard.zip(overlaps);
-        let guard = guard.map(|(guard, overlaps)| self.guard(guard, &overlaps));
-        Ok((pattern, guard.transpose()?))
+        let alternated = self.alternated.take();
+        let Some((guard, alternated)) = guard.zip(alternated) else {
+            return Ok(Alternatives::Unguarded(pattern));
+        };
+        let guard = Box::new(self.typed(guard, Inferred::Value(Value::Bool))?);
+        let runs_once = match alternated.repeats {
+            Repeats::Never => true,
+            Repeats::Unnamed => self.is_same_each_time(&guard),
+            Repeats::Named => false,
+        };
+        if runs_once {
+            let tries = AtLeastOne::only(pattern);
+            return Ok(Alternatives::Guarded { tries, guard });
+        }
+        self.floats_before_guards.push(alternated.floats);
+        let bound = self.bound.len();
+        let tried = leaves(alternatives).map(|leaf| self.alternative(&leaf, subject, outside));
+        let tried = tried.transposed()?;
+        self.bound.truncate(bound);
+        let more = tried.more.into_iter();
+        let tries = more.fold(AtLeastOne::only(tried.first), AtLeastOne::tried_before);
+        Ok(Alternatives::Guarded { tries, guard })
     }
 
-    fn guard(
-        &mut self,
-        source: &syntax::Expr,
-        overlaps: &[Overlap],
-    ) -> Result<Box<OpenExpr>, Error> {
-        let guard = self.typed(source, Inferred::Value(Value::Bool))?;
-        let mut overlaps = overlaps.iter();
-        let is_same = is_same_each_time(&guard);
-        if let Some(overlap) = overlaps.find(|overlap| overlap.binding.is_some() || !is_same) {
-            let construct = "guard after alternatives that can match together";
-            let name = "|".to_string();
+    pub(super) fn refused_zero(&self, solution: &Solution) -> Option<Error> {
+        self.floats_before_guards.iter().find_map(|floats| {
+            let is_zero = |floats: &&WrittenFloats| floats.is_zero(solution);
+            let second = floats.iter().filter(is_zero).nth(1)?;
+            let construct = "guard that can run again after a second zero";
+            let name = second.written.clone();
             let reason = Reason::Meaning { construct, name };
-            let line = overlap.line;
-            return Err(Error { line, reason });
-        }
-        Ok(Box::new(guard))
+            let line = second.line;
+            Some(Error { line, reason })
+        })
     }
 
     pub(super) fn pattern(
@@ -545,13 +656,14 @@ impl Inference<'_> {
         let mut more = alternatives.more.iter();
         more.try_fold(first, |found, alternative| {
             let next = self.alternative(alternative, matched, outside)?;
-            if let Some(overlaps) = &mut self.overlaps
+            if let Some(alternated) = &mut self.alternated
                 && found.meets(&next)
             {
-                overlaps.push(Overlap {
-                    line: alternative.line,
-                    binding: next.bindings().first().copied(),
-                });
+                let repeats = match next.bindings().is_empty() {
+                    true => Repeats::Unnamed,
+                    false => Repeats::Named,
+                };
+                alternated.repeats = alternated.repeats.max(repeats);
             }
             match (found, next) {
                 (Pattern::Cases(cases), Pattern::Cases(next)) => {
@@ -565,7 +677,8 @@ impl Inference<'_> {
                             matches!(case, Case::Parts { bindings, .. } if bindings.contains(binding))
                         })
                     };
-                    match bindings.iter().find(|binding| !is_same(binding)) {
+                    let moved = bindings.iter().find(|binding| !is_same(binding));
+                    match moved.filter(|_| self.alternated.is_none()) {
                         None => Ok(Pattern::Anything(bindings)),
                         Some(binding) => {
                             let construct = "another place in the last alternative for";
@@ -646,9 +759,9 @@ impl Inference<'_> {
                         let cases = Box::new(cases);
                         let parts = Case::Parts {
                             bindings: vec![whole],
-                            inside: only(Inside { path, cases }),
+                            inside: AtLeastOne::only(Inside { path, cases }),
                         };
-                        Pattern::Cases(only(parts))
+                        Pattern::Cases(AtLeastOne::only(parts))
                     }
                 });
             }
@@ -696,7 +809,9 @@ impl Inference<'_> {
                 let (bindings, inside) = self.fields_of(written, behind, outside)?;
                 return Ok(match AtLeastOne::new(inside) {
                     None => Pattern::Anything(bindings),
-                    Some(inside) => Pattern::Cases(only(Case::Parts { bindings, inside })),
+                    Some(inside) => {
+                        Pattern::Cases(AtLeastOne::only(Case::Parts { bindings, inside }))
+                    }
                 });
             }
             syntax::PatternForm::Bool(value) => {
@@ -706,7 +821,11 @@ impl Inference<'_> {
                 let (ty, number) = self.number(line, number)?;
                 (ty, Case::Constant(Constant::Integer(number)))
             }
-            syntax::PatternForm::Literal(syntax::Literal::Float { value, suffix }) => {
+            syntax::PatternForm::Literal(syntax::Literal::Float(syntax::Float {
+                value,
+                suffix,
+                ..
+            })) => {
                 let ty = self.open_float(line, suffix.as_ref())?;
                 (ty, Case::Constant(Constant::Float(value.clone())))
             }
@@ -753,7 +872,9 @@ impl Inference<'_> {
                             self.fields_of(written(&declared)?, behind, outside)?;
                         return Ok(match AtLeastOne::new(inside) {
                             None => Pattern::Anything(bindings),
-                            Some(inside) => Pattern::Cases(only(Case::Parts { bindings, inside })),
+                            Some(inside) => {
+                                Pattern::Cases(AtLeastOne::only(Case::Parts { bindings, inside }))
+                            }
                         });
                     }
                     OpenVariant::WithFields(name, declared) => {
@@ -796,8 +917,13 @@ impl Inference<'_> {
                 (ty, case)
             }
         };
+        if let Some(alternated) = &mut self.alternated
+            && let Some(floats) = WrittenFloats::new(source, Inferred::Value(value))
+        {
+            alternated.floats.push(floats);
+        }
         self.coerce(line, Inferred::Value(value), expected)?;
-        Ok(Pattern::Cases(only(case)))
+        Ok(Pattern::Cases(AtLeastOne::only(case)))
     }
 
     fn holding(&self, value: Value) -> Holding {
@@ -893,10 +1019,10 @@ impl Inference<'_> {
                 });
                 (ty, Ends::Integers(range?))
             }
-            syntax::Literal::Float { .. } => {
+            syntax::Literal::Float(_) => {
                 let ty = self.open_float(line, None)?;
                 let range = source.try_map(|end| {
-                    let syntax::Literal::Float { value, suffix } = end else {
+                    let syntax::Literal::Float(syntax::Float { value, suffix, .. }) = end else {
                         return Err(mistyped());
                     };
                     let of_end = self.open_float(line, suffix.as_ref())?;
@@ -908,7 +1034,7 @@ impl Inference<'_> {
             syntax::Literal::Character(_) => {
                 let range = source.try_map(|end| match end {
                     syntax::Literal::Character(end) => Ok(*end),
-                    syntax::Literal::Integer(_) | syntax::Literal::Float { .. } => Err(mistyped()),
+                    syntax::Literal::Integer(_) | syntax::Literal::Float(_) => Err(mistyped()),
                 });
                 (Value::Char, Ends::Characters(range?))
             }
@@ -991,11 +1117,6 @@ impl Inference<'_> {
         self.visible.push(local);
         Ok(local)
     }
-}
-
-fn only<T>(first: T) -> AtLeastOne<T> {
-    let more = Vec::new();
-    AtLeastOne { first, more }
 }
 
 pub(super) type Written<'a, T = OpenField> = Vec<(&'a T, &'a AtLeastOne<syntax::Pattern>)>;
@@ -1092,10 +1213,6 @@ mod tests {
             bindings: vec![],
             inside,
         };
-        let only = |first| AtLeastOne {
-            first,
-            more: vec![],
-        };
         let one = || integer(Sign::Positive, 1);
         let two = || integer(Sign::Positive, 2);
         let at_field = |text: &str| {
@@ -1106,22 +1223,34 @@ mod tests {
         };
         let field = |text, case| Inside {
             path: at_field(text),
-            cases: Box::new(only(case)),
+            cases: Box::new(AtLeastOne::only(case)),
         };
         let either = |first, second| AtLeastOne {
             first,
             more: vec![second],
         };
         let cases = [
-            ("i8", "1", only(one())),
-            ("i8", "-1i8", only(integer(Sign::Negative, 1))),
-            ("i8", "-0", only(integer(Sign::Positive, 0))),
+            ("i8", "1", AtLeastOne::only(one())),
+            ("i8", "-1i8", AtLeastOne::only(integer(Sign::Negative, 1))),
+            ("i8", "-0", AtLeastOne::only(integer(Sign::Positive, 0))),
             ("i8", "1 | 2", either(one(), two())),
-            ("i8", "1..=2", only(to(Some(at(1)), Limit::Included, at(2)))),
-            ("i8", "-0..2", only(to(Some(at(0)), Limit::Excluded, at(2)))),
-            ("i8", "..=2i8", only(to(None, Limit::Included, at(2)))),
+            (
+                "i8",
+                "1..=2",
+                AtLeastOne::only(to(Some(at(1)), Limit::Included, at(2))),
+            ),
+            (
+                "i8",
+                "-0..2",
+                AtLeastOne::only(to(Some(at(0)), Limit::Excluded, at(2))),
+            ),
+            (
+                "i8",
+                "..=2i8",
+                AtLeastOne::only(to(None, Limit::Included, at(2))),
+            ),
             ("&i8", "1..", {
-                only(Case::Range(Ends::Integers(Range::From(at(1)))))
+                AtLeastOne::only(Case::Range(Ends::Integers(Range::From(at(1)))))
             }),
             (
                 "char",
@@ -1129,38 +1258,46 @@ mod tests {
                 either(character('a'), character('\n')),
             ),
             ("char", "'a'..", {
-                only(Case::Range(Ends::Characters(Range::From('a'))))
+                AtLeastOne::only(Case::Range(Ends::Characters(Range::From('a'))))
             }),
-            ("bool", "true", only(bool(true))),
-            ("&str", "\"a\"", only(text("a"))),
-            ("U", "U::A", only(unit("UA"))),
-            ("U", "U::B()", only(unit("UB"))),
+            ("bool", "true", AtLeastOne::only(bool(true))),
+            ("&str", "\"a\"", AtLeastOne::only(text("a"))),
+            ("U", "U::A", AtLeastOne::only(unit("UA"))),
+            ("U", "U::B()", AtLeastOne::only(unit("UB"))),
             ("U", "U::A {} | U::B(..)", either(unit("UA"), unit("UB"))),
-            ("&U", "U::A", only(unit("UA"))),
-            ("E", "E::A", only(variant("EA", vec![]))),
-            ("E", "E::A(..)", only(variant("EA", vec![]))),
-            ("E", "E::B { .. }", only(variant("EB", vec![]))),
-            ("E", "E::B(_, _, _)", only(variant("EB", vec![]))),
-            ("E", "E::B(_, _ | 1, _)", only(variant("EB", vec![]))),
+            ("&U", "U::A", AtLeastOne::only(unit("UA"))),
+            ("E", "E::A", AtLeastOne::only(variant("EA", vec![]))),
+            ("E", "E::A(..)", AtLeastOne::only(variant("EA", vec![]))),
+            ("E", "E::B { .. }", AtLeastOne::only(variant("EB", vec![]))),
+            (
+                "E",
+                "E::B(_, _, _)",
+                AtLeastOne::only(variant("EB", vec![])),
+            ),
+            (
+                "E",
+                "E::B(_, _ | 1, _)",
+                AtLeastOne::only(variant("EB", vec![])),
+            ),
             ("&E", "E::B(1, _, _)", {
-                only(variant("EB", vec![field("Field0", one())]))
+                AtLeastOne::only(variant("EB", vec![field("Field0", one())]))
             }),
             ("E", "E::B(1, ..)", {
-                only(variant("EB", vec![field("Field0", one())]))
+                AtLeastOne::only(variant("EB", vec![field("Field0", one())]))
             }),
             ("E", "E::B(.., 1)", {
-                only(variant("EB", vec![field("Field2", one())]))
+                AtLeastOne::only(variant("EB", vec![field("Field2", one())]))
             }),
             ("E", "E::B(.., 1, _)", {
-                only(variant("EB", vec![field("Field1", one())]))
+                AtLeastOne::only(variant("EB", vec![field("Field1", one())]))
             }),
             ("E", "E::B(1, .., 2)", {
                 let inside = vec![field("Field0", one()), field("Field2", two())];
-                only(variant("EB", inside))
+                AtLeastOne::only(variant("EB", inside))
             }),
             ("E", "E::B(1, _, .., 2)", {
                 let inside = vec![field("Field0", one()), field("Field2", two())];
-                only(variant("EB", inside))
+                AtLeastOne::only(variant("EB", inside))
             }),
             ("E", "E::C { d: E::A, c: U::A | U::B }", {
                 let units = Inside {
@@ -1168,7 +1305,7 @@ mod tests {
                     cases: Box::new(either(unit("UA"), unit("UB"))),
                 };
                 let inside = vec![field("D", variant("EA", vec![])), units];
-                only(variant("EC", inside))
+                AtLeastOne::only(variant("EC", inside))
             }),
         ];
         for (ty, pattern, expected) in cases {
@@ -1586,7 +1723,7 @@ mod tests {
                 matches!(
                     &body.value.as_ref().unwrap().kind,
                     Kind::Control(Control::Match { arms, .. })
-                        if matches!(&arms[0].tried, Tried::Guarded { pattern, .. } if *pattern == bound)
+                        if matches!(&arms[0].tried, Tried::Guarded { tries, .. } if *tries == AtLeastOne::only(bound))
                 ),
                 "{arms}"
             );
@@ -1607,7 +1744,7 @@ mod tests {
     }
 
     #[test]
-    fn when_matching_with_guard_after_alternatives_then_returns_program_if_it_runs_once() {
+    fn when_matching_with_guard_that_runs_once_after_alternatives_then_returns_one_try() {
         let cases = [
             ("u8", "0 | 1 if g()"),
             ("u8", "0 | _ if b && !b && 1 + 2 == 3"),
@@ -1632,78 +1769,227 @@ mod tests {
             ("f64", "0.1 | _ if a != 0.5"),
             ("f64", "-1e-45 | 1e-45 if g()"),
             ("f64", "..1.0 | 1.0..2.0 | 2.0 if g()"),
+            ("f64", "0.0 | -0.0 if b"),
+            ("u8", "0 | _ if 1 == 2 || a < 3 || &a != &4"),
+            ("f64", "0.5 | _ if 1.5 < 2.5"),
+            ("char", "'a' | _ if \"a\" == \"b\" || d == \"b\""),
         ];
         for (ty, arm) in cases {
             let source = format!(
                 "struct S(u8, u8); enum E {{ A(u8, u8), B }} fn g() -> bool {{ true }}
-                fn f(a: {ty}, b: bool, c: Box<u8>) -> bool {{ match a {{ {arm} => true, _ => false }} }}"
+                fn f(a: {ty}, b: bool, c: Box<u8>, d: String) -> bool {{ match a {{ {arm} => true, _ => false }} }}"
             );
-            let found = resolve(&parse(0, &source).unwrap().items.into());
-            assert!(found.is_ok(), "{arm}: {found:?}");
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
+            let found = &program.functions[1].body.value.as_ref().unwrap().kind;
+            let is_expected = matches!(
+                found,
+                Kind::Control(Control::Match { arms, .. })
+                    if matches!(&arms[..], [Arm { tried: Tried::Guarded { tries, .. }, .. }]
+                        if tries.more.is_empty())
+            );
+            assert!(is_expected, "{arm}: {found:?}");
         }
     }
 
     #[test]
-    fn when_matching_with_guard_that_can_run_twice_then_returns_the_line_of_the_alternative() {
+    fn when_matching_with_guard_that_can_run_twice_then_returns_the_cases_of_each_try() {
         let cases = [
-            ("u8", "0\n| 0 if g()"),
-            ("u8", "0\n| _ if b && !g()"),
-            ("Option<u8>", "Some(1)\n| Some(_) if g()"),
-            ("Option<u8>", "None\n| None if g()"),
-            ("Option<u8>", "Some(1\n| 1) if g()"),
-            ("E", "E::A(1, _)\n| E::A(_, 1) if g()"),
-            ("S", "S(1, _)\n| S(_, 1) if g()"),
-            ("S", "S(1, 1)\n| S(_, 1 | 2) if g()"),
-            ("u8", "1..=3\n| 3 if g()"),
-            ("u8", "3\n| 3.. if g()"),
-            ("u8", "..=3\n| 3.. if g()"),
-            ("u8", "1..\n| 3.. if g()"),
-            ("u8", "..1\n| ..=9 if g()"),
-            ("i8", "-5..=-2\n| -3 if g()"),
-            ("i8", "-1\n| -1..5 if g()"),
-            ("char", "'b'\n| 'a'..='c' if g()"),
-            ("f64", "0.1\n| 0.0..=1.0 if g()"),
-            ("f32", "0.1\n| 0.100000001 if g()"),
-            ("f32", "..0.1\n| 0.09999999999.. if g()"),
-            ("f32", "..=0.1\n| 0.10000000001.. if g()"),
-            ("f32", "-1e-46\n| 1e-46 if g()"),
+            ("u8", "0 | 0 if g()", vec![1, 1]),
+            ("u8", "0 | _ if b && !g()", vec![1, 0]),
+            ("u8", "0 | _ if g() && b", vec![1, 0]),
+            ("u8", "0 | 0 | 0 | 1 if g()", vec![1, 1, 2]),
+            ("H", "H(1) | _ if b && a == a", vec![1, 0]),
+            ("H", "H(1) | _ if &a != &a", vec![1, 0]),
+            ("(H, u8)", "(_, 1) | _ if a == a", vec![1, 0]),
+            ("u8", "_ | 0 | 1 | 2 if g()", vec![0, 3]),
+            ("u8", "0 | 1 | 1 | 2 | 0 if g()", vec![2, 3]),
+            ("Option<u8>", "Some(1) | Some(_) if g()", vec![1, 1]),
+            ("Option<u8>", "None | None if g()", vec![1, 1]),
+            ("Option<u8>", "Some(1 | 1) if g()", vec![1, 1]),
+            ("E", "E::A(1, _) | E::A(_, 1) if g()", vec![1, 1]),
+            ("E", "E::A(1 | _, 3 | _) if g()", vec![1, 1, 1, 1]),
+            ("S", "S(1 | _, 3 | _) if g()", vec![1, 1, 1, 0]),
+            ("S", "S(1, _) | S(_, 1) if g()", vec![1, 1]),
+            ("S", "S(1, 1) | S(_, 1 | 2) if g()", vec![1, 2]),
+            ("u8", "1..=3 | 3 if g()", vec![1, 1]),
+            ("u8", "3 | 3.. if g()", vec![1, 1]),
+            ("u8", "..=3 | 3.. if g()", vec![1, 1]),
+            ("u8", "1.. | 3.. if g()", vec![1, 1]),
+            ("u8", "..1 | ..=9 if g()", vec![1, 1]),
+            ("i8", "-5..=-2 | -3 if g()", vec![1, 1]),
+            ("i8", "-1 | -1..5 if g()", vec![1, 1]),
+            ("char", "'b' | 'a'..='c' if g()", vec![1, 1]),
+            ("char", "'a'..='c' | 'c'.. if g()", vec![1, 1]),
+            ("f64", "0.1 | 0.0..=1.0 if g()", vec![1, 1]),
+            ("f64", "0.0 | -0.0..1.0 | ..=0.0 if g()", vec![1, 1, 1]),
+            ("f64", "0.0 | _ if g()", vec![1, 0]),
+            ("f64", "1e39 | 1e40 if g()", vec![1, 1]),
+            ("f64", "1e-46 | 1e-47 if g()", vec![1, 1]),
+            ("f64", "0.0 | -1.0..=-0.0 if g()", vec![1, 1]),
+            ("f64", "0.0 | 1e-46 | -1e-46..=1e-47 if g()", vec![1, 1, 1]),
+            ("f32", "0.0 | 1e-45 | 0.0..=1e-45 if g()", vec![2, 1]),
+            ("f32", "0.1 | 0.100000001 if g()", vec![1, 1]),
+            ("f32", "..0.1 | 0.09999999999.. if g()", vec![1, 1]),
+            ("f32", "..=0.1 | 0.10000000001.. if g()", vec![1, 1]),
             (
                 "f64",
-                "1.00000005960464477538\n| 1.00000005960464477540 if g()",
+                "1.00000005960464477538 | 1.00000005960464477540 if g()",
+                vec![1, 1],
             ),
-            ("char", "'a'..='c'\n| 'c'.. if g()"),
-            ("E", "E::A(c, _)\n| E::A(_, c) if c == 1"),
-            ("N", "N::A(c) | N::B(S(c, _)\n| S(_, c)) if c == 1"),
-            ("N", "N::A(c) | N::B(S(c, 1)\n| S(1, c)) if c == 1"),
-            ("N", "N::A(c) | N::C(E::A(c, _)\n| E::A(_, c)) if c == 1"),
-            ("N", "N::A(c) | N::D(Some(c @ 1)\n| Some(c)) if c == 1"),
-            ("N", "N::A(c) | N::D(Some(c @ 1\n| c @ 1..)) if c == 1"),
-            ("N", "N::A(c) | N::D(d @ Some(c)\n| d @ Some(c)) if c == 1"),
-            ("N", "N::B(S(1, _)\n| S(_, 1)) | N::A(_) if g()"),
+            ("E", "E::A(c, _) | E::A(_, c) if c == 1", vec![1, 1]),
+            ("S", "S(c, 1) | S(1, c) if c == 1", vec![1, 1]),
+            ("S", "S(1, c) | S(c, _) if c == 1", vec![1, 0]),
+            (
+                "(S, u8)",
+                "(S(1, c) | S(c, 1), 1 | 1) if c == 1",
+                vec![1, 1, 1, 1],
+            ),
+            (
+                "N",
+                "N::A(c) | N::B(S(c, _) | S(_, c)) if c == 1",
+                vec![2, 1],
+            ),
+            (
+                "N",
+                "N::A(c) | N::B(S(c, 1) | S(1, c)) if c == 1",
+                vec![2, 1],
+            ),
+            (
+                "N",
+                "N::A(c) | N::C(E::A(c, _) | E::A(_, c)) if c == 1",
+                vec![2, 1],
+            ),
+            (
+                "N",
+                "N::A(c) | N::D(Some(c @ 1) | Some(c)) if c == 1",
+                vec![2, 1],
+            ),
+            (
+                "N",
+                "N::A(c) | N::D(Some(c @ 1 | c @ 1..)) if c == 1",
+                vec![2, 1],
+            ),
+            ("N", "N::D(d @ Some(c) | d @ Some(c)) if c == 1", vec![1, 1]),
+            ("N", "N::B(S(1, _) | S(_, 1)) | N::A(_) if g()", vec![1, 2]),
         ];
-        for (ty, arm) in cases {
+        for (ty, arm, expected) in cases {
             let source = format!(
-                "struct S(u8, u8); enum E {{ A(u8, u8), B }} fn g() -> bool {{ true }} \
-                 enum N {{ A(u8), B(S), C(E), D(Option<u8>) }}
+                "struct S(u8, u8); enum E {{ A(u8, u8), B }} fn g() -> bool {{ true }}
+                enum N {{ A(u8), B(S), C(E), D(Option<u8>) }} struct H(u8);
+                impl PartialEq for H {{ fn eq(&self, other: &H) -> bool {{ true }} }}
                 fn f(a: {ty}, b: bool) -> bool {{ match a {{ {arm} => true, _ => false }} }}"
             );
-            let expected = Error {
-                line: 3,
-                reason: Reason::Meaning {
-                    construct: "guard after alternatives that can match together",
-                    name: "|".to_string(),
-                },
-            };
-            assert_eq!(
-                resolve(&parse(0, &source).unwrap().items.into()),
-                Err(expected),
-                "{arm}"
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
+            let found = &program
+                .functions
+                .last()
+                .unwrap()
+                .body
+                .value
+                .as_ref()
+                .unwrap()
+                .kind;
+            let is_expected = matches!(
+                found,
+                Kind::Control(Control::Match { arms, .. })
+                    if matches!(&arms[..], [Arm { tried: Tried::Guarded { tries, .. }, .. }]
+                        if tries.iter().map(|pattern| pattern.cases().len()).eq(expected))
             );
+            assert!(is_expected, "{arm}: {found:?}");
         }
     }
 
     #[test]
-    fn when_matching_with_nested_alternatives_that_bind_nothing_then_returns_the_guard() {
+    fn when_matching_with_guard_after_covered_cases_then_returns_only_the_tries_left() {
+        let cases = [
+            ("0 => 1, 0 | 0 | 1 if g() => 2, _ => 3", vec![1]),
+            ("0 => 1, 1 | 0 | 1 | _ if g() => 2, _ => 3", vec![1, 1, 0]),
+        ];
+        for (arms, expected) in cases {
+            let source =
+                format!("fn g() -> bool {{ true }} fn f(a: u8) -> u8 {{ match a {{ {arms} }} }}");
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
+            let found = &program.functions[1].body.value.as_ref().unwrap().kind;
+            let is_expected = matches!(
+                found,
+                Kind::Control(Control::Match { arms, .. })
+                    if matches!(&arms[1].tried, Tried::Guarded { tries, .. }
+                        if tries.iter().map(|pattern| pattern.cases().len()).eq(expected))
+            );
+            assert!(is_expected, "{arms}: {found:?}");
+        }
+    }
+
+    #[test]
+    fn when_matching_with_two_zeros_before_guard_that_can_run_again_then_returns_the_second_line() {
+        let cases = [
+            ("f64", "0.0\n| -0.0 if g()", 3, "-0.0"),
+            ("f64", "0.0\n| _\n| 0E5 if g()", 4, "0E5"),
+            ("f64", "1e-46 | 0.0\n| 0_0.0f64 if g()", 3, "0_0.0f64"),
+            ("f64", "0.0\n| 1e-400\n| -0.0 if g()", 3, "1e-400"),
+            ("f32", "-1e-46\n| 1e-46 if g()", 3, "1e-46"),
+            ("f32", "1e-46\n| 1e-47 if g()", 3, "1e-47"),
+            ("f32", "0.0\n| -1e-46..=1e-47 if g()", 3, "-1e-46..=1e-47"),
+            (
+                "f64",
+                "0.0..=0.0\n| 0.0..=1.0\n| -0.0..=0.0 if g()",
+                4,
+                "-0.0..=0.0",
+            ),
+            (
+                "(f64, u8)",
+                "(0.0, c)\n| (1.5, c)\n| (-0.0, c)\n| (0.0, c) if c == 1",
+                4,
+                "-0.0",
+            ),
+        ];
+        for (ty, arm, line, written) in cases {
+            let source = format!(
+                "fn g() -> bool {{ true }}
+                fn f(a: {ty}) -> bool {{ match a {{ {arm} => true, _ => false }} }}"
+            );
+            let construct = "guard that can run again after a second zero";
+            let name = written.to_string();
+            let reason = Reason::Meaning { construct, name };
+            let found = resolve(&parse(0, &source).unwrap().items.into());
+            assert_eq!(found, Err(Error { line, reason }), "{arm}");
+        }
+    }
+
+    #[test]
+    fn when_matching_with_float_of_later_type_then_returns_error_only_for_zeros_of_that_type() {
+        let reason = Reason::Meaning {
+            construct: "guard that can run again after a second zero",
+            name: "1e-47".to_string(),
+        };
+        let cases = [
+            ("single(a)", Some(Error { line: 3, reason })),
+            ("double(a)", None),
+            ("true", None),
+        ];
+        for (later, expected) in cases {
+            let source = format!(
+                "fn single(a: f32) -> bool {{ true }} fn double(a: f64) -> bool {{ true }}
+                fn f() -> bool {{ let a = 1.0; let found = match a {{ 1e-46
+                | 1e-47 if double(1.0) => true, _ => false }}; found && {later} }}"
+            );
+            let found = resolve(&parse(0, &source).unwrap().items.into());
+            assert_eq!(found.err(), expected, "{later}");
+        }
+    }
+
+    #[test]
+    fn when_matching_with_changed_name_beside_repeats_then_returns_it_at_one_place_of_the_enum() {
+        let source = "enum E { A(u8), B } fn g() -> bool { true }
+            fn f(a: &mut (E, u8)) { match a { (E::A(b), 1 | _) if g() => *b = 1, _ => {} } }";
+        let program = resolve(&parse(0, source).unwrap().items.into()).unwrap();
+        let to = Rc::new(Type::Integer(Integer::U8));
+        let locals = &program.functions[1].locals;
+        assert_eq!(locals[1].ty, Type::MutableReference(to));
+    }
+
+    #[test]
+    fn when_matching_with_nested_alternatives_that_bind_nothing_then_returns_one_try() {
         let cases = [
             "N::A(c) | N::B(S(1 | 2, c)) if c == 1",
             "N::A(c) | N::B(S(1 | 1, c)) if c == 1",
@@ -1717,12 +2003,13 @@ mod tests {
             );
             let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
             let found = &program.functions[0].body.value.as_ref().unwrap().kind;
-            let is_guarded = matches!(
+            let is_expected = matches!(
                 found,
                 Kind::Control(Control::Match { arms, .. })
-                    if matches!(&arms[..], [Arm { tried: Tried::Guarded { .. }, .. }])
+                    if matches!(&arms[..], [Arm { tried: Tried::Guarded { tries, .. }, .. }]
+                        if tries.more.is_empty())
             );
-            assert!(is_guarded, "{arm}: {found:?}");
+            assert!(is_expected, "{arm}: {found:?}");
         }
     }
 
@@ -2003,25 +2290,31 @@ mod tests {
         };
         let named = |local, cases| Case::Parts {
             bindings: vec![binding(local)],
-            inside: only(Inside {
+            inside: AtLeastOne::only(Inside {
                 path: vec![],
                 cases: Box::new(cases),
             }),
         };
         let cases = [
-            ("b @ 1", Pattern::Cases(only(named(1, only(integer(1)))))),
+            (
+                "b @ 1",
+                Pattern::Cases(AtLeastOne::only(named(1, AtLeastOne::only(integer(1))))),
+            ),
             ("b @ (1 | 2)", {
                 let first = integer(1);
                 let more = vec![integer(2)];
-                Pattern::Cases(only(named(1, AtLeastOne { first, more })))
+                Pattern::Cases(AtLeastOne::only(named(1, AtLeastOne { first, more })))
             }),
             ("b @ 1 | b @ 2", {
-                let first = named(1, only(integer(1)));
-                let more = vec![named(1, only(integer(2)))];
+                let first = named(1, AtLeastOne::only(integer(1)));
+                let more = vec![named(1, AtLeastOne::only(integer(2)))];
                 Pattern::Cases(AtLeastOne { first, more })
             }),
             ("b @ c @ 1", {
-                Pattern::Cases(only(named(1, only(named(2, only(integer(1)))))))
+                Pattern::Cases(AtLeastOne::only(named(
+                    1,
+                    AtLeastOne::only(named(2, AtLeastOne::only(integer(1)))),
+                )))
             }),
             ("b @ _", Pattern::Anything(vec![binding(1)])),
             ("b @ c", Pattern::Anything(vec![binding(1), binding(2)])),
@@ -2041,7 +2334,7 @@ mod tests {
             let is_expected = matches!(
                 found,
                 Kind::Control(Control::Match { arms, .. })
-                    if matches!(&arms[0].tried, Tried::Guarded { pattern, .. } if *pattern == expected)
+                    if matches!(&arms[0].tried, Tried::Guarded { tries, .. } if *tries == AtLeastOne::only(expected))
             );
             assert!(is_expected, "{pattern}: {found:?}");
         }

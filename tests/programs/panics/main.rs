@@ -2,10 +2,18 @@ fn tenth(numbers: &[u8]) -> u8 {
     numbers[9]
 }
 
+fn doubled(pair: (u8, u8)) -> u8 {
+    match pair {
+        (n, _) | (_, n) if n * 2 > 100 => n,
+        _ => 0,
+    }
+}
+
 fn fail(word: &str) -> Result<u8, String> {
     match word {
         "index" => Ok(tenth(&vec![1, 2])),
         "overflow" => Ok(tenth(&vec![200; 10]) + 100),
+        "guard" => Ok(doubled((7, 200))),
         "unwrap" => Err("a failure".to_string()),
         _ => panic!("no such word: {word}"),
     }
