@@ -3944,8 +3944,8 @@ impl Generator {
         let index = match self.below(16) {
             0..=2 => "0",
             3..=5 => "size",
-            6..=11 => "near",
-            12 => "size / 2",
+            6..=10 => "near",
+            11 | 12 => "near + 1",
             13 => "size + 1",
             14 => "start as usize",
             _ => "usize::MAX",
@@ -3968,7 +3968,8 @@ impl Generator {
         let method = self.one_of(&["trim", "trim_start", "trim_end", "as_str"]);
         let case = self.one_of(&["uppercase", "lowercase"]);
         let count = self.below(4);
-        let step = match self.below(18) {
+        let compared = self.one_of(&["az", "AZ", "a["]);
+        let step = match self.below(19) {
             0 | 1 => format!("{target}.insert({index}, {character});"),
             2 | 3 => format!("{target}.insert_str({index}, {piece});"),
             4 => format!("{target}.insert_str({index}, &{other}.clone());"),
@@ -3976,7 +3977,7 @@ impl Generator {
             7 => format!(
                 "trace_owned({call}, format!(\"{{:?}}\", ({target}.len(), {target}.pop(), {target}.len())));"
             ),
-            8 => format!("{target}.truncate({index});"),
+            8 | 18 => format!("{target}.truncate({index});"),
             9 => format!("{target}.make_ascii_{case}();"),
             10 => format!("trace_owned({call}, {place}.{method}().to_owned() + \"|\");"),
             11 => format!(
@@ -3987,7 +3988,8 @@ impl Generator {
                 "trace_bool({call}, {place}.eq_ignore_ascii_case(&{other}.to_ascii_{case}()) == {place}.is_ascii());"
             ),
             13 => format!(
-                "trace_bool({call}, {place}.to_ascii_{case}().eq_ignore_ascii_case({piece}));"
+                "trace_bool({call}, ({place}.as_str().to_owned() + \"aZ\").to_ascii_{case}() \
+                 .eq_ignore_ascii_case(&({place}.as_str().to_owned() + \"{compared}\")));"
             ),
             14 => format!(
                 "let mut bytes = {place}.clone().into_bytes(); bytes.push({count}); \
