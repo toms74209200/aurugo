@@ -1,8 +1,8 @@
 use std::io::Error;
 use std::path::Path;
 
-const PROGRAM: usize = 550_000;
-const ENOUGH: usize = 100;
+const BYTES_OF_PROGRAM: usize = 550_000;
+const FUNCTIONS_OF_FEATURE: usize = 100;
 const LONGEST: usize = 15_000;
 const MODULES: usize = 4;
 const DEEPEST: u32 = 5;
@@ -2470,7 +2470,7 @@ impl Generator {
         let features = self.share.0.clone();
         let portion = room / 2 / features.len();
         let of_features = features.into_iter().fold(Vec::new(), |functions, feature| {
-            let count = functions.len() + ENOUGH;
+            let count = functions.len() + FUNCTIONS_OF_FEATURE;
             let end = room.min(written(&functions) + portion);
             self.filled(functions, Content::Only(feature), |functions| {
                 functions.len() >= count || written(functions) >= end
@@ -7465,7 +7465,7 @@ fn main() -> Result<(), Error> {
     });
     let names = names.collect::<Vec<_>>().join(", ");
     let names = format!("use std::collections::HashMap;\nuse super::{{{names}}};\n");
-    let room = PROGRAM.saturating_sub(shared.len() + names.len());
+    let room = BYTES_OF_PROGRAM.saturating_sub(shared.len() + names.len());
     let functions = generator.functions_within(room);
     let modules = functions
         .chunks(functions.len().div_ceil(MODULES).max(1))
