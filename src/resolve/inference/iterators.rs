@@ -71,6 +71,48 @@ impl Unequal {
     }
 }
 
+#[derive(Clone, Copy)]
+enum ByClosure {
+    Map,
+    FlatMap,
+    Filter,
+    FilterMap,
+    SkipWhile,
+    TakeWhile,
+    MapWhile,
+    Inspect,
+}
+
+impl ByClosure {
+    const ALL: [Self; 8] = [
+        ByClosure::Map,
+        ByClosure::FlatMap,
+        ByClosure::Filter,
+        ByClosure::FilterMap,
+        ByClosure::SkipWhile,
+        ByClosure::TakeWhile,
+        ByClosure::MapWhile,
+        ByClosure::Inspect,
+    ];
+
+    fn name(self) -> &'static str {
+        match self {
+            ByClosure::Map => "map",
+            ByClosure::FlatMap => "flat_map",
+            ByClosure::Filter => "filter",
+            ByClosure::FilterMap => "filter_map",
+            ByClosure::SkipWhile => "skip_while",
+            ByClosure::TakeWhile => "take_while",
+            ByClosure::MapWhile => "map_while",
+            ByClosure::Inspect => "inspect",
+        }
+    }
+
+    fn named(name: &str) -> Option<Self> {
+        ByClosure::ALL.into_iter().find(|by| by.name() == name)
+    }
+}
+
 impl Inference<'_> {
     pub(super) fn asked_by(
         &self,
@@ -121,85 +163,13 @@ impl Inference<'_> {
         let open = |slot| Inferred::Value(Value::Open(slot));
         let name = method.name.text.as_str();
         let (ty, consumer) = match (name, method.arguments.as_slice(), arguments) {
-            (
-                "map" | "filter" | "filter_map" | "skip_while" | "take_while" | "map_while"
-                | "inspect" | "flat_map",
-                [],
-                [function],
-            ) => {
-                let stepped = |after| Asking {
-                    after,
-                    fused: asking.fused,
-                    ..Asking::from(Way::Stepped)
+            (_, [], [function]) if let Some(by) = ByClosure::named(name) => {
+                let iterator = Asked {
+                    iterator: *iterator,
+                    item,
+                    asking,
                 };
-                let holds = Some(Inferred::Value(Value::Bool));
-                let shown = Inferred::Reference(item);
-                let same = open(item);
-                let after = asking.after;
-                let (parameter, result, (made, asking), adapter) = match name {
-                    "filter" => {
-                        let made = (same, stepped(after.searched()));
-                        (shown, holds, made, AdapterWith::Filter)
-                    }
-                    "skip_while" => {
-                        let made = (same, stepped(after.searched()));
-                        (shown, holds, made, AdapterWith::SkipWhile)
-                    }
-                    "take_while" => {
-                        let made = (same, stepped(after.mapped()));
-                        (shown, holds, made, AdapterWith::TakeWhile)
-                    }
-                    "inspect" => {
-                        let made = (same, stepped(after.mapped()));
-                        (shown, None, made, AdapterWith::Inspect)
-                    }
-                    "filter_map" | "map_while" => {
-                        let (of, after, adapter) = match name {
-                            "filter_map" => {
-                                ("filter_map", after.searched(), AdapterWith::FilterMap)
-                            }
-                            _ => ("map_while", after.mapped_while(), AdapterWith::MapWhile),
-                        };
-                        let some = self.unknowns.slot(Origin { line, of }, None);
-                        let result = Inferred::Value(Value::Option(some));
-                        let asking = match name {
-                            "filter_map" => stepped(after),
-                            _ => Asking {
-                                fused: Fused::Never,
-                                ..stepped(after)
-                            },
-                        };
-                        (same, Some(result), (open(some), asking), adapter)
-                    }
-                    _ => {
-                        let of = match name {
-                            "flat_map" => "flat_map",
-                            _ => "map",
-                        };
-                        let changed = open(self.unknowns.slot(Origin { line, of }, None));
-                        let for_each = Ran::Closure;
-                        let after = after.mapped();
-                        let asking = Asking {
-                            for_each,
-                            after,
-                            ..asking
-                        };
-                        (same, Some(changed), (changed, asking), AdapterWith::Map)
-                    }
-                };
-                let slots = self.unknowns.function(line, vec![parameter], result);
-                let expected = Value::Function(slots, Effect::Nothing);
-                let function = self.typed(function, Inferred::Value(expected))?;
-                let made_of = [itself, function.ty];
-                let adapter = Adapter::With(adapter, Box::new(function));
-                let adapted = Expr {
-                    ty: self.unknowns.iterator(line, made, &made_of, asking),
-                    kind: Kind::Adapted { iterator, adapter },
-                };
-                return match name {
-                    "flat_map" => self.flattened((line, name), adapted, made, asking),
-                    _ => Ok(adapted),
-                };
+                return self.adapted_by_closure((line, by), iterator, function);
             }
             ("flatten", [], []) => {
                 return self.flattened((line, name), *iterator, open(item), asking);
@@ -356,6 +326,85 @@ impl Inference<'_> {
         self.uses.push(itself);
         let kind = consumed(*iterator, consumer);
         Ok(Expr { ty, kind })
+    }
+
+    fn adapted_by_closure(
+        &mut self,
+        (line, by): (usize, ByClosure),
+        Asked {
+            iterator,
+            item,
+            asking,
+        }: Asked,
+        function: &syntax::Expr,
+    ) -> Result<OpenExpr, Error> {
+        let open = |slot| Inferred::Value(Value::Open(slot));
+        let (given, shown) = (open(item), Inferred::Reference(item));
+        let mut made = |of| self.unknowns.slot(Origin { line, of }, None);
+        let (parameter, result, item) = match by {
+            ByClosure::Map | ByClosure::FlatMap => {
+                let changed = open(made(by.name()));
+                (given, Some(changed), changed)
+            }
+            ByClosure::FilterMap | ByClosure::MapWhile => {
+                let some = made(by.name());
+                let result = Inferred::Value(Value::Option(some));
+                (given, Some(result), open(some))
+            }
+            ByClosure::Filter | ByClosure::SkipWhile | ByClosure::TakeWhile => {
+                (shown, Some(Inferred::Value(Value::Bool)), given)
+            }
+            ByClosure::Inspect => (shown, None, given),
+        };
+        let slots = self.unknowns.function(line, vec![parameter], result);
+        let expected = Value::Function(slots, Effect::Nothing);
+        let function = self.typed(function, Inferred::Value(expected))?;
+        let stepped = |after| Asking {
+            after,
+            fused: asking.fused,
+            ..Asking::from(Way::Stepped)
+        };
+        let after = asking.after;
+        let (asking, adapter) = match by {
+            ByClosure::Map | ByClosure::FlatMap => {
+                let asking = Asking {
+                    for_each: Ran::Closure,
+                    after: after.mapped(),
+                    ..asking
+                };
+                (asking, AdapterWith::Map)
+            }
+            ByClosure::Filter => (stepped(after.searched()), AdapterWith::Filter),
+            ByClosure::FilterMap => (stepped(after.searched()), AdapterWith::FilterMap),
+            ByClosure::SkipWhile => (stepped(after.searched()), AdapterWith::SkipWhile),
+            ByClosure::TakeWhile => (stepped(after.mapped()), AdapterWith::TakeWhile),
+            ByClosure::Inspect => (stepped(after.mapped()), AdapterWith::Inspect),
+            ByClosure::MapWhile => {
+                let asking = Asking {
+                    fused: Fused::Never,
+                    ..stepped(after.mapped_while())
+                };
+                (asking, AdapterWith::MapWhile)
+            }
+        };
+        let made_of = [iterator.ty, function.ty];
+        let adapted = Expr {
+            ty: self.unknowns.iterator(line, item, &made_of, asking),
+            kind: Kind::Adapted {
+                iterator: Box::new(iterator),
+                adapter: Adapter::With(adapter, Box::new(function)),
+            },
+        };
+        match by {
+            ByClosure::FlatMap => self.flattened((line, by.name()), adapted, item, asking),
+            ByClosure::Map
+            | ByClosure::Filter
+            | ByClosure::FilterMap
+            | ByClosure::SkipWhile
+            | ByClosure::TakeWhile
+            | ByClosure::MapWhile
+            | ByClosure::Inspect => Ok(adapted),
+        }
     }
 
     fn flattened(
