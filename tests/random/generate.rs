@@ -5175,11 +5175,12 @@ impl Generator {
                         &format!(".flat_map(|item| vec![{asks}, 1])"),
                         Ends::Uncounted,
                     ),
-                    _ => match iterator.after {
-                        AfterEnd::Shortened | AfterEnd::Counted | AfterEnd::Unequal => {
-                            borrowed.taken("2")
+                    _ => match (iterator.after, iterator.pulls) {
+                        (AfterEnd::Quiet | AfterEnd::Runs | AfterEnd::Goes, _) => {
+                            self.limited(borrowed)
                         }
-                        AfterEnd::Quiet | AfterEnd::Runs | AfterEnd::Goes => self.limited(borrowed),
+                        (_, Pulls::Nothing | Pulls::Flat) => borrowed.taken("2"),
+                        (_, Pulls::TakenFlat) => borrowed,
                     },
                 };
                 let from_end = match iterator.end_asked {
