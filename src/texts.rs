@@ -29,6 +29,115 @@ pub(crate) enum With {
     IsCharBoundary,
     Repeated,
     EqIgnoreAsciiCase,
+    Contains(By),
+    Position(End, By),
+    HasAt(End, By),
+    Stripped(End, By),
+    SplitOnce(End, By),
+    TrimmedOf(Chars),
+    TrimmedAt(End, By),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum End {
+    Start,
+    End,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum By {
+    Text,
+    Chars(Chars),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum Chars {
+    AnyOf,
+    Holding,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum Sought {
+    Text,
+    Character,
+    Characters,
+    Holding,
+}
+
+impl Sought {
+    fn chars(self) -> Option<Chars> {
+        match self {
+            Sought::Text => None,
+            Sought::Character | Sought::Characters => Some(Chars::AnyOf),
+            Sought::Holding => Some(Chars::Holding),
+        }
+    }
+}
+
+impl From<Sought> for By {
+    fn from(sought: Sought) -> Self {
+        match sought {
+            Sought::Text | Sought::Character => By::Text,
+            Sought::Characters => By::Chars(Chars::AnyOf),
+            Sought::Holding => By::Chars(Chars::Holding),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum Searching {
+    Contains,
+    Position(End),
+    HasAt(End),
+    Stripped(End),
+    SplitOnce(End),
+    TrimmedOf,
+    TrimmedAt(End),
+}
+
+impl Searching {
+    pub(crate) fn by(self, sought: Sought) -> Option<With> {
+        let by = By::from(sought);
+        Some(match self {
+            Searching::Contains => With::Contains(by),
+            Searching::Position(end) => With::Position(end, by),
+            Searching::HasAt(end) => With::HasAt(end, by),
+            Searching::Stripped(end) => With::Stripped(end, by),
+            Searching::SplitOnce(end) => With::SplitOnce(end, by),
+            Searching::TrimmedOf => With::TrimmedOf(sought.chars()?),
+            Searching::TrimmedAt(end) => {
+                With::TrimmedAt(end, sought.chars().map_or(By::Text, By::Chars))
+            }
+        })
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum Patterned {
+    Searching(Searching, Returned),
+    Replacing,
+}
+
+impl Patterned {
+    pub(crate) fn named(name: &str) -> Option<Self> {
+        let (searching, returned) = match name {
+            "contains" => (Searching::Contains, Returned::Bool),
+            "find" => (Searching::Position(End::Start), Returned::OptionOfUsize),
+            "rfind" => (Searching::Position(End::End), Returned::OptionOfUsize),
+            "starts_with" => (Searching::HasAt(End::Start), Returned::Bool),
+            "ends_with" => (Searching::HasAt(End::End), Returned::Bool),
+            "strip_prefix" => (Searching::Stripped(End::Start), Returned::OptionOfStr),
+            "strip_suffix" => (Searching::Stripped(End::End), Returned::OptionOfStr),
+            "split_once" => (Searching::SplitOnce(End::Start), Returned::OptionOfPair),
+            "rsplit_once" => (Searching::SplitOnce(End::End), Returned::OptionOfPair),
+            "trim_matches" => (Searching::TrimmedOf, Returned::Str),
+            "trim_start_matches" => (Searching::TrimmedAt(End::Start), Returned::Str),
+            "trim_end_matches" => (Searching::TrimmedAt(End::End), Returned::Str),
+            "replace" => return Some(Patterned::Replacing),
+            _ => return None,
+        };
+        Some(Patterned::Searching(searching, returned))
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -48,6 +157,9 @@ pub(crate) enum Returned {
     VecOfBytes,
     Char,
     OptionOfChar,
+    OptionOfUsize,
+    OptionOfStr,
+    OptionOfPair,
 }
 
 pub(crate) fn method(name: &str, of: Receiver) -> Option<Called<Parameter, Returned>> {
@@ -111,6 +223,57 @@ pub(crate) fn method(name: &str, of: Receiver) -> Option<Called<Parameter, Retur
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn when_by_with_each_type_of_pattern_then_returns_what_the_argument_is_in_go() {
+        let cases = [
+            (Sought::Text, By::Text),
+            (Sought::Character, By::Text),
+            (Sought::Characters, By::Chars(Chars::AnyOf)),
+            (Sought::Holding, By::Chars(Chars::Holding)),
+        ];
+        for (sought, by) in cases {
+            for (searching, expected) in [
+                (Searching::Contains, With::Contains(by)),
+                (
+                    Searching::Position(End::Start),
+                    With::Position(End::Start, by),
+                ),
+                (Searching::HasAt(End::End), With::HasAt(End::End, by)),
+                (
+                    Searching::Stripped(End::Start),
+                    With::Stripped(End::Start, by),
+                ),
+                (
+                    Searching::SplitOnce(End::End),
+                    With::SplitOnce(End::End, by),
+                ),
+            ] {
+                let found = searching.by(sought);
+                assert_eq!(found, Some(expected), "{searching:?} {sought:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn when_by_with_trimmed_text_then_returns_no_form_for_what_rust_has_not() {
+        let any = Chars::AnyOf;
+        let holding = Chars::Holding;
+        let cases = [
+            (Sought::Text, None, By::Text),
+            (Sought::Character, Some(any), By::Chars(any)),
+            (Sought::Characters, Some(any), By::Chars(any)),
+            (Sought::Holding, Some(holding), By::Chars(holding)),
+        ];
+        for (sought, chars, by) in cases {
+            let of_both = Searching::TrimmedOf.by(sought);
+            assert_eq!(of_both, chars.map(With::TrimmedOf), "{sought:?}");
+            for end in [End::Start, End::End] {
+                let of_end = Searching::TrimmedAt(end).by(sought);
+                assert_eq!(of_end, Some(With::TrimmedAt(end, by)), "{sought:?}");
+            }
+        }
+    }
 
     #[test]
     fn when_method_with_name_then_returns_its_form_only_for_the_receivers_that_have_it() {

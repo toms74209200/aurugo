@@ -1,13 +1,14 @@
+use crate::at_least_one::AtLeastOne;
 use crate::collections::{Called, Reading, reading};
 use crate::error::{Error, Reason};
 use crate::primitive::Integer;
-use crate::program::{Change, Expr, Kind, Statement, Taking};
+use crate::program::{Change, Effect, Expr, Kind, Statement, Taking};
 use crate::resolve::inference::methods::shown;
 use crate::resolve::inference::statements::Evaluated;
 use crate::resolve::inference::{Inference, OpenExpr};
 use crate::resolve::unknowns::{Inferred, Origin, Value};
 use crate::syntax;
-use crate::texts::{self, Parameter, Receiver, Returned};
+use crate::texts::{self, Parameter, Patterned, Receiver, Returned, Sought};
 
 impl Inference<'_> {
     pub(super) fn method_of_text(
@@ -22,6 +23,33 @@ impl Inference<'_> {
             let reason = Reason::Meaning { construct, name };
             Error { line, reason }
         };
+        if let Some(patterned) = Patterned::named(&name.text) {
+            let (method, returned) = match (patterned, arguments) {
+                (Patterned::Searching(searching, returned), [source]) => {
+                    let (sought, argument) = self.sought_in_text(name, source)?;
+                    let method = searching.by(sought).ok_or_else(|| {
+                        let line = source.line;
+                        let reason = Reason::Types;
+                        Error { line, reason }
+                    })?;
+                    let method = reading::With::OfText(method);
+                    (Reading::With(method, argument), returned)
+                }
+                (Patterned::Replacing, [source, with]) => {
+                    let (sought, argument) = self.sought_in_text(name, source)?;
+                    let with = self.argument_of_text((Parameter::Text, with))?;
+                    let method = reading::WithTwo::ReplacedText(sought.into());
+                    (Reading::WithTwo(method, [argument, with]), Returned::String)
+                }
+                (Patterned::Searching(..) | Patterned::Replacing, _) => {
+                    return Err(unsupported("number of arguments for"));
+                }
+            };
+            let receiver = Box::new(receiver);
+            let ty = self.returned_by_text(line, returned);
+            let kind = Kind::Read { receiver, method };
+            return Ok(Expr { ty, kind }.into());
+        }
         let called = texts::method(&name.text, of);
         let called = called.ok_or_else(|| unsupported("method of a string"))?;
         let called = called.given(arguments);
@@ -50,12 +78,21 @@ impl Inference<'_> {
                 (Kind::Taking { place, taking }, returned)
             }
         };
+        let ty = self.returned_by_text(line, returned);
+        Ok(Expr { ty, kind }.into())
+    }
+
+    fn returned_by_text(&mut self, line: usize, returned: Returned) -> Inferred {
         let bytes = |inference: &mut Self, of| {
             let byte = Inferred::Value(Value::Integer(Integer::U8));
             let origin = Origin { line, of };
             inference.unknowns.slot(origin, Some(byte))
         };
-        let ty = match returned {
+        let option = |inference: &mut Self, inside| {
+            let origin = Origin { line, of: "Option" };
+            Inferred::Value(Value::Option(inference.unknowns.slot(origin, Some(inside))))
+        };
+        match returned {
             Returned::Usize => Inferred::Value(Value::USIZE),
             Returned::Bool => Inferred::Value(Value::Bool),
             Returned::Str => {
@@ -69,13 +106,64 @@ impl Inference<'_> {
             }
             Returned::VecOfBytes => Inferred::Value(Value::Vec(bytes(self, "Vec"))),
             Returned::Char => Inferred::Value(Value::Char),
-            Returned::OptionOfChar => {
-                let origin = Origin { line, of: "Option" };
-                let character = Some(Inferred::Value(Value::Char));
-                Inferred::Value(Value::Option(self.unknowns.slot(origin, character)))
+            Returned::OptionOfChar => option(self, Inferred::Value(Value::Char)),
+            Returned::OptionOfUsize => option(self, Inferred::Value(Value::USIZE)),
+            Returned::OptionOfStr => {
+                let text = self.unknowns.reference(line, Inferred::Value(Value::Str));
+                option(self, text)
+            }
+            Returned::OptionOfPair => {
+                let text = self.unknowns.reference(line, Inferred::Value(Value::Str));
+                let parts = AtLeastOne {
+                    first: Some(text),
+                    more: vec![Some(text)],
+                };
+                let pair = Value::Tuple(self.unknowns.tuple(line, parts));
+                option(self, Inferred::Value(pair))
+            }
+        }
+    }
+
+    fn sought_in_text(
+        &mut self,
+        name: &syntax::Name,
+        source: &syntax::Expr,
+    ) -> Result<(Sought, Box<OpenExpr>), Error> {
+        let line = source.line;
+        let character = Inferred::Value(Value::Char);
+        let bool = Some(Inferred::Value(Value::Bool));
+        let slots = self.unknowns.function(line, vec![character], bool);
+        let function = Inferred::Value(Value::Function(slots, Effect::Nothing));
+        let argument = self.value_or_function(source, slots)?;
+        let is_mutable = self.is_mutable(argument.ty);
+        let (sought, kind) = match self.unknowns.behind(argument.ty) {
+            (0, Value::Char) => (Sought::Character, shown(argument)),
+            (1 | 2, Value::Str) | (1, Value::String) if !is_mutable => {
+                return Ok((Sought::Text, Box::new(argument)));
+            }
+            (1, Value::Slice(element)) if !is_mutable => {
+                self.same(line, Inferred::Value(Value::Open(element)), character)?;
+                let receiver = Box::new(argument);
+                let method = Reading::Alone(reading::Alone::ConcatChars);
+                (Sought::Characters, Kind::Read { receiver, method })
+            }
+            (_, Value::Function(..)) => {
+                self.coerce(line, argument.ty, function)?;
+                return Ok((Sought::Holding, Box::new(argument)));
+            }
+            (_, Value::Open(_)) => {
+                let construct = "pattern without a known type";
+                let name = name.text.clone();
+                let reason = Reason::Meaning { construct, name };
+                return Err(Error { line, reason });
+            }
+            _ => {
+                let reason = Reason::Types;
+                return Err(Error { line, reason });
             }
         };
-        Ok(Expr { ty, kind }.into())
+        let ty = Inferred::Value(Value::String);
+        Ok((sought, Box::new(Expr { ty, kind })))
     }
 
     fn argument_of_text(
@@ -158,6 +246,19 @@ mod tests {
             ("m.insert_str(0, s)", "()"),
             ("m.insert_str(0, &t.to_owned())", "()"),
             ("m.truncate(m.len() - 1)", "()"),
+            ("t.contains('a')", "bool"),
+            ("m.find(s)", "Option<usize>"),
+            ("s.rfind(t)", "Option<usize>"),
+            ("o.starts_with(\"a\")", "bool"),
+            ("b.ends_with('a')", "bool"),
+            ("t.strip_prefix('a')", "Option<&str>"),
+            ("s.strip_suffix(t)", "Option<&str>"),
+            ("o.split_once(s)", "Option<(&str, &str)>"),
+            ("m.rsplit_once('a')", "Option<(&str, &str)>"),
+            ("t.trim_matches('a')", "&str"),
+            ("o.trim_start_matches(s)", "&str"),
+            ("s.trim_end_matches(\"a\")", "&str"),
+            ("s.replace('a', &o)", "String"),
         ];
         for (value, ty) in cases {
             for (written, is_resolved) in [(ty, true), ("Option<Vec<bool>>", false)] {
@@ -176,6 +277,116 @@ mod tests {
     }
 
     #[test]
+    fn when_sought_in_text_with_pattern_that_rust_takes_then_returns_a_program() {
+        let patterns = [
+            "'a'",
+            "c",
+            "C",
+            "{ const D: char = 'a'; D }",
+            "char::MAX",
+            "if b { C } else { c }",
+            "pick(&c)",
+            "if b { pick(&c) } else { c }",
+            "match b { true => pick(&c), false => c }",
+            "if b { pick(&c) } else { C }",
+            "if b { C } else { pick(&c) }",
+            "if b { if b { c } else { pick(&c) } } else { char::MAX }",
+            "{ let holds = 'a'; if b { pick(&holds) } else { holds } }",
+            "loop { if b { break pick(&c); } break c; }",
+            "if b { same(t) } else { t }",
+            "&pick(&o)",
+            "&if b { pick(&o) } else { o }",
+            "&if b { pick(&o) } else { Default::default() }",
+            "if b { same(p) } else { p }",
+            "&*o",
+            "&*t",
+            "&*s",
+            "&*p",
+            "&*v",
+            "&*x",
+            "&**y",
+            "&*m",
+            "(&*o)",
+            "&(*o)",
+            "{ &*o }",
+            "if b { &*o } else { t }",
+            "match b { true => &*p, false => &v[1..] }",
+            "loop { break &*o; }",
+            "if b { t } else { &*y }",
+            "if b { &*y } else { &o }",
+            "match c { 'a' => K, 'b' => &*y, _ => &*y }",
+            "match b { true => &*y, false => t }",
+            "&o[1..]",
+            "&(*o)[..1]",
+            "&p[1..]",
+            "\"a\"",
+            "t",
+            "s",
+            "&s[1..]",
+            "&o",
+            "match q.first() { Some(u) => u, None => panic!() }",
+            "p",
+            "&v[..]",
+            "|a| a == 'a'",
+            "|a| t.contains(a)",
+            "|a: char| a.is_alphabetic()",
+            "holds",
+            "&holds",
+            "char::is_alphabetic",
+            "{ holds }",
+            "if b { holds } else { panic!() }",
+            "if b { panic!() } else { holds }",
+            "match c { 'a' => panic!(), _ => holds }",
+            "h",
+            "&h",
+            "loop { break holds; }",
+            "loop { if b { break h; } }",
+        ];
+        for pattern in patterns {
+            let source = format!(
+                "const C: char = 'a'; const K: &str = \"k\"; fn holds(a: char) -> bool {{ true }} fn pick<T: Clone>(a: &T) -> T {{ a.clone() }} fn same<T>(a: T) -> T {{ a }}
+                fn f(s: &String, t: &str, o: String, c: char, p: &[char], v: Vec<char>, b: bool, q: &[&str], x: Box<String>, y: &Box<String>, m: &mut String, h: impl Fn(char) -> bool) -> bool {{ t.contains({pattern}) }}"
+            );
+            let program = resolve(&parse(0, &source).unwrap().items.into());
+            assert!(program.is_ok(), "{pattern}: {program:?}");
+        }
+    }
+
+    #[test]
+    fn when_sought_in_text_with_pattern_that_rust_refuses_then_returns_its_line() {
+        let patterns = [
+            "1",
+            "true",
+            "&'a'",
+            "o",
+            "&mut o",
+            "match r.first() { Some(u) => u, None => panic!() }",
+            "&v",
+            "match w.first() { Some(u) => u, None => panic!() }",
+            "n",
+            "m",
+            "|a| 1",
+            "|a: u8| true",
+            "|a: char| {}",
+            "char::is_ascii_digit",
+            "'a'); z.iter().filter(|u| t.contains(u)",
+            "loop { break |a: u8| true }",
+            "{ let g = |a: u8| true; g }",
+            "&*y",
+            "if b { &*y } else { c }",
+        ];
+        for pattern in patterns {
+            let source = format!(
+                "fn f(t: &str, mut o: String, p: &[char], v: Vec<char>, n: &[u8], m: &mut [char], r: &[&String], w: &[&[char]], z: &[&str], y: &Box<String>, b: bool, c: char) {{ t.contains(\n{pattern}); }}"
+            );
+            let reason = Reason::Types;
+            let expected = Err(Error { line: 2, reason });
+            let program = resolve(&parse(0, &source).unwrap().items.into());
+            assert_eq!(program, expected, "{pattern}");
+        }
+    }
+
+    #[test]
     fn when_method_of_text_with_argument_of_other_type_then_returns_its_line() {
         let cases = [
             "s.is_char_boundary(\n1u8);",
@@ -187,6 +398,9 @@ mod tests {
             "s.insert_str(0,\ns);",
             "s.truncate(\n1u8);",
             "s.eq_ignore_ascii_case(\n'a');",
+            "s.trim_matches(\n\"a\");",
+            "s.replace(\n1, \"a\");",
+            "s.replace('a',\n'b');",
         ];
         for body in cases {
             let source = format!("fn f(mut s: String) {{ {body} }}");
@@ -278,6 +492,7 @@ mod tests {
         let of_text = "method of a string";
         let number = "number of arguments for";
         let target = "target of the method";
+        let unknown = "pattern without a known type";
         let cases = [
             ("t\n.as_str();", of_text, "as_str"),
             ("t\n.into_bytes();", of_text, "into_bytes"),
@@ -295,6 +510,13 @@ mod tests {
             ),
             ("s.clone()\n.truncate(1);", target, "truncate"),
             ("n\n.to_owned();", "clone of", "N"),
+            ("t\n.find();", number, "find"),
+            ("t\n.replace('a');", number, "replace"),
+            ("t.replace(\"a\", \"b\")\n.pop();", target, "pop"),
+            ("t\n.contains('a', 'b');", number, "contains"),
+            ("t\n.replacen('a', \"b\", 1);", of_text, "replacen"),
+            ("let g = |a| t.find(\na); g('a');", unknown, "find"),
+            ("let g = |a| t.rfind(\n&a); g(s);", unknown, "rfind"),
         ];
         for (body, construct, name) in cases {
             let source = format!("struct N; fn f(mut s: String, t: &str, n: &N) {{ {body} }}");

@@ -602,6 +602,23 @@ pub(crate) enum StringsFunction {
     TrimRightFunc,
     Map,
     Repeat,
+    Contains,
+    ContainsAny,
+    ContainsFunc,
+    Index,
+    IndexAny,
+    IndexFunc,
+    LastIndex,
+    LastIndexAny,
+    LastIndexFunc,
+    HasPrefix,
+    HasSuffix,
+    CutPrefix,
+    CutSuffix,
+    Trim,
+    TrimLeft,
+    TrimRight,
+    ReplaceAll,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -1274,7 +1291,14 @@ impl Callee {
             | Callee::Delete
             | Callee::Repeat
             | Callee::Reverse
-            | Callee::Strings(StringsFunction::Repeat)
+            | Callee::Strings(
+                StringsFunction::Repeat
+                | StringsFunction::ContainsFunc
+                | StringsFunction::IndexFunc
+                | StringsFunction::LastIndexFunc
+                | StringsFunction::TrimLeftFunc
+                | StringsFunction::TrimRightFunc,
+            )
             | Callee::Sprint
             | Callee::Derived { .. } => true,
             Callee::Len
@@ -1294,9 +1318,21 @@ impl Callee {
             | Callee::Strings(
                 StringsFunction::Join
                 | StringsFunction::TrimSpace
-                | StringsFunction::TrimLeftFunc
-                | StringsFunction::TrimRightFunc
-                | StringsFunction::Map,
+                | StringsFunction::Map
+                | StringsFunction::Contains
+                | StringsFunction::ContainsAny
+                | StringsFunction::Index
+                | StringsFunction::IndexAny
+                | StringsFunction::LastIndex
+                | StringsFunction::LastIndexAny
+                | StringsFunction::HasPrefix
+                | StringsFunction::HasSuffix
+                | StringsFunction::CutPrefix
+                | StringsFunction::CutSuffix
+                | StringsFunction::Trim
+                | StringsFunction::TrimLeft
+                | StringsFunction::TrimRight
+                | StringsFunction::ReplaceAll,
             ) => false,
         }
     }
@@ -1349,6 +1385,23 @@ impl Callee {
                     StringsFunction::TrimRightFunc => "TrimRightFunc",
                     StringsFunction::Map => "Map",
                     StringsFunction::Repeat => "Repeat",
+                    StringsFunction::Contains => "Contains",
+                    StringsFunction::ContainsAny => "ContainsAny",
+                    StringsFunction::ContainsFunc => "ContainsFunc",
+                    StringsFunction::Index => "Index",
+                    StringsFunction::IndexAny => "IndexAny",
+                    StringsFunction::IndexFunc => "IndexFunc",
+                    StringsFunction::LastIndex => "LastIndex",
+                    StringsFunction::LastIndexAny => "LastIndexAny",
+                    StringsFunction::LastIndexFunc => "LastIndexFunc",
+                    StringsFunction::HasPrefix => "HasPrefix",
+                    StringsFunction::HasSuffix => "HasSuffix",
+                    StringsFunction::CutPrefix => "CutPrefix",
+                    StringsFunction::CutSuffix => "CutSuffix",
+                    StringsFunction::Trim => "Trim",
+                    StringsFunction::TrimLeft => "TrimLeft",
+                    StringsFunction::TrimRight => "TrimRight",
+                    StringsFunction::ReplaceAll => "ReplaceAll",
                 };
                 write!(f, "{}.{name}", Package::Strings)
             }
@@ -1444,13 +1497,26 @@ impl HelperName {
             HelperName::DebugFormat => "\nimport (\n\t\"cmp\"\n\t\"strings\"\n)\n",
             HelperName::DebugBool | HelperName::DebugInteger => "\nimport \"fmt\"\n",
             HelperName::DebugFloat => "\nimport (\n\t\"fmt\"\n\t\"math\"\n\t\"strings\"\n)\n",
-            HelperName::DebugString => "\nimport \"strings\"\n",
+            HelperName::SplitOnceFunc | HelperName::RsplitOnceFunc | HelperName::TrimFunc => {
+                "\nimport (\n\t\"strings\"\n\t\"unicode/utf8\"\n)\n"
+            }
+            HelperName::DebugString
+            | HelperName::IsAnyOf
+            | HelperName::SplitOnce
+            | HelperName::RsplitOnce
+            | HelperName::ReplaceFunc
+            | HelperName::TrimStartMatches
+            | HelperName::TrimEndMatches => "\nimport \"strings\"\n",
             HelperName::EscapeChar | HelperName::InsertElement | HelperName::RemoveElement => {
                 "\nimport (\n\t\"fmt\"\n\t\"slices\"\n)\n"
             }
-            HelperName::IsCharBoundary | HelperName::PopChar | HelperName::RemoveChar => {
-                "\nimport \"unicode/utf8\"\n"
-            }
+            HelperName::IsCharBoundary
+            | HelperName::PopChar
+            | HelperName::RemoveChar
+            | HelperName::StartsWithFunc
+            | HelperName::EndsWithFunc
+            | HelperName::StripPrefixFunc
+            | HelperName::StripSuffixFunc => "\nimport \"unicode/utf8\"\n",
             HelperName::RepeatText => "\nimport (\n\t\"math\"\n\t\"strings\"\n)\n",
             _ => "",
         }
@@ -2187,6 +2253,156 @@ impl HelperName {
 		}
 	}
 	return true
+}"#,
+            ),
+            HelperName::FoundAt => (
+                "returns an index found in a text, or None for one below zero.",
+                r#"(index int) Option[uint] {
+	if index < 0 {
+		return None[uint]()
+	}
+	return Some(uint(index))
+}"#,
+            ),
+            HelperName::StartsWithFunc => (
+                "reports whether holds returns true for the first char, and calls it at most once.",
+                r#"(text string, holds func(c rune) bool) bool {
+	first, size := utf8.DecodeRuneInString(text)
+	return size > 0 && holds(first)
+}"#,
+            ),
+            HelperName::EndsWithFunc => (
+                "reports whether holds returns true for the last char, and calls it at most once.",
+                r#"(text string, holds func(c rune) bool) bool {
+	last, size := utf8.DecodeLastRuneInString(text)
+	return size > 0 && holds(last)
+}"#,
+            ),
+            HelperName::OptionOf => (
+                "returns the value if there is one, or else None.",
+                r#"[T any](value T, some bool) Option[T] {
+	if some {
+		return Some(value)
+	}
+	return None[T]()
+}"#,
+            ),
+            HelperName::StripPrefixFunc => (
+                "returns the text without its first char, or None if holds returns false for it.",
+                r#"(text string, holds func(c rune) bool) Option[string] {
+	first, size := utf8.DecodeRuneInString(text)
+	if size > 0 && holds(first) {
+		return Some(text[size:])
+	}
+	return None[string]()
+}"#,
+            ),
+            HelperName::StripSuffixFunc => (
+                "returns the text without its last char, or None if holds returns false for it.",
+                r#"(text string, holds func(c rune) bool) Option[string] {
+	last, size := utf8.DecodeLastRuneInString(text)
+	if size > 0 && holds(last) {
+		return Some(text[:len(text)-size])
+	}
+	return None[string]()
+}"#,
+            ),
+            HelperName::SplitOnce => (
+                "returns the parts around the first separator, or None if there is none.",
+                r#"(text, separator string) Option[Tuple2[string, string]] {
+	before, after, found := strings.Cut(text, separator)
+	if found {
+		return Some(Tuple2[string, string]{before, after})
+	}
+	return None[Tuple2[string, string]]()
+}"#,
+            ),
+            HelperName::RsplitOnce => (
+                "returns the parts around the last separator, or None if there is none.",
+                r#"(text, separator string) Option[Tuple2[string, string]] {
+	index := strings.LastIndex(text, separator)
+	if index < 0 {
+		return None[Tuple2[string, string]]()
+	}
+	return Some(Tuple2[string, string]{text[:index], text[index+len(separator):]})
+}"#,
+            ),
+            HelperName::SplitOnceFunc => (
+                "returns the parts around the first char for which holds returns true, or None if there is none.",
+                r#"(text string, holds func(c rune) bool) Option[Tuple2[string, string]] {
+	index := strings.IndexFunc(text, holds)
+	if index < 0 {
+		return None[Tuple2[string, string]]()
+	}
+	_, size := utf8.DecodeRuneInString(text[index:])
+	return Some(Tuple2[string, string]{text[:index], text[index+size:]})
+}"#,
+            ),
+            HelperName::RsplitOnceFunc => (
+                "returns the parts around the last char for which holds returns true, or None if there is none.",
+                r#"(text string, holds func(c rune) bool) Option[Tuple2[string, string]] {
+	index := strings.LastIndexFunc(text, holds)
+	if index < 0 {
+		return None[Tuple2[string, string]]()
+	}
+	_, size := utf8.DecodeRuneInString(text[index:])
+	return Some(Tuple2[string, string]{text[:index], text[index+size:]})
+}"#,
+            ),
+            HelperName::TrimFunc => (
+                "removes the chars at both ends for which holds returns true, and calls it once for each char.",
+                r#"(text string, holds func(c rune) bool) string {
+	start := strings.IndexFunc(text, func(c rune) bool { return !holds(c) })
+	if start < 0 {
+		return ""
+	}
+	_, size := utf8.DecodeRuneInString(text[start:])
+	end := start + size
+	return text[start:end] + strings.TrimRightFunc(text[end:], holds)
+}"#,
+            ),
+            HelperName::TrimStartMatches => (
+                "removes the other text from the start as often as it is there.",
+                r#"(text, removed string) string {
+	for removed != "" && strings.HasPrefix(text, removed) {
+		text = text[len(removed):]
+	}
+	return text
+}"#,
+            ),
+            HelperName::TrimEndMatches => (
+                "removes the other text from the end as often as it is there.",
+                r#"(text, removed string) string {
+	for removed != "" && strings.HasSuffix(text, removed) {
+		text = text[:len(text)-len(removed)]
+	}
+	return text
+}"#,
+            ),
+            HelperName::ReplaceFunc => (
+                "returns the text with the other one in place of each char for which holds returns true.",
+                r#"(text string, holds func(c rune) bool, with string) string {
+	var replaced strings.Builder
+	for _, c := range text {
+		if holds(c) {
+			replaced.WriteString(with)
+		} else {
+			replaced.WriteRune(c)
+		}
+	}
+	return replaced.String()
+}"#,
+            ),
+            HelperName::ReplaceAny => (
+                "returns the text with the other one in place of each char that is one of those in chars.",
+                r#"(text, chars, with string) string {
+	return replaceFunc(text, isAnyOf(chars), with)
+}"#,
+            ),
+            HelperName::IsAnyOf => (
+                "returns a function that reports whether a char is one of those in a text.",
+                r#"(chars string) func(c rune) bool {
+	return func(c rune) bool { return strings.ContainsRune(chars, c) }
 }"#,
             ),
             HelperName::GetElement => (
@@ -6176,6 +6392,22 @@ func F() {
                 HelperName::EqualTextsIgnoringAsciiCase,
                 "equalTextsIgnoringASCIICase",
             ),
+            (HelperName::FoundAt, "foundAt"),
+            (HelperName::StartsWithFunc, "startsWithFunc"),
+            (HelperName::EndsWithFunc, "endsWithFunc"),
+            (HelperName::IsAnyOf, "isAnyOf"),
+            (HelperName::ReplaceFunc, "replaceFunc"),
+            (HelperName::ReplaceAny, "replaceAny"),
+            (HelperName::TrimFunc, "trimFunc"),
+            (HelperName::TrimStartMatches, "trimStartMatches"),
+            (HelperName::TrimEndMatches, "trimEndMatches"),
+            (HelperName::OptionOf, "optionOf"),
+            (HelperName::StripPrefixFunc, "stripPrefixFunc"),
+            (HelperName::StripSuffixFunc, "stripSuffixFunc"),
+            (HelperName::SplitOnce, "splitOnce"),
+            (HelperName::RsplitOnce, "rsplitOnce"),
+            (HelperName::SplitOnceFunc, "splitOnceFunc"),
+            (HelperName::RsplitOnceFunc, "rsplitOnceFunc"),
             (HelperName::GetElement, "getElement"),
             (HelperName::LastElement, "lastElement"),
             (HelperName::ContainsElement, "containsElement"),
@@ -6321,6 +6553,28 @@ func F() {
             ),
             (HelperName::PopChar, "\nimport \"unicode/utf8\"\n"),
             (HelperName::RemoveChar, "\nimport \"unicode/utf8\"\n"),
+            (HelperName::StartsWithFunc, "\nimport \"unicode/utf8\"\n"),
+            (HelperName::EndsWithFunc, "\nimport \"unicode/utf8\"\n"),
+            (HelperName::IsAnyOf, "\nimport \"strings\"\n"),
+            (HelperName::ReplaceFunc, "\nimport \"strings\"\n"),
+            (HelperName::TrimStartMatches, "\nimport \"strings\"\n"),
+            (HelperName::TrimEndMatches, "\nimport \"strings\"\n"),
+            (
+                HelperName::TrimFunc,
+                "\nimport (\n\t\"strings\"\n\t\"unicode/utf8\"\n)\n",
+            ),
+            (HelperName::StripPrefixFunc, "\nimport \"unicode/utf8\"\n"),
+            (HelperName::StripSuffixFunc, "\nimport \"unicode/utf8\"\n"),
+            (HelperName::SplitOnce, "\nimport \"strings\"\n"),
+            (HelperName::RsplitOnce, "\nimport \"strings\"\n"),
+            (
+                HelperName::SplitOnceFunc,
+                "\nimport (\n\t\"strings\"\n\t\"unicode/utf8\"\n)\n",
+            ),
+            (
+                HelperName::RsplitOnceFunc,
+                "\nimport (\n\t\"strings\"\n\t\"unicode/utf8\"\n)\n",
+            ),
             (
                 HelperName::RuneFrom,
                 "\nimport (\n\t\"unicode\"\n\t\"unicode/utf16\"\n)\n",

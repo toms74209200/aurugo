@@ -53,8 +53,8 @@ use crate::resolve::names::{
     BlockNames, FreeConstant, FreeFunction, LibraryFunction, NamedItem, Namespace, Scope,
 };
 use crate::resolve::unknowns::{
-    Demand, Inferred, Mismatch, Origin, Slot, Slots, TupleSlots, Unknown, Unknowns, Unsolved,
-    Value, Within,
+    Demand, FunctionSlots, Inferred, Mismatch, Origin, Slot, Slots, TupleSlots, Unknown, Unknowns,
+    Unsolved, Value, Within,
 };
 use crate::resolve::{
     Associated, Belonging, CalledFunction, Conversion, Declaration, DeclaredFunction, Field,
@@ -1256,6 +1256,15 @@ impl<'a> Inference<'a> {
         Ok(expr)
     }
 
+    fn value_or_function(
+        &mut self,
+        source: &syntax::Expr,
+        function: FunctionSlots,
+    ) -> Result<OpenExpr, Error> {
+        let expected = self.unknowns.open_or_function(source.line, function);
+        self.typed(source, expected)
+    }
+
     fn fields<'d>(
         &mut self,
         declared: &'d [OpenField],
@@ -1635,9 +1644,6 @@ impl<'a> Inference<'a> {
             let reason = Reason::Meaning { construct, name };
             Err(Error { line, reason })
         };
-        if let (syntax::Fields::Unit, Some(called)) = (fields, self.expected_function(expected)) {
-            return self.item(path, called);
-        }
         let namespace = match fields {
             syntax::Fields::Named(_) => Namespace::Types,
             syntax::Fields::Unit | syntax::Fields::Tuple(_) => Namespace::Values,
@@ -1646,6 +1652,11 @@ impl<'a> Inference<'a> {
             && let Some(constant) = self.constant(line, path)?
         {
             return Ok(constant);
+        }
+        if let (syntax::Fields::Unit, Some(called)) =
+            (fields, self.unknowns.expected_function(expected))
+        {
+            return self.item(path, called);
         }
         if let PathTarget::Inside(NamedItem::Library(library), _) =
             self.types().target(namespace, path)
@@ -2023,9 +2034,9 @@ impl<'a> Inference<'a> {
                 Ok(Expr { ty, kind })
             }
             syntax::Kind::Borrow(operand) => {
+                let function = self.unknowns.expected_function(expected);
                 let expected = match expected.map(|ty| self.unknowns.found(ty)) {
                     Some(Inferred::Reference(to)) => self.unknowns.sized(to),
-                    function @ Some(Inferred::Value(Value::Function(..))) => function,
                     _ => None,
                 };
                 let operand = match &operand.kind {
@@ -2040,7 +2051,10 @@ impl<'a> Inference<'a> {
                         let operand = self.dereferenced(line, inside)?;
                         self.as_expected(line, operand, expected)?
                     }
-                    _ => self.expr(operand, expected)?,
+                    _ => match function {
+                        Some(function) => self.value_or_function(operand, function)?,
+                        None => self.expr(operand, expected)?,
+                    },
                 };
                 self.asked(Postponed::Borrow {
                     line,
@@ -2366,7 +2380,7 @@ impl<'a> Inference<'a> {
                 Ok(Expr { ty, kind })
             }
             syntax::Kind::Closure(closure) => {
-                let expected = self.expected_function(expected);
+                let expected = self.unknowns.expected_function(expected);
                 let (ty, closure) = self.closure(line, closure, expected)?;
                 let kind = Kind::Closure(closure);
                 Ok(Expr { ty, kind })

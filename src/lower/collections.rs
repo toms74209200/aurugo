@@ -93,6 +93,11 @@ impl Lowering<'_, '_> {
                 let value = self.helped(helper, None, vec![receiver, argument]);
                 Lifted { before, value }
             }
+            Reading::WithTwo(reading::WithTwo::ReplacedText(by), [sought, with]) => {
+                let (before, operands) = self.operands([receiver, sought, with]);
+                let value = self.replaced_text(by, operands);
+                Lifted { before, value }
+            }
         }
     }
 
@@ -130,6 +135,10 @@ impl Lowering<'_, '_> {
                 let joined = go::Expr::Call { callee, arguments };
                 self.support.cloned_elements(result, joined)
             }
+            reading::Alone::ConcatChars => go::Expr::Call {
+                callee: go::Callee::Conversion(go::Type::String),
+                arguments: vec![value],
+            },
             reading::Alone::OfText(method) => self.read_text_alone(method, value),
         }
     }

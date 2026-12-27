@@ -57,13 +57,6 @@ impl Inference<'_> {
         visible.find(|id| self.locals[id.0].0 == name).copied()
     }
 
-    pub(super) fn expected_function(&self, expected: Option<Inferred>) -> Option<FunctionSlots> {
-        match self.unknowns.found(expected?) {
-            Inferred::Value(Value::Function(slots, _)) => Some(slots),
-            _ => None,
-        }
-    }
-
     pub(super) fn read(&mut self, line: usize, id: LocalId) -> Result<OpenExpr, Error> {
         if self.moved.contains(&id) {
             return Err(self.second_state(line, id));
@@ -187,7 +180,8 @@ impl Inference<'_> {
         expected: Option<Inferred>,
     ) -> Result<OpenExpr, Error> {
         let found = self.unknowns.found(self.locals[id.0].1);
-        let called = self.expected_function(expected).filter(|expected| {
+        let called = self.unknowns.expected_function(expected);
+        let called = called.filter(|expected| {
             matches!(found, Inferred::Value(Value::Function(slots, _))
                 if slots.result.is_some() != expected.result.is_some())
         });

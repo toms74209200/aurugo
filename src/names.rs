@@ -308,6 +308,22 @@ names_of_go!(
         TruncateText "truncateText",
         IsAsciiText "isASCIIText",
         EqualTextsIgnoringAsciiCase "equalTextsIgnoringASCIICase",
+        FoundAt "foundAt",
+        StartsWithFunc "startsWithFunc",
+        EndsWithFunc "endsWithFunc",
+        ReplaceFunc "replaceFunc",
+        ReplaceAny "replaceAny",
+        TrimFunc "trimFunc",
+        TrimStartMatches "trimStartMatches",
+        TrimEndMatches "trimEndMatches",
+        OptionOf "optionOf",
+        StripPrefixFunc "stripPrefixFunc",
+        StripSuffixFunc "stripSuffixFunc",
+        SplitOnce "splitOnce",
+        RsplitOnce "rsplitOnce",
+        SplitOnceFunc "splitOnceFunc",
+        RsplitOnceFunc "rsplitOnceFunc",
+        IsAnyOf "isAnyOf",
         GetElement "getElement",
         LastElement "lastElement",
         ContainsElement "containsElement",
@@ -484,6 +500,22 @@ impl HelperName {
             | HelperName::TruncateText
             | HelperName::IsAsciiText
             | HelperName::EqualTextsIgnoringAsciiCase
+            | HelperName::FoundAt
+            | HelperName::StartsWithFunc
+            | HelperName::EndsWithFunc
+            | HelperName::ReplaceFunc
+            | HelperName::ReplaceAny
+            | HelperName::TrimFunc
+            | HelperName::TrimStartMatches
+            | HelperName::TrimEndMatches
+            | HelperName::OptionOf
+            | HelperName::StripPrefixFunc
+            | HelperName::StripSuffixFunc
+            | HelperName::SplitOnce
+            | HelperName::RsplitOnce
+            | HelperName::SplitOnceFunc
+            | HelperName::RsplitOnceFunc
+            | HelperName::IsAnyOf
             | HelperName::GetElement
             | HelperName::LastElement
             | HelperName::ContainsElement
@@ -635,11 +667,27 @@ impl HelperName {
             HelperName::InsertText => &[HelperName::IsCharBoundary],
             HelperName::TruncateText => &[HelperName::IsCharBoundary],
             HelperName::EqualTextsIgnoringAsciiCase => &[HelperName::EqualIgnoringAsciiCase],
+            HelperName::ReplaceAny => &[HelperName::ReplaceFunc, HelperName::IsAnyOf],
             HelperName::Add
             | HelperName::IsCharBoundary
             | HelperName::RepeatText
             | HelperName::PopChar
             | HelperName::IsAsciiText
+            | HelperName::FoundAt
+            | HelperName::StartsWithFunc
+            | HelperName::EndsWithFunc
+            | HelperName::ReplaceFunc
+            | HelperName::TrimFunc
+            | HelperName::TrimStartMatches
+            | HelperName::TrimEndMatches
+            | HelperName::OptionOf
+            | HelperName::StripPrefixFunc
+            | HelperName::StripSuffixFunc
+            | HelperName::SplitOnce
+            | HelperName::RsplitOnce
+            | HelperName::SplitOnceFunc
+            | HelperName::RsplitOnceFunc
+            | HelperName::IsAnyOf
             | HelperName::Sub
             | HelperName::Mul
             | HelperName::Div

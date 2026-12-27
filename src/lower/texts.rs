@@ -4,7 +4,7 @@ use crate::lower::Lowering;
 use crate::lower::chars::to_ascii;
 use crate::names::{HelperName, Package};
 use crate::primitive::{Equality, Integer, Operator};
-use crate::texts::{Alone, Trimmed, With};
+use crate::texts::{Alone, By, Chars, End, Trimmed, With};
 
 impl Lowering<'_, '_> {
     pub(super) fn read_text_alone(&mut self, method: Alone, value: go::Expr) -> go::Expr {
@@ -57,6 +57,109 @@ impl Lowering<'_, '_> {
                 let helper = HelperName::EqualTextsIgnoringAsciiCase;
                 self.helped(helper, None, vec![text, argument])
             }
+            With::Contains(by) => {
+                let function = match by {
+                    By::Text => go::StringsFunction::Contains,
+                    By::Chars(Chars::AnyOf) => go::StringsFunction::ContainsAny,
+                    By::Chars(Chars::Holding) => go::StringsFunction::ContainsFunc,
+                };
+                self.of_strings(function, vec![text, argument])
+            }
+            With::Position(end, by) => {
+                let function = match (end, by) {
+                    (End::Start, By::Text) => go::StringsFunction::Index,
+                    (End::Start, By::Chars(Chars::AnyOf)) => go::StringsFunction::IndexAny,
+                    (End::Start, By::Chars(Chars::Holding)) => go::StringsFunction::IndexFunc,
+                    (End::End, By::Text) => go::StringsFunction::LastIndex,
+                    (End::End, By::Chars(Chars::AnyOf)) => go::StringsFunction::LastIndexAny,
+                    (End::End, By::Chars(Chars::Holding)) => go::StringsFunction::LastIndexFunc,
+                };
+                let index = self.of_strings(function, vec![text, argument]);
+                self.helped(HelperName::FoundAt, None, vec![index])
+            }
+            With::HasAt(end, By::Text) => {
+                let function = match end {
+                    End::Start => go::StringsFunction::HasPrefix,
+                    End::End => go::StringsFunction::HasSuffix,
+                };
+                self.of_strings(function, vec![text, argument])
+            }
+            With::HasAt(end, By::Chars(chars)) => {
+                let helper = match end {
+                    End::Start => HelperName::StartsWithFunc,
+                    End::End => HelperName::EndsWithFunc,
+                };
+                let holds = self.as_function(chars, argument);
+                self.helped(helper, None, vec![text, holds])
+            }
+            With::Stripped(end, By::Text) => {
+                let function = match end {
+                    End::Start => go::StringsFunction::CutPrefix,
+                    End::End => go::StringsFunction::CutSuffix,
+                };
+                let cut = self.of_strings(function, vec![text, argument]);
+                self.helped(HelperName::OptionOf, None, vec![cut])
+            }
+            With::Stripped(end, By::Chars(chars)) => {
+                let helper = match end {
+                    End::Start => HelperName::StripPrefixFunc,
+                    End::End => HelperName::StripSuffixFunc,
+                };
+                let holds = self.as_function(chars, argument);
+                self.helped(helper, None, vec![text, holds])
+            }
+            With::SplitOnce(end, By::Text) => {
+                let helper = match end {
+                    End::Start => HelperName::SplitOnce,
+                    End::End => HelperName::RsplitOnce,
+                };
+                self.helped(helper, None, vec![text, argument])
+            }
+            With::SplitOnce(end, By::Chars(chars)) => {
+                let helper = match end {
+                    End::Start => HelperName::SplitOnceFunc,
+                    End::End => HelperName::RsplitOnceFunc,
+                };
+                let holds = self.as_function(chars, argument);
+                self.helped(helper, None, vec![text, holds])
+            }
+            With::TrimmedOf(Chars::AnyOf) => {
+                self.of_strings(go::StringsFunction::Trim, vec![text, argument])
+            }
+            With::TrimmedOf(Chars::Holding) => {
+                self.helped(HelperName::TrimFunc, None, vec![text, argument])
+            }
+            With::TrimmedAt(end, By::Text) => {
+                let helper = match end {
+                    End::Start => HelperName::TrimStartMatches,
+                    End::End => HelperName::TrimEndMatches,
+                };
+                self.helped(helper, None, vec![text, argument])
+            }
+            With::TrimmedAt(end, By::Chars(chars)) => {
+                let function = match (end, chars) {
+                    (End::Start, Chars::AnyOf) => go::StringsFunction::TrimLeft,
+                    (End::Start, Chars::Holding) => go::StringsFunction::TrimLeftFunc,
+                    (End::End, Chars::AnyOf) => go::StringsFunction::TrimRight,
+                    (End::End, Chars::Holding) => go::StringsFunction::TrimRightFunc,
+                };
+                self.of_strings(function, vec![text, argument])
+            }
+        }
+    }
+
+    pub(super) fn replaced_text(&mut self, by: By, operands: Vec<go::Expr>) -> go::Expr {
+        match by {
+            By::Text => self.of_strings(go::StringsFunction::ReplaceAll, operands),
+            By::Chars(Chars::AnyOf) => self.helped(HelperName::ReplaceAny, None, operands),
+            By::Chars(Chars::Holding) => self.helped(HelperName::ReplaceFunc, None, operands),
+        }
+    }
+
+    fn as_function(&mut self, chars: Chars, argument: go::Expr) -> go::Expr {
+        match chars {
+            Chars::AnyOf => self.helped(HelperName::IsAnyOf, None, vec![argument]),
+            Chars::Holding => argument,
         }
     }
 
@@ -99,9 +202,10 @@ impl Lowering<'_, '_> {
 
 #[cfg(test)]
 mod tests {
+    use crate::library::Shared;
     use crate::lower::lower;
     use crate::modules::ModuleId;
-    use crate::names::PackageName;
+    use crate::names::{HelperName, PackageName};
     use crate::parse::parse;
     use crate::resolve::resolve;
     use std::hash::{BuildHasher, RandomState};
@@ -180,11 +284,138 @@ mod tests {
                 "t.eq_ignore_ascii_case(s)",
                 "equalTextsIgnoringASCIICase(t, s)",
             ),
+            ("bool", "t.contains(s)", "strings.Contains(t, s)"),
+            ("bool", "t.contains('x')", "strings.Contains(t, \"x\")"),
+            ("bool", "t.contains(c)", "strings.Contains(t, string(c))"),
+            ("bool", "t.contains(C)", "strings.Contains(t, string(C))"),
+            ("bool", "t.contains(p)", "strings.ContainsAny(t, string(p))"),
+            ("bool", "t.contains(h)", "strings.ContainsFunc(t, H)"),
+            (
+                "Option<usize>",
+                "m.find(\"a\")",
+                "foundAt(strings.Index(*m, \"a\"))",
+            ),
+            (
+                "Option<usize>",
+                "t.find(&p[i..])",
+                "foundAt(strings.IndexAny(t, string(p[i:])))",
+            ),
+            (
+                "Option<usize>",
+                "t.find(|a| a == 'a')",
+                "foundAt(strings.IndexFunc(t, func(a rune) bool { return a == 'a' }))",
+            ),
+            (
+                "Option<usize>",
+                "t.rfind('a')",
+                "foundAt(strings.LastIndex(t, \"a\"))",
+            ),
+            (
+                "Option<usize>",
+                "t.rfind(p)",
+                "foundAt(strings.LastIndexAny(t, string(p)))",
+            ),
+            (
+                "Option<usize>",
+                "t.rfind(h)",
+                "foundAt(strings.LastIndexFunc(t, H))",
+            ),
+            ("bool", "t.starts_with(s)", "strings.HasPrefix(t, s)"),
+            (
+                "bool",
+                "t.starts_with(p)",
+                "startsWithFunc(t, isAnyOf(string(p)))",
+            ),
+            ("bool", "t.starts_with(h)", "startsWithFunc(t, H)"),
+            ("bool", "t.ends_with(c)", "strings.HasSuffix(t, string(c))"),
+            (
+                "bool",
+                "t.ends_with(p)",
+                "endsWithFunc(t, isAnyOf(string(p)))",
+            ),
+            ("bool", "t.ends_with(h)", "endsWithFunc(t, H)"),
+            (
+                "Option<&str>",
+                "t.strip_prefix(\"a\")",
+                "optionOf(strings.CutPrefix(t, \"a\"))",
+            ),
+            (
+                "Option<&str>",
+                "t.strip_prefix(p)",
+                "stripPrefixFunc(t, isAnyOf(string(p)))",
+            ),
+            (
+                "Option<&str>",
+                "t.strip_suffix(c)",
+                "optionOf(strings.CutSuffix(t, string(c)))",
+            ),
+            ("Option<&str>", "t.strip_suffix(h)", "stripSuffixFunc(t, H)"),
+            (
+                "Option<(&str, &str)>",
+                "t.split_once('=')",
+                "splitOnce(t, \"=\")",
+            ),
+            (
+                "Option<(&str, &str)>",
+                "t.split_once(h)",
+                "splitOnceFunc(t, H)",
+            ),
+            (
+                "Option<(&str, &str)>",
+                "t.rsplit_once(s)",
+                "rsplitOnce(t, s)",
+            ),
+            (
+                "Option<(&str, &str)>",
+                "t.rsplit_once(p)",
+                "rsplitOnceFunc(t, isAnyOf(string(p)))",
+            ),
+            (
+                "String",
+                "t.replace('a', s)",
+                "strings.ReplaceAll(t, \"a\", s)",
+            ),
+            (
+                "String",
+                "t.replace(p, \"b\")",
+                "replaceAny(t, string(p), \"b\")",
+            ),
+            ("String", "t.replace(h, \"b\")", "replaceFunc(t, H, \"b\")"),
+            ("&str", "t.trim_matches('x')", "strings.Trim(t, \"x\")"),
+            ("&str", "t.trim_matches(p)", "strings.Trim(t, string(p))"),
+            ("&str", "t.trim_matches(h)", "trimFunc(t, H)"),
+            ("&str", "t.trim_start_matches(s)", "trimStartMatches(t, s)"),
+            (
+                "&str",
+                "t.trim_start_matches(c)",
+                "strings.TrimLeft(t, string(c))",
+            ),
+            (
+                "&str",
+                "t.trim_start_matches(h)",
+                "strings.TrimLeftFunc(t, H)",
+            ),
+            (
+                "&str",
+                "t.trim_end_matches(\"a\")",
+                "trimEndMatches(t, \"a\")",
+            ),
+            (
+                "&str",
+                "t.trim_end_matches(p)",
+                "strings.TrimRight(t, string(p))",
+            ),
+            (
+                "&str",
+                "t.trim_end_matches(h)",
+                "strings.TrimRightFunc(t, H)",
+            ),
         ];
         for (ty, value, expected) in cases {
             let ty = ty.replace('&', "&'a ");
             let source = format!(
-                "const N: usize = 3; fn f<'a>(s: &'a String, m: &'a mut String, t: &'a str, b: &'a [u8], i: usize) -> {ty} {{ {value} }}"
+                "const N: usize = 3; const C: char = 'a'; fn h(a: char) -> bool {{ true }}
+                fn f<'a>(s: &'a String, m: &'a mut String, t: &'a str, b: &'a [u8], i: usize, c: char, p: &'a [char]) -> {ty} {{ {value} }}"
             );
             let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
             let package = format!("p{}", RandomState::new().hash_one("package"));
@@ -192,6 +423,119 @@ mod tests {
             let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
             let expected = format!("\treturn {expected}");
             assert!(file.lines().any(|line| line == expected), "{value}: {file}");
+        }
+    }
+
+    #[test]
+    fn when_read_text_with_before_a_change_then_returns_its_result_stored_first() {
+        let cases = [
+            (
+                "g(s.contains(|a| a == c), { c = 'b'; 1 });",
+                "bool = strings.ContainsFunc(s, func(a rune) bool { return a == c })",
+            ),
+            (
+                "g(s.trim_start_matches(|a| a == c) == s, { c = 'b'; 1 });",
+                "bool = strings.TrimLeftFunc(s, func(a rune) bool { return a == c }) == s",
+            ),
+            (
+                "g(s.trim_end_matches(|a| a == c) == s, { c = 'b'; 1 });",
+                "bool = strings.TrimRightFunc(s, func(a rune) bool { return a == c }) == s",
+            ),
+            (
+                "g(s.contains(c), { c = 'b'; 1 });",
+                "bool = strings.Contains(s, string(c))",
+            ),
+            (
+                "g(s.contains(&v[..]), { v[0] = 'b'; 1 });",
+                "bool = strings.ContainsAny(s, string(v))",
+            ),
+        ];
+        for (body, expected) in cases {
+            let source = format!(
+                "fn g(a: bool, b: u8) {{}} fn f(s: &str, mut c: char, mut v: Vec<char>) {{ {body} }}"
+            );
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
+            let package = format!("p{}", RandomState::new().hash_one("package"));
+            let package = PackageName::Library(package.parse().unwrap());
+            let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
+            let mut lines = file.lines().map(str::trim);
+            assert!(lines.any(|line| line.ends_with(expected)), "{body}: {file}");
+        }
+    }
+
+    #[test]
+    fn when_read_text_with_constants_before_a_change_then_returns_its_result_in_the_call() {
+        let cases = [
+            ("\"a\".contains('a')", "strings.Contains(\"a\", \"a\")"),
+            (
+                "\"a\".starts_with(\"a\")",
+                "strings.HasPrefix(\"a\", \"a\")",
+            ),
+            ("\"a\".ends_with(\"a\")", "strings.HasSuffix(\"a\", \"a\")"),
+            (
+                "\"a\".trim_matches('a').is_empty()",
+                "strings.Trim(\"a\", \"a\") == \"\"",
+            ),
+            (
+                "\"a\".trim_start_matches('a').is_empty()",
+                "strings.TrimLeft(\"a\", \"a\") == \"\"",
+            ),
+            (
+                "\"a\".trim_end_matches('a').is_empty()",
+                "strings.TrimRight(\"a\", \"a\") == \"\"",
+            ),
+            (
+                "\"a\".replace('a', \"b\").is_empty()",
+                "strings.ReplaceAll(\"a\", \"a\", \"b\") == \"\"",
+            ),
+        ];
+        for (value, expected) in cases {
+            let source = format!(
+                "fn g(a: bool, b: u8) {{}} fn f(mut n: u8) {{ g({value}, {{ n = 1; n }}); }}"
+            );
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
+            let package = format!("p{}", RandomState::new().hash_one("package"));
+            let package = PackageName::Library(package.parse().unwrap());
+            let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
+            assert!(file.contains(&format!("G({expected}, ")), "{value}: {file}");
+        }
+    }
+
+    #[test]
+    fn when_replaced_text_with_effects_in_each_operand_then_returns_them_in_order() {
+        let source = "fn g(a: u8) -> String { String::new() }
+            fn f(mut n: u8) -> String { g(n).replace(&{ n = 1; g(2) }, &{ n = 2; g(3) }) }";
+        let program = resolve(&parse(0, source).unwrap().items.into()).unwrap();
+        let package = format!("p{}", RandomState::new().hash_one("package"));
+        let package = PackageName::Library(package.parse().unwrap());
+        let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
+        let lines = file.lines().map(str::trim);
+        let steps: Vec<&str> = lines
+            .filter(|line| line.contains(" = ") || line.starts_with("return strings"))
+            .collect();
+        let expected = [
+            "var value string = G(n)",
+            "n = 1",
+            "value2 = G(2)",
+            "n = 2",
+            "value3 = G(3)",
+            "return strings.ReplaceAll(value, value2, value3)",
+        ];
+        assert_eq!(steps, expected);
+    }
+
+    #[test]
+    fn when_replaced_text_with_a_set_then_returns_every_helper_it_calls() {
+        let source = "fn f(s: &str, p: &[char]) -> String { s.replace(p, \"a\") }";
+        let program = resolve(&parse(0, source).unwrap().items.into()).unwrap();
+        let package = format!("p{}", RandomState::new().hash_one("package"));
+        let shared = lower(&PackageName::Library(package.parse().unwrap()), &program).shared;
+        for helper in [
+            HelperName::ReplaceAny,
+            HelperName::ReplaceFunc,
+            HelperName::IsAnyOf,
+        ] {
+            assert!(shared.contains(&Shared::Helper(helper)), "{helper}");
         }
     }
 
