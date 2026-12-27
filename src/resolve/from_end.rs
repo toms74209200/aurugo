@@ -113,8 +113,10 @@ impl Follows {
     }
 
     pub(crate) fn flattened(self, in_turn: InTurn, inner: Self) -> Self {
+        let is_heard = self.at_end.any(AtEnd::is_heard_after_end);
+        let of_both = self.of_both(&inner);
         Follows {
-            from_both_ends: self.of_both(&inner),
+            from_both_ends: of_both.max(FromBothEnds::unequal_if(is_heard)),
             at_end: self.at_end.with(&inner.at_end, |source, inner| {
                 source.flattened(in_turn, inner)
             }),
@@ -275,6 +277,7 @@ mod tests {
                 "rev",
                 vec![
                     "let mut i = S.zip(v).take(3); i.next(); i\n.rev();",
+                    "let mut i = S.zip(v).rev().flat_map(|x| v); i.by_ref()\n.rev();",
                     "let mut i = S.zip(v).take(3); for x in &mut i {} i\n.rev();",
                     "let mut i = S.zip(v).take(3); (&mut i)\n.rev();",
                     "let mut i = S.zip(v).take(3).rev(); i.next(); i\n.rev();",
