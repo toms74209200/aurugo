@@ -1,6 +1,6 @@
 use crate::error::{Error, Reason};
 use crate::primitive::{Ability, Arithmetic, Derived};
-use crate::program::Type;
+use crate::program::{Total, Type};
 use crate::resolve::inference::fitting::{Fit, OpenNumbers};
 use crate::resolve::inference::methods::Sought;
 use crate::resolve::inference::{Inference, Obligation};
@@ -14,7 +14,7 @@ pub(super) enum Postponed {
     Borrow { line: usize, operand: Inferred },
     Shown { line: usize, ty: Inferred },
     Precise { line: usize, ty: Inferred },
-    Sum(Gathered),
+    Total(Total, Gathered),
     Collected(Gathered),
     Extended(Extended),
 }
@@ -109,7 +109,7 @@ impl Inference<'_> {
                 let reason = Reason::Meaning { construct, name };
                 Err(Error { line, reason })
             }
-            Postponed::Sum(gathered) => self.sum(&gathered),
+            Postponed::Total(total, gathered) => self.total(total, &gathered),
             Postponed::Collected(gathered) => self.collected(&gathered),
             Postponed::Extended(extended) => self.extended(&extended),
         }
@@ -143,7 +143,7 @@ impl Inference<'_> {
             Postponed::Shown { ty, .. } | Postponed::Precise { ty, .. } => {
                 matches!(self.unknowns.steps(*ty).value, Value::Open(_))
             }
-            Postponed::Sum(Gathered { item, into, .. }) => is_open(*item) || is_open(*into),
+            Postponed::Total(_, Gathered { item, into, .. }) => is_open(*item) || is_open(*into),
             Postponed::Collected(Gathered { into, .. }) => is_open(*into),
             Postponed::Extended(Extended { item, element, .. }) => {
                 match self.unknowns.behind(*item) {
@@ -181,7 +181,7 @@ impl Inference<'_> {
             | Postponed::Borrow { .. }
             | Postponed::Shown { .. }
             | Postponed::Precise { .. }
-            | Postponed::Sum(_)
+            | Postponed::Total(..)
             | Postponed::Collected(_)
             | Postponed::Extended(_) => None,
         })

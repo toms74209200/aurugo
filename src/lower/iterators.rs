@@ -2,7 +2,7 @@ use crate::go;
 use crate::lower::{Lifted, Lowering};
 use crate::names::{ExportedName, HelperName};
 use crate::primitive::Derived;
-use crate::program::{Adapter, AdapterAlone, AdapterWith, Consumer, Expr, InTurn, Type};
+use crate::program::{Adapter, AdapterAlone, AdapterWith, Consumer, Expr, InTurn, Total, Type};
 
 impl Lowering<'_, '_> {
     pub(super) fn adapted(
@@ -73,7 +73,12 @@ impl Lowering<'_, '_> {
         Lifted { before, value }
     }
 
-    pub(super) fn consumed(&mut self, iterator: &Expr<Type>, consumer: Consumer) -> Lifted {
+    pub(super) fn consumed(
+        &mut self,
+        into: &Type,
+        iterator: &Expr<Type>,
+        consumer: Consumer,
+    ) -> Lifted {
         let Lifted { before, value } = self.value(iterator);
         let value = match consumer {
             Consumer::Next => go::Expr::Call {
@@ -83,7 +88,15 @@ impl Lowering<'_, '_> {
                 },
                 arguments: Vec::new(),
             },
-            Consumer::Sum => self.helped(HelperName::SumIter, None, vec![value]),
+            Consumer::Total(total) => {
+                let helper = match (total, into) {
+                    (Total::Sum, Type::Float(_)) => HelperName::SumFloats,
+                    (Total::Sum, _) => HelperName::SumIter,
+                    (Total::Product, Type::Float(_)) => HelperName::ProductFloats,
+                    (Total::Product, _) => HelperName::ProductIter,
+                };
+                self.helped(helper, None, vec![value])
+            }
             Consumer::Collect => self.helped(HelperName::CollectIter, None, vec![value]),
         };
         Lifted { before, value }
@@ -170,6 +183,21 @@ mod tests {
             (
                 "let b = v.iter().cloned().sum::<u8>();",
                 "var b uint8 = sumIter(iterSlice(v))
+                _ = b",
+            ),
+            (
+                "let b = v.iter().product::<u8>();",
+                "var b uint8 = productIter(iterSlice(v))
+                _ = b",
+            ),
+            (
+                "let b: f32 = v.iter().map(|_| 1.5).sum();",
+                "var b float32 = sumFloats(mapIter(iterSlice(v), func(value uint8) float32 { return 1.5 }))
+                _ = b",
+            ),
+            (
+                "let b = vec![0.5].iter().product::<f64>();",
+                "var b float64 = productFloats(iterSlice([]float64{0.5}))
                 _ = b",
             ),
             (

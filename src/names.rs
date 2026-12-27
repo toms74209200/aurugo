@@ -427,6 +427,9 @@ names_of_go!(
         SkipIter "skipIter",
         TakeIter "takeIter",
         SumIter "sumIter",
+        SumFloats "sumFloats",
+        ProductIter "productIter",
+        ProductFloats "productFloats",
         FlattenIter "flattenIter",
         IterOption "iterOption",
         FuseIter "fuseIter",
@@ -454,6 +457,7 @@ impl HelperName {
             | HelperName::Shl
             | HelperName::Shr
             | HelperName::SumIter
+            | HelperName::ProductIter
             | HelperName::DebugInteger => true,
             HelperName::StrictAnd
             | HelperName::IsAlphabetic
@@ -640,6 +644,8 @@ impl HelperName {
             | HelperName::FlattenIter
             | HelperName::IterOption
             | HelperName::FuseIter
+            | HelperName::SumFloats
+            | HelperName::ProductFloats
             | HelperName::CollectIter => false,
         }
     }
@@ -669,6 +675,7 @@ impl HelperName {
                 HelperName::FormatDecimals,
             ],
             HelperName::ZipIndexed => &[HelperName::LenOf],
+            HelperName::ProductIter => &[HelperName::Mul],
             HelperName::DebugChar | HelperName::DebugString => {
                 &[HelperName::DebugFormat, HelperName::EscapeChar]
             }
@@ -862,6 +869,8 @@ impl HelperName {
             | HelperName::IterOption
             | HelperName::FuseIter
             | HelperName::SumIter
+            | HelperName::SumFloats
+            | HelperName::ProductFloats
             | HelperName::CollectIter
             | HelperName::EscapedRunes => &[],
         }

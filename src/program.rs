@@ -1036,8 +1036,28 @@ impl<A> Adapter<A> {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) enum Consumer {
     Next,
-    Sum,
+    Total(Total),
     Collect,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum Total {
+    Sum,
+    Product,
+}
+
+impl Total {
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            Total::Sum => "sum",
+            Total::Product => "product",
+        }
+    }
+
+    pub(crate) fn named(name: &str) -> Option<Self> {
+        let mut totals = [Total::Sum, Total::Product].into_iter();
+        totals.find(|total| total.name() == name)
+    }
 }
 
 #[derive(Debug, PartialEq)]

@@ -1532,7 +1532,7 @@ impl Lowering<'_, '_> {
                 Lifted { before, value }
             }
             Kind::Adapted { iterator, adapter } => self.adapted(&source.ty, iterator, adapter),
-            Kind::Consumed { iterator, consumer } => self.consumed(iterator, *consumer),
+            Kind::Consumed { iterator, consumer } => self.consumed(&source.ty, iterator, *consumer),
             Kind::Call(call) => {
                 let called = self.call(call);
                 let (callee, arguments) = (called.callee, called.arguments);

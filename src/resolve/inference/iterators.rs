@@ -3,7 +3,7 @@ use crate::collections::{Reading, reading};
 use crate::error::{Error, Reason};
 use crate::primitive::Derived;
 use crate::program::{
-    Adapter, AdapterAlone, AdapterWith, Consumer, Effect, Expr, InTurn, Kind, Walk,
+    Adapter, AdapterAlone, AdapterWith, Consumer, Effect, Expr, InTurn, Kind, Total, Walk,
 };
 use crate::resolve::after_end::{AfterEnd, Asks, EndAskedTwice, Lender, refused};
 use crate::resolve::inference::postponed::{Gathered, Postponed};
@@ -328,12 +328,12 @@ impl Inference<'_> {
                 let next = self.unknowns.slot(Origin { line, of }, Some(open(item)));
                 (Inferred::Value(Value::Option(next)), Consumer::Next)
             }
-            ("sum", written @ ([] | [_]), []) => {
+            (_, written @ ([] | [_]), []) if let Some(total) = Total::named(name) => {
                 unasked.by((line, name), Asks::AtOnce)?;
-                let into = self.gathered_into(line, "sum", written, expected)?;
+                let into = self.gathered_into(line, total.name(), written, expected)?;
                 let item = open(item);
-                self.asked(Postponed::Sum(Gathered { line, item, into }))?;
-                (into, Consumer::Sum)
+                self.asked(Postponed::Total(total, Gathered { line, item, into }))?;
+                (into, Consumer::Total(total))
             }
             ("collect", written @ ([] | [_]), []) => {
                 let asking = unasked.by((line, name), Asks::InSteps)?;
@@ -680,14 +680,25 @@ impl Inference<'_> {
         }
     }
 
-    pub(super) fn sum(&mut self, gathered: &Gathered) -> Result<(), Error> {
+    pub(super) fn total(&mut self, total: Total, gathered: &Gathered) -> Result<(), Error> {
         let Gathered { line, item, into } = *gathered;
         match (self.unknowns.behind(item), self.unknowns.found(into)) {
             (
                 (0 | 1, summed),
-                into @ Inferred::Value(Value::Integer(_) | Value::OpenInteger(_)),
+                into @ Inferred::Value(
+                    Value::Integer(_)
+                    | Value::OpenInteger(_)
+                    | Value::Float(_)
+                    | Value::OpenFloat(_),
+                ),
             ) => self.same(line, Inferred::Value(summed), into),
-            (_, into) => Err(not_into(line, "sum into", into)),
+            (_, into) => {
+                let construct = match total {
+                    Total::Sum => "sum into",
+                    Total::Product => "product into",
+                };
+                Err(not_into(line, construct, into))
+            }
         }
     }
 
@@ -704,7 +715,6 @@ impl Inference<'_> {
 
 fn not_into(line: usize, construct: &'static str, into: Inferred) -> Error {
     let name = match into {
-        Inferred::Value(Value::Float(_) | Value::OpenFloat(_)) => "float",
         Inferred::Value(Value::String) => "String",
         Inferred::Value(Value::Option(_)) => "Option",
         Inferred::Value(Value::Result(..)) => "Result",
@@ -738,6 +748,8 @@ mod tests {
             ("let b = v.iter().sum(); k(b);", byte),
             ("let b = n(&v.iter().map(|a| 1).collect::<Vec<_>>());", long),
             ("let b = v.iter().sum::<_>(); k(b);", byte),
+            ("let b = v.iter().product(); k(b);", byte),
+            ("let b = v.iter().map(|a| 1).product::<u64>();", long),
             (
                 "let mut c = Vec::new(); let b: u8 = c.iter().copied().sum(); c.push(&b);",
                 byte,
@@ -1013,15 +1025,13 @@ mod tests {
             ("v\n.iter_mut();", "method of a Vec", "iter_mut"),
             ("(&mut v)\n.into_iter();", "method of a Vec", "into_iter"),
             ("v\n.len::<u8>();", "type arguments of the method", "len"),
+            ("let a: f64 = v.iter()\n.sum();", "", ""),
+            ("let a: u8 = v.iter().map(|a| 1.0)\n.product();", "", ""),
+            ("let a: f64 = v.iter().map(|a| 1.0)\n.collect();", "", ""),
             (
-                "let a: f64 = v.iter().map(|a| 1.0)\n.sum();",
-                "sum into",
-                "float",
-            ),
-            (
-                "let mut a = 1.0; a = v.iter().map(|a| 1.0)\n.sum();",
-                "sum into",
-                "float",
+                "let a: Result<u8, u8> = v.iter().map(|a| Ok(1))\n.product();",
+                "product into",
+                "Result",
             ),
             (
                 "let a: Option<u8> = v.iter().map(|a| Some(1))\n.sum();",

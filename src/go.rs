@@ -1529,7 +1529,8 @@ impl HelperName {
             | HelperName::MidpointFloat
             | HelperName::MulAdd32
             | HelperName::IsNormal
-            | HelperName::IsSubnormal => "\nimport \"math\"\n",
+            | HelperName::IsSubnormal
+            | HelperName::SumFloats => "\nimport \"math\"\n",
             HelperName::WithCapacity => "\nimport (\n\t\"math\"\n\t\"reflect\"\n)\n",
             HelperName::ValuesOf => "\nimport \"iter\"\n",
             HelperName::IsInRanges | HelperName::RetainElements => "\nimport \"slices\"\n",
@@ -3615,6 +3616,36 @@ func (it *fusedIter[T]) Next() Option[T] {
 		}
 	}
 	return sum
+}"#,
+            ),
+            HelperName::SumFloats => (
+                "returns the sum of the values that are left, or -0 if there are none.",
+                r#"[F float32 | float64](it Iterator[F]) F {
+	sum := F(math.Copysign(0, -1))
+	for next := it.Next(); next.some; next = it.Next() {
+		sum += next.value
+	}
+	return sum
+}"#,
+            ),
+            HelperName::ProductIter => (
+                "returns the product of the values that are left, or panics if T cannot hold it.",
+                r#"[T integer](it Iterator[T]) T {
+	product := T(1)
+	for next := it.Next(); next.some; next = it.Next() {
+		product = mul(product, next.value)
+	}
+	return product
+}"#,
+            ),
+            HelperName::ProductFloats => (
+                "returns the product of the values that are left.",
+                r#"[F float32 | float64](it Iterator[F]) F {
+	product := F(1)
+	for next := it.Next(); next.some; next = it.Next() {
+		product = F(product * next.value)
+	}
+	return product
 }"#,
             ),
             HelperName::CollectIter => (
@@ -6950,6 +6981,9 @@ func F() {
             (HelperName::IterOption, "iterOption"),
             (HelperName::FuseIter, "fuseIter"),
             (HelperName::SumIter, "sumIter"),
+            (HelperName::SumFloats, "sumFloats"),
+            (HelperName::ProductIter, "productIter"),
+            (HelperName::ProductFloats, "productFloats"),
             (HelperName::CollectIter, "collectIter"),
             (HelperName::IsAlphabetic, "isAlphabetic"),
             (HelperName::IsNumeric, "isNumeric"),
@@ -7003,6 +7037,7 @@ func F() {
                 "\nimport (\n\t\"cmp\"\n\t\"strings\"\n)\n",
             ),
             (HelperName::ValuesOf, "\nimport \"iter\"\n"),
+            (HelperName::SumFloats, "\nimport \"math\"\n"),
             (HelperName::IsInRanges, "\nimport \"slices\"\n"),
             (HelperName::IsCharBoundary, "\nimport \"unicode/utf8\"\n"),
             (
