@@ -12,7 +12,9 @@ pub(super) fn consumed(iterator: OpenExpr, consumer: Consumer) -> OpenKind {
     match (consumer, iterator.kind) {
         (Consumer::Collect, Kind::Iterated(items))
             if let Kind::Read {
-                method: Reading::Alone(reading::Alone::OfText(_)),
+                method:
+                    Reading::Alone(reading::Alone::OfText(_))
+                    | Reading::With(reading::With::OfText(_), _),
                 ..
             } = items.kind =>
         {

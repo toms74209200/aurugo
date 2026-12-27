@@ -4,7 +4,7 @@ use crate::lower::Lowering;
 use crate::lower::chars::to_ascii;
 use crate::names::{HelperName, Package};
 use crate::primitive::{Equality, Integer, Operator};
-use crate::texts::{Alone, By, Chars, End, Trimmed, With};
+use crate::texts::{Alone, By, Chars, End, Separator, Split, Trimmed, With};
 
 impl Lowering<'_, '_> {
     pub(super) fn read_text_alone(&mut self, method: Alone, value: go::Expr) -> go::Expr {
@@ -146,6 +146,23 @@ impl Lowering<'_, '_> {
                     (End::End, Chars::Holding) => go::StringsFunction::TrimRightFunc,
                 };
                 self.of_strings(function, vec![text, argument])
+            }
+            With::Split(Split::At(separator)) => {
+                let is_never_empty = match separator {
+                    Separator::Character => true,
+                    Separator::Text => {
+                        matches!(&argument, go::Expr::Text(text) if !text.is_empty())
+                    }
+                };
+                let arguments = vec![text, argument];
+                match is_never_empty {
+                    true => self.of_strings(go::StringsFunction::Split, arguments),
+                    false => self.helped(HelperName::SplitText, None, arguments),
+                }
+            }
+            With::Split(Split::By(chars)) => {
+                let holds = self.as_function(chars, argument);
+                self.helped(HelperName::SplitFunc, None, vec![text, holds])
             }
         }
     }
@@ -494,6 +511,10 @@ mod tests {
                 "\"a\".split_whitespace().collect::<Vec<_>>().is_empty()",
                 "len(strings.Fields(\"a\")) == 0",
             ),
+            (
+                "\"a\".split('a').collect::<Vec<_>>().is_empty()",
+                "len(strings.Split(\"a\", \"a\")) == 0",
+            ),
         ];
         for (value, expected) in cases {
             let source = format!(
@@ -528,6 +549,77 @@ mod tests {
                 H(a)
                 }",
             ),
+            (
+                "for a in t.split(',') { g(a); }",
+                "for _, a := range strings.Split(t, \",\") {
+                G(a)
+                }",
+            ),
+            (
+                "for a in t.split(\", \") { g(a); }",
+                "for _, a := range strings.Split(t, \", \") {
+                G(a)
+                }",
+            ),
+            (
+                "for a in t.split(c) { g(a); }",
+                "for _, a := range strings.Split(t, string(c)) {
+                G(a)
+                }",
+            ),
+            (
+                "for a in t.split(\"\") { g(a); }",
+                "for _, a := range splitText(t, \"\") {
+                G(a)
+                }",
+            ),
+            (
+                "for a in t.split(&s) { g(a); }",
+                "for _, a := range splitText(t, s) {
+                G(a)
+                }",
+            ),
+            (
+                "for a in t.split(p) { g(a); }",
+                "for a := range valuesOf(splitFunc(t, isAnyOf(string(p)))) {
+                G(a)
+                }",
+            ),
+            (
+                "for a in t.split(|b| b == c) { g(a); }",
+                "for a := range valuesOf(splitFunc(t, func(b rune) bool { return b == c })) {
+                G(a)
+                }",
+            ),
+            (
+                "let mut a = t.split(char::is_whitespace); a.next();",
+                "var a Iterator[string] = splitFunc(t, func(value rune) bool { return isWhitespace(value) })
+                a.Next()",
+            ),
+            (
+                "let mut a = t.split(&s); a.next();",
+                "var a Iterator[string] = iterSlice(splitText(t, s))
+                a.Next()",
+            ),
+            (
+                "let a: Vec<&str> = t.split(c).collect();",
+                "var a []string = strings.Split(t, string(c))
+                _ = a",
+            ),
+            (
+                "let a: Vec<&str> = t.split(p).collect();",
+                "var a []string = collectIter(splitFunc(t, isAnyOf(string(p))))
+                _ = a",
+            ),
+            (
+                "let mut n = 1; h(t.split(|b| { n += 1; b == c }).map(|b| 1).sum()); h(n);",
+                "var n uint8 = 1
+                H(sumIter(mapIter(splitFunc(t, func(b rune) bool {
+                n = add(n, 1)
+                return b == c
+                }), func(b string) uint8 { return 1 })))
+                H(n)",
+            ),
             ("h(t.bytes().sum());", "H(sumIter(iterSlice([]uint8(t))))"),
             (
                 "let mut a = t.lines(); a.next();",
@@ -542,7 +634,7 @@ mod tests {
         ];
         for (body, expected) in cases {
             let source = format!(
-                "fn g(a: &str) {{}} fn h(a: u8) {{}} fn f(s: String, m: &mut String, t: &str) {{ {body} }}"
+                "fn g(a: &str) {{}} fn h(a: u8) {{}} fn f(s: String, m: &mut String, t: &str, c: char, p: &[char]) {{ {body} }}"
             );
             let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
             let package = format!("p{}", RandomState::new().hash_one("package"));

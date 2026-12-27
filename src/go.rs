@@ -620,6 +620,7 @@ pub(crate) enum StringsFunction {
     TrimRight,
     ReplaceAll,
     Fields,
+    Split,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -1334,7 +1335,8 @@ impl Callee {
                 | StringsFunction::TrimLeft
                 | StringsFunction::TrimRight
                 | StringsFunction::ReplaceAll
-                | StringsFunction::Fields,
+                | StringsFunction::Fields
+                | StringsFunction::Split,
             ) => false,
         }
     }
@@ -1405,6 +1407,7 @@ impl Callee {
                     StringsFunction::TrimRight => "TrimRight",
                     StringsFunction::ReplaceAll => "ReplaceAll",
                     StringsFunction::Fields => "Fields",
+                    StringsFunction::Split => "Split",
                 };
                 write!(f, "{}.{name}", Package::Strings)
             }
@@ -1500,9 +1503,10 @@ impl HelperName {
             HelperName::DebugFormat => "\nimport (\n\t\"cmp\"\n\t\"strings\"\n)\n",
             HelperName::DebugBool | HelperName::DebugInteger => "\nimport \"fmt\"\n",
             HelperName::DebugFloat => "\nimport (\n\t\"fmt\"\n\t\"math\"\n\t\"strings\"\n)\n",
-            HelperName::SplitOnceFunc | HelperName::RsplitOnceFunc | HelperName::TrimFunc => {
-                "\nimport (\n\t\"strings\"\n\t\"unicode/utf8\"\n)\n"
-            }
+            HelperName::SplitFunc
+            | HelperName::SplitOnceFunc
+            | HelperName::RsplitOnceFunc
+            | HelperName::TrimFunc => "\nimport (\n\t\"strings\"\n\t\"unicode/utf8\"\n)\n",
             HelperName::DebugString
             | HelperName::IsAnyOf
             | HelperName::SplitOnce
@@ -1521,6 +1525,7 @@ impl HelperName {
             | HelperName::EndsWithFunc
             | HelperName::StripPrefixFunc
             | HelperName::StripSuffixFunc => "\nimport \"unicode/utf8\"\n",
+            HelperName::SplitText => "\nimport (\n\t\"slices\"\n\t\"strings\"\n)\n",
             HelperName::RepeatText => "\nimport (\n\t\"math\"\n\t\"strings\"\n)\n",
             _ => "",
         }
@@ -2351,6 +2356,43 @@ impl HelperName {
 	}
 	_, size := utf8.DecodeRuneInString(text[index:])
 	return Some(Tuple2[string, string]{text[:index], text[index+size:]})
+}"#,
+            ),
+            HelperName::SplitText => (
+                "returns the parts of a text between the separators; an empty one is also at both ends.",
+                r#"(text, separator string) []string {
+	parts := strings.Split(text, separator)
+	if separator == "" {
+		return slices.Concat([]string{""}, parts, []string{""})
+	}
+	return parts
+}"#,
+            ),
+            HelperName::SplitFunc => (
+                "returns an iterator over the parts between the chars for which holds returns true, and asks it only up to the end of each part.",
+                r#"(text string, holds func(c rune) bool) Iterator[string] {
+	return &splitIter{rest: text, holds: holds}
+}
+
+type splitIter struct {
+	rest   string
+	holds  func(c rune) bool
+	isDone bool
+}
+
+func (it *splitIter) Next() Option[string] {
+	if it.isDone {
+		return None[string]()
+	}
+	part := it.rest
+	index := strings.IndexFunc(part, it.holds)
+	if index < 0 {
+		it.isDone = true
+		return Some(part)
+	}
+	_, size := utf8.DecodeRuneInString(part[index:])
+	it.rest = part[index+size:]
+	return Some(part[:index])
 }"#,
             ),
             HelperName::LinesOf => (
@@ -6428,6 +6470,8 @@ func F() {
             (HelperName::SplitOnceFunc, "splitOnceFunc"),
             (HelperName::RsplitOnceFunc, "rsplitOnceFunc"),
             (HelperName::LinesOf, "linesOf"),
+            (HelperName::SplitText, "splitText"),
+            (HelperName::SplitFunc, "splitFunc"),
             (HelperName::GetElement, "getElement"),
             (HelperName::LastElement, "lastElement"),
             (HelperName::ContainsElement, "containsElement"),
@@ -6588,6 +6632,14 @@ func F() {
             (HelperName::SplitOnce, "\nimport \"strings\"\n"),
             (HelperName::RsplitOnce, "\nimport \"strings\"\n"),
             (HelperName::LinesOf, "\nimport \"strings\"\n"),
+            (
+                HelperName::SplitText,
+                "\nimport (\n\t\"slices\"\n\t\"strings\"\n)\n",
+            ),
+            (
+                HelperName::SplitFunc,
+                "\nimport (\n\t\"strings\"\n\t\"unicode/utf8\"\n)\n",
+            ),
             (
                 HelperName::SplitOnceFunc,
                 "\nimport (\n\t\"strings\"\n\t\"unicode/utf8\"\n)\n",

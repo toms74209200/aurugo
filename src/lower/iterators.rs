@@ -349,6 +349,11 @@ mod tests {
                 true,
             ),
             ("for a in v.iter().map(|b| b + *r) { r = o; }", true),
+            ("for a in \"a\".split(|b| b as u8 == *r) { r = o; }", true),
+            (
+                "let mut a = \"a\".split(|b| b as u8 == *r); r = o; a.next();",
+                true,
+            ),
             (
                 "v.iter().map(|b| b).next(); let mut a = v.iter().map(|b| b + *r); r = o; a.next();",
                 true,

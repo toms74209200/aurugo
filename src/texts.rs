@@ -55,6 +55,19 @@ pub(crate) enum With {
     SplitOnce(End, By),
     TrimmedOf(Chars),
     TrimmedAt(End, By),
+    Split(Split),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum Split {
+    At(Separator),
+    By(Chars),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum Separator {
+    Text,
+    Character,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -103,6 +116,17 @@ impl From<Sought> for By {
     }
 }
 
+impl From<Sought> for Split {
+    fn from(sought: Sought) -> Self {
+        match sought {
+            Sought::Text => Split::At(Separator::Text),
+            Sought::Character => Split::At(Separator::Character),
+            Sought::Characters => Split::By(Chars::AnyOf),
+            Sought::Holding => Split::By(Chars::Holding),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) enum Searching {
     Contains,
@@ -135,6 +159,7 @@ impl Searching {
 pub(crate) enum Patterned {
     Searching(Searching, Returned),
     Replacing,
+    Splitting,
 }
 
 impl Patterned {
@@ -153,6 +178,7 @@ impl Patterned {
             "trim_start_matches" => (Searching::TrimmedAt(End::Start), Returned::Str),
             "trim_end_matches" => (Searching::TrimmedAt(End::End), Returned::Str),
             "replace" => return Some(Patterned::Replacing),
+            "split" => return Some(Patterned::Splitting),
             _ => return None,
         };
         Some(Patterned::Searching(searching, returned))
@@ -271,6 +297,19 @@ mod tests {
                 let found = searching.by(sought);
                 assert_eq!(found, Some(expected), "{searching:?} {sought:?}");
             }
+        }
+    }
+
+    #[test]
+    fn when_split_with_each_type_of_pattern_then_returns_what_cuts_the_text() {
+        let cases = [
+            (Sought::Text, Split::At(Separator::Text)),
+            (Sought::Character, Split::At(Separator::Character)),
+            (Sought::Characters, Split::By(Chars::AnyOf)),
+            (Sought::Holding, Split::By(Chars::Holding)),
+        ];
+        for (sought, expected) in cases {
+            assert_eq!(Split::from(sought), expected, "{sought:?}");
         }
     }
 

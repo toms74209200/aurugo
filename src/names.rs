@@ -324,6 +324,8 @@ names_of_go!(
         SplitOnceFunc "splitOnceFunc",
         RsplitOnceFunc "rsplitOnceFunc",
         LinesOf "linesOf",
+        SplitText "splitText",
+        SplitFunc "splitFunc",
         IsAnyOf "isAnyOf",
         GetElement "getElement",
         LastElement "lastElement",
@@ -517,6 +519,8 @@ impl HelperName {
             | HelperName::SplitOnceFunc
             | HelperName::RsplitOnceFunc
             | HelperName::LinesOf
+            | HelperName::SplitText
+            | HelperName::SplitFunc
             | HelperName::IsAnyOf
             | HelperName::GetElement
             | HelperName::LastElement
@@ -690,6 +694,8 @@ impl HelperName {
             | HelperName::SplitOnceFunc
             | HelperName::RsplitOnceFunc
             | HelperName::LinesOf
+            | HelperName::SplitText
+            | HelperName::SplitFunc
             | HelperName::IsAnyOf
             | HelperName::Sub
             | HelperName::Mul
