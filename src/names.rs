@@ -436,6 +436,10 @@ names_of_go!(
         FindIter "findIter",
         FindMapIter "findMapIter",
         PositionIter "positionIter",
+        MinIter "minIter",
+        MaxIter "maxIter",
+        MinByKeyIter "minByKeyIter",
+        MaxByKeyIter "maxByKeyIter",
         SumIter "sumIter",
         SumFloats "sumFloats",
         ProductIter "productIter",
@@ -664,6 +668,10 @@ impl HelperName {
             | HelperName::FindIter
             | HelperName::FindMapIter
             | HelperName::PositionIter
+            | HelperName::MinIter
+            | HelperName::MaxIter
+            | HelperName::MinByKeyIter
+            | HelperName::MaxByKeyIter
             | HelperName::SumFloats
             | HelperName::ProductFloats
             | HelperName::CollectIter => false,
@@ -899,6 +907,10 @@ impl HelperName {
             | HelperName::FindIter
             | HelperName::FindMapIter
             | HelperName::PositionIter
+            | HelperName::MinIter
+            | HelperName::MaxIter
+            | HelperName::MinByKeyIter
+            | HelperName::MaxByKeyIter
             | HelperName::SumFloats
             | HelperName::ProductFloats
             | HelperName::CollectIter

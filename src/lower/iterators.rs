@@ -2,7 +2,7 @@ use crate::go;
 use crate::lower::{Lifted, Lowering};
 use crate::method::Method;
 use crate::names::{ExportedName, HelperName};
-use crate::primitive::Derived;
+use crate::primitive::{Derived, Extreme};
 use crate::program::{
     Adapter, AdapterAlone, AdapterWith, Consumer, ConsumerAlone, ConsumerWith, ConsumerWithTwo,
     Expr, InTurn, Seeking, Total, Type,
@@ -96,6 +96,8 @@ impl Lowering<'_, '_> {
             }
             Method::Alone(ConsumerAlone::Count) => HelperName::CountIter,
             Method::Alone(ConsumerAlone::Last) => HelperName::LastIter,
+            Method::Alone(ConsumerAlone::Extreme(Extreme::Min)) => HelperName::MinIter,
+            Method::Alone(ConsumerAlone::Extreme(Extreme::Max)) => HelperName::MaxIter,
             Method::Alone(ConsumerAlone::Total(total)) => match (total, into) {
                 (Total::Sum, Type::Float(_)) => HelperName::SumFloats,
                 (Total::Sum, _) => HelperName::SumIter,
@@ -105,6 +107,8 @@ impl Lowering<'_, '_> {
             Method::Alone(ConsumerAlone::Collect) => HelperName::CollectIter,
             Method::With(ConsumerWith::Nth, _) => HelperName::NthIter,
             Method::With(ConsumerWith::ForEach, _) => HelperName::ForEachIter,
+            Method::With(ConsumerWith::ExtremeByKey(Extreme::Min), _) => HelperName::MinByKeyIter,
+            Method::With(ConsumerWith::ExtremeByKey(Extreme::Max), _) => HelperName::MaxByKeyIter,
             Method::With(ConsumerWith::Seeking(seeking), _) => match seeking {
                 Seeking::Any => HelperName::AnyIter,
                 Seeking::All => HelperName::AllIter,
@@ -246,6 +250,26 @@ mod tests {
             (
                 "let b = v.iter().position(|&a| a > n);",
                 "var b Option[uint] = positionIter(iterSlice(v), func(a uint8) bool { return a > n })
+                _ = b",
+            ),
+            (
+                "let b = v.iter().min();",
+                "var b Option[uint8] = minIter(iterSlice(v))
+                _ = b",
+            ),
+            (
+                "let b = s.chars().max();",
+                "var b Option[rune] = maxIter(iterChars(s))
+                _ = b",
+            ),
+            (
+                "let b = w.iter().min_by_key(|a| a.len());",
+                "var b Option[[]uint8] = minByKeyIter(iterSlice(w), func(a []uint8) uint { return uint(len(a)) })
+                _ = b",
+            ),
+            (
+                "let b = v.iter().copied().max_by_key(|a| *a / n);",
+                "var b Option[uint8] = maxByKeyIter(iterSlice(v), func(a uint8) uint8 { return div(a, n) })
                 _ = b",
             ),
             (
@@ -783,6 +807,16 @@ mod tests {
                 G(value, value2, n)",
             ),
             (
+                "h(n, v.iter().max_by_key(|a| { n += **a; n }), n);",
+                "var value uint8 = n
+                var iterator Iterator[uint8] = iterSlice(v)
+                var option Option[uint8] = maxByKeyIter(iterator, func(a uint8) uint8 {
+                n = add(n, a)
+                return n
+                })
+                H(value, option, n)",
+            ),
+            (
                 "g(1, v.iter().fold({ n += 1; n }, |a, _| a), 1);",
                 "var iterator Iterator[uint8] = iterSlice(v)
                 var value uint8
@@ -895,6 +929,11 @@ mod tests {
                 true,
             ),
             ("let a = v.iter().map(|b| b + *r); r = o; a.last();", true),
+            ("let a = v.iter().map(|b| b + *r); r = o; a.max();", true),
+            (
+                "let a = |b: &u8| *b + *r; r = o; v.iter().copied().min_by_key(a);",
+                true,
+            ),
             (
                 "v.iter().map(|b| b + *r).for_each({ r = o; |b| {} });",
                 true,

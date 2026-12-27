@@ -134,22 +134,49 @@ pub(crate) enum EndAskedTwice {
     ByAdvance,
     ByNthOfZero,
     ByNth,
-    ByFold,
-    ByNthOrFold,
+    ByFold(Skips),
+    ByNthOrFold(Skips),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum Skips {
+    BeforeTheFirst,
+    Later,
 }
 
 impl EndAskedTwice {
     fn or(self, other: Self) -> Self {
         match (self, other) {
-            (EndAskedTwice::Never, either) | (either, EndAskedTwice::Never) => either,
+            (EndAskedTwice::Never, either)
+            | (either, EndAskedTwice::Never)
+            | (either @ EndAskedTwice::ByNth, EndAskedTwice::ByNth) => either,
             (EndAskedTwice::ByAdvance, either) | (either, EndAskedTwice::ByAdvance) => either,
-            (EndAskedTwice::ByNthOrFold, _)
-            | (_, EndAskedTwice::ByNthOrFold)
-            | (EndAskedTwice::ByNth, EndAskedTwice::ByFold)
-            | (EndAskedTwice::ByFold, EndAskedTwice::ByNth) => EndAskedTwice::ByNthOrFold,
             (EndAskedTwice::ByNthOfZero, either) | (either, EndAskedTwice::ByNthOfZero) => either,
-            (EndAskedTwice::ByNth, EndAskedTwice::ByNth)
-            | (EndAskedTwice::ByFold, EndAskedTwice::ByFold) => self,
+            (EndAskedTwice::ByFold(first), EndAskedTwice::ByFold(second)) => {
+                EndAskedTwice::ByFold(first.max(second))
+            }
+            (EndAskedTwice::ByNth, EndAskedTwice::ByFold(skips))
+            | (EndAskedTwice::ByFold(skips), EndAskedTwice::ByNth)
+            | (EndAskedTwice::ByNthOrFold(skips), EndAskedTwice::ByNth)
+            | (EndAskedTwice::ByNth, EndAskedTwice::ByNthOrFold(skips)) => {
+                EndAskedTwice::ByNthOrFold(skips)
+            }
+            (EndAskedTwice::ByNthOrFold(first), EndAskedTwice::ByFold(second))
+            | (EndAskedTwice::ByFold(first), EndAskedTwice::ByNthOrFold(second))
+            | (EndAskedTwice::ByNthOrFold(first), EndAskedTwice::ByNthOrFold(second)) => {
+                EndAskedTwice::ByNthOrFold(first.max(second))
+            }
+        }
+    }
+
+    fn later(self) -> Self {
+        match self {
+            EndAskedTwice::ByFold(_) => EndAskedTwice::ByFold(Skips::Later),
+            EndAskedTwice::ByNthOrFold(_) => EndAskedTwice::ByNthOrFold(Skips::Later),
+            EndAskedTwice::Never
+            | EndAskedTwice::ByAdvance
+            | EndAskedTwice::ByNthOfZero
+            | EndAskedTwice::ByNth => self,
         }
     }
 
@@ -158,19 +185,19 @@ impl EndAskedTwice {
             EndAskedTwice::ByAdvance | EndAskedTwice::ByNth => EndAskedTwice::ByNthOfZero,
             EndAskedTwice::Never
             | EndAskedTwice::ByNthOfZero
-            | EndAskedTwice::ByFold
-            | EndAskedTwice::ByNthOrFold => self,
+            | EndAskedTwice::ByFold(_)
+            | EndAskedTwice::ByNthOrFold(_) => self,
         }
     }
 
     pub(crate) fn lent(self) -> Self {
         match self {
-            EndAskedTwice::ByFold => EndAskedTwice::ByNthOrFold,
+            EndAskedTwice::ByFold(skips) => EndAskedTwice::ByNthOrFold(skips),
             EndAskedTwice::Never
             | EndAskedTwice::ByAdvance
             | EndAskedTwice::ByNthOfZero
             | EndAskedTwice::ByNth
-            | EndAskedTwice::ByNthOrFold => self,
+            | EndAskedTwice::ByNthOrFold(_) => self,
         }
     }
 
@@ -182,8 +209,8 @@ impl EndAskedTwice {
                 EndAskedTwice::Never
                 | EndAskedTwice::ByAdvance
                 | EndAskedTwice::ByNth
-                | EndAskedTwice::ByFold
-                | EndAskedTwice::ByNthOrFold,
+                | EndAskedTwice::ByFold(_)
+                | EndAskedTwice::ByNthOrFold(_),
                 _,
             ) => self,
         }
@@ -194,7 +221,7 @@ impl EndAskedTwice {
             EndAskedTwice::ByAdvance | EndAskedTwice::ByNthOfZero | EndAskedTwice::ByNth => {
                 EndAskedTwice::ByNthOfZero
             }
-            EndAskedTwice::Never | EndAskedTwice::ByFold | EndAskedTwice::ByNthOrFold => {
+            EndAskedTwice::Never | EndAskedTwice::ByFold(_) | EndAskedTwice::ByNthOrFold(_) => {
                 EndAskedTwice::Never
             }
         })
@@ -206,7 +233,9 @@ impl EndAskedTwice {
             | EndAskedTwice::ByAdvance
             | EndAskedTwice::ByNthOfZero
             | EndAskedTwice::ByNth => EndAskedTwice::Never,
-            EndAskedTwice::ByFold | EndAskedTwice::ByNthOrFold => EndAskedTwice::ByNthOrFold,
+            EndAskedTwice::ByFold(skips) | EndAskedTwice::ByNthOrFold(skips) => {
+                EndAskedTwice::ByNthOrFold(skips)
+            }
         }
     }
 
@@ -219,10 +248,13 @@ impl EndAskedTwice {
             ) => self.or(EndAskedTwice::of(after, EndAskedTwice::ByAdvance)),
             (EndAskedTwice::ByNthOfZero, Passed::More) => EndAskedTwice::ByNthOfZero,
             (EndAskedTwice::ByNthOfZero, Passed::One | Passed::Unknown)
-            | (
-                EndAskedTwice::ByNth | EndAskedTwice::ByFold | EndAskedTwice::ByNthOrFold,
+            | (EndAskedTwice::ByNth, Passed::One | Passed::More | Passed::Unknown) => {
+                EndAskedTwice::ByFold(Skips::BeforeTheFirst)
+            }
+            (
+                EndAskedTwice::ByFold(skips) | EndAskedTwice::ByNthOrFold(skips),
                 Passed::One | Passed::More | Passed::Unknown,
-            ) => EndAskedTwice::ByFold,
+            ) => EndAskedTwice::ByFold(skips),
         }
     }
 
@@ -232,14 +264,14 @@ impl EndAskedTwice {
             EndAskedTwice::Never
             | EndAskedTwice::ByAdvance
             | EndAskedTwice::ByNth
-            | EndAskedTwice::ByFold
-            | EndAskedTwice::ByNthOrFold => second,
+            | EndAskedTwice::ByFold(_)
+            | EndAskedTwice::ByNthOrFold(_) => second.later(),
         })
     }
 
     pub(crate) fn flattened(self, after: AfterEnd, inner: Self) -> Self {
         let itself = EndAskedTwice::of(after, EndAskedTwice::ByNthOfZero);
-        itself.or(self.stepped()).or(inner.advanced())
+        itself.or(self.stepped()).or(inner.advanced().later())
     }
 
     fn of(after: AfterEnd, heard: Self) -> Self {
@@ -257,12 +289,16 @@ impl EndAskedTwice {
     pub(crate) fn refused(self, asks: Asks) -> Option<&'static str> {
         match (self, asks) {
             (
-                EndAskedTwice::ByNth | EndAskedTwice::ByNthOrFold,
+                EndAskedTwice::ByNth | EndAskedTwice::ByNthOrFold(_),
                 Asks::Skipping(Passed::One | Passed::More | Passed::Unknown) | Asks::ByNumber(_),
             )
             | (
-                EndAskedTwice::ByFold | EndAskedTwice::ByNthOrFold,
+                EndAskedTwice::ByFold(_) | EndAskedTwice::ByNthOrFold(_),
                 Asks::AtOnce | Asks::Counting | Asks::ByNumber(_),
+            )
+            | (
+                EndAskedTwice::ByFold(Skips::Later) | EndAskedTwice::ByNthOrFold(Skips::Later),
+                Asks::NextThenAtOnce,
             )
             | (EndAskedTwice::ByNthOfZero, Asks::ByNumber(Passed::Nothing | Passed::Unknown)) => {
                 Some("zip or map_while that is asked at its end twice by")
@@ -272,13 +308,19 @@ impl EndAskedTwice {
             | (
                 EndAskedTwice::ByNthOfZero,
                 Asks::AtOnce
+                | Asks::NextThenAtOnce
                 | Asks::Counting
                 | Asks::Skipping(Passed::One | Passed::More | Passed::Unknown)
                 | Asks::ByNumber(Passed::One | Passed::More),
             )
-            | (EndAskedTwice::ByNth, Asks::AtOnce | Asks::Counting)
+            | (EndAskedTwice::ByNth, Asks::AtOnce | Asks::NextThenAtOnce | Asks::Counting)
             | (
-                EndAskedTwice::ByFold,
+                EndAskedTwice::ByFold(Skips::BeforeTheFirst)
+                | EndAskedTwice::ByNthOrFold(Skips::BeforeTheFirst),
+                Asks::NextThenAtOnce,
+            )
+            | (
+                EndAskedTwice::ByFold(_),
                 Asks::Skipping(Passed::One | Passed::More | Passed::Unknown),
             ) => None,
         }
@@ -308,19 +350,28 @@ impl Lender {
                 Asks::InSteps
                 | Asks::Again
                 | Asks::AtOnce
+                | Asks::NextThenAtOnce
                 | Asks::Counting
                 | Asks::Skipping(_)
                 | Asks::ByNumber(_),
             ) => Some("&mut of a skip or take over a zip or map_while before"),
             (
                 Lender::Counting,
-                Asks::AtOnce | Asks::Counting | Asks::Skipping(_) | Asks::ByNumber(_),
+                Asks::AtOnce
+                | Asks::NextThenAtOnce
+                | Asks::Counting
+                | Asks::Skipping(_)
+                | Asks::ByNumber(_),
             ) => Some("&mut of a take or enumerate over a zip or map_while before"),
             (Lender::Alike | Lender::Counting, Asks::Again) => after.refused_again(),
             (Lender::Alike | Lender::Counting, Asks::InSteps)
             | (
                 Lender::Alike,
-                Asks::AtOnce | Asks::Counting | Asks::Skipping(_) | Asks::ByNumber(_),
+                Asks::AtOnce
+                | Asks::NextThenAtOnce
+                | Asks::Counting
+                | Asks::Skipping(_)
+                | Asks::ByNumber(_),
             ) => None,
         }
     }
@@ -545,6 +596,9 @@ mod tests {
             ),
             ("w.take(2)", "i\n.count();", None),
             ("w.take(2)", "i\n.last();", None),
+            ("w.take(2)", "i.map(|x| x)\n.max();", None),
+            ("w.take(2)", "(&mut i)\n.max();", Some((counting, "max"))),
+            ("w.skip(2)", "(&mut i)\n.min();", Some((unequal, "min"))),
             ("w.take(2)", "i\n.for_each(|x| {});", None),
             ("w.take(2)", "i\n.fold(1, |a, x| a);", None),
             (
@@ -669,6 +723,7 @@ mod tests {
     fn when_resolve_with_flat_map_or_skip_over_zip_then_returns_error_if_rust_asks_for_the_end_twice()
      {
         let by_fold = Some("sum");
+        let by_max = Some("max");
         let by_skip = Some("skip");
         let by_nth = Some("nth");
         let cases = [
@@ -801,6 +856,28 @@ mod tests {
             ),
             ("w.flat_map(|x| F).skip(1)\n.sum::<u8>()", by_fold),
             ("w.flat_map(|x| F.skip(1))\n.sum::<u8>()", by_fold),
+            ("F.skip(1)\n.max()", None),
+            ("F.skip(1)\n.min_by_key(|x| *x)", None),
+            ("F.skip(1).skip(1)\n.max()", None),
+            ("F.skip(1).map(|x| 1)\n.skip(0).max()", None),
+            ("F.skip(1).chain(v)\n.max()", None),
+            ("F.skip(1).flat_map(|x| Some(x))\n.max()", None),
+            ("F\n.max()", None),
+            ("v.into_iter().chain(F)\n.max()", None),
+            ("{ let mut i = F.skip(1); i.by_ref()\n.max() }", None),
+            ("v.into_iter().chain(F.skip(1))\n.max()", by_max),
+            ("v.into_iter().chain(F.skip(1)).map(|x| 1)\n.max()", by_max),
+            ("v.into_iter().chain(F.skip(1).map(|x| x))\n.max()", by_max),
+            ("F.skip(1).map(|x| x).chain(F.skip(1))\n.max()", by_max),
+            ("F.skip(1).map(|x| x).chain(v)\n.max()", None),
+            (
+                "v.into_iter().chain(F.skip(1).chain(a.iter().copied()))\n.max()",
+                by_max,
+            ),
+            ("v.into_iter().chain(F.skip(1)).skip(1)\n.max()", by_max),
+            ("w.flat_map(|x| F.skip(1))\n.max()", by_max),
+            ("w.flat_map(|x| F.skip(1)).skip(1)\n.max()", by_max),
+            ("F.skip(1).chain(F.skip(1)).map(|x| 1)\n.max()", by_max),
             (
                 "Z.map(|x| vec![x.0]).flatten().skip(1)\n.sum::<u8>()",
                 by_fold,

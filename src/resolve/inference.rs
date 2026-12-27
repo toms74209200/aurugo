@@ -290,6 +290,7 @@ struct Inference<'a> {
     unknowns: Unknowns<'a>,
     clones_run: Vec<CloneRun>,
     obligations: Vec<Obligation>,
+    totally_ordered: Vec<(usize, Inferred)>,
     casts: Vec<Cast>,
     defaults: Vec<Defaulted>,
     reserved: Vec<(usize, Inferred)>,
@@ -451,6 +452,7 @@ pub(super) fn function<'a>(
         unknowns,
         clones_run: Vec::new(),
         obligations: Vec::new(),
+        totally_ordered: Vec::new(),
         casts: Vec::new(),
         defaults: Vec::new(),
         reserved: Vec::new(),
@@ -524,6 +526,12 @@ pub(super) fn function<'a>(
                 let misfit = context.misfit(&parameter.constraint, &solution.ty(argument))?;
                 Some(misfit.at(mention.line))
             })
+        })
+    });
+    let misfit = misfit.or_else(|| {
+        inference.totally_ordered.iter().find_map(|(line, ty)| {
+            let misfit = context.without_total_order(&solution.ty(*ty))?;
+            Some(misfit.at(*line))
         })
     });
     if let Some(misfit) = misfit {

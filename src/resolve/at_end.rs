@@ -16,6 +16,7 @@ pub(crate) enum Asks {
     InSteps,
     Again,
     AtOnce,
+    NextThenAtOnce,
     Counting,
     Skipping(Passed),
     ByNumber(Passed),
