@@ -1,0 +1,1 @@
+line 4: unsupported: flat_map or flatten below a take that may give no values before `skip`
