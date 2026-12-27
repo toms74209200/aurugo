@@ -141,11 +141,14 @@ impl Checker {
     }
 
     pub fn unit(&self, node: &Node) -> Tally {
-        let of_node = self.checked(node).unwrap_or_else(|unread| Tally {
-            unread: vec![unread],
-            ..Tally::default()
-        });
-        if node.depth < SPLIT || node.depth >= self.listing.depth {
+        let of_node = match node.depth < self.listing.shortest {
+            true => Tally::default(),
+            false => self.checked(node).unwrap_or_else(|unread| Tally {
+                unread: vec![unread],
+                ..Tally::default()
+            }),
+        };
+        if node.depth < SPLIT || node.depth >= self.listing.longest {
             return of_node;
         }
         let longer = self.longer(node).into_iter();

@@ -20,8 +20,9 @@ set -u
 # are refused too, as aurugo reads a program from its start.
 #
 # Without arguments it runs what CI does. A deeper run takes no limits of time and memory:
-# test-chains.sh all 3 32 lists all adapters up to 3 in a row, with 32 inputs for each chain
-[ $# -eq 0 ] || [ $# -eq 3 ] || { echo "usage: test-chains.sh [(few | all) <depth from 2 to 8> <inputs from 1>]" >&2; exit 2; }
+# test-chains.sh all 0 3 32 lists all adapters, from none to 3 in a row, with 32 inputs for each
+# chain. The second listing of CI starts at 3, as the first one has every shorter chain of it.
+[ $# -eq 0 ] || [ $# -eq 4 ] || { echo "usage: test-chains.sh [(few | all) <shortest> <longest from 2 to 8> <inputs from 1>]" >&2; exit 2; }
 root=$(git rev-parse --show-toplevel) || exit 2
 cd "$root" || exit 2
 source scripts/programs.sh || exit 2
@@ -31,12 +32,12 @@ work=$(mktemp -d) || exit 2
 trap 'rm -rf "$work"' EXIT
 trap 'exit 2' INT TERM
 take target/release/examples/chains
-if [ $# -eq 3 ]; then
+if [ $# -eq 4 ]; then
 	"$work/chains" "$@"
 	exit
 fi
 result=0
-for listing in "all 2 32" "few 3 32"; do
+for listing in "all 0 2 32" "few 3 3 32"; do
 	read -ra listing <<<"$listing"
 	limited "$work/chains" "${listing[@]}"
 	status=$?
