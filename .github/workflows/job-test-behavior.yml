@@ -17,5 +17,7 @@ jobs:
         run: scripts/test-behavior.sh
       - name: Compare random programs with rustc
         run: scripts/test-random.sh
+      - name: Compare chains of iterators with the library
+        run: scripts/test-chains.sh
       - name: Check the command line
         run: scripts/test-cli.sh
