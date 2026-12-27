@@ -666,7 +666,8 @@ mod tests {
     }
 
     #[test]
-    fn when_resolve_with_skip_over_flat_map_then_returns_error_if_rust_asks_for_the_end_twice() {
+    fn when_resolve_with_flat_map_or_skip_over_zip_then_returns_error_if_rust_asks_for_the_end_twice()
+     {
         let by_fold = Some("sum");
         let by_skip = Some("skip");
         let by_nth = Some("nth");
