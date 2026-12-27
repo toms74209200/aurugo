@@ -134,8 +134,7 @@ impl Inference<'_> {
         let bool = Some(Inferred::Value(Value::Bool));
         let slots = self.unknowns.function(line, vec![character], bool);
         let function = Inferred::Value(Value::Function(slots, Effect::Nothing));
-        let expected = self.unknowns.open_or_function(line, slots);
-        let argument = self.typed(source, expected)?;
+        let argument = self.value_or_function(source, slots)?;
         let is_mutable = self.is_mutable(argument.ty);
         let (sought, kind) = match self.unknowns.behind(argument.ty) {
             (0, Value::Char) => (Sought::Character, shown(argument)),
@@ -299,6 +298,27 @@ mod tests {
             "&if b { pick(&o) } else { o }",
             "&if b { pick(&o) } else { Default::default() }",
             "if b { same(p) } else { p }",
+            "&*o",
+            "&*t",
+            "&*s",
+            "&*p",
+            "&*v",
+            "&*x",
+            "&**y",
+            "&*m",
+            "(&*o)",
+            "&(*o)",
+            "{ &*o }",
+            "if b { &*o } else { t }",
+            "match b { true => &*p, false => &v[1..] }",
+            "loop { break &*o; }",
+            "if b { t } else { &*y }",
+            "if b { &*y } else { &o }",
+            "match c { 'a' => K, 'b' => &*y, _ => &*y }",
+            "match b { true => &*y, false => t }",
+            "&o[1..]",
+            "&(*o)[..1]",
+            "&p[1..]",
             "\"a\"",
             "t",
             "s",
@@ -324,8 +344,8 @@ mod tests {
         ];
         for pattern in patterns {
             let source = format!(
-                "const C: char = 'a'; fn holds(a: char) -> bool {{ true }} fn pick<T: Clone>(a: &T) -> T {{ a.clone() }} fn same<T>(a: T) -> T {{ a }}
-                fn f(s: &String, t: &str, o: String, c: char, p: &[char], v: Vec<char>, b: bool, q: &[&str], h: impl Fn(char) -> bool) -> bool {{ t.contains({pattern}) }}"
+                "const C: char = 'a'; const K: &str = \"k\"; fn holds(a: char) -> bool {{ true }} fn pick<T: Clone>(a: &T) -> T {{ a.clone() }} fn same<T>(a: T) -> T {{ a }}
+                fn f(s: &String, t: &str, o: String, c: char, p: &[char], v: Vec<char>, b: bool, q: &[&str], x: Box<String>, y: &Box<String>, m: &mut String, h: impl Fn(char) -> bool) -> bool {{ t.contains({pattern}) }}"
             );
             let program = resolve(&parse(0, &source).unwrap().items.into());
             assert!(program.is_ok(), "{pattern}: {program:?}");
@@ -352,10 +372,12 @@ mod tests {
             "'a'); z.iter().filter(|u| t.contains(u)",
             "loop { break |a: u8| true }",
             "{ let g = |a: u8| true; g }",
+            "&*y",
+            "if b { &*y } else { c }",
         ];
         for pattern in patterns {
             let source = format!(
-                "fn f(t: &str, mut o: String, p: &[char], v: Vec<char>, n: &[u8], m: &mut [char], r: &[&String], w: &[&[char]], z: &[&str]) {{ t.contains(\n{pattern}); }}"
+                "fn f(t: &str, mut o: String, p: &[char], v: Vec<char>, n: &[u8], m: &mut [char], r: &[&String], w: &[&[char]], z: &[&str], y: &Box<String>, b: bool, c: char) {{ t.contains(\n{pattern}); }}"
             );
             let reason = Reason::Types;
             let expected = Err(Error { line: 2, reason });

@@ -53,8 +53,8 @@ use crate::resolve::names::{
     BlockNames, FreeConstant, FreeFunction, LibraryFunction, NamedItem, Namespace, Scope,
 };
 use crate::resolve::unknowns::{
-    Demand, Inferred, Mismatch, Origin, Slot, Slots, TupleSlots, Unknown, Unknowns, Unsolved,
-    Value, Within,
+    Demand, FunctionSlots, Inferred, Mismatch, Origin, Slot, Slots, TupleSlots, Unknown, Unknowns,
+    Unsolved, Value, Within,
 };
 use crate::resolve::{
     Associated, Belonging, CalledFunction, Conversion, Declaration, DeclaredFunction, Field,
@@ -1256,6 +1256,15 @@ impl<'a> Inference<'a> {
         Ok(expr)
     }
 
+    fn value_or_function(
+        &mut self,
+        source: &syntax::Expr,
+        function: FunctionSlots,
+    ) -> Result<OpenExpr, Error> {
+        let expected = self.unknowns.open_or_function(source.line, function);
+        self.typed(source, expected)
+    }
+
     fn fields<'d>(
         &mut self,
         declared: &'d [OpenField],
@@ -2026,10 +2035,9 @@ impl<'a> Inference<'a> {
             }
             syntax::Kind::Borrow(operand) => {
                 let function = self.unknowns.expected_function(expected);
-                let function = function.map(|slots| self.unknowns.open_or_function(line, slots));
                 let expected = match expected.map(|ty| self.unknowns.found(ty)) {
                     Some(Inferred::Reference(to)) => self.unknowns.sized(to),
-                    _ => function,
+                    _ => None,
                 };
                 let operand = match &operand.kind {
                     syntax::Kind::Dereference(inside) => {
@@ -2043,11 +2051,11 @@ impl<'a> Inference<'a> {
                         let operand = self.dereferenced(line, inside)?;
                         self.as_expected(line, operand, expected)?
                     }
-                    _ => self.expr(operand, expected)?,
+                    _ => match function {
+                        Some(function) => self.value_or_function(operand, function)?,
+                        None => self.expr(operand, expected)?,
+                    },
                 };
-                if let Some(function) = function {
-                    self.coerce(line, operand.ty, function)?;
-                }
                 self.asked(Postponed::Borrow {
                     line,
                     operand: operand.ty,
