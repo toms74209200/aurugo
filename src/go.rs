@@ -3303,6 +3303,111 @@ func (it filteredIter[T]) Next() Option[T] {
 	return next
 }"#,
             ),
+            HelperName::FilterMapIter => (
+                "returns an iterator over what the function makes of the values, without each None.",
+                r#"[T, U any](it Iterator[T], change func(T) Option[U]) Iterator[U] {
+	return filterMappedIter[T, U]{source: it, change: change}
+}
+
+type filterMappedIter[T, U any] struct {
+	source Iterator[T]
+	change func(T) Option[U]
+}
+
+func (it filterMappedIter[T, U]) Next() Option[U] {
+	for next := it.source.Next(); next.some; next = it.source.Next() {
+		if changed := it.change(next.value); changed.some {
+			return changed
+		}
+	}
+	return None[U]()
+}"#,
+            ),
+            HelperName::SkipWhileIter => (
+                "returns an iterator from the first value for which the function does not hold.",
+                r#"[T any](it Iterator[T], holds func(T) bool) Iterator[T] {
+	return &skippedWhileIter[T]{source: it, holds: holds}
+}
+
+type skippedWhileIter[T any] struct {
+	source  Iterator[T]
+	holds   func(T) bool
+	started bool
+}
+
+func (it *skippedWhileIter[T]) Next() Option[T] {
+	next := it.source.Next()
+	for !it.started && next.some {
+		if !it.holds(next.value) {
+			it.started = true
+			break
+		}
+		next = it.source.Next()
+	}
+	return next
+}"#,
+            ),
+            HelperName::TakeWhileIter => (
+                "returns an iterator that ends at the first value for which the function does not hold.",
+                r#"[T any](it Iterator[T], holds func(T) bool) Iterator[T] {
+	return &takenWhileIter[T]{source: it, holds: holds}
+}
+
+type takenWhileIter[T any] struct {
+	source Iterator[T]
+	holds  func(T) bool
+	ended  bool
+}
+
+func (it *takenWhileIter[T]) Next() Option[T] {
+	if it.ended {
+		return None[T]()
+	}
+	next := it.source.Next()
+	if next.some && !it.holds(next.value) {
+		it.ended = true
+		return None[T]()
+	}
+	return next
+}"#,
+            ),
+            HelperName::MapWhileIter => (
+                "returns an iterator over what the function makes of each value, which gives None where the function does.",
+                r#"[T, U any](it Iterator[T], change func(T) Option[U]) Iterator[U] {
+	return mappedWhileIter[T, U]{source: it, change: change}
+}
+
+type mappedWhileIter[T, U any] struct {
+	source Iterator[T]
+	change func(T) Option[U]
+}
+
+func (it mappedWhileIter[T, U]) Next() Option[U] {
+	if next := it.source.Next(); next.some {
+		return it.change(next.value)
+	}
+	return None[U]()
+}"#,
+            ),
+            HelperName::InspectIter => (
+                "returns an iterator over the values, which shows each to the function when asked for it.",
+                r#"[T any](it Iterator[T], look func(T)) Iterator[T] {
+	return inspectedIter[T]{source: it, look: look}
+}
+
+type inspectedIter[T any] struct {
+	source Iterator[T]
+	look   func(T)
+}
+
+func (it inspectedIter[T]) Next() Option[T] {
+	next := it.source.Next()
+	if next.some {
+		it.look(next.value)
+	}
+	return next
+}"#,
+            ),
             HelperName::EnumerateIter => (
                 "returns an iterator over the values, each with its number from 0.",
                 r#"[T any](it Iterator[T]) Iterator[Tuple2[uint, T]] {
@@ -3432,6 +3537,70 @@ func (it *takenIter[T]) Next() Option[T] {
 	}
 	it.count--
 	return it.source.Next()
+}"#,
+            ),
+            HelperName::FlattenIter => (
+                "returns an iterator over the values of each iterator in turn.",
+                r#"[T any](it Iterator[Iterator[T]]) Iterator[T] {
+	return &flattenedIter[T]{source: it}
+}
+
+type flattenedIter[T any] struct {
+	source  Iterator[Iterator[T]]
+	current Iterator[T]
+}
+
+func (it *flattenedIter[T]) Next() Option[T] {
+	for {
+		if it.current != nil {
+			if next := it.current.Next(); next.some {
+				return next
+			}
+			it.current = nil
+		}
+		following := it.source.Next()
+		if !following.some {
+			return None[T]()
+		}
+		it.current = following.value
+	}
+}"#,
+            ),
+            HelperName::IterOption => (
+                "returns an iterator over the value of an Option, if it has one.",
+                r#"[T any](option Option[T]) Iterator[T] {
+	return &optionIter[T]{rest: option}
+}
+
+type optionIter[T any] struct {
+	rest Option[T]
+}
+
+func (it *optionIter[T]) Next() Option[T] {
+	next := it.rest
+	it.rest = None[T]()
+	return next
+}"#,
+            ),
+            HelperName::FuseIter => (
+                "returns an iterator over the values up to the first end, which is not asked again after it.",
+                r#"[T any](it Iterator[T]) Iterator[T] {
+	return &fusedIter[T]{source: it}
+}
+
+type fusedIter[T any] struct {
+	source Iterator[T]
+}
+
+func (it *fusedIter[T]) Next() Option[T] {
+	if it.source == nil {
+		return None[T]()
+	}
+	next := it.source.Next()
+	if !next.some {
+		it.source = nil
+	}
+	return next
 }"#,
             ),
             HelperName::SumIter => (
@@ -6765,6 +6934,11 @@ func F() {
             (HelperName::IterSlice, "iterSlice"),
             (HelperName::MapIter, "mapIter"),
             (HelperName::FilterIter, "filterIter"),
+            (HelperName::FilterMapIter, "filterMapIter"),
+            (HelperName::SkipWhileIter, "skipWhileIter"),
+            (HelperName::TakeWhileIter, "takeWhileIter"),
+            (HelperName::MapWhileIter, "mapWhileIter"),
+            (HelperName::InspectIter, "inspectIter"),
             (HelperName::EnumerateIter, "enumerateIter"),
             (HelperName::ZipIter, "zipIter"),
             (HelperName::ZipIndexed, "zipIndexed"),
@@ -6772,6 +6946,9 @@ func F() {
             (HelperName::ChainIter, "chainIter"),
             (HelperName::SkipIter, "skipIter"),
             (HelperName::TakeIter, "takeIter"),
+            (HelperName::FlattenIter, "flattenIter"),
+            (HelperName::IterOption, "iterOption"),
+            (HelperName::FuseIter, "fuseIter"),
             (HelperName::SumIter, "sumIter"),
             (HelperName::CollectIter, "collectIter"),
             (HelperName::IsAlphabetic, "isAlphabetic"),

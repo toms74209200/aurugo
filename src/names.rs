@@ -414,6 +414,11 @@ names_of_go!(
         IterCharIndices "iterCharIndices",
         MapIter "mapIter",
         FilterIter "filterIter",
+        FilterMapIter "filterMapIter",
+        SkipWhileIter "skipWhileIter",
+        TakeWhileIter "takeWhileIter",
+        MapWhileIter "mapWhileIter",
+        InspectIter "inspectIter",
         EnumerateIter "enumerateIter",
         ZipIter "zipIter",
         ZipIndexed "zipIndexed",
@@ -422,6 +427,9 @@ names_of_go!(
         SkipIter "skipIter",
         TakeIter "takeIter",
         SumIter "sumIter",
+        FlattenIter "flattenIter",
+        IterOption "iterOption",
+        FuseIter "fuseIter",
         CollectIter "collectIter",
     }
 );
@@ -617,6 +625,11 @@ impl HelperName {
             | HelperName::IterCharIndices
             | HelperName::MapIter
             | HelperName::FilterIter
+            | HelperName::FilterMapIter
+            | HelperName::SkipWhileIter
+            | HelperName::TakeWhileIter
+            | HelperName::MapWhileIter
+            | HelperName::InspectIter
             | HelperName::EnumerateIter
             | HelperName::ZipIter
             | HelperName::ZipIndexed
@@ -624,6 +637,9 @@ impl HelperName {
             | HelperName::ChainIter
             | HelperName::SkipIter
             | HelperName::TakeIter
+            | HelperName::FlattenIter
+            | HelperName::IterOption
+            | HelperName::FuseIter
             | HelperName::CollectIter => false,
         }
     }
@@ -831,12 +847,20 @@ impl HelperName {
             | HelperName::IterCharIndices
             | HelperName::MapIter
             | HelperName::FilterIter
+            | HelperName::FilterMapIter
+            | HelperName::SkipWhileIter
+            | HelperName::TakeWhileIter
+            | HelperName::MapWhileIter
+            | HelperName::InspectIter
             | HelperName::EnumerateIter
             | HelperName::ZipIter
             | HelperName::LenOf
             | HelperName::ChainIter
             | HelperName::SkipIter
             | HelperName::TakeIter
+            | HelperName::FlattenIter
+            | HelperName::IterOption
+            | HelperName::FuseIter
             | HelperName::SumIter
             | HelperName::CollectIter
             | HelperName::EscapedRunes => &[],

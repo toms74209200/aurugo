@@ -1,1 +1,1 @@
-line 3: unsupported: iterator inside `map`
+line 3: unsupported: iterator inside `for`

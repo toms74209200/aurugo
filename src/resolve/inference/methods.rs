@@ -13,7 +13,7 @@ use crate::program::{
 };
 use crate::resolve::generics::LibraryTrait;
 use crate::resolve::inference::fitting::Fit;
-use crate::resolve::inference::iterators::Asked;
+use crate::resolve::inference::iterators::Unasked;
 use crate::resolve::inference::postponed::Postponed;
 use crate::resolve::inference::references::{Holding, OpenKind, kept};
 use crate::resolve::inference::statements::{End, Evaluated};
@@ -172,6 +172,14 @@ impl<'a> Inference<'a> {
                 Ok(borrowed.into())
             });
         }
+        if let (Value::Iterator(..), "by_ref", [], []) =
+            (steps.value, name, written_types, arguments)
+        {
+            let iterator = self.innermost(receiver.itself());
+            return self.on(line, iterator, |inference, iterator| {
+                Ok(inference.borrow((line, name), iterator)?.into())
+            });
+        }
         let written = self.method_by_name(line, &steps, name)?;
         let character = match self.unknowns.found(Inferred::Value(steps.value)) {
             Inferred::Value(Value::Char) => Some(CharOrByte::Char),
@@ -270,13 +278,10 @@ impl<'a> Inference<'a> {
                 return Err(unsupported("method of a value without a known type"));
             }
             (Value::Iterator(item, running), _, _) => {
-                let asking = running.asking.through(&layers);
-                let iterator = Asked {
-                    iterator: receiver,
-                    item,
-                    asking,
-                };
-                let called = self.method_of_iterator(method, iterator, arguments, expected)?;
+                let unasked = Unasked::through(&layers, running.asking);
+                let iterator = (receiver, item);
+                let called =
+                    self.method_of_iterator(method, iterator, unasked, arguments, expected)?;
                 return Ok(called.into());
             }
             (_, "clone", []) => return Ok(self.cloned(line, receiver).into()),

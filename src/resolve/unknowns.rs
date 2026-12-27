@@ -7,6 +7,7 @@ use crate::at_least_one::AtLeastOne;
 use crate::primitive::{Ability, Float, Integer};
 use crate::program::{Constraint, Effect, ParameterId, TooManyParts, TraitId, Type, TypeId};
 use crate::resolve::WrittenParameter;
+use crate::resolve::after_end::{AfterEnd, Lender};
 use crate::resolve::generics::{BoundedParameter, Of};
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -134,10 +135,19 @@ pub(crate) enum Ran {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum Fused {
+    ByType,
+    Never,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct Asking {
     pub(crate) way: Way,
     pub(crate) for_each: Ran,
     pub(crate) for_skipped: Ran,
+    pub(crate) after: AfterEnd,
+    pub(crate) lender: Lender,
+    pub(crate) fused: Fused,
 }
 
 impl From<Way> for Asking {
@@ -146,18 +156,10 @@ impl From<Way> for Asking {
             way,
             for_each: Ran::Nothing,
             for_skipped: Ran::Nothing,
+            after: AfterEnd::Unheard,
+            lender: Lender::Alike,
+            fused: Fused::ByType,
         }
-    }
-}
-
-impl Asking {
-    pub(crate) fn through(self, layers: &[Inferred]) -> Self {
-        let mut layers = layers.iter();
-        let way = match layers.any(|layer| matches!(layer, Inferred::MutableReference(_))) {
-            true => self.way.min(Way::Borrowed),
-            false => self.way,
-        };
-        Asking { way, ..self }
     }
 }
 
@@ -832,10 +834,13 @@ impl<'a> Unknowns<'a> {
                 Type::Function { .. } if !["let", "_", "&"].contains(&origin.of) => {
                     Err(Unsolved::Closure(origin))
                 }
-                Type::Iterator(..) if !["let", "_", "&mut"].contains(&origin.of) => {
+                Type::Iterator(..)
+                    if !["let", "_", "&mut", "|..|", "map", "flat_map", "Iterator"]
+                        .contains(&origin.of) =>
+                {
                     Err(Unsolved::Iterator(origin))
                 }
-                Type::MutableReference(_) if !["let", "_", "|..|"].contains(&origin.of) => {
+                Type::MutableReference(_) if !["let", "_", "|..|", "call"].contains(&origin.of) => {
                     Err(Unsolved::MutableReference(origin))
                 }
                 _ => Ok(ty),

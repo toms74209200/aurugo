@@ -11,7 +11,7 @@ use crate::resolve::inference::statements::Evaluated;
 use crate::resolve::inference::unsettled::Unsettled;
 use crate::resolve::inference::{Inference, OpenExpr};
 use crate::resolve::names::Namespace;
-use crate::resolve::unknowns::{FunctionSlots, Identity, Inferred, Unknown, Value};
+use crate::resolve::unknowns::{FunctionSlots, Identity, Inferred, Origin, Unknown, Value};
 use crate::syntax::{self, Capturing};
 
 #[derive(Clone, Copy)]
@@ -117,7 +117,10 @@ impl Inference<'_> {
         let arguments = arguments.map(|(argument, ty)| self.typed(argument, ty));
         let arguments: Vec<OpenExpr> = arguments.collect::<Result<_, _>>()?;
         self.uses.push(callee.ty);
-        let result = slots.result.map(open);
+        let result = slots.result.map(|result| {
+            let origin = Origin { line, of: "call" };
+            open(self.unknowns.slot(origin, Some(open(result))))
+        });
         let check = match result.map(|ty| self.unknowns.found(ty)) {
             Some(Inferred::MutableReference(_)) => Self::leaving,
             _ => Self::staying,
