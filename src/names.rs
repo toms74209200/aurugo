@@ -411,6 +411,7 @@ names_of_go!(
         ProgramArgs "programArgs",
         IterSlice "iterSlice",
         IterChars "iterChars",
+        IterCharIndices "iterCharIndices",
         MapIter "mapIter",
         FilterIter "filterIter",
         SumIter "sumIter",
@@ -606,6 +607,7 @@ impl HelperName {
             | HelperName::ProgramArgs
             | HelperName::IterSlice
             | HelperName::IterChars
+            | HelperName::IterCharIndices
             | HelperName::MapIter
             | HelperName::FilterIter
             | HelperName::CollectIter => false,
@@ -811,6 +813,7 @@ impl HelperName {
             | HelperName::ValuesOf
             | HelperName::IterSlice
             | HelperName::IterChars
+            | HelperName::IterCharIndices
             | HelperName::MapIter
             | HelperName::FilterIter
             | HelperName::SumIter

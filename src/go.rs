@@ -1520,6 +1520,7 @@ impl HelperName {
             }
             HelperName::IsCharBoundary
             | HelperName::IterChars
+            | HelperName::IterCharIndices
             | HelperName::PopChar
             | HelperName::RemoveChar
             | HelperName::StartsWithFunc
@@ -3207,6 +3208,27 @@ func (it *charsIter) Next() Option[rune] {
 	next, size := utf8.DecodeRuneInString(it.rest)
 	it.rest = it.rest[size:]
 	return Some(next)
+}"#,
+            ),
+            HelperName::IterCharIndices => (
+                "returns an iterator over the chars of a text, each with the index of its first byte.",
+                r#"(text string) Iterator[Tuple2[uint, rune]] {
+	return &charIndicesIter{text: text}
+}
+
+type charIndicesIter struct {
+	text  string
+	index int
+}
+
+func (it *charIndicesIter) Next() Option[Tuple2[uint, rune]] {
+	if it.index == len(it.text) {
+		return None[Tuple2[uint, rune]]()
+	}
+	index := it.index
+	next, size := utf8.DecodeRuneInString(it.text[index:])
+	it.index += size
+	return Some(Tuple2[uint, rune]{uint(index), next})
 }"#,
             ),
             HelperName::MapIter => (
@@ -6491,6 +6513,7 @@ func F() {
             (HelperName::RsplitOnceFunc, "rsplitOnceFunc"),
             (HelperName::LinesOf, "linesOf"),
             (HelperName::IterChars, "iterChars"),
+            (HelperName::IterCharIndices, "iterCharIndices"),
             (HelperName::SplitText, "splitText"),
             (HelperName::SplitFunc, "splitFunc"),
             (HelperName::GetElement, "getElement"),
@@ -6654,6 +6677,7 @@ func F() {
             (HelperName::RsplitOnce, "\nimport \"strings\"\n"),
             (HelperName::LinesOf, "\nimport \"strings\"\n"),
             (HelperName::IterChars, "\nimport \"unicode/utf8\"\n"),
+            (HelperName::IterCharIndices, "\nimport \"unicode/utf8\"\n"),
             (
                 HelperName::SplitText,
                 "\nimport (\n\t\"slices\"\n\t\"strings\"\n)\n",

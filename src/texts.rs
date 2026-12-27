@@ -25,6 +25,7 @@ pub(crate) enum Iterated {
     Parts(Alone),
     Bytes,
     Chars,
+    CharIndices,
 }
 
 impl Iterated {
@@ -34,6 +35,7 @@ impl Iterated {
             "lines" => Some(Iterated::Parts(Alone::Lines)),
             "bytes" => Some(Iterated::Bytes),
             "chars" => Some(Iterated::Chars),
+            "char_indices" => Some(Iterated::CharIndices),
             _ => None,
         }
     }

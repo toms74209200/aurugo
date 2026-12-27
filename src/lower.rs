@@ -1518,6 +1518,7 @@ impl Lowering<'_, '_> {
                 let helper = match walk {
                     Walk::Elements => HelperName::IterSlice,
                     Walk::Chars => HelperName::IterChars,
+                    Walk::CharIndices => HelperName::IterCharIndices,
                 };
                 let value = self.helped(helper, None, vec![value]);
                 Lifted { before, value }

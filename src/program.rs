@@ -976,6 +976,7 @@ pub(crate) enum Kind<T, I = Integer> {
 pub(crate) enum Walk {
     Elements,
     Chars,
+    CharIndices,
 }
 
 #[derive(Debug, PartialEq)]
@@ -1067,6 +1068,10 @@ pub(crate) enum Parts {
     Entry {
         key: Option<LocalId>,
         value: Option<LocalId>,
+    },
+    Indexed {
+        index: Option<LocalId>,
+        element: Option<LocalId>,
     },
 }
 

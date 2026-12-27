@@ -109,6 +109,16 @@ impl Inference<'_> {
                 let kind = Kind::Iterated(Walk::Chars, Box::new(receiver));
                 return Expr { ty, kind };
             }
+            Iterated::CharIndices => {
+                let parts = AtLeastOne {
+                    first: Some(Inferred::Value(Value::USIZE)),
+                    more: vec![Some(Inferred::Value(Value::Char))],
+                };
+                let pair = Inferred::Value(Value::Tuple(self.unknowns.tuple(line, parts)));
+                let ty = self.unknowns.iterator(line, pair, &[]);
+                let kind = Kind::Iterated(Walk::CharIndices, Box::new(receiver));
+                return Expr { ty, kind };
+            }
         };
         let method = Reading::Alone(reading::Alone::OfText(method));
         let receiver = Box::new(receiver);
@@ -326,6 +336,8 @@ mod tests {
             ("b.bytes().next()", "Option<u8>"),
             ("s.lines().collect()", "Vec<&str>"),
             ("m.chars().next()", "Option<char>"),
+            ("s.char_indices().next()", "Option<(usize, char)>"),
+            ("s.char_indices().collect()", "Vec<(usize, char)>"),
             ("t[1..].chars().collect()", "Vec<char>"),
             ("t.split('a').next()", "Option<&str>"),
             ("o.split(s).next()", "Option<&str>"),

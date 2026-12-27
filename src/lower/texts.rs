@@ -661,6 +661,64 @@ mod tests {
                 "var a []rune = []rune(*m)
                 _ = a",
             ),
+            (
+                "for (a, b) in m.char_indices() { j(a); i(b); }",
+                "for index, b := range *m {
+                var a uint = uint(index)
+                J(a)
+                I(b)
+                }",
+            ),
+            (
+                "for (index, _) in s.char_indices() { j(index); }",
+                "for index2 := range s {
+                var index uint = uint(index2)
+                J(index)
+                }",
+            ),
+            (
+                "let index = 1; for (mut a, _) in s.char_indices() { a += index; }",
+                "var index uint = 1
+                for index2 := range s {
+                var a uint = uint(index2)
+                _ = a
+                a = add(a, index)
+                }",
+            ),
+            (
+                "for (_, b) in s.char_indices() { i(b); }",
+                "for _, b := range s {
+                I(b)
+                }",
+            ),
+            (
+                "for _ in s.char_indices() { i('a'); }",
+                "for range s {
+                I('a')
+                }",
+            ),
+            (
+                "for a in s.char_indices() { j(a.0); }",
+                "for index, value2 := range s {
+                var value uint = uint(index)
+                var a Tuple2[uint, rune] = Tuple2[uint, rune]{Field0: value, Field1: value2}
+                J(a.Field0)
+                }",
+            ),
+            (
+                "let mut a = t.char_indices(); a.next(); for (b, _) in a { j(b); }",
+                "var a Iterator[Tuple2[uint, rune]] = iterCharIndices(t)
+                a.Next()
+                for value := range valuesOf(a) {
+                var b uint = value.Field0
+                J(b)
+                }",
+            ),
+            (
+                "let a: Vec<(usize, char)> = t.char_indices().collect();",
+                "var a []Tuple2[uint, rune] = collectIter(iterCharIndices(t))
+                _ = a",
+            ),
             ("h(t.bytes().sum());", "H(sumIter(iterSlice([]uint8(t))))"),
             (
                 "let mut a = t.lines(); a.next();",
@@ -675,7 +733,7 @@ mod tests {
         ];
         for (body, expected) in cases {
             let source = format!(
-                "fn g(a: &str) {{}} fn h(a: u8) {{}} fn i(a: char) {{}} fn f(s: String, m: &mut String, t: &str, c: char, p: &[char]) {{ {body} }}"
+                "fn g(a: &str) {{}} fn h(a: u8) {{}} fn i(a: char) {{}} fn j(a: usize) {{}} fn f(s: String, m: &mut String, t: &str, c: char, p: &[char]) {{ {body} }}"
             );
             let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
             let package = format!("p{}", RandomState::new().hash_one("package"));

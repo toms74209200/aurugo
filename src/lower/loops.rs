@@ -2,7 +2,7 @@ use crate::go;
 use crate::lower::statements::Destination;
 use crate::lower::{Lifted, Lowering, converted, ty};
 use crate::names::{HelperName, LocalName};
-use crate::primitive::{Limit, Sign};
+use crate::primitive::{Integer, Limit, Sign};
 use crate::program::{Expr, Local, LocalId, LoopForm, LoopId, Parts, Statement, Type, Usage};
 
 pub(super) struct Enclosing {
@@ -59,12 +59,14 @@ impl Lowering<'_, '_> {
                     before,
                     value: items,
                 } = self.value(items);
-                let parts = match *parts {
-                    Parts::Element(element) => [None, element],
-                    Parts::Entry { key, value } => [key, value],
-                };
                 let (label, ([key, value], body)) =
-                    self.turns(enclosing, |lowering| lowering.each(parts, body));
+                    self.turns(enclosing, |lowering| match *parts {
+                        Parts::Element(element) => lowering.each([None, element], body),
+                        Parts::Entry { key, value } => lowering.each([key, value], body),
+                        Parts::Indexed { index, element } => {
+                            lowering.indexed([index, element], body)
+                        }
+                    });
                 let clause = go::Clause::Each { key, value, items };
                 let turns = go::Statement::For {
                     label,
@@ -134,6 +136,26 @@ impl Lowering<'_, '_> {
             used.map(|(name, _)| name)
         });
         (variables, body)
+    }
+
+    fn indexed(
+        &mut self,
+        parts: [Option<LocalId>; 2],
+        body: &[Statement<Type>],
+    ) -> ([Option<LocalName>; 2], Vec<go::Statement>) {
+        let ([index, element], body) = self.each(parts, body);
+        let Some(name) = index else {
+            return ([None, element], body);
+        };
+        let counter = self.scope.introduce("index");
+        let ty = go::Type::Integer(Integer::Usize);
+        let init = go::Expr::Call {
+            callee: go::Callee::Conversion(ty.clone()),
+            arguments: vec![go::Expr::Local(counter.clone())],
+        };
+        let index = go::Statement::Var { name, ty, init };
+        let body = std::iter::once(index).chain(body).collect();
+        ([Some(counter), element], body)
     }
 
     fn turns<T>(
