@@ -128,7 +128,7 @@ impl AfterEnd {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum EndAskedTwice {
     Never,
     ByAdvance,

@@ -4614,6 +4614,103 @@ impl Generator {
         })
     }
 
+    fn iterator_of_branches(&mut self) -> Joined {
+        let source = Joined::new("ITEMS.iter().copied()", Asked::ByIndex);
+        let (alike, closures) =
+            (0..2 + self.below(4)).fold((source, String::new()), |(source, closures), _| {
+                self.calls += 1;
+                let call = self.calls;
+                let (source, closure) = match self.below(12) {
+                    0 | 1 => (source.skipped("COUNT"), None),
+                    2..=4 => (source.taken("COUNT"), None),
+                    5 => (
+                        source.mapped(&format!(".map(same{call})")),
+                        Some(format!("|item: u8| trace_u8({call}, item / 2 + 1)")),
+                    ),
+                    6 => (
+                        source.searched(&format!(".filter(same{call})")),
+                        Some(format!("|item: &u8| trace_bool({call}, *item % 3 != 0)")),
+                    ),
+                    7 => (
+                        source.mapped_while(&format!(".map_while(same{call})")),
+                        Some(format!(
+                            "|item: u8| if trace_u8({call}, item) % 7 == 0 {{ None }} else {{ Some(item) }}"
+                        )),
+                    ),
+                    8 => {
+                        let other = Joined::new("ITEMS.iter().copied()", Asked::ByIndex);
+                        let other = match self.below(2) {
+                            0 => other.skipped("COUNT"),
+                            _ => other.taken("COUNT"),
+                        };
+                        (source.chain(other), None)
+                    }
+                    9 => {
+                        let other = Joined::new("text.chars()", Asked::InSteps).taken("COUNT");
+                        (
+                            source.zip(other).mapped(&format!(".map(same{call})")),
+                            Some(format!("|pair: (u8, char)| trace_u8({call}, pair.0 / 2)")),
+                        )
+                    }
+                    _ => (
+                        source.flattened(&format!(".flat_map(same{call})")),
+                        Some(format!(
+                            "|item: u8| if trace_u8({call}, item) % 5 == 0 {{ vec![] }} else {{ vec![item / 2, 1] }}"
+                        )),
+                    ),
+                };
+                let closures = match closure {
+                    None => closures,
+                    Some(closure) => format!("{closures} let same{call} = {closure};"),
+                };
+                (source, closures)
+            });
+        let written = alike.source.replace(".filter(|_| true)", ".filter(every)");
+        let [first, second, third] = [(); 3].map(|()| {
+            let mut pieces = written.split("ITEMS");
+            let start = pieces.next().unwrap_or_default().to_string();
+            let chosen = pieces.fold(start, |chosen, piece| {
+                chosen + self.one_of(&["first", "second", "third"]) + piece
+            });
+            let mut pieces = chosen.split("COUNT");
+            let start = pieces.next().unwrap_or_default().to_string();
+            pieces.fold(start, |chosen, piece| {
+                let count = self.below(4).to_string();
+                let count = match self.below(3) {
+                    0 => self.traced_usize(&count),
+                    _ => count,
+                };
+                chosen + &count + piece
+            })
+        });
+        self.calls += 2;
+        let (call, shown) = (self.calls - 1, self.calls);
+        let is_first = format!("trace_bool({call}, start % 2 == 0)");
+        let held = match self.below(8) {
+            0 | 1 => format!("if {is_first} {{ {first} }} else {{ {second} }}"),
+            2 => format!("match start % 3 {{ 0 => {first}, 1 => {second}, _ => {third} }}"),
+            3 => format!("if let Some(0..=20) = first.first() {{ {first} }} else {{ {second} }}"),
+            4 => format!("loop {{ if {is_first} {{ break {first}; }} break {second}; }}"),
+            5 => format!(
+                "let held; if {is_first} {{ held = {first}; }} else {{ held = {second}; }} held"
+            ),
+            6 => format!(
+                "let mut held = {first}; if {is_first} {{ let place = &mut held; *place = {second}; }} held"
+            ),
+            _ => {
+                let asked = match alike.after {
+                    AfterEnd::Unequal => String::new(),
+                    _ => format!("trace_owned({shown}, format!(\"{{:?}}\", held.next()));"),
+                };
+                format!(
+                    "let mut held = {first}; for turn in 0..3 {{ {asked} if turn == start % 3 {{ held = {second}; }} }} held"
+                )
+            }
+        };
+        let source = format!("({{ let every = |_: &u8| true; {closures} {held} }})");
+        Joined { source, ..alike }
+    }
+
     fn given_in_turn(&mut self) -> String {
         self.calls += 2;
         let (first, second) = (self.calls - 1, self.calls);
@@ -4690,8 +4787,9 @@ impl Generator {
     fn step_of_joined_iterators(&mut self) -> String {
         self.calls += 4;
         let [shown, asked, left, last] = [3, 2, 1, 0].map(|back| self.calls - back);
-        let iterator = match self.below(4) {
+        let iterator = match self.below(6) {
             0 => self.iterator_that_ends_early(),
+            1 | 2 => self.iterator_of_branches(),
             _ => self.joined_iterator(2),
         };
         let leaves = format!(

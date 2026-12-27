@@ -37,6 +37,7 @@ use crate::program::{
     ParameterName, PassedFunctions, Receiver, Root, Statement, Storage, StoredField, TraitId, Type,
     TypeId, TypeParameter, Usage,
 };
+use crate::resolve::at_end::AtEndOfAny;
 use crate::resolve::capacities::Uses;
 use crate::resolve::constants::DeclaredConstant;
 use crate::resolve::constants::values::Values;
@@ -299,6 +300,7 @@ struct Inference<'a> {
     assumed: Vec<Assumed>,
     due: Due,
     loops: Vec<Enclosing>,
+    is_in_closure: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -354,29 +356,33 @@ pub(super) enum Body<'a> {
     Value(&'a syntax::Expr),
 }
 
-pub(super) fn function<'a>(
-    items: &Items<'_>,
-    itself: Itself<'_>,
-    Header {
-        module,
+struct InferredBody<'a> {
+    inference: Inference<'a>,
+    parameters: Vec<LocalId>,
+    body: Evaluated,
+}
+
+fn inferred<'a>(
+    items: &'a Items<'a>,
+    itself: Itself<'a>,
+    header: &'a Header,
+    source: Written<'a>,
+    foreseen: Vec<AtEndOfAny>,
+) -> Result<InferredBody<'a>, Error> {
+    let Header {
         name,
         parameters: type_parameters,
         signature,
-    }: &'a Header,
-    Written {
+        ..
+    } = header;
+    let Written {
         scope,
         values,
         name: written,
         body,
-    }: Written<'_>,
-) -> Result<Resolved<'a, impl FnOnce(PassedFunctions) -> Function + use<'a>>, Error> {
-    let mut unknowns = Unknowns::default();
+    } = source;
+    let mut unknowns = Unknowns::foreseeing(foreseen);
     let owner = itself.owner();
-    let receiver = owner.and_then(|owner| {
-        let (_, position) = owner.receiver?;
-        let local = LocalId(0);
-        Some(Receiver { local, position })
-    });
     let received = itself.received().map(|(receiver, ty)| {
         let line = written.line;
         let ty = unknowns.declared(line, &ty, Within::Function);
@@ -461,6 +467,7 @@ pub(super) fn function<'a>(
         assumed: Vec::new(),
         due: result.map_or(Due::Nothing, Due::Value),
         loops: Vec::new(),
+        is_in_closure: false,
     };
     let sources = match body {
         Body::Function { parameters, .. } => parameters,
@@ -489,10 +496,52 @@ pub(super) fn function<'a>(
         inference.confirmed(assumed)?;
     }
     inference.settled()?;
+    if let Some(foreseen) = inference.unknowns.joined_after_reads() {
+        return inferred(items, itself, header, source, foreseen);
+    }
     if let Some(error) = inference.left_open() {
         return Err(error);
     }
-    let itself = provided_for.map(|owner| (owner.implementor(), owner.of.itself()));
+    let taken_apart = taken_apart.into_iter().flatten();
+    let body = Evaluated {
+        statements: taken_apart.chain(body.statements).collect(),
+        end: body.end,
+    };
+    Ok(InferredBody {
+        inference,
+        parameters,
+        body,
+    })
+}
+
+pub(super) fn function<'a>(
+    items: &Items<'_>,
+    itself: Itself<'_>,
+    header: &'a Header,
+    source: Written<'_>,
+) -> Result<Resolved<'a, impl FnOnce(PassedFunctions) -> Function + use<'a>>, Error> {
+    let InferredBody {
+        mut inference,
+        parameters,
+        body,
+    } = inferred(items, itself, header, source, Vec::new())?;
+    let Header {
+        module,
+        name,
+        parameters: type_parameters,
+        signature,
+    } = header;
+    let written = source.name;
+    let owner = itself.owner();
+    let receiver = owner.and_then(|owner| {
+        let (_, position) = owner.receiver?;
+        let local = LocalId(0);
+        Some(Receiver { local, position })
+    });
+    let itself = match itself {
+        Itself::Provided { owner, .. } => Some((owner.implementor(), owner.of.itself())),
+        Itself::Nothing | Itself::Type(_) | Itself::Owner(_) | Itself::Implementor(_) => None,
+    };
     let solution = inference.unknowns.solve(itself).map_err(|unsolved| {
         let (line, construct, name) = match unsolved {
             Unsolved::Argument(Origin { line, of }) => (line, "type argument of", of.to_string()),
@@ -701,11 +750,6 @@ pub(super) fn function<'a>(
     let locals = locals.collect();
     let used = read.into_iter().chain(changed);
     let used = used.chain(inference.read_in_guards).collect();
-    let taken_apart = taken_apart.into_iter().flatten();
-    let body = Evaluated {
-        statements: taken_apart.chain(body.statements).collect(),
-        end: body.end,
-    };
     let body = Block::from(body).map(&solved, &|integer| solution.integer(integer), &used);
     let build = move |functions| Function {
         module: *module,
