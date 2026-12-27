@@ -1,8 +1,8 @@
 use std::io::Error;
 use std::path::Path;
 
-const MIXED: usize = 190;
-const FUNCTIONS: usize = MIXED + 200;
+const BYTES_OF_PROGRAM: usize = 550_000;
+const FUNCTIONS_OF_FEATURE: usize = 100;
 const LONGEST: usize = 15_000;
 const MODULES: usize = 4;
 const DEEPEST: u32 = 5;
@@ -1232,6 +1232,12 @@ impl Element {
     }
 }
 
+#[derive(Clone, Copy)]
+enum Content {
+    Only(Feature),
+    Mixed,
+}
+
 struct Share(Vec<Feature>);
 
 impl Share {
@@ -2459,15 +2465,45 @@ impl Generator {
         }
     }
 
-    fn short_function(&mut self, number: usize) -> String {
-        let function = self.function(number);
+    fn functions_within(&mut self, room: usize) -> Vec<String> {
+        let written = |functions: &[String]| functions.iter().map(String::len).sum::<usize>();
+        let features = self.share.0.clone();
+        let portion = room / 2 / features.len();
+        let of_features = features.into_iter().fold(Vec::new(), |functions, feature| {
+            let count = functions.len() + FUNCTIONS_OF_FEATURE;
+            let end = room.min(written(&functions) + portion);
+            self.filled(functions, Content::Only(feature), |functions| {
+                functions.len() >= count || written(functions) >= end
+            })
+        });
+        self.filled(of_features, Content::Mixed, |functions| {
+            written(functions) >= room
+        })
+    }
+
+    fn filled(
+        &mut self,
+        functions: Vec<String>,
+        content: Content,
+        is_full: impl Fn(&[String]) -> bool,
+    ) -> Vec<String> {
+        if is_full(&functions) {
+            return functions;
+        }
+        let next = self.short_function(functions.len(), content);
+        let functions = functions.into_iter().chain([next]).collect();
+        self.filled(functions, content, is_full)
+    }
+
+    fn short_function(&mut self, number: usize, content: Content) -> String {
+        let function = self.function(number, content);
         match function.len() <= LONGEST {
             true => function,
-            false => self.short_function(number),
+            false => self.short_function(number, content),
         }
     }
 
-    fn function(&mut self, number: usize) -> String {
+    fn function(&mut self, number: usize, content: Content) -> String {
         self.calls = 0;
         let types = Type::all();
         let result = types[number % types.len()];
@@ -2480,10 +2516,9 @@ impl Generator {
         self.result = result;
         let ending = Ending::WithValue;
         let typed = Literals::TypedByContext;
-        let body = match number.checked_sub(MIXED) {
-            None => self.body(result, typed, &scope, DEEPEST, ending),
-            Some(index) => {
-                let feature = self.share.0[index % self.share.0.len()];
+        let body = match content {
+            Content::Mixed => self.body(result, typed, &scope, DEEPEST, ending),
+            Content::Only(feature) => {
                 let statement = self.statement(feature, &scope);
                 format!("{statement}; {}", self.leaf(result, typed, &scope))
             }
@@ -3677,7 +3712,13 @@ impl Generator {
                     let method = self.method_of_float(ty, scope, 2);
                     format!("trace_{name}({call}, {method});")
                 });
-                format!("{{ {} }}", traced.join(" "))
+                let [from, to] =
+                    [&Type::FLOATS[..], &Type::INTEGERS].map(|types| self.one_of(types));
+                self.calls += 1;
+                let (name, call) = (to.in_names(), self.calls);
+                let method = self.method_of_float(from, scope, 2);
+                let cast = format!("trace_{name}({call}, {method} as {});", to.in_rust());
+                format!("{{ {} {cast} }}", traced.join(" "))
             }
             Feature::CharacterMethods => {
                 let types = [Type::Bool, Type::Bool, Type::Char, Type::U8, Type::I64];
@@ -3919,8 +3960,8 @@ impl Generator {
         let index = match self.below(16) {
             0..=2 => "0",
             3..=5 => "size",
-            6..=11 => "near",
-            12 => "size / 2",
+            6..=10 => "near",
+            11 | 12 => "near + 1",
             13 => "size + 1",
             14 => "start as usize",
             _ => "usize::MAX",
@@ -3943,7 +3984,8 @@ impl Generator {
         let method = self.one_of(&["trim", "trim_start", "trim_end", "as_str"]);
         let case = self.one_of(&["uppercase", "lowercase"]);
         let count = self.below(4);
-        let step = match self.below(18) {
+        let compared = self.one_of(&["az", "AZ", "a["]);
+        let step = match self.below(19) {
             0 | 1 => format!("{target}.insert({index}, {character});"),
             2 | 3 => format!("{target}.insert_str({index}, {piece});"),
             4 => format!("{target}.insert_str({index}, &{other}.clone());"),
@@ -3951,7 +3993,7 @@ impl Generator {
             7 => format!(
                 "trace_owned({call}, format!(\"{{:?}}\", ({target}.len(), {target}.pop(), {target}.len())));"
             ),
-            8 => format!("{target}.truncate({index});"),
+            8 | 18 => format!("{target}.truncate({index});"),
             9 => format!("{target}.make_ascii_{case}();"),
             10 => format!("trace_owned({call}, {place}.{method}().to_owned() + \"|\");"),
             11 => format!(
@@ -3962,7 +4004,8 @@ impl Generator {
                 "trace_bool({call}, {place}.eq_ignore_ascii_case(&{other}.to_ascii_{case}()) == {place}.is_ascii());"
             ),
             13 => format!(
-                "trace_bool({call}, {place}.to_ascii_{case}().eq_ignore_ascii_case({piece}));"
+                "trace_bool({call}, ({place}.as_str().to_owned() + \"aZ\").to_ascii_{case}() \
+                 .eq_ignore_ascii_case(&({place}.as_str().to_owned() + \"{compared}\")));"
             ),
             14 => format!(
                 "let mut bytes = {place}.clone().into_bytes(); bytes.push({count}); \
@@ -4493,7 +4536,7 @@ impl Generator {
         let [first, second, third] = [(); 3].map(|()| self.byte());
         self.calls += 1;
         let call = self.calls;
-        let evaluated = match self.below(13) {
+        let evaluated = match self.below(14) {
             0..=2 => {
                 let operator = self.one_of(&["+", "+", "-", "*", "/", "%", "^"]);
                 format!("trace_u8({call}, {first} {operator} {second})")
@@ -4523,6 +4566,10 @@ impl Generator {
             10 => {
                 let (row, pushed) = (self.index_beside_changes(), self.byte_apart());
                 format!("rows[{row}].push({pushed})")
+            }
+            11 => {
+                let operator = self.one_of(&["&", "|"]);
+                format!("trace_bool({call}, ({first} > 1) {operator} ({second} > 1))")
             }
             _ => {
                 let place = self.place_of_byte();
@@ -5720,6 +5767,10 @@ impl Generator {
             7 => format!("({first}).copysign({})", number(second)),
             8 | 9 => {
                 let method = self.one_of(&["min", "max", "div_euclid", "rem_euclid", "midpoint"]);
+                let second = match self.below(4) {
+                    0 => format!("{written}::NAN"),
+                    _ => second,
+                };
                 match self.below(2) {
                     0 => format!("({first}).{method}({second})"),
                     _ => format!("{written}::{method}({first}, {second})"),
@@ -7289,13 +7340,6 @@ fn main() -> Result<(), Error> {
         let shared = generator.shared();
         generator.shared.push(shared);
     }
-    let random: Vec<String> = (0..FUNCTIONS)
-        .map(|number| generator.short_function(number))
-        .collect();
-    let mut random = random
-        .chunks(FUNCTIONS.div_ceil(MODULES))
-        .map(<[String]>::concat);
-    let [beside, within, inline, listed] = std::array::from_fn(|_| random.next().unwrap());
     let methods = implementing().into_iter();
     let methods: String = methods.map(|ty| generator.methods(ty)).collect();
     let counted: String = (0..GENERICS).map(|id| generator.impls(id)).collect();
@@ -7420,7 +7464,16 @@ fn main() -> Result<(), Error> {
         is_item.then_some(name)
     });
     let names = names.collect::<Vec<_>>().join(", ");
-    let listed = format!("use std::collections::HashMap;\nuse super::{{{names}}};\n{listed}");
+    let names = format!("use std::collections::HashMap;\nuse super::{{{names}}};\n");
+    let room = BYTES_OF_PROGRAM.saturating_sub(shared.len() + names.len());
+    let functions = generator.functions_within(room);
+    let modules = functions
+        .chunks(functions.len().div_ceil(MODULES).max(1))
+        .map(<[String]>::concat);
+    let modules: Result<[String; MODULES], _> = modules.collect::<Vec<_>>().try_into();
+    let [beside, within, inline, listed] =
+        modules.map_err(|_| Error::other("no room for functions in every module"))?;
+    let listed = names + &listed;
     let sample = shared
         + "mod beside;\npub mod within;\nmod listed;\n\
            pub use beside::*;\npub use within::*;\npub use inline::inner::*;\npub use listed::*;\n\
@@ -7495,7 +7548,7 @@ fn main() -> Result<(), Error> {
     );
     std::fs::write(directory.join("shown.go"), in_go)?;
 
-    let numbers = |index| (index..FUNCTIONS).step_by(types.len());
+    let numbers = |index| (index..functions.len()).step_by(types.len());
     let in_rust = (0..types.len()).map(|index| {
         let functions =
             numbers(index).map(|number| format!("        ({number}, sample::f{number}),\n"));
