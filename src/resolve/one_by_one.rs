@@ -331,8 +331,8 @@ impl OneByOne {
 
     pub(crate) fn refused(self, asks: Asks) -> Option<&'static str> {
         let ByNumber { nth_zero, nth, .. } = self.at_first;
-        let compared = match asks {
-            Asks::InSteps | Asks::Again | Asks::Skipping(Passed::Nothing) => self.next,
+        let compared = self.next.max(match asks {
+            Asks::InSteps | Asks::Again | Asks::Skipping(Passed::Nothing) => Compared::Alike,
             Asks::AtOnce => self.fold,
             Asks::NextThenAtOnce => self.next_then_fold,
             Asks::Counting => self.count,
@@ -340,7 +340,7 @@ impl OneByOne {
             | Asks::ByNumber(Passed::One | Passed::More) => nth,
             Asks::ByNumber(Passed::Nothing) => nth_zero,
             Asks::ByNumber(Passed::Unknown) => nth_zero.max(nth),
-        };
+        });
         match compared {
             Compared::Alike => None,
             Compared::BelowEmptyTake => {

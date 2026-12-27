@@ -22,7 +22,7 @@ impl<F: FnMut() -> Option<Value>> Iterate for F {
     }
 }
 
-pub const MIRRORED: [(&str, u64); 53] = [
+pub const MIRRORED: [(&str, u64); 55] = [
     ("Option", 0xd0dc_994b_4d44_7db7),
     ("Iterator", 0x9df7_23f3_2257_bf08),
     ("Tuple2", 0x3941_781a_3c5e_d9d0),
@@ -75,6 +75,8 @@ pub const MIRRORED: [(&str, u64); 53] = [
     ("lastIter", 0x2250_4fe5_17ed_b220),
     ("nthIter", 0xc3e2_6e20_3339_ad3e),
     ("anyIter", 0x34af_19fd_4ce8_7a56),
+    ("findIter", 0x8501_fa77_73a2_ae85),
+    ("rpositionIter", 0x62f4_243f_09a0_ba4f),
     ("maxByKeyIter", 0xa605_092c_c600_a717),
 ];
 
@@ -589,6 +591,26 @@ pub fn any_iter(it: &mut dyn Iterate, holds: impl Fn(Value) -> bool) -> bool {
         }
     }
     false
+}
+
+pub fn find_iter(it: &mut dyn Iterate, holds: impl Fn(Value) -> bool) -> Option<Value> {
+    loop {
+        let next = it.next()?;
+        if holds(next) {
+            return Some(next);
+        }
+    }
+}
+
+pub fn rposition_iter(it: &mut dyn Iterate, holds: impl Fn(Value) -> bool) -> Option<usize> {
+    let mut position = it.len();
+    loop {
+        let last = it.next_back()?;
+        position -= 1;
+        if holds(last) {
+            return Some(position);
+        }
+    }
 }
 
 pub fn max_by_key_iter(it: &mut Next, key_of: impl Fn(Value) -> bool) -> Option<Value> {

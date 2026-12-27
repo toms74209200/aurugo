@@ -1,15 +1,16 @@
+use std::cell::LazyCell;
 use std::collections::BTreeSet;
 use std::fmt::{Display, Formatter};
 use std::rc::Rc;
 
-use crate::asks::{Ask, Use, next, once, resumed, uses};
+use crate::asks::{Ask, Use, held, next, once, resumed, uses};
 use crate::chains::{
     Adapter, BASES, Elements, Ends, OF_STEP, OverSource, OverVariable, frequent, rare,
 };
 use crate::listing::{Listing, Set};
 use crate::program::{Chain, OverLent, Program, Until};
 use crate::tally::{Part, Tally};
-use crate::translation::{Translator, Verdict};
+use crate::translation::{Translated, Translator, Verdict};
 use crate::world::{Place, World};
 
 pub struct Node {
@@ -56,10 +57,12 @@ pub struct Checker {
     listing: Listing,
     translator: Translator,
     adapters: Vec<Adapter>,
+    unasked: Use,
     next: Use,
     uses: Vec<Use>,
     resumed: Vec<Vec<Ask>>,
     resumed_from_both_ends: Vec<Vec<Ask>>,
+    resumed_counted: Vec<Vec<Ask>>,
 }
 
 impl Checker {
@@ -72,10 +75,12 @@ impl Checker {
             listing,
             translator: Translator::new().map_err(|error| error.to_string())?,
             adapters,
+            unasked: held(vec![]),
             next: once(next()),
             uses: uses(),
             resumed: resumed(Ends::Front),
             resumed_from_both_ends: resumed(Ends::Both),
+            resumed_counted: resumed(Ends::Counted),
         })
     }
 
@@ -136,11 +141,14 @@ impl Checker {
     }
 
     pub fn unit(&self, node: &Node) -> Tally {
-        let of_node = self.checked(node).unwrap_or_else(|unread| Tally {
-            unread: vec![unread],
-            ..Tally::default()
-        });
-        if node.depth < SPLIT || node.depth >= self.listing.depth {
+        let of_node = match node.depth < self.listing.shortest {
+            true => Tally::default(),
+            false => self.checked(node).unwrap_or_else(|unread| Tally {
+                unread: vec![unread],
+                ..Tally::default()
+            }),
+        };
+        if node.depth < SPLIT || node.depth >= self.listing.longest {
             return of_node;
         }
         let longer = self.longer(node).into_iter();
@@ -154,13 +162,14 @@ impl Checker {
             3.. => Length::Long,
         };
         match &node.chain {
-            Listed::Alone(chain) => self.used(&**chain, &[()], length),
+            Listed::Alone(chain) => self.used(&**chain, (&[], chain.ends), length),
             Listed::Lent(lent) => {
                 let resumed = match lent.lender.ends {
                     Ends::Front => &self.resumed,
-                    Ends::Both | Ends::Counted => &self.resumed_from_both_ends,
+                    Ends::Both => &self.resumed_from_both_ends,
+                    Ends::Counted => &self.resumed_counted,
                 };
-                self.used(lent, resumed, length)
+                self.used(lent, (resumed, lent.chain.ends), length)
             }
         }
     }
@@ -168,49 +177,53 @@ impl Checker {
     fn used<C: Chain>(
         &self,
         chain: &C,
-        resumed: &[C::Resumed],
+        (resumed, ends): (&[C::Resumed], Ends),
         length: Length,
     ) -> Result<Tally, String> {
-        let next = Program {
+        let nothing = C::Resumed::default();
+        let using = |used| Program {
             chain,
-            used: &self.next,
-            resumed: &C::Resumed::default(),
+            used,
+            resumed: &nothing,
         };
-        let (known, of_chain) = match self.translator.verdict(&next)? {
+        let unasked = Translated::new(using(&self.unasked), None);
+        let next = using(&self.next);
+        let (known, start, of_chain) = match self.translator.verdict(&next)? {
             Verdict::Modelled { model, helpers } => {
                 let of_chain = Tally {
                     accepted: 1,
                     helpers,
                     ..Tally::default()
                 };
-                (Known::Modelled(model), of_chain)
+                (Known::Modelled(model), None, of_chain)
             }
             Verdict::Refused => {
                 let of_chain = Tally {
                     refused: 1,
                     ..Tally::default()
                 };
-                (Known::Refused, of_chain)
+                (Known::Refused, Some(&unasked), of_chain)
             }
             Verdict::RangeOfASlice => {
                 return Err(format!("`next` is no loop over a slice\n{}", next.rust()));
             }
         };
         let uses = self.uses.iter().enumerate();
-        let mut programs = uses.flat_map(|(of_use, used)| {
-            let resumed = resumed.iter().enumerate();
-            resumed.map(move |(of_resumed, resumed)| {
-                let parts = [Part::Use(of_use), Part::Resumed(of_resumed)];
+        let mut uses = uses.filter(|(_, used)| ends.allows(used.needed));
+        uses.try_fold(of_chain, |tally, (of_use, used)| {
+            let of_use = Part::Use(of_use);
+            let alone = Translated::new(using(used), start);
+            let of_alone = self.compared(&alone, &known, length, &[of_use])?;
+            let mut resumed = resumed.iter().enumerate();
+            resumed.try_fold(tally.and(of_alone), |tally, (of_resumed, resumed)| {
                 let program = Program {
-                    chain,
-                    used,
                     resumed,
+                    ..using(used)
                 };
-                (parts, program)
+                let program = Translated::new(program, Some(&alone));
+                let parts = [of_use, Part::Resumed(of_resumed)];
+                Ok(tally.and(self.compared(&program, &known, length, &parts)?))
             })
-        });
-        programs.try_fold(of_chain, |tally, (parts, program)| {
-            Ok(tally.and(self.compared(&program, &known, length, parts)?))
         })
     }
 
@@ -227,37 +240,38 @@ impl Checker {
 
     fn compared<C: Chain>(
         &self,
-        program: &Program<'_, C>,
+        translated: &Translated<'_, C>,
         known: &Known<C::Model>,
         length: Length,
-        [of_use, of_resumed]: [Part; 2],
+        parts: &[Part],
     ) -> Result<Tally, String> {
-        let seen = match known {
+        let program = &translated.program;
+        let seen = LazyCell::new(|| match known {
             Known::Refused => Seen::Nothing,
             Known::Modelled(model) => match self.differing(program, model) {
                 None => Seen::Same,
                 Some(_) => Seen::Different,
             },
-        };
-        let parts = match (&seen, length) {
-            (Seen::Same, Length::Long) => {
+        });
+        let parts: Vec<_> = match length {
+            Length::Long if matches!(*seen, Seen::Same) => {
                 return Ok(Tally {
                     compared: 1,
                     by_next: 1,
                     ..Tally::default()
                 });
             }
-            (Seen::Nothing | Seen::Different, Length::Long) | (_, Length::Medium) => vec![],
-            (_, Length::Short(added)) => vec![added, of_use, of_resumed],
+            Length::Long | Length::Medium => vec![],
+            Length::Short(added) => [&[added], parts].concat(),
         };
-        match self.translator.verdict(program)? {
+        match translated.verdict(&self.translator)? {
             Verdict::Refused => {
-                let rust = program.rust();
+                let parts = parts.into_iter().map(|part| (part, program.rust()));
                 let refused = Tally {
-                    refused_parts: parts.into_iter().map(|part| (part, rust.clone())).collect(),
+                    refused_parts: parts.collect(),
                     ..Tally::default()
                 };
-                Ok(match seen {
+                Ok(match *seen {
                     Seen::Nothing => Tally {
                         refused_unseen: 1,
                         ..refused
@@ -279,12 +293,12 @@ impl Checker {
                 ..Tally::default()
             }),
             Verdict::Modelled { model, helpers } => {
-                let difference = self.differing(program, &model);
+                let difference = self.differing(program, model);
                 let shown =
                     difference.map(|difference| format!("{}\n{difference}", program.rust()));
                 Ok(Tally {
                     compared: 1,
-                    helpers,
+                    helpers: helpers.clone(),
                     accepted_parts: parts.into_iter().collect(),
                     differences: shown.into_iter().collect(),
                     ..Tally::default()

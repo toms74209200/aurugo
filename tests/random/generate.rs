@@ -4745,7 +4745,10 @@ impl Generator {
                 _ => self.traced_vector().zip(source),
             }
         });
-        counted.reversed()
+        match self.below(2) {
+            0 => counted,
+            _ => counted.reversed(),
+        }
     }
 
     fn iterator_that_ends_early(&mut self) -> Joined {
@@ -4898,7 +4901,28 @@ impl Generator {
         (given.replace("SECOND", &second.to_string()), ends)
     }
 
+    fn asked_from_end(&mut self, asks: &str, ends: Ends) -> String {
+        let count = self.below(4).to_string();
+        let count = self.traced_usize(&count);
+        let forms = match ends {
+            Ends::TakenOnce => 1..8,
+            Ends::Front | Ends::Uncounted => 0..4,
+            Ends::CountedOnce | Ends::Counted => 0..8,
+        };
+        match forms.start + self.below(forms.len()) {
+            0 => format!("nth_back({count})"),
+            1 => "next_back()".to_string(),
+            2 => format!("rfind(|item| {asks} % 3 == 0)"),
+            3 => format!("rfind(|item| 90 / ({asks} % 9) < 30)"),
+            4 | 5 => format!("rposition(|item| {asks} % 4 == 0)"),
+            _ => format!("rposition(|item| 90 / ({asks} % 9) < 30)"),
+        }
+    }
+
     fn consumed(&mut self, joined: Joined) -> Joined {
+        if joined.ends != Ends::Front && self.below(2) == 0 {
+            return self.consumed_from_end(joined);
+        }
         self.calls += 2;
         let (call, shown) = (self.calls - 1, self.calls);
         let asks = format!("trace_owned({call}, format!(\"{{item:?}}\")).len()");
@@ -4948,6 +4972,25 @@ impl Generator {
         };
         let source = format!(
             "trace_owned({shown}, format!(\"{{:?}}\", {}{consumer}));",
+            joined.source
+        );
+        Joined { source, ..joined }
+    }
+
+    fn consumed_from_end(&mut self, joined: Joined) -> Joined {
+        self.calls += 2;
+        let (call, shown) = (self.calls - 1, self.calls);
+        let joined = joined.by_nth();
+        let asks = format!("trace_owned({call}, format!(\"{{item:?}}\")).len()");
+        let consumer = match self.below(4) {
+            0 => format!("rfold(places, |sum: usize, item| sum / 2 + {asks})"),
+            1 => format!(
+                "rfold(String::new(), |mut text, item| {{ if {asks} % 3 > 0 {{ text.push_str(&format!(\"{{item:?}}\")); }} text }})"
+            ),
+            _ => self.asked_from_end(&asks, joined.ends),
+        };
+        let source = format!(
+            "trace_owned({shown}, format!(\"{{:?}}\", {}.{consumer}));",
             joined.source
         );
         Joined { source, ..joined }
@@ -5120,9 +5163,11 @@ impl Generator {
                     _ => borrowed,
                 };
                 let borrowed = match self.below(7) {
-                    0 => borrowed.zip(self.joined_bytes().filtered(".filter(|_| true)")),
+                    0 => borrowed.zip(self.joined_bytes().searched(".filter(|_| true)")),
                     1 => borrowed,
-                    2 => borrowed.filtered(&format!(".take_while(|item| {asks} % 3 != 0)")),
+                    2 => borrowed
+                        .filtered(&format!(".take_while(|item| {asks} % 3 != 0)"))
+                        .only_forwards(),
                     3 => borrowed.mapped_while(&format!(
                         ".map_while(|item| if {asks} % 3 == 0 {{ None }} else {{ Some(item) }})"
                     )),
@@ -5130,14 +5175,26 @@ impl Generator {
                         &format!(".flat_map(|item| vec![{asks}, 1])"),
                         Ends::Uncounted,
                     ),
-                    _ => match iterator.after {
-                        AfterEnd::Shortened | AfterEnd::Counted | AfterEnd::Unequal => {
-                            borrowed.taken("2")
+                    _ => match (iterator.after, iterator.pulls) {
+                        (AfterEnd::Quiet | AfterEnd::Runs | AfterEnd::Goes, _) => {
+                            self.limited(borrowed)
                         }
-                        AfterEnd::Quiet | AfterEnd::Runs | AfterEnd::Goes => self.limited(borrowed),
+                        (_, Pulls::Nothing | Pulls::Flat) => borrowed.taken("2"),
+                        (_, Pulls::TakenFlat) => borrowed,
                     },
                 };
-                let used = match (self.below(5), iterator.after) {
+                let from_end = match iterator.end_asked {
+                    EndAsked::Once => iterator.ends.while_asked(),
+                    EndAsked::TwiceByNth => Ends::Front,
+                };
+                let used = match (self.below(7), iterator.after) {
+                    (5, _) if from_end != Ends::Front => {
+                        let method = self.asked_from_end(&asks, from_end);
+                        format!("trace_owned({left}, format!(\"{{:?}}\", iter.{method}));")
+                    }
+                    (6, _) if from_end != Ends::Front => {
+                        format!("while let Some(item) = iter.next_back() {{ {leaves} {show} }}")
+                    }
                     (0, AfterEnd::Quiet | AfterEnd::Runs | AfterEnd::Goes) => format!(
                         "trace_usize({left}, {}.map(|item| {asks}).sum::<usize>());",
                         borrowed.source
@@ -5160,7 +5217,11 @@ impl Generator {
                     }
                     _ => format!("for item in {} {{ {leaves} {show} }}", borrowed.source),
                 };
-                let following = match (self.below(3), iterator.ends) {
+                let following = match (self.below(5), iterator.ends) {
+                    (3, Ends::Uncounted | Ends::Counted) => "iter.next_back()",
+                    (4, Ends::Uncounted | Ends::Counted) => {
+                        "if turn % 2 == 0 { (&mut iter).next_back() } else { iter.next() }"
+                    }
                     (1, Ends::Uncounted | Ends::Counted) => "iter.by_ref().rev().next()",
                     (2, Ends::Uncounted | Ends::Counted) => {
                         "if turn % 2 == 0 { iter.by_ref().rev().next() } else { iter.next() }"
@@ -5178,7 +5239,12 @@ impl Generator {
                     counters: Vec::new(),
                     ..iterator
                 };
-                let rest = rest.collected().source;
+                let rest = match (self.below(4), rest.ends) {
+                    (0, Ends::Uncounted | Ends::Counted) => {
+                        format!("iter.rfold(places, |sum, item| sum / 2 + {asks})")
+                    }
+                    _ => rest.collected().source,
+                };
                 Joined {
                     source: format!("{source} trace_owned({last}, format!(\"{{:?}}\", {rest}));"),
                     counters: [iterator.counters, borrowed.counters].concat(),
@@ -5220,7 +5286,16 @@ impl Generator {
         let letter = self.one_of(&["'a'", "'b'", "'é'", "','", "' '"]);
         let usage = self.below(5);
         let front = ("", "iter.next()");
-        let back = (".rev()", "iter.by_ref().rev().next()");
+        let back = (
+            ".rev()",
+            self.one_of(&[
+                "iter.by_ref().rev().next()",
+                "iter.next_back()",
+                "iter.nth_back(1)",
+                "iter.rfind(|item| format!(\"{item:?}\").len() > 3)",
+                "iter.by_ref().rfold(0, |sum, item| sum * 2 + format!(\"{item:?}\").len() % 5)",
+            ]),
+        );
         let (from_end, following) = self.one_of(&[front, front, back]);
         let (method, kind) = match self.below(9) {
             0 => ("split_whitespace()".to_string(), "text"),
@@ -5273,7 +5348,12 @@ impl Generator {
             0 | 1 => format!("for {item} in {source}{chain} {{ {body} }}"),
             4 => {
                 let places = "let mut places = 0;";
-                let consumed = self.consumed(Joined::new(source + chain, Asked::InSteps));
+                let iterator = Joined::new(source + chain, Asked::InSteps);
+                let iterator = match from_end {
+                    ".rev()" => iterator,
+                    _ => iterator.only_forwards(),
+                };
+                let consumed = self.consumed(iterator);
                 format!("{{ {places} {} }}", consumed.source)
             }
             2 => format!(

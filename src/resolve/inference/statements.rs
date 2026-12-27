@@ -13,10 +13,10 @@ use crate::program::{
 use crate::resolve::at_end::Asks;
 use crate::resolve::constants::values::Initializer;
 use crate::resolve::constants::{DeclaredConstant, Initialized};
-use crate::resolve::from_end::FromEnd;
+use crate::resolve::from_end::{FromEnd, Order};
 use crate::resolve::inference::closures::Due;
 use crate::resolve::inference::conditions::Tested;
-use crate::resolve::inference::iterators::{Order, Walked, walked};
+use crate::resolve::inference::iterators::{Walked, walked};
 use crate::resolve::inference::matching::{Matched, Whole, in_order};
 use crate::resolve::inference::references::OpenPlace;
 use crate::resolve::inference::unsettled::Unsettled;

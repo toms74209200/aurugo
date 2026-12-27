@@ -31,6 +31,12 @@ impl<B> FromEnd<B> {
     }
 }
 
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum Order {
+    FromStart,
+    FromEnd,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum FromBothEnds {
     Alike,
@@ -65,11 +71,6 @@ impl Follows {
             at_end: self.at_end.each(step),
             ..self
         }
-    }
-
-    pub(crate) fn asked_before(self) -> Self {
-        let from_both_ends = self.from_both_ends;
-        self.each(|at_end| at_end.asked_before(from_both_ends))
     }
 
     pub(crate) fn unequal_when_empty(self, from_start: &AtEndOfAny) -> Self {
@@ -108,8 +109,10 @@ impl Follows {
     }
 
     pub(crate) fn flattened(self, in_turn: InTurn, inner: Self) -> Self {
+        let is_heard = self.at_end.any(AtEnd::is_heard_after_end);
+        let of_both = self.of_both(&inner);
         Follows {
-            from_both_ends: self.of_both(&inner),
+            from_both_ends: of_both.max(FromBothEnds::unequal_if(is_heard)),
             at_end: self.at_end.with(&inner.at_end, |source, inner| {
                 source.flattened(in_turn, inner)
             }),
@@ -270,6 +273,7 @@ mod tests {
                 "rev",
                 vec![
                     "let mut i = S.zip(v).take(3); i.next(); i\n.rev();",
+                    "let mut i = S.zip(v).rev().flat_map(|x| v); i.by_ref()\n.rev();",
                     "let mut i = S.zip(v).take(3); for x in &mut i {} i\n.rev();",
                     "let mut i = S.zip(v).take(3); (&mut i)\n.rev();",
                     "let mut i = S.zip(v).take(3).rev(); i.next(); i\n.rev();",
@@ -292,13 +296,169 @@ mod tests {
                     "let mut i = v.iter().chain(v.iter().flat_map(|x| S.skip(1))); i.by_ref()\n.rev();",
                     "let mut i = v.iter().chain(S.skip(1).flat_map(|x| v)); i.by_ref()\n.rev();",
                     "let mut i = S.skip(1).rev().take(3); i.by_ref()\n.rev();",
+                    "let mut i = S.zip(v).take(3).filter(|x| true).inspect(|x| {}); i.by_ref()\n.rev();",
                 ],
             ),
             (
-                "&mut of a skip or take over a zip or map_while before",
-                "rev",
+                "take, chain, flat_map or flatten over a skip, take or zip that is asked from both ends by",
+                "next_back",
                 vec![
-                    "let mut i = S.zip(v).take(3).filter(|x| true).inspect(|x| {}); i.by_ref()\n.rev();",
+                    "let mut i = S.zip(v).take(3); i.next(); i\n.next_back();",
+                    "let mut i = v.iter().chain(S.skip(1)); i.nth(1); i\n.next_back();",
+                    "let mut i = v.iter().chain(S.skip(1)); i.any(|x| true); i\n.next_back();",
+                    "let mut i = S.zip(v).take(3); i.by_ref()\n.next_back();",
+                    "let mut i = S.zip(v).take(3); (&mut i)\n.next_back();",
+                    "let mut i = S.zip(v).take(3); let a = &mut i; a\n.next_back();",
+                    "let mut i = S.zip(v).take(3); if n > 1 { i.next(); } i\n.next_back();",
+                    "let mut i = S.zip(v).take(3); while i.next().is_some() {} i\n.next_back();",
+                    "let mut i = S.zip(v).take(3).rev(); i.next(); i\n.next_back();",
+                ],
+            ),
+            (
+                "take, chain, flat_map or flatten over a skip, take or zip that is asked from both ends by",
+                "nth_back",
+                vec![
+                    "let mut i = v.iter().chain(S.skip(1)); i.next(); i\n.nth_back(1);",
+                    "let mut i = v.iter().chain(S.skip(1)); i.by_ref()\n.nth_back(0);",
+                ],
+            ),
+            (
+                "take, chain, flat_map or flatten over a skip, take or zip that is asked from both ends by",
+                "rfind",
+                vec![
+                    "let mut i = v.iter().chain(S.skip(1)); i.next(); i\n.rfind(|x| true);",
+                    "let mut i = v.iter().chain(S.skip(1)); i.by_ref()\n.rfind(|x| true);",
+                ],
+            ),
+            (
+                "take, chain, flat_map or flatten over a skip, take or zip that is asked from both ends by",
+                "rposition",
+                vec![
+                    "let mut i = S.skip(1).take(3); i.next(); i\n.rposition(|x| true);",
+                    "let mut i = S.skip(1).take(3); i.by_ref()\n.rposition(|x| true);",
+                ],
+            ),
+            (
+                "take, chain, flat_map or flatten over a skip, take or zip that is asked from both ends by",
+                "rfold",
+                vec![
+                    "let mut i = v.iter().chain(S.skip(1)); i.next(); i\n.rfold(0, |a, x| a);",
+                    "let mut i = v.iter().chain(S.skip(1)); i.by_ref()\n.rfold(0, |a, x| a);",
+                ],
+            ),
+            (
+                "take, chain, flat_map or flatten over a skip, take or zip that is asked from both ends by",
+                "next",
+                vec![
+                    "let mut i = S.zip(v).take(3); i.next_back(); i\n.next();",
+                    "let mut i = v.iter().chain(S.skip(1)); i.nth_back(1); i\n.next();",
+                    "let mut i = v.iter().chain(S.skip(1)); i.rfind(|x| true); i\n.next();",
+                    "let mut i = S.skip(1).take(3); i.rposition(|x| true); i\n.next();",
+                    "let mut i = S.zip(v).take(3); loop { i.next_back(); i\n.next(); }",
+                    "let mut i = S.zip(v).take(3); if n > 1 { i.next_back(); } i\n.next();",
+                    "let mut i = S.zip(v).take(3); while i.next_back().is_some() {} i\n.next();",
+                    "let mut i = S.zip(v).take(3); let mut g = || { i.next_back(); }; g(); i\n.next();",
+                    "let mut i = S.zip(v).take(3).rev(); i.next_back(); i\n.next();",
+                ],
+            ),
+            (
+                "take, chain, flat_map or flatten over a skip, take or zip that is asked from both ends by",
+                "nth",
+                vec!["let mut i = v.iter().chain(S.skip(1)); i.next_back(); i\n.nth(1);"],
+            ),
+            (
+                "take, chain, flat_map or flatten over a skip, take or zip that is asked from both ends by",
+                "position",
+                vec![
+                    "let mut i = v.iter().chain(S.skip(1)); i.next_back(); i\n.position(|x| true);",
+                ],
+            ),
+            (
+                "take, chain, flat_map or flatten over a skip, take or zip that is asked from both ends by",
+                "map",
+                vec!["let mut i = S.zip(v).take(3); i.next_back(); i\n.map(|x| x);"],
+            ),
+            (
+                "take, chain, flat_map or flatten over a skip, take or zip that is asked from both ends by",
+                "for",
+                vec!["let mut i = S.zip(v).take(3); i.next_back(); for x in\ni {}"],
+            ),
+            (
+                "take, chain, flat_map or flatten over a skip, take or zip that is asked from both ends by",
+                "extend",
+                vec![
+                    "let mut i = S.zip(v).take(3); let mut w = Vec::new(); i.next_back(); w\n.extend(i);",
+                ],
+            ),
+            (
+                "take or skip that may give no values and is asked by number from its end by",
+                "nth_back",
+                vec![
+                    "S.take(n)\n.nth_back(0);",
+                    "S.take(n)\n.nth_back(1);",
+                    "S.take(0)\n.nth_back(0);",
+                    "S.zip(v).take(2)\n.nth_back(1);",
+                    "let mut i = S.take(n); i\n.nth_back(1);",
+                ],
+            ),
+            (
+                "take or skip that may give no values and is asked by number from its end by",
+                "next_back",
+                vec!["S.take(n).take(1)\n.next_back();"],
+            ),
+            (
+                "take or skip that may give no values and is asked by number from its end by",
+                "rfind",
+                vec!["S.take(n).take(1)\n.rfind(|x| true);"],
+            ),
+            (
+                "take or skip that may give no values and is asked by number from its end by",
+                "rposition",
+                vec!["S.take(n).take(1)\n.rposition(|x| true);"],
+            ),
+            (
+                "take or skip that may give no values and is asked by number from its end by",
+                "rfold",
+                vec!["S.take(n).take(1)\n.rfold(0, |a, x| a);"],
+            ),
+            (
+                "closure before a skip or zip inside a zip before",
+                "next_back",
+                vec![
+                    "v.iter().map(|x| x).zip(v).zip(v)\n.next_back();",
+                    "let mut i = v.iter().map(|x| x).skip(1).zip(v); i\n.next_back();",
+                ],
+            ),
+            (
+                "closure before a skip or zip inside a zip before",
+                "nth_back",
+                vec![
+                    "v.iter().map(|x| x).zip(v).zip(v)\n.nth_back(0);",
+                    "let mut i = v.iter().map(|x| x).skip(1).zip(v); i\n.nth_back(0);",
+                ],
+            ),
+            (
+                "closure before a skip or zip inside a zip before",
+                "rfind",
+                vec![
+                    "v.iter().map(|x| x).zip(v).zip(v)\n.rfind(|x| true);",
+                    "let mut i = v.iter().map(|x| x).skip(1).zip(v); i\n.rfind(|x| true);",
+                ],
+            ),
+            (
+                "closure before a skip or zip inside a zip before",
+                "rposition",
+                vec![
+                    "v.iter().map(|x| x).zip(v).zip(v)\n.rposition(|x| true);",
+                    "let mut i = v.iter().map(|x| x).skip(1).zip(v); i\n.rposition(|x| true);",
+                ],
+            ),
+            (
+                "closure before a skip or zip inside a zip before",
+                "rfold",
+                vec![
+                    "v.iter().map(|x| x).zip(v).zip(v)\n.rfold(0, |a, x| a);",
+                    "let mut i = v.iter().map(|x| x).skip(1).zip(v); i\n.rfold(0, |a, x| a);",
                 ],
             ),
         ];
@@ -415,6 +575,22 @@ mod tests {
             "let mut i = std::env::args().zip(v).flat_map(|x| vec![1]); i.by_ref().rev();",
             "let mut i = std::env::args().map(|x| 1).chain(S.map(|x| 1)); i.by_ref().rev();",
             "let mut i = std::env::args().inspect(|x| {}).zip(v).rev().flat_map(|x| vec![1]); i.by_ref().rev();",
+            "S.zip(v).take(3).next_back();",
+            "S.zip(v).take(3).nth_back(0);",
+            "S.zip(v).take(3).rfind(|x| true);",
+            "S.zip(v).take(3).rposition(|x| true);",
+            "S.zip(v).take(3).rfold(0, |a, x| a);",
+            "S.take(2).nth_back(n);",
+            "S.zip(v).skip(1).rposition(|x| true);",
+            "let mut i = S.zip(v).take(3); i.next_back(); i.next_back();",
+            "let mut i = S.zip(v).take(3); while i.next_back().is_some() {}",
+            "let mut i = v.iter().chain(S.skip(1)); i.next_back(); i.nth_back(0); i.rfind(|x| true);",
+            "let mut i = S.zip(v).take(3); i.rposition(|x| true); i.rfold(0, |a, x| a);",
+            "let mut i = v.iter().zip(v).take(3); if n > 1 { i.next(); } else { i.next_back(); }",
+            "let mut i = S.zip(v); while i.next().is_some() && i.next_back().is_some() {}",
+            "let mut i = v.iter().zip(v).take(3); i.next(); i.next_back(); i.by_ref().next_back();",
+            "let mut i = v.iter(); let a = &mut i; a.next_back(); a.nth_back(1); i.rfold(0, |a, x| a);",
+            "let mut i = v.iter(); let mut w: Vec<u8> = Vec::new(); i.next_back(); w.extend(i);",
         ];
         for asks in cases {
             let asks = asks.replace("S", "v.iter().inspect(|x| {})");

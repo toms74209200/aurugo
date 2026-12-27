@@ -241,6 +241,10 @@ pub enum Ends {
 }
 
 impl Ends {
+    pub fn allows(self, needed: Self) -> bool {
+        self.and(needed) == needed
+    }
+
     fn and(self, other: Self) -> Self {
         match (self, other) {
             (Ends::Counted, Ends::Counted) => Ends::Counted,

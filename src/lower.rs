@@ -2517,6 +2517,46 @@ mod tests {
                 let shared = helpers.map(Shared::Helper).into_iter().chain(backs);
                 shared.chain([option, iterator]).collect()
             }),
+            ("fn f(a: Vec<u8>) { a.iter().map(|b| b).next_back(); }", {
+                let helpers = [
+                    HelperName::IterSlice,
+                    HelperName::MapIter,
+                    HelperName::NextBack,
+                ];
+                let backs = [Back::Slice, Back::Mapped].map(Shared::Back);
+                let shared = helpers.map(Shared::Helper).into_iter().chain(backs);
+                shared.chain([option, iterator]).collect()
+            }),
+            ("fn f(a: Vec<u8>) { a.iter().enumerate().next_back(); }", {
+                let helpers = [
+                    HelperName::IterSlice,
+                    HelperName::EnumerateIter,
+                    HelperName::NextBack,
+                    HelperName::LenOf,
+                ];
+                let lengths = [Length::Slice, Length::Enumerated].map(Shared::Length);
+                let backs = [Back::Slice, Back::Enumerated].map(Shared::Back);
+                let shared = helpers.map(Shared::Helper).into_iter();
+                let shared = shared.chain(lengths).chain(backs);
+                shared.chain([option, iterator, pair]).collect()
+            }),
+            (
+                "fn f(a: Vec<u8>) { a.iter().map(|b| b).rposition(|b| *b > 1); }",
+                {
+                    let helpers = [
+                        HelperName::IterSlice,
+                        HelperName::MapIter,
+                        HelperName::RpositionIter,
+                        HelperName::NextBack,
+                        HelperName::LenOf,
+                    ];
+                    let lengths = [Length::Slice, Length::Mapped].map(Shared::Length);
+                    let backs = [Back::Slice, Back::Mapped].map(Shared::Back);
+                    let shared = helpers.map(Shared::Helper).into_iter();
+                    let shared = shared.chain(lengths).chain(backs);
+                    shared.chain([option, iterator]).collect()
+                },
+            ),
             (
                 "fn f(a: Vec<u8>) { a.iter().inspect(|b| {}).zip(a.iter().zip(&a).rev()).skip(1).take(1).enumerate().rev().next(); }",
                 {

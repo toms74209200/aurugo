@@ -1040,6 +1040,7 @@ pub(crate) type Consumer<A> = Method<ConsumerAlone, ConsumerWith, ConsumerWithTw
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) enum ConsumerAlone {
     Next,
+    NextBack(LastBy),
     Count,
     Last,
     Extreme(Extreme),
@@ -1053,6 +1054,7 @@ pub(crate) enum ConsumerWith {
     ForEach,
     ExtremeByKey(Extreme),
     Seeking(Seeking),
+    Rposition,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]

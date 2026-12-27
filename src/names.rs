@@ -436,6 +436,7 @@ names_of_go!(
         FindIter "findIter",
         FindMapIter "findMapIter",
         PositionIter "positionIter",
+        RpositionIter "rpositionIter",
         MinIter "minIter",
         MaxIter "maxIter",
         MinByKeyIter "minByKeyIter",
@@ -672,6 +673,7 @@ impl HelperName {
             | HelperName::FindIter
             | HelperName::FindMapIter
             | HelperName::PositionIter
+            | HelperName::RpositionIter
             | HelperName::MinIter
             | HelperName::MaxIter
             | HelperName::MinByKeyIter
@@ -708,6 +710,7 @@ impl HelperName {
             ],
             HelperName::ZipIndexed => &[HelperName::LenOf],
             HelperName::RevIter => &[HelperName::NextBack],
+            HelperName::RpositionIter => &[HelperName::LenOf, HelperName::NextBack],
             HelperName::ProductIter => &[HelperName::Mul],
             HelperName::DebugChar | HelperName::DebugString => {
                 &[HelperName::DebugFormat, HelperName::EscapeChar]

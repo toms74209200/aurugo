@@ -1,3 +1,4 @@
+use std::cell::OnceCell;
 use std::collections::BTreeSet;
 use std::ffi::OsString;
 use std::path::Path;
@@ -35,6 +36,36 @@ pub enum Verdict<M> {
         model: M,
         helpers: BTreeSet<&'static str>,
     },
+}
+
+pub struct Translated<'a, C: Chain> {
+    pub program: Program<'a, C>,
+    start: Option<&'a Translated<'a, C>>,
+    verdict: OnceCell<Verdict<C::Model>>,
+}
+
+impl<'a, C: Chain> Translated<'a, C> {
+    pub fn new(program: Program<'a, C>, start: Option<&'a Self>) -> Self {
+        Translated {
+            program,
+            start,
+            verdict: OnceCell::new(),
+        }
+    }
+
+    pub fn verdict(&self, translator: &Translator) -> Result<&Verdict<C::Model>, String> {
+        if let Some(verdict) = self.verdict.get() {
+            return Ok(verdict);
+        }
+        let start = self.start.map(|start| start.verdict(translator));
+        let verdict = match start.transpose()? {
+            Some(Verdict::Refused) => Verdict::Refused,
+            Some(Verdict::RangeOfASlice | Verdict::Modelled { .. }) | None => {
+                translator.verdict(&self.program)?
+            }
+        };
+        Ok(self.verdict.get_or_init(|| verdict))
+    }
 }
 
 impl Translator {
