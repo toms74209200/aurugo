@@ -6,4 +6,5 @@ fn main() {
     sample::pairs();
     sample::texts();
     sample::floats();
+    sample::zeros();
 }

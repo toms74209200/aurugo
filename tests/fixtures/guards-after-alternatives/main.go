@@ -8,4 +8,5 @@ func main() {
 	sample.Pairs()
 	sample.Texts()
 	sample.Floats()
+	sample.Zeros()
 }

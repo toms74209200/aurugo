@@ -442,3 +442,97 @@ pub fn floats() {
         println!("{}", of_single(x));
     }
 }
+
+struct Point {
+    x: f64,
+    y: f64,
+}
+
+enum Measured {
+    Length(f64, u8),
+    Weight(f64, u8),
+}
+
+fn by_zero_alone(x: f64, is_first: bool) -> u8 {
+    match x {
+        1.5 | 0.0 if is_first => 1,
+        0.0 => 2,
+        -0.0 => 3,
+        _ => 4,
+    }
+}
+
+fn by_either_zero(x: f64, n: u8, is_first: bool) -> u8 {
+    match (x, n) {
+        (0.0 | -0.0..=0.0, 1) if is_first => 1,
+        (-0.0 | 1.5 | 0.0..=0.0, 1 | 2) => 2,
+        (-0.0..=0.0 | 0.0, _) => 3,
+        _ => 4,
+    }
+}
+
+fn by_the_same_zero(x: f64, n: u8, calls: &mut u8) -> u8 {
+    match (x, n) {
+        (0.0, 1) => 1,
+        (0.0 | 0E5, 2) if is_fourth(calls) => 2,
+        (0.0..=0.0, 2) => 3,
+        (-1.0..=-0.0, 3) => 4,
+        (0.0, _) => 5,
+        _ => 6,
+    }
+}
+
+fn by_different_places(point: &Point) -> u8 {
+    match point {
+        Point { x: 0.0, y: -0.0 } => 1,
+        Point { x: 0.0, y: 1.5 } => 2,
+        Point { y: -0.0, .. } => 3,
+        _ => 4,
+    }
+}
+
+fn by_variant(measured: &Measured) -> u8 {
+    match measured {
+        Measured::Length(0.0, 1) => 1,
+        Measured::Weight(-0.0, _) => 2,
+        Measured::Length(0.0, _) => 3,
+        Measured::Length(..) | Measured::Weight(..) => 4,
+    }
+}
+
+fn by_result(result: Result<(f32, u8), (f32, u8)>) -> u8 {
+    match result {
+        Ok((7e-46, 1)) => 1,
+        Err((-7e-46, _)) => 2,
+        Ok((0.0, _)) => 3,
+        _ => 4,
+    }
+}
+
+fn after_zero_in_an_option(x: Option<f64>) -> u8 {
+    if let Some(0.0) | Some(-0.0..=0.0) = x { 1 } else { 2 }
+}
+
+pub fn zeros() {
+    let mut calls = 0;
+    for x in vec![0.0, -0.0, 1.5, -0.5] {
+        println!("{} {}", by_zero_alone(x, true), by_zero_alone(x, false));
+        for n in vec![1, 2, 3] {
+            println!("{} {}", by_either_zero(x, n, true), by_either_zero(x, n, false));
+            println!("{}", by_the_same_zero(x, n, &mut calls));
+            println!("{}", by_variant(&Measured::Length(x, n)));
+            println!("{}", by_variant(&Measured::Weight(x, n)));
+        }
+        for y in vec![0.0, -0.0, 1.5] {
+            println!("{}", by_different_places(&Point { x, y }));
+            println!("{}", matches!((x, y), (0.0, 1.5) | (_, -0.0)));
+        }
+        println!("{}", after_zero_in_an_option(Some(x)));
+    }
+    for x in vec![0.0f32, -0.0, 1.5] {
+        for n in vec![1, 2] {
+            println!("{} {}", by_result(Ok((x, n))), by_result(Err((x, n))));
+        }
+    }
+    println!("{}", after_zero_in_an_option(None));
+}
