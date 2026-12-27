@@ -60,6 +60,7 @@ pub struct Checker {
     uses: Vec<Use>,
     resumed: Vec<Vec<Ask>>,
     resumed_from_both_ends: Vec<Vec<Ask>>,
+    resumed_counted: Vec<Vec<Ask>>,
 }
 
 impl Checker {
@@ -76,6 +77,7 @@ impl Checker {
             uses: uses(),
             resumed: resumed(Ends::Front),
             resumed_from_both_ends: resumed(Ends::Both),
+            resumed_counted: resumed(Ends::Counted),
         })
     }
 
@@ -154,13 +156,14 @@ impl Checker {
             3.. => Length::Long,
         };
         match &node.chain {
-            Listed::Alone(chain) => self.used(&**chain, &[()], length),
+            Listed::Alone(chain) => self.used(&**chain, (&[()], chain.ends), length),
             Listed::Lent(lent) => {
                 let resumed = match lent.lender.ends {
                     Ends::Front => &self.resumed,
-                    Ends::Both | Ends::Counted => &self.resumed_from_both_ends,
+                    Ends::Both => &self.resumed_from_both_ends,
+                    Ends::Counted => &self.resumed_counted,
                 };
-                self.used(lent, resumed, length)
+                self.used(lent, (resumed, lent.chain.ends), length)
             }
         }
     }
@@ -168,7 +171,7 @@ impl Checker {
     fn used<C: Chain>(
         &self,
         chain: &C,
-        resumed: &[C::Resumed],
+        (resumed, ends): (&[C::Resumed], Ends),
         length: Length,
     ) -> Result<Tally, String> {
         let next = Program {
@@ -197,6 +200,7 @@ impl Checker {
             }
         };
         let uses = self.uses.iter().enumerate();
+        let uses = uses.filter(|(_, used)| ends.allows(used.needed));
         let mut programs = uses.flat_map(|(of_use, used)| {
             let resumed = resumed.iter().enumerate();
             resumed.map(move |(of_resumed, resumed)| {

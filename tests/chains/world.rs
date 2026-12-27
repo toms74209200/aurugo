@@ -14,6 +14,7 @@ pub enum Event {
     Given(Option<Value>),
     Counted(usize),
     Found(bool),
+    Position(Option<usize>),
 }
 
 impl Display for Event {
@@ -29,6 +30,7 @@ impl Display for Event {
             Event::Given(value) => write!(f, "gives {value:?}"),
             Event::Counted(count) => write!(f, "gives {count}"),
             Event::Found(found) => write!(f, "gives {found}"),
+            Event::Position(position) => write!(f, "gives position {position:?}"),
         }
     }
 }
