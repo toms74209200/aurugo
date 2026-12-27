@@ -3,15 +3,15 @@ use std::rc::Rc;
 
 use crate::at_least_one::AtLeastOne;
 use crate::go;
-use crate::library::{TupleFunction, TupleSize};
+use crate::library::{LastBy, TupleFunction, TupleSize};
 use crate::lower::matching::{impossible, joined};
 use crate::lower::messages::without_references;
 use crate::lower::{Named, boxed, member, ty};
 use crate::names::{ExportedName, HelperName, LocalName, Package, Scope};
 use crate::primitive::{Derived, Equality, Integer, Logical, Operator};
 use crate::program::{
-    ByHand, Content, Debugged, Definition, DerivedMethod, LastBy, Needed, ParameterId,
-    PassedFunctions, Position, Storage, StoredField, Type, TypeId, Written, WrittenFields,
+    ByHand, Content, Debugged, Definition, DerivedMethod, Needed, ParameterId, PassedFunctions,
+    Position, Storage, StoredField, Type, TypeId, Written, WrittenFields,
 };
 
 #[derive(Default)]

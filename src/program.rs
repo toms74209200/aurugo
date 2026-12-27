@@ -9,7 +9,7 @@ use crate::collections::{self, Changing, Reading};
 use crate::decimal::Decimal;
 use crate::floats::{FloatConstant, FloatMethod};
 use crate::integers::{IntegerConstant, IntegerMethod};
-use crate::library::{Constructor, LibraryType, TupleSize};
+use crate::library::{Constructor, LastBy, LibraryType, TupleSize};
 use crate::method::Method;
 use crate::modules::ModuleId;
 use crate::names::ExportedName;
@@ -994,13 +994,6 @@ pub(crate) enum AdapterAlone {
     Flatten(InTurn),
     Fuse,
     Rev(LastBy),
-}
-
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
-pub(crate) enum LastBy {
-    #[default]
-    Asking,
-    Counting,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]

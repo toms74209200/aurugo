@@ -4,10 +4,9 @@ use std::marker::PhantomData;
 use std::rc::Rc;
 
 use crate::at_least_one::AtLeastOne;
+use crate::library::LastBy;
 use crate::primitive::{Ability, Float, Integer};
-use crate::program::{
-    Constraint, Effect, LastBy, ParameterId, TooManyParts, TraitId, Type, TypeId,
-};
+use crate::program::{Constraint, Effect, ParameterId, TooManyParts, TraitId, Type, TypeId};
 use crate::resolve::WrittenParameter;
 use crate::resolve::at_end::{AtEnd, AtEndOfAny};
 use crate::resolve::from_end::{Follows, FromBothEnds, FromEnd};

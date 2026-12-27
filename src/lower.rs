@@ -21,7 +21,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::convert::identity;
 
 use crate::go;
-use crate::library::{Back, Constructor, Length, LibraryType, Shared, TupleSize};
+use crate::library::{Back, Constructor, LastBy, Length, LibraryType, Shared, TupleSize};
 use crate::lower::changes::{Changes, Moment};
 use crate::lower::conditions::form_of_matches;
 use crate::lower::derived::Support;
@@ -39,8 +39,8 @@ use crate::primitive::{
 use crate::program::{
     Base, Call, Callee, Closure, Constant, Content, DefaultId, Definition, Effect, Expr,
     Extraction, ExtractionWith, Failure, FieldPath, Function, FunctionId, Held, Holder, Interface,
-    Kind, LastBy, Lent, Local, LocalId, Lookup, NamedConstant, ParameterId, Passing, Place,
-    Position, Program, Receiver, Side, Step, Storage, StoredField, Type, TypeId, Walk,
+    Kind, Lent, Local, LocalId, Lookup, NamedConstant, ParameterId, Passing, Place, Position,
+    Program, Receiver, Side, Step, Storage, StoredField, Type, TypeId, Walk,
 };
 use crate::sizes::{self, Element};
 

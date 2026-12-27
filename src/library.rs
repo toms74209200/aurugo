@@ -3,7 +3,6 @@ use std::num::NonZeroUsize;
 use crate::at_least_one::AtLeastOne;
 use crate::names::{ExportedName, HelperName};
 use crate::primitive::Derived;
-use crate::program::LastBy;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum LibraryType {
@@ -48,6 +47,13 @@ impl std::fmt::Display for Shared {
             Shared::Back(back) => back.fmt(f),
         }
     }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum LastBy {
+    #[default]
+    Asking,
+    Counting,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
