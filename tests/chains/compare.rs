@@ -62,8 +62,8 @@ fn main() -> ExitCode {
         tally.accepted, tally.refused
     );
     println!(
-        "{} uses compared, {} of them only with the Go that `next` of the chain has; {} differ from the library and are refused",
-        tally.compared, tally.by_next, tally.rightly_refused
+        "{} uses compared, {} of them only with the Go that `next` of the chain has; {} differ from the library and are refused, {} do what the library does and are refused",
+        tally.compared, tally.by_next, tally.rightly_refused, tally.refused_alike
     );
     println!(
         "{} uses refused and not compared, {} loops over a slice without helpers and not compared",

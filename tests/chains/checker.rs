@@ -254,6 +254,7 @@ impl Checker {
                     },
                     Seen::Same => Tally {
                         compared: 1,
+                        refused_alike: 1,
                         ..refused
                     },
                     Seen::Different => Tally {
