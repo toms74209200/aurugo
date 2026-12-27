@@ -226,7 +226,7 @@ impl Lowering<'_, '_> {
             {
                 go::CountLimit::Included
             }
-            (Limit::Included, ..) => go::CountLimit::IncludedLargest {
+            (Limit::Included, ..) => go::CountLimit::IncludedExtreme {
                 more: self.scope.introduce("more"),
             },
         };

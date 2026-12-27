@@ -317,7 +317,7 @@ pub(crate) enum CountEnd {
 pub(crate) enum CountLimit {
     Excluded,
     Included,
-    IncludedLargest { more: LocalName },
+    IncludedExtreme { more: LocalName },
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -4416,7 +4416,7 @@ impl Clause {
                 };
                 let more = match limit {
                     CountLimit::Excluded | CountLimit::Included => None,
-                    CountLimit::IncludedLargest { more } => Some((more, &Expr::Bool(true))),
+                    CountLimit::IncludedExtreme { more } => Some((more, &Expr::Bool(true))),
                 };
                 let more_variables = || saved.into_iter().chain(more);
                 write!(f, "{counter}")?;
@@ -4436,7 +4436,7 @@ impl Clause {
                 match limit {
                     CountLimit::Excluded => write!(f, "; {counter} < {end}; {counter}++ "),
                     CountLimit::Included => write!(f, "; {counter} <= {end}; {counter}++ "),
-                    CountLimit::IncludedLargest { more } => write!(
+                    CountLimit::IncludedExtreme { more } => write!(
                         f,
                         "; {more} && {counter} <= {end}; {counter}, {more} = {counter}+1, {counter} < {end} "
                     ),
@@ -7852,7 +7852,7 @@ func F() {
         };
         let in_place = || CountEnd::InPlace(Expr::Local(end.clone()));
         let saved = || CountEnd::Saved(end.clone(), half());
-        let largest = || CountLimit::IncludedLargest { more: more.clone() };
+        let extreme = || CountLimit::IncludedExtreme { more: more.clone() };
         let cases = [
             (Clause::Endless, "for {"),
             (Clause::While(half()), "for i / 2 {"),
@@ -7883,11 +7883,11 @@ func F() {
                 "for i, end := i/2, i/2; i < end; i++ {",
             ),
             (
-                count(in_place(), largest()),
+                count(in_place(), extreme()),
                 "for i, more := i/2, true; more && i <= end; i, more = i+1, i < end {",
             ),
             (
-                count(saved(), largest()),
+                count(saved(), extreme()),
                 "for i, end, more := i/2, i/2, true; more && i <= end; i, more = i+1, i < end {",
             ),
         ];
