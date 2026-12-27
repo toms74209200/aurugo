@@ -5,7 +5,7 @@ use crate::program::{
     Block, Control, Expr, Kind, Lent, Let, LocalId, Lookup, Place, Root, Statement, Step, Storage,
 };
 use crate::resolve::inference::matching::Matched;
-use crate::resolve::inference::statements::{Evaluated, OpenStatement};
+use crate::resolve::inference::statements::{End, Evaluated, OpenStatement};
 use crate::resolve::inference::unsettled::Unsettled;
 use crate::resolve::inference::{Inference, OpenExpr};
 use crate::resolve::unknowns::{Inferred, Slot, Unknown, Value};
@@ -299,6 +299,25 @@ impl Inference<'_> {
             true => self.borrow((line, "&mut"), inside),
             false => Ok(self.shared(line, inside)),
         }
+    }
+
+    pub(super) fn behind_as_few_boxes(
+        &mut self,
+        line: usize,
+        branches: &[End<Inferred>],
+        end: End<OpenExpr>,
+    ) -> Result<End<OpenExpr>, Error> {
+        let types = branches.iter().filter_map(|branch| match branch {
+            End::Value(ty) => Some(*ty),
+            End::Unit | End::Never => None,
+        });
+        let fewest = types.min_by_key(|ty| self.unknowns.steps(*ty).boxes());
+        Ok(match (end, fewest) {
+            (End::Value(value), Some(fewest)) => {
+                End::Value(self.behind_fewer_boxes(line, value, fewest)?)
+            }
+            (end, _) => end,
+        })
     }
 
     pub(super) fn rooted(

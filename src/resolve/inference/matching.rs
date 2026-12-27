@@ -506,6 +506,16 @@ impl Inference<'_> {
         let first = self.arm(first, matched, expected)?;
         let more = more.iter().map(|arm| self.arm(arm, matched, expected));
         let more: Vec<WrittenArm> = more.collect::<Result<_, _>>()?;
+        let ends = [&first].into_iter().chain(&more);
+        let ends: Vec<End<Inferred>> = ends.map(|arm| arm.body.ty()).collect();
+        let mut alike = |arm: WrittenArm| {
+            let end = self.behind_as_few_boxes(arm.line, &ends, arm.body.end)?;
+            let body = Evaluated { end, ..arm.body };
+            Ok(WrittenArm { body, ..arm })
+        };
+        let first = alike(first)?;
+        let more = more.into_iter().map(alike);
+        let more: Vec<WrittenArm> = more.collect::<Result<_, _>>()?;
         let alternatives = [&first]
             .into_iter()
             .chain(&more)
