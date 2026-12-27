@@ -33,6 +33,7 @@ impl Listed {
 #[derive(Clone, Copy)]
 enum Length {
     Short(Part),
+    Medium,
     Long,
 }
 
@@ -145,7 +146,8 @@ impl Checker {
     fn checked(&self, node: &Node) -> Result<Tally, String> {
         let length = match node.depth {
             0 | 1 => Length::Short(node.added),
-            2.. => Length::Long,
+            2 => Length::Medium,
+            3.. => Length::Long,
         };
         match &node.chain {
             Listed::Alone(chain) => self.used(&**chain, &[()], length),
@@ -235,7 +237,7 @@ impl Checker {
                     ..Tally::default()
                 });
             }
-            (Seen::Nothing | Seen::Different, Length::Long) => vec![],
+            (Seen::Nothing | Seen::Different, Length::Long) | (_, Length::Medium) => vec![],
             (_, Length::Short(added)) => vec![added, of_use, of_resumed],
         };
         match self.translator.verdict(program)? {
