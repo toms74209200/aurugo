@@ -31,7 +31,10 @@ pub struct Tally {
 }
 
 impl Tally {
-    pub fn and(self, other: Self) -> Self {
+    pub fn and(mut self, other: Self) -> Self {
+        self.helpers.extend(other.helpers);
+        self.accepted_parts.extend(other.accepted_parts);
+        self.refused_parts.extend(other.refused_parts);
         Tally {
             accepted: self.accepted + other.accepted,
             refused: self.refused + other.refused,
@@ -41,15 +44,9 @@ impl Tally {
             refused_alike: self.refused_alike + other.refused_alike,
             refused_unseen: self.refused_unseen + other.refused_unseen,
             ranges: self.ranges + other.ranges,
-            helpers: self.helpers.into_iter().chain(other.helpers).collect(),
-            accepted_parts: &self.accepted_parts | &other.accepted_parts,
-            refused_parts: self
-                .refused_parts
-                .into_iter()
-                .chain(other.refused_parts)
-                .collect(),
             differences: shortest(self.differences, other.differences),
             unread: shortest(self.unread, other.unread),
+            ..self
         }
     }
 }
