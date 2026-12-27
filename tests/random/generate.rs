@@ -7465,13 +7465,14 @@ fn main() -> Result<(), Error> {
     });
     let names = names.collect::<Vec<_>>().join(", ");
     let names = format!("use std::collections::HashMap;\nuse super::{{{names}}};\n");
-    let room = PROGRAM.checked_sub(shared.len() + names.len());
-    let room = room.ok_or(Error::other("no room for a function"))?;
+    let room = PROGRAM.saturating_sub(shared.len() + names.len());
     let functions = generator.functions_within(room);
-    let mut modules = functions
-        .chunks(functions.len().div_ceil(MODULES))
+    let modules = functions
+        .chunks(functions.len().div_ceil(MODULES).max(1))
         .map(<[String]>::concat);
-    let [beside, within, inline, listed] = std::array::from_fn(|_| modules.next().unwrap());
+    let modules: Result<[String; MODULES], _> = modules.collect::<Vec<_>>().try_into();
+    let [beside, within, inline, listed] =
+        modules.map_err(|_| Error::other("no room for functions in every module"))?;
     let listed = names + &listed;
     let sample = shared
         + "mod beside;\npub mod within;\nmod listed;\n\
