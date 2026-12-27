@@ -22,7 +22,7 @@
           },
           {
             "type": "command",
-            "command": "cd \"$CLAUDE_PROJECT_DIR\" && scripts/check-storage.sh >&2 || exit $(jq -n 'if input.stop_hook_active then 1 else 2 end')",
+            "command": "cd \"$CLAUDE_PROJECT_DIR\" && scripts/check-storage.sh >&2 || exit 2",
             "timeout": 60
           }
         ]
