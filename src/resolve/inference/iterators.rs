@@ -613,12 +613,10 @@ impl Inference<'_> {
         let function = self.function(line, function, (vec![parameter], result))?;
         let stepped = |step: fn(AtEnd) -> AtEnd| {
             let asking = asking.clone().each_end(step);
-            let left_out = Ran::Nothing;
             Asking {
                 way: Way::Stepped,
                 for_each: Ran::Nothing,
                 for_skipped: Ran::Nothing,
-                from_end: (asking.from_end).map(|back| Back { left_out, ..back }),
                 ..asking
             }
         };
