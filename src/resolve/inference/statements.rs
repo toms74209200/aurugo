@@ -21,8 +21,7 @@ use crate::resolve::inference::{
     Body, ByPath, Inference, Itself, MethodOf, OpenExpr, OpenField, Written, common, positions,
 };
 use crate::resolve::names::{BlockNames, LibraryFunction};
-use crate::resolve::unknowns::Way;
-use crate::resolve::unknowns::{Inferred, Unknown, Value};
+use crate::resolve::unknowns::{Inferred, Unknown, Value, Way};
 use crate::resolve::{CalledFunction, Types, written_tuple};
 use crate::syntax;
 

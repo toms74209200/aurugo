@@ -7,8 +7,7 @@ use crate::resolve::inference::methods::shown;
 use crate::resolve::inference::references::OpenKind;
 use crate::resolve::inference::statements::Evaluated;
 use crate::resolve::inference::{Inference, OpenExpr};
-use crate::resolve::unknowns::Way;
-use crate::resolve::unknowns::{Inferred, Origin, Value};
+use crate::resolve::unknowns::{Inferred, Origin, Value, Way};
 use crate::syntax;
 use crate::texts::{self, Iterated, Parameter, Patterned, Receiver, Returned, Sought, Split};
 
