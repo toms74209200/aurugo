@@ -2466,23 +2466,33 @@ impl Generator {
     }
 
     fn functions_within(&mut self, room: usize) -> Vec<String> {
-        let portion = room / 2 / self.share.0.len();
-        let features = self.share.0.iter();
-        let features = features.map(|feature| (Content::Only(*feature), ENOUGH, portion));
-        let contents = features.chain([(Content::Mixed, usize::MAX, room)]);
-        let contents: Vec<(Content, usize, usize)> = contents.collect();
-        let mut functions: Vec<String> = Vec::new();
-        let mut written = 0;
-        for (content, count, text) in contents {
-            let count = functions.len().saturating_add(count);
-            let end = room.min(written + text);
-            while functions.len() < count && written < end {
-                let function = self.short_function(functions.len(), content);
-                written += function.len();
-                functions.push(function);
-            }
+        let written = |functions: &[String]| functions.iter().map(String::len).sum::<usize>();
+        let features = self.share.0.clone();
+        let portion = room / 2 / features.len();
+        let of_features = features.into_iter().fold(Vec::new(), |functions, feature| {
+            let count = functions.len() + ENOUGH;
+            let end = room.min(written(&functions) + portion);
+            self.filled(functions, Content::Only(feature), |functions| {
+                functions.len() >= count || written(functions) >= end
+            })
+        });
+        self.filled(of_features, Content::Mixed, |functions| {
+            written(functions) >= room
+        })
+    }
+
+    fn filled(
+        &mut self,
+        functions: Vec<String>,
+        content: Content,
+        is_full: impl Fn(&[String]) -> bool,
+    ) -> Vec<String> {
+        if is_full(&functions) {
+            return functions;
         }
-        functions
+        let next = self.short_function(functions.len(), content);
+        let functions = functions.into_iter().chain([next]).collect();
+        self.filled(functions, content, is_full)
     }
 
     fn short_function(&mut self, number: usize, content: Content) -> String {
