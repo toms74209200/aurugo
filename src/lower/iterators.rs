@@ -259,6 +259,41 @@ mod tests {
     }
 
     #[test]
+    fn when_lower_with_zip_then_returns_the_helper_for_how_rust_asks_both_sides() {
+        let cases = [
+            ("v.iter()", "zipIndexed("),
+            ("&v[1..]", "zipIndexed("),
+            ("(&v).into_iter()", "zipIndexed("),
+            ("s.bytes().skip(1)", "zipIndexed("),
+            ("v.iter().map(|a| a).enumerate()", "zipIndexed("),
+            ("v.iter().copied().zip(&v)", "zipIndexed("),
+            ("v.clone()", "zipIter("),
+            ("v.clone().into_iter()", "zipIter("),
+            ("v.iter().filter(|a| **a > 1)", "zipIter("),
+            ("v.iter().take(1)", "zipIter("),
+            ("v.iter().chain(&v)", "zipIter("),
+            ("s.chars()", "zipIter("),
+            ("s.char_indices()", "zipIter("),
+            ("s.lines()", "zipIter("),
+            ("s.split_whitespace()", "zipIter("),
+            ("s.split(',')", "zipIter("),
+            ("s.split(|a| a == ',')", "zipIter("),
+            ("std::env::args()", "zipIter("),
+        ];
+        for (right, expected) in cases {
+            let source = format!("fn f(v: Vec<u8>, s: &str) {{ v.iter().zip({right}).next(); }}");
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
+            let package = format!("p{}", RandomState::new().hash_one("package"));
+            let package = PackageName::Library(package.parse().unwrap());
+            let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
+            assert!(
+                file.contains(&format!("\t{expected}iterSlice(v), ")),
+                "{file}"
+            );
+        }
+    }
+
+    #[test]
     fn when_lower_with_loop_over_elements_with_their_numbers_then_returns_a_range_over_both() {
         let cases = [
             (
