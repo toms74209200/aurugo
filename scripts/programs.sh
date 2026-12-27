@@ -3,7 +3,8 @@
 exec 9>&2
 
 take() {
-	(flock -s 8 && cp "$@" "$work/") 8<target/debug/.cargo-artifact-lock || exit 2
+	local profile=${1#target/}
+	(flock -s 8 && cp "$@" "$work/") 8<"target/${profile%%/*}/.cargo-artifact-lock" || exit 2
 }
 
 limited() {
