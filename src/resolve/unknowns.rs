@@ -1103,6 +1103,12 @@ mod tests {
 
     #[test]
     fn when_resolve_with_iterators_that_meet_then_returns_error_if_it_follows_for_any() {
+        let inside = |name| Some((1, "iterator inside", name));
+        let follows = Some((
+            2,
+            "take that may give no values over a skip, flat_map or flatten before",
+            "count",
+        ));
         let meetings = [
             "let i = if c { A } else { B };\ni.USE;",
             "(if c { A } else { B })\n.USE;",
@@ -1117,28 +1123,32 @@ mod tests {
             "let i = A; let j = B; let k = if c { i } else { j };\nk.USE;",
             "v.iter().map(|x| { if c { return A; } B })\n.map(|i| i.USE).count();",
         ];
+        let meetings_inside = [
+            ("for i in vec![A, B] {\ni.USE; }", inside("Vec")),
+            ("two(A, B)\n.USE;", inside("T")),
+        ];
+        let meetings = meetings.map(|meeting| (meeting, None));
         let cases = [
             ("F.take(2)", "F.take(3)", None),
-            ("F.take(2)", "F.take(n)", Some("count")),
-            ("F.take(0)", "F.take(1)", Some("count")),
+            ("F.take(2)", "F.take(n)", follows),
+            ("F.take(0)", "F.take(1)", follows),
             ("v.iter().take(2)", "v.iter().take(n)", None),
             ("v.iter().skip(1)", "v.iter().skip(2)", None),
         ];
-        for meeting in meetings {
-            for (first, second, name) in cases {
+        for (meeting, if_alike) in meetings.into_iter().chain(meetings_inside) {
+            for (first, second, if_other) in cases {
                 for (first, second) in [(first, second), (second, first)] {
                     let body = meeting.replace('A', first).replace('B', second);
                     let body = body.replace("USE", "take(2).count()");
                     let body = body.replace('F', "v.iter().flat_map(g)");
                     let source = format!(
-                        "fn g(x: &u8) -> Vec<u8> {{ vec![*x] }} fn f(v: &[u8], c: bool, n: usize) {{ {body} }}"
+                        "fn two<T>(a: T, b: T) -> T {{ b }} fn g(x: &u8) -> Vec<u8> {{ vec![*x] }} fn f(v: &[u8], c: bool, n: usize) {{ {body} }}"
                     );
-                    let expected = name.map(|name| {
-                        let construct =
-                            "take that may give no values over a skip, flat_map or flatten before";
+                    let refusal = if_other.or(if_alike);
+                    let expected = refusal.map(|(line, construct, name)| {
                         let name = name.to_string();
                         let reason = Reason::Meaning { construct, name };
-                        Error { line: 2, reason }
+                        Error { line, reason }
                     });
                     let found = resolve(&parse(0, &source).unwrap().items.into());
                     assert_eq!(found.err(), expected, "{body}");
