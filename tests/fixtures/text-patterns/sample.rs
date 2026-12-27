@@ -271,6 +271,27 @@ fn chosen_from(text: &str, is_first: bool, character: char, sought: &str, set: &
         text.split_once(if is_first { same(sought) } else { DASH }),
         text.replace(if is_first { set } else { same(&set[1..]) }, "+")
     );
+    let owned = sought.to_string();
+    let boxed = Box::new(sought.to_string());
+    println!(
+        "{:?} {:?}",
+        text.find(&*owned),
+        text.replace(if is_first { &**boxed } else { "é" }, "_")
+    );
+    let borrowed = &boxed;
+    println!(
+        "{:?} {:?}",
+        text.rfind(if is_first { &*borrowed } else { sought }),
+        text.split_once(match character {
+            'b' => DASH,
+            _ => &*borrowed,
+        })
+    );
+    println!(
+        "{:?} {:?}",
+        text.rfind(&*set),
+        text.strip_suffix(&*set.to_vec())
+    );
     println!(
         "{:?} {:?}",
         text.trim_matches({
