@@ -12,13 +12,13 @@ pub(crate) enum EmptyTake {
 }
 
 impl EmptyTake {
-    pub(crate) fn taken(self, count: Option<Passed>) -> Self {
+    pub(crate) fn taken(self, count: Passed) -> Self {
         match (self, count) {
             (EmptyTake::Silent | EmptyTake::Seen | EmptyTake::PullsByNth, _) => self,
-            (EmptyTake::BelowTake | EmptyTake::OnceUsedUp, Some(Passed::One | Passed::More)) => {
+            (EmptyTake::BelowTake | EmptyTake::OnceUsedUp, Passed::One | Passed::More) => {
                 EmptyTake::OnceUsedUp
             }
-            (EmptyTake::BelowTake | EmptyTake::OnceUsedUp, None | Some(Passed::Unknown)) => {
+            (EmptyTake::BelowTake | EmptyTake::OnceUsedUp, Passed::Nothing | Passed::Unknown) => {
                 EmptyTake::Pulls
             }
             (EmptyTake::Pulls | EmptyTake::PullsByCount, _) => EmptyTake::PullsByCount,
@@ -87,9 +87,10 @@ impl EmptyTake {
     pub(crate) fn refused(self, asks: Asks) -> Option<&'static str> {
         match (self, asks) {
             (EmptyTake::PullsByCount | EmptyTake::PullsByNth, Asks::Counting)
-            | (EmptyTake::PullsByNth, Asks::Skipping(Some(_)) | Asks::ByNumber(_)) => {
-                Some("take that may give no values over a skip, flat_map or flatten before")
-            }
+            | (
+                EmptyTake::PullsByNth,
+                Asks::Skipping(Passed::One | Passed::More | Passed::Unknown) | Asks::ByNumber(_),
+            ) => Some("take that may give no values over a skip, flat_map or flatten before"),
             (
                 EmptyTake::Silent
                 | EmptyTake::Seen
@@ -107,7 +108,7 @@ impl EmptyTake {
                 | EmptyTake::Pulls,
                 Asks::Counting,
             )
-            | (EmptyTake::PullsByNth, Asks::Skipping(None))
+            | (EmptyTake::PullsByNth, Asks::Skipping(Passed::Nothing))
             | (_, Asks::InSteps | Asks::Again | Asks::AtOnce) => None,
         }
     }

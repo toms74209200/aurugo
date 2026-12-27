@@ -396,12 +396,7 @@ impl Inference<'_> {
             ("nth", [], [number]) => {
                 let unasked = unasked.left_by(&iterator);
                 let number = self.typed(number, Inferred::Value(Value::USIZE))?;
-                let passed = match passed(&number) {
-                    None => Passed::One,
-                    Some(Passed::One | Passed::More) => Passed::More,
-                    Some(Passed::Unknown) => Passed::Unknown,
-                };
-                unasked.by((line, name), Asks::ByNumber(passed))?;
+                unasked.by((line, name), Asks::ByNumber(passed(&number)))?;
                 let of = "Option";
                 let nth = self.unknowns.slot(Origin { line, of }, Some(open(item)));
                 let ty = Inferred::Value(Value::Option(nth));
@@ -839,12 +834,12 @@ impl Inference<'_> {
     }
 }
 
-fn passed(count: &OpenExpr) -> Option<Passed> {
+fn passed(count: &OpenExpr) -> Passed {
     match count.kind {
-        Kind::Integer { magnitude: 0, .. } => None,
-        Kind::Integer { magnitude: 1, .. } => Some(Passed::One),
-        Kind::Integer { .. } => Some(Passed::More),
-        _ => Some(Passed::Unknown),
+        Kind::Integer { magnitude: 0, .. } => Passed::Nothing,
+        Kind::Integer { magnitude: 1, .. } => Passed::One,
+        Kind::Integer { .. } => Passed::More,
+        _ => Passed::Unknown,
     }
 }
 

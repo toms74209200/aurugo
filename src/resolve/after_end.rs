@@ -129,6 +129,7 @@ impl AfterEnd {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Passed {
+    Nothing,
     One,
     More,
     Unknown,
@@ -180,12 +181,10 @@ impl EndAskedTwice {
         }
     }
 
-    pub(crate) fn taken(self, count: Option<Passed>) -> Self {
+    pub(crate) fn taken(self, count: Passed) -> Self {
         match (self, count) {
-            (EndAskedTwice::ByNthOfZero, Some(Passed::One | Passed::Unknown)) => {
-                EndAskedTwice::ByNth
-            }
-            (EndAskedTwice::ByNthOfZero, None | Some(Passed::More))
+            (EndAskedTwice::ByNthOfZero, Passed::One | Passed::Unknown) => EndAskedTwice::ByNth,
+            (EndAskedTwice::ByNthOfZero, Passed::Nothing | Passed::More)
             | (
                 EndAskedTwice::Never
                 | EndAskedTwice::ByAdvance
@@ -218,17 +217,18 @@ impl EndAskedTwice {
         }
     }
 
-    pub(crate) fn skipped(self, after: AfterEnd, passed: Option<Passed>) -> Self {
+    pub(crate) fn skipped(self, after: AfterEnd, passed: Passed) -> Self {
         match (self, passed) {
-            (_, None) => self,
-            (EndAskedTwice::Never | EndAskedTwice::ByAdvance, Some(_)) => {
-                self.or(EndAskedTwice::of(after, EndAskedTwice::ByAdvance))
-            }
-            (EndAskedTwice::ByNthOfZero, Some(Passed::More)) => EndAskedTwice::ByNthOfZero,
-            (EndAskedTwice::ByNthOfZero, Some(Passed::One | Passed::Unknown))
+            (_, Passed::Nothing) => self,
+            (
+                EndAskedTwice::Never | EndAskedTwice::ByAdvance,
+                Passed::One | Passed::More | Passed::Unknown,
+            ) => self.or(EndAskedTwice::of(after, EndAskedTwice::ByAdvance)),
+            (EndAskedTwice::ByNthOfZero, Passed::More) => EndAskedTwice::ByNthOfZero,
+            (EndAskedTwice::ByNthOfZero, Passed::One | Passed::Unknown)
             | (
                 EndAskedTwice::ByNth | EndAskedTwice::ByFold | EndAskedTwice::ByNthOrFold,
-                Some(_),
+                Passed::One | Passed::More | Passed::Unknown,
             ) => EndAskedTwice::ByFold,
         }
     }
@@ -265,26 +265,29 @@ impl EndAskedTwice {
         match (self, asks) {
             (
                 EndAskedTwice::ByNth | EndAskedTwice::ByNthOrFold,
-                Asks::Skipping(Some(_)) | Asks::ByNumber(_),
+                Asks::Skipping(Passed::One | Passed::More | Passed::Unknown) | Asks::ByNumber(_),
             )
             | (
                 EndAskedTwice::ByFold | EndAskedTwice::ByNthOrFold,
                 Asks::AtOnce | Asks::Counting | Asks::ByNumber(_),
             )
-            | (EndAskedTwice::ByNthOfZero, Asks::ByNumber(Passed::One | Passed::Unknown)) => {
+            | (EndAskedTwice::ByNthOfZero, Asks::ByNumber(Passed::Nothing | Passed::Unknown)) => {
                 Some("zip or map_while that is asked at its end twice by")
             }
-            (_, Asks::InSteps | Asks::Again | Asks::Skipping(None))
+            (_, Asks::InSteps | Asks::Again | Asks::Skipping(Passed::Nothing))
             | (EndAskedTwice::Never | EndAskedTwice::ByAdvance, _)
             | (
                 EndAskedTwice::ByNthOfZero,
                 Asks::AtOnce
                 | Asks::Counting
-                | Asks::Skipping(Some(_))
-                | Asks::ByNumber(Passed::More),
+                | Asks::Skipping(Passed::One | Passed::More | Passed::Unknown)
+                | Asks::ByNumber(Passed::One | Passed::More),
             )
             | (EndAskedTwice::ByNth, Asks::AtOnce | Asks::Counting)
-            | (EndAskedTwice::ByFold, Asks::Skipping(Some(_))) => None,
+            | (
+                EndAskedTwice::ByFold,
+                Asks::Skipping(Passed::One | Passed::More | Passed::Unknown),
+            ) => None,
         }
     }
 }
@@ -302,7 +305,7 @@ pub(crate) enum Asks {
     Again,
     AtOnce,
     Counting,
-    Skipping(Option<Passed>),
+    Skipping(Passed),
     ByNumber(Passed),
 }
 
