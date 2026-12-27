@@ -12,9 +12,28 @@ pub(crate) enum Alone {
     IsEmpty,
     Itself,
     Bytes,
+    Words,
+    Lines,
     Trimmed(Trimmed),
     IsAscii,
     ToAscii(Case),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum Iterated {
+    Parts(Alone),
+    Bytes,
+}
+
+impl Iterated {
+    pub(crate) fn named(name: &str) -> Option<Self> {
+        match name {
+            "split_whitespace" => Some(Iterated::Parts(Alone::Words)),
+            "lines" => Some(Iterated::Parts(Alone::Lines)),
+            "bytes" => Some(Iterated::Bytes),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]

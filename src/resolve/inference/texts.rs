@@ -8,7 +8,7 @@ use crate::resolve::inference::statements::Evaluated;
 use crate::resolve::inference::{Inference, OpenExpr};
 use crate::resolve::unknowns::{Inferred, Origin, Value};
 use crate::syntax;
-use crate::texts::{self, Parameter, Patterned, Receiver, Returned, Sought};
+use crate::texts::{self, Iterated, Parameter, Patterned, Receiver, Returned, Sought};
 
 impl Inference<'_> {
     pub(super) fn method_of_text(
@@ -50,6 +50,12 @@ impl Inference<'_> {
             let kind = Kind::Read { receiver, method };
             return Ok(Expr { ty, kind }.into());
         }
+        if let Some(iterated) = Iterated::named(&name.text) {
+            let [] = arguments else {
+                return Err(unsupported("number of arguments for"));
+            };
+            return Ok(self.iterated_text(line, receiver, iterated).into());
+        }
         let called = texts::method(&name.text, of);
         let called = called.ok_or_else(|| unsupported("method of a string"))?;
         let called = called.given(arguments);
@@ -80,6 +86,27 @@ impl Inference<'_> {
         };
         let ty = self.returned_by_text(line, returned);
         Ok(Expr { ty, kind }.into())
+    }
+
+    fn iterated_text(&mut self, line: usize, receiver: OpenExpr, iterated: Iterated) -> OpenExpr {
+        let (item, method) = match iterated {
+            Iterated::Parts(method) => {
+                let text = Inferred::Value(Value::Str);
+                (self.unknowns.reference(line, text), method)
+            }
+            Iterated::Bytes => {
+                let byte = Inferred::Value(Value::Integer(Integer::U8));
+                (byte, texts::Alone::Bytes)
+            }
+        };
+        let method = Reading::Alone(reading::Alone::OfText(method));
+        let receiver = Box::new(receiver);
+        let kind = Kind::Read { receiver, method };
+        let element = self.unknowns.slot(Origin { line, of: "Vec" }, Some(item));
+        let ty = Inferred::Value(Value::Vec(element));
+        let kind = Kind::Iterated(Box::new(Expr { ty, kind }));
+        let ty = self.unknowns.iterator(line, item, &[]);
+        Expr { ty, kind }
     }
 
     fn returned_by_text(&mut self, line: usize, returned: Returned) -> Inferred {
@@ -259,6 +286,10 @@ mod tests {
             ("o.trim_start_matches(s)", "&str"),
             ("s.trim_end_matches(\"a\")", "&str"),
             ("s.replace('a', &o)", "String"),
+            ("t.split_whitespace().next()", "Option<&str>"),
+            ("m.lines().next()", "Option<&str>"),
+            ("b.bytes().next()", "Option<u8>"),
+            ("s.lines().collect()", "Vec<&str>"),
         ];
         for (value, ty) in cases {
             for (written, is_resolved) in [(ty, true), ("Option<Vec<bool>>", false)] {
@@ -500,6 +531,8 @@ mod tests {
             ("s\n.as_bytes(1);", number, "as_bytes"),
             ("t\n.trim(1);", number, "trim"),
             ("t\n.repeat();", number, "repeat"),
+            ("t\n.lines(1);", number, "lines"),
+            ("t.lines()\n.rev();", "method of an iterator", "rev"),
             ("s\n.insert(1);", number, "insert"),
             ("t\n.pop();", of_text, "pop"),
             ("s.clone()\n.pop();", target, "pop"),

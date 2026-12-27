@@ -22,6 +22,8 @@ impl Lowering<'_, '_> {
                     arguments: vec![value],
                 }
             }
+            Alone::Words => self.of_strings(go::StringsFunction::Fields, vec![value]),
+            Alone::Lines => self.helped(HelperName::LinesOf, None, vec![value]),
             Alone::Trimmed(Trimmed::BothEnds) => {
                 self.of_strings(go::StringsFunction::TrimSpace, vec![value])
             }
@@ -488,6 +490,10 @@ mod tests {
                 "\"a\".replace('a', \"b\").is_empty()",
                 "strings.ReplaceAll(\"a\", \"a\", \"b\") == \"\"",
             ),
+            (
+                "\"a\".split_whitespace().collect::<Vec<_>>().is_empty()",
+                "len(strings.Fields(\"a\")) == 0",
+            ),
         ];
         for (value, expected) in cases {
             let source = format!(
@@ -498,6 +504,55 @@ mod tests {
             let package = PackageName::Library(package.parse().unwrap());
             let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
             assert!(file.contains(&format!("G({expected}, ")), "{value}: {file}");
+        }
+    }
+
+    #[test]
+    fn when_lower_with_iterator_over_text_then_returns_the_source_of_each_use() {
+        let cases = [
+            (
+                "for a in s.split_whitespace() { g(a); }",
+                "for _, a := range strings.Fields(s) {
+                G(a)
+                }",
+            ),
+            (
+                "for a in m.lines() { g(a); }",
+                "for _, a := range linesOf(*m) {
+                G(a)
+                }",
+            ),
+            (
+                "for a in t.bytes() { h(a); }",
+                "for _, a := range []uint8(t) {
+                H(a)
+                }",
+            ),
+            ("h(t.bytes().sum());", "H(sumIter(iterSlice([]uint8(t))))"),
+            (
+                "let mut a = t.lines(); a.next();",
+                "var a Iterator[string] = iterSlice(linesOf(t))
+                a.Next()",
+            ),
+            (
+                "let a: Vec<&str> = s.split_whitespace().collect();",
+                "var a []string = strings.Fields(s)
+                _ = a",
+            ),
+        ];
+        for (body, expected) in cases {
+            let source = format!(
+                "fn g(a: &str) {{}} fn h(a: u8) {{}} fn f(s: String, m: &mut String, t: &str) {{ {body} }}"
+            );
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
+            let package = format!("p{}", RandomState::new().hash_one("package"));
+            let package = PackageName::Library(package.parse().unwrap());
+            let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
+            let lines = file.lines().skip_while(|line| !line.starts_with("func F("));
+            let lines = lines.skip(1).take_while(|line| *line != "}");
+            let found: Vec<&str> = lines.map(str::trim).collect();
+            let expected: Vec<&str> = expected.lines().map(str::trim).collect();
+            assert_eq!(found, expected, "{body}");
         }
     }
 

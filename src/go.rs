@@ -619,6 +619,7 @@ pub(crate) enum StringsFunction {
     TrimLeft,
     TrimRight,
     ReplaceAll,
+    Fields,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -1332,7 +1333,8 @@ impl Callee {
                 | StringsFunction::Trim
                 | StringsFunction::TrimLeft
                 | StringsFunction::TrimRight
-                | StringsFunction::ReplaceAll,
+                | StringsFunction::ReplaceAll
+                | StringsFunction::Fields,
             ) => false,
         }
     }
@@ -1402,6 +1404,7 @@ impl Callee {
                     StringsFunction::TrimLeft => "TrimLeft",
                     StringsFunction::TrimRight => "TrimRight",
                     StringsFunction::ReplaceAll => "ReplaceAll",
+                    StringsFunction::Fields => "Fields",
                 };
                 write!(f, "{}.{name}", Package::Strings)
             }
@@ -1504,6 +1507,7 @@ impl HelperName {
             | HelperName::IsAnyOf
             | HelperName::SplitOnce
             | HelperName::RsplitOnce
+            | HelperName::LinesOf
             | HelperName::ReplaceFunc
             | HelperName::TrimStartMatches
             | HelperName::TrimEndMatches => "\nimport \"strings\"\n",
@@ -2347,6 +2351,21 @@ impl HelperName {
 	}
 	_, size := utf8.DecodeRuneInString(text[index:])
 	return Some(Tuple2[string, string]{text[:index], text[index+size:]})
+}"#,
+            ),
+            HelperName::LinesOf => (
+                "returns the lines of a text without their ends, which are \"\\n\" or \"\\r\\n\".",
+                r#"(text string) []string {
+	lines := strings.SplitAfter(text, "\n")
+	if lines[len(lines)-1] == "" {
+		lines = lines[:len(lines)-1]
+	}
+	for i, line := range lines {
+		if ended, isEnded := strings.CutSuffix(line, "\n"); isEnded {
+			lines[i] = strings.TrimSuffix(ended, "\r")
+		}
+	}
+	return lines
 }"#,
             ),
             HelperName::TrimFunc => (
@@ -6408,6 +6427,7 @@ func F() {
             (HelperName::RsplitOnce, "rsplitOnce"),
             (HelperName::SplitOnceFunc, "splitOnceFunc"),
             (HelperName::RsplitOnceFunc, "rsplitOnceFunc"),
+            (HelperName::LinesOf, "linesOf"),
             (HelperName::GetElement, "getElement"),
             (HelperName::LastElement, "lastElement"),
             (HelperName::ContainsElement, "containsElement"),
@@ -6567,6 +6587,7 @@ func F() {
             (HelperName::StripSuffixFunc, "\nimport \"unicode/utf8\"\n"),
             (HelperName::SplitOnce, "\nimport \"strings\"\n"),
             (HelperName::RsplitOnce, "\nimport \"strings\"\n"),
+            (HelperName::LinesOf, "\nimport \"strings\"\n"),
             (
                 HelperName::SplitOnceFunc,
                 "\nimport (\n\t\"strings\"\n\t\"unicode/utf8\"\n)\n",
