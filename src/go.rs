@@ -3346,7 +3346,6 @@ type skippedIter[T any] struct {
 func (it *skippedIter[T]) Next() Option[T] {
 	for ; it.count > 0; it.count-- {
 		if !it.source.Next().some {
-			it.count = 0
 			return None[T]()
 		}
 	}

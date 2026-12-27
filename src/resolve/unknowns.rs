@@ -129,7 +129,7 @@ pub(crate) struct Unknowns<'a> {
     functions: usize,
     functions_if_any: HashMap<Slot, FunctionSlots>,
     run: Vec<Identity>,
-    pub(crate) equated: Vec<[Identity; 2]>,
+    pub(crate) met: Vec<(Identity, Identity)>,
     pub(crate) demands: Vec<Demand>,
     pub(crate) mentions: Vec<Mention>,
 }
@@ -670,7 +670,7 @@ impl<'a> Unknowns<'a> {
                     Inferred::Value(Value::Function(right, _)),
                 ] = [left, right]
                 {
-                    self.equated.push([left.identity, right.identity]);
+                    self.met.push((right.identity, left.identity));
                 }
                 let mut pairs = left.beside(right).ok_or(Mismatch)?.into_iter();
                 pairs.try_for_each(|(left, right)| self.link(left, right))

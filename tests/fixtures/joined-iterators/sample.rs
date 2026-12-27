@@ -282,6 +282,16 @@ pub fn held<'a>(mut from: &'a i32, other: &'a i32, values: &[i32]) {
     println!("{read:?} {from}");
 }
 
+pub fn ended(divisors: &[i32], values: &[i32]) {
+    let few = values.iter().copied().take(1);
+    let first = divisors.iter().map(|value| 100 / value).zip(few);
+    let pairs = values.iter().map(|value| (*value, *value));
+    let all: Vec<(i32, i32)> = first.chain(pairs).collect();
+    println!("{all:?}");
+    let mut past = values.iter().skip(4).chain(values.iter().skip(usize::MAX)).skip(3);
+    println!("{:?} {:?}", past.next(), past.next());
+}
+
 pub struct Shelf {
     items: Vec<Item>,
 }

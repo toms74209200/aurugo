@@ -118,7 +118,7 @@ impl Inference<'_> {
         let right = self.run_by_all(right).into_iter();
         let before_skips = right.flat_map(|function| match self.ran.get(&function) {
             Some(Ran::BeforeSkip(functions)) => functions.clone(),
-            _ => Vec::new(),
+            Some(Ran::PassedIn | Ran::Borrowed | Ran::Here { .. }) | None => Vec::new(),
         });
         let sides = [
             (Place::Left, self.run_by_all(left)),
@@ -131,14 +131,13 @@ impl Inference<'_> {
     pub(super) fn run_by_zips(&self, solution: &Solution) -> Result<Vec<RunByZip>, Error> {
         let called = self.ran.iter().flat_map(|(by, ran)| {
             let calls = match ran {
-                Ran::PassedIn | Ran::Borrowed => &[][..],
-                Ran::BeforeSkip(calls) | Ran::Here { calls, .. } => calls,
+                Ran::PassedIn | Ran::Borrowed | Ran::BeforeSkip(_) => &[][..],
+                Ran::Here { calls, .. } => calls,
             };
             calls.iter().map(|called| (*by, *called))
         });
-        let equated = self.unknowns.equated.iter();
-        let equated = equated.flat_map(|[left, right]| [(*left, *right), (*right, *left)]);
-        let next = grouped(called.chain(equated));
+        let met = self.unknowns.met.iter().copied();
+        let next = grouped(called.chain(met));
         let zips = self.zips.iter().map(|Zipped { line, place, run }| {
             let (line, place) = (*line, *place);
             let run = run.iter().copied();

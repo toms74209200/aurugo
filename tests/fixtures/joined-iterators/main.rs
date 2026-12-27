@@ -16,6 +16,7 @@ fn main() {
     sample::chains(&[1, 2], vec![3], sample::Shelf::new().take(1));
     sample::order(&values);
     sample::held(&1, &2, &values);
+    sample::ended(&[5, 2, 0], &values);
     let shelf = sample::Shelf::new();
     println!("{:?} {}", shelf.heaviest(), shelf.rising());
     println!("{} {}", shelf.take(2).len(), shelf.zip("name"));

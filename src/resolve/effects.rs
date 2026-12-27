@@ -19,7 +19,7 @@ impl Cause {
         let own = match (ty, implemented) {
             (Type::Reference(_), LibraryTrait::Clone) => return Vec::new(),
             (Type::Defined(id, _), _) => Some(Cause::Library(implemented, *id)),
-            (Type::Parameter(_) | Type::Object(_), _) => Some(Cause::LibraryOfAnyType(implemented)),
+            (Type::Parameter(_), _) => Some(Cause::LibraryOfAnyType(implemented)),
             _ => None,
         };
         let inside = ty.inside_of().into_iter();
@@ -111,6 +111,11 @@ mod tests {
             "a.iter().map(|x| say(x))",
             "a.iter().map(|x| again(x))",
             "a.iter().map(either)",
+            "a.iter().map(if a.len() > 1 { |x: &u8| *x } else { |x: &u8| print(x) })",
+            "a.iter().map(match n { 1 => |x: &u8| *x, 2 => |x: &u8| print(x), _ => |x: &u8| *x })",
+            "a.iter().map(loop { if n > 1 { break |x: &u8| *x; } break |x: &u8| print(x); })",
+            "a.iter().map(if n > 1 { say } else { |x: &u8| *x })",
+            "a.iter().map(if n > 1 { |x: &u8| *x } else if n > 2 { |x: &u8| *x } else { say })",
         ];
         for left in cases {
             let source = format!(

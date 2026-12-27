@@ -24,6 +24,7 @@ func main() {
 	sample.Order(values)
 	one, two := int32(1), int32(2)
 	sample.Held(one, two, values)
+	sample.Ended([]int32{5, 2, 0}, values)
 	heaviest, _ := shelf.Heaviest().Get()
 	fmt.Printf("Some(%d) %d\n", heaviest, shelf.Rising())
 	fmt.Println(len(shelf.Take(2)), shelf.Zip("name"))
