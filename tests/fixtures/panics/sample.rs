@@ -80,3 +80,19 @@ pub fn before_print(a: u8, b: u8, width: usize) {
 pub fn before_panic(a: u8) {
     panic!("{} {a}", checked(a));
 }
+
+pub fn consumed(form: u8, values: &[u8]) -> u8 {
+    let mut less = values.iter().map(|value| {
+        println!("less than {value}");
+        *value - 1
+    });
+    match form {
+        0 => values.iter().filter(|value| **value > 0).product(),
+        1 => less.fold(0, |sum, value| sum + value),
+        2 => less.count() as u8,
+        3 => less.nth(1).unwrap_or(0),
+        4 => less.nth(2).unwrap_or(0),
+        5 => less.find(|value| *value > 20).unwrap_or(0),
+        _ => less.position(|value| value > 100).unwrap_or(0) as u8,
+    }
+}

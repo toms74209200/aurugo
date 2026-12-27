@@ -4662,14 +4662,14 @@ impl Generator {
                 return Joined { source, ..joined };
             }
             9 => format!(".any(|item| {asks} % 4 == 0)"),
-            10 => format!(".all(|item| 90 / ({asks} % 7) > 20)"),
+            10 => format!(".all(|item| 90 / ({asks} % 7) > 30)"),
             11 => format!(".find(|item| {asks} % 3 == 0)"),
             12 => format!(".find(|item| 90 / ({asks} % 9) < 30)"),
             13 => format!(
                 ".find_map(|item| if {asks} % 3 > 0 {{ None }} else {{ Some((item, places)) }})"
             ),
             14 => format!(".position(|item| {asks} % 4 == 0)"),
-            15 => format!(".map(|item| {asks}).product::<usize>()"),
+            15 => format!(".map(|item| {asks} as u8).product::<u8>()"),
             16 => format!(".map(|item| {asks} as f64 / 7.0).sum::<f64>()"),
             _ => format!(".map(|item| {asks} as f32 / 0.7).product::<f32>()"),
         };

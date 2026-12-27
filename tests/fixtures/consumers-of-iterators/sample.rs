@@ -137,6 +137,8 @@ pub fn left(values: &[u32]) {
     println!("{}", held.by_ref().take(2).fold(0, |sum, x| sum + x));
     let lent = &mut held;
     println!("{:?} {:?}", lent.find(|x| *x > 1), lent.last());
+    let mut held = values.iter().map(|x| traced("all of", *x));
+    println!("{} {:?}", held.all(|x| x != 2), held.next());
     let mut pairs = values.iter().map(|x| traced("left", *x)).zip("abc".chars());
     println!("{:?}", pairs.find(|(x, _)| *x > 1));
     pairs.for_each(|(x, c)| println!("{x} {c}"));
