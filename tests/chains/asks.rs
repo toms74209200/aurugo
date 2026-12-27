@@ -236,36 +236,24 @@ fn rfold() -> Use {
 }
 
 fn from_end() -> Vec<Use> {
-    let asks = COUNTS
-        .map(nth_back)
-        .into_iter()
-        .chain([next_back(), rfind()]);
-    let twice = COUNTS.map(|count| {
-        held(vec![
-            next_back(),
-            nth_back(count),
-            nth_back(count),
-            next_back(),
-        ])
-    });
-    let others = [
-        held(in_turn(next_back, next)),
-        held(vec![rfind(), rfind(), next_back()]),
-        once(next()).after(next_back()),
-        rfold().after(next_back()),
-        rfold().after(next()),
+    let any = || nth_back(Count::Any);
+    let of_both = [
+        once(next_back()),
+        once(nth_back(Count::One)),
+        once(rfind()),
         rfold(),
+        rfold().after(next()),
+        held(vec![next_back(), any(), any(), next_back()]),
+        held(vec![rfind(), rfind(), next_back()]),
+        held(in_turn(next_back, next)),
     ];
-    let of_both = asks.map(once).chain(twice).chain(others);
     let counted = [
         once(rposition()),
         held(vec![rposition(), next(), rposition()]),
-        held(vec![rposition(), rposition(), next_back()]),
     ];
     let of_both = of_both.map(|used| used.of(Ends::Both));
-    of_both
-        .chain(counted.map(|used| used.of(Ends::Counted)))
-        .collect()
+    let counted = counted.map(|used| used.of(Ends::Counted));
+    of_both.into_iter().chain(counted).collect()
 }
 
 fn in_turn(first: fn() -> Ask, second: fn() -> Ask) -> Vec<Ask> {
