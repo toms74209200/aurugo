@@ -283,6 +283,16 @@ pub(crate) enum Extreme {
     Max,
 }
 
+impl Extreme {
+    pub(crate) fn named(name: &str) -> Option<Self> {
+        match name {
+            "min" => Some(Extreme::Min),
+            "max" => Some(Extreme::Max),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum Sign {
     Positive,

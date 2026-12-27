@@ -14,8 +14,8 @@ use crate::method::Method;
 use crate::modules::ModuleId;
 use crate::names::ExportedName;
 use crate::primitive::{
-    Ability, Arithmetic, Derived, Ending, Float, Integer, Limit, Operator, Padding, Presentation,
-    Range, Sign, Stream, Units, Width,
+    Ability, Arithmetic, Derived, Ending, Extreme, Float, Integer, Limit, Operator, Padding,
+    Presentation, Range, Sign, Stream, Units, Width,
 };
 
 #[derive(Debug, PartialEq)]
@@ -1041,6 +1041,7 @@ pub(crate) enum ConsumerAlone {
     Next,
     Count,
     Last,
+    Extreme(Extreme),
     Total(Total),
     Collect,
 }
@@ -1049,6 +1050,7 @@ pub(crate) enum ConsumerAlone {
 pub(crate) enum ConsumerWith {
     Nth,
     ForEach,
+    ExtremeByKey(Extreme),
     Seeking(Seeking),
 }
 

@@ -1533,6 +1533,10 @@ impl HelperName {
             | HelperName::SumFloats => "\nimport \"math\"\n",
             HelperName::WithCapacity => "\nimport (\n\t\"math\"\n\t\"reflect\"\n)\n",
             HelperName::ValuesOf => "\nimport \"iter\"\n",
+            HelperName::MinIter
+            | HelperName::MaxIter
+            | HelperName::MinByKeyIter
+            | HelperName::MaxByKeyIter => "\nimport \"cmp\"\n",
             HelperName::IsInRanges | HelperName::RetainElements => "\nimport \"slices\"\n",
             HelperName::RuneFrom => "\nimport (\n\t\"unicode\"\n\t\"unicode/utf16\"\n)\n",
             HelperName::ProgramArgs => "\nimport (\n\t\"fmt\"\n\t\"os\"\n\t\"unicode/utf8\"\n)\n",
@@ -3706,6 +3710,62 @@ func (it *fusedIter[T]) Next() Option[T] {
 		position++
 	}
 	return None[uint]()
+}"#,
+            ),
+            HelperName::MinIter => (
+                "returns the smallest of the values that are left, and the first of equal ones.",
+                r#"[T cmp.Ordered](it Iterator[T]) Option[T] {
+	smallest := it.Next()
+	for next := smallest; next.some; next = it.Next() {
+		if next.value < smallest.value {
+			smallest = next
+		}
+	}
+	return smallest
+}"#,
+            ),
+            HelperName::MaxIter => (
+                "returns the largest of the values that are left, and the last of equal ones.",
+                r#"[T cmp.Ordered](it Iterator[T]) Option[T] {
+	largest := it.Next()
+	for next := largest; next.some; next = it.Next() {
+		if next.value >= largest.value {
+			largest = next
+		}
+	}
+	return largest
+}"#,
+            ),
+            HelperName::MinByKeyIter => (
+                "returns the value with the smallest key, and the first of those with equal keys.",
+                r#"[T any, K cmp.Ordered](it Iterator[T], keyOf func(T) K) Option[T] {
+	smallest := it.Next()
+	if !smallest.some {
+		return smallest
+	}
+	lowest := keyOf(smallest.value)
+	for next := it.Next(); next.some; next = it.Next() {
+		if key := keyOf(next.value); key < lowest {
+			smallest, lowest = next, key
+		}
+	}
+	return smallest
+}"#,
+            ),
+            HelperName::MaxByKeyIter => (
+                "returns the value with the largest key, and the last of those with equal keys.",
+                r#"[T any, K cmp.Ordered](it Iterator[T], keyOf func(T) K) Option[T] {
+	largest := it.Next()
+	if !largest.some {
+		return largest
+	}
+	highest := keyOf(largest.value)
+	for next := it.Next(); next.some; next = it.Next() {
+		if key := keyOf(next.value); key >= highest {
+			largest, highest = next, key
+		}
+	}
+	return largest
 }"#,
             ),
             HelperName::SumIter => (
@@ -7094,6 +7154,10 @@ func F() {
             (HelperName::FindIter, "findIter"),
             (HelperName::FindMapIter, "findMapIter"),
             (HelperName::PositionIter, "positionIter"),
+            (HelperName::MinIter, "minIter"),
+            (HelperName::MaxIter, "maxIter"),
+            (HelperName::MinByKeyIter, "minByKeyIter"),
+            (HelperName::MaxByKeyIter, "maxByKeyIter"),
             (HelperName::SumIter, "sumIter"),
             (HelperName::SumFloats, "sumFloats"),
             (HelperName::ProductIter, "productIter"),
@@ -7151,6 +7215,8 @@ func F() {
                 "\nimport (\n\t\"cmp\"\n\t\"strings\"\n)\n",
             ),
             (HelperName::ValuesOf, "\nimport \"iter\"\n"),
+            (HelperName::MinIter, "\nimport \"cmp\"\n"),
+            (HelperName::MaxByKeyIter, "\nimport \"cmp\"\n"),
             (HelperName::SumFloats, "\nimport \"math\"\n"),
             (HelperName::IsInRanges, "\nimport \"slices\"\n"),
             (HelperName::IsCharBoundary, "\nimport \"unicode/utf8\"\n"),

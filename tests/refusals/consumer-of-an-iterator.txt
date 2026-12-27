@@ -1,1 +1,1 @@
-line 4: unsupported: method of an iterator `max`
+line 4: unsupported: method of an iterator `reduce`

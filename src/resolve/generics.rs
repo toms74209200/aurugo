@@ -466,6 +466,21 @@ impl Context<'_> {
         })
     }
 
+    pub(super) fn without_total_order(self, ty: &Type) -> Option<Misfit> {
+        match ty {
+            Type::Float(_) => Some(Misfit {
+                construct: "total ordering of",
+                name: self.name(ty),
+            }),
+            Type::Reference(to) => self.without_total_order(to),
+            _ => {
+                let ability = Ability::Ordered;
+                let traits = BTreeSet::new();
+                self.misfit(&Constraint { ability, traits }, ty)
+            }
+        }
+    }
+
     pub(super) fn held(self, ty: TypeId, by: TraitId) -> Result<Option<Held>, Misfit> {
         let declaration = &self.declarations[ty.0];
         match declaration.inside {

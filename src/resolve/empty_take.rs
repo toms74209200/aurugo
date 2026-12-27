@@ -109,7 +109,7 @@ impl EmptyTake {
                 Asks::Counting,
             )
             | (EmptyTake::PullsByNth, Asks::Skipping(Passed::Nothing))
-            | (_, Asks::InSteps | Asks::Again | Asks::AtOnce) => None,
+            | (_, Asks::InSteps | Asks::Again | Asks::AtOnce | Asks::NextThenAtOnce) => None,
         }
     }
 }

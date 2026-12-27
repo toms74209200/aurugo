@@ -2,7 +2,7 @@ use crate::at_least_one::AtLeastOne;
 use crate::collections::{Reading, reading};
 use crate::error::{Error, Reason};
 use crate::method::Method;
-use crate::primitive::Derived;
+use crate::primitive::{Derived, Extreme};
 use crate::program::{
     Adapter, AdapterAlone, AdapterWith, Consumer, ConsumerAlone, ConsumerWith, ConsumerWithTwo,
     Effect, Expr, InTurn, Kind, Seeking, Statement, Total, Walk,
@@ -368,6 +368,32 @@ impl Inference<'_> {
                 let last = self.unknowns.slot(Origin { line, of }, Some(open(item)));
                 let ty = Inferred::Value(Value::Option(last));
                 (ty, Method::Alone(ConsumerAlone::Last))
+            }
+            (_, [], []) if let Some(extreme) = Extreme::named(name) => {
+                unasked.by((line, name), Asks::NextThenAtOnce)?;
+                self.totally_ordered.push((line, open(item)));
+                let of = "Option";
+                let found = self.unknowns.slot(Origin { line, of }, Some(open(item)));
+                let ty = Inferred::Value(Value::Option(found));
+                (ty, Method::Alone(ConsumerAlone::Extreme(extreme)))
+            }
+            (_, [], [function])
+                if let Some(extreme) = name.strip_suffix("_by_key").and_then(Extreme::named) =>
+            {
+                unasked.by((line, name), Asks::NextThenAtOnce)?;
+                let of = match extreme {
+                    Extreme::Min => "min_by_key",
+                    Extreme::Max => "max_by_key",
+                };
+                let key = open(self.unknowns.slot(Origin { line, of }, None));
+                let taken = vec![Inferred::Reference(item)];
+                let function = self.function(line, function, (taken, Some(key)))?;
+                self.totally_ordered.push((line, key));
+                let of = "Option";
+                let found = self.unknowns.slot(Origin { line, of }, Some(open(item)));
+                let ty = Inferred::Value(Value::Option(found));
+                let with = ConsumerWith::ExtremeByKey(extreme);
+                (ty, Method::With(with, Box::new(function)))
             }
             ("nth", [], [number]) => {
                 let unasked = unasked.left_by(&iterator);
@@ -827,6 +853,17 @@ mod tests {
             ("let b = *v.iter().last().unwrap();", byte),
             ("let b = *v.iter().nth(1).unwrap();", byte),
             ("let b = 1; v.iter().nth(b);", size),
+            ("let b = *v.iter().max().unwrap();", byte),
+            ("let b = v.iter().map(|a| 1).min().unwrap();", int),
+            ("let b = v.iter().map(|a| 1).max().unwrap(); l(b);", long),
+            ("let b = *v.iter().max_by_key(|a| a.pow(2)).unwrap();", byte),
+            ("let b = w.iter().min_by_key(|a| a.1).unwrap().1;", long),
+            ("let b = 1; v.iter().max_by_key(|a| **a + b);", byte),
+            ("let b = 1; v.iter().min_by_key(|a| b);", int),
+            (
+                "let mut c = Vec::new(); c.iter().max_by_key(|&&a| a); let b = 1; c.push(b); l(b);",
+                long,
+            ),
             ("let b = v.iter().position(|a| *a > 1).unwrap();", size),
             ("let b = *v.iter().find(|a| **a > 1).unwrap();", byte),
             ("let b = w.iter().find_map(|a| Some(a.1)).unwrap();", long),
@@ -1021,6 +1058,7 @@ mod tests {
     #[test]
     fn when_resolve_with_what_iterators_do_not_do_then_returns_its_name_with_its_line() {
         let of_iterator = "method of an iterator";
+        let ordering = "ordering of";
         let cases = [
             ("v.iter()\n.rev();", of_iterator, "rev"),
             ("v.iter()\n.clone();", of_iterator, "clone"),
@@ -1095,6 +1133,21 @@ mod tests {
                 "type argument of",
                 "map_while",
             ),
+            (
+                "v.iter()\n.min_by_key(|a| None);",
+                "type argument of",
+                "None",
+            ),
+            (
+                "v.iter()\n.min_by_key(|a| panic!());",
+                "type argument of",
+                "min_by_key",
+            ),
+            (
+                "v.iter()\n.max_by_key(|a| panic!());",
+                "type argument of",
+                "max_by_key",
+            ),
             ("v.iter().filter_map(\n|a| 1);", "", ""),
             ("v.iter().map_while(\n|a| true);", "", ""),
             ("v.iter().take_while(\n|a| 1);", "", ""),
@@ -1109,7 +1162,30 @@ mod tests {
                 of_iterator,
                 "find_map",
             ),
-            ("v.iter()\n.max();", of_iterator, "max"),
+            ("v.iter()\n.max(1);", of_iterator, "max"),
+            ("v.iter()\n.min::<u8>();", of_iterator, "min"),
+            ("v.iter()\n.max_by_key();", of_iterator, "max_by_key"),
+            (
+                "v.iter()\n.min_by_key::<u8>(|a| **a);",
+                of_iterator,
+                "min_by_key",
+            ),
+            ("v.iter()\n.max_by(|a, b| a.cmp(b));", of_iterator, "max_by"),
+            ("v.iter().map(|a| *a > 1)\n.max();", ordering, "bool"),
+            ("v.iter().enumerate()\n.min();", ordering, "(_, _)"),
+            ("v.iter()\n.max_by_key(|a| Some(**a));", ordering, "Option"),
+            ("v.iter()\n.min_by_key(|a| {});", ordering, "()"),
+            ("v.iter()\n.min_by_key(|a| (**a, 1));", ordering, "(_, _)"),
+            (
+                "v.iter().map(|a| 1.5)\n.max();",
+                "total ordering of",
+                "float",
+            ),
+            (
+                "v.iter()\n.min_by_key(|a| &0.5);",
+                "total ordering of",
+                "float",
+            ),
             ("v.iter()\n.rposition(|a| true);", of_iterator, "rposition"),
             (
                 "v.iter()\n.try_fold(1, |a, b| Some(a));",
