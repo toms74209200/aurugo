@@ -1,3 +1,4 @@
+use crate::at_least_one::AtLeastOne;
 use crate::collections::{Reading, reading};
 use crate::error::{Error, Reason};
 use crate::primitive::Derived;
@@ -83,6 +84,47 @@ impl Inference<'_> {
                 let ty = self.unknowns.iterator(line, open(to), &[itself]);
                 return Ok(Expr { ty, kind });
             }
+            ("enumerate", [], []) => {
+                let parts = AtLeastOne {
+                    first: Some(Inferred::Value(Value::USIZE)),
+                    more: vec![Some(open(item))],
+                };
+                let pair = Inferred::Value(Value::Tuple(self.unknowns.tuple(line, parts)));
+                let ty = self.unknowns.iterator(line, pair, &[itself]);
+                let kind = match iterator.kind {
+                    Kind::Iterated(Walk::Elements, items) => {
+                        Kind::Iterated(Walk::Enumerated, items)
+                    }
+                    kind => {
+                        let iterator = Box::new(Expr { ty: itself, kind });
+                        let adapter = Adapter::Alone(AdapterAlone::Enumerate);
+                        Kind::Adapted { iterator, adapter }
+                    }
+                };
+                return Ok(Expr { ty, kind });
+            }
+            ("skip" | "take", [], [count]) => {
+                let count = self.typed(count, Inferred::Value(Value::USIZE))?;
+                let adapter = match name {
+                    "skip" => AdapterWith::Skip,
+                    _ => AdapterWith::Take,
+                };
+                let adapter = Adapter::With(adapter, Box::new(count));
+                let ty = self.unknowns.iterator(line, open(item), &[itself]);
+                let kind = Kind::Adapted { iterator, adapter };
+                return Ok(Expr { ty, kind });
+            }
+            ("chain", [], [second]) => {
+                let line_of_second = second.line;
+                let (second, item_of_second) = self.iterated(&method.name, second)?;
+                self.same(line_of_second, item_of_second, open(item))?;
+                let ty = self
+                    .unknowns
+                    .iterator(line, open(item), &[itself, second.ty]);
+                let adapter = Adapter::With(AdapterWith::Chain, Box::new(second));
+                let kind = Kind::Adapted { iterator, adapter };
+                return Ok(Expr { ty, kind });
+            }
             ("next", [], []) => (Inferred::Value(Value::Option(item)), Consumer::Next),
             ("sum", written @ ([] | [_]), []) => {
                 let into = self.gathered_into(line, "sum", written, expected)?;
@@ -106,6 +148,41 @@ impl Inference<'_> {
         self.uses.push(itself);
         let kind = consumed(*iterator, consumer);
         Ok(Expr { ty, kind })
+    }
+
+    fn iterated(
+        &mut self,
+        by: &syntax::Name,
+        source: &syntax::Expr,
+    ) -> Result<(OpenExpr, Inferred), Error> {
+        let line = source.line;
+        let items = self.expr(source, None)?;
+        let open = |slot| Inferred::Value(Value::Open(slot));
+        let is_mutable = self.is_mutable(items.ty);
+        let (construct, name) = match self.unknowns.behind(items.ty) {
+            (_, Value::Iterator(item, _)) => return Ok((self.behind(items.into()), open(item))),
+            (0 | 1, Value::Vec(_) | Value::Slice(_)) if is_mutable => ("iterator over", "&mut"),
+            (references @ (0 | 1), Value::Vec(element) | Value::Slice(element)) => {
+                let item = match references {
+                    0 => open(element),
+                    _ => Inferred::Reference(element),
+                };
+                let ty = self.unknowns.iterator(line, item, &[]);
+                let kind = Kind::Iterated(Walk::Elements, Box::new(items));
+                return Ok((Expr { ty, kind }, item));
+            }
+            (0 | 1, Value::HashMap(..)) => ("iterator over", "HashMap"),
+            (0 | 1, Value::Option(_)) => ("iterator over", "Option"),
+            (0 | 1, Value::Result(..)) => ("iterator over", "Result"),
+            (_, Value::Open(_)) => ("argument without a known type of", by.text.as_str()),
+            _ => {
+                let reason = Reason::Types;
+                return Err(Error { line, reason });
+            }
+        };
+        let name = name.to_string();
+        let reason = Reason::Meaning { construct, name };
+        Err(Error { line, reason })
     }
 
     fn gathered_into(
@@ -176,6 +253,7 @@ mod tests {
     #[test]
     fn when_resolve_with_consumer_then_returns_the_type_that_rust_gives() {
         let (byte, int, long) = (Integer::U8, Integer::I32, Integer::U64);
+        let size = Integer::Usize;
         let cases = [
             ("let b = v.iter().sum::<u8>();", byte),
             ("let b: u8 = v.iter().sum();", byte),
@@ -228,6 +306,30 @@ mod tests {
                 "let b = w.into_iter().map(|(_, a)| a).next().unwrap();",
                 long,
             ),
+            ("let b = v.iter().enumerate().next().unwrap().0;", size),
+            ("let b = *v.iter().enumerate().next().unwrap().1;", byte),
+            (
+                "let b = w.iter().enumerate().map(|(_, &(_, a))| a).next().unwrap();",
+                long,
+            ),
+            ("let b = 1; v.iter().skip(b);", size),
+            ("let b = 1; v.iter().take(b);", size),
+            (
+                "let c = vec![1]; let b = c[0]; c.iter().chain(&v).next();",
+                byte,
+            ),
+            (
+                "let c = vec![1]; let b = c[0]; v.iter().chain(&c).next();",
+                byte,
+            ),
+            (
+                "let c = Vec::new(); v.iter().chain(&c).next(); let b = c[0];",
+                byte,
+            ),
+            (
+                "let c = vec![1]; let b = c[0]; l(c.into_iter().chain(vec![2]).sum());",
+                long,
+            ),
         ];
         for (body, expected) in cases {
             let source = format!(
@@ -252,6 +354,26 @@ mod tests {
             ("v.iter()\n.next(1);", of_iterator, "next"),
             ("v.iter()\n.sum::<u8, u8>();", of_iterator, "sum"),
             ("v.iter()\n.collect::<u8, u8>();", of_iterator, "collect"),
+            ("v.iter()\n.enumerate(1);", of_iterator, "enumerate"),
+            ("v.iter()\n.skip();", of_iterator, "skip"),
+            ("v.iter()\n.chain::<u8>(1);", of_iterator, "chain"),
+            ("v.iter().chain(\n&mut w);", "iterator over", "&mut"),
+            (
+                "v.iter().chain(\nHashMap::new());",
+                "iterator over",
+                "HashMap",
+            ),
+            ("v.iter().chain(\nv.first());", "iterator over", "Option"),
+            (
+                "v.iter().chain(\nw.pop().ok_or(1));",
+                "iterator over",
+                "Result",
+            ),
+            (
+                "let a = None; v.iter().chain(\na.unwrap());",
+                "argument without a known type of",
+                "chain",
+            ),
             ("v\n.iter_mut();", "method of a Vec", "iter_mut"),
             ("(&mut v)\n.into_iter();", "method of a Vec", "into_iter"),
             ("v\n.len::<u8>();", "type arguments of the method", "len"),
@@ -314,8 +436,9 @@ mod tests {
             ("let a = v.iter(); a\n.b;", "field of an iterator", "b"),
         ];
         for (body, construct, name) in cases {
-            let source =
-                format!("use std::collections::HashMap; fn f(mut v: Vec<u8>) {{ {body} }}");
+            let source = format!(
+                "use std::collections::HashMap; fn f(mut v: Vec<u8>, mut w: Vec<u8>) {{ {body} }}"
+            );
             let name = name.to_string();
             let reason = match construct {
                 "" => Reason::Types,
@@ -337,6 +460,12 @@ mod tests {
             "let a: u8 =\nv.iter().map(|a| 1).sum::<u64>();",
             "let a: bool = v.iter()\n.sum();",
             "w.iter()\n.sum::<u8>();",
+            "v.iter().skip(\n1u8);",
+            "v.iter().take(\ntrue);",
+            "v.iter().chain(\nv);",
+            "v.iter().chain(\n&w);",
+            "v.iter().chain(\n1);",
+            "let a = vec![&v]; v.iter().chain(\na.iter().next().unwrap());",
             "let a: Vec<u8> = v.iter()\n.collect();",
             "let a: Vec<u8> = v.iter().map(|a| true)\n.collect();",
             "let a: bool = v.iter()\n.collect();",

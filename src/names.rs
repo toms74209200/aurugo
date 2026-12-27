@@ -414,6 +414,10 @@ names_of_go!(
         IterCharIndices "iterCharIndices",
         MapIter "mapIter",
         FilterIter "filterIter",
+        EnumerateIter "enumerateIter",
+        ChainIter "chainIter",
+        SkipIter "skipIter",
+        TakeIter "takeIter",
         SumIter "sumIter",
         CollectIter "collectIter",
     }
@@ -610,6 +614,10 @@ impl HelperName {
             | HelperName::IterCharIndices
             | HelperName::MapIter
             | HelperName::FilterIter
+            | HelperName::EnumerateIter
+            | HelperName::ChainIter
+            | HelperName::SkipIter
+            | HelperName::TakeIter
             | HelperName::CollectIter => false,
         }
     }
@@ -816,6 +824,10 @@ impl HelperName {
             | HelperName::IterCharIndices
             | HelperName::MapIter
             | HelperName::FilterIter
+            | HelperName::EnumerateIter
+            | HelperName::ChainIter
+            | HelperName::SkipIter
+            | HelperName::TakeIter
             | HelperName::SumIter
             | HelperName::CollectIter
             | HelperName::EscapedRunes => &[],

@@ -3268,6 +3268,87 @@ func (it filteredIter[T]) Next() Option[T] {
 	return next
 }"#,
             ),
+            HelperName::EnumerateIter => (
+                "returns an iterator over the values, each with its number from 0.",
+                r#"[T any](it Iterator[T]) Iterator[Tuple2[uint, T]] {
+	return &enumeratedIter[T]{source: it}
+}
+
+type enumeratedIter[T any] struct {
+	source Iterator[T]
+	number uint
+}
+
+func (it *enumeratedIter[T]) Next() Option[Tuple2[uint, T]] {
+	next := it.source.Next()
+	if !next.some {
+		return None[Tuple2[uint, T]]()
+	}
+	number := it.number
+	it.number++
+	return Some(Tuple2[uint, T]{number, next.value})
+}"#,
+            ),
+            HelperName::ChainIter => (
+                "returns an iterator over the values of the first one, then those of the second.",
+                r#"[T any](first, second Iterator[T]) Iterator[T] {
+	return &chainedIter[T]{first: first, second: second}
+}
+
+type chainedIter[T any] struct {
+	first, second Iterator[T]
+}
+
+func (it *chainedIter[T]) Next() Option[T] {
+	if it.first != nil {
+		if next := it.first.Next(); next.some {
+			return next
+		}
+		it.first = nil
+	}
+	return it.second.Next()
+}"#,
+            ),
+            HelperName::SkipIter => (
+                "returns an iterator without the first values. It passes over them when it is first asked.",
+                r#"[T any](it Iterator[T], count uint) Iterator[T] {
+	return &skippedIter[T]{source: it, count: count}
+}
+
+type skippedIter[T any] struct {
+	source Iterator[T]
+	count  uint
+}
+
+func (it *skippedIter[T]) Next() Option[T] {
+	for ; it.count > 0; it.count-- {
+		if !it.source.Next().some {
+			it.count = 0
+			return None[T]()
+		}
+	}
+	return it.source.Next()
+}"#,
+            ),
+            HelperName::TakeIter => (
+                "returns an iterator over the first values. It does not ask for more than their count.",
+                r#"[T any](it Iterator[T], count uint) Iterator[T] {
+	return &takenIter[T]{source: it, count: count}
+}
+
+type takenIter[T any] struct {
+	source Iterator[T]
+	count  uint
+}
+
+func (it *takenIter[T]) Next() Option[T] {
+	if it.count == 0 {
+		return None[T]()
+	}
+	it.count--
+	return it.source.Next()
+}"#,
+            ),
             HelperName::SumIter => (
                 "returns the sum of the values that are left, or panics if T cannot hold it.",
                 r#"[T integer](it Iterator[T]) T {
@@ -6599,6 +6680,10 @@ func F() {
             (HelperName::IterSlice, "iterSlice"),
             (HelperName::MapIter, "mapIter"),
             (HelperName::FilterIter, "filterIter"),
+            (HelperName::EnumerateIter, "enumerateIter"),
+            (HelperName::ChainIter, "chainIter"),
+            (HelperName::SkipIter, "skipIter"),
+            (HelperName::TakeIter, "takeIter"),
             (HelperName::SumIter, "sumIter"),
             (HelperName::CollectIter, "collectIter"),
             (HelperName::IsAlphabetic, "isAlphabetic"),

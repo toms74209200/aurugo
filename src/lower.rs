@@ -1515,12 +1515,16 @@ impl Lowering<'_, '_> {
             Kind::Arguments => plain(self.helped(HelperName::ProgramArgs, None, Vec::new())),
             Kind::Iterated(walk, source) => {
                 let Lifted { before, value } = self.value(source);
-                let helper = match walk {
-                    Walk::Elements => HelperName::IterSlice,
-                    Walk::Chars => HelperName::IterChars,
-                    Walk::CharIndices => HelperName::IterCharIndices,
+                let (helper, around) = match walk {
+                    Walk::Elements => (HelperName::IterSlice, None),
+                    Walk::Enumerated => (HelperName::IterSlice, Some(HelperName::EnumerateIter)),
+                    Walk::Chars => (HelperName::IterChars, None),
+                    Walk::CharIndices => (HelperName::IterCharIndices, None),
                 };
                 let value = self.helped(helper, None, vec![value]);
+                let value = around.into_iter().fold(value, |value, around| {
+                    self.helped(around, None, vec![value])
+                });
                 Lifted { before, value }
             }
             Kind::Adapted { iterator, adapter } => self.adapted(&source.ty, iterator, adapter),

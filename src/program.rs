@@ -975,6 +975,7 @@ pub(crate) enum Kind<T, I = Integer> {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) enum Walk {
     Elements,
+    Enumerated,
     Chars,
     CharIndices,
 }
@@ -988,12 +989,16 @@ pub(crate) enum Adapter<A> {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) enum AdapterAlone {
     Cloned,
+    Enumerate,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) enum AdapterWith {
     Map,
     Filter,
+    Chain,
+    Skip,
+    Take,
 }
 
 impl<A> Adapter<A> {
