@@ -273,13 +273,55 @@ impl Alternatives {
     }
 }
 
-#[derive(Default)]
-pub(super) struct Alternated {
-    repeats: Repeats,
-    floats: Vec<WrittenFloats>,
+pub(super) struct FloatTest {
+    place: Vec<ExportedName>,
+    alternatives: AtLeastOne<WrittenFloats>,
+    is_alone: bool,
 }
 
-pub(super) struct WrittenFloats {
+#[derive(Clone, Copy)]
+enum Zeros {
+    Of(Sign),
+    OfBothSigns,
+}
+
+struct ZeroTest<'a> {
+    place: &'a [ExportedName],
+    zeros: Zeros,
+    first: &'a WrittenFloats,
+    is_alone: bool,
+}
+
+impl FloatTest {
+    fn of_zero(&self, solution: &Solution) -> Option<ZeroTest<'_>> {
+        let zeros = self.alternatives.iter();
+        let mut zeros = zeros.filter_map(|floats| Some((floats.zero(solution)?, floats)));
+        let (sign, first) = zeros.next()?;
+        Some(ZeroTest {
+            place: &self.place,
+            zeros: match zeros.any(|(other, _)| other != sign) {
+                true => Zeros::OfBothSigns,
+                false => Zeros::Of(sign),
+            },
+            first,
+            is_alone: self.is_alone,
+        })
+    }
+}
+
+impl ZeroTest<'_> {
+    fn is_left_out_after(&self, before: &[Self]) -> bool {
+        let before = before.iter().filter(|before| before.place == self.place);
+        let leaves_out = |before: &Self| match (before.zeros, self.zeros) {
+            (Zeros::Of(_) | Zeros::OfBothSigns, Zeros::OfBothSigns) => false,
+            (Zeros::OfBothSigns, Zeros::Of(_)) => true,
+            (Zeros::Of(before), Zeros::Of(sign)) => before != sign,
+        };
+        before.clone().any(leaves_out) && !before.clone().any(|before| before.is_alone)
+    }
+}
+
+struct WrittenFloats {
     line: usize,
     written: String,
     ends: [Decimal; 2],
@@ -326,17 +368,21 @@ impl WrittenFloats {
         })
     }
 
-    fn is_zero(&self, solution: &Solution) -> bool {
-        let ty = solution.ty(self.ty);
-        self.ends.iter().all(|end| {
-            ty == Type::Float(Float::F32) && end.single == 0.0
-                || ty == Type::Float(Float::F64) && end.double == 0.0
+    fn zero(&self, solution: &Solution) -> Option<Sign> {
+        let is_single = solution.ty(self.ty) == Type::Float(Float::F32);
+        let [start, end] = self.ends.each_ref().map(|end| match is_single {
+            true => f64::from(end.single),
+            false => end.double,
+        });
+        (start == 0.0 && end == 0.0).then(|| match start.is_sign_negative() {
+            true => Sign::Negative,
+            false => Sign::Positive,
         })
     }
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
-enum Repeats {
+pub(super) enum Repeats {
     #[default]
     Never,
     Unnamed,
@@ -503,9 +549,13 @@ impl Inference<'_> {
                 end: End::Never,
             });
         };
-        let first = self.arm(first, matched, expected)?;
+        let (first, float_tests) = self.arm(first, matched, expected)?;
         let more = more.iter().map(|arm| self.arm(arm, matched, expected));
-        let more: Vec<WrittenArm> = more.collect::<Result<_, _>>()?;
+        let more: Vec<(WrittenArm, Vec<FloatTest>)> = more.collect::<Result<_, _>>()?;
+        let (more, float_tests_of_more): (Vec<WrittenArm>, Vec<_>) = more.into_iter().unzip();
+        let float_tests = [float_tests].into_iter().chain(float_tests_of_more);
+        let float_tests = float_tests.flatten().collect();
+        self.float_tests_of_matches.push(float_tests);
         let ends = [&first].into_iter().chain(&more);
         let ends: Vec<End<Inferred>> = ends.map(|arm| arm.body.ty()).collect();
         let mut alike = |arm: WrittenArm| {
@@ -575,21 +625,22 @@ impl Inference<'_> {
         source: &syntax::Arm,
         subject: Matched,
         expected: Option<Inferred>,
-    ) -> Result<WrittenArm, Error> {
+    ) -> Result<(WrittenArm, Vec<FloatTest>), Error> {
         let outside = self.visible.len();
         let reads_before = std::mem::take(&mut self.reads);
         let guard = source.guard.as_ref();
-        let alternatives = self.guarded(&source.alternatives, guard, subject)?;
+        let (alternatives, float_tests) = self.guarded(&source.alternatives, guard, subject)?;
         self.only_read_in_guard(outside);
         let body = self.evaluated(&source.value, expected)?;
         let reads = std::mem::replace(&mut self.reads, reads_before);
         self.visible.truncate(outside);
-        Ok(WrittenArm {
+        let arm = WrittenArm {
             line: source.value.line,
             alternatives,
             body,
             reads,
-        })
+        };
+        Ok((arm, float_tests))
     }
 
     fn is_same_each_time(&self, guard: &OpenExpr) -> bool {
@@ -646,42 +697,64 @@ impl Inference<'_> {
         alternatives: &AtLeastOne<syntax::Pattern>,
         guard: Option<&syntax::Expr>,
         subject: Matched,
-    ) -> Result<Alternatives, Error> {
+    ) -> Result<(Alternatives, Vec<FloatTest>), Error> {
         let outside = self.visible.len();
-        self.alternated = guard.map(|_| Alternated::default());
+        self.repeats = guard.map(|_| Repeats::default());
         let pattern = self.pattern(alternatives, subject, outside)?;
-        let alternated = self.alternated.take();
-        let Some((guard, alternated)) = guard.zip(alternated) else {
-            return Ok(Alternatives::Unguarded(pattern));
+        let float_tests = std::mem::take(&mut self.float_tests);
+        let repeats = self.repeats.take();
+        let Some((guard, repeats)) = guard.zip(repeats) else {
+            return Ok((Alternatives::Unguarded(pattern), float_tests));
         };
         let guard = Box::new(self.typed(guard, Inferred::Value(Value::Bool))?);
-        let runs_once = match alternated.repeats {
+        let runs_once = match repeats {
             Repeats::Never => true,
             Repeats::Unnamed => self.is_same_each_time(&guard),
             Repeats::Named => false,
         };
+        let float_tests = float_tests.into_iter().flat_map(|test| {
+            let alternatives = match runs_once {
+                true => vec![test.alternatives],
+                false => test
+                    .alternatives
+                    .map(AtLeastOne::only)
+                    .into_iter()
+                    .collect(),
+            };
+            let place = test.place;
+            alternatives.into_iter().map(move |alternatives| FloatTest {
+                place: place.clone(),
+                alternatives,
+                is_alone: false,
+            })
+        });
+        let float_tests = float_tests.collect();
         if runs_once {
             let tries = AtLeastOne::only(pattern);
-            return Ok(Alternatives::Guarded { tries, guard });
+            return Ok((Alternatives::Guarded { tries, guard }, float_tests));
         }
-        self.floats_before_guards.push(alternated.floats);
         let bound = self.bound.len();
         let tried = leaves(alternatives).map(|leaf| self.alternative(&leaf, subject, outside));
         let tried = tried.transposed()?;
         self.bound.truncate(bound);
+        self.float_tests.clear();
         let more = tried.more.into_iter();
         let tries = more.fold(AtLeastOne::only(tried.first), AtLeastOne::tried_before);
-        Ok(Alternatives::Guarded { tries, guard })
+        Ok((Alternatives::Guarded { tries, guard }, float_tests))
     }
 
     pub(super) fn refused_zero(&self, solution: &Solution) -> Option<Error> {
-        self.floats_before_guards.iter().find_map(|floats| {
-            let is_zero = |floats: &&WrittenFloats| floats.is_zero(solution);
-            let second = floats.iter().filter(is_zero).nth(1)?;
-            let construct = "guard that can run again after a second zero";
-            let name = second.written.clone();
+        self.float_tests_of_matches.iter().find_map(|tests| {
+            let zeros = tests.iter().filter_map(|test| test.of_zero(solution));
+            let zeros: Vec<ZeroTest> = zeros.collect();
+            let mut positions = zeros.iter().enumerate();
+            let refused =
+                positions.find(|(position, zero)| zero.is_left_out_after(&zeros[..*position]));
+            let (_, ZeroTest { first, .. }) = refused?;
+            let construct = "zero after a zero of the other sign at the same place";
+            let name = first.written.clone();
             let reason = Reason::Meaning { construct, name };
-            let line = second.line;
+            let line = first.line;
             Some(Error { line, reason })
         })
     }
@@ -692,18 +765,19 @@ impl Inference<'_> {
         matched: Matched,
         outside: usize,
     ) -> Result<Pattern<Inferred>, Error> {
+        let tests_before = self.float_tests.len();
         let first = self.alternative(&alternatives.first, matched, outside)?;
         let mut more = alternatives.more.iter();
-        more.try_fold(first, |found, alternative| {
+        let pattern = more.try_fold(first, |found, alternative| {
             let next = self.alternative(alternative, matched, outside)?;
-            if let Some(alternated) = &mut self.alternated
+            if let Some(repeats) = &mut self.repeats
                 && found.meets(&next)
             {
-                let repeats = match next.bindings().is_empty() {
+                let more = match next.bindings().is_empty() {
                     true => Repeats::Unnamed,
                     false => Repeats::Named,
                 };
-                alternated.repeats = alternated.repeats.max(repeats);
+                *repeats = (*repeats).max(more);
             }
             match (found, next) {
                 (Pattern::Cases(cases), Pattern::Cases(next)) => {
@@ -718,7 +792,7 @@ impl Inference<'_> {
                         })
                     };
                     let moved = bindings.iter().find(|binding| !is_same(binding));
-                    match moved.filter(|_| self.alternated.is_none()) {
+                    match moved.filter(|_| self.repeats.is_none()) {
                         None => Ok(Pattern::Anything(bindings)),
                         Some(binding) => {
                             let construct = "another place in the last alternative for";
@@ -730,7 +804,21 @@ impl Inference<'_> {
                     }
                 }
             }
-        })
+        })?;
+        let tested = self.float_tests.split_off(tests_before);
+        if let (Pattern::Anything(_), None) = (&pattern, self.repeats) {
+            return Ok(pattern);
+        }
+        let (here, inside): (Vec<_>, Vec<_>) =
+            tested.into_iter().partition(|test| test.place.is_empty());
+        let here = here.into_iter().flat_map(|test| test.alternatives);
+        let here = AtLeastOne::new(here).map(|alternatives| FloatTest {
+            place: Vec::new(),
+            alternatives,
+            is_alone: true,
+        });
+        self.float_tests.extend(here.into_iter().chain(inside));
+        Ok(pattern)
     }
 
     pub(super) fn alternative(
@@ -923,7 +1011,11 @@ impl Inference<'_> {
                         let behind = behind.in_case();
                         let provenance = behind.provenance.held(self.holding(ty));
                         let behind = behind.from(provenance);
+                        let tests_before = self.float_tests.len();
                         let (bindings, inside) = self.fields_of(written, behind, outside)?;
+                        for test in &mut self.float_tests[tests_before..] {
+                            test.place.push(name.clone());
+                        }
                         Case::Variant {
                             of: Inferred::Value(ty),
                             name,
@@ -953,11 +1045,12 @@ impl Inference<'_> {
                 (ty, case)
             }
         };
-        if let Some(alternated) = &mut self.alternated
-            && let Some(floats) = WrittenFloats::new(source, &case, Inferred::Value(value))
-        {
-            alternated.floats.push(floats);
-        }
+        let floats = WrittenFloats::new(source, &case, Inferred::Value(value));
+        self.float_tests.extend(floats.map(|floats| FloatTest {
+            place: Vec::new(),
+            alternatives: AtLeastOne::only(floats),
+            is_alone: true,
+        }));
         let ty = match value {
             Value::Str => self.unknowns.reference(line, Inferred::Value(Value::Str)),
             value => Inferred::Value(value),
@@ -1161,7 +1254,12 @@ impl Inference<'_> {
                     ty: Inferred::Value(Value::Open(***slot)),
                     ..behind.in_case()
                 };
-                self.pattern(alternatives, payload, outside)?
+                let tests_before = self.float_tests.len();
+                let pattern = self.pattern(alternatives, payload, outside)?;
+                for test in &mut self.float_tests[tests_before..] {
+                    test.place.push(ExportedName::from(name));
+                }
+                pattern
             }
         };
         Ok(Case::Constructed(
@@ -1175,14 +1273,19 @@ impl Inference<'_> {
         behind: Matched,
         outside: usize,
     ) -> Result<(Vec<Binding>, Vec<Inside<Inferred>>), Error> {
+        let tests_before = self.float_tests.len();
         let patterns = written.into_iter().map(|(field, alternatives)| {
+            let tests_before = self.float_tests.len();
             let pattern = self.pattern(alternatives, behind.field(field), outside)?;
+            for test in &mut self.float_tests[tests_before..] {
+                test.place.push(field.stored.name.clone());
+            }
             Ok((vec![field.stored.clone()], pattern))
         });
         let patterns: Vec<_> = patterns.collect::<Result<_, _>>()?;
         let start = (Vec::new(), Vec::new());
         let patterns = patterns.into_iter();
-        Ok(
+        let (bindings, inside) =
             patterns.fold(start, |(mut bindings, mut inside), (path, pattern)| {
                 match pattern {
                     Pattern::Anything(found) => {
@@ -1197,8 +1300,13 @@ impl Inference<'_> {
                     }
                 }
                 (bindings, inside)
-            }),
-        )
+            });
+        if inside.len() > 1 {
+            for test in &mut self.float_tests[tests_before..] {
+                test.is_alone = false;
+            }
+        }
+        Ok((bindings, inside))
     }
 
     fn introduce(
@@ -2039,46 +2147,158 @@ mod tests {
     }
 
     #[test]
-    fn when_matching_with_two_zeros_before_guard_that_can_run_again_then_returns_the_second_line() {
+    fn when_matching_with_zero_after_a_zero_of_the_other_sign_then_returns_its_line() {
         let cases = [
-            ("f64", "0.0\n| -0.0 if g()", 3, "-0.0"),
-            ("f64", "0.0\n| _\n| 0E5 if g()", 4, "0E5"),
-            ("f64", "1e-46 | 0.0\n| 0_0.0f64 if g()", 3, "0_0.0f64"),
-            ("f64", "0.0\n| 1e-400\n| -0.0 if g()", 3, "1e-400"),
-            ("f32", "-1e-46\n| 1e-46 if g()", 3, "1e-46"),
-            ("f32", "1e-46\n| 1e-47 if g()", 3, "1e-47"),
-            ("f32", "0.0\n| -1e-46..=1e-47 if g()", 3, "-1e-46..=1e-47"),
+            ("(f64, u8)", "(0.0, 1) => 1,\n(-0.0, _) => 2", 4, "-0.0"),
+            ("(f64, u8)", "(-0.0, 1)\n| (0E5, _) => 1", 4, "0E5"),
             (
-                "f64",
-                "0.0..=0.0\n| 0.0..=1.0\n| -0.0..=0.0 if g()",
+                "(f64, u8)",
+                "(0.0, 1) => 1, (1.5\n| 0.0, 2) => 1,\n(-0.0, _) => 2",
+                5,
+                "-0.0",
+            ),
+            (
+                "(f64, u8)",
+                "(0.0 | -0.0, 1) => 1,\n(0.0, _) => 2",
+                4,
+                "0.0",
+            ),
+            (
+                "(f64, u8)",
+                "(-0.0..=0.0, 1) => 1,\n(0.0, _) => 2",
+                4,
+                "0.0",
+            ),
+            (
+                "(f64, u8)",
+                "(0.0, 1) => 1,\n(-0.0..=0.0, _) => 2",
                 4,
                 "-0.0..=0.0",
             ),
             (
-                "(f64, u8)",
-                "(0.0, c)\n| (1.5, c)\n| (-0.0, c)\n| (0.0, c) if c == 1",
+                "(f32, u8)",
+                "(0.0, 1) => 1,\n(-7e-46f32, _) => 2",
+                4,
+                "-7e-46f32",
+            ),
+            (
+                "(f32, u8)",
+                "(-1e-46, 1) => 1,\n(1e-46, _) => 2",
+                4,
+                "1e-46",
+            ),
+            (
+                "((f64, u8), u8)",
+                "((0.0, 1)\n| (-0.0, _), 1) => 1",
                 4,
                 "-0.0",
             ),
+            (
+                "S",
+                "S { a: 0.0, b: 1 } => 1,\nS { a: -0.0, .. } => 2",
+                4,
+                "-0.0",
+            ),
+            ("E", "E::A(0.0, 1) => 1,\nE::A(-0.0, _) => 2", 4, "-0.0"),
+            (
+                "Option<(f64, u8)>",
+                "Some((0.0, 1)) => 1,\nSome((-0.0, _)) => 2",
+                4,
+                "-0.0",
+            ),
+            ("E", "E::A(0.0, 1)\n| E::A(-0.0, _) => 1", 4, "-0.0"),
+            (
+                "Option<(f64, u8)>",
+                "Some((0.0, 1))\n| Some((-0.0, _)) => 1",
+                4,
+                "-0.0",
+            ),
+            (
+                "(f64, u8)",
+                "(0.0 | _, 1) => 1, (0.0, 2) => 2,\n(-0.0, _) => 2",
+                4,
+                "-0.0",
+            ),
+            ("f64", "0.0 if b => 1,\n-0.0 => 2", 4, "-0.0"),
+            ("f64", "0.0\n| -0.0 if g() => 1", 4, "-0.0"),
+            ("f64", "0.0\n| -0.0\n| _ if g() => 1", 4, "-0.0"),
+            (
+                "(f64, u8)",
+                "(0.0, c)\n| (1.5, c)\n| (-0.0, c) if c == 1 => 1",
+                5,
+                "-0.0",
+            ),
         ];
-        for (ty, arm, line, written) in cases {
+        for (ty, arms, line, written) in cases {
             let source = format!(
-                "fn g() -> bool {{ true }}
-                fn f(a: {ty}) -> bool {{ match a {{ {arm} => true, _ => false }} }}"
+                "struct S {{ a: f64, b: u8 }} enum E {{ A(f64, u8), B }}
+                fn g() -> bool {{ true }}
+                fn f(a: {ty}, b: bool) -> u8 {{ match a {{ {arms}, _ => 3 }} }}"
             );
-            let construct = "guard that can run again after a second zero";
+            let construct = "zero after a zero of the other sign at the same place";
             let name = written.to_string();
             let reason = Reason::Meaning { construct, name };
             let found = resolve(&parse(0, &source).unwrap().items.into());
-            assert_eq!(found, Err(Error { line, reason }), "{arm}");
+            assert_eq!(found, Err(Error { line, reason }), "{arms}");
+        }
+    }
+
+    #[test]
+    fn when_matching_with_zeros_that_are_all_tested_then_returns_the_match() {
+        let cases = [
+            ("(f64, u8)", "(0.0, 1) => 1, (0.0, _) => 2"),
+            ("(f64, u8)", "(-0.0, 1) => 1, (-0.0, _) => 2"),
+            ("(f64, u8)", "(0.0..=-0.0, 1) => 1, (0.0, _) => 2"),
+            ("(f64, u8)", "(0.0..=1.0, 1) => 1, (-0.0, _) => 2"),
+            ("(f64, u8)", "(-1.0..=0.0, 1) => 1, (0.0, _) => 2"),
+            ("(f64, u8)", "(..=0.0, 1) => 1, (-0.0, _) => 2"),
+            ("(f64, u8)", "(-7e-46, 1) => 1, (0.0, _) => 2"),
+            ("(f64, f64)", "(0.0, 1.0) => 1, (_, -0.0) => 2"),
+            ("(f64, f64)", "(0.0, -0.0) => 1"),
+            ("E", "E::A(0.0, 1) => 1, E::B(-0.0, _) => 2"),
+            (
+                "Result<(f64, u8), (f64, u8)>",
+                "Ok((0.0, 1)) => 1, Err((-0.0, _)) => 2",
+            ),
+            ("f64", "0.0 => 1, -0.0 => 2"),
+            ("f64", "0.0 | -0.0 => 1"),
+            ("(f64, u8)", "(0.0, _) => 1, (-0.0, 1) => 2"),
+            ("Option<f64>", "Some(0.0) => 1, Some(-0.0) => 2"),
+            ("(f64, u8)", "(0.0 | -0.0, 1) => 1"),
+            ("(f64, u8)", "(0.0, _) | (-0.0, 1) => 1"),
+            ("(f64, u8)", "(0.0, 1) => 1, (-0.0 | 0.0, _) => 2"),
+            ("(f64, u8)", "(0.0 | _, 1) => 1, (-0.0, _) => 2"),
+            ("f64", "0.0 | -0.0 if b => 1"),
+            ("f64", "0.0 | 0.0 if g() => 1"),
+            ("f64", "0.0 | _ | 0E5 if g() => 1"),
+            ("(f64, f64)", "(0.0, -0.0) | _ if g() => 1"),
+            (
+                "(f64, u8)",
+                "(0.0, 1) => match a { (-0.0, _) => 1, _ => 2 }",
+            ),
+            (
+                "(f64, u8)",
+                "(0.0, 1 | 1) if g() => match a { (-0.0, _) => 1, _ => 2 }",
+            ),
+        ];
+        for (ty, arms) in cases {
+            let source = format!(
+                "enum E {{ A(f64, u8), B(f64, u8) }} fn g() -> bool {{ true }}
+                fn f(a: {ty}, b: bool) -> u8 {{ match a {{ {arms}, _ => 3 }} }}"
+            );
+            let found = resolve(&parse(0, &source).unwrap().items.into());
+            let program = found.unwrap_or_else(|error| panic!("{arms}: {error:?}"));
+            let found = &program.functions[1].body.value.as_ref().unwrap().kind;
+            let is_match = matches!(found, Kind::Control(Control::Match { .. }));
+            assert!(is_match, "{arms}: {found:?}");
         }
     }
 
     #[test]
     fn when_matching_with_float_of_later_type_then_returns_error_only_for_zeros_of_that_type() {
         let reason = Reason::Meaning {
-            construct: "guard that can run again after a second zero",
-            name: "1e-47".to_string(),
+            construct: "zero after a zero of the other sign at the same place",
+            name: "-1e-47".to_string(),
         };
         let cases = [
             ("single(a)", Some(Error { line: 3, reason })),
@@ -2089,7 +2309,7 @@ mod tests {
             let source = format!(
                 "fn single(a: f32) -> bool {{ true }} fn double(a: f64) -> bool {{ true }}
                 fn f() -> bool {{ let a = 1.0; let found = match a {{ 1e-46
-                | 1e-47 if double(1.0) => true, _ => false }}; found && {later} }}"
+                | -1e-47 if double(1.0) => true, _ => false }}; found && {later} }}"
             );
             let found = resolve(&parse(0, &source).unwrap().items.into());
             assert_eq!(found.err(), expected, "{later}");
@@ -2720,22 +2940,23 @@ mod tests {
     }
 
     #[test]
-    fn when_matching_with_guard_after_a_second_zero_that_is_a_constant_then_returns_its_name() {
+    fn when_matching_with_zero_beside_a_constant_that_is_zero_then_returns_the_second_as_written() {
         let cases = [
-            ("0.0 | ZERO", Some("ZERO")),
-            ("ZERO..=0.0 | 0.0", Some("0.0")),
-            ("0.0 | ZERO..=ZERO", Some("ZERO..=ZERO")),
-            ("0.0 | ONE", None),
+            ("(-0.0, 1) | (ZERO, _)", Some("ZERO")),
+            ("(ZERO..=0.0, 1) | (-0.0, _)", Some("-0.0")),
+            ("(-0.0, 1) | (ZERO..=ZERO, _)", Some("ZERO..=ZERO")),
+            ("(0.0, 1) | (ZERO, _)", None),
+            ("(-0.0, 1) | (ONE, _)", None),
         ];
         for (pattern, name) in cases {
             let source = format!(
-                "const ZERO: f64 = 0.0; const ONE: f64 = 1.0; fn g(a: f64) -> bool {{ true }}
-                fn f(a: f64) -> bool {{ match a {{\n{pattern} if g(a) => true, _ => false }} }}"
+                "const ZERO: f64 = 0.0; const ONE: f64 = 1.0;
+                fn f(a: (f64, u8)) -> bool {{ match a {{\n{pattern} => true, _ => false }} }}"
             );
             let expected = name.map(|name| Error {
                 line: 3,
                 reason: Reason::Meaning {
-                    construct: "guard that can run again after a second zero",
+                    construct: "zero after a zero of the other sign at the same place",
                     name: name.to_string(),
                 },
             });

@@ -1244,7 +1244,25 @@ impl Share {
 struct Alternatives {
     pattern: String,
     bindings: Vec<Binding>,
-    guardable: bool,
+}
+
+#[derive(Clone, Copy)]
+struct Place(u64);
+
+impl Place {
+    fn part(self, index: usize) -> Self {
+        let mixed = self.0.wrapping_mul(0x9E37_79B9_7F4A_7C15);
+        Place(mixed.wrapping_add(index as u64 + 1))
+    }
+
+    fn with_its_zero(self, ty: Type, number: &str) -> String {
+        let digits = number.trim_start_matches('-');
+        match (nearest(ty, number) == Some(0.0), self.0.count_ones() % 2) {
+            (false, _) => number.to_string(),
+            (true, 0) => digits.to_string(),
+            (true, _) => format!("-{digits}"),
+        }
+    }
 }
 
 struct Binding {
@@ -1313,7 +1331,6 @@ struct Generator {
     calls: usize,
     result: Type,
     loops: Vec<Enclosing>,
-    zeros: usize,
     can_move: bool,
     binding: Naming,
     representation: &'static str,
@@ -1352,6 +1369,10 @@ impl Generator {
         let mixed = (self.state ^ (self.state >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
         let mixed = (mixed ^ (mixed >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
         ((mixed ^ (mixed >> 31)) % limit as u64) as usize
+    }
+
+    fn place(&mut self) -> Place {
+        Place(self.below(usize::MAX) as u64)
     }
 
     fn one_of<T: Copy>(&mut self, choices: &[T]) -> T {
@@ -1739,18 +1760,15 @@ impl Generator {
             }
         };
         let (subject, bound) = self.subject(matched, scope, depth);
+        let place = self.place();
         let first = (0..self.below(4)).map(|_| {
             let names = self.shuffled(&NAMES);
-            self.patterns(matched, bound, names, 3)
+            self.patterns((matched, place), bound, names, 3)
         });
         let first: Vec<Alternatives> = first.collect();
         let first = first.into_iter().map(|alternatives| {
-            let Alternatives {
-                pattern,
-                bindings,
-                guardable,
-            } = alternatives;
-            let guard = match guardable && self.below(4) == 0 {
+            let Alternatives { pattern, bindings } = alternatives;
+            let guard = match self.below(4) == 0 {
                 true => format!(" if {}", self.guard(&bindings, scope)),
                 false => String::new(),
             };
@@ -1768,13 +1786,11 @@ impl Generator {
         };
         let never = (0..self.below(8) / 7).map(|_| {
             let names = self.shuffled(&NAMES);
-            self.patterns(matched, bound, names, 1)
+            self.patterns((matched, place), bound, names, 1)
         });
         let never: Vec<Alternatives> = never.collect();
         let never = never.into_iter().map(|alternatives| {
-            let Alternatives {
-                pattern, bindings, ..
-            } = alternatives;
+            let Alternatives { pattern, bindings } = alternatives;
             (pattern, bindings)
         });
         let arms: Vec<_> = first.into_iter().chain(last).chain(never).collect();
@@ -1845,6 +1861,7 @@ impl Generator {
         let id = self.below(self.enums.len());
         let any = self.one_of(&Type::all());
         let ty = self.one_of(&[Type::Enum(id), Type::Enum(id), Type::Enum(id), any]);
+        let place = self.place();
         let is_taken = |name: &str| taken.iter().any(|binding| binding.name == name);
         let names = self.shuffled(&NAMES).into_iter();
         let names: Vec<&str> = names.filter(|name| !is_taken(name)).collect();
@@ -1853,21 +1870,20 @@ impl Generator {
         let enums: Vec<&Binding> = enums.collect();
         if !enums.is_empty() && self.below(2) == 0 {
             let Binding { name, ty, bound } = self.one_of(&enums);
-            return (name.to_string(), self.patterns(*ty, *bound, names, 2));
+            return (
+                name.to_string(),
+                self.patterns((*ty, place), *bound, names, 2),
+            );
         }
         let scope = scope.iter().filter(|(name, _, _)| !is_taken(name));
         let (subject, bound) = self.subject(ty, &scope.copied().collect(), depth);
-        (subject, self.patterns(ty, bound, names, 2))
+        (subject, self.patterns((ty, place), bound, names, 2))
     }
 
     fn matches(&mut self, scope: &Scope, depth: u32) -> String {
         let (subject, alternatives) = self.matched(scope, &[], depth);
-        let Alternatives {
-            pattern,
-            bindings,
-            guardable,
-        } = alternatives;
-        let guard = match guardable && (!bindings.is_empty() || self.below(3) == 0) {
+        let Alternatives { pattern, bindings } = alternatives;
+        let guard = match !bindings.is_empty() || self.below(3) == 0 {
             true => format!(" if {}", self.guard(&bindings, scope)),
             false => String::new(),
         };
@@ -1981,28 +1997,22 @@ impl Generator {
 
     fn patterns(
         &mut self,
-        ty: Type,
+        (ty, place): (Type, Place),
         bound: Bound,
         names: Vec<&'static str>,
         depth: u32,
     ) -> Alternatives {
-        self.zeros = 0;
-        let (pattern, bindings, _) = self.pattern(ty, bound, names, depth);
+        let (pattern, bindings, _) = self.pattern((ty, place), bound, names, depth);
         let start = self.one_of(&["", "", "", "| "]);
         let pattern = format!("{start}{pattern}");
         let pattern = match self.below(3) > 0 || !bindings.is_empty() {
             true => pattern,
             false => {
-                let (other, _, _) = self.pattern(ty, bound, vec![], depth);
+                let (other, _, _) = self.pattern((ty, place), bound, vec![], depth);
                 format!("{pattern} | {other}")
             }
         };
-        let guardable = self.zeros < 2;
-        Alternatives {
-            pattern,
-            bindings,
-            guardable,
-        }
+        Alternatives { pattern, bindings }
     }
 
     fn copies(&mut self, bindings: &[Binding]) -> String {
@@ -2043,7 +2053,7 @@ impl Generator {
         }
     }
 
-    fn range_of_ordered(&mut self, ty: Type, ordered: &[&str]) -> String {
+    fn range_of_ordered(&mut self, (ty, place): (Type, Place), ordered: &[&str]) -> String {
         let start = self.below(ordered.len() - 1);
         let end = start + 1 + self.below(ordered.len() - 1 - start);
         let (start, end) = (ordered[start], ordered[end]);
@@ -2053,16 +2063,16 @@ impl Generator {
             Type::Char | Type::U8 => String::new(),
             _ => self.one_of(&["", &ty.in_rust()]).to_string(),
         };
-        let (range, ends) = match self.below(6) {
-            0 => (format!("{start}{suffix}.."), None),
-            1 => (format!("..={end}{suffix}"), None),
-            2 => (format!("..{end}"), None),
-            3 if !is_one_value => (format!("{start}..{end}{suffix}"), None),
-            4 => (format!("{start}{suffix}..={start}"), Some([least, least])),
-            _ => (format!("{start}{suffix}..={end}"), Some([least, most])),
-        };
-        self.zeros += usize::from(ends == Some([Some(0.0); 2]));
-        range
+        let zero = place.with_its_zero(ty, start);
+        match self.below(6) {
+            0 => format!("{start}{suffix}.."),
+            1 => format!("..={end}{suffix}"),
+            2 => format!("..{end}"),
+            3 if !is_one_value => format!("{start}..{end}{suffix}"),
+            4 => format!("{zero}{suffix}..={zero}"),
+            _ if is_one_value => format!("{zero}{suffix}..={end}"),
+            _ => format!("{start}{suffix}..={end}"),
+        }
     }
 
     fn range(&mut self, ty: Type) -> String {
@@ -2131,7 +2141,7 @@ impl Generator {
 
     fn pattern(
         &mut self,
-        ty: Type,
+        (ty, place): (Type, Place),
         bound: Bound,
         names: Vec<&'static str>,
         depth: u32,
@@ -2174,12 +2184,16 @@ impl Generator {
                 let left = rest[..rest.len() - inside.len()].to_vec();
                 let first = Binding { name, ty, bound };
                 let start = format!("{} @ ", self.named(name, bound));
-                let (inside, more, names) = self.pattern(ty, bound, inside, depth);
+                let (inside, more, names) = self.pattern((ty, place), bound, inside, depth);
                 let names = names.into_iter().chain(left).collect();
                 let bindings = [first].into_iter().chain(more).collect();
                 (format!("{start}({inside})"), bindings, names)
             }
-            (5, Type::U8, _) => (self.range_of_ordered(ty, &BYTE_LITERALS), vec![], names),
+            (5, Type::U8, _) => (
+                self.range_of_ordered((ty, place), &BYTE_LITERALS),
+                vec![],
+                names,
+            ),
             (5 | 6, Type::U8 | Type::I8 | Type::I32 | Type::I64 | Type::Usize, _) => {
                 (self.range(ty), vec![], names)
             }
@@ -2189,7 +2203,7 @@ impl Generator {
                     Type::F64 => &DOUBLES,
                     _ => &CHARACTERS,
                 };
-                (self.range_of_ordered(ty, ordered), vec![], names)
+                (self.range_of_ordered((ty, place), ordered), vec![], names)
             }
             (_, Type::Unit, _) => ("()".to_string(), vec![], names),
             (_, Type::Struct(_) | Type::Tuple(_), _) if depth > 0 => {
@@ -2197,7 +2211,8 @@ impl Generator {
                 let start = (vec![], vec![], names);
                 let (patterns, bindings, names) =
                     types.fold(start, |(mut patterns, mut bindings, names), (_, ty)| {
-                        let (pattern, more, names) = self.pattern(ty, bound, names, depth - 1);
+                        let part = (ty, place.part(patterns.len()));
+                        let (pattern, more, names) = self.pattern(part, bound, names, depth - 1);
                         patterns.push(pattern);
                         bindings.extend(more);
                         (patterns, bindings, names)
@@ -2210,7 +2225,7 @@ impl Generator {
                     Type::F32 => self.one_of(&SINGLES),
                     _ => self.one_of(&DOUBLES),
                 };
-                self.zeros += usize::from(nearest(ty, number) == Some(0.0));
+                let number = place.with_its_zero(ty, number);
                 let suffix = self.one_of(&["", &ty.in_rust()]).to_string();
                 (format!("{number}{suffix}"), vec![], names)
             }
@@ -2231,7 +2246,8 @@ impl Generator {
                     let start = (vec![], vec![], names);
                     let (patterns, bindings, names) =
                         types.fold(start, |(mut patterns, mut bindings, names), ty| {
-                            let (pattern, more, names) = self.pattern(ty, bound, names, depth);
+                            let part = (ty, place.part(index).part(patterns.len()));
+                            let (pattern, more, names) = self.pattern(part, bound, names, depth);
                             patterns.push(match more.is_empty() {
                                 true => FieldPattern::Other(pattern),
                                 false => FieldPattern::Binding(pattern),
@@ -4710,16 +4726,17 @@ impl Generator {
             (Naming::ByMode, "&mut *"),
             (Naming::ByKeyword, "*"),
         ]);
+        let place = self.place();
         let arms = (0..1 + self.below(3)).map(|_| {
             let names = self.shuffled(&NAMES).into_iter();
             let names = names.filter(|name| *name != held).collect();
             self.binding = naming;
             let found = match subject {
-                "" => self.patterns_on_receiver(ty, Bound::Exclusive, names),
-                _ => self.patterns(ty, Bound::Exclusive, names, 3),
+                "" => self.patterns_on_receiver((ty, place), Bound::Exclusive, names),
+                _ => self.patterns((ty, place), Bound::Exclusive, names, 3),
             };
             self.binding = Naming::ByMode;
-            let guard = match found.guardable && self.below(3) == 0 {
+            let guard = match self.below(3) == 0 {
                 true => Some(self.comparison_of_bindings(&found.bindings)),
                 false => None,
             };
@@ -4980,9 +4997,12 @@ impl Generator {
         let (zeros, others): (Vec<&str>, Vec<&str>) = TINY
             .into_iter()
             .partition(|number| nearest(ty, number) == Some(0.0));
-        let zero = self.one_of(&zeros);
+        let is_below = self.below(2) == 0;
+        let zeros = zeros.into_iter();
+        let zeros = zeros.filter(|zero| zero.starts_with('-') == is_below);
+        let zeros: Vec<&str> = zeros.collect();
         let arms = (0..1 + self.below(3)).map(|_| {
-            let zeros = [zero].into_iter().take(self.below(2));
+            let zeros = self.shuffled(&zeros).into_iter().take(self.below(3));
             let others = self.shuffled(&others).into_iter();
             let others = others.take(1 + self.below(4));
             let wide = self.one_of(&["_", "-1.0..=1e-47", "1e-46.."]);
@@ -6730,21 +6750,25 @@ impl Generator {
 
     fn patterns_on_receiver(
         &mut self,
-        ty: Type,
+        (ty, place): (Type, Place),
         bound: Bound,
         names: Vec<&'static str>,
     ) -> Alternatives {
-        let found = self.patterns(ty, bound, names, 2);
+        let found = self.patterns((ty, place), bound, names, 2);
         let mut bindings = found.bindings.iter();
         match bound == Bound::Exclusive && bindings.any(|binding| binding.ty == ty) {
-            true => self.patterns(ty, bound, vec![], 2),
+            true => self.patterns((ty, place), bound, vec![], 2),
             false => found,
         }
     }
 
     fn found_in_receiver(&mut self, ty: Type) -> (&'static str, Alternatives) {
         let (subject, bound, names) = self.subject_of_receiver(ty);
-        (subject, self.patterns_on_receiver(ty, bound, names))
+        let place = self.place();
+        (
+            subject,
+            self.patterns_on_receiver((ty, place), bound, names),
+        )
     }
 
     fn comparison_of_bindings(&mut self, bindings: &[Binding]) -> String {
@@ -6786,7 +6810,7 @@ impl Generator {
     }
 
     fn guard_of_bindings(&mut self, found: &Alternatives) -> String {
-        match found.guardable && self.below(3) > 0 {
+        match self.below(3) > 0 {
             true => format!(" if {}", self.comparison_of_bindings(&found.bindings)),
             false => String::new(),
         }
@@ -6817,7 +6841,8 @@ impl Generator {
             }
             Form::Chain => {
                 let (other, bound, _) = self.subject_of_receiver(ty);
-                let first = self.patterns_on_receiver(ty, bound, vec![]).pattern;
+                let first = (ty, self.place());
+                let first = self.patterns_on_receiver(first, bound, vec![]).pattern;
                 let between = self.one_of(&["", " && self.turn(by) > 1", " && self.len() > 1"]);
                 let (subject, found) = self.found_in_receiver(ty);
                 let compared = self.comparison_of_bindings(&found.bindings);
@@ -6864,8 +6889,9 @@ impl Generator {
             Form::Match => {
                 let (subject, bound, names) = self.subject_of_receiver(ty);
                 let can_bind = !names.is_empty();
+                let place = self.place();
                 let first = (0..1 + self.below(3)).map(|_| {
-                    let found = self.patterns_on_receiver(ty, bound, names.clone());
+                    let found = self.patterns_on_receiver((ty, place), bound, names.clone());
                     let guard = self.guard_of_bindings(&found);
                     (format!("{}{guard}", found.pattern), found.bindings)
                 });
@@ -7124,7 +7150,6 @@ fn main() -> Result<(), Error> {
         calls: 0,
         result: Type::Bool,
         loops: vec![],
-        zeros: 0,
         can_move: true,
         binding: Naming::ByMode,
         representation: "",

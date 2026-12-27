@@ -41,6 +41,8 @@ impl Inference<'_> {
                             let (value, subject) = self.subject(line, value, ty)?;
                             let outside = self.visible.len();
                             let pattern = self.pattern(alternatives, subject, outside)?;
+                            let float_tests = std::mem::take(&mut self.float_tests);
+                            self.float_tests_of_matches.push(float_tests);
                             let value = self.opened_by(line, value, &pattern.bindings())?;
                             match pattern {
                                 Pattern::Cases(cases) => {
@@ -133,6 +135,8 @@ impl Inference<'_> {
         let line = pattern.line;
         let (value, subject) = self.subject(line, value, ty)?;
         let pattern = self.alternative(pattern, subject, outside)?;
+        let float_tests = std::mem::take(&mut self.float_tests);
+        self.float_tests_of_matches.push(float_tests);
         let value = self.opened_by(line, value, &pattern.bindings())?;
         let statement = match pattern {
             Pattern::Cases(cases) => {
@@ -159,7 +163,8 @@ impl Inference<'_> {
         let ty = value.expr().ty;
         let (value, subject) = self.subject(line, value, ty)?;
         let outside = self.visible.len();
-        let alternatives = self.guarded(alternatives, guard, subject)?;
+        let (alternatives, float_tests) = self.guarded(alternatives, guard, subject)?;
+        self.float_tests_of_matches.push(float_tests);
         let ty = Inferred::Value(Value::Bool);
         let (pattern, guard) = match alternatives {
             Alternatives::Unguarded(pattern) => (pattern, None),
@@ -216,6 +221,41 @@ mod tests {
     use crate::program::Type;
     use crate::resolve::resolve;
     use std::rc::Rc;
+
+    #[test]
+    fn when_resolve_with_zero_after_a_zero_of_the_other_sign_then_returns_error_with_its_line() {
+        let cases = [
+            "if let (0.0, 1)\n| (-0.0, _) = a { 1 } else { 2 }",
+            "while let (0.0, 1)\n| (-0.0, _) = a {} 1",
+            "let ((0.0, 1)\n| (-0.0, _)) = a else { return 1 }; 2",
+            "if matches!(a, (0.0, 1)\n| (-0.0, _)) { 1 } else { 2 }",
+            "if matches!(a, (0.0, 1)\n| (-0.0, _) if b.1 == 1) { 1 } else { 2 }",
+        ];
+        for body in cases {
+            let source = format!("fn f(a: (f64, u8), b: (f64, u8)) -> u8 {{ {body} }}");
+            let construct = "zero after a zero of the other sign at the same place";
+            let name = "-0.0".to_string();
+            let reason = Reason::Meaning { construct, name };
+            let expected = Error { line: 2, reason };
+            let found = resolve(&parse(0, &source).unwrap().items.into());
+            assert_eq!(found, Err(expected), "{body}");
+        }
+    }
+
+    #[test]
+    fn when_resolve_with_zeros_in_patterns_of_different_values_then_returns_no_error() {
+        let cases = [
+            "if let (0.0, 1) = a && let (-0.0, _) = b { 1 } else { 2 }",
+            "while let (0.0, 1) = a { let (-0.0, _) = b else { return 1 }; } 2",
+            "let (0.0, 1) = a else { return 1 }; if matches!(b, (-0.0, _)) { 2 } else { 3 }",
+            "if matches!(a, (0.0, 1)) || matches!(b, (-0.0, _)) { 1 } else { 2 }",
+        ];
+        for body in cases {
+            let source = format!("fn f(a: (f64, u8), b: (f64, u8)) -> u8 {{ {body} }}");
+            let found = resolve(&parse(0, &source).unwrap().items.into());
+            assert_eq!(found.err(), None, "{body}");
+        }
+    }
 
     #[test]
     fn when_resolve_with_name_outside_its_pattern_then_returns_error_with_its_line() {
