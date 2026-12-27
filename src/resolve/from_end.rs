@@ -317,6 +317,7 @@ mod tests {
             }
         }
     }
+
     #[test]
     fn when_resolve_with_asks_from_the_end_that_rust_answers_alike_then_returns_program() {
         let cases = [
