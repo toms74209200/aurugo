@@ -4621,21 +4621,21 @@ impl Generator {
                 self.calls += 1;
                 let call = self.calls;
                 let (source, closure) = match self.below(12) {
-                    0 | 1 => (source.skipped("COUNT"), String::new()),
-                    2..=4 => (source.taken("COUNT"), String::new()),
+                    0 | 1 => (source.skipped("COUNT"), None),
+                    2..=4 => (source.taken("COUNT"), None),
                     5 => (
                         source.mapped(&format!(".map(same{call})")),
-                        format!("|item: u8| trace_u8({call}, item / 2 + 1)"),
+                        Some(format!("|item: u8| trace_u8({call}, item / 2 + 1)")),
                     ),
                     6 => (
                         source.searched(&format!(".filter(same{call})")),
-                        format!("|item: &u8| trace_bool({call}, *item % 3 != 0)"),
+                        Some(format!("|item: &u8| trace_bool({call}, *item % 3 != 0)")),
                     ),
                     7 => (
                         source.mapped_while(&format!(".map_while(same{call})")),
-                        format!(
+                        Some(format!(
                             "|item: u8| if trace_u8({call}, item) % 7 == 0 {{ None }} else {{ Some(item) }}"
-                        ),
+                        )),
                     ),
                     8 => {
                         let other = Joined::new("ITEMS.iter().copied()", Asked::ByIndex);
@@ -4643,25 +4643,25 @@ impl Generator {
                             0 => other.skipped("COUNT"),
                             _ => other.taken("COUNT"),
                         };
-                        (source.chain(other), String::new())
+                        (source.chain(other), None)
                     }
                     9 => {
                         let other = Joined::new("text.chars()", Asked::InSteps).taken("COUNT");
                         (
                             source.zip(other).mapped(&format!(".map(same{call})")),
-                            format!("|pair: (u8, char)| trace_u8({call}, pair.0 / 2)"),
+                            Some(format!("|pair: (u8, char)| trace_u8({call}, pair.0 / 2)")),
                         )
                     }
                     _ => (
                         source.flattened(&format!(".flat_map(same{call})")),
-                        format!(
+                        Some(format!(
                             "|item: u8| if trace_u8({call}, item) % 5 == 0 {{ vec![] }} else {{ vec![item / 2, 1] }}"
-                        ),
+                        )),
                     ),
                 };
-                let closures = match closure.is_empty() {
-                    true => closures,
-                    false => format!("{closures} let same{call} = {closure};"),
+                let closures = match closure {
+                    None => closures,
+                    Some(closure) => format!("{closures} let same{call} = {closure};"),
                 };
                 (source, closures)
             });
