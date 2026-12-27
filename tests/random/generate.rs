@@ -1338,10 +1338,20 @@ impl Joined {
             Asked::InSteps | Asked::ByLength => Asked::InSteps,
             Asked::ByIndexOfOwned | Asked::ByIndex => self.asked,
         };
+        let end_asked = match after {
+            AfterEnd::Quiet => EndAsked::Once,
+            _ => EndAsked::TwiceByNth,
+        };
+        let pulls = match self.pulls > Pulls::Flat {
+            true => self.pulls,
+            false => Pulls::Flat,
+        };
         Joined {
             runs,
             asked,
             after,
+            end_asked,
+            pulls,
             ..self
         }
         .with(&format!(".skip({count})"))
