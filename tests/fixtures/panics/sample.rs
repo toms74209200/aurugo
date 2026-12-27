@@ -93,6 +93,14 @@ pub fn consumed(form: u8, values: &[u8]) -> u8 {
         3 => less.nth(1).unwrap_or(0),
         4 => less.nth(2).unwrap_or(0),
         5 => less.find(|value| *value > 20).unwrap_or(0),
+        6 => less.max().unwrap_or(0),
+        7 => {
+            let keyed = less.min_by_key(|value| {
+                println!("key of {value}");
+                *value - 4
+            });
+            keyed.unwrap_or(0)
+        }
         _ => less.position(|value| value > 100).unwrap_or(0) as u8,
     }
 }

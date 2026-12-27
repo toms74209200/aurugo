@@ -15,7 +15,7 @@ fn main() {
     }
     attempt("in_loop", || sample::in_loop(&[1, 2, 0]).to_string());
     attempt("in_loop", || sample::in_loop(&[1, 10, 0]).to_string());
-    for form in 0..7 {
+    for form in 0..9 {
         attempt("consumed", || {
             sample::consumed(form, &[9, 4, 0, 30]).to_string()
         });
