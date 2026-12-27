@@ -419,7 +419,7 @@ impl Inference<'_> {
             item: inside,
             ..
         } = self.given_in_turn(by, item)?;
-        let made_of = [source.ty, item];
+        let made_of = [source.ty];
         let (source, after) = match (asking.fused, asking.after) {
             (Fused::ByType, after) => (source, after.mapped()),
             (Fused::Never, AfterEnd::Unheard | AfterEnd::Silent) => (source, AfterEnd::Silent),

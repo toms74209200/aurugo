@@ -230,6 +230,51 @@ pub fn ended_twice(values: &[i32], text: &str) {
     }
 }
 
+pub fn asked_after_the_end(values: &[i32], text: &str) {
+    let paired = values.iter().map(|value| traced("pair", *value)).zip(text.chars());
+    let mut ended = paired.take_while(|(value, _)| *value < 2);
+    for _ in 0..4 {
+        println!("{:?}", ended.next());
+    }
+    let paired = values.iter().map(|value| traced("pair", *value)).zip(text.chars());
+    let mut mapped = paired.map_while(|(value, c)| if value > 0 { Some(c) } else { None });
+    for _ in 0..4 {
+        println!("{:?}", mapped.next());
+    }
+    let mut inner = values.iter().take(2).flat_map(|value| {
+        let paired = values.iter().map(|other| traced("inner", *other)).zip(text.chars());
+        paired.map(move |(other, c)| (*value, other, c))
+    });
+    while let Some((value, other, c)) = inner.next() {
+        println!("{value} {other} {c}");
+    }
+    println!("{:?}", inner.next());
+}
+
+pub fn held_by_inner(rows: &[Vec<i32>], short: &[u8], long: &[u8]) {
+    let mut beside = short;
+    let add = |value: &i32| *value as usize + beside.len();
+    let sums = rows.iter().flat_map(|row| row.iter().map(&add));
+    beside = long;
+    println!("{:?} {}", sums.collect::<Vec<_>>(), beside.len());
+    let mut beside = short;
+    let sums = rows.iter().flat_map(|row| {
+        let given = row.iter().flat_map(|_| row.iter().map(|value| *value as usize + beside.len()));
+        beside = long;
+        given
+    });
+    println!("{:?}", sums.collect::<Vec<_>>());
+    let mut count = 0;
+    let mut counted = rows.iter().flat_map(|row| {
+        count += 1;
+        row
+    });
+    let asked = (counted.next(), counted.next(), counted.next(), counted.next(), count);
+    println!("{asked:?}");
+    let sums = rows.iter().map(|row| row.iter()).map(|row| row.sum::<i32>());
+    println!("{:?}", sums.collect::<Vec<_>>());
+}
+
 pub fn divided(values: &[i32], divide: impl Fn(i32) -> i32) {
     let mut rest = values.iter().flat_map(|value| {
         let value = *value;

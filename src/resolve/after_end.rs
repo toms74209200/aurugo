@@ -158,6 +158,8 @@ mod tests {
             ("w.take(2)", None),
             ("w.map(|x| &v).flatten().skip(1)", None),
             ("w.skip(1).flat_map(|x| &v)", None),
+            ("w.chain(&v).flat_map(|x| Some(x)).skip(1)", None),
+            ("std::env::args().flat_map(|x| Some(x)).skip(1)", None),
             ("s.chars().flat_map(|x| v.iter().chain(w)).skip(1)", None),
             ("w.take(2).map(|x| x)", None),
             ("w.enumerate().filter(|x| true)", None),
@@ -188,6 +190,10 @@ mod tests {
             ("w.enumerate().take(2).filter(|x| true)", unequal),
             ("w.take(2).map_while(|x| Some(x)).filter(|x| true)", unequal),
             ("v.iter().chain(w.take(2)).filter(|x| true)", unequal),
+            (
+                "v.iter().map(|x| x).zip(s.chars()).take(2).map_while(|x| Some(x)).filter(|x| true)",
+                unequal,
+            ),
             ("w.skip(1).map(|x| x)", unequal),
             ("w.skip(1).filter(|x| true)", unequal),
             ("w.skip(1).map_while(|x| Some(x))", unequal),
@@ -289,6 +295,7 @@ mod tests {
         let cases = [
             ("w", "(&mut i)\n.filter(|x| true);", None),
             ("w", "(&mut i)\n.sum::<u8>();", None),
+            ("w.enumerate().map(|x| x)", "(&mut i)\n.skip(1);", None),
             ("w.take(2)", "(&mut i)\n.next();", None),
             ("w.take(2)", "(&mut i)\n.collect::<Vec<_>>();", None),
             ("w.take(2)", "for a in\n&mut i {}", None),

@@ -29,6 +29,8 @@ fn main() {
     sample::captured(&rows, &[7, 8, 9, 10]);
     sample::given_in_turn(&values);
     sample::ended_twice(&values, "xy");
+    sample::asked_after_the_end(&values, "xy");
+    sample::held_by_inner(&rows, &[1], &[1, 2, 3]);
     sample::divided(&values, |value| {
         println!("divide by {value}");
         12 / value

@@ -38,6 +38,8 @@ func main() {
 	sample.Captured(rows, []int32{7, 8, 9, 10})
 	sample.GivenInTurn(values)
 	sample.EndedTwice(values, "xy")
+	sample.AskedAfterTheEnd(values, "xy")
+	sample.HeldByInner(rows, []uint8{1}, []uint8{1, 2, 3})
 	sample.Divided(values, func(value int32) int32 {
 		fmt.Println("divide by", value)
 		return 12 / value
