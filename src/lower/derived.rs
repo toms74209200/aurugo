@@ -3,7 +3,7 @@ use std::rc::Rc;
 
 use crate::at_least_one::AtLeastOne;
 use crate::go;
-use crate::library::{TupleFunction, TupleSize};
+use crate::library::{LastBy, TupleFunction, TupleSize};
 use crate::lower::matching::{impossible, joined};
 use crate::lower::messages::without_references;
 use crate::lower::{Named, boxed, member, ty};
@@ -18,6 +18,7 @@ use crate::program::{
 pub(super) struct Support<'a> {
     pub(super) named: Named<'a>,
     pub(super) helpers: BTreeSet<HelperName>,
+    pub(super) last_by: LastBy,
     pub(super) packages: BTreeSet<Package>,
     pub(super) of_tuples: BTreeSet<TupleFunction>,
     pub(super) functions: HashMap<(ParameterId, Derived), LocalName>,
@@ -27,6 +28,7 @@ pub(super) struct Support<'a> {
 impl Support<'_> {
     pub(super) fn add(&mut self, used: Self) {
         self.helpers.extend(used.helpers);
+        self.last_by = self.last_by.max(used.last_by);
         self.packages.extend(used.packages);
         self.of_tuples.extend(used.of_tuples);
         self.debugged.extend(used.debugged);

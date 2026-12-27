@@ -2,7 +2,8 @@ use std::collections::BTreeSet;
 
 use crate::program::InTurn;
 use crate::resolve::after_end::{AfterEnd, Lender};
-use crate::resolve::one_by_one::OneByOne;
+use crate::resolve::from_end::FromBothEnds;
+use crate::resolve::one_by_one::{Heard, OneByOne};
 use crate::resolve::unknowns::Way;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -26,6 +27,7 @@ pub(crate) enum Asks {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) struct AtEnd {
+    when_empty: Heard,
     after: AfterEnd,
     lender: Lender,
     one_by_one: OneByOne,
@@ -33,6 +35,7 @@ pub(crate) struct AtEnd {
 
 impl AtEnd {
     pub(crate) const UNHEARD: Self = AtEnd {
+        when_empty: Heard::Nothing,
         after: AfterEnd::Unheard,
         lender: Lender::Alike,
         one_by_one: OneByOne::ALIKE,
@@ -43,6 +46,14 @@ impl AtEnd {
             after: self.after.heard(),
             lender: self.lender.max(Lender::of(self.after)),
             one_by_one: self.one_by_one.lent(),
+            ..self
+        }
+    }
+
+    pub(crate) fn asked(self) -> Self {
+        AtEnd {
+            one_by_one: self.one_by_one.asked(),
+            ..self
         }
     }
 
@@ -61,8 +72,8 @@ impl AtEnd {
     fn stepped(self, after: AfterEnd) -> Self {
         AtEnd {
             after,
-            lender: self.lender,
             one_by_one: self.one_by_one.stepped(),
+            ..self
         }
     }
 
@@ -75,6 +86,7 @@ impl AtEnd {
 
     pub(crate) fn skipped(self, passed: Passed) -> Self {
         AtEnd {
+            when_empty: Heard::before_end(self.after),
             after: self.after.skipped(),
             lender: self.lender,
             one_by_one: self.one_by_one.skipped(self.after, passed),
@@ -84,13 +96,14 @@ impl AtEnd {
     pub(crate) fn taken(self, count: Passed) -> Self {
         AtEnd {
             after: self.after.taken(),
-            lender: self.lender,
             one_by_one: self.one_by_one.taken(count),
+            ..self
         }
     }
 
     pub(crate) fn zipped(self, right: Self, way: Way) -> Self {
         AtEnd {
+            when_empty: self.trimmed(right, way),
             after: self.after.zipped(right.after, way),
             lender: Lender::Alike,
             one_by_one: OneByOne::ALIKE,
@@ -99,29 +112,89 @@ impl AtEnd {
 
     pub(crate) fn chained(self, second: Self) -> Self {
         AtEnd {
+            when_empty: self.when_empty.max(second.when_empty),
             after: self.after.chained(second.after),
             lender: self.lender.max(second.lender),
             one_by_one: self.one_by_one.chained(second.one_by_one),
         }
     }
 
-    fn fused(self) -> Option<Self> {
-        match self.after {
-            AfterEnd::Unheard | AfterEnd::Silent => None,
-            AfterEnd::Runs
-            | AfterEnd::Shortened
-            | AfterEnd::Goes
-            | AfterEnd::Numbered
-            | AfterEnd::Counted
-            | AfterEnd::Unequal => Some(AtEnd {
-                after: AfterEnd::Silent,
-                ..self
-            }),
+    pub(crate) fn asked_before(self, from_both_ends: FromBothEnds) -> Self {
+        AtEnd {
+            one_by_one: self.one_by_one.asked_before(from_both_ends),
+            ..self
+        }
+    }
+
+    pub(crate) fn skipped_from_end(self) -> Self {
+        AtEnd {
+            when_empty: Heard::Nothing,
+            after: self.after.min(AfterEnd::Silent),
+            lender: self.lender,
+            one_by_one: self.one_by_one.skipped_from_end(),
+        }
+    }
+
+    pub(crate) fn taken_from_end(self, count: Passed) -> Self {
+        let source = (self.after, self.when_empty);
+        AtEnd {
+            after: self.after.taken(),
+            one_by_one: self.one_by_one.taken_from_end(source, count),
+            ..self
+        }
+    }
+
+    pub(crate) fn zipped_from_end(self, right: Self, way: Way) -> Self {
+        AtEnd {
+            when_empty: self.trimmed(right, way),
+            after: self.after.zipped(right.after, Way::ByIndex),
+            lender: Lender::Alike,
+            one_by_one: self.one_by_one.zipped_from_end(right.one_by_one),
+        }
+    }
+
+    pub(crate) fn chained_from_end(self, first: Self) -> Self {
+        let one_by_one = self.one_by_one;
+        AtEnd {
+            one_by_one: one_by_one.chained_from_end(self.after, first.one_by_one),
+            ..self.chained(first)
+        }
+    }
+
+    fn trimmed(self, right: Self, way: Way) -> Heard {
+        match way {
+            Way::ByIndex => Heard::Nothing,
+            Way::Stepped
+            | Way::Borrowed
+            | Way::Reversed
+            | Way::Taken
+            | Way::Chained
+            | Way::Owned => Heard::before_end(self.after.max(right.after)),
+        }
+    }
+
+    pub(crate) fn is_heard_when_empty(self) -> bool {
+        self.when_empty == Heard::Something
+    }
+
+    pub(crate) fn is_heard_after_end(self) -> bool {
+        self.after > AfterEnd::Silent
+    }
+
+    pub(crate) fn is_alike_after_end(self) -> bool {
+        self.one_by_one.is_alike_after_end()
+    }
+
+    pub(crate) fn fused(self) -> Self {
+        AtEnd {
+            after: self.after.min(AfterEnd::Silent),
+            ..self
         }
     }
 
     pub(crate) fn flattened(self, in_turn: InTurn, inner: Self) -> Self {
         AtEnd {
+            when_empty: self.when_empty.max(inner.when_empty),
             after: self.after.flattened(inner.after),
             lender: self.lender,
             one_by_one: match in_turn {
@@ -165,10 +238,8 @@ impl AtEndOfAny {
         AtEndOfAny(pairs.collect())
     }
 
-    pub(crate) fn fused(&self) -> Option<Self> {
-        let mut each = self.0.iter();
-        let is_heard = each.any(|at_end| at_end.fused().is_some());
-        is_heard.then(|| self.each(|at_end| at_end.fused().unwrap_or(at_end)))
+    pub(crate) fn any(&self, holds: impl Fn(AtEnd) -> bool) -> bool {
+        self.0.iter().copied().any(holds)
     }
 
     pub(crate) fn refused(&self, asks: Asks) -> Option<&'static str> {
@@ -185,7 +256,7 @@ mod tests {
     #[test]
     fn when_refused_with_either_of_two_numbers_then_returns_what_follows_for_any() {
         let twice = "zip or map_while that is asked at its end twice by";
-        let flat = "take that may give no values over a skip, flat_map or flatten before";
+        let flat = "take that may give no values over a skip, take, flat_map or flatten before";
         let cases = [
             ("Z.skip(0)", "Z.skip(1)", "last()", Some((twice, "last"))),
             ("Z.skip(0)", "Z.skip(n)", "count()", Some((twice, "count"))),

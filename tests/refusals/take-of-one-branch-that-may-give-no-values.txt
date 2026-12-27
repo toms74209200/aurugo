@@ -1,1 +1,1 @@
-line 12: unsupported: take that may give no values over a skip, flat_map or flatten before `count`
+line 12: unsupported: take that may give no values over a skip, take, flat_map or flatten before `count`

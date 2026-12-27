@@ -1,8 +1,9 @@
 use crate::resolve::after_end::AfterEnd;
 use crate::resolve::at_end::{Asks, Passed};
+use crate::resolve::from_end::FromBothEnds;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-enum Heard {
+pub(crate) enum Heard {
     Nothing,
     Something,
 }
@@ -12,6 +13,9 @@ enum Compared {
     Alike,
     BelowEmptyTake,
     EndAskedTwice,
+    PastTake,
+    EmptyByNumber,
+    FromBothEnds,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -43,8 +47,8 @@ impl ByNumber {
         }
     }
 
-    fn below_empty_take(self) -> Self {
-        let advanced = self.advance_by_zero.makes(Compared::BelowEmptyTake);
+    fn below_empty(self, unlike: Compared) -> Self {
+        let advanced = self.advance_by_zero.makes(unlike);
         ByNumber {
             advance_by_zero: self.advance_by_zero,
             advance_by_zero_then_next: advanced,
@@ -73,6 +77,7 @@ impl ByNumber {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) struct OneByOne {
+    next: Compared,
     at_first: ByNumber,
     after_end: ByNumber,
     fold: Compared,
@@ -82,6 +87,7 @@ pub(crate) struct OneByOne {
 
 impl OneByOne {
     pub(crate) const ALIKE: Self = OneByOne {
+        next: Compared::Alike,
         at_first: ByNumber::ALIKE,
         after_end: ByNumber::ALIKE,
         fold: Compared::Alike,
@@ -91,6 +97,7 @@ impl OneByOne {
 
     fn or(self, other: Self) -> Self {
         OneByOne {
+            next: self.next.max(other.next),
             at_first: self.at_first.or(other.at_first),
             after_end: self.after_end.or(other.after_end),
             fold: self.fold.max(other.fold),
@@ -99,11 +106,17 @@ impl OneByOne {
         }
     }
 
-    pub(crate) fn lent(self) -> Self {
+    pub(crate) fn asked(self) -> Self {
         OneByOne {
             at_first: self.at_first.or(self.after_end),
-            count: self.fold,
             ..self
+        }
+    }
+
+    pub(crate) fn lent(self) -> Self {
+        OneByOne {
+            count: self.fold,
+            ..self.asked()
         }
     }
 
@@ -129,6 +142,7 @@ impl OneByOne {
         } = self.at_first;
         let asked_again = Heard::after_end(after).makes(Compared::EndAskedTwice);
         let by = |nth_before: Compared| OneByOne {
+            next: self.next,
             at_first: ByNumber {
                 advance_by_zero: Heard::before_end(after),
                 advance_by_zero_then_next: asked_again.max(advance_by),
@@ -151,11 +165,11 @@ impl OneByOne {
 
     pub(crate) fn taken(self, count: Passed) -> Self {
         let empty = OneByOne {
-            at_first: self.at_first.below_empty_take(),
-            after_end: self.at_first.below_empty_take(),
+            at_first: self.at_first.below_empty(Compared::BelowEmptyTake),
+            after_end: self.at_first.below_empty(Compared::BelowEmptyTake),
             ..OneByOne::ALIKE
         };
-        let used_up = self.after_end.below_empty_take();
+        let used_up = self.after_end.below_empty(Compared::BelowEmptyTake);
         let by = |at_first: ByNumber| OneByOne {
             at_first,
             after_end: self.after_end.below_take_of_one().or(used_up),
@@ -170,9 +184,100 @@ impl OneByOne {
         }
     }
 
+    pub(crate) fn asked_before(self, from_both_ends: FromBothEnds) -> Self {
+        let from_both_ends = match from_both_ends {
+            FromBothEnds::Alike => Compared::Alike,
+            FromBothEnds::Unequal => Compared::FromBothEnds,
+        };
+        OneByOne {
+            next: self.next.max(from_both_ends),
+            ..self
+        }
+    }
+
+    pub(crate) fn skipped_from_end(self) -> Self {
+        let empty = self
+            .at_first
+            .or(self.after_end)
+            .below_empty(Compared::EmptyByNumber);
+        OneByOne {
+            at_first: self.at_first.or(empty),
+            ..self
+        }
+    }
+
+    pub(crate) fn taken_from_end(
+        self,
+        (after, when_empty): (AfterEnd, Heard),
+        count: Passed,
+    ) -> Self {
+        let heard = Heard::before_end(after);
+        let emptied = heard.makes(Compared::EmptyByNumber);
+        let empty = ByNumber {
+            advance_by_zero: heard,
+            advance_by_zero_then_next: emptied,
+            advance_by: emptied,
+            nth_zero: emptied,
+            nth: emptied,
+        };
+        let past = Heard::after_end(after).makes(Compared::PastTake);
+        let ByNumber {
+            advance_by_zero_then_next,
+            advance_by,
+            nth,
+            ..
+        } = self.at_first;
+        let fold = self.next_then_fold.max(past);
+        let given = OneByOne {
+            next: self.next.max(nth),
+            at_first: ByNumber {
+                advance_by_zero: heard,
+                advance_by_zero_then_next,
+                advance_by: advance_by.max(past),
+                nth_zero: Compared::Alike,
+                nth: when_empty.makes(Compared::EmptyByNumber),
+            },
+            after_end: empty,
+            fold,
+            next_then_fold: fold,
+            count: fold,
+        };
+        let nothing = OneByOne {
+            at_first: empty,
+            after_end: empty,
+            ..OneByOne::ALIKE
+        };
+        match count {
+            Passed::Nothing => nothing,
+            Passed::One | Passed::More => given,
+            Passed::Unknown => given.or(nothing),
+        }
+    }
+
+    pub(crate) fn zipped_from_end(self, right: Self) -> Self {
+        OneByOne {
+            next: self.next.max(right.next),
+            ..OneByOne::ALIKE
+        }
+    }
+
+    pub(crate) fn chained_from_end(self, after: AfterEnd, first: Self) -> Self {
+        let asked_again = Heard::after_end(after).makes(Compared::EndAskedTwice);
+        let chained = self.chained(first);
+        OneByOne {
+            next: chained.next.max(asked_again),
+            ..chained
+        }
+    }
+
+    pub(crate) fn is_alike_after_end(self) -> bool {
+        self.after_end == ByNumber::ALIKE
+    }
+
     pub(crate) fn chained(self, second: Self) -> Self {
         let (first, other) = (self.at_first, second.at_first);
         OneByOne {
+            next: self.next.max(second.next),
             at_first: ByNumber {
                 advance_by_zero: first.advance_by_zero,
                 advance_by_zero_then_next: first.advance_by_zero_then_next,
@@ -195,6 +300,7 @@ impl OneByOne {
             .max(inner.at_first.advance_by_zero_then_next);
         let by_more = self.fold.max(inner.at_first.advance_by);
         OneByOne {
+            next: self.next.max(inner.next),
             at_first: ByNumber {
                 advance_by_zero: Heard::before_end(after).max(inner.at_first.advance_by_zero),
                 advance_by_zero_then_next: by_zero,
@@ -226,7 +332,7 @@ impl OneByOne {
     pub(crate) fn refused(self, asks: Asks) -> Option<&'static str> {
         let ByNumber { nth_zero, nth, .. } = self.at_first;
         let compared = match asks {
-            Asks::InSteps | Asks::Again | Asks::Skipping(Passed::Nothing) => Compared::Alike,
+            Asks::InSteps | Asks::Again | Asks::Skipping(Passed::Nothing) => self.next,
             Asks::AtOnce => self.fold,
             Asks::NextThenAtOnce => self.next_then_fold,
             Asks::Counting => self.count,
@@ -238,15 +344,24 @@ impl OneByOne {
         match compared {
             Compared::Alike => None,
             Compared::BelowEmptyTake => {
-                Some("take that may give no values over a skip, flat_map or flatten before")
+                Some("take that may give no values over a skip, take, flat_map or flatten before")
             }
             Compared::EndAskedTwice => Some("zip or map_while that is asked at its end twice by"),
+            Compared::PastTake => {
+                Some("take from the end over a reversed zip that is asked at its end by")
+            }
+            Compared::EmptyByNumber => {
+                Some("take or skip that may give no values and is asked by number from its end by")
+            }
+            Compared::FromBothEnds => Some(
+                "take, chain, flat_map or flatten over a skip, take or zip that is asked from both ends by",
+            ),
         }
     }
 }
 
 impl Heard {
-    fn before_end(after: AfterEnd) -> Self {
+    pub(crate) fn before_end(after: AfterEnd) -> Self {
         match after {
             AfterEnd::Unheard => Heard::Nothing,
             AfterEnd::Silent
@@ -477,7 +592,7 @@ mod tests {
             let source = format!("fn f(v: &[u8], w: Vec<u8>, n: usize) {{ {chain}; }}");
             let expected = name.map(|name| {
                 let construct =
-                    "take that may give no values over a skip, flat_map or flatten before";
+                    "take that may give no values over a skip, take, flat_map or flatten before";
                 let name = name.to_string();
                 let reason = Reason::Meaning { construct, name };
                 Error { line: 2, reason }

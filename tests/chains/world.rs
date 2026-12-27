@@ -1,6 +1,7 @@
 use std::cell::RefCell;
 use std::fmt::{Display, Formatter, Result};
 use std::rc::Rc;
+use std::sync::LazyLock;
 
 pub type Value = u32;
 pub type Place = u32;
@@ -70,6 +71,9 @@ impl Display for Input {
     }
 }
 
+static VALUES: LazyLock<[Value; 256]> =
+    LazyLock::new(|| std::array::from_fn(|index| index as Value));
+
 fn numbered(place: Place, length: u32) -> Vec<Value> {
     (0..length).map(|index| place * 16 + index).collect()
 }
@@ -112,13 +116,22 @@ impl World {
         }
     }
 
-    pub fn source(&self, place: Place) -> Vec<Value> {
+    fn length(&self, place: Place) -> u32 {
         let length = self.drawn(place, LENGTH) % 5;
         self.input.borrow_mut().push(Input::Source(place, length));
-        numbered(place, length)
+        length
     }
 
-    pub fn showing(self: &Rc<Self>, place: Place) -> impl Fn(Value) + 'static {
+    pub fn source(&self, place: Place) -> Vec<Value> {
+        numbered(place, self.length(place))
+    }
+
+    pub fn slice(&self, place: Place) -> &'static [Value] {
+        let (first, length) = (place as usize * 16, self.length(place) as usize);
+        &VALUES[first..first + length]
+    }
+
+    pub fn showing(self: &Rc<Self>, place: Place) -> impl Fn(Value) + 'static + use<> {
         let world = Rc::clone(self);
         move |value| world.happens(Event::Shown(place, value))
     }

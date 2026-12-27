@@ -7,15 +7,16 @@ use crate::method::Method;
 use crate::names::ExportedName;
 use crate::primitive::{Arithmetic, Bitwise, Counting, Direction, Division, Integer, Limit};
 use crate::program::{
-    Block, Call, Callee, Change, Control, Expr, Kind, Lent, Let, LocalId, Lookup, LoopForm, LoopId,
-    PartOf, Parts, Pattern, Place, Root, Statement, Step, StoredField, Taking, Walk,
+    Block, Call, Callee, Change, Control, Expr, Kind, Lent, Let, Listed, LocalId, Lookup, LoopForm,
+    LoopId, PartOf, Parts, Pattern, Place, Root, Statement, Step, StoredField, Taking, Walk,
 };
 use crate::resolve::at_end::Asks;
 use crate::resolve::constants::values::Initializer;
 use crate::resolve::constants::{DeclaredConstant, Initialized};
+use crate::resolve::from_end::FromEnd;
 use crate::resolve::inference::closures::Due;
 use crate::resolve::inference::conditions::Tested;
-use crate::resolve::inference::iterators::{Unasked, Walked, walked};
+use crate::resolve::inference::iterators::{Order, Walked, walked};
 use crate::resolve::inference::matching::{Matched, Whole, in_order};
 use crate::resolve::inference::references::OpenPlace;
 use crate::resolve::inference::unsettled::Unsettled;
@@ -23,7 +24,7 @@ use crate::resolve::inference::{
     Body, ByPath, Inference, Itself, MethodOf, OpenExpr, OpenField, Written, common, positions,
 };
 use crate::resolve::names::{BlockNames, LibraryFunction};
-use crate::resolve::unknowns::{Asking, Fused, Inferred, Origin, Unknown, Value, Way};
+use crate::resolve::unknowns::{Asking, Back, Fused, Inferred, Origin, Size, Unknown, Value, Way};
 use crate::resolve::{CalledFunction, Types, written_tuple};
 use crate::syntax;
 
@@ -609,7 +610,7 @@ impl<'a> Inference<'a> {
             return Ok((LoopForm::Each { parts, items }, taken_apart));
         };
         let layers = self.unknowns.steps(items.ty).layers;
-        let unasked = Unasked::through(&layers, self.asking(running));
+        let unasked = self.unasked(&layers, running);
         unasked.by((line, "for"), Asks::InSteps)?;
         let iterator = self.behind(items.into());
         let outside = self.visible.len();
@@ -621,35 +622,36 @@ impl<'a> Inference<'a> {
             let (variable, taken_apart) = inference.introduced(pattern, item);
             Ok((variable, taken_apart.into_iter().collect()))
         };
-        let iterator = match walked(iterator, slot) {
-            Walked::ElementsFromEnd(items) => {
-                let (element, taken_apart) = element(self)?;
-                let items = Box::new(items);
-                return Ok((LoopForm::Backward { element, items }, taken_apart));
+        let (order, walk, items) = match walked(iterator, slot) {
+            Walked::Listed(order, walk, items) => (order, walk, items),
+            Walked::Values(iterator) => {
+                let (variable, taken_apart) = element(self)?;
+                return Ok((LoopForm::Values { variable, iterator }, taken_apart));
             }
-            Walked::Values(iterator) => iterator,
         };
-        match (iterator.kind, self.unknowns.found(item)) {
-            (
-                Kind::Iterated(Walk::CharIndices | Walk::Enumerated, items),
-                Inferred::Value(Value::Tuple(parts)),
-            ) if let Ok(part) = parts.types().into_iter().collect::<Vec<_>>().try_into() => {
+        let (listed, taken_apart) = match (walk, self.unknowns.found(item)) {
+            (Walk::CharIndices | Walk::Enumerated, Inferred::Value(Value::Tuple(parts)))
+                if let Ok(part) = parts.types().into_iter().collect::<Vec<_>>().try_into() =>
+            {
                 let ([index, element], taken_apart) = self.entry(part, pattern, outside)?;
-                let parts = Parts::Indexed { index, element };
-                Ok((LoopForm::Each { parts, items }, taken_apart))
+                (Listed::Indexed { index, element }, taken_apart)
             }
-            (Kind::Iterated(Walk::Elements | Walk::Chars, items), _) => {
-                let (variable, taken_apart) = element(self)?;
-                let parts = Parts::Element(variable);
-                Ok((LoopForm::Each { parts, items }, taken_apart))
+            (Walk::Elements | Walk::Chars | Walk::CharIndices | Walk::Enumerated, _) => {
+                let (element, taken_apart) = element(self)?;
+                (Listed::Element(element), taken_apart)
             }
-            (kind, _) => {
-                let (variable, taken_apart) = element(self)?;
-                let ty = iterator.ty;
-                let iterator = Box::new(Expr { ty, kind });
-                Ok((LoopForm::Values { variable, iterator }, taken_apart))
-            }
-        }
+        };
+        let form = match order {
+            Order::FromStart => LoopForm::Each {
+                parts: Parts::Listed(listed),
+                items,
+            },
+            Order::FromEnd => LoopForm::Backward {
+                parts: listed,
+                items,
+            },
+        };
+        Ok((form, taken_apart))
     }
 
     fn parts(
@@ -677,7 +679,8 @@ impl<'a> Inference<'a> {
         let name = match (value, references, pattern) {
             (Value::Vec(element) | Value::Slice(element), 0 | 1, pattern) => {
                 let (local, taken_apart) = variable(pattern, part(element))?;
-                return Ok((Parts::Element(local), taken_apart.into_iter().collect()));
+                let parts = Parts::Listed(Listed::Element(local));
+                return Ok((parts, taken_apart.into_iter().collect()));
             }
             (Value::HashMap(key, value), 0 | 1, pattern) => {
                 let entry = [key, value].map(part);
@@ -1027,6 +1030,7 @@ impl<'a> Inference<'a> {
                 (LibraryFunction::Arguments, []) => {
                     let text = Inferred::Value(Value::String);
                     let asking = Asking {
+                        from_end: FromEnd::Asked(Back::new(Size::Exact)),
                         fused: Fused::Never,
                         ..Way::Stepped.into()
                     };

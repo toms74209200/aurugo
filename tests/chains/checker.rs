@@ -158,7 +158,7 @@ impl Checker {
             Listed::Lent(lent) => {
                 let resumed = match lent.lender.ends {
                     Ends::Front => &self.resumed,
-                    Ends::Both => &self.resumed_from_both_ends,
+                    Ends::Both | Ends::Counted => &self.resumed_from_both_ends,
                 };
                 self.used(lent, resumed, length)
             }

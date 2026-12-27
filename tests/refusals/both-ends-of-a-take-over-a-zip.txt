@@ -1,0 +1,1 @@
+line 5: unsupported: take, chain, flat_map or flatten over a skip, take or zip that is asked from both ends by `rev`

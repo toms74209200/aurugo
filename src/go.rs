@@ -1093,6 +1093,10 @@ impl Display for SharedFile<'_> {
                 Length::Mapped => LENGTH_OF_MAPPED,
                 Length::Enumerated => LENGTH_OF_ENUMERATED,
                 Length::Skipped => LENGTH_OF_SKIPPED,
+                Length::Zipped => LENGTH_OF_ZIPPED,
+                Length::Taken => LENGTH_OF_TAKEN,
+                Length::Inspected => LENGTH_OF_INSPECTED,
+                Length::Reversed => LENGTH_OF_REVERSED,
             }),
             Shared::Back(back) => f.write_str(match back {
                 Back::Slice => BACK_OF_SLICE,
@@ -1106,6 +1110,12 @@ impl Display for SharedFile<'_> {
                 Back::Inspected => BACK_OF_INSPECTED,
                 Back::Chained => BACK_OF_CHAINED,
                 Back::Flattened => BACK_OF_FLATTENED,
+                Back::Enumerated => BACK_OF_ENUMERATED,
+                Back::Skipped => BACK_OF_SKIPPED,
+                Back::Taken => BACK_OF_TAKEN,
+                Back::Zipped => BACK_OF_ZIPPED,
+                Back::Paired => BACK_OF_INDEXED_PAIRS,
+                Back::Fused => BACK_OF_FUSED,
             }),
             Shared::Helper(helper) => {
                 f.write_str(helper.imports())?;
@@ -1161,6 +1171,34 @@ const LENGTH_OF_SKIPPED: &str = "
 func (it *skippedIter[T]) Len() uint {
 	left := lenOf(it.source)
 	return left - min(left, it.count)
+}
+";
+
+const LENGTH_OF_ZIPPED: &str = "
+// Len returns how many pairs are left.
+func (it zippedIter[T, U]) Len() uint {
+	return min(lenOf(it.left), lenOf(it.right))
+}
+";
+
+const LENGTH_OF_TAKEN: &str = "
+// Len returns how many values are left up to the count.
+func (it *takenIter[T]) Len() uint {
+	return min(lenOf(it.source), it.count)
+}
+";
+
+const LENGTH_OF_INSPECTED: &str = "
+// Len returns how many values are left.
+func (it inspectedIter[T]) Len() uint {
+	return lenOf(it.source)
+}
+";
+
+const LENGTH_OF_REVERSED: &str = "
+// Len returns how many values are left.
+func (it reversedIter[T]) Len() uint {
+	return lenOf(it.source)
 }
 ";
 
@@ -1286,6 +1324,90 @@ func (it *chainedIter[T]) NextBack() Option[T] {
 		return last
 	}
 	return nextBack(it.first)
+}
+"#;
+
+const BACK_OF_ENUMERATED: &str = r#"
+// NextBack returns the last of the values that are left, with its number from the start.
+func (it *enumeratedIter[T]) NextBack() Option[Tuple2[uint, T]] {
+	last := nextBack(it.source)
+	if !last.some {
+		return None[Tuple2[uint, T]]()
+	}
+	return Some(Tuple2[uint, T]{it.number + lenOf(it.source), last.value})
+}
+"#;
+
+const BACK_OF_SKIPPED: &str = r#"
+// NextBack returns the last of the values that are left. It never passes over the first ones.
+func (it *skippedIter[T]) NextBack() Option[T] {
+	if lenOf(it.source) <= it.count {
+		return None[T]()
+	}
+	return nextBack(it.source)
+}
+"#;
+
+const BACK_OF_TAKEN: &str = r#"
+// NextBack returns the last of the values up to the count, after it passes over those behind it.
+func (it *takenIter[T]) NextBack() Option[T] {
+	if it.count == 0 {
+		return None[T]()
+	}
+	for left := lenOf(it.source); left > it.count; left-- {
+		nextBack(it.source)
+	}
+	it.count--
+	return nextBack(it.source)
+}
+"#;
+
+const BACK_OF_ZIPPED: &str = r#"
+// NextBack returns the last of the pairs that are left, after it passes over what only one of both has.
+func (it zippedIter[T, U]) NextBack() Option[Tuple2[T, U]] {
+	count := it.Len()
+	for left := lenOf(it.left); left > count; left-- {
+		nextBack(it.left)
+	}
+	for left := lenOf(it.right); left > count; left-- {
+		nextBack(it.right)
+	}
+	left, right := nextBack(it.left), nextBack(it.right)
+	if !left.some {
+		return None[Tuple2[T, U]]()
+	}
+	return Some(Tuple2[T, U]{left.value, right.value})
+}
+"#;
+
+const BACK_OF_INDEXED_PAIRS: &str = r#"
+// NextBack returns the last of the pairs that are left. It asks nothing when there is none.
+func (it indexedPairsIter[T, U]) NextBack() Option[Tuple2[T, U]] {
+	count := it.Len()
+	if count == 0 {
+		return None[Tuple2[T, U]]()
+	}
+	for left := lenOf(it.left); left > count; left-- {
+		nextBack(it.left)
+	}
+	for left := lenOf(it.right); left > count; left-- {
+		nextBack(it.right)
+	}
+	return Some(Tuple2[T, U]{nextBack(it.left).value, nextBack(it.right).value})
+}
+"#;
+
+const BACK_OF_FUSED: &str = r#"
+// NextBack returns the last of the values that are left, and does not ask again after the end.
+func (it *fusedIter[T]) NextBack() Option[T] {
+	if it.source == nil {
+		return None[T]()
+	}
+	last := nextBack(it.source)
+	if !last.some {
+		it.source = nil
+	}
+	return last
 }
 "#;
 
@@ -7658,6 +7780,30 @@ func F() {
                 HelperName::SkipIter,
                 "*skippedIter[T]",
             ),
+            (
+                Length::Zipped,
+                "lenOfZippedIter",
+                HelperName::ZipIter,
+                "zippedIter[T, U]",
+            ),
+            (
+                Length::Taken,
+                "lenOfTakenIter",
+                HelperName::TakeIter,
+                "*takenIter[T]",
+            ),
+            (
+                Length::Inspected,
+                "lenOfInspectedIter",
+                HelperName::InspectIter,
+                "inspectedIter[T]",
+            ),
+            (
+                Length::Reversed,
+                "lenOfReversedIter",
+                HelperName::RevIter,
+                "reversedIter[T]",
+            ),
         ];
         for (length, name, helper, receiver) in cases {
             assert_eq!(Shared::Length(length).to_string(), name);
@@ -7740,6 +7886,42 @@ func F() {
                 "nextBackOfFlattenedIter",
                 HelperName::FlattenIter,
                 "*flattenedIter[T]",
+            ),
+            (
+                Back::Enumerated,
+                "nextBackOfEnumeratedIter",
+                HelperName::EnumerateIter,
+                "*enumeratedIter[T]",
+            ),
+            (
+                Back::Skipped,
+                "nextBackOfSkippedIter",
+                HelperName::SkipIter,
+                "*skippedIter[T]",
+            ),
+            (
+                Back::Taken,
+                "nextBackOfTakenIter",
+                HelperName::TakeIter,
+                "*takenIter[T]",
+            ),
+            (
+                Back::Zipped,
+                "nextBackOfZippedIter",
+                HelperName::ZipIter,
+                "zippedIter[T, U]",
+            ),
+            (
+                Back::Paired,
+                "nextBackOfIndexedPairsIter",
+                HelperName::ZipIndexed,
+                "indexedPairsIter[T, U]",
+            ),
+            (
+                Back::Fused,
+                "nextBackOfFusedIter",
+                HelperName::FuseIter,
+                "*fusedIter[T]",
             ),
         ];
         for (back, name, helper, receiver) in cases {

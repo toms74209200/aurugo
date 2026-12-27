@@ -17,15 +17,15 @@ impl Element for Value {
     }
 }
 
-impl Element for (Value, Value) {
+impl<T: Element> Element for (T, Value) {
     fn value(self) -> Value {
-        paired(self.0, self.1)
+        paired(self.0.value(), self.1)
     }
 }
 
-impl Element for (usize, Value) {
+impl Element for usize {
     fn value(self) -> Value {
-        paired(self.0 as Value, self.1)
+        self as Value
     }
 }
 
@@ -33,6 +33,7 @@ type Each<'a> = &'a mut dyn FnMut(Value);
 type EachUntil<'a> = &'a mut dyn FnMut(Value) -> ControlFlow<()>;
 
 trait Forwarding {
+    fn size_hint(&self) -> (usize, Option<usize>);
     fn next(&mut self) -> Option<Value>;
     fn nth(&mut self, n: usize) -> Option<Value>;
     fn advance_by(&mut self, n: usize) -> Result<(), NonZero<usize>>;
@@ -53,6 +54,10 @@ trait FromEnd: Forwarding {
 }
 
 impl<T: Element + Copy, I: Iterator<Item = T>> Forwarding for I {
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        Iterator::size_hint(self)
+    }
+
     fn next(&mut self) -> Option<Value> {
         Iterator::next(self).map(T::value)
     }
@@ -115,6 +120,10 @@ impl<T: Element + Copy, I: DoubleEndedIterator<Item = T>> FromEnd for I {
 struct Lent(Rc<RefCell<Values>>);
 
 impl Forwarding for Lent {
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        Iterator::size_hint(&*self.0.borrow())
+    }
+
     fn next(&mut self) -> Option<Value> {
         Iterator::next(&mut &mut *self.0.borrow_mut())
     }
@@ -184,6 +193,13 @@ impl Dynamic {
         match self {
             Dynamic::Forwards(iterator) => &mut **iterator,
             Dynamic::FromBothEnds(iterator) => &mut **iterator,
+        }
+    }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        match self {
+            Dynamic::Forwards(iterator) => iterator.size_hint(),
+            Dynamic::FromBothEnds(iterator) => iterator.size_hint(),
         }
     }
 
@@ -264,6 +280,14 @@ impl Std {
         Std { iterator, fusing }
     }
 
+    pub fn unfused_from_both_ends(
+        iterator: impl DoubleEndedIterator<Item = Value> + 'static,
+    ) -> Self {
+        let iterator = Dynamic::FromBothEnds(Box::new(iterator));
+        let fusing = Fusing::Unknown;
+        Std { iterator, fusing }
+    }
+
     pub fn unfused(iterator: impl Iterator<Item = Value> + 'static) -> Self {
         let iterator = Dynamic::Forwards(Box::new(iterator));
         let fusing = Fusing::Unknown;
@@ -308,7 +332,7 @@ impl Std {
 
     pub fn zipped(self, right: Self) -> Self {
         self.joined(right, |left, right| {
-            Dynamic::Forwards(Box::new(left.zip(right)))
+            Dynamic::FromBothEnds(Box::new(left.zip(right)))
         })
     }
 
@@ -327,7 +351,9 @@ impl Std {
     ) -> Self {
         match self.fusing {
             Fusing::ByType => Std::fused(self.typed::<_, Fused>(|value| value).flat_map(change)),
-            Fusing::Unknown => Std::fused(self.typed::<_, Unfused>(|value| value).flat_map(change)),
+            Fusing::Unknown => Std::unfused_from_both_ends(
+                self.typed::<_, Unfused>(|value| value).flat_map(change),
+            ),
         }
     }
 
@@ -337,13 +363,19 @@ impl Std {
     ) -> Self {
         match self.fusing {
             Fusing::ByType => Std::fused(self.typed::<_, Fused>(parts).flatten()),
-            Fusing::Unknown => Std::fused(self.typed::<_, Unfused>(parts).flatten()),
+            Fusing::Unknown => {
+                Std::unfused_from_both_ends(self.typed::<_, Unfused>(parts).flatten())
+            }
         }
     }
 }
 
 impl<T, F> Iterator for Typed<T, F> {
     type Item = T;
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        self.iterator.size_hint()
+    }
 
     fn next(&mut self) -> Option<T> {
         self.iterator.forwards().next().map(self.element)
@@ -458,5 +490,7 @@ fn to_the_end<T, B>(
     });
     result.expect("each step gives a result")
 }
+
+impl<T, F> ExactSizeIterator for Typed<T, F> {}
 
 impl<T> FusedIterator for Typed<T, Fused> {}

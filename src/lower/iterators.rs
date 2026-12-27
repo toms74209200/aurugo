@@ -44,7 +44,8 @@ impl Lowering<'_, '_> {
                 let value = self.helped(HelperName::FuseIter, None, vec![value]);
                 return Lifted { before, value };
             }
-            Adapter::Alone(AdapterAlone::Rev) => {
+            Adapter::Alone(AdapterAlone::Rev(last_by)) => {
+                self.support.last_by = self.support.last_by.max(*last_by);
                 let Lifted { before, value } = self.value(iterator);
                 let value = self.helped(HelperName::RevIter, None, vec![value]);
                 return Lifted { before, value };

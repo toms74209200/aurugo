@@ -3,7 +3,9 @@ use crate::lower::statements::Destination;
 use crate::lower::{Lifted, Lowering, converted, ty};
 use crate::names::{HelperName, LocalName, Package};
 use crate::primitive::{Counting, Integer, Limit};
-use crate::program::{Expr, Local, LocalId, LoopForm, LoopId, Parts, Statement, Type, Usage};
+use crate::program::{
+    Expr, Listed, Local, LocalId, LoopForm, LoopId, Parts, Statement, Type, Usage,
+};
 
 pub(super) struct Enclosing {
     label: String,
@@ -61,11 +63,8 @@ impl Lowering<'_, '_> {
                 } = self.value(items);
                 let (label, ([key, value], body)) =
                     self.turns(enclosing, |lowering| match *parts {
-                        Parts::Element(element) => lowering.each([None, element], body),
+                        Parts::Listed(listed) => lowering.listed(listed, body),
                         Parts::Entry { key, value } => lowering.each([key, value], body),
-                        Parts::Indexed { index, element } => {
-                            lowering.indexed([index, element], body)
-                        }
                     });
                 let clause = go::Clause::Each { key, value, items };
                 let turns = go::Statement::For {
@@ -75,16 +74,15 @@ impl Lowering<'_, '_> {
                 };
                 before.into_iter().chain([turns]).collect()
             }
-            LoopForm::Backward { element, items } => {
+            LoopForm::Backward { parts, items } => {
                 let Lifted { before, value } = self.value(items);
                 self.support.packages.insert(Package::Slices);
                 let items = go::Expr::Call {
                     callee: go::Callee::Backward,
                     arguments: vec![value],
                 };
-                let (label, ([value], body)) =
-                    self.turns(enclosing, |lowering| lowering.each([*element], body));
-                let key = None;
+                let (label, ([key, value], body)) =
+                    self.turns(enclosing, |lowering| lowering.listed(*parts, body));
                 let clause = go::Clause::Each { key, value, items };
                 let turns = go::Statement::For {
                     label,
@@ -125,6 +123,17 @@ impl Lowering<'_, '_> {
                 };
                 before.into_iter().chain([turns]).collect()
             }
+        }
+    }
+
+    fn listed(
+        &mut self,
+        listed: Listed,
+        body: &[Statement<Type>],
+    ) -> ([Option<LocalName>; 2], Vec<go::Statement>) {
+        match listed {
+            Listed::Element(element) => self.each([None, element], body),
+            Listed::Indexed { index, element } => self.indexed([index, element], body),
         }
     }
 
@@ -1135,6 +1144,27 @@ mod tests {
                 for {
                 continue b
                 }
+                }",
+            ),
+            (
+                "for (b, c) in v.iter().enumerate().rev() { a = *c; a = b as u8; }",
+                "for index, c := range slices.Backward(v) {
+                var b uint = uint(index)
+                a = c
+                a = uint8(b)
+                }",
+            ),
+            (
+                "for (_, b) in v.into_iter().enumerate().rev() { a = b; }",
+                "for _, b := range slices.Backward(v) {
+                a = b
+                }",
+            ),
+            (
+                "for (b, _) in \"a\".bytes().enumerate().rev() { a = b as u8; }",
+                "for index := range slices.Backward([]uint8(\"a\")) {
+                var b uint = uint(index)
+                a = uint8(b)
                 }",
             ),
             (

@@ -4,6 +4,10 @@ pub trait Iterate {
     fn next(&mut self) -> Option<Value>;
 
     fn next_back(&mut self) -> Option<Value>;
+
+    fn len(&self) -> usize {
+        panic!("Go has no `Len` for this iterator");
+    }
 }
 
 pub type Next = Box<dyn Iterate>;
@@ -18,7 +22,7 @@ impl<F: FnMut() -> Option<Value>> Iterate for F {
     }
 }
 
-pub const MIRRORED: [(&str, u64); 36] = [
+pub const MIRRORED: [(&str, u64); 53] = [
     ("Option", 0xd0dc_994b_4d44_7db7),
     ("Iterator", 0x9df7_23f3_2257_bf08),
     ("Tuple2", 0x3941_781a_3c5e_d9d0),
@@ -49,6 +53,23 @@ pub const MIRRORED: [(&str, u64); 36] = [
     ("nextBackOfFilterMappedIter", 0xba63_33c2_641b_d6e5),
     ("nextBackOfChainedIter", 0x2ea9_523e_8be2_27e2),
     ("nextBackOfFlattenedIter", 0x9881_a922_41fb_a125),
+    ("programArgs", 0xf686_340b_c620_95f5),
+    ("lenOf", 0xf664_d853_c59e_cf26),
+    ("lenOfSliceIter", 0xfeeb_81fc_754a_28b6),
+    ("lenOfMappedIter", 0x1aea_244f_e80c_380b),
+    ("lenOfInspectedIter", 0xc8c4_1f24_4cd6_dec8),
+    ("lenOfReversedIter", 0x9a11_ffe6_2bd6_c0d1),
+    ("lenOfEnumeratedIter", 0x46f5_d0ea_fd27_4efb),
+    ("lenOfSkippedIter", 0x57c1_1b1a_277e_ded5),
+    ("lenOfTakenIter", 0xae1d_97de_2379_48a9),
+    ("lenOfZippedIter", 0xf267_e285_552b_a9f4),
+    ("zipIndexed", 0x8cc1_b279_fbd8_5117),
+    ("nextBackOfEnumeratedIter", 0xedc0_4881_5d76_86f2),
+    ("nextBackOfSkippedIter", 0xa261_72c6_1999_e817),
+    ("nextBackOfTakenIter", 0x716e_bea1_0a7c_2542),
+    ("nextBackOfZippedIter", 0x5eaa_0ff6_8791_0449),
+    ("nextBackOfIndexedPairsIter", 0xd00b_8dab_5ce3_d124),
+    ("nextBackOfFusedIter", 0x4a39_4a7b_da9f_e751),
     ("valuesOf", 0x4d0a_69d6_2b24_2404),
     ("countIter", 0xe559_f0fc_69df_21b8),
     ("lastIter", 0x2250_4fe5_17ed_b220),
@@ -75,6 +96,10 @@ impl Iterate for SliceIter {
 
     fn next_back(&mut self) -> Option<Value> {
         self.rest.next_back()
+    }
+
+    fn len(&self) -> usize {
+        self.rest.len()
     }
 }
 
@@ -117,6 +142,10 @@ impl<F: Fn(Value)> Iterate for InspectedIter<F> {
         let last = self.source.next_back()?;
         (self.look)(last);
         Some(last)
+    }
+
+    fn len(&self) -> usize {
+        self.source.len()
     }
 }
 
@@ -209,20 +238,127 @@ pub fn take_while_iter(mut source: Next, holds: impl Fn(Value) -> bool + 'static
     })
 }
 
-pub fn enumerate_iter(mut source: Next, pair: fn(Value, Value) -> Value) -> Next {
-    let mut number = 0;
-    Box::new(move || {
-        let next = source.next()?;
-        number += 1;
-        Some(pair(number - 1, next))
+struct MappedIter<F> {
+    source: Next,
+    change: F,
+}
+
+impl<F: Fn(Value) -> Value> Iterate for MappedIter<F> {
+    fn next(&mut self) -> Option<Value> {
+        self.source.next().map(&self.change)
+    }
+
+    fn next_back(&mut self) -> Option<Value> {
+        self.source.next_back().map(&self.change)
+    }
+
+    fn len(&self) -> usize {
+        self.source.len()
+    }
+}
+
+pub fn map_iter(source: Next, change: impl Fn(Value) -> Value + 'static) -> Next {
+    Box::new(MappedIter { source, change })
+}
+
+type Pair = fn(Value, Value) -> Value;
+
+struct EnumeratedIter {
+    source: Next,
+    number: Value,
+    pair: Pair,
+}
+
+impl Iterate for EnumeratedIter {
+    fn next(&mut self) -> Option<Value> {
+        let next = self.source.next()?;
+        self.number += 1;
+        Some((self.pair)(self.number - 1, next))
+    }
+
+    fn next_back(&mut self) -> Option<Value> {
+        let last = self.source.next_back()?;
+        let left = Value::try_from(self.source.len()).expect("a source is short");
+        Some((self.pair)(self.number + left, last))
+    }
+
+    fn len(&self) -> usize {
+        self.source.len()
+    }
+}
+
+pub fn enumerate_iter(source: Next, pair: Pair) -> Next {
+    let number = 0;
+    Box::new(EnumeratedIter {
+        source,
+        number,
+        pair,
     })
 }
 
-pub fn zip_iter(mut left: Next, mut right: Next, pair: fn(Value, Value) -> Value) -> Next {
-    Box::new(move || {
-        let left = left.next()?;
-        Some(pair(left, right.next()?))
-    })
+struct ZippedIter {
+    left: Next,
+    right: Next,
+    pair: Pair,
+}
+
+impl ZippedIter {
+    fn trim(&mut self) {
+        let count = self.len();
+        for _ in count..self.left.len() {
+            self.left.next_back();
+        }
+        for _ in count..self.right.len() {
+            self.right.next_back();
+        }
+    }
+}
+
+impl Iterate for ZippedIter {
+    fn next(&mut self) -> Option<Value> {
+        let left = self.left.next()?;
+        Some((self.pair)(left, self.right.next()?))
+    }
+
+    fn next_back(&mut self) -> Option<Value> {
+        self.trim();
+        let (left, right) = (self.left.next_back(), self.right.next_back());
+        Some((self.pair)(left?, right?))
+    }
+
+    fn len(&self) -> usize {
+        self.left.len().min(self.right.len())
+    }
+}
+
+pub fn zip_iter(left: Next, right: Next, pair: Pair) -> Next {
+    Box::new(ZippedIter { left, right, pair })
+}
+
+struct IndexedPairsIter(ZippedIter);
+
+impl Iterate for IndexedPairsIter {
+    fn next(&mut self) -> Option<Value> {
+        match self.0.len() {
+            0 => None,
+            1.. => self.0.next(),
+        }
+    }
+
+    fn next_back(&mut self) -> Option<Value> {
+        match self.0.len() {
+            0 => None,
+            1.. => self.0.next_back(),
+        }
+    }
+
+    fn len(&self) -> usize {
+        self.0.len()
+    }
+}
+
+pub fn zip_indexed(left: Next, right: Next, pair: Pair) -> Next {
+    Box::new(IndexedPairsIter(ZippedIter { left, right, pair }))
 }
 
 struct ChainedIter {
@@ -252,23 +388,63 @@ pub fn chain_iter(first: Next, second: Next) -> Next {
     Box::new(ChainedIter { first, second })
 }
 
-pub fn skip_iter(mut source: Next, count: usize) -> Next {
-    let mut count = count;
-    Box::new(move || {
-        while count > 0 {
-            source.next()?;
-            count -= 1;
-        }
-        source.next()
-    })
+struct SkippedIter {
+    source: Next,
+    count: usize,
 }
 
-pub fn take_iter(mut source: Next, count: usize) -> Next {
-    let mut count = count;
-    Box::new(move || {
-        count = count.checked_sub(1)?;
-        source.next()
-    })
+impl Iterate for SkippedIter {
+    fn next(&mut self) -> Option<Value> {
+        while self.count > 0 {
+            self.source.next()?;
+            self.count -= 1;
+        }
+        self.source.next()
+    }
+
+    fn next_back(&mut self) -> Option<Value> {
+        match self.len() {
+            0 => None,
+            1.. => self.source.next_back(),
+        }
+    }
+
+    fn len(&self) -> usize {
+        self.source.len().saturating_sub(self.count)
+    }
+}
+
+pub fn skip_iter(source: Next, count: usize) -> Next {
+    Box::new(SkippedIter { source, count })
+}
+
+struct TakenIter {
+    source: Next,
+    count: usize,
+}
+
+impl Iterate for TakenIter {
+    fn next(&mut self) -> Option<Value> {
+        self.count = self.count.checked_sub(1)?;
+        self.source.next()
+    }
+
+    fn next_back(&mut self) -> Option<Value> {
+        let left = self.count.checked_sub(1)?;
+        for _ in self.count..self.source.len() {
+            self.source.next_back();
+        }
+        self.count = left;
+        self.source.next_back()
+    }
+
+    fn len(&self) -> usize {
+        self.source.len().min(self.count)
+    }
+}
+
+pub fn take_iter(source: Next, count: usize) -> Next {
+    Box::new(TakenIter { source, count })
 }
 
 struct FlattenedIter<F> {
@@ -329,21 +505,40 @@ impl Iterate for ReversedIter {
     fn next_back(&mut self) -> Option<Value> {
         self.source.next()
     }
+
+    fn len(&self) -> usize {
+        self.source.len()
+    }
 }
 
 pub fn rev_iter(source: Next) -> Next {
     Box::new(ReversedIter { source })
 }
 
-pub fn fuse_iter(source: Next) -> Next {
-    let mut source = Some(source);
-    Box::new(move || {
-        let next = source.as_mut()?.next();
-        if next.is_none() {
-            source = None;
+struct FusedIter(Option<Next>);
+
+impl FusedIter {
+    fn asked(&mut self, ask: impl Fn(&mut Next) -> Option<Value>) -> Option<Value> {
+        let given = ask(self.0.as_mut()?);
+        if given.is_none() {
+            self.0 = None;
         }
-        next
-    })
+        given
+    }
+}
+
+impl Iterate for FusedIter {
+    fn next(&mut self) -> Option<Value> {
+        self.asked(|source| source.next())
+    }
+
+    fn next_back(&mut self) -> Option<Value> {
+        self.asked(|source| source.next_back())
+    }
+}
+
+pub fn fuse_iter(source: Next) -> Next {
+    Box::new(FusedIter(Some(source)))
 }
 
 pub fn values_of(it: &mut Next, mut each: impl FnMut(Value)) {
@@ -368,14 +563,26 @@ pub fn last_iter(it: &mut Next) -> Option<Value> {
     last
 }
 
-pub fn nth_iter(it: &mut Next, n: usize) -> Option<Value> {
+pub struct Reversed<'a>(pub &'a mut dyn Iterate);
+
+impl Iterate for Reversed<'_> {
+    fn next(&mut self) -> Option<Value> {
+        self.0.next_back()
+    }
+
+    fn next_back(&mut self) -> Option<Value> {
+        self.0.next()
+    }
+}
+
+pub fn nth_iter(it: &mut dyn Iterate, n: usize) -> Option<Value> {
     for _ in 0..n {
         it.next()?;
     }
     it.next()
 }
 
-pub fn any_iter(it: &mut Next, holds: impl Fn(Value) -> bool) -> bool {
+pub fn any_iter(it: &mut dyn Iterate, holds: impl Fn(Value) -> bool) -> bool {
     while let Some(next) = it.next() {
         if holds(next) {
             return true;

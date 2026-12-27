@@ -4,11 +4,12 @@ use std::marker::PhantomData;
 use std::rc::Rc;
 
 use crate::at_least_one::AtLeastOne;
+use crate::library::LastBy;
 use crate::primitive::{Ability, Float, Integer};
 use crate::program::{Constraint, Effect, ParameterId, TooManyParts, TraitId, Type, TypeId};
 use crate::resolve::WrittenParameter;
 use crate::resolve::at_end::{AtEnd, AtEndOfAny};
-use crate::resolve::from_end::FromEnd;
+use crate::resolve::from_end::{Follows, FromBothEnds, FromEnd};
 use crate::resolve::generics::{BoundedParameter, Of};
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -156,8 +157,76 @@ pub(crate) struct Asking {
     pub(crate) for_each: Ran,
     pub(crate) for_skipped: Ran,
     pub(crate) at_end: AtEndOfAny,
-    pub(crate) from_end: FromEnd,
+    pub(crate) from_end: FromEnd<Back>,
     pub(crate) fused: Fused,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum Size {
+    Exact,
+    Unknown,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct Back {
+    pub(crate) size: Size,
+    pub(crate) last_by: LastBy,
+    pub(crate) follows: Follows,
+    pub(crate) left_out: Ran,
+    pub(crate) in_pairs: Ran,
+}
+
+impl Back {
+    pub(crate) fn new(size: Size) -> Self {
+        Back {
+            size,
+            last_by: LastBy::Asking,
+            follows: Follows {
+                at_end: AtEnd::UNHEARD.into(),
+                from_both_ends: FromBothEnds::Alike,
+            },
+            left_out: Ran::Nothing,
+            in_pairs: Ran::Nothing,
+        }
+    }
+
+    pub(crate) fn with_unknown_size(self) -> Self {
+        let size = Size::Unknown;
+        Back { size, ..self }
+    }
+
+    pub(crate) fn following(self, step: impl FnOnce(Follows) -> Follows) -> Self {
+        let follows = step(self.follows);
+        Back { follows, ..self }
+    }
+}
+
+impl FromEnd<Back> {
+    pub(crate) fn counted(self) -> Self {
+        match self {
+            FromEnd::Asked(back) if back.size == Size::Exact => FromEnd::Asked(Back {
+                last_by: LastBy::Counting,
+                ..back
+            }),
+            FromEnd::Asked(_) | FromEnd::Never => FromEnd::Never,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct AtBothEnds {
+    at_end: AtEndOfAny,
+    from_end: FromEnd<Follows>,
+}
+
+impl AtBothEnds {
+    fn or(&self, other: &Self) -> Self {
+        let from_end = self.from_end.as_ref().and(other.from_end.as_ref());
+        AtBothEnds {
+            at_end: self.at_end.or(&other.at_end),
+            from_end: from_end.map(|(follows, other)| follows.or(other)),
+        }
+    }
 }
 
 impl From<Way> for Asking {
@@ -167,17 +236,93 @@ impl From<Way> for Asking {
             for_each: Ran::Nothing,
             for_skipped: Ran::Nothing,
             at_end: AtEnd::UNHEARD.into(),
-            from_end: FromEnd::Asked(AtEnd::UNHEARD.into()),
+            from_end: FromEnd::Asked(Back::new(match way {
+                Way::Owned | Way::ByIndex => Size::Exact,
+                Way::Stepped | Way::Borrowed | Way::Reversed | Way::Taken | Way::Chained => {
+                    Size::Unknown
+                }
+            })),
             fused: Fused::ByType,
         }
     }
 }
 
 impl Asking {
+    fn at_both_ends(&self) -> AtBothEnds {
+        AtBothEnds {
+            at_end: self.at_end.clone(),
+            from_end: self.from_end.as_ref().map(|back| back.follows.clone()),
+        }
+    }
+
+    fn with(self, AtBothEnds { at_end, from_end }: AtBothEnds) -> Self {
+        let from_end = self.from_end.and(from_end);
+        Asking {
+            at_end,
+            from_end: from_end.map(|(back, follows)| Back { follows, ..back }),
+            ..self
+        }
+    }
+
+    pub(crate) fn asked_before(self) -> Self {
+        let from_end = self.from_end;
+        Asking {
+            from_end: from_end.map(|back| back.following(Follows::asked_before)),
+            ..self
+        }
+    }
+
+    pub(crate) fn is_heard_after_end(&self) -> bool {
+        let from_end = match &self.from_end {
+            FromEnd::Never => false,
+            FromEnd::Asked(back) => back.follows.at_end.any(AtEnd::is_heard_after_end),
+        };
+        from_end || self.at_end.any(AtEnd::is_heard_after_end)
+    }
+
+    pub(crate) fn unequal_when_empty(self) -> Self {
+        let Asking {
+            at_end, from_end, ..
+        } = self;
+        let from_end =
+            from_end.map(|back| back.following(|follows| follows.unequal_when_empty(&at_end)));
+        Asking {
+            at_end,
+            from_end,
+            ..self
+        }
+    }
+
+    pub(crate) fn reversed(&self, back: &Back) -> Self {
+        Asking {
+            way: self.way.min(Way::Reversed),
+            for_each: self.for_each,
+            for_skipped: match self.way {
+                Way::ByIndex => Ran::Nothing,
+                Way::Stepped
+                | Way::Borrowed
+                | Way::Reversed
+                | Way::Taken
+                | Way::Chained
+                | Way::Owned => back.left_out,
+            },
+            at_end: back.follows.at_end.clone(),
+            from_end: FromEnd::Asked(Back {
+                follows: Follows {
+                    at_end: self.at_end.clone(),
+                    from_both_ends: back.follows.from_both_ends,
+                },
+                left_out: self.for_skipped,
+                ..back.clone()
+            }),
+            fused: self.fused,
+        }
+    }
+
     pub(crate) fn each_end(self, step: impl Fn(AtEnd) -> AtEnd) -> Self {
         Asking {
             at_end: self.at_end.each(&step),
-            from_end: self.from_end.each(step),
+            from_end: (self.from_end).map(|back| back.following(|follows| follows.each(step))),
             ..self
         }
     }
@@ -198,8 +343,8 @@ pub(crate) struct Unknowns<'a> {
     functions_if_any: HashMap<Slot, FunctionSlots>,
     run: Vec<Identity>,
     askings: Vec<Asked>,
-    foreseen: Vec<AtEndOfAny>,
-    reads: Vec<(AskingId, AtEndOfAny)>,
+    foreseen: Vec<AtBothEnds>,
+    reads: Vec<(AskingId, AtBothEnds)>,
     pub(crate) demands: Vec<Demand>,
     pub(crate) mentions: Vec<Mention>,
 }
@@ -304,7 +449,7 @@ struct Known {
 }
 
 impl<'a> Unknowns<'a> {
-    pub(crate) fn foreseeing(foreseen: Vec<AtEndOfAny>) -> Self {
+    pub(crate) fn foreseeing(foreseen: Vec<AtBothEnds>) -> Self {
         Unknowns {
             foreseen,
             ..Self::default()
@@ -477,16 +622,19 @@ impl<'a> Unknowns<'a> {
 
     pub(crate) fn asking_each_time(&mut self, running: Running) -> Asking {
         let (id, asking) = self.last_asking(running.asking);
-        let at_end = match self.foreseen.get(id.0) {
-            Some(foreseen) => asking.at_end.or(foreseen),
-            None => asking.at_end.clone(),
+        let at_both_ends = match self.foreseen.get(id.0) {
+            Some(foreseen) => asking.at_both_ends().or(foreseen),
+            None => asking.at_both_ends(),
         };
-        let asking = Asking {
-            at_end: at_end.clone(),
-            ..asking.clone()
-        };
-        self.reads.push((id, at_end));
+        let asking = asking.clone().with(at_both_ends.clone());
+        self.reads.push((id, at_both_ends));
         asking
+    }
+
+    pub(crate) fn ask(&mut self, running: Running) {
+        let (id, asking) = self.last_asking(running.asking);
+        let asking = asking.clone().each_end(AtEnd::asked).asked_before();
+        self.askings[id.0] = Asked::Is(asking);
     }
 
     fn join(&mut self, first: Running, second: Running) -> Result<(), Mismatch> {
@@ -495,47 +643,48 @@ impl<'a> Unknowns<'a> {
         if first == second {
             return Ok(());
         }
-        let Asking {
-            way,
-            for_each,
-            for_skipped,
-            at_end,
-            from_end,
-            fused,
-        } = other.clone();
-        if (way, &from_end, fused) != (asking.way, &asking.from_end, asking.fused) {
+        let of_type = |asking: &Asking| {
+            let from_end = asking.from_end.as_ref();
+            let from_end = from_end.map(|back| (back.size, back.last_by));
+            (asking.way, from_end, asking.fused)
+        };
+        if of_type(asking) != of_type(other) {
             return Err(Mismatch);
         }
         let ran = [
-            (asking.for_each, for_each),
-            (asking.for_skipped, for_skipped),
+            (asking.for_each, other.for_each),
+            (asking.for_skipped, other.for_skipped),
         ];
-        let asking = Asking {
-            way,
-            for_each: asking.for_each,
-            for_skipped: asking.for_skipped,
-            at_end: asking.at_end.or(&at_end),
-            from_end,
-            fused,
+        let from_end = asking.from_end.as_ref().and(other.from_end.as_ref());
+        let ran_from_end = match from_end {
+            FromEnd::Never => vec![],
+            FromEnd::Asked((back, other)) => vec![
+                (back.left_out, other.left_out),
+                (back.in_pairs, other.in_pairs),
+            ],
         };
+        let at_both_ends = asking.at_both_ends().or(&other.at_both_ends());
+        let asking = asking.clone().with(at_both_ends);
         self.askings[second.0] = Asked::SameAs(first);
         self.askings[first.0] = Asked::Is(asking);
-        ran.into_iter().try_for_each(|ran| match ran {
-            (Ran::Nothing, Ran::Nothing) | (Ran::Closure, Ran::Closure) => Ok(()),
-            (Ran::Clone(cloned), Ran::Clone(other)) => self.link(cloned, other),
-            (Ran::Nothing, Ran::Clone(_) | Ran::Closure)
-            | (Ran::Clone(_), Ran::Nothing | Ran::Closure)
-            | (Ran::Closure, Ran::Nothing | Ran::Clone(_)) => Err(Mismatch),
-        })
+        ran.into_iter()
+            .chain(ran_from_end)
+            .try_for_each(|ran| match ran {
+                (Ran::Nothing, Ran::Nothing) | (Ran::Closure, Ran::Closure) => Ok(()),
+                (Ran::Clone(cloned), Ran::Clone(other)) => self.link(cloned, other),
+                (Ran::Nothing, Ran::Clone(_) | Ran::Closure)
+                | (Ran::Clone(_), Ran::Nothing | Ran::Closure)
+                | (Ran::Closure, Ran::Nothing | Ran::Clone(_)) => Err(Mismatch),
+            })
     }
 
-    pub(crate) fn joined_after_reads(&self) -> Option<Vec<AtEndOfAny>> {
-        let at_end = |id| &self.last_asking(id).1.at_end;
+    pub(crate) fn joined_after_reads(&self) -> Option<Vec<AtBothEnds>> {
+        let at_both_ends = |id| self.last_asking(id).1.at_both_ends();
         let mut reads = self.reads.iter();
-        let is_joined = reads.any(|(id, read)| read.or(at_end(*id)) != *read);
+        let is_joined = reads.any(|(id, read)| read.or(&at_both_ends(*id)) != *read);
         is_joined.then(|| {
             let ids = (0..self.askings.len()).map(AskingId);
-            ids.map(|id| at_end(id).clone()).collect()
+            ids.map(at_both_ends).collect()
         })
     }
 
@@ -1126,7 +1275,7 @@ mod tests {
         let inside = |name| Some((1, "iterator inside", name));
         let follows = Some((
             2,
-            "take that may give no values over a skip, flat_map or flatten before",
+            "take that may give no values over a skip, take, flat_map or flatten before",
             "count",
         ));
         let meetings = [
