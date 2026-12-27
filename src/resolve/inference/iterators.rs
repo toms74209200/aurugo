@@ -218,6 +218,10 @@ impl Inference<'_> {
                 let unasked = self.left_by(unasked, &iterator, Order::FromEnd);
                 self.reversed((line, name), (iterator, item), unasked)?
             }
+            ("nth", [], [_]) => {
+                let unasked = self.left_by(unasked, &iterator, Order::FromStart);
+                (iterator, unasked)
+            }
             _ => (iterator, unasked),
         };
         let itself = iterator.ty;
@@ -456,18 +460,26 @@ impl Inference<'_> {
                 let with = ConsumerWith::ExtremeByKey(extreme);
                 (ty, Method::With(with, Box::new(function)))
             }
-            ("nth", [], [number]) => {
-                let unasked = self.left_by(unasked, &iterator, Order::FromStart);
-                self.numbered((line, name), (number, item), unasked)?
+            ("nth" | "nth_back", [], [number]) => {
+                let number = self.typed(number, Inferred::Value(Value::USIZE))?;
+                unasked.by((line, name), Asks::ByNumber(passed(&number)))?;
+                let of = "Option";
+                let nth = self.unknowns.slot(Origin { line, of }, Some(open(item)));
+                let ty = Inferred::Value(Value::Option(nth));
+                (ty, Method::With(ConsumerWith::Nth, Box::new(number)))
             }
-            ("nth_back", [], [number]) => self.numbered((line, name), (number, item), unasked)?,
-            ("fold", [], [start, function]) => {
+            ("fold" | "rfold", [], [start, function]) => {
                 unasked.by((line, name), Asks::AtOnce)?;
-                self.folded((line, "fold"), item, [start, function], expected)?
-            }
-            ("rfold", [], [start, function]) => {
-                unasked.by((line, name), Asks::AtOnce)?;
-                self.folded((line, "rfold"), item, [start, function], expected)?
+                let of = match name {
+                    "fold" => "fold",
+                    _ => "rfold",
+                };
+                let into = self.gathered_into(line, of, &[], expected)?;
+                let start = self.typed(start, into)?;
+                let taken = vec![into, open(item)];
+                let function = self.function(line, function, (taken, Some(into)))?;
+                let arguments = [start, function].map(Box::new);
+                (into, Method::WithTwo(ConsumerWithTwo::Fold, arguments))
             }
             ("for_each", [], [function]) => {
                 unasked.by((line, name), Asks::AtOnce)?;
@@ -608,37 +620,6 @@ impl Inference<'_> {
         let item = Inferred::Value(Value::Open(item));
         let one = self.unknowns.slot(Origin { line, of }, Some(item));
         Ok(Inferred::Value(Value::Option(one)))
-    }
-
-    fn numbered(
-        &mut self,
-        by: (usize, &str),
-        (number, item): (&syntax::Expr, Slot),
-        unasked: Unasked,
-    ) -> Result<(Inferred, OpenConsumer), Error> {
-        let number = self.typed(number, Inferred::Value(Value::USIZE))?;
-        unasked.by(by, Asks::ByNumber(passed(&number)))?;
-        let (line, _) = by;
-        let of = "Option";
-        let item = Inferred::Value(Value::Open(item));
-        let nth = self.unknowns.slot(Origin { line, of }, Some(item));
-        let ty = Inferred::Value(Value::Option(nth));
-        Ok((ty, Method::With(ConsumerWith::Nth, Box::new(number))))
-    }
-
-    fn folded(
-        &mut self,
-        (line, of): (usize, &'static str),
-        item: Slot,
-        [start, function]: [&syntax::Expr; 2],
-        expected: Option<Inferred>,
-    ) -> Result<(Inferred, OpenConsumer), Error> {
-        let into = self.gathered_into(line, of, &[], expected)?;
-        let start = self.typed(start, into)?;
-        let taken = vec![into, Inferred::Value(Value::Open(item))];
-        let function = self.function(line, function, (taken, Some(into)))?;
-        let arguments = [start, function].map(Box::new);
-        Ok((into, Method::WithTwo(ConsumerWithTwo::Fold, arguments)))
     }
 
     fn sought(
