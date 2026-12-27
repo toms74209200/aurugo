@@ -3702,7 +3702,13 @@ impl Generator {
                     let method = self.method_of_float(ty, scope, 2);
                     format!("trace_{name}({call}, {method});")
                 });
-                format!("{{ {} }}", traced.join(" "))
+                let [from, to] =
+                    [&Type::FLOATS[..], &Type::INTEGERS].map(|types| self.one_of(types));
+                self.calls += 1;
+                let (name, call) = (to.in_names(), self.calls);
+                let method = self.method_of_float(from, scope, 2);
+                let cast = format!("trace_{name}({call}, {method} as {});", to.in_rust());
+                format!("{{ {} {cast} }}", traced.join(" "))
             }
             Feature::CharacterMethods => {
                 let types = [Type::Bool, Type::Bool, Type::Char, Type::U8, Type::I64];
@@ -5751,6 +5757,10 @@ impl Generator {
             7 => format!("({first}).copysign({})", number(second)),
             8 | 9 => {
                 let method = self.one_of(&["min", "max", "div_euclid", "rem_euclid", "midpoint"]);
+                let second = match self.below(4) {
+                    0 => format!("{written}::NAN"),
+                    _ => second,
+                };
                 match self.below(2) {
                     0 => format!("({first}).{method}({second})"),
                     _ => format!("{written}::{method}({first}, {second})"),
