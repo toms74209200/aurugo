@@ -339,6 +339,7 @@ impl Inference<'_> {
         let outside = std::mem::replace(&mut self.outside, first);
         let due = std::mem::replace(&mut self.due, due);
         let loops = std::mem::take(&mut self.loops);
+        let is_in_closure = std::mem::replace(&mut self.is_in_closure, true);
         let reads = std::mem::take(&mut self.reads);
         let parameters = source.parameters.iter().zip(&types);
         let parameters = parameters.map(|(parameter, expected)| {
@@ -355,6 +356,7 @@ impl Inference<'_> {
         let body = self.returned(source.body.line, body)?;
         let reads = std::mem::replace(&mut self.reads, reads);
         self.loops = loops;
+        self.is_in_closure = is_in_closure;
         let due = std::mem::replace(&mut self.due, due);
         self.outside = outside;
         self.visible.truncate(visible);

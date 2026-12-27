@@ -578,7 +578,7 @@ impl<'a> Inference<'a> {
             return Ok((LoopForm::Each { parts, items }, taken_apart));
         };
         let layers = self.unknowns.steps(items.ty).layers;
-        let unasked = Unasked::through(&layers, self.unknowns.asking(running));
+        let unasked = Unasked::through(&layers, self.asking(running));
         unasked.by((line, "for"), Asks::InSteps)?;
         let iterator = self.behind(items.into());
         let outside = self.visible.len();

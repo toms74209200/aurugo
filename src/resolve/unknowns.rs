@@ -184,6 +184,8 @@ pub(crate) struct Unknowns<'a> {
     functions_if_any: HashMap<Slot, FunctionSlots>,
     run: Vec<Identity>,
     askings: Vec<Asked>,
+    foreseen: Vec<AtEndOfAny>,
+    reads: Vec<(AskingId, AtEndOfAny)>,
     pub(crate) demands: Vec<Demand>,
     pub(crate) mentions: Vec<Mention>,
 }
@@ -288,6 +290,13 @@ struct Known {
 }
 
 impl<'a> Unknowns<'a> {
+    pub(crate) fn foreseeing(foreseen: Vec<AtEndOfAny>) -> Self {
+        Unknowns {
+            foreseen,
+            ..Self::default()
+        }
+    }
+
     pub(crate) fn integer(&mut self, suffix: Option<Integer>) -> Unknown {
         unknown(&mut self.integers, suffix)
     }
@@ -452,6 +461,20 @@ impl<'a> Unknowns<'a> {
         self.last_asking(running.asking).1.clone()
     }
 
+    pub(crate) fn asking_each_time(&mut self, running: Running) -> Asking {
+        let (id, asking) = self.last_asking(running.asking);
+        let at_end = match self.foreseen.get(id.0) {
+            Some(foreseen) => asking.at_end.or(foreseen),
+            None => asking.at_end.clone(),
+        };
+        let asking = Asking {
+            at_end: at_end.clone(),
+            ..asking.clone()
+        };
+        self.reads.push((id, at_end));
+        asking
+    }
+
     fn join(&mut self, first: Running, second: Running) -> Result<(), Mismatch> {
         let [(first, asking), (second, other)] =
             [first, second].map(|running| self.last_asking(running.asking));
@@ -487,6 +510,16 @@ impl<'a> Unknowns<'a> {
             (Ran::Nothing, Ran::Clone(_) | Ran::Closure)
             | (Ran::Clone(_), Ran::Nothing | Ran::Closure)
             | (Ran::Closure, Ran::Nothing | Ran::Clone(_)) => Err(Mismatch),
+        })
+    }
+
+    pub(crate) fn joined_after_reads(&self) -> Option<Vec<AtEndOfAny>> {
+        let at_end = |id| &self.last_asking(id).1.at_end;
+        let mut reads = self.reads.iter();
+        let is_joined = reads.any(|(id, read)| read.or(at_end(*id)) != *read);
+        is_joined.then(|| {
+            let ids = (0..self.askings.len()).map(AskingId);
+            ids.map(|id| at_end(id).clone()).collect()
         })
     }
 

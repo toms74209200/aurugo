@@ -12,7 +12,7 @@ use crate::resolve::inference::postponed::{Gathered, Postponed};
 use crate::resolve::inference::references::{OpenKind, is_temporary};
 use crate::resolve::inference::statements::Evaluated;
 use crate::resolve::inference::{Inference, Obligation, OpenExpr};
-use crate::resolve::unknowns::{Asking, Fused, Inferred, Origin, Ran, Slot, Value, Way};
+use crate::resolve::unknowns::{Asking, Fused, Inferred, Origin, Ran, Running, Slot, Value, Way};
 use crate::syntax;
 use crate::texts;
 
@@ -438,6 +438,13 @@ impl Inference<'_> {
         Ok(Expr { ty, kind }.into())
     }
 
+    pub(super) fn asking(&mut self, running: Running) -> Asking {
+        match self.loops.is_empty() && !self.is_in_closure {
+            true => self.unknowns.asking(running),
+            false => self.unknowns.asking_each_time(running),
+        }
+    }
+
     fn sought(
         &mut self,
         (line, seeking): (usize, Seeking),
@@ -595,7 +602,7 @@ impl Inference<'_> {
     }
 
     fn given_in_turn(
-        &self,
+        &mut self,
         (line, by): (usize, &str),
         items: Inferred,
     ) -> Result<GivenInTurn, Error> {
@@ -614,7 +621,7 @@ impl Inference<'_> {
                 return Ok(GivenInTurn {
                     in_turn: InTurn::Iterator,
                     item: Inferred::Value(Value::Open(item)),
-                    asking: self.unknowns.asking(running),
+                    asking: self.asking(running),
                 });
             }
             (references @ (0 | 1), Value::Vec(element) | Value::Slice(element)) => {
@@ -725,7 +732,7 @@ impl Inference<'_> {
         let items = self.expr(source, None)?;
         if let (_, Value::Iterator(item, running)) = self.unknowns.behind(items.ty) {
             let layers = self.unknowns.steps(items.ty).layers;
-            let unasked = Unasked::through(&layers, self.unknowns.asking(running));
+            let unasked = Unasked::through(&layers, self.asking(running));
             let asking = unasked.by((line, &by.text), Asks::InSteps)?;
             return Ok(Asked {
                 iterator: self.behind(items.into()),
@@ -1053,6 +1060,77 @@ mod tests {
             let mut locals = program.functions[6].locals.iter();
             let b = locals.rfind(|local| local.name == "b").unwrap();
             assert_eq!(b.ty, Type::Integer(expected), "{body}");
+        }
+    }
+
+    #[test]
+    fn when_asking_with_iterator_that_comes_later_then_returns_error_if_it_reaches_the_use() {
+        let flat = "take that may give no values over a skip, flat_map or flatten before";
+        let cases = [
+            (
+                "let mut i = GOOD; for _ in 0..2 {\ni.nth(1); i = BAD; }",
+                Some("nth"),
+            ),
+            (
+                "let mut i = GOOD; while c {\ni.nth(1); i = BAD; }",
+                Some("nth"),
+            ),
+            (
+                "let mut i = GOOD; loop {\nif i.nth(1) == None { break; } i = BAD; }",
+                Some("nth"),
+            ),
+            (
+                "let mut i = GOOD; loop { let j = i; i = BAD;\nj.skip(1); }",
+                Some("skip"),
+            ),
+            (
+                "let mut i = GOOD; let mut j = GOOD; loop {\ni.nth(1); i = j; j = BAD; }",
+                Some("nth"),
+            ),
+            (
+                "let mut i = GOOD; let mut j = GOOD; loop {\ni.nth(1); let k = v.iter().chain(j); j = BAD; i = v.iter().chain(k); }",
+                Some("nth"),
+            ),
+            (
+                "let mut i = GOOD; let mut f = |j| {\nlet a = i.nth(1); i = j; a }; f(BAD);",
+                Some("nth"),
+            ),
+            ("let mut i = GOOD; loop { i.next(); i = BAD; }", None),
+            ("let mut i = GOOD; loop { i.nth(1); i = GOOD; }", None),
+            ("let mut i = GOOD; loop { for a in i {} i = BAD; }", None),
+            ("let mut i = GOOD; i.nth(1); i = BAD;", None),
+            (
+                "let mut i = GOOD; i.nth(1); loop { i.next(); i = BAD; }",
+                None,
+            ),
+            (
+                "let mut i = GOOD; i.nth(1); let j = if c { i } else { BAD };",
+                None,
+            ),
+            (
+                "let f = |a: u8| a; let mut i = GOOD; i.nth(1); i = BAD;",
+                None,
+            ),
+        ];
+        for (body, name) in cases {
+            let body = body.replace(
+                "GOOD",
+                "v.iter().chain(v.iter().flat_map(g).take(2)).chain(v)",
+            );
+            let body = body.replace(
+                "BAD",
+                "v.iter().chain(v.iter().flat_map(g).take(n)).chain(v)",
+            );
+            let source = format!(
+                "fn g(x: &u8) -> Vec<&u8> {{ vec![x] }} fn f(v: &[u8], c: bool, n: usize) {{ {body} }}"
+            );
+            let expected = name.map(|name| {
+                let (construct, name) = (flat, name.to_string());
+                let reason = Reason::Meaning { construct, name };
+                Error { line: 2, reason }
+            });
+            let found = resolve(&parse(0, &source).unwrap().items.into());
+            assert_eq!(found.err(), expected, "{body}");
         }
     }
 
