@@ -1140,7 +1140,7 @@ mod tests {
 
     #[test]
     fn when_asking_with_iterator_that_comes_later_then_returns_error_if_it_reaches_the_use() {
-        let flat = "take that may give no values over a skip, flat_map or flatten before";
+        let flat = "take that may give no values over a skip, take, flat_map or flatten before";
         let cases = [
             (
                 "let mut i = GOOD; for _ in 0..2 {\ni.nth(1); i = BAD; }",

@@ -185,7 +185,7 @@ mod tests {
     #[test]
     fn when_refused_with_either_of_two_numbers_then_returns_what_follows_for_any() {
         let twice = "zip or map_while that is asked at its end twice by";
-        let flat = "take that may give no values over a skip, flat_map or flatten before";
+        let flat = "take that may give no values over a skip, take, flat_map or flatten before";
         let cases = [
             ("Z.skip(0)", "Z.skip(1)", "last()", Some((twice, "last"))),
             ("Z.skip(0)", "Z.skip(n)", "count()", Some((twice, "count"))),

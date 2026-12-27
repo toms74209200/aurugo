@@ -12,7 +12,7 @@ type Failure = Box<dyn std::error::Error>;
 
 const REFUSALS: [&str; 5] = [
     "zip or map_while that is asked at its end twice by",
-    "take that may give no values over a skip, flat_map or flatten before",
+    "take that may give no values over a skip, take, flat_map or flatten before",
     "skip or take over a zip or map_while that is asked after its end by",
     "&mut of a skip or take over a zip or map_while before",
     "&mut of a take or enumerate over a zip or map_while before",

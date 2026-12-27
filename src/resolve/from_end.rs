@@ -96,7 +96,8 @@ mod tests {
                 "fn g(x: &u8) -> Vec<&u8> {{ vec![x] }}
                 fn f(v: &[u8], n: usize) {{ {iterator}.take(n).chain(v).nth(1); }}"
             );
-            let construct = "take that may give no values over a skip, flat_map or flatten before";
+            let construct =
+                "take that may give no values over a skip, take, flat_map or flatten before";
             let name = "nth".to_string();
             let reason = Reason::Meaning { construct, name };
             let expected = is_refused.then_some(Error { line: 2, reason });

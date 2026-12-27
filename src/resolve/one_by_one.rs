@@ -238,7 +238,7 @@ impl OneByOne {
         match compared {
             Compared::Alike => None,
             Compared::BelowEmptyTake => {
-                Some("take that may give no values over a skip, flat_map or flatten before")
+                Some("take that may give no values over a skip, take, flat_map or flatten before")
             }
             Compared::EndAskedTwice => Some("zip or map_while that is asked at its end twice by"),
         }
@@ -477,7 +477,7 @@ mod tests {
             let source = format!("fn f(v: &[u8], w: Vec<u8>, n: usize) {{ {chain}; }}");
             let expected = name.map(|name| {
                 let construct =
-                    "take that may give no values over a skip, flat_map or flatten before";
+                    "take that may give no values over a skip, take, flat_map or flatten before";
                 let name = name.to_string();
                 let reason = Reason::Meaning { construct, name };
                 Error { line: 2, reason }

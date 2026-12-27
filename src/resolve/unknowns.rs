@@ -1126,7 +1126,7 @@ mod tests {
         let inside = |name| Some((1, "iterator inside", name));
         let follows = Some((
             2,
-            "take that may give no values over a skip, flat_map or flatten before",
+            "take that may give no values over a skip, take, flat_map or flatten before",
             "count",
         ));
         let meetings = [
