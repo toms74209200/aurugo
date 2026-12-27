@@ -162,7 +162,7 @@ impl From<Way> for Asking {
             after: AfterEnd::Unheard,
             lender: Lender::Alike,
             end_asked_twice: EndAskedTwice::Never,
-            empty_take: EmptyTake::Never,
+            empty_take: EmptyTake::Silent,
             fused: Fused::ByType,
         }
     }

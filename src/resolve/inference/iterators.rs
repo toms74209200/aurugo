@@ -148,6 +148,7 @@ impl Unasked {
             way: asking.way.min(Way::Borrowed),
             after: asking.after.heard(),
             lender: asking.lender.max(Lender::of(asking.after)),
+            end_asked_twice: asking.end_asked_twice.lent(),
             empty_take: asking.empty_take.lent(),
             ..asking
         })
@@ -221,7 +222,7 @@ impl Inference<'_> {
                     for_each,
                     after,
                     end_asked_twice: asking.end_asked_twice.stepped(),
-                    empty_take: EmptyTake::Never,
+                    empty_take: EmptyTake::Seen,
                     ..asking
                 };
                 let adapter = Adapter::Alone(AdapterAlone::Cloned);
@@ -267,7 +268,8 @@ impl Inference<'_> {
                             way,
                             for_skipped,
                             after,
-                            end_asked_twice: asking.end_asked_twice.skipped(passed),
+                            end_asked_twice: asking.end_asked_twice.skipped(asking.after, passed),
+                            empty_take: asking.empty_take.skipped(),
                             ..asking
                         };
                         (asking, AdapterWith::Skip)
@@ -282,6 +284,7 @@ impl Inference<'_> {
                         let asking = Asking {
                             way,
                             after,
+                            end_asked_twice: asking.end_asked_twice.taken(passed),
                             empty_take: asking.empty_take.taken(passed),
                             ..asking
                         };
@@ -312,7 +315,8 @@ impl Inference<'_> {
                             | Way::Owned => AdapterWith::Zip,
                         };
                         let after = asking.after.zipped(other.asking.after, least);
-                        let at_end = (after, Lender::Alike, EndAskedTwice::Never, EmptyTake::Never);
+                        let empty_take = asking.empty_take.zipped(other.asking.empty_take);
+                        let at_end = (after, Lender::Alike, EndAskedTwice::Never, empty_take);
                         (pair, least, at_end, adapter)
                     }
                     _ => {
@@ -508,6 +512,7 @@ impl Inference<'_> {
             after,
             lender: asking.lender,
             end_asked_twice: asking.end_asked_twice.stepped(),
+            empty_take: EmptyTake::Seen,
             fused: asking.fused,
             ..Asking::from(Way::Stepped)
         };
@@ -518,7 +523,7 @@ impl Inference<'_> {
                     for_each: Ran::Closure,
                     after: after.mapped(),
                     end_asked_twice: asking.end_asked_twice.stepped(),
-                    empty_take: EmptyTake::Never,
+                    empty_take: EmptyTake::Seen,
                     ..asking
                 };
                 (asking, AdapterWith::Map)
@@ -581,7 +586,7 @@ impl Inference<'_> {
         };
         let empty_take = match in_turn {
             InTurn::Option => asking.empty_take.flattened_options(),
-            InTurn::Iterator | InTurn::Elements => EmptyTake::flattened(inner.empty_take),
+            InTurn::Iterator | InTurn::Elements => asking.empty_take.flattened(inner.empty_take),
         };
         let (source, after) = match (asking.fused, asking.after) {
             (Fused::ByType, after) => (source, after.mapped()),

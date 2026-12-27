@@ -87,6 +87,11 @@ pub fn by_number(values: &[u32]) {
     println!("{:?}", values.iter().nth(100));
     let mut rest = values.iter().map(|x| traced("nth of", *x));
     println!("{:?} {:?} {:?}", rest.nth(1), rest.nth(0), rest.nth(7));
+    let mut ended = values.iter().map_while(|x| match traced("until", *x) {
+        2 => None,
+        x => Some(x),
+    });
+    println!("{:?} {:?}", ended.nth(2), ended.next());
     let mut numbered = values.iter().enumerate();
     let mut n = 0;
     let found = numbered.nth({

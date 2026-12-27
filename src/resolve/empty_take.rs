@@ -2,8 +2,9 @@ use crate::resolve::after_end::{Asks, Passed};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum EmptyTake {
-    Never,
-    Flat,
+    Silent,
+    Seen,
+    Asks,
     OnceUsedUp,
     Pulls,
     PullsByCount,
@@ -13,44 +14,70 @@ pub(crate) enum EmptyTake {
 impl EmptyTake {
     pub(crate) fn taken(self, count: Option<Passed>) -> Self {
         match (self, count) {
-            (EmptyTake::Never, _) => EmptyTake::Never,
-            (EmptyTake::Flat | EmptyTake::OnceUsedUp, Some(Passed::One | Passed::More)) => {
+            (EmptyTake::Silent | EmptyTake::Seen | EmptyTake::PullsByNth, _) => self,
+            (EmptyTake::Asks | EmptyTake::OnceUsedUp, Some(Passed::One | Passed::More)) => {
                 EmptyTake::OnceUsedUp
             }
-            (EmptyTake::Flat | EmptyTake::OnceUsedUp, None | Some(Passed::Unknown)) => {
+            (EmptyTake::Asks | EmptyTake::OnceUsedUp, None | Some(Passed::Unknown)) => {
                 EmptyTake::Pulls
             }
             (EmptyTake::Pulls | EmptyTake::PullsByCount, _) => EmptyTake::PullsByCount,
-            (EmptyTake::PullsByNth, _) => EmptyTake::PullsByNth,
         }
     }
 
     pub(crate) fn lent(self) -> Self {
         match self {
+            EmptyTake::Silent => EmptyTake::Seen,
             EmptyTake::OnceUsedUp => EmptyTake::Pulls,
-            EmptyTake::Never
-            | EmptyTake::Flat
+            EmptyTake::Seen
+            | EmptyTake::Asks
             | EmptyTake::Pulls
             | EmptyTake::PullsByCount
             | EmptyTake::PullsByNth => self,
         }
     }
 
+    pub(crate) fn skipped(self) -> Self {
+        match self {
+            EmptyTake::Silent => EmptyTake::Silent,
+            EmptyTake::Seen
+            | EmptyTake::Asks
+            | EmptyTake::OnceUsedUp
+            | EmptyTake::Pulls
+            | EmptyTake::PullsByCount
+            | EmptyTake::PullsByNth => self.max(EmptyTake::Asks),
+        }
+    }
+
+    pub(crate) fn zipped(self, other: Self) -> Self {
+        self.max(other).min(EmptyTake::Seen)
+    }
+
     pub(crate) fn chained(self, second: Self) -> Self {
         second.max(self.advanced(self))
     }
 
-    pub(crate) fn flattened(inner: Self) -> Self {
-        inner.advanced(EmptyTake::Flat)
+    pub(crate) fn flattened(self, inner: Self) -> Self {
+        inner.advanced(match self {
+            EmptyTake::Silent => inner.min(EmptyTake::Asks),
+            EmptyTake::Seen
+            | EmptyTake::Asks
+            | EmptyTake::OnceUsedUp
+            | EmptyTake::Pulls
+            | EmptyTake::PullsByCount
+            | EmptyTake::PullsByNth => EmptyTake::Asks,
+        })
     }
 
     pub(crate) fn flattened_options(self) -> Self {
-        self.advanced(self.min(EmptyTake::Flat))
+        self.advanced(self.min(EmptyTake::Asks))
     }
 
     fn advanced(self, otherwise: Self) -> Self {
         match self {
-            EmptyTake::Never | EmptyTake::Flat | EmptyTake::OnceUsedUp => otherwise,
+            EmptyTake::Silent | EmptyTake::Seen | EmptyTake::Asks | EmptyTake::OnceUsedUp => {
+                otherwise
+            }
             EmptyTake::Pulls | EmptyTake::PullsByCount | EmptyTake::PullsByNth => {
                 EmptyTake::PullsByNth
             }
@@ -58,20 +85,26 @@ impl EmptyTake {
     }
 
     pub(crate) fn refused(self, asks: Asks) -> Option<&'static str> {
-        let pulls = "flat_map or flatten below a take that may give no values before";
         match (self, asks) {
             (EmptyTake::PullsByCount | EmptyTake::PullsByNth, Asks::Counting)
-            | (EmptyTake::PullsByNth, Asks::Skipping(Some(_)) | Asks::ByNumber(_)) => Some(pulls),
+            | (EmptyTake::PullsByNth, Asks::Skipping(Some(_)) | Asks::ByNumber(_)) => {
+                Some("take that may give no values over a skip, flat_map or flatten before")
+            }
             (
-                EmptyTake::Never
-                | EmptyTake::Flat
+                EmptyTake::Silent
+                | EmptyTake::Seen
+                | EmptyTake::Asks
                 | EmptyTake::OnceUsedUp
                 | EmptyTake::Pulls
                 | EmptyTake::PullsByCount,
                 Asks::Skipping(_) | Asks::ByNumber(_),
             )
             | (
-                EmptyTake::Never | EmptyTake::Flat | EmptyTake::OnceUsedUp | EmptyTake::Pulls,
+                EmptyTake::Silent
+                | EmptyTake::Seen
+                | EmptyTake::Asks
+                | EmptyTake::OnceUsedUp
+                | EmptyTake::Pulls,
                 Asks::Counting,
             )
             | (EmptyTake::PullsByNth, Asks::Skipping(None))
@@ -142,13 +175,61 @@ mod tests {
                 Some("nth"),
             ),
             ("{ let mut i = F; i.by_ref().take(2)\n.count() }", None),
+            ("v.iter().skip(1).take(n).take(n)\n.count()", None),
+            ("M.take(n).take(n)\n.count()", None),
+            ("M.skip(1).take(n)\n.count()", None),
+            ("M.skip(1).take(n).take(n)\n.count()", Some("count")),
+            (
+                "v.iter().chain(v).cloned().skip(1).take(n).take(n)\n.count()",
+                Some("count"),
+            ),
+            ("M.zip(v).skip(1).take(n).take(n)\n.count()", Some("count")),
+            (
+                "v.iter().zip(M).skip(1).take(n).take(n)\n.count()",
+                Some("count"),
+            ),
+            ("v.iter().zip(v).skip(1).take(n).take(n)\n.count()", None),
+            ("M.skip(1).take(n).chain(v)\n.skip(1).next()", Some("skip")),
+            ("M.skip(1).take(2).chain(v)\n.skip(1).next()", None),
+            ("v.iter().skip(1).take(n).chain(v)\n.skip(1).next()", None),
+            (
+                "vec![w.clone()].iter().flatten().take(n).chain(v)\n.skip(1).next()",
+                None,
+            ),
+            ("vec![w].iter().flatten().take(n).take(n)\n.count()", None),
+            (
+                "vec![w].iter().filter(|x| true).flatten().take(n).take(n)\n.count()",
+                Some("count"),
+            ),
+            (
+                "vec![Some(1)].iter().flatten().skip(1).take(n).take(n)\n.count()",
+                None,
+            ),
+            (
+                "M.map(|x| Some(x)).flatten().take(n).take(n)\n.count()",
+                None,
+            ),
+            (
+                "M.map(|x| Some(x)).skip(1).flatten().take(n).take(n)\n.count()",
+                Some("count"),
+            ),
+            (
+                "{ let mut i = v.iter(); i.by_ref().skip(1).take(n).take(n)\n.count() }",
+                Some("count"),
+            ),
+            (
+                "{ let mut i = v.iter(); i.by_ref().take(n).take(n)\n.count() }",
+                None,
+            ),
         ];
         for (chain, name) in cases {
             let chain = chain.replace('F', "v.iter().flat_map(|x| v)");
+            let chain = chain.replace('M', "v.iter().inspect(|x| {})");
             let chain = chain.replace('O', "v.iter().flat_map(|x| vec![Some(x)])");
-            let source = format!("fn f(v: &[u8], n: usize) {{ {chain}; }}");
+            let source = format!("fn f(v: &[u8], w: Vec<u8>, n: usize) {{ {chain}; }}");
             let expected = name.map(|name| {
-                let construct = "flat_map or flatten below a take that may give no values before";
+                let construct =
+                    "take that may give no values over a skip, flat_map or flatten before";
                 let name = name.to_string();
                 let reason = Reason::Meaning { construct, name };
                 Error { line: 2, reason }
