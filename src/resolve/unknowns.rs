@@ -135,7 +135,7 @@ pub(crate) enum Way {
     ByIndex,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy)]
 pub(crate) enum Ran {
     Nothing,
     Clone(Slot),
@@ -148,7 +148,7 @@ pub(crate) enum Fused {
     Never,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone)]
 pub(crate) struct Asking {
     pub(crate) way: Way,
     pub(crate) for_each: Ran,
