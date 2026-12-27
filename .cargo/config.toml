@@ -1,0 +1,4 @@
+# The comparison of chains in tests/chains/ forwards `advance_by` and `try_fold`, which the
+# library implements but does not let a stable crate name. Only the crate `chains` may.
+[env]
+RUSTC_BOOTSTRAP = "chains"
