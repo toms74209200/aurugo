@@ -400,7 +400,7 @@ impl<'a> Unknowns<'a> {
         FunctionSlots {
             identity: Identity(self.functions),
             parameters: self.added(parameters),
-            result: result.map(|ty| self.slot(Origin { line, of: "->" }, Some(ty))),
+            result: result.map(|ty| self.slot(origin, Some(ty))),
         }
     }
 
@@ -833,12 +833,12 @@ impl<'a> Unknowns<'a> {
                     Err(Unsolved::Closure(origin))
                 }
                 Type::Iterator(..)
-                    if !["let", "_", "&mut", "->", "map", "flat_map", "Iterator"]
+                    if !["let", "_", "&mut", "|..|", "map", "flat_map", "Iterator"]
                         .contains(&origin.of) =>
                 {
                     Err(Unsolved::Iterator(origin))
                 }
-                Type::MutableReference(_) if !["let", "_", "|..|", "->"].contains(&origin.of) => {
+                Type::MutableReference(_) if !["let", "_", "|..|", "call"].contains(&origin.of) => {
                     Err(Unsolved::MutableReference(origin))
                 }
                 _ => Ok(ty),

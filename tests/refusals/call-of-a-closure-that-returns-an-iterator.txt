@@ -1,1 +1,1 @@
-line 3: unsupported: iterator inside `|..|`
+line 3: unsupported: iterator inside `call`

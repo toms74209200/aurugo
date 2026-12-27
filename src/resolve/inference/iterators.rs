@@ -778,6 +778,10 @@ mod tests {
             ),
             ("let b = v.iter().flat_map(o).next().unwrap();", long),
             (
+                "let b = w.iter().map(|a| v.iter()).map(|a| a.sum::<u8>()).next().unwrap();",
+                byte,
+            ),
+            (
                 "let c: Vec<u64> = v.iter().flat_map(|a| Vec::new()).collect(); let b = c[0];",
                 long,
             ),
@@ -911,7 +915,7 @@ mod tests {
             (
                 "let a = |b: u8| v.iter();\na(1);",
                 "iterator inside",
-                "|..|",
+                "call",
             ),
             (
                 "v.iter().map(|a| v.iter())\n.collect::<Vec<_>>();",

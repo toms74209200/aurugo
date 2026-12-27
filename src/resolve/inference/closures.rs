@@ -118,7 +118,7 @@ impl Inference<'_> {
         let arguments: Vec<OpenExpr> = arguments.collect::<Result<_, _>>()?;
         self.uses.push(callee.ty);
         let result = slots.result.map(|result| {
-            let origin = Origin { line, of: "|..|" };
+            let origin = Origin { line, of: "call" };
             open(self.unknowns.slot(origin, Some(open(result))))
         });
         let check = match result.map(|ty| self.unknowns.found(ty)) {
@@ -677,7 +677,7 @@ mod tests {
             ("let a =\nSome(|| n);", "closure inside", "Some"),
             ("let a =\n(1, || n);", "closure inside", "(..)"),
             ("let a:\n&[_] = &vec![|| n];", "closure inside", "[_]"),
-            ("let a =\n|| || n;", "closure inside", "->"),
+            ("let a =\n|| || n;", "closure inside", "|..|"),
             ("let a =\n|b| b; a(|| n);", "closure inside", "|..|"),
             ("let a =\nt;", "function as a value", "t"),
         ];
