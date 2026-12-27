@@ -1,0 +1,203 @@
+use std::cell::RefCell;
+use std::rc::Rc;
+
+use crate::asks::{Ask, Use, all_on};
+use crate::chains::{
+    Drift, Go, Lent, OF_STEP, OverSource, OverVariable, Side, Written, all_written,
+};
+use crate::helpers::{Next, values_of};
+use crate::library::Variable;
+use crate::world::{Event, World};
+
+pub trait Chain {
+    type Resumed: Default;
+    type Model;
+
+    fn rust(&self, used: &Use, resumed: &Self::Resumed) -> String;
+    fn run(&self, used: &Use, resumed: &Self::Resumed, world: &Rc<World>);
+    fn written(
+        &self,
+        used: &Use,
+        resumed: &Self::Resumed,
+        written: &mut Written,
+    ) -> Result<Self::Model, Drift>;
+    fn run_go(&self, model: &Self::Model, used: &Use, resumed: &Self::Resumed, world: &Rc<World>);
+    fn is_range_of_a_slice(&self) -> bool;
+}
+
+fn use_written<S: Side>(go: &Go<S>, used: &Use, written: &mut Written) -> Result<Go<S>, Drift> {
+    all_written(&used.before, written)?;
+    let go = go.as_written(written)?;
+    all_written(&used.after, written)?;
+    Ok(go)
+}
+
+impl Chain for OverSource {
+    type Resumed = ();
+    type Model = Go<Rc<World>>;
+
+    fn rust(&self, used: &Use, (): &()) -> String {
+        (used.rust)(&self.rust)
+    }
+
+    fn run(&self, used: &Use, (): &(), world: &Rc<World>) {
+        (used.std)((self.std)(world).values(), world);
+    }
+
+    fn written(&self, used: &Use, (): &(), written: &mut Written) -> Result<Self::Model, Drift> {
+        use_written(&self.go, used, written)
+    }
+
+    fn run_go(&self, model: &Self::Model, used: &Use, (): &(), world: &Rc<World>) {
+        (used.go)(model.start(world), world);
+    }
+
+    fn is_range_of_a_slice(&self) -> bool {
+        self.go.is_range_of_a_slice()
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Until {
+    Unasked,
+    One,
+    End,
+}
+
+pub struct OverLent {
+    pub lender: Rc<OverSource>,
+    pub until: Until,
+    pub chain: OverVariable,
+}
+
+pub struct LentModel {
+    lender: Go<Rc<World>>,
+    chain: Go<Lent<Rc<RefCell<Next>>>>,
+}
+
+impl Chain for OverLent {
+    type Resumed = Vec<Ask>;
+    type Model = LentModel;
+
+    fn rust(&self, used: &Use, resumed: &Vec<Ask>) -> String {
+        let asked = match self.until {
+            Until::Unasked => "",
+            Until::One => "i.next(); ",
+            Until::End => "for _ in i.by_ref() {} ",
+        };
+        let used = (used.rust)(&self.chain.rust);
+        let resumed = all_on("i", resumed);
+        format!("let mut i = {}; {asked}{used} {resumed}", self.lender.rust)
+    }
+
+    fn run(&self, used: &Use, resumed: &Vec<Ask>, world: &Rc<World>) {
+        let variable = Variable::from((self.lender.std)(world));
+        let given = |value| world.happens(Event::Given(value));
+        match self.until {
+            Until::Unasked => {}
+            Until::One => given(variable.values.borrow_mut().next()),
+            Until::End => {
+                for value in &mut *variable.values.borrow_mut() {
+                    given(Some(value));
+                }
+            }
+        }
+        let values = Rc::clone(&variable.values);
+        let side = Lent {
+            world: Rc::clone(world),
+            variable,
+        };
+        (used.std)((self.chain.std)(&side).values(), world);
+        let mut it = values.borrow_mut();
+        resumed.iter().for_each(|ask| (ask.std)(&mut it, world));
+    }
+
+    fn written(
+        &self,
+        used: &Use,
+        resumed: &Vec<Ask>,
+        written: &mut Written,
+    ) -> Result<LentModel, Drift> {
+        all_written(&["i"], written)?;
+        let lender = self.lender.go.as_written(written)?;
+        let asked: &[&str] = match self.until {
+            Until::Unasked => &[],
+            Until::One => &["i"],
+            Until::End => &["valuesOf", "i"],
+        };
+        all_written(asked, written)?;
+        let chain = use_written(&self.chain.go, used, written)?;
+        resumed.iter().try_for_each(|ask| {
+            all_written(ask.helper.as_slice(), written)?;
+            all_written(&["i"], written)
+        })?;
+        Ok(LentModel { lender, chain })
+    }
+
+    fn run_go(&self, model: &LentModel, used: &Use, resumed: &Vec<Ask>, world: &Rc<World>) {
+        let mut it = model.lender.start(world);
+        let given = |value| world.happens(Event::Given(value));
+        match self.until {
+            Until::Unasked => {}
+            Until::One => given(it()),
+            Until::End => values_of(&mut it, |value| given(Some(value))),
+        }
+        let variable = Rc::new(RefCell::new(it));
+        let side = Lent {
+            world: Rc::clone(world),
+            variable: Rc::clone(&variable),
+        };
+        (used.go)(model.chain.start(&side), world);
+        let mut it = variable.borrow_mut();
+        resumed.iter().for_each(|ask| (ask.go)(&mut it, world));
+    }
+
+    fn is_range_of_a_slice(&self) -> bool {
+        false
+    }
+}
+
+pub struct Program<'a, C: Chain> {
+    pub chain: &'a C,
+    pub used: &'a Use,
+    pub resumed: &'a C::Resumed,
+}
+
+impl<C: Chain> Program<'_, C> {
+    pub fn rust(&self) -> String {
+        let body = self.chain.rust(self.used, self.resumed);
+        let counts = (0..OF_STEP * OF_STEP).map(|place| format!("n{place}"));
+        let counts = counts.filter(|count| body.contains(&format!("({count})")));
+        let counts: String = counts.map(|count| format!(", {count}: usize")).collect();
+        format!(
+            "fn f(w: Vec<u8>, v: Vec<u8>, o: Vec<Option<u8>>, l: Vec<Vec<u8>>{counts}) {{ {body} }}"
+        )
+    }
+
+    pub fn run(&self, seed: u64) -> Rc<World> {
+        let world = Rc::new(World::new(seed));
+        self.chain.run(self.used, self.resumed, &world);
+        world
+    }
+
+    pub fn run_go(&self, model: &C::Model, seed: u64) -> Rc<World> {
+        let world = Rc::new(World::new(seed));
+        self.chain.run_go(model, self.used, self.resumed, &world);
+        world
+    }
+
+    pub fn written(&self, written: &mut Written) -> Result<C::Model, Drift> {
+        let model = self.chain.written(self.used, self.resumed, written)?;
+        match written.next() {
+            None => Ok(model),
+            written @ Some(_) => Err(Drift {
+                modelled: "nothing",
+                written,
+            }),
+        }
+    }
+
+    pub fn is_range_of_a_slice(&self) -> bool {
+        self.used.before == ["valuesOf"] && self.chain.is_range_of_a_slice()
+    }
+}

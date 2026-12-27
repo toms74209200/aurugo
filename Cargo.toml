@@ -14,3 +14,7 @@ unsafe_code = "forbid"
 [[example]]
 name = "random_programs"
 path = "tests/random/generate.rs"
+
+[[example]]
+name = "chains"
+path = "tests/chains/compare.rs"
