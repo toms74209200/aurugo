@@ -44,7 +44,7 @@ use crate::resolve::generics::{BoundedParameter, Context, Instance, LibraryTrait
 use crate::resolve::inference::closures::{Captured, Due, Replaced};
 use crate::resolve::inference::defaults::Defaulted;
 use crate::resolve::inference::fitting::{Fit, OpenNumbers};
-use crate::resolve::inference::matching::{Alternated, WrittenFloats};
+use crate::resolve::inference::matching::{FloatTest, Repeats};
 use crate::resolve::inference::postponed::{Assumed, Calculation, Compared, Comparison, Postponed};
 use crate::resolve::inference::references::{Bound, dereference, unboxed};
 use crate::resolve::inference::statements::{Enclosing, End, Evaluated};
@@ -282,8 +282,9 @@ struct Inference<'a> {
     changed_behind_by_closures: HashSet<LocalId>,
     moved: HashSet<LocalId>,
     outside: LocalId,
-    alternated: Option<Alternated>,
-    floats_before_guards: Vec<Vec<WrittenFloats>>,
+    repeats: Option<Repeats>,
+    float_tests: Vec<FloatTest>,
+    float_tests_of_matches: Vec<Vec<FloatTest>>,
     visible: Vec<LocalId>,
     unknowns: Unknowns<'a>,
     obligations: Vec<Obligation>,
@@ -441,8 +442,9 @@ pub(super) fn function<'a>(
         changed_behind_by_closures: HashSet::new(),
         moved: HashSet::new(),
         outside: LocalId(0),
-        alternated: None,
-        floats_before_guards: Vec::new(),
+        repeats: None,
+        float_tests: Vec::new(),
+        float_tests_of_matches: Vec::new(),
         visible,
         unknowns,
         obligations: Vec::new(),

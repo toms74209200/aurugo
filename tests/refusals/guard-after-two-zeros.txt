@@ -1,1 +1,1 @@
-line 10: unsupported: guard that can run again after a second zero `-0.0`
+line 10: unsupported: zero after a zero of the other sign at the same place `-0.0`
