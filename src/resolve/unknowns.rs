@@ -7,7 +7,7 @@ use crate::at_least_one::AtLeastOne;
 use crate::primitive::{Ability, Float, Integer};
 use crate::program::{Constraint, Effect, ParameterId, TooManyParts, TraitId, Type, TypeId};
 use crate::resolve::WrittenParameter;
-use crate::resolve::at_end::AtEnd;
+use crate::resolve::at_end::{AtEnd, AtEndOfAny};
 use crate::resolve::generics::{BoundedParameter, Of};
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -114,7 +114,15 @@ pub(crate) struct Running {
     effect: Effect,
     first: usize,
     count: usize,
-    pub(crate) asking: Asking,
+    asking: AskingId,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct AskingId(usize);
+
+enum Asked {
+    SameAs(AskingId),
+    Is(Asking),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -140,12 +148,12 @@ pub(crate) enum Fused {
     Never,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Asking {
     pub(crate) way: Way,
     pub(crate) for_each: Ran,
     pub(crate) for_skipped: Ran,
-    pub(crate) at_end: AtEnd,
+    pub(crate) at_end: AtEndOfAny,
     pub(crate) fused: Fused,
 }
 
@@ -155,7 +163,7 @@ impl From<Way> for Asking {
             way,
             for_each: Ran::Nothing,
             for_skipped: Ran::Nothing,
-            at_end: AtEnd::UNHEARD,
+            at_end: AtEnd::UNHEARD.into(),
             fused: Fused::ByType,
         }
     }
@@ -175,6 +183,7 @@ pub(crate) struct Unknowns<'a> {
     functions: usize,
     functions_if_any: HashMap<Slot, FunctionSlots>,
     run: Vec<Identity>,
+    askings: Vec<Asked>,
     pub(crate) demands: Vec<Demand>,
     pub(crate) mentions: Vec<Mention>,
 }
@@ -421,10 +430,64 @@ impl<'a> Unknowns<'a> {
             effect,
             first: self.run.len(),
             count: run.len(),
-            asking,
+            asking: self.asked(asking),
         };
         self.run.extend(run);
         Inferred::Value(Value::Iterator(item, running))
+    }
+
+    fn asked(&mut self, asking: Asking) -> AskingId {
+        self.askings.push(Asked::Is(asking));
+        AskingId(self.askings.len() - 1)
+    }
+
+    fn last_asking(&self, id: AskingId) -> (AskingId, &Asking) {
+        match &self.askings[id.0] {
+            Asked::SameAs(other) => self.last_asking(*other),
+            Asked::Is(asking) => (id, asking),
+        }
+    }
+
+    pub(crate) fn asking(&self, running: Running) -> Asking {
+        self.last_asking(running.asking).1.clone()
+    }
+
+    fn join(&mut self, first: Running, second: Running) -> Result<(), Mismatch> {
+        let [(first, asking), (second, other)] =
+            [first, second].map(|running| self.last_asking(running.asking));
+        if first == second {
+            return Ok(());
+        }
+        let Asking {
+            way,
+            for_each,
+            for_skipped,
+            at_end,
+            fused,
+        } = other.clone();
+        if (way, fused) != (asking.way, asking.fused) {
+            return Err(Mismatch);
+        }
+        let ran = [
+            (asking.for_each, for_each),
+            (asking.for_skipped, for_skipped),
+        ];
+        let asking = Asking {
+            way,
+            for_each: asking.for_each,
+            for_skipped: asking.for_skipped,
+            at_end: asking.at_end.or(&at_end),
+            fused,
+        };
+        self.askings[second.0] = Asked::SameAs(first);
+        self.askings[first.0] = Asked::Is(asking);
+        ran.into_iter().try_for_each(|ran| match ran {
+            (Ran::Nothing, Ran::Nothing) | (Ran::Closure, Ran::Closure) => Ok(()),
+            (Ran::Clone(cloned), Ran::Clone(other)) => self.link(cloned, other),
+            (Ran::Nothing, Ran::Clone(_) | Ran::Closure)
+            | (Ran::Clone(_), Ran::Nothing | Ran::Closure)
+            | (Ran::Closure, Ran::Nothing | Ran::Clone(_)) => Err(Mismatch),
+        })
     }
 
     pub(crate) fn effect(&self, ty: Inferred) -> Effect {
@@ -581,7 +644,7 @@ impl<'a> Unknowns<'a> {
                     effect: *effect,
                     first: 0,
                     count: 0,
-                    asking: Way::Stepped.into(),
+                    asking: self.asked(Way::Stepped.into()),
                 };
                 Inferred::Value(Value::Iterator(item, running))
             }
@@ -711,6 +774,13 @@ impl<'a> Unknowns<'a> {
             }
             (Inferred::Value(Value::Open(open)), ty) | (ty, Inferred::Value(Value::Open(open))) => {
                 self.assign(open, ty)
+            }
+            (
+                Inferred::Value(Value::Iterator(left, first)),
+                Inferred::Value(Value::Iterator(right, second)),
+            ) => {
+                self.join(first, second)?;
+                self.link(left, right)
             }
             (left, right) => {
                 let mut pairs = left.beside(right).ok_or(Mismatch)?.into_iter();
@@ -993,7 +1063,113 @@ impl Solution {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::error::{Error, Reason};
+    use crate::parse::parse;
+    use crate::resolve::resolve;
     use std::hash::{BuildHasher, RandomState};
+
+    #[test]
+    fn when_resolve_with_iterators_that_meet_then_returns_error_if_it_follows_for_any() {
+        let meetings = [
+            "let i = if c { A } else { B };\ni.USE;",
+            "(if c { A } else { B })\n.USE;",
+            "let i = if let Some(_) = v.first() { A } else { B };\ni.USE;",
+            "let i = match n { 1 => A, 2 => A, _ => B };\ni.USE;",
+            "let i = loop { if c { break A; } break B; };\ni.USE;",
+            "let i; if c { i = A; } else { i = B; }\ni.USE;",
+            "let mut i = A; if c { i = B; }\ni.USE;",
+            "let mut i = A; let mut j = B; let k = i; i = j; j = k;\ni.USE;",
+            "let mut i = A; let r = &mut i; *r = B;\ni.USE;",
+            "let mut i = A; let mut f = || { i = B; }; f();\ni.USE;",
+            "let i = A; let j = B; let k = if c { i } else { j };\nk.USE;",
+            "v.iter().map(|x| { if c { return A; } B })\n.map(|i| i.USE).count();",
+        ];
+        let cases = [
+            ("F.take(2)", "F.take(3)", None),
+            ("F.take(2)", "F.take(n)", Some("count")),
+            ("F.take(0)", "F.take(1)", Some("count")),
+            ("v.iter().take(2)", "v.iter().take(n)", None),
+            ("v.iter().skip(1)", "v.iter().skip(2)", None),
+        ];
+        for meeting in meetings {
+            for (first, second, name) in cases {
+                for (first, second) in [(first, second), (second, first)] {
+                    let body = meeting.replace('A', first).replace('B', second);
+                    let body = body.replace("USE", "take(2).count()");
+                    let body = body.replace('F', "v.iter().flat_map(g)");
+                    let source = format!(
+                        "fn g(x: &u8) -> Vec<u8> {{ vec![*x] }} fn f(v: &[u8], c: bool, n: usize) {{ {body} }}"
+                    );
+                    let expected = name.map(|name| {
+                        let construct =
+                            "take that may give no values over a skip, flat_map or flatten before";
+                        let name = name.to_string();
+                        let reason = Reason::Meaning { construct, name };
+                        Error { line: 2, reason }
+                    });
+                    let found = resolve(&parse(0, &source).unwrap().items.into());
+                    assert_eq!(found.err(), expected, "{body}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn when_equate_with_iterators_that_clone_then_returns_one_type_for_what_they_clone() {
+        let [unknown, known] =
+            ["a", "v"].map(|from| format!("{from}.iter().cloned().skip(1).map(h)"));
+        for (first, second) in [(&unknown, &known), (&known, &unknown)] {
+            let source = format!(
+                "fn h<T>(x: T) -> u8 {{ 1 }} fn f(v: &[u8], c: bool) {{
+                let a = Vec::new(); (if c {{ {first} }} else {{ {second} }}).count(); }}"
+            );
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
+            let mut locals = program.functions[1].locals.iter();
+            let found = locals.find(|local| local.name == "a").unwrap();
+            let byte = Rc::new(Type::Integer(Integer::U8));
+            assert_eq!(found.ty, Type::Vec(byte), "{first} {second}");
+        }
+    }
+
+    #[test]
+    fn when_equate_with_iterators_of_other_adapters_then_returns_mismatch() {
+        let cases = [
+            ("v.iter()", "v.iter().filter(|x| true)", false),
+            ("v.iter()", "v.iter().map(|x| x)", false),
+            ("v.iter().cloned()", "v.iter().map(|x| *x)", false),
+            ("v.iter().copied()", "v.iter().cloned()", false),
+            (
+                "v.iter().map_while(|x| Some(x))",
+                "v.iter().take_while(|x| true)",
+                false,
+            ),
+            (
+                "v.iter().map(|x| x)",
+                "v.iter().map(|x| x).skip(1).map(|x| x)",
+                false,
+            ),
+            ("v.iter()", "w.iter()", true),
+            ("v.iter().cloned()", "w.iter().cloned()", true),
+            (
+                "v.iter().cloned().skip(1)",
+                "w.iter().cloned().skip(2)",
+                true,
+            ),
+        ];
+        for (first, second, is_one_type) in cases {
+            for (first, second) in [(first, second), (second, first)] {
+                let source = format!(
+                    "fn f(v: &[u8], c: bool) {{ let mut w = Vec::new(); if c {{ {first} }} else {{\n{second} }}; w.push(1); }}"
+                );
+                let found = resolve(&parse(0, &source).unwrap().items.into());
+                let expected = (!is_one_type).then_some(Error {
+                    line: 2,
+                    reason: Reason::Types,
+                });
+                assert_eq!(found.err(), expected, "{first} {second}");
+            }
+        }
+    }
 
     #[test]
     fn when_equate_with_known_types_then_returns_whether_they_are_equal() {

@@ -7,7 +7,7 @@ use crate::program::{
     Adapter, AdapterAlone, AdapterWith, Consumer, ConsumerAlone, ConsumerWith, ConsumerWithTwo,
     Effect, Expr, InTurn, Kind, Seeking, Statement, Total, Walk,
 };
-use crate::resolve::at_end::{Asks, Passed};
+use crate::resolve::at_end::{Asks, AtEnd, Passed};
 use crate::resolve::inference::postponed::{Gathered, Postponed};
 use crate::resolve::inference::references::{OpenKind, is_temporary};
 use crate::resolve::inference::statements::Evaluated;
@@ -129,7 +129,6 @@ impl ByClosure {
     }
 }
 
-#[derive(Clone, Copy)]
 pub(super) struct Unasked(Asking);
 
 impl Unasked {
@@ -145,7 +144,7 @@ impl Unasked {
         let Unasked(asking) = self;
         Unasked(Asking {
             way: asking.way.min(Way::Borrowed),
-            at_end: asking.at_end.lent(),
+            at_end: asking.at_end.each(AtEnd::lent),
             ..asking
         })
     }
@@ -215,7 +214,7 @@ impl Inference<'_> {
                 let for_each = self.both(line, [asking.for_each, Ran::Clone(to)]);
                 let asking = Asking {
                     for_each,
-                    at_end: asking.at_end.mapped(),
+                    at_end: asking.at_end.each(AtEnd::mapped),
                     ..asking
                 };
                 let adapter = Adapter::Alone(AdapterAlone::Cloned);
@@ -228,7 +227,7 @@ impl Inference<'_> {
             ("enumerate", [], []) => {
                 let asking = unasked.by((line, name), Asks::InSteps)?;
                 let pair = self.pair(line, [Inferred::Value(Value::USIZE), open(item)]);
-                let at_end = asking.at_end.numbered();
+                let at_end = asking.at_end.each(AtEnd::numbered);
                 let asking = Asking { at_end, ..asking };
                 let ty = self.unknowns.iterator(line, pair, &[itself], asking);
                 let kind = match iterator.kind {
@@ -259,7 +258,7 @@ impl Inference<'_> {
                         let asking = Asking {
                             way,
                             for_skipped,
-                            at_end: asking.at_end.skipped(passed),
+                            at_end: asking.at_end.each(|at_end| at_end.skipped(passed)),
                             ..asking
                         };
                         (asking, AdapterWith::Skip)
@@ -272,7 +271,7 @@ impl Inference<'_> {
                         let way = asking.way.min(Way::Taken);
                         let asking = Asking {
                             way,
-                            at_end: asking.at_end.taken(passed),
+                            at_end: asking.at_end.each(|at_end| at_end.taken(passed)),
                             ..asking
                         };
                         (asking, AdapterWith::Take)
@@ -290,7 +289,7 @@ impl Inference<'_> {
                 let least = asking.way.min(other.asking.way);
                 let (item, way, at_end, adapter) = match name {
                     "zip" => {
-                        self.zipped(line, asking, other.asking)?;
+                        self.zipped(line, &asking, &other.asking)?;
                         let pair = self.pair(line, [item, other.item].map(open));
                         let adapter = match least {
                             Way::ByIndex => AdapterWith::ZipIndexed,
@@ -300,23 +299,24 @@ impl Inference<'_> {
                             | Way::Chained
                             | Way::Owned => AdapterWith::Zip,
                         };
-                        let at_end = asking.at_end.zipped(other.asking.at_end, least);
+                        let at_end = (asking.at_end).with(&other.asking.at_end, |left, right| {
+                            left.zipped(right, least)
+                        });
                         (pair, least, at_end, adapter)
                     }
                     _ => {
                         self.same(line_of_other, open(other.item), open(item))?;
                         let way = least.min(Way::Chained);
-                        let at_end = asking.at_end.chained(other.asking.at_end);
+                        let at_end = asking.at_end.with(&other.asking.at_end, AtEnd::chained);
                         (open(item), way, at_end, AdapterWith::Chain)
                     }
                 };
-                let sides = [asking, other.asking];
                 let asking = Asking {
                     way,
-                    for_each: self.both(line, sides.map(|side| side.for_each)),
-                    for_skipped: self.both(line, sides.map(|side| side.for_skipped)),
+                    for_each: self.both(line, [asking.for_each, other.asking.for_each]),
+                    for_skipped: self.both(line, [asking.for_skipped, other.asking.for_skipped]),
                     at_end,
-                    fused: match sides.map(|side| side.fused) {
+                    fused: match [asking.fused, other.asking.fused] {
                         [Fused::ByType, Fused::ByType] => Fused::ByType,
                         [Fused::Never, _] | [_, Fused::Never] => Fused::Never,
                     },
@@ -505,37 +505,36 @@ impl Inference<'_> {
             ByClosure::Inspect => (shown, None, given),
         };
         let function = self.function(line, function, (vec![parameter], result))?;
-        let stepped = |at_end| Asking {
-            at_end,
+        let stepped = |step: fn(AtEnd) -> AtEnd| Asking {
+            at_end: asking.at_end.each(step),
             fused: asking.fused,
             ..Asking::from(Way::Stepped)
         };
-        let at_end = asking.at_end;
         let (asking, adapter) = match by {
             ByClosure::Map | ByClosure::FlatMap => {
                 let asking = Asking {
                     for_each: Ran::Closure,
-                    at_end: at_end.mapped(),
+                    at_end: asking.at_end.each(AtEnd::mapped),
                     ..asking
                 };
                 (asking, AdapterWith::Map)
             }
-            ByClosure::Filter => (stepped(at_end.searched()), AdapterWith::Filter),
-            ByClosure::FilterMap => (stepped(at_end.searched()), AdapterWith::FilterMap),
-            ByClosure::SkipWhile => (stepped(at_end.searched()), AdapterWith::SkipWhile),
-            ByClosure::TakeWhile => (stepped(at_end.mapped()), AdapterWith::TakeWhile),
-            ByClosure::Inspect => (stepped(at_end.mapped()), AdapterWith::Inspect),
+            ByClosure::Filter => (stepped(AtEnd::searched), AdapterWith::Filter),
+            ByClosure::FilterMap => (stepped(AtEnd::searched), AdapterWith::FilterMap),
+            ByClosure::SkipWhile => (stepped(AtEnd::searched), AdapterWith::SkipWhile),
+            ByClosure::TakeWhile => (stepped(AtEnd::mapped), AdapterWith::TakeWhile),
+            ByClosure::Inspect => (stepped(AtEnd::mapped), AdapterWith::Inspect),
             ByClosure::MapWhile => {
                 let asking = Asking {
                     fused: Fused::Never,
-                    ..stepped(at_end.mapped_while())
+                    ..stepped(AtEnd::mapped_while)
                 };
                 (asking, AdapterWith::MapWhile)
             }
         };
         let made_of = [iterator.ty, function.ty];
         let adapted = Expr {
-            ty: self.unknowns.iterator(line, item, &made_of, asking),
+            ty: self.unknowns.iterator(line, item, &made_of, asking.clone()),
             kind: Kind::Adapted {
                 iterator: Box::new(iterator),
                 adapter: Adapter::With(adapter, Box::new(function)),
@@ -579,7 +578,9 @@ impl Inference<'_> {
             }
         };
         let asking = Asking {
-            at_end: at_end.flattened(in_turn, inner.at_end),
+            at_end: at_end.with(&inner.at_end, |source, inner| {
+                source.flattened(in_turn, inner)
+            }),
             fused: asking.fused,
             ..Asking::from(Way::Stepped)
         };
@@ -613,7 +614,7 @@ impl Inference<'_> {
                 return Ok(GivenInTurn {
                     in_turn: InTurn::Iterator,
                     item: Inferred::Value(Value::Open(item)),
-                    asking: running.asking,
+                    asking: self.unknowns.asking(running),
                 });
             }
             (references @ (0 | 1), Value::Vec(element) | Value::Slice(element)) => {
@@ -681,7 +682,7 @@ impl Inference<'_> {
         }
     }
 
-    fn zipped(&mut self, line: usize, left: Asking, right: Asking) -> Result<(), Error> {
+    fn zipped(&mut self, line: usize, left: &Asking, right: &Asking) -> Result<(), Error> {
         let name = match (left.way, left.way.min(right.way)) {
             (_, Way::Stepped | Way::ByIndex) => return Ok(()),
             (Way::Borrowed, _) => {
@@ -724,7 +725,7 @@ impl Inference<'_> {
         let items = self.expr(source, None)?;
         if let (_, Value::Iterator(item, running)) = self.unknowns.behind(items.ty) {
             let layers = self.unknowns.steps(items.ty).layers;
-            let unasked = Unasked::through(&layers, running.asking);
+            let unasked = Unasked::through(&layers, self.unknowns.asking(running));
             let asking = unasked.by((line, &by.text), Asks::InSteps)?;
             return Ok(Asked {
                 iterator: self.behind(items.into()),
@@ -746,7 +747,7 @@ impl Inference<'_> {
         let of = "Iterator";
         Ok(Asked {
             iterator: Expr {
-                ty: self.unknowns.iterator(line, item, &[], asking),
+                ty: self.unknowns.iterator(line, item, &[], asking.clone()),
                 kind: Kind::Iterated(Walk::Elements, Box::new(items)),
             },
             item: self.unknowns.slot(Origin { line, of }, Some(item)),
