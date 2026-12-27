@@ -1,13 +1,12 @@
 use std::collections::BTreeSet;
 use std::ffi::OsString;
-use std::fmt::Display;
 use std::path::Path;
 
 use aurugo::{Args, Found, Root};
 
 use crate::chains::Drift;
 use crate::helpers::{MIRRORED, fingerprint};
-use crate::program::{Model, Program};
+use crate::program::{Chain, Program};
 
 type Failure = Box<dyn std::error::Error>;
 
@@ -24,15 +23,11 @@ pub struct Translator {
     root: Root,
 }
 
-pub enum Verdict {
+pub enum Verdict<M> {
     Refused,
-    Accepted(Accepted),
-}
-
-pub enum Accepted {
-    WithoutHelpers,
-    With {
-        model: Model,
+    RangeOfASlice,
+    Modelled {
+        model: M,
         helpers: BTreeSet<&'static str>,
     },
 }
@@ -46,13 +41,18 @@ impl Translator {
         Ok(Translator { args, root })
     }
 
-    pub fn verdict(&self, program: &Program<'_>) -> Result<Verdict, String> {
+    pub fn verdict<C: Chain>(&self, program: &Program<'_, C>) -> Result<Verdict<C::Model>, String> {
         let rust = program.rust();
-        let drifted = |found: &dyn Display| {
-            format!("the model in tests/chains/ is not the Go that aurugo writes: {found}\n{rust}")
-        };
-        let translated = aurugo::transpile::<Failure>(&self.args, &rust, |_| Ok(None));
-        let translation = match translated {
+        let verdict = self.verdict_on(program, &rust);
+        verdict.map_err(|failure| format!("{failure}\n{rust}"))
+    }
+
+    fn verdict_on<C: Chain>(
+        &self,
+        program: &Program<'_, C>,
+        rust: &str,
+    ) -> Result<Verdict<C::Model>, String> {
+        let translation = match aurugo::transpile::<Failure>(&self.args, rust, |_| Ok(None)) {
             Ok(translation) => translation,
             Err(error) => {
                 let error = error.to_string();
@@ -60,34 +60,24 @@ impl Translator {
                 return match refusals.iter().any(|refusal| error.contains(refusal)) {
                     true => Ok(Verdict::Refused),
                     false => Err(format!(
-                        "aurugo refuses a chain for another reason than the rules on iterators have: {error}\n{rust}"
+                        "aurugo refuses a chain for another reason than the rules on iterators have: {error}"
                     )),
                 };
             }
         };
         let nothing = |_: &Path| Ok(Found::Nothing);
         let plan = translation.plan::<Failure>(&self.root, BTreeSet::new(), nothing);
-        let plan = plan.map_err(|error| drifted(&error))?;
+        let plan = plan.map_err(|error| format!("aurugo has no plan for the Go: {error}"))?;
         let own: &Path = self.args.file.as_ref();
         let (own, shared): (Vec<_>, Vec<_>) =
             (plan.written.iter()).partition(|(file, _)| AsRef::<Path>::as_ref(file) == own);
         let helpers = shared.into_iter().map(|(file, go)| {
             let file: &Path = file.as_ref();
-            let name = file.display().to_string();
-            let name = name.trim_start_matches("aurugo-").trim_end_matches(".go");
-            let code = go.split_once("package chains\n").map_or("", |(_, code)| code);
-            let found = fingerprint(code);
-            let mirrored = MIRRORED.into_iter().find(|(mirrored, _)| *mirrored == name);
-            match mirrored {
-                Some((name, expected)) if expected == found => Ok(name),
-                Some(_) | None => Err(drifted(&format!(
-                    "helpers.rs mirrors no `{name}` with the fingerprint {found:#x}. Compare the helper with its mirror before the fingerprint is changed"
-                ))),
-            }
+            helper_in(&file.display().to_string(), go)
         });
         let helpers = helpers.collect::<Result<_, String>>()?;
         let body = own.iter().find_map(|(_, go)| go.split_once("\nfunc F("));
-        let (_, body) = body.ok_or_else(|| drifted(&"it has no `func F(`"))?;
+        let (_, body) = body.ok_or("the Go that aurugo writes has no `func F(`")?;
         let names = body.split(|c: char| !c.is_ascii_alphanumeric());
         let names = names.filter_map(|name| {
             let functions = MIRRORED.iter().map(|(function, _)| *function);
@@ -95,14 +85,28 @@ impl Translator {
             functions.chain(["i"]).find(|function| *function == name)
         });
         let names: Vec<_> = names.collect();
-        if names.is_empty() {
-            return Ok(Verdict::Accepted(Accepted::WithoutHelpers));
+        if names.is_empty() && program.is_range_of_a_slice() {
+            return Ok(Verdict::RangeOfASlice);
         }
-        let model = Model::written(program, &mut names.into_iter().peekable());
+        let model = program.written(&mut names.into_iter().peekable());
         let model = model.map_err(|Drift { modelled, written }| {
             let written = written.unwrap_or("nothing");
-            drifted(&format!("it has {written} where the model has {modelled}"))
+            format!("the Go that aurugo writes has {written} where the model has {modelled}")
         })?;
-        Ok(Verdict::Accepted(Accepted::With { model, helpers }))
+        Ok(Verdict::Modelled { model, helpers })
+    }
+}
+
+fn helper_in(file: &str, go: &str) -> Result<&'static str, String> {
+    let name = file.trim_start_matches("aurugo-").trim_end_matches(".go");
+    let code = go.split_once("package chains\n");
+    let (_, code) = code.ok_or(format!("the Go in {file} is not of the package chains"))?;
+    let found = fingerprint(code);
+    let mirrored = MIRRORED.into_iter().find(|(mirrored, _)| *mirrored == name);
+    match mirrored {
+        Some((name, expected)) if expected == found => Ok(name),
+        Some(_) | None => Err(format!(
+            "helpers.rs has no `{name}` with the fingerprint {found:#x}. Compare the helper with its mirror before the fingerprint is changed"
+        )),
     }
 }

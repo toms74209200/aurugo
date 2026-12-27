@@ -135,6 +135,7 @@ pub struct Typed<T, F> {
 
 pub type Values = Typed<Value, Unfused>;
 
+#[derive(Clone)]
 pub struct Variable {
     pub values: Rc<RefCell<Values>>,
     fusing: Fusing,
