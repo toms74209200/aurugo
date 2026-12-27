@@ -243,6 +243,7 @@ fn from_end() -> Vec<Use> {
         once(rfind()),
         rfold(),
         rfold().after(next()),
+        held(vec![next_back(), next()]),
         held(vec![next_back(), any(), any(), next_back()]),
         held(vec![rfind(), rfind(), next_back()]),
         held(in_turn(next_back, next)),
