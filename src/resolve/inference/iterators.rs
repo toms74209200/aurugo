@@ -503,12 +503,11 @@ impl Inference<'_> {
                 (ty, Method::With(with, Box::new(function)))
             }
             ("rposition", [], [function]) => {
-                let unasked = self.left_by(unasked, &iterator, Order::FromEnd);
-                let (back, unasked) = self.asked_from_end((line, name), unasked)?;
-                if back.size == Size::Unknown {
-                    let reason = Reason::Types;
-                    return Err(Error { line, reason });
-                }
+                let Unasked { asking, running } = self.left_by(unasked, &iterator, Order::FromEnd);
+                let from_end = asking.from_end.counted();
+                let asking = Asking { from_end, ..asking };
+                let counted = Unasked { asking, running };
+                let (_, unasked) = self.asked_from_end((line, name), counted)?;
                 unasked.by((line, name), Asks::AtOnce)?;
                 let (ty, function) = self.sought((line, Seeking::Position), item, function)?;
                 (
