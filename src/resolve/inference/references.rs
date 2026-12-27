@@ -61,7 +61,7 @@ pub(super) fn unboxed(inside: Slot, operand: OpenExpr) -> OpenExpr {
     }
 }
 
-fn is_temporary(expr: &OpenExpr) -> bool {
+pub(super) fn is_temporary(expr: &OpenExpr) -> bool {
     match &expr.kind {
         Kind::Dereference(operand) => matches!(operand.kind, Kind::MutableBorrow(Lent::Value(_))),
         Kind::Local(_) => false,

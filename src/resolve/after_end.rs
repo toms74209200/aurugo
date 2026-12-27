@@ -44,11 +44,10 @@ impl AfterEnd {
 
     pub(crate) fn searched(self) -> Self {
         match self {
-            AfterEnd::Counted => AfterEnd::Unequal,
+            AfterEnd::Shortened | AfterEnd::Counted => AfterEnd::Unequal,
             AfterEnd::Unheard
             | AfterEnd::Silent
             | AfterEnd::Runs
-            | AfterEnd::Shortened
             | AfterEnd::Goes
             | AfterEnd::Numbered
             | AfterEnd::Unequal => self.mapped(),
@@ -70,12 +69,10 @@ impl AfterEnd {
 
     pub(crate) fn skipped(self) -> Self {
         match self {
-            AfterEnd::Goes | AfterEnd::Numbered | AfterEnd::Counted => AfterEnd::Unequal,
-            AfterEnd::Unheard
-            | AfterEnd::Silent
-            | AfterEnd::Runs
-            | AfterEnd::Shortened
-            | AfterEnd::Unequal => self,
+            AfterEnd::Shortened | AfterEnd::Goes | AfterEnd::Numbered | AfterEnd::Counted => {
+                AfterEnd::Unequal
+            }
+            AfterEnd::Unheard | AfterEnd::Silent | AfterEnd::Runs | AfterEnd::Unequal => self,
         }
     }
 
@@ -114,34 +111,57 @@ impl AfterEnd {
         }
     }
 
-    pub(crate) fn refused_by(self, method: &str) -> Option<&'static str> {
+    fn refused_again(self) -> Option<&'static str> {
         match self {
-            AfterEnd::Unequal => (method == "next")
-                .then_some("skip or take over map_while that is asked after its end by"),
-            AfterEnd::Shortened => ["filter_map", "skip_while"]
-                .contains(&method)
-                .then_some("take over a zip before"),
-            AfterEnd::Unheard
-            | AfterEnd::Silent
-            | AfterEnd::Runs
-            | AfterEnd::Goes
-            | AfterEnd::Numbered
-            | AfterEnd::Counted => None,
-        }
-    }
-
-    pub(crate) fn refused_when_borrowed_by(self, method: &str) -> Option<&'static str> {
-        match self {
-            AfterEnd::Unequal => Some("&mut of a skip or take over map_while before"),
-            AfterEnd::Numbered | AfterEnd::Counted => {
-                let is_asked_in_steps = ["next", "collect", "for"].contains(&method);
-                (!is_asked_in_steps).then_some("&mut of a take or enumerate over map_while before")
+            AfterEnd::Unequal => {
+                Some("skip or take over a zip or map_while that is asked after its end by")
             }
             AfterEnd::Unheard
             | AfterEnd::Silent
             | AfterEnd::Runs
             | AfterEnd::Shortened
-            | AfterEnd::Goes => self.refused_by(method),
+            | AfterEnd::Goes
+            | AfterEnd::Numbered
+            | AfterEnd::Counted => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum Lender {
+    Alike,
+    Counting,
+    Unequal,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum Asks {
+    InSteps,
+    Again,
+    AtOnce,
+}
+
+impl Lender {
+    pub(crate) fn of(after: AfterEnd) -> Self {
+        match after {
+            AfterEnd::Unheard | AfterEnd::Silent | AfterEnd::Runs | AfterEnd::Goes => Lender::Alike,
+            AfterEnd::Shortened | AfterEnd::Numbered | AfterEnd::Counted => Lender::Counting,
+            AfterEnd::Unequal => Lender::Unequal,
+        }
+    }
+
+    pub(crate) fn refused(self, after: AfterEnd, asks: Asks) -> Option<&'static str> {
+        match (self, asks) {
+            (Lender::Unequal, Asks::InSteps | Asks::Again | Asks::AtOnce) => {
+                Some("&mut of a skip or take over a zip or map_while before")
+            }
+            (Lender::Counting, Asks::AtOnce) => {
+                Some("&mut of a take or enumerate over a zip or map_while before")
+            }
+            (Lender::Alike | Lender::Counting, Asks::Again) => after.refused_again(),
+            (Lender::Alike | Lender::Counting, Asks::InSteps) | (Lender::Alike, Asks::AtOnce) => {
+                None
+            }
         }
     }
 }
@@ -155,7 +175,7 @@ mod tests {
     #[test]
     fn when_resolve_with_next_after_the_end_of_map_while_then_returns_error_if_rust_counts_otherwise()
      {
-        let unequal = Some("skip or take over map_while that is asked after its end by");
+        let unequal = Some("skip or take over a zip or map_while that is asked after its end by");
         let cases = [
             ("w", None),
             ("w.map(|x| x)", None),
@@ -236,18 +256,25 @@ mod tests {
             "w.take(2).filter(|x| true).sum::<u8>();",
             "for a in w.enumerate().skip(1) {}",
             "v.clone().into_iter().chain(w.skip(1).copied()).sum::<u8>();",
+            "w.skip(1).next();",
+            "z.take(2).filter_map(|x| Some(x)).collect::<Vec<_>>();",
+            "z.take(2).inspect(|x| {}).filter(|x| true).map(|(x, _)| *x).sum::<u8>();",
+            "for a in z.take(2).skip(1) {}",
+            "z.take(2).skip_while(|x| true).next();",
         ];
         for body in cases {
-            let source =
-                format!("fn f(v: Vec<u8>) {{ let w = v.iter().map_while(|x| Some(x)); {body} }}");
+            let source = format!(
+                "fn f(v: Vec<u8>, s: &str) {{ let w = v.iter().map_while(|x| Some(x)); let z = v.iter().map(|x| x).zip(s.chars()); {body} }}"
+            );
             let found = resolve(&parse(0, &source).unwrap().items.into());
             assert_eq!(found.err(), None, "{body}");
         }
     }
 
     #[test]
-    fn when_resolve_with_search_in_a_take_over_zip_then_returns_error_if_rust_counts_otherwise() {
-        let refused = Some("take over a zip before");
+    fn when_resolve_with_next_after_the_end_of_a_take_over_zip_then_returns_error_if_rust_counts_otherwise()
+     {
+        let refused = Some("skip or take over a zip or map_while that is asked after its end by");
         let cases = [
             ("Z", None),
             ("Z.enumerate().skip(1)", None),
@@ -266,6 +293,7 @@ mod tests {
             ("Z.take(2).skip(1)", refused),
             ("Z.take(2).enumerate()", refused),
             ("Z.take(2).flat_map(|x| &v)", refused),
+            ("Z.take(2).take_while(|x| true)", refused),
             ("Z.take(2).filter(|x| true)", refused),
             ("Z.take(2).zip(s.chars()).take(1)", refused),
             ("v.iter().zip(Z).take(1)", refused),
@@ -278,16 +306,21 @@ mod tests {
             ("v.iter().cloned().zip(s.chars()).take(2)", refused),
             ("(&mut i).zip(s.chars()).take(2)", refused),
         ];
-        for method in ["filter_map(|x| Some(x))", "skip_while(|x| true)"] {
-            let name = method.split('(').next().unwrap();
+        let methods = [
+            "filter(|x| true)",
+            "filter_map(|x| Some(x))",
+            "skip_while(|x| true)",
+            "skip(1)",
+        ];
+        for method in methods {
             for (chain, refused) in cases {
                 let zip = "v.iter().map(|x| x).zip(s.chars())";
                 let chain = chain.replace('Z', zip);
                 let source = format!(
-                    "fn f(v: Vec<u8>, s: &str) {{ let mut i = v.iter(); {chain}\n.{method}; }}"
+                    "fn f(v: Vec<u8>, s: &str) {{ let mut i = v.iter(); let mut a = {chain}.{method};\na.next(); }}"
                 );
                 let expected = refused.map(|construct| {
-                    let name = name.to_string();
+                    let name = "next".to_string();
                     let reason = Reason::Meaning { construct, name };
                     Error { line: 2, reason }
                 });
@@ -298,13 +331,14 @@ mod tests {
     }
 
     #[test]
-    fn when_resolve_with_borrowed_iterator_over_map_while_then_returns_error_if_rust_counts_otherwise()
-     {
-        let counted = "&mut of a take or enumerate over map_while before";
-        let unequal = "&mut of a skip or take over map_while before";
+    fn when_resolve_with_borrowed_iterator_then_returns_error_if_rust_counts_otherwise() {
+        let counting = "&mut of a take or enumerate over a zip or map_while before";
+        let unequal = "&mut of a skip or take over a zip or map_while before";
+        let again = "skip or take over a zip or map_while that is asked after its end by";
         let cases = [
             ("w", "(&mut i)\n.filter(|x| true);", None),
             ("w", "(&mut i)\n.sum::<u8>();", None),
+            ("z", "(&mut i)\n.map(|(x, _)| *x).sum::<u8>();", None),
             ("w.enumerate().map(|x| x)", "(&mut i)\n.skip(1);", None),
             ("w.take(2)", "(&mut i)\n.next();", None),
             ("w.take(2)", "(&mut i)\n.collect::<Vec<_>>();", None),
@@ -312,23 +346,84 @@ mod tests {
             ("w.take(2)", "i.map(|x| x)\n.sum::<u8>();", None),
             (
                 "w.take(2)",
-                "(&mut i)\n.map(|x| x);",
-                Some((counted, "map")),
+                "let mut b = i.by_ref().map(|x| x); b\n.next();",
+                None,
+            ),
+            ("w.take(2)", "v.iter().chain(&mut i)\n.next();", None),
+            (
+                "z.take(2)",
+                "for a in i.by_ref().take_while(|x| true).inspect(|x| {})\n{}",
+                None,
+            ),
+            (
+                "z.take(2)",
+                "i.by_ref().zip(s.chars()).map(|((x, _), _)| *x)\n.sum::<u8>();",
+                None,
             ),
             (
                 "w.take(2)",
                 "(&mut i)\n.sum::<u8>();",
-                Some((counted, "sum")),
+                Some((counting, "sum")),
             ),
             (
                 "w.take(2)",
-                "v.iter()\n.chain(&mut i);",
-                Some((counted, "chain")),
+                "(&mut i).map(|x| x)\n.sum::<u8>();",
+                Some((counting, "sum")),
+            ),
+            (
+                "w.take(2)",
+                "v.iter().chain(&mut i)\n.sum::<u8>();",
+                Some((counting, "sum")),
+            ),
+            (
+                "w.take(2)",
+                "i.by_ref().chain(&v)\n.sum::<u8>();",
+                Some((counting, "sum")),
+            ),
+            (
+                "z.take(4).flat_map(|p| Some(*p.0))",
+                "i.by_ref()\n.sum::<u8>();",
+                Some((counting, "sum")),
+            ),
+            (
+                "z.take(4)",
+                "i.by_ref().take_while(|_| true).map(|p| *p.0)\n.sum::<u8>();",
+                Some((counting, "sum")),
+            ),
+            (
+                "z.take(4)",
+                "i.by_ref().flat_map(|p| Some(*p.0))\n.sum::<u8>();",
+                Some((counting, "sum")),
+            ),
+            (
+                "z.take(2)",
+                "let mut b = i.by_ref().inspect(|_| {}); (&mut b)\n.filter(|_| true);",
+                Some((counting, "filter")),
+            ),
+            (
+                "z.take(2)",
+                "i.by_ref()\n.filter_map(|x| Some(x));",
+                Some((counting, "filter_map")),
+            ),
+            (
+                "z.take(2)",
+                "i.by_ref()\n.skip_while(|_| true);",
+                Some((counting, "skip_while")),
             ),
             (
                 "w.enumerate()",
                 "(&mut i)\n.skip(1);",
-                Some((counted, "skip")),
+                Some((counting, "skip")),
+            ),
+            (
+                "w",
+                "let mut b = i.by_ref().skip(1); b\n.next();",
+                Some((again, "next")),
+            ),
+            (
+                "z",
+                "let mut b = i.by_ref().take(2).filter(|_| true); b\n.next();",
+                Some((again, "next")),
             ),
             ("w.skip(1)", "(&mut i)\n.next();", Some((unequal, "next"))),
             (
@@ -336,11 +431,16 @@ mod tests {
                 "(&mut i)\n.collect::<Vec<_>>();",
                 Some((unequal, "collect")),
             ),
+            (
+                "z.take(2).skip(1)",
+                "v.iter()\n.zip(&mut i);",
+                Some((unequal, "zip")),
+            ),
             ("w.skip(1)", "for a in\n&mut i {}", Some((unequal, "for"))),
         ];
         for (chain, body, refused) in cases {
             let source = format!(
-                "fn f(v: Vec<u8>) {{ let w = v.iter().map_while(|x| Some(x)); let mut i = {chain}; {body} }}"
+                "fn f(v: Vec<u8>, s: &str) {{ let w = v.iter().map_while(|x| Some(x)); let z = v.iter().map(|x| x).zip(s.chars()); let mut i = {chain}; {body} }}"
             );
             let expected = refused.map(|(construct, name)| {
                 let name = name.to_string();

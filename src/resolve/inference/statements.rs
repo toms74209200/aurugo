@@ -10,10 +10,12 @@ use crate::program::{
     Block, Call, Callee, Change, Control, Expr, Kind, Lent, Let, LocalId, Lookup, LoopForm, LoopId,
     PartOf, Parts, Pattern, Place, Root, Statement, Step, StoredField, Taking, Walk,
 };
+use crate::resolve::after_end::Asks;
 use crate::resolve::constants::values::Initializer;
 use crate::resolve::constants::{DeclaredConstant, Initialized};
 use crate::resolve::inference::closures::Due;
 use crate::resolve::inference::conditions::Tested;
+use crate::resolve::inference::iterators::Unasked;
 use crate::resolve::inference::matching::{Matched, Whole, in_order};
 use crate::resolve::inference::references::OpenPlace;
 use crate::resolve::inference::unsettled::Unsettled;
@@ -576,7 +578,8 @@ impl<'a> Inference<'a> {
             return Ok((LoopForm::Each { parts, items }, taken_apart));
         };
         let layers = self.unknowns.steps(items.ty).layers;
-        self.asked_by((line, "for"), running.asking, &layers)?;
+        let unasked = Unasked::through(&layers, running.asking);
+        unasked.by((line, "for"), Asks::InSteps)?;
         let iterator = self.behind(items.into());
         let outside = self.visible.len();
         let item = Some(Inferred::Value(Value::Open(item)));

@@ -13,7 +13,7 @@ use crate::program::{
 };
 use crate::resolve::generics::LibraryTrait;
 use crate::resolve::inference::fitting::Fit;
-use crate::resolve::inference::iterators::Asked;
+use crate::resolve::inference::iterators::Unasked;
 use crate::resolve::inference::postponed::Postponed;
 use crate::resolve::inference::references::{Holding, OpenKind, kept};
 use crate::resolve::inference::statements::{End, Evaluated};
@@ -278,13 +278,10 @@ impl<'a> Inference<'a> {
                 return Err(unsupported("method of a value without a known type"));
             }
             (Value::Iterator(item, running), _, _) => {
-                let asking = self.asked_by((line, name), running.asking, &layers)?;
-                let iterator = Asked {
-                    iterator: receiver,
-                    item,
-                    asking,
-                };
-                let called = self.method_of_iterator(method, iterator, arguments, expected)?;
+                let unasked = Unasked::through(&layers, running.asking);
+                let iterator = (receiver, item);
+                let called =
+                    self.method_of_iterator(method, iterator, unasked, arguments, expected)?;
                 return Ok(called.into());
             }
             (_, "clone", []) => return Ok(self.cloned(line, receiver).into()),
