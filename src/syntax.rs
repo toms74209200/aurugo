@@ -421,6 +421,11 @@ pub(crate) enum Kind {
         left: Box<Expr>,
         right: Box<Expr>,
     },
+    Range {
+        start: Box<Expr>,
+        limit: Limit,
+        end: Box<Expr>,
+    },
     Path {
         path: Path,
         fields: Fields<Expr, (Name, Expr)>,
@@ -529,18 +534,8 @@ pub(crate) enum LoopForm {
     While(Box<AtLeastOne<Condition>>),
     For {
         pattern: Box<AtLeastOne<Pattern>>,
-        over: Over,
+        over: Box<Expr>,
     },
-}
-
-#[derive(Debug, PartialEq)]
-pub(crate) enum Over {
-    Range {
-        start: Box<Expr>,
-        limit: Limit,
-        end: Box<Expr>,
-    },
-    Items(Box<Expr>),
 }
 
 #[derive(Debug, PartialEq)]

@@ -518,19 +518,9 @@ impl<'a> Inference<'a> {
                 };
                 (form, bound)
             }
-            syntax::LoopForm::For {
-                pattern,
-                over: syntax::Over::Items(items),
-            } => {
-                let line = items.line;
-                let items = self.expr(items, None)?;
-                self.loops.push(enclosing(End::Unit));
-                self.over(line, items, pattern)?
-            }
-            syntax::LoopForm::For {
-                pattern,
-                over: syntax::Over::Range { start, limit, end },
-            } => {
+            syntax::LoopForm::For { pattern, over }
+                if let syntax::Kind::Range { start, limit, end } = &over.kind =>
+            {
                 let (first, last) = (self.expr(start, None)?, self.expr(end, None)?);
                 self.coerce(end.line, last.ty, first.ty)?;
                 let (0, Value::Integer(_) | Value::OpenInteger(_) | Value::Char) =
@@ -550,6 +540,11 @@ impl<'a> Inference<'a> {
                     end: Box::new(last),
                 };
                 (form, taken_apart.into_iter().collect())
+            }
+            syntax::LoopForm::For { pattern, over } => {
+                let items = self.expr(over, None)?;
+                self.loops.push(enclosing(End::Unit));
+                self.over(over.line, items, pattern)?
             }
         };
         let line = body.value.as_ref().map_or(line, |value| value.line);
@@ -1816,6 +1811,30 @@ mod tests {
         let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
         let found = format!("{:?}", program.functions[0].body);
         assert!(found.contains(&format!("{:?}", LoopId(0))), "{found}");
+    }
+
+    #[test]
+    fn when_evaluated_with_range_then_returns_error_with_its_line() {
+        let cases = [
+            ("let b =\n0..3;", ".."),
+            ("let b =\n0..=a;", "..="),
+            ("g(\n0..a);", ".."),
+            ("(\n0..a).map(|b| b);", ".."),
+            ("for b in &(\n0..a) {}", ".."),
+            ("for b in (\n0..a).step_by(2) {}", ".."),
+            ("for b in (\n0..a).rev().map(|b| b) {}", ".."),
+            ("for b in (\n0..a).rev().rev() {}", ".."),
+            ("for b in (\n0..a).rev().step_by(2) {}", ".."),
+        ];
+        for (body, name) in cases {
+            let source = format!("fn g(a: u8) {{}} fn f(a: u8) {{ {body} }}");
+            let construct = "range as a value";
+            let name = name.to_string();
+            let reason = Reason::Meaning { construct, name };
+            let expected = Err(Error { line: 2, reason });
+            let found = resolve(&parse(0, &source).unwrap().items.into());
+            assert_eq!(found, expected, "{body}");
+        }
     }
 
     #[test]

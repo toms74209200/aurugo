@@ -40,9 +40,9 @@ mod tests {
         Closure, ClosureParameter, Condition, Constant, Content, Definition, Elements, Expr, Field,
         Fields, Float, Function, FunctionType, Generics, Imported, Init, Kind, Let, Listed,
         Literal, LoopForm, Macro, Matched, Message, Module, ModuleBody, ModuleItems, Name,
-        NamedType, Number, Object, Over, Parameter, ParameterType, Path, PathOwner, Pattern,
-        PatternForm, Piece, QualifiedName, RangeEnd, Receiver, Segment, Signature, Statement, Type,
-        Use, Variant, VariantForm, Visibility, Visible,
+        NamedType, Number, Object, Parameter, ParameterType, Path, PathOwner, Pattern, PatternForm,
+        Piece, QualifiedName, RangeEnd, Receiver, Segment, Signature, Statement, Type, Use,
+        Variant, VariantForm, Visibility, Visible,
     };
     use std::hash::{BuildHasher, RandomState};
 
@@ -386,6 +386,11 @@ mod tests {
             ("fn f() { for (a b) in b {} }", "b", ")"),
             ("fn f() { for a in b as {} }", "{", "a type"),
             ("fn f() { for a in b.. {} }", "{", "the end of the range"),
+            ("fn f() { for a in b..; {} }", ";", "the end of the range"),
+            ("fn f() { for a in (b..) {} }", ")", "the end of the range"),
+            ("fn f() { match a.. {} }", "{", "the end of the range"),
+            ("fn f() { let a = b..=; }", ";", "the end of the range"),
+            ("fn f() { a..b..c }", "..", "}"),
             ("fn f() { for a in S { a: 1 }..b {} }", ":", "}"),
             ("fn f() -> bool { if a { true } else }", "}", "{"),
             ("fn f() -> bool { a", "end of file", "}"),
@@ -802,11 +807,14 @@ mod tests {
             };
             let form = LoopForm::For {
                 pattern,
-                over: Over::Range {
-                    start: bound("b"),
-                    limit,
-                    end: bound("c"),
-                },
+                over: Box::new(Expr {
+                    line: 1,
+                    kind: Kind::Range {
+                        start: bound("b"),
+                        limit,
+                        end: bound("c"),
+                    },
+                }),
             };
             let body = Block {
                 constants: Vec::new(),
@@ -818,6 +826,33 @@ mod tests {
             let kind = Kind::Loop { label, form, body };
             let expected = Some(Box::new(Expr { line: 1, kind }));
             assert_eq!(file.items.functions[0].item.body.value, expected, "{text}");
+        }
+    }
+
+    #[test]
+    fn when_parse_with_range_as_value_then_returns_it_as_with_parentheses() {
+        let cases = [
+            ("let a = b..c;", "let a = (b..c);"),
+            ("let a = b + 1..=c - 1;", "let a = ((b + 1)..=(c - 1));"),
+            ("a = b || c..d || e;", "a = ((b || c)..(d || e));"),
+            ("a..{ b }", "a..({ b })"),
+            ("{ a } b..c", "{ a } (b..c)"),
+            ("return a..b", "return (a..b)"),
+            ("|a| a..b", "|a| (a..b)"),
+            ("a(b..c, d)", "a((b..c), d)"),
+            ("S { a: b..c }", "S { a: (b..c) }"),
+            ("match a..b { _ => c..d }", "match (a..b) { _ => (c..d) }"),
+            ("for a in b..c {}", "for a in (b..c) {}"),
+            ("for a in b..=c {}", "for a in ((((b))..=((c)))) {}"),
+            (
+                "for a in ( b /* the start */ .. c ).rev() {}",
+                "for a in ((b..c).rev()) {}",
+            ),
+        ];
+        for (written, grouped) in cases {
+            let [written, grouped] =
+                [written, grouped].map(|text| parse(0, &format!("fn f() {{ {text} }}")).unwrap());
+            assert_eq!(written, grouped);
         }
     }
 
@@ -3670,7 +3705,7 @@ mod tests {
         for (written, pattern) in cases {
             let file = parse(0, &format!("fn f() {{ for {written} in c {{}} }}")).unwrap();
             let kind = Kind::Local("c".to_string());
-            let over = Over::Items(Box::new(Expr { line: 1, kind }));
+            let over = Box::new(Expr { line: 1, kind });
             let form = LoopForm::For { pattern, over };
             let body = Block {
                 constants: Vec::new(),
