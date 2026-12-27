@@ -683,6 +683,11 @@ mod tests {
                 "v.iter().map(|x| x).zip(F.skip(1)).map(|p| p.0)\n.sum::<u8>()",
                 None,
             ),
+            ("F.skip(1).zip(v).map(|p| p.0)\n.sum::<u8>()", None),
+            (
+                "vec![v].iter().flatten().zip(s.chars()).flat_map(|x| vec![x.0]).skip(1)\n.sum::<u8>()",
+                by_fold,
+            ),
             ("Z.map(|x| x.0)\n.skip(1).sum::<u8>()", None),
             ("Z.flat_map(|x| Some(x.0))\n.skip(1).sum::<u8>()", None),
             ("w.flat_map(|x| vec![1])\n.skip(1).sum::<u8>()", None),
