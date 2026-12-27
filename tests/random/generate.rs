@@ -1184,10 +1184,21 @@ enum Runs {
     ClosureBeforeSkip,
 }
 
+#[derive(Clone, Copy, PartialEq, PartialOrd)]
+enum AfterEnd {
+    Quiet,
+    Runs,
+    Shortened,
+    Goes,
+    Counted,
+    Unequal,
+}
+
 struct Joined {
     source: String,
     asked: Asked,
     runs: Runs,
+    after: AfterEnd,
     counters: Vec<usize>,
 }
 
@@ -1197,6 +1208,7 @@ impl Joined {
             source: source.into(),
             asked,
             runs: Runs::Nothing,
+            after: AfterEnd::Quiet,
             counters: Vec::new(),
         }
     }
@@ -1219,7 +1231,54 @@ impl Joined {
         Joined { asked, ..self }.with(method)
     }
 
+    fn searched(self, method: &str) -> Self {
+        match self.after {
+            AfterEnd::Quiet | AfterEnd::Runs | AfterEnd::Goes => self.filtered(method),
+            AfterEnd::Shortened => self,
+            AfterEnd::Counted | AfterEnd::Unequal => {
+                let after = AfterEnd::Unequal;
+                Joined { after, ..self }.filtered(method)
+            }
+        }
+    }
+
+    fn mapped_while(self, method: &str) -> Self {
+        let after = match self.after {
+            AfterEnd::Quiet | AfterEnd::Runs | AfterEnd::Goes => AfterEnd::Goes,
+            AfterEnd::Shortened | AfterEnd::Counted => AfterEnd::Counted,
+            AfterEnd::Unequal => AfterEnd::Unequal,
+        };
+        Joined { after, ..self }.filtered(method)
+    }
+
+    fn numbered(self) -> Self {
+        let after = match self.after {
+            AfterEnd::Goes => AfterEnd::Counted,
+            _ => self.after,
+        };
+        Joined { after, ..self }.with(".enumerate()")
+    }
+
+    fn flattened(self, method: &str) -> Self {
+        let after = match self.after {
+            AfterEnd::Goes | AfterEnd::Counted | AfterEnd::Unequal => AfterEnd::Quiet,
+            AfterEnd::Quiet | AfterEnd::Runs | AfterEnd::Shortened => self.after,
+        };
+        Joined { after, ..self }.filtered(method)
+    }
+
+    fn borrowed(self) -> Self {
+        match self.after {
+            AfterEnd::Counted | AfterEnd::Unequal => self.flattened(".flat_map(|item| Some(item))"),
+            AfterEnd::Quiet | AfterEnd::Runs | AfterEnd::Shortened | AfterEnd::Goes => self,
+        }
+    }
+
     fn skipped(self, count: &str) -> Self {
+        let after = match self.after {
+            AfterEnd::Goes | AfterEnd::Counted => AfterEnd::Unequal,
+            _ => self.after,
+        };
         let runs = match self.runs {
             Runs::Nothing => Runs::Nothing,
             Runs::Closure | Runs::ClosureBeforeSkip => Runs::ClosureBeforeSkip,
@@ -1231,6 +1290,7 @@ impl Joined {
         Joined {
             runs,
             asked,
+            after,
             ..self
         }
         .with(&format!(".skip({count})"))
@@ -1242,7 +1302,17 @@ impl Joined {
             Asked::InSteps => Asked::InSteps,
             Asked::ByLength | Asked::ByIndexOfOwned | Asked::ByIndex => Asked::ByLength,
         };
-        Joined { asked, ..taken }.with(&format!(".take({count})"))
+        let after = match taken.after {
+            AfterEnd::Runs => AfterEnd::Shortened,
+            AfterEnd::Goes => AfterEnd::Counted,
+            _ => taken.after,
+        };
+        Joined {
+            asked,
+            after,
+            ..taken
+        }
+        .with(&format!(".take({count})"))
     }
 
     fn collected(self) -> Self {
@@ -1257,7 +1327,7 @@ impl Joined {
         }
     }
 
-    fn beside(self, method: &str, other: Joined, asked: Asked) -> Self {
+    fn beside(self, method: &str, other: Joined, (asked, after): (Asked, AfterEnd)) -> Self {
         let runs = match self.runs > other.runs {
             true => self.runs,
             false => other.runs,
@@ -1266,6 +1336,7 @@ impl Joined {
             source: format!("{}.{method}({})", self.source, other.source),
             asked,
             runs,
+            after,
             counters: [self.counters, other.counters].concat(),
         }
     }
@@ -1282,18 +1353,36 @@ impl Joined {
             Asked::InSteps => Asked::InSteps,
             Asked::ByLength | Asked::ByIndexOfOwned | Asked::ByIndex => Asked::ByLength,
         };
-        self.beside("chain", other, asked)
+        let after = match self.after {
+            AfterEnd::Unequal => AfterEnd::Unequal,
+            _ => other.after,
+        };
+        self.beside("chain", other, (asked, after))
     }
 
     fn zip(self, other: Joined) -> Self {
         let asked = self.least(&other);
+        let last = match self.after > other.after {
+            true => self.after,
+            false => other.after,
+        };
+        let after = match (last, asked) {
+            (AfterEnd::Unequal, _) => AfterEnd::Unequal,
+            (AfterEnd::Goes | AfterEnd::Counted, _) => AfterEnd::Goes,
+            (AfterEnd::Runs | AfterEnd::Shortened, _) | (_, Asked::InSteps) => AfterEnd::Runs,
+            (AfterEnd::Quiet, _) => AfterEnd::Quiet,
+        };
         let is_seen = self.runs != Runs::Nothing || other.runs == Runs::ClosureBeforeSkip;
         match asked {
             Asked::ByLength | Asked::ByIndexOfOwned if is_seen => {
                 let left = self.filtered(".filter(|_| true)");
-                left.beside("zip", other, Asked::InSteps)
+                let after = match after {
+                    AfterEnd::Quiet => AfterEnd::Runs,
+                    _ => after,
+                };
+                left.beside("zip", other, (Asked::InSteps, after))
             }
-            _ => self.beside("zip", other, asked),
+            _ => self.beside("zip", other, (asked, after)),
         }
     }
 }
@@ -4298,7 +4387,7 @@ impl Generator {
             4 => Joined::new("text.bytes()", Asked::ByIndex),
             _ => Joined::new(format!("{vector}.iter().copied()"), Asked::ByIndex),
         };
-        let traced = match self.below(7) {
+        let traced = match self.below(12) {
             0 | 1 => source.mapped(&format!(".map(|item| trace_u8({call}, item))")),
             2 => source.mapped(&format!(".map(|item| 90 / trace_u8({call}, item / 3))")),
             3 => {
@@ -4310,6 +4399,27 @@ impl Generator {
             }
             4 => source.filtered(&format!(
                 ".filter(|item| trace_bool({call}, *item % 3 != 0))"
+            )),
+            5 => source.searched(&format!(
+                ".filter_map(|item| if item % 5 == 0 {{ None }} else {{ Some(90 / trace_u8({call}, item / 3)) }})"
+            )),
+            6 => source.searched(&format!(
+                ".skip_while(|&item| 90 / trace_u8({call}, item / 3) > 2)"
+            )),
+            7 => {
+                let method = match self.below(2) {
+                    0 => ".take_while(|item| 90 / trace_u8(CALL, *item / 3) < 45)",
+                    _ => ".inspect(|item| { seenCALL += 1; trace_u8(CALL, 90 / (*item / 2)); })",
+                };
+                let source = source.filtered(&method.replace("CALL", &call.to_string()));
+                let counters = match method.contains("seen") {
+                    true => vec![call],
+                    false => Vec::new(),
+                };
+                Joined { counters, ..source }
+            }
+            8 => source.mapped_while(&format!(
+                ".map_while(|item| if trace_u8({call}, item) % 5 == 0 {{ None }} else {{ Some(item / 2) }})"
             )),
             _ => source,
         };
@@ -4347,8 +4457,9 @@ impl Generator {
         (0..self.below(depth + 2)).fold(source, |source, _| {
             self.calls += 1;
             let call = self.calls;
-            match self.below(8) {
-                0 => source.with(".enumerate()"),
+            let asks = format!("trace_owned({call}, format!(\"{{item:?}}\")).len()");
+            match self.below(15) {
+                0 => source.numbered(),
                 1 => self.limited(source),
                 2 => source.filtered(&format!(
                     ".filter(|item| trace_owned({call}, format!(\"{{item:?}}\")).len() % 4 != 0)"
@@ -4357,8 +4468,26 @@ impl Generator {
                     ".map(|item| (trace_owned({call}, format!(\"{{item:?}}\")).len(), item))"
                 )),
                 4 => source
-                    .with(".enumerate()")
+                    .numbered()
                     .mapped(".map(|(place, item)| (item, place + 1))"),
+                5 => source.searched(&format!(
+                    ".filter_map(|item| if {asks} % 4 == 0 {{ None }} else {{ Some(item) }})"
+                )),
+                6 => source.searched(&format!(".skip_while(|item| {asks} % 3 != 0)")),
+                7 => source.filtered(&format!(".take_while(|item| {asks} % 6 != 0)")),
+                8 => source.mapped_while(&format!(
+                    ".map_while(|item| if {asks} % 5 == 0 {{ None }} else {{ Some(item) }})"
+                )),
+                9 => source.filtered(&format!(".inspect(|item| {{ {asks}; }})")),
+                10 | 11 => {
+                    let given = self.given_in_turn();
+                    let method = match self.below(2) {
+                        0 => ".flat_map(MAKE)",
+                        _ => ".map(MAKE).flatten()",
+                    };
+                    let make = format!("|item| {{ let more = {asks}; {given} }}");
+                    source.flattened(&method.replace("MAKE", &make))
+                }
                 _ => {
                     let vector = match self.below(5) {
                         0 => Joined::new("&second", Asked::ByIndex),
@@ -4378,6 +4507,24 @@ impl Generator {
                 }
             }
         })
+    }
+
+    fn given_in_turn(&mut self) -> String {
+        self.calls += 2;
+        let (first, second) = (self.calls - 1, self.calls);
+        let given = self.one_of(&[
+            "vec![more, more / 2]",
+            "&third[more % third.len()..]",
+            "text.chars().take(3)",
+            "if more % 3 == 0 { None } else { Some(item) }",
+            "third.first()",
+            "third.iter().take(3).map(move |inner| trace_u8(FIRST, *inner / 2) as usize + more)",
+            "third.iter().map(move |inner| 90 / trace_u8(FIRST, (*inner + 9) / 3)).skip(more % 3).chain(second.iter().copied().filter(move |inner| trace_u8(SECOND, *inner) as usize % 4 > more % 4)).take(4)",
+            "first.iter().map(move |inner| (trace_u8(FIRST, *inner), more)).zip(third.iter().take_while(move |inner| trace_u8(SECOND, **inner) as usize % 3 != more % 3))",
+            "third.iter().take(2).flat_map(move |inner| if trace_u8(FIRST, *inner) % 2 == 0 { None } else { Some(more) })",
+        ]);
+        let given = given.replace("FIRST", &first.to_string());
+        given.replace("SECOND", &second.to_string())
     }
 
     fn step_of_joined_iterators(&mut self) -> String {
@@ -4447,9 +4594,21 @@ impl Generator {
                 Joined { source, ..summed }
             }
             _ => {
-                let borrowed = Joined::new("(&mut iter)", Asked::ByLength);
-                let borrowed = match self.below(3) {
+                let iterator = iterator.borrowed();
+                let written = self.one_of(&["(&mut iter)", "iter.by_ref()"]);
+                let borrowed = Joined {
+                    after: iterator.after,
+                    ..Joined::new(written, Asked::ByLength)
+                };
+                self.calls += 1;
+                let asks = format!("trace_owned({}, format!(\"{{item:?}}\")).len()", self.calls);
+                let borrowed = match self.below(6) {
                     0 => borrowed.zip(self.joined_bytes().filtered(".filter(|_| true)")),
+                    1 => borrowed,
+                    2 => borrowed.filtered(&format!(".take_while(|item| {asks} % 3 != 0)")),
+                    3 => borrowed.mapped_while(&format!(
+                        ".map_while(|item| if {asks} % 3 == 0 {{ None }} else {{ Some(item) }})"
+                    )),
                     _ => self.limited(borrowed),
                 };
                 let rest = Joined {
@@ -5843,7 +6002,8 @@ impl Generator {
                 (0 | 1, _) => {
                     let of = (items.element, layers + 1);
                     let holds = self.step_of_chain(step, of, Type::Bool, scope);
-                    (format!("{chain}.filter({holds})"), items)
+                    let adapter = self.one_of(&["filter", "filter", "skip_while", "take_while"]);
+                    (format!("{chain}.{adapter}({holds})"), items)
                 }
                 _ => {
                     let (vector, element) = self.vector();
