@@ -11,6 +11,14 @@ use crate::program::{Model, Program};
 
 type Failure = Box<dyn std::error::Error>;
 
+const REFUSALS: [&str; 5] = [
+    "zip or map_while that is asked at its end twice by",
+    "take that may give no values over a skip, flat_map or flatten before",
+    "skip or take over a zip or map_while that is asked after its end by",
+    "&mut of a skip or take over a zip or map_while before",
+    "&mut of a take or enumerate over a zip or map_while before",
+];
+
 pub struct Translator {
     args: Args,
     root: Root,
@@ -44,8 +52,18 @@ impl Translator {
             format!("the model in tests/chains/ is not the Go that aurugo writes: {found}\n{rust}")
         };
         let translated = aurugo::transpile::<Failure>(&self.args, &rust, |_| Ok(None));
-        let Ok(translation) = translated else {
-            return Ok(Verdict::Refused);
+        let translation = match translated {
+            Ok(translation) => translation,
+            Err(error) => {
+                let error = error.to_string();
+                let refusals = REFUSALS.map(|refusal| format!(": unsupported: {refusal} `"));
+                return match refusals.iter().any(|refusal| error.contains(refusal)) {
+                    true => Ok(Verdict::Refused),
+                    false => Err(format!(
+                        "aurugo refuses a chain for another reason than the rules on iterators have: {error}\n{rust}"
+                    )),
+                };
+            }
         };
         let nothing = |_: &Path| Ok(Found::Nothing);
         let plan = translation.plan::<Failure>(&self.root, BTreeSet::new(), nothing);
