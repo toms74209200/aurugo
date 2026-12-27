@@ -1,0 +1,1 @@
+line 5: unsupported: closure before a skip or zip inside a zip before `rfind`
