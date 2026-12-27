@@ -183,7 +183,7 @@ pub fn once(ask: Ask) -> Use {
     }
 }
 
-fn held(asks: Vec<Ask>) -> Use {
+pub fn held(asks: Vec<Ask>) -> Use {
     let after = asks.iter().flat_map(|ask| ask.helpers).copied().collect();
     let asks = Rc::new(asks);
     let (of_std, of_go) = (Rc::clone(&asks), Rc::clone(&asks));
@@ -349,7 +349,6 @@ pub fn resumed(ends: Ends) -> Vec<Vec<Ask>> {
         Ends::Counted => vec![vec![rposition(), next(), rposition(), next_back()]],
     };
     let forwards = vec![
-        vec![],
         vec![next(), next()],
         vec![nth(Count::Zero), next(), nth(Count::Zero)],
         vec![nth(Count::Two), next(), nth(Count::Two)],

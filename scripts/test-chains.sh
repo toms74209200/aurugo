@@ -16,6 +16,8 @@ set -u
 # chain has: the fixtures and the random programs run the Go itself. For chains of 3 steps or more
 # it reads only the Go that asks for `next`, and takes the same model for every other use as long
 # as that does what the library does. It prints how many uses these are.
+# When aurugo refuses the start of a program, it does not translate those that go on from there: they
+# are refused too, as aurugo reads a program from its start.
 #
 # Without arguments it runs what CI does. A deeper run takes no limits of time and memory:
 # test-chains.sh all 3 32 lists all adapters up to 3 in a row, with 32 inputs for each chain
