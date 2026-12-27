@@ -10,6 +10,7 @@ use crate::decimal::Decimal;
 use crate::floats::{FloatConstant, FloatMethod};
 use crate::integers::{IntegerConstant, IntegerMethod};
 use crate::library::{Constructor, LibraryType, TupleSize};
+use crate::method::Method;
 use crate::modules::ModuleId;
 use crate::names::ExportedName;
 use crate::primitive::{
@@ -968,7 +969,7 @@ pub(crate) enum Kind<T, I = Integer> {
     },
     Consumed {
         iterator: Box<Expr<T, I>>,
-        consumer: Consumer,
+        consumer: Consumer<Box<Expr<T, I>>>,
     },
 }
 
@@ -1033,11 +1034,61 @@ impl<A> Adapter<A> {
     }
 }
 
+pub(crate) type Consumer<A> = Method<ConsumerAlone, ConsumerWith, ConsumerWithTwo, A>;
+
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub(crate) enum Consumer {
+pub(crate) enum ConsumerAlone {
     Next,
+    Count,
+    Last,
     Total(Total),
     Collect,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum ConsumerWith {
+    Nth,
+    ForEach,
+    Seeking(Seeking),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum ConsumerWithTwo {
+    Fold,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum Seeking {
+    Any,
+    All,
+    Find,
+    FindMap,
+    Position,
+}
+
+impl Seeking {
+    const ALL: [Self; 5] = [
+        Seeking::Any,
+        Seeking::All,
+        Seeking::Find,
+        Seeking::FindMap,
+        Seeking::Position,
+    ];
+
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            Seeking::Any => "any",
+            Seeking::All => "all",
+            Seeking::Find => "find",
+            Seeking::FindMap => "find_map",
+            Seeking::Position => "position",
+        }
+    }
+
+    pub(crate) fn named(name: &str) -> Option<Self> {
+        let mut seeking = Seeking::ALL.into_iter();
+        seeking.find(|seeking| seeking.name() == name)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -2085,10 +2136,13 @@ impl<T, I> Expr<T, I> {
                 receiver: operand, ..
             }
             | Kind::Try { operand, .. }
-            | Kind::Iterated(_, operand)
-            | Kind::Consumed {
-                iterator: operand, ..
-            } => operand.fold(found, add),
+            | Kind::Iterated(_, operand) => operand.fold(found, add),
+            Kind::Consumed { iterator, consumer } => {
+                let arguments = consumer.arguments().iter();
+                arguments.fold(iterator.fold(found, add), |found, argument| {
+                    argument.fold(found, add)
+                })
+            }
             Kind::Adapted { iterator, adapter } => {
                 let argument = adapter.argument().into_iter();
                 argument.fold(iterator.fold(found, add), |found, argument| {
@@ -2387,7 +2441,7 @@ impl<T, I> Expr<T, I> {
             },
             Kind::Consumed { iterator, consumer } => Kind::Consumed {
                 iterator: Box::new(iterator.map(ty, integer, read)),
-                consumer,
+                consumer: consumer.map(|argument| Box::new(argument.map(ty, integer, read))),
             },
             Kind::Closure(Closure {
                 copies,

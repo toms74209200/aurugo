@@ -280,9 +280,7 @@ impl<'a> Inference<'a> {
             (Value::Iterator(item, running), _, _) => {
                 let unasked = Unasked::through(&layers, running.asking);
                 let iterator = (receiver, item);
-                let called =
-                    self.method_of_iterator(method, iterator, unasked, arguments, expected)?;
-                return Ok(called.into());
+                return self.method_of_iterator(method, iterator, unasked, arguments, expected);
             }
             (_, "clone", []) => return Ok(self.cloned(line, receiver).into()),
             (_, "to_owned", []) => return Ok(self.owned(line, receiver).into()),

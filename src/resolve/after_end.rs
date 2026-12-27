@@ -182,7 +182,12 @@ impl EndAskedTwice {
             (EndAskedTwice::ByFold, Asks::AtOnce) => {
                 Some("skip over a flat_map or flatten over a zip before")
             }
+            (
+                EndAskedTwice::ByNthOfZero | EndAskedTwice::ByNth | EndAskedTwice::ByFold,
+                Asks::ByNumber,
+            ) => Some("flat_map or flatten over a zip before"),
             (_, Asks::InSteps | Asks::Again)
+            | (EndAskedTwice::Never, Asks::ByNumber)
             | (
                 EndAskedTwice::Never | EndAskedTwice::ByNthOfZero | EndAskedTwice::ByFold,
                 Asks::Skipping,
@@ -208,6 +213,7 @@ pub(crate) enum Asks {
     Again,
     AtOnce,
     Skipping,
+    ByNumber,
 }
 
 impl Lender {
@@ -221,15 +227,16 @@ impl Lender {
 
     fn refused(self, after: AfterEnd, asks: Asks) -> Option<&'static str> {
         match (self, asks) {
-            (Lender::Unequal, Asks::InSteps | Asks::Again | Asks::AtOnce | Asks::Skipping) => {
-                Some("&mut of a skip or take over a zip or map_while before")
-            }
-            (Lender::Counting, Asks::AtOnce | Asks::Skipping) => {
+            (
+                Lender::Unequal,
+                Asks::InSteps | Asks::Again | Asks::AtOnce | Asks::Skipping | Asks::ByNumber,
+            ) => Some("&mut of a skip or take over a zip or map_while before"),
+            (Lender::Counting, Asks::AtOnce | Asks::Skipping | Asks::ByNumber) => {
                 Some("&mut of a take or enumerate over a zip or map_while before")
             }
             (Lender::Alike | Lender::Counting, Asks::Again) => after.refused_again(),
             (Lender::Alike | Lender::Counting, Asks::InSteps)
-            | (Lender::Alike, Asks::AtOnce | Asks::Skipping) => None,
+            | (Lender::Alike, Asks::AtOnce | Asks::Skipping | Asks::ByNumber) => None,
         }
     }
 }
@@ -456,6 +463,41 @@ mod tests {
                 "(&mut i).map(|x| x)\n.sum::<u8>();",
                 Some((counting, "sum")),
             ),
+            ("w.take(2)", "i\n.count();", None),
+            ("w.take(2)", "i\n.last();", None),
+            ("w.take(2)", "i\n.for_each(|x| {});", None),
+            ("w.take(2)", "i\n.fold(1, |a, x| a);", None),
+            (
+                "w.take(2)",
+                "(&mut i)\n.count();",
+                Some((counting, "count")),
+            ),
+            ("w.take(2)", "(&mut i)\n.last();", Some((counting, "last"))),
+            (
+                "w.take(2)",
+                "(&mut i)\n.for_each(|x| {});",
+                Some((counting, "for_each")),
+            ),
+            (
+                "w.take(2)",
+                "(&mut i)\n.fold(1, |a, x| a);",
+                Some((counting, "fold")),
+            ),
+            ("w.take(2)", "i\n.any(|x| true);", Some((counting, "any"))),
+            ("w.take(2)", "i\n.nth(1);", Some((counting, "nth"))),
+            ("w.take(2)", "i.map(|x| x)\n.any(|x| true);", None),
+            ("w.take(2)", "i.map(|x| x)\n.nth(1);", None),
+            (
+                "w.take(2)",
+                "i.by_ref().map(|x| x)\n.nth(1);",
+                Some((counting, "nth")),
+            ),
+            ("w.skip(2)", "i\n.all(|x| true);", Some((unequal, "all"))),
+            ("w.skip(2)", "i\n.nth(1);", Some((unequal, "nth"))),
+            ("w", "i\n.position(|x| true);", None),
+            ("w", "i\n.nth(1);", None),
+            ("v.iter().take(2)", "i\n.find(|x| true);", None),
+            ("v.iter().take(2)", "i\n.nth(1);", None),
             (
                 "w.take(2)",
                 "v.iter().chain(&mut i)\n.sum::<u8>();",
@@ -543,6 +585,7 @@ mod tests {
         let by_fold = Some(("skip over a flat_map or flatten over a zip before", "sum"));
         let at_the_end = "flat_map or flatten over a zip at the end of a chain before";
         let by_nth = Some((at_the_end, "skip"));
+        let by_number = Some(("flat_map or flatten over a zip before", "nth"));
         let cases = [
             ("F\n.skip(1).next()", None),
             ("F\n.skip(1).collect::<Vec<_>>()", None),
@@ -562,6 +605,11 @@ mod tests {
                 "v.iter().map_while(|x| Some(1)).flat_map(|x| vec![x])\n.skip(1).sum::<u8>()",
                 None,
             ),
+            ("F.map(|x| x)\n.nth(1)", None),
+            ("w.flat_map(|x| vec![1])\n.nth(1)", None),
+            ("F\n.nth(1)", by_number),
+            ("v.into_iter().chain(F)\n.nth(1)", by_number),
+            ("F.skip(1)\n.nth(1)", by_number),
             ("F.skip(1)\n.sum::<u8>()", by_fold),
             ("F.enumerate().skip(1).map(|x| x.1)\n.sum::<u8>()", by_fold),
             ("F.take(1).skip(1)\n.sum::<u8>()", by_fold),

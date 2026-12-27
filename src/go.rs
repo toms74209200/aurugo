@@ -3604,6 +3604,110 @@ func (it *fusedIter[T]) Next() Option[T] {
 	return next
 }"#,
             ),
+            HelperName::CountIter => (
+                "returns how many values are left. It asks for each of them.",
+                r#"[T any](it Iterator[T]) uint {
+	var count uint
+	for it.Next().some {
+		count++
+	}
+	return count
+}"#,
+            ),
+            HelperName::LastIter => (
+                "returns the last of the values that are left.",
+                r#"[T any](it Iterator[T]) Option[T] {
+	var last Option[T]
+	for next := it.Next(); next.some; next = it.Next() {
+		last = next
+	}
+	return last
+}"#,
+            ),
+            HelperName::NthIter => (
+                "returns the value after the first n. It does not ask again after the end.",
+                r#"[T any](it Iterator[T], n uint) Option[T] {
+	for ; n > 0; n-- {
+		if !it.Next().some {
+			return None[T]()
+		}
+	}
+	return it.Next()
+}"#,
+            ),
+            HelperName::FoldIter => (
+                "returns what the function makes of the result so far and each value in turn.",
+                r#"[T, U any](it Iterator[T], result U, combine func(U, T) U) U {
+	for next := it.Next(); next.some; next = it.Next() {
+		result = combine(result, next.value)
+	}
+	return result
+}"#,
+            ),
+            HelperName::ForEachIter => (
+                "calls the function with each value that is left.",
+                r#"[T any](it Iterator[T], do func(T)) {
+	for next := it.Next(); next.some; next = it.Next() {
+		do(next.value)
+	}
+}"#,
+            ),
+            HelperName::AnyIter => (
+                "returns whether the function holds for a value. It asks for none after that one.",
+                r#"[T any](it Iterator[T], holds func(T) bool) bool {
+	for next := it.Next(); next.some; next = it.Next() {
+		if holds(next.value) {
+			return true
+		}
+	}
+	return false
+}"#,
+            ),
+            HelperName::AllIter => (
+                "returns whether the function holds for all values. It asks for none after one for which it does not.",
+                r#"[T any](it Iterator[T], holds func(T) bool) bool {
+	for next := it.Next(); next.some; next = it.Next() {
+		if !holds(next.value) {
+			return false
+		}
+	}
+	return true
+}"#,
+            ),
+            HelperName::FindIter => (
+                "returns the first value for which the function holds. It asks for none after that one.",
+                r#"[T any](it Iterator[T], holds func(T) bool) Option[T] {
+	next := it.Next()
+	for next.some && !holds(next.value) {
+		next = it.Next()
+	}
+	return next
+}"#,
+            ),
+            HelperName::FindMapIter => (
+                "returns the first Some that the function makes of a value. It asks for none after that one.",
+                r#"[T, U any](it Iterator[T], change func(T) Option[U]) Option[U] {
+	for next := it.Next(); next.some; next = it.Next() {
+		if changed := change(next.value); changed.some {
+			return changed
+		}
+	}
+	return None[U]()
+}"#,
+            ),
+            HelperName::PositionIter => (
+                "returns the number, counted from 0, of the first value for which the function holds. It asks for none after that one.",
+                r#"[T any](it Iterator[T], holds func(T) bool) Option[uint] {
+	var position uint
+	for next := it.Next(); next.some; next = it.Next() {
+		if holds(next.value) {
+			return Some(position)
+		}
+		position++
+	}
+	return None[uint]()
+}"#,
+            ),
             HelperName::SumIter => (
                 "returns the sum of the values that are left, or panics if T cannot hold it.",
                 r#"[T integer](it Iterator[T]) T {
@@ -6980,6 +7084,16 @@ func F() {
             (HelperName::FlattenIter, "flattenIter"),
             (HelperName::IterOption, "iterOption"),
             (HelperName::FuseIter, "fuseIter"),
+            (HelperName::CountIter, "countIter"),
+            (HelperName::LastIter, "lastIter"),
+            (HelperName::NthIter, "nthIter"),
+            (HelperName::FoldIter, "foldIter"),
+            (HelperName::ForEachIter, "forEachIter"),
+            (HelperName::AnyIter, "anyIter"),
+            (HelperName::AllIter, "allIter"),
+            (HelperName::FindIter, "findIter"),
+            (HelperName::FindMapIter, "findMapIter"),
+            (HelperName::PositionIter, "positionIter"),
             (HelperName::SumIter, "sumIter"),
             (HelperName::SumFloats, "sumFloats"),
             (HelperName::ProductIter, "productIter"),

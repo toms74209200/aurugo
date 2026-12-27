@@ -715,10 +715,11 @@ fn form(source: &Expr<Type>) -> Form {
         | Kind::Field {
             receiver: operand, ..
         }
-        | Kind::Iterated(_, operand)
-        | Kind::Consumed {
-            iterator: operand, ..
-        } => form(operand),
+        | Kind::Iterated(_, operand) => form(operand),
+        Kind::Consumed { iterator, consumer } => {
+            let forms = consumer.arguments().iter().map(|argument| form(argument));
+            forms.fold(form(iterator), Form::max)
+        }
         Kind::Adapted { iterator, adapter } => {
             let argument = adapter.argument().into_iter();
             let forms = argument.map(|argument| form(argument));
@@ -1532,7 +1533,7 @@ impl Lowering<'_, '_> {
                 Lifted { before, value }
             }
             Kind::Adapted { iterator, adapter } => self.adapted(&source.ty, iterator, adapter),
-            Kind::Consumed { iterator, consumer } => self.consumed(&source.ty, iterator, *consumer),
+            Kind::Consumed { iterator, consumer } => self.consumed(&source.ty, iterator, consumer),
             Kind::Call(call) => {
                 let called = self.call(call);
                 let (callee, arguments) = (called.callee, called.arguments);
