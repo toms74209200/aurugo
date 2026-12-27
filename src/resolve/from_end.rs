@@ -68,3 +68,40 @@ impl FromEnd {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use crate::error::{Error, Reason};
+    use crate::parse::parse;
+    use crate::resolve::resolve;
+
+    #[test]
+    fn when_asked_with_adapters_before_rev_then_returns_what_follows_for_the_end_it_starts_from() {
+        let cases = [
+            ("FLAT.rev()", true),
+            ("v.iter().chain(FLAT)", false),
+            ("v.iter().chain(FLAT).rev()", true),
+            ("v.iter().chain(FLAT).rev().rev()", false),
+            ("FLAT.chain(v)", true),
+            ("FLAT.chain(v).rev()", false),
+            ("FLAT.chain(v).rev().rev()", true),
+            ("FLAT.map(|x| x).rev()", false),
+            ("FLAT.rev().map(|x| x)", false),
+            ("FLAT.chain(v).rev().chain(FLAT)", false),
+            ("FLAT.chain(v).rev().chain(FLAT).rev()", true),
+        ];
+        for (iterator, is_refused) in cases {
+            let iterator = iterator.replace("FLAT", "v.iter().flat_map(g)");
+            let source = format!(
+                "fn g(x: &u8) -> Vec<&u8> {{ vec![x] }}
+                fn f(v: &[u8], n: usize) {{ {iterator}.take(n).chain(v).nth(1); }}"
+            );
+            let construct = "take that may give no values over a skip, flat_map or flatten before";
+            let name = "nth".to_string();
+            let reason = Reason::Meaning { construct, name };
+            let expected = is_refused.then_some(Error { line: 2, reason });
+            let found = resolve(&parse(0, &source).unwrap().items.into());
+            assert_eq!(found.err(), expected, "{iterator}");
+        }
+    }
+}
