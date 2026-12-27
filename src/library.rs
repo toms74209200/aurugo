@@ -3,6 +3,7 @@ use std::num::NonZeroUsize;
 use crate::at_least_one::AtLeastOne;
 use crate::names::{ExportedName, HelperName};
 use crate::primitive::Derived;
+use crate::program::LastBy;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum LibraryType {
@@ -55,15 +56,32 @@ pub(crate) enum Length {
     Mapped,
     Enumerated,
     Skipped,
+    Zipped,
+    Taken,
+    Inspected,
+    Reversed,
 }
 
 impl Length {
-    pub(crate) const ALL: [Self; 4] = [
+    pub(crate) const ALL: [Self; 8] = [
         Length::Slice,
         Length::Mapped,
         Length::Enumerated,
         Length::Skipped,
+        Length::Zipped,
+        Length::Taken,
+        Length::Inspected,
+        Length::Reversed,
     ];
+
+    pub(crate) fn needed_by(self) -> LastBy {
+        match self {
+            Length::Slice | Length::Mapped | Length::Enumerated | Length::Skipped => LastBy::Asking,
+            Length::Zipped | Length::Taken | Length::Inspected | Length::Reversed => {
+                LastBy::Counting
+            }
+        }
+    }
 
     pub(crate) fn iterator(self) -> HelperName {
         match self {
@@ -71,6 +89,10 @@ impl Length {
             Length::Mapped => HelperName::MapIter,
             Length::Enumerated => HelperName::EnumerateIter,
             Length::Skipped => HelperName::SkipIter,
+            Length::Zipped => HelperName::ZipIter,
+            Length::Taken => HelperName::TakeIter,
+            Length::Inspected => HelperName::InspectIter,
+            Length::Reversed => HelperName::RevIter,
         }
     }
 }
@@ -82,6 +104,10 @@ impl std::fmt::Display for Length {
             Length::Mapped => "lenOfMappedIter",
             Length::Enumerated => "lenOfEnumeratedIter",
             Length::Skipped => "lenOfSkippedIter",
+            Length::Zipped => "lenOfZippedIter",
+            Length::Taken => "lenOfTakenIter",
+            Length::Inspected => "lenOfInspectedIter",
+            Length::Reversed => "lenOfReversedIter",
         })
     }
 }
@@ -99,10 +125,16 @@ pub(crate) enum Back {
     Inspected,
     Chained,
     Flattened,
+    Enumerated,
+    Skipped,
+    Taken,
+    Zipped,
+    Paired,
+    Fused,
 }
 
 impl Back {
-    pub(crate) const ALL: [Self; 11] = [
+    pub(crate) const ALL: [Self; 17] = [
         Back::Slice,
         Back::Chars,
         Back::CharIndices,
@@ -114,7 +146,35 @@ impl Back {
         Back::Inspected,
         Back::Chained,
         Back::Flattened,
+        Back::Enumerated,
+        Back::Skipped,
+        Back::Taken,
+        Back::Zipped,
+        Back::Paired,
+        Back::Fused,
     ];
+
+    pub(crate) fn needed_by(self) -> LastBy {
+        match self {
+            Back::Slice
+            | Back::Chars
+            | Back::CharIndices
+            | Back::Split
+            | Back::Option
+            | Back::Mapped
+            | Back::Filtered
+            | Back::FilterMapped
+            | Back::Inspected
+            | Back::Chained
+            | Back::Flattened => LastBy::Asking,
+            Back::Enumerated
+            | Back::Skipped
+            | Back::Taken
+            | Back::Zipped
+            | Back::Paired
+            | Back::Fused => LastBy::Counting,
+        }
+    }
 
     pub(crate) fn iterator(self) -> HelperName {
         match self {
@@ -129,6 +189,12 @@ impl Back {
             Back::Inspected => HelperName::InspectIter,
             Back::Chained => HelperName::ChainIter,
             Back::Flattened => HelperName::FlattenIter,
+            Back::Enumerated => HelperName::EnumerateIter,
+            Back::Skipped => HelperName::SkipIter,
+            Back::Taken => HelperName::TakeIter,
+            Back::Zipped => HelperName::ZipIter,
+            Back::Paired => HelperName::ZipIndexed,
+            Back::Fused => HelperName::FuseIter,
         }
     }
 }
@@ -147,6 +213,12 @@ impl std::fmt::Display for Back {
             Back::Inspected => "nextBackOfInspectedIter",
             Back::Chained => "nextBackOfChainedIter",
             Back::Flattened => "nextBackOfFlattenedIter",
+            Back::Enumerated => "nextBackOfEnumeratedIter",
+            Back::Skipped => "nextBackOfSkippedIter",
+            Back::Taken => "nextBackOfTakenIter",
+            Back::Zipped => "nextBackOfZippedIter",
+            Back::Paired => "nextBackOfIndexedPairsIter",
+            Back::Fused => "nextBackOfFusedIter",
         })
     }
 }

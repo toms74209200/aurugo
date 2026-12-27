@@ -37,7 +37,6 @@ use crate::program::{
     ParameterName, PassedFunctions, Receiver, Root, Statement, Storage, StoredField, TraitId, Type,
     TypeId, TypeParameter, Usage,
 };
-use crate::resolve::at_end::AtEndOfAny;
 use crate::resolve::capacities::Uses;
 use crate::resolve::constants::DeclaredConstant;
 use crate::resolve::constants::values::Values;
@@ -55,8 +54,8 @@ use crate::resolve::names::{
     BlockNames, FreeConstant, FreeFunction, LibraryFunction, NamedItem, Namespace, Scope,
 };
 use crate::resolve::unknowns::{
-    Demand, FunctionSlots, Inferred, Mismatch, Origin, Slot, Slots, TupleSlots, Unknown, Unknowns,
-    Unsolved, Value, Within,
+    AtBothEnds, Demand, FunctionSlots, Inferred, Mismatch, Origin, Slot, Slots, TupleSlots,
+    Unknown, Unknowns, Unsolved, Value, Within,
 };
 use crate::resolve::{
     Associated, Belonging, CalledFunction, Conversion, Declaration, DeclaredFunction, Field,
@@ -367,7 +366,7 @@ fn inferred<'a>(
     itself: Itself<'a>,
     header: &'a Header,
     source: Written<'a>,
-    foreseen: Vec<AtEndOfAny>,
+    foreseen: Vec<AtBothEnds>,
 ) -> Result<InferredBody<'a>, Error> {
     let Header {
         name,

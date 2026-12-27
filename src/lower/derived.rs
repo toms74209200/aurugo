@@ -10,14 +10,15 @@ use crate::lower::{Named, boxed, member, ty};
 use crate::names::{ExportedName, HelperName, LocalName, Package, Scope};
 use crate::primitive::{Derived, Equality, Integer, Logical, Operator};
 use crate::program::{
-    ByHand, Content, Debugged, Definition, DerivedMethod, Needed, ParameterId, PassedFunctions,
-    Position, Storage, StoredField, Type, TypeId, Written, WrittenFields,
+    ByHand, Content, Debugged, Definition, DerivedMethod, LastBy, Needed, ParameterId,
+    PassedFunctions, Position, Storage, StoredField, Type, TypeId, Written, WrittenFields,
 };
 
 #[derive(Default)]
 pub(super) struct Support<'a> {
     pub(super) named: Named<'a>,
     pub(super) helpers: BTreeSet<HelperName>,
+    pub(super) last_by: LastBy,
     pub(super) packages: BTreeSet<Package>,
     pub(super) of_tuples: BTreeSet<TupleFunction>,
     pub(super) functions: HashMap<(ParameterId, Derived), LocalName>,
@@ -27,6 +28,7 @@ pub(super) struct Support<'a> {
 impl Support<'_> {
     pub(super) fn add(&mut self, used: Self) {
         self.helpers.extend(used.helpers);
+        self.last_by = self.last_by.max(used.last_by);
         self.packages.extend(used.packages);
         self.of_tuples.extend(used.of_tuples);
         self.debugged.extend(used.debugged);

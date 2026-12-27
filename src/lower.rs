@@ -39,8 +39,8 @@ use crate::primitive::{
 use crate::program::{
     Base, Call, Callee, Closure, Constant, Content, DefaultId, Definition, Effect, Expr,
     Extraction, ExtractionWith, Failure, FieldPath, Function, FunctionId, Held, Holder, Interface,
-    Kind, Lent, Local, LocalId, Lookup, NamedConstant, ParameterId, Passing, Place, Position,
-    Program, Receiver, Side, Step, Storage, StoredField, Type, TypeId, Walk,
+    Kind, LastBy, Lent, Local, LocalId, Lookup, NamedConstant, ParameterId, Passing, Place,
+    Position, Program, Receiver, Side, Step, Storage, StoredField, Type, TypeId, Walk,
 };
 use crate::sizes::{self, Element};
 
@@ -184,7 +184,13 @@ pub(crate) fn lower(package: &PackageName, program: &Program) -> go::Output {
     let declared = functions.iter();
     let declared = declared.flat_map(|(_, function, _)| &function.type_parameters);
     let parameters = parameters.chain(declared);
-    let helpers = support.helpers.iter().fold(BTreeSet::new(), with_needed);
+    let last_by = support.last_by;
+    let counting = match last_by {
+        LastBy::Asking => None,
+        LastBy::Counting => Some(HelperName::LenOf),
+    };
+    let helpers = support.helpers.iter().chain(&counting);
+    let helpers = helpers.fold(BTreeSet::new(), with_needed);
     let abilities: Vec<Ability> = parameters
         .map(|parameter| parameter.constraint.ability)
         .collect();
@@ -193,10 +199,14 @@ pub(crate) fn lower(package: &PackageName, program: &Program) -> go::Output {
     let integer = has_integers.then_some(Shared::Integer);
     let library = program.library().into_iter().map(Shared::Library);
     let lengths = Length::ALL.into_iter().filter(|length| {
-        helpers.contains(&HelperName::LenOf) && helpers.contains(&length.iterator())
+        helpers.contains(&HelperName::LenOf)
+            && length.needed_by() <= last_by
+            && helpers.contains(&length.iterator())
     });
     let backs = Back::ALL.into_iter().filter(|back| {
-        helpers.contains(&HelperName::NextBack) && helpers.contains(&back.iterator())
+        helpers.contains(&HelperName::NextBack)
+            && back.needed_by() <= last_by
+            && helpers.contains(&back.iterator())
     });
     let methods_of_iterators = lengths.map(Shared::Length).chain(backs.map(Shared::Back));
     let methods_of_iterators = methods_of_iterators.collect::<Vec<_>>();
@@ -2507,6 +2517,68 @@ mod tests {
                 let shared = helpers.map(Shared::Helper).into_iter().chain(backs);
                 shared.chain([option, iterator]).collect()
             }),
+            (
+                "fn f(a: Vec<u8>) { a.iter().inspect(|b| {}).zip(a.iter().zip(&a).rev()).skip(1).take(1).enumerate().rev().next(); }",
+                {
+                    let helpers = [
+                        HelperName::IterSlice,
+                        HelperName::InspectIter,
+                        HelperName::ZipIter,
+                        HelperName::ZipIndexed,
+                        HelperName::SkipIter,
+                        HelperName::TakeIter,
+                        HelperName::EnumerateIter,
+                        HelperName::RevIter,
+                        HelperName::NextBack,
+                        HelperName::LenOf,
+                    ];
+                    let lengths = [
+                        Length::Slice,
+                        Length::Inspected,
+                        Length::Zipped,
+                        Length::Skipped,
+                        Length::Taken,
+                        Length::Enumerated,
+                        Length::Reversed,
+                    ];
+                    let backs = [
+                        Back::Slice,
+                        Back::Inspected,
+                        Back::Zipped,
+                        Back::Paired,
+                        Back::Skipped,
+                        Back::Taken,
+                        Back::Enumerated,
+                    ];
+                    let shared = helpers.map(Shared::Helper).into_iter();
+                    let shared = shared.chain(lengths.map(Shared::Length));
+                    let shared = shared.chain(backs.map(Shared::Back));
+                    shared.chain([option, iterator, pair]).collect()
+                },
+            ),
+            (
+                "fn f(a: Vec<u8>) { a.iter().rev().inspect(|b| {}).zip(a.iter().zip(&a)).skip(1).take(1).enumerate().next(); }",
+                {
+                    let helpers = [
+                        HelperName::IterSlice,
+                        HelperName::RevIter,
+                        HelperName::NextBack,
+                        HelperName::InspectIter,
+                        HelperName::ZipIter,
+                        HelperName::ZipIndexed,
+                        HelperName::LenOf,
+                        HelperName::SkipIter,
+                        HelperName::TakeIter,
+                        HelperName::EnumerateIter,
+                    ];
+                    let lengths = [Length::Slice, Length::Skipped, Length::Enumerated];
+                    let backs = [Back::Slice, Back::Inspected];
+                    let shared = helpers.map(Shared::Helper).into_iter();
+                    let shared = shared.chain(lengths.map(Shared::Length));
+                    let shared = shared.chain(backs.map(Shared::Back));
+                    shared.chain([option, iterator, pair]).collect()
+                },
+            ),
             (
                 "fn f(a: Vec<u8>) { a.iter().enumerate().zip(&a).next(); }",
                 {

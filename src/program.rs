@@ -993,7 +993,14 @@ pub(crate) enum AdapterAlone {
     Enumerate,
     Flatten(InTurn),
     Fuse,
-    Rev,
+    Rev(LastBy),
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum LastBy {
+    #[default]
+    Asking,
+    Counting,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -1162,7 +1169,7 @@ pub(crate) enum LoopForm<T, I = Integer> {
         items: Box<Expr<T, I>>,
     },
     Backward {
-        element: Option<LocalId>,
+        parts: Listed,
         items: Box<Expr<T, I>>,
     },
     Values {
@@ -1173,11 +1180,16 @@ pub(crate) enum LoopForm<T, I = Integer> {
 
 #[derive(Debug, PartialEq)]
 pub(crate) enum Parts {
-    Element(Option<LocalId>),
+    Listed(Listed),
     Entry {
         key: Option<LocalId>,
         value: Option<LocalId>,
     },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum Listed {
+    Element(Option<LocalId>),
     Indexed {
         index: Option<LocalId>,
         element: Option<LocalId>,
@@ -2040,8 +2052,8 @@ impl<T, I> LoopForm<T, I> {
                 parts,
                 items: Box::new(items.map(ty, integer, read)),
             },
-            LoopForm::Backward { element, items } => LoopForm::Backward {
-                element,
+            LoopForm::Backward { parts, items } => LoopForm::Backward {
+                parts,
                 items: Box::new(items.map(ty, integer, read)),
             },
             LoopForm::Values { variable, iterator } => LoopForm::Values {
