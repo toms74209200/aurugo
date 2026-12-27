@@ -14,7 +14,7 @@ pub enum Event {
     Given(Option<Value>),
     Counted(usize),
     Found(bool),
-    Position(Option<usize>),
+    Position(Option<Value>),
 }
 
 impl Display for Event {

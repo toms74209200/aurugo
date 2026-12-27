@@ -6,7 +6,7 @@ use crate::helpers::{
     rev_iter, rposition_iter, values_of,
 };
 use crate::library::Values;
-use crate::world::{COUNTS, Count, Event, Place, World};
+use crate::world::{COUNTS, Count, Event, Place, Value, World};
 
 const OF_COUNT: Place = 90;
 const OF_CLOSURE: Place = 91;
@@ -115,11 +115,11 @@ fn rposition() -> Ask {
         helpers: &["rpositionIter"],
         std: Box::new(|it, world| {
             let position = it.rposition(world.judging(OF_CLOSURE));
-            world.happens(Event::Position(position));
+            world.happens(Event::Position(position.map(|position| position as Value)));
         }),
         go: Box::new(|it, world| {
             let position = rposition_iter(&mut **it, world.judging(OF_CLOSURE));
-            world.happens(Event::Position(position));
+            world.happens(Event::Position(position.map(|position| position as Value)));
         }),
     }
 }
