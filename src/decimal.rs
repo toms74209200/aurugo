@@ -72,13 +72,14 @@ impl Decimal {
     }
 
     pub(crate) fn compared_below_zero(&self) -> Self {
-        match self.double {
-            0.0 => self.clone(),
-            _ => Decimal {
-                written: format!("-{}", self.written),
-                single: -self.single,
-                double: -self.double,
-            },
+        let written = match self.double {
+            0.0 => self.written.clone(),
+            _ => format!("-{}", self.written),
+        };
+        Decimal {
+            written,
+            single: -self.single,
+            double: -self.double,
         }
     }
 }
@@ -139,6 +140,14 @@ mod tests {
             let below = below.map(|below| below.to_string());
             assert_eq!(below.as_deref(), expected, "{digits}");
         }
+    }
+
+    #[test]
+    fn when_compared_below_zero_with_zero_then_returns_an_equal_number_with_the_other_sign() {
+        let zero = Decimal::zero();
+        let below = zero.compared_below_zero();
+        assert!(below.single.is_sign_negative() && below.double.is_sign_negative());
+        assert_eq!(below, zero);
     }
 
     #[test]
