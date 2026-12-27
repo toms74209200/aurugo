@@ -4046,6 +4046,19 @@ func (it reversedIter[T]) NextBack() Option[T] {
 	return None[uint]()
 }"#,
             ),
+            HelperName::RpositionIter => (
+                "returns the number, counted from 0 at the start, of the last value for which the function holds. It asks for none before that one.",
+                r#"[T any](it Iterator[T], holds func(T) bool) Option[uint] {
+	position := lenOf(it)
+	for last := nextBack(it); last.some; last = nextBack(it) {
+		position--
+		if holds(last.value) {
+			return Some(position)
+		}
+	}
+	return None[uint]()
+}"#,
+            ),
             HelperName::MinIter => (
                 "returns the smallest of the values that are left, and the first of equal ones.",
                 r#"[T cmp.Ordered](it Iterator[T]) Option[T] {
@@ -7514,6 +7527,7 @@ func F() {
             (HelperName::FindIter, "findIter"),
             (HelperName::FindMapIter, "findMapIter"),
             (HelperName::PositionIter, "positionIter"),
+            (HelperName::RpositionIter, "rpositionIter"),
             (HelperName::MinIter, "minIter"),
             (HelperName::MaxIter, "maxIter"),
             (HelperName::MinByKeyIter, "minByKeyIter"),

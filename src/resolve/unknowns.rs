@@ -9,7 +9,7 @@ use crate::primitive::{Ability, Float, Integer};
 use crate::program::{Constraint, Effect, ParameterId, TooManyParts, TraitId, Type, TypeId};
 use crate::resolve::WrittenParameter;
 use crate::resolve::at_end::{AtEnd, AtEndOfAny};
-use crate::resolve::from_end::{Follows, FromBothEnds, FromEnd};
+use crate::resolve::from_end::{Follows, FromBothEnds, FromEnd, Order};
 use crate::resolve::generics::{BoundedParameter, Of};
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -264,11 +264,22 @@ impl Asking {
         }
     }
 
-    pub(crate) fn asked_before(self) -> Self {
-        let from_end = self.from_end;
-        Asking {
-            from_end: from_end.map(|back| back.following(Follows::asked_before)),
-            ..self
+    pub(crate) fn asked_before(self, order: Order) -> Self {
+        let FromEnd::Asked(back) = self.from_end else {
+            return self;
+        };
+        let from_both_ends = back.follows.from_both_ends;
+        let asked_before = |at_end: AtEnd| at_end.asked_before(from_both_ends);
+        match order {
+            Order::FromStart => Asking {
+                from_end: FromEnd::Asked(back.following(|follows| follows.each(asked_before))),
+                ..self
+            },
+            Order::FromEnd => Asking {
+                at_end: self.at_end.each(asked_before),
+                from_end: FromEnd::Asked(back),
+                ..self
+            },
         }
     }
 
@@ -631,9 +642,9 @@ impl<'a> Unknowns<'a> {
         asking
     }
 
-    pub(crate) fn ask(&mut self, running: Running) {
+    pub(crate) fn ask(&mut self, running: Running, order: Order) {
         let (id, asking) = self.last_asking(running.asking);
-        let asking = asking.clone().each_end(AtEnd::asked).asked_before();
+        let asking = asking.clone().each_end(AtEnd::asked).asked_before(order);
         self.askings[id.0] = Asked::Is(asking);
     }
 

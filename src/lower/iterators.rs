@@ -1,4 +1,5 @@
 use crate::go;
+use crate::library::LastBy;
 use crate::lower::{Lifted, Lowering};
 use crate::method::Method;
 use crate::names::{ExportedName, HelperName};
@@ -100,6 +101,10 @@ impl Lowering<'_, '_> {
                 let value = go::Expr::Call { callee, arguments };
                 return Lifted { before, value };
             }
+            Method::Alone(ConsumerAlone::NextBack(last_by)) => {
+                self.support.last_by = self.support.last_by.max(*last_by);
+                HelperName::NextBack
+            }
             Method::Alone(ConsumerAlone::Count) => HelperName::CountIter,
             Method::Alone(ConsumerAlone::Last) => HelperName::LastIter,
             Method::Alone(ConsumerAlone::Extreme(Extreme::Min)) => HelperName::MinIter,
@@ -122,6 +127,10 @@ impl Lowering<'_, '_> {
                 Seeking::FindMap => HelperName::FindMapIter,
                 Seeking::Position => HelperName::PositionIter,
             },
+            Method::With(ConsumerWith::Rposition, _) => {
+                self.support.last_by = LastBy::Counting;
+                HelperName::RpositionIter
+            }
             Method::WithTwo(ConsumerWithTwo::Fold, _) => HelperName::FoldIter,
         };
         let arguments = consumer.arguments().iter().map(|argument| &**argument);
@@ -614,6 +623,50 @@ mod tests {
                 let lines: Vec<&str> = file.lines().map(str::trim).collect();
                 let expected = format!("\nvar i Iterator[uint8] = iterSlice(v)\n{expected}\n");
                 assert!(lines.join("\n").contains(&expected), "{body}: {file}");
+            }
+        }
+    }
+
+    #[test]
+    fn when_lower_with_asks_from_the_end_then_returns_helpers_for_every_form_of_receiver() {
+        let cases = [
+            ("next_back()", "var a Option[uint8] = nextBack(REF)"),
+            (
+                "nth_back(1)",
+                "var a Option[uint8] = nthIter(revIter(REF), 1)",
+            ),
+            (
+                "rfind(|x| *x > n)",
+                "var a Option[uint8] = findIter(revIter(REF), func(x uint8) bool { return x > n })",
+            ),
+            (
+                "rposition(|x| x > n)",
+                "var a Option[uint] = rpositionIter(REF, func(x uint8) bool { return x > n })",
+            ),
+            (
+                "rfold(n, |a, x| a / x)",
+                "var a uint8 = foldIter(revIter(REF), n, func(a uint8, x uint8) uint8 { return div(a, x) })",
+            ),
+        ];
+        let receivers = [
+            ("i", "i"),
+            ("i.by_ref()", "i"),
+            ("(&mut i)", "i"),
+            ("j", "*j"),
+            ("v.iter().copied().skip(1)", "skipIter(iterSlice(v), 1)"),
+            ("v.into_iter()", "iterSlice(v)"),
+        ];
+        for (asks, expected) in cases {
+            for (receiver, iterator) in receivers {
+                let source = format!(
+                    "fn f(v: Vec<u8>, n: u8) {{ let mut i = v.iter().copied(); let j = &mut i; let a = {receiver}.{asks}; }}"
+                );
+                let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
+                let package = format!("p{}", RandomState::new().hash_one("package"));
+                let package = PackageName::Library(package.parse().unwrap());
+                let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
+                let expected = expected.replace("REF", iterator);
+                assert!(file.contains(&expected), "{receiver}.{asks}: {file}");
             }
         }
     }
