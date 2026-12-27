@@ -10,7 +10,7 @@ use crate::program::{
     Block, Call, Callee, Change, Control, Expr, Kind, Lent, Let, LocalId, Lookup, LoopForm, LoopId,
     PartOf, Parts, Pattern, Place, Root, Statement, Step, StoredField, Taking, Walk,
 };
-use crate::resolve::after_end::Asks;
+use crate::resolve::at_end::Asks;
 use crate::resolve::constants::values::Initializer;
 use crate::resolve::constants::{DeclaredConstant, Initialized};
 use crate::resolve::inference::closures::Due;

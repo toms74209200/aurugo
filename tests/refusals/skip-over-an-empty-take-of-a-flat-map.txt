@@ -1,0 +1,1 @@
+line 4: unsupported: take that may give no values over a skip, flat_map or flatten before `skip`

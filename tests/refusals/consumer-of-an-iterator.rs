@@ -1,5 +1,5 @@
-fn larger(a: &[u8]) -> usize {
+fn largest(a: &[u8]) -> Option<&u8> {
     a.iter()
         .filter(|b| **b > 1)
-        .count()
+        .max()
 }

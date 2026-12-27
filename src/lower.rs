@@ -715,10 +715,11 @@ fn form(source: &Expr<Type>) -> Form {
         | Kind::Field {
             receiver: operand, ..
         }
-        | Kind::Iterated(_, operand)
-        | Kind::Consumed {
-            iterator: operand, ..
-        } => form(operand),
+        | Kind::Iterated(_, operand) => form(operand),
+        Kind::Consumed { iterator, consumer } => {
+            let forms = consumer.arguments().iter().map(|argument| form(argument));
+            forms.fold(form(iterator), Form::max)
+        }
         Kind::Adapted { iterator, adapter } => {
             let argument = adapter.argument().into_iter();
             let forms = argument.map(|argument| form(argument));
@@ -1532,7 +1533,7 @@ impl Lowering<'_, '_> {
                 Lifted { before, value }
             }
             Kind::Adapted { iterator, adapter } => self.adapted(&source.ty, iterator, adapter),
-            Kind::Consumed { iterator, consumer } => self.consumed(iterator, *consumer),
+            Kind::Consumed { iterator, consumer } => self.consumed(&source.ty, iterator, consumer),
             Kind::Call(call) => {
                 let called = self.call(call);
                 let (callee, arguments) = (called.callee, called.arguments);
@@ -2466,6 +2467,10 @@ mod tests {
                 "fn f(a: Vec<u8>) { a.iter().sum::<u8>(); }",
                 vec![Shared::Integer, option, iterator, iter_slice, sum_iter],
             ),
+            ("fn f(a: Vec<u8>) { a.iter().any(|b| (*b, true).1); }", {
+                let any_iter = Shared::Helper(HelperName::AnyIter);
+                vec![option, iterator, pair, iter_slice, any_iter]
+            }),
             (
                 "fn f(a: (Vec<u8>, ())) { a.clone(); }",
                 vec![pair, clone_pair, Shared::Helper(HelperName::Itself)],

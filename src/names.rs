@@ -426,7 +426,20 @@ names_of_go!(
         ChainIter "chainIter",
         SkipIter "skipIter",
         TakeIter "takeIter",
+        CountIter "countIter",
+        LastIter "lastIter",
+        NthIter "nthIter",
+        FoldIter "foldIter",
+        ForEachIter "forEachIter",
+        AnyIter "anyIter",
+        AllIter "allIter",
+        FindIter "findIter",
+        FindMapIter "findMapIter",
+        PositionIter "positionIter",
         SumIter "sumIter",
+        SumFloats "sumFloats",
+        ProductIter "productIter",
+        ProductFloats "productFloats",
         FlattenIter "flattenIter",
         IterOption "iterOption",
         FuseIter "fuseIter",
@@ -454,6 +467,7 @@ impl HelperName {
             | HelperName::Shl
             | HelperName::Shr
             | HelperName::SumIter
+            | HelperName::ProductIter
             | HelperName::DebugInteger => true,
             HelperName::StrictAnd
             | HelperName::IsAlphabetic
@@ -640,6 +654,18 @@ impl HelperName {
             | HelperName::FlattenIter
             | HelperName::IterOption
             | HelperName::FuseIter
+            | HelperName::CountIter
+            | HelperName::LastIter
+            | HelperName::NthIter
+            | HelperName::FoldIter
+            | HelperName::ForEachIter
+            | HelperName::AnyIter
+            | HelperName::AllIter
+            | HelperName::FindIter
+            | HelperName::FindMapIter
+            | HelperName::PositionIter
+            | HelperName::SumFloats
+            | HelperName::ProductFloats
             | HelperName::CollectIter => false,
         }
     }
@@ -669,6 +695,7 @@ impl HelperName {
                 HelperName::FormatDecimals,
             ],
             HelperName::ZipIndexed => &[HelperName::LenOf],
+            HelperName::ProductIter => &[HelperName::Mul],
             HelperName::DebugChar | HelperName::DebugString => {
                 &[HelperName::DebugFormat, HelperName::EscapeChar]
             }
@@ -862,6 +889,18 @@ impl HelperName {
             | HelperName::IterOption
             | HelperName::FuseIter
             | HelperName::SumIter
+            | HelperName::CountIter
+            | HelperName::LastIter
+            | HelperName::NthIter
+            | HelperName::FoldIter
+            | HelperName::ForEachIter
+            | HelperName::AnyIter
+            | HelperName::AllIter
+            | HelperName::FindIter
+            | HelperName::FindMapIter
+            | HelperName::PositionIter
+            | HelperName::SumFloats
+            | HelperName::ProductFloats
             | HelperName::CollectIter
             | HelperName::EscapedRunes => &[],
         }

@@ -18,6 +18,9 @@ func main() {
 	}
 	attempt("in_loop", func() string { return fmt.Sprint(sample.InLoop([]uint8{1, 2, 0})) })
 	attempt("in_loop", func() string { return fmt.Sprint(sample.InLoop([]uint8{1, 10, 0})) })
+	for form := range uint8(7) {
+		attempt("consumed", func() string { return fmt.Sprint(sample.Consumed(form, []uint8{9, 4, 0, 30})) })
+	}
 	for _, given := range [][3]uint{{1, 1, 3}, {1, 2, 0}, {1, 3, 0}, {3, 1, 0}, {1, 1, 65535}, {1, 1, 65536}} {
 		attempt("before_print", func() string {
 			sample.BeforePrint(uint8(given[0]), uint8(given[1]), given[2])

@@ -1,7 +1,8 @@
 use crate::collections::{Called, Reading, reading};
 use crate::error::{Error, Reason};
+use crate::method::Method;
 use crate::primitive::Derived;
-use crate::program::{Change, Consumer, Effect, Expr, Kind, Statement, Taking};
+use crate::program::{Change, ConsumerAlone, Effect, Expr, Kind, Statement, Taking};
 use crate::resolve::inference::iterators::consumed;
 use crate::resolve::inference::postponed::{Extended, Postponed};
 use crate::resolve::inference::statements::Evaluated;
@@ -209,7 +210,7 @@ impl Inference<'_> {
                 (Inferred::Reference(item), argument)
             }
             Inferred::Value(Value::Iterator(item, _)) => {
-                let kind = consumed(argument, Consumer::Collect);
+                let kind = consumed(argument, Method::Alone(ConsumerAlone::Collect));
                 let ty = Inferred::Value(Value::Vec(item));
                 (open(item), Expr { ty, kind })
             }

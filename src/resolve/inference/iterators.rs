@@ -1,21 +1,26 @@
 use crate::at_least_one::AtLeastOne;
 use crate::collections::{Reading, reading};
 use crate::error::{Error, Reason};
+use crate::method::Method;
 use crate::primitive::Derived;
 use crate::program::{
-    Adapter, AdapterAlone, AdapterWith, Consumer, Effect, Expr, InTurn, Kind, Walk,
+    Adapter, AdapterAlone, AdapterWith, Consumer, ConsumerAlone, ConsumerWith, ConsumerWithTwo,
+    Effect, Expr, InTurn, Kind, Seeking, Statement, Total, Walk,
 };
-use crate::resolve::after_end::{AfterEnd, Asks, Lender};
+use crate::resolve::at_end::{Asks, Passed};
 use crate::resolve::inference::postponed::{Gathered, Postponed};
 use crate::resolve::inference::references::{OpenKind, is_temporary};
+use crate::resolve::inference::statements::Evaluated;
 use crate::resolve::inference::{Inference, Obligation, OpenExpr};
 use crate::resolve::unknowns::{Asking, Fused, Inferred, Origin, Ran, Slot, Value, Way};
 use crate::syntax;
 use crate::texts;
 
-pub(super) fn consumed(iterator: OpenExpr, consumer: Consumer) -> OpenKind {
+type OpenConsumer = Consumer<Box<OpenExpr>>;
+
+pub(super) fn consumed(iterator: OpenExpr, consumer: OpenConsumer) -> OpenKind {
     match (consumer, iterator.kind) {
-        (Consumer::Collect, Kind::Iterated(Walk::Elements, items))
+        (Method::Alone(ConsumerAlone::Collect), Kind::Iterated(Walk::Elements, items))
             if let Kind::Read {
                 method:
                     Reading::Alone(reading::Alone::OfText(_))
@@ -25,7 +30,7 @@ pub(super) fn consumed(iterator: OpenExpr, consumer: Consumer) -> OpenKind {
         {
             items.kind
         }
-        (Consumer::Collect, Kind::Iterated(Walk::Chars, receiver)) => {
+        (Method::Alone(ConsumerAlone::Collect), Kind::Iterated(Walk::Chars, receiver)) => {
             let method = Reading::Alone(reading::Alone::OfText(texts::Alone::Chars));
             Kind::Read { receiver, method }
         }
@@ -50,7 +55,7 @@ pub(super) struct CloneRun {
 struct GivenInTurn {
     in_turn: InTurn,
     item: Inferred,
-    way: Way,
+    asking: Asking,
 }
 
 struct Unequal {
@@ -131,19 +136,30 @@ impl Unasked {
     pub(super) fn through(layers: &[Inferred], asking: Asking) -> Self {
         let mut layers = layers.iter();
         match layers.any(|layer| matches!(layer, Inferred::MutableReference(_))) {
-            true => Unasked(Asking {
-                way: asking.way.min(Way::Borrowed),
-                after: asking.after.heard(),
-                lender: asking.lender.max(Lender::of(asking.after)),
-                ..asking
-            }),
+            true => Unasked(asking).lent(),
             false => Unasked(asking),
+        }
+    }
+
+    fn lent(self) -> Self {
+        let Unasked(asking) = self;
+        Unasked(Asking {
+            way: asking.way.min(Way::Borrowed),
+            at_end: asking.at_end.lent(),
+            ..asking
+        })
+    }
+
+    fn left_by(self, iterator: &OpenExpr) -> Self {
+        match is_temporary(iterator) {
+            true => self,
+            false => self.lent(),
         }
     }
 
     pub(super) fn by(self, (line, name): (usize, &str), asks: Asks) -> Result<Asking, Error> {
         let Unasked(asking) = self;
-        match asking.lender.refused(asking.after, asks) {
+        match asking.at_end.refused(asks) {
             None => Ok(asking),
             Some(construct) => {
                 let name = name.to_string();
@@ -162,7 +178,7 @@ impl Inference<'_> {
         unasked: Unasked,
         arguments: &[syntax::Expr],
         expected: Option<Inferred>,
-    ) -> Result<OpenExpr, Error> {
+    ) -> Result<Evaluated, Error> {
         let line = method.name.line;
         let itself = iterator.ty;
         let iterator = Box::new(iterator);
@@ -176,11 +192,14 @@ impl Inference<'_> {
                     item,
                     asking,
                 };
-                return self.adapted_by_closure((line, by), iterator, function);
+                return Ok(self
+                    .adapted_by_closure((line, by), iterator, function)?
+                    .into());
             }
             ("flatten", [], []) => {
                 let asking = unasked.by((line, name), Asks::InSteps)?;
-                return self.flattened((line, name), *iterator, open(item), asking);
+                let source = (*iterator, open(item));
+                return Ok(self.flattened((line, name), source, asking)?.into());
             }
             ("copied" | "cloned", [], []) => {
                 let asking = unasked.by((line, name), Asks::InSteps)?;
@@ -189,28 +208,28 @@ impl Inference<'_> {
                 if name == "copied" {
                     let ty = self.unknowns.iterator(line, open(to), &[itself], asking);
                     let kind = iterator.kind;
-                    return Ok(Expr { ty, kind });
+                    return Ok(Expr { ty, kind }.into());
                 }
                 let (derived, ty) = (Derived::Clone, open(to));
                 self.obligations.push(Obligation { line, derived, ty });
                 let for_each = self.both(line, [asking.for_each, Ran::Clone(to)]);
-                let after = asking.after.mapped();
                 let asking = Asking {
                     for_each,
-                    after,
+                    at_end: asking.at_end.mapped(),
                     ..asking
                 };
                 let adapter = Adapter::Alone(AdapterAlone::Cloned);
                 return Ok(Expr {
                     ty: self.unknowns.iterator(line, ty, &[itself], asking),
                     kind: Kind::Adapted { iterator, adapter },
-                });
+                }
+                .into());
             }
             ("enumerate", [], []) => {
                 let asking = unasked.by((line, name), Asks::InSteps)?;
                 let pair = self.pair(line, [Inferred::Value(Value::USIZE), open(item)]);
-                let after = asking.after.numbered();
-                let asking = Asking { after, ..asking };
+                let at_end = asking.at_end.numbered();
+                let asking = Asking { at_end, ..asking };
                 let ty = self.unknowns.iterator(line, pair, &[itself], asking);
                 let kind = match iterator.kind {
                     Kind::Iterated(Walk::Elements, items) => {
@@ -222,13 +241,14 @@ impl Inference<'_> {
                         Kind::Adapted { iterator, adapter }
                     }
                 };
-                return Ok(Expr { ty, kind });
+                return Ok(Expr { ty, kind }.into());
             }
             ("skip" | "take", [], [count]) => {
                 let count = self.typed(count, Inferred::Value(Value::USIZE))?;
+                let passed = passed(&count);
                 let (asking, adapter) = match name {
                     "skip" => {
-                        let asking = unasked.by((line, name), Asks::AtOnce)?;
+                        let asking = unasked.by((line, name), Asks::Skipping(passed))?;
                         let way = match asking.way {
                             Way::Stepped | Way::Borrowed | Way::Taken | Way::Chained => {
                                 Way::Stepped
@@ -236,11 +256,10 @@ impl Inference<'_> {
                             way @ (Way::Owned | Way::ByIndex) => way,
                         };
                         let for_skipped = asking.for_each;
-                        let after = asking.after.skipped();
                         let asking = Asking {
                             way,
                             for_skipped,
-                            after,
+                            at_end: asking.at_end.skipped(passed),
                             ..asking
                         };
                         (asking, AdapterWith::Skip)
@@ -251,10 +270,9 @@ impl Inference<'_> {
                             self.without(asking.for_skipped, Unequal::after_skip(line, "take"))?;
                         }
                         let way = asking.way.min(Way::Taken);
-                        let after = asking.after.taken();
                         let asking = Asking {
                             way,
-                            after,
+                            at_end: asking.at_end.taken(passed),
                             ..asking
                         };
                         (asking, AdapterWith::Take)
@@ -263,14 +281,14 @@ impl Inference<'_> {
                 let adapter = Adapter::With(adapter, Box::new(count));
                 let ty = self.unknowns.iterator(line, open(item), &[itself], asking);
                 let kind = Kind::Adapted { iterator, adapter };
-                return Ok(Expr { ty, kind });
+                return Ok(Expr { ty, kind }.into());
             }
             ("zip" | "chain", [], [other]) => {
                 let asking = unasked.by((line, name), Asks::InSteps)?;
                 let line_of_other = other.line;
                 let other = self.iterated(&method.name, other)?;
                 let least = asking.way.min(other.asking.way);
-                let (item, way, (after, lender), adapter) = match name {
+                let (item, way, at_end, adapter) = match name {
                     "zip" => {
                         self.zipped(line, asking, other.asking)?;
                         let pair = self.pair(line, [item, other.item].map(open));
@@ -282,15 +300,14 @@ impl Inference<'_> {
                             | Way::Chained
                             | Way::Owned => AdapterWith::Zip,
                         };
-                        let after = asking.after.zipped(other.asking.after, least);
-                        (pair, least, (after, Lender::Alike), adapter)
+                        let at_end = asking.at_end.zipped(other.asking.at_end, least);
+                        (pair, least, at_end, adapter)
                     }
                     _ => {
                         self.same(line_of_other, open(other.item), open(item))?;
-                        let after = asking.after.chained(other.asking.after);
                         let way = least.min(Way::Chained);
-                        let lender = asking.lender.max(other.asking.lender);
-                        (open(item), way, (after, lender), AdapterWith::Chain)
+                        let at_end = asking.at_end.chained(other.asking.at_end);
+                        (open(item), way, at_end, AdapterWith::Chain)
                     }
                 };
                 let sides = [asking, other.asking];
@@ -298,8 +315,7 @@ impl Inference<'_> {
                     way,
                     for_each: self.both(line, sides.map(|side| side.for_each)),
                     for_skipped: self.both(line, sides.map(|side| side.for_skipped)),
-                    after,
-                    lender,
+                    at_end,
                     fused: match sides.map(|side| side.fused) {
                         [Fused::ByType, Fused::ByType] => Fused::ByType,
                         [Fused::Never, _] | [_, Fused::Never] => Fused::Never,
@@ -309,7 +325,7 @@ impl Inference<'_> {
                 let adapter = Adapter::With(adapter, Box::new(other.iterator));
                 let ty = self.unknowns.iterator(line, item, &made_of, asking);
                 let kind = Kind::Adapted { iterator, adapter };
-                return Ok(Expr { ty, kind });
+                return Ok(Expr { ty, kind }.into());
             }
             ("next", [], []) => {
                 let asks = match is_temporary(&iterator) {
@@ -319,14 +335,17 @@ impl Inference<'_> {
                 unasked.by((line, name), asks)?;
                 let of = "Option";
                 let next = self.unknowns.slot(Origin { line, of }, Some(open(item)));
-                (Inferred::Value(Value::Option(next)), Consumer::Next)
+                (
+                    Inferred::Value(Value::Option(next)),
+                    Method::Alone(ConsumerAlone::Next),
+                )
             }
-            ("sum", written @ ([] | [_]), []) => {
+            (_, written @ ([] | [_]), []) if let Some(total) = Total::named(name) => {
                 unasked.by((line, name), Asks::AtOnce)?;
-                let into = self.gathered_into(line, "sum", written, expected)?;
+                let into = self.gathered_into(line, total.name(), written, expected)?;
                 let item = open(item);
-                self.asked(Postponed::Sum(Gathered { line, item, into }))?;
-                (into, Consumer::Sum)
+                self.asked(Postponed::Total(total, Gathered { line, item, into }))?;
+                (into, Method::Alone(ConsumerAlone::Total(total)))
             }
             ("collect", written @ ([] | [_]), []) => {
                 let asking = unasked.by((line, name), Asks::InSteps)?;
@@ -336,7 +355,50 @@ impl Inference<'_> {
                 let into = self.gathered_into(line, "collect", written, expected)?;
                 let item = open(item);
                 self.asked(Postponed::Collected(Gathered { line, item, into }))?;
-                (into, Consumer::Collect)
+                (into, Method::Alone(ConsumerAlone::Collect))
+            }
+            ("count", [], []) => {
+                unasked.by((line, name), Asks::Counting)?;
+                let ty = Inferred::Value(Value::USIZE);
+                (ty, Method::Alone(ConsumerAlone::Count))
+            }
+            ("last", [], []) => {
+                unasked.by((line, name), Asks::AtOnce)?;
+                let of = "Option";
+                let last = self.unknowns.slot(Origin { line, of }, Some(open(item)));
+                let ty = Inferred::Value(Value::Option(last));
+                (ty, Method::Alone(ConsumerAlone::Last))
+            }
+            ("nth", [], [number]) => {
+                let unasked = unasked.left_by(&iterator);
+                let number = self.typed(number, Inferred::Value(Value::USIZE))?;
+                unasked.by((line, name), Asks::ByNumber(passed(&number)))?;
+                let of = "Option";
+                let nth = self.unknowns.slot(Origin { line, of }, Some(open(item)));
+                let ty = Inferred::Value(Value::Option(nth));
+                (ty, Method::With(ConsumerWith::Nth, Box::new(number)))
+            }
+            ("fold", [], [start, function]) => {
+                unasked.by((line, name), Asks::AtOnce)?;
+                let into = self.gathered_into(line, "fold", &[], expected)?;
+                let start = self.typed(start, into)?;
+                let taken = vec![into, open(item)];
+                let function = self.function(line, function, (taken, Some(into)))?;
+                let arguments = [start, function].map(Box::new);
+                (into, Method::WithTwo(ConsumerWithTwo::Fold, arguments))
+            }
+            ("for_each", [], [function]) => {
+                unasked.by((line, name), Asks::AtOnce)?;
+                let function = self.function(line, function, (vec![open(item)], None))?;
+                self.uses.push(itself);
+                let consumer = Method::With(ConsumerWith::ForEach, Box::new(function));
+                let (ty, kind) = (Inferred::UNIT, consumed(*iterator, consumer));
+                return Ok(Statement::Evaluate(Expr { ty, kind }).into());
+            }
+            (_, [], [function]) if let Some(seeking) = Seeking::named(name) => {
+                let unasked = unasked.left_by(&iterator);
+                unasked.by((line, name), Asks::AtOnce)?;
+                self.sought((line, seeking), item, function)?
             }
             _ => {
                 let construct = "method of an iterator";
@@ -347,7 +409,45 @@ impl Inference<'_> {
         };
         self.uses.push(itself);
         let kind = consumed(*iterator, consumer);
-        Ok(Expr { ty, kind })
+        Ok(Expr { ty, kind }.into())
+    }
+
+    fn sought(
+        &mut self,
+        (line, seeking): (usize, Seeking),
+        item: Slot,
+        function: &syntax::Expr,
+    ) -> Result<(Inferred, OpenConsumer), Error> {
+        let given = Inferred::Value(Value::Open(item));
+        let bool = Inferred::Value(Value::Bool);
+        let mut option = |inside| {
+            let of = "Option";
+            let inside = self.unknowns.slot(Origin { line, of }, inside);
+            Inferred::Value(Value::Option(inside))
+        };
+        let (taken, made, ty) = match seeking {
+            Seeking::Any | Seeking::All => (given, bool, bool),
+            Seeking::Position => (given, bool, option(Some(Inferred::Value(Value::USIZE)))),
+            Seeking::Find => (Inferred::Reference(item), bool, option(Some(given))),
+            Seeking::FindMap => {
+                let found = option(None);
+                (given, found, found)
+            }
+        };
+        let function = self.function(line, function, (vec![taken], Some(made)))?;
+        let with = ConsumerWith::Seeking(seeking);
+        Ok((ty, Method::With(with, Box::new(function))))
+    }
+
+    fn function(
+        &mut self,
+        line: usize,
+        source: &syntax::Expr,
+        (parameters, result): (Vec<Inferred>, Option<Inferred>),
+    ) -> Result<OpenExpr, Error> {
+        let slots = self.unknowns.function(line, parameters, result);
+        let expected = Value::Function(slots, Effect::Nothing);
+        self.typed(source, Inferred::Value(expected))
     }
 
     fn adapted_by_closure(
@@ -378,34 +478,31 @@ impl Inference<'_> {
             }
             ByClosure::Inspect => (shown, None, given),
         };
-        let slots = self.unknowns.function(line, vec![parameter], result);
-        let expected = Value::Function(slots, Effect::Nothing);
-        let function = self.typed(function, Inferred::Value(expected))?;
-        let stepped = |after| Asking {
-            after,
-            lender: asking.lender,
+        let function = self.function(line, function, (vec![parameter], result))?;
+        let stepped = |at_end| Asking {
+            at_end,
             fused: asking.fused,
             ..Asking::from(Way::Stepped)
         };
-        let after = asking.after;
+        let at_end = asking.at_end;
         let (asking, adapter) = match by {
             ByClosure::Map | ByClosure::FlatMap => {
                 let asking = Asking {
                     for_each: Ran::Closure,
-                    after: after.mapped(),
+                    at_end: at_end.mapped(),
                     ..asking
                 };
                 (asking, AdapterWith::Map)
             }
-            ByClosure::Filter => (stepped(after.searched()), AdapterWith::Filter),
-            ByClosure::FilterMap => (stepped(after.searched()), AdapterWith::FilterMap),
-            ByClosure::SkipWhile => (stepped(after.searched()), AdapterWith::SkipWhile),
-            ByClosure::TakeWhile => (stepped(after.mapped()), AdapterWith::TakeWhile),
-            ByClosure::Inspect => (stepped(after.mapped()), AdapterWith::Inspect),
+            ByClosure::Filter => (stepped(at_end.searched()), AdapterWith::Filter),
+            ByClosure::FilterMap => (stepped(at_end.searched()), AdapterWith::FilterMap),
+            ByClosure::SkipWhile => (stepped(at_end.searched()), AdapterWith::SkipWhile),
+            ByClosure::TakeWhile => (stepped(at_end.mapped()), AdapterWith::TakeWhile),
+            ByClosure::Inspect => (stepped(at_end.mapped()), AdapterWith::Inspect),
             ByClosure::MapWhile => {
                 let asking = Asking {
                     fused: Fused::Never,
-                    ..stepped(after.mapped_while())
+                    ..stepped(at_end.mapped_while())
                 };
                 (asking, AdapterWith::MapWhile)
             }
@@ -419,7 +516,7 @@ impl Inference<'_> {
             },
         };
         match by {
-            ByClosure::FlatMap => self.flattened((line, by.name()), adapted, item, asking),
+            ByClosure::FlatMap => self.flattened((line, by.name()), (adapted, item), asking),
             ByClosure::Map
             | ByClosure::Filter
             | ByClosure::FilterMap
@@ -433,28 +530,18 @@ impl Inference<'_> {
     fn flattened(
         &mut self,
         by: (usize, &str),
-        source: OpenExpr,
-        item: Inferred,
+        (source, item): (OpenExpr, Inferred),
         asking: Asking,
     ) -> Result<OpenExpr, Error> {
         let GivenInTurn {
             in_turn,
             item: inside,
-            ..
+            asking: inner,
         } = self.given_in_turn(by, item)?;
         let made_of = [source.ty];
-        let (source, after) = match (asking.fused, asking.after) {
-            (Fused::ByType, after) => (source, after.mapped()),
-            (Fused::Never, AfterEnd::Unheard | AfterEnd::Silent) => (source, AfterEnd::Silent),
-            (
-                Fused::Never,
-                AfterEnd::Runs
-                | AfterEnd::Shortened
-                | AfterEnd::Goes
-                | AfterEnd::Numbered
-                | AfterEnd::Counted
-                | AfterEnd::Unequal,
-            ) => {
+        let (source, at_end) = match (asking.fused, asking.at_end.fused()) {
+            (Fused::ByType, _) | (Fused::Never, None) => (source, asking.at_end),
+            (Fused::Never, Some(at_end)) => {
                 let fused = Expr {
                     ty: source.ty,
                     kind: Kind::Adapted {
@@ -462,13 +549,12 @@ impl Inference<'_> {
                         adapter: Adapter::Alone(AdapterAlone::Fuse),
                     },
                 };
-                (fused, AfterEnd::Silent)
+                (fused, at_end)
             }
         };
         let asking = Asking {
-            after,
+            at_end: at_end.flattened(in_turn, inner.at_end),
             fused: asking.fused,
-            lender: asking.lender,
             ..Asking::from(Way::Stepped)
         };
         let (line, _) = by;
@@ -497,28 +583,28 @@ impl Inference<'_> {
             {
                 ("iterator over", "&mut")
             }
-            (0, Value::Iterator(item, _)) => {
+            (0, Value::Iterator(item, running)) => {
                 return Ok(GivenInTurn {
                     in_turn: InTurn::Iterator,
                     item: Inferred::Value(Value::Open(item)),
-                    way: Way::Stepped,
+                    asking: running.asking,
                 });
             }
             (references @ (0 | 1), Value::Vec(element) | Value::Slice(element)) => {
                 return Ok(GivenInTurn {
                     in_turn: InTurn::Elements,
                     item: lent(references, element),
-                    way: match references {
+                    asking: Asking::from(match references {
                         0 => Way::Owned,
                         _ => Way::ByIndex,
-                    },
+                    }),
                 });
             }
             (references @ (0 | 1), Value::Option(inside)) => {
                 return Ok(GivenInTurn {
                     in_turn: InTurn::Option,
                     item: lent(references, inside),
-                    way: Way::Stepped,
+                    asking: Asking::from(Way::Stepped),
                 });
             }
             (0 | 1, Value::HashMap(..)) => ("iterator over", "HashMap"),
@@ -620,14 +706,17 @@ impl Inference<'_> {
                 asking,
             });
         }
-        let GivenInTurn { in_turn, item, way } = self.given_in_turn((line, &by.text), items.ty)?;
+        let GivenInTurn {
+            in_turn,
+            item,
+            asking,
+        } = self.given_in_turn((line, &by.text), items.ty)?;
         if let InTurn::Option = in_turn {
             let construct = "iterator over";
             let name = "Option".to_string();
             let reason = Reason::Meaning { construct, name };
             return Err(Error { line, reason });
         }
-        let asking = Asking::from(way);
         let of = "Iterator";
         Ok(Asked {
             iterator: Expr {
@@ -656,14 +745,25 @@ impl Inference<'_> {
         }
     }
 
-    pub(super) fn sum(&mut self, gathered: &Gathered) -> Result<(), Error> {
+    pub(super) fn total(&mut self, total: Total, gathered: &Gathered) -> Result<(), Error> {
         let Gathered { line, item, into } = *gathered;
         match (self.unknowns.behind(item), self.unknowns.found(into)) {
             (
                 (0 | 1, summed),
-                into @ Inferred::Value(Value::Integer(_) | Value::OpenInteger(_)),
+                into @ Inferred::Value(
+                    Value::Integer(_)
+                    | Value::OpenInteger(_)
+                    | Value::Float(_)
+                    | Value::OpenFloat(_),
+                ),
             ) => self.same(line, Inferred::Value(summed), into),
-            (_, into) => Err(refused(line, "sum into", into)),
+            (_, into) => {
+                let construct = match total {
+                    Total::Sum => "sum into",
+                    Total::Product => "product into",
+                };
+                Err(not_into(line, construct, into))
+            }
         }
     }
 
@@ -673,14 +773,22 @@ impl Inference<'_> {
             Inferred::Value(Value::Vec(element)) => {
                 self.same(line, item, Inferred::Value(Value::Open(element)))
             }
-            into => Err(refused(line, "collect into", into)),
+            into => Err(not_into(line, "collect into", into)),
         }
     }
 }
 
-fn refused(line: usize, construct: &'static str, into: Inferred) -> Error {
+fn passed(count: &OpenExpr) -> Passed {
+    match count.kind {
+        Kind::Integer { magnitude: 0, .. } => Passed::Nothing,
+        Kind::Integer { magnitude: 1, .. } => Passed::One,
+        Kind::Integer { .. } => Passed::More,
+        _ => Passed::Unknown,
+    }
+}
+
+fn not_into(line: usize, construct: &'static str, into: Inferred) -> Error {
     let name = match into {
-        Inferred::Value(Value::Float(_) | Value::OpenFloat(_)) => "float",
         Inferred::Value(Value::String) => "String",
         Inferred::Value(Value::Option(_)) => "Option",
         Inferred::Value(Value::Result(..)) => "Result",
@@ -714,6 +822,34 @@ mod tests {
             ("let b = v.iter().sum(); k(b);", byte),
             ("let b = n(&v.iter().map(|a| 1).collect::<Vec<_>>());", long),
             ("let b = v.iter().sum::<_>(); k(b);", byte),
+            ("let b = v.iter().product(); k(b);", byte),
+            ("let b = v.iter().count();", size),
+            ("let b = *v.iter().last().unwrap();", byte),
+            ("let b = *v.iter().nth(1).unwrap();", byte),
+            ("let b = 1; v.iter().nth(b);", size),
+            ("let b = v.iter().position(|a| *a > 1).unwrap();", size),
+            ("let b = *v.iter().find(|a| **a > 1).unwrap();", byte),
+            ("let b = w.iter().find_map(|a| Some(a.1)).unwrap();", long),
+            ("let b = v.iter().find_map(o).unwrap();", long),
+            ("let b = 1; v.iter().any(|a| *a > b);", byte),
+            ("let b = 1; v.iter().all(|&a| a > b);", byte),
+            ("let b = v.iter().fold(0, |a, _| a);", int),
+            ("let b = v.iter().fold(0, |a, c| a + c);", byte),
+            ("let b: u64 = v.iter().fold(0, |a, _| a + 1);", long),
+            ("let b = w.iter().fold(0, |a, c| a + c.1);", long),
+            (
+                "let b = w.iter().fold((1, 0), |(_, a), c| (2, a + c.1)).1;",
+                long,
+            ),
+            (
+                "let b = v.iter().fold(None, |_, a| Some(*a)).unwrap();",
+                byte,
+            ),
+            (
+                "let b = w.iter().fold(vec![], |mut a, c| { a.push(c.1); a })[0];",
+                long,
+            ),
+            ("let b = v.iter().map(|a| 1).product::<u64>();", long),
             (
                 "let mut c = Vec::new(); let b: u8 = c.iter().copied().sum(); c.push(&b);",
                 byte,
@@ -963,6 +1099,48 @@ mod tests {
             ("v.iter().map_while(\n|a| true);", "", ""),
             ("v.iter().take_while(\n|a| 1);", "", ""),
             ("v.iter()\n.sum::<u8, u8>();", of_iterator, "sum"),
+            ("v.iter()\n.count(1);", of_iterator, "count"),
+            ("v.iter()\n.last(1);", of_iterator, "last"),
+            ("v.iter()\n.nth();", of_iterator, "nth"),
+            ("v.iter()\n.fold(1);", of_iterator, "fold"),
+            ("v.iter()\n.for_each();", of_iterator, "for_each"),
+            (
+                "v.iter()\n.find_map::<u8>(|a| None);",
+                of_iterator,
+                "find_map",
+            ),
+            ("v.iter()\n.max();", of_iterator, "max"),
+            ("v.iter()\n.rposition(|a| true);", of_iterator, "rposition"),
+            (
+                "v.iter()\n.try_fold(1, |a, b| Some(a));",
+                of_iterator,
+                "try_fold",
+            ),
+            (
+                "v.iter()\n.fold(v.iter(), |a, b| a);",
+                "iterator inside",
+                "fold",
+            ),
+            (
+                "v.iter()\n.fold(&mut w, |a, b| a);",
+                "mutable reference inside",
+                "fold",
+            ),
+            (
+                "v.iter().map(|a| v.iter())\n.last();",
+                "iterator inside",
+                "Option",
+            ),
+            (
+                "v.iter().map(|a| v.iter())\n.find(|a| true);",
+                "iterator inside",
+                "Option",
+            ),
+            (
+                "v.iter()\n.find_map(|a| Some(v.iter()));",
+                "iterator inside",
+                "Option",
+            ),
             ("v.iter()\n.collect::<u8, u8>();", of_iterator, "collect"),
             ("v.iter()\n.enumerate(1);", of_iterator, "enumerate"),
             ("v.iter()\n.skip();", of_iterator, "skip"),
@@ -989,15 +1167,13 @@ mod tests {
             ("v\n.iter_mut();", "method of a Vec", "iter_mut"),
             ("(&mut v)\n.into_iter();", "method of a Vec", "into_iter"),
             ("v\n.len::<u8>();", "type arguments of the method", "len"),
+            ("let a: f64 = v.iter()\n.sum();", "", ""),
+            ("let a: u8 = v.iter().map(|a| 1.0)\n.product();", "", ""),
+            ("let a: f64 = v.iter().map(|a| 1.0)\n.collect();", "", ""),
             (
-                "let a: f64 = v.iter().map(|a| 1.0)\n.sum();",
-                "sum into",
-                "float",
-            ),
-            (
-                "let mut a = 1.0; a = v.iter().map(|a| 1.0)\n.sum();",
-                "sum into",
-                "float",
+                "let a: Result<u8, u8> = v.iter().map(|a| Ok(1))\n.product();",
+                "product into",
+                "Result",
             ),
             (
                 "let a: Option<u8> = v.iter().map(|a| Some(1))\n.sum();",
@@ -1300,6 +1476,17 @@ mod tests {
             "v.iter().filter(|a|\n1);",
             "let a: u16 = v.iter()\n.sum();",
             "let a: u8 =\nv.iter().map(|a| 1).sum::<u64>();",
+            "let a: u8 =\nv.iter().count();",
+            "let a: u8 =\nv.iter().last();",
+            "v.iter().nth(\n1u8);",
+            "v.iter().any(|a|\n1);",
+            "v.iter().find(\n|a| 1);",
+            "v.iter().position(\n|a| 1);",
+            "v.iter().find_map(\n|a| true);",
+            "v.iter().for_each(\n|a| 1);",
+            "v.iter().fold(1u8,\n|a, b| true);",
+            "let a: bool = v.iter().fold(\n1, |a, b| a);",
+            "let a: u8 =\nv.iter().for_each(|a| {});",
             "let a: bool = v.iter()\n.sum();",
             "w.iter()\n.sum::<u8>();",
             "v.iter().skip(\n1u8);",

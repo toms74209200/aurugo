@@ -1,8 +1,12 @@
 use crate::go;
 use crate::lower::{Lifted, Lowering};
+use crate::method::Method;
 use crate::names::{ExportedName, HelperName};
 use crate::primitive::Derived;
-use crate::program::{Adapter, AdapterAlone, AdapterWith, Consumer, Expr, InTurn, Type};
+use crate::program::{
+    Adapter, AdapterAlone, AdapterWith, Consumer, ConsumerAlone, ConsumerWith, ConsumerWithTwo,
+    Expr, InTurn, Seeking, Total, Type,
+};
 
 impl Lowering<'_, '_> {
     pub(super) fn adapted(
@@ -73,19 +77,50 @@ impl Lowering<'_, '_> {
         Lifted { before, value }
     }
 
-    pub(super) fn consumed(&mut self, iterator: &Expr<Type>, consumer: Consumer) -> Lifted {
-        let Lifted { before, value } = self.value(iterator);
-        let value = match consumer {
-            Consumer::Next => go::Expr::Call {
-                callee: go::Callee::Method {
+    pub(super) fn consumed(
+        &mut self,
+        into: &Type,
+        iterator: &Expr<Type>,
+        consumer: &Consumer<Box<Expr<Type>>>,
+    ) -> Lifted {
+        let helper = match consumer {
+            Method::Alone(ConsumerAlone::Next) => {
+                let Lifted { before, value } = self.value(iterator);
+                let callee = go::Callee::Method {
                     receiver: Box::new(self.called_on(&iterator.ty, value)),
                     method: ExportedName::from("next").into(),
-                },
-                arguments: Vec::new(),
+                };
+                let arguments = Vec::new();
+                let value = go::Expr::Call { callee, arguments };
+                return Lifted { before, value };
+            }
+            Method::Alone(ConsumerAlone::Count) => HelperName::CountIter,
+            Method::Alone(ConsumerAlone::Last) => HelperName::LastIter,
+            Method::Alone(ConsumerAlone::Total(total)) => match (total, into) {
+                (Total::Sum, Type::Float(_)) => HelperName::SumFloats,
+                (Total::Sum, _) => HelperName::SumIter,
+                (Total::Product, Type::Float(_)) => HelperName::ProductFloats,
+                (Total::Product, _) => HelperName::ProductIter,
             },
-            Consumer::Sum => self.helped(HelperName::SumIter, None, vec![value]),
-            Consumer::Collect => self.helped(HelperName::CollectIter, None, vec![value]),
+            Method::Alone(ConsumerAlone::Collect) => HelperName::CollectIter,
+            Method::With(ConsumerWith::Nth, _) => HelperName::NthIter,
+            Method::With(ConsumerWith::ForEach, _) => HelperName::ForEachIter,
+            Method::With(ConsumerWith::Seeking(seeking), _) => match seeking {
+                Seeking::Any => HelperName::AnyIter,
+                Seeking::All => HelperName::AllIter,
+                Seeking::Find => HelperName::FindIter,
+                Seeking::FindMap => HelperName::FindMapIter,
+                Seeking::Position => HelperName::PositionIter,
+            },
+            Method::WithTwo(ConsumerWithTwo::Fold, _) => HelperName::FoldIter,
         };
+        let arguments = consumer.arguments().iter().map(|argument| &**argument);
+        let operands: Vec<&Expr<Type>> = std::iter::once(iterator).chain(arguments).collect();
+        let (before, values) = self.operands(operands.iter().copied());
+        let values = operands.iter().zip(values);
+        let values = values.map(|(operand, value)| self.generic(&operand.ty, value));
+        let values = values.collect();
+        let value = self.helped(helper, None, values);
         Lifted { before, value }
     }
 }
@@ -173,6 +208,75 @@ mod tests {
                 _ = b",
             ),
             (
+                "let b = v.iter().product::<u8>();",
+                "var b uint8 = productIter(iterSlice(v))
+                _ = b",
+            ),
+            (
+                "let b = v.iter().count();",
+                "var b uint = countIter(iterSlice(v))
+                _ = b",
+            ),
+            (
+                "let b = v.iter().last();",
+                "var b Option[uint8] = lastIter(iterSlice(v))
+                _ = b",
+            ),
+            (
+                "let mut b = v.iter(); b.nth(2); b.by_ref().count();",
+                "var b Iterator[uint8] = iterSlice(v)
+                nthIter(b, 2)
+                countIter(b)",
+            ),
+            (
+                "let b = v.iter().any(|a| *a > n) || v.iter().all(|a| *a > n);",
+                "var b bool = anyIter(iterSlice(v), func(a uint8) bool { return a > n }) || allIter(iterSlice(v), func(a uint8) bool { return a > n })
+                _ = b",
+            ),
+            (
+                "let b = v.iter().find(|a| **a > n).copied();",
+                "var b Option[uint8] = findIter(iterSlice(v), func(a uint8) bool { return a > n })
+                _ = b",
+            ),
+            (
+                "let b = v.iter().find_map(|a| Some(*a > n));",
+                "var b Option[bool] = findMapIter(iterSlice(v), func(a uint8) Option[bool] { return Some(a > n) })
+                _ = b",
+            ),
+            (
+                "let b = v.iter().position(|&a| a > n);",
+                "var b Option[uint] = positionIter(iterSlice(v), func(a uint8) bool { return a > n })
+                _ = b",
+            ),
+            (
+                "let b: u8 = v.iter().fold(n, |a, c| a + c);",
+                "var b uint8 = foldIter(iterSlice(v), n, func(a uint8, c uint8) uint8 { return add(a, c) })
+                _ = b",
+            ),
+            (
+                "let b = v.iter().fold(E::A(1), |a, _| a);",
+                "var b E = foldIter(iterSlice(v), E(EA{Field0: 1}), func(a E, value uint8) E { return a })
+                _ = b",
+            ),
+            (
+                "if n > 1 { v.iter().for_each(|a| println!(\"{a}\")) }",
+                "if n > 1 {
+                forEachIter(iterSlice(v), func(a uint8) {
+                fmt.Println(a)
+                })
+                }",
+            ),
+            (
+                "let b: f32 = v.iter().map(|_| 1.5).sum();",
+                "var b float32 = sumFloats(mapIter(iterSlice(v), func(value uint8) float32 { return 1.5 }))
+                _ = b",
+            ),
+            (
+                "let b = vec![0.5].iter().product::<f64>();",
+                "var b float64 = productFloats(iterSlice([]float64{0.5}))
+                _ = b",
+            ),
+            (
                 "let b: Vec<Vec<u8>> = w.iter().cloned().collect();",
                 "var b [][]uint8 = collectIter(mapIter(iterSlice(w), slices.Clone[[]uint8]))
                 _ = b",
@@ -237,8 +341,10 @@ mod tests {
             ),
         ];
         for (body, expected) in cases {
-            let source =
-                format!("fn f(mut v: Vec<u8>, w: Vec<Vec<u8>>, s: String, mut n: u8) {{ {body} }}");
+            let source = format!(
+                "enum E {{ A(u8), B }}
+                fn f(mut v: Vec<u8>, w: Vec<Vec<u8>>, s: String, mut n: u8) {{ {body} }}"
+            );
             let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
             let package = format!("p{}", RandomState::new().hash_one("package"));
             let package = PackageName::Library(package.parse().unwrap());
@@ -667,6 +773,26 @@ mod tests {
                 G(value, value2, n)",
             ),
             (
+                "g(n, v.iter().fold(1, |a, c| { n += c; a }), n);",
+                "var value uint8 = n
+                var iterator Iterator[uint8] = iterSlice(v)
+                var value2 uint8 = foldIter(iterator, 1, func(a uint8, c uint8) uint8 {
+                n = add(n, c)
+                return a
+                })
+                G(value, value2, n)",
+            ),
+            (
+                "g(1, v.iter().fold({ n += 1; n }, |a, _| a), 1);",
+                "var iterator Iterator[uint8] = iterSlice(v)
+                var value uint8
+                {
+                n = add(n, 1)
+                value = n
+                }
+                G(1, foldIter(iterator, value, func(a uint8, value2 uint8) uint8 { return a }), 1)",
+            ),
+            (
                 "h(n, v.iter().filter(|a| { n += 1; **a > 1 }).next(), n);",
                 "var value uint8 = n
                 var iterator Iterator[uint8] = iterSlice(v)
@@ -764,6 +890,29 @@ mod tests {
                 "let mut a = vec![1].into_iter().chain(v.iter().map(|b| b + *r)); r = o; a.next();",
                 true,
             ),
+            (
+                "let a = v.iter().map(|b| b + *r); r = o; a.for_each(|b| {});",
+                true,
+            ),
+            ("let a = v.iter().map(|b| b + *r); r = o; a.last();", true),
+            (
+                "v.iter().map(|b| b + *r).for_each({ r = o; |b| {} });",
+                true,
+            ),
+            (
+                "v.iter().map(|b| b + *r).fold({ r = o; 1 }, |a, b| a);",
+                true,
+            ),
+            ("let a = |b: &u8| *b > *r; r = o; v.iter().any(a);", true),
+            (
+                "let a = |b: u8, c: &u8| b + *r; r = o; v.iter().fold(1, a);",
+                true,
+            ),
+            (
+                "let a = |b: &u8| { *r; }; r = o; v.iter().for_each(a);",
+                true,
+            ),
+            ("v.iter().for_each(|b| { *r; }); r = o;", false),
             (
                 "let a = v.iter().map(|b| b + *r).collect::<Vec<u8>>(); r = o;",
                 false,
