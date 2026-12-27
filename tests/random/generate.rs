@@ -4518,7 +4518,7 @@ impl Generator {
         let [first, second, third] = [(); 3].map(|()| self.byte());
         self.calls += 1;
         let call = self.calls;
-        let evaluated = match self.below(13) {
+        let evaluated = match self.below(14) {
             0..=2 => {
                 let operator = self.one_of(&["+", "+", "-", "*", "/", "%", "^"]);
                 format!("trace_u8({call}, {first} {operator} {second})")
@@ -4548,6 +4548,10 @@ impl Generator {
             10 => {
                 let (row, pushed) = (self.index_beside_changes(), self.byte_apart());
                 format!("rows[{row}].push({pushed})")
+            }
+            11 => {
+                let operator = self.one_of(&["&", "|"]);
+                format!("trace_bool({call}, ({first} > 1) {operator} ({second} > 1))")
             }
             _ => {
                 let place = self.place_of_byte();
