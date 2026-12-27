@@ -65,9 +65,12 @@ pub type Written = Peekable<std::vec::IntoIter<&'static str>>;
 const FUSE: &str = "fuseIter";
 
 pub fn all_written(modelled: &[&'static str], written: &mut Written) -> Result<(), Drift> {
-    modelled.iter().try_for_each(|helper| {
-        is_fused_before(helper, written)?;
-        Ok(())
+    modelled.iter().try_for_each(|modelled| {
+        let written = written.next();
+        match written {
+            Some(helper) if helper == *modelled => Ok(()),
+            Some(_) | None => Err(Drift { modelled, written }),
+        }
     })
 }
 
