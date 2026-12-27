@@ -44,6 +44,11 @@ impl Lowering<'_, '_> {
                 let value = self.helped(HelperName::FuseIter, None, vec![value]);
                 return Lifted { before, value };
             }
+            Adapter::Alone(AdapterAlone::Rev) => {
+                let Lifted { before, value } = self.value(iterator);
+                let value = self.helped(HelperName::RevIter, None, vec![value]);
+                return Lifted { before, value };
+            }
             Adapter::Alone(AdapterAlone::Flatten(in_turn)) => {
                 let Lifted { before, value } = self.value(iterator);
                 let made = match in_turn {
@@ -391,6 +396,19 @@ mod tests {
             (
                 "let b: Vec<(usize, char)> = s.chars().enumerate().collect();",
                 "var b []Tuple2[uint, rune] = collectIter(enumerateIter(iterChars(s)))",
+            ),
+            (
+                "let b: Vec<&u8> = v.iter().rev().collect();",
+                "var b []uint8 = collectIter(revIter(iterSlice(v)))",
+            ),
+            (
+                "let b: Vec<(usize, char)> = s.chars().rev().map(|a| a).rev().enumerate().collect();",
+                "var b []Tuple2[uint, rune] = collectIter(enumerateIter(revIter(mapIter(revIter(iterChars(s)), func(a rune) rune { return a }))))",
+            ),
+            (
+                "let mut c = v.iter(); let b: Vec<&u8> = c.by_ref().rev().collect();",
+                "var c Iterator[uint8] = iterSlice(v)
+                var b []uint8 = collectIter(revIter(c))",
             ),
             (
                 "let b: Vec<&u8> = v.iter().skip(1).take(n as usize).collect();",

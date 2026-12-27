@@ -9,7 +9,9 @@ use crate::characters::{
 };
 use crate::decimal::Decimal;
 use crate::floats::MathConstant;
-use crate::library::{Constructor, Length, LibraryType, NEW_BOX, Shared, TupleFunction, TupleSize};
+use crate::library::{
+    Back, Constructor, Length, LibraryType, NEW_BOX, Shared, TupleFunction, TupleSize,
+};
 use crate::modules::ModuleId;
 use crate::names::{ExportedName, HelperName, LocalName, Package, PackageName, Predeclared};
 use crate::primitive::{
@@ -568,6 +570,7 @@ pub(crate) enum Callee {
     Delete,
     Repeat,
     Reverse,
+    Backward,
     Contains,
     ConcatSlices,
     Strings(StringsFunction),
@@ -1091,6 +1094,19 @@ impl Display for SharedFile<'_> {
                 Length::Enumerated => LENGTH_OF_ENUMERATED,
                 Length::Skipped => LENGTH_OF_SKIPPED,
             }),
+            Shared::Back(back) => f.write_str(match back {
+                Back::Slice => BACK_OF_SLICE,
+                Back::Chars => BACK_OF_CHARS,
+                Back::CharIndices => BACK_OF_CHAR_INDICES,
+                Back::Split => BACK_OF_SPLIT,
+                Back::Option => BACK_OF_OPTION,
+                Back::Mapped => BACK_OF_MAPPED,
+                Back::Filtered => BACK_OF_FILTERED,
+                Back::FilterMapped => BACK_OF_FILTER_MAPPED,
+                Back::Inspected => BACK_OF_INSPECTED,
+                Back::Chained => BACK_OF_CHAINED,
+                Back::Flattened => BACK_OF_FLATTENED,
+            }),
             Shared::Helper(helper) => {
                 f.write_str(helper.imports())?;
                 let (result, definition) = helper.definition();
@@ -1147,6 +1163,174 @@ func (it *skippedIter[T]) Len() uint {
 	return left - min(left, it.count)
 }
 ";
+
+const BACK_OF_SLICE: &str = r#"
+// NextBack returns the last of the values that are left.
+func (it *sliceIter[T]) NextBack() Option[T] {
+	if len(it.rest) == 0 {
+		return None[T]()
+	}
+	end := len(it.rest) - 1
+	last := it.rest[end]
+	it.rest = it.rest[:end]
+	return Some(last)
+}
+"#;
+
+const BACK_OF_CHARS: &str = r#"
+import "unicode/utf8"
+
+// NextBack returns the last of the chars that are left.
+func (it *charsIter) NextBack() Option[rune] {
+	if it.rest == "" {
+		return None[rune]()
+	}
+	last, size := utf8.DecodeLastRuneInString(it.rest)
+	it.rest = it.rest[:len(it.rest)-size]
+	return Some(last)
+}
+"#;
+
+const BACK_OF_CHAR_INDICES: &str = r#"
+import "unicode/utf8"
+
+// NextBack returns the last of the chars that are left, with the index of its first byte.
+func (it *charIndicesIter) NextBack() Option[Tuple2[uint, rune]] {
+	if it.index == len(it.text) {
+		return None[Tuple2[uint, rune]]()
+	}
+	last, size := utf8.DecodeLastRuneInString(it.text)
+	it.text = it.text[:len(it.text)-size]
+	return Some(Tuple2[uint, rune]{uint(len(it.text)), last})
+}
+"#;
+
+const BACK_OF_SPLIT: &str = r#"
+import (
+	"strings"
+	"unicode/utf8"
+)
+
+// NextBack returns the last of the parts that are left, and asks holds only down to the start of the part.
+func (it *splitIter) NextBack() Option[string] {
+	if it.isDone {
+		return None[string]()
+	}
+	part := it.rest
+	index := strings.LastIndexFunc(part, it.holds)
+	if index < 0 {
+		it.isDone = true
+		return Some(part)
+	}
+	_, size := utf8.DecodeRuneInString(part[index:])
+	it.rest = part[:index]
+	return Some(part[index+size:])
+}
+"#;
+
+const BACK_OF_OPTION: &str = r#"
+// NextBack returns the value if it is left.
+func (it *optionIter[T]) NextBack() Option[T] {
+	return it.Next()
+}
+"#;
+
+const BACK_OF_MAPPED: &str = r#"
+// NextBack returns what the function makes of the last of the values that are left.
+func (it mappedIter[T, U]) NextBack() Option[U] {
+	if last := nextBack(it.source); last.some {
+		return Some(it.change(last.value))
+	}
+	return None[U]()
+}
+"#;
+
+const BACK_OF_FILTERED: &str = r#"
+// NextBack returns the last value that is left for which the function holds.
+func (it filteredIter[T]) NextBack() Option[T] {
+	last := nextBack(it.source)
+	for last.some && !it.holds(last.value) {
+		last = nextBack(it.source)
+	}
+	return last
+}
+"#;
+
+const BACK_OF_FILTER_MAPPED: &str = r#"
+// NextBack returns the last that the function makes of the values that are left, without each None.
+func (it filterMappedIter[T, U]) NextBack() Option[U] {
+	for last := nextBack(it.source); last.some; last = nextBack(it.source) {
+		if changed := it.change(last.value); changed.some {
+			return changed
+		}
+	}
+	return None[U]()
+}
+"#;
+
+const BACK_OF_INSPECTED: &str = r#"
+// NextBack returns the last of the values that are left, after it shows it to the function.
+func (it inspectedIter[T]) NextBack() Option[T] {
+	last := nextBack(it.source)
+	if last.some {
+		it.look(last.value)
+	}
+	return last
+}
+"#;
+
+const BACK_OF_CHAINED: &str = r#"
+// NextBack returns the last value of the second one, or of the first one when the second is at its end.
+func (it *chainedIter[T]) NextBack() Option[T] {
+	if last := nextBack(it.second); last.some || it.first == nil {
+		return last
+	}
+	return nextBack(it.first)
+}
+"#;
+
+const BACK_OF_FLATTENED: &str = r#"
+// NextBack returns the last of the values that are left. It asks the iterators from the last one.
+func (it *flattenedIter[T]) NextBack() Option[T] {
+	source, isKnown := it.source.(*withLast[T])
+	if !isKnown {
+		source = &withLast[T]{source: it.source}
+		it.source = source
+	}
+	for {
+		if source.last == nil {
+			previous := nextBack(source.source)
+			if !previous.some {
+				break
+			}
+			source.last = previous.value
+		}
+		if last := nextBack(source.last); last.some {
+			return last
+		}
+		source.last = nil
+	}
+	if it.current == nil {
+		return None[T]()
+	}
+	return nextBack(it.current)
+}
+
+// withLast returns the iterators of the source, then the last one, which was asked from its end.
+type withLast[T any] struct {
+	source Iterator[Iterator[T]]
+	last   Iterator[T]
+}
+
+func (it *withLast[T]) Next() Option[Iterator[T]] {
+	if next := it.source.Next(); next.some || it.last == nil {
+		return next
+	}
+	last := it.last
+	it.last = nil
+	return Some(last)
+}
+"#;
 
 const OPTION: &str = "
 // Option is Some with a value or None, which is the zero value.
@@ -1351,6 +1535,7 @@ impl Callee {
             | Callee::NewBox
             | Callee::New
             | Callee::Make(_)
+            | Callee::Backward
             | Callee::Contains
             | Callee::ConcatSlices
             | Callee::Strings(
@@ -1415,6 +1600,7 @@ impl Callee {
             Callee::Delete => write!(f, "{}", Predeclared::Delete),
             Callee::Repeat => write!(f, "{}.Repeat", Package::Slices),
             Callee::Reverse => write!(f, "{}.Reverse", Package::Slices),
+            Callee::Backward => write!(f, "{}.Backward", Package::Slices),
             Callee::Contains => write!(f, "{}.Contains", Package::Slices),
             Callee::ConcatSlices => write!(f, "{}.Concat", Package::Slices),
             Callee::Strings(function) => {
@@ -3607,6 +3793,31 @@ func (it *fusedIter[T]) Next() Option[T] {
 		it.source = nil
 	}
 	return next
+}"#,
+            ),
+            HelperName::RevIter => (
+                "returns an iterator over the values from the last to the first.",
+                r#"[T any](it Iterator[T]) Iterator[T] {
+	return reversedIter[T]{source: it}
+}
+
+type reversedIter[T any] struct {
+	source Iterator[T]
+}
+
+func (it reversedIter[T]) Next() Option[T] {
+	return nextBack(it.source)
+}
+
+// NextBack returns the first of the values that are left.
+func (it reversedIter[T]) NextBack() Option[T] {
+	return it.source.Next()
+}"#,
+            ),
+            HelperName::NextBack => (
+                "returns the last of the values that are left in an iterator that can be asked from its end.",
+                r#"[T any](it Iterator[T]) Option[T] {
+	return it.(interface{ NextBack() Option[T] }).NextBack()
 }"#,
             ),
             HelperName::CountIter => (
@@ -7169,6 +7380,8 @@ func F() {
             (HelperName::FlattenIter, "flattenIter"),
             (HelperName::IterOption, "iterOption"),
             (HelperName::FuseIter, "fuseIter"),
+            (HelperName::RevIter, "revIter"),
+            (HelperName::NextBack, "nextBack"),
             (HelperName::CountIter, "countIter"),
             (HelperName::LastIter, "lastIter"),
             (HelperName::NthIter, "nthIter"),
@@ -7453,6 +7666,89 @@ func F() {
             let [text, iterator] = [Shared::Length(length), Shared::Helper(helper)]
                 .map(|shared| SharedFile { package, shared }.to_string());
             let header = format!("\nfunc (it {receiver}) Len() uint {{\n");
+            assert!(text.contains(&header), "{text}");
+            let header = format!("\nfunc (it {receiver}) Next() ");
+            assert!(iterator.contains(&header), "{iterator}");
+        }
+    }
+
+    #[test]
+    fn when_display_with_back_then_returns_a_method_of_its_iterator() {
+        let cases = [
+            (
+                Back::Slice,
+                "nextBackOfSliceIter",
+                HelperName::IterSlice,
+                "*sliceIter[T]",
+            ),
+            (
+                Back::Chars,
+                "nextBackOfCharsIter",
+                HelperName::IterChars,
+                "*charsIter",
+            ),
+            (
+                Back::CharIndices,
+                "nextBackOfCharIndicesIter",
+                HelperName::IterCharIndices,
+                "*charIndicesIter",
+            ),
+            (
+                Back::Split,
+                "nextBackOfSplitIter",
+                HelperName::SplitFunc,
+                "*splitIter",
+            ),
+            (
+                Back::Option,
+                "nextBackOfOptionIter",
+                HelperName::IterOption,
+                "*optionIter[T]",
+            ),
+            (
+                Back::Mapped,
+                "nextBackOfMappedIter",
+                HelperName::MapIter,
+                "mappedIter[T, U]",
+            ),
+            (
+                Back::Filtered,
+                "nextBackOfFilteredIter",
+                HelperName::FilterIter,
+                "filteredIter[T]",
+            ),
+            (
+                Back::FilterMapped,
+                "nextBackOfFilterMappedIter",
+                HelperName::FilterMapIter,
+                "filterMappedIter[T, U]",
+            ),
+            (
+                Back::Inspected,
+                "nextBackOfInspectedIter",
+                HelperName::InspectIter,
+                "inspectedIter[T]",
+            ),
+            (
+                Back::Chained,
+                "nextBackOfChainedIter",
+                HelperName::ChainIter,
+                "*chainedIter[T]",
+            ),
+            (
+                Back::Flattened,
+                "nextBackOfFlattenedIter",
+                HelperName::FlattenIter,
+                "*flattenedIter[T]",
+            ),
+        ];
+        for (back, name, helper, receiver) in cases {
+            assert_eq!(Shared::Back(back).to_string(), name);
+            let package = format!("p{}", RandomState::new().hash_one("package"));
+            let package = &PackageName::Library(package.parse().unwrap());
+            let [text, iterator] = [Shared::Back(back), Shared::Helper(helper)]
+                .map(|shared| SharedFile { package, shared }.to_string());
+            let header = format!("\nfunc (it {receiver}) NextBack() ");
             assert!(text.contains(&header), "{text}");
             let header = format!("\nfunc (it {receiver}) Next() ");
             assert!(iterator.contains(&header), "{iterator}");

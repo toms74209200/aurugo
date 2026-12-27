@@ -447,6 +447,8 @@ names_of_go!(
         FlattenIter "flattenIter",
         IterOption "iterOption",
         FuseIter "fuseIter",
+        RevIter "revIter",
+        NextBack "nextBack",
         CollectIter "collectIter",
     }
 );
@@ -658,6 +660,8 @@ impl HelperName {
             | HelperName::FlattenIter
             | HelperName::IterOption
             | HelperName::FuseIter
+            | HelperName::RevIter
+            | HelperName::NextBack
             | HelperName::CountIter
             | HelperName::LastIter
             | HelperName::NthIter
@@ -703,6 +707,7 @@ impl HelperName {
                 HelperName::FormatDecimals,
             ],
             HelperName::ZipIndexed => &[HelperName::LenOf],
+            HelperName::RevIter => &[HelperName::NextBack],
             HelperName::ProductIter => &[HelperName::Mul],
             HelperName::DebugChar | HelperName::DebugString => {
                 &[HelperName::DebugFormat, HelperName::EscapeChar]
@@ -896,6 +901,7 @@ impl HelperName {
             | HelperName::FlattenIter
             | HelperName::IterOption
             | HelperName::FuseIter
+            | HelperName::NextBack
             | HelperName::SumIter
             | HelperName::CountIter
             | HelperName::LastIter

@@ -8,6 +8,7 @@ use crate::primitive::{Ability, Float, Integer};
 use crate::program::{Constraint, Effect, ParameterId, TooManyParts, TraitId, Type, TypeId};
 use crate::resolve::WrittenParameter;
 use crate::resolve::at_end::{AtEnd, AtEndOfAny};
+use crate::resolve::from_end::FromEnd;
 use crate::resolve::generics::{BoundedParameter, Of};
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -129,6 +130,7 @@ enum Asked {
 pub(crate) enum Way {
     Stepped,
     Borrowed,
+    Reversed,
     Taken,
     Chained,
     Owned,
@@ -154,6 +156,7 @@ pub(crate) struct Asking {
     pub(crate) for_each: Ran,
     pub(crate) for_skipped: Ran,
     pub(crate) at_end: AtEndOfAny,
+    pub(crate) from_end: FromEnd,
     pub(crate) fused: Fused,
 }
 
@@ -164,7 +167,18 @@ impl From<Way> for Asking {
             for_each: Ran::Nothing,
             for_skipped: Ran::Nothing,
             at_end: AtEnd::UNHEARD.into(),
+            from_end: FromEnd::Asked(AtEnd::UNHEARD.into()),
             fused: Fused::ByType,
+        }
+    }
+}
+
+impl Asking {
+    pub(crate) fn each_end(self, step: impl Fn(AtEnd) -> AtEnd) -> Self {
+        Asking {
+            at_end: self.at_end.each(&step),
+            from_end: self.from_end.each(step),
+            ..self
         }
     }
 }
@@ -486,9 +500,10 @@ impl<'a> Unknowns<'a> {
             for_each,
             for_skipped,
             at_end,
+            from_end,
             fused,
         } = other.clone();
-        if (way, fused) != (asking.way, asking.fused) {
+        if (way, &from_end, fused) != (asking.way, &asking.from_end, asking.fused) {
             return Err(Mismatch);
         }
         let ran = [
@@ -500,6 +515,7 @@ impl<'a> Unknowns<'a> {
             for_each: asking.for_each,
             for_skipped: asking.for_skipped,
             at_end: asking.at_end.or(&at_end),
+            from_end,
             fused,
         };
         self.askings[second.0] = Asked::SameAs(first);
@@ -673,11 +689,15 @@ impl<'a> Unknowns<'a> {
                 let item = self.declared(line, item, within);
                 let of = "Iterator";
                 let item = self.slot(Origin { line, of }, Some(item));
+                let asking = Asking {
+                    from_end: FromEnd::Never,
+                    ..Way::Stepped.into()
+                };
                 let running = Running {
                     effect: *effect,
                     first: 0,
                     count: 0,
-                    asking: self.asked(Way::Stepped.into()),
+                    asking: self.asked(asking),
                 };
                 Inferred::Value(Value::Iterator(item, running))
             }
@@ -1191,7 +1211,10 @@ mod tests {
                 "v.iter().map(|x| x).skip(1).map(|x| x)",
                 false,
             ),
+            ("v.iter()", "v.iter().rev()", false),
+            ("\"a\".split('a')", "\"a\".split(\"a\")", false),
             ("v.iter()", "w.iter()", true),
+            ("v.iter().rev()", "w.iter().rev()", true),
             ("v.iter().cloned()", "w.iter().cloned()", true),
             (
                 "v.iter().cloned().skip(1)",

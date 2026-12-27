@@ -5,9 +5,10 @@ set -u
 # and fails for each chain that aurugo accepts although the two differ.
 #
 # The model is the mirrors in tests/chains/helpers.rs, one for each helper of src/go.rs that the
-# listed adapters and uses need. Two have none: foldIter runs the mirror of valuesOf, and
-# flattenIter does the work of mapIter. Helpers of adapters and uses that are not listed, such as
-# findIter, allIter, sumIter and collectIter, are not compared.
+# listed adapters and uses need. Some have none: foldIter runs the mirror of valuesOf, flattenIter
+# does the work of mapIter, also from the end, and nextBack is a call of the mirror. Helpers of
+# adapters and uses that are not listed, such as findIter, allIter, sumIter and collectIter, are
+# not compared.
 #
 # It fails too when the model and the helpers drift apart: when the text of a helper changes, or
 # when the Go of a chain has other helpers or another order of them. What it does not see is a

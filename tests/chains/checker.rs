@@ -3,7 +3,9 @@ use std::fmt::{Display, Formatter};
 use std::rc::Rc;
 
 use crate::asks::{Ask, Use, next, once, resumed, uses};
-use crate::chains::{Adapter, BASES, Elements, OF_STEP, OverSource, OverVariable, frequent, rare};
+use crate::chains::{
+    Adapter, BASES, Elements, Ends, OF_STEP, OverSource, OverVariable, frequent, rare,
+};
 use crate::listing::{Listing, Set};
 use crate::program::{Chain, OverLent, Program, Until};
 use crate::tally::{Part, Tally};
@@ -22,10 +24,10 @@ enum Listed {
 }
 
 impl Listed {
-    fn elements(&self) -> Elements {
+    fn gives(&self) -> (Elements, Ends) {
         match self {
-            Listed::Alone(chain) => chain.elements,
-            Listed::Lent(lent) => lent.chain.elements,
+            Listed::Alone(chain) => (chain.elements, chain.ends),
+            Listed::Lent(OverLent { chain, .. }) => (chain.elements, chain.ends),
         }
     }
 }
@@ -57,6 +59,7 @@ pub struct Checker {
     next: Use,
     uses: Vec<Use>,
     resumed: Vec<Vec<Ask>>,
+    resumed_from_both_ends: Vec<Vec<Ask>>,
 }
 
 impl Checker {
@@ -71,7 +74,8 @@ impl Checker {
             adapters,
             next: once(next()),
             uses: uses(),
-            resumed: resumed(),
+            resumed: resumed(Ends::Front),
+            resumed_from_both_ends: resumed(Ends::Both),
         })
     }
 
@@ -79,7 +83,7 @@ impl Checker {
         let depth = node.depth + 1;
         let adapters = self.adapters.iter().enumerate();
         let steps = adapters.filter_map(|(index, adapter)| {
-            let step = adapter(node.chain.elements(), depth * OF_STEP)?;
+            let step = adapter(node.chain.gives(), depth * OF_STEP)?;
             Some((Part::Adapter(index), step))
         });
         match &node.chain {
@@ -95,7 +99,7 @@ impl Checker {
                     chain: Listed::Lent(OverLent {
                         lender: Rc::clone(chain),
                         until,
-                        chain: OverVariable::by_ref(chain.elements),
+                        chain: OverVariable::by_ref(chain.elements, chain.ends),
                     }),
                 });
                 adapted.chain(lent).collect()
@@ -151,7 +155,13 @@ impl Checker {
         };
         match &node.chain {
             Listed::Alone(chain) => self.used(&**chain, &[()], length),
-            Listed::Lent(lent) => self.used(lent, &self.resumed, length),
+            Listed::Lent(lent) => {
+                let resumed = match lent.lender.ends {
+                    Ends::Front => &self.resumed,
+                    Ends::Both => &self.resumed_from_both_ends,
+                };
+                self.used(lent, resumed, length)
+            }
         }
     }
 

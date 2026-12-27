@@ -3,13 +3,16 @@ use crate::collections::{Called, Reading, reading};
 use crate::error::{Error, Reason};
 use crate::primitive::Integer;
 use crate::program::{Change, Effect, Expr, Kind, Statement, Taking, Walk};
+use crate::resolve::from_end::FromEnd;
 use crate::resolve::inference::methods::shown;
 use crate::resolve::inference::references::OpenKind;
 use crate::resolve::inference::statements::Evaluated;
 use crate::resolve::inference::{Inference, OpenExpr};
-use crate::resolve::unknowns::{Inferred, Origin, Value, Way};
+use crate::resolve::unknowns::{Asking, Inferred, Origin, Value, Way};
 use crate::syntax;
-use crate::texts::{self, Iterated, Parameter, Patterned, Receiver, Returned, Sought, Split};
+use crate::texts::{
+    self, Iterated, Parameter, Patterned, Receiver, Returned, Separator, Sought, Split,
+};
 
 impl Inference<'_> {
     pub(super) fn method_of_text(
@@ -128,7 +131,7 @@ impl Inference<'_> {
         };
         let method = Reading::Alone(reading::Alone::OfText(method));
         let receiver = Box::new(receiver);
-        self.each_part(line, (item, way), Kind::Read { receiver, method })
+        self.each_part(line, (item, way.into()), Kind::Read { receiver, method })
     }
 
     fn split_text(
@@ -144,7 +147,17 @@ impl Inference<'_> {
         let method = Reading::With(reading::With::OfText(texts::With::Split(split)), argument);
         let kind = Kind::Read { receiver, method };
         match split {
-            Split::At(_) => self.each_part(line, (part, Way::Stepped), kind),
+            Split::At(separator) => {
+                let asking = Asking::from(Way::Stepped);
+                let asking = match separator {
+                    Separator::Character => asking,
+                    Separator::Text => Asking {
+                        from_end: FromEnd::Never,
+                        ..asking
+                    },
+                };
+                self.each_part(line, (part, asking), kind)
+            }
             Split::By(_) => {
                 let ty = self
                     .unknowns
@@ -154,11 +167,16 @@ impl Inference<'_> {
         }
     }
 
-    fn each_part(&mut self, line: usize, (item, way): (Inferred, Way), kind: OpenKind) -> OpenExpr {
+    fn each_part(
+        &mut self,
+        line: usize,
+        (item, asking): (Inferred, Asking),
+        kind: OpenKind,
+    ) -> OpenExpr {
         let element = self.unknowns.slot(Origin { line, of: "Vec" }, Some(item));
         let ty = Inferred::Value(Value::Vec(element));
         let kind = Kind::Iterated(Walk::Elements, Box::new(Expr { ty, kind }));
-        let ty = self.unknowns.iterator(line, item, &[], way.into());
+        let ty = self.unknowns.iterator(line, item, &[], asking);
         Expr { ty, kind }
     }
 
@@ -595,7 +613,6 @@ mod tests {
             ("t\n.splitn(2, 'a');", of_text, "splitn"),
             ("let g = |a| t.split(\na); g('a');", unknown, "split"),
             ("t\n.lines(1);", number, "lines"),
-            ("t.lines()\n.rev();", "method of an iterator", "rev"),
             ("s\n.insert(1);", number, "insert"),
             ("t\n.pop();", of_text, "pop"),
             ("s.clone()\n.pop();", target, "pop"),

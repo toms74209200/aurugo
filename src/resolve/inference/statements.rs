@@ -15,7 +15,7 @@ use crate::resolve::constants::values::Initializer;
 use crate::resolve::constants::{DeclaredConstant, Initialized};
 use crate::resolve::inference::closures::Due;
 use crate::resolve::inference::conditions::Tested;
-use crate::resolve::inference::iterators::Unasked;
+use crate::resolve::inference::iterators::{Unasked, Walked, walked};
 use crate::resolve::inference::matching::{Matched, Whole, in_order};
 use crate::resolve::inference::references::OpenPlace;
 use crate::resolve::inference::unsettled::Unsettled;
@@ -613,13 +613,21 @@ impl<'a> Inference<'a> {
         unasked.by((line, "for"), Asks::InSteps)?;
         let iterator = self.behind(items.into());
         let outside = self.visible.len();
-        let item = Some(Inferred::Value(Value::Open(item)));
-        let item = self.unknowns.slot(Origin { line, of: "for" }, item);
-        let item = Inferred::Value(Value::Open(item));
+        let ty = Some(Inferred::Value(Value::Open(item)));
+        let slot = self.unknowns.slot(Origin { line, of: "for" }, ty);
+        let item = Inferred::Value(Value::Open(slot));
         let element = |inference: &mut Self| {
             let pattern = inference.pattern(pattern, Matched::new(item), outside)?;
             let (variable, taken_apart) = inference.introduced(pattern, item);
             Ok((variable, taken_apart.into_iter().collect()))
+        };
+        let iterator = match walked(iterator, slot) {
+            Walked::ElementsFromEnd(items) => {
+                let (element, taken_apart) = element(self)?;
+                let items = Box::new(items);
+                return Ok((LoopForm::Backward { element, items }, taken_apart));
+            }
+            Walked::Values(iterator) => iterator,
         };
         match (iterator.kind, self.unknowns.found(item)) {
             (

@@ -4,6 +4,7 @@ mod at_end;
 mod capacities;
 mod constants;
 mod entry;
+mod from_end;
 mod generics;
 mod inference;
 mod names;

@@ -21,7 +21,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::convert::identity;
 
 use crate::go;
-use crate::library::{Constructor, Length, LibraryType, Shared, TupleSize};
+use crate::library::{Back, Constructor, Length, LibraryType, Shared, TupleSize};
 use crate::lower::changes::{Changes, Moment};
 use crate::lower::conditions::form_of_matches;
 use crate::lower::derived::Support;
@@ -195,8 +195,13 @@ pub(crate) fn lower(package: &PackageName, program: &Program) -> go::Output {
     let lengths = Length::ALL.into_iter().filter(|length| {
         helpers.contains(&HelperName::LenOf) && helpers.contains(&length.iterator())
     });
-    let lengths = lengths.map(Shared::Length).collect::<Vec<_>>();
-    let helpers = helpers.into_iter().map(Shared::Helper).chain(lengths);
+    let backs = Back::ALL.into_iter().filter(|back| {
+        helpers.contains(&HelperName::NextBack) && helpers.contains(&back.iterator())
+    });
+    let methods_of_iterators = lengths.map(Shared::Length).chain(backs.map(Shared::Back));
+    let methods_of_iterators = methods_of_iterators.collect::<Vec<_>>();
+    let helpers = helpers.into_iter().map(Shared::Helper);
+    let helpers = helpers.chain(methods_of_iterators);
     let of_tuples = support.of_tuples.into_iter();
     let of_tuples = of_tuples.map(Shared::TupleFunction);
     let helpers = helpers.chain(of_tuples);
@@ -2491,6 +2496,17 @@ mod tests {
                     shared.chain([option, iterator, pair]).collect()
                 },
             ),
+            ("fn f(a: Vec<u8>) { a.iter().map(|b| b).rev().next(); }", {
+                let helpers = [
+                    HelperName::IterSlice,
+                    HelperName::MapIter,
+                    HelperName::RevIter,
+                    HelperName::NextBack,
+                ];
+                let backs = [Back::Slice, Back::Mapped].map(Shared::Back);
+                let shared = helpers.map(Shared::Helper).into_iter().chain(backs);
+                shared.chain([option, iterator]).collect()
+            }),
             (
                 "fn f(a: Vec<u8>) { a.iter().enumerate().zip(&a).next(); }",
                 {

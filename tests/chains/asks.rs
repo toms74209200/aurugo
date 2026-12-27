@@ -1,5 +1,6 @@
 use std::rc::Rc;
 
+use crate::chains::Ends;
 use crate::helpers::{Next, any_iter, count_iter, last_iter, max_by_key_iter, nth_iter, values_of};
 use crate::library::Values;
 use crate::world::{COUNTS, Count, Event, Place, World};
@@ -23,7 +24,16 @@ pub fn next() -> Ask {
         rust: Box::new(|it| format!("{it}.next();")),
         helper: None,
         std: Box::new(|it, world| world.happens(Event::Given(it.next()))),
-        go: Box::new(|it, world| world.happens(Event::Given(it()))),
+        go: Box::new(|it, world| world.happens(Event::Given(it.next()))),
+    }
+}
+
+fn next_back() -> Ask {
+    Ask {
+        rust: Box::new(|it| format!("{it}.by_ref().rev().next();")),
+        helper: Some("revIter"),
+        std: Box::new(|it, world| world.happens(Event::Given(it.next_back()))),
+        go: Box::new(|it, world| world.happens(Event::Given(it.next_back()))),
     }
 }
 
@@ -162,11 +172,19 @@ pub fn uses() -> Vec<Use> {
         .collect()
 }
 
-pub fn resumed() -> Vec<Vec<Ask>> {
-    vec![
+pub fn resumed(ends: Ends) -> Vec<Vec<Ask>> {
+    let from_end = match ends {
+        Ends::Front => vec![],
+        Ends::Both => vec![
+            vec![next_back(), next(), next_back()],
+            vec![next(), next_back(), next(), next_back()],
+        ],
+    };
+    let forwards = vec![
         vec![],
         vec![next(), next()],
         vec![nth(Count::Zero), next(), nth(Count::Zero)],
         vec![nth(Count::Two), next(), nth(Count::Two)],
-    ]
+    ];
+    forwards.into_iter().chain(from_end).collect()
 }
