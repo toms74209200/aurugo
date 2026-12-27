@@ -1,4 +1,4 @@
-rule = "For every short chain of iterators that aurugo accepts, a model of the Go it writes calls the closures as the library of Rust does and gives the same results. The model has the helpers that aurugo writes."
+rule = "For every chain that tests/chains/ lists from its adapters and uses, up to the depth of the check, and that aurugo accepts, a model of the Go it writes calls the closures as the library of Rust does and gives the same results. The model has the helpers that aurugo writes."
 check = "chains"
 transitions = ["task", "pr"]
 paths = ["**.rs", "Cargo.toml", "Cargo.lock", ".cargo/config.toml", "rust-toolchain.toml", "scripts/**"]
