@@ -249,6 +249,12 @@ pub fn asked_after_the_end(values: &[i32], text: &str) {
         println!("{value} {other} {c}");
     }
     println!("{:?}", inner.next());
+    let ones = values.iter().map_while(|value| if *value < 9 { Some(*value) } else { None });
+    let paired = ones.flat_map(|value| Some(value)).map(|value| traced("dropped", value));
+    let mut dropped = paired.zip(text.chars()).flat_map(|(value, _)| Some(value));
+    for _ in 0..4 {
+        println!("{:?}", dropped.next());
+    }
 }
 
 pub fn held_by_inner(rows: &[Vec<i32>], short: &[u8], long: &[u8]) {

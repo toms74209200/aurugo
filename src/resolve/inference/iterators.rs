@@ -444,6 +444,7 @@ impl Inference<'_> {
         };
         let asking = Asking {
             after,
+            fused: asking.fused,
             ..Asking::from(Way::Stepped)
         };
         let (line, _) = by;
