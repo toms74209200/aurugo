@@ -4638,7 +4638,8 @@ impl Generator {
         let asks = format!("trace_owned({call}, format!(\"{{item:?}}\")).len()");
         let count = self.below(5).to_string();
         let count = self.traced_usize(&count);
-        let consumer = match self.below(18) {
+        let extreme = self.one_of(&["max", "min"]);
+        let consumer = match self.below(24) {
             0 => ".count()".to_string(),
             1 => ".last()".to_string(),
             2 | 3 => {
@@ -4671,6 +4672,12 @@ impl Generator {
             14 => format!(".position(|item| {asks} % 4 == 0)"),
             15 => format!(".map(|item| {asks} as u8).product::<u8>()"),
             16 => format!(".map(|item| {asks} as f64 / 7.0).sum::<f64>()"),
+            17 => format!(".map(|item| {asks} as u8).{extreme}()"),
+            18 => format!(".{extreme}_by_key(|item| {asks} % 4)"),
+            19 => format!(".{extreme}_by_key(|item| {asks} / 9)"),
+            20 => format!(".{extreme}_by_key(|item| 90 / ({asks} % 9))"),
+            21 => format!(".{extreme}_by_key(|item| {{ turns += 1; ({asks} + turns) % 5 }})"),
+            22 => format!(".{extreme}_by_key(|item| trace_owned({call}, format!(\"{{item:?}}\")))"),
             _ => format!(".map(|item| {asks} as f32 / 0.7).product::<f32>()"),
         };
         let source = format!(
@@ -4693,8 +4700,34 @@ impl Generator {
             self.one_of(&["break", "continue"])
         );
         let show = format!("trace_owned({shown}, format!(\"{{item:?}}\"));");
-        let step = match self.below(12) {
+        let step = match self.below(14) {
             8..=10 => self.consumed(iterator),
+            11 => {
+                let bytes = self.joined_bytes();
+                let extreme = self.one_of(&["max", "min"]);
+                let source = format!(
+                    "trace_owned({left}, format!(\"{{:?}}\", {}.{extreme}()));",
+                    bytes.source
+                );
+                Joined { source, ..bytes }
+            }
+            12 => {
+                let flat = self.iterator_that_ends_early();
+                let flat = flat.flattened(".flat_map(|item| vec![item, item])");
+                let count = self.below(5).to_string();
+                let skipped = flat.skipped_by_nth(&count);
+                let extreme = self.one_of(&["max", "min"]);
+                let asks = format!("trace_owned({asked}, format!(\"{{item:?}}\")).len() % 7");
+                let consumer = match self.below(2) {
+                    0 => format!(".map(|item| {asks}).{extreme}()"),
+                    _ => format!(".{extreme}_by_key(|item| {asks})"),
+                };
+                let source = format!(
+                    "trace_owned({left}, format!(\"{{:?}}\", {}{consumer}));",
+                    skipped.source
+                );
+                Joined { source, ..skipped }
+            }
             0 => {
                 let source = self.one_of(&[
                     "third.iter()",
@@ -6114,8 +6147,20 @@ impl Generator {
             }
         });
         let uses: Vec<String> = uses.collect();
-        let last = match (self.below(4), items.element) {
+        let extreme = self.one_of(&["max", "min"]);
+        let last = match (self.below(6), items.element) {
             (0, _) => String::new(),
+            (4, Type::U8 | Type::Char | Type::String) => {
+                let shown = self.shown_item(&items);
+                format!("if let Some(item) = iter.{extreme}() {{ {shown} }}")
+            }
+            (4 | 5, _) => {
+                let to = self.one_of(&[Type::U8, Type::Char, Type::String]);
+                let of = (items.element, usize::from(items.is_reference) + 1);
+                let key = self.step_of_chain(3, of, to, scope);
+                let shown = self.shown_item(&items);
+                format!("if let Some(item) = iter.{extreme}_by_key({key}) {{ {shown} }}")
+            }
             (1, _) => {
                 let shown = self.shown_item(&items);
                 match self.below(2) {
@@ -6163,15 +6208,17 @@ impl Generator {
             "all(|_| true)",
             "find(|_| true).is_none()",
             "position(|_| false).is_none()",
+            "max_by_key(|_| 1).is_some()",
+            "min_by_key(|_| 'a').is_none()",
         ]);
         let [first, second] = [(); 2].map(|()| self.one_of(&TEXTS));
         self.calls += 5;
         let call = self.calls;
         format!(
             "{{ let source: {written} = {from}; let mut seen = {first}; \
-             let mut count0 = 0; let mut count1 = 0; let mut count2 = 0; \
+             let mut count0 = 0; let mut count1 = 0; let mut count2 = 0; let mut count3 = 0; \
              {{ let mut iter = {chain}; seen = {second}; trace_usize({}, seen.len()); {} {last} }} \
-             trace_usize({}, count0 + count1 * 100 + count2 * 10000); \
+             trace_usize({}, count0 + count1 * 100 + count2 * 10000 + count3 * 1000000); \
              let found = (count0, {beside}.{asked}, count0); \
              trace_usize({}, found.0); trace_bool({}, found.1); trace_usize({call}, found.2); \
              trace_c{}({call}, source); }}",
