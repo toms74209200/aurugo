@@ -1135,10 +1135,11 @@ enum Feature {
     TextMethods,
     TextPatterns,
     TextIterators,
+    JoinedIterators,
 }
 
 impl Feature {
-    const ALL: [Feature; 25] = [
+    const ALL: [Feature; 26] = [
         Feature::Scopes,
         Feature::LibraryNames,
         Feature::ChosenImpls,
@@ -1164,7 +1165,15 @@ impl Feature {
         Feature::TextMethods,
         Feature::TextPatterns,
         Feature::TextIterators,
+        Feature::JoinedIterators,
     ];
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Traces {
+    Calls,
+    CallsAfterSkips,
+    Nothing,
 }
 
 struct Bounds {
@@ -3754,6 +3763,7 @@ impl Generator {
             Feature::TextMethods => self.changed_texts(scope),
             Feature::TextPatterns => self.searched_texts(scope),
             Feature::TextIterators => self.iterated_texts(scope),
+            Feature::JoinedIterators => self.joined_iterators(scope),
         }
     }
 
@@ -4127,6 +4137,165 @@ impl Generator {
              {} trace_usize(60_007, count); trace_usize(60_008, turns); }}",
             steps.join(" ")
         )
+    }
+
+    fn joined_iterators(&mut self, scope: &Scope) -> String {
+        let start = variables(scope, Type::U8).pop().unwrap_or("3u8");
+        let numbers = [0, 1, 2].map(|more| self.below(5) + more);
+        let [first, second, third] = numbers.map(|count| {
+            let values = (0..count).map(|_| self.below(50).to_string());
+            format!("vec![{}]", values.collect::<Vec<_>>().join(", "))
+        });
+        let text = self.text_of_words();
+        let steps = (0..4 + self.below(5)).map(|_| self.step_of_joined_iterators());
+        let steps: Vec<String> = steps.collect();
+        format!(
+            "{{ let start = {start}; let mut turns = 0; let mut places = 0; let text = {text}; \
+             let first: Vec<u8> = {first}; let second: Vec<u8> = {second}; \
+             let mut third: Vec<u8> = {third}; third.push(start); \
+             {} trace_usize(60_009, turns); trace_usize(60_010, places); }}",
+            steps.join(" ")
+        )
+    }
+
+    fn joined_bytes(&mut self, traces: Traces) -> String {
+        self.calls += 1;
+        let call = self.calls;
+        let vector = self.one_of(&["first", "second", "third"]);
+        let source = match self.below(6) {
+            0 => format!("{vector}.iter().map(|item| *item / 2)"),
+            1 => format!("{vector}.clone().into_iter()"),
+            2 => format!("{vector}[trace_usize({call}, 0)..].iter().skip(1).copied()"),
+            3 => "text.bytes()".to_string(),
+            _ => format!("{vector}.iter().copied()"),
+        };
+        let traced = match (traces, self.below(3)) {
+            (Traces::Calls | Traces::CallsAfterSkips, 0) => {
+                format!(".map(|item| trace_u8({call}, item))")
+            }
+            (Traces::Calls | Traces::CallsAfterSkips, 1) => {
+                format!(".filter(|item| trace_bool({call}, *item % 3 != 0))")
+            }
+            _ => String::new(),
+        };
+        let limited = match self.below(4) {
+            0 => self.limited(traces),
+            _ => String::new(),
+        };
+        format!("{source}{traced}{limited}")
+    }
+
+    fn limited(&mut self, traces: Traces) -> String {
+        let method = match traces {
+            Traces::Calls | Traces::Nothing => self.one_of(&["skip", "take"]),
+            Traces::CallsAfterSkips => "take",
+        };
+        let count = self.below(5).to_string();
+        format!(".{method}({})", self.traced_usize(&count))
+    }
+
+    fn joined_iterator(&mut self, depth: usize, traces: Traces) -> String {
+        let source = match self.below(6) {
+            0 => "text.char_indices()".to_string(),
+            1 => "text.chars()".to_string(),
+            2 => "second.iter()".to_string(),
+            3 => format!(
+                "{}.chain({})",
+                self.joined_bytes(traces),
+                self.joined_bytes(traces)
+            ),
+            4 => {
+                let vector = self.one_of(&["&second", "first.iter()", "&third[1..]"]);
+                format!(
+                    "first.iter(){}.chain({vector})",
+                    self.limited(Traces::Nothing)
+                )
+            }
+            _ => self.joined_bytes(traces),
+        };
+        (0..self.below(depth + 2)).fold(source, |source, _| {
+            self.calls += 1;
+            let call = self.calls;
+            match (self.below(7), traces) {
+                (0, _) => format!("{source}.enumerate()"),
+                (1, _) => format!("{source}{}", self.limited(traces)),
+                (2 | 3, Traces::Calls | Traces::CallsAfterSkips) => format!(
+                    "{source}.filter(|item| trace_owned({call}, format!(\"{{item:?}}\")).len() % 4 != 0)"
+                ),
+                (4, _) => format!("{source}.enumerate().map(|(place, item)| (item, place + 1))"),
+                _ => {
+                    let left = match (depth, traces) {
+                        (_, Traces::Nothing) => source,
+                        (0, _) => self.joined_bytes(Traces::Nothing),
+                        _ => self.joined_iterator(depth - 1, Traces::Nothing),
+                    };
+                    let traces = match traces {
+                        Traces::Calls | Traces::CallsAfterSkips => Traces::CallsAfterSkips,
+                        Traces::Nothing => Traces::Nothing,
+                    };
+                    let right = match (self.below(4), depth) {
+                        (0, _) => "&second".to_string(),
+                        (1, _) => "third.clone()".to_string(),
+                        (_, 0) => self.joined_bytes(traces),
+                        _ => self.joined_iterator(depth - 1, traces),
+                    };
+                    format!("{left}.zip({right})")
+                }
+            }
+        })
+    }
+
+    fn step_of_joined_iterators(&mut self) -> String {
+        self.calls += 4;
+        let [shown, asked, left, last] = [3, 2, 1, 0].map(|back| self.calls - back);
+        let iterator = self.joined_iterator(2, Traces::Calls);
+        let leaves = format!(
+            "turns += 1; if turns % {} == 0 {{ {}; }}",
+            2 + self.below(3),
+            self.one_of(&["break", "continue"])
+        );
+        let show = format!("trace_owned({shown}, format!(\"{{item:?}}\"));");
+        match self.below(8) {
+            0 | 1 => {
+                let source = self.one_of(&[
+                    "third.iter()",
+                    "third.iter().copied()",
+                    "third.clone().into_iter()",
+                    "text.bytes()",
+                    "text.lines()",
+                ]);
+                let (pattern, body) = match self.below(5) {
+                    0 => ("(mut place, item)", "place += turns; places += place;"),
+                    1 => (
+                        "(place, item)",
+                        "let add = |more: usize| place + more; places = add(places);",
+                    ),
+                    2 => ("(_, item)", ""),
+                    3 => ("(item, _)", "places += item;"),
+                    _ => ("item", "places += item.0;"),
+                };
+                format!("for {pattern} in {source}.enumerate() {{ {leaves} {body} {show} }}")
+            }
+            2 => format!("for item in {iterator} {{ {leaves} {show} }}"),
+            3 => format!(
+                "for (place, item) in {iterator}.enumerate() {{ {leaves} places += place; {show} }}"
+            ),
+            4 | 5 => {
+                format!("trace_owned({left}, format!(\"{{:?}}\", {iterator}.collect::<Vec<_>>()));")
+            }
+            6 => format!(
+                "trace_u8({left}, {}.zip({}).map(|(a, b)| trace_u8({asked}, a / 16 + b / 32)).take(8).sum::<u8>());",
+                self.joined_bytes(Traces::Nothing),
+                self.joined_bytes(Traces::CallsAfterSkips)
+            ),
+            _ => format!(
+                "{{ let mut iter = {iterator}; trace_owned({asked}, format!(\"{{:?}}\", iter.next())); \
+                 for item in (&mut iter){} {{ {leaves} {show} }} \
+                 trace_owned({left}, format!(\"{{:?}}\", iter.next())); \
+                 trace_owned({last}, format!(\"{{:?}}\", (iter.next(), iter.collect::<Vec<_>>()))); }}",
+                self.limited(Traces::Calls)
+            ),
+        }
     }
 
     fn text_of_words(&mut self) -> String {
