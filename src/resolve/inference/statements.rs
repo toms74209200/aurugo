@@ -8,7 +8,7 @@ use crate::names::ExportedName;
 use crate::primitive::{Arithmetic, Bitwise, Direction, Division, Integer};
 use crate::program::{
     Block, Call, Callee, Change, Control, Expr, Kind, Lent, Let, LocalId, Lookup, LoopForm, LoopId,
-    PartOf, Parts, Pattern, Place, Root, Statement, Step, StoredField, Taking,
+    PartOf, Parts, Pattern, Place, Root, Statement, Step, StoredField, Taking, Walk,
 };
 use crate::resolve::constants::values::Initializer;
 use crate::resolve::constants::{DeclaredConstant, Initialized};
@@ -580,7 +580,7 @@ impl<'a> Inference<'a> {
         let pattern = self.pattern(pattern, Matched::new(item), self.visible.len())?;
         let (variable, taken_apart) = self.introduced(pattern, item);
         let form = match iterator.kind {
-            Kind::Iterated(items) => LoopForm::Each {
+            Kind::Iterated(Walk::Elements | Walk::Chars, items) => LoopForm::Each {
                 parts: Parts::Element(variable),
                 items,
             },

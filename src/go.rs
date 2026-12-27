@@ -1519,6 +1519,7 @@ impl HelperName {
                 "\nimport (\n\t\"fmt\"\n\t\"slices\"\n)\n"
             }
             HelperName::IsCharBoundary
+            | HelperName::IterChars
             | HelperName::PopChar
             | HelperName::RemoveChar
             | HelperName::StartsWithFunc
@@ -3186,6 +3187,25 @@ func (it *sliceIter[T]) Next() Option[T] {
 	}
 	next := it.rest[0]
 	it.rest = it.rest[1:]
+	return Some(next)
+}"#,
+            ),
+            HelperName::IterChars => (
+                "returns an iterator over the chars of a text.",
+                r#"(text string) Iterator[rune] {
+	return &charsIter{rest: text}
+}
+
+type charsIter struct {
+	rest string
+}
+
+func (it *charsIter) Next() Option[rune] {
+	if it.rest == "" {
+		return None[rune]()
+	}
+	next, size := utf8.DecodeRuneInString(it.rest)
+	it.rest = it.rest[size:]
 	return Some(next)
 }"#,
             ),
@@ -6470,6 +6490,7 @@ func F() {
             (HelperName::SplitOnceFunc, "splitOnceFunc"),
             (HelperName::RsplitOnceFunc, "rsplitOnceFunc"),
             (HelperName::LinesOf, "linesOf"),
+            (HelperName::IterChars, "iterChars"),
             (HelperName::SplitText, "splitText"),
             (HelperName::SplitFunc, "splitFunc"),
             (HelperName::GetElement, "getElement"),
@@ -6632,6 +6653,7 @@ func F() {
             (HelperName::SplitOnce, "\nimport \"strings\"\n"),
             (HelperName::RsplitOnce, "\nimport \"strings\"\n"),
             (HelperName::LinesOf, "\nimport \"strings\"\n"),
+            (HelperName::IterChars, "\nimport \"unicode/utf8\"\n"),
             (
                 HelperName::SplitText,
                 "\nimport (\n\t\"slices\"\n\t\"strings\"\n)\n",

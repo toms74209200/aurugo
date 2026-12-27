@@ -1,16 +1,17 @@
 use crate::collections::{Reading, reading};
 use crate::error::{Error, Reason};
 use crate::primitive::Derived;
-use crate::program::{Adapter, Consumer, Effect, Expr, Kind};
+use crate::program::{Adapter, Consumer, Effect, Expr, Kind, Walk};
 use crate::resolve::inference::postponed::{Gathered, Postponed};
 use crate::resolve::inference::references::OpenKind;
 use crate::resolve::inference::{Inference, Obligation, OpenExpr};
 use crate::resolve::unknowns::{Inferred, Origin, Slot, Value};
 use crate::syntax;
+use crate::texts;
 
 pub(super) fn consumed(iterator: OpenExpr, consumer: Consumer) -> OpenKind {
     match (consumer, iterator.kind) {
-        (Consumer::Collect, Kind::Iterated(items))
+        (Consumer::Collect, Kind::Iterated(Walk::Elements, items))
             if let Kind::Read {
                 method:
                     Reading::Alone(reading::Alone::OfText(_))
@@ -19,6 +20,10 @@ pub(super) fn consumed(iterator: OpenExpr, consumer: Consumer) -> OpenKind {
             } = items.kind =>
         {
             items.kind
+        }
+        (Consumer::Collect, Kind::Iterated(Walk::Chars, receiver)) => {
+            let method = Reading::Alone(reading::Alone::OfText(texts::Alone::Chars));
+            Kind::Read { receiver, method }
         }
         (consumer, kind) => Kind::Consumed {
             iterator: Box::new(Expr { kind, ..iterator }),

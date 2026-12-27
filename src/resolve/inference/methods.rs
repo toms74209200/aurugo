@@ -9,7 +9,7 @@ use crate::integers;
 use crate::primitive::{Arithmetic, Derived, Float, Integer, Presentation};
 use crate::program::{
     ArgumentId, Call, Callee, Change, ChangingCall, Expr, Invoked, Kind, Message, Piece, Position,
-    Statement, Taking, TraitId, Type, TypeId,
+    Statement, Taking, TraitId, Type, TypeId, Walk,
 };
 use crate::resolve::generics::LibraryTrait;
 use crate::resolve::inference::fitting::Fit;
@@ -380,7 +380,7 @@ impl<'a> Inference<'a> {
                     _ => Inferred::Reference(element),
                 };
                 let ty = self.unknowns.iterator(line, item, &[]);
-                let kind = Kind::Iterated(Box::new(receiver));
+                let kind = Kind::Iterated(Walk::Elements, Box::new(receiver));
                 return Ok(Expr { ty, kind }.into());
             }
             (Value::Vec(element), _, _) => {

@@ -410,6 +410,7 @@ names_of_go!(
         ValuesOf "valuesOf",
         ProgramArgs "programArgs",
         IterSlice "iterSlice",
+        IterChars "iterChars",
         MapIter "mapIter",
         FilterIter "filterIter",
         SumIter "sumIter",
@@ -604,6 +605,7 @@ impl HelperName {
             | HelperName::ValuesOf
             | HelperName::ProgramArgs
             | HelperName::IterSlice
+            | HelperName::IterChars
             | HelperName::MapIter
             | HelperName::FilterIter
             | HelperName::CollectIter => false,
@@ -808,6 +810,7 @@ impl HelperName {
             | HelperName::CheckedWidth
             | HelperName::ValuesOf
             | HelperName::IterSlice
+            | HelperName::IterChars
             | HelperName::MapIter
             | HelperName::FilterIter
             | HelperName::SumIter

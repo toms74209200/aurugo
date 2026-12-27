@@ -2,7 +2,7 @@ use crate::at_least_one::AtLeastOne;
 use crate::collections::{Called, Reading, reading};
 use crate::error::{Error, Reason};
 use crate::primitive::Integer;
-use crate::program::{Change, Effect, Expr, Kind, Statement, Taking};
+use crate::program::{Change, Effect, Expr, Kind, Statement, Taking, Walk};
 use crate::resolve::inference::methods::shown;
 use crate::resolve::inference::references::OpenKind;
 use crate::resolve::inference::statements::Evaluated;
@@ -103,6 +103,12 @@ impl Inference<'_> {
                 let byte = Inferred::Value(Value::Integer(Integer::U8));
                 (byte, texts::Alone::Bytes)
             }
+            Iterated::Chars => {
+                let character = Inferred::Value(Value::Char);
+                let ty = self.unknowns.iterator(line, character, &[]);
+                let kind = Kind::Iterated(Walk::Chars, Box::new(receiver));
+                return Expr { ty, kind };
+            }
         };
         let method = Reading::Alone(reading::Alone::OfText(method));
         let receiver = Box::new(receiver);
@@ -133,7 +139,7 @@ impl Inference<'_> {
     fn each_part(&mut self, line: usize, item: Inferred, kind: OpenKind) -> OpenExpr {
         let element = self.unknowns.slot(Origin { line, of: "Vec" }, Some(item));
         let ty = Inferred::Value(Value::Vec(element));
-        let kind = Kind::Iterated(Box::new(Expr { ty, kind }));
+        let kind = Kind::Iterated(Walk::Elements, Box::new(Expr { ty, kind }));
         let ty = self.unknowns.iterator(line, item, &[]);
         Expr { ty, kind }
     }
@@ -319,6 +325,8 @@ mod tests {
             ("m.lines().next()", "Option<&str>"),
             ("b.bytes().next()", "Option<u8>"),
             ("s.lines().collect()", "Vec<&str>"),
+            ("m.chars().next()", "Option<char>"),
+            ("t[1..].chars().collect()", "Vec<char>"),
             ("t.split('a').next()", "Option<&str>"),
             ("o.split(s).next()", "Option<&str>"),
             ("m.split(|a| a == 'a').next()", "Option<&str>"),

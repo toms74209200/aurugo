@@ -22,6 +22,10 @@ impl Lowering<'_, '_> {
                     arguments: vec![value],
                 }
             }
+            Alone::Chars => go::Expr::Call {
+                callee: go::Callee::Conversion(go::Type::Slice(Box::new(go::Type::Rune))),
+                arguments: vec![value],
+            },
             Alone::Words => self.of_strings(go::StringsFunction::Fields, vec![value]),
             Alone::Lines => self.helped(HelperName::LinesOf, None, vec![value]),
             Alone::Trimmed(Trimmed::BothEnds) => {
@@ -620,6 +624,43 @@ mod tests {
                 }), func(b string) uint8 { return 1 })))
                 H(n)",
             ),
+            (
+                "for a in m.chars() { i(a); }",
+                "for _, a := range *m {
+                I(a)
+                }",
+            ),
+            (
+                "for mut a in s.chars() { a = 'b'; }",
+                "for _, a := range s {
+                _ = a
+                a = 'b'
+                }",
+            ),
+            (
+                "for _ in s.chars() { i('a'); }",
+                "for range s {
+                I('a')
+                }",
+            ),
+            (
+                "let mut a = t.chars(); a.next(); for b in a { i(b); }",
+                "var a Iterator[rune] = iterChars(t)
+                a.Next()
+                for b := range valuesOf(a) {
+                I(b)
+                }",
+            ),
+            (
+                "let a: Vec<char> = m.chars().filter(|b| *b > c).collect();",
+                "var a []rune = collectIter(filterIter(iterChars(*m), func(b rune) bool { return b > c }))
+                _ = a",
+            ),
+            (
+                "let a: Vec<char> = m.chars().collect();",
+                "var a []rune = []rune(*m)
+                _ = a",
+            ),
             ("h(t.bytes().sum());", "H(sumIter(iterSlice([]uint8(t))))"),
             (
                 "let mut a = t.lines(); a.next();",
@@ -634,7 +675,7 @@ mod tests {
         ];
         for (body, expected) in cases {
             let source = format!(
-                "fn g(a: &str) {{}} fn h(a: u8) {{}} fn f(s: String, m: &mut String, t: &str, c: char, p: &[char]) {{ {body} }}"
+                "fn g(a: &str) {{}} fn h(a: u8) {{}} fn i(a: char) {{}} fn f(s: String, m: &mut String, t: &str, c: char, p: &[char]) {{ {body} }}"
             );
             let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
             let package = format!("p{}", RandomState::new().hash_one("package"));

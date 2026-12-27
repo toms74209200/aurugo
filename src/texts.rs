@@ -12,6 +12,7 @@ pub(crate) enum Alone {
     IsEmpty,
     Itself,
     Bytes,
+    Chars,
     Words,
     Lines,
     Trimmed(Trimmed),
@@ -23,6 +24,7 @@ pub(crate) enum Alone {
 pub(crate) enum Iterated {
     Parts(Alone),
     Bytes,
+    Chars,
 }
 
 impl Iterated {
@@ -31,6 +33,7 @@ impl Iterated {
             "split_whitespace" => Some(Iterated::Parts(Alone::Words)),
             "lines" => Some(Iterated::Parts(Alone::Lines)),
             "bytes" => Some(Iterated::Bytes),
+            "chars" => Some(Iterated::Chars),
             _ => None,
         }
     }
@@ -374,7 +377,7 @@ mod tests {
             ("insert_str", Receiver::Str, None),
             ("truncate", Receiver::Str, None),
             ("make_ascii_uppercase", Receiver::Str, None),
-            ("chars", Receiver::String, None),
+            ("rsplit", Receiver::String, None),
         ];
         for (name, of, expected) in cases {
             assert_eq!(method(name, of), expected, "{name} of {of:?}");
