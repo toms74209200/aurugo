@@ -3,6 +3,7 @@ use crate::collections::{Reading, reading};
 use crate::error::{Error, Reason};
 use crate::primitive::Derived;
 use crate::program::{Adapter, AdapterAlone, AdapterWith, Consumer, Effect, Expr, Kind, Walk};
+use crate::resolve::inference::effects::Ran;
 use crate::resolve::inference::postponed::{Gathered, Postponed};
 use crate::resolve::inference::references::OpenKind;
 use crate::resolve::inference::{Inference, Obligation, OpenExpr};
@@ -33,11 +34,37 @@ pub(super) fn consumed(iterator: OpenExpr, consumer: Consumer) -> OpenKind {
     }
 }
 
+pub(super) struct Asked {
+    iterator: OpenExpr,
+    item: Slot,
+    runs: Vec<Inferred>,
+}
+
 impl Inference<'_> {
+    pub(super) fn asked_through(
+        &mut self,
+        line: usize,
+        (iterator, item): (OpenExpr, Slot),
+        layers: &[Inferred],
+    ) -> Asked {
+        let mut layers = layers.iter();
+        let is_borrowed = layers.any(|layer| matches!(layer, Inferred::MutableReference(_)));
+        let borrowed = is_borrowed.then(|| self.running(line, Ran::Borrowed));
+        Asked {
+            runs: [iterator.ty].into_iter().chain(borrowed).collect(),
+            iterator,
+            item,
+        }
+    }
+
     pub(super) fn method_of_iterator(
         &mut self,
         method: &syntax::Segment,
-        (iterator, item): (OpenExpr, Slot),
+        Asked {
+            iterator,
+            item,
+            runs,
+        }: Asked,
         arguments: &[syntax::Expr],
         expected: Option<Inferred>,
     ) -> Result<OpenExpr, Error> {
@@ -62,35 +89,36 @@ impl Inference<'_> {
                 let slots = self.unknowns.function(line, vec![parameter], Some(result));
                 let expected = Value::Function(slots, Effect::Nothing);
                 let function = self.typed(function, Inferred::Value(expected))?;
-                let made_of = [itself, function.ty];
+                let runs = [runs, vec![function.ty]].concat();
                 let adapter = Adapter::With(adapter, Box::new(function));
                 return Ok(Expr {
-                    ty: self.unknowns.iterator(line, made, &made_of),
+                    ty: self.unknowns.iterator(line, made, &runs),
                     kind: Kind::Adapted { iterator, adapter },
                 });
             }
             ("copied" | "cloned", [], []) => {
                 let to = self.unknowns.slot(Origin { line, of: "&" }, None);
                 self.same(line, open(item), Inferred::Reference(to))?;
-                let kind = match name {
-                    "copied" => iterator.kind,
-                    _ => {
-                        let (derived, ty) = (Derived::Clone, open(to));
-                        self.obligations.push(Obligation { line, derived, ty });
-                        let adapter = Adapter::Alone(AdapterAlone::Cloned);
-                        Kind::Adapted { iterator, adapter }
-                    }
-                };
-                let ty = self.unknowns.iterator(line, open(to), &[itself]);
-                return Ok(Expr { ty, kind });
+                if name == "copied" {
+                    let ty = self.unknowns.iterator(line, open(to), &runs);
+                    let kind = iterator.kind;
+                    return Ok(Expr { ty, kind });
+                }
+                let from = self.now();
+                let (derived, ty) = (Derived::Clone, open(to));
+                self.obligations.push(Obligation { line, derived, ty });
+                let (to, calls) = (self.now(), Vec::new());
+                let clone = self.running(line, Ran::Here { from, to, calls });
+                let runs = [runs, vec![clone]].concat();
+                let adapter = Adapter::Alone(AdapterAlone::Cloned);
+                return Ok(Expr {
+                    ty: self.unknowns.iterator(line, ty, &runs),
+                    kind: Kind::Adapted { iterator, adapter },
+                });
             }
             ("enumerate", [], []) => {
-                let parts = AtLeastOne {
-                    first: Some(Inferred::Value(Value::USIZE)),
-                    more: vec![Some(open(item))],
-                };
-                let pair = Inferred::Value(Value::Tuple(self.unknowns.tuple(line, parts)));
-                let ty = self.unknowns.iterator(line, pair, &[itself]);
+                let pair = self.pair(line, [Inferred::Value(Value::USIZE), open(item)]);
+                let ty = self.unknowns.iterator(line, pair, &runs);
                 let kind = match iterator.kind {
                     Kind::Iterated(Walk::Elements, items) => {
                         Kind::Iterated(Walk::Enumerated, items)
@@ -110,18 +138,27 @@ impl Inference<'_> {
                     _ => AdapterWith::Take,
                 };
                 let adapter = Adapter::With(adapter, Box::new(count));
-                let ty = self.unknowns.iterator(line, open(item), &[itself]);
+                let ty = self.unknowns.iterator(line, open(item), &runs);
                 let kind = Kind::Adapted { iterator, adapter };
                 return Ok(Expr { ty, kind });
             }
-            ("chain", [], [second]) => {
-                let line_of_second = second.line;
-                let (second, item_of_second) = self.iterated(&method.name, second)?;
-                self.same(line_of_second, item_of_second, open(item))?;
-                let ty = self
-                    .unknowns
-                    .iterator(line, open(item), &[itself, second.ty]);
-                let adapter = Adapter::With(AdapterWith::Chain, Box::new(second));
+            ("zip" | "chain", [], [other]) => {
+                let line_of_other = other.line;
+                let other = self.iterated(&method.name, other)?;
+                let (item, adapter) = match name {
+                    "zip" => {
+                        self.zipped(&method.name, &runs)?;
+                        let pair = self.pair(line, [item, other.item].map(open));
+                        (pair, AdapterWith::Zip)
+                    }
+                    _ => {
+                        self.same(line_of_other, open(other.item), open(item))?;
+                        (open(item), AdapterWith::Chain)
+                    }
+                };
+                let runs = [runs, other.runs].concat();
+                let adapter = Adapter::With(adapter, Box::new(other.iterator));
+                let ty = self.unknowns.iterator(line, item, &runs);
                 let kind = Kind::Adapted { iterator, adapter };
                 return Ok(Expr { ty, kind });
             }
@@ -150,26 +187,39 @@ impl Inference<'_> {
         Ok(Expr { ty, kind })
     }
 
-    fn iterated(
-        &mut self,
-        by: &syntax::Name,
-        source: &syntax::Expr,
-    ) -> Result<(OpenExpr, Inferred), Error> {
+    fn pair(&mut self, line: usize, [first, second]: [Inferred; 2]) -> Inferred {
+        let parts = AtLeastOne {
+            first: Some(first),
+            more: vec![Some(second)],
+        };
+        Inferred::Value(Value::Tuple(self.unknowns.tuple(line, parts)))
+    }
+
+    fn iterated(&mut self, by: &syntax::Name, source: &syntax::Expr) -> Result<Asked, Error> {
         let line = source.line;
         let items = self.expr(source, None)?;
-        let open = |slot| Inferred::Value(Value::Open(slot));
         let is_mutable = self.is_mutable(items.ty);
         let (construct, name) = match self.unknowns.behind(items.ty) {
-            (_, Value::Iterator(item, _)) => return Ok((self.behind(items.into()), open(item))),
+            (_, Value::Iterator(item, _)) => {
+                let layers = self.unknowns.steps(items.ty).layers;
+                let iterator = self.behind(items.into());
+                return Ok(self.asked_through(line, (iterator, item), &layers));
+            }
             (0 | 1, Value::Vec(_) | Value::Slice(_)) if is_mutable => ("iterator over", "&mut"),
             (references @ (0 | 1), Value::Vec(element) | Value::Slice(element)) => {
                 let item = match references {
-                    0 => open(element),
+                    0 => Inferred::Value(Value::Open(element)),
                     _ => Inferred::Reference(element),
                 };
-                let ty = self.unknowns.iterator(line, item, &[]);
-                let kind = Kind::Iterated(Walk::Elements, Box::new(items));
-                return Ok((Expr { ty, kind }, item));
+                let of = "Iterator";
+                return Ok(Asked {
+                    iterator: Expr {
+                        ty: self.unknowns.iterator(line, item, &[]),
+                        kind: Kind::Iterated(Walk::Elements, Box::new(items)),
+                    },
+                    item: self.unknowns.slot(Origin { line, of }, Some(item)),
+                    runs: Vec::new(),
+                });
             }
             (0 | 1, Value::HashMap(..)) => ("iterator over", "HashMap"),
             (0 | 1, Value::Option(_)) => ("iterator over", "Option"),
@@ -312,6 +362,15 @@ mod tests {
                 "let b = w.iter().enumerate().map(|(_, &(_, a))| a).next().unwrap();",
                 long,
             ),
+            ("let b = *v.iter().zip(&w).next().unwrap().0;", byte),
+            (
+                "let b = w.iter().zip(&v).map(|(&(_, a), _)| a).next().unwrap();",
+                long,
+            ),
+            (
+                "let b = v.iter().zip(vec![1]).zip(&w).map(|((_, a), _)| a).next().unwrap();",
+                int,
+            ),
             ("let b = 1; v.iter().skip(b);", size),
             ("let b = 1; v.iter().take(b);", size),
             (
@@ -357,6 +416,8 @@ mod tests {
             ("v.iter()\n.enumerate(1);", of_iterator, "enumerate"),
             ("v.iter()\n.skip();", of_iterator, "skip"),
             ("v.iter()\n.chain::<u8>(1);", of_iterator, "chain"),
+            ("v.iter()\n.zip();", of_iterator, "zip"),
+            ("v.iter().zip(\n&mut w);", "iterator over", "&mut"),
             ("v.iter().chain(\n&mut w);", "iterator over", "&mut"),
             (
                 "v.iter().chain(\nHashMap::new());",
@@ -465,6 +526,7 @@ mod tests {
             "v.iter().chain(\nv);",
             "v.iter().chain(\n&w);",
             "v.iter().chain(\n1);",
+            "v.iter().zip(\n1);",
             "let a = vec![&v]; v.iter().chain(\na.iter().next().unwrap());",
             "let a: Vec<u8> = v.iter()\n.collect();",
             "let a: Vec<u8> = v.iter().map(|a| true)\n.collect();",

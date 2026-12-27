@@ -11,6 +11,7 @@ use crate::program::{
     ArgumentId, Call, Callee, Change, ChangingCall, Expr, Invoked, Kind, Message, Piece, Position,
     Statement, Taking, TraitId, Type, TypeId, Walk,
 };
+use crate::resolve::effects::Cause;
 use crate::resolve::generics::LibraryTrait;
 use crate::resolve::inference::fitting::Fit;
 use crate::resolve::inference::postponed::Postponed;
@@ -225,7 +226,8 @@ impl<'a> Inference<'a> {
                     Ok(called.into())
                 }
                 (None, None) => {
-                    inference.method_of((receiver, read_before), method, arguments, expected)
+                    let receiver = (receiver, steps.layers, read_before);
+                    inference.method_of(receiver, method, arguments, expected)
                 }
             }
         })
@@ -233,7 +235,7 @@ impl<'a> Inference<'a> {
 
     fn method_of(
         &mut self,
-        (receiver, read_before): (OpenExpr, usize),
+        (receiver, layers, read_before): (OpenExpr, Vec<Inferred>, usize),
         method: &syntax::Segment,
         arguments: &[syntax::Expr],
         expected: Option<Inferred>,
@@ -268,7 +270,7 @@ impl<'a> Inference<'a> {
                 return Err(unsupported("method of a value without a known type"));
             }
             (Value::Iterator(item, _), _, _) => {
-                let iterator = (receiver, item);
+                let iterator = self.asked_through(line, (receiver, item), &layers);
                 let called = self.method_of_iterator(method, iterator, arguments, expected)?;
                 return Ok(called.into());
             }
@@ -423,6 +425,7 @@ impl<'a> Inference<'a> {
             }
             (Value::Char, _, _) => return Err(unsupported("method of a char")),
             (Value::ExitCode, "exit_process", []) => {
+                self.causes.push(Cause::Outside);
                 return Ok(Evaluated {
                     statements: vec![Statement::Exit(receiver)],
                     end: End::Never,

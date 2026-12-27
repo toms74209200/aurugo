@@ -98,7 +98,7 @@ impl TupleSlots {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(crate) struct Identity(usize);
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -129,6 +129,7 @@ pub(crate) struct Unknowns<'a> {
     functions: usize,
     functions_if_any: HashMap<Slot, FunctionSlots>,
     run: Vec<Identity>,
+    pub(crate) equated: Vec<[Identity; 2]>,
     pub(crate) demands: Vec<Demand>,
     pub(crate) mentions: Vec<Mention>,
 }
@@ -664,6 +665,13 @@ impl<'a> Unknowns<'a> {
                 self.assign(open, ty)
             }
             (left, right) => {
+                if let [
+                    Inferred::Value(Value::Function(left, _)),
+                    Inferred::Value(Value::Function(right, _)),
+                ] = [left, right]
+                {
+                    self.equated.push([left.identity, right.identity]);
+                }
                 let mut pairs = left.beside(right).ok_or(Mismatch)?.into_iter();
                 pairs.try_for_each(|(left, right)| self.link(left, right))
             }

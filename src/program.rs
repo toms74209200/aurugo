@@ -996,6 +996,7 @@ pub(crate) enum AdapterAlone {
 pub(crate) enum AdapterWith {
     Map,
     Filter,
+    Zip,
     Chain,
     Skip,
     Take,

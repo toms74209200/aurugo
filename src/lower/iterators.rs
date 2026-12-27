@@ -17,6 +17,7 @@ impl Lowering<'_, '_> {
                 let helper = match adapter {
                     AdapterWith::Map => HelperName::MapIter,
                     AdapterWith::Filter => HelperName::FilterIter,
+                    AdapterWith::Zip => HelperName::ZipIter,
                     AdapterWith::Chain => HelperName::ChainIter,
                     AdapterWith::Skip => HelperName::SkipIter,
                     AdapterWith::Take => HelperName::TakeIter,
@@ -222,6 +223,14 @@ mod tests {
             (
                 "let b: Vec<u8> = v.into_iter().chain(vec![n]).collect();",
                 "var b []uint8 = collectIter(chainIter(iterSlice(v), iterSlice([]uint8{n})))",
+            ),
+            (
+                "let b: Vec<(&u8, u8)> = v.iter().zip(vec![n]).collect();",
+                "var b []Tuple2[uint8, uint8] = collectIter(zipIter(iterSlice(v), iterSlice([]uint8{n})))",
+            ),
+            (
+                "let b: Vec<((char, usize), &u8)> = s.chars().zip(vec![1]).zip(&w[0]).collect();",
+                "var b []Tuple2[Tuple2[rune, uint], uint8] = collectIter(zipIter(zipIter(iterChars(s), iterSlice([]uint{1})), iterSlice(w[0])))",
             ),
             (
                 "let mut c = v.iter(); let b: Vec<&u8> = v.iter().chain(&mut c).collect();",
@@ -521,6 +530,14 @@ mod tests {
             ),
             (
                 "let mut a = v.iter().map(|b| b + *r).skip(1).take(1).enumerate(); r = o; a.next();",
+                true,
+            ),
+            (
+                "let mut a = v.iter().zip(v.iter().map(|b| b + *r)); r = o; a.next();",
+                true,
+            ),
+            (
+                "let mut a = v.iter().map(|b| b + *r).zip(&v); r = o; a.next();",
                 true,
             ),
             (

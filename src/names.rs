@@ -415,6 +415,7 @@ names_of_go!(
         MapIter "mapIter",
         FilterIter "filterIter",
         EnumerateIter "enumerateIter",
+        ZipIter "zipIter",
         ChainIter "chainIter",
         SkipIter "skipIter",
         TakeIter "takeIter",
@@ -615,6 +616,7 @@ impl HelperName {
             | HelperName::MapIter
             | HelperName::FilterIter
             | HelperName::EnumerateIter
+            | HelperName::ZipIter
             | HelperName::ChainIter
             | HelperName::SkipIter
             | HelperName::TakeIter
@@ -825,6 +827,7 @@ impl HelperName {
             | HelperName::MapIter
             | HelperName::FilterIter
             | HelperName::EnumerateIter
+            | HelperName::ZipIter
             | HelperName::ChainIter
             | HelperName::SkipIter
             | HelperName::TakeIter

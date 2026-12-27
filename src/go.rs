@@ -3289,6 +3289,29 @@ func (it *enumeratedIter[T]) Next() Option[Tuple2[uint, T]] {
 	return Some(Tuple2[uint, T]{number, next.value})
 }"#,
             ),
+            HelperName::ZipIter => (
+                "returns an iterator over pairs of both, which ends with the first one that ends.",
+                r#"[T, U any](left Iterator[T], right Iterator[U]) Iterator[Tuple2[T, U]] {
+	return zippedIter[T, U]{left: left, right: right}
+}
+
+type zippedIter[T, U any] struct {
+	left  Iterator[T]
+	right Iterator[U]
+}
+
+func (it zippedIter[T, U]) Next() Option[Tuple2[T, U]] {
+	left := it.left.Next()
+	if !left.some {
+		return None[Tuple2[T, U]]()
+	}
+	right := it.right.Next()
+	if !right.some {
+		return None[Tuple2[T, U]]()
+	}
+	return Some(Tuple2[T, U]{left.value, right.value})
+}"#,
+            ),
             HelperName::ChainIter => (
                 "returns an iterator over the values of the first one, then those of the second.",
                 r#"[T any](first, second Iterator[T]) Iterator[T] {
@@ -6681,6 +6704,7 @@ func F() {
             (HelperName::MapIter, "mapIter"),
             (HelperName::FilterIter, "filterIter"),
             (HelperName::EnumerateIter, "enumerateIter"),
+            (HelperName::ZipIter, "zipIter"),
             (HelperName::ChainIter, "chainIter"),
             (HelperName::SkipIter, "skipIter"),
             (HelperName::TakeIter, "takeIter"),

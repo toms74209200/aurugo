@@ -1,6 +1,7 @@
 mod associated;
 mod capacities;
 mod constants;
+mod effects;
 mod entry;
 mod generics;
 mod inference;
@@ -26,6 +27,7 @@ use crate::program::{
 use crate::resolve::capacities::{AllUses, Uses};
 use crate::resolve::constants::values::{Initializer, Values};
 use crate::resolve::constants::{DeclaredConstant, Discriminant, Initialized, WrittenConstant};
+use crate::resolve::effects::with_effect;
 use crate::resolve::entry::Entry;
 use crate::resolve::generics::{
     BoundedParameter, Context, Keyed, LibraryTrait, Node, Of, Passed, bounds, compared_in,
@@ -1048,6 +1050,14 @@ pub(crate) fn resolve(modules: &Modules) -> Result<Program, Error> {
         .chain(functions)
         .chain(reporting);
     let resolved = functions.collect::<Result<Vec<_>, _>>()?;
+    let causes = resolved.iter().map(|resolved| &resolved.causes[..]);
+    let associated = associated_functions
+        .iter()
+        .map(|(_, associated)| associated);
+    let with_effect = with_effect(&declarations, associated.clone(), causes);
+    for zip in resolved.iter().flat_map(|resolved| &resolved.zips) {
+        zip.without(&with_effect)?;
+    }
     let main = match reporter {
         Some(_) => Some(FunctionId(resolved.len() - 1)),
         None => items.main,
@@ -1072,9 +1082,6 @@ pub(crate) fn resolve(modules: &Modules) -> Result<Program, Error> {
     let constants = constants.flat_map(|constant| constant.with(&values));
     let constants: Vec<(NamedConstant, usize)> = constants.chain(of_functions).collect();
     let functions = with_functions(&declarations, resolved)?;
-    let associated = associated_functions
-        .iter()
-        .map(|(_, associated)| associated);
     let types_use = Uses::of_types(&declarations, &associated.collect::<Vec<_>>());
     let Items {
         sharing,

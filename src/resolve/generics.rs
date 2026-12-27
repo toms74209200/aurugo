@@ -20,7 +20,7 @@ pub(super) struct BoundedParameter {
     pub(super) constraint: Constraint,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(super) enum LibraryTrait {
     Calculated,
     Clone,
