@@ -17,6 +17,11 @@ impl Lowering<'_, '_> {
                 let helper = match adapter {
                     AdapterWith::Map => HelperName::MapIter,
                     AdapterWith::Filter => HelperName::FilterIter,
+                    AdapterWith::FilterMap => HelperName::FilterMapIter,
+                    AdapterWith::SkipWhile => HelperName::SkipWhileIter,
+                    AdapterWith::TakeWhile => HelperName::TakeWhileIter,
+                    AdapterWith::MapWhile => HelperName::MapWhileIter,
+                    AdapterWith::Inspect => HelperName::InspectIter,
                     AdapterWith::Zip => HelperName::ZipIter,
                     AdapterWith::ZipIndexed => HelperName::ZipIndexed,
                     AdapterWith::Chain => HelperName::ChainIter,
@@ -153,6 +158,34 @@ mod tests {
                 _ = b",
             ),
             (
+                "let b: Vec<u8> = v.iter().filter_map(|a| Some(*a)).collect();",
+                "var b []uint8 = collectIter(filterMapIter(iterSlice(v), func(a uint8) Option[uint8] { return Some(a) }))
+                _ = b",
+            ),
+            (
+                "let b = v.iter().map_while(|a| Some(*a > n)).next();",
+                "var b Option[bool] = mapWhileIter(iterSlice(v), func(a uint8) Option[bool] { return Some(a > n) }).Next()
+                _ = b",
+            ),
+            (
+                "let b = v.iter().skip_while(|a| **a > n).next();",
+                "var b Option[uint8] = skipWhileIter(iterSlice(v), func(a uint8) bool { return a > n }).Next()
+                _ = b",
+            ),
+            (
+                "let b = v.iter().take_while(|&&a| a > n).next();",
+                "var b Option[uint8] = takeWhileIter(iterSlice(v), func(a uint8) bool { return a > n }).Next()
+                _ = b",
+            ),
+            (
+                "let b = v.iter().inspect(|a| n += **a).next();",
+                "var iterator Iterator[uint8] = iterSlice(v)
+                var b Option[uint8] = inspectIter(iterator, func(a uint8) {
+                n = add(n, a)
+                }).Next()
+                _ = b",
+            ),
+            (
                 "let b: Vec<u8> = s.as_bytes().iter().copied().collect();",
                 "var b []uint8 = []uint8(s)
                 _ = b",
@@ -185,7 +218,7 @@ mod tests {
         ];
         for (body, expected) in cases {
             let source =
-                format!("fn f(mut v: Vec<u8>, w: Vec<Vec<u8>>, s: String, n: u8) {{ {body} }}");
+                format!("fn f(mut v: Vec<u8>, w: Vec<Vec<u8>>, s: String, mut n: u8) {{ {body} }}");
             let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
             let package = format!("p{}", RandomState::new().hash_one("package"));
             let package = PackageName::Library(package.parse().unwrap());

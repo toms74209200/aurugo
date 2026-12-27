@@ -570,11 +570,13 @@ impl<'a> Inference<'a> {
         items: OpenExpr,
         pattern: &AtLeastOne<syntax::Pattern>,
     ) -> Result<(LoopForm<Inferred, Unknown>, Vec<OpenStatement>), Error> {
-        let (_, Value::Iterator(item, _)) = self.unknowns.behind(items.ty) else {
+        let (_, Value::Iterator(item, running)) = self.unknowns.behind(items.ty) else {
             let (parts, taken_apart) = self.parts(line, items.ty, pattern)?;
             let items = Box::new(items);
             return Ok((LoopForm::Each { parts, items }, taken_apart));
         };
+        let layers = self.unknowns.steps(items.ty).layers;
+        self.asked_by((line, "for"), running.asking, &layers)?;
         let iterator = self.behind(items.into());
         let outside = self.visible.len();
         let item = Inferred::Value(Value::Open(item));

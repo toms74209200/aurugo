@@ -7,6 +7,7 @@ use crate::at_least_one::AtLeastOne;
 use crate::primitive::{Ability, Float, Integer};
 use crate::program::{Constraint, Effect, ParameterId, TooManyParts, TraitId, Type, TypeId};
 use crate::resolve::WrittenParameter;
+use crate::resolve::after_end::AfterEnd;
 use crate::resolve::generics::{BoundedParameter, Of};
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -138,6 +139,7 @@ pub(crate) struct Asking {
     pub(crate) way: Way,
     pub(crate) for_each: Ran,
     pub(crate) for_skipped: Ran,
+    pub(crate) after: AfterEnd,
 }
 
 impl From<Way> for Asking {
@@ -146,18 +148,8 @@ impl From<Way> for Asking {
             way,
             for_each: Ran::Nothing,
             for_skipped: Ran::Nothing,
+            after: AfterEnd::Unheard,
         }
-    }
-}
-
-impl Asking {
-    pub(crate) fn through(self, layers: &[Inferred]) -> Self {
-        let mut layers = layers.iter();
-        let way = match layers.any(|layer| matches!(layer, Inferred::MutableReference(_))) {
-            true => self.way.min(Way::Borrowed),
-            false => self.way,
-        };
-        Asking { way, ..self }
     }
 }
 

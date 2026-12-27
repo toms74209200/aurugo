@@ -414,6 +414,11 @@ names_of_go!(
         IterCharIndices "iterCharIndices",
         MapIter "mapIter",
         FilterIter "filterIter",
+        FilterMapIter "filterMapIter",
+        SkipWhileIter "skipWhileIter",
+        TakeWhileIter "takeWhileIter",
+        MapWhileIter "mapWhileIter",
+        InspectIter "inspectIter",
         EnumerateIter "enumerateIter",
         ZipIter "zipIter",
         ZipIndexed "zipIndexed",
@@ -617,6 +622,11 @@ impl HelperName {
             | HelperName::IterCharIndices
             | HelperName::MapIter
             | HelperName::FilterIter
+            | HelperName::FilterMapIter
+            | HelperName::SkipWhileIter
+            | HelperName::TakeWhileIter
+            | HelperName::MapWhileIter
+            | HelperName::InspectIter
             | HelperName::EnumerateIter
             | HelperName::ZipIter
             | HelperName::ZipIndexed
@@ -831,6 +841,11 @@ impl HelperName {
             | HelperName::IterCharIndices
             | HelperName::MapIter
             | HelperName::FilterIter
+            | HelperName::FilterMapIter
+            | HelperName::SkipWhileIter
+            | HelperName::TakeWhileIter
+            | HelperName::MapWhileIter
+            | HelperName::InspectIter
             | HelperName::EnumerateIter
             | HelperName::ZipIter
             | HelperName::LenOf

@@ -270,7 +270,7 @@ impl<'a> Inference<'a> {
                 return Err(unsupported("method of a value without a known type"));
             }
             (Value::Iterator(item, running), _, _) => {
-                let asking = running.asking.through(&layers);
+                let asking = self.asked_by((line, name), running.asking, &layers)?;
                 let iterator = Asked {
                     iterator: receiver,
                     item,
