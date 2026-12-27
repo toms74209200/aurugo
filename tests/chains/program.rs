@@ -1,13 +1,19 @@
 use std::cell::RefCell;
+use std::collections::BTreeSet;
 use std::rc::Rc;
 
 use crate::asks::{Ask, Use, all_on};
-use crate::chains::{
-    Drift, Go, Lent, OF_STEP, OverSource, OverVariable, Side, Written, all_written,
-};
+use crate::chains::{Drift, Go, Lent, OverSource, OverVariable, Side, Written, all_written};
 use crate::helpers::{Next, values_of};
 use crate::library::Variable;
 use crate::world::{Event, World};
+
+const SOURCES: [(&str, &str, &str); 4] = [
+    ("w", "w.iter()", "Vec<u8>"),
+    ("v", "v.iter()", "Vec<u8>"),
+    ("o", "o.iter()", "Vec<Option<u8>>"),
+    ("l", "l.iter()", "Vec<Vec<u8>>"),
+];
 
 pub trait Chain {
     type Resumed: Default;
@@ -166,12 +172,17 @@ pub struct Program<'a, C: Chain> {
 impl<C: Chain> Program<'_, C> {
     pub fn rust(&self) -> String {
         let body = self.chain.rust(self.used, self.resumed);
-        let counts = (0..OF_STEP * OF_STEP).map(|place| format!("n{place}"));
-        let counts = counts.filter(|count| body.contains(&format!("({count})")));
-        let counts: String = counts.map(|count| format!(", {count}: usize")).collect();
-        format!(
-            "fn f(w: Vec<u8>, v: Vec<u8>, o: Vec<Option<u8>>, l: Vec<Vec<u8>>{counts}) {{ {body} }}"
-        )
+        let sources = SOURCES
+            .into_iter()
+            .filter(|(_, asked, _)| body.contains(asked));
+        let sources = sources.map(|(name, _, ty)| (name, ty));
+        let given = body.split('(').filter_map(|given| given.split_once(')'));
+        let counts = given.filter(|(given, _)| given.starts_with('n'));
+        let counts: BTreeSet<_> = counts.map(|(count, _)| (count, "usize")).collect();
+        let parameters = sources.chain(counts);
+        let parameters = parameters.map(|(name, ty)| format!("{name}: {ty}"));
+        let parameters = parameters.collect::<Vec<_>>().join(", ");
+        format!("fn f({parameters}) {{ {body} }}")
     }
 
     pub fn run(&self, seed: u64) -> Rc<World> {
