@@ -4577,7 +4577,11 @@ impl Generator {
             }
             4 => {
                 let vector = self.one_of(&["&second", "first.iter()", "&third[1..]"]);
-                let first = self.limited(Joined::new("first.iter()", Asked::ByIndex));
+                let first = Joined::new("first.iter()", Asked::ByIndex);
+                let first = match self.below(2) {
+                    0 => self.limited(first),
+                    _ => first,
+                };
                 first.chain(Joined::new(vector, Asked::ByIndex))
             }
             _ => self.joined_bytes(),
@@ -4852,6 +4856,10 @@ impl Generator {
             0 => self.iterator_that_ends_early(),
             1 | 2 => self.iterator_of_branches(),
             _ => self.joined_iterator(2),
+        };
+        let iterator = match (self.below(3), iterator.ends) {
+            (0, Ends::Both) => iterator.reversed(),
+            _ => iterator,
         };
         let leaves = format!(
             "turns += 1; if turns % {} == 0 {{ {}; }}",
