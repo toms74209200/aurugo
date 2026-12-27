@@ -143,6 +143,25 @@ mod tests {
                 _ = b",
             ),
             (
+                "let b: Vec<u8> = s.as_bytes().iter().copied().collect();",
+                "var b []uint8 = []uint8(s)
+                _ = b",
+            ),
+            (
+                "let b: Vec<u8> = s.into_bytes().into_iter().collect();",
+                "var b []uint8 = []uint8(s)
+                _ = b",
+            ),
+            (
+                "v.extend(s.as_bytes().iter().copied());",
+                "v = append(v, []uint8(s)...)",
+            ),
+            (
+                "let b = &mut v.into_iter().collect::<Vec<u8>>(); b.push(1);",
+                "var b *[]uint8 = new(collectIter(iterSlice(v)))
+                *b = append(*b, 1)",
+            ),
+            (
                 "let mut b = v.iter(); let c = &mut b; c.next();",
                 "var b Iterator[uint8] = iterSlice(v)
                 var c *Iterator[uint8] = &b
@@ -155,7 +174,8 @@ mod tests {
             ),
         ];
         for (body, expected) in cases {
-            let source = format!("fn f(v: Vec<u8>, w: Vec<Vec<u8>>, n: u8) {{ {body} }}");
+            let source =
+                format!("fn f(mut v: Vec<u8>, w: Vec<Vec<u8>>, s: String, n: u8) {{ {body} }}");
             let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
             let package = format!("p{}", RandomState::new().hash_one("package"));
             let package = PackageName::Library(package.parse().unwrap());
@@ -329,6 +349,11 @@ mod tests {
                 true,
             ),
             ("for a in v.iter().map(|b| b + *r) { r = o; }", true),
+            ("for a in \"a\".split(|b| b as u8 == *r) { r = o; }", true),
+            (
+                "let mut a = \"a\".split(|b| b as u8 == *r); r = o; a.next();",
+                true,
+            ),
             (
                 "v.iter().map(|b| b).next(); let mut a = v.iter().map(|b| b + *r); r = o; a.next();",
                 true,

@@ -40,7 +40,7 @@ use crate::program::{
     Base, Call, Callee, Closure, Constant, Content, DefaultId, Definition, Effect, Expr,
     Extraction, ExtractionWith, Failure, FieldPath, Function, FunctionId, Held, Holder, Interface,
     Kind, Lent, Local, LocalId, Lookup, NamedConstant, ParameterId, Passing, Place, Position,
-    Program, Receiver, Side, Step, Storage, StoredField, Type, TypeId,
+    Program, Receiver, Side, Step, Storage, StoredField, Type, TypeId, Walk,
 };
 use crate::sizes::{self, Element};
 
@@ -711,7 +711,7 @@ fn form(source: &Expr<Type>) -> Form {
         | Kind::Field {
             receiver: operand, ..
         }
-        | Kind::Iterated(operand)
+        | Kind::Iterated(_, operand)
         | Kind::Consumed {
             iterator: operand, ..
         } => form(operand),
@@ -1513,9 +1513,14 @@ impl Lowering<'_, '_> {
             Kind::Call(call) if is_changing(call) => self.held(source),
             Kind::Closure(closure) => self.closure(closure),
             Kind::Arguments => plain(self.helped(HelperName::ProgramArgs, None, Vec::new())),
-            Kind::Iterated(source) => {
+            Kind::Iterated(walk, source) => {
                 let Lifted { before, value } = self.value(source);
-                let value = self.helped(HelperName::IterSlice, None, vec![value]);
+                let helper = match walk {
+                    Walk::Elements => HelperName::IterSlice,
+                    Walk::Chars => HelperName::IterChars,
+                    Walk::CharIndices => HelperName::IterCharIndices,
+                };
+                let value = self.helped(helper, None, vec![value]);
                 Lifted { before, value }
             }
             Kind::Adapted { iterator, adapter } => self.adapted(&source.ty, iterator, adapter),

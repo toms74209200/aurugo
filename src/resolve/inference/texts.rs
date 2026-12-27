@@ -2,13 +2,14 @@ use crate::at_least_one::AtLeastOne;
 use crate::collections::{Called, Reading, reading};
 use crate::error::{Error, Reason};
 use crate::primitive::Integer;
-use crate::program::{Change, Effect, Expr, Kind, Statement, Taking};
+use crate::program::{Change, Effect, Expr, Kind, Statement, Taking, Walk};
 use crate::resolve::inference::methods::shown;
+use crate::resolve::inference::references::OpenKind;
 use crate::resolve::inference::statements::Evaluated;
 use crate::resolve::inference::{Inference, OpenExpr};
 use crate::resolve::unknowns::{Inferred, Origin, Value};
 use crate::syntax;
-use crate::texts::{self, Parameter, Patterned, Receiver, Returned, Sought};
+use crate::texts::{self, Iterated, Parameter, Patterned, Receiver, Returned, Sought, Split};
 
 impl Inference<'_> {
     pub(super) fn method_of_text(
@@ -41,7 +42,11 @@ impl Inference<'_> {
                     let method = reading::WithTwo::ReplacedText(sought.into());
                     (Reading::WithTwo(method, [argument, with]), Returned::String)
                 }
-                (Patterned::Searching(..) | Patterned::Replacing, _) => {
+                (Patterned::Splitting, [source]) => {
+                    let (sought, argument) = self.sought_in_text(name, source)?;
+                    return Ok(self.split_text(line, receiver, (sought, argument)).into());
+                }
+                (Patterned::Searching(..) | Patterned::Replacing | Patterned::Splitting, _) => {
                     return Err(unsupported("number of arguments for"));
                 }
             };
@@ -49,6 +54,12 @@ impl Inference<'_> {
             let ty = self.returned_by_text(line, returned);
             let kind = Kind::Read { receiver, method };
             return Ok(Expr { ty, kind }.into());
+        }
+        if let Some(iterated) = Iterated::named(&name.text) {
+            let [] = arguments else {
+                return Err(unsupported("number of arguments for"));
+            };
+            return Ok(self.iterated_text(line, receiver, iterated).into());
         }
         let called = texts::method(&name.text, of);
         let called = called.ok_or_else(|| unsupported("method of a string"))?;
@@ -80,6 +91,71 @@ impl Inference<'_> {
         };
         let ty = self.returned_by_text(line, returned);
         Ok(Expr { ty, kind }.into())
+    }
+
+    fn iterated_text(&mut self, line: usize, receiver: OpenExpr, iterated: Iterated) -> OpenExpr {
+        let (item, method) = match iterated {
+            Iterated::Words => {
+                let word = self.unknowns.reference(line, Inferred::Value(Value::Str));
+                (word, texts::Alone::Words)
+            }
+            Iterated::Lines => {
+                let text = self.unknowns.reference(line, Inferred::Value(Value::Str));
+                (text, texts::Alone::Lines)
+            }
+            Iterated::Bytes => {
+                let byte = Inferred::Value(Value::Integer(Integer::U8));
+                (byte, texts::Alone::Bytes)
+            }
+            Iterated::Chars => {
+                let character = Inferred::Value(Value::Char);
+                let ty = self.unknowns.iterator(line, character, &[]);
+                let kind = Kind::Iterated(Walk::Chars, Box::new(receiver));
+                return Expr { ty, kind };
+            }
+            Iterated::CharIndices => {
+                let parts = AtLeastOne {
+                    first: Some(Inferred::Value(Value::USIZE)),
+                    more: vec![Some(Inferred::Value(Value::Char))],
+                };
+                let pair = Inferred::Value(Value::Tuple(self.unknowns.tuple(line, parts)));
+                let ty = self.unknowns.iterator(line, pair, &[]);
+                let kind = Kind::Iterated(Walk::CharIndices, Box::new(receiver));
+                return Expr { ty, kind };
+            }
+        };
+        let method = Reading::Alone(reading::Alone::OfText(method));
+        let receiver = Box::new(receiver);
+        self.each_part(line, item, Kind::Read { receiver, method })
+    }
+
+    fn split_text(
+        &mut self,
+        line: usize,
+        receiver: OpenExpr,
+        (sought, argument): (Sought, Box<OpenExpr>),
+    ) -> OpenExpr {
+        let part = self.unknowns.reference(line, Inferred::Value(Value::Str));
+        let split = Split::from(sought);
+        let pattern = argument.ty;
+        let receiver = Box::new(receiver);
+        let method = Reading::With(reading::With::OfText(texts::With::Split(split)), argument);
+        let kind = Kind::Read { receiver, method };
+        match split {
+            Split::At(_) => self.each_part(line, part, kind),
+            Split::By(_) => {
+                let ty = self.unknowns.iterator(line, part, &[pattern]);
+                Expr { ty, kind }
+            }
+        }
+    }
+
+    fn each_part(&mut self, line: usize, item: Inferred, kind: OpenKind) -> OpenExpr {
+        let element = self.unknowns.slot(Origin { line, of: "Vec" }, Some(item));
+        let ty = Inferred::Value(Value::Vec(element));
+        let kind = Kind::Iterated(Walk::Elements, Box::new(Expr { ty, kind }));
+        let ty = self.unknowns.iterator(line, item, &[]);
+        Expr { ty, kind }
     }
 
     fn returned_by_text(&mut self, line: usize, returned: Returned) -> Inferred {
@@ -259,6 +335,17 @@ mod tests {
             ("o.trim_start_matches(s)", "&str"),
             ("s.trim_end_matches(\"a\")", "&str"),
             ("s.replace('a', &o)", "String"),
+            ("t.split_whitespace().next()", "Option<&str>"),
+            ("m.lines().next()", "Option<&str>"),
+            ("b.bytes().next()", "Option<u8>"),
+            ("s.lines().collect()", "Vec<&str>"),
+            ("m.chars().next()", "Option<char>"),
+            ("s.char_indices().next()", "Option<(usize, char)>"),
+            ("s.char_indices().collect()", "Vec<(usize, char)>"),
+            ("t[1..].chars().collect()", "Vec<char>"),
+            ("t.split('a').next()", "Option<&str>"),
+            ("o.split(s).next()", "Option<&str>"),
+            ("m.split(|a| a == 'a').next()", "Option<&str>"),
         ];
         for (value, ty) in cases {
             for (written, is_resolved) in [(ty, true), ("Option<Vec<bool>>", false)] {
@@ -500,6 +587,11 @@ mod tests {
             ("s\n.as_bytes(1);", number, "as_bytes"),
             ("t\n.trim(1);", number, "trim"),
             ("t\n.repeat();", number, "repeat"),
+            ("t\n.split();", number, "split"),
+            ("t\n.splitn(2, 'a');", of_text, "splitn"),
+            ("let g = |a| t.split(\na); g('a');", unknown, "split"),
+            ("t\n.lines(1);", number, "lines"),
+            ("t.lines()\n.rev();", "method of an iterator", "rev"),
             ("s\n.insert(1);", number, "insert"),
             ("t\n.pop();", of_text, "pop"),
             ("s.clone()\n.pop();", target, "pop"),

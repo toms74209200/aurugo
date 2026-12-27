@@ -619,6 +619,8 @@ pub(crate) enum StringsFunction {
     TrimLeft,
     TrimRight,
     ReplaceAll,
+    Fields,
+    Split,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -1332,7 +1334,9 @@ impl Callee {
                 | StringsFunction::Trim
                 | StringsFunction::TrimLeft
                 | StringsFunction::TrimRight
-                | StringsFunction::ReplaceAll,
+                | StringsFunction::ReplaceAll
+                | StringsFunction::Fields
+                | StringsFunction::Split,
             ) => false,
         }
     }
@@ -1402,6 +1406,8 @@ impl Callee {
                     StringsFunction::TrimLeft => "TrimLeft",
                     StringsFunction::TrimRight => "TrimRight",
                     StringsFunction::ReplaceAll => "ReplaceAll",
+                    StringsFunction::Fields => "Fields",
+                    StringsFunction::Split => "Split",
                 };
                 write!(f, "{}.{name}", Package::Strings)
             }
@@ -1497,13 +1503,15 @@ impl HelperName {
             HelperName::DebugFormat => "\nimport (\n\t\"cmp\"\n\t\"strings\"\n)\n",
             HelperName::DebugBool | HelperName::DebugInteger => "\nimport \"fmt\"\n",
             HelperName::DebugFloat => "\nimport (\n\t\"fmt\"\n\t\"math\"\n\t\"strings\"\n)\n",
-            HelperName::SplitOnceFunc | HelperName::RsplitOnceFunc | HelperName::TrimFunc => {
-                "\nimport (\n\t\"strings\"\n\t\"unicode/utf8\"\n)\n"
-            }
+            HelperName::SplitFunc
+            | HelperName::SplitOnceFunc
+            | HelperName::RsplitOnceFunc
+            | HelperName::TrimFunc => "\nimport (\n\t\"strings\"\n\t\"unicode/utf8\"\n)\n",
             HelperName::DebugString
             | HelperName::IsAnyOf
             | HelperName::SplitOnce
             | HelperName::RsplitOnce
+            | HelperName::LinesOf
             | HelperName::ReplaceFunc
             | HelperName::TrimStartMatches
             | HelperName::TrimEndMatches => "\nimport \"strings\"\n",
@@ -1511,12 +1519,15 @@ impl HelperName {
                 "\nimport (\n\t\"fmt\"\n\t\"slices\"\n)\n"
             }
             HelperName::IsCharBoundary
+            | HelperName::IterChars
+            | HelperName::IterCharIndices
             | HelperName::PopChar
             | HelperName::RemoveChar
             | HelperName::StartsWithFunc
             | HelperName::EndsWithFunc
             | HelperName::StripPrefixFunc
             | HelperName::StripSuffixFunc => "\nimport \"unicode/utf8\"\n",
+            HelperName::SplitText => "\nimport (\n\t\"slices\"\n\t\"strings\"\n)\n",
             HelperName::RepeatText => "\nimport (\n\t\"math\"\n\t\"strings\"\n)\n",
             _ => "",
         }
@@ -2349,6 +2360,58 @@ impl HelperName {
 	return Some(Tuple2[string, string]{text[:index], text[index+size:]})
 }"#,
             ),
+            HelperName::SplitText => (
+                "returns the parts of a text between the separators; an empty one is also at both ends.",
+                r#"(text, separator string) []string {
+	parts := strings.Split(text, separator)
+	if separator == "" {
+		return slices.Concat([]string{""}, parts, []string{""})
+	}
+	return parts
+}"#,
+            ),
+            HelperName::SplitFunc => (
+                "returns an iterator over the parts between the chars for which holds returns true, and asks it only up to the end of each part.",
+                r#"(text string, holds func(c rune) bool) Iterator[string] {
+	return &splitIter{rest: text, holds: holds}
+}
+
+type splitIter struct {
+	rest   string
+	holds  func(c rune) bool
+	isDone bool
+}
+
+func (it *splitIter) Next() Option[string] {
+	if it.isDone {
+		return None[string]()
+	}
+	part := it.rest
+	index := strings.IndexFunc(part, it.holds)
+	if index < 0 {
+		it.isDone = true
+		return Some(part)
+	}
+	_, size := utf8.DecodeRuneInString(part[index:])
+	it.rest = part[index+size:]
+	return Some(part[:index])
+}"#,
+            ),
+            HelperName::LinesOf => (
+                "returns the lines of a text without their ends, which are \"\\n\" or \"\\r\\n\".",
+                r#"(text string) []string {
+	lines := strings.SplitAfter(text, "\n")
+	if lines[len(lines)-1] == "" {
+		lines = lines[:len(lines)-1]
+	}
+	for i, line := range lines {
+		if ended, isEnded := strings.CutSuffix(line, "\n"); isEnded {
+			lines[i] = strings.TrimSuffix(ended, "\r")
+		}
+	}
+	return lines
+}"#,
+            ),
             HelperName::TrimFunc => (
                 "removes the chars at both ends for which holds returns true, and calls it once for each char.",
                 r#"(text string, holds func(c rune) bool) string {
@@ -3126,6 +3189,46 @@ func (it *sliceIter[T]) Next() Option[T] {
 	next := it.rest[0]
 	it.rest = it.rest[1:]
 	return Some(next)
+}"#,
+            ),
+            HelperName::IterChars => (
+                "returns an iterator over the chars of a text.",
+                r#"(text string) Iterator[rune] {
+	return &charsIter{rest: text}
+}
+
+type charsIter struct {
+	rest string
+}
+
+func (it *charsIter) Next() Option[rune] {
+	if it.rest == "" {
+		return None[rune]()
+	}
+	next, size := utf8.DecodeRuneInString(it.rest)
+	it.rest = it.rest[size:]
+	return Some(next)
+}"#,
+            ),
+            HelperName::IterCharIndices => (
+                "returns an iterator over the chars of a text, each with the index of its first byte.",
+                r#"(text string) Iterator[Tuple2[uint, rune]] {
+	return &charIndicesIter{text: text}
+}
+
+type charIndicesIter struct {
+	text  string
+	index int
+}
+
+func (it *charIndicesIter) Next() Option[Tuple2[uint, rune]] {
+	if it.index == len(it.text) {
+		return None[Tuple2[uint, rune]]()
+	}
+	index := it.index
+	next, size := utf8.DecodeRuneInString(it.text[index:])
+	it.index += size
+	return Some(Tuple2[uint, rune]{uint(index), next})
 }"#,
             ),
             HelperName::MapIter => (
@@ -6408,6 +6511,11 @@ func F() {
             (HelperName::RsplitOnce, "rsplitOnce"),
             (HelperName::SplitOnceFunc, "splitOnceFunc"),
             (HelperName::RsplitOnceFunc, "rsplitOnceFunc"),
+            (HelperName::LinesOf, "linesOf"),
+            (HelperName::IterChars, "iterChars"),
+            (HelperName::IterCharIndices, "iterCharIndices"),
+            (HelperName::SplitText, "splitText"),
+            (HelperName::SplitFunc, "splitFunc"),
             (HelperName::GetElement, "getElement"),
             (HelperName::LastElement, "lastElement"),
             (HelperName::ContainsElement, "containsElement"),
@@ -6567,6 +6675,17 @@ func F() {
             (HelperName::StripSuffixFunc, "\nimport \"unicode/utf8\"\n"),
             (HelperName::SplitOnce, "\nimport \"strings\"\n"),
             (HelperName::RsplitOnce, "\nimport \"strings\"\n"),
+            (HelperName::LinesOf, "\nimport \"strings\"\n"),
+            (HelperName::IterChars, "\nimport \"unicode/utf8\"\n"),
+            (HelperName::IterCharIndices, "\nimport \"unicode/utf8\"\n"),
+            (
+                HelperName::SplitText,
+                "\nimport (\n\t\"slices\"\n\t\"strings\"\n)\n",
+            ),
+            (
+                HelperName::SplitFunc,
+                "\nimport (\n\t\"strings\"\n\t\"unicode/utf8\"\n)\n",
+            ),
             (
                 HelperName::SplitOnceFunc,
                 "\nimport (\n\t\"strings\"\n\t\"unicode/utf8\"\n)\n",

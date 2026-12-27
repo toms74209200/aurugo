@@ -323,6 +323,9 @@ names_of_go!(
         RsplitOnce "rsplitOnce",
         SplitOnceFunc "splitOnceFunc",
         RsplitOnceFunc "rsplitOnceFunc",
+        LinesOf "linesOf",
+        SplitText "splitText",
+        SplitFunc "splitFunc",
         IsAnyOf "isAnyOf",
         GetElement "getElement",
         LastElement "lastElement",
@@ -407,6 +410,8 @@ names_of_go!(
         ValuesOf "valuesOf",
         ProgramArgs "programArgs",
         IterSlice "iterSlice",
+        IterChars "iterChars",
+        IterCharIndices "iterCharIndices",
         MapIter "mapIter",
         FilterIter "filterIter",
         SumIter "sumIter",
@@ -515,6 +520,9 @@ impl HelperName {
             | HelperName::RsplitOnce
             | HelperName::SplitOnceFunc
             | HelperName::RsplitOnceFunc
+            | HelperName::LinesOf
+            | HelperName::SplitText
+            | HelperName::SplitFunc
             | HelperName::IsAnyOf
             | HelperName::GetElement
             | HelperName::LastElement
@@ -598,6 +606,8 @@ impl HelperName {
             | HelperName::ValuesOf
             | HelperName::ProgramArgs
             | HelperName::IterSlice
+            | HelperName::IterChars
+            | HelperName::IterCharIndices
             | HelperName::MapIter
             | HelperName::FilterIter
             | HelperName::CollectIter => false,
@@ -687,6 +697,9 @@ impl HelperName {
             | HelperName::RsplitOnce
             | HelperName::SplitOnceFunc
             | HelperName::RsplitOnceFunc
+            | HelperName::LinesOf
+            | HelperName::SplitText
+            | HelperName::SplitFunc
             | HelperName::IsAnyOf
             | HelperName::Sub
             | HelperName::Mul
@@ -799,6 +812,8 @@ impl HelperName {
             | HelperName::CheckedWidth
             | HelperName::ValuesOf
             | HelperName::IterSlice
+            | HelperName::IterChars
+            | HelperName::IterCharIndices
             | HelperName::MapIter
             | HelperName::FilterIter
             | HelperName::SumIter

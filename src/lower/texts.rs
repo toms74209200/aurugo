@@ -4,7 +4,7 @@ use crate::lower::Lowering;
 use crate::lower::chars::to_ascii;
 use crate::names::{HelperName, Package};
 use crate::primitive::{Equality, Integer, Operator};
-use crate::texts::{Alone, By, Chars, End, Trimmed, With};
+use crate::texts::{Alone, By, Chars, End, Separator, Split, Trimmed, With};
 
 impl Lowering<'_, '_> {
     pub(super) fn read_text_alone(&mut self, method: Alone, value: go::Expr) -> go::Expr {
@@ -22,6 +22,12 @@ impl Lowering<'_, '_> {
                     arguments: vec![value],
                 }
             }
+            Alone::Chars => go::Expr::Call {
+                callee: go::Callee::Conversion(go::Type::Slice(Box::new(go::Type::Rune))),
+                arguments: vec![value],
+            },
+            Alone::Words => self.of_strings(go::StringsFunction::Fields, vec![value]),
+            Alone::Lines => self.helped(HelperName::LinesOf, None, vec![value]),
             Alone::Trimmed(Trimmed::BothEnds) => {
                 self.of_strings(go::StringsFunction::TrimSpace, vec![value])
             }
@@ -144,6 +150,23 @@ impl Lowering<'_, '_> {
                     (End::End, Chars::Holding) => go::StringsFunction::TrimRightFunc,
                 };
                 self.of_strings(function, vec![text, argument])
+            }
+            With::Split(Split::At(separator)) => {
+                let is_never_empty = match separator {
+                    Separator::Character => true,
+                    Separator::Text => {
+                        matches!(&argument, go::Expr::Text(text) if !text.is_empty())
+                    }
+                };
+                let arguments = vec![text, argument];
+                match is_never_empty {
+                    true => self.of_strings(go::StringsFunction::Split, arguments),
+                    false => self.helped(HelperName::SplitText, None, arguments),
+                }
+            }
+            With::Split(Split::By(chars)) => {
+                let holds = self.as_function(chars, argument);
+                self.helped(HelperName::SplitFunc, None, vec![text, holds])
             }
         }
     }
@@ -488,6 +511,14 @@ mod tests {
                 "\"a\".replace('a', \"b\").is_empty()",
                 "strings.ReplaceAll(\"a\", \"a\", \"b\") == \"\"",
             ),
+            (
+                "\"a\".split_whitespace().collect::<Vec<_>>().is_empty()",
+                "len(strings.Fields(\"a\")) == 0",
+            ),
+            (
+                "\"a\".split('a').collect::<Vec<_>>().is_empty()",
+                "len(strings.Split(\"a\", \"a\")) == 0",
+            ),
         ];
         for (value, expected) in cases {
             let source = format!(
@@ -498,6 +529,244 @@ mod tests {
             let package = PackageName::Library(package.parse().unwrap());
             let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
             assert!(file.contains(&format!("G({expected}, ")), "{value}: {file}");
+        }
+    }
+
+    #[test]
+    fn when_lower_with_iterator_over_text_then_returns_the_source_of_each_use() {
+        let cases = [
+            (
+                "for a in s.split_whitespace() { g(a); }",
+                "for _, a := range strings.Fields(s) {
+                G(a)
+                }",
+            ),
+            (
+                "for a in m.lines() { g(a); }",
+                "for _, a := range linesOf(*m) {
+                G(a)
+                }",
+            ),
+            (
+                "for a in t.bytes() { h(a); }",
+                "for _, a := range []uint8(t) {
+                H(a)
+                }",
+            ),
+            (
+                "for a in t.split(',') { g(a); }",
+                "for _, a := range strings.Split(t, \",\") {
+                G(a)
+                }",
+            ),
+            (
+                "for a in t.split(\", \") { g(a); }",
+                "for _, a := range strings.Split(t, \", \") {
+                G(a)
+                }",
+            ),
+            (
+                "for a in t.split(c) { g(a); }",
+                "for _, a := range strings.Split(t, string(c)) {
+                G(a)
+                }",
+            ),
+            (
+                "for a in t.split(\"\") { g(a); }",
+                "for _, a := range splitText(t, \"\") {
+                G(a)
+                }",
+            ),
+            (
+                "for a in t.split(&s) { g(a); }",
+                "for _, a := range splitText(t, s) {
+                G(a)
+                }",
+            ),
+            (
+                "for a in t.split(p) { g(a); }",
+                "for a := range valuesOf(splitFunc(t, isAnyOf(string(p)))) {
+                G(a)
+                }",
+            ),
+            (
+                "for a in t.split(|b| b == c) { g(a); }",
+                "for a := range valuesOf(splitFunc(t, func(b rune) bool { return b == c })) {
+                G(a)
+                }",
+            ),
+            (
+                "let mut a = t.split(char::is_whitespace); a.next();",
+                "var a Iterator[string] = splitFunc(t, func(value rune) bool { return isWhitespace(value) })
+                a.Next()",
+            ),
+            (
+                "let mut a = t.split(&s); a.next();",
+                "var a Iterator[string] = iterSlice(splitText(t, s))
+                a.Next()",
+            ),
+            (
+                "let a: Vec<&str> = t.split(c).collect();",
+                "var a []string = strings.Split(t, string(c))
+                _ = a",
+            ),
+            (
+                "let a: Vec<&str> = t.split(p).collect();",
+                "var a []string = collectIter(splitFunc(t, isAnyOf(string(p))))
+                _ = a",
+            ),
+            (
+                "let mut n = 1; h(t.split(|b| { n += 1; b == c }).map(|b| 1).sum()); h(n);",
+                "var n uint8 = 1
+                H(sumIter(mapIter(splitFunc(t, func(b rune) bool {
+                n = add(n, 1)
+                return b == c
+                }), func(b string) uint8 { return 1 })))
+                H(n)",
+            ),
+            (
+                "for a in m.chars() { i(a); }",
+                "for _, a := range *m {
+                I(a)
+                }",
+            ),
+            (
+                "for mut a in s.chars() { a = 'b'; }",
+                "for _, a := range s {
+                _ = a
+                a = 'b'
+                }",
+            ),
+            (
+                "for _ in s.chars() { i('a'); }",
+                "for range s {
+                I('a')
+                }",
+            ),
+            (
+                "let mut a = t.chars(); a.next(); for b in a { i(b); }",
+                "var a Iterator[rune] = iterChars(t)
+                a.Next()
+                for b := range valuesOf(a) {
+                I(b)
+                }",
+            ),
+            (
+                "let a: Vec<char> = m.chars().filter(|b| *b > c).collect();",
+                "var a []rune = collectIter(filterIter(iterChars(*m), func(b rune) bool { return b > c }))
+                _ = a",
+            ),
+            (
+                "let a: Vec<char> = m.chars().collect();",
+                "var a []rune = []rune(*m)
+                _ = a",
+            ),
+            (
+                "for (a, b) in m.char_indices() { j(a); i(b); }",
+                "for index, b := range *m {
+                var a uint = uint(index)
+                J(a)
+                I(b)
+                }",
+            ),
+            (
+                "for (index, _) in s.char_indices() { j(index); }",
+                "for index2 := range s {
+                var index uint = uint(index2)
+                J(index)
+                }",
+            ),
+            (
+                "let index = 1; for (mut a, _) in s.char_indices() { a += index; }",
+                "var index uint = 1
+                for index2 := range s {
+                var a uint = uint(index2)
+                _ = a
+                a = add(a, index)
+                }",
+            ),
+            (
+                "for (_, b) in s.char_indices() { i(b); }",
+                "for _, b := range s {
+                I(b)
+                }",
+            ),
+            (
+                "for _ in s.char_indices() { i('a'); }",
+                "for range s {
+                I('a')
+                }",
+            ),
+            (
+                "for a in s.char_indices() { j(a.0); }",
+                "for index, value2 := range s {
+                var value uint = uint(index)
+                var a Tuple2[uint, rune] = Tuple2[uint, rune]{Field0: value, Field1: value2}
+                J(a.Field0)
+                }",
+            ),
+            (
+                "let mut a = t.char_indices(); a.next(); for (b, _) in a { j(b); }",
+                "var a Iterator[Tuple2[uint, rune]] = iterCharIndices(t)
+                a.Next()
+                for value := range valuesOf(a) {
+                var b uint = value.Field0
+                J(b)
+                }",
+            ),
+            (
+                "let a: Vec<(usize, char)> = t.char_indices().collect();",
+                "var a []Tuple2[uint, rune] = collectIter(iterCharIndices(t))
+                _ = a",
+            ),
+            ("h(t.bytes().sum());", "H(sumIter(iterSlice([]uint8(t))))"),
+            (
+                "let mut a = t.lines(); a.next();",
+                "var a Iterator[string] = iterSlice(linesOf(t))
+                a.Next()",
+            ),
+            (
+                "let a: Vec<&str> = s.split_whitespace().collect();",
+                "var a []string = strings.Fields(s)
+                _ = a",
+            ),
+        ];
+        for (body, expected) in cases {
+            let source = format!(
+                "fn g(a: &str) {{}} fn h(a: u8) {{}} fn i(a: char) {{}} fn j(a: usize) {{}} fn f(s: String, m: &mut String, t: &str, c: char, p: &[char]) {{ {body} }}"
+            );
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
+            let package = format!("p{}", RandomState::new().hash_one("package"));
+            let package = PackageName::Library(package.parse().unwrap());
+            let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
+            let lines = file.lines().skip_while(|line| !line.starts_with("func F("));
+            let lines = lines.skip(1).take_while(|line| *line != "}");
+            let found: Vec<&str> = lines.map(str::trim).collect();
+            let expected: Vec<&str> = expected.lines().map(str::trim).collect();
+            assert_eq!(found, expected, "{body}");
+        }
+    }
+
+    #[test]
+    fn when_lower_with_iterator_over_text_then_returns_the_files_it_needs() {
+        let cases = [
+            ("for a in s.lines() {}", "linesOf"),
+            ("for a in s.split(s) {}", "splitText"),
+            ("s.split(|c| c == 'a').next();", "Option Iterator splitFunc"),
+            ("s.chars().next();", "Option Iterator iterChars"),
+            (
+                "s.char_indices().next();",
+                "Option Iterator Tuple2 iterCharIndices",
+            ),
+        ];
+        for (body, expected) in cases {
+            let source = format!("fn f(s: &str) {{ {body} }}");
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
+            let package = format!("p{}", RandomState::new().hash_one("package"));
+            let package = PackageName::Library(package.parse().unwrap());
+            let shared = lower(&package, &program).shared;
+            let shared: Vec<String> = shared.iter().map(ToString::to_string).collect();
+            assert_eq!(shared.join(" "), expected, "{body}");
         }
     }
 

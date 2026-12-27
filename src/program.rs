@@ -961,7 +961,7 @@ pub(crate) enum Kind<T, I = Integer> {
     Control(Control<T, I>),
     Closure(Closure<T, I>),
     Arguments,
-    Iterated(Box<Expr<T, I>>),
+    Iterated(Walk, Box<Expr<T, I>>),
     Adapted {
         iterator: Box<Expr<T, I>>,
         adapter: Adapter<Box<Expr<T, I>>>,
@@ -970,6 +970,13 @@ pub(crate) enum Kind<T, I = Integer> {
         iterator: Box<Expr<T, I>>,
         consumer: Consumer,
     },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum Walk {
+    Elements,
+    Chars,
+    CharIndices,
 }
 
 #[derive(Debug, PartialEq)]
@@ -1061,6 +1068,10 @@ pub(crate) enum Parts {
     Entry {
         key: Option<LocalId>,
         value: Option<LocalId>,
+    },
+    Indexed {
+        index: Option<LocalId>,
+        element: Option<LocalId>,
     },
 }
 
@@ -2024,7 +2035,7 @@ impl<T, I> Expr<T, I> {
                 receiver: operand, ..
             }
             | Kind::Try { operand, .. }
-            | Kind::Iterated(operand)
+            | Kind::Iterated(_, operand)
             | Kind::Consumed {
                 iterator: operand, ..
             } => operand.fold(found, add),
@@ -2317,7 +2328,9 @@ impl<T, I> Expr<T, I> {
             }
             Kind::Control(control) => Kind::Control(control.map(ty, integer, read)),
             Kind::Arguments => Kind::Arguments,
-            Kind::Iterated(source) => Kind::Iterated(Box::new(source.map(ty, integer, read))),
+            Kind::Iterated(walk, source) => {
+                Kind::Iterated(walk, Box::new(source.map(ty, integer, read)))
+            }
             Kind::Adapted { iterator, adapter } => Kind::Adapted {
                 iterator: Box::new(iterator.map(ty, integer, read)),
                 adapter: adapter.map(|function| Box::new(function.map(ty, integer, read))),

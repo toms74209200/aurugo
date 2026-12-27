@@ -8,7 +8,7 @@ use crate::names::ExportedName;
 use crate::primitive::{Arithmetic, Bitwise, Direction, Division, Integer};
 use crate::program::{
     Block, Call, Callee, Change, Control, Expr, Kind, Lent, Let, LocalId, Lookup, LoopForm, LoopId,
-    PartOf, Parts, Pattern, Place, Root, Statement, Step, StoredField, Taking,
+    PartOf, Parts, Pattern, Place, Root, Statement, Step, StoredField, Taking, Walk,
 };
 use crate::resolve::constants::values::Initializer;
 use crate::resolve::constants::{DeclaredConstant, Initialized};
@@ -576,11 +576,18 @@ impl<'a> Inference<'a> {
             return Ok((LoopForm::Each { parts, items }, taken_apart));
         };
         let iterator = self.behind(items.into());
+        let outside = self.visible.len();
+        if let Kind::Iterated(Walk::CharIndices, items) = iterator.kind {
+            let part = [Value::USIZE, Value::Char].map(Inferred::Value);
+            let ([index, element], taken_apart) = self.entry(part, pattern, outside)?;
+            let parts = Parts::Indexed { index, element };
+            return Ok((LoopForm::Each { parts, items }, taken_apart));
+        }
         let item = Inferred::Value(Value::Open(item));
-        let pattern = self.pattern(pattern, Matched::new(item), self.visible.len())?;
+        let pattern = self.pattern(pattern, Matched::new(item), outside)?;
         let (variable, taken_apart) = self.introduced(pattern, item);
         let form = match iterator.kind {
-            Kind::Iterated(items) => LoopForm::Each {
+            Kind::Iterated(Walk::Elements | Walk::Chars, items) => LoopForm::Each {
                 parts: Parts::Element(variable),
                 items,
             },
@@ -621,7 +628,8 @@ impl<'a> Inference<'a> {
             }
             (Value::HashMap(key, value), 0 | 1, pattern) => {
                 let entry = [key, value].map(part);
-                return self.entry(entry, pattern, outside);
+                let ([key, value], taken_apart) = self.entry(entry, pattern, outside)?;
+                return Ok((Parts::Entry { key, value }, taken_apart));
             }
             (Value::Option(_), ..) => "Option",
             (Value::Result(..), ..) => "Result",
@@ -641,7 +649,7 @@ impl<'a> Inference<'a> {
         [key, value]: [Inferred; 2],
         pattern: &AtLeastOne<syntax::Pattern>,
         outside: usize,
-    ) -> Result<(Parts, Vec<OpenStatement>), Error> {
+    ) -> Result<([Option<LocalId>; 2], Vec<OpenStatement>), Error> {
         let AtLeastOne { first, more } = pattern;
         if let syntax::PatternForm::Tuple(parts) = &first.form
             && let [syntax::Listed::Field(first), syntax::Listed::Field(second)] = &parts[..]
@@ -652,7 +660,7 @@ impl<'a> Inference<'a> {
             let second = self.pattern(second, Matched::new(value), outside)?;
             let (value, second) = self.introduced(second, value);
             let taken_apart = first.into_iter().chain(second);
-            return Ok((Parts::Entry { key, value }, taken_apart.collect()));
+            return Ok(([key, value], taken_apart.collect()));
         }
         let parts = AtLeastOne {
             first: Some(key),
@@ -673,12 +681,11 @@ impl<'a> Inference<'a> {
         }));
         let entry = Expr { ty, kind };
         if let Whole::Unnamed = pattern.whole() {
-            let (key, value) = (None, None);
-            return Ok((Parts::Entry { key, value }, Vec::new()));
+            return Ok(([None, None], Vec::new()));
         }
         let statement = self.bound(pattern, entry);
-        let [key, value] = locals.map(|(local, _)| Some(local));
-        Ok((Parts::Entry { key, value }, vec![statement]))
+        let parts = locals.map(|(local, _)| Some(local));
+        Ok((parts, vec![statement]))
     }
 
     pub(super) fn hidden(&mut self, ty: Inferred) -> LocalId {
