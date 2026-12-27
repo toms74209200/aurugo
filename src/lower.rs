@@ -21,7 +21,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::convert::identity;
 
 use crate::go;
-use crate::library::{Constructor, LibraryType, Shared, TupleSize};
+use crate::library::{Constructor, Length, LibraryType, Shared, TupleSize};
 use crate::lower::changes::{Changes, Moment};
 use crate::lower::conditions::form_of_matches;
 use crate::lower::derived::Support;
@@ -192,7 +192,11 @@ pub(crate) fn lower(package: &PackageName, program: &Program) -> go::Output {
         || helpers.iter().any(|helper| helper.needs_integers());
     let integer = has_integers.then_some(Shared::Integer);
     let library = program.library().into_iter().map(Shared::Library);
-    let helpers = helpers.into_iter().map(Shared::Helper);
+    let lengths = Length::ALL.into_iter().filter(|length| {
+        helpers.contains(&HelperName::LenOf) && helpers.contains(&length.iterator())
+    });
+    let lengths = lengths.map(Shared::Length).collect::<Vec<_>>();
+    let helpers = helpers.into_iter().map(Shared::Helper).chain(lengths);
     let of_tuples = support.of_tuples.into_iter();
     let of_tuples = of_tuples.map(Shared::TupleFunction);
     let helpers = helpers.chain(of_tuples);
@@ -716,8 +720,8 @@ fn form(source: &Expr<Type>) -> Form {
             iterator: operand, ..
         } => form(operand),
         Kind::Adapted { iterator, adapter } => {
-            let function = adapter.function().into_iter();
-            let forms = function.map(|function| form(function));
+            let argument = adapter.argument().into_iter();
+            let forms = argument.map(|argument| form(argument));
             forms.fold(form(iterator), Form::max)
         }
         Kind::CharFunction { first, function } => {
@@ -1515,12 +1519,16 @@ impl Lowering<'_, '_> {
             Kind::Arguments => plain(self.helped(HelperName::ProgramArgs, None, Vec::new())),
             Kind::Iterated(walk, source) => {
                 let Lifted { before, value } = self.value(source);
-                let helper = match walk {
-                    Walk::Elements => HelperName::IterSlice,
-                    Walk::Chars => HelperName::IterChars,
-                    Walk::CharIndices => HelperName::IterCharIndices,
+                let (helper, around) = match walk {
+                    Walk::Elements => (HelperName::IterSlice, None),
+                    Walk::Enumerated => (HelperName::IterSlice, Some(HelperName::EnumerateIter)),
+                    Walk::Chars => (HelperName::IterChars, None),
+                    Walk::CharIndices => (HelperName::IterCharIndices, None),
                 };
                 let value = self.helped(helper, None, vec![value]);
+                let value = around.into_iter().fold(value, |value, around| {
+                    self.helped(around, None, vec![value])
+                });
                 Lifted { before, value }
             }
             Kind::Adapted { iterator, adapter } => self.adapted(&source.ty, iterator, adapter),
@@ -2461,6 +2469,37 @@ mod tests {
             (
                 "fn f(a: (Vec<u8>, ())) { a.clone(); }",
                 vec![pair, clone_pair, Shared::Helper(HelperName::Itself)],
+            ),
+            (
+                "fn f(a: Vec<u8>) { a.iter().map(|b| b).zip(a.iter().skip(1)).next(); }",
+                {
+                    let helpers = [
+                        HelperName::IterSlice,
+                        HelperName::MapIter,
+                        HelperName::SkipIter,
+                        HelperName::ZipIndexed,
+                        HelperName::LenOf,
+                    ];
+                    let lengths = [Length::Slice, Length::Mapped, Length::Skipped];
+                    let shared = helpers.map(Shared::Helper).into_iter();
+                    let shared = shared.chain(lengths.map(Shared::Length));
+                    shared.chain([option, iterator, pair]).collect()
+                },
+            ),
+            (
+                "fn f(a: Vec<u8>) { a.iter().enumerate().zip(&a).next(); }",
+                {
+                    let helpers = [
+                        HelperName::IterSlice,
+                        HelperName::EnumerateIter,
+                        HelperName::ZipIndexed,
+                        HelperName::LenOf,
+                    ];
+                    let lengths = [Length::Slice, Length::Enumerated];
+                    let shared = helpers.map(Shared::Helper).into_iter();
+                    let shared = shared.chain(lengths.map(Shared::Length));
+                    shared.chain([option, iterator, pair]).collect()
+                },
             ),
         ];
         for (source, expected) in cases {

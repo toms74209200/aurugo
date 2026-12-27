@@ -13,12 +13,13 @@ use crate::program::{
 };
 use crate::resolve::generics::LibraryTrait;
 use crate::resolve::inference::fitting::Fit;
+use crate::resolve::inference::iterators::Asked;
 use crate::resolve::inference::postponed::Postponed;
 use crate::resolve::inference::references::{Holding, OpenKind, kept};
 use crate::resolve::inference::statements::{End, Evaluated};
 use crate::resolve::inference::unsettled::Unsettled;
 use crate::resolve::inference::{Inference, MethodOf, Obligation, OpenExpr};
-use crate::resolve::unknowns::{Inferred, Mismatch, Origin, Slot, Steps, Unknown, Value};
+use crate::resolve::unknowns::{Inferred, Mismatch, Origin, Slot, Steps, Unknown, Value, Way};
 use crate::resolve::{Associated, Belonging, CalledFunction, Inside, Method, Types};
 use crate::syntax;
 use crate::texts;
@@ -225,7 +226,8 @@ impl<'a> Inference<'a> {
                     Ok(called.into())
                 }
                 (None, None) => {
-                    inference.method_of((receiver, read_before), method, arguments, expected)
+                    let receiver = (receiver, steps.layers, read_before);
+                    inference.method_of(receiver, method, arguments, expected)
                 }
             }
         })
@@ -233,7 +235,7 @@ impl<'a> Inference<'a> {
 
     fn method_of(
         &mut self,
-        (receiver, read_before): (OpenExpr, usize),
+        (receiver, layers, read_before): (OpenExpr, Vec<Inferred>, usize),
         method: &syntax::Segment,
         arguments: &[syntax::Expr],
         expected: Option<Inferred>,
@@ -267,8 +269,13 @@ impl<'a> Inference<'a> {
             (Value::Open(_), _, _) => {
                 return Err(unsupported("method of a value without a known type"));
             }
-            (Value::Iterator(item, _), _, _) => {
-                let iterator = (receiver, item);
+            (Value::Iterator(item, running), _, _) => {
+                let asking = running.asking.through(&layers);
+                let iterator = Asked {
+                    iterator: receiver,
+                    item,
+                    asking,
+                };
                 let called = self.method_of_iterator(method, iterator, arguments, expected)?;
                 return Ok(called.into());
             }
@@ -375,11 +382,11 @@ impl<'a> Inference<'a> {
             (Value::Vec(element) | Value::Slice(element), "iter" | "into_iter", [])
                 if !self.is_mutable(receiver.ty) =>
             {
-                let item = match (name, self.unknowns.behind(receiver.ty)) {
-                    ("into_iter", (0, _)) => open(element),
-                    _ => Inferred::Reference(element),
+                let (item, way) = match (name, self.unknowns.behind(receiver.ty)) {
+                    ("into_iter", (0, _)) => (open(element), Way::Owned),
+                    _ => (Inferred::Reference(element), Way::ByIndex),
                 };
-                let ty = self.unknowns.iterator(line, item, &[]);
+                let ty = self.unknowns.iterator(line, item, &[], way.into());
                 let kind = Kind::Iterated(Walk::Elements, Box::new(receiver));
                 return Ok(Expr { ty, kind }.into());
             }

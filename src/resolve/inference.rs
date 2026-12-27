@@ -44,6 +44,7 @@ use crate::resolve::generics::{BoundedParameter, Context, Instance, LibraryTrait
 use crate::resolve::inference::closures::{Captured, Due, Replaced};
 use crate::resolve::inference::defaults::Defaulted;
 use crate::resolve::inference::fitting::{Fit, OpenNumbers};
+use crate::resolve::inference::iterators::CloneRun;
 use crate::resolve::inference::matching::{FloatTest, Repeats};
 use crate::resolve::inference::postponed::{Assumed, Calculation, Compared, Comparison, Postponed};
 use crate::resolve::inference::references::{Bound, dereference, unboxed};
@@ -287,6 +288,7 @@ struct Inference<'a> {
     float_tests_of_matches: Vec<Vec<FloatTest>>,
     visible: Vec<LocalId>,
     unknowns: Unknowns<'a>,
+    clones_run: Vec<CloneRun>,
     obligations: Vec<Obligation>,
     casts: Vec<Cast>,
     defaults: Vec<Defaulted>,
@@ -447,6 +449,7 @@ pub(super) fn function<'a>(
         float_tests_of_matches: Vec::new(),
         visible,
         unknowns,
+        clones_run: Vec::new(),
         obligations: Vec::new(),
         casts: Vec::new(),
         defaults: Vec::new(),
@@ -534,6 +537,12 @@ pub(super) fn function<'a>(
     });
     if let Some(refused) = refused.or_else(|| inference.refused_zero(&solution)) {
         return Err(refused);
+    }
+    for CloneRun { cloned, refused } in std::mem::take(&mut inference.clones_run) {
+        let cloned = solution.ty(Inferred::Value(Value::Open(cloned)));
+        if context.is_cloned_by_hand(&cloned) {
+            return Err(refused);
+        }
     }
     let defaults = inference.defaults.iter().map(|Defaulted { line, ty }| {
         items.default(solution.ty(*ty), &[]).map_err(|without| {

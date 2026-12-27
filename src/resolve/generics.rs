@@ -554,6 +554,31 @@ impl Context<'_> {
         }
     }
 
+    pub(super) fn is_cloned_by_hand(self, ty: &Type) -> bool {
+        let mut cloned = self.cloned_inside(HashSet::new(), ty).into_iter();
+        cloned.any(|TypeId(id)| {
+            let by_hand = &self.declarations[id].by_hand;
+            by_hand.contains_key(&LibraryTrait::Clone)
+        })
+    }
+
+    fn cloned_inside(self, known: HashSet<TypeId>, ty: &Type) -> HashSet<TypeId> {
+        let inside = match ty {
+            Type::Reference(_) => return known,
+            Type::Parameter(_) => return (0..self.declarations.len()).map(TypeId).collect(),
+            ty => ty.inside_of().into_iter(),
+        };
+        let mut known = inside.fold(known, |known, ty| self.cloned_inside(known, ty));
+        match ty {
+            Type::Defined(id, _) if known.insert(*id) => {
+                let fields = self.declarations[id.0].fields().into_iter();
+                let given = fields.map(|field| field.ty.given(&|_| Type::Unit));
+                given.fold(known, |known, ty| self.cloned_inside(known, &ty))
+            }
+            _ => known,
+        }
+    }
+
     pub(super) fn needs_function(self, derived: Derived, parameter: &BoundedParameter) -> bool {
         let is_plain = derived == Derived::Clone
             && parameter.is(LibraryTrait::Copy)

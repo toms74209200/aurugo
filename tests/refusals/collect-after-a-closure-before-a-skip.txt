@@ -1,0 +1,1 @@
+line 3: unsupported: closure before a skip that precedes `collect`

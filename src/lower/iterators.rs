@@ -2,7 +2,7 @@ use crate::go;
 use crate::lower::{Lifted, Lowering};
 use crate::names::{ExportedName, HelperName};
 use crate::primitive::Derived;
-use crate::program::{Adapter, Consumer, Expr, Type};
+use crate::program::{Adapter, AdapterAlone, AdapterWith, Consumer, Expr, Type};
 
 impl Lowering<'_, '_> {
     pub(super) fn adapted(
@@ -12,15 +12,25 @@ impl Lowering<'_, '_> {
         adapter: &Adapter<Box<Expr<Type>>>,
     ) -> Lifted {
         let (before, helper, values) = match adapter {
-            Adapter::Map(change) => {
-                let (before, values) = self.pair(iterator, change);
-                (before, HelperName::MapIter, values)
+            Adapter::With(adapter, argument) => {
+                let (before, values) = self.pair(iterator, argument);
+                let helper = match adapter {
+                    AdapterWith::Map => HelperName::MapIter,
+                    AdapterWith::Filter => HelperName::FilterIter,
+                    AdapterWith::Zip => HelperName::ZipIter,
+                    AdapterWith::ZipIndexed => HelperName::ZipIndexed,
+                    AdapterWith::Chain => HelperName::ChainIter,
+                    AdapterWith::Skip => HelperName::SkipIter,
+                    AdapterWith::Take => HelperName::TakeIter,
+                };
+                (before, helper, values)
             }
-            Adapter::Filter(holds) => {
-                let (before, values) = self.pair(iterator, holds);
-                (before, HelperName::FilterIter, values)
+            Adapter::Alone(AdapterAlone::Enumerate) => {
+                let Lifted { before, value } = self.value(iterator);
+                let value = self.helped(HelperName::EnumerateIter, None, vec![value]);
+                return Lifted { before, value };
             }
-            Adapter::Cloned => {
+            Adapter::Alone(AdapterAlone::Cloned) => {
                 let source = self.value(iterator);
                 let derived = Derived::Clone;
                 let items = into.inside_of();
@@ -189,6 +199,169 @@ mod tests {
     }
 
     #[test]
+    fn when_lower_with_adapter_without_closure_then_returns_its_helper_around_the_iterator() {
+        let cases = [
+            (
+                "let b: Vec<(usize, &u8)> = v.iter().enumerate().collect();",
+                "var b []Tuple2[uint, uint8] = collectIter(enumerateIter(iterSlice(v)))",
+            ),
+            (
+                "let b: Vec<(usize, char)> = s.chars().enumerate().collect();",
+                "var b []Tuple2[uint, rune] = collectIter(enumerateIter(iterChars(s)))",
+            ),
+            (
+                "let b: Vec<&u8> = v.iter().skip(1).take(n as usize).collect();",
+                "var b []uint8 = collectIter(takeIter(skipIter(iterSlice(v), 1), uint(n)))",
+            ),
+            (
+                "let b: Vec<&u8> = v.iter().chain(&v).chain(&w[0]).chain(w[1].iter()).collect();",
+                "var b []uint8 = collectIter(chainIter(chainIter(chainIter(iterSlice(v), iterSlice(v)), iterSlice(w[0])), iterSlice(w[1])))",
+            ),
+            (
+                "let b: Vec<&u8> = v.iter().chain(&v[1..]).collect();",
+                "var b []uint8 = collectIter(chainIter(iterSlice(v), iterSlice(v[1:])))",
+            ),
+            (
+                "let b: Vec<u8> = v.into_iter().chain(vec![n]).collect();",
+                "var b []uint8 = collectIter(chainIter(iterSlice(v), iterSlice([]uint8{n})))",
+            ),
+            (
+                "let b: Vec<(&u8, u8)> = v.iter().zip(vec![n]).collect();",
+                "var b []Tuple2[uint8, uint8] = collectIter(zipIter(iterSlice(v), iterSlice([]uint8{n})))",
+            ),
+            (
+                "let b: Vec<(&u8, &u8)> = v.iter().zip(&w[0]).collect();",
+                "var b []Tuple2[uint8, uint8] = collectIter(zipIndexed(iterSlice(v), iterSlice(w[0])))",
+            ),
+            (
+                "let b: Vec<((char, usize), &u8)> = s.chars().zip(vec![1]).zip(&w[0]).collect();",
+                "var b []Tuple2[Tuple2[rune, uint], uint8] = collectIter(zipIter(zipIter(iterChars(s), iterSlice([]uint{1})), iterSlice(w[0])))",
+            ),
+            (
+                "let mut c = v.iter(); let b: Vec<&u8> = v.iter().chain(&mut c).collect();",
+                "var c Iterator[uint8] = iterSlice(v)
+                var b []uint8 = collectIter(chainIter(iterSlice(v), c))",
+            ),
+        ];
+        for (body, expected) in cases {
+            let source = format!("fn f(v: Vec<u8>, w: Vec<Vec<u8>>, s: &str, n: u8) {{ {body} }}");
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
+            let package = format!("p{}", RandomState::new().hash_one("package"));
+            let package = PackageName::Library(package.parse().unwrap());
+            let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
+            let lines = file.lines().skip_while(|line| !line.starts_with("func F("));
+            let lines = lines.skip(1).take_while(|line| *line != "}");
+            let found: Vec<&str> = lines.map(str::trim).collect();
+            let expected = expected.lines().map(str::trim).chain(["_ = b"]);
+            let expected: Vec<&str> = expected.collect();
+            assert_eq!(found, expected, "{body}");
+        }
+    }
+
+    #[test]
+    fn when_lower_with_zip_then_returns_the_helper_for_how_rust_asks_both_sides() {
+        let cases = [
+            ("v.iter()", "zipIndexed("),
+            ("&v[1..]", "zipIndexed("),
+            ("(&v).into_iter()", "zipIndexed("),
+            ("s.bytes().skip(1)", "zipIndexed("),
+            ("v.iter().map(|a| a).enumerate()", "zipIndexed("),
+            ("v.iter().copied().zip(&v)", "zipIndexed("),
+            ("v.clone()", "zipIter("),
+            ("v.clone().into_iter()", "zipIter("),
+            ("v.iter().filter(|a| **a > 1)", "zipIter("),
+            ("v.iter().take(1)", "zipIter("),
+            ("v.iter().chain(&v)", "zipIter("),
+            ("s.chars()", "zipIter("),
+            ("s.char_indices()", "zipIter("),
+            ("s.lines()", "zipIter("),
+            ("s.split_whitespace()", "zipIter("),
+            ("s.split(',')", "zipIter("),
+            ("s.split(|a| a == ',')", "zipIter("),
+            ("std::env::args()", "zipIter("),
+        ];
+        for (right, expected) in cases {
+            let source = format!("fn f(v: Vec<u8>, s: &str) {{ v.iter().zip({right}).next(); }}");
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
+            let package = format!("p{}", RandomState::new().hash_one("package"));
+            let package = PackageName::Library(package.parse().unwrap());
+            let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
+            assert!(
+                file.contains(&format!("\t{expected}iterSlice(v), ")),
+                "{file}"
+            );
+        }
+    }
+
+    #[test]
+    fn when_lower_with_loop_over_elements_with_their_numbers_then_returns_a_range_over_both() {
+        let cases = [
+            (
+                "for (a, b) in v.iter().enumerate() { h(a, *b); }",
+                "for index, b := range v {
+                var a uint = uint(index)
+                H(a, b)
+                }",
+            ),
+            (
+                "for (_, b) in v.into_iter().enumerate() { h(1, b); }",
+                "for _, b := range v {
+                H(1, b)
+                }",
+            ),
+            (
+                "for (a, _) in v.iter().copied().enumerate() { h(a, 1); }",
+                "for index := range v {
+                var a uint = uint(index)
+                H(a, 1)
+                }",
+            ),
+            (
+                "for _ in v.iter().enumerate() { h(1, 1); }",
+                "for range v {
+                H(1, 1)
+                }",
+            ),
+            (
+                "for (mut a, &b) in s.as_bytes().iter().enumerate() { a += 1; h(a, b); }",
+                "for index, b := range []uint8(s) {
+                var a uint = uint(index)
+                a = add(a, 1)
+                H(a, b)
+                }",
+            ),
+            (
+                "for a in s.bytes().enumerate() { h(a.0, a.1); }",
+                "for index, value2 := range []uint8(s) {
+                var value uint = uint(index)
+                var a Tuple2[uint, uint8] = Tuple2[uint, uint8]{Field0: value, Field1: value2}
+                H(a.Field0, a.Field1)
+                }",
+            ),
+            (
+                "for (a, _) in s.chars().enumerate() { h(a, 1); }",
+                "for value := range valuesOf(enumerateIter(iterChars(s))) {
+                var a uint = value.Field0
+                H(a, 1)
+                }",
+            ),
+        ];
+        for (body, expected) in cases {
+            let source =
+                format!("fn h(a: usize, b: u8) {{}} fn f(v: Vec<u8>, s: &str) {{ {body} }}");
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
+            let package = format!("p{}", RandomState::new().hash_one("package"));
+            let package = PackageName::Library(package.parse().unwrap());
+            let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
+            let lines = file.lines().skip_while(|line| !line.starts_with("func F("));
+            let lines = lines.skip(1).take_while(|line| *line != "}");
+            let found: Vec<&str> = lines.map(str::trim).collect();
+            let expected: Vec<&str> = expected.lines().map(str::trim).collect();
+            assert_eq!(found, expected, "{body}");
+        }
+    }
+
+    #[test]
     fn when_lower_with_loop_over_chain_then_returns_a_range_over_its_values() {
         let cases = [
             (
@@ -297,6 +470,27 @@ mod tests {
                 G(1, value, n)",
             ),
             (
+                "g(1, v.iter().skip({ n += 1; n as usize }).copied().sum(), 1);",
+                "var iterator Iterator[uint8] = iterSlice(v)
+                var value uint
+                {
+                n = add(n, 1)
+                value = uint(n)
+                }
+                G(1, sumIter(skipIter(iterator, value)), 1)",
+            ),
+            (
+                "g(n, v.iter().copied().chain(v.iter().map(|a| { n += a; n })).sum(), n);",
+                "var value uint8 = n
+                var iterator Iterator[uint8] = iterSlice(v)
+                var iterator2 Iterator[uint8] = iterSlice(v)
+                var value2 uint8 = sumIter(chainIter(iterator, mapIter(iterator2, func(a uint8) uint8 {
+                n = add(n, a)
+                return n
+                })))
+                G(value, value2, n)",
+            ),
+            (
                 "h(n, v.iter().filter(|a| { n += 1; **a > 1 }).next(), n);",
                 "var value uint8 = n
                 var iterator Iterator[uint8] = iterSlice(v)
@@ -372,6 +566,26 @@ mod tests {
             ),
             (
                 "v.iter().map(|b| b + *r).map({ r = o; |b| b }).sum::<u8>();",
+                true,
+            ),
+            (
+                "let mut a = v.iter().map(|b| b + *r).take(1).skip(1).enumerate(); r = o; a.next();",
+                true,
+            ),
+            (
+                "let mut a = v.iter().zip(v.iter().map(|b| b + *r)); r = o; a.next();",
+                true,
+            ),
+            (
+                "let mut a = v.iter().map(|b| b + *r).zip(&v); r = o; a.next();",
+                true,
+            ),
+            (
+                "let mut a = v.iter().map(|b| b + *r).chain(vec![1]); r = o; a.next();",
+                true,
+            ),
+            (
+                "let mut a = vec![1].into_iter().chain(v.iter().map(|b| b + *r)); r = o; a.next();",
                 true,
             ),
             (

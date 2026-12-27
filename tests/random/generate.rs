@@ -1135,10 +1135,11 @@ enum Feature {
     TextMethods,
     TextPatterns,
     TextIterators,
+    JoinedIterators,
 }
 
 impl Feature {
-    const ALL: [Feature; 25] = [
+    const ALL: [Feature; 26] = [
         Feature::Scopes,
         Feature::LibraryNames,
         Feature::ChosenImpls,
@@ -1164,7 +1165,137 @@ impl Feature {
         Feature::TextMethods,
         Feature::TextPatterns,
         Feature::TextIterators,
+        Feature::JoinedIterators,
     ];
+}
+
+#[derive(Clone, Copy, PartialEq, PartialOrd)]
+enum Asked {
+    InSteps,
+    ByLength,
+    ByIndexOfOwned,
+    ByIndex,
+}
+
+#[derive(Clone, Copy, PartialEq, PartialOrd)]
+enum Runs {
+    Nothing,
+    Closure,
+    ClosureBeforeSkip,
+}
+
+struct Joined {
+    source: String,
+    asked: Asked,
+    runs: Runs,
+    counters: Vec<usize>,
+}
+
+impl Joined {
+    fn new(source: impl Into<String>, asked: Asked) -> Self {
+        Joined {
+            source: source.into(),
+            asked,
+            runs: Runs::Nothing,
+            counters: Vec::new(),
+        }
+    }
+
+    fn with(self, method: &str) -> Self {
+        let source = self.source + method;
+        Joined { source, ..self }
+    }
+
+    fn mapped(self, method: &str) -> Self {
+        let runs = match self.runs {
+            Runs::Nothing | Runs::Closure => Runs::Closure,
+            Runs::ClosureBeforeSkip => Runs::ClosureBeforeSkip,
+        };
+        Joined { runs, ..self }.with(method)
+    }
+
+    fn filtered(self, method: &str) -> Self {
+        let asked = Asked::InSteps;
+        Joined { asked, ..self }.with(method)
+    }
+
+    fn skipped(self, count: &str) -> Self {
+        let runs = match self.runs {
+            Runs::Nothing => Runs::Nothing,
+            Runs::Closure | Runs::ClosureBeforeSkip => Runs::ClosureBeforeSkip,
+        };
+        let asked = match self.asked {
+            Asked::InSteps | Asked::ByLength => Asked::InSteps,
+            Asked::ByIndexOfOwned | Asked::ByIndex => self.asked,
+        };
+        Joined {
+            runs,
+            asked,
+            ..self
+        }
+        .with(&format!(".skip({count})"))
+    }
+
+    fn taken(self, count: &str) -> Self {
+        let taken = self.in_steps_if(Asked::ByIndex);
+        let asked = match taken.asked {
+            Asked::InSteps => Asked::InSteps,
+            Asked::ByLength | Asked::ByIndexOfOwned | Asked::ByIndex => Asked::ByLength,
+        };
+        Joined { asked, ..taken }.with(&format!(".take({count})"))
+    }
+
+    fn collected(self) -> Self {
+        self.in_steps_if(Asked::ByIndexOfOwned)
+            .with(".collect::<Vec<_>>()")
+    }
+
+    fn in_steps_if(self, asked: Asked) -> Self {
+        match (self.asked == asked, self.runs) {
+            (true, Runs::ClosureBeforeSkip) => self.filtered(".filter(|_| true)"),
+            _ => self,
+        }
+    }
+
+    fn beside(self, method: &str, other: Joined, asked: Asked) -> Self {
+        let runs = match self.runs > other.runs {
+            true => self.runs,
+            false => other.runs,
+        };
+        Joined {
+            source: format!("{}.{method}({})", self.source, other.source),
+            asked,
+            runs,
+            counters: [self.counters, other.counters].concat(),
+        }
+    }
+
+    fn least(&self, other: &Joined) -> Asked {
+        match self.asked < other.asked {
+            true => self.asked,
+            false => other.asked,
+        }
+    }
+
+    fn chain(self, other: Joined) -> Self {
+        let asked = match self.least(&other) {
+            Asked::InSteps => Asked::InSteps,
+            Asked::ByLength | Asked::ByIndexOfOwned | Asked::ByIndex => Asked::ByLength,
+        };
+        self.beside("chain", other, asked)
+    }
+
+    fn zip(self, other: Joined) -> Self {
+        let asked = self.least(&other);
+        let is_seen = self.runs != Runs::Nothing || other.runs == Runs::ClosureBeforeSkip;
+        match asked {
+            Asked::ByLength | Asked::ByIndexOfOwned if is_seen => {
+                let left = self.filtered(".filter(|_| true)");
+                left.beside("zip", other, Asked::InSteps)
+            }
+            _ => self.beside("zip", other, asked),
+        }
+    }
 }
 
 struct Bounds {
@@ -3754,6 +3885,7 @@ impl Generator {
             Feature::TextMethods => self.changed_texts(scope),
             Feature::TextPatterns => self.searched_texts(scope),
             Feature::TextIterators => self.iterated_texts(scope),
+            Feature::JoinedIterators => self.joined_iterators(scope),
         }
     }
 
@@ -4127,6 +4259,227 @@ impl Generator {
              {} trace_usize(60_007, count); trace_usize(60_008, turns); }}",
             steps.join(" ")
         )
+    }
+
+    fn joined_iterators(&mut self, scope: &Scope) -> String {
+        let start = variables(scope, Type::U8).pop().unwrap_or("3u8");
+        let numbers = [0, 1, 2].map(|more| self.below(5) + more);
+        let [first, second, third] = numbers.map(|count| {
+            let values = (0..count).map(|_| self.below(50).to_string());
+            format!("vec![{}]", values.collect::<Vec<_>>().join(", "))
+        });
+        let text = self.text_of_words();
+        let steps = (0..4 + self.below(5)).map(|_| self.step_of_joined_iterators());
+        let steps: Vec<String> = steps.collect();
+        format!(
+            "{{ let start = {start}; let mut turns = 0; let mut places = 0; let text = {text}; \
+             let first: Vec<u8> = {first}; let second: Vec<u8> = {second}; \
+             let mut third: Vec<u8> = {third}; third.push(start); \
+             {} trace_usize(60_009, turns); trace_usize(60_010, places); }}",
+            steps.join(" ")
+        )
+    }
+
+    fn joined_bytes(&mut self) -> Joined {
+        self.calls += 1;
+        let call = self.calls;
+        let vector = self.one_of(&["first", "second", "third"]);
+        let source = match self.below(8) {
+            0 => Joined::new(format!("{vector}.iter()"), Asked::ByIndex)
+                .mapped(".map(|item| *item / 2)"),
+            1 | 2 => Joined::new(
+                format!("{vector}.clone().into_iter()"),
+                Asked::ByIndexOfOwned,
+            ),
+            3 => {
+                let source = format!("{vector}[trace_usize({call}, 0)..].iter().skip(1).copied()");
+                Joined::new(source, Asked::ByIndex)
+            }
+            4 => Joined::new("text.bytes()", Asked::ByIndex),
+            _ => Joined::new(format!("{vector}.iter().copied()"), Asked::ByIndex),
+        };
+        let traced = match self.below(7) {
+            0 | 1 => source.mapped(&format!(".map(|item| trace_u8({call}, item))")),
+            2 => source.mapped(&format!(".map(|item| 90 / trace_u8({call}, item / 3))")),
+            3 => {
+                let counted =
+                    format!(".map(|item| {{ seen{call} += 1; trace_u8({call}, item / 2) }})");
+                let source = source.mapped(&counted);
+                let counters = vec![call];
+                Joined { counters, ..source }
+            }
+            4 => source.filtered(&format!(
+                ".filter(|item| trace_bool({call}, *item % 3 != 0))"
+            )),
+            _ => source,
+        };
+        match self.below(4) {
+            0 => self.limited(traced),
+            _ => traced,
+        }
+    }
+
+    fn limited(&mut self, joined: Joined) -> Joined {
+        let count = self.below(5).to_string();
+        let count = self.traced_usize(&count);
+        match self.below(2) {
+            0 => joined.skipped(&count),
+            _ => joined.taken(&count),
+        }
+    }
+
+    fn joined_iterator(&mut self, depth: usize) -> Joined {
+        let source = match self.below(7) {
+            0 => Joined::new("text.char_indices()", Asked::InSteps),
+            1 => Joined::new("text.chars()", Asked::InSteps),
+            2 => Joined::new("second.iter()", Asked::ByIndex),
+            3 => {
+                let first = self.joined_bytes();
+                first.chain(self.joined_bytes())
+            }
+            4 => {
+                let vector = self.one_of(&["&second", "first.iter()", "&third[1..]"]);
+                let first = self.limited(Joined::new("first.iter()", Asked::ByIndex));
+                first.chain(Joined::new(vector, Asked::ByIndex))
+            }
+            _ => self.joined_bytes(),
+        };
+        (0..self.below(depth + 2)).fold(source, |source, _| {
+            self.calls += 1;
+            let call = self.calls;
+            match self.below(8) {
+                0 => source.with(".enumerate()"),
+                1 => self.limited(source),
+                2 => source.filtered(&format!(
+                    ".filter(|item| trace_owned({call}, format!(\"{{item:?}}\")).len() % 4 != 0)"
+                )),
+                3 => source.mapped(&format!(
+                    ".map(|item| (trace_owned({call}, format!(\"{{item:?}}\")).len(), item))"
+                )),
+                4 => source
+                    .with(".enumerate()")
+                    .mapped(".map(|(place, item)| (item, place + 1))"),
+                _ => {
+                    let vector = match self.below(5) {
+                        0 => Joined::new("&second", Asked::ByIndex),
+                        1 => Joined::new("third.clone()", Asked::ByIndexOfOwned),
+                        _ => {
+                            let other = match depth {
+                                0 => self.joined_bytes(),
+                                _ => self.joined_iterator(depth - 1),
+                            };
+                            return match self.below(3) {
+                                0 => other.zip(source),
+                                _ => source.zip(other),
+                            };
+                        }
+                    };
+                    source.zip(vector)
+                }
+            }
+        })
+    }
+
+    fn step_of_joined_iterators(&mut self) -> String {
+        self.calls += 4;
+        let [shown, asked, left, last] = [3, 2, 1, 0].map(|back| self.calls - back);
+        let iterator = self.joined_iterator(2);
+        let leaves = format!(
+            "turns += 1; if turns % {} == 0 {{ {}; }}",
+            2 + self.below(3),
+            self.one_of(&["break", "continue"])
+        );
+        let show = format!("trace_owned({shown}, format!(\"{{item:?}}\"));");
+        let step = match self.below(8) {
+            0 => {
+                let source = self.one_of(&[
+                    "third.iter()",
+                    "third.iter().copied()",
+                    "third.clone().into_iter()",
+                    "text.bytes()",
+                    "text.lines()",
+                ]);
+                let (pattern, body) = match self.below(5) {
+                    0 => ("(mut place, item)", "place += turns; places += place;"),
+                    1 => (
+                        "(place, item)",
+                        "let add = |more: usize| place + more; places = add(places);",
+                    ),
+                    2 => ("(_, item)", ""),
+                    3 => ("(item, _)", "places += item;"),
+                    _ => ("item", "places += item.0;"),
+                };
+                return format!(
+                    "for {pattern} in {source}.enumerate() {{ {leaves} {body} {show} }}"
+                );
+            }
+            1 | 2 => {
+                let source = format!("for item in {} {{ {leaves} {show} }}", iterator.source);
+                Joined { source, ..iterator }
+            }
+            3 => {
+                let source = format!(
+                    "for (place, item) in {}.enumerate() {{ {leaves} places += place; {show} }}",
+                    iterator.source
+                );
+                Joined { source, ..iterator }
+            }
+            4 | 5 => {
+                let collected = iterator.collected();
+                let source = format!(
+                    "trace_owned({left}, format!(\"{{:?}}\", {}));",
+                    collected.source
+                );
+                Joined {
+                    source,
+                    ..collected
+                }
+            }
+            6 => {
+                let first = self.joined_bytes();
+                let zipped = first.zip(self.joined_bytes());
+                let summed = zipped
+                    .mapped(&format!(
+                        ".map(|(a, b)| trace_u8({asked}, a / 16 + b / 32))"
+                    ))
+                    .taken("8");
+                let source = format!("trace_u8({left}, {}.sum::<u8>());", summed.source);
+                Joined { source, ..summed }
+            }
+            _ => {
+                let borrowed = Joined::new("(&mut iter)", Asked::ByLength);
+                let borrowed = match self.below(3) {
+                    0 => borrowed.zip(self.joined_bytes().filtered(".filter(|_| true)")),
+                    _ => self.limited(borrowed),
+                };
+                let rest = Joined {
+                    source: "iter".to_string(),
+                    counters: Vec::new(),
+                    ..iterator
+                };
+                let source = format!(
+                    "let mut iter = {}; trace_owned({asked}, format!(\"{{:?}}\", iter.next())); \
+                     for item in {} {{ {leaves} {show} }} \
+                     trace_owned({left}, format!(\"{{:?}}\", iter.next())); \
+                     trace_owned({last}, format!(\"{{:?}}\", (iter.next(), {})));",
+                    iterator.source,
+                    borrowed.source,
+                    rest.collected().source
+                );
+                Joined {
+                    source,
+                    counters: [iterator.counters, borrowed.counters].concat(),
+                    ..borrowed
+                }
+            }
+        };
+        let counters = step.counters.iter();
+        let declared = counters
+            .clone()
+            .map(|call| format!("let mut seen{call} = 0;"));
+        let shown = counters.map(|call| format!("trace_usize({call}, seen{call});"));
+        let [declared, shown] = [declared.collect::<String>(), shown.collect()];
+        format!("{{ {declared} {} {shown} }}", step.source)
     }
 
     fn text_of_words(&mut self) -> String {

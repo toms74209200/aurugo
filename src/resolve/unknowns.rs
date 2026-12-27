@@ -113,6 +113,52 @@ pub(crate) struct Running {
     effect: Effect,
     first: usize,
     count: usize,
+    pub(crate) asking: Asking,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum Way {
+    Stepped,
+    Borrowed,
+    Taken,
+    Chained,
+    Owned,
+    ByIndex,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum Ran {
+    Nothing,
+    Clone(Slot),
+    Closure,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Asking {
+    pub(crate) way: Way,
+    pub(crate) for_each: Ran,
+    pub(crate) for_skipped: Ran,
+}
+
+impl From<Way> for Asking {
+    fn from(way: Way) -> Self {
+        Asking {
+            way,
+            for_each: Ran::Nothing,
+            for_skipped: Ran::Nothing,
+        }
+    }
+}
+
+impl Asking {
+    pub(crate) fn through(self, layers: &[Inferred]) -> Self {
+        let mut layers = layers.iter();
+        let way = match layers.any(|layer| matches!(layer, Inferred::MutableReference(_))) {
+            true => self.way.min(Way::Borrowed),
+            false => self.way,
+        };
+        Asking { way, ..self }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -363,6 +409,7 @@ impl<'a> Unknowns<'a> {
         line: usize,
         item: Inferred,
         made_of: &[Inferred],
+        asking: Asking,
     ) -> Inferred {
         let of = "Iterator";
         let item = self.slot(Origin { line, of }, Some(item));
@@ -374,6 +421,7 @@ impl<'a> Unknowns<'a> {
             effect,
             first: self.run.len(),
             count: run.len(),
+            asking,
         };
         self.run.extend(run);
         Inferred::Value(Value::Iterator(item, running))
@@ -533,6 +581,7 @@ impl<'a> Unknowns<'a> {
                     effect: *effect,
                     first: 0,
                     count: 0,
+                    asking: Way::Stepped.into(),
                 };
                 Inferred::Value(Value::Iterator(item, running))
             }

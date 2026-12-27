@@ -21,7 +21,7 @@ use crate::resolve::inference::{
     Body, ByPath, Inference, Itself, MethodOf, OpenExpr, OpenField, Written, common, positions,
 };
 use crate::resolve::names::{BlockNames, LibraryFunction};
-use crate::resolve::unknowns::{Inferred, Unknown, Value};
+use crate::resolve::unknowns::{Inferred, Unknown, Value, Way};
 use crate::resolve::{CalledFunction, Types, written_tuple};
 use crate::syntax;
 
@@ -577,26 +577,33 @@ impl<'a> Inference<'a> {
         };
         let iterator = self.behind(items.into());
         let outside = self.visible.len();
-        if let Kind::Iterated(Walk::CharIndices, items) = iterator.kind {
-            let part = [Value::USIZE, Value::Char].map(Inferred::Value);
-            let ([index, element], taken_apart) = self.entry(part, pattern, outside)?;
-            let parts = Parts::Indexed { index, element };
-            return Ok((LoopForm::Each { parts, items }, taken_apart));
-        }
         let item = Inferred::Value(Value::Open(item));
-        let pattern = self.pattern(pattern, Matched::new(item), outside)?;
-        let (variable, taken_apart) = self.introduced(pattern, item);
-        let form = match iterator.kind {
-            Kind::Iterated(Walk::Elements | Walk::Chars, items) => LoopForm::Each {
-                parts: Parts::Element(variable),
-                items,
-            },
-            _ => LoopForm::Values {
-                variable,
-                iterator: Box::new(iterator),
-            },
+        let element = |inference: &mut Self| {
+            let pattern = inference.pattern(pattern, Matched::new(item), outside)?;
+            let (variable, taken_apart) = inference.introduced(pattern, item);
+            Ok((variable, taken_apart.into_iter().collect()))
         };
-        Ok((form, taken_apart.into_iter().collect()))
+        match (iterator.kind, self.unknowns.found(item)) {
+            (
+                Kind::Iterated(Walk::CharIndices | Walk::Enumerated, items),
+                Inferred::Value(Value::Tuple(parts)),
+            ) if let Ok(part) = parts.types().into_iter().collect::<Vec<_>>().try_into() => {
+                let ([index, element], taken_apart) = self.entry(part, pattern, outside)?;
+                let parts = Parts::Indexed { index, element };
+                Ok((LoopForm::Each { parts, items }, taken_apart))
+            }
+            (Kind::Iterated(Walk::Elements | Walk::Chars, items), _) => {
+                let (variable, taken_apart) = element(self)?;
+                let parts = Parts::Element(variable);
+                Ok((LoopForm::Each { parts, items }, taken_apart))
+            }
+            (kind, _) => {
+                let (variable, taken_apart) = element(self)?;
+                let ty = iterator.ty;
+                let iterator = Box::new(Expr { ty, kind });
+                Ok((LoopForm::Values { variable, iterator }, taken_apart))
+            }
+        }
     }
 
     fn parts(
@@ -973,7 +980,7 @@ impl<'a> Inference<'a> {
             ByPath::Library(function) => match (function, arguments) {
                 (LibraryFunction::Arguments, []) => {
                     let text = Inferred::Value(Value::String);
-                    let ty = self.unknowns.iterator(line, text, &[]);
+                    let ty = self.unknowns.iterator(line, text, &[], Way::Stepped.into());
                     let kind = Kind::Arguments;
                     Ok(Expr { ty, kind }.into())
                 }

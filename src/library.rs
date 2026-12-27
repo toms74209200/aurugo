@@ -32,6 +32,7 @@ pub(crate) enum Shared {
     Library(LibraryType),
     TupleFunction(TupleFunction),
     Helper(HelperName),
+    Length(Length),
 }
 
 impl std::fmt::Display for Shared {
@@ -41,7 +42,45 @@ impl std::fmt::Display for Shared {
             Shared::Library(library) => library.fmt(f),
             Shared::TupleFunction(function) => function.fmt(f),
             Shared::Helper(helper) => helper.fmt(f),
+            Shared::Length(length) => length.fmt(f),
         }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum Length {
+    Slice,
+    Mapped,
+    Enumerated,
+    Skipped,
+}
+
+impl Length {
+    pub(crate) const ALL: [Self; 4] = [
+        Length::Slice,
+        Length::Mapped,
+        Length::Enumerated,
+        Length::Skipped,
+    ];
+
+    pub(crate) fn iterator(self) -> HelperName {
+        match self {
+            Length::Slice => HelperName::IterSlice,
+            Length::Mapped => HelperName::MapIter,
+            Length::Enumerated => HelperName::EnumerateIter,
+            Length::Skipped => HelperName::SkipIter,
+        }
+    }
+}
+
+impl std::fmt::Display for Length {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Length::Slice => "lenOfSliceIter",
+            Length::Mapped => "lenOfMappedIter",
+            Length::Enumerated => "lenOfEnumeratedIter",
+            Length::Skipped => "lenOfSkippedIter",
+        })
     }
 }
 
