@@ -33,6 +33,7 @@ pub(crate) enum Shared {
     TupleFunction(TupleFunction),
     Helper(HelperName),
     Length(Length),
+    Back(Back),
 }
 
 impl std::fmt::Display for Shared {
@@ -43,6 +44,7 @@ impl std::fmt::Display for Shared {
             Shared::TupleFunction(function) => function.fmt(f),
             Shared::Helper(helper) => helper.fmt(f),
             Shared::Length(length) => length.fmt(f),
+            Shared::Back(back) => back.fmt(f),
         }
     }
 }
@@ -80,6 +82,71 @@ impl std::fmt::Display for Length {
             Length::Mapped => "lenOfMappedIter",
             Length::Enumerated => "lenOfEnumeratedIter",
             Length::Skipped => "lenOfSkippedIter",
+        })
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum Back {
+    Slice,
+    Chars,
+    CharIndices,
+    Split,
+    Option,
+    Mapped,
+    Filtered,
+    FilterMapped,
+    Inspected,
+    Chained,
+    Flattened,
+}
+
+impl Back {
+    pub(crate) const ALL: [Self; 11] = [
+        Back::Slice,
+        Back::Chars,
+        Back::CharIndices,
+        Back::Split,
+        Back::Option,
+        Back::Mapped,
+        Back::Filtered,
+        Back::FilterMapped,
+        Back::Inspected,
+        Back::Chained,
+        Back::Flattened,
+    ];
+
+    pub(crate) fn iterator(self) -> HelperName {
+        match self {
+            Back::Slice => HelperName::IterSlice,
+            Back::Chars => HelperName::IterChars,
+            Back::CharIndices => HelperName::IterCharIndices,
+            Back::Split => HelperName::SplitFunc,
+            Back::Option => HelperName::IterOption,
+            Back::Mapped => HelperName::MapIter,
+            Back::Filtered => HelperName::FilterIter,
+            Back::FilterMapped => HelperName::FilterMapIter,
+            Back::Inspected => HelperName::InspectIter,
+            Back::Chained => HelperName::ChainIter,
+            Back::Flattened => HelperName::FlattenIter,
+        }
+    }
+}
+
+impl std::fmt::Display for Back {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Back::Slice => "nextBackOfSliceIter",
+            Back::Chars => "nextBackOfCharsIter",
+            Back::CharIndices => "nextBackOfCharIndicesIter",
+            Back::Split => "nextBackOfSplitIter",
+            Back::Option => "nextBackOfOptionIter",
+            Back::Mapped => "nextBackOfMappedIter",
+            Back::Filtered => "nextBackOfFilteredIter",
+            Back::FilterMapped => "nextBackOfFilterMappedIter",
+            Back::Inspected => "nextBackOfInspectedIter",
+            Back::Chained => "nextBackOfChainedIter",
+            Back::Flattened => "nextBackOfFlattenedIter",
         })
     }
 }

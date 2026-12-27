@@ -1,7 +1,7 @@
 use crate::go;
 use crate::lower::statements::Destination;
 use crate::lower::{Lifted, Lowering, converted, ty};
-use crate::names::{HelperName, LocalName};
+use crate::names::{HelperName, LocalName, Package};
 use crate::primitive::{Counting, Integer, Limit};
 use crate::program::{Expr, Local, LocalId, LoopForm, LoopId, Parts, Statement, Type, Usage};
 
@@ -67,6 +67,24 @@ impl Lowering<'_, '_> {
                             lowering.indexed([index, element], body)
                         }
                     });
+                let clause = go::Clause::Each { key, value, items };
+                let turns = go::Statement::For {
+                    label,
+                    clause,
+                    body,
+                };
+                before.into_iter().chain([turns]).collect()
+            }
+            LoopForm::Backward { element, items } => {
+                let Lifted { before, value } = self.value(items);
+                self.support.packages.insert(Package::Slices);
+                let items = go::Expr::Call {
+                    callee: go::Callee::Backward,
+                    arguments: vec![value],
+                };
+                let (label, ([value], body)) =
+                    self.turns(enclosing, |lowering| lowering.each([*element], body));
+                let key = None;
                 let clause = go::Clause::Each { key, value, items };
                 let turns = go::Statement::For {
                     label,
@@ -1082,6 +1100,46 @@ mod tests {
             (
                 "for b in v.clone() { a = b; }",
                 "for _, b := range slices.Clone(v) {
+                a = b
+                }",
+            ),
+            (
+                "for b in v.iter().rev() { a = *b; }",
+                "for _, b := range slices.Backward(v) {
+                a = b
+                }",
+            ),
+            (
+                "for mut b in v.into_iter().rev() { b = 1; }",
+                "for _, b := range slices.Backward(v) {
+                _ = b
+                b = 1
+                }",
+            ),
+            (
+                "for _ in v.iter().rev() {}",
+                "for range slices.Backward(v) {
+                }",
+            ),
+            (
+                "for (b, _) in t.iter().rev() { a = *b; }",
+                "for _, value := range slices.Backward(t) {
+                var b uint8 = value.Field0
+                a = b
+                }",
+            ),
+            (
+                "'b: for c in \"a\".chars().rev() { loop { continue 'b; } }",
+                "b:
+                for range slices.Backward([]rune(\"a\")) {
+                for {
+                continue b
+                }
+                }",
+            ),
+            (
+                "for b in v.iter().rev().rev() { a = *b; }",
+                "for b := range valuesOf(revIter(revIter(iterSlice(v)))) {
                 a = b
                 }",
             ),
