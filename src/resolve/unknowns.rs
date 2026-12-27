@@ -7,7 +7,7 @@ use crate::at_least_one::AtLeastOne;
 use crate::primitive::{Ability, Float, Integer};
 use crate::program::{Constraint, Effect, ParameterId, TooManyParts, TraitId, Type, TypeId};
 use crate::resolve::WrittenParameter;
-use crate::resolve::after_end::{AfterEnd, Lender};
+use crate::resolve::after_end::{AfterEnd, EndAskedTwice, Lender};
 use crate::resolve::generics::{BoundedParameter, Of};
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -147,6 +147,7 @@ pub(crate) struct Asking {
     pub(crate) for_skipped: Ran,
     pub(crate) after: AfterEnd,
     pub(crate) lender: Lender,
+    pub(crate) end_asked_twice: EndAskedTwice,
     pub(crate) fused: Fused,
 }
 
@@ -158,6 +159,7 @@ impl From<Way> for Asking {
             for_skipped: Ran::Nothing,
             after: AfterEnd::Unheard,
             lender: Lender::Alike,
+            end_asked_twice: EndAskedTwice::Never,
             fused: Fused::ByType,
         }
     }
