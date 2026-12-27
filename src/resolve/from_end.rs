@@ -297,12 +297,6 @@ mod tests {
                     "let mut i = v.iter().chain(v.iter().flat_map(|x| S.skip(1))); i.by_ref()\n.rev();",
                     "let mut i = v.iter().chain(S.skip(1).flat_map(|x| v)); i.by_ref()\n.rev();",
                     "let mut i = S.skip(1).rev().take(3); i.by_ref()\n.rev();",
-                ],
-            ),
-            (
-                "&mut of a skip or take over a zip or map_while before",
-                "rev",
-                vec![
                     "let mut i = S.zip(v).take(3).filter(|x| true).inspect(|x| {}); i.by_ref()\n.rev();",
                 ],
             ),

@@ -252,7 +252,7 @@ impl Inference<'_> {
                 .into());
             }
             ("rev", [], []) => {
-                let asking = unasked.by((line, name), Asks::InSteps)?;
+                let Unasked { asking, .. } = unasked;
                 let FromEnd::Asked(back) = &asking.from_end else {
                     let reason = Reason::Types;
                     return Err(Error { line, reason });
