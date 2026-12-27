@@ -22,7 +22,8 @@ pub(crate) enum Alone {
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) enum Iterated {
-    Parts(Alone),
+    Words,
+    Lines,
     Bytes,
     Chars,
     CharIndices,
@@ -31,8 +32,8 @@ pub(crate) enum Iterated {
 impl Iterated {
     pub(crate) fn named(name: &str) -> Option<Self> {
         match name {
-            "split_whitespace" => Some(Iterated::Parts(Alone::Words)),
-            "lines" => Some(Iterated::Parts(Alone::Lines)),
+            "split_whitespace" => Some(Iterated::Words),
+            "lines" => Some(Iterated::Lines),
             "bytes" => Some(Iterated::Bytes),
             "chars" => Some(Iterated::Chars),
             "char_indices" => Some(Iterated::CharIndices),

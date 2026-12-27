@@ -95,9 +95,13 @@ impl Inference<'_> {
 
     fn iterated_text(&mut self, line: usize, receiver: OpenExpr, iterated: Iterated) -> OpenExpr {
         let (item, method) = match iterated {
-            Iterated::Parts(method) => {
-                let text = Inferred::Value(Value::Str);
-                (self.unknowns.reference(line, text), method)
+            Iterated::Words => {
+                let word = self.unknowns.reference(line, Inferred::Value(Value::Str));
+                (word, texts::Alone::Words)
+            }
+            Iterated::Lines => {
+                let text = self.unknowns.reference(line, Inferred::Value(Value::Str));
+                (text, texts::Alone::Lines)
             }
             Iterated::Bytes => {
                 let byte = Inferred::Value(Value::Integer(Integer::U8));
