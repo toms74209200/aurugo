@@ -1136,10 +1136,11 @@ enum Feature {
     TextPatterns,
     TextIterators,
     JoinedIterators,
+    Ranges,
 }
 
 impl Feature {
-    const ALL: [Feature; 26] = [
+    const ALL: [Feature; 27] = [
         Feature::Scopes,
         Feature::LibraryNames,
         Feature::ChosenImpls,
@@ -1166,6 +1167,7 @@ impl Feature {
         Feature::TextPatterns,
         Feature::TextIterators,
         Feature::JoinedIterators,
+        Feature::Ranges,
     ];
 }
 
@@ -4057,6 +4059,10 @@ impl Generator {
             Feature::TextPatterns => self.searched_texts(scope),
             Feature::TextIterators => self.iterated_texts(scope),
             Feature::JoinedIterators => self.joined_iterators(scope),
+            Feature::Ranges => {
+                let loops = [(); 8].map(|()| self.loop_over_numbers());
+                format!("{{ {} }}", loops.join(" "))
+            }
         }
     }
 
@@ -6136,12 +6142,26 @@ impl Generator {
                 };
                 let name = self.one_of(&NAMES);
                 let changed = changed.filter(|changed| *changed != name);
-                let range = match (self.below(3), ty) {
-                    _ if let Some(end) = changed => format!("0{operator}{end}"),
-                    (0, Type::U8) => format!("{}u8{operator}255", 255 - limit),
-                    (0, Type::I8) => format!("{}i8{operator}127", 127 - limit),
-                    (0, Type::I64) => {
+                let is_reversed = self.below(2) == 0;
+                let range = match (self.below(3), ty, is_reversed) {
+                    _ if let Some(end) = changed => match is_reversed {
+                        false => format!("0{operator}{end}"),
+                        true => {
+                            let last = self.leaf(ty, Literals::TypedByContext, scope);
+                            format!("{end}{operator}({last})")
+                        }
+                    },
+                    (0, Type::U8, false) => format!("{}u8{operator}255", 255 - limit),
+                    (0, Type::I8, false) => format!("{}i8{operator}127", 127 - limit),
+                    (0, Type::I64, false) => {
                         format!("{}{operator}{}i64", i64::MAX - limit as i64, i64::MAX)
+                    }
+                    (0, Type::U8 | Type::Usize, true) => {
+                        format!("0{operator}{limit}{}", ty.in_rust())
+                    }
+                    (0, Type::I8, true) => format!("-128i8{operator}{}", limit as i64 - 128),
+                    (0, Type::I64, true) => {
+                        format!("{}{operator}{}i64", i64::MIN, i64::MIN + limit as i64)
                     }
                     _ => {
                         let depth = depth.min(2);
@@ -6162,6 +6182,11 @@ impl Generator {
                 let change = change.unwrap_or_default();
                 let stop = format!("if turns > 3 {{ break; }}{change}");
                 let inside = scope.iter().copied().chain(variable).collect();
+                let range = match (is_reversed, self.below(2)) {
+                    (true, _) => format!("({range}).rev()"),
+                    (false, 0) => format!("({range})"),
+                    (false, _) => range,
+                };
                 (format!("for {pattern} in {range}"), stop, inside)
             }
         };
@@ -6697,6 +6722,35 @@ impl Generator {
         }
     }
 
+    fn loop_over_numbers(&mut self) -> String {
+        let ty = self.one_of(&Type::INTEGERS);
+        let (name, written) = (ty.in_names(), ty.in_rust());
+        let smallest = [format!("{written}::MIN"), format!("{written}::MIN + 1")];
+        let largest = [format!("{written}::MAX - 1"), format!("{written}::MAX")];
+        let small = ["0", "1", "3"].map(|number| format!("{number}{written}"));
+        let near = [&smallest[..], &largest, &small][self.below(3)];
+        let [start, end] = [(); 2].map(|()| {
+            let bound = &near[self.below(near.len())];
+            match self.below(3) {
+                0 => bound.clone(),
+                _ => {
+                    self.calls += 1;
+                    format!("trace_{name}({}, {bound})", self.calls)
+                }
+            }
+        });
+        let operator = self.one_of(&["..", "..="]);
+        let reversed = self.one_of(&["", ".rev()", ".rev()"]);
+        let (pattern, change) = self.one_of(&[("one", ""), ("mut one", "one /= 2; ")]);
+        self.calls += 1;
+        let call = self.calls;
+        format!(
+            "{{ let mut turns = 0; for {pattern} in ({start}{operator}{end}){reversed} {{ \
+             turns += 1; if turns > 5 {{ break; }} {change}trace_{name}({call}, one); \
+             if turns == 2 {{ continue; }} trace_{name}({call}, one / 2); }} }}"
+        )
+    }
+
     fn loop_over_characters(&mut self) -> String {
         let ends = [r"'\u{d7fe}'", r"'\u{d7ff}'", r"'\u{e000}'", r"'\u{e001}'"];
         let [first, last] = [(); 2].map(|()| self.one_of(&ends));
@@ -6705,9 +6759,10 @@ impl Generator {
             1 => format!("{first}..={last}"),
             _ => r"'\u{10fffd}'..=char::MAX".to_string(),
         };
+        let reversed = self.one_of(&["", ".rev()"]);
         self.calls += 1;
         let (call, change) = (self.calls, self.one_of(&["", "one = 'a'; "]));
-        format!("for mut one in {range} {{ {change}trace_i64({call}, one as i64); }}")
+        format!("for mut one in ({range}){reversed} {{ {change}trace_i64({call}, one as i64); }}")
     }
 
     fn mask(&mut self, ty: Type, literals: Literals) -> String {
