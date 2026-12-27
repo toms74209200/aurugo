@@ -1,8 +1,8 @@
 use std::collections::BTreeSet;
 
 use crate::program::InTurn;
-use crate::resolve::after_end::{AfterEnd, EndAskedTwice, Lender};
-use crate::resolve::empty_take::EmptyTake;
+use crate::resolve::after_end::{AfterEnd, Lender};
+use crate::resolve::one_by_one::OneByOne;
 use crate::resolve::unknowns::Way;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -28,24 +28,21 @@ pub(crate) enum Asks {
 pub(crate) struct AtEnd {
     after: AfterEnd,
     lender: Lender,
-    end_asked_twice: EndAskedTwice,
-    empty_take: EmptyTake,
+    one_by_one: OneByOne,
 }
 
 impl AtEnd {
     pub(crate) const UNHEARD: Self = AtEnd {
         after: AfterEnd::Unheard,
         lender: Lender::Alike,
-        end_asked_twice: EndAskedTwice::Never,
-        empty_take: EmptyTake::Silent,
+        one_by_one: OneByOne::ALIKE,
     };
 
     pub(crate) fn lent(self) -> Self {
         AtEnd {
             after: self.after.heard(),
             lender: self.lender.max(Lender::of(self.after)),
-            end_asked_twice: self.end_asked_twice.lent(),
-            empty_take: self.empty_take.lent(),
+            one_by_one: self.one_by_one.lent(),
         }
     }
 
@@ -65,17 +62,14 @@ impl AtEnd {
         AtEnd {
             after,
             lender: self.lender,
-            end_asked_twice: self.end_asked_twice.stepped(),
-            empty_take: EmptyTake::Seen,
+            one_by_one: self.one_by_one.stepped(),
         }
     }
 
     pub(crate) fn numbered(self) -> Self {
         AtEnd {
             after: self.after.numbered(),
-            lender: self.lender,
-            end_asked_twice: self.end_asked_twice,
-            empty_take: self.empty_take,
+            ..self
         }
     }
 
@@ -83,8 +77,7 @@ impl AtEnd {
         AtEnd {
             after: self.after.skipped(),
             lender: self.lender,
-            end_asked_twice: self.end_asked_twice.skipped(self.after, passed),
-            empty_take: self.empty_take.skipped(),
+            one_by_one: self.one_by_one.skipped(self.after, passed),
         }
     }
 
@@ -92,8 +85,7 @@ impl AtEnd {
         AtEnd {
             after: self.after.taken(),
             lender: self.lender,
-            end_asked_twice: self.end_asked_twice.taken(count),
-            empty_take: self.empty_take.taken(count),
+            one_by_one: self.one_by_one.taken(count),
         }
     }
 
@@ -101,8 +93,7 @@ impl AtEnd {
         AtEnd {
             after: self.after.zipped(right.after, way),
             lender: Lender::Alike,
-            end_asked_twice: EndAskedTwice::Never,
-            empty_take: self.empty_take.zipped(right.empty_take),
+            one_by_one: OneByOne::ALIKE,
         }
     }
 
@@ -110,8 +101,7 @@ impl AtEnd {
         AtEnd {
             after: self.after.chained(second.after),
             lender: self.lender.max(second.lender),
-            end_asked_twice: self.end_asked_twice.chained(second.end_asked_twice),
-            empty_take: self.empty_take.chained(second.empty_take),
+            one_by_one: self.one_by_one.chained(second.one_by_one),
         }
     }
 
@@ -125,39 +115,27 @@ impl AtEnd {
             | AfterEnd::Counted
             | AfterEnd::Unequal => Some(AtEnd {
                 after: AfterEnd::Silent,
-                lender: self.lender,
-                end_asked_twice: self.end_asked_twice,
-                empty_take: self.empty_take,
+                ..self
             }),
         }
     }
 
     pub(crate) fn flattened(self, in_turn: InTurn, inner: Self) -> Self {
-        let (end_asked_twice, empty_take) = match in_turn {
-            InTurn::Option => (
-                self.end_asked_twice.flattened_options(),
-                self.empty_take.flattened_options(),
-            ),
-            InTurn::Iterator | InTurn::Elements => {
-                let source = self.end_asked_twice;
-                (
-                    source.flattened(self.after, inner.end_asked_twice),
-                    self.empty_take.flattened(inner.empty_take),
-                )
-            }
-        };
         AtEnd {
-            after: self.after.mapped(),
+            after: self.after.flattened(inner.after),
             lender: self.lender,
-            end_asked_twice,
-            empty_take,
+            one_by_one: match in_turn {
+                InTurn::Option => self.one_by_one.flattened_options(),
+                InTurn::Iterator | InTurn::Elements => {
+                    self.one_by_one.flattened(self.after, inner.one_by_one)
+                }
+            },
         }
     }
 
     fn refused(self, asks: Asks) -> Option<&'static str> {
         let by_lender = self.lender.refused(self.after, asks);
-        let by_end = by_lender.or_else(|| self.end_asked_twice.refused(asks));
-        by_end.or_else(|| self.empty_take.refused(asks))
+        by_lender.or_else(|| self.one_by_one.refused(asks))
     }
 }
 
