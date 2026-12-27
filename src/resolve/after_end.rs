@@ -1,4 +1,5 @@
-use crate::resolve::unknowns::{Asking, Way};
+use crate::resolve::at_end::{Asks, Passed};
+use crate::resolve::unknowns::Way;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum AfterEnd {
@@ -128,14 +129,6 @@ impl AfterEnd {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Passed {
-    Nothing,
-    One,
-    More,
-    Unknown,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum EndAskedTwice {
     Never,
     ByAdvance,
@@ -261,7 +254,7 @@ impl EndAskedTwice {
         }
     }
 
-    fn refused(self, asks: Asks) -> Option<&'static str> {
+    pub(crate) fn refused(self, asks: Asks) -> Option<&'static str> {
         match (self, asks) {
             (
                 EndAskedTwice::ByNth | EndAskedTwice::ByNthOrFold,
@@ -299,16 +292,6 @@ pub(crate) enum Lender {
     Unequal,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub(crate) enum Asks {
-    InSteps,
-    Again,
-    AtOnce,
-    Counting,
-    Skipping(Passed),
-    ByNumber(Passed),
-}
-
 impl Lender {
     pub(crate) fn of(after: AfterEnd) -> Self {
         match after {
@@ -318,7 +301,7 @@ impl Lender {
         }
     }
 
-    fn refused(self, after: AfterEnd, asks: Asks) -> Option<&'static str> {
+    pub(crate) fn refused(self, after: AfterEnd, asks: Asks) -> Option<&'static str> {
         match (self, asks) {
             (
                 Lender::Unequal,
@@ -341,12 +324,6 @@ impl Lender {
             ) => None,
         }
     }
-}
-
-pub(crate) fn refused(asking: &Asking, asks: Asks) -> Option<&'static str> {
-    let by_lender = asking.lender.refused(asking.after, asks);
-    let by_end = by_lender.or_else(|| asking.end_asked_twice.refused(asks));
-    by_end.or_else(|| asking.empty_take.refused(asks))
 }
 
 #[cfg(test)]
