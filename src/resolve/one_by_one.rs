@@ -130,7 +130,7 @@ impl OneByOne {
         let asked_again = Heard::after_end(after).makes(Compared::EndAskedTwice);
         let by = |nth_before: Compared| OneByOne {
             at_first: ByNumber {
-                advance_by_zero: Heard::from(after),
+                advance_by_zero: Heard::before_end(after),
                 advance_by_zero_then_next: asked_again.max(advance_by),
                 advance_by,
                 nth_zero: nth,
@@ -196,7 +196,7 @@ impl OneByOne {
         let by_more = self.fold.max(inner.at_first.advance_by);
         OneByOne {
             at_first: ByNumber {
-                advance_by_zero: Heard::from(after).max(inner.at_first.advance_by_zero),
+                advance_by_zero: Heard::before_end(after).max(inner.at_first.advance_by_zero),
                 advance_by_zero_then_next: by_zero,
                 advance_by: by_more,
                 nth_zero: by_zero,
@@ -245,8 +245,8 @@ impl OneByOne {
     }
 }
 
-impl From<AfterEnd> for Heard {
-    fn from(after: AfterEnd) -> Self {
+impl Heard {
+    fn before_end(after: AfterEnd) -> Self {
         match after {
             AfterEnd::Unheard => Heard::Nothing,
             AfterEnd::Silent
@@ -258,9 +258,7 @@ impl From<AfterEnd> for Heard {
             | AfterEnd::Unequal => Heard::Something,
         }
     }
-}
 
-impl Heard {
     fn after_end(after: AfterEnd) -> Self {
         match after {
             AfterEnd::Unheard | AfterEnd::Silent => Heard::Nothing,
