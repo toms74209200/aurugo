@@ -748,6 +748,29 @@ mod tests {
     }
 
     #[test]
+    fn when_lower_with_iterator_over_text_then_returns_the_files_it_needs() {
+        let cases = [
+            ("for a in s.lines() {}", "linesOf"),
+            ("for a in s.split(s) {}", "splitText"),
+            ("s.split(|c| c == 'a').next();", "Option Iterator splitFunc"),
+            ("s.chars().next();", "Option Iterator iterChars"),
+            (
+                "s.char_indices().next();",
+                "Option Iterator Tuple2 iterCharIndices",
+            ),
+        ];
+        for (body, expected) in cases {
+            let source = format!("fn f(s: &str) {{ {body} }}");
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
+            let package = format!("p{}", RandomState::new().hash_one("package"));
+            let package = PackageName::Library(package.parse().unwrap());
+            let shared = lower(&package, &program).shared;
+            let shared: Vec<String> = shared.iter().map(ToString::to_string).collect();
+            assert_eq!(shared.join(" "), expected, "{body}");
+        }
+    }
+
+    #[test]
     fn when_replaced_text_with_effects_in_each_operand_then_returns_them_in_order() {
         let source = "fn g(a: u8) -> String { String::new() }
             fn f(mut n: u8) -> String { g(n).replace(&{ n = 1; g(2) }, &{ n = 2; g(3) }) }";
