@@ -4,7 +4,7 @@ use crate::resolve::after_end::{Asks, Passed};
 pub(crate) enum EmptyTake {
     Silent,
     Seen,
-    Asks,
+    BelowTake,
     OnceUsedUp,
     Pulls,
     PullsByCount,
@@ -15,10 +15,10 @@ impl EmptyTake {
     pub(crate) fn taken(self, count: Option<Passed>) -> Self {
         match (self, count) {
             (EmptyTake::Silent | EmptyTake::Seen | EmptyTake::PullsByNth, _) => self,
-            (EmptyTake::Asks | EmptyTake::OnceUsedUp, Some(Passed::One | Passed::More)) => {
+            (EmptyTake::BelowTake | EmptyTake::OnceUsedUp, Some(Passed::One | Passed::More)) => {
                 EmptyTake::OnceUsedUp
             }
-            (EmptyTake::Asks | EmptyTake::OnceUsedUp, None | Some(Passed::Unknown)) => {
+            (EmptyTake::BelowTake | EmptyTake::OnceUsedUp, None | Some(Passed::Unknown)) => {
                 EmptyTake::Pulls
             }
             (EmptyTake::Pulls | EmptyTake::PullsByCount, _) => EmptyTake::PullsByCount,
@@ -30,7 +30,7 @@ impl EmptyTake {
             EmptyTake::Silent => EmptyTake::Seen,
             EmptyTake::OnceUsedUp => EmptyTake::Pulls,
             EmptyTake::Seen
-            | EmptyTake::Asks
+            | EmptyTake::BelowTake
             | EmptyTake::Pulls
             | EmptyTake::PullsByCount
             | EmptyTake::PullsByNth => self,
@@ -41,11 +41,11 @@ impl EmptyTake {
         match self {
             EmptyTake::Silent => EmptyTake::Silent,
             EmptyTake::Seen
-            | EmptyTake::Asks
+            | EmptyTake::BelowTake
             | EmptyTake::OnceUsedUp
             | EmptyTake::Pulls
             | EmptyTake::PullsByCount
-            | EmptyTake::PullsByNth => self.max(EmptyTake::Asks),
+            | EmptyTake::PullsByNth => self.max(EmptyTake::BelowTake),
         }
     }
 
@@ -59,23 +59,23 @@ impl EmptyTake {
 
     pub(crate) fn flattened(self, inner: Self) -> Self {
         inner.advanced(match self {
-            EmptyTake::Silent => inner.min(EmptyTake::Asks),
+            EmptyTake::Silent => inner.min(EmptyTake::BelowTake),
             EmptyTake::Seen
-            | EmptyTake::Asks
+            | EmptyTake::BelowTake
             | EmptyTake::OnceUsedUp
             | EmptyTake::Pulls
             | EmptyTake::PullsByCount
-            | EmptyTake::PullsByNth => EmptyTake::Asks,
+            | EmptyTake::PullsByNth => EmptyTake::BelowTake,
         })
     }
 
     pub(crate) fn flattened_options(self) -> Self {
-        self.advanced(self.min(EmptyTake::Asks))
+        self.advanced(self.min(EmptyTake::BelowTake))
     }
 
     fn advanced(self, otherwise: Self) -> Self {
         match self {
-            EmptyTake::Silent | EmptyTake::Seen | EmptyTake::Asks | EmptyTake::OnceUsedUp => {
+            EmptyTake::Silent | EmptyTake::Seen | EmptyTake::BelowTake | EmptyTake::OnceUsedUp => {
                 otherwise
             }
             EmptyTake::Pulls | EmptyTake::PullsByCount | EmptyTake::PullsByNth => {
@@ -93,7 +93,7 @@ impl EmptyTake {
             (
                 EmptyTake::Silent
                 | EmptyTake::Seen
-                | EmptyTake::Asks
+                | EmptyTake::BelowTake
                 | EmptyTake::OnceUsedUp
                 | EmptyTake::Pulls
                 | EmptyTake::PullsByCount,
@@ -102,7 +102,7 @@ impl EmptyTake {
             | (
                 EmptyTake::Silent
                 | EmptyTake::Seen
-                | EmptyTake::Asks
+                | EmptyTake::BelowTake
                 | EmptyTake::OnceUsedUp
                 | EmptyTake::Pulls,
                 Asks::Counting,
