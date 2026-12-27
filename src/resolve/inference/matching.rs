@@ -279,10 +279,15 @@ pub(super) struct FloatTest {
     is_alone: bool,
 }
 
+#[derive(Clone, Copy)]
+enum Zeros {
+    Of(Sign),
+    OfBothSigns,
+}
+
 struct ZeroTest<'a> {
     place: &'a [ExportedName],
-    sign: Sign,
-    has_both_signs: bool,
+    zeros: Zeros,
     first: &'a WrittenFloats,
     is_alone: bool,
 }
@@ -294,8 +299,10 @@ impl FloatTest {
         let (sign, first) = zeros.next()?;
         Some(ZeroTest {
             place: &self.place,
-            sign,
-            has_both_signs: zeros.any(|(other, _)| other != sign),
+            zeros: match zeros.any(|(other, _)| other != sign) {
+                true => Zeros::OfBothSigns,
+                false => Zeros::Of(sign),
+            },
             first,
             is_alone: self.is_alone,
         })
@@ -305,10 +312,12 @@ impl FloatTest {
 impl ZeroTest<'_> {
     fn is_left_out_after(&self, before: &[Self]) -> bool {
         let before = before.iter().filter(|before| before.place == self.place);
-        let is_other = |before: &Self| before.has_both_signs || before.sign != self.sign;
-        !self.has_both_signs
-            && before.clone().any(is_other)
-            && !before.clone().any(|before| before.is_alone)
+        let leaves_out = |before: &Self| match (before.zeros, self.zeros) {
+            (Zeros::Of(_) | Zeros::OfBothSigns, Zeros::OfBothSigns) => false,
+            (Zeros::OfBothSigns, Zeros::Of(_)) => true,
+            (Zeros::Of(before), Zeros::Of(sign)) => before != sign,
+        };
+        before.clone().any(leaves_out) && !before.clone().any(|before| before.is_alone)
     }
 }
 
