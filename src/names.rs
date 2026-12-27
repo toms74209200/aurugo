@@ -427,6 +427,9 @@ names_of_go!(
         SkipIter "skipIter",
         TakeIter "takeIter",
         SumIter "sumIter",
+        FlattenIter "flattenIter",
+        IterOption "iterOption",
+        FuseIter "fuseIter",
         CollectIter "collectIter",
     }
 );
@@ -634,6 +637,9 @@ impl HelperName {
             | HelperName::ChainIter
             | HelperName::SkipIter
             | HelperName::TakeIter
+            | HelperName::FlattenIter
+            | HelperName::IterOption
+            | HelperName::FuseIter
             | HelperName::CollectIter => false,
         }
     }
@@ -852,6 +858,9 @@ impl HelperName {
             | HelperName::ChainIter
             | HelperName::SkipIter
             | HelperName::TakeIter
+            | HelperName::FlattenIter
+            | HelperName::IterOption
+            | HelperName::FuseIter
             | HelperName::SumIter
             | HelperName::CollectIter
             | HelperName::EscapedRunes => &[],

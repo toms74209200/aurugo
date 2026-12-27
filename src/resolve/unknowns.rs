@@ -135,11 +135,18 @@ pub(crate) enum Ran {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum Fused {
+    ByType,
+    Never,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct Asking {
     pub(crate) way: Way,
     pub(crate) for_each: Ran,
     pub(crate) for_skipped: Ran,
     pub(crate) after: AfterEnd,
+    pub(crate) fused: Fused,
 }
 
 impl From<Way> for Asking {
@@ -149,6 +156,7 @@ impl From<Way> for Asking {
             for_each: Ran::Nothing,
             for_skipped: Ran::Nothing,
             after: AfterEnd::Unheard,
+            fused: Fused::ByType,
         }
     }
 }
@@ -392,7 +400,7 @@ impl<'a> Unknowns<'a> {
         FunctionSlots {
             identity: Identity(self.functions),
             parameters: self.added(parameters),
-            result: result.map(|ty| self.slot(origin, Some(ty))),
+            result: result.map(|ty| self.slot(Origin { line, of: "->" }, Some(ty))),
         }
     }
 
@@ -824,10 +832,13 @@ impl<'a> Unknowns<'a> {
                 Type::Function { .. } if !["let", "_", "&"].contains(&origin.of) => {
                     Err(Unsolved::Closure(origin))
                 }
-                Type::Iterator(..) if !["let", "_", "&mut"].contains(&origin.of) => {
+                Type::Iterator(..)
+                    if !["let", "_", "&mut", "->", "map", "flat_map", "Iterator"]
+                        .contains(&origin.of) =>
+                {
                     Err(Unsolved::Iterator(origin))
                 }
-                Type::MutableReference(_) if !["let", "_", "|..|"].contains(&origin.of) => {
+                Type::MutableReference(_) if !["let", "_", "|..|", "->"].contains(&origin.of) => {
                     Err(Unsolved::MutableReference(origin))
                 }
                 _ => Ok(ty),

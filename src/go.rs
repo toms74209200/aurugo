@@ -3539,6 +3539,70 @@ func (it *takenIter[T]) Next() Option[T] {
 	return it.source.Next()
 }"#,
             ),
+            HelperName::FlattenIter => (
+                "returns an iterator over the values of each iterator in turn.",
+                r#"[T any](it Iterator[Iterator[T]]) Iterator[T] {
+	return &flattenedIter[T]{source: it}
+}
+
+type flattenedIter[T any] struct {
+	source  Iterator[Iterator[T]]
+	current Iterator[T]
+}
+
+func (it *flattenedIter[T]) Next() Option[T] {
+	for {
+		if it.current != nil {
+			if next := it.current.Next(); next.some {
+				return next
+			}
+			it.current = nil
+		}
+		following := it.source.Next()
+		if !following.some {
+			return None[T]()
+		}
+		it.current = following.value
+	}
+}"#,
+            ),
+            HelperName::IterOption => (
+                "returns an iterator over the value of an Option, if it has one.",
+                r#"[T any](option Option[T]) Iterator[T] {
+	return &optionIter[T]{rest: option}
+}
+
+type optionIter[T any] struct {
+	rest Option[T]
+}
+
+func (it *optionIter[T]) Next() Option[T] {
+	next := it.rest
+	it.rest = None[T]()
+	return next
+}"#,
+            ),
+            HelperName::FuseIter => (
+                "returns an iterator over the values up to the first end, which is not asked again after it.",
+                r#"[T any](it Iterator[T]) Iterator[T] {
+	return &fusedIter[T]{source: it}
+}
+
+type fusedIter[T any] struct {
+	source Iterator[T]
+}
+
+func (it *fusedIter[T]) Next() Option[T] {
+	if it.source == nil {
+		return None[T]()
+	}
+	next := it.source.Next()
+	if !next.some {
+		it.source = nil
+	}
+	return next
+}"#,
+            ),
             HelperName::SumIter => (
                 "returns the sum of the values that are left, or panics if T cannot hold it.",
                 r#"[T integer](it Iterator[T]) T {
@@ -6882,6 +6946,9 @@ func F() {
             (HelperName::ChainIter, "chainIter"),
             (HelperName::SkipIter, "skipIter"),
             (HelperName::TakeIter, "takeIter"),
+            (HelperName::FlattenIter, "flattenIter"),
+            (HelperName::IterOption, "iterOption"),
+            (HelperName::FuseIter, "fuseIter"),
             (HelperName::SumIter, "sumIter"),
             (HelperName::CollectIter, "collectIter"),
             (HelperName::IsAlphabetic, "isAlphabetic"),

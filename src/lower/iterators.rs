@@ -2,7 +2,7 @@ use crate::go;
 use crate::lower::{Lifted, Lowering};
 use crate::names::{ExportedName, HelperName};
 use crate::primitive::Derived;
-use crate::program::{Adapter, AdapterAlone, AdapterWith, Consumer, Expr, Type};
+use crate::program::{Adapter, AdapterAlone, AdapterWith, Consumer, Expr, InTurn, Type};
 
 impl Lowering<'_, '_> {
     pub(super) fn adapted(
@@ -33,6 +33,26 @@ impl Lowering<'_, '_> {
             Adapter::Alone(AdapterAlone::Enumerate) => {
                 let Lifted { before, value } = self.value(iterator);
                 let value = self.helped(HelperName::EnumerateIter, None, vec![value]);
+                return Lifted { before, value };
+            }
+            Adapter::Alone(AdapterAlone::Fuse) => {
+                let Lifted { before, value } = self.value(iterator);
+                let value = self.helped(HelperName::FuseIter, None, vec![value]);
+                return Lifted { before, value };
+            }
+            Adapter::Alone(AdapterAlone::Flatten(in_turn)) => {
+                let Lifted { before, value } = self.value(iterator);
+                let made = match in_turn {
+                    InTurn::Iterator => None,
+                    InTurn::Elements => Some(HelperName::IterSlice),
+                    InTurn::Option => Some(HelperName::IterOption),
+                };
+                let value = made.into_iter().fold(value, |value, made| {
+                    self.support.helpers.insert(made);
+                    let made = go::Expr::Helper(made);
+                    self.helped(HelperName::MapIter, None, vec![value, made])
+                });
+                let value = self.helped(HelperName::FlattenIter, None, vec![value]);
                 return Lifted { before, value };
             }
             Adapter::Alone(AdapterAlone::Cloned) => {
@@ -323,6 +343,78 @@ mod tests {
                 file.contains(&format!("\t{expected}iterSlice(v), ")),
                 "{file}"
             );
+        }
+    }
+
+    #[test]
+    fn when_lower_with_flatten_then_returns_what_makes_an_iterator_of_each_value() {
+        let cases = [
+            (
+                "v.iter().flat_map(|a| a.iter()).next();",
+                "flattenIter(mapIter(iterSlice(v), func(a []uint8) Iterator[uint8] { return iterSlice(a) })).Next()",
+            ),
+            (
+                "v.iter().map(|a| a.iter()).flatten().next();",
+                "flattenIter(mapIter(iterSlice(v), func(a []uint8) Iterator[uint8] { return iterSlice(a) })).Next()",
+            ),
+            (
+                "v.iter().flat_map(|a| a).next();",
+                "flattenIter(mapIter(mapIter(iterSlice(v), func(a []uint8) []uint8 { return a }), iterSlice)).Next()",
+            ),
+            (
+                "v.iter().flatten().next();",
+                "flattenIter(mapIter(iterSlice(v), iterSlice)).Next()",
+            ),
+            (
+                "v.iter().flat_map(|a| a.first()).next();",
+                "flattenIter(mapIter(mapIter(iterSlice(v), func(a []uint8) Option[uint8] { return getElement(a, 0) }), iterOption)).Next()",
+            ),
+            (
+                "s.chars().flat_map(|a| Some(a)).next();",
+                "flattenIter(mapIter(mapIter(iterChars(s), func(a rune) Option[rune] { return Some(a) }), iterOption)).Next()",
+            ),
+        ];
+        for (body, expected) in cases {
+            let source = format!("fn f(v: Vec<Vec<u8>>, s: &str) {{ {body} }}");
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
+            let package = format!("p{}", RandomState::new().hash_one("package"));
+            let package = PackageName::Library(package.parse().unwrap());
+            let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
+            assert!(file.contains(&format!("\n\t{expected}\n")), "{file}");
+        }
+    }
+
+    #[test]
+    fn when_lower_with_flatten_then_returns_a_fused_source_where_rust_drops_an_audible_one() {
+        let cases = [
+            ("w", 1),
+            ("w.map(|a| a)", 1),
+            ("w.filter_map(|a| Some(a))", 1),
+            ("w.take(1)", 1),
+            ("w.enumerate()", 1),
+            ("w.skip(1)", 1),
+            ("w.take(1).filter(|a| true)", 1),
+            ("w.zip(s.chars())", 1),
+            ("v.iter().chain(w)", 1),
+            ("std::env::args().map(|a| a).zip(s.chars())", 1),
+            ("std::env::args().map(|a| a).zip(s.chars()).take(1)", 1),
+            ("std::env::args().map(|a| a)", 0),
+            ("w.chain(&v)", 0),
+            ("w.chain(&v).map(|a| a).zip(s.chars())", 1),
+            ("w.flat_map(|a| a).map(|a| a).zip(s.chars())", 1),
+            ("v.iter().map(|a| a).zip(s.chars())", 0),
+            ("s.chars().zip(v.iter().map(|a| a))", 0),
+            ("v.iter()", 0),
+        ];
+        for (chain, fused) in cases {
+            let source = format!(
+                "fn f(v: Vec<Vec<u8>>, s: &str) {{ let w = v.iter().map_while(|a| Some(a)); {chain}.flat_map(|a| Some(1)).next(); }}"
+            );
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
+            let package = format!("p{}", RandomState::new().hash_one("package"));
+            let package = PackageName::Library(package.parse().unwrap());
+            let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
+            assert_eq!(file.matches("(fuseIter(").count(), fused, "{chain}: {file}");
         }
     }
 

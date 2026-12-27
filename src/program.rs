@@ -990,6 +990,15 @@ pub(crate) enum Adapter<A> {
 pub(crate) enum AdapterAlone {
     Cloned,
     Enumerate,
+    Flatten(InTurn),
+    Fuse,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum InTurn {
+    Iterator,
+    Elements,
+    Option,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]

@@ -21,7 +21,7 @@ use crate::resolve::inference::{
     Body, ByPath, Inference, Itself, MethodOf, OpenExpr, OpenField, Written, common, positions,
 };
 use crate::resolve::names::{BlockNames, LibraryFunction};
-use crate::resolve::unknowns::{Inferred, Unknown, Value, Way};
+use crate::resolve::unknowns::{Asking, Fused, Inferred, Origin, Unknown, Value, Way};
 use crate::resolve::{CalledFunction, Types, written_tuple};
 use crate::syntax;
 
@@ -579,6 +579,8 @@ impl<'a> Inference<'a> {
         self.asked_by((line, "for"), running.asking, &layers)?;
         let iterator = self.behind(items.into());
         let outside = self.visible.len();
+        let item = Some(Inferred::Value(Value::Open(item)));
+        let item = self.unknowns.slot(Origin { line, of: "for" }, item);
         let item = Inferred::Value(Value::Open(item));
         let element = |inference: &mut Self| {
             let pattern = inference.pattern(pattern, Matched::new(item), outside)?;
@@ -982,7 +984,11 @@ impl<'a> Inference<'a> {
             ByPath::Library(function) => match (function, arguments) {
                 (LibraryFunction::Arguments, []) => {
                     let text = Inferred::Value(Value::String);
-                    let ty = self.unknowns.iterator(line, text, &[], Way::Stepped.into());
+                    let asking = Asking {
+                        fused: Fused::Never,
+                        ..Way::Stepped.into()
+                    };
+                    let ty = self.unknowns.iterator(line, text, &[], asking);
                     let kind = Kind::Arguments;
                     Ok(Expr { ty, kind }.into())
                 }
