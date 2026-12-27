@@ -10,12 +10,17 @@ use crate::program::{Chain, Program};
 
 type Failure = Box<dyn std::error::Error>;
 
-const REFUSALS: [&str; 5] = [
+const REFUSALS: [&str; 10] = [
     "zip or map_while that is asked at its end twice by",
     "take that may give no values over a skip, take, flat_map or flatten before",
     "skip or take over a zip or map_while that is asked after its end by",
     "&mut of a skip or take over a zip or map_while before",
     "&mut of a take or enumerate over a zip or map_while before",
+    "take from the end over a reversed zip that is asked at its end by",
+    "take or skip that may give no values and is asked by number from its end by",
+    "take, chain, flat_map or flatten over a skip, take or zip that is asked from both ends by",
+    "closure before a skip or zip inside a zip before",
+    "closure before a skip that precedes",
 ];
 
 pub struct Translator {

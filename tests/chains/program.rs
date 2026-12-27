@@ -128,7 +128,7 @@ impl Chain for OverLent {
         all_written(asked, written)?;
         let chain = use_written(&self.chain.go, used, written)?;
         resumed.iter().try_for_each(|ask| {
-            all_written(ask.helper.as_slice(), written)?;
+            all_written(ask.helpers, written)?;
             all_written(&["i"], written)
         })?;
         Ok(LentModel { lender, chain })
