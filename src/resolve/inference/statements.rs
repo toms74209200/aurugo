@@ -15,6 +15,7 @@ use crate::resolve::constants::{DeclaredConstant, Initialized};
 use crate::resolve::effects::Cause;
 use crate::resolve::inference::closures::Due;
 use crate::resolve::inference::conditions::Tested;
+use crate::resolve::inference::effects::Act;
 use crate::resolve::inference::matching::{Matched, Whole, in_order};
 use crate::resolve::inference::references::OpenPlace;
 use crate::resolve::inference::unsettled::Unsettled;
@@ -988,7 +989,7 @@ impl<'a> Inference<'a> {
                 (LibraryFunction::Exit, [status]) => {
                     let i32 = Value::Integer(Integer::I32);
                     let status = self.typed(status, Inferred::Value(i32))?;
-                    self.causes.push(Cause::Outside);
+                    self.acts.push(Act::Caused(Cause::Outside));
                     Ok(Evaluated {
                         statements: vec![Statement::Exit(status)],
                         end: End::Never,
@@ -1178,7 +1179,7 @@ impl<'a> Inference<'a> {
             }) => {
                 let message = self.message(message)?;
                 let (stream, ending) = (*stream, *ending);
-                self.causes.push(Cause::Outside);
+                self.acts.push(Act::Caused(Cause::Outside));
                 let print = Statement::Print {
                     stream,
                     ending,

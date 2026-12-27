@@ -45,7 +45,7 @@ use crate::resolve::effects::Cause;
 use crate::resolve::generics::{BoundedParameter, Context, Instance, LibraryTrait, Node, Of};
 use crate::resolve::inference::closures::{Captured, Due, Replaced};
 use crate::resolve::inference::defaults::Defaulted;
-use crate::resolve::inference::effects::{Ran, RunByZip, Zipped};
+use crate::resolve::inference::effects::{Act, Ran, RunByZip, Zipped};
 use crate::resolve::inference::fitting::{Fit, OpenNumbers};
 use crate::resolve::inference::matching::{FloatTest, Repeats};
 use crate::resolve::inference::postponed::{Assumed, Calculation, Compared, Comparison, Postponed};
@@ -292,7 +292,7 @@ struct Inference<'a> {
     float_tests_of_matches: Vec<Vec<FloatTest>>,
     visible: Vec<LocalId>,
     unknowns: Unknowns<'a>,
-    causes: Vec<Cause>,
+    acts: Vec<Act>,
     ran: HashMap<Identity, Ran>,
     zips: Vec<Zipped>,
     obligations: Vec<Obligation>,
@@ -455,7 +455,7 @@ pub(super) fn function<'a>(
         float_tests_of_matches: Vec::new(),
         visible,
         unknowns,
-        causes: Vec::new(),
+        acts: Vec::new(),
         ran: HashMap::new(),
         zips: Vec::new(),
         obligations: Vec::new(),
@@ -468,7 +468,7 @@ pub(super) fn function<'a>(
         due: result.map_or(Due::Nothing, Due::Value),
         loops: Vec::new(),
     };
-    let started = inference.now();
+    let started = inference.acts.len();
     let sources = match body {
         Body::Function { parameters, .. } => parameters,
         Body::Value(_) => &[],
@@ -586,7 +586,7 @@ pub(super) fn function<'a>(
         ty => solution.ty(ty),
     };
     let copies = inference.copies()?;
-    let causes = inference.causes_during(&solution, started, inference.now());
+    let causes = inference.causes_during(&solution, started..inference.acts.len());
     let zips = inference.run_by_zips(&solution)?;
     let read_in_copies = copies
         .iter()
@@ -1021,7 +1021,8 @@ impl<'a> Inference<'a> {
             CalledFunction::OfTrait(_) if !called.arguments.is_empty() => return misfit(),
             CalledFunction::OfTrait(method) => {
                 let name = &method.header.name;
-                self.causes.push(Cause::MethodOfTrait(name.clone()));
+                self.acts
+                    .push(Act::Caused(Cause::MethodOfTrait(name.clone())));
                 return Ok((Within::Function, Invoked::Plain(name.clone())));
             }
             CalledFunction::Function(declared) => (declared, None),
@@ -1033,7 +1034,7 @@ impl<'a> Inference<'a> {
             id: function,
             header: declared,
         } = declared;
-        self.causes.push(Cause::Function(*function));
+        self.acts.push(Act::Caused(Cause::Function(*function)));
         let of_function = Of::Function(*function);
         let slots = self
             .unknowns
@@ -1220,6 +1221,10 @@ impl<'a> Inference<'a> {
         };
         let right = self.unsettled(right, expected)?;
         let right = self.as_shared(line_of_right, right);
+        if let Compared::Equality = by {
+            self.acts
+                .push(Act::Library(LibraryTrait::PartialEq, left.ty));
+        }
         self.asked(Postponed::Comparison(Comparison {
             line,
             line_of_right,
@@ -1479,7 +1484,7 @@ impl<'a> Inference<'a> {
             _ => return None,
         };
         let function = &conversion.function;
-        self.causes.push(Cause::Function(function.id));
+        self.acts.push(Act::Caused(Cause::Function(function.id)));
         Some(function.header.name.clone())
     }
 
@@ -2262,7 +2267,7 @@ impl<'a> Inference<'a> {
                         let value = Box::new(self.typed(value, ty)?);
                         let count = Inferred::Value(Value::USIZE);
                         let count = Box::new(self.typed(written_count, count)?);
-                        self.obligations.push(Obligation {
+                        self.required(Obligation {
                             line,
                             derived: Derived::Clone,
                             ty,

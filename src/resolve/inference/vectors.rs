@@ -79,7 +79,7 @@ impl Inference<'_> {
     }
 
     pub(super) fn vec_of_clones(&mut self, line: usize, element: Slot) -> Value {
-        self.obligations.push(Obligation {
+        self.required(Obligation {
             line,
             derived: Derived::Clone,
             ty: Inferred::Value(Value::Open(element)),
@@ -166,7 +166,7 @@ impl Inference<'_> {
             (Parameter::Index, _) => (argument, Inferred::Value(Value::USIZE)),
             (Parameter::Element, _) => (argument, open),
             (Parameter::Sought, kind) => {
-                self.obligations.push(required(Derived::Equality));
+                self.required(required(Derived::Equality));
                 match kind {
                     syntax::Kind::Borrow(sought) if self.expects_shared(open) => (&**sought, open),
                     _ => (argument, Inferred::Reference(element)),
@@ -174,7 +174,7 @@ impl Inference<'_> {
             }
             (Parameter::Extension, _) => return self.extension(element, argument).map(Box::new),
             (Parameter::Cloned, _) => {
-                self.obligations.push(required(Derived::Clone));
+                self.required(required(Derived::Clone));
                 let slice = Inferred::Value(Value::Slice(element));
                 (argument, self.unknowns.reference(line, slice))
             }

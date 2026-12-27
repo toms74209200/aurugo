@@ -31,6 +31,9 @@ fn main() {
     let lengths = env::args().map(|word| word.len());
     let short = lengths.filter(|length| *length < 4).collect::<Vec<usize>>();
     println!("{short:?}");
+    for (position, word) in env::args().enumerate().skip(1) {
+        println!("{position} {word}");
+    }
     env::args();
     if all.len() == 1 {
         return;

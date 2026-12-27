@@ -1,0 +1,1 @@
+line 8: unsupported: effect before a skip on the right side of `zip`

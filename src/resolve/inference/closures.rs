@@ -330,7 +330,7 @@ impl Inference<'_> {
         };
 
         let visible = self.visible.len();
-        let started = self.now();
+        let started = self.acts.len();
         let changes_before = self.changes.len();
         let replaced_before = self.replaced.len();
         let first = LocalId(self.locals.len());
@@ -401,7 +401,7 @@ impl Inference<'_> {
         let effect = inside.fold(direct, Effect::max);
         let slots = self.unknowns.function(line, types, due.value());
         let types = captured.iter().map(|local| self.locals[local.0].1);
-        let ran = self.ran_by_closure(started, &types.collect::<Vec<_>>());
+        let ran = self.ran_by_closure(effect, started, &types.collect::<Vec<_>>());
         self.ran.insert(slots.identity, ran);
         let copies = captured.into_iter().map(|of| {
             let to = LocalId(self.locals.len());

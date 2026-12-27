@@ -13,6 +13,7 @@ use crate::program::{
 };
 use crate::resolve::effects::Cause;
 use crate::resolve::generics::LibraryTrait;
+use crate::resolve::inference::effects::Act;
 use crate::resolve::inference::fitting::Fit;
 use crate::resolve::inference::postponed::Postponed;
 use crate::resolve::inference::references::{Holding, OpenKind, kept};
@@ -425,7 +426,7 @@ impl<'a> Inference<'a> {
             }
             (Value::Char, _, _) => return Err(unsupported("method of a char")),
             (Value::ExitCode, "exit_process", []) => {
-                self.causes.push(Cause::Outside);
+                self.acts.push(Act::Caused(Cause::Outside));
                 return Ok(Evaluated {
                     statements: vec![Statement::Exit(receiver)],
                     end: End::Never,
@@ -736,7 +737,7 @@ impl<'a> Inference<'a> {
             }
             ty => ty,
         };
-        self.obligations.push(Obligation {
+        self.required(Obligation {
             line,
             derived: Derived::Clone,
             ty,

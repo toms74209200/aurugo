@@ -58,7 +58,8 @@ pub(super) fn with_effect<'a, 'c>(
         implemented.flat_map(move |implemented| {
             let fields = declaration.fields().into_iter();
             let causes = fields.flat_map(move |field| Cause::of_library(implemented, &field.ty));
-            causes.map(move |cause| (cause, Cause::Library(implemented, id)))
+            let of_fields = causes.filter(|cause| !matches!(cause, Cause::LibraryOfAnyType(_)));
+            of_fields.map(move |cause| (cause, Cause::Library(implemented, id)))
         })
     });
     let edges = grouped(in_functions.chain(chosen).chain(derived));
@@ -98,6 +99,9 @@ mod tests {
             "h.iter().map(|x| *x == h[0])",
             "h.iter().map(|x| copied(x))",
             "g.iter().cloned()",
+            "a.iter().map(|x| Either::One(Loud(*x)).clone())",
+            "a.iter().map(|x| Around(Loud(*x)).clone())",
+            "a.iter().map(|x| Around(Around(Loud(*x))).clone())",
             "g.iter().map(|x| x.name())",
             "a.iter().map(|x| { n += x; n })",
             "a.iter().chain(a.iter().filter(|x| { println!(); **x > 1 }))",
@@ -113,6 +117,10 @@ mod tests {
                 "
                 #[derive(Clone, PartialEq, Default)]
                 struct Holder {{ inside: Vec<Loud>, one: Loud }}
+                #[derive(Clone)]
+                enum Either {{ One(Loud), None }}
+                #[derive(Clone)]
+                struct Around<T>(T);
                 struct Loud(u8);
                 impl Loud {{
                     fn made(a: u8) -> Loud {{ println!(); Loud(a) }}
@@ -172,6 +180,7 @@ mod tests {
             "l.iter().map(|x| x).zip(&a)",
             "l.iter().map(|x| &x.0).cloned().zip(&a)",
             "r.iter().cloned().zip(&a)",
+            "a.iter().map(|x| Around(*x).clone()).zip(&a)",
             "a.iter().zip(a.iter().map(print))",
             "a.iter().zip(l.iter().cloned())",
             "a.iter().zip(&a).map(|(x, y)| print(x) + print(y))",
@@ -181,11 +190,16 @@ mod tests {
                 "
                 #[derive(Clone, PartialEq, Default)]
                 struct Quiet {{ inside: Vec<u8> }}
+                #[derive(Clone)]
+                struct Around<T>(T);
                 struct Loud(u8);
                 impl Clone for Loud {{ fn clone(&self) -> Loud {{ println!(); Loud(self.0) }} }}
                 trait Named {{ fn name(&self) -> u8; }}
                 trait Shown {{ fn shown(&self) -> u8; }}
                 impl Named for Loud {{ fn name(&self) -> u8 {{ println!(); 1 }} }}
+                impl PartialEq for Loud {{
+                    fn eq(&self, other: &Loud) -> bool {{ println!(); self.0 == other.0 }}
+                }}
                 impl Shown for Quiet {{ fn shown(&self) -> u8 {{ 1 }} }}
                 fn print(a: &u8) -> u8 {{ println!(); *a }}
                 fn silent(a: &u8) -> u8 {{ *a }}
@@ -193,6 +207,9 @@ mod tests {
                 fn f(a: Vec<u8>, l: Vec<Loud>, q: Vec<Quiet>, r: Vec<&Loud>) {{
                     let mut n = 1;
                     print(&n);
+                    l[0].name();
+                    l[0].clone();
+                    a.iter().map(|_| l[0] == l[0]).next();
                     {zipped}.next();
                 }}"
             );

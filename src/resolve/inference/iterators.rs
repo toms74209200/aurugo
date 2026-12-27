@@ -104,11 +104,15 @@ impl Inference<'_> {
                     let kind = iterator.kind;
                     return Ok(Expr { ty, kind });
                 }
-                let from = self.now();
+                let from = self.acts.len();
                 let (derived, ty) = (Derived::Clone, open(to));
-                self.obligations.push(Obligation { line, derived, ty });
-                let (to, calls) = (self.now(), Vec::new());
-                let clone = self.running(line, Ran::Here { from, to, calls });
+                self.required(Obligation { line, derived, ty });
+                let ran = Ran::Here {
+                    effect: Effect::Nothing,
+                    during: from..self.acts.len(),
+                    calls: Vec::new(),
+                };
+                let clone = self.running(line, ran);
                 let runs = [runs, vec![clone]].concat();
                 let adapter = Adapter::Alone(AdapterAlone::Cloned);
                 return Ok(Expr {
@@ -133,9 +137,13 @@ impl Inference<'_> {
             }
             ("skip" | "take", [], [count]) => {
                 let count = self.typed(count, Inferred::Value(Value::USIZE))?;
-                let adapter = match name {
-                    "skip" => AdapterWith::Skip,
-                    _ => AdapterWith::Take,
+                let (runs, adapter) = match name {
+                    "skip" => {
+                        let ran = Ran::BeforeSkip(self.run_by_all(&runs));
+                        let skip = self.running(line, ran);
+                        ([runs, vec![skip]].concat(), AdapterWith::Skip)
+                    }
+                    _ => (runs, AdapterWith::Take),
                 };
                 let adapter = Adapter::With(adapter, Box::new(count));
                 let ty = self.unknowns.iterator(line, open(item), &runs);
@@ -147,7 +155,7 @@ impl Inference<'_> {
                 let other = self.iterated(&method.name, other)?;
                 let (item, adapter) = match name {
                     "zip" => {
-                        self.zipped(&method.name, &runs)?;
+                        self.zipped(line, &runs, &other.runs);
                         let pair = self.pair(line, [item, other.item].map(open));
                         (pair, AdapterWith::Zip)
                     }
