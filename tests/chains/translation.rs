@@ -86,8 +86,9 @@ impl Translator {
             }
         });
         let helpers = helpers.collect::<Result<_, String>>()?;
-        let own = own.iter().filter_map(|(_, go)| go.split_once("\nfunc F("));
-        let names = own.flat_map(|(_, body)| body.split(|c: char| !c.is_ascii_alphanumeric()));
+        let body = own.iter().find_map(|(_, go)| go.split_once("\nfunc F("));
+        let (_, body) = body.ok_or_else(|| drifted(&"it has no `func F(`"))?;
+        let names = body.split(|c: char| !c.is_ascii_alphanumeric());
         let names = names.filter_map(|name| {
             let functions = MIRRORED.iter().map(|(function, _)| *function);
             let functions = functions.filter(|name| name.starts_with(char::is_lowercase));
