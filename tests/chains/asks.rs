@@ -2,7 +2,7 @@ use std::rc::Rc;
 
 use crate::helpers::{Next, any_iter, count_iter, last_iter, max_by_key_iter, nth_iter, values_of};
 use crate::library::Values;
-use crate::world::{Count, Event, Place, World};
+use crate::world::{COUNTS, Count, Event, Place, World};
 
 const OF_COUNT: Place = 90;
 const OF_CLOSURE: Place = 91;
@@ -106,8 +106,6 @@ pub fn all_on(variable: &str, asks: &[Ask]) -> String {
     let asks = asks.iter().map(|ask| (ask.rust)(variable));
     asks.collect::<Vec<_>>().join(" ")
 }
-
-const COUNTS: [Count; 4] = [Count::Zero, Count::One, Count::Two, Count::Any];
 
 pub fn uses() -> Vec<Use> {
     let given = |world: &World, value| world.happens(Event::Given(Some(value)));

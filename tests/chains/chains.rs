@@ -8,7 +8,7 @@ use crate::helpers::{
     take_while_iter, zip_iter,
 };
 use crate::library::{Std, Variable};
-use crate::world::{Count, Place, World, list_in, option_in, paired};
+use crate::world::{COUNTS, Count, Place, World, list_in, option_in, paired};
 
 pub const OF_STEP: Place = 10;
 
@@ -474,8 +474,6 @@ fn of_values(adapt: impl Fn(&Iterated, Place) -> Iterated + 'static) -> Adapter 
         Elements::Options | Elements::Lists => None,
     })
 }
-
-const COUNTS: [Count; 4] = [Count::Zero, Count::One, Count::Two, Count::Any];
 
 pub fn frequent() -> Vec<Adapter> {
     let alone = [

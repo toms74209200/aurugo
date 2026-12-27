@@ -40,6 +40,8 @@ pub enum Count {
     Any,
 }
 
+pub const COUNTS: [Count; 4] = [Count::Zero, Count::One, Count::Two, Count::Any];
+
 impl Count {
     pub fn rust(self, place: Place) -> String {
         match self {
