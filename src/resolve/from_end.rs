@@ -31,6 +31,11 @@ impl<B> FromEnd<B> {
     }
 }
 
+pub(crate) enum Order {
+    FromStart,
+    FromEnd,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum FromBothEnds {
     Alike,

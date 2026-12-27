@@ -8,7 +8,7 @@ use crate::program::{
     Effect, Expr, InTurn, Kind, Seeking, Statement, Total, Walk,
 };
 use crate::resolve::at_end::{Asks, AtEnd, Passed};
-use crate::resolve::from_end::{Follows, FromEnd};
+use crate::resolve::from_end::{Follows, FromEnd, Order};
 use crate::resolve::inference::postponed::{Gathered, Postponed};
 use crate::resolve::inference::references::{OpenKind, is_temporary};
 use crate::resolve::inference::statements::Evaluated;
@@ -42,11 +42,6 @@ pub(super) fn consumed(iterator: OpenExpr, consumer: OpenConsumer) -> OpenKind {
             consumer,
         },
     }
-}
-
-pub(super) enum Order {
-    FromStart,
-    FromEnd,
 }
 
 pub(super) enum Walked {
