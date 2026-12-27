@@ -7,6 +7,7 @@ use crate::resolve::inference::methods::shown;
 use crate::resolve::inference::references::OpenKind;
 use crate::resolve::inference::statements::Evaluated;
 use crate::resolve::inference::{Inference, OpenExpr};
+use crate::resolve::unknowns::Way;
 use crate::resolve::unknowns::{Inferred, Origin, Value};
 use crate::syntax;
 use crate::texts::{self, Iterated, Parameter, Patterned, Receiver, Returned, Sought, Split};
@@ -94,22 +95,24 @@ impl Inference<'_> {
     }
 
     fn iterated_text(&mut self, line: usize, receiver: OpenExpr, iterated: Iterated) -> OpenExpr {
-        let (item, method) = match iterated {
+        let (item, way, method) = match iterated {
             Iterated::Words => {
                 let word = self.unknowns.reference(line, Inferred::Value(Value::Str));
-                (word, texts::Alone::Words)
+                (word, Way::Stepped, texts::Alone::Words)
             }
             Iterated::Lines => {
                 let text = self.unknowns.reference(line, Inferred::Value(Value::Str));
-                (text, texts::Alone::Lines)
+                (text, Way::Stepped, texts::Alone::Lines)
             }
             Iterated::Bytes => {
                 let byte = Inferred::Value(Value::Integer(Integer::U8));
-                (byte, texts::Alone::Bytes)
+                (byte, Way::ByIndex, texts::Alone::Bytes)
             }
             Iterated::Chars => {
                 let character = Inferred::Value(Value::Char);
-                let ty = self.unknowns.iterator(line, character, &[]);
+                let ty = self
+                    .unknowns
+                    .iterator(line, character, &[], Way::Stepped.into());
                 let kind = Kind::Iterated(Walk::Chars, Box::new(receiver));
                 return Expr { ty, kind };
             }
@@ -119,14 +122,14 @@ impl Inference<'_> {
                     more: vec![Some(Inferred::Value(Value::Char))],
                 };
                 let pair = Inferred::Value(Value::Tuple(self.unknowns.tuple(line, parts)));
-                let ty = self.unknowns.iterator(line, pair, &[]);
+                let ty = self.unknowns.iterator(line, pair, &[], Way::Stepped.into());
                 let kind = Kind::Iterated(Walk::CharIndices, Box::new(receiver));
                 return Expr { ty, kind };
             }
         };
         let method = Reading::Alone(reading::Alone::OfText(method));
         let receiver = Box::new(receiver);
-        self.each_part(line, item, Kind::Read { receiver, method })
+        self.each_part(line, (item, way), Kind::Read { receiver, method })
     }
 
     fn split_text(
@@ -142,19 +145,21 @@ impl Inference<'_> {
         let method = Reading::With(reading::With::OfText(texts::With::Split(split)), argument);
         let kind = Kind::Read { receiver, method };
         match split {
-            Split::At(_) => self.each_part(line, part, kind),
+            Split::At(_) => self.each_part(line, (part, Way::Stepped), kind),
             Split::By(_) => {
-                let ty = self.unknowns.iterator(line, part, &[pattern]);
+                let ty = self
+                    .unknowns
+                    .iterator(line, part, &[pattern], Way::Stepped.into());
                 Expr { ty, kind }
             }
         }
     }
 
-    fn each_part(&mut self, line: usize, item: Inferred, kind: OpenKind) -> OpenExpr {
+    fn each_part(&mut self, line: usize, (item, way): (Inferred, Way), kind: OpenKind) -> OpenExpr {
         let element = self.unknowns.slot(Origin { line, of: "Vec" }, Some(item));
         let ty = Inferred::Value(Value::Vec(element));
         let kind = Kind::Iterated(Walk::Elements, Box::new(Expr { ty, kind }));
-        let ty = self.unknowns.iterator(line, item, &[]);
+        let ty = self.unknowns.iterator(line, item, &[], way.into());
         Expr { ty, kind }
     }
 

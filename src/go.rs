@@ -9,7 +9,7 @@ use crate::characters::{
 };
 use crate::decimal::Decimal;
 use crate::floats::MathConstant;
-use crate::library::{Constructor, LibraryType, NEW_BOX, Shared, TupleFunction, TupleSize};
+use crate::library::{Constructor, Length, LibraryType, NEW_BOX, Shared, TupleFunction, TupleSize};
 use crate::modules::ModuleId;
 use crate::names::{ExportedName, HelperName, LocalName, Package, PackageName, Predeclared};
 use crate::primitive::{
@@ -1084,6 +1084,12 @@ impl Display for SharedFile<'_> {
                     }
                 }
             }
+            Shared::Length(length) => f.write_str(match length {
+                Length::Slice => LENGTH_OF_SLICE,
+                Length::Mapped => LENGTH_OF_MAPPED,
+                Length::Enumerated => LENGTH_OF_ENUMERATED,
+                Length::Skipped => LENGTH_OF_SKIPPED,
+            }),
             Shared::Helper(helper) => {
                 f.write_str(helper.imports())?;
                 let (result, definition) = helper.definition();
@@ -1111,6 +1117,35 @@ fn parameters_of(size: TupleSize) -> String {
     let parameters = size.positions().map(|position| format!("T{position}"));
     parameters.collect::<Vec<String>>().join(", ")
 }
+
+const LENGTH_OF_SLICE: &str = "
+// Len returns how many values are left.
+func (it *sliceIter[T]) Len() uint {
+	return uint(len(it.rest))
+}
+";
+
+const LENGTH_OF_MAPPED: &str = "
+// Len returns how many values are left.
+func (it mappedIter[T, U]) Len() uint {
+	return lenOf(it.source)
+}
+";
+
+const LENGTH_OF_ENUMERATED: &str = "
+// Len returns how many values are left.
+func (it *enumeratedIter[T]) Len() uint {
+	return lenOf(it.source)
+}
+";
+
+const LENGTH_OF_SKIPPED: &str = "
+// Len returns how many values are left after those to skip.
+func (it *skippedIter[T]) Len() uint {
+	left := lenOf(it.source)
+	return left - min(left, it.count)
+}
+";
 
 const OPTION: &str = "
 // Option is Some with a value or None, which is the zero value.
@@ -3310,6 +3345,34 @@ func (it zippedIter[T, U]) Next() Option[Tuple2[T, U]] {
 		return None[Tuple2[T, U]]()
 	}
 	return Some(Tuple2[T, U]{left.value, right.value})
+}"#,
+            ),
+            HelperName::ZipIndexed => (
+                "returns an iterator over pairs of both, which asks neither for more than the shorter one has.",
+                r#"[T, U any](left Iterator[T], right Iterator[U]) Iterator[Tuple2[T, U]] {
+	return indexedPairsIter[T, U]{left: left, right: right}
+}
+
+type indexedPairsIter[T, U any] struct {
+	left  Iterator[T]
+	right Iterator[U]
+}
+
+func (it indexedPairsIter[T, U]) Next() Option[Tuple2[T, U]] {
+	if it.Len() == 0 {
+		return None[Tuple2[T, U]]()
+	}
+	return Some(Tuple2[T, U]{it.left.Next().value, it.right.Next().value})
+}
+
+func (it indexedPairsIter[T, U]) Len() uint {
+	return min(lenOf(it.left), lenOf(it.right))
+}"#,
+            ),
+            HelperName::LenOf => (
+                "returns how many values are left in an iterator that knows it.",
+                r#"(iterator any) uint {
+	return iterator.(interface{ Len() uint }).Len()
 }"#,
             ),
             HelperName::ChainIter => (
@@ -6704,6 +6767,8 @@ func F() {
             (HelperName::FilterIter, "filterIter"),
             (HelperName::EnumerateIter, "enumerateIter"),
             (HelperName::ZipIter, "zipIter"),
+            (HelperName::ZipIndexed, "zipIndexed"),
+            (HelperName::LenOf, "lenOf"),
             (HelperName::ChainIter, "chainIter"),
             (HelperName::SkipIter, "skipIter"),
             (HelperName::TakeIter, "takeIter"),
@@ -6933,6 +6998,47 @@ func F() {
                 shared: Shared::TupleFunction(TupleFunction { derived, size }),
             };
             assert!(file.to_string().ends_with(expected), "{file}");
+        }
+    }
+
+    #[test]
+    fn when_display_with_length_then_returns_a_method_of_its_iterator() {
+        let cases = [
+            (
+                Length::Slice,
+                "lenOfSliceIter",
+                HelperName::IterSlice,
+                "*sliceIter[T]",
+            ),
+            (
+                Length::Mapped,
+                "lenOfMappedIter",
+                HelperName::MapIter,
+                "mappedIter[T, U]",
+            ),
+            (
+                Length::Enumerated,
+                "lenOfEnumeratedIter",
+                HelperName::EnumerateIter,
+                "*enumeratedIter[T]",
+            ),
+            (
+                Length::Skipped,
+                "lenOfSkippedIter",
+                HelperName::SkipIter,
+                "*skippedIter[T]",
+            ),
+        ];
+        for (length, name, helper, receiver) in cases {
+            assert_eq!(Shared::Length(length).to_string(), name);
+            let package = format!("p{}", RandomState::new().hash_one("package"));
+            let package = &PackageName::Library(package.parse().unwrap());
+            let [text, iterator] = [Shared::Length(length), Shared::Helper(helper)]
+                .map(|shared| SharedFile { package, shared }.to_string());
+            let header = format!("\nfunc (it {receiver}) Len() uint {{\n");
+            assert!(text.contains(&header), "{text}");
+            let header = format!("\nfunc (it {receiver}) Next() ");
+            assert!(iterator.contains(&header), "{iterator}");
         }
     }
 

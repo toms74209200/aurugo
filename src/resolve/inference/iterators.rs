@@ -3,11 +3,10 @@ use crate::collections::{Reading, reading};
 use crate::error::{Error, Reason};
 use crate::primitive::Derived;
 use crate::program::{Adapter, AdapterAlone, AdapterWith, Consumer, Effect, Expr, Kind, Walk};
-use crate::resolve::inference::effects::Ran;
 use crate::resolve::inference::postponed::{Gathered, Postponed};
 use crate::resolve::inference::references::OpenKind;
 use crate::resolve::inference::{Inference, Obligation, OpenExpr};
-use crate::resolve::unknowns::{Inferred, Origin, Slot, Value};
+use crate::resolve::unknowns::{Asking, Inferred, Origin, Ran, Slot, Value, Way};
 use crate::syntax;
 use crate::texts;
 
@@ -35,35 +34,42 @@ pub(super) fn consumed(iterator: OpenExpr, consumer: Consumer) -> OpenKind {
 }
 
 pub(super) struct Asked {
-    iterator: OpenExpr,
-    item: Slot,
-    runs: Vec<Inferred>,
+    pub(super) iterator: OpenExpr,
+    pub(super) item: Slot,
+    pub(super) asking: Asking,
+}
+
+pub(super) struct CloneRun {
+    pub(super) cloned: Slot,
+    pub(super) refused: Error,
+}
+
+struct Unequal {
+    line: usize,
+    by_closure: &'static str,
+    by_clone: &'static str,
+    name: &'static str,
+}
+
+impl Unequal {
+    fn after_skip(line: usize, name: &'static str) -> Self {
+        Unequal {
+            line,
+            by_closure: "closure before a skip that precedes",
+            by_clone: "clone before a skip that precedes",
+            name,
+        }
+    }
 }
 
 impl Inference<'_> {
-    pub(super) fn asked_through(
-        &mut self,
-        line: usize,
-        (iterator, item): (OpenExpr, Slot),
-        layers: &[Inferred],
-    ) -> Asked {
-        let mut layers = layers.iter();
-        let is_borrowed = layers.any(|layer| matches!(layer, Inferred::MutableReference(_)));
-        let borrowed = is_borrowed.then(|| self.running(line, Ran::Borrowed));
-        Asked {
-            runs: [iterator.ty].into_iter().chain(borrowed).collect(),
-            iterator,
-            item,
-        }
-    }
-
     pub(super) fn method_of_iterator(
         &mut self,
         method: &syntax::Segment,
         Asked {
             iterator,
             item,
-            runs,
+            asking,
         }: Asked,
         arguments: &[syntax::Expr],
         expected: Option<Inferred>,
@@ -75,24 +81,27 @@ impl Inference<'_> {
         let name = method.name.text.as_str();
         let (ty, consumer) = match (name, method.arguments.as_slice(), arguments) {
             ("map" | "filter", [], [function]) => {
-                let (parameter, result, made, adapter) = match name {
+                let (parameter, result, (made, asking), adapter) = match name {
                     "filter" => {
                         let holds = Inferred::Value(Value::Bool);
                         let parameter = Inferred::Reference(item);
-                        (parameter, holds, open(item), AdapterWith::Filter)
+                        let asking = Asking::from(Way::Stepped);
+                        (parameter, holds, (open(item), asking), AdapterWith::Filter)
                     }
                     _ => {
                         let changed = open(self.unknowns.slot(Origin { line, of: "map" }, None));
-                        (open(item), changed, changed, AdapterWith::Map)
+                        let for_each = Ran::Closure;
+                        let made = (changed, Asking { for_each, ..asking });
+                        (open(item), changed, made, AdapterWith::Map)
                     }
                 };
                 let slots = self.unknowns.function(line, vec![parameter], Some(result));
                 let expected = Value::Function(slots, Effect::Nothing);
                 let function = self.typed(function, Inferred::Value(expected))?;
-                let runs = [runs, vec![function.ty]].concat();
+                let made_of = [itself, function.ty];
                 let adapter = Adapter::With(adapter, Box::new(function));
                 return Ok(Expr {
-                    ty: self.unknowns.iterator(line, made, &runs),
+                    ty: self.unknowns.iterator(line, made, &made_of, asking),
                     kind: Kind::Adapted { iterator, adapter },
                 });
             }
@@ -100,29 +109,23 @@ impl Inference<'_> {
                 let to = self.unknowns.slot(Origin { line, of: "&" }, None);
                 self.same(line, open(item), Inferred::Reference(to))?;
                 if name == "copied" {
-                    let ty = self.unknowns.iterator(line, open(to), &runs);
+                    let ty = self.unknowns.iterator(line, open(to), &[itself], asking);
                     let kind = iterator.kind;
                     return Ok(Expr { ty, kind });
                 }
-                let from = self.acts.len();
                 let (derived, ty) = (Derived::Clone, open(to));
-                self.required(Obligation { line, derived, ty });
-                let ran = Ran::Here {
-                    effect: Effect::Nothing,
-                    during: from..self.acts.len(),
-                    calls: Vec::new(),
-                };
-                let clone = self.running(line, ran);
-                let runs = [runs, vec![clone]].concat();
+                self.obligations.push(Obligation { line, derived, ty });
+                let for_each = self.both(line, [asking.for_each, Ran::Clone(to)]);
+                let asking = Asking { for_each, ..asking };
                 let adapter = Adapter::Alone(AdapterAlone::Cloned);
                 return Ok(Expr {
-                    ty: self.unknowns.iterator(line, ty, &runs),
+                    ty: self.unknowns.iterator(line, ty, &[itself], asking),
                     kind: Kind::Adapted { iterator, adapter },
                 });
             }
             ("enumerate", [], []) => {
                 let pair = self.pair(line, [Inferred::Value(Value::USIZE), open(item)]);
-                let ty = self.unknowns.iterator(line, pair, &runs);
+                let ty = self.unknowns.iterator(line, pair, &[itself], asking);
                 let kind = match iterator.kind {
                     Kind::Iterated(Walk::Elements, items) => {
                         Kind::Iterated(Walk::Enumerated, items)
@@ -137,36 +140,67 @@ impl Inference<'_> {
             }
             ("skip" | "take", [], [count]) => {
                 let count = self.typed(count, Inferred::Value(Value::USIZE))?;
-                let (runs, adapter) = match name {
-                    "skip" => {
-                        let ran = Ran::BeforeSkip(self.run_by_all(&runs));
-                        let skip = self.running(line, ran);
-                        ([runs, vec![skip]].concat(), AdapterWith::Skip)
+                let (asking, adapter) = match (name, asking.way) {
+                    ("skip", way) => {
+                        let way = match way {
+                            Way::Stepped | Way::Borrowed | Way::Taken | Way::Chained => {
+                                Way::Stepped
+                            }
+                            Way::Owned | Way::ByIndex => way,
+                        };
+                        let for_skipped = asking.for_each;
+                        let asking = Asking {
+                            way,
+                            for_skipped,
+                            ..asking
+                        };
+                        (asking, AdapterWith::Skip)
                     }
-                    _ => (runs, AdapterWith::Take),
+                    (_, way) => {
+                        if way == Way::ByIndex {
+                            self.without(asking.for_skipped, Unequal::after_skip(line, "take"))?;
+                        }
+                        let way = way.min(Way::Taken);
+                        (Asking { way, ..asking }, AdapterWith::Take)
+                    }
                 };
                 let adapter = Adapter::With(adapter, Box::new(count));
-                let ty = self.unknowns.iterator(line, open(item), &runs);
+                let ty = self.unknowns.iterator(line, open(item), &[itself], asking);
                 let kind = Kind::Adapted { iterator, adapter };
                 return Ok(Expr { ty, kind });
             }
             ("zip" | "chain", [], [other]) => {
                 let line_of_other = other.line;
                 let other = self.iterated(&method.name, other)?;
-                let (item, adapter) = match name {
+                let least = asking.way.min(other.asking.way);
+                let (item, way, adapter) = match name {
                     "zip" => {
-                        self.zipped(line, &runs, &other.runs);
+                        self.zipped(line, asking, other.asking)?;
                         let pair = self.pair(line, [item, other.item].map(open));
-                        (pair, AdapterWith::Zip)
+                        let adapter = match least {
+                            Way::ByIndex => AdapterWith::ZipIndexed,
+                            Way::Stepped
+                            | Way::Borrowed
+                            | Way::Taken
+                            | Way::Chained
+                            | Way::Owned => AdapterWith::Zip,
+                        };
+                        (pair, least, adapter)
                     }
                     _ => {
                         self.same(line_of_other, open(other.item), open(item))?;
-                        (open(item), AdapterWith::Chain)
+                        (open(item), least.min(Way::Chained), AdapterWith::Chain)
                     }
                 };
-                let runs = [runs, other.runs].concat();
+                let sides = [asking, other.asking];
+                let asking = Asking {
+                    way,
+                    for_each: self.both(line, sides.map(|side| side.for_each)),
+                    for_skipped: self.both(line, sides.map(|side| side.for_skipped)),
+                };
+                let made_of = [itself, other.iterator.ty];
                 let adapter = Adapter::With(adapter, Box::new(other.iterator));
-                let ty = self.unknowns.iterator(line, item, &runs);
+                let ty = self.unknowns.iterator(line, item, &made_of, asking);
                 let kind = Kind::Adapted { iterator, adapter };
                 return Ok(Expr { ty, kind });
             }
@@ -178,6 +212,9 @@ impl Inference<'_> {
                 (into, Consumer::Sum)
             }
             ("collect", written @ ([] | [_]), []) => {
+                if asking.way == Way::Owned {
+                    self.without(asking.for_skipped, Unequal::after_skip(line, "collect"))?;
+                }
                 let into = self.gathered_into(line, "collect", written, expected)?;
                 let item = open(item);
                 self.asked(Postponed::Collected(Gathered { line, item, into }))?;
@@ -195,6 +232,72 @@ impl Inference<'_> {
         Ok(Expr { ty, kind })
     }
 
+    fn both(&mut self, line: usize, ran: [Ran; 2]) -> Ran {
+        match ran {
+            [Ran::Nothing, ran] | [ran, Ran::Nothing] => ran,
+            [Ran::Closure, _] | [_, Ran::Closure] => Ran::Closure,
+            [Ran::Clone(first), Ran::Clone(second)] => {
+                let parts = [first, second].map(|slot| Inferred::Value(Value::Open(slot)));
+                let of = "clone";
+                let pair = self.pair(line, parts);
+                Ran::Clone(self.unknowns.slot(Origin { line, of }, Some(pair)))
+            }
+        }
+    }
+
+    fn without(&mut self, ran: Ran, unequal: Unequal) -> Result<(), Error> {
+        let Unequal {
+            line,
+            by_closure,
+            by_clone,
+            name,
+        } = unequal;
+        let refused = |construct| {
+            let name = name.to_string();
+            let reason = Reason::Meaning { construct, name };
+            Error { line, reason }
+        };
+        match ran {
+            Ran::Nothing => Ok(()),
+            Ran::Closure => Err(refused(by_closure)),
+            Ran::Clone(cloned) => {
+                let refused = refused(by_clone);
+                self.clones_run.push(CloneRun { cloned, refused });
+                Ok(())
+            }
+        }
+    }
+
+    fn zipped(&mut self, line: usize, left: Asking, right: Asking) -> Result<(), Error> {
+        let name = match (left.way, left.way.min(right.way)) {
+            (_, Way::Stepped | Way::ByIndex) => return Ok(()),
+            (Way::Borrowed, _) => {
+                let construct = "borrowed iterator on the left side of";
+                let name = "zip".to_string();
+                let reason = Reason::Meaning { construct, name };
+                return Err(Error { line, reason });
+            }
+            (_, Way::Borrowed) => "&mut",
+            (_, Way::Taken) => "take",
+            (_, Way::Chained) => "chain",
+            (_, Way::Owned) => "into_iter",
+        };
+        let on_the_left = Unequal {
+            line,
+            by_closure: "closure on the left side of a zip over",
+            by_clone: "clone on the left side of a zip over",
+            name,
+        };
+        self.without(left.for_each, on_the_left)?;
+        let on_the_right = Unequal {
+            line,
+            by_closure: "closure before a skip on the right side of a zip over",
+            by_clone: "clone before a skip on the right side of a zip over",
+            name,
+        };
+        self.without(right.for_skipped, on_the_right)
+    }
+
     fn pair(&mut self, line: usize, [first, second]: [Inferred; 2]) -> Inferred {
         let parts = AtLeastOne {
             first: Some(first),
@@ -208,25 +311,29 @@ impl Inference<'_> {
         let items = self.expr(source, None)?;
         let is_mutable = self.is_mutable(items.ty);
         let (construct, name) = match self.unknowns.behind(items.ty) {
-            (_, Value::Iterator(item, _)) => {
+            (_, Value::Iterator(item, running)) => {
                 let layers = self.unknowns.steps(items.ty).layers;
-                let iterator = self.behind(items.into());
-                return Ok(self.asked_through(line, (iterator, item), &layers));
+                return Ok(Asked {
+                    iterator: self.behind(items.into()),
+                    item,
+                    asking: running.asking.through(&layers),
+                });
             }
             (0 | 1, Value::Vec(_) | Value::Slice(_)) if is_mutable => ("iterator over", "&mut"),
             (references @ (0 | 1), Value::Vec(element) | Value::Slice(element)) => {
-                let item = match references {
-                    0 => Inferred::Value(Value::Open(element)),
-                    _ => Inferred::Reference(element),
+                let (item, way) = match references {
+                    0 => (Inferred::Value(Value::Open(element)), Way::Owned),
+                    _ => (Inferred::Reference(element), Way::ByIndex),
                 };
+                let asking = Asking::from(way);
                 let of = "Iterator";
                 return Ok(Asked {
                     iterator: Expr {
-                        ty: self.unknowns.iterator(line, item, &[]),
+                        ty: self.unknowns.iterator(line, item, &[], asking),
                         kind: Kind::Iterated(Walk::Elements, Box::new(items)),
                     },
                     item: self.unknowns.slot(Origin { line, of }, Some(item)),
-                    runs: Vec::new(),
+                    asking,
                 });
             }
             (0 | 1, Value::HashMap(..)) => ("iterator over", "HashMap"),
@@ -515,6 +622,236 @@ mod tests {
             };
             let found = resolve(&parse(0, &source).unwrap().items.into());
             assert_eq!(found.err(), Some(Error { line: 2, reason }), "{body}");
+        }
+    }
+
+    #[test]
+    fn when_resolve_with_what_rust_runs_for_some_consumers_only_then_returns_error_with_its_line() {
+        let on_the_left = "closure on the left side of a zip over";
+        let clone_on_the_left = "clone on the left side of a zip over";
+        let borrowed = "borrowed iterator on the left side of";
+        let on_the_right = "closure before a skip on the right side of a zip over";
+        let before_skip = "closure before a skip that precedes";
+        let cases = [
+            ("a.iter().map(|x| x)\n.zip(v)", on_the_left, "into_iter"),
+            (
+                "a.iter().map(|x| x)\n.zip(v.into_iter().skip(1))",
+                on_the_left,
+                "into_iter",
+            ),
+            (
+                "a.iter().map(|x| x)\n.zip(a.iter().chain(a))",
+                on_the_left,
+                "chain",
+            ),
+            (
+                "a.iter().map(|x| x)\n.zip(a.iter().take(1))",
+                on_the_left,
+                "take",
+            ),
+            ("a.iter().map(|x| x)\n.zip(&mut i)", on_the_left, "&mut"),
+            ("a.iter().map(|x| x)\n.zip(r)", on_the_left, "&mut"),
+            (
+                "v.into_iter().map(|x| x)\n.zip(a)",
+                on_the_left,
+                "into_iter",
+            ),
+            (
+                "v.into_iter().map(|x| x).skip(1)\n.zip(a)",
+                on_the_left,
+                "into_iter",
+            ),
+            (
+                "a.iter().map(|x| x).enumerate()\n.zip(v)",
+                on_the_left,
+                "into_iter",
+            ),
+            (
+                "a.iter().map(|x| x).copied()\n.zip(v)",
+                on_the_left,
+                "into_iter",
+            ),
+            ("a.iter().map(|x| x).take(1)\n.zip(v)", on_the_left, "take"),
+            (
+                "a.iter().zip(a.iter().map(|x| x))\n.zip(v)",
+                on_the_left,
+                "into_iter",
+            ),
+            (
+                "a.iter().chain(a.iter().map(|x| x))\n.zip(v)",
+                on_the_left,
+                "chain",
+            ),
+            (
+                "l.iter().map(|x| x).cloned()\n.zip(v)",
+                on_the_left,
+                "into_iter",
+            ),
+            (
+                "l.iter().cloned().map(|x| x)\n.zip(v)",
+                on_the_left,
+                "into_iter",
+            ),
+            ("l.iter().cloned()\n.zip(v)", clone_on_the_left, "into_iter"),
+            ("h.iter().cloned()\n.zip(v)", clone_on_the_left, "into_iter"),
+            ("o.iter().cloned()\n.zip(v)", clone_on_the_left, "into_iter"),
+            ("t.iter().cloned()\n.zip(v)", clone_on_the_left, "into_iter"),
+            (
+                "l.iter().cloned().zip(q.iter().cloned())\n.zip(v)",
+                clone_on_the_left,
+                "into_iter",
+            ),
+            (
+                "q.iter().cloned().zip(l.iter().cloned())\n.zip(v)",
+                clone_on_the_left,
+                "into_iter",
+            ),
+            ("(&mut i)\n.zip(a)", borrowed, "zip"),
+            ("(&mut i).take(1)\n.zip(a)", borrowed, "zip"),
+            ("r.enumerate()\n.zip(a)", borrowed, "zip"),
+            ("a.iter().chain(&mut i)\n.zip(a)", borrowed, "zip"),
+            ("a.iter().zip(&mut i)\n.zip(a)", borrowed, "zip"),
+            (
+                "a.iter()\n.zip(v.into_iter().map(|x| x).skip(1))",
+                on_the_right,
+                "into_iter",
+            ),
+            (
+                "a.iter().take(1)\n.zip(a.iter().map(|x| x).skip(1).skip(1))",
+                on_the_right,
+                "take",
+            ),
+            (
+                "a.iter().take(1)\n.zip(a.iter().zip(a.iter().map(|x| x).skip(1)))",
+                on_the_right,
+                "take",
+            ),
+            (
+                "a.iter()\n.zip(a.iter().map(|x| x).skip(1).chain(a))",
+                on_the_right,
+                "chain",
+            ),
+            (
+                "a.iter().take(1)\n.zip(l.iter().cloned().skip(1))",
+                "clone before a skip on the right side of a zip over",
+                "take",
+            ),
+            ("a.iter().map(|x| x).skip(1)\n.take(1)", before_skip, "take"),
+            (
+                "a.iter().map(|x| x).skip(1).enumerate()\n.take(1)",
+                before_skip,
+                "take",
+            ),
+            (
+                "a.iter().zip(a.iter().map(|x| x).skip(1))\n.take(1)",
+                before_skip,
+                "take",
+            ),
+            (
+                "l.iter().cloned().skip(1)\n.take(1)",
+                "clone before a skip that precedes",
+                "take",
+            ),
+            (
+                "v.into_iter().map(|x| x).skip(1)\n.collect::<Vec<_>>()",
+                before_skip,
+                "collect",
+            ),
+            (
+                "v.into_iter().zip(a.iter().map(|x| x)).skip(1)\n.collect::<Vec<_>>()",
+                before_skip,
+                "collect",
+            ),
+        ];
+        for (body, construct, name) in cases {
+            let source = format!(
+                "
+                struct Loud(u8);
+                impl Clone for Loud {{ fn clone(&self) -> Loud {{ println!(); Loud(self.0) }} }}
+                #[derive(Clone)]
+                struct Quiet {{ inside: Vec<Quiet>, name: String }}
+                #[derive(Clone)]
+                struct Holder {{ inside: Vec<Holder>, loud: Option<Loud> }}
+                #[derive(Clone)]
+                struct Around<T>(T);
+                fn f<T: Clone>(
+                    a: &[u8], v: Vec<u8>, s: &str, l: &[Loud], h: &[Holder], q: &[Quiet],
+                    o: &[Around<Around<Loud>>], p: &[Around<u8>], k: &[&Loud], t: &[T],
+                ) {{
+                    let mut i = a.iter();
+                    let mut j = a.iter();
+                    let r = &mut j;
+                    let mut c = s.chars();
+                    {body};
+                }}"
+            );
+            let line = source.lines().count() - 1;
+            let name = name.to_string();
+            let reason = Reason::Meaning { construct, name };
+            let found = resolve(&parse(0, &source).unwrap().items.into());
+            assert_eq!(found.err(), Some(Error { line, reason }), "{body}");
+        }
+    }
+
+    #[test]
+    fn when_resolve_with_what_rust_runs_for_every_consumer_alike_then_returns_program() {
+        let cases = [
+            "a.iter().map(|x| x).zip(a)",
+            "a.iter().map(|x| x).enumerate().skip(1).zip(s.bytes().map(|x| x).skip(1))",
+            "l.iter().cloned().zip(l)",
+            "a.iter().map(|x| x).zip(s.chars())",
+            "a.iter().map(|x| x).zip(s.char_indices())",
+            "a.iter().map(|x| x).zip(s.lines())",
+            "a.iter().map(|x| x).zip(s.split_whitespace())",
+            "a.iter().map(|x| x).zip(s.split(','))",
+            "a.iter().map(|x| x).zip(s.split(|x| x == ','))",
+            "a.iter().map(|x| x).zip(a.iter().filter(|x| **x > 1))",
+            "a.iter().map(|x| x).zip(std::env::args())",
+            "v.into_iter().map(|x| x).zip(s.chars())",
+            "s.chars().map(|x| x).zip(v)",
+            "(&mut c).zip(v)",
+            "a.iter().map(|x| x).chain(a).skip(1).zip(v)",
+            "a.iter().map(|x| x).take(1).skip(1).zip(v)",
+            "(&mut i).map(|x| x).skip(1).zip(v)",
+            "a.iter().zip(v.into_iter().map(|x| x))",
+            "a.iter().take(1).zip(a.iter().skip(1).map(|x| x))",
+            "a.iter().skip(1).map(|x| x).take(1)",
+            "a.iter().map(|x| x).take(1).skip(1)",
+            "a.iter().map(|x| x).skip(1).chain(a).take(1)",
+            "v.into_iter().map(|x| x).skip(1).take(1)",
+            "v.into_iter().map(|x| x).skip(1).sum::<u8>()",
+            "v.into_iter().skip(1).map(|x| x).collect::<Vec<_>>()",
+            "a.iter().map(|x| x).skip(1).collect::<Vec<_>>()",
+            "a.iter().cloned().zip(v)",
+            "p.iter().cloned().zip(v)",
+            "q.iter().cloned().zip(p.iter().cloned()).zip(v)",
+            "q.iter().cloned().skip(1).take(1)",
+            "k.iter().cloned().zip(v)",
+        ];
+        for body in cases {
+            let source = format!(
+                "
+                struct Loud(u8);
+                impl Clone for Loud {{ fn clone(&self) -> Loud {{ println!(); Loud(self.0) }} }}
+                #[derive(Clone)]
+                struct Quiet {{ inside: Vec<Quiet>, name: String }}
+                #[derive(Clone)]
+                struct Holder {{ inside: Vec<Holder>, loud: Option<Loud> }}
+                #[derive(Clone)]
+                struct Around<T>(T);
+                fn f<T: Clone>(
+                    a: &[u8], v: Vec<u8>, s: &str, l: &[Loud], h: &[Holder], q: &[Quiet],
+                    o: &[Around<Around<Loud>>], p: &[Around<u8>], k: &[&Loud], t: &[T],
+                ) {{
+                    let mut i = a.iter();
+                    let mut j = a.iter();
+                    let r = &mut j;
+                    let mut c = s.chars();
+                    {body};
+                }}"
+            );
+            let found = resolve(&parse(0, &source).unwrap().items.into());
+            assert_eq!(found.err(), None, "{body}");
         }
     }
 

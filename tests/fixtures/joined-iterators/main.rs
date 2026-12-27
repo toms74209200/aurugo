@@ -17,6 +17,16 @@ fn main() {
     sample::order(&values);
     sample::held(&1, &2, &values);
     sample::ended(&[5, 2, 0], &values);
+    let change = |value: &i32| {
+        println!("change {value}");
+        10 / value
+    };
+    let items = sample::Shelf::new().take(2);
+    sample::asked_by_index(&[5, 2, 0], &[3, 4], change, &items);
+    sample::asked_by_index(&[1], &[1, 5, 2, 3], change, &items);
+    let loud = [2, 5, 0].map(sample::Loud::new);
+    sample::cloned_by_index(&loud, &[1, 2], "ab");
+    sample::in_steps(&[3, 4, 5], &[1, 2, 4, 0]);
     let shelf = sample::Shelf::new();
     println!("{:?} {}", shelf.heaviest(), shelf.rising());
     println!("{} {}", shelf.take(2).len(), shelf.zip("name"));

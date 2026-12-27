@@ -3,8 +3,6 @@ fn paired(a: &[u8], b: &[u8]) -> Vec<(u8, u8)> {
         println!("{x}");
         *x
     });
-    a.iter()
-        .copied()
-        .zip(shown.skip(1))
-        .collect()
+    let both = a.iter().chain(b).copied();
+    both.zip(shown.skip(1)).collect()
 }

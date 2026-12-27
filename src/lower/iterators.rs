@@ -18,6 +18,7 @@ impl Lowering<'_, '_> {
                     AdapterWith::Map => HelperName::MapIter,
                     AdapterWith::Filter => HelperName::FilterIter,
                     AdapterWith::Zip => HelperName::ZipIter,
+                    AdapterWith::ZipIndexed => HelperName::ZipIndexed,
                     AdapterWith::Chain => HelperName::ChainIter,
                     AdapterWith::Skip => HelperName::SkipIter,
                     AdapterWith::Take => HelperName::TakeIter,
@@ -227,6 +228,10 @@ mod tests {
             (
                 "let b: Vec<(&u8, u8)> = v.iter().zip(vec![n]).collect();",
                 "var b []Tuple2[uint8, uint8] = collectIter(zipIter(iterSlice(v), iterSlice([]uint8{n})))",
+            ),
+            (
+                "let b: Vec<(&u8, &u8)> = v.iter().zip(&w[0]).collect();",
+                "var b []Tuple2[uint8, uint8] = collectIter(zipIndexed(iterSlice(v), iterSlice(w[0])))",
             ),
             (
                 "let b: Vec<((char, usize), &u8)> = s.chars().zip(vec![1]).zip(&w[0]).collect();",
@@ -529,7 +534,7 @@ mod tests {
                 true,
             ),
             (
-                "let mut a = v.iter().map(|b| b + *r).skip(1).take(1).enumerate(); r = o; a.next();",
+                "let mut a = v.iter().map(|b| b + *r).take(1).skip(1).enumerate(); r = o; a.next();",
                 true,
             ),
             (

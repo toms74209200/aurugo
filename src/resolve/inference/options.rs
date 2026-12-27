@@ -33,7 +33,7 @@ impl<'a> Inference<'a> {
         message: Option<&syntax::Expr>,
     ) -> Result<Kind<Inferred, Unknown>, Error> {
         let (derived, shown) = (Derived::Debug, Inferred::Value(shown));
-        self.required(Obligation {
+        self.obligations.push(Obligation {
             line,
             derived,
             ty: shown,
@@ -137,7 +137,7 @@ impl<'a> Inference<'a> {
             }
             ("cloned", [], Inferred::Reference(to)) => {
                 let (derived, ty) = (Derived::Clone, Inferred::Value(Value::Open(to)));
-                self.required(Obligation { line, derived, ty });
+                self.obligations.push(Obligation { line, derived, ty });
                 (Returned::OptionOf(ty), Kind::Clone(receiver))
             }
             ("map", [change], _) => {

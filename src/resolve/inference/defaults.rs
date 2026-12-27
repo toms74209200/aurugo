@@ -7,7 +7,6 @@ use crate::program::{
     TypeId,
 };
 use crate::resolve::generics::LibraryTrait;
-use crate::resolve::inference::effects::Act;
 use crate::resolve::inference::{Inference, OpenExpr};
 use crate::resolve::unknowns::Inferred;
 use crate::resolve::{Belonging, DeclaredFunction, Inside, Items};
@@ -20,7 +19,6 @@ pub(super) struct Defaulted {
 impl Inference<'_> {
     pub(super) fn default(&mut self, line: usize, ty: Inferred) -> OpenExpr {
         let kind = Kind::Default(DefaultId(self.defaults.len()));
-        self.acts.push(Act::Library(LibraryTrait::Default, ty));
         self.defaults.push(Defaulted { line, ty });
         Expr { ty, kind }
     }

@@ -20,7 +20,7 @@ pub(super) struct BoundedParameter {
     pub(super) constraint: Constraint,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) enum LibraryTrait {
     Calculated,
     Clone,
@@ -551,6 +551,31 @@ impl Context<'_> {
         match is_plain {
             true => inside.find_map(|ty| self.part_that_shares(ty)),
             false => Some(self.name(ty)),
+        }
+    }
+
+    pub(super) fn is_cloned_by_hand(self, ty: &Type) -> bool {
+        let mut cloned = self.cloned_inside(HashSet::new(), ty).into_iter();
+        cloned.any(|TypeId(id)| {
+            let by_hand = &self.declarations[id].by_hand;
+            by_hand.contains_key(&LibraryTrait::Clone)
+        })
+    }
+
+    fn cloned_inside(self, known: HashSet<TypeId>, ty: &Type) -> HashSet<TypeId> {
+        let inside = match ty {
+            Type::Reference(_) => return known,
+            Type::Parameter(_) => return (0..self.declarations.len()).map(TypeId).collect(),
+            ty => ty.inside_of().into_iter(),
+        };
+        let mut known = inside.fold(known, |known, ty| self.cloned_inside(known, ty));
+        match ty {
+            Type::Defined(id, _) if known.insert(*id) => {
+                let fields = self.declarations[id.0].fields().into_iter();
+                let given = fields.map(|field| field.ty.given(&|_| Type::Unit));
+                given.fold(known, |known, ty| self.cloned_inside(known, &ty))
+            }
+            _ => known,
         }
     }
 

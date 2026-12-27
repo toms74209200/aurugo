@@ -997,6 +997,7 @@ pub(crate) enum AdapterWith {
     Map,
     Filter,
     Zip,
+    ZipIndexed,
     Chain,
     Skip,
     Take,

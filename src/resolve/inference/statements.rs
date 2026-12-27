@@ -12,10 +12,8 @@ use crate::program::{
 };
 use crate::resolve::constants::values::Initializer;
 use crate::resolve::constants::{DeclaredConstant, Initialized};
-use crate::resolve::effects::Cause;
 use crate::resolve::inference::closures::Due;
 use crate::resolve::inference::conditions::Tested;
-use crate::resolve::inference::effects::Act;
 use crate::resolve::inference::matching::{Matched, Whole, in_order};
 use crate::resolve::inference::references::OpenPlace;
 use crate::resolve::inference::unsettled::Unsettled;
@@ -23,6 +21,7 @@ use crate::resolve::inference::{
     Body, ByPath, Inference, Itself, MethodOf, OpenExpr, OpenField, Written, common, positions,
 };
 use crate::resolve::names::{BlockNames, LibraryFunction};
+use crate::resolve::unknowns::Way;
 use crate::resolve::unknowns::{Inferred, Unknown, Value};
 use crate::resolve::{CalledFunction, Types, written_tuple};
 use crate::syntax;
@@ -982,14 +981,13 @@ impl<'a> Inference<'a> {
             ByPath::Library(function) => match (function, arguments) {
                 (LibraryFunction::Arguments, []) => {
                     let text = Inferred::Value(Value::String);
-                    let ty = self.unknowns.iterator(line, text, &[]);
+                    let ty = self.unknowns.iterator(line, text, &[], Way::Stepped.into());
                     let kind = Kind::Arguments;
                     Ok(Expr { ty, kind }.into())
                 }
                 (LibraryFunction::Exit, [status]) => {
                     let i32 = Value::Integer(Integer::I32);
                     let status = self.typed(status, Inferred::Value(i32))?;
-                    self.acts.push(Act::Caused(Cause::Outside));
                     Ok(Evaluated {
                         statements: vec![Statement::Exit(status)],
                         end: End::Never,
@@ -1179,7 +1177,6 @@ impl<'a> Inference<'a> {
             }) => {
                 let message = self.message(message)?;
                 let (stream, ending) = (*stream, *ending);
-                self.acts.push(Act::Caused(Cause::Outside));
                 let print = Statement::Print {
                     stream,
                     ending,

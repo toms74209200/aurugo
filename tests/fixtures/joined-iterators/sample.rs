@@ -283,13 +283,115 @@ pub fn held<'a>(mut from: &'a i32, other: &'a i32, values: &[i32]) {
 }
 
 pub fn ended(divisors: &[i32], values: &[i32]) {
-    let few = values.iter().copied().take(1);
-    let first = divisors.iter().map(|value| 100 / value).zip(few);
-    let pairs = values.iter().map(|value| (*value, *value));
-    let all: Vec<(i32, i32)> = first.chain(pairs).collect();
+    let first = divisors.iter().map(|value| 100 / value).zip(&values[..2]);
+    let pairs = values.iter().map(|value| (*value, value));
+    let all: Vec<(i32, &i32)> = first.chain(pairs).collect();
     println!("{all:?}");
-    let mut past = values.iter().skip(4).chain(values.iter().skip(usize::MAX)).skip(3);
+    let mut past = values
+        .iter()
+        .skip(4)
+        .chain(values.iter().skip(usize::MAX))
+        .skip(3);
     println!("{:?} {:?}", past.next(), past.next());
+}
+
+fn asked_in_step(values: &[i32], divisors: &[i32], text: &str, change: impl Fn(&i32) -> i32) {
+    let shares: i32 = divisors
+        .iter()
+        .map(|value| 100 / traced("left", *value))
+        .zip(values.iter().take(2).filter(|value| **value > 0))
+        .map(|(a, b)| a * b)
+        .sum();
+    println!("{shares}");
+    for (c, value) in text
+        .chars()
+        .filter(|c| traced("char", *c as i32) != 32)
+        .zip(values.to_vec())
+    {
+        println!("{c} {value}");
+    }
+    let mut words = text.split(' ');
+    let pairs: Vec<(&str, i32)> = (&mut words).zip(values.iter().map(change)).collect();
+    println!("{pairs:?} {:?}", words.next());
+}
+
+pub fn asked_by_index(
+    divisors: &[i32],
+    values: &[i32],
+    change: impl Fn(&i32) -> i32 + Copy,
+    items: &[Item],
+) {
+    let share = |value: &i32| 100 / traced("share", *value);
+    let sum: i32 = divisors
+        .iter()
+        .map(share)
+        .zip(values)
+        .map(|(a, b)| a + b)
+        .sum();
+    println!("{sum}");
+    let all: Vec<(&i32, i32)> = values.iter().zip(divisors.iter().map(share)).collect();
+    println!("{all:?}");
+    for (a, b) in divisors.iter().map(share).zip(values.iter().map(change)) {
+        println!("{a} {b}");
+    }
+    let mut calls = 0;
+    let counted = values.iter().map(|value| {
+        calls += value;
+        calls
+    });
+    let numbered: Vec<((usize, i32), &Item)> = counted.enumerate().zip(items).collect();
+    println!("{numbered:?} {calls}");
+    let mut pairs = divisors
+        .iter()
+        .map(share)
+        .zip(values.iter().map(change).skip(1));
+    println!("{:?} {:?} {:?}", pairs.next(), pairs.next(), pairs.next());
+    let past = values.iter().map(change).skip(9);
+    let none: Vec<(i32, i32)> = values.iter().map(change).skip(1).zip(past).collect();
+    println!("{none:?}");
+    let mut late = values.iter().map(change).skip(1);
+    println!("{:?}", late.next());
+    let inner = values
+        .iter()
+        .map(change)
+        .enumerate()
+        .skip(1)
+        .zip("ab".bytes().map(|b| b + 1));
+    for (i, (value, ((at, inside), byte))) in late.zip(inner).enumerate() {
+        println!("{i} {value} {at} {inside} {byte}");
+    }
+}
+
+pub struct Loud(i32);
+
+impl Loud {
+    pub fn new(value: i32) -> Loud {
+        Loud(value)
+    }
+}
+
+impl Clone for Loud {
+    fn clone(&self) -> Loud {
+        Loud(100 / traced("clone", self.0))
+    }
+}
+
+pub fn cloned_by_index(all: &[Loud], values: &[i32], text: &str) {
+    for (own, value) in all.iter().cloned().zip(values) {
+        println!("{} {value}", own.0);
+    }
+    for (c, own) in text.chars().zip(all.iter().cloned()) {
+        println!("{c} {}", own.0);
+    }
+    for (value, own) in values.to_vec().into_iter().zip(all.iter().cloned()) {
+        println!("{value} {}", own.0);
+    }
+}
+
+pub fn in_steps(values: &[i32], divisors: &[i32]) {
+    asked_in_step(values, divisors, "a bc d e f", |value| {
+        10 / traced("change", *value)
+    });
 }
 
 pub struct Shelf {

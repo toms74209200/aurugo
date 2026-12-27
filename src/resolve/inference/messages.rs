@@ -116,7 +116,7 @@ impl Inference<'_> {
                 }
                 Presentation::Debug { .. } => {
                     let derived = Derived::Debug;
-                    self.required(Obligation { line, derived, ty });
+                    self.obligations.push(Obligation { line, derived, ty });
                 }
             }
             if let Some(Width::Argument(id)) = padding.as_ref().map(|padding| padding.width) {

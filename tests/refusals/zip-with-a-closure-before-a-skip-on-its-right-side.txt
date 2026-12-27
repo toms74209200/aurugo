@@ -1,0 +1,1 @@
+line 7: unsupported: closure before a skip on the right side of a zip over `chain`

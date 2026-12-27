@@ -3,7 +3,6 @@ mod chars;
 mod closures;
 mod conditions;
 mod defaults;
-mod effects;
 mod fitting;
 mod floats;
 mod integers;
@@ -41,12 +40,11 @@ use crate::program::{
 use crate::resolve::capacities::Uses;
 use crate::resolve::constants::DeclaredConstant;
 use crate::resolve::constants::values::Values;
-use crate::resolve::effects::Cause;
 use crate::resolve::generics::{BoundedParameter, Context, Instance, LibraryTrait, Node, Of};
 use crate::resolve::inference::closures::{Captured, Due, Replaced};
 use crate::resolve::inference::defaults::Defaulted;
-use crate::resolve::inference::effects::{Act, Ran, RunByZip, Zipped};
 use crate::resolve::inference::fitting::{Fit, OpenNumbers};
+use crate::resolve::inference::iterators::CloneRun;
 use crate::resolve::inference::matching::{FloatTest, Repeats};
 use crate::resolve::inference::postponed::{Assumed, Calculation, Compared, Comparison, Postponed};
 use crate::resolve::inference::references::{Bound, dereference, unboxed};
@@ -56,8 +54,8 @@ use crate::resolve::names::{
     BlockNames, FreeConstant, FreeFunction, LibraryFunction, NamedItem, Namespace, Scope,
 };
 use crate::resolve::unknowns::{
-    Demand, FunctionSlots, Identity, Inferred, Mismatch, Origin, Slot, Slots, TupleSlots, Unknown,
-    Unknowns, Unsolved, Value, Within,
+    Demand, FunctionSlots, Inferred, Mismatch, Origin, Slot, Slots, TupleSlots, Unknown, Unknowns,
+    Unsolved, Value, Within,
 };
 use crate::resolve::{
     Associated, Belonging, CalledFunction, Conversion, Declaration, DeclaredFunction, Field,
@@ -151,8 +149,6 @@ pub(crate) struct Resolved<'a, Build> {
     pub(super) constants: Vec<(NamedConstant, usize)>,
     pub(super) by_hand: Option<Derived>,
     pub(super) uses: Uses,
-    pub(super) causes: Vec<Cause>,
-    pub(super) zips: Vec<RunByZip>,
 }
 
 pub(super) struct Mentioned {
@@ -292,9 +288,7 @@ struct Inference<'a> {
     float_tests_of_matches: Vec<Vec<FloatTest>>,
     visible: Vec<LocalId>,
     unknowns: Unknowns<'a>,
-    acts: Vec<Act>,
-    ran: HashMap<Identity, Ran>,
-    zips: Vec<Zipped>,
+    clones_run: Vec<CloneRun>,
     obligations: Vec<Obligation>,
     casts: Vec<Cast>,
     defaults: Vec<Defaulted>,
@@ -455,9 +449,7 @@ pub(super) fn function<'a>(
         float_tests_of_matches: Vec::new(),
         visible,
         unknowns,
-        acts: Vec::new(),
-        ran: HashMap::new(),
-        zips: Vec::new(),
+        clones_run: Vec::new(),
         obligations: Vec::new(),
         casts: Vec::new(),
         defaults: Vec::new(),
@@ -468,7 +460,6 @@ pub(super) fn function<'a>(
         due: result.map_or(Due::Nothing, Due::Value),
         loops: Vec::new(),
     };
-    let started = inference.acts.len();
     let sources = match body {
         Body::Function { parameters, .. } => parameters,
         Body::Value(_) => &[],
@@ -478,9 +469,6 @@ pub(super) fn function<'a>(
         let declared = inference
             .unknowns
             .declared(pattern.line, ty, Within::Function);
-        let passed = inference.unknowns.functions_run_by(declared).into_iter();
-        let passed = passed.map(|function| (function, Ran::PassedIn));
-        inference.ran.extend(passed);
         inference.parameter(pattern, declared)
     });
     let parameters: Vec<_> = parameters.collect::<Result<_, _>>()?;
@@ -550,6 +538,12 @@ pub(super) fn function<'a>(
     if let Some(refused) = refused.or_else(|| inference.refused_zero(&solution)) {
         return Err(refused);
     }
+    for CloneRun { cloned, refused } in std::mem::take(&mut inference.clones_run) {
+        let cloned = solution.ty(Inferred::Value(Value::Open(cloned)));
+        if context.is_cloned_by_hand(&cloned) {
+            return Err(refused);
+        }
+    }
     let defaults = inference.defaults.iter().map(|Defaulted { line, ty }| {
         items.default(solution.ty(*ty), &[]).map_err(|without| {
             let construct = "default of";
@@ -586,8 +580,6 @@ pub(super) fn function<'a>(
         ty => solution.ty(ty),
     };
     let copies = inference.copies()?;
-    let causes = inference.causes_during(&solution, started..inference.acts.len());
-    let zips = inference.run_by_zips(&solution)?;
     let read_in_copies = copies
         .iter()
         .filter(|(_, usage)| *usage == Usage::Read)
@@ -730,8 +722,6 @@ pub(super) fn function<'a>(
         constants: inference.constants,
         by_hand,
         uses,
-        causes,
-        zips,
     })
 }
 
@@ -1020,10 +1010,7 @@ impl<'a> Inference<'a> {
         let (declared, owner) = match target {
             CalledFunction::OfTrait(_) if !called.arguments.is_empty() => return misfit(),
             CalledFunction::OfTrait(method) => {
-                let name = &method.header.name;
-                self.acts
-                    .push(Act::Caused(Cause::MethodOfTrait(name.clone())));
-                return Ok((Within::Function, Invoked::Plain(name.clone())));
+                return Ok((Within::Function, Invoked::Plain(method.header.name.clone())));
             }
             CalledFunction::Function(declared) => (declared, None),
             CalledFunction::Associated(associated) => {
@@ -1034,7 +1021,6 @@ impl<'a> Inference<'a> {
             id: function,
             header: declared,
         } = declared;
-        self.acts.push(Act::Caused(Cause::Function(*function)));
         let of_function = Of::Function(*function);
         let slots = self
             .unknowns
@@ -1221,10 +1207,6 @@ impl<'a> Inference<'a> {
         };
         let right = self.unsettled(right, expected)?;
         let right = self.as_shared(line_of_right, right);
-        if let Compared::Equality = by {
-            self.acts
-                .push(Act::Library(LibraryTrait::PartialEq, left.ty));
-        }
         self.asked(Postponed::Comparison(Comparison {
             line,
             line_of_right,
@@ -1483,9 +1465,7 @@ impl<'a> Inference<'a> {
             }
             _ => return None,
         };
-        let function = &conversion.function;
-        self.acts.push(Act::Caused(Cause::Function(function.id)));
-        Some(function.header.name.clone())
+        Some(conversion.function.header.name.clone())
     }
 
     fn open_float(&mut self, line: usize, suffix: Option<&String>) -> Result<Value, Error> {
@@ -2267,7 +2247,7 @@ impl<'a> Inference<'a> {
                         let value = Box::new(self.typed(value, ty)?);
                         let count = Inferred::Value(Value::USIZE);
                         let count = Box::new(self.typed(written_count, count)?);
-                        self.required(Obligation {
+                        self.obligations.push(Obligation {
                             line,
                             derived: Derived::Clone,
                             ty,

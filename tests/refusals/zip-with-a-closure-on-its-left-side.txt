@@ -1,0 +1,1 @@
+line 5: unsupported: closure on the left side of a zip over `into_iter`

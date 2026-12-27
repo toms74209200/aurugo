@@ -416,6 +416,8 @@ names_of_go!(
         FilterIter "filterIter",
         EnumerateIter "enumerateIter",
         ZipIter "zipIter",
+        ZipIndexed "zipIndexed",
+        LenOf "lenOf",
         ChainIter "chainIter",
         SkipIter "skipIter",
         TakeIter "takeIter",
@@ -617,6 +619,8 @@ impl HelperName {
             | HelperName::FilterIter
             | HelperName::EnumerateIter
             | HelperName::ZipIter
+            | HelperName::ZipIndexed
+            | HelperName::LenOf
             | HelperName::ChainIter
             | HelperName::SkipIter
             | HelperName::TakeIter
@@ -648,6 +652,7 @@ impl HelperName {
                 HelperName::FormatFloat,
                 HelperName::FormatDecimals,
             ],
+            HelperName::ZipIndexed => &[HelperName::LenOf],
             HelperName::DebugChar | HelperName::DebugString => {
                 &[HelperName::DebugFormat, HelperName::EscapeChar]
             }
@@ -828,6 +833,7 @@ impl HelperName {
             | HelperName::FilterIter
             | HelperName::EnumerateIter
             | HelperName::ZipIter
+            | HelperName::LenOf
             | HelperName::ChainIter
             | HelperName::SkipIter
             | HelperName::TakeIter

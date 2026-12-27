@@ -25,6 +25,15 @@ func main() {
 	one, two := int32(1), int32(2)
 	sample.Held(one, two, values)
 	sample.Ended([]int32{5, 2, 0}, values)
+	change := func(value int32) int32 {
+		fmt.Println("change", value)
+		return 10 / value
+	}
+	sample.AskedByIndex([]int32{5, 2, 0}, []int32{3, 4}, change, shelf.Take(2))
+	sample.AskedByIndex([]int32{1}, []int32{1, 5, 2, 3}, change, shelf.Take(2))
+	loud := []sample.Loud{sample.LoudNew(2), sample.LoudNew(5), sample.LoudNew(0)}
+	sample.ClonedByIndex(loud, []int32{1, 2}, "ab")
+	sample.InSteps([]int32{3, 4, 5}, []int32{1, 2, 4, 0})
 	heaviest, _ := shelf.Heaviest().Get()
 	fmt.Printf("Some(%d) %d\n", heaviest, shelf.Rising())
 	fmt.Println(len(shelf.Take(2)), shelf.Zip("name"))
