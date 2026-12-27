@@ -115,23 +115,33 @@ impl AfterEnd {
     }
 
     pub(crate) fn refused_by(self, method: &str) -> Option<&'static str> {
-        match (self, method) {
-            (AfterEnd::Unequal, "next") => {
-                Some("skip or take over map_while that is asked after its end by")
-            }
-            (AfterEnd::Shortened, "filter_map" | "skip_while") => Some("take over a zip before"),
-            _ => None,
+        match self {
+            AfterEnd::Unequal => (method == "next")
+                .then_some("skip or take over map_while that is asked after its end by"),
+            AfterEnd::Shortened => ["filter_map", "skip_while"]
+                .contains(&method)
+                .then_some("take over a zip before"),
+            AfterEnd::Unheard
+            | AfterEnd::Silent
+            | AfterEnd::Runs
+            | AfterEnd::Goes
+            | AfterEnd::Numbered
+            | AfterEnd::Counted => None,
         }
     }
 
     pub(crate) fn refused_when_borrowed_by(self, method: &str) -> Option<&'static str> {
-        match (self, method) {
-            (AfterEnd::Unequal, _) => Some("&mut of a skip or take over map_while before"),
-            (AfterEnd::Numbered | AfterEnd::Counted, "next" | "collect" | "for") => None,
-            (AfterEnd::Numbered | AfterEnd::Counted, _) => {
-                Some("&mut of a take or enumerate over map_while before")
+        match self {
+            AfterEnd::Unequal => Some("&mut of a skip or take over map_while before"),
+            AfterEnd::Numbered | AfterEnd::Counted => {
+                let is_asked_in_steps = ["next", "collect", "for"].contains(&method);
+                (!is_asked_in_steps).then_some("&mut of a take or enumerate over map_while before")
             }
-            _ => self.refused_by(method),
+            AfterEnd::Unheard
+            | AfterEnd::Silent
+            | AfterEnd::Runs
+            | AfterEnd::Shortened
+            | AfterEnd::Goes => self.refused_by(method),
         }
     }
 }
