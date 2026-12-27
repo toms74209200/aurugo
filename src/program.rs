@@ -14,8 +14,8 @@ use crate::method::Method;
 use crate::modules::ModuleId;
 use crate::names::ExportedName;
 use crate::primitive::{
-    Ability, Arithmetic, Derived, Ending, Extreme, Float, Integer, Limit, Operator, Padding,
-    Presentation, Range, Sign, Stream, Units, Width,
+    Ability, Arithmetic, Counting, Derived, Ending, Extreme, Float, Integer, Limit, Operator,
+    Padding, Presentation, Range, Sign, Stream, Units, Width,
 };
 
 #[derive(Debug, PartialEq)]
@@ -1151,6 +1151,7 @@ pub(crate) enum LoopForm<T, I = Integer> {
     While(Box<AtLeastOne<Condition<T, I>>>),
     For {
         variable: Option<LocalId>,
+        counting: Counting,
         start: Box<Expr<T, I>>,
         limit: Limit,
         end: Box<Expr<T, I>>,
@@ -2017,11 +2018,13 @@ impl<T, I> LoopForm<T, I> {
             }
             LoopForm::For {
                 variable,
+                counting,
                 start,
                 limit,
                 end,
             } => LoopForm::For {
                 variable,
+                counting,
                 start: Box::new(start.map(ty, integer, read)),
                 limit,
                 end: Box::new(end.map(ty, integer, read)),

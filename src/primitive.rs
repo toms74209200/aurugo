@@ -75,6 +75,16 @@ impl Integer {
             Sign::Negative => self.is_signed() && magnitude <= largest + 1,
         }
     }
+
+    pub(crate) fn goes_on_after(self, sign: Sign, magnitude: u128, counting: Counting) -> bool {
+        let largest = self.largest_on_every_platform();
+        match (counting, sign) {
+            (Counting::Up, Sign::Positive) => magnitude < largest,
+            (Counting::Up, Sign::Negative) => true,
+            (Counting::Down, Sign::Positive) => self.is_signed() || magnitude > 0,
+            (Counting::Down, Sign::Negative) => magnitude <= largest,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -114,6 +124,12 @@ pub(crate) enum Derived {
 pub(crate) enum Limit {
     Excluded,
     Included,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum Counting {
+    Up,
+    Down,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -382,6 +398,32 @@ mod tests {
         for (integer, sign, magnitude, expected) in cases {
             let is_held = integer.holds(sign, magnitude);
             assert_eq!(is_held, expected, "{integer:?} {sign:?} {magnitude}");
+        }
+    }
+
+    #[test]
+    fn when_goes_on_after_with_number_then_returns_whether_every_platform_has_the_next_one() {
+        let cases = [
+            (Integer::U8, Sign::Positive, 254, [true, true]),
+            (Integer::U8, Sign::Positive, 255, [false, true]),
+            (Integer::U8, Sign::Positive, 1, [true, true]),
+            (Integer::U8, Sign::Positive, 0, [true, false]),
+            (Integer::I8, Sign::Positive, 127, [false, true]),
+            (Integer::I8, Sign::Positive, 0, [true, true]),
+            (Integer::I8, Sign::Negative, 127, [true, true]),
+            (Integer::I8, Sign::Negative, 128, [true, false]),
+            (
+                Integer::Usize,
+                Sign::Positive,
+                u32::MAX.into(),
+                [false, true],
+            ),
+            (Integer::Isize, Sign::Negative, 1 << 31, [true, false]),
+        ];
+        for (integer, sign, magnitude, expected) in cases {
+            let goes_on = [Counting::Up, Counting::Down]
+                .map(|counting| integer.goes_on_after(sign, magnitude, counting));
+            assert_eq!(goes_on, expected, "{integer:?} {sign:?} {magnitude}");
         }
     }
 
