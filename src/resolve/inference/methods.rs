@@ -172,6 +172,14 @@ impl<'a> Inference<'a> {
                 Ok(borrowed.into())
             });
         }
+        if let (Value::Iterator(..), "by_ref", [], []) =
+            (steps.value, name, written_types, arguments)
+        {
+            let iterator = self.innermost(receiver.itself());
+            return self.on(line, iterator, |inference, iterator| {
+                Ok(inference.borrow((line, name), iterator)?.into())
+            });
+        }
         let written = self.method_by_name(line, &steps, name)?;
         let character = match self.unknowns.found(Inferred::Value(steps.value)) {
             Inferred::Value(Value::Char) => Some(CharOrByte::Char),

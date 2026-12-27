@@ -648,6 +648,7 @@ mod tests {
             ("v.iter()\n.map::<u8, u8>(|a| *a);", of_iterator, "map"),
             ("v.iter()\n.next(1);", of_iterator, "next"),
             ("v.iter()\n.filter_map();", of_iterator, "filter_map"),
+            ("v.iter()\n.by_ref(1);", of_iterator, "by_ref"),
             ("v.iter()\n.inspect::<u8>(|a| {});", of_iterator, "inspect"),
             (
                 "v.iter()\n.filter_map(|a| Some(v.iter()));",

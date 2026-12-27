@@ -327,6 +327,44 @@ mod tests {
     }
 
     #[test]
+    fn when_lower_with_by_ref_then_returns_what_a_mutable_reference_gives() {
+        let cases = [
+            (
+                "let a: Vec<u8> = REF.take(1).collect();",
+                "var a []uint8 = collectIter(takeIter(i, 1))",
+            ),
+            (
+                "let a = REF; a.next();",
+                "var a *Iterator[uint8] = &i\nIterator[uint8](*a).Next()",
+            ),
+            (
+                "for a in REF { n = a; }",
+                "for a := range valuesOf(i) {\nn = a\n}",
+            ),
+            (
+                "let a: u8 = v.iter().copied().chain(REF).sum();",
+                "var a uint8 = sumIter(chainIter(iterSlice(v), i))",
+            ),
+            ("REF.next();", "i.Next()"),
+        ];
+        for (body, expected) in cases {
+            for reference in ["i.by_ref()", "(&mut i)", "i.by_ref().by_ref()"] {
+                let body = body.replace("REF", reference);
+                let source = format!(
+                    "fn f(v: Vec<u8>, mut n: u8) {{ let mut i = v.iter().copied(); {body} }}"
+                );
+                let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
+                let package = format!("p{}", RandomState::new().hash_one("package"));
+                let package = PackageName::Library(package.parse().unwrap());
+                let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
+                let lines: Vec<&str> = file.lines().map(str::trim).collect();
+                let expected = format!("\nvar i Iterator[uint8] = iterSlice(v)\n{expected}\n");
+                assert!(lines.join("\n").contains(&expected), "{body}: {file}");
+            }
+        }
+    }
+
+    #[test]
     fn when_lower_with_loop_over_elements_with_their_numbers_then_returns_a_range_over_both() {
         let cases = [
             (
