@@ -350,6 +350,19 @@ mod tests {
                 None,
             ),
             ("w.take(2)", "v.iter().chain(&mut i)\n.next();", None),
+            ("w.take(2)", "i.by_ref().copied()\n.next();", None),
+            ("w.take(2)", "i.by_ref().enumerate()\n.next();", None),
+            ("w.take(2)", "i.by_ref().take(1)\n.next();", None),
+            (
+                "w.take(2).map(|x| Some(x))",
+                "i.by_ref().flatten()\n.next();",
+                None,
+            ),
+            (
+                "w.take(2)",
+                "let mut b = i.by_ref().flat_map(|x| Some(x)); (&mut b)\n.sum::<u8>();",
+                Some((counting, "sum")),
+            ),
             (
                 "z.take(2)",
                 "for a in i.by_ref().take_while(|x| true).inspect(|x| {})\n{}",
