@@ -895,6 +895,14 @@ mod tests {
                 true,
             ),
             ("let a = v.iter().map(|b| b + *r); r = o; a.last();", true),
+            (
+                "v.iter().map(|b| b + *r).for_each({ r = o; |b| {} });",
+                true,
+            ),
+            (
+                "v.iter().map(|b| b + *r).fold({ r = o; 1 }, |a, b| a);",
+                true,
+            ),
             ("let a = |b: &u8| *b > *r; r = o; v.iter().any(a);", true),
             (
                 "let a = |b: u8, c: &u8| b + *r; r = o; v.iter().fold(1, a);",

@@ -2467,6 +2467,10 @@ mod tests {
                 "fn f(a: Vec<u8>) { a.iter().sum::<u8>(); }",
                 vec![Shared::Integer, option, iterator, iter_slice, sum_iter],
             ),
+            ("fn f(a: Vec<u8>) { a.iter().any(|b| (*b, true).1); }", {
+                let any_iter = Shared::Helper(HelperName::AnyIter);
+                vec![option, iterator, pair, iter_slice, any_iter]
+            }),
             (
                 "fn f(a: (Vec<u8>, ())) { a.clone(); }",
                 vec![pair, clone_pair, Shared::Helper(HelperName::Itself)],
