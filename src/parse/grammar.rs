@@ -23,9 +23,9 @@ use crate::syntax::{
     Capture, Capturing, Closure, ClosureParameter, Condition, Constant, Content, Definition,
     Elements, Expr, Field, FieldPatterns, Fields, File, Float, Function, FunctionType, Generics,
     Implementation, Imported, Init, Kind, Let, Listed, Literal, LoopForm, Macro, Matched, Message,
-    Module, ModuleBody, Name, NamedType, Number, Object, Over, Parameter, ParameterType, Path,
-    PathOwner, Pattern, PatternForm, Piece, QualifiedName, RangeEnd, Receiver, Segment, Signature,
-    Statement, Trait, Type, Use, Variant, VariantForm, Visibility, Visible,
+    Module, ModuleBody, Name, NamedType, Number, Object, Parameter, ParameterType, Path, PathOwner,
+    Pattern, PatternForm, Piece, QualifiedName, RangeEnd, Receiver, Segment, Signature, Statement,
+    Trait, Type, Use, Variant, VariantForm, Visibility, Visible,
 };
 
 enum Item {
@@ -1175,19 +1175,7 @@ fn with_block(input: Input<'_>) -> Parsed<'_, Kind> {
 fn looping(input: Input<'_>) -> Parsed<'_, Kind> {
     let label = sequence((label, symbol(":")), |(label, ())| label);
     let conditions = map(nested(conditions_before_block), Box::new);
-    let bound = map(nested(level(operators, operand_before_block)), Box::new);
-    let limit = either((
-        map(symbol(".."), |()| Limit::Excluded),
-        map(symbol("..="), |()| Limit::Included),
-    ));
-    let has_end = ahead(token("the end of the range", |next| {
-        (next.text != "{").then_some(())
-    }));
-    let rest = sequence((limit, has_end, &bound), |(limit, (), end)| (limit, end));
-    let over = sequence((&bound, optional(rest)), |(start, rest)| match rest {
-        Some((limit, end)) => Over::Range { start, limit, end },
-        None => Over::Items(start),
-    });
+    let over = map(nested(expr_before_block), Box::new);
     let form = either((
         map(keyword("loop"), |()| LoopForm::Endless),
         sequence((keyword("while"), conditions), |(_, conditions)| {
@@ -1597,16 +1585,32 @@ fn conditions_before_block(input: Input<'_>) -> Parsed<'_, Conditions> {
 }
 
 fn expr(input: Input<'_>) -> Parsed<'_, Expr> {
-    level(assignment, operand)(input)
+    continued(operand, |first| assignment(first, operand, end_of_range))(input)
 }
 
 fn expr_after(first: Parsed<'_, Expr>) -> Parsed<'_, Expr> {
     let first = extended(first, many(step_after_value), member);
-    assignment(first, operand)
+    assignment(first, operand, end_of_range)
 }
 
 fn expr_before_block(input: Input<'_>) -> Parsed<'_, Expr> {
-    level(assignment, operand_before_block)(input)
+    let next = operand_before_block;
+    continued(next, |first| {
+        assignment(first, next, end_of_range_before_block)
+    })(input)
+}
+
+fn end_of_range(input: Input<'_>) -> Parsed<'_, Expr> {
+    expecting("the end of the range", level(operators, operand))(input)
+}
+
+fn end_of_range_before_block(input: Input<'_>) -> Parsed<'_, Expr> {
+    let is_there = ahead(token("the end of the range", |next| {
+        (next.text != "{").then_some(())
+    }));
+    let end = level(operators, operand_before_block);
+    let end = sequence((is_there, end), |((), end)| end);
+    expecting("the end of the range", end)(input)
 }
 
 type Rule<T> = for<'a> fn(Input<'a>) -> Parsed<'a, T>;
@@ -1619,11 +1623,16 @@ fn level<'a>(
 }
 
 fn operand(input: Input<'_>) -> Parsed<'_, Expr> {
-    unary(named, operand, input)
+    unary(named, operand, expr, input)
 }
 
 fn operand_before_block(input: Input<'_>) -> Parsed<'_, Expr> {
-    unary(named_before_block, operand_before_block, input)
+    unary(
+        named_before_block,
+        operand_before_block,
+        expr_before_block,
+        input,
+    )
 }
 
 fn named(input: Input<'_>) -> Parsed<'_, Kind> {
@@ -1903,7 +1912,21 @@ impl From<Name> for Segment {
     }
 }
 
-fn assignment(first: Parsed<'_, Expr>, next: Rule<Expr>) -> Parsed<'_, Expr> {
+fn range<'a>(first: Parsed<'a, Expr>, next: Rule<Expr>, end: Rule<Expr>) -> Parsed<'a, Expr> {
+    let limit = either((
+        map(symbol(".."), |()| Limit::Excluded),
+        map(symbol("..="), |()| Limit::Included),
+    ));
+    let rest = optional(sequence((limit, end), identity));
+    extended(operators(first, next), rest, |start, (limit, end)| {
+        let line = start.line;
+        let [start, end] = [start, end].map(Box::new);
+        let kind = Kind::Range { start, limit, end };
+        Expr { line, kind }
+    })
+}
+
+fn assignment<'a>(first: Parsed<'a, Expr>, next: Rule<Expr>, end: Rule<Expr>) -> Parsed<'a, Expr> {
     let of_bits = |operator| move |()| Some(Arithmetic::Bitwise(operator));
     let of_bits = either((
         map(symbol("&="), of_bits(Bitwise::And)),
@@ -1928,9 +1951,10 @@ fn assignment(first: Parsed<'_, Expr>, next: Rule<Expr>) -> Parsed<'_, Expr> {
         }),
     ));
     let assigning = either((map(symbol("="), |()| None), of_numbers, of_bits, of_shifts));
-    let value = nested(level(assignment, next));
+    let value = continued(next, |first| assignment(first, next, end));
+    let value = nested(value);
     extended(
-        operators(first, next),
+        range(first, next, end),
         optional(sequence((assigning, value), identity)),
         |place, (operator, value)| {
             let line = place.line;
@@ -2066,10 +2090,15 @@ fn operators(first: Parsed<'_, Expr>, next: Rule<Expr>) -> Parsed<'_, Expr> {
     extended(conjunction(first, next), steps, binary)
 }
 
-fn unary(named: Rule<Kind>, operand: Rule<Expr>, input: Input<'_>) -> Parsed<'_, Expr> {
+fn unary(
+    named: Rule<Kind>,
+    operand: Rule<Expr>,
+    whole: Rule<Expr>,
+    input: Input<'_>,
+) -> Parsed<'_, Expr> {
     let after = || nested(operand);
     let value = || {
-        let value = optional(nested(level(assignment, operand)));
+        let value = optional(nested(whole));
         map(value, |value| value.map(Box::new))
     };
     let parameter = (pattern, optional(sequence((symbol(":"), ty), |(_, ty)| ty)));
@@ -2088,7 +2117,7 @@ fn unary(named: Rule<Kind>, operand: Rule<Expr>, input: Input<'_>) -> Parsed<'_,
         Expr { line, kind }
     });
     let with_result = sequence((result, located), |(result, body)| (Some(result), body));
-    let body = nested(level(assignment, operand));
+    let body = nested(whole);
     let body = either((with_result, map(body, |body| (None, body))));
     let closure = sequence(
         (capturing, parameters, body),
@@ -2177,7 +2206,7 @@ enum Step {
     Method(Segment, Vec<Expr>),
     Field(Name),
     Try(usize),
-    Index(Expr),
+    Index(Box<Expr>),
     Part(Extent<Box<Expr>>),
 }
 
@@ -2202,9 +2231,9 @@ fn step(input: Input<'_>) -> Parsed<'_, Step> {
 fn step_after_value(input: Input<'_>) -> Parsed<'_, Step> {
     let end = map(level(operators, operand), Box::new);
     let after_start = optional(after_start_of_range(&end));
-    let from_start = sequence((expr, after_start), |(start, end)| match end {
+    let from_start = sequence((&end, after_start), |(start, end)| match end {
         None => Step::Index(start),
-        Some(end) => Step::Part(Extent::Within(range_from(Box::new(start), end))),
+        Some(end) => Step::Part(Extent::Within(range_from(start, end))),
     });
     let without_start = map(after_start_of_range(&end), |end| {
         Step::Part(end.map_or(Extent::Whole, |(limit, end)| {
@@ -2241,10 +2270,7 @@ fn member(receiver: Expr, step: Step) -> Expr {
             operand: receiver,
             line,
         },
-        Step::Index(index) => {
-            let index = Box::new(index);
-            Kind::Index { receiver, index }
-        }
+        Step::Index(index) => Kind::Index { receiver, index },
         Step::Part(extent) => Kind::Part { receiver, extent },
     };
     Expr { line, kind }

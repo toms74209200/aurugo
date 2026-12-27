@@ -13,8 +13,8 @@ use crate::library::{Constructor, Length, LibraryType, NEW_BOX, Shared, TupleFun
 use crate::modules::ModuleId;
 use crate::names::{ExportedName, HelperName, LocalName, Package, PackageName, Predeclared};
 use crate::primitive::{
-    Ability, Bitwise, Derived, Direction, Division, Ending, Equality, Extreme, Float, Integer,
-    Layout, Logical, Operator, Ordering, Sign, Stream, Units, Width,
+    Ability, Bitwise, Counting, Derived, Direction, Division, Ending, Equality, Extreme, Float,
+    Integer, Layout, Logical, Operator, Ordering, Sign, Stream, Units, Width,
 };
 
 #[derive(Debug, PartialEq)]
@@ -300,6 +300,7 @@ pub(crate) enum Clause {
         items: Expr,
     },
     Count {
+        counting: Counting,
         counter: LocalName,
         start: Expr,
         end: CountEnd,
@@ -317,7 +318,7 @@ pub(crate) enum CountEnd {
 pub(crate) enum CountLimit {
     Excluded,
     Included,
-    IncludedLargest { more: LocalName },
+    IncludedExtreme { more: LocalName },
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -4308,6 +4309,15 @@ impl Display for Statement {
                 f.write_str("for ")?;
                 clause.write(f)?;
                 f.write_str("{\n")?;
+                if let Clause::Count {
+                    counting: Counting::Down,
+                    counter,
+                    limit: CountLimit::Excluded,
+                    ..
+                } = clause
+                {
+                    writeln!(f, "\t{counter}--")?;
+                }
                 write_body(f, body)?;
                 f.write_str("}\n")
             }
@@ -4399,6 +4409,7 @@ impl Clause {
                 before_block(f, items)
             }
             Clause::Count {
+                counting,
                 counter,
                 start,
                 end,
@@ -4416,29 +4427,43 @@ impl Clause {
                 };
                 let more = match limit {
                     CountLimit::Excluded | CountLimit::Included => None,
-                    CountLimit::IncludedLargest { more } => Some((more, &Expr::Bool(true))),
+                    CountLimit::IncludedExtreme { more } => Some((more, &Expr::Bool(true))),
                 };
-                let more_variables = || saved.into_iter().chain(more);
-                write!(f, "{counter}")?;
-                for (name, _) in more_variables() {
-                    write!(f, ", {name}")?;
-                }
-                f.write_str(" := ")?;
-                let depth = match more_variables().next() {
-                    None => Depth::OUTSIDE,
-                    Some(_) => Depth::OUTSIDE.inside(),
+                let from = Some((counter, start));
+                let in_order_of_rust = match counting {
+                    Counting::Up => [from, saved],
+                    Counting::Down => [saved, from],
                 };
-                start.write(f, Precedence::Lowest, depth, Place::BeforeBlock)?;
-                for (_, value) in more_variables() {
-                    f.write_str(", ")?;
-                    value.write(f, Precedence::Lowest, depth, Place::BeforeBlock)?;
-                }
-                match limit {
-                    CountLimit::Excluded => write!(f, "; {counter} < {end}; {counter}++ "),
-                    CountLimit::Included => write!(f, "; {counter} <= {end}; {counter}++ "),
-                    CountLimit::IncludedLargest { more } => write!(
+                let variables = in_order_of_rust.into_iter().chain([more]).flatten();
+                let (names, values): (Vec<_>, Vec<_>) = variables.unzip();
+                let depth = match values.as_slice() {
+                    [_] => Depth::OUTSIDE,
+                    _ => Depth::OUTSIDE.inside(),
+                };
+                let names: Vec<String> = names.into_iter().map(LocalName::to_string).collect();
+                let values = values.into_iter().map(|value| {
+                    let value = std::fmt::from_fn(|f| {
+                        value.write(f, Precedence::Lowest, depth, Place::BeforeBlock)
+                    });
+                    value.to_string()
+                });
+                let values: Vec<String> = values.collect();
+                write!(f, "{} := {}; ", names.join(", "), values.join(", "))?;
+                let (before, sign) = match counting {
+                    Counting::Up => ("<", "+"),
+                    Counting::Down => (">", "-"),
+                };
+                match (limit, counting) {
+                    (CountLimit::Excluded, Counting::Up) => {
+                        write!(f, "{counter} < {end}; {counter}++ ")
+                    }
+                    (CountLimit::Excluded, Counting::Down) => write!(f, "{counter} > {end}; "),
+                    (CountLimit::Included, _) => {
+                        write!(f, "{counter} {before}= {end}; {counter}{sign}{sign} ")
+                    }
+                    (CountLimit::IncludedExtreme { more }, _) => write!(
                         f,
-                        "; {more} && {counter} <= {end}; {counter}, {more} = {counter}+1, {counter} < {end} "
+                        "{more} && {counter} {before}= {end}; {counter}, {more} = {counter}{sign}1, {counter} {before} {end} "
                     ),
                 }
             }
@@ -7835,12 +7860,15 @@ func F() {
             variable,
             over: half(),
         };
-        let count = |end, limit| Clause::Count {
+        let counting = |counting, end, limit| Clause::Count {
+            counting,
             counter: i.clone(),
             start: half(),
             end,
             limit,
         };
+        let count = |end, limit| counting(Counting::Up, end, limit);
+        let count_down = |end, limit| counting(Counting::Down, end, limit);
         let empty = Expr::Struct {
             item: ExportedName::from("s").into(),
             fields: vec![],
@@ -7852,7 +7880,7 @@ func F() {
         };
         let in_place = || CountEnd::InPlace(Expr::Local(end.clone()));
         let saved = || CountEnd::Saved(end.clone(), half());
-        let largest = || CountLimit::IncludedLargest { more: more.clone() };
+        let extreme = || CountLimit::IncludedExtreme { more: more.clone() };
         let cases = [
             (Clause::Endless, "for {"),
             (Clause::While(half()), "for i / 2 {"),
@@ -7883,12 +7911,32 @@ func F() {
                 "for i, end := i/2, i/2; i < end; i++ {",
             ),
             (
-                count(in_place(), largest()),
+                count(in_place(), extreme()),
                 "for i, more := i/2, true; more && i <= end; i, more = i+1, i < end {",
             ),
             (
-                count(saved(), largest()),
+                count(saved(), extreme()),
                 "for i, end, more := i/2, i/2, true; more && i <= end; i, more = i+1, i < end {",
+            ),
+            (
+                count_down(in_place(), CountLimit::Excluded),
+                "for i := i / 2; i > end; {\n\t\ti--",
+            ),
+            (
+                count_down(saved(), CountLimit::Excluded),
+                "for end, i := i/2, i/2; i > end; {\n\t\ti--",
+            ),
+            (
+                count_down(in_place(), CountLimit::Included),
+                "for i := i / 2; i >= end; i-- {",
+            ),
+            (
+                count_down(in_place(), extreme()),
+                "for i, more := i/2, true; more && i >= end; i, more = i-1, i > end {",
+            ),
+            (
+                count_down(saved(), extreme()),
+                "for end, i, more := i/2, i/2, true; more && i >= end; i, more = i-1, i > end {",
             ),
         ];
         for (clause, expected) in cases {

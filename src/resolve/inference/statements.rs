@@ -5,7 +5,7 @@ use crate::collections::{changing, taking};
 use crate::error::{Error, Reason};
 use crate::method::Method;
 use crate::names::ExportedName;
-use crate::primitive::{Arithmetic, Bitwise, Direction, Division, Integer};
+use crate::primitive::{Arithmetic, Bitwise, Counting, Direction, Division, Integer, Limit};
 use crate::program::{
     Block, Call, Callee, Change, Control, Expr, Kind, Lent, Let, LocalId, Lookup, LoopForm, LoopId,
     PartOf, Parts, Pattern, Place, Root, Statement, Step, StoredField, Taking, Walk,
@@ -224,6 +224,37 @@ impl From<Evaluated> for Block<Inferred, Unknown> {
             value,
         }
     }
+}
+
+struct CountedRange<'a> {
+    counting: Counting,
+    start: &'a syntax::Expr,
+    limit: Limit,
+    end: &'a syntax::Expr,
+}
+
+fn counted_range(over: &syntax::Expr) -> Option<CountedRange<'_>> {
+    let (counting, over) = if let syntax::Kind::Method {
+        receiver,
+        method,
+        arguments,
+    } = &over.kind
+        && method.name.text == "rev"
+        && arguments.is_empty()
+    {
+        (Counting::Down, &**receiver)
+    } else {
+        (Counting::Up, over)
+    };
+    let syntax::Kind::Range { start, limit, end } = &over.kind else {
+        return None;
+    };
+    Some(CountedRange {
+        counting,
+        start,
+        limit: *limit,
+        end,
+    })
 }
 
 impl<'a> Inference<'a> {
@@ -518,19 +549,13 @@ impl<'a> Inference<'a> {
                 };
                 (form, bound)
             }
-            syntax::LoopForm::For {
-                pattern,
-                over: syntax::Over::Items(items),
-            } => {
-                let line = items.line;
-                let items = self.expr(items, None)?;
-                self.loops.push(enclosing(End::Unit));
-                self.over(line, items, pattern)?
-            }
-            syntax::LoopForm::For {
-                pattern,
-                over: syntax::Over::Range { start, limit, end },
-            } => {
+            syntax::LoopForm::For { pattern, over } if let Some(counted) = counted_range(over) => {
+                let CountedRange {
+                    counting,
+                    start,
+                    limit,
+                    end,
+                } = counted;
                 let (first, last) = (self.expr(start, None)?, self.expr(end, None)?);
                 self.coerce(end.line, last.ty, first.ty)?;
                 let (0, Value::Integer(_) | Value::OpenInteger(_) | Value::Char) =
@@ -545,11 +570,17 @@ impl<'a> Inference<'a> {
                 let (variable, taken_apart) = self.introduced(pattern, first.ty);
                 let form = LoopForm::For {
                     variable,
+                    counting,
                     start: Box::new(first),
-                    limit: *limit,
+                    limit,
                     end: Box::new(last),
                 };
                 (form, taken_apart.into_iter().collect())
+            }
+            syntax::LoopForm::For { pattern, over } => {
+                let items = self.expr(over, None)?;
+                self.loops.push(enclosing(End::Unit));
+                self.over(over.line, items, pattern)?
             }
         };
         let line = body.value.as_ref().map_or(line, |value| value.line);
@@ -1221,7 +1252,7 @@ mod tests {
     use crate::method::Method;
     use crate::names::ExportedName;
     use crate::parse::parse;
-    use crate::primitive::{Integer, Limit};
+    use crate::primitive::{Counting, Integer, Limit};
     use crate::program::Invoked;
     use crate::program::{
         Block, Call, Callee, Change, Control, Expr, Function, Kind, Let, LocalId, LoopForm, LoopId,
@@ -1777,10 +1808,13 @@ mod tests {
             ("1", "b'a'", Integer::U8),
         ];
         for (start, end, expected) in cases {
-            let source = format!("fn f(a: u8) {{ for i in {start}..{end} {{}} }}");
-            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
-            let ty = &program.functions[0].locals[1].ty;
-            assert_eq!(*ty, Type::Integer(expected), "{source}");
+            let range = format!("({start}..{end})");
+            for range in [range.clone(), format!("{range}.rev()")] {
+                let source = format!("fn f(a: u8) {{ for i in {range} {{}} }}");
+                let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
+                let ty = &program.functions[0].locals[1].ty;
+                assert_eq!(*ty, Type::Integer(expected), "{source}");
+            }
         }
     }
 
@@ -1796,6 +1830,7 @@ mod tests {
             label: None,
             form: LoopForm::For {
                 variable: Some(LocalId(1)),
+                counting: Counting::Up,
                 start: Box::new(read(0)),
                 limit: Limit::Excluded,
                 end: Box::new(read(0)),
@@ -1810,12 +1845,77 @@ mod tests {
     }
 
     #[test]
+    fn when_looping_with_reversed_range_then_returns_the_type_its_body_settles() {
+        let source = "fn f(mut a: u64) { let b = 3; for i in (0..=b).rev() { a = i; } }";
+        let program = resolve(&parse(0, source).unwrap().items.into()).unwrap();
+        for local in &program.functions[0].locals {
+            assert_eq!(local.ty, Type::Integer(Integer::U64), "{}", local.name);
+        }
+    }
+
+    #[test]
+    fn when_looping_with_range_then_returns_the_way_it_is_counted() {
+        let cases = [
+            ("a..=a", Counting::Up),
+            ("(a..=a)", Counting::Up),
+            ("(a..=a).rev()", Counting::Down),
+            ("((a..=a).rev())", Counting::Down),
+        ];
+        for (range, counting) in cases {
+            let source = format!("fn f(a: u8) {{ for i in {range} {{}} }}");
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
+            let bound = || {
+                let ty = Type::Integer(Integer::U8);
+                let kind = Kind::Local(LocalId(0));
+                Box::new(Expr { ty, kind })
+            };
+            let control = Control::Loop {
+                label: None,
+                form: LoopForm::For {
+                    variable: Some(LocalId(1)),
+                    counting,
+                    start: bound(),
+                    limit: Limit::Included,
+                    end: bound(),
+                },
+                body: vec![],
+            };
+            let expected = vec![Statement::Control(control)];
+            assert_eq!(program.functions[0].body.statements, expected, "{range}");
+        }
+    }
+
+    #[test]
     fn when_looping_with_break_in_a_bound_then_returns_the_loop_around_it() {
         let bound = "{ if true { break } 1u8 }";
         let source = format!("fn f() {{ loop {{ for i in {bound}..2 {{}} }} }}");
         let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
         let found = format!("{:?}", program.functions[0].body);
         assert!(found.contains(&format!("{:?}", LoopId(0))), "{found}");
+    }
+
+    #[test]
+    fn when_evaluated_with_range_then_returns_error_with_its_line() {
+        let cases = [
+            ("let b =\n0..3;", ".."),
+            ("let b =\n0..=a;", "..="),
+            ("g(\n0..a);", ".."),
+            ("(\n0..a).map(|b| b);", ".."),
+            ("for b in &(\n0..a) {}", ".."),
+            ("for b in (\n0..a).step_by(2) {}", ".."),
+            ("for b in (\n0..a).rev().map(|b| b) {}", ".."),
+            ("for b in (\n0..a).rev().rev() {}", ".."),
+            ("for b in (\n0..a).rev().step_by(2) {}", ".."),
+        ];
+        for (body, name) in cases {
+            let source = format!("fn g(a: u8) {{}} fn f(a: u8) {{ {body} }}");
+            let construct = "range as a value";
+            let name = name.to_string();
+            let reason = Reason::Meaning { construct, name };
+            let expected = Err(Error { line: 2, reason });
+            let found = resolve(&parse(0, &source).unwrap().items.into());
+            assert_eq!(found, expected, "{body}");
+        }
     }
 
     #[test]

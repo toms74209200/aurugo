@@ -2,7 +2,7 @@ use crate::go;
 use crate::lower::statements::Destination;
 use crate::lower::{Lifted, Lowering, converted, ty};
 use crate::names::{HelperName, LocalName};
-use crate::primitive::{Integer, Limit, Sign};
+use crate::primitive::{Counting, Integer, Limit};
 use crate::program::{Expr, Local, LocalId, LoopForm, LoopId, Parts, Statement, Type, Usage};
 
 pub(super) struct Enclosing {
@@ -90,6 +90,7 @@ impl Lowering<'_, '_> {
             }
             LoopForm::For {
                 variable,
+                counting,
                 start,
                 limit,
                 end,
@@ -97,7 +98,7 @@ impl Lowering<'_, '_> {
                 let (before, [first, last]) = self.pair(start, end);
                 let ty = &start.ty;
                 let (label, (clause, body)) = self.turns(enclosing, |lowering| {
-                    lowering.counted(*variable, ty, (first, *limit, last), body)
+                    lowering.counted(*variable, ty, *counting, (first, *limit, last), body)
                 });
                 let turns = go::Statement::For {
                     label,
@@ -179,6 +180,7 @@ impl Lowering<'_, '_> {
         &mut self,
         variable: Option<LocalId>,
         counted: &Type,
+        counting: Counting,
         (start, limit, end): (go::Expr, Limit, go::Expr),
         body: &[Statement<Type>],
     ) -> (go::Clause, Vec<go::Statement>) {
@@ -199,7 +201,7 @@ impl Lowering<'_, '_> {
             (is_changed && !is_read).then(|| go::Statement::Discard(go::Expr::Local(name.clone())));
         let ty = ty(self.support.named, counted);
         let from_zero = matches!(start.number(), Some((_, 0)));
-        if let (Limit::Excluded, true) = (limit, from_zero) {
+        if let (Counting::Up, Limit::Excluded, true) = (counting, limit, from_zero) {
             let clause = go::Clause::Range {
                 variable: (is_read || is_changed).then_some(name),
                 over: converted(end, ty),
@@ -218,24 +220,29 @@ impl Lowering<'_, '_> {
         };
         let only_characters = (*counted == Type::Char && may_reach_surrogates(&start, &end))
             .then(|| self.without_surrogates(&counter));
+        let (start, end, saved) = match counting {
+            Counting::Up => (start, end, "end"),
+            Counting::Down => (end, start, "start"),
+        };
         let limit = match (limit, end.number(), counted) {
             (Limit::Excluded, ..) => go::CountLimit::Excluded,
             (Limit::Included, _, Type::Char) => go::CountLimit::Included,
             (Limit::Included, Some((sign, magnitude)), Type::Integer(integer))
-                if sign == Sign::Negative || magnitude < integer.largest_on_every_platform() =>
+                if integer.goes_on_after(sign, magnitude, counting) =>
             {
                 go::CountLimit::Included
             }
-            (Limit::Included, ..) => go::CountLimit::IncludedLargest {
+            (Limit::Included, ..) => go::CountLimit::IncludedExtreme {
                 more: self.scope.introduce("more"),
             },
         };
         let end = if end.is_path() && !self.changes.reach(started, &end) {
             go::CountEnd::InPlace(end)
         } else {
-            go::CountEnd::Saved(self.scope.introduce("end"), end)
+            go::CountEnd::Saved(self.scope.introduce(saved), end)
         };
         let clause = go::Clause::Count {
+            counting,
             counter,
             start: converted(start, ty),
             end,
@@ -697,6 +704,21 @@ mod tests {
                 "for i := '\u{d7ff}'; i < '\u{e000}'; i++ {",
                 skip,
             ),
+            (
+                "for i in ('a'..='z').rev() {}",
+                "for i := 'z'; i >= 'a'; i-- {",
+                "",
+            ),
+            (
+                "for i in (a..=b).rev() {}",
+                "for i := b; i >= a; i-- {",
+                skip,
+            ),
+            (
+                "for i in ('\u{e000}'..=a).rev() {}",
+                "for i := a; i >= '\u{e000}'; i-- {",
+                "",
+            ),
         ];
         for (body, clause, skipped) in cases {
             let source = format!("fn f(a: char, b: char) {{ {body} }}");
@@ -711,6 +733,25 @@ mod tests {
             let expected: Vec<&str> = expected.map(str::trim).collect();
             assert_eq!(found, expected, "{body}");
         }
+    }
+
+    #[test]
+    fn when_counted_with_reversed_characters_then_returns_surrogates_left_out_after_the_step() {
+        let source = "fn f(a: char) { for mut c in (a..a).rev() { c = 'b'; c; } }";
+        let program = resolve(&parse(0, source).unwrap().items.into()).unwrap();
+        let package = format!("p{}", RandomState::new().hash_one("package"));
+        let package = PackageName::Library(package.parse().unwrap());
+        let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
+        let expected = "
+\tfor next := a; next > a; {
+\t\tnext--
+\t\tif utf16.IsSurrogate(next) {
+\t\t\tcontinue
+\t\t}
+\t\tvar c rune = next
+\t\tc = 'b'
+";
+        assert!(file.contains(expected), "{file}");
     }
 
     #[test]
@@ -842,6 +883,153 @@ mod tests {
                 var next uint8 = next2
                 _ = next
                 next = add(next, 1)
+                }",
+            ),
+        ];
+        for (body, expected) in cases {
+            let source = format!("fn g(a: u8) -> u8 {{ a }} fn f(a: u8, mut b: u8) {{ {body} }}");
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
+            let package = format!("p{}", RandomState::new().hash_one("package"));
+            let package = PackageName::Library(package.parse().unwrap());
+            let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
+            let lines = file.lines().skip_while(|line| !line.starts_with("func F("));
+            let lines = lines.skip(1).take_while(|line| *line != "}");
+            let found: Vec<&str> = lines.map(str::trim).collect();
+            let expected: Vec<&str> = expected.lines().map(str::trim).collect();
+            assert_eq!(found, expected, "{body}");
+        }
+    }
+
+    #[test]
+    fn when_counted_with_reversed_range_then_returns_its_values_from_the_last() {
+        let cases = [
+            (
+                "for i in (0..a).rev() { i; }",
+                "for i := a; i > 0; {
+                i--
+                _ = i
+                }",
+            ),
+            (
+                "for _ in (0..9u8).rev() {}",
+                "for i := uint8(9); i > 0; {
+                i--
+                }",
+            ),
+            (
+                "for i in (1..=a).rev() { i; }",
+                "for i := a; i >= 1; i-- {
+                _ = i
+                }",
+            ),
+            (
+                "for i in (0..=a).rev() {}",
+                "for i, more := a, true; more && i >= 0; i, more = i-1, i > 0 {
+                }",
+            ),
+            (
+                "for i in (b..=a).rev() {}",
+                "for i, more := a, true; more && i >= b; i, more = i-1, i > b {
+                }",
+            ),
+            (
+                "for i in (-127..=5i8).rev() {}",
+                "for i := int8(5); i >= -127; i-- {
+                }",
+            ),
+            (
+                "for i in (-128..=5i8).rev() {}",
+                "for i, more := int8(5), true; more && i >= -128; i, more = i-1, i > -128 {
+                }",
+            ),
+        ];
+        for (body, expected) in cases {
+            let source = format!("fn g(a: u8) -> u8 {{ a }} fn f(a: u8, mut b: u8) {{ {body} }}");
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
+            let package = format!("p{}", RandomState::new().hash_one("package"));
+            let package = PackageName::Library(package.parse().unwrap());
+            let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
+            let lines = file.lines().skip_while(|line| !line.starts_with("func F("));
+            let lines = lines.skip(1).take_while(|line| *line != "}");
+            let found: Vec<&str> = lines.map(str::trim).collect();
+            let expected: Vec<&str> = expected.lines().map(str::trim).collect();
+            assert_eq!(found, expected, "{body}");
+        }
+    }
+
+    #[test]
+    fn when_counted_with_start_of_a_reversed_range_then_returns_it_saved_before_the_end() {
+        let cases = [
+            (
+                "for i in (g(a)..g(b)).rev() {}",
+                "for start, i := G(a), G(b); i > start; {
+                i--
+                }",
+            ),
+            (
+                "for i in (g(a)..=9).rev() {}",
+                "for start, i, more := G(a), uint8(9), true; more && i >= start; i, more = i-1, i > start {
+                }",
+            ),
+            (
+                "for i in (b..a).rev() { b = 2; }",
+                "for start, i := b, a; i > start; {
+                i--
+                b = 2
+                }",
+            ),
+            (
+                "for i in (a..b).rev() { b = 2; }",
+                "for i := b; i > a; {
+                i--
+                b = 2
+                }",
+            ),
+            (
+                "for i in (b..({ b = 1; a })).rev() {}",
+                "var value2 uint8 = b
+                var value uint8
+                {
+                b = 1
+                value = a
+                }
+                for i := value; i > value2; {
+                i--
+                }",
+            ),
+        ];
+        for (body, expected) in cases {
+            let source = format!("fn g(a: u8) -> u8 {{ a }} fn f(a: u8, mut b: u8) {{ {body} }}");
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
+            let package = format!("p{}", RandomState::new().hash_one("package"));
+            let package = PackageName::Library(package.parse().unwrap());
+            let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
+            let lines = file.lines().skip_while(|line| !line.starts_with("func F("));
+            let lines = lines.skip(1).take_while(|line| *line != "}");
+            let found: Vec<&str> = lines.map(str::trim).collect();
+            let expected: Vec<&str> = expected.lines().map(str::trim).collect();
+            assert_eq!(found, expected, "{body}");
+        }
+    }
+
+    #[test]
+    fn when_counted_with_changed_variable_of_a_reversed_range_then_returns_a_counter_beside_it() {
+        let cases = [
+            (
+                "for mut i in (0..a).rev() { i += 1; }",
+                "for next := a; next > 0; {
+                next--
+                var i uint8 = next
+                _ = i
+                i = add(i, 1)
+                }",
+            ),
+            (
+                "for mut i in (1..=a).rev() { i += 1; }",
+                "for next := a; next >= 1; next-- {
+                var i uint8 = next
+                _ = i
+                i = add(i, 1)
                 }",
             ),
         ];
