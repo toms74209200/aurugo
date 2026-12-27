@@ -1,8 +1,8 @@
 use std::io::Error;
 use std::path::Path;
 
-const MIXED: usize = 190;
-const FUNCTIONS: usize = MIXED + 200;
+const PROGRAM: usize = 550_000;
+const ENOUGH: usize = 100;
 const LONGEST: usize = 15_000;
 const MODULES: usize = 4;
 const DEEPEST: u32 = 5;
@@ -1232,6 +1232,12 @@ impl Element {
     }
 }
 
+#[derive(Clone, Copy)]
+enum Content {
+    Only(Feature),
+    Mixed,
+}
+
 struct Share(Vec<Feature>);
 
 impl Share {
@@ -2459,15 +2465,35 @@ impl Generator {
         }
     }
 
-    fn short_function(&mut self, number: usize) -> String {
-        let function = self.function(number);
+    fn functions_within(&mut self, room: usize) -> Vec<String> {
+        let portion = room / 2 / self.share.0.len();
+        let features = self.share.0.iter();
+        let features = features.map(|feature| (Content::Only(*feature), ENOUGH, portion));
+        let contents = features.chain([(Content::Mixed, usize::MAX, room)]);
+        let contents: Vec<(Content, usize, usize)> = contents.collect();
+        let mut functions: Vec<String> = Vec::new();
+        let mut written = 0;
+        for (content, count, text) in contents {
+            let count = functions.len().saturating_add(count);
+            let end = room.min(written + text);
+            while functions.len() < count && written < end {
+                let function = self.short_function(functions.len(), content);
+                written += function.len();
+                functions.push(function);
+            }
+        }
+        functions
+    }
+
+    fn short_function(&mut self, number: usize, content: Content) -> String {
+        let function = self.function(number, content);
         match function.len() <= LONGEST {
             true => function,
-            false => self.short_function(number),
+            false => self.short_function(number, content),
         }
     }
 
-    fn function(&mut self, number: usize) -> String {
+    fn function(&mut self, number: usize, content: Content) -> String {
         self.calls = 0;
         let types = Type::all();
         let result = types[number % types.len()];
@@ -2480,10 +2506,9 @@ impl Generator {
         self.result = result;
         let ending = Ending::WithValue;
         let typed = Literals::TypedByContext;
-        let body = match number.checked_sub(MIXED) {
-            None => self.body(result, typed, &scope, DEEPEST, ending),
-            Some(index) => {
-                let feature = self.share.0[index % self.share.0.len()];
+        let body = match content {
+            Content::Mixed => self.body(result, typed, &scope, DEEPEST, ending),
+            Content::Only(feature) => {
                 let statement = self.statement(feature, &scope);
                 format!("{statement}; {}", self.leaf(result, typed, &scope))
             }
@@ -7289,13 +7314,6 @@ fn main() -> Result<(), Error> {
         let shared = generator.shared();
         generator.shared.push(shared);
     }
-    let random: Vec<String> = (0..FUNCTIONS)
-        .map(|number| generator.short_function(number))
-        .collect();
-    let mut random = random
-        .chunks(FUNCTIONS.div_ceil(MODULES))
-        .map(<[String]>::concat);
-    let [beside, within, inline, listed] = std::array::from_fn(|_| random.next().unwrap());
     let methods = implementing().into_iter();
     let methods: String = methods.map(|ty| generator.methods(ty)).collect();
     let counted: String = (0..GENERICS).map(|id| generator.impls(id)).collect();
@@ -7420,7 +7438,15 @@ fn main() -> Result<(), Error> {
         is_item.then_some(name)
     });
     let names = names.collect::<Vec<_>>().join(", ");
-    let listed = format!("use std::collections::HashMap;\nuse super::{{{names}}};\n{listed}");
+    let names = format!("use std::collections::HashMap;\nuse super::{{{names}}};\n");
+    let room = PROGRAM.checked_sub(shared.len() + names.len());
+    let room = room.ok_or(Error::other("no room for a function"))?;
+    let functions = generator.functions_within(room);
+    let mut modules = functions
+        .chunks(functions.len().div_ceil(MODULES))
+        .map(<[String]>::concat);
+    let [beside, within, inline, listed] = std::array::from_fn(|_| modules.next().unwrap());
+    let listed = names + &listed;
     let sample = shared
         + "mod beside;\npub mod within;\nmod listed;\n\
            pub use beside::*;\npub use within::*;\npub use inline::inner::*;\npub use listed::*;\n\
@@ -7495,7 +7521,7 @@ fn main() -> Result<(), Error> {
     );
     std::fs::write(directory.join("shown.go"), in_go)?;
 
-    let numbers = |index| (index..FUNCTIONS).step_by(types.len());
+    let numbers = |index| (index..functions.len()).step_by(types.len());
     let in_rust = (0..types.len()).map(|index| {
         let functions =
             numbers(index).map(|number| format!("        ({number}, sample::f{number}),\n"));
