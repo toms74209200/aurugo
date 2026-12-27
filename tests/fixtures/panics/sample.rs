@@ -101,6 +101,7 @@ pub fn consumed(form: u8, values: &[u8]) -> u8 {
             });
             keyed.unwrap_or(0)
         }
+        8 => less.rev().fold(0, |sum, value| sum + value),
         _ => less.position(|value| value > 100).unwrap_or(0) as u8,
     }
 }
