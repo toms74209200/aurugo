@@ -980,25 +980,34 @@ pub(crate) enum Walk {
 }
 
 #[derive(Debug, PartialEq)]
-pub(crate) enum Adapter<F> {
-    Map(F),
-    Filter(F),
+pub(crate) enum Adapter<A> {
+    Alone(AdapterAlone),
+    With(AdapterWith, A),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum AdapterAlone {
     Cloned,
 }
 
-impl<F> Adapter<F> {
-    pub(crate) fn function(&self) -> Option<&F> {
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum AdapterWith {
+    Map,
+    Filter,
+}
+
+impl<A> Adapter<A> {
+    pub(crate) fn argument(&self) -> Option<&A> {
         match self {
-            Adapter::Map(function) | Adapter::Filter(function) => Some(function),
-            Adapter::Cloned => None,
+            Adapter::Alone(_) => None,
+            Adapter::With(_, argument) => Some(argument),
         }
     }
 
-    fn map<G>(self, change: impl FnOnce(F) -> G) -> Adapter<G> {
+    fn map<B>(self, change: impl FnOnce(A) -> B) -> Adapter<B> {
         match self {
-            Adapter::Map(function) => Adapter::Map(change(function)),
-            Adapter::Filter(function) => Adapter::Filter(change(function)),
-            Adapter::Cloned => Adapter::Cloned,
+            Adapter::Alone(adapter) => Adapter::Alone(adapter),
+            Adapter::With(adapter, argument) => Adapter::With(adapter, change(argument)),
         }
     }
 }
@@ -2040,9 +2049,9 @@ impl<T, I> Expr<T, I> {
                 iterator: operand, ..
             } => operand.fold(found, add),
             Kind::Adapted { iterator, adapter } => {
-                let function = adapter.function().into_iter();
-                function.fold(iterator.fold(found, add), |found, function| {
-                    function.fold(found, add)
+                let argument = adapter.argument().into_iter();
+                argument.fold(iterator.fold(found, add), |found, argument| {
+                    argument.fold(found, add)
                 })
             }
             Kind::Arithmetic { left, right, .. }
@@ -2333,7 +2342,7 @@ impl<T, I> Expr<T, I> {
             }
             Kind::Adapted { iterator, adapter } => Kind::Adapted {
                 iterator: Box::new(iterator.map(ty, integer, read)),
-                adapter: adapter.map(|function| Box::new(function.map(ty, integer, read))),
+                adapter: adapter.map(|argument| Box::new(argument.map(ty, integer, read))),
             },
             Kind::Consumed { iterator, consumer } => Kind::Consumed {
                 iterator: Box::new(iterator.map(ty, integer, read)),

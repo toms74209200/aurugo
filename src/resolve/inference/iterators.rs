@@ -1,7 +1,7 @@
 use crate::collections::{Reading, reading};
 use crate::error::{Error, Reason};
 use crate::primitive::Derived;
-use crate::program::{Adapter, Consumer, Effect, Expr, Kind, Walk};
+use crate::program::{Adapter, AdapterAlone, AdapterWith, Consumer, Effect, Expr, Kind, Walk};
 use crate::resolve::inference::postponed::{Gathered, Postponed};
 use crate::resolve::inference::references::OpenKind;
 use crate::resolve::inference::{Inference, Obligation, OpenExpr};
@@ -47,22 +47,22 @@ impl Inference<'_> {
         let name = method.name.text.as_str();
         let (ty, consumer) = match (name, method.arguments.as_slice(), arguments) {
             ("map" | "filter", [], [function]) => {
-                let (parameter, result, made, adapter): (_, _, _, fn(_) -> _) = match name {
+                let (parameter, result, made, adapter) = match name {
                     "filter" => {
                         let holds = Inferred::Value(Value::Bool);
                         let parameter = Inferred::Reference(item);
-                        (parameter, holds, open(item), Adapter::Filter)
+                        (parameter, holds, open(item), AdapterWith::Filter)
                     }
                     _ => {
                         let changed = open(self.unknowns.slot(Origin { line, of: "map" }, None));
-                        (open(item), changed, changed, Adapter::Map)
+                        (open(item), changed, changed, AdapterWith::Map)
                     }
                 };
                 let slots = self.unknowns.function(line, vec![parameter], Some(result));
                 let expected = Value::Function(slots, Effect::Nothing);
                 let function = self.typed(function, Inferred::Value(expected))?;
                 let made_of = [itself, function.ty];
-                let adapter = adapter(Box::new(function));
+                let adapter = Adapter::With(adapter, Box::new(function));
                 return Ok(Expr {
                     ty: self.unknowns.iterator(line, made, &made_of),
                     kind: Kind::Adapted { iterator, adapter },
@@ -76,7 +76,7 @@ impl Inference<'_> {
                     _ => {
                         let (derived, ty) = (Derived::Clone, open(to));
                         self.obligations.push(Obligation { line, derived, ty });
-                        let adapter = Adapter::Cloned;
+                        let adapter = Adapter::Alone(AdapterAlone::Cloned);
                         Kind::Adapted { iterator, adapter }
                     }
                 };

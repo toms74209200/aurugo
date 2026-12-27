@@ -2,7 +2,7 @@ use crate::go;
 use crate::lower::{Lifted, Lowering};
 use crate::names::{ExportedName, HelperName};
 use crate::primitive::Derived;
-use crate::program::{Adapter, Consumer, Expr, Type};
+use crate::program::{Adapter, AdapterAlone, AdapterWith, Consumer, Expr, Type};
 
 impl Lowering<'_, '_> {
     pub(super) fn adapted(
@@ -12,15 +12,15 @@ impl Lowering<'_, '_> {
         adapter: &Adapter<Box<Expr<Type>>>,
     ) -> Lifted {
         let (before, helper, values) = match adapter {
-            Adapter::Map(change) => {
-                let (before, values) = self.pair(iterator, change);
-                (before, HelperName::MapIter, values)
+            Adapter::With(adapter, argument) => {
+                let (before, values) = self.pair(iterator, argument);
+                let helper = match adapter {
+                    AdapterWith::Map => HelperName::MapIter,
+                    AdapterWith::Filter => HelperName::FilterIter,
+                };
+                (before, helper, values)
             }
-            Adapter::Filter(holds) => {
-                let (before, values) = self.pair(iterator, holds);
-                (before, HelperName::FilterIter, values)
-            }
-            Adapter::Cloned => {
+            Adapter::Alone(AdapterAlone::Cloned) => {
                 let source = self.value(iterator);
                 let derived = Derived::Clone;
                 let items = into.inside_of();

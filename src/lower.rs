@@ -716,8 +716,8 @@ fn form(source: &Expr<Type>) -> Form {
             iterator: operand, ..
         } => form(operand),
         Kind::Adapted { iterator, adapter } => {
-            let function = adapter.function().into_iter();
-            let forms = function.map(|function| form(function));
+            let argument = adapter.argument().into_iter();
+            let forms = argument.map(|argument| form(argument));
             forms.fold(form(iterator), Form::max)
         }
         Kind::CharFunction { first, function } => {
