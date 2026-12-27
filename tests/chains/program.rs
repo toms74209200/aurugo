@@ -139,7 +139,7 @@ impl Chain for OverLent {
         let given = |value| world.happens(Event::Given(value));
         match self.until {
             Until::Unasked => {}
-            Until::One => given(it()),
+            Until::One => given(it.next()),
             Until::End => values_of(&mut it, |value| given(Some(value))),
         }
         let variable = Rc::new(RefCell::new(it));

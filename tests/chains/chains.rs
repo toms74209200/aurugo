@@ -4,12 +4,12 @@ use std::iter::Peekable;
 use std::rc::Rc;
 
 use crate::helpers::{
-    Next, chain_iter, enumerate_iter, filter_iter, filter_map_iter, flatten_iter, fuse_iter,
-    inspect_iter, iter_option, iter_slice, map_while_iter, skip_iter, skip_while_iter, take_iter,
-    take_while_iter, zip_iter,
+    Iterate, Next, chain_iter, enumerate_iter, filter_iter, filter_map_iter, flatten_iter,
+    fuse_iter, inspect_iter, iter_option, iter_slice, map_while_iter, rev_iter, skip_iter,
+    skip_while_iter, take_iter, take_while_iter, zip_iter,
 };
 use crate::library::{Std, Variable};
-use crate::world::{COUNTS, Count, Place, World, list_in, option_in, paired};
+use crate::world::{COUNTS, Count, Place, Value, World, list_in, option_in, paired};
 
 pub const OF_STEP: Place = 10;
 
@@ -205,9 +205,37 @@ impl<S: Side> Go<S> {
         match &*self.0 {
             Node::Start("iterSlice", _) => true,
             Node::Stepped(source, step) => {
-                step.helper == "enumerateIter" && matches!(*source.0, Node::Start("iterSlice", _))
+                matches!(step.helper, "enumerateIter" | "revIter")
+                    && matches!(*source.0, Node::Start("iterSlice", _))
             }
             Node::Start(..) | Node::Fused(_) => false,
+        }
+    }
+}
+
+struct Shared(Rc<RefCell<Next>>);
+
+impl Iterate for Shared {
+    fn next(&mut self) -> Option<Value> {
+        self.0.borrow_mut().next()
+    }
+
+    fn next_back(&mut self) -> Option<Value> {
+        self.0.borrow_mut().next_back()
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Ends {
+    Front,
+    Both,
+}
+
+impl Ends {
+    fn and(self, other: Self) -> Self {
+        match (self, other) {
+            (Ends::Both, Ends::Both) => Ends::Both,
+            (Ends::Front, _) | (_, Ends::Front) => Ends::Front,
         }
     }
 }
@@ -222,6 +250,7 @@ pub enum Elements {
 pub struct Iterated<S, G> {
     pub rust: String,
     pub elements: Elements,
+    pub ends: Ends,
     pub std: Rc<dyn Fn(&S) -> Std>,
     pub go: Go<G>,
 }
@@ -232,19 +261,21 @@ pub type OverVariable = Iterated<Lent<Variable>, Lent<Rc<RefCell<Next>>>>;
 pub struct Step {
     rust: Box<dyn Fn(&str) -> String>,
     elements: fn(Elements) -> Elements,
+    ends: Ends,
     std: OverStd,
     go: GoStep,
 }
 
 impl OverVariable {
-    pub fn by_ref(elements: Elements) -> Self {
+    pub fn by_ref(elements: Elements, ends: Ends) -> Self {
         let start = |side: &Lent<Rc<RefCell<Next>>>| {
             let variable = Rc::clone(&side.variable);
-            Box::new(move || variable.borrow_mut()()) as Next
+            Box::new(Shared(variable)) as Next
         };
         Iterated {
             rust: "i.by_ref()".to_string(),
             elements,
+            ends,
             std: Rc::new(|side| side.variable.by_ref()),
             go: Go(Rc::new(Node::Start("i", Rc::new(start)))),
         }
@@ -257,6 +288,7 @@ impl<S: Side + 'static, G: Clone> Iterated<S, G> {
         Iterated {
             rust: (step.rust)(&self.rust),
             elements: (step.elements)(self.elements),
+            ends: self.ends.and(step.ends),
             std: Rc::new(move |side| std(source(side), side.world())),
             go: Go(Rc::new(Node::Stepped(self.go.clone(), step.go))),
         }
@@ -272,6 +304,7 @@ impl Step {
         Step {
             rust: Box::new(rust),
             elements: |elements| elements,
+            ends: Ends::Both,
             std: Box::new(std),
             go,
         }
@@ -279,6 +312,10 @@ impl Step {
 
     fn giving(self, elements: fn(Elements) -> Elements) -> Self {
         Step { elements, ..self }
+    }
+
+    fn asked(self, ends: Ends) -> Self {
+        Step { ends, ..self }
     }
 }
 
@@ -291,6 +328,7 @@ fn slice(rust: &str, elements: Elements, place: Place) -> OverSource {
     Iterated {
         rust: rust.to_string(),
         elements,
+        ends: Ends::Both,
         std: Rc::new(move |world| Std::fused(world.source(place).into_iter())),
         go: Go(Rc::new(Node::Start("iterSlice", Rc::new(start)))),
     }
@@ -340,6 +378,7 @@ fn mapped_while(place: Place, closure: &str) -> Step {
             map_while_iter(source, world.keeping(place))
         }),
     )
+    .asked(Ends::Front)
 }
 
 fn taken_while(place: Place) -> Step {
@@ -347,12 +386,13 @@ fn taken_while(place: Place) -> Step {
         called("take_while(|_| true)"),
         move |it, world| {
             let holds = world.judging(place);
-            it.adapted(|it| it.take_while(move |value| holds(*value)))
+            it.adapted_forwards(|it| it.take_while(move |value| holds(*value)))
         },
         GoStep::alone("takeWhileIter", move |source, world| {
             take_while_iter(source, world.judging(place))
         }),
     )
+    .asked(Ends::Front)
 }
 
 fn skipped_while(place: Place) -> Step {
@@ -360,48 +400,55 @@ fn skipped_while(place: Place) -> Step {
         called("skip_while(|_| true)"),
         move |it, world| {
             let holds = world.judging(place);
-            it.adapted(|it| it.skip_while(move |value| holds(*value)))
+            it.adapted_forwards(|it| it.skip_while(move |value| holds(*value)))
         },
         GoStep::alone("skipWhileIter", move |source, world| {
             skip_while_iter(source, world.judging(place))
         }),
     )
+    .asked(Ends::Front)
+}
+
+fn reversed(ends: Ends) -> Option<Step> {
+    match ends {
+        Ends::Front => None,
+        Ends::Both => Some(Step::new(
+            called("rev()"),
+            |it, _| it.adapted(Iterator::rev),
+            GoStep::alone("revIter", |source, _| rev_iter(source)),
+        )),
+    }
 }
 
 fn enumerated(_: Place) -> Step {
     Step::new(
         called("enumerate()"),
-        |it, _| it.adapted(Iterator::enumerate),
+        |it, _| it.adapted_forwards(Iterator::enumerate),
         GoStep::alone("enumerateIter", |source, _| enumerate_iter(source, paired)),
     )
+    .asked(Ends::Front)
 }
 
 fn skipped(place: Place, count: Count) -> Step {
     Step::new(
         called(format!("skip({})", count.rust(place))),
-        move |it, world| it.adapted(|it| it.skip(world.count(count, place))),
+        move |it, world| it.adapted_forwards(|it| it.skip(world.count(count, place))),
         GoStep::alone("skipIter", move |source, world| {
             skip_iter(source, world.count(count, place))
         }),
     )
+    .asked(Ends::Front)
 }
 
 fn taken(place: Place, count: Count) -> Step {
     Step::new(
         called(format!("take({})", count.rust(place))),
-        move |it, world| it.adapted(|it| it.take(world.count(count, place))),
+        move |it, world| it.adapted_forwards(|it| it.take(world.count(count, place))),
         GoStep::alone("takeIter", move |source, world| {
             take_iter(source, world.count(count, place))
         }),
     )
-}
-
-fn chained_std(first: Std, second: Std) -> Std {
-    first.joined(second, |first, second| first.chain(second))
-}
-
-fn zipped_std(left: Std, right: Std) -> Std {
-    left.joined(right, |left, right| left.zip(right))
+    .asked(Ends::Front)
 }
 
 fn zipped_go(left: Next, right: Next) -> Next {
@@ -411,35 +458,39 @@ fn zipped_go(left: Next, right: Next) -> Next {
 fn chained_before(second: OverSource) -> Step {
     Step::new(
         called(format!("chain({})", second.rust)),
-        move |first, world| chained_std(first, (second.std)(world)),
+        move |first, world| first.chained((second.std)(world)),
         GoStep::new("chainIter", Over::Before(second.go, chain_iter)),
     )
+    .asked(second.ends)
 }
 
 fn chained_after(first: OverSource) -> Step {
     let (rust, std) = (first.rust, first.std);
     Step::new(
         move |second| format!("{rust}.chain({second})"),
-        move |second, world| chained_std(std(world), second),
+        move |second, world| std(world).chained(second),
         GoStep::new("chainIter", Over::After(first.go, chain_iter)),
     )
+    .asked(first.ends)
 }
 
 fn zipped_before(right: OverSource) -> Step {
     Step::new(
         called(format!("zip({})", right.rust)),
-        move |left, world| zipped_std(left, (right.std)(world)),
+        move |left, world| left.zipped((right.std)(world)),
         GoStep::new("zipIter", Over::Before(right.go, zipped_go)),
     )
+    .asked(Ends::Front)
 }
 
 fn zipped_after(left: OverSource) -> Step {
     let (rust, std) = (left.rust, left.std);
     Step::new(
         move |right| format!("{rust}.zip({right})"),
-        move |right, world| zipped_std(std(world), right),
+        move |right, world| std(world).zipped(right),
         GoStep::new("zipIter", Over::After(left.go, zipped_go)),
     )
+    .asked(Ends::Front)
 }
 
 fn flat(
@@ -502,7 +553,7 @@ fn flat_mapped_to_chains(place: Place, inner: OverSource) -> Step {
         },
         go,
     );
-    step.giving(|_| Elements::Values)
+    step.giving(|_| Elements::Values).asked(inner.ends)
 }
 
 fn flattened(elements: Elements) -> Option<Step> {
@@ -546,6 +597,10 @@ fn others_shown(place: Place) -> OverSource {
     others(place).with(inspected(place + 1))
 }
 
+fn flat_others(place: Place) -> OverSource {
+    others(place).with(flat_mapped_to_lists(place + 1, "|x| vec![x]"))
+}
+
 fn pairs(place: Place) -> OverSource {
     let left = values(place).with(inspected(place + 1));
     left.with(zipped_before(others_shown(place + 2)))
@@ -565,14 +620,14 @@ fn all_flat_pairs(place: Place) -> OverSource {
     flat_pairs(place, "|x| vec![x]")
 }
 
-pub type Adapter = Box<dyn Fn(Elements, Place) -> Option<Step>>;
+pub type Adapter = Box<dyn Fn((Elements, Ends), Place) -> Option<Step>>;
 
 fn of_any(step: impl Fn(Place) -> Step + 'static) -> Adapter {
     Box::new(move |_, place| Some(step(place)))
 }
 
 fn of_values(step: impl Fn(Place) -> Step + 'static) -> Adapter {
-    Box::new(move |elements, place| match elements {
+    Box::new(move |(elements, _), place| match elements {
         Elements::Values => Some(step(place)),
         Elements::Options | Elements::Lists => None,
     })
@@ -585,7 +640,8 @@ pub fn frequent() -> Vec<Adapter> {
         of_any(|place| flat_mapped_to_lists(place, "|x| vec![x]")),
         of_any(flat_mapped_to_options),
         of_any(flat_mapped_to_nested),
-        Box::new(|elements, _| flattened(elements)),
+        Box::new(|(elements, _), _| flattened(elements)),
+        Box::new(|(_, ends), _| reversed(ends)),
         of_any(|place| chained_before(nothing(place + 1))),
         of_any(|place| chained_after(nothing(place + 1))),
         of_any(|place| chained_after(dropped(place + 1))),
@@ -622,8 +678,9 @@ pub fn rare() -> Vec<Adapter> {
     ];
     let before = parts.map(|part| of_any(move |place| chained_after(part(place + 1))));
     let after = parts.map(|part| of_any(move |place| chained_before(part(place + 1))));
-    let inner: [fn(Place) -> OverSource; 6] = [
+    let inner: [fn(Place) -> OverSource; 7] = [
         others_shown,
+        flat_others,
         pairs,
         all_flat_pairs,
         |place| all_flat_pairs(place).with(skipped(place + 5, Count::One)),
