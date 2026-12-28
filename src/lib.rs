@@ -17,6 +17,7 @@ mod modules;
 mod names;
 mod output;
 mod parse;
+mod parsed;
 mod primitive;
 mod program;
 mod resolve;

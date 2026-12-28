@@ -78,6 +78,7 @@ impl Inference<'_> {
             (Inferred::Value(Value::Bool), Type::Bool)
             | (Inferred::Value(Value::Char), Type::Char)
             | (Inferred::Value(Value::ExitCode), Type::ExitCode)
+            | (Inferred::Value(Value::IntErrorKind), Type::IntErrorKind)
             | (Inferred::Value(Value::Str), Type::Str)
             | (Inferred::Value(Value::String), Type::String)
             | (Inferred::Value(Value::Unit), Type::Unit) => Fit::Yes,
@@ -86,6 +87,9 @@ impl Inference<'_> {
             }
             (Inferred::Value(Value::Integer(found)), Type::Integer(integer)) => {
                 Fit::from(found == *integer)
+            }
+            (Inferred::Value(Value::ParseError(found)), Type::ParseError(error)) => {
+                Fit::from(found == *error)
             }
             (Inferred::Value(Value::Object(found)), Type::Object(id)) => Fit::from(found == *id),
             (Inferred::Value(Value::Defined(found, slots)), Type::Defined(id, arguments))
@@ -175,6 +179,8 @@ impl Inference<'_> {
             | (Inferred::Value(Value::Range(..)), Ord | PartialOrd)
             | (Inferred::Value(Value::HashMap(..)), Copy | Hash | Ord | PartialOrd)
             | (Inferred::Value(Value::ExitCode), Eq | Hash | Ord | PartialOrd)
+            | (Inferred::Value(Value::ParseError(_)), Copy | Hash | Ord | PartialOrd)
+            | (Inferred::Value(Value::IntErrorKind), Ord | PartialOrd)
             | (Inferred::Value(Value::Float(_) | Value::OpenFloat(_)), Eq | Hash | Ord) => {
                 return Fit::No;
             }
@@ -203,22 +209,31 @@ mod tests {
     use crate::resolve::resolve;
 
     #[test]
-    fn when_fit_of_with_exit_code_as_type_argument_then_returns_the_impl_for_it_only() {
-        let refused = Error {
+    fn when_fit_of_with_type_of_the_library_as_type_argument_then_returns_the_impl_for_it_only() {
+        let refused = || Error {
             line: 2,
             reason: Reason::Meaning {
                 construct: "method of a struct",
                 name: "b".to_string(),
             },
         };
-        let cases = [("std::process::ExitCode", None), ("u8", Some(refused))];
-        for (argument, expected) in cases {
+        let types = [
+            "std::process::ExitCode",
+            "std::num::ParseIntError",
+            "std::num::IntErrorKind",
+        ];
+        let others = ["u8", "std::num::ParseFloatError"];
+        let cases = types.map(|ty| types.map(|argument| (ty, argument, ty == argument)));
+        let others = types.map(|ty| others.map(|argument| (ty, argument, false)));
+        let cases = cases.into_iter().flatten();
+        for (ty, argument, fits) in cases.chain(others.into_iter().flatten()) {
             let source = format!(
-                "struct G<T> {{ a: T }} impl G<std::process::ExitCode> {{ fn b(self) {{}} }}
+                "struct G<T> {{ a: T }} impl G<{ty}> {{ fn b(self) {{}} }}
                 fn f(g: G<{argument}>) {{ g.b() }}"
             );
             let resolved = resolve(&parse(0, &source).unwrap().items.into());
-            assert_eq!(resolved.err(), expected, "{argument}");
+            let expected = (!fits).then(refused);
+            assert_eq!(resolved.err(), expected, "{ty} {argument}");
         }
     }
 
@@ -287,6 +302,16 @@ mod tests {
             ("", "Hash", "std::process::ExitCode", of_trait),
             ("", "Ord", "std::process::ExitCode", of_trait),
             ("", "PartialOrd", "std::process::ExitCode", of_trait),
+            ("", "Clone", "std::num::ParseIntError", own),
+            ("", "Eq", "std::num::ParseIntError", own),
+            ("", "Copy", "std::num::ParseIntError", of_trait),
+            ("", "Hash", "std::num::ParseIntError", of_trait),
+            ("", "Ord", "std::num::ParseIntError", of_trait),
+            ("", "PartialOrd", "std::num::ParseFloatError", of_trait),
+            ("", "Copy", "std::num::IntErrorKind", own),
+            ("", "Hash", "std::num::IntErrorKind", own),
+            ("", "Ord", "std::num::IntErrorKind", of_trait),
+            ("", "PartialOrd", "std::num::IntErrorKind", of_trait),
             ("", "Ord", "f64", of_trait),
             ("", "Ord", "HashMap<u8, u8>", of_trait),
             ("", "Debug", "C", own),

@@ -2,6 +2,7 @@ use std::num::NonZeroUsize;
 
 use crate::at_least_one::AtLeastOne;
 use crate::names::{ExportedName, HelperName};
+use crate::parsed::{IntErrorKind, ParseError};
 use crate::primitive::{Derived, RangeKind};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -12,6 +13,8 @@ pub(crate) enum LibraryType {
     Iterator,
     Range(RangeKind),
     Tuple(TupleSize),
+    ParseError(ParseError),
+    IntErrorKind,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -305,6 +308,8 @@ impl std::fmt::Display for LibraryType {
             LibraryType::Iterator => f.write_str("Iterator"),
             LibraryType::Range(kind) => f.write_str(kind.name()),
             LibraryType::Tuple(TupleSize(parts)) => write!(f, "Tuple{parts}"),
+            LibraryType::ParseError(error) => f.write_str(error.name()),
+            LibraryType::IntErrorKind => f.write_str(IntErrorKind::NAME),
         }
     }
 }
@@ -319,7 +324,12 @@ impl LibraryType {
 
     pub(crate) fn names(self) -> Vec<ExportedName> {
         let functions = self.functions().into_iter().map(ExportedName::from);
-        functions.chain([self.name()]).collect()
+        let variants: &[IntErrorKind] = match self {
+            LibraryType::IntErrorKind => &IntErrorKind::ALL,
+            _ => &[],
+        };
+        let variants = variants.iter().map(|kind| kind.constant());
+        functions.chain(variants).chain([self.name()]).collect()
     }
 
     pub(crate) fn functions(self) -> Vec<&'static str> {
@@ -327,7 +337,11 @@ impl LibraryType {
             LibraryType::Option => &[Constructor::Some, Constructor::None],
             LibraryType::Result => &[Constructor::Ok, Constructor::Err],
             LibraryType::Box => return vec![NEW_BOX],
-            LibraryType::Iterator | LibraryType::Range(_) | LibraryType::Tuple(_) => &[],
+            LibraryType::Iterator
+            | LibraryType::Range(_)
+            | LibraryType::Tuple(_)
+            | LibraryType::ParseError(_)
+            | LibraryType::IntErrorKind => &[],
         };
         let names = constructors.iter();
         names.map(|constructor| constructor.name()).collect()
@@ -337,6 +351,7 @@ impl LibraryType {
 pub(crate) const NEW_BOX: &str = "NewBox";
 pub(crate) const START: &str = "Start";
 pub(crate) const END: &str = "End";
+pub(crate) const KIND: &str = "Kind";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum Constructor {

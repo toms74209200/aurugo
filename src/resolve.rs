@@ -21,6 +21,7 @@ use crate::error::{Error, Reason};
 use crate::library::LibraryType;
 use crate::modules::{ModuleId, Modules};
 use crate::names::ExportedName;
+use crate::parsed::{IntErrorKind, ParseError};
 use crate::primitive::{Ability, Derived, Float, Integer, RangeKind, Units};
 use crate::program::{
     ByHand, Constant, Content, Debugged, Definition, DerivedMethod, Function, FunctionId, Held,
@@ -1666,6 +1667,8 @@ fn defined(ty: &Type) -> Vec<TypeId> {
         | Type::Float(_)
         | Type::Char
         | Type::ExitCode
+        | Type::ParseError(_)
+        | Type::IntErrorKind
         | Type::Str
         | Type::String
         | Type::Object(_)
@@ -1692,6 +1695,8 @@ fn contained(ty: &Type) -> Vec<TypeId> {
         | Type::Float(_)
         | Type::Char
         | Type::ExitCode
+        | Type::ParseError(_)
+        | Type::IntErrorKind
         | Type::Str
         | Type::String
         | Type::Object(_)
@@ -1883,6 +1888,7 @@ fn type_of_item<P: Omittable>(
         | NamedItem::ConstantOfBlock(_)
         | NamedItem::LibraryFunction(_)
         | NamedItem::LibraryConstant(..)
+        | NamedItem::IntErrorKind(_)
         | NamedItem::Variant(..) => {
             return Ok(None);
         }
@@ -1893,6 +1899,8 @@ fn type_of_item<P: Omittable>(
         ("bool", _, []) => Type::Bool,
         ("char", _, []) => Type::Char,
         ("ExitCode", _, []) => Type::ExitCode,
+        (IntErrorKind::NAME, _, []) => Type::IntErrorKind,
+        (_, _, []) if let Some(error) = ParseError::named(library) => Type::ParseError(error),
         ("String", _, []) => Type::String,
         (_, Some(number), []) => number,
         ("Box" | "Option" | "Vec", _, [inside]) => {
@@ -1998,6 +2006,7 @@ mod tests {
                 type_parameters: vec![],
                 functions: BTreeSet::new(),
                 defaults: vec![],
+                parsed: vec![],
                 receiver: None,
                 parameters: vec![LocalId(0)],
                 locals: vec![Local {
@@ -2046,6 +2055,19 @@ mod tests {
                 Type::Option(Rc::new(Type::Reference(Rc::new(Type::Str)))),
             ),
             ("Box<u8>", Type::Box(byte.clone())),
+            (
+                "std::num::ParseIntError",
+                Type::ParseError(ParseError::Integer),
+            ),
+            (
+                "std::num::ParseFloatError",
+                Type::ParseError(ParseError::Float),
+            ),
+            (
+                "std::str::ParseBoolError",
+                Type::ParseError(ParseError::Bool),
+            ),
+            ("std::num::IntErrorKind", Type::IntErrorKind),
             ("Option<Box<Option<u8>>>", boxed),
             ("Result<Option<u8>, u8>", Type::Result(option, byte)),
         ];
@@ -2066,6 +2088,7 @@ mod tests {
         let result = &[LibraryType::Result][..];
         let both = &[LibraryType::Option, LibraryType::Result][..];
         let iterator = &[LibraryType::Iterator, LibraryType::Option][..];
+        let parse_error = LibraryType::ParseError;
         let cases = [
             ("struct S { a: u8 }", &[][..]),
             ("struct S { a: Option<u8> }", option),
@@ -2098,6 +2121,30 @@ mod tests {
             ),
             ("fn f(a: Vec<(u8, u8)>) -> bool { true }", &[pair]),
             ("fn f(a: ()) -> bool { true }", &[]),
+            (
+                "fn f(a: &std::num::ParseIntError) {}",
+                &[parse_error(ParseError::Integer), LibraryType::IntErrorKind],
+            ),
+            (
+                "fn f() -> bool { Some(\"1\").unwrap().parse::<f32>().is_ok() }",
+                &[
+                    LibraryType::Option,
+                    LibraryType::Result,
+                    parse_error(ParseError::Float),
+                ],
+            ),
+            (
+                "fn f(a: &std::num::ParseFloatError) {}",
+                &[parse_error(ParseError::Float)],
+            ),
+            (
+                "fn f(a: &std::str::ParseBoolError) {}",
+                &[parse_error(ParseError::Bool)],
+            ),
+            (
+                "fn f(a: std::num::IntErrorKind) {}",
+                &[LibraryType::IntErrorKind],
+            ),
             ("fn f(a: Option<Result<u8, u8>>) -> bool { true }", both),
             ("fn f(a: Result<u8, Option<u8>>) -> bool { true }", both),
             (
@@ -4206,6 +4253,21 @@ mod tests {
             ("fn f(a: Vec<u8>) { a < a; }", "ordering of", "Vec"),
             ("fn f(a: ()) { a < a; }", "ordering of", "()"),
             (
+                "fn f(a: std::num::ParseIntError) { a < a; }",
+                "ordering of",
+                "ParseIntError",
+            ),
+            (
+                "fn f(a: std::num::IntErrorKind) { a < a; }",
+                "ordering of",
+                "IntErrorKind",
+            ),
+            (
+                "fn f(a: std::num::IntErrorKind) { a as u8; }",
+                "cast of",
+                "IntErrorKind",
+            ),
+            (
                 "fn f(a: std::process::ExitCode) { a < a; }",
                 "ordering of",
                 "ExitCode",
@@ -4389,6 +4451,11 @@ mod tests {
                 "Option",
             ),
             (
+                "struct IntErrorKindZero {} fn f(a: std::num::ParseIntError) {}",
+                "second item named in Go",
+                "IntErrorKindZero",
+            ),
+            (
                 "struct Range {} fn f() -> bool { (1..2) == (2..3) }",
                 "second item named in Go",
                 "Range",
@@ -4566,6 +4633,41 @@ mod tests {
                 "fn f(a: std::process::ExitCode) { a.b(); }",
                 "method of an ExitCode",
                 "b",
+            ),
+            (
+                "fn f(a: std::num::ParseIntError) { a.b }",
+                "field of an error of `parse`",
+                "b",
+            ),
+            (
+                "fn f(a: std::num::ParseIntError) { a.b(); }",
+                "method of an error of `parse`",
+                "b",
+            ),
+            (
+                "fn f(a: std::num::ParseFloatError) { a.kind(); }",
+                "method of an error of `parse`",
+                "kind",
+            ),
+            (
+                "fn f(a: std::num::IntErrorKind) { a.b }",
+                "field of an enum",
+                "b",
+            ),
+            (
+                "fn f(a: std::num::IntErrorKind) { a.b(); }",
+                "method of an enum",
+                "b",
+            ),
+            (
+                "fn f() { std::num::IntErrorKind::B }",
+                "path",
+                "std::num::IntErrorKind::B",
+            ),
+            (
+                "#[derive(Default)] struct S { a: std::num::ParseIntError } fn f() { S::default(); }",
+                "default of",
+                "ParseIntError",
             ),
             (
                 "fn f() { std::process::ExitCode::B }",

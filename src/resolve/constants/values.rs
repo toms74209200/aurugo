@@ -147,6 +147,7 @@ impl Values<'_> {
                 | FloatConstant::Largest(_) => None,
             },
             Kind::Character(value) => Some(Constant::Character(*value)),
+            Kind::Unit(name) => Some(Constant::Unit(name.clone())),
             _ => None,
         }
     }

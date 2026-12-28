@@ -36,6 +36,7 @@ use crate::lower::ranges::form_of_within;
 use crate::lower::statements::Destination;
 use crate::lower::tuples::is_read_in_place;
 use crate::names::{ExportedName, HelperName, LocalName, MAIN, Package, PackageName, Scope};
+use crate::parsed::Parsed;
 use crate::primitive::{
     Ability, Arithmetic, Bitwise, Derived, Direction, Division, Equality, Float, Integer, Logical,
     Operator, Sign, Units,
@@ -43,8 +44,8 @@ use crate::primitive::{
 use crate::program::{
     Base, Call, Callee, Closure, Constant, Content, DefaultId, Definition, Effect, Expr,
     Extraction, ExtractionWith, Failure, FieldPath, Function, FunctionId, Held, Holder, Interface,
-    Kind, Lent, Local, LocalId, Lookup, NamedConstant, ParameterId, Passing, Place, Position,
-    Program, Receiver, Side, Step, Storage, StoredField, Type, TypeId, Walk,
+    Kind, Lent, Local, LocalId, Lookup, NamedConstant, ParameterId, ParsedId, Passing, Place,
+    Position, Program, Receiver, Side, Step, Storage, StoredField, Type, TypeId, Walk,
 };
 use crate::sizes::{self, Element};
 
@@ -370,6 +371,8 @@ fn ty(named: Named<'_>, written: &Type) -> go::Type {
         Type::Float(float) => go::Type::Float(*float),
         Type::Char => go::Type::Rune,
         Type::ExitCode => go::Type::Integer(Integer::U8),
+        Type::ParseError(error) => go::Type::Named(LibraryType::ParseError(*error).name().into()),
+        Type::IntErrorKind => go::Type::Named(LibraryType::IntErrorKind.name().into()),
         Type::Str | Type::String => go::Type::String,
         Type::Defined(id, _) => {
             go::Type::Named(item(named, written, &named.definitions[id.0].name))
@@ -441,6 +444,8 @@ fn name_of_value(ty: &Type) -> &'static str {
         | Type::Float(_)
         | Type::Char
         | Type::ExitCode
+        | Type::ParseError(_)
+        | Type::IntErrorKind
         | Type::Str
         | Type::String
         | Type::Defined(..)
@@ -572,6 +577,7 @@ fn function(support: &mut Support<'_>, source: &Function) -> go::Function {
         support,
         locals: &source.locals,
         defaults: &source.defaults,
+        parsed: &source.parsed,
         names,
         matched: HashMap::new(),
         read: HashSet::new(),
@@ -639,6 +645,7 @@ struct Lowering<'a, 'd> {
     support: &'a mut Support<'d>,
     locals: &'a [Local<Type>],
     defaults: &'a [Expr<Type>],
+    parsed: &'a [Parsed],
     names: HashMap<LocalId, LocalName>,
     matched: HashMap<LocalId, go::Expr>,
     read: HashSet<LocalId>,
@@ -733,6 +740,7 @@ fn form(source: &Expr<Type>) -> Form {
         | Kind::Cast(operand)
         | Kind::FromBits { bits: operand, .. }
         | Kind::ExitCode(operand)
+        | Kind::Parsed { text: operand, .. }
         | Kind::Reserved(operand)
         | Kind::Object { value: operand, .. }
         | Kind::Is {
@@ -1679,6 +1687,21 @@ impl Lowering<'_, '_> {
                 Lifted { before, value }
             }
             Kind::Default(DefaultId(id)) => self.value(&self.defaults[*id]),
+            Kind::Parsed {
+                text,
+                into: ParsedId(id),
+            } => {
+                let Lifted { before, value } = self.value(text);
+                let (helper, of) = match self.parsed[*id] {
+                    Parsed::Integer(integer) => {
+                        (HelperName::ParseInt, Some(go::Type::Integer(integer)))
+                    }
+                    Parsed::Float(float) => (HelperName::ParseFloat, Some(go::Type::Float(float))),
+                    Parsed::Bool => (HelperName::ParseBool, None),
+                };
+                let value = self.helped(helper, of, vec![value]);
+                Lifted { before, value }
+            }
             Kind::EmptyMap => plain(go::Expr::Literal {
                 ty: ty(self.support.named, &source.ty),
                 values: Vec::new(),
@@ -2034,6 +2057,7 @@ mod tests {
                 type_parameters: vec![],
                 functions: BTreeSet::new(),
                 defaults: vec![],
+                parsed: vec![],
                 receiver: None,
                 parameters: vec![LocalId(0), LocalId(1)],
                 locals: vec![
@@ -2287,6 +2311,7 @@ mod tests {
                     type_parameters: vec![],
                     functions: BTreeSet::new(),
                     defaults: vec![],
+                    parsed: vec![],
                     receiver: Some(Receiver {
                         local: LocalId(0),
                         position,
@@ -2390,6 +2415,7 @@ mod tests {
                     type_parameters: vec![],
                     functions: BTreeSet::new(),
                     defaults: vec![],
+                    parsed: vec![],
                     receiver: None,
                     parameters: vec![],
                     locals: vec![],
@@ -3254,6 +3280,7 @@ mod tests {
                 type_parameters: vec![],
                 functions: BTreeSet::new(),
                 defaults: vec![],
+                parsed: vec![],
                 receiver: None,
                 parameters: vec![],
                 locals: vec![],
@@ -3365,6 +3392,7 @@ mod tests {
                 type_parameters: vec![],
                 functions: BTreeSet::new(),
                 defaults: vec![],
+                parsed: vec![],
                 receiver: None,
                 parameters: vec![],
                 locals: vec![],
@@ -3416,6 +3444,7 @@ mod tests {
                 type_parameters: vec![],
                 functions: BTreeSet::new(),
                 defaults: vec![],
+                parsed: vec![],
                 receiver: None,
                 parameters: vec![],
                 locals: vec![],
@@ -3524,6 +3553,7 @@ mod tests {
                     type_parameters: vec![],
                     functions: BTreeSet::new(),
                     defaults: vec![],
+                    parsed: vec![],
                     receiver: None,
                     parameters: vec![LocalId(0)],
                     locals: vec![Local {
@@ -3566,6 +3596,7 @@ mod tests {
                     type_parameters: vec![],
                     functions: BTreeSet::new(),
                     defaults: vec![],
+                    parsed: vec![],
                     receiver: None,
                     parameters: vec![],
                     locals: vec![Local {
@@ -3621,6 +3652,7 @@ mod tests {
                 type_parameters: vec![],
                 functions: BTreeSet::new(),
                 defaults: vec![],
+                parsed: vec![],
                 receiver: None,
                 parameters: vec![first],
                 locals: [first, second, third]
@@ -3757,6 +3789,7 @@ mod tests {
                     type_parameters: vec![],
                     functions: BTreeSet::new(),
                     defaults: vec![],
+                    parsed: vec![],
                     receiver: None,
                     parameters: vec![LocalId(0)],
                     locals: vec![Local {
@@ -3804,6 +3837,7 @@ mod tests {
                 type_parameters: vec![],
                 functions: BTreeSet::new(),
                 defaults: vec![],
+                parsed: vec![],
                 receiver: None,
                 parameters: vec![],
                 locals: vec![],
@@ -3897,6 +3931,7 @@ mod tests {
                     type_parameters: vec![],
                     functions: BTreeSet::new(),
                     defaults: vec![],
+                    parsed: vec![],
                     receiver: None,
                     parameters: vec![LocalId(0)],
                     locals: vec![Local {
@@ -4288,6 +4323,7 @@ mod tests {
                     type_parameters: vec![],
                     functions: BTreeSet::new(),
                     defaults: vec![],
+                    parsed: vec![],
                     receiver: None,
                     parameters: vec![LocalId(0)],
                     locals: vec![Local {
@@ -4337,6 +4373,7 @@ mod tests {
                 type_parameters: vec![],
                 functions: BTreeSet::new(),
                 defaults: vec![],
+                parsed: vec![],
                 receiver: None,
                 parameters: vec![first],
                 locals: ["a", "b"]
@@ -4480,6 +4517,7 @@ mod tests {
                     type_parameters: vec![],
                     functions: BTreeSet::new(),
                     defaults: vec![],
+                    parsed: vec![],
                     receiver: None,
                     parameters: vec![],
                     locals: vec![Local {
@@ -4573,6 +4611,7 @@ mod tests {
                 type_parameters: vec![],
                 functions: BTreeSet::new(),
                 defaults: vec![],
+                parsed: vec![],
                 receiver: None,
                 parameters: vec![LocalId(0)],
                 locals: vec![Local {
@@ -4672,6 +4711,7 @@ mod tests {
                 type_parameters: vec![],
                 functions: BTreeSet::new(),
                 defaults: vec![],
+                parsed: vec![],
                 receiver: None,
                 parameters: vec![],
                 locals: vec![],
@@ -4785,6 +4825,7 @@ mod tests {
                         type_parameters: vec![],
                         functions: BTreeSet::new(),
                         defaults: vec![],
+                        parsed: vec![],
                         receiver: None,
                         parameters: vec![first],
                         locals: ["a", "b"]
@@ -4833,6 +4874,7 @@ mod tests {
                 type_parameters: vec![],
                 functions: BTreeSet::new(),
                 defaults: vec![],
+                parsed: vec![],
                 receiver: None,
                 parameters: vec![first],
                 locals: ["a", "a"]
@@ -4959,6 +5001,7 @@ mod tests {
                     type_parameters: vec![],
                     functions: BTreeSet::new(),
                     defaults: vec![],
+                    parsed: vec![],
                     receiver: None,
                     parameters: vec![LocalId(0)],
                     locals: vec![Local {
@@ -5082,6 +5125,7 @@ mod tests {
                 type_parameters: vec![],
                 functions: BTreeSet::new(),
                 defaults: vec![],
+                parsed: vec![],
                 receiver: None,
                 parameters: vec![],
                 locals: vec![],

@@ -14,6 +14,7 @@ use crate::library::{
 };
 use crate::modules::ModuleId;
 use crate::names::{ExportedName, HelperName, LocalName, Package, PackageName, Predeclared};
+use crate::parsed::ParseError;
 use crate::primitive::{
     Ability, Bitwise, Counting, Derived, Direction, Division, Ending, Equality, Extreme, Float,
     Integer, Layout, Logical, Operator, Ordering, RangeKind, Sign, Stream, Units, Width,
@@ -1042,6 +1043,12 @@ impl Display for SharedFile<'_> {
                 RangeKind::Excluded => RANGE,
                 RangeKind::Included => RANGE_INCLUSIVE,
             }),
+            Shared::Library(LibraryType::ParseError(error)) => f.write_str(match error {
+                ParseError::Integer => PARSE_INT_ERROR,
+                ParseError::Float => PARSE_FLOAT_ERROR,
+                ParseError::Bool => PARSE_BOOL_ERROR,
+            }),
+            Shared::Library(LibraryType::IntErrorKind) => f.write_str(INT_ERROR_KIND),
             Shared::Library(library @ LibraryType::Tuple(size)) => {
                 let is = "is a tuple. Its parts are numbered from 0.";
                 writeln!(f, "\n// {library} {is}")?;
@@ -1695,6 +1702,67 @@ type RangeFrom[T any] struct {
 }
 ";
 
+const PARSE_INT_ERROR: &str = r#"
+// ParseIntError says why a text is no integer of the type sought.
+type ParseIntError struct {
+	Kind IntErrorKind
+}
+
+// Error returns the reason in the words of Rust.
+func (e ParseIntError) Error() string {
+	switch e.Kind {
+	case IntErrorKindEmpty:
+		return "cannot parse integer from empty string"
+	case IntErrorKindInvalidDigit:
+		return "invalid digit found in string"
+	case IntErrorKindPosOverflow:
+		return "number too large to fit in target type"
+	case IntErrorKindNegOverflow:
+		return "number too small to fit in target type"
+	default:
+		return "number would be zero for non-zero type"
+	}
+}
+"#;
+
+const INT_ERROR_KIND: &str = "
+// IntErrorKind is a reason why a text is no integer.
+type IntErrorKind int
+
+const (
+	IntErrorKindEmpty IntErrorKind = iota + 1
+	IntErrorKindInvalidDigit
+	IntErrorKindPosOverflow
+	IntErrorKindNegOverflow
+	IntErrorKindZero
+)
+";
+
+const PARSE_FLOAT_ERROR: &str = r#"
+// ParseFloatError says why a text is no float.
+type ParseFloatError struct {
+	isEmpty bool
+}
+
+// Error returns the reason in the words of Rust.
+func (e ParseFloatError) Error() string {
+	if e.isEmpty {
+		return "cannot parse float from empty string"
+	}
+	return "invalid float literal"
+}
+"#;
+
+const PARSE_BOOL_ERROR: &str = r#"
+// ParseBoolError says that a text is neither true nor false.
+type ParseBoolError struct{}
+
+// Error returns the reason in the words of Rust.
+func (ParseBoolError) Error() string {
+	return "provided string was not `true` or `false`"
+}
+"#;
+
 const INTEGER_CONSTRAINT: &str = "
 type integer interface {
 	int | int8 | int16 | int32 | int64 | uint | uint8 | uint16 | uint32 | uint64
@@ -2048,6 +2116,8 @@ impl HelperName {
             | HelperName::StripPrefixFunc
             | HelperName::StripSuffixFunc => "\nimport \"unicode/utf8\"\n",
             HelperName::SplitText => "\nimport (\n\t\"slices\"\n\t\"strings\"\n)\n",
+            HelperName::ParseFloat => "\nimport (\n\t\"errors\"\n\t\"strconv\"\n\t\"strings\"\n)\n",
+            HelperName::PointFirst => "\nimport (\n\t\"strconv\"\n\t\"strings\"\n)\n",
             HelperName::RepeatText => "\nimport (\n\t\"math\"\n\t\"strings\"\n)\n",
             _ => "",
         }
@@ -2210,6 +2280,107 @@ impl HelperName {
 		return lowest
 	default:
 		return T(value)
+	}
+}"#,
+            ),
+            HelperName::ParseInt => (
+                "returns the integer that a text says in decimal, or the first reason why it says none.",
+                r#"[T integer](text string) Result[T, ParseIntError] {
+	refused := func(kind IntErrorKind) Result[T, ParseIntError] {
+		return Err[T](ParseIntError{Kind: kind})
+	}
+	if text == "" {
+		return refused(IntErrorKindEmpty)
+	}
+	var value, one T = 0, 1
+	digits, isNegative := text, false
+	switch {
+	case text[0] == '+':
+		digits = text[1:]
+	case text[0] == '-' && -one < 0:
+		digits, isNegative = text[1:], true
+	}
+	if digits == "" {
+		return refused(IntErrorKindInvalidDigit)
+	}
+	for _, c := range []byte(digits) {
+		if c < '0' || c > '9' {
+			return refused(IntErrorKindInvalidDigit)
+		}
+		tens, digit := value*10, T(c-'0')
+		isTooLarge := tens/10 != value
+		switch {
+		case isNegative && (isTooLarge || tens-digit > tens):
+			return refused(IntErrorKindNegOverflow)
+		case isNegative:
+			value = tens - digit
+		case isTooLarge || tens+digit < tens:
+			return refused(IntErrorKindPosOverflow)
+		default:
+			value = tens + digit
+		}
+	}
+	return Ok[ParseIntError](value)
+}"#,
+            ),
+            HelperName::ParseFloat => (
+                "returns the float nearest to the number that a text says, or the reason why it says none.",
+                r#"[F float32 | float64](text string) Result[F, ParseFloatError] {
+	if text == "" {
+		return Err[F](ParseFloatError{isEmpty: true})
+	}
+	switch strings.ToLower(text) {
+	case "nan", "+nan":
+		return Ok[ParseFloatError](quietNaN[F]())
+	case "-nan":
+		return Ok[ParseFloatError](-quietNaN[F]())
+	}
+	bits := 64
+	if _, isSingle := any(F(0)).(float32); isSingle {
+		bits = 32
+	}
+	value, err := strconv.ParseFloat(text, bits)
+	if errors.Is(err, strconv.ErrSyntax) || strings.ContainsAny(text, "_xX") {
+		return Err[F](ParseFloatError{})
+	}
+	if len(text) > 9000 {
+		value, _ = strconv.ParseFloat(pointFirst(text), bits)
+	}
+	return Ok[ParseFloatError](F(value))
+}"#,
+            ),
+            HelperName::PointFirst => (
+                "returns a number with its point before the first digit that counts.\n// strconv reads only five digits of an exponent, which a long text may need to be small.\n// The exponent stops growing at 1<<16 because the standard library of Rust stops there too.",
+                r#"(text string) string {
+	number, exponent, _ := strings.Cut(strings.ToLower(text), "e")
+	whole, fraction, _ := strings.Cut(strings.TrimLeft(number, "+-"), ".")
+	digits := strings.TrimLeft(whole+fraction, "0")
+	power := 0
+	for _, c := range []byte(strings.TrimLeft(exponent, "+-")) {
+		if power < 1<<16 {
+			power = power*10 + int(c-'0')
+		}
+	}
+	if strings.HasPrefix(exponent, "-") {
+		power = -power
+	}
+	sign := ""
+	if strings.HasPrefix(number, "-") {
+		sign = "-"
+	}
+	return sign + "0." + digits + "e" + strconv.Itoa(len(digits)-len(fraction)+power)
+}"#,
+            ),
+            HelperName::ParseBool => (
+                "returns the bool that a text says, or an error for each other text.",
+                r#"(text string) Result[bool, ParseBoolError] {
+	switch text {
+	case "true":
+		return Ok[ParseBoolError](true)
+	case "false":
+		return Ok[ParseBoolError](false)
+	default:
+		return Err[bool](ParseBoolError{})
 	}
 }"#,
             ),
@@ -3546,6 +3717,45 @@ func (f debugFormat) joined(start string, parts []string, end string) string {
                 "returns how Rust shows an exit code for debugging.",
                 r#"(code uint8, f debugFormat) string {
 	return debugValues(f, "ExitCode", debugValues(f, "unix_exit_status", debugInteger(code, f)))
+}"#,
+            ),
+            HelperName::DebugParseIntError => (
+                "returns how Rust shows a ParseIntError for debugging.",
+                r#"(e ParseIntError, f debugFormat) string {
+	return debugFields(f, "ParseIntError", "kind: "+debugIntErrorKind(e.Kind, f))
+}"#,
+            ),
+            HelperName::DebugParseFloatError => (
+                "returns how Rust shows a ParseFloatError for debugging.",
+                r#"(e ParseFloatError, f debugFormat) string {
+	kind := "Invalid"
+	if e.isEmpty {
+		kind = "Empty"
+	}
+	return debugFields(f, "ParseFloatError", "kind: "+kind)
+}"#,
+            ),
+            HelperName::DebugParseBoolError => (
+                "returns how Rust shows a ParseBoolError for debugging.",
+                r#"(_ ParseBoolError, _ debugFormat) string {
+	return "ParseBoolError"
+}"#,
+            ),
+            HelperName::DebugIntErrorKind => (
+                "returns how Rust shows an IntErrorKind for debugging.",
+                r#"(kind IntErrorKind, _ debugFormat) string {
+	switch kind {
+	case IntErrorKindEmpty:
+		return "Empty"
+	case IntErrorKindInvalidDigit:
+		return "InvalidDigit"
+	case IntErrorKindPosOverflow:
+		return "PosOverflow"
+	case IntErrorKindNegOverflow:
+		return "NegOverflow"
+	default:
+		return "Zero"
+	}
 }"#,
             ),
             HelperName::DebugString => (
@@ -6810,6 +7020,25 @@ mod tests {
     }
 
     #[test]
+    fn when_display_with_each_library_type_without_arguments_then_returns_a_definition_of_its_names()
+     {
+        let errors = ParseError::ALL.map(LibraryType::ParseError);
+        for library in errors.into_iter().chain([LibraryType::IntErrorKind]) {
+            let package = format!("p{}", RandomState::new().hash_one("package"));
+            let file = SharedFile {
+                package: &PackageName::Library(package.parse().unwrap()),
+                shared: Shared::Library(library),
+            };
+            let text = file.to_string();
+            assert!(text.starts_with(&format!("package {package}\n\n")));
+            assert!(text.contains(&format!("\ntype {library} ")), "{library}");
+            for name in library.names() {
+                assert!(text.contains(&format!("{name}")), "{name}");
+            }
+        }
+    }
+
+    #[test]
     fn when_display_with_if_without_otherwise_then_returns_no_else() {
         let variable = Expr::Local(Scope::default().introduce("a"));
         let members = [Member::Value, Member::Error, Member::IsSome, Member::IsOk];
@@ -7855,6 +8084,10 @@ func F() {
             (HelperName::Pow, "pow"),
             (HelperName::RemEuclid, "remEuclid"),
             (HelperName::FromBool, "fromBool"),
+            (HelperName::ParseInt, "parseInt"),
+            (HelperName::ParseFloat, "parseFloat"),
+            (HelperName::PointFirst, "pointFirst"),
+            (HelperName::ParseBool, "parseBool"),
             (HelperName::FromFloat, "fromFloat"),
             (HelperName::QuietNan, "quietNaN"),
             (HelperName::Abs32, "abs32"),
@@ -7974,6 +8207,10 @@ func F() {
             (HelperName::DebugFloat, "debugFloat"),
             (HelperName::DebugChar, "debugChar"),
             (HelperName::DebugExitCode, "debugExitCode"),
+            (HelperName::DebugParseIntError, "debugParseIntError"),
+            (HelperName::DebugParseFloatError, "debugParseFloatError"),
+            (HelperName::DebugParseBoolError, "debugParseBoolError"),
+            (HelperName::DebugIntErrorKind, "debugIntErrorKind"),
             (HelperName::DebugString, "debugString"),
             (HelperName::DebugUnit, "debugUnit"),
             (HelperName::DebugOptions, "debugOptions"),
@@ -8145,6 +8382,14 @@ func F() {
             (
                 HelperName::SplitText,
                 "\nimport (\n\t\"slices\"\n\t\"strings\"\n)\n",
+            ),
+            (
+                HelperName::ParseFloat,
+                "\nimport (\n\t\"errors\"\n\t\"strconv\"\n\t\"strings\"\n)\n",
+            ),
+            (
+                HelperName::PointFirst,
+                "\nimport (\n\t\"strconv\"\n\t\"strings\"\n)\n",
             ),
             (
                 HelperName::SplitFunc,

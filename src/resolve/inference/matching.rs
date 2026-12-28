@@ -901,7 +901,8 @@ impl Inference<'_> {
                     | NamedItem::Defined(_)
                     | NamedItem::Constant(_)
                     | NamedItem::ConstantOfBlock(_)
-                    | NamedItem::LibraryConstant(..) => true,
+                    | NamedItem::LibraryConstant(..)
+                    | NamedItem::IntErrorKind(_) => true,
                     NamedItem::Module(_)
                     | NamedItem::Trait(_)
                     | NamedItem::Function(_)

@@ -13,6 +13,7 @@ use crate::library::{Constructor, LastBy, LibraryType, TupleSize};
 use crate::method::Method;
 use crate::modules::ModuleId;
 use crate::names::ExportedName;
+use crate::parsed::{ParseError, Parsed};
 use crate::primitive::{
     Ability, Arithmetic, Counting, Cut, Derived, Ending, Extreme, Float, Integer, Limit, Operator,
     Padding, PartOf, Presentation, Range, RangeKind, Sign, Stream, Units, Width,
@@ -264,6 +265,7 @@ pub(crate) struct Function {
     pub(crate) parameters: Vec<LocalId>,
     pub(crate) functions: PassedFunctions,
     pub(crate) defaults: Vec<Expr<Type>>,
+    pub(crate) parsed: Vec<Parsed>,
     pub(crate) locals: Vec<Local<Type>>,
     pub(crate) result: Option<Type>,
     pub(crate) body: Block<Type>,
@@ -330,6 +332,8 @@ pub(crate) enum Type<P = ParameterId> {
     Float(Float),
     Char,
     ExitCode,
+    ParseError(ParseError),
+    IntErrorKind,
     Str,
     String,
     Defined(TypeId, Vec<Rc<Type<P>>>),
@@ -389,6 +393,8 @@ impl<P> Type<P> {
             | Type::Float(_)
             | Type::Char
             | Type::ExitCode
+            | Type::ParseError(_)
+            | Type::IntErrorKind
             | Type::Str
             | Type::String
             | Type::Object(_)
@@ -419,6 +425,8 @@ impl<P> Type<P> {
             Type::Float(float) => Type::Float(*float),
             Type::Char => Type::Char,
             Type::ExitCode => Type::ExitCode,
+            Type::ParseError(error) => Type::ParseError(*error),
+            Type::IntErrorKind => Type::IntErrorKind,
             Type::Str => Type::Str,
             Type::String => Type::String,
             Type::Object(id) => Type::Object(*id),
@@ -476,6 +484,13 @@ impl Type {
             Type::Tuple(parts) => vec![LibraryType::Tuple(TupleSize::of(parts))],
             Type::Iterator(..) => vec![LibraryType::Iterator, LibraryType::Option],
             Type::Range(kind, _) => vec![LibraryType::Range(*kind)],
+            Type::ParseError(error @ ParseError::Integer) => {
+                vec![LibraryType::ParseError(*error), LibraryType::IntErrorKind]
+            }
+            Type::ParseError(error @ (ParseError::Float | ParseError::Bool)) => {
+                vec![LibraryType::ParseError(*error)]
+            }
+            Type::IntErrorKind => vec![LibraryType::IntErrorKind],
             _ => Vec::new(),
         });
         let inside = self.inside_of().into_iter();
@@ -636,6 +651,9 @@ pub(crate) struct Message<T, I = Integer> {
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct DefaultId(pub(crate) usize);
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct ParsedId(pub(crate) usize);
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct ArgumentId(pub(crate) usize);
@@ -887,6 +905,10 @@ pub(crate) enum Kind<T, I = Integer> {
     },
     EmptyMap,
     Default(DefaultId),
+    Parsed {
+        text: Box<Expr<T, I>>,
+        into: ParsedId,
+    },
     Taking {
         place: Place<T, I>,
         taking: Taking<T, I>,
@@ -2127,6 +2149,7 @@ impl<T, I> Expr<T, I> {
             | Kind::Repeated { .. }
             | Kind::EmptyMap
             | Kind::Default(..)
+            | Kind::Parsed { .. }
             | Kind::Taking { .. }
             | Kind::Read { .. }
             | Kind::Is { .. }
@@ -2255,6 +2278,7 @@ impl<T, I> Expr<T, I> {
             | Kind::Field {
                 receiver: operand, ..
             }
+            | Kind::Parsed { text: operand, .. }
             | Kind::Try { operand, .. }
             | Kind::Iterated(_, operand)
             | Kind::Ranged(_, operand)
@@ -2458,6 +2482,10 @@ impl<T, I> Expr<T, I> {
             Kind::Clone(operand) => Kind::Clone(Box::new(operand.map(ty, integer, read))),
             Kind::EmptyMap => Kind::EmptyMap,
             Kind::Default(id) => Kind::Default(id),
+            Kind::Parsed { text, into } => Kind::Parsed {
+                text: Box::new(text.map(ty, integer, read)),
+                into,
+            },
             Kind::Reserved(count) => Kind::Reserved(Box::new(count.map(ty, integer, read))),
             Kind::Repeated { value, count } => Kind::Repeated {
                 value: Box::new(value.map(ty, integer, read)),
@@ -2634,6 +2662,11 @@ mod tests {
             (Type::Integer(Integer::U16), Type::Integer(Integer::U16)),
             (Type::Float(Float::F32), Type::Float(Float::F32)),
             (Type::Char, Type::Char),
+            (
+                Type::ParseError(ParseError::Float),
+                Type::ParseError(ParseError::Float),
+            ),
+            (Type::IntErrorKind, Type::IntErrorKind),
             (Type::Str, Type::Str),
             (Type::String, Type::String),
             (Type::Object(TraitId(3)), Type::Object(TraitId(3))),

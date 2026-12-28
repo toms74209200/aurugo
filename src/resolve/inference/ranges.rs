@@ -1,17 +1,14 @@
 use crate::error::{Error, Reason};
 use crate::library::{END, START};
 use crate::method::Method;
-use crate::names::ExportedName;
 use crate::primitive::{Cut, Extent, Limit, Operator, Ordering, Range, RangeKind};
-use crate::program::{
-    ConsumerAlone, Counted, Expr, Kind, LentRange, Let, Statement, Storage, StoredField,
-};
+use crate::program::{ConsumerAlone, Counted, Expr, Kind, LentRange, Let, Statement};
 use crate::resolve::at_end::AtEnd;
 use crate::resolve::from_end::FromEnd;
 use crate::resolve::inference::iterators::consumed;
 use crate::resolve::inference::references::is_temporary;
 use crate::resolve::inference::statements::{End, Evaluated, OpenStatement};
-use crate::resolve::inference::{Inference, OpenExpr};
+use crate::resolve::inference::{Inference, OpenExpr, field_of_library};
 use crate::resolve::unending::{Start, Unending};
 use crate::resolve::unknowns::{Asking, Inferred, RangeEnds, Slot, Unknown, Value, Way};
 use crate::syntax;
@@ -22,17 +19,6 @@ pub(super) fn end_of_range(kind: RangeKind, field: &str) -> Option<&'static str>
         (RangeKind::Excluded, "end") => Some(END),
         _ => None,
     }
-}
-
-pub(super) fn field_of_range(range: OpenExpr, field: &str, ty: Inferred) -> OpenExpr {
-    let kind = Kind::Field {
-        receiver: Box::new(range),
-        field: StoredField {
-            name: ExportedName::from(field),
-            storage: Storage::Direct,
-        },
-    };
-    Expr { ty, kind }
 }
 
 #[derive(Clone, Copy)]
@@ -297,7 +283,7 @@ impl Inference<'_> {
             (Kind::Range(cut), _) => return (None, cut),
             (kind, RangeKind::From) => {
                 let end = Inferred::Value(Value::Open(end));
-                let start = field_of_range(Expr { ty, kind }, START, end);
+                let start = field_of_library(Expr { ty, kind }, START, end);
                 return (None, Cut::From(Box::new(start)));
             }
             (kind, RangeKind::Excluded) => (kind, Limit::Excluded),
@@ -329,7 +315,7 @@ impl Inference<'_> {
         let [first, second] = ranges;
         let end = Inferred::Value(Value::Open(end));
         let ends = [(first, START), (second, END)];
-        let ends = ends.map(|(range, field)| Box::new(field_of_range(range, field, end)));
+        let ends = ends.map(|(range, field)| Box::new(field_of_library(range, field, end)));
         (before, ends)
     }
 
@@ -365,11 +351,11 @@ impl Inference<'_> {
                 (None, Expr { ty, kind })
             }
             (MethodOfRange::Start, [], RangeKind::Included) => {
-                let start = field_of_range(range, START, open);
+                let start = field_of_library(range, START, open);
                 (None, self.shared(line, start))
             }
             (MethodOfRange::End, [], RangeKind::Included) => {
-                let end = field_of_range(range, END, open);
+                let end = field_of_library(range, END, open);
                 (None, self.shared(line, end))
             }
             (
@@ -482,7 +468,7 @@ impl Inference<'_> {
             }
             (kind, RangeKind::From) => {
                 let range = Expr { ty: written, kind };
-                from(Box::new(field_of_range(range, START, ty)))
+                from(Box::new(field_of_library(range, START, ty)))
             }
             (kind, RangeKind::Excluded) => value(Limit::Excluded, Expr { ty: written, kind }),
             (kind, RangeKind::Included) => value(Limit::Included, Expr { ty: written, kind }),

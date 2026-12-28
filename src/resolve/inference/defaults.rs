@@ -103,6 +103,8 @@ impl Items<'_> {
                 }
             }
             Type::Str
+            | Type::ParseError(_)
+            | Type::IntErrorKind
             | Type::Slice(_)
             | Type::Object(_)
             | Type::Parameter(_)

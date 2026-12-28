@@ -1,3 +1,4 @@
+use crate::parsed::ParseError;
 use crate::program::{Content, Definition, ParameterId, Storage, Type};
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -52,6 +53,8 @@ fn in_rust(
         | Type::Float(_)
         | Type::Char
         | Type::ExitCode
+        | Type::ParseError(ParseError::Integer | ParseError::Float)
+        | Type::IntErrorKind
         | Type::Str
         | Type::String
         | Type::Object(_)
@@ -64,7 +67,7 @@ fn in_rust(
         | Type::Function { .. }
         | Type::Iterator(..)
         | Type::Range(..) => InRust::Some,
-        Type::Unit => InRust::None,
+        Type::ParseError(ParseError::Bool) | Type::Unit => InRust::None,
         Type::Parameter(id) => parameters(*id),
         Type::Tuple(parts) => of_all(parts.iter().map(|part| size(part))),
         Type::Option(value) => of_one([InRust::None, size(value)].into_iter()),
@@ -94,6 +97,8 @@ fn in_go(definitions: &[Definition], of: &Type, parameters: &dyn Fn(ParameterId)
         | Type::Float(_)
         | Type::Char
         | Type::ExitCode
+        | Type::ParseError(ParseError::Integer | ParseError::Float)
+        | Type::IntErrorKind
         | Type::Str
         | Type::String
         | Type::Object(_)
@@ -107,7 +112,7 @@ fn in_go(definitions: &[Definition], of: &Type, parameters: &dyn Fn(ParameterId)
         | Type::Function { .. }
         | Type::Iterator(..)
         | Type::Range(..) => InGo::Some,
-        Type::Unit => InGo::None,
+        Type::ParseError(ParseError::Bool) | Type::Unit => InGo::None,
         Type::Parameter(id) => parameters(*id),
         Type::Reference(to) => size(to),
         Type::Tuple(parts) => {
@@ -182,6 +187,10 @@ mod tests {
             ("Vec<()>", made),
             ("HashMap<u8, ()>", made),
             ("std::ops::Range<u8>", made),
+            ("std::num::ParseIntError", made),
+            ("std::num::ParseFloatError", made),
+            ("std::str::ParseBoolError", without_limit),
+            ("std::num::IntErrorKind", made),
             ("()", without_limit),
             ("Unit", without_limit),
             ("((), Unit)", without_limit),

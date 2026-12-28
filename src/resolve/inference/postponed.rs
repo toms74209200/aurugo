@@ -1,4 +1,5 @@
 use crate::error::{Error, Reason};
+use crate::parsed::IntErrorKind;
 use crate::primitive::{Ability, Arithmetic, Derived};
 use crate::program::{Total, Type};
 use crate::resolve::inference::fitting::{Fit, OpenNumbers};
@@ -91,6 +92,7 @@ impl Inference<'_> {
                 | Value::Float(_)
                 | Value::OpenFloat(_)
                 | Value::Char
+                | Value::ParseError(_)
                 | Value::Str
                 | Value::String => Ok(()),
                 _ => {
@@ -299,6 +301,8 @@ impl Inference<'_> {
             | Value::Open(_) => return Ok(()),
             Value::Bool => "bool",
             Value::ExitCode => "ExitCode",
+            Value::ParseError(error) => error.name(),
+            Value::IntErrorKind => IntErrorKind::NAME,
             Value::Defined(id, _) => &self.items.declarations[id.0].rust_name.text,
             Value::Box(_) => "Box",
             Value::Option(_) => "Option",

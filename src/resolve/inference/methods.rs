@@ -6,6 +6,8 @@ use crate::collections::{self, Changing, Reading, changing, reading, taking};
 use crate::error::{Error, Reason};
 use crate::floats;
 use crate::integers;
+use crate::library::KIND;
+use crate::parsed::ParseError;
 use crate::primitive::{Arithmetic, Derived, Float, Integer, Presentation};
 use crate::program::{
     ArgumentId, Call, Callee, Change, ChangingCall, Expr, Invoked, Kind, Message, Piece, Position,
@@ -19,7 +21,7 @@ use crate::resolve::inference::ranges::MethodOfRange;
 use crate::resolve::inference::references::{Holding, OpenKind, kept};
 use crate::resolve::inference::statements::{End, Evaluated};
 use crate::resolve::inference::unsettled::Unsettled;
-use crate::resolve::inference::{Inference, MethodOf, Obligation, OpenExpr};
+use crate::resolve::inference::{Inference, MethodOf, Obligation, OpenExpr, field_of_library};
 use crate::resolve::unknowns::{Inferred, Mismatch, Origin, Slot, Steps, Unknown, Value, Way};
 use crate::resolve::{Associated, Belonging, CalledFunction, Inside, Method, Types};
 use crate::syntax;
@@ -254,6 +256,9 @@ impl<'a> Inference<'a> {
             Error { line, reason }
         };
         let (_, value) = self.unknowns.behind(receiver.ty);
+        if let (Value::Str | Value::String, "parse") = (value, method.name.text.as_str()) {
+            return Ok(self.parsed(method, receiver, arguments, expected)?.into());
+        }
         let of_range = MethodOfRange::named(&method.name.text);
         match (method.arguments.as_slice(), value, of_range) {
             ([], _, _) | (_, Value::Iterator(..), _) | (_, Value::Range(..), None) => {}
@@ -431,7 +436,8 @@ impl<'a> Inference<'a> {
                 | Value::OpenInteger(_)
                 | Value::Float(_)
                 | Value::OpenFloat(_)
-                | Value::Char,
+                | Value::Char
+                | Value::ParseError(_),
                 "to_string",
                 [],
             ) => (Returned::Value(Value::String), shown(receiver)),
@@ -450,6 +456,17 @@ impl<'a> Inference<'a> {
                 });
             }
             (Value::ExitCode, _, _) => return Err(unsupported("method of an ExitCode")),
+            (Value::ParseError(ParseError::Integer), "kind", []) => {
+                let ty = Inferred::Value(Value::IntErrorKind);
+                let kind = field_of_library(receiver, KIND, ty);
+                let ty = self.unknowns.reference(line, ty);
+                let kind = Kind::Borrow(Box::new(kind));
+                return Ok(Expr { ty, kind }.into());
+            }
+            (Value::ParseError(_), _, _) => {
+                return Err(unsupported("method of an error of `parse`"));
+            }
+            (Value::IntErrorKind, _, _) => return Err(unsupported("method of an enum")),
             (Value::Range(kind, end), name, _) => {
                 let range = (receiver, (kind, end));
                 if let Some(of_range) = of_range {

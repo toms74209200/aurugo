@@ -5,6 +5,7 @@ use std::rc::Rc;
 use crate::error::{Error, Reason};
 use crate::floats::FloatConstant;
 use crate::modules::{ModuleId, Modules};
+use crate::parsed::IntErrorKind;
 use crate::primitive::Float;
 use crate::program::{TraitId, TypeId};
 use crate::resolve::constants::DeclaredConstant;
@@ -30,6 +31,7 @@ pub(super) enum NamedItem {
     Library(String),
     LibraryFunction(LibraryFunction),
     LibraryConstant(Float, FloatConstant),
+    IntErrorKind(IntErrorKind),
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -103,7 +105,7 @@ const LIBRARY_FUNCTIONS: [(&str, &str, LibraryFunction); 2] = [
     ("std::env", "args", LibraryFunction::Arguments),
     ("std::process", "exit", LibraryFunction::Exit),
 ];
-const LIBRARY: [(&str, &[&str]); 20] = [
+const LIBRARY: [(&str, &[&str]); 22] = [
     ("std::boxed", &["Box"]),
     ("std::clone", &["Clone"]),
     ("std::cmp", &["Eq", "Ord", "PartialEq", "PartialOrd"]),
@@ -118,6 +120,10 @@ const LIBRARY: [(&str, &[&str]); 20] = [
     ("std::fmt", &["Debug"]),
     ("std::hash", &["Hash"]),
     ("std::marker", &["Copy", "Send", "Sized", "Sync"]),
+    (
+        "std::num",
+        &["IntErrorKind", "ParseFloatError", "ParseIntError"],
+    ),
     (
         "std::ops",
         &[
@@ -143,6 +149,7 @@ const LIBRARY: [(&str, &[&str]); 20] = [
     ("std::option", &["Option"]),
     ("std::process", &["ExitCode"]),
     ("std::result", &["Result"]),
+    ("std::str", &["ParseBoolError"]),
     ("std::string", &["String"]),
     ("std::vec", &["Vec"]),
 ];
@@ -300,6 +307,7 @@ fn library(namespace: Namespace, of: &str, name: &str) -> Option<NamedItem> {
             match of {
                 "std::f32::consts" => constant(Float::F32),
                 "std::f64::consts" => constant(Float::F64),
+                IntErrorKind::NAME => IntErrorKind::named(name).map(NamedItem::IntErrorKind),
                 _ => {
                     let mut functions = LIBRARY_FUNCTIONS.into_iter();
                     let function =
@@ -363,6 +371,7 @@ impl Names<'_> {
             | NamedItem::ConstantOfBlock(_)
             | NamedItem::LibraryFunction(_)
             | NamedItem::LibraryConstant(..)
+            | NamedItem::IntErrorKind(_)
             | NamedItem::Variant(..) => None,
         }
     }
@@ -409,6 +418,15 @@ impl Names<'_> {
                         .map(|namespace| (Entry::Named(namespace, name.clone()), known.clone()))
                 });
                 Some(variants.collect())
+            }
+            NamedItem::Library(name) if name == IntErrorKind::NAME => {
+                let known = IntErrorKind::ALL.map(|kind| {
+                    let name = Entry::Named(Namespace::Values, kind.name().to_string());
+                    let item = NamedItem::IntErrorKind(kind);
+                    let reach = ModuleId::ROOT;
+                    (name, Known { item, reach })
+                });
+                Some(known.into())
             }
             _ => None,
         }
@@ -646,6 +664,16 @@ mod tests {
                 "use std::collections::{self, HashMap};",
                 "a: HashMap<u8, u8>, b: collections::HashMap<u8, u8>",
                 "a: HashMap<u8, u8>, b: HashMap<u8, u8>",
+            ),
+            (
+                "use std::num;",
+                "a: num::ParseIntError, b: num::ParseFloatError, c: num::IntErrorKind",
+                "a: ParseIntError, b: ParseFloatError, c: IntErrorKind",
+            ),
+            (
+                "use std::str;",
+                "a: str::ParseBoolError",
+                "a: ParseBoolError",
             ),
             ("", "a: std::vec::Vec<u8>", "a: Vec<u8>"),
             ("", "a: core::option::Option<u8>", "a: Option<u8>"),
@@ -1086,6 +1114,10 @@ mod tests {
             ("use a::S;", "a::S"),
             ("use a::a;", "a::a"),
             ("use std::rc::Rc;", "std::rc::Rc"),
+            (
+                "use std::num::ParseIntError::*;",
+                "std::num::ParseIntError::*",
+            ),
             ("use c::*;", "c::*"),
             ("use a::b; use b::a;", "a::b"),
             ("use a::S as T; use a::b as a;", "a::S"),
